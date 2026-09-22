@@ -24,6 +24,28 @@
   rimosso job macos), ADR-0001/0002/0004 marcate DECISA in DECISIONS.md. Pronta a
   iniziare Fase 0 reale (RBAC, Mongo, asterisk-supervisor).
 
+## 2026-09-23 — yggdrasil-db completato (subagent-driven-development)
+
+Crate `yggdrasil-db` (connection manager MongoDB multi-tenant, ADR-0003) implementato
+per intero: brainstorm → spec (`docs/superpowers/specs/2026-09-22-yggdrasil-db-design.md`)
+→ piano 8 task (`docs/superpowers/plans/2026-09-22-yggdrasil-db.md`) → esecuzione via
+subagent-driven-development in worktree `feat/phase-0-yggdrasil-db`. Tutti gli 8 task
+individualmente revisionati e approvati (1 fix round su Task 4, drift `cargo fmt`).
+Review finale whole-branch (Opus): 4 finding Important risolti in un'unica fix wave —
+namespacing per-owner di `_schema_migrations` (evita collisioni di versione tra crate di
+dominio diversi, fatto ora perché il costo è nullo senza consumer/dati reali), messaggi
+`DbError` con dettaglio dell'errore sorgente, blocco della riattivazione silenziosa di un
+tenant `Suspended` da parte di `provision_tenant`, data `STATE.md` corretta. 31 test finali,
+tutti contro MongoDB reale via `testcontainers-modules`, nessun mock.
+
+Backlog minor lasciato per chi implementerà `yggdrasil-acl` (non bloccante, solo nota):
+costanti per stringhe letterali ripetute (`"active"`, `"tenants"`, `"_schema_migrations"`)
+invece di duplicarle; un helper `TenantDocument::tenant_slug() -> Result<TenantSlug, DbError>`
+per evitare un re-parse fallibile nel flusso di avvio; centralizzare le versioni delle
+dipendenze in `[workspace.dependencies]` prima che un secondo crate le duplichi;
+`provision_tenant` non è sicura per chiamate concorrenti sullo stesso slug nuovo (TOCTOU
+documentato in doc comment, non corretto: nessun caller concorrente esiste oggi).
+
 ## 2026-09-23 — Sessione 2: yggdrasil-db completato
 - Implementati tutti gli 8 task del piano `docs/superpowers/plans/2026-09-22-yggdrasil-db.md`
   via subagent-driven-development:

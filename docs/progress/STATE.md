@@ -26,9 +26,11 @@ CI scaffold, git con branch master/develop).
   database-per-tenant, 8 plan tasks completati con subagent-driven-development).
   Fornisce: `MongoContext`, `TenantSlug`, tenant registry (`provision_tenant`,
   `get_tenant`, `list_active_tenants`), migration engine (`MigrationSet`,
-  `apply_pending`, `rollback_to`), `DbError`. Testato: 29 test passati (unit + integrazione
-  multi-tenant isolamento). Pronto per riuso da parte di altri crate (yggdrasil-acl,
-  yggdrasil-pbx, ecc.).
+  `apply_pending`, `rollback_to`), `DbError`. Testato: 31 test passati (unit + integrazione
+  multi-tenant isolamento). Migrazioni namespacate per-owner (evita collisioni tra crate di
+  dominio diversi), `provision_tenant` rifiuta la riattivazione di tenant `Suspended`
+  (trovato dalla review finale whole-branch, corretto prima del merge). Pronto per riuso
+  da parte di altri crate (yggdrasil-acl, yggdrasil-pbx, ecc.).
 
 ## PROSSIMA AZIONE CONCRETA
 Iniziare yggdrasil-acl (RBAC minimo funzionante): backend Axum con estrattore RBAC,
