@@ -14,13 +14,18 @@ CI scaffold, git con branch master/develop).
 - `.github/workflows/release.yml` scaffold, non funzionante, in attesa di ADR-0001/ADR-0004.
 - `docs/progress/` creata (STATE, JOURNAL, DECISIONS, BLOCKERS, plans/, tasks/).
 
-## PROSSIMA AZIONE CONCRETA
-Tutto pronto per la validazione utente (§17 punto 7): proposte ADR-0001/0002/0004 scritte
-in DECISIONS.md e presentate in chat, `docs/feature-catalog.md` ricostruito (159 righe).
-FERMO qui: nessun codice applicativo finché l'utente non valida/corregge le tre ADR.
-Alla validazione: aggiornare DECISIONS.md (stato PROPOSTA → DECISA) e passare a Fase 0
-vera (RBAC minimo, connessione Mongo, asterisk-supervisor) via brainstorm+piano+subagent.
+## ADR validate 2026-09-22 (con correzioni utente)
+- Nessun supporto macOS, in nessuna forma (corregge §2 kickoff: solo Linux, tier-1 unico).
+- Tag SEMVER senza prefisso `v` (corregge §8.1 kickoff).
+- Repo pubblico. Licenza MIT (`LICENSE` aggiunto, copyright "Yggdrasil PBX contributors" —
+  da correggere se l'utente vuole un nome/organizzazione diverso).
+- ADR-0001/0002/0004 marcate DECISA in DECISIONS.md.
 
-## Non fare finché non validato
-Nessun codice applicativo di dominio (RBAC reale, client Mongo reale, ARI reale,
-sandboxing reale) finché ADR-0001/0002/0004 non sono validate dall'utente.
+## PROSSIMA AZIONE CONCRETA
+Iniziare Fase 0 reale: RBAC minimo funzionante, connessione Mongo (pattern
+database-per-tenant, ADR-0003), `asterisk-supervisor` capace di scaricare/verificare/
+avviare Asterisk via ARI. Disciplina Superpowers obbligatoria (§11): brainstorm prima dei
+pezzi architetturalmente delicati (estrattore RBAC Axum/Leptos, connection manager Mongo
+multi-tenant, lifecycle asterisk-supervisor), poi piano scritto, poi esecuzione via
+sub-agent e TDD. Uscita di Fase 0 (§15): `systemctl start yggdrasil` su macchina pulita
+produce un sistema in grado di effettuare una chiamata; accesso senza permesso → 403.

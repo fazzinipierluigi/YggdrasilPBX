@@ -1,16 +1,22 @@
 name: release
 
-# Scaffolding Fase 0. Pipeline reale (matrice target, build asterisk-build/,
-# checksum/firma, pubblicazione release) da definire in ADR-0001 (docs/progress/DECISIONS.md)
-# e ADR-0004 per le garanzie di verifica lato updater. Non ancora funzionante.
+# Scaffolding Fase 0. Pipeline reale (build asterisk-build/, checksum/firma,
+# pubblicazione release) per ADR-0001/ADR-0004 (docs/progress/DECISIONS.md).
+# Target: solo Linux (nessun supporto macOS, deciso dall'utente 2026-09-22).
+# Tag stabili: SEMVER puro senza prefisso "v" (es. 1.4.0). Tag prerelease/canary
+# da develop: SEMVER-canary.N (es. 1.4.0-canary.3).
 
 on:
   push:
     tags:
-      - "v*"
+      - "[0-9]+.[0-9]+.[0-9]+"
+      - "[0-9]+.[0-9]+.[0-9]+-canary.*"
 
 jobs:
   build-yggdrasil:
+    strategy:
+      matrix:
+        target: [x86_64-unknown-linux-gnu] # arm64 da valutare in ADR-0001
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Placeholder — attende ADR-0001
-        run: echo "TODO: pipeline asterisk-build/, checksum, firma"
+        run: echo "TODO: pipeline asterisk-build/, menuselect non interattivo, checksum, firma zipsign"
 
   gate:
     runs-on: ubuntu-latest

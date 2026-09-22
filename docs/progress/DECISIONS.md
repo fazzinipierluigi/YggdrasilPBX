@@ -20,26 +20,35 @@
 
 ## ADR-0001 — Build e distribuzione di Asterisk
 
-- **Stato**: PROPOSTA, in attesa di validazione utente.
+- **Stato**: DECISA (validata dall'utente 2026-09-22, con correzioni).
 - **Build**: Asterisk 22 LTS da sorgente, pjproject bundled di default (nessun flag speciale
   oltre `--with-jansson-bundled`), chan_sip già assente dal sorgente dalla 21 in poi (nessuna
   azione richiesta), selezione moduli non interattiva via `menuselect/menuselect --enable`
   mirata su `res_ari_*`/`res_pjsip_*`/`chan_pjsip`, dipendenze di sistema installate via
   `contrib/scripts/install_prereq install` invece di lista manuale.
-- **CI/CD**: due trigger tag — `v[0-9]+.[0-9]+.[0-9]+` da `master` (stabile) e
-  `v*-canary.*` da `develop` (prerelease). Matrice `{yggdrasil, asterisk}` ×
-  `{linux-x86_64 tier-1, linux-arm64 da valutare, macos best-effort}`. Gate bloccante
-  `cargo fmt --check` + `cargo clippy -D warnings` + `cargo test --workspace` prima di
-  pubblicare. Pubblicazione con `softprops/action-gh-release`.
-- **Integrità/firma**: `SHA256SUMS` sempre come base; autenticità tramite
-  `actions/attest-build-provenance` (nativo GitHub, gratuito su repo pubblico, zero gestione
-  chiavi) — da rivalutare con cosign keyless se il repo resta privato oltre piano gratuito.
-- **Aperto**: whitelist esatta moduli menuselect; repo pubblico o privato (condiziona firma);
-  firma richiesta anche per `yggdrasil` o solo per `asterisk`; ARM64 runner nativo vs `cross`.
+- **Repo**: pubblico. Firma tramite `actions/attest-build-provenance` (nativo GitHub,
+  gratuito su repo pubblico, zero gestione chiavi) per entrambi i binari `yggdrasil` e
+  `asterisk`, oltre a `SHA256SUMS` come base di integrità.
+- **Licenza**: MIT (vedi `LICENSE`).
+- **Target**: **solo Linux**, nessun supporto macOS (nemmeno best-effort/dev-only — corregge
+  §2 del kickoff, deciso dall'utente 2026-09-22). x86_64 tier-1; ARM64 da valutare
+  (runner nativo GitHub vs `cross`), non bloccante per Fase 0.
+- **Tag**: SEMVER **senza prefisso `v`** (es. `1.4.0`, corregge §8.1 del kickoff che
+  proponeva `v*`). Stabili da `master` (`[0-9]+.[0-9]+.[0-9]+`), prerelease/canary da
+  `develop` (`[0-9]+.[0-9]+.[0-9]+-canary.*`).
+- **CI/CD**: matrice `{yggdrasil, asterisk}` × `{linux-x86_64}` (ARM64 da aggiungere in
+  seguito). Gate bloccante `cargo fmt --check` + `cargo clippy -D warnings` +
+  `cargo test --workspace` prima di pubblicare. Pubblicazione con
+  `softprops/action-gh-release`. Scaffold in `.github/workflows/release.yml`.
+- **Aperto** (non bloccante per Fase 0): whitelist esatta moduli menuselect, da definire
+  quando si implementa `asterisk-build/`.
 
 ## ADR-0002 — Sandboxing multi-linguaggio senza container
 
-- **Stato**: PROPOSTA, in attesa di validazione utente.
+- **Stato**: DECISA (validata dall'utente 2026-09-22, con correzioni).
+- **Target**: solo Linux, nessun supporto macOS (nemmeno dev-only/ridotto — corregge §2 del
+  kickoff). La sezione macOS più sotto è storia della proposta, non più applicabile: nessun
+  fallback macOS da implementare.
 - **Python**: RustPython come default. Limite accettato consapevolmente: nessun supporto
   a estensioni C (niente numpy/pandas/librerie compilate) — scelto perché privo di FFI verso
   libc arbitraria, riduce superficie di sandboxing OS. Scartato pyo3/CPython embedded per
@@ -66,7 +75,7 @@
 
 ## ADR-0004 — Self-update sicuro
 
-- **Stato**: PROPOSTA, in attesa di validazione utente.
+- **Stato**: DECISA (validata dall'utente 2026-09-22).
 - **Composizione crate** (nessun crate end-to-end copre l'intero flusso): `self_update`
   (solo layer download/verify, backend GitHub, feature `checksums` + `signatures` via
   zipsign) + `self-replace` (rename atomico del binario `yggdrasil`) + `sd-notify`

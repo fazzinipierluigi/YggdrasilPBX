@@ -17,3 +17,9 @@
 - Ricerca completata per tutte e tre le ADR + catalogo funzionale (docs/feature-catalog.md,
   159 righe, 11 macro-aree + sezione feature nuove). Proposte scritte in DECISIONS.md,
   stato PROPOSTA in attesa di validazione utente. Sessione ferma qui per §17 punto 7.
+- Utente ha validato con 4 correzioni: nessun supporto macOS (in nessuna forma, corregge
+  §2 kickoff), tag SEMVER senza prefisso `v` (corregge §8.1), repo pubblico, licenza MIT.
+  Applicate: `LICENSE` (MIT), `Cargo.toml` workspace.package.license = "MIT",
+  `.github/workflows/release.yml` aggiornato (tag senza `v`, matrice solo linux-x86_64,
+  rimosso job macos), ADR-0001/0002/0004 marcate DECISA in DECISIONS.md. Pronta a
+  iniziare Fase 0 reale (RBAC, Mongo, asterisk-supervisor).
