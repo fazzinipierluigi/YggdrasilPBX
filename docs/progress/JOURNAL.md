@@ -23,3 +23,15 @@
   `.github/workflows/release.yml` aggiornato (tag senza `v`, matrice solo linux-x86_64,
   rimosso job macos), ADR-0001/0002/0004 marcate DECISA in DECISIONS.md. Pronta a
   iniziare Fase 0 reale (RBAC, Mongo, asterisk-supervisor).
+
+## 2026-09-23 — Sessione 2: yggdrasil-db completato
+- Implementati tutti gli 8 task del piano `docs/superpowers/plans/2026-09-22-yggdrasil-db.md`
+  via subagent-driven-development:
+  - Task 1-7: DbError, TenantSlug, MongoContext, migration engine, tenant registry
+    (provision_tenant + read), tenant isolation test (revisati e approvati precedentemente).
+  - Task 8 (Rifinitura API pubblica): doc comment a livello di crate, verifica finale.
+- Completate verifiche finali: 29 test passati (15 unit + 14 integrazione), `cargo fmt --check` OK,
+  `cargo clippy` -D warnings OK, `cargo build --workspace` OK.
+- `crates/yggdrasil-db/src/lib.rs` aggiornato con doc comment e re-export list stabilizzato.
+- Aggiornati `docs/progress/STATE.md` e `docs/progress/JOURNAL.md` per riflettere completamento.
+- Prossimo: yggdrasil-acl (RBAC backend) dipende da questo crate.
