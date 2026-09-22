@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/yggdrasil-server",
+    "crates/yggdrasil-ui",
+    "crates/yggdrasil-tui",
+    "crates/yggdrasil-acl",
+    "crates/yggdrasil-db",
+    "crates/yggdrasil-heimdall",
+    "crates/yggdrasil-ari",
+    "crates/yggdrasil-asterisk-supervisor",
+    "crates/yggdrasil-bifrost",
+    "crates/yggdrasil-tools",
+    "crates/yggdrasil-sandbox",
+    "crates/yggdrasil-vault",
+    "crates/yggdrasil-telephony",
+    "crates/yggdrasil-updater",
+    "crates/yggdrasil-shared",
+    "muspell",
+]
+
+[workspace.package]
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+yggdrasil-shared = { path = "crates/yggdrasil-shared" }
+yggdrasil-acl = { path = "crates/yggdrasil-acl" }
+yggdrasil-db = { path = "crates/yggdrasil-db" }
+yggdrasil-heimdall = { path = "crates/yggdrasil-heimdall" }
+yggdrasil-ari = { path = "crates/yggdrasil-ari" }
+yggdrasil-asterisk-supervisor = { path = "crates/yggdrasil-asterisk-supervisor" }
+yggdrasil-bifrost = { path = "crates/yggdrasil-bifrost" }
+yggdrasil-tools = { path = "crates/yggdrasil-tools" }
+yggdrasil-sandbox = { path = "crates/yggdrasil-sandbox" }
+yggdrasil-vault = { path = "crates/yggdrasil-vault" }
+yggdrasil-telephony = { path = "crates/yggdrasil-telephony" }
+yggdrasil-updater = { path = "crates/yggdrasil-updater" }
+yggdrasil-ui = { path = "crates/yggdrasil-ui" }
+yggdrasil-tui = { path = "crates/yggdrasil-tui" }

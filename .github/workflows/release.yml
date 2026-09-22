@@ -1,0 +1,32 @@
+name: release
+
+# Scaffolding Fase 0. Pipeline reale (matrice target, build asterisk-build/,
+# checksum/firma, pubblicazione release) da definire in ADR-0001 (docs/progress/DECISIONS.md)
+# e ADR-0004 per le garanzie di verifica lato updater. Non ancora funzionante.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-yggdrasil:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Placeholder — attende ADR-0001
+        run: echo "TODO: cargo build --workspace --release, cargo-leptos build, packaging"
+
+  build-asterisk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Placeholder — attende ADR-0001
+        run: echo "TODO: pipeline asterisk-build/, checksum, firma"
+
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Placeholder — attende Definition of Done (§9)
+        run: echo "TODO: cargo test --workspace, cargo fmt --check, cargo clippy -- -D warnings"
