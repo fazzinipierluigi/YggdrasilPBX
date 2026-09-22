@@ -10,4 +10,4 @@ pub use context::MongoContext;
 pub use error::DbError;
 pub use migration::{MigrationSet, MigrationStep, apply_pending, rollback_to};
 pub use slug::TenantSlug;
-pub use tenant::{TenantDocument, TenantStatus, get_tenant, list_active_tenants};
+pub use tenant::{TenantDocument, TenantStatus, get_tenant, list_active_tenants, provision_tenant};
