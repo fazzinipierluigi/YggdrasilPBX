@@ -1,6 +1,11 @@
 # BLOCKERS
 
-## B1 — Tema OKLCH mancante
+## B1 — Tema OKLCH mancante [RISOLTO 2026-09-22]
+Utente ha reincollato il tema, salvato invariato in `style/theme.css`. Nota: `--font-sans`
+nel tema fornito è `'Inter', sans-serif`, non "Nunito Sans" come citato nel kickoff §3 —
+discrepanza segnalata, valore reale del tema mantenuto senza alterazioni.
+
+### Cronologia (dettaglio originale)
 - **Cosa manca**: §3 del kickoff dice che l'utente ha "fornito" un tema OKLCH (font Nunito
   Sans, radius 0.3rem, blocchi `:root`/`.dark` completi) — ma questo tema non è presente nel
   testo ricevuto in questa sessione, probabilmente perché fornito in una sessione precedente

@@ -15,10 +15,10 @@ CI scaffold, git con branch master/develop).
 - `docs/progress/` creata (STATE, JOURNAL, DECISIONS, BLOCKERS, plans/, tasks/).
 
 ## PROSSIMA AZIONE CONCRETA
-Attendere dall'utente il contenuto esatto del tema OKLCH (vedi BLOCKERS.md) per creare
-`style/theme.css`. In parallelo: presentare le proposte ADR-0001, ADR-0002, ADR-0004
-(ADR-0003 è già decisa e va solo scritta) e attendere validazione utente prima di scrivere
-codice applicativo (§17 punto 7 del kickoff).
+`style/theme.css` creato (tema fornito dall'utente, invariato). Presentare le proposte
+ADR-0001, ADR-0002, ADR-0004 (ADR-0003 già decisa) e attendere validazione utente prima
+di scrivere codice applicativo (§17 punto 7 del kickoff). Ricerca completata per tutte e
+tre; in attesa anche del catalogo funzionale (§7).
 
 ## Non fare finché non validato
 Nessun codice applicativo di dominio (RBAC reale, client Mongo reale, ARI reale,
