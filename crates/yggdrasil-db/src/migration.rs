@@ -1,8 +1,8 @@
 use crate::error::DbError;
 use futures::{future::BoxFuture, stream::TryStreamExt};
 use mongodb::{
-    bson::{doc, DateTime},
     Database,
+    bson::{DateTime, doc},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -79,10 +79,12 @@ pub async fn rollback_to(
             continue;
         }
 
-        (step.down)(db).await.map_err(|e| DbError::MigrationFailed {
-            version: step.version,
-            source: Box::new(e),
-        })?;
+        (step.down)(db)
+            .await
+            .map_err(|e| DbError::MigrationFailed {
+                version: step.version,
+                source: Box::new(e),
+            })?;
 
         db.collection::<MigrationRecord>("_schema_migrations")
             .delete_one(doc! { "_id": step.version as i64 })

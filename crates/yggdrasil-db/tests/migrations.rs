@@ -1,8 +1,8 @@
 mod common;
 
 use futures::future::BoxFuture;
-use mongodb::{bson::doc, Database};
-use yggdrasil_db::{apply_pending, rollback_to, DbError, MigrationSet, MigrationStep};
+use mongodb::{Database, bson::doc};
+use yggdrasil_db::{DbError, MigrationSet, MigrationStep, apply_pending, rollback_to};
 
 // I campi `up`/`down` di MigrationStep sono `fn` puntatori senza cattura:
 // per i test usiamo funzioni libere dedicate, una per versione, invece di closure.
@@ -115,7 +115,9 @@ const ONE_FAILING_STEP: MigrationSet = MigrationSet(&[MigrationStep {
 #[tokio::test]
 async fn applies_steps_in_order_and_records_versions() {
     let mongo = common::start().await;
-    let db = mongo.ctx.tenant(&yggdrasil_db::TenantSlug::parse("acme").unwrap());
+    let db = mongo
+        .ctx
+        .tenant(&yggdrasil_db::TenantSlug::parse("acme").unwrap());
 
     let applied = apply_pending(&db, &TWO_STEPS).await.unwrap();
 
@@ -131,7 +133,9 @@ async fn applies_steps_in_order_and_records_versions() {
 #[tokio::test]
 async fn second_call_is_idempotent_noop() {
     let mongo = common::start().await;
-    let db = mongo.ctx.tenant(&yggdrasil_db::TenantSlug::parse("beta").unwrap());
+    let db = mongo
+        .ctx
+        .tenant(&yggdrasil_db::TenantSlug::parse("beta").unwrap());
 
     apply_pending(&db, &TWO_STEPS).await.unwrap();
     let second = apply_pending(&db, &TWO_STEPS).await.unwrap();
@@ -142,7 +146,9 @@ async fn second_call_is_idempotent_noop() {
 #[tokio::test]
 async fn resumes_only_missing_steps_when_set_grows() {
     let mongo = common::start().await;
-    let db = mongo.ctx.tenant(&yggdrasil_db::TenantSlug::parse("gamma").unwrap());
+    let db = mongo
+        .ctx
+        .tenant(&yggdrasil_db::TenantSlug::parse("gamma").unwrap());
 
     apply_pending(&db, &TWO_STEPS).await.unwrap();
     let resumed = apply_pending(&db, &THREE_STEPS).await.unwrap();

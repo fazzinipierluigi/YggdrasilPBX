@@ -2,7 +2,9 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum DbError {
-    #[error("slug '{0}' non valido: deve essere minuscolo, alfanumerico con trattini, 3-32 caratteri")]
+    #[error(
+        "slug '{0}' non valido: deve essere minuscolo, alfanumerico con trattini, 3-32 caratteri"
+    )]
     InvalidSlug(String),
 
     #[error("errore di connessione o query MongoDB")]

@@ -1,6 +1,6 @@
 use testcontainers_modules::{
     mongo::Mongo,
-    testcontainers::{runners::AsyncRunner, ContainerAsync},
+    testcontainers::{ContainerAsync, runners::AsyncRunner},
 };
 use yggdrasil_db::MongoContext;
 

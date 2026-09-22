@@ -7,5 +7,5 @@ mod slug;
 
 pub use context::MongoContext;
 pub use error::DbError;
-pub use migration::{apply_pending, rollback_to, MigrationSet, MigrationStep};
+pub use migration::{MigrationSet, MigrationStep, apply_pending, rollback_to};
 pub use slug::TenantSlug;
