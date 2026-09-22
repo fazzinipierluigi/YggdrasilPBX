@@ -12,3 +12,8 @@
   richiesto all'utente — vedi BLOCKERS.md.
 - Avviata ricerca per le proposte ADR-0001, ADR-0002, ADR-0004 e ricostruzione catalogo
   funzionale (§7), da presentare per validazione prima di procedere con codice applicativo.
+- Utente ha fornito il tema OKLCH reale (blocker B1 risolto): salvato invariato in
+  `style/theme.css`. Nota: font-sans reale è Inter, non Nunito Sans come citato nel kickoff.
+- Ricerca completata per tutte e tre le ADR + catalogo funzionale (docs/feature-catalog.md,
+  159 righe, 11 macro-aree + sezione feature nuove). Proposte scritte in DECISIONS.md,
+  stato PROPOSTA in attesa di validazione utente. Sessione ferma qui per §17 punto 7.

@@ -20,12 +20,73 @@
 
 ## ADR-0001 — Build e distribuzione di Asterisk
 
-- **Stato**: proposta in preparazione, da validare con l'utente. Vedi presentazione in chat.
+- **Stato**: PROPOSTA, in attesa di validazione utente.
+- **Build**: Asterisk 22 LTS da sorgente, pjproject bundled di default (nessun flag speciale
+  oltre `--with-jansson-bundled`), chan_sip già assente dal sorgente dalla 21 in poi (nessuna
+  azione richiesta), selezione moduli non interattiva via `menuselect/menuselect --enable`
+  mirata su `res_ari_*`/`res_pjsip_*`/`chan_pjsip`, dipendenze di sistema installate via
+  `contrib/scripts/install_prereq install` invece di lista manuale.
+- **CI/CD**: due trigger tag — `v[0-9]+.[0-9]+.[0-9]+` da `master` (stabile) e
+  `v*-canary.*` da `develop` (prerelease). Matrice `{yggdrasil, asterisk}` ×
+  `{linux-x86_64 tier-1, linux-arm64 da valutare, macos best-effort}`. Gate bloccante
+  `cargo fmt --check` + `cargo clippy -D warnings` + `cargo test --workspace` prima di
+  pubblicare. Pubblicazione con `softprops/action-gh-release`.
+- **Integrità/firma**: `SHA256SUMS` sempre come base; autenticità tramite
+  `actions/attest-build-provenance` (nativo GitHub, gratuito su repo pubblico, zero gestione
+  chiavi) — da rivalutare con cosign keyless se il repo resta privato oltre piano gratuito.
+- **Aperto**: whitelist esatta moduli menuselect; repo pubblico o privato (condiziona firma);
+  firma richiesta anche per `yggdrasil` o solo per `asterisk`; ARM64 runner nativo vs `cross`.
 
 ## ADR-0002 — Sandboxing multi-linguaggio senza container
 
-- **Stato**: proposta in preparazione, da validare con l'utente. Vedi presentazione in chat.
+- **Stato**: PROPOSTA, in attesa di validazione utente.
+- **Python**: RustPython come default. Limite accettato consapevolmente: nessun supporto
+  a estensioni C (niente numpy/pandas/librerie compilate) — scelto perché privo di FFI verso
+  libc arbitraria, riduce superficie di sandboxing OS. Scartato pyo3/CPython embedded per
+  script non fidati (subinterpreter non maturi come confine di sicurezza).
+- **JavaScript**: rquickjs (bindings QuickJS-NG) come default, maturo e ampiamente adottato.
+  `boa` (motore Rust puro) resta alternativa futura, oggi dichiarato "young" dagli stessi
+  maintainer.
+- **Sandboxing Linux (tier-1)**: composizione di tre primitive indipendenti per ogni
+  esecuzione `muspell`: `landlock` (crate ufficiale, filesystem + rete per-porta TCP,
+  unprivileged), `seccomp` (`seccompiler` o `extrasafe`, vieta `execve` di default,
+  whitelist solo se grant concesso), `rlimit` (CPU/memoria/tempo/fd). Opzionale user
+  namespace per isolamento mount/pid aggiuntivo. **Gap noto**: Landlock filtra rete solo
+  per porta, non per host — grant "rete verso host X" richiede mediazione applicativa
+  aggiuntiva (proxy/allowlist a livello di libreria HTTP dell'host).
+- **macOS (dev-only)**: nessuna garanzia forte equivalente. Solo rlimit + permessi
+  filesystem POSIX, eventualmente `sandbox-exec` come attenuazione best-effort non garantita
+  nel tempo (deprecato da Apple) — segnalato esplicitamente, non silenziato.
+- **Grant**: enum tipizzate esplicite risolte a default-deny prima dello spawn (pattern
+  Deno): `NetworkGrant`, `FsGrant`, `ExecGrant`, `PbxApiGrant`, `SecretsGrant`,
+  `ResourceLimits`. Chiamate telefoniche/binari esterni restano possibili come `ExecGrant`
+  esplicito, non in conflitto col default-deny.
+- **Scartate** come dipendenza diretta di sicurezza (troppo giovani/non verificate,
+  solo riferimento di design): `hakoniwa`, `sandbox-rs`.
 
 ## ADR-0004 — Self-update sicuro
 
-- **Stato**: proposta in preparazione, da validare con l'utente. Vedi presentazione in chat.
+- **Stato**: PROPOSTA, in attesa di validazione utente.
+- **Composizione crate** (nessun crate end-to-end copre l'intero flusso): `self_update`
+  (solo layer download/verify, backend GitHub, feature `checksums` + `signatures` via
+  zipsign) + `self-replace` (rename atomico del binario `yggdrasil`) + `sd-notify`
+  (ri-emissione READY=1/watchdog a systemd dopo re-exec).
+- **Firma**: ogni release (`yggdrasil` e `asterisk`) firmata con zipsign (ed25519), chiave
+  privata come secret CI, chiave pubblica compilata nel binario. Digest SHA-256 di GitHub
+  usato solo come controllo di trasporto, mai come unica prova di autenticità. Update
+  rifiutato sempre se la firma non verifica.
+- **Rename atomico + re-exec**: staging in `/var/lib/yggdrasil/versions/<ver>/`, `fsync`,
+  `rename()` intra-filesystem, poi symlink `current` ripuntato con un secondo `rename()`
+  atomico. Per `yggdrasil`: `execve` di se stesso (`CommandExt::exec`) mantenendo lo stesso
+  PID — evita che `systemd` (`KillMode=control-group`) uccida il sottoprocesso Asterisk ed
+  evita di far scattare `Restart=`.
+- **Draining**: update `yggdrasil` → drain applicativo (stop nuovo traffico, attesa fine
+  chiamate/richieste in corso o timeout), Asterisk non toccato durante l'exec. Update
+  `asterisk` → `core stop gracefully` via AMI/ARI, attesa uscita subprocess, swap symlink,
+  respawn sulla nuova versione.
+- **Rollback**: directory versionate + symlink `current`, mantenute ultime 2-3 versioni,
+  rollback = repoint symlink + re-exec/respawn, nessun ri-download.
+- **Rischi dichiarati**: orchestrazione drain→verify→rename→exec→rollback interamente
+  custom (nessuna crate la fornisce); gestione/rotazione chiavi ed25519 a carico del
+  progetto; locking anti-race per update concorrenti da implementare a mano; comportamento
+  `rename()` su binario in esecuzione da validare con test su ext4/xfs/overlayfs.

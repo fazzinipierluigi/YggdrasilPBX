@@ -15,10 +15,11 @@ CI scaffold, git con branch master/develop).
 - `docs/progress/` creata (STATE, JOURNAL, DECISIONS, BLOCKERS, plans/, tasks/).
 
 ## PROSSIMA AZIONE CONCRETA
-`style/theme.css` creato (tema fornito dall'utente, invariato). Presentare le proposte
-ADR-0001, ADR-0002, ADR-0004 (ADR-0003 già decisa) e attendere validazione utente prima
-di scrivere codice applicativo (§17 punto 7 del kickoff). Ricerca completata per tutte e
-tre; in attesa anche del catalogo funzionale (§7).
+Tutto pronto per la validazione utente (§17 punto 7): proposte ADR-0001/0002/0004 scritte
+in DECISIONS.md e presentate in chat, `docs/feature-catalog.md` ricostruito (159 righe).
+FERMO qui: nessun codice applicativo finché l'utente non valida/corregge le tre ADR.
+Alla validazione: aggiornare DECISIONS.md (stato PROPOSTA → DECISA) e passare a Fase 0
+vera (RBAC minimo, connessione Mongo, asterisk-supervisor) via brainstorm+piano+subagent.
 
 ## Non fare finché non validato
 Nessun codice applicativo di dominio (RBAC reale, client Mongo reale, ARI reale,
