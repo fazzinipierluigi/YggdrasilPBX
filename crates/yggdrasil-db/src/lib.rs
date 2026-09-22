@@ -1,4 +1,16 @@
-// Fase 0: scaffolding, nessuna logica applicativa ancora.
+//! Connection manager MongoDB multi-tenant per Yggdrasil PBX.
+//!
+//! Implementa il pattern database-per-tenant deciso in ADR-0003
+//! (`docs/progress/DECISIONS.md`): un database di controllo
+//! `yggdrasil_control` più un database `tenant_{slug}` per ciascun tenant,
+//! tutti sullo stesso cluster MongoDB. Vedi
+//! `docs/superpowers/specs/2026-09-22-yggdrasil-db-design.md` per il design
+//! completo.
+//!
+//! Questo crate fornisce solo il meccanismo (connessione, registry tenant,
+//! motore di migrazioni): lo schema applicativo di ciascun dominio (RBAC,
+//! telefonia, CDR, ecc.) vive nei rispettivi crate, che riusano
+//! [`MigrationSet`] con le proprie migrazioni.
 
 mod context;
 mod error;
