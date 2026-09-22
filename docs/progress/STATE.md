@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-09-22
+Aggiornato: 2026-09-23
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,

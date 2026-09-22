@@ -7,10 +7,10 @@ pub enum DbError {
     )]
     InvalidSlug(String),
 
-    #[error("errore di connessione o query MongoDB")]
+    #[error("errore di connessione o query MongoDB: {0}")]
     Connection(#[from] mongodb::error::Error),
 
-    #[error("migrazione versione {version} fallita")]
+    #[error("migrazione versione {version} fallita: {source}")]
     MigrationFailed {
         version: u32,
         #[source]
@@ -55,7 +55,10 @@ mod tests {
             version: 3,
             source: Box::new(DbError::TenantNotFound("acme".to_string())),
         };
-        assert_eq!(err.to_string(), "migrazione versione 3 fallita");
+        assert_eq!(
+            err.to_string(),
+            "migrazione versione 3 fallita: tenant 'acme' non trovato"
+        );
         assert!(std::error::Error::source(&err).is_some());
     }
 }

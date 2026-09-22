@@ -2,10 +2,13 @@ mod common;
 
 use mongodb::bson::doc;
 use yggdrasil_db::{
-    MigrationSet, TenantDocument, TenantSlug, TenantStatus, get_tenant, provision_tenant,
+    DbError, MigrationSet, TenantDocument, TenantSlug, TenantStatus, get_tenant, provision_tenant,
 };
 
-const EMPTY_SET: MigrationSet = MigrationSet(&[]);
+const EMPTY_SET: MigrationSet = MigrationSet {
+    owner: "test-empty",
+    steps: &[],
+};
 
 #[tokio::test]
 async fn fresh_tenant_ends_up_active() {
@@ -75,4 +78,30 @@ async fn resumes_from_interrupted_provisioning() {
 
     let doc = get_tenant(&mongo.ctx, &slug).await.unwrap().unwrap();
     assert_eq!(doc.status, TenantStatus::Active);
+}
+
+#[tokio::test]
+async fn suspended_tenant_is_not_reactivated() {
+    let mongo = common::start().await;
+    let slug = TenantSlug::parse("delta").unwrap();
+
+    mongo
+        .ctx
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: slug.as_str().to_string(),
+            display_name: "Delta".to_string(),
+            status: TenantStatus::Suspended,
+            created_at: mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+
+    let result = provision_tenant(&mongo.ctx, slug.clone(), "Delta", &EMPTY_SET, &EMPTY_SET).await;
+
+    assert!(matches!(result, Err(DbError::TenantNotActive(s)) if s == slug.as_str()));
+
+    let doc = get_tenant(&mongo.ctx, &slug).await.unwrap().unwrap();
+    assert_eq!(doc.status, TenantStatus::Suspended);
 }

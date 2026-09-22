@@ -43,6 +43,29 @@ pub async fn list_active_tenants(ctx: &MongoContext) -> Result<Vec<TenantDocumen
     Ok(result)
 }
 
+/// Effettua il provisioning (idempotente) di un tenant nel database di controllo,
+/// applicando le migrazioni di controllo e di tenant fornite.
+///
+/// Casi supportati, tutti idempotenti rispetto a chiamate ripetute con lo stesso `slug`:
+/// - **assente**: il tenant non esiste ancora → viene creato con status `Provisioning`,
+///   le migrazioni vengono applicate, poi lo status passa ad `Active`.
+/// - **`Active`**: il tenant è già attivo → no-op, ritorna subito `Ok(())`.
+/// - **`Provisioning`**: un provisioning precedente si è interrotto prima di completare →
+///   si riprende applicando le migrazioni mancanti e si porta lo status ad `Active`.
+///
+/// Un tenant in stato **`Suspended`** NON viene mai riattivato da questa funzione: viene
+/// restituito `Err(DbError::TenantNotActive)` e lo stato del tenant resta invariato. La
+/// riattivazione di un tenant sospeso è una decisione operativa esplicita che deve passare
+/// da un percorso dedicato, non da una chiamata di provisioning.
+///
+/// # Concorrenza
+///
+/// Questa funzione NON è sicura da chiamare concorrentemente per lo stesso `slug` non ancora
+/// esistente: c'è una finestra TOCTOU nota tra il controllo di esistenza (`find_one`) e
+/// l'inserimento del documento iniziale (`insert_one`), durante la quale due chiamate
+/// concorrenti potrebbero entrambe osservare "assente" e tentare l'inserimento. Questo è
+/// accettabile per l'uso attuale, a operatore singolo, tramite `yggdrasil setup`; non è
+/// sicuro per chiamanti concorrenti.
 pub async fn provision_tenant(
     ctx: &MongoContext,
     slug: TenantSlug,
@@ -55,6 +78,9 @@ pub async fn provision_tenant(
 
     match existing {
         Some(doc) if doc.status == TenantStatus::Active => return Ok(()),
+        Some(doc) if doc.status == TenantStatus::Suspended => {
+            return Err(DbError::TenantNotActive(slug.as_str().to_string()));
+        }
         Some(_) => {
             // status Provisioning da una run precedente interrotta: si riprende sotto.
         }

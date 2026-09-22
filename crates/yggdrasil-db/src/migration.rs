@@ -14,19 +14,24 @@ pub struct MigrationStep {
     pub down: fn(&Database) -> BoxFuture<'_, Result<(), DbError>>,
 }
 
-pub struct MigrationSet(pub &'static [MigrationStep]);
+pub struct MigrationSet {
+    pub owner: &'static str,
+    pub steps: &'static [MigrationStep],
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct MigrationRecord {
     #[serde(rename = "_id")]
+    id: String,
+    owner: String,
     version: i64,
     description: String,
     applied_at: DateTime,
 }
 
-async fn applied_versions(db: &Database) -> Result<HashSet<u32>, DbError> {
+async fn applied_versions(db: &Database, owner: &str) -> Result<HashSet<u32>, DbError> {
     let coll = db.collection::<MigrationRecord>("_schema_migrations");
-    let mut cursor = coll.find(doc! {}).await?;
+    let mut cursor = coll.find(doc! { "owner": owner }).await?;
     let mut versions = HashSet::new();
     while let Some(record) = cursor.try_next().await? {
         versions.insert(record.version as u32);
@@ -35,9 +40,9 @@ async fn applied_versions(db: &Database) -> Result<HashSet<u32>, DbError> {
 }
 
 pub async fn apply_pending(db: &Database, set: &MigrationSet) -> Result<Vec<u32>, DbError> {
-    let applied = applied_versions(db).await?;
+    let applied = applied_versions(db, set.owner).await?;
     let mut applied_now = Vec::new();
-    let mut steps: Vec<&MigrationStep> = set.0.iter().collect();
+    let mut steps: Vec<&MigrationStep> = set.steps.iter().collect();
     steps.sort_by_key(|s| s.version);
 
     for step in steps {
@@ -51,6 +56,8 @@ pub async fn apply_pending(db: &Database, set: &MigrationSet) -> Result<Vec<u32>
         })?;
 
         let record = MigrationRecord {
+            id: format!("{}:{}", set.owner, step.version),
+            owner: set.owner.to_string(),
             version: step.version as i64,
             description: step.description.to_string(),
             applied_at: DateTime::now(),
@@ -70,8 +77,8 @@ pub async fn rollback_to(
     set: &MigrationSet,
     target_version: u32,
 ) -> Result<(), DbError> {
-    let applied = applied_versions(db).await?;
-    let mut steps: Vec<&MigrationStep> = set.0.iter().collect();
+    let applied = applied_versions(db, set.owner).await?;
+    let mut steps: Vec<&MigrationStep> = set.steps.iter().collect();
     steps.sort_by_key(|s| std::cmp::Reverse(s.version));
 
     for step in steps {
@@ -87,7 +94,7 @@ pub async fn rollback_to(
             })?;
 
         db.collection::<MigrationRecord>("_schema_migrations")
-            .delete_one(doc! { "_id": step.version as i64 })
+            .delete_one(doc! { "_id": format!("{}:{}", set.owner, step.version) })
             .await?;
     }
 
