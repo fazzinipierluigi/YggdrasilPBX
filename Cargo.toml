@@ -39,3 +39,7 @@ yggdrasil-telephony = { path = "crates/yggdrasil-telephony" }
 yggdrasil-updater = { path = "crates/yggdrasil-updater" }
 yggdrasil-ui = { path = "crates/yggdrasil-ui" }
 yggdrasil-tui = { path = "crates/yggdrasil-tui" }
+mongodb = "3.9.1"
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.20"
+futures = "0.3.34"
