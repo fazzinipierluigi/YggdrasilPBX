@@ -2,6 +2,7 @@
 //! `docs/superpowers/specs/2026-09-23-yggdrasil-acl-design.md`.
 
 mod error;
+mod extractor;
 mod lock;
 mod module;
 mod permission;
@@ -9,6 +10,7 @@ mod role;
 mod seed;
 
 pub use error::AclError;
+pub use extractor::{AclRejection, Authorized, EffectiveRoles, RequiredPermission};
 pub use lock::{Lock, can_override};
 pub use module::{Level, Module};
 pub use permission::{ImportReport, PermissionDeclaration, import_permissions};
