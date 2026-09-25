@@ -46,4 +46,18 @@ mod tests {
         let err = AclError::RoleNotFound("editor".to_string());
         assert_eq!(err.to_string(), "ruolo 'editor' non trovato");
     }
+
+    #[test]
+    fn forbidden_message_includes_module_and_levels() {
+        use crate::module::{Level, Module};
+        let err = AclError::Forbidden {
+            module: Module::Extensions,
+            required: Level::Scrittura,
+            actual: Level::Lettura,
+        };
+        assert_eq!(
+            err.to_string(),
+            "permesso negato: modulo Extensions richiede Scrittura, posseduto Lettura"
+        );
+    }
 }
