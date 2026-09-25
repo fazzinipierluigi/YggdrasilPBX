@@ -1,0 +1,96 @@
+use crate::{
+    error::AclError,
+    module::{Level, Module},
+};
+use mongodb::bson::doc;
+use serde::{Deserialize, Serialize};
+use yggdrasil_db::{MongoContext, TenantSlug};
+
+#[derive(Debug, Clone, Copy)]
+pub struct PermissionDeclaration {
+    pub module: Module,
+    pub level: Level,
+    pub operation: &'static str,
+    pub route: &'static str,
+}
+
+inventory::collect!(PermissionDeclaration);
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PermissionRecord {
+    #[serde(rename = "_id")]
+    operation: String,
+    module: Module,
+    level: Level,
+    route: String,
+}
+
+#[derive(Debug, Default)]
+pub struct ImportReport {
+    pub created: Vec<String>,
+    pub removed: Vec<String>,
+    pub unchanged: usize,
+}
+
+pub async fn import_permissions(
+    ctx: &MongoContext,
+    tenant: &TenantSlug,
+    additional: &[PermissionDeclaration],
+) -> Result<ImportReport, AclError> {
+    let db = ctx.tenant(tenant);
+    let coll = db.collection::<PermissionRecord>("permissions");
+
+    let desired: Vec<PermissionDeclaration> = inventory::iter::<PermissionDeclaration>()
+        .copied()
+        .chain(additional.iter().copied())
+        .collect();
+
+    let mut existing_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    {
+        use futures::stream::TryStreamExt;
+        let mut cursor = coll
+            .find(doc! {})
+            .await
+            .map_err(yggdrasil_db::DbError::from)?;
+        while let Some(record) = cursor
+            .try_next()
+            .await
+            .map_err(yggdrasil_db::DbError::from)?
+        {
+            existing_ids.insert(record.operation);
+        }
+    }
+
+    let mut report = ImportReport::default();
+    let desired_ids: std::collections::HashSet<String> =
+        desired.iter().map(|d| d.operation.to_string()).collect();
+
+    for decl in &desired {
+        let id = decl.operation.to_string();
+        if existing_ids.contains(&id) {
+            report.unchanged += 1;
+            continue;
+        }
+        let record = PermissionRecord {
+            operation: id.clone(),
+            module: decl.module,
+            level: decl.level,
+            route: decl.route.to_string(),
+        };
+        coll.insert_one(record)
+            .await
+            .map_err(yggdrasil_db::DbError::from)?;
+        report.created.push(id);
+    }
+
+    for existing_id in &existing_ids {
+        if !desired_ids.contains(existing_id) {
+            coll.delete_one(doc! { "_id": existing_id })
+                .await
+                .map_err(yggdrasil_db::DbError::from)?;
+            report.removed.push(existing_id.clone());
+        }
+    }
+
+    Ok(report)
+}
