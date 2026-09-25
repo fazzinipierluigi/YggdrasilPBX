@@ -72,3 +72,56 @@ individualmente revisionati e approvati. Completate verifiche finali: 42 test pa
 `docs/progress/STATE.md` e `docs/progress/JOURNAL.md` per riflettere completamento.
 Entrambi i crate di dominio Fase 0 (yggdrasil-db e yggdrasil-acl) ora completi e pronti
 per integrazione in yggdrasil-server.
+
+## 2026-09-25 — yggdrasil-acl: review finale e fix wave
+
+Review finale whole-branch (Opus): nessun Critical. Le 4 proprietà di sicurezza core
+verificate contro il codice reale (non solo i commenti): risoluzione multi-ruolo per
+massimo senza mai leggere `priority`, isolamento tenant garantito per costruzione
+(nessuna funzione del crate accetta una stringa grezza al posto di `TenantSlug`),
+`authorize_activation` sempre prima di qualunque scrittura in `activate_breakglass`,
+scadenza `platform-breakglass` verificata a query-time in `is_elevated`.
+
+Fix wave (1 round, tutto risolto, 47 test finali):
+- `Role::level_for` usava `.find()` (primo match) invece del massimo tra grant duplicati
+  per lo stesso modulo — ora `.filter().max()`, ordine-indipendente.
+- `BreakglassRecord` non aveva `activated_at` (audit incompleto) e `activate_breakglass`
+  non validava `expires_at` (poteva creare un bypass RBAC permanente e invisibile) — ora
+  `activated_at` è sempre `DateTime::now()` al momento dell'attivazione (mai fornito dal
+  chiamante), e `expires_at` è validato (non nel passato, non oltre 24h) prima di
+  qualunque scrittura su Mongo.
+- Rimosso un link-reference morto nel doc comment di `lib.rs`.
+- Documentata la priorità `90` condivisa tra `tenant-admin` e `privacy-admin`: poiché
+  `can_override` usa `>=`, i due ruoli possono attualmente sovrascriversi a vicenda i
+  config-lock — trade-off accettato per Fase 0, ora esplicito nel codice.
+
+**Backlog per chi implementerà `yggdrasil-server`** (non bloccante per questo merge,
+segnalato esplicitamente dal reviewer finale come "follow-up", non "merge blocker" —
+nessun consumer reale esiste ancora per `yggdrasil-acl`):
+- `platform-breakglass` oggi non eleva nulla nella pipeline di risoluzione permessi:
+  `is_elevated` esiste ma niente lo consulta in `effective_level`/`Authorized`. Serve una
+  funzione tipo `effective_level_with_breakglass(roles, module, elevated: bool) -> Level`
+  e un campo su `EffectiveRoles` prima che il meccanismo abbia un effetto reale.
+- Nessuna funzione per leggere l'audit log di `breakglass_grants` (solo scrittura).
+- `import_permissions` non aggiorna una dichiarazione che cambia modulo/livello a parità
+  di `operation` (resta "unchanged" per sempre) — serve un `ImportReport.updated` e un
+  `replace_one` incondizionato. Inoltre cancella incondizionatamente ogni permesso non
+  nell'inventario del binario corrente: se il binario che esegue l'import non linka tutti
+  i crate che dichiarano permessi, la cancellazione è silenziosa — va aggiunta una guardia
+  (rifiutare se l'inventario è vuoto) prima di usarlo in produzione.
+- La macro `declare_permission!` descritta nello spec non è mai stata implementata — i
+  consumer dichiarano permessi con `inventory::submit!` a mano, il che richiede loro di
+  dipendere direttamente da `inventory` con la stessa versione: va centralizzata in
+  `[workspace.dependencies]` e ri-esportata da `yggdrasil-acl` (`pub use inventory;`)
+  prima che un secondo crate la usi.
+- `AclError::RoleNotFound` non è mai costruito (nessuna validazione in `assign_roles`);
+  `AclError::Forbidden` è duplicato concettualmente da `AclRejection::Forbidden`
+  nell'estrattore Axum — da riconciliare (es. `impl From<AclRejection> for AclError`)
+  quando esisterà un consumer non-Axum (CLI) che ne ha bisogno.
+- `resolve_effective_roles` fa una query Mongo per ogni slug di ruolo (N+1) — da
+  convertire in un'unica query `$in` prima che serva traffico reale.
+- Nessun indice su `breakglass_grants` (letto a ogni controllo di autorizzazione, se e
+  quando il wiring sopra verrà fatto) — serve un compound index `{elevated_user, expires_at}`.
+- Nessun middleware che popola `Extension<EffectiveRoles>` per una request reale — va
+  documentato esplicitamente il contratto per chi lo implementerà (probabilmente
+  yggdrasil-heimdall o yggdrasil-server stesso).
