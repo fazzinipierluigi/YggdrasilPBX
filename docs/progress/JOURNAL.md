@@ -57,3 +57,18 @@ documentato in doc comment, non corretto: nessun caller concorrente esiste oggi)
 - `crates/yggdrasil-db/src/lib.rs` aggiornato con doc comment e re-export list stabilizzato.
 - Aggiornati `docs/progress/STATE.md` e `docs/progress/JOURNAL.md` per riflettere completamento.
 - Prossimo: yggdrasil-acl (RBAC backend) dipende da questo crate.
+
+## 2026-09-25 — yggdrasil-acl completato (subagent-driven-development)
+
+Crate `yggdrasil-acl` (RBAC esplicito, modulo+livello 4-tier) implementato per intero:
+brainstorm → spec (`docs/superpowers/specs/2026-09-23-yggdrasil-acl-design.md`) → piano
+11 task (`docs/superpowers/plans/2026-09-23-yggdrasil-acl.md`) → esecuzione via
+subagent-driven-development in worktree `feat/phase-0-yggdrasil-acl`. Tutti gli 11 task
+individualmente revisionati e approvati. Completate verifiche finali: 42 test passati
+(10 lib unit + 6 assignment + 8 breakglass + 4 extractor + 3 lock + 3 permission +
+6 role + 2 seed), 31 test di yggdrasil-db invariati, `cargo fmt --check` OK,
+`cargo clippy` -D warnings OK, `cargo build --workspace` OK, `cargo test --workspace` OK.
+`crates/yggdrasil-acl/src/lib.rs` aggiornato con doc comment. Aggiornati
+`docs/progress/STATE.md` e `docs/progress/JOURNAL.md` per riflettere completamento.
+Entrambi i crate di dominio Fase 0 (yggdrasil-db e yggdrasil-acl) ora completi e pronti
+per integrazione in yggdrasil-server.

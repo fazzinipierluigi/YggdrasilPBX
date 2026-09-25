@@ -32,10 +32,20 @@ CI scaffold, git con branch master/develop).
   (trovato dalla review finale whole-branch, corretto prima del merge). Pronto per riuso
   da parte di altri crate (yggdrasil-acl, yggdrasil-pbx, ecc.).
 
+- **yggdrasil-acl**: RBAC esplicito (modulo+livello 4-tier: Nessuno < Elenco < Lettura < Scrittura).
+  Crate di dominio indipendente (11 plan tasks completati con subagent-driven-development).
+  Fornisce: `Module`, `Level`, `Role`, permission inventory engine (`import_permissions`),
+  extractor Axum per autorizzazione decentralizzata, `BreakglassGrant` per override
+  config-level, `resolve_effective_roles` per composizione ruoli multi-tenant.
+  Testato: 42 test passati (10 unit + 6 assignment + 8 breakglass + 4 extractor +
+  3 lock + 3 permission + 6 role + 2 seed). Dipende da yggdrasil-db per tenant isolation
+  e registry. Pronto per integrazione in yggdrasil-server.
+
 ## PROSSIMA AZIONE CONCRETA
-Iniziare yggdrasil-acl (RBAC minimo funzionante): backend Axum con estrattore RBAC,
-dipende da yggdrasil-db per tenant isolation e registry. In parallelo: `asterisk-supervisor`
-capace di scaricare/verificare/avviare Asterisk via ARI. Disciplina Superpowers
-obbligatoria (§11): brainstorm, piano scritto, esecuzione via sub-agent e TDD.
-Uscita di Fase 0 (§15): `systemctl start yggdrasil` su macchina pulita produce un sistema
-in grado di effettuare una chiamata; accesso senza permesso → 403.
+Entrambi i crate di dominio Fase 0 (yggdrasil-db e yggdrasil-acl) completati.
+Continuare con: (1) `yggdrasil-asterisk-supervisor` (indipendente da yggdrasil-acl/yggdrasil-db,
+capace di scaricare/verificare/avviare Asterisk via ARI), oppure (2) il wiring reale
+in `yggdrasil-server` una volta che entrambi i crate di dominio esistono pienamente.
+Disciplina Superpowers obbligatoria (§11): brainstorm, piano scritto, esecuzione via
+sub-agent e TDD. Uscita di Fase 0 (§15): `systemctl start yggdrasil` su macchina pulita
+produce un sistema in grado di effettuare una chiamata; accesso senza permesso → 403.
