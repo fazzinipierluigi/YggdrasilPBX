@@ -1,5 +1,20 @@
-//! RBAC esplicito per Yggdrasil PBX — vedi
-//! `docs/superpowers/specs/2026-09-23-yggdrasil-acl-design.md`.
+//! RBAC esplicito per Yggdrasil PBX.
+//!
+//! Modello modulo+livello (§4.4 kickoff, stile Kalliope): 4 livelli
+//! (`Nessuno < Elenco < Lettura < Scrittura`) per [`Module`]. Un utente può
+//! avere più [`Role`] contemporaneamente: il livello effettivo per un modulo
+//! è il massimo tra quelli concessi ([`effective_level`]). La priorità di
+//! ruolo (0-99) serve solo per i config-lock ([`can_override`]), non per
+//! questa risoluzione ordinaria.
+//!
+//! Ogni route/handler protetto dichiara esplicitamente `(Module, Level)`
+//! richiesti — mai derivati da un nome — raccolti in un inventario
+//! compile-time e sincronizzabili su MongoDB con [`import_permissions`].
+//! Vedi `docs/superpowers/specs/2026-09-23-yggdrasil-acl-design.md` per il
+//! design completo, inclusa la motivazione del divieto di inferenza dal
+//! nome (§4.4 kickoff).
+//!
+//! [`platform-breakglass`]: crate::activate_breakglass
 
 mod assignment;
 mod breakglass;
