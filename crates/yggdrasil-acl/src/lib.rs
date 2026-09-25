@@ -13,8 +13,6 @@
 //! Vedi `docs/superpowers/specs/2026-09-23-yggdrasil-acl-design.md` per il
 //! design completo, inclusa la motivazione del divieto di inferenza dal
 //! nome (§4.4 kickoff).
-//!
-//! [`platform-breakglass`]: crate::activate_breakglass
 
 mod assignment;
 mod breakglass;

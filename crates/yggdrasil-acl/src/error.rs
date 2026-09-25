@@ -20,6 +20,11 @@ pub enum AclError {
 
     #[error("attivazione --global non autorizzata dalla configurazione")]
     BreakglassNotAuthorized,
+
+    #[error(
+        "durata breakglass non valida: expires_at deve essere futuro e non oltre {max_hours} ore"
+    )]
+    BreakglassInvalidDuration { max_hours: u64 },
 }
 
 #[cfg(test)]
@@ -45,6 +50,15 @@ mod tests {
     fn role_not_found_message_includes_slug() {
         let err = AclError::RoleNotFound("editor".to_string());
         assert_eq!(err.to_string(), "ruolo 'editor' non trovato");
+    }
+
+    #[test]
+    fn breakglass_invalid_duration_message_includes_max_hours() {
+        let err = AclError::BreakglassInvalidDuration { max_hours: 24 };
+        assert_eq!(
+            err.to_string(),
+            "durata breakglass non valida: expires_at deve essere futuro e non oltre 24 ore"
+        );
     }
 
     #[test]

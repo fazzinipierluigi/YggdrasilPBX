@@ -21,8 +21,9 @@ impl Role {
     pub fn level_for(&self, module: Module) -> Level {
         self.grants
             .iter()
-            .find(|g| g.module == module)
+            .filter(|g| g.module == module)
             .map(|g| g.level)
+            .max()
             .unwrap_or(Level::Nessuno)
     }
 }

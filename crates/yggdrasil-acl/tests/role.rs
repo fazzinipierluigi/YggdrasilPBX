@@ -26,6 +26,29 @@ fn level_for_returns_granted_level() {
 }
 
 #[test]
+fn level_for_returns_max_when_module_granted_twice() {
+    let ascending = role(
+        "dup-ascending",
+        10,
+        vec![
+            (Module::Extensions, Level::Lettura),
+            (Module::Extensions, Level::Scrittura),
+        ],
+    );
+    assert_eq!(ascending.level_for(Module::Extensions), Level::Scrittura);
+
+    let descending = role(
+        "dup-descending",
+        10,
+        vec![
+            (Module::Extensions, Level::Scrittura),
+            (Module::Extensions, Level::Lettura),
+        ],
+    );
+    assert_eq!(descending.level_for(Module::Extensions), Level::Scrittura);
+}
+
+#[test]
 fn effective_level_with_no_roles_is_nessuno() {
     assert_eq!(effective_level(&[], Module::Extensions), Level::Nessuno);
 }
