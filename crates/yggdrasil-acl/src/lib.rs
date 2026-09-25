@@ -1,6 +1,7 @@
 //! RBAC esplicito per Yggdrasil PBX — vedi
 //! `docs/superpowers/specs/2026-09-23-yggdrasil-acl-design.md`.
 
+mod assignment;
 mod breakglass;
 mod error;
 mod extractor;
@@ -10,6 +11,7 @@ mod permission;
 mod role;
 mod seed;
 
+pub use assignment::{assign_roles, get_assignment, resolve_effective_roles};
 pub use breakglass::{
     BreakglassGrant, BreakglassScope, activate_breakglass, authorize_activation, is_elevated,
 };
