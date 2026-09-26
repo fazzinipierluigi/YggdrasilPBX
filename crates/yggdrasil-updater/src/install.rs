@@ -23,7 +23,10 @@ pub fn current_version(root: &Path, component: &str) -> Result<Option<PathBuf>, 
             let resolved = if target.is_absolute() {
                 target
             } else {
-                symlink_path.parent().unwrap().join(target)
+                match symlink_path.parent() {
+                    Some(parent) => parent.join(&target),
+                    None => target,
+                }
             };
             Ok(Some(resolved))
         }

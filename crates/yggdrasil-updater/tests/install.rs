@@ -23,3 +23,17 @@ fn current_version_resolves_the_symlink_target() {
 
     assert_eq!(result, Some(target));
 }
+
+#[test]
+fn current_version_resolves_a_relative_symlink_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let component_dir = tmp.path().join("versions").join("asterisk");
+    std::fs::create_dir_all(&component_dir).unwrap();
+    std::fs::create_dir_all(component_dir.join("22.0.1")).unwrap();
+    // symlink stored as a RELATIVE path, as some tools/installers do
+    symlink("22.0.1", component_dir.join("current")).unwrap();
+
+    let result = current_version(tmp.path(), "asterisk").unwrap();
+
+    assert_eq!(result, Some(component_dir.join("22.0.1")));
+}
