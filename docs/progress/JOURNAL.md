@@ -198,29 +198,37 @@ Prossima fase: wiring reale in `yggdrasil-server`. Tutti i pezzi di dominio Fase
 
 Layer di avvio HTTP/TLS del binario `yggdrasil` completato: brainstorm → spec
 (`docs/superpowers/specs/2026-09-26-yggdrasil-server-http-tls-design.md`) → piano 7 task
-(`docs/superpowers/plans/2026-09-26-yggdrasil-server-http-tls.md`) → esecuzione diretta.
+(`docs/superpowers/plans/2026-09-26-yggdrasil-server-http-tls.md`) → esecuzione via
+subagent-driven-development in worktree `feat/phase-0-yggdrasil-server-http-tls`, con un
+giro di fix (fix round) sul Task 3.
 
 **Implementazione (Task 1-6, completati in sessioni precedenti):**
-- Task 1: `config.rs` — parsing TOML di `Config`/`Mode` (direct_http/direct_tls/behind_proxy),
-  validazione porta (non-zero, unique per modalità), reject di `tenant_routing = "domain"`,
-  8 test.
-- Task 2: `tls.rs` — carica e valida cert/key PEM con error handling dettagliato (missing files,
-  corrupted files), 3 test.
-- Task 3: `redirect.rs` — router Axum che genera redirect HTTP→HTTPS 301 (status, Location
+- Task 1: workspace centralization di dipendenze + scaffold crate `yggdrasil-server` (bin).
+- Task 2: `config.rs` — parsing TOML di `Config`/`Mode` (direct_http/direct_tls/behind_proxy),
+  validazione vincolo `http_port ≠ https_port` in modalità `direct_tls`, reject di
+  `tenant_routing = "domain"`, 8 test.
+- Task 3: `tls.rs` — carica e valida cert/key PEM con error handling dettagliato (missing files,
+  corrupted files), installa il `CryptoProvider` di rustls (backend `aws_lc_rs`, coerente con
+  feature `tls-rustls` di axum-server) al di fuori dei test — fix critical trovato dalla review
+  finale (il codice di produzione altrimenti avrebbe fatto panic alla prima chiamata reale in
+  modalità `direct_tls`), 3 test.
+- Task 4: `redirect.rs` — router Axum che genera redirect HTTP→HTTPS 301 (status, Location
   header con host/path/query preservati), 1 test.
-- Task 4: `proxy.rs` — estrae client address da X-Forwarded-For (con fallback peer address) e
+- Task 5: `proxy.rs` — estrae client address da X-Forwarded-For (con fallback peer address) e
   schema da X-Forwarded-Proto (con fallback http), middleware trust Axum, 2 test.
-- Task 5: `serve.rs` — binder TCP per le tre modalità (direct_http listener singolo,
+- Task 6: `serve.rs` — binder TCP per le tre modalità (direct_http listener singolo,
   direct_tls listener con redirect router su porta http, behind_proxy listener singolo),
-  shutdown graceful via `tokio::select!` e cancellation token, binding error con port-conflict
+  shutdown graceful via `tokio_util::sync::CancellationToken` condiviso e `tokio::try_join!`
+  sulle due future dei listener in modalità `direct_tls`, binding error con port-conflict
   detection, 4 test.
 
-**Implementazione (Task 7, questo giro):**
+**Implementazione (Task 7):**
 - `main.rs`: CLI parsing (`--config` flag con default `/etc/yggdrasil/config.toml`), carica
   config con error reporting via `eprintln!` + `std::process::exit(1)` (nessun unwrap/panic/
   expect per il vero entrypoint di produzione), costruisce placeholder router (solo `/healthz`),
   orchestrando graceful shutdown via `tokio::signal::ctrl_c()`. 18 test totali nel crate.
-- `lib.rs` doc comment: documenta il layer, le tre modalità di serving, gli export pubblici.
+- `lib.rs` doc comment: documenta il layer, le tre modalità di serving, gli export pubblici
+  (ServerConfigError, ClientAddr, ClientScheme, e re-export di tipos da moduli privati).
 
 **Verifiche finali (Task 7):**
 - `cargo build --workspace`: OK.
@@ -239,14 +247,51 @@ Layer di avvio HTTP/TLS del binario `yggdrasil` completato: brainstorm → spec
 - Nessuna rotta applicativa reale (oltre `/healthz`) — routing per-tenant e integrazione con
   yggdrasil-acl/yggdrasil-db/yggdrasil-asterisk-supervisor arrivano in pezzi di lavoro
   successivi.
-- Nessun timeout/cap byte mancanti sul trust di X-Forwarded-* headers — un header malformato
-  non fa panic ma potrebbe permettere spoofing se la proxy di fronte non valida.
+- Il trust di X-Forwarded-For e X-Forwarded-Proto non ha timeout o cap di byte — se un proxy a
+  monte non sanifica questi header, un client remoto potrebbe falsificare il proprio indirizzo IP
+  o schema apparenti.
 
 **Backlog e note per chi continuerà:**
 - La placeholder router accetta un generico `axum::Router` dal caller di `run()` — non c'è
   wiring ancora tra questo e i crate di dominio (db, acl, asterisk-supervisor).
 - Il contratto di `trust_forwarded_headers` (middleware) assume che il peer address reale è
   sempre disponibile come fallback — va documentato per chi integrerà il resto.
+
+**Backlog dalla review finale (12 voci, priorità non ordinata):**
+- Manca il log di avviso quando `mode = "behind_proxy"` ha comunque `cert_path`/`key_path`
+  settati (richiesto dalla spec, non implementato — nessun layer di logging esiste ancora nel
+  workspace).
+- Se `tokio::signal::ctrl_c()` fallisce in `main.rs`, lo shutdown scatta subito e silenziosamente
+  (exit 0) — un operatore vedrebbe il servizio "avviato" e già morto.
+- Nessun cap di durata sul drain delle connessioni nel percorso HTTP in chiaro
+  (`direct_http`/`behind_proxy`, e la porta di redirect in `direct_tls`) — un secondo Ctrl+C non
+  ha effetto, una connessione keep-alive può bloccare lo shutdown indefinitamente.
+- `into_make_service_with_connect_info::<SocketAddr>()` è usato nel listener plain ma non in
+  quello HTTPS di `direct_tls` — un futuro handler che dipenda da `ConnectInfo` fallirebbe a
+  runtime solo in quella modalità.
+- Un redirect con header `Host` assente produce una `Location` malformata (`https:///path`) — da
+  decidere se fare fallback su `config.domain` o rispondere 400.
+- Il parsing TOML ignora silenziosamente chiavi sconosciute (limite di `#[serde(flatten)]`) e
+  accetta `http_port = 0`; inoltre non esiste ancora nessun log all'avvio che stampi gli indirizzi
+  effettivamente bindati — un typo di configurazione sarebbe difficile da diagnosticare.
+- Il vincolo incrociato "http_port diverso da https_port" vive solo dentro `load_config`, non nel
+  tipo `Config` stesso — costruire `Config` a mano (i test lo fanno) può bypassarlo; il percorso di
+  produzione reale (main.rs) passa sempre da `load_config`, quindi resta protetto.
+- Il campo `Config.domain` è parsato ma non ancora letto da nessuna parte (dichiarato
+  "informativo/logging" dalla spec, in attesa che il workspace abbia un layer di logging).
+- Tredici crate di dominio (yggdrasil-acl, yggdrasil-db, ecc.) sono già dipendenze di
+  `yggdrasil-server` ma non ancora usati — previsto dal piano per il prossimo wiring, oggi solo
+  peso di build.
+- `load_tls_config` installa il CryptoProvider rustls come effetto collaterale non ovvio dal nome
+  della funzione; inoltre sia il backend `aws_lc_rs` sia `ring` risultano compilati nel binario
+  finale (`ring` arriva da mongodb/reqwest preesistenti nel workspace) — funzionalmente equivalente
+  ma non deterministico su chi si installa per primo.
+- L'elenco "Fornisce:" in STATE.md per yggdrasil-server è incompleto (mancano ServerConfigError,
+  ClientAddr, ClientScheme rispetto a quanto lib.rs esporta davvero) — se noti questo file, aggiorna
+  anche STATE.md per completarlo.
+- `load_tls_config` ritorna un tipo (`axum_server::tls_rustls::RustlsConfig`) che il crate non
+  ri-esporta, e la variante `ServerConfigError::Bind` è concettualmente un errore di runtime più
+  che di configurazione — nomi/API da rivedere se il tipo viene mai usato da un consumer esterno.
 
 Prossima fase: tenant extraction da path/domain query Mongo, RBAC integration via ACL
 extractor, orchestrazione Asterisk all'avvio/arresto. Tutti i crate di dominio Fase 0 sono

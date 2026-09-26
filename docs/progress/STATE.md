@@ -80,8 +80,9 @@ CI scaffold, git con branch master/develop).
   integrazione con ACL/db/asterisk-supervisor (tutti deferred pezzi di lavoro successivi).
   `main.rs` wiring: parsing `--config`, uso di `tokio::signal::ctrl_c()` per graceful shutdown,
   error handling con `eprintln!`/`std::process::exit(1)`. Fornisce: `Config`, `Mode`,
-  `load_config`, `load_tls_config`, `run`, `redirect_router`, `trust_forwarded_headers`.
-  Testato: 18 test passati (8 config + 3 tls + 1 redirect + 2 proxy + 4 serve).
+  `ServerConfigError`, `ClientAddr`, `ClientScheme`, `load_config`, `load_tls_config`, `run`,
+  `redirect_router`, `trust_forwarded_headers`. Testato: 18 test passati (8 config + 3 tls +
+  1 redirect + 2 proxy + 4 serve).
   Workspace totale: 119 test (101 precedenti crate + 18 yggdrasil-server).
 
 ## PROSSIMA AZIONE CONCRETA
