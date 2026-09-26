@@ -72,14 +72,24 @@ CI scaffold, git con branch master/develop).
   condividono variabili d'ambiente e vanno eseguiti con
   `cargo test -p yggdrasil-asterisk-supervisor -- --test-threads=1`.
 
+- **yggdrasil-server** (layer di avvio HTTP/TLS): Layer di startup del binario `yggdrasil`:
+  carica `config.toml`, valida cert/key TLS quando richiesti, avvia listener TCP giusti per
+  la modalità configurata (`direct_http`, `direct_tls` con redirect HTTP→HTTPS, `behind_proxy`
+  con trust di X-Forwarded-* headers). Accetta un `axum::Router` opaco dal caller e lo serve
+  senza modifiche — nessuna rotta applicativa reale, nessuna estrazione tenant dal path, nessuna
+  integrazione con ACL/db/asterisk-supervisor (tutti deferred pezzi di lavoro successivi).
+  `main.rs` wiring: parsing `--config`, uso di `tokio::signal::ctrl_c()` per graceful shutdown,
+  error handling con `eprintln!`/`std::process::exit(1)`. Fornisce: `Config`, `Mode`,
+  `load_config`, `load_tls_config`, `run`, `redirect_router`, `trust_forwarded_headers`.
+  Testato: 18 test passati (8 config + 3 tls + 1 redirect + 2 proxy + 4 serve).
+  Workspace totale: 119 test (101 precedenti crate + 18 yggdrasil-server).
+
 ## PROSSIMA AZIONE CONCRETA
-Tutti e cinque i crate di dominio Fase 0 (yggdrasil-db, yggdrasil-acl, yggdrasil-updater,
-yggdrasil-ari, yggdrasil-asterisk-supervisor) completati e testati (101 test totali nel
-workspace). Prossima fase:
-il wiring reale in `yggdrasil-server` — integrare i crate di dominio Fase 0 nel server,
-esporre API HTTP di controllo, collegare RBAC (ACL extractor Axum) per autorizzazione,
-orchestrare il ciclo di vita di Asterisk all'avvio/arresto della app. Rivedere il backlog
-"yggdrasil-server" in JOURNAL.md. Disciplina Superpowers obbligatoria (§11): brainstorm,
-piano scritto, esecuzione via sub-agent e TDD. Uscita di Fase 0 (§15): `systemctl start yggdrasil`
-su macchina pulita produce un sistema in grado di effettuare una chiamata; accesso senza
-permesso → 403.
+Layer di startup HTTP/TLS completato. Prossima fase: tenant routing da path/domain, query Mongo
+per tenant resolution, e collegamento RBAC per autorizzazione — il vero wiring del server che
+integra i crate di dominio Fase 0 (yggdrasil-db, yggdrasil-acl, yggdrasil-updater, yggdrasil-ari,
+yggdrasil-asterisk-supervisor). Esplicita deferenza della spec: `tenant_routing = "domain"`
+rifiutato in CONFIG parse (non implementato per Fase 0), ACME per TLS (manual cert provisioning
+solo), nessuna rotta applicativa oltre `/healthz`. Disciplina Superpowers obbligatoria (§11).
+Uscita di Fase 0 (§15): `systemctl start yggdrasil` su macchina pulita produce un sistema in
+grado di effettuare una chiamata; accesso senza permesso → 403.

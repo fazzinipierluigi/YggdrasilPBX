@@ -193,3 +193,61 @@ in ordine di priorità):
 Prossima fase: wiring reale in `yggdrasil-server`. Tutti i pezzi di dominio Fase 0
 (yggdrasil-db, yggdrasil-acl, yggdrasil-updater, yggdrasil-ari, yggdrasil-asterisk-supervisor
 — cinque crate) ora pronti per integrazione.
+
+## 2026-09-26 — yggdrasil-server HTTP/TLS layer completato (7 plan tasks)
+
+Layer di avvio HTTP/TLS del binario `yggdrasil` completato: brainstorm → spec
+(`docs/superpowers/specs/2026-09-26-yggdrasil-server-http-tls-design.md`) → piano 7 task
+(`docs/superpowers/plans/2026-09-26-yggdrasil-server-http-tls.md`) → esecuzione diretta.
+
+**Implementazione (Task 1-6, completati in sessioni precedenti):**
+- Task 1: `config.rs` — parsing TOML di `Config`/`Mode` (direct_http/direct_tls/behind_proxy),
+  validazione porta (non-zero, unique per modalità), reject di `tenant_routing = "domain"`,
+  8 test.
+- Task 2: `tls.rs` — carica e valida cert/key PEM con error handling dettagliato (missing files,
+  corrupted files), 3 test.
+- Task 3: `redirect.rs` — router Axum che genera redirect HTTP→HTTPS 301 (status, Location
+  header con host/path/query preservati), 1 test.
+- Task 4: `proxy.rs` — estrae client address da X-Forwarded-For (con fallback peer address) e
+  schema da X-Forwarded-Proto (con fallback http), middleware trust Axum, 2 test.
+- Task 5: `serve.rs` — binder TCP per le tre modalità (direct_http listener singolo,
+  direct_tls listener con redirect router su porta http, behind_proxy listener singolo),
+  shutdown graceful via `tokio::select!` e cancellation token, binding error con port-conflict
+  detection, 4 test.
+
+**Implementazione (Task 7, questo giro):**
+- `main.rs`: CLI parsing (`--config` flag con default `/etc/yggdrasil/config.toml`), carica
+  config con error reporting via `eprintln!` + `std::process::exit(1)` (nessun unwrap/panic/
+  expect per il vero entrypoint di produzione), costruisce placeholder router (solo `/healthz`),
+  orchestrando graceful shutdown via `tokio::signal::ctrl_c()`. 18 test totali nel crate.
+- `lib.rs` doc comment: documenta il layer, le tre modalità di serving, gli export pubblici.
+
+**Verifiche finali (Task 7):**
+- `cargo build --workspace`: OK.
+- `cargo test -p yggdrasil-server -- --test-threads=1`: 18 test passati (8 config + 3 tls +
+  1 redirect + 2 proxy + 4 serve).
+- `cargo fmt --check`: OK.
+- `cargo clippy --workspace --all-targets -- -D warnings`: OK.
+- `cargo test --workspace -- --test-threads=1`: 119 test totali (47 yggdrasil-acl + 31
+  yggdrasil-db + 12 yggdrasil-asterisk-supervisor + 6 yggdrasil-updater + 5 yggdrasil-ari +
+  18 yggdrasil-server = 119).
+
+**Rischi e limiti espliciti (deferred per design):**
+- `tenant_routing = "domain"` rifiutato al parse time ma mai implementato (sezione "Fuori scope"
+  della spec: tenant extraction da domain/path arriva dopo).
+- ACME per TLS non implementato — solo cert/key forniti manualmente supportati.
+- Nessuna rotta applicativa reale (oltre `/healthz`) — routing per-tenant e integrazione con
+  yggdrasil-acl/yggdrasil-db/yggdrasil-asterisk-supervisor arrivano in pezzi di lavoro
+  successivi.
+- Nessun timeout/cap byte mancanti sul trust di X-Forwarded-* headers — un header malformato
+  non fa panic ma potrebbe permettere spoofing se la proxy di fronte non valida.
+
+**Backlog e note per chi continuerà:**
+- La placeholder router accetta un generico `axum::Router` dal caller di `run()` — non c'è
+  wiring ancora tra questo e i crate di dominio (db, acl, asterisk-supervisor).
+- Il contratto di `trust_forwarded_headers` (middleware) assume che il peer address reale è
+  sempre disponibile come fallback — va documentato per chi integrerà il resto.
+
+Prossima fase: tenant extraction da path/domain query Mongo, RBAC integration via ACL
+extractor, orchestrazione Asterisk all'avvio/arresto. Tutti i crate di dominio Fase 0 sono
+pronti per integrazione.
