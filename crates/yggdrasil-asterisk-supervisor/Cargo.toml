@@ -4,3 +4,16 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+yggdrasil-updater = { path = "../yggdrasil-updater" }
+yggdrasil-ari = { path = "../yggdrasil-ari" }
+zipsign-api = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["process", "time", "signal", "rt-multi-thread", "macros", "fs", "io-util"] }
+axum = { workspace = true }
+base64 = "0.22"
+serde_json = "1"
+
+[dev-dependencies]
+reqwest = { workspace = true, features = ["json"] }
