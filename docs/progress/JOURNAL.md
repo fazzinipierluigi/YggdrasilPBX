@@ -125,3 +125,37 @@ nessun consumer reale esiste ancora per `yggdrasil-acl`):
 - Nessun middleware che popola `Extension<EffectiveRoles>` per una request reale — va
   documentato esplicitamente il contratto per chi lo implementerà (probabilmente
   yggdrasil-heimdall o yggdrasil-server stesso).
+
+## 2026-09-26 — Asterisk lifecycle completato (12 plan tasks)
+
+Ciclo di vita Asterisk completato: brainstorm → spec (`docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`)
+→ piano 12 task (`docs/superpowers/plans/2026-09-26-asterisk-lifecycle.md`) → esecuzione
+diretta. Tre crate implementati e testati:
+
+- **yggdrasil-updater** (Task 1-4): primitiva riusabile di download, verifica firma
+  ed25519 via `zipsign-api`, installazione versionata con symlink `current` e rename atomico.
+  Fornisce: `install_from_url`, `current_version`, `InstalledVersion`, `VersionedInstall`.
+  Testato: 6 test (download, firma, installazione, idempotenza, symlink).
+
+- **yggdrasil-ari** (Task 5-8): client REST minimo verso Asterisk ARI, limitato a
+  `GET /ari/asterisk/info` per health check. Full ARI client (WebSocket, eventi, channels,
+  bridges) rimandato a Fase 5. Fornisce: `AriClient`, `AsteriskInfo`, `BuildInfo`.
+  Testato: 5 test (error handling unit + 3 client integration con credentials/body/ping).
+
+- **yggdrasil-asterisk-supervisor** (Task 9-11): orchestrazione ciclo di vita Asterisk:
+  installazione via `yggdrasil-updater`, configurazione minima e fissa, avvio processo,
+  supervisione con health check periodico via `yggdrasil-ari` e restart con backoff
+  esponenziale. SIGTERM per arresto immediato; stop "gracefully" con drenaggio rimandato
+  a ADR-0004. Fornisce: `ensure_installed`, `generate_minimal_config`, `run`,
+  `SupervisorConfig`, `BackoffConfig`, `next_delay`. Testato: 10 test (2 config + 4
+  asterisk_config + 2 install + 2 lifecycle). Vincolo operativo: `tests/lifecycle.rs`
+  condivide variabili d'ambiente e va eseguito con `--test-threads=1`.
+
+Completate verifiche finali (Task 12): tutti i test passati (99 test totali nel workspace:
+47 yggdrasil-acl + 31 yggdrasil-db + 10 yggdrasil-asterisk-supervisor + 6 yggdrasil-updater
++ 5 yggdrasil-ari), `cargo fmt --check` OK, `cargo clippy -D warnings` OK su tutti i tre
+crate, `cargo build --workspace` OK. Nessuna verifica contro un Asterisk reale (bloccata
+su `asterisk-build/`/ADR-0001).
+
+Prossima fase: wiring reale in `yggdrasil-server`. Tutti i pezzi di dominio Fase 0
+(yggdrasil-db, yggdrasil-acl, updater/ari/asterisk-supervisor) ora pronti per integrazione.

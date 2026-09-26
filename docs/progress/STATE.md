@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-09-25
+Aggiornato: 2026-09-26
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -45,12 +45,39 @@ CI scaffold, git con branch master/develop).
   permessi, lettura audit log, macro `declare_permission!`, ecc.) in JOURNAL.md, da
   affrontare quando `yggdrasil-server` diventerà il primo consumer reale.
 
+- **yggdrasil-updater**: Primitiva riusabile di download, verifica firma (ed25519 via
+  `zipsign-api`) e installazione versionata (directory `versions/<component>/<version>/` +
+  symlink `current`, rename atomico). Pensata per riuso dal provisioning iniziale di
+  Asterisk e dal futuro self-update di `yggdrasil` stesso (ADR-0004). Fornisce:
+  `install_from_url`, `current_version`, `InstalledVersion`, `VersionedInstall`,
+  `UpdaterError`. Testato: 6 test passati (download, verifica firma ed25519, installazione,
+  idempotenza, symlink resolution).
+
+- **yggdrasil-ari**: Client REST minimo verso Asterisk ARI, limitato a `GET /ari/asterisk/info`
+  per l'health check di `yggdrasil-asterisk-supervisor`. Un client ARI completo
+  (WebSocket, eventi, channels, bridges) è fuori scope qui — arriverà come progetto a sé
+  per Fase 5 (instradamento dinamico e attuatori). Fornisce: `AriClient`, `AsteriskInfo`,
+  `BuildInfo`, `AriError`. Testato: 5 test passati (2 unit error tests + 3 client
+  integration tests: invalid credentials, malformed body, valid ping).
+
+- **yggdrasil-asterisk-supervisor**: Orchestrazione del ciclo di vita di Asterisk come
+  sottoprocesso: assicura l'installazione (via `yggdrasil-updater`), genera una configurazione
+  Asterisk minima e fissa, avvia il processo e lo supervisiona con health check periodico
+  via `yggdrasil-ari` e restart con backoff esponenziale. L'arresto usa `SIGTERM`
+  (stop immediato); lo stop "gracefully" con drenaggio chiamate arriverà col self-update
+  reale del binario Asterisk (ADR-0004). Fornisce: `ensure_installed`, `generate_minimal_config`,
+  `run`, `SupervisorConfig`, `BackoffConfig`, `next_delay`, `SupervisorError`. Testato:
+  10 test passati (2 config + 4 asterisk_config + 2 install + 2 lifecycle). Nota operativa:
+  i test in `tests/lifecycle.rs` condividono variabili d'ambiente e vanno eseguiti con
+  `cargo test -p yggdrasil-asterisk-supervisor -- --test-threads=1`.
+
 ## PROSSIMA AZIONE CONCRETA
-Entrambi i crate di dominio Fase 0 (yggdrasil-db e yggdrasil-acl) completati e mergiati.
-Continuare con: (1) `yggdrasil-asterisk-supervisor` (indipendente da yggdrasil-acl/yggdrasil-db,
-capace di scaricare/verificare/avviare Asterisk via ARI), oppure (2) il wiring reale
-in `yggdrasil-server` una volta che entrambi i crate di dominio esistono pienamente —
-in tal caso rivedere prima il backlog "yggdrasil-server" in JOURNAL.md (2026-09-25).
-Disciplina Superpowers obbligatoria (§11): brainstorm, piano scritto, esecuzione via
-sub-agent e TDD. Uscita di Fase 0 (§15): `systemctl start yggdrasil` su macchina pulita
-produce un sistema in grado di effettuare una chiamata; accesso senza permesso → 403.
+Tutti e quattro i crate di dominio Fase 0 (yggdrasil-db, yggdrasil-acl, yggdrasil-updater,
+yggdrasil-ari, yggdrasil-asterisk-supervisor) completati e testati. Prossima fase:
+il wiring reale in `yggdrasil-server` — integrare i crate di dominio Fase 0 nel server,
+esporre API HTTP di controllo, collegare RBAC (ACL extractor Axum) per autorizzazione,
+orchestrare il ciclo di vita di Asterisk all'avvio/arresto della app. Rivedere il backlog
+"yggdrasil-server" in JOURNAL.md. Disciplina Superpowers obbligatoria (§11): brainstorm,
+piano scritto, esecuzione via sub-agent e TDD. Uscita di Fase 0 (§15): `systemctl start yggdrasil`
+su macchina pulita produce un sistema in grado di effettuare una chiamata; accesso senza
+permesso → 403.
