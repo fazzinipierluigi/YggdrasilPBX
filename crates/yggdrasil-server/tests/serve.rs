@@ -1,0 +1,183 @@
+use axum::{Router, routing::get};
+use rcgen::{CertifiedKey, generate_simple_self_signed};
+use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::Duration;
+use yggdrasil_server::{Config, Mode, run};
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn test_app() -> Router {
+    Router::new().route("/ping", get(|| async { "pong" }))
+}
+
+fn write_self_signed_cert_and_key() -> (tempfile::TempPath, tempfile::TempPath) {
+    let CertifiedKey { cert, signing_key } =
+        generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let mut cert_file = tempfile::NamedTempFile::new().unwrap();
+    cert_file.write_all(cert.pem().as_bytes()).unwrap();
+    let mut key_file = tempfile::NamedTempFile::new().unwrap();
+    key_file
+        .write_all(signing_key.serialize_pem().as_bytes())
+        .unwrap();
+    (cert_file.into_temp_path(), key_file.into_temp_path())
+}
+
+#[tokio::test]
+async fn direct_http_serves_the_app_router() {
+    let port = free_port();
+    let config = Config {
+        mode: Mode::DirectHttp,
+        bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        http_port: port,
+        domain: None,
+    };
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+
+    let handle = tokio::spawn(run(config, test_app(), async move {
+        let _ = shutdown_rx.await;
+    }));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let response = reqwest::get(format!("http://127.0.0.1:{port}/ping"))
+        .await
+        .unwrap();
+    assert_eq!(response.text().await.unwrap(), "pong");
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("run() did not shut down in time")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn direct_tls_serves_https_and_redirects_http() {
+    let http_port = free_port();
+    let https_port = free_port();
+    let (cert_path, key_path) = write_self_signed_cert_and_key();
+    let config = Config {
+        mode: Mode::DirectTls {
+            https_port,
+            cert_path: cert_path.to_path_buf(),
+            key_path: key_path.to_path_buf(),
+        },
+        bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        http_port,
+        domain: None,
+    };
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+
+    let handle = tokio::spawn(run(config, test_app(), async move {
+        let _ = shutdown_rx.await;
+    }));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let https_client = reqwest::Client::builder()
+        .tls_danger_accept_invalid_certs(true)
+        .build()
+        .unwrap();
+    let https_response = https_client
+        .get(format!("https://127.0.0.1:{https_port}/ping"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(https_response.text().await.unwrap(), "pong");
+
+    let http_client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let http_response = http_client
+        .get(format!("http://127.0.0.1:{http_port}/anything"))
+        .header("Host", "localhost")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        http_response.status(),
+        reqwest::StatusCode::MOVED_PERMANENTLY
+    );
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("run() did not shut down in time")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn direct_tls_fails_cleanly_when_https_port_is_already_taken() {
+    let http_port = free_port();
+    let https_port = free_port();
+    // Occupy the https port before calling run(), forcing a bind failure on
+    // that listener while the http listener would otherwise succeed.
+    let _blocker = std::net::TcpListener::bind(("127.0.0.1", https_port)).unwrap();
+    let (cert_path, key_path) = write_self_signed_cert_and_key();
+    let config = Config {
+        mode: Mode::DirectTls {
+            https_port,
+            cert_path: cert_path.to_path_buf(),
+            key_path: key_path.to_path_buf(),
+        },
+        bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        http_port,
+        domain: None,
+    };
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        run(config, test_app(), async move {
+            let _ = shutdown_rx.await;
+        }),
+    )
+    .await
+    .expect("run() should fail promptly, not hang");
+
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn behind_proxy_serves_the_app_router_without_redirect() {
+    let port = free_port();
+    let config = Config {
+        mode: Mode::BehindProxy,
+        bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        http_port: port,
+        domain: None,
+    };
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+
+    let handle = tokio::spawn(run(config, test_app(), async move {
+        let _ = shutdown_rx.await;
+    }));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let response = client
+        .get(format!("http://127.0.0.1:{port}/ping"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "pong");
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("run() did not shut down in time")
+        .unwrap()
+        .unwrap();
+}
