@@ -19,10 +19,12 @@
 //!
 //! Non contiene ancora nessuna rotta applicativa reale di dominio oltre al
 //! placeholder `/healthz`, nessuna integrazione con `yggdrasil-acl`
-//! (autorizzazione/RBAC non collegate) o `yggdrasil-asterisk-supervisor`
-//! (lifecycle non agganciate). `run()` accetta un `axum::Router` dal
-//! chiamante e lo tratta come contenuto opaco — tutti questi pezzi di
-//! lavoro arrivano dopo (vedi la sezione "Fuori scope" della spec).
+//! (autorizzazione/RBAC non collegate). Integra `yggdrasil-asterisk-supervisor`
+//! per l'orchestrazione del lifecycle Asterisk tramite `run_with_asterisk` nel
+//! modulo `lifecycle`: avvia e supervisiona il processo Asterisk insieme al server
+//! HTTP/TLS. `run()` accetta un `axum::Router` dal chiamante e lo tratta come
+//! contenuto opaco — altri pezzi di lavoro applicativi arrivano dopo (vedi la
+//! sezione "Fuori scope" della spec).
 
 mod config;
 mod lifecycle;

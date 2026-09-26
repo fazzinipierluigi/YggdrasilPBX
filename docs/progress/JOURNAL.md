@@ -145,11 +145,12 @@ diretta. Tre crate implementati e testati:
 - **yggdrasil-asterisk-supervisor** (Task 7-12): orchestrazione ciclo di vita Asterisk:
   installazione via `yggdrasil-updater`, configurazione minima e fissa, avvio processo,
   supervisione con health check periodico via `yggdrasil-ari` e restart con backoff
-  esponenziale. SIGTERM per arresto immediato; stop "gracefully" con drenaggio rimandato
-  a ADR-0004. Fornisce: `ensure_installed`, `generate_minimal_config`, `run`,
-  `SupervisorConfig`, `BackoffConfig`, `next_delay`. Testato: 10 test (2 config + 4
-  asterisk_config + 2 install + 2 lifecycle). Vincolo operativo: `tests/lifecycle.rs`
-  condivide variabili d'ambiente e va eseguito con `--test-threads=1`.
+  esponenziale. Arresto immediato via SIGKILL (nessun drenaggio delle chiamate attive);
+  stop "gracefully" con drenaggio rimandato a ADR-0004. Fornisce: `ensure_installed`,
+  `generate_minimal_config`, `run`, `SupervisorConfig`, `BackoffConfig`, `next_delay`.
+  Testato: 10 test (2 config + 4 asterisk_config + 2 install + 2 lifecycle). Vincolo
+  operativo: `tests/lifecycle.rs` condivide variabili d'ambiente e va eseguito con
+  `--test-threads=1`.
 
 Completate verifiche finali (Task 12): tutti i test passati (99 test totali nel workspace:
 47 yggdrasil-acl + 31 yggdrasil-db + 10 yggdrasil-asterisk-supervisor + 6 yggdrasil-updater
@@ -426,3 +427,47 @@ a mano.
 Prossima fase: l'unico pezzo esplicitamente deferred rimasto è autenticazione utente +
 wiring RBAC (collegare `yggdrasil-acl` come extractor Axum reale sopra `TenantContext`,
 backlog dettagliato nella voce yggdrasil-acl del 2026-09-25 sopra).
+
+### Backlog dalla review finale (9 voci)
+
+**Priorità alta:**
+- Il `tokio::time::sleep` del backoff dopo un riavvio di Asterisk (in `supervisor.rs`,
+  codice preesistente da un piano precedente) non è cancellabile da un segnale di shutdown
+  — misurato empiricamente durante la review: può ritardare lo shutdown pulito fino al valore
+  pieno del backoff corrente, e può far avviare processi Asterisk aggiuntivi DOPO che lo
+  shutdown è già stato richiesto. Ora che `max_delay` arriva da un documento Mongo configurabile
+  senza limite superiore, e che questo codice è per la prima volta su un percorso di produzione
+  reale (prima solo nei suoi test), il rischio è più concreto: la finestra si apre esattamente
+  durante un crash-loop, il momento peggiore. Fix indicato: racchiudere quel sleep in un
+  `select!` con il segnale di shutdown, e ricontrollare lo shutdown prima di ogni nuovo avvio
+  del processo.
+
+**Priorità media:**
+- Un array di chiavi pubbliche vuoto (`public_keys: []`) nel documento di configurazione
+  Asterisk viene accettato da `load_config` senza obiezioni — a valle la verifica di firma
+  fallisce comunque in sicurezza (nessun bypass, verificato), ma l'errore emerge solo al primo
+  download reale, e se la versione è già installata la verifica viene saltata del tutto, quindi
+  un documento con zero chiavi può restare latente a lungo. Da rifiutare esplicitamente all'avvio.
+- Un campo del documento di configurazione Asterisk diverso dalla chiave pubblica, se malformato
+  o assente (es. `public_keys` mancante dal documento), produce un errore di database generico
+  invece di un errore di configurazione dedicato — un operatore vedrebbe un messaggio che sembra
+  un problema di connettività Mongo invece di un problema nel contenuto del documento.
+- Il campo `ari_password` di `SupervisorConfig` (e della sua controparte grezza letta da Mongo)
+  è ora stampabile in chiaro con `{:?}` per via di un derive Debug aggiunto durante questo pezzo
+  — nessun leak reale oggi, ma un rischio se in futuro qualcosa la logga per errore.
+- Il binario fittizio usato per testare il fallimento/successo del lifecycle vive sotto `src/bin/`
+  del crate che produce il binario di servizio reale — verrebbe impacchettato insieme ad esso
+  in una build di release, e le sue due dipendenze (per la codifica base64 e JSON) sono di
+  conseguenza dipendenze normali del crate di produzione invece che solo di test.
+- Le versioni di quelle due dipendenze non sono allineate tra il fixture di questo crate e il
+  suo gemello nell'altro crate — da uniformare.
+- Il test che verifica uno shutdown pulito di entrambi i sottosistemi non controlla mai che
+  fossero davvero entrambi attivi prima dello shutdown (nessuna richiesta reale ai loro endpoint)
+  — passerebbe anche se uno dei due non fosse mai partito.
+
+**Priorità bassa:**
+- Un crash-loop del processo Asterisk in produzione non produce alcun log — un'installazione
+  potrebbe restare senza servizio telefonico a tempo indefinito senza alcun segnale visibile,
+  dato che l'endpoint di health-check placeholder non sa nulla dello stato di Asterisk.
+- Il modulo che legge la configurazione Asterisk da Mongo è l'unico nel suo crate senza
+  documentazione di modulo/funzione.

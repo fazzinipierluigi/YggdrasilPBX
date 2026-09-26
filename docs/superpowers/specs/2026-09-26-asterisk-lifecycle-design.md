@@ -165,13 +165,13 @@ vero.
    check fallisce ripetutamente (soglia configurabile), termina il processo (se ancora vivo)
    e lo riavvia con backoff esponenziale (`restart_backoff`).
 4. Alla ricezione dello shutdown esterno (`shutdown: impl Future<Output = ()>`), invia
-   `SIGTERM` al processo e termina il loop.
+   arresto immediato via SIGKILL al processo e termina il loop.
 
-**Semplificazione dichiarata**: l'arresto usa `SIGTERM` (stop immediato), non
-`core stop gracefully` via AMI (che richiederebbe drenaggio delle chiamate attive).
-Il drenaggio vero è necessario solo per l'hot-swap del binario Asterisk durante un
-self-update (ADR-0004) — fuori scope per il ciclo di vita base di questo crate, verrà
-aggiunto quando si costruirà il self-update reale di Asterisk.
+**Semplificazione dichiarata**: l'arresto usa arresto immediato via SIGKILL (nessun
+drenaggio delle chiamate attive), non `core stop gracefully` via AMI (che richiederebbe
+drenaggio delle chiamate attive). Il drenaggio vero è necessario solo per l'hot-swap del
+binario Asterisk durante un self-update (ADR-0004) — fuori scope per il ciclo di vita
+base di questo crate, verrà aggiunto quando si costruirà il self-update reale di Asterisk.
 
 `SupervisorError` (thiserror): `Updater(#[from] yggdrasil_updater::UpdaterError)`,
 `Io(#[from] std::io::Error)`, `Ari(#[from] yggdrasil_ari::AriError)`,

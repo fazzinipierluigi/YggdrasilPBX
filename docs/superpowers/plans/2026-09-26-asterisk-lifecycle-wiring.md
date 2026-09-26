@@ -17,7 +17,7 @@
 - No commit in this plan may contain a `Co-Authored-By` line or any reference to Claude/Anthropic, in any form — permanent project rule.
 - This plan does not build the setup wizard that creates the real `platform_config` document — for this plan's tests, the document is inserted directly by the test itself, never through a wizard. If the document is missing at real startup, the process must exit with a clear error, not guess a default.
 - No hot-reload of the Asterisk configuration after startup — it is read once, at process start.
-- Asterisk shutdown remains `SIGTERM`-only (no AMI graceful drain) — unchanged by this plan.
+- Asterisk shutdown uses immediate termination via SIGKILL (no active call drain) (no AMI graceful drain) — unchanged by this plan.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace -- --test-threads=1` (real MongoDB via `testcontainers-modules`, Docker required) must all be green before any task is marked complete.
 
 ## Review Focus

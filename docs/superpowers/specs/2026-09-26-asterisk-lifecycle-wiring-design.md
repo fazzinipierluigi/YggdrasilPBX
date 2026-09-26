@@ -115,5 +115,6 @@ per gli errori di configurazione/connessione Mongo esistenti.
 - Qualunque interfaccia per modificare la configurazione Asterisk dopo l'avvio (hot
   reload) — oggi la configurazione viene letta una sola volta all'avvio del processo.
 - Drenaggio "gracefully" delle chiamate attive prima di fermare Asterisk — resta
-  `SIGTERM` immediato (ADR-0004, deciso in un piano precedente), non cambia qui.
+  arresto immediato via SIGKILL (nessun drenaggio delle chiamate attive) (ADR-0004,
+  deciso in un piano precedente), non cambia qui.
 - Autenticazione/RBAC reale sulle rotte applicative — brainstorm separato.

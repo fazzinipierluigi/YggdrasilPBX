@@ -2,7 +2,7 @@
 //! entrambi i sottosistemi sotto un unico `CancellationToken` tramite
 //! `tokio::try_join!`, così che il fallimento fatale di uno fermi anche
 //! l'altro. Vedi
-//! `.superpowers/sdd/2026-09-26-asterisk-lifecycle-wiring/task-3-brief.md`.
+//! `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-wiring-design.md`.
 
 use crate::config::Config;
 use crate::run;

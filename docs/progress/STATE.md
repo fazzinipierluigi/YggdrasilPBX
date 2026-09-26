@@ -63,14 +63,14 @@ CI scaffold, git con branch master/develop).
 - **yggdrasil-asterisk-supervisor**: Orchestrazione del ciclo di vita di Asterisk come
   sottoprocesso: assicura l'installazione (via `yggdrasil-updater`), genera una configurazione
   Asterisk minima e fissa, avvia il processo e lo supervisiona con health check periodico
-  via `yggdrasil-ari` e restart con backoff esponenziale. L'arresto usa `SIGTERM`
-  (stop immediato); lo stop "gracefully" con drenaggio chiamate arriverà col self-update
-  reale del binario Asterisk (ADR-0004). Fornisce: `ensure_installed`, `generate_minimal_config`,
-  `run`, `SupervisorConfig`, `BackoffConfig`, `next_delay`, `SupervisorError`. Testato:
-  12 test passati (2 config + 5 asterisk_config + 3 install + 2 lifecycle, dopo il fix
-  finale su versionamento e permessi file). Nota operativa: i test in `tests/lifecycle.rs`
-  condividono variabili d'ambiente e vanno eseguiti con
-  `cargo test -p yggdrasil-asterisk-supervisor -- --test-threads=1`.
+  via `yggdrasil-ari` e restart con backoff esponenziale. L'arresto usa arresto immediato
+  via SIGKILL (nessun drenaggio delle chiamate attive); lo stop "gracefully" con drenaggio
+  chiamate arriverà col self-update reale del binario Asterisk (ADR-0004). Fornisce:
+  `ensure_installed`, `generate_minimal_config`, `run`, `SupervisorConfig`, `BackoffConfig`,
+  `next_delay`, `SupervisorError`. Testato: 12 test passati (2 config + 5 asterisk_config +
+  3 install + 2 lifecycle, dopo il fix finale su versionamento e permessi file). Nota
+  operativa: i test in `tests/lifecycle.rs` condividono variabili d'ambiente e vanno
+  eseguiti con `cargo test -p yggdrasil-asterisk-supervisor -- --test-threads=1`.
 
 - **yggdrasil-server** (layer di avvio HTTP/TLS): Layer di startup del binario `yggdrasil`:
   carica `config.toml`, valida cert/key TLS quando richiesti, avvia listener TCP giusti per
