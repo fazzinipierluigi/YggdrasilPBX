@@ -1,6 +1,7 @@
 use axum::{Router, routing::get};
 use std::path::PathBuf;
-use yggdrasil_server::{load_config, run};
+use yggdrasil_asterisk_supervisor::load_config as load_asterisk_config;
+use yggdrasil_server::{load_config, run_with_asterisk};
 
 fn config_path_from_args() -> PathBuf {
     let mut args = std::env::args().skip(1);
@@ -48,6 +49,15 @@ async fn main() {
             std::process::exit(1);
         }
     };
+
+    let asterisk_config = match load_asterisk_config(&mongo.control()).await {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("errore di configurazione Asterisk: {error}");
+            std::process::exit(1);
+        }
+    };
+
     let state = yggdrasil_server::AppState {
         mongo: std::sync::Arc::new(mongo),
     };
@@ -56,8 +66,16 @@ async fn main() {
         let _ = tokio::signal::ctrl_c().await;
     };
 
-    if let Err(error) = run(config, placeholder_app(state), shutdown).await {
-        eprintln!("errore del server: {error}");
+    if let Err(error) = run_with_asterisk(
+        config,
+        placeholder_app(state),
+        asterisk_config,
+        None,
+        shutdown,
+    )
+    .await
+    {
+        eprintln!("errore del servizio: {error}");
         std::process::exit(1);
     }
 }

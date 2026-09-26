@@ -101,16 +101,32 @@ CI scaffold, git con branch master/develop).
   tenant (YAGNI, come da spec). Testato: 28 test nel crate (8 config + 3 tls + 1 redirect +
   2 proxy + 4 serve + 3 tenant unit + 7 tenant_resolution). Workspace totale: 132 test.
 
+- **Aggancio lifecycle Asterisk al servizio `yggdrasil`** (4 plan tasks completati): il
+  binario `yggdrasil` ora avvia e supervisiona Asterisk insieme al server HTTP invece di
+  trattarli come due processi indipendenti. `yggdrasil-asterisk-supervisor` guadagna
+  `load_config` (legge il documento `platform_config` da Mongo — collection `platform_config`,
+  `_id: "asterisk"` — e lo converte in `SupervisorConfig`, con `SupervisorError` esteso per
+  base64 non valida, lunghezza chiave errata, documento assente). `yggdrasil-server` guadagna
+  `run_with_asterisk` (orchestrazione condivisa: un `CancellationToken` unico via
+  `tokio::try_join!` tra il future del server HTTP e quello del supervisore Asterisk, cosicché
+  il fallimento fatale di uno ferma anche l'altro, e uno shutdown esterno ferma entrambi
+  puliti). `main.rs` collega tutto: connette a Mongo, chiama
+  `yggdrasil_asterisk_supervisor::load_config(&mongo.control())` per ottenere la config
+  Asterisk, poi `run_with_asterisk(...)` al posto del precedente `run(...)` — stesso stile di
+  error handling (`eprintln!` + `std::process::exit(1)`, zero `unwrap`/`panic!`/`expect`).
+  Testato: 16 test in yggdrasil-asterisk-supervisor (12 preesistenti + 4 platform_config),
+  30 test in yggdrasil-server (28 preesistenti + 2 lifecycle). Workspace totale: 138 test.
+  Nota non bloccante: il wizard di setup che scrive davvero il documento `platform_config` in
+  produzione non esiste ancora — oggi l'unico modo di popolarlo è un inserimento manuale in
+  Mongo.
+
 ## PROSSIMA AZIONE CONCRETA
-Risoluzione tenant da path completata. Restano due pezzi esplicitamente deferred dal piano di
-wiring di `yggdrasil-server`, entrambi da affrontare come piani a sé:
-1. Autenticazione utente + wiring RBAC: collegare `yggdrasil-acl` come extractor Axum reale
-   sopra `TenantContext` — oggi nessun middleware popola `Extension<EffectiveRoles>` per una
-   request reale (backlog aperto in JOURNAL.md, voce yggdrasil-acl 2026-09-25).
-2. Aggancio lifecycle di `yggdrasil-asterisk-supervisor`: avvio/arresto di Asterisk
-   orchestrato dal ciclo di vita del binario `yggdrasil` — oggi i due processi sono
-   indipendenti, nessun wiring tra `run()` di yggdrasil-server e `run()` di
-   yggdrasil-asterisk-supervisor.
+Aggancio lifecycle Asterisk completato. Resta un solo pezzo esplicitamente deferred:
+Autenticazione utente + wiring RBAC: collegare `yggdrasil-acl` come extractor Axum reale
+sopra `TenantContext` — oggi nessun middleware popola `Extension<EffectiveRoles>` per una
+request reale (backlog aperto in JOURNAL.md, voce yggdrasil-acl 2026-09-25). Nota collaterale
+non bloccante: il wizard di setup che crea davvero il documento `platform_config` in
+produzione resta ancora da costruire (oggi solo inserimento manuale in Mongo).
 
 Note pregresse ancora valide: `tenant_routing = "domain"` rifiutato in CONFIG parse (non
 implementato per Fase 0, solo path-based), ACME per TLS (manual cert provisioning solo),

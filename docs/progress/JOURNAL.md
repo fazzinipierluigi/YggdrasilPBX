@@ -376,3 +376,53 @@ disciplina Superpowers (§11).
 - Piccole incongruenze di stile nel modulo `tenant.rs`: una dipendenza importata con alias locale (`DbTenantStatus`), un blocco di import (`use axum::Router;` ecc.) non in cima al file dopo le unit test (artefatto di accumulo incrementale tra i task, nessun impatto funzionale — da riordinare al prossimo touch).
 - L'elenco "Fornisce:" in STATE.md per yggdrasil-server non è stato aggiornato con i nuovi export pubblici di questo pezzo (`AppState`, `TenantContext`, `TenantResolutionError`, `resolve_tenant`, `mount_with_tenant_prefix`) — gap documentale già noto dal backlog della sessione precedente, ancora aperto.
 - Query `default_tenant` filtra su una stringa letterale accoppiata alla serializzazione dell'enum `DbTenantStatus` (pattern preesistente, non nuovo), senza indice dedicato — collection scan accettabile a scala attuale (pochi tenant), da rivedere se il numero crescerà significativamente.
+
+## 2026-09-26 — Aggancio lifecycle Asterisk al servizio yggdrasil completato (4 plan tasks)
+
+Aggancio lifecycle di `yggdrasil-asterisk-supervisor` al binario `yggdrasil` completato:
+brainstorm → spec (`docs/superpowers/specs/2026-09-26-asterisk-lifecycle-wiring-design.md`)
+→ piano 4 task (`docs/superpowers/plans/2026-09-26-asterisk-lifecycle-wiring.md`) →
+esecuzione diretta.
+
+**Implementazione (Task 1-4):**
+- Task 1: dipendenza `mongodb` e harness di test contro MongoDB reale
+  (`testcontainers-modules`) aggiunti a `yggdrasil-asterisk-supervisor`.
+- Task 2: `load_config(db: &mongodb::Database) -> Result<SupervisorConfig, SupervisorError>`
+  — legge il documento `platform_config`/`_id: "asterisk"`, decodifica le chiavi pubbliche
+  ed25519 da base64, con tre nuove varianti di `SupervisorError` per base64 non valida,
+  lunghezza chiave errata, documento assente.
+- Task 3: `run_with_asterisk` in `yggdrasil-server` — orchestrazione condivisa server
+  HTTP/TLS + supervisore Asterisk sotto un unico `CancellationToken`, `tokio::try_join!` tra
+  le due future: il fallimento fatale di un sottosistema ferma anche l'altro, uno shutdown
+  esterno ferma entrambi puliti.
+- Task 4: wiring reale in `main.rs` — connette a MongoDB, chiama
+  `yggdrasil_asterisk_supervisor::load_config(&mongo.control())` (importata con alias
+  `load_asterisk_config` per evitare l'ambiguità col `load_config` di `yggdrasil-server`
+  stesso, stesso nome, crate diversi) per ottenere `SupervisorConfig`, poi
+  `run_with_asterisk(config, app, asterisk_config, None, shutdown)` al posto del precedente
+  `run(config, app, shutdown)`. Stesso stile di error handling già in uso nel resto di
+  `main.rs` (`eprintln!` + `std::process::exit(1)`, zero `unwrap`/`panic!`/`expect` nel path
+  di produzione).
+
+**Verifiche finali:**
+- `cargo build --workspace`: OK.
+- `cargo test -p yggdrasil-asterisk-supervisor -- --test-threads=1`: 16 test passati
+  (2 config + 5 asterisk_config + 3 install + 2 lifecycle + 4 platform_config).
+- `cargo test -p yggdrasil-server -- --test-threads=1`: 30 test passati (3 tenant unit +
+  8 config + 2 lifecycle + 2 proxy + 1 redirect + 4 serve + 7 tenant_resolution + 3 tls).
+- `cargo fmt --check` (workspace intero): OK.
+- `cargo clippy --workspace --all-targets -- -D warnings`: OK.
+- `cargo test --workspace -- --test-threads=1`: 138 test totali nel workspace (132
+  precedenti + 6 nuovi: 4 platform_config in yggdrasil-asterisk-supervisor + 2 lifecycle in
+  yggdrasil-server).
+
+**Nota esplicita, non bloccante:** non esiste ancora un wizard di setup che scriva davvero
+il documento `platform_config` in un deployment di produzione — oggi l'unico modo di
+popolare quel documento in Mongo è un inserimento manuale (`mongosh` o equivalente). Finché
+quel wizard non esiste, ogni ambiente reale che avvii `yggdrasil` fallirà all'avvio con
+`SupervisorError::PlatformConfigMissing` a meno che qualcuno non abbia inserito il documento
+a mano.
+
+Prossima fase: l'unico pezzo esplicitamente deferred rimasto è autenticazione utente +
+wiring RBAC (collegare `yggdrasil-acl` come extractor Axum reale sopra `TenantContext`,
+backlog dettagliato nella voce yggdrasil-acl del 2026-09-25 sopra).
