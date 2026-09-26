@@ -13,7 +13,7 @@ mod tls;
 // Le seguenti pub use vengono abilitate mano a mano che i Task 2-6 le
 // implementano.
 pub use config::{Config, Mode, ServerConfigError, load_config};
-// pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};
+pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};
 pub use redirect::redirect_router;
 // pub use serve::run;
 pub use tls::load_tls_config;
