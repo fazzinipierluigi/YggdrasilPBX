@@ -25,6 +25,7 @@
 //! lavoro arrivano dopo (vedi la sezione "Fuori scope" della spec).
 
 mod config;
+mod lifecycle;
 mod proxy;
 mod redirect;
 mod serve;
@@ -32,6 +33,7 @@ mod tenant;
 mod tls;
 
 pub use config::{Config, Mode, ServerConfigError, load_config};
+pub use lifecycle::run_with_asterisk;
 pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};
 pub use redirect::redirect_router;
 pub use serve::run;
