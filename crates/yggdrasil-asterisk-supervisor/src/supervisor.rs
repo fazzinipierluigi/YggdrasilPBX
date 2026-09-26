@@ -1,0 +1,112 @@
+use crate::{
+    asterisk_config::generate_minimal_config, config::SupervisorConfig, config::next_delay,
+    error::SupervisorError, install::ensure_installed,
+};
+use std::path::{Path, PathBuf};
+use tokio::process::{Child, Command};
+
+fn spawn_asterisk(binary: &Path, config: &SupervisorConfig) -> Result<Child, SupervisorError> {
+    let child = Command::new(binary)
+        .arg("-C")
+        .arg(config.config_dir.join("asterisk.conf"))
+        .arg("-f")
+        .kill_on_drop(true)
+        .spawn()?;
+    Ok(child)
+}
+
+/// Esegue il ciclo di vita completo: assicura l'installazione, genera la
+/// configurazione, avvia il processo e lo supervisiona (health check +
+/// restart con backoff) finché `shutdown` non si completa.
+///
+/// `binary_override`: se `Some(path)`, salta del tutto `ensure_installed`
+/// (e quindi qualunque download) e lancia direttamente `path` — usato dai
+/// test per puntare al binario `fake_asterisk`. Se `None` (uso reale),
+/// chiama `ensure_installed` e lancia l'eseguibile `asterisk` installato.
+pub async fn run(
+    config: SupervisorConfig,
+    binary_override: Option<PathBuf>,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> Result<(), SupervisorError> {
+    // NOTA DI CORREZIONE rispetto al brief: la firma dichiarata nel brief
+    // vincola `shutdown` con `+ Unpin`. Il test previsto dallo Step 1 (invariato
+    // qui) passa però un blocco `async move { ... }` letterale come argomento,
+    // e i blocchi async generati dal compilatore non implementano `Unpin` in
+    // Rust stabile (verificato con una riproduzione minima): il codice del
+    // brief, preso alla lettera, non compila. La correzione tecnicamente
+    // corretta è rilassare il vincolo — accettare qualunque `Future<Output =
+    // ()>` — e fissare (`pin`) `shutdown` internamente con `tokio::pin!`,
+    // ottenendo un handle `Pin<&mut F>` che è sempre `Future + Unpin` a
+    // prescindere da `F`, riutilizzabile con `&mut shutdown` in `select!`
+    // esattamente come nel brief. Questo mantiene l'API pubblica più
+    // permissiva (accetta anche future non-`Unpin`, incluso un blocco async
+    // letterale) senza richiedere alcuna modifica al test.
+    tokio::pin!(shutdown);
+
+    generate_minimal_config(&config)?;
+    let binary = match binary_override {
+        Some(path) => path,
+        None => ensure_installed(&config).await?.join("asterisk"),
+    };
+
+    // NOTA DI CORREZIONE rispetto al brief: `backoff` è dichiarato QUI, fuori
+    // dal loop esterno, e non reinizializzato a ogni riavvio del processo.
+    // Il brief originale lo dichiarava dentro il loop esterno (subito prima
+    // di `should_restart`), il che azzerava l'escalation esponenziale a ogni
+    // singolo restart: il valore calcolato da `next_delay` all'iterazione
+    // precedente veniva scartato, e il backoff sarebbe rimasto sempre a
+    // `initial_delay`, rendendo inerte il meccanismo di backoff esponenziale
+    // richiesto dallo spec. Dichiarandolo qui, invece, l'escalation persiste
+    // correttamente tra un crash e l'altro fino al cap (`max_delay`); non
+    // viene mai resettato automaticamente dopo un periodo di stabilità,
+    // comportamento non richiesto dal piano e non testato.
+    let mut backoff = config.restart_backoff.initial_delay;
+
+    loop {
+        let mut child = spawn_asterisk(&binary, &config)?;
+        let ari = yggdrasil_ari::AriClient::new(
+            format!("http://127.0.0.1:{}/ari", config.ari_port),
+            config.ari_username.clone(),
+            config.ari_password.clone(),
+        );
+
+        // `consecutive_failures` resta dichiarato dentro il loop esterno: si
+        // resetta a ogni nuovo processo avviato, comportamento corretto e
+        // voluto (i fallimenti di un processo precedente non devono contare
+        // contro il nuovo processo appena riavviato).
+        let mut consecutive_failures = 0u32;
+
+        let should_restart = loop {
+            tokio::select! {
+                _ = &mut shutdown => {
+                    let _ = child.start_kill();
+                    let _ = child.wait().await;
+                    return Ok(());
+                }
+                _ = tokio::time::sleep(config.health_check_interval) => {
+                    if child.try_wait()?.is_some() {
+                        break true;
+                    }
+                    match ari.ping().await {
+                        Ok(_) => {
+                            consecutive_failures = 0;
+                        }
+                        Err(_) => {
+                            consecutive_failures += 1;
+                            if consecutive_failures >= config.max_consecutive_health_check_failures {
+                                let _ = child.start_kill();
+                                let _ = child.wait().await;
+                                break true;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        if should_restart {
+            tokio::time::sleep(backoff).await;
+            backoff = next_delay(backoff, &config.restart_backoff);
+        }
+    }
+}
