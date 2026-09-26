@@ -43,6 +43,14 @@ pub async fn list_active_tenants(ctx: &MongoContext) -> Result<Vec<TenantDocumen
     Ok(result)
 }
 
+pub async fn default_tenant(ctx: &MongoContext) -> Result<Option<TenantDocument>, DbError> {
+    let coll = ctx.control().collection::<TenantDocument>("tenants");
+    Ok(coll
+        .find_one(doc! { "status": "active" })
+        .sort(doc! { "created_at": 1 })
+        .await?)
+}
+
 /// Effettua il provisioning (idempotente) di un tenant nel database di controllo,
 /// applicando le migrazioni di controllo e di tenant fornite.
 ///
