@@ -5,4 +5,4 @@ mod error;
 mod install;
 
 pub use error::UpdaterError;
-pub use install::{InstalledVersion, VersionedInstall};
+pub use install::{InstalledVersion, VersionedInstall, current_version};

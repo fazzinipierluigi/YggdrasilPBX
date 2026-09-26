@@ -17,3 +17,4 @@ futures = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "fs"] }
 axum = { workspace = true }
 zipsign-api = { workspace = true, features = ["verify-tar", "sign-tar"] }
+tempfile = "3.27.0"
