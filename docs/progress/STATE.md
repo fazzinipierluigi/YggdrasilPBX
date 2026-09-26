@@ -67,13 +67,15 @@ CI scaffold, git con branch master/develop).
   (stop immediato); lo stop "gracefully" con drenaggio chiamate arriverà col self-update
   reale del binario Asterisk (ADR-0004). Fornisce: `ensure_installed`, `generate_minimal_config`,
   `run`, `SupervisorConfig`, `BackoffConfig`, `next_delay`, `SupervisorError`. Testato:
-  10 test passati (2 config + 4 asterisk_config + 2 install + 2 lifecycle). Nota operativa:
-  i test in `tests/lifecycle.rs` condividono variabili d'ambiente e vanno eseguiti con
+  12 test passati (2 config + 5 asterisk_config + 3 install + 2 lifecycle, dopo il fix
+  finale su versionamento e permessi file). Nota operativa: i test in `tests/lifecycle.rs`
+  condividono variabili d'ambiente e vanno eseguiti con
   `cargo test -p yggdrasil-asterisk-supervisor -- --test-threads=1`.
 
 ## PROSSIMA AZIONE CONCRETA
-Tutti e quattro i crate di dominio Fase 0 (yggdrasil-db, yggdrasil-acl, yggdrasil-updater,
-yggdrasil-ari, yggdrasil-asterisk-supervisor) completati e testati. Prossima fase:
+Tutti e cinque i crate di dominio Fase 0 (yggdrasil-db, yggdrasil-acl, yggdrasil-updater,
+yggdrasil-ari, yggdrasil-asterisk-supervisor) completati e testati (101 test totali nel
+workspace). Prossima fase:
 il wiring reale in `yggdrasil-server` — integrare i crate di dominio Fase 0 nel server,
 esporre API HTTP di controllo, collegare RBAC (ACL extractor Axum) per autorizzazione,
 orchestrare il ciclo di vita di Asterisk all'avvio/arresto della app. Rivedere il backlog

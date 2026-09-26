@@ -137,12 +137,12 @@ diretta. Tre crate implementati e testati:
   Fornisce: `install_from_url`, `current_version`, `InstalledVersion`, `VersionedInstall`.
   Testato: 6 test (download, firma, installazione, idempotenza, symlink).
 
-- **yggdrasil-ari** (Task 5-8): client REST minimo verso Asterisk ARI, limitato a
+- **yggdrasil-ari** (Task 5-6): client REST minimo verso Asterisk ARI, limitato a
   `GET /ari/asterisk/info` per health check. Full ARI client (WebSocket, eventi, channels,
   bridges) rimandato a Fase 5. Fornisce: `AriClient`, `AsteriskInfo`, `BuildInfo`.
   Testato: 5 test (error handling unit + 3 client integration con credentials/body/ping).
 
-- **yggdrasil-asterisk-supervisor** (Task 9-11): orchestrazione ciclo di vita Asterisk:
+- **yggdrasil-asterisk-supervisor** (Task 7-12): orchestrazione ciclo di vita Asterisk:
   installazione via `yggdrasil-updater`, configurazione minima e fissa, avvio processo,
   supervisione con health check periodico via `yggdrasil-ari` e restart con backoff
   esponenziale. SIGTERM per arresto immediato; stop "gracefully" con drenaggio rimandato
@@ -157,5 +157,39 @@ Completate verifiche finali (Task 12): tutti i test passati (99 test totali nel 
 crate, `cargo build --workspace` OK. Nessuna verifica contro un Asterisk reale (bloccata
 su `asterisk-build/`/ADR-0001).
 
+Review finale whole-branch (opus, prima del merge in `develop`): 2 difetti bloccanti trovati
+e corretti in un unico giro di fix, poi re-verificati:
+- `ensure_installed` ignorava `config.version` (controllava solo "esiste un symlink
+  `current`?" invece di "la versione richiesta è quella installata?") — un upgrade non
+  avrebbe mai scaricato la nuova versione. Fix: verifica ora la directory della versione
+  richiesta, aggiunto test con due versioni diverse.
+- `ari.conf` (password ARI in chiaro) scritto con permessi di default (~0644, leggibile da
+  ogni utente locale). Fix: `0o600` sul file, `0o700` sulla directory di config, aggiunto
+  test sul mode.
+
+Dopo il fix: 101 test totali nel workspace (47 yggdrasil-acl + 31 yggdrasil-db + 12
+yggdrasil-asterisk-supervisor + 6 yggdrasil-updater + 5 yggdrasil-ari).
+
+Backlog aperto (non bloccante, da riprendere nella fase di wiring in `yggdrasil-server`,
+in ordine di priorità):
+- Timeout/cap byte mancanti sul download in `yggdrasil-updater::install_from_url` — un
+  host che non risponde blocca l'avvio del servizio per sempre.
+- Sleep di backoff in `run()` fuori dal `select!` — uno shutdown richiesto durante
+  l'attesa di backoff non viene osservato subito e può far nascere un processo Asterisk
+  in più prima di terminare.
+- `next_delay`/`Duration::mul_f64` può fare panic su un `BackoffConfig` malformato
+  (multiplier ≤0/NaN) — nessun costruttore validante.
+- `fake_asterisk` è un `[[bin]]` di produzione del crate (non in dev-dependencies/examples
+  come da spec) — trascina axum/base64/serde_json nell'albero delle dipendenze normali di
+  ogni consumer del crate.
+- `base64`/`serde_json`/`tempfile` sfuggiti alla centralizzazione `[workspace.dependencies]`
+  di Task 1 di questo piano; due versioni major diverse di `base64` tra yggdrasil-ari (0.23)
+  e yggdrasil-asterisk-supervisor (0.22).
+- `SupervisorError::ProcessExitedUnexpectedly` dichiarato ma mai costruito.
+- `#[allow(dead_code)]` su `AriClient` stantio (tutti i campi ora usati da `ping()`).
+- Incoerenze minori di derive tra i tre crate; `AriClient::base_url` non documenta che deve
+  includere il prefisso `/ari`.
+
 Prossima fase: wiring reale in `yggdrasil-server`. Tutti i pezzi di dominio Fase 0
-(yggdrasil-db, yggdrasil-acl, updater/ari/asterisk-supervisor) ora pronti per integrazione.
+(yggdrasil-db, yggdrasil-acl, yggdrasil-updater, yggdrasil-ari, yggdrasil-asterisk-supervisor
+— cinque crate) ora pronti per integrazione.
