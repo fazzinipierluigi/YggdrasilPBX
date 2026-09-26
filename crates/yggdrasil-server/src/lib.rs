@@ -21,10 +21,12 @@ mod config;
 mod proxy;
 mod redirect;
 mod serve;
+mod tenant;
 mod tls;
 
 pub use config::{Config, Mode, ServerConfigError, load_config};
 pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};
 pub use redirect::redirect_router;
 pub use serve::run;
+pub use tenant::TenantResolutionError;
 pub use tls::load_tls_config;
