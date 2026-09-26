@@ -18,10 +18,12 @@ mod asterisk_config;
 mod config;
 mod error;
 mod install;
+mod platform_config;
 mod supervisor;
 
 pub use asterisk_config::generate_minimal_config;
 pub use config::{BackoffConfig, SupervisorConfig, next_delay};
 pub use error::SupervisorError;
 pub use install::ensure_installed;
+pub use platform_config::load_config;
 pub use supervisor::run;

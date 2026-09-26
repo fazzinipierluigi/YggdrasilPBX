@@ -14,6 +14,7 @@ pub fn next_delay(current: Duration, config: &BackoffConfig) -> Duration {
     next.min(config.max_delay)
 }
 
+#[derive(Debug)]
 pub struct SupervisorConfig {
     pub data_dir: PathBuf,
     pub config_dir: PathBuf,
