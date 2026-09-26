@@ -1,0 +1,72 @@
+use yggdrasil_asterisk_supervisor::{BackoffConfig, SupervisorConfig, generate_minimal_config};
+
+fn test_config(config_dir: std::path::PathBuf) -> SupervisorConfig {
+    SupervisorConfig {
+        data_dir: config_dir.parent().unwrap().to_path_buf(),
+        config_dir,
+        download_url: "http://example.invalid/artifact.tar.gz".to_string(),
+        public_keys: vec![],
+        version: "22.0.1".to_string(),
+        ari_port: 8088,
+        ari_username: "yggdrasil".to_string(),
+        ari_password: "changeme".to_string(),
+        health_check_interval: std::time::Duration::from_secs(5),
+        max_consecutive_health_check_failures: 3,
+        restart_backoff: BackoffConfig {
+            initial_delay: std::time::Duration::from_secs(1),
+            max_delay: std::time::Duration::from_secs(30),
+            multiplier: 2.0,
+        },
+    }
+}
+
+#[test]
+fn writes_all_expected_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+
+    assert!(config_dir.join("asterisk.conf").is_file());
+    assert!(config_dir.join("http.conf").is_file());
+    assert!(config_dir.join("ari.conf").is_file());
+    assert!(config_dir.join("pjsip.conf").is_file());
+}
+
+#[test]
+fn ari_conf_contains_configured_credentials() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+
+    let content = std::fs::read_to_string(config_dir.join("ari.conf")).unwrap();
+    assert!(content.contains("yggdrasil"));
+    assert!(content.contains("changeme"));
+}
+
+#[test]
+fn http_conf_binds_the_configured_ari_port() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+
+    let content = std::fs::read_to_string(config_dir.join("http.conf")).unwrap();
+    assert!(content.contains("8088"));
+}
+
+#[test]
+fn generating_twice_is_idempotent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+    generate_minimal_config(&config).unwrap();
+
+    assert!(config_dir.join("ari.conf").is_file());
+}
