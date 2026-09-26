@@ -1,5 +1,8 @@
-//! Client REST minimo verso Asterisk ARI (solo health check) —
-//! vedi `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`.
+//! Client REST minimo verso Asterisk ARI, limitato a `GET /ari/asterisk/info`
+//! per l'health check di [`yggdrasil-asterisk-supervisor`]. Un client ARI
+//! completo (WebSocket, eventi, channels, bridges) è fuori scope qui — arriverà
+//! come progetto a sé quando servirà per instradamento dinamico e attuatori
+//! (Fase 5). Vedi `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`.
 
 mod client;
 mod error;

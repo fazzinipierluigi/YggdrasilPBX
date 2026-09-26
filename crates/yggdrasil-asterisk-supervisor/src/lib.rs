@@ -1,5 +1,18 @@
-//! Orchestrazione del ciclo di vita di Asterisk come sottoprocesso —
-//! vedi `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`.
+//! Orchestrazione del ciclo di vita di Asterisk come sottoprocesso: assicura
+//! l'installazione ([`ensure_installed`], via `yggdrasil-updater`), genera una
+//! configurazione Asterisk minima e fissa ([`generate_minimal_config`] — non
+//! legge ancora interni/trunk reali, arriverà con `yggdrasil-telephony`), avvia
+//! il processo e lo supervisiona con health check periodico via `yggdrasil-ari`
+//! e restart con backoff esponenziale ([`run`]). L'arresto usa `SIGTERM`
+//! (stop immediato); lo stop "gracefully" con drenaggio chiamate arriverà col
+//! self-update reale del binario Asterisk (ADR-0004). Vedi
+//! `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`.
+//!
+//! # Test suite
+//! I test in `tests/lifecycle.rs` condividono variabili d'ambiente di processo
+//! e richiedono l'esecuzione con un solo thread di test. Eseguire con:
+//! `cargo test -p yggdrasil-asterisk-supervisor -- --test-threads=1`
+//! (senza questo flag la suite è flaky per un motivo strutturale).
 
 mod asterisk_config;
 mod config;
