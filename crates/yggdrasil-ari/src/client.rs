@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+use crate::error::AriError;
+
 #[derive(Debug, Deserialize)]
 pub struct AsteriskInfo {
     pub build: BuildInfo,
@@ -29,6 +31,22 @@ impl AriClient {
             username: username.into(),
             password: password.into(),
             http: reqwest::Client::new(),
+        }
+    }
+
+    pub async fn ping(&self) -> Result<AsteriskInfo, AriError> {
+        let url = format!("{}/asterisk/info", self.base_url);
+        let response = self
+            .http
+            .get(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .send()
+            .await?;
+
+        match response.status() {
+            reqwest::StatusCode::OK => Ok(response.json::<AsteriskInfo>().await?),
+            reqwest::StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
+            other => Err(AriError::UnexpectedStatus(other.as_u16())),
         }
     }
 }
