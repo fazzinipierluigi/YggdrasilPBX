@@ -28,5 +28,7 @@ pub use config::{Config, Mode, ServerConfigError, load_config};
 pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};
 pub use redirect::redirect_router;
 pub use serve::run;
-pub use tenant::{AppState, TenantContext, TenantResolutionError, resolve_tenant};
+pub use tenant::{
+    AppState, TenantContext, TenantResolutionError, mount_with_tenant_prefix, resolve_tenant,
+};
 pub use tls::load_tls_config;

@@ -14,12 +14,14 @@ fn config_path_from_args() -> PathBuf {
     PathBuf::from("/etc/yggdrasil/config.toml")
 }
 
-fn placeholder_app() -> Router {
-    // Nessuna rotta applicativa reale: il routing per-tenant e l'integrazione
-    // con yggdrasil-acl/yggdrasil-db arrivano in un pezzo successivo (vedi
-    // docs/superpowers/specs/2026-09-26-yggdrasil-server-http-tls-design.md,
-    // sezione "Fuori scope").
-    Router::new().route("/healthz", get(|| async { "ok" }))
+fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
+    let routes = Router::new().route("/healthz", get(|| async { "ok" }));
+    yggdrasil_server::mount_with_tenant_prefix(routes)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            yggdrasil_server::resolve_tenant,
+        ))
+        .with_state(state)
 }
 
 #[tokio::main]
@@ -37,11 +39,24 @@ async fn main() {
         }
     };
 
+    let mongo_uri =
+        std::env::var("MONGODB_URI").unwrap_or_else(|_| "mongodb://localhost:27017/".to_string());
+    let mongo = match yggdrasil_db::MongoContext::connect(&mongo_uri).await {
+        Ok(mongo) => mongo,
+        Err(error) => {
+            eprintln!("errore di connessione MongoDB ({mongo_uri}): {error}");
+            std::process::exit(1);
+        }
+    };
+    let state = yggdrasil_server::AppState {
+        mongo: std::sync::Arc::new(mongo),
+    };
+
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
     };
 
-    if let Err(error) = run(config, placeholder_app(), shutdown).await {
+    if let Err(error) = run(config, placeholder_app(state), shutdown).await {
         eprintln!("errore del server: {error}");
         std::process::exit(1);
     }

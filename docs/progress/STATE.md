@@ -85,12 +85,35 @@ CI scaffold, git con branch master/develop).
   1 redirect + 2 proxy + 4 serve).
   Workspace totale: 119 test (101 precedenti crate + 18 yggdrasil-server).
 
+- **yggdrasil-server — risoluzione tenant da path** (5 plan tasks completati): estende
+  `yggdrasil-db` con `default_tenant` (query deterministica, primo tenant `Active` ordinato
+  per `created_at` crescente), aggiunge la dipendenza `mongodb` e l'harness di test contro
+  Mongo reale (`testcontainers-modules`) al crate `yggdrasil-server`, introduce
+  `TenantResolutionError` (404 slug sconosciuto/non valido, 403 tenant non `Active`, 503
+  nessun tenant di default disponibile, 500 errore db), `TenantContext`/`AppState`/
+  `resolve_tenant` (middleware Axum: estrae `{tenant}` dal path se presente, altrimenti
+  risolve il default tenant, inietta `TenantContext` come `Extension` sulla request), e
+  `mount_with_tenant_prefix` (monta le stesse rotte sia sotto `/{tenant}` sia alla radice).
+  `main.rs` ora si connette davvero a MongoDB (variabile d'ambiente `MONGODB_URI`, fallback
+  `mongodb://localhost:27017/`, nessuna sezione `[mongo]` in `config.toml` — fuori scope
+  estendere lo schema di configurazione in questo piano) e monta `resolve_tenant` +
+  `mount_with_tenant_prefix` sopra `/healthz`. Nessuna cache in memoria per la risoluzione
+  tenant (YAGNI, come da spec). Testato: 28 test nel crate (8 config + 3 tls + 1 redirect +
+  2 proxy + 4 serve + 3 tenant unit + 7 tenant_resolution). Workspace totale: 132 test.
+
 ## PROSSIMA AZIONE CONCRETA
-Layer di startup HTTP/TLS completato. Prossima fase: tenant routing da path/domain, query Mongo
-per tenant resolution, e collegamento RBAC per autorizzazione — il vero wiring del server che
-integra i crate di dominio Fase 0 (yggdrasil-db, yggdrasil-acl, yggdrasil-updater, yggdrasil-ari,
-yggdrasil-asterisk-supervisor). Esplicita deferenza della spec: `tenant_routing = "domain"`
-rifiutato in CONFIG parse (non implementato per Fase 0), ACME per TLS (manual cert provisioning
-solo), nessuna rotta applicativa oltre `/healthz`. Disciplina Superpowers obbligatoria (§11).
+Risoluzione tenant da path completata. Restano due pezzi esplicitamente deferred dal piano di
+wiring di `yggdrasil-server`, entrambi da affrontare come piani a sé:
+1. Autenticazione utente + wiring RBAC: collegare `yggdrasil-acl` come extractor Axum reale
+   sopra `TenantContext` — oggi nessun middleware popola `Extension<EffectiveRoles>` per una
+   request reale (backlog aperto in JOURNAL.md, voce yggdrasil-acl 2026-09-25).
+2. Aggancio lifecycle di `yggdrasil-asterisk-supervisor`: avvio/arresto di Asterisk
+   orchestrato dal ciclo di vita del binario `yggdrasil` — oggi i due processi sono
+   indipendenti, nessun wiring tra `run()` di yggdrasil-server e `run()` di
+   yggdrasil-asterisk-supervisor.
+
+Note pregresse ancora valide: `tenant_routing = "domain"` rifiutato in CONFIG parse (non
+implementato per Fase 0, solo path-based), ACME per TLS (manual cert provisioning solo),
+nessuna rotta applicativa reale oltre `/healthz`. Disciplina Superpowers obbligatoria (§11).
 Uscita di Fase 0 (§15): `systemctl start yggdrasil` su macchina pulita produce un sistema in
 grado di effettuare una chiamata; accesso senza permesso → 403.

@@ -296,3 +296,66 @@ giro di fix (fix round) sul Task 3.
 Prossima fase: tenant extraction da path/domain query Mongo, RBAC integration via ACL
 extractor, orchestrazione Asterisk all'avvio/arresto. Tutti i crate di dominio Fase 0 sono
 pronti per integrazione.
+
+## 2026-09-26 — yggdrasil-server: risoluzione tenant da path completata (5 plan tasks)
+
+Risoluzione tenant-da-path in `yggdrasil-server` completata: brainstorm → spec
+(`docs/superpowers/specs/2026-09-26-tenant-resolution-design.md`) → piano 5 task
+(`docs/superpowers/plans/2026-09-26-tenant-resolution.md`) → esecuzione via
+subagent-driven-development in worktree `feat/phase-0-tenant-resolution`.
+
+**Implementazione (Task 1-5):**
+- Task 1: `default_tenant` aggiunta a `yggdrasil-db` — query deterministica del primo tenant
+  `Active` per `created_at` crescente (nessuna cache, nessuna scelta arbitraria quando più
+  tenant sono attivi).
+- Task 2: dipendenza `mongodb` e harness di test contro MongoDB reale
+  (`testcontainers-modules`, coerente col resto del workspace: nessun mock) aggiunti al
+  crate `yggdrasil-server`.
+- Task 3: `TenantResolutionError` — 404 slug sconosciuto/non valido (`TenantSlug::parse`
+  fallita), 403 tenant risolto ma non `Active` (`Suspended`/`Provisioning` trattati
+  identicamente), 503 nessun tenant di default disponibile (nessun tenant `Active` nel
+  sistema), 500 errore database generico (loggato via `eprintln!`, mai esposto al client).
+- Task 4: `TenantContext { slug, db }`, `AppState { mongo: Arc<MongoContext> }`,
+  `resolve_tenant` — middleware Axum che legge `{tenant}` dal path se presente (query
+  `get_tenant`), altrimenti risolve il default tenant (query `default_tenant`), rifiuta se
+  non `Active`, inietta `TenantContext` come `Extension` sulla request.
+- Task 5: `mount_with_tenant_prefix(routes)` — monta le stesse rotte sia sotto `/{tenant}`
+  (`.nest`) sia alla radice (`.merge`), verificato che le due risposte siano identiche.
+  `main.rs`: `placeholder_app()` ora riceve `AppState` e monta
+  `mount_with_tenant_prefix(routes).layer(resolve_tenant).with_state(state)` sopra
+  `/healthz`; `main()` si connette davvero a MongoDB prima di costruire lo stato, leggendo
+  l'URI da `MONGODB_URI` (fallback `mongodb://localhost:27017/` se assente — nessuna sezione
+  `[mongo]` in `config.toml`, fuori scope estendere lo schema di configurazione in questo
+  piano), con `eprintln!` + `exit(1)` su fallimento di connessione (stesso stile di error
+  handling già in uso nel resto di `main.rs`, zero `unwrap`/`panic!`/`expect` nel path di
+  produzione).
+
+**Verifiche finali:**
+- `cargo build --workspace`: OK.
+- `cargo test -p yggdrasil-server`: 28 test passati (8 config + 3 tls + 1 redirect +
+  2 proxy + 4 serve + 3 tenant unit + 7 tenant_resolution).
+- `cargo fmt --check`: OK (workspace intero).
+- `cargo clippy --workspace --all-targets -- -D warnings`: OK.
+- `cargo test --workspace -- --test-threads=1`: 132 test totali nel workspace (119
+  precedenti + 3 nuovi in yggdrasil-db (`default_tenant`) + 10 nuovi in yggdrasil-server
+  (3 tenant unit + 7 tenant_resolution, contro 18 preesistenti)).
+
+**Rischi e limiti espliciti (deferred per design, YAGNI):**
+- Nessuna cache in memoria per la risoluzione tenant — ogni richiesta esegue una query
+  Mongo (`get_tenant` o `default_tenant`), esplicitamente richiesto dalla spec.
+- `tenant_routing = "domain"` resta rifiutato al parse time, non implementato (solo
+  path-based per Fase 0).
+
+**Due pezzi restano esplicitamente deferred, da non lasciare impliciti:**
+1. **Autenticazione utente + wiring RBAC**: nessun middleware collega ancora
+   `yggdrasil-acl` a `TenantContext` — la request ha un tenant risolto ma nessuna identità
+   utente né `Extension<EffectiveRoles>` popolata. Il backlog dettagliato di `yggdrasil-acl`
+   (voce 2026-09-25 sopra) resta valido e non affrontato da questo piano.
+2. **Aggancio lifecycle di `yggdrasil-asterisk-supervisor`**: il binario `yggdrasil`
+   (`yggdrasil-server`) e la supervisione del processo Asterisk restano due percorsi di
+   avvio indipendenti — nessun wiring tra `run()` di `yggdrasil-server` e `run()` di
+   `yggdrasil-asterisk-supervisor` esiste ancora.
+
+Prossima fase: uno dei due pezzi deferred sopra, a scelta di chi prosegue — entrambi
+richiedono un piano proprio (brainstorm → spec → piano) prima dell'esecuzione, per
+disciplina Superpowers (§11).

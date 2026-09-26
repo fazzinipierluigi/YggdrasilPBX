@@ -56,6 +56,7 @@ mod tests {
     }
 }
 
+use axum::Router;
 use axum::extract::{Path, Request, State};
 use axum::middleware::Next;
 use std::collections::HashMap;
@@ -104,4 +105,10 @@ pub async fn resolve_tenant(
 
     request.extensions_mut().insert(tenant_context);
     Ok(next.run(request).await)
+}
+
+pub fn mount_with_tenant_prefix(routes: Router<AppState>) -> Router<AppState> {
+    Router::new()
+        .nest("/{tenant}", routes.clone())
+        .merge(routes)
 }

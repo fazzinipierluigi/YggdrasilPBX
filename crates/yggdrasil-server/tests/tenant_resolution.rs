@@ -8,7 +8,7 @@ use axum::routing::get;
 use mongodb::bson::DateTime;
 use tower::ServiceExt;
 use yggdrasil_db::{TenantDocument, TenantStatus};
-use yggdrasil_server::{AppState, TenantContext, resolve_tenant};
+use yggdrasil_server::{AppState, TenantContext, mount_with_tenant_prefix, resolve_tenant};
 
 async fn echo_tenant_slug(
     axum::extract::Extension(ctx): axum::extract::Extension<TenantContext>,
@@ -155,4 +155,42 @@ async fn no_active_tenants_at_all_returns_503_on_root_request() {
     let response = send(router, "/whoami").await;
 
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn same_routes_respond_both_prefixed_and_at_root() {
+    let mongo = common::start().await;
+    let coll = mongo.ctx.control().collection::<TenantDocument>("tenants");
+    coll.insert_one(TenantDocument {
+        slug: "acme".to_string(),
+        display_name: "Acme".to_string(),
+        status: TenantStatus::Active,
+        created_at: DateTime::now(),
+    })
+    .await
+    .unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+    };
+    let routes = Router::new().route("/whoami", get(echo_tenant_slug));
+    let router = mount_with_tenant_prefix(routes)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            resolve_tenant,
+        ))
+        .with_state(state);
+
+    let prefixed = send(router.clone(), "/acme/whoami").await;
+    assert_eq!(prefixed.status(), StatusCode::OK);
+    let prefixed_body = axum::body::to_bytes(prefixed.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(prefixed_body, "acme".as_bytes());
+
+    let root = send(router, "/whoami").await;
+    assert_eq!(root.status(), StatusCode::OK);
+    let root_body = axum::body::to_bytes(root.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(root_body, "acme".as_bytes());
 }
