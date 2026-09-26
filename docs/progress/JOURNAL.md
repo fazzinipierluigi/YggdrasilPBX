@@ -359,3 +359,20 @@ subagent-driven-development in worktree `feat/phase-0-tenant-resolution`.
 Prossima fase: uno dei due pezzi deferred sopra, a scelta di chi prosegue — entrambi
 richiedono un piano proprio (brainstorm → spec → piano) prima dell'esecuzione, per
 disciplina Superpowers (§11).
+
+### Backlog dalla review finale (9 voci)
+
+**Priorità alta:**
+- Il middleware `resolve_tenant` legge il parametro path `{tenant}` senza discriminazione: da qualunque rotta matchata che contenga un parametro omonimo (oggi nessuna fuori dal prefisso montato da `mount_with_tenant_prefix`). Un futuro endpoint CRUD con un parametro `{tenant}` per il tenant-scoping verrebbe automaticamente intercettato e risolto due volte — nessun duplicato di query oggi, ma rischio di collisione semantica. Serve un nome di capture univoco o una discriminazione esplicita per rotta.
+- Liveness probe (`/healthz`) è montato sotto il middleware di risoluzione tenant, quindi ogni controllo di salute esegue una query Mongo (`default_tenant` se nessun slug nel path) e risponde 503 quando nessun tenant è attivo (sistema "spento" dal punto di vista del lease manager di orchestrazione). Contrasta con l'aspettativa di un liveness probe indipendente — va montato fuori dal layer tenant, o separare healthz in liveness (rapida, senza Mongo) e readiness (con Mongo).
+
+**Priorità media:**
+- Il middleware gira su tutte le request, incluse quelle che falliscono il routing (404 non trovato). Ogni fallimento di routing triggera comunque una query Mongo prima del 404 finale — amplificazione di costo (N query wasted) su traffico spazzatura non autenticato. Valutare `tower::util::route_layer()` per limitare il middleware alle sole rotte matchate.
+- Connessione MongoDB in `main()` è dichiarata come "convalidata all'avvio" nel commento, ma il driver MongoDB usa connessione lazy (valida solo la URI, non raggiunge il server finché non è necessaria una query). Un'installazione con Mongo irraggiungibile non fallisce all'avvio di `yggdrasil`, solo alla prima richiesta reale — operatore potrebbe credere il servizio pronto. Aggiungere un `ping()` esplicito sul db di controllo all'avvio, o correggere la documentazione.
+- Nessuna protezione strutturale per garantire che tutte le future rotte applicative passino dal middleware tenant se necessitano del contesto. Verificato fail-closed per handler che accedono `Extension<TenantContext>` (errore 500, nessuna fuga di dati), ma bypass silenzioso per handler che non lo leggono ma dovrebbero (es. per il logging di audit). Da irrobustire con un tipo di contesto non costruibile dal caller di `mount_with_tenant_prefix` — quando arriveranno rotte reali.
+- Nessun test asserisce esplicitamente che la query Mongo risolve il database corretto per il tenant (test verifica solo lo slug). Proprietà centrale di sicurezza (isolamento db per tenant) verificata manualmente durante il review, ma senza test di regressione diretto — ogni cambiamento futuro in `TenantContext.db` o `yggdrasil-db::tenant()` potrebbe invalidare l'isolamento senza allarmi.
+
+**Priorità bassa:**
+- Piccole incongruenze di stile nel modulo `tenant.rs`: una dipendenza importata con alias locale (`DbTenantStatus`), un blocco di import (`use axum::Router;` ecc.) non in cima al file dopo le unit test (artefatto di accumulo incrementale tra i task, nessun impatto funzionale — da riordinare al prossimo touch).
+- L'elenco "Fornisce:" in STATE.md per yggdrasil-server non è stato aggiornato con i nuovi export pubblici di questo pezzo (`AppState`, `TenantContext`, `TenantResolutionError`, `resolve_tenant`, `mount_with_tenant_prefix`) — gap documentale già noto dal backlog della sessione precedente, ancora aperto.
+- Query `default_tenant` filtra su una stringa letterale accoppiata alla serializzazione dell'enum `DbTenantStatus` (pattern preesistente, non nuovo), senza indice dedicato — collection scan accettabile a scala attuale (pochi tenant), da rivedere se il numero crescerà significativamente.

@@ -10,12 +10,19 @@
 //! [`trust_forwarded_headers`], con fallback sul peer address reale quando
 //! quegli header sono assenti).
 //!
-//! Non contiene ancora nessuna rotta applicativa reale, nessuna estrazione
-//! del tenant dal path, e nessuna integrazione con `yggdrasil-acl`/
-//! `yggdrasil-db`/`yggdrasil-asterisk-supervisor`: `run()` accetta un
-//! `axum::Router` costruito dal chiamante e lo tratta come contenuto opaco —
-//! tutti pezzi di lavoro successivi (vedi la sezione "Fuori scope" della
-//! spec).
+//! Integra la risoluzione tenant dal path (`/{tenant}`) con fallback su tenant di
+//! default, tramite il middleware [`resolve_tenant`] e il router wrapper
+//! [`mount_with_tenant_prefix`], e si connette a MongoDB via [`yggdrasil_db::MongoContext`]
+//! per la query e l'isolamento (vedi
+//! `docs/superpowers/specs/2026-09-26-tenant-resolution-design.md` e
+//! `docs/superpowers/specs/2026-09-26-yggdrasil-server-http-tls-design.md`).
+//!
+//! Non contiene ancora nessuna rotta applicativa reale di dominio oltre al
+//! placeholder `/healthz`, nessuna integrazione con `yggdrasil-acl`
+//! (autorizzazione/RBAC non collegate) o `yggdrasil-asterisk-supervisor`
+//! (lifecycle non agganciate). `run()` accetta un `axum::Router` dal
+//! chiamante e lo tratta come contenuto opaco — tutti questi pezzi di
+//! lavoro arrivano dopo (vedi la sezione "Fuori scope" della spec).
 
 mod config;
 mod proxy;
