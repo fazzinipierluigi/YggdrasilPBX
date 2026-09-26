@@ -1,0 +1,36 @@
+use tokio::net::TcpListener;
+use yggdrasil_server::redirect_router;
+
+async fn start_redirect_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, redirect_router()).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn redirects_to_https_preserving_host_path_and_query() {
+    let base_url = start_redirect_server().await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let response = client
+        .get(format!("{base_url}/acme/status?verbose=1"))
+        .header("Host", "pbx.azienda.com")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), reqwest::StatusCode::MOVED_PERMANENTLY);
+    let location = response
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(location, "https://pbx.azienda.com/acme/status?verbose=1");
+}

@@ -14,6 +14,6 @@ mod tls;
 // implementano.
 pub use config::{Config, Mode, ServerConfigError, load_config};
 // pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};
-// pub use redirect::redirect_router;
+pub use redirect::redirect_router;
 // pub use serve::run;
 pub use tls::load_tls_config;
