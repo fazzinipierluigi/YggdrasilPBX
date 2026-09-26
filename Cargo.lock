@@ -4274,6 +4274,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+ "tower",
  "yggdrasil-acl",
  "yggdrasil-ari",
  "yggdrasil-asterisk-supervisor",

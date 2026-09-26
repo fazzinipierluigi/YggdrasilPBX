@@ -38,3 +38,4 @@ rcgen = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 tempfile = { workspace = true }
 testcontainers-modules = { version = "0.15.0", features = ["mongo"] }
+tower = { version = "0.5.3", features = ["util"] }

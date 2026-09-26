@@ -1,0 +1,158 @@
+mod common;
+
+use axum::Router;
+use axum::http::StatusCode;
+use axum::middleware;
+use axum::response::IntoResponse;
+use axum::routing::get;
+use mongodb::bson::DateTime;
+use tower::ServiceExt;
+use yggdrasil_db::{TenantDocument, TenantStatus};
+use yggdrasil_server::{AppState, TenantContext, resolve_tenant};
+
+async fn echo_tenant_slug(
+    axum::extract::Extension(ctx): axum::extract::Extension<TenantContext>,
+) -> impl IntoResponse {
+    ctx.slug.as_str().to_string()
+}
+
+fn test_router(state: AppState) -> Router {
+    Router::new()
+        .route("/{tenant}/whoami", get(echo_tenant_slug))
+        .route("/whoami", get(echo_tenant_slug))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            resolve_tenant,
+        ))
+        .with_state(state)
+}
+
+async fn send(router: Router, uri: &str) -> axum::http::Response<axum::body::Body> {
+    let request = axum::http::Request::builder()
+        .uri(uri)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    router.oneshot(request).await.unwrap()
+}
+
+#[tokio::test]
+async fn resolves_tenant_from_path_segment() {
+    let mongo = common::start().await;
+    let coll = mongo.ctx.control().collection::<TenantDocument>("tenants");
+    coll.insert_one(TenantDocument {
+        slug: "acme".to_string(),
+        display_name: "Acme".to_string(),
+        status: TenantStatus::Active,
+        created_at: DateTime::now(),
+    })
+    .await
+    .unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+    };
+    let router = test_router(state);
+
+    let response = send(router, "/acme/whoami").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body, "acme".as_bytes());
+}
+
+#[tokio::test]
+async fn resolves_default_tenant_when_path_segment_absent() {
+    let mongo = common::start().await;
+    let coll = mongo.ctx.control().collection::<TenantDocument>("tenants");
+    coll.insert_one(TenantDocument {
+        slug: "only-tenant".to_string(),
+        display_name: "Only Tenant".to_string(),
+        status: TenantStatus::Active,
+        created_at: DateTime::now(),
+    })
+    .await
+    .unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+    };
+    let router = test_router(state);
+
+    let response = send(router, "/whoami").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body, "only-tenant".as_bytes());
+}
+
+#[tokio::test]
+async fn unknown_tenant_slug_returns_404() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+    };
+    let router = test_router(state);
+
+    let response = send(router, "/nonexistent/whoami").await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn suspended_tenant_returns_403() {
+    let mongo = common::start().await;
+    let coll = mongo.ctx.control().collection::<TenantDocument>("tenants");
+    coll.insert_one(TenantDocument {
+        slug: "suspended".to_string(),
+        display_name: "Suspended Co".to_string(),
+        status: TenantStatus::Suspended,
+        created_at: DateTime::now(),
+    })
+    .await
+    .unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+    };
+    let router = test_router(state);
+
+    let response = send(router, "/suspended/whoami").await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn provisioning_tenant_returns_403() {
+    let mongo = common::start().await;
+    let coll = mongo.ctx.control().collection::<TenantDocument>("tenants");
+    coll.insert_one(TenantDocument {
+        slug: "mid-setup".to_string(),
+        display_name: "Mid Setup Co".to_string(),
+        status: TenantStatus::Provisioning,
+        created_at: DateTime::now(),
+    })
+    .await
+    .unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+    };
+    let router = test_router(state);
+
+    let response = send(router, "/mid-setup/whoami").await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn no_active_tenants_at_all_returns_503_on_root_request() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+    };
+    let router = test_router(state);
+
+    let response = send(router, "/whoami").await;
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}

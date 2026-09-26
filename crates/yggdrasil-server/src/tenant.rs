@@ -55,3 +55,53 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }
+
+use axum::extract::{Path, Request, State};
+use axum::middleware::Next;
+use std::collections::HashMap;
+use yggdrasil_db::{
+    MongoContext, TenantSlug, TenantStatus as DbTenantStatus, default_tenant, get_tenant,
+};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub mongo: std::sync::Arc<MongoContext>,
+}
+
+#[derive(Clone)]
+pub struct TenantContext {
+    pub slug: TenantSlug,
+    pub db: mongodb::Database,
+}
+
+pub async fn resolve_tenant(
+    State(state): State<AppState>,
+    Path(params): Path<HashMap<String, String>>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, TenantResolutionError> {
+    let tenant_context = match params.get("tenant") {
+        Some(raw_slug) => {
+            let slug = TenantSlug::parse(raw_slug).map_err(|_| TenantResolutionError::NotFound)?;
+            let document = get_tenant(&state.mongo, &slug)
+                .await?
+                .ok_or(TenantResolutionError::NotFound)?;
+            if document.status != DbTenantStatus::Active {
+                return Err(TenantResolutionError::NotActive(document.status));
+            }
+            let db = state.mongo.tenant(&slug);
+            TenantContext { slug, db }
+        }
+        None => {
+            let document = default_tenant(&state.mongo)
+                .await?
+                .ok_or(TenantResolutionError::NoDefaultTenant)?;
+            let slug = TenantSlug::parse(&document.slug).map_err(TenantResolutionError::Db)?;
+            let db = state.mongo.tenant(&slug);
+            TenantContext { slug, db }
+        }
+    };
+
+    request.extensions_mut().insert(tenant_context);
+    Ok(next.run(request).await)
+}
