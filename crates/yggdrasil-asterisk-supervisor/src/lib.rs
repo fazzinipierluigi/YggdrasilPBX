@@ -3,6 +3,8 @@
 
 mod config;
 mod error;
+mod install;
 
 pub use config::{BackoffConfig, SupervisorConfig, next_delay};
 pub use error::SupervisorError;
+pub use install::ensure_installed;
