@@ -85,6 +85,38 @@ async fn ensure_installed_downloads_when_absent() {
 }
 
 #[tokio::test]
+async fn ensure_installed_downloads_new_version_when_config_version_changes() {
+    let signing_key = SigningKey::from_bytes(&[3u8; 32]);
+    let body_v1 = build_signed_tarball(&signing_key);
+    let body_v2 = build_signed_tarball(&signing_key);
+    let url_v1 = start_artifact_server(body_v1).await;
+    let url_v2 = start_artifact_server(body_v2).await;
+    let tmp = tempfile::tempdir().unwrap();
+
+    let mut config_v1 = test_config(tmp.path().to_path_buf(), url_v1, &signing_key);
+    config_v1.version = "22.0.1".to_string();
+    let path_v1 = ensure_installed(&config_v1).await.unwrap();
+
+    let mut config_v2 = test_config(tmp.path().to_path_buf(), url_v2, &signing_key);
+    config_v2.version = "22.0.2".to_string();
+    let path_v2 = ensure_installed(&config_v2).await.unwrap();
+
+    assert_ne!(
+        path_v1, path_v2,
+        "una config.version diversa deve produrre un path di installazione diverso"
+    );
+    assert!(path_v1.join("asterisk").is_file());
+    assert!(path_v2.join("asterisk").is_file());
+
+    // Il symlink "current" deve ora puntare alla versione appena scaricata
+    // (22.0.2), a dimostrazione che ensure_installed ha davvero effettuato
+    // il download della nuova versione richiesta, non solo riusato la vecchia.
+    let current_symlink = tmp.path().join("versions").join("asterisk").join("current");
+    let resolved_current = std::fs::canonicalize(&current_symlink).unwrap();
+    assert_eq!(resolved_current, std::fs::canonicalize(&path_v2).unwrap());
+}
+
+#[tokio::test]
 async fn ensure_installed_is_idempotent_on_second_call() {
     let signing_key = SigningKey::from_bytes(&[3u8; 32]);
     let body = build_signed_tarball(&signing_key);

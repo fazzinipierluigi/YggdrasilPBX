@@ -1,7 +1,9 @@
 use crate::{config::SupervisorConfig, error::SupervisorError};
+use std::os::unix::fs::PermissionsExt;
 
 pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), SupervisorError> {
     std::fs::create_dir_all(&config.config_dir)?;
+    std::fs::set_permissions(&config.config_dir, std::fs::Permissions::from_mode(0o700))?;
 
     let astetcdir = config.config_dir.display();
     let astvarlibdir = config.data_dir.join("asterisk-var").display().to_string();
@@ -51,6 +53,10 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
              password = {}\n",
             config.ari_username, config.ari_password
         ),
+    )?;
+    std::fs::set_permissions(
+        config.config_dir.join("ari.conf"),
+        std::fs::Permissions::from_mode(0o600),
     )?;
 
     std::fs::write(

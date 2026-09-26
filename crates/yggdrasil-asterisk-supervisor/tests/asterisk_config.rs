@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt;
 use yggdrasil_asterisk_supervisor::{BackoffConfig, SupervisorConfig, generate_minimal_config};
 
 fn test_config(config_dir: std::path::PathBuf) -> SupervisorConfig {
@@ -57,6 +58,32 @@ fn http_conf_binds_the_configured_ari_port() {
 
     let content = std::fs::read_to_string(config_dir.join("http.conf")).unwrap();
     assert!(content.contains("8088"));
+}
+
+#[test]
+fn ari_conf_is_not_readable_by_group_or_other() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+
+    let mode = std::fs::metadata(config_dir.join("ari.conf"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        mode & 0o077,
+        0,
+        "ari.conf deve essere leggibile solo dal proprietario, mode={mode:o}"
+    );
+
+    let dir_mode = std::fs::metadata(&config_dir).unwrap().permissions().mode();
+    assert_eq!(
+        dir_mode & 0o077,
+        0,
+        "config_dir deve essere accessibile solo dal proprietario, mode={dir_mode:o}"
+    );
 }
 
 #[test]
