@@ -31,8 +31,10 @@ tokio-util = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
+mongodb = { workspace = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 tempfile = { workspace = true }
+testcontainers-modules = { version = "0.15.0", features = ["mongo"] }
