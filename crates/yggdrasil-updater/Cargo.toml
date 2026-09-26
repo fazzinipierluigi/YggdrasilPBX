@@ -12,9 +12,10 @@ tar = { workspace = true }
 flate2 = { workspace = true }
 thiserror = { workspace = true }
 futures = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "fs"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "fs", "net"] }
 axum = { workspace = true }
 zipsign-api = { workspace = true, features = ["verify-tar", "sign-tar"] }
 tempfile = "3.27.0"
