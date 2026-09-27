@@ -18,6 +18,7 @@ async fn step1_creates_platform_admin() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     let router = test_router(state.clone());
 
@@ -47,6 +48,7 @@ async fn step1_twice_fails_the_second_time() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     let router = test_router(state.clone());
 
@@ -94,6 +96,7 @@ async fn step2_creates_tenant_admin_with_tenant_admin_role() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     let router = test_router(state.clone());
 
@@ -132,6 +135,7 @@ async fn step2_twice_fails_the_second_time() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     let router = test_router(state.clone());
 
@@ -178,6 +182,7 @@ async fn get_setup_resumes_at_step2_when_step1_already_done() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     yggdrasil_auth::platform_admin::create_platform_admin(
         &state.mongo.control(),
@@ -204,5 +209,39 @@ async fn get_setup_resumes_at_step2_when_step1_already_done() {
     assert!(
         body_text.contains("/setup/tenant"),
         "con il platform admin già creato, il wizard deve mostrare lo step del tenant, non quello del platform admin"
+    );
+}
+
+#[tokio::test]
+async fn step3_writes_placeholder_platform_config_and_cancels_shutdown_token() {
+    let mongo = common::start().await;
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: shutdown.clone(),
+    };
+    let router = wizard_router(state.clone());
+
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/setup/config")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let doc = state
+        .mongo
+        .control()
+        .collection::<mongodb::bson::Document>("platform_config")
+        .find_one(mongodb::bson::doc! { "_id": "asterisk" })
+        .await
+        .unwrap()
+        .expect("il documento platform_config deve esistere dopo lo step 3");
+    assert_eq!(doc.get_str("download_url").unwrap(), "");
+    assert!(
+        shutdown.is_cancelled(),
+        "lo step 3 deve cancellare il token di shutdown condiviso"
     );
 }

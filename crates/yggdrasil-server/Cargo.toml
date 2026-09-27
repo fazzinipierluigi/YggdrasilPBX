@@ -36,6 +36,7 @@ yggdrasil-auth = { workspace = true }
 axum-extra = { workspace = true }
 base64 = "0.23.1"
 serde_json = "1.0.151"
+uuid = { workspace = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }

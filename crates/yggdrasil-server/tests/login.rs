@@ -47,6 +47,7 @@ async fn login_with_correct_credentials_sets_cookie() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     setup_tenant_with_user(&state).await;
     let router = test_router(state);
@@ -79,6 +80,7 @@ async fn login_with_wrong_password_returns_401() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     setup_tenant_with_user(&state).await;
     let router = test_router(state);
@@ -103,6 +105,7 @@ async fn login_with_unknown_username_returns_same_401_as_wrong_password() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     setup_tenant_with_user(&state).await;
     let router = test_router(state);

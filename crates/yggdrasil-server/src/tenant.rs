@@ -68,6 +68,7 @@ use yggdrasil_db::{
 pub struct AppState {
     pub mongo: std::sync::Arc<MongoContext>,
     pub key: axum_extra::extract::cookie::Key,
+    pub shutdown: tokio_util::sync::CancellationToken,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

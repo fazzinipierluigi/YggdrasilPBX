@@ -42,6 +42,7 @@ async fn login_then_authenticated_request_succeeds() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
         .await
@@ -86,6 +87,7 @@ async fn request_without_platform_cookie_is_rejected() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     let router = test_router(state);
 
@@ -104,6 +106,7 @@ async fn login_with_wrong_password_returns_401() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
         .await

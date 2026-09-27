@@ -25,6 +25,7 @@ async fn non_setup_route_is_redirected_to_setup() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     let router = test_router(state);
 
@@ -50,6 +51,7 @@ async fn setup_route_itself_is_not_redirected() {
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     let router = test_router(state);
 

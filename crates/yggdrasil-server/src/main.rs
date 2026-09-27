@@ -85,9 +85,12 @@ async fn main() {
         }
     };
 
+    let shutdown_token = tokio_util::sync::CancellationToken::new();
+
     let state = yggdrasil_server::AppState {
         mongo: std::sync::Arc::new(mongo),
         key: session_key,
+        shutdown: shutdown_token.clone(),
     };
 
     if !platform_bootstrapped {
@@ -95,13 +98,17 @@ async fn main() {
             axum::middleware::from_fn(yggdrasil_server::setup::setup_mode_redirect),
         );
 
-        let shutdown = async {
+        let ctrl_c_token = shutdown_token.clone();
+        tokio::spawn(async move {
             let _ = tokio::signal::ctrl_c().await;
-        };
+            ctrl_c_token.cancel();
+        });
+        let shutdown = async move { shutdown_token.cancelled().await };
         if let Err(error) = yggdrasil_server::run(config, setup_router, shutdown).await {
             eprintln!("errore del servizio (setup mode): {error}");
             std::process::exit(1);
         }
+        println!("Setup completato. Riavviare il servizio per attivare tutti i sottosistemi.");
         return;
     }
 

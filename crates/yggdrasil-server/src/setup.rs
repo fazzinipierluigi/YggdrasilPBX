@@ -171,10 +171,48 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
     (StatusCode::OK, Html("tenant e amministratore creati")).into_response()
 }
 
+async fn config_step(State(state): State<AppState>) -> Response {
+    let doc = mongodb::bson::doc! {
+        "_id": "asterisk",
+        "data_dir": "/var/lib/yggdrasil/asterisk",
+        "config_dir": "/etc/yggdrasil/asterisk",
+        "download_url": "",
+        "public_keys": Vec::<String>::new(),
+        "version": "",
+        "ari_port": 8088i32,
+        "ari_username": uuid::Uuid::new_v4().to_string(),
+        "ari_password": uuid::Uuid::new_v4().to_string(),
+        "health_check_interval_secs": 10i64,
+        "max_consecutive_health_check_failures": 3i32,
+        "restart_backoff": {
+            "initial_delay_secs": 1i64,
+            "max_delay_secs": 30i64,
+            "multiplier": 2.0,
+        },
+    };
+    if state
+        .mongo
+        .control()
+        .collection::<mongodb::bson::Document>("platform_config")
+        .insert_one(doc)
+        .await
+        .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    state.shutdown.cancel();
+    (
+        StatusCode::OK,
+        Html("Setup completato. Riavviare il servizio per attivare tutti i sottosistemi."),
+    )
+        .into_response()
+}
+
 pub fn wizard_router(state: AppState) -> Router {
     Router::new()
         .route("/setup", get(setup_status))
         .route("/setup/platform-admin", post(platform_admin_step))
         .route("/setup/tenant", post(tenant_step))
+        .route("/setup/config", post(config_step))
         .with_state(state)
 }
