@@ -61,6 +61,8 @@ async fn asterisk_startup_failure_also_stops_the_http_server() {
     let app = Router::new().route("/ping", get(|| async { "pong" }));
     let (_shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
+    yggdrasil_asterisk_supervisor::generate_minimal_config(&asterisk_config).unwrap();
+
     let result = tokio::time::timeout(
         Duration::from_secs(5),
         run_with_asterisk(
@@ -112,6 +114,8 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
         std::env::set_var("FAKE_ASTERISK_ARI_PASS", &asterisk_config.ari_password);
         std::env::remove_var("FAKE_ASTERISK_EXIT_AFTER_MS");
     }
+
+    yggdrasil_asterisk_supervisor::generate_minimal_config(&asterisk_config).unwrap();
 
     let handle = tokio::spawn(run_with_asterisk(
         test_http_config(http_port),

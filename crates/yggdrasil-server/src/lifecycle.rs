@@ -39,14 +39,6 @@ pub async fn run_with_asterisk(
 
     let asterisk_cancel = cancel.clone();
     let asterisk_fut = async move {
-        // `supervisor::run` non genera più la configurazione internamente:
-        // è responsabilità del chiamante farlo prima di invocarla (vedi
-        // Task 9 del piano per la generazione completa bootstrap +
-        // telefonia; qui ripristiniamo solo il comportamento precedente
-        // generando la configurazione minima bootstrap).
-        yggdrasil_asterisk_supervisor::generate_minimal_config(&asterisk_config).map_err(
-            |error| format!("errore nella generazione della configurazione Asterisk: {error}"),
-        )?;
         yggdrasil_asterisk_supervisor::run(
             asterisk_config,
             asterisk_binary_override,
