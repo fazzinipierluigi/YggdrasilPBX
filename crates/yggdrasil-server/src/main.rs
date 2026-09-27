@@ -91,15 +91,9 @@ async fn main() {
     };
 
     if !platform_bootstrapped {
-        let setup_router = axum::Router::new()
-            .route(
-                "/setup",
-                axum::routing::get(|| async { "wizard di primo avvio" }),
-            )
-            .layer(axum::middleware::from_fn(
-                yggdrasil_server::setup::setup_mode_redirect,
-            ))
-            .with_state(state.clone());
+        let setup_router = yggdrasil_server::setup::wizard_router(state.clone()).layer(
+            axum::middleware::from_fn(yggdrasil_server::setup::setup_mode_redirect),
+        );
 
         let shutdown = async {
             let _ = tokio::signal::ctrl_c().await;
