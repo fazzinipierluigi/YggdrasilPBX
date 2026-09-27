@@ -127,6 +127,52 @@ async fn step2_creates_tenant_admin_with_tenant_admin_role() {
 }
 
 #[tokio::test]
+async fn step2_twice_fails_the_second_time() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+    };
+    let router = test_router(state.clone());
+
+    let body = "tenant_slug=acme&tenant_name=Acme&display_name=Mario+Rossi&username=mrossi&password=password123";
+    let first = axum::http::Request::builder()
+        .method("POST")
+        .uri("/setup/tenant")
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    let first_response = router.clone().oneshot(first).await.unwrap();
+    assert_eq!(first_response.status(), StatusCode::OK);
+
+    let second = axum::http::Request::builder()
+        .method("POST")
+        .uri("/setup/tenant")
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    let second_response = router.oneshot(second).await.unwrap();
+
+    assert_eq!(second_response.status(), StatusCode::BAD_REQUEST);
+    let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    let count = tenant_db
+        .collection::<mongodb::bson::Document>("users")
+        .count_documents(mongodb::bson::doc! {})
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 1,
+        "il secondo submit non deve creare un secondo utente admin del tenant"
+    );
+}
+
+#[tokio::test]
 async fn get_setup_resumes_at_step2_when_step1_already_done() {
     let mongo = common::start().await;
     let state = AppState {

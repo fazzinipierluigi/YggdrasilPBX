@@ -133,6 +133,13 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
     }
 
     let tenant_db = state.mongo.tenant(&slug);
+    if yggdrasil_db::apply_pending(&tenant_db, &yggdrasil_auth::user::USER_MIGRATIONS)
+        .await
+        .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+
     let user = match yggdrasil_auth::user::create_user(
         &tenant_db,
         &form.display_name,
