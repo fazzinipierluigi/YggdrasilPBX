@@ -32,3 +32,7 @@ pub async fn start() -> TestMongo {
         ctx,
     }
 }
+
+pub fn test_cookie_key() -> axum_extra::extract::cookie::Key {
+    axum_extra::extract::cookie::Key::generate()
+}

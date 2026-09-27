@@ -67,6 +67,13 @@ use yggdrasil_db::{
 #[derive(Clone)]
 pub struct AppState {
     pub mongo: std::sync::Arc<MongoContext>,
+    pub key: axum_extra::extract::cookie::Key,
+}
+
+impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {
+    fn from_ref(state: &AppState) -> Self {
+        state.key.clone()
+    }
 }
 
 #[derive(Clone)]

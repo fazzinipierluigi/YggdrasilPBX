@@ -26,6 +26,7 @@
 //! contenuto opaco — altri pezzi di lavoro applicativi arrivano dopo (vedi la
 //! sezione "Fuori scope" della spec).
 
+pub mod auth;
 mod config;
 mod lifecycle;
 mod proxy;

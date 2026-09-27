@@ -58,8 +58,34 @@ async fn main() {
         }
     };
 
+    let session_key = match std::env::var("YGGDRASIL_SESSION_KEY") {
+        Ok(value) => {
+            use base64::Engine;
+            match base64::engine::general_purpose::STANDARD.decode(&value) {
+                Ok(bytes) => match axum_extra::extract::cookie::Key::try_from(bytes.as_slice()) {
+                    Ok(key) => key,
+                    Err(_) => {
+                        eprintln!(
+                            "YGGDRASIL_SESSION_KEY non valida: deve decodificare in almeno 64 byte"
+                        );
+                        std::process::exit(1);
+                    }
+                },
+                Err(error) => {
+                    eprintln!("YGGDRASIL_SESSION_KEY non è base64 valido: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Err(_) => {
+            eprintln!("variabile d'ambiente YGGDRASIL_SESSION_KEY mancante");
+            std::process::exit(1);
+        }
+    };
+
     let state = yggdrasil_server::AppState {
         mongo: std::sync::Arc::new(mongo),
+        key: session_key,
     };
 
     let shutdown = async {
