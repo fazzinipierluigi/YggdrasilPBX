@@ -13,6 +13,13 @@ use yggdrasil_auth::verify_password;
 
 const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Dummy password hash (Argon2id, precalculated) used to perform a constant-time
+/// password verification when a user is not found. This prevents timing-based
+/// enumeration attacks: both "user not found" and "user found but wrong password"
+/// paths consume comparable CPU time before returning 401.
+/// Generated from: yggdrasil_auth::hash_password("dummy-password-for-timing")
+const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$Al25+p6PHu7rvG+tgf7xpg$qD5dngLO8KnHmUAPBB5yqF/pI5xwYnZ8VZdh7CVKA/I";
+
 #[derive(Debug, Deserialize)]
 pub struct TenantLoginForm {
     pub username: String,
@@ -28,6 +35,11 @@ pub async fn tenant_login(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     else {
+        // User not found: perform dummy password verification to avoid timing-based
+        // enumeration attacks. The Argon2 computation takes ~30-50ms, matching the
+        // cost when a real user is found but password is wrong.
+        let _ = verify_password(&form.password, DUMMY_PASSWORD_HASH)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         return Err(StatusCode::UNAUTHORIZED);
     };
 
