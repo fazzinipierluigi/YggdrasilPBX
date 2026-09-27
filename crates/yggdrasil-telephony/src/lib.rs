@@ -7,6 +7,7 @@
 
 mod error;
 pub mod extension;
+pub mod queue;
 pub mod trunk;
 
 pub use error::TelephonyError;
