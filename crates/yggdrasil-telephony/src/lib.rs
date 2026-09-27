@@ -1,1 +1,11 @@
-// Fase 0: scaffolding, nessuna logica applicativa ancora.
+//! Entità di dominio Extensions/Trunks/Queues (minimo per il criterio di
+//! uscita di Fase 0: "systemctl start yggdrasil produce un sistema in
+//! grado di effettuare una chiamata"). Le feature complete (hot-desking,
+//! provisioning telefoni, ACD avanzato, motore di routing) sono `[F2]`,
+//! fuori scope qui. Vedi
+//! `docs/superpowers/specs/2026-09-27-telephony-domain-entities-design.md`.
+
+mod error;
+pub mod extension;
+
+pub use error::TelephonyError;

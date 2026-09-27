@@ -4425,6 +4425,18 @@ version = "0.1.0"
 [[package]]
 name = "yggdrasil-telephony"
 version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "futures",
+ "mongodb",
+ "rand 0.8.8",
+ "serde",
+ "tempfile",
+ "testcontainers-modules",
+ "thiserror",
+ "tokio",
+ "yggdrasil-db",
+]
 
 [[package]]
 name = "yggdrasil-tools"

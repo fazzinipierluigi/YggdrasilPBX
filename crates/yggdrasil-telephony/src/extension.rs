@@ -1,0 +1,103 @@
+use crate::error::TelephonyError;
+use base64::Engine;
+use futures::stream::TryStreamExt;
+use mongodb::Database;
+use mongodb::bson::{DateTime, doc};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+
+pub const EXTENSIONS_COLLECTION: &str = "extensions";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Extension {
+    #[serde(rename = "_id")]
+    pub number: String,
+    pub display_name: String,
+    pub sip_username: String,
+    pub sip_password: String,
+    pub created_at: DateTime,
+}
+
+fn generate_sip_password() -> String {
+    let mut bytes = [0u8; 24];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn is_duplicate_key_error(error: &mongodb::error::Error) -> bool {
+    matches!(
+        error.kind.as_ref(),
+        mongodb::error::ErrorKind::Write(mongodb::error::WriteFailure::WriteError(write_error))
+            if write_error.code == 11000
+    )
+}
+
+pub async fn create_extension(
+    db: &Database,
+    number: &str,
+    display_name: &str,
+) -> Result<Extension, TelephonyError> {
+    let extension = Extension {
+        number: number.to_string(),
+        display_name: display_name.to_string(),
+        sip_username: number.to_string(),
+        sip_password: generate_sip_password(),
+        created_at: DateTime::now(),
+    };
+    db.collection::<Extension>(EXTENSIONS_COLLECTION)
+        .insert_one(extension.clone())
+        .await
+        .map_err(|error| {
+            if is_duplicate_key_error(&error) {
+                TelephonyError::AlreadyExists
+            } else {
+                TelephonyError::Db(error)
+            }
+        })?;
+    Ok(extension)
+}
+
+pub async fn find_extension(
+    db: &Database,
+    number: &str,
+) -> Result<Option<Extension>, TelephonyError> {
+    Ok(db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .find_one(doc! { "_id": number })
+        .await?)
+}
+
+pub async fn list_extensions(db: &Database) -> Result<Vec<Extension>, TelephonyError> {
+    let mut cursor = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .find(doc! {})
+        .await?;
+    let mut result = Vec::new();
+    while let Some(extension) = cursor.try_next().await? {
+        result.push(extension);
+    }
+    Ok(result)
+}
+
+pub async fn update_extension(
+    db: &Database,
+    number: &str,
+    display_name: &str,
+) -> Result<bool, TelephonyError> {
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": number },
+            doc! { "$set": { "display_name": display_name } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
+pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, TelephonyError> {
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .delete_one(doc! { "_id": number })
+        .await?;
+    Ok(result.deleted_count > 0)
+}
