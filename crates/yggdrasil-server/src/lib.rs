@@ -42,6 +42,7 @@ mod serve;
 pub mod setup;
 mod tenant;
 mod tls;
+pub mod trunks;
 
 pub use config::{Config, Mode, ServerConfigError, load_config};
 pub use lifecycle::run_with_asterisk;
