@@ -41,10 +41,22 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
             axum::routing::post(yggdrasil_server::platform_auth::platform_logout),
         );
 
-    Router::new()
+    // `extensions::router`/`trunks::router`/`queues::router` chiamano
+    // ciascuno `.with_state(state)` internamente e ritornano quindi
+    // `Router<()>` già risolto. `tenant_routes`/`platform_routes` sono
+    // invece ancora `Router<AppState>` a questo punto: per poterli
+    // mergere con i router di dominio bisogna prima risolvere anche loro
+    // in `Router<()>` con un `.with_state()` intermedio, poi mergere tutti
+    // i pezzi (ormai omogenei in `Router<()>`) tra loro.
+    let tenant_and_platform_routes = Router::new()
         .merge(tenant_routes)
         .merge(platform_routes)
-        .with_state(state)
+        .with_state(state.clone());
+
+    tenant_and_platform_routes
+        .merge(yggdrasil_server::extensions::router(state.clone()))
+        .merge(yggdrasil_server::trunks::router(state.clone()))
+        .merge(yggdrasil_server::queues::router(state))
 }
 
 #[tokio::main]
