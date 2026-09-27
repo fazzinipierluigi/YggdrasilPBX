@@ -50,10 +50,12 @@ async fn main() {
         }
     };
 
-    let asterisk_config = match load_asterisk_config(&mongo.control()).await {
-        Ok(config) => config,
+    let platform_bootstrapped = match yggdrasil_auth::bootstrap::is_platform_bootstrapped(&mongo)
+        .await
+    {
+        Ok(bootstrapped) => bootstrapped,
         Err(error) => {
-            eprintln!("errore di configurazione Asterisk: {error}");
+            eprintln!("errore nella verifica dello stato di bootstrap della piattaforma: {error}");
             std::process::exit(1);
         }
     };
@@ -86,6 +88,35 @@ async fn main() {
     let state = yggdrasil_server::AppState {
         mongo: std::sync::Arc::new(mongo),
         key: session_key,
+    };
+
+    if !platform_bootstrapped {
+        let setup_router = axum::Router::new()
+            .route(
+                "/setup",
+                axum::routing::get(|| async { "wizard di primo avvio" }),
+            )
+            .layer(axum::middleware::from_fn(
+                yggdrasil_server::setup::setup_mode_redirect,
+            ))
+            .with_state(state.clone());
+
+        let shutdown = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        if let Err(error) = yggdrasil_server::run(config, setup_router, shutdown).await {
+            eprintln!("errore del servizio (setup mode): {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    let asterisk_config = match load_asterisk_config(&state.mongo.control()).await {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("errore di configurazione Asterisk: {error}");
+            std::process::exit(1);
+        }
     };
 
     let shutdown = async {

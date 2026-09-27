@@ -34,6 +34,7 @@ pub mod platform_auth;
 mod proxy;
 mod redirect;
 mod serve;
+pub mod setup;
 mod tenant;
 mod tls;
 

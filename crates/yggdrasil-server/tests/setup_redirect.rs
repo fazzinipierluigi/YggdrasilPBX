@@ -1,0 +1,63 @@
+mod common;
+
+use axum::Router;
+use axum::http::StatusCode;
+use axum::middleware;
+use axum::routing::get;
+use tower::ServiceExt;
+use yggdrasil_server::AppState;
+use yggdrasil_server::setup::setup_mode_redirect;
+
+fn test_router(state: AppState) -> Router {
+    Router::new()
+        .route("/setup", get(|| async { "wizard" }))
+        .route("/anything-else", get(|| async { "should not be reached" }))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            setup_mode_redirect,
+        ))
+        .with_state(state)
+}
+
+#[tokio::test]
+async fn non_setup_route_is_redirected_to_setup() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+    };
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/anything-else")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        response
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .unwrap(),
+        "/setup"
+    );
+}
+
+#[tokio::test]
+async fn setup_route_itself_is_not_redirected() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+    };
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/setup")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
