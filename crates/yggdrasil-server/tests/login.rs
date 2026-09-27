@@ -66,12 +66,16 @@ async fn login_with_correct_credentials_sets_cookie() {
     let response = router.oneshot(request).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(
-        response
-            .headers()
-            .get(axum::http::header::SET_COOKIE)
-            .is_some()
-    );
+    let header_str = response
+        .headers()
+        .get(axum::http::header::SET_COOKIE)
+        .expect("il login riuscito deve impostare il cookie di sessione")
+        .to_str()
+        .unwrap();
+    assert!(header_str.contains("HttpOnly"));
+    assert!(header_str.contains("Secure"));
+    assert!(header_str.contains("SameSite=Strict"));
+    assert!(header_str.contains("Path=/"));
 }
 
 #[tokio::test]

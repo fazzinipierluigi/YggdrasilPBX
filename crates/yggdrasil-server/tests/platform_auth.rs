@@ -60,16 +60,18 @@ async fn login_then_authenticated_request_succeeds() {
         .unwrap();
     let login_response = router.clone().oneshot(login_request).await.unwrap();
     assert_eq!(login_response.status(), StatusCode::OK);
-    let cookie_header = login_response
+    let header_str = login_response
         .headers()
         .get(axum::http::header::SET_COOKIE)
         .unwrap()
         .to_str()
         .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
         .to_string();
+    assert!(header_str.contains("HttpOnly"));
+    assert!(header_str.contains("Secure"));
+    assert!(header_str.contains("SameSite=Strict"));
+    assert!(header_str.contains("Path=/"));
+    let cookie_header = header_str.split(';').next().unwrap().to_string();
 
     let whoami_request = axum::http::Request::builder()
         .uri("/platform/whoami")

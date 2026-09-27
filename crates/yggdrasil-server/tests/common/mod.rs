@@ -7,6 +7,11 @@ use yggdrasil_db::MongoContext;
 pub struct TestMongo {
     _container: ContainerAsync<Mongo>,
     pub ctx: MongoContext,
+    // Usato solo dal test end_to_end_auth.rs (spawn del binario reale); gli
+    // altri binari di test in questo modulo condiviso non lo leggono, da qui
+    // l'allow esplicito invece di un falso positivo di dead_code per crate.
+    #[allow(dead_code)]
+    pub uri: String,
 }
 
 pub async fn start() -> TestMongo {
@@ -30,6 +35,7 @@ pub async fn start() -> TestMongo {
     TestMongo {
         _container: container,
         ctx,
+        uri,
     }
 }
 

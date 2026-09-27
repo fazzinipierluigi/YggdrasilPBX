@@ -101,6 +101,13 @@ CI scaffold, git con branch master/develop).
   tenant (YAGNI, come da spec). Testato: 28 test nel crate (8 config + 3 tls + 1 redirect +
   2 proxy + 4 serve + 3 tenant unit + 7 tenant_resolution). Workspace totale: 132 test.
 
+- **Autenticazione utente + wiring RBAC + wizard primo avvio**: variabile d'ambiente
+  `YGGDRASIL_SESSION_KEY` OBBLIGATORIA (accanto a `MONGODB_URI` sopra) — deve decodificare in
+  base64 ad almeno 64 byte casuali (usata per firmare i cookie di sessione via
+  `axum_extra::extract::cookie::Key`); il servizio si rifiuta di avviarsi (`std::process::exit(1)`)
+  se assente, non base64 valida, o troppo corta. Esempio di generazione:
+  `openssl rand -base64 64`.
+
 - **Aggancio lifecycle Asterisk al servizio `yggdrasil`** (4 plan tasks completati): il
   binario `yggdrasil` ora avvia e supervisiona Asterisk insieme al server HTTP invece di
   trattarli come due processi indipendenti. `yggdrasil-asterisk-supervisor` guadagna

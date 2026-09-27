@@ -4,12 +4,31 @@ use axum::Router;
 use axum::http::StatusCode;
 use tower::ServiceExt;
 use yggdrasil_auth::platform_admin::find_platform_admin_by_username;
-use yggdrasil_db::TenantSlug;
+use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 use yggdrasil_server::setup::wizard_router;
 
 fn test_router(state: AppState) -> Router {
     wizard_router(state)
+}
+
+fn form_request(uri: &str, body: &'static str) -> axum::http::Request<axum::body::Body> {
+    axum::http::Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(body))
+        .unwrap()
+}
+
+async fn body_text(response: axum::http::Response<axum::body::Body>) -> String {
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    String::from_utf8(body.to_vec()).unwrap()
 }
 
 #[tokio::test]
@@ -22,17 +41,10 @@ async fn step1_creates_platform_admin() {
     };
     let router = test_router(state.clone());
 
-    let request = axum::http::Request::builder()
-        .method("POST")
-        .uri("/setup/platform-admin")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(
-            "display_name=Ops+Root&username=root&password=password123",
-        ))
-        .unwrap();
+    let request = form_request(
+        "/setup/platform-admin",
+        "display_name=Ops+Root&username=root&password=password123",
+    );
     let response = router.oneshot(request).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
@@ -43,7 +55,7 @@ async fn step1_creates_platform_admin() {
 }
 
 #[tokio::test]
-async fn step1_twice_fails_the_second_time() {
+async fn step1_twice_with_same_username_is_rejected_by_step_guard() {
     let mongo = common::start().await;
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
@@ -53,30 +65,21 @@ async fn step1_twice_fails_the_second_time() {
     let router = test_router(state.clone());
 
     let body = "display_name=Ops+Root&username=root&password=password123";
-    let first = axum::http::Request::builder()
-        .method("POST")
-        .uri("/setup/platform-admin")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(body))
+    let first_response = router
+        .clone()
+        .oneshot(form_request("/setup/platform-admin", body))
+        .await
         .unwrap();
-    let first_response = router.clone().oneshot(first).await.unwrap();
     assert_eq!(first_response.status(), StatusCode::OK);
 
-    let second = axum::http::Request::builder()
-        .method("POST")
-        .uri("/setup/platform-admin")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(body))
+    let second_response = router
+        .oneshot(form_request("/setup/platform-admin", body))
+        .await
         .unwrap();
-    let second_response = router.oneshot(second).await.unwrap();
 
-    assert_eq!(second_response.status(), StatusCode::BAD_REQUEST);
+    // La guardia di step (C2) scatta prima ancora del controllo username già
+    // in uso: uno step già completato ritorna 409, non 400.
+    assert_eq!(second_response.status(), StatusCode::CONFLICT);
     let count = state
         .mongo
         .control()
@@ -91,7 +94,7 @@ async fn step1_twice_fails_the_second_time() {
 }
 
 #[tokio::test]
-async fn step2_creates_tenant_admin_with_tenant_admin_role() {
+async fn step1_twice_with_different_username_is_still_rejected() {
     let mongo = common::start().await;
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
@@ -100,17 +103,100 @@ async fn step2_creates_tenant_admin_with_tenant_admin_role() {
     };
     let router = test_router(state.clone());
 
-    let request = axum::http::Request::builder()
-        .method("POST")
-        .uri("/setup/tenant")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(
-            "tenant_slug=acme&tenant_name=Acme&display_name=Mario+Rossi&username=mrossi&password=password123",
+    let first_response = router
+        .clone()
+        .oneshot(form_request(
+            "/setup/platform-admin",
+            "display_name=Ops+Root&username=root&password=password123",
         ))
+        .await
         .unwrap();
+    assert_eq!(first_response.status(), StatusCode::OK);
+
+    // Username DIVERSO dal primo: non deve bastare a bypassare la guardia di
+    // step e riattivare la creazione di un secondo platform admin (privilege
+    // escalation su piattaforma già bootstrapped, finding C2).
+    let second_response = router
+        .oneshot(form_request(
+            "/setup/platform-admin",
+            "display_name=Second+Admin&username=second&password=password123",
+        ))
+        .await
+        .unwrap();
+
+    assert!(
+        second_response.status() == StatusCode::CONFLICT
+            || second_response.status() == StatusCode::BAD_REQUEST,
+        "atteso 409 o 400, ottenuto {}",
+        second_response.status()
+    );
+    let count = state
+        .mongo
+        .control()
+        .collection::<mongodb::bson::Document>("platform_admins")
+        .count_documents(mongodb::bson::doc! {})
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 1,
+        "un username diverso non deve permettere la creazione di un secondo platform admin"
+    );
+}
+
+#[tokio::test]
+async fn step1_empty_email_field_is_stored_as_none() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    };
+    let router = test_router(state.clone());
+
+    let request = form_request(
+        "/setup/platform-admin",
+        "display_name=Ops+Root&username=root&email=&password=password123",
+    );
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let admin = find_platform_admin_by_username(&state.mongo.control(), "root")
+        .await
+        .unwrap()
+        .expect("l'admin deve esistere");
+    assert_eq!(
+        admin.email, None,
+        "un campo email vuoto nel form non deve essere salvato come stringa vuota"
+    );
+}
+
+async fn create_platform_admin_directly(state: &AppState) {
+    yggdrasil_auth::platform_admin::create_platform_admin(
+        &state.mongo.control(),
+        "Ops Root",
+        "root",
+        None,
+        "password123",
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn step2_creates_tenant_admin_with_tenant_admin_role() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    };
+    create_platform_admin_directly(&state).await;
+    let router = test_router(state.clone());
+
+    let request = form_request(
+        "/setup/tenant",
+        "tenant_slug=acme&tenant_name=Acme&display_name=Mario+Rossi&username=mrossi&password=password123",
+    );
     let response = router.oneshot(request).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
@@ -137,33 +223,23 @@ async fn step2_twice_fails_the_second_time() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
     };
+    create_platform_admin_directly(&state).await;
     let router = test_router(state.clone());
 
     let body = "tenant_slug=acme&tenant_name=Acme&display_name=Mario+Rossi&username=mrossi&password=password123";
-    let first = axum::http::Request::builder()
-        .method("POST")
-        .uri("/setup/tenant")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(body))
+    let first_response = router
+        .clone()
+        .oneshot(form_request("/setup/tenant", body))
+        .await
         .unwrap();
-    let first_response = router.clone().oneshot(first).await.unwrap();
     assert_eq!(first_response.status(), StatusCode::OK);
 
-    let second = axum::http::Request::builder()
-        .method("POST")
-        .uri("/setup/tenant")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(body))
+    let second_response = router
+        .oneshot(form_request("/setup/tenant", body))
+        .await
         .unwrap();
-    let second_response = router.oneshot(second).await.unwrap();
 
-    assert_eq!(second_response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(second_response.status(), StatusCode::CONFLICT);
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
     let count = tenant_db
         .collection::<mongodb::bson::Document>("users")
@@ -177,6 +253,76 @@ async fn step2_twice_fails_the_second_time() {
 }
 
 #[tokio::test]
+async fn step2_rejects_slug_of_tenant_already_active_created_outside_the_wizard() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    };
+    create_platform_admin_directly(&state).await;
+    // Simula uno stato "quasi bootstrapped": un tenant Active esiste già in
+    // Mongo (creato bypassando il wizard, es. da un import/migrazione manuale),
+    // ma `platform_config` non esiste ancora. Il wizard non deve permettere
+    // di ricreare un secondo utente admin per questo slug.
+    state
+        .mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: "acme".to_string(),
+            display_name: "Acme".to_string(),
+            status: TenantStatus::Active,
+            created_at: mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let router = test_router(state.clone());
+
+    let request = form_request(
+        "/setup/tenant",
+        "tenant_slug=acme&tenant_name=Acme&display_name=Mario+Rossi&username=mrossi&password=password123",
+    );
+    let response = router.oneshot(request).await.unwrap();
+
+    assert!(
+        response.status() == StatusCode::CONFLICT || response.status() == StatusCode::BAD_REQUEST,
+        "atteso 409 o 400, ottenuto {}",
+        response.status()
+    );
+    let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    let count = tenant_db
+        .collection::<mongodb::bson::Document>("users")
+        .count_documents(mongodb::bson::doc! {})
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 0,
+        "non deve essere creato nessun utente admin per un tenant già esistente"
+    );
+}
+
+#[tokio::test]
+async fn step2_with_weak_password_returns_400_not_500() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    };
+    create_platform_admin_directly(&state).await;
+    let router = test_router(state.clone());
+
+    let request = form_request(
+        "/setup/tenant",
+        "tenant_slug=acme&tenant_name=Acme&display_name=Mario+Rossi&username=mrossi&password=abc",
+    );
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn get_setup_resumes_at_step2_when_step1_already_done() {
     let mongo = common::start().await;
     let state = AppState {
@@ -184,15 +330,7 @@ async fn get_setup_resumes_at_step2_when_step1_already_done() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
     };
-    yggdrasil_auth::platform_admin::create_platform_admin(
-        &state.mongo.control(),
-        "Ops Root",
-        "root",
-        None,
-        "password123",
-    )
-    .await
-    .unwrap();
+    create_platform_admin_directly(&state).await;
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
@@ -202,13 +340,29 @@ async fn get_setup_resumes_at_step2_when_step1_already_done() {
     let response = router.oneshot(request).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body_text = String::from_utf8(body.to_vec()).unwrap();
+    let body_text = body_text(response).await;
     assert!(
         body_text.contains("/setup/tenant"),
         "con il platform admin già creato, il wizard deve mostrare lo step del tenant, non quello del platform admin"
+    );
+}
+
+async fn complete_step1_and_step2(router: &Router) {
+    let step1 = form_request(
+        "/setup/platform-admin",
+        "display_name=Ops+Root&username=root&password=password123",
+    );
+    assert_eq!(
+        router.clone().oneshot(step1).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let step2 = form_request(
+        "/setup/tenant",
+        "tenant_slug=acme&tenant_name=Acme&display_name=Mario+Rossi&username=mrossi&password=password123",
+    );
+    assert_eq!(
+        router.clone().oneshot(step2).await.unwrap().status(),
+        StatusCode::OK
     );
 }
 
@@ -222,6 +376,7 @@ async fn step3_writes_placeholder_platform_config_and_cancels_shutdown_token() {
         shutdown: shutdown.clone(),
     };
     let router = wizard_router(state.clone());
+    complete_step1_and_step2(&router).await;
 
     let request = axum::http::Request::builder()
         .method("POST")
@@ -244,4 +399,149 @@ async fn step3_writes_placeholder_platform_config_and_cancels_shutdown_token() {
         shutdown.is_cancelled(),
         "lo step 3 deve cancellare il token di shutdown condiviso"
     );
+}
+
+#[tokio::test]
+async fn step3_twice_is_idempotent_not_a_500() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    };
+    let router = wizard_router(state.clone());
+    complete_step1_and_step2(&router).await;
+
+    let first = axum::http::Request::builder()
+        .method("POST")
+        .uri("/setup/config")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(first).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let second = axum::http::Request::builder()
+        .method("POST")
+        .uri("/setup/config")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let second_response = router.oneshot(second).await.unwrap();
+    assert_eq!(
+        second_response.status(),
+        StatusCode::OK,
+        "il secondo POST /setup/config deve ri-scrivere lo stesso documento (upsert), non fallire"
+    );
+
+    let count = state
+        .mongo
+        .control()
+        .collection::<mongodb::bson::Document>("platform_config")
+        .count_documents(mongodb::bson::doc! {})
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 1,
+        "non deve esserci più di un documento platform_config"
+    );
+}
+
+#[tokio::test]
+async fn get_platform_admin_form_contains_expected_fields() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    };
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/setup/platform-admin")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body_text = body_text(response).await;
+    assert!(body_text.contains("<form"));
+    assert!(body_text.contains(r#"name="display_name""#));
+    assert!(body_text.contains(r#"name="username""#));
+    assert!(body_text.contains(r#"name="email""#));
+    assert!(body_text.contains(r#"name="password""#));
+}
+
+#[tokio::test]
+async fn get_tenant_form_contains_expected_fields() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    };
+    create_platform_admin_directly(&state).await;
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/setup/tenant")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body_text = body_text(response).await;
+    assert!(body_text.contains("<form"));
+    assert!(body_text.contains(r#"name="tenant_slug""#));
+    assert!(body_text.contains(r#"name="tenant_name""#));
+    assert!(body_text.contains(r#"name="display_name""#));
+    assert!(body_text.contains(r#"name="username""#));
+    assert!(body_text.contains(r#"name="password""#));
+}
+
+#[tokio::test]
+async fn get_config_form_contains_submit_button() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    };
+    let router = wizard_router(state.clone());
+    complete_step1_and_step2(&router).await;
+
+    let request = axum::http::Request::builder()
+        .uri("/setup/config")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body_text = body_text(response).await;
+    assert!(body_text.contains("<form"));
+    assert!(body_text.contains("Scrivi configurazione di base"));
+}
+
+#[tokio::test]
+async fn get_wrong_step_shows_readable_message_instead_of_bare_409() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    };
+    // Nessun platform admin ancora: lo step corrente è /setup/platform-admin,
+    // quindi un GET su /setup/tenant deve mostrare un messaggio leggibile con
+    // link, non un 409 nudo.
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/setup/tenant")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body_text = body_text(response).await;
+    assert!(body_text.contains("/setup/platform-admin"));
 }

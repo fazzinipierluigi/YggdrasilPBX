@@ -41,7 +41,10 @@ pub async fn authenticate_platform_admin(
         cookie.value(),
     )
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .map_err(|error| {
+        eprintln!("errore interno: {error}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
     let Some(session) = session else {
         return Err(StatusCode::UNAUTHORIZED);
     };
@@ -64,18 +67,25 @@ pub async fn platform_login(
 ) -> Result<Response, StatusCode> {
     let Some(admin) = find_platform_admin_by_username(&state.mongo.control(), &form.username)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|error| {
+            eprintln!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?
     else {
         // Admin not found: perform dummy password verification to avoid timing-based
         // enumeration attacks. The Argon2 computation takes ~30-50ms, matching the
         // cost when a real admin is found but password is wrong.
-        let _ = verify_password(&form.password, DUMMY_PASSWORD_HASH)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let _ = verify_password(&form.password, DUMMY_PASSWORD_HASH).map_err(|error| {
+            eprintln!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
         return Err(StatusCode::UNAUTHORIZED);
     };
 
-    let valid = verify_password(&form.password, &admin.password_hash)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let valid = verify_password(&form.password, &admin.password_hash).map_err(|error| {
+        eprintln!("errore interno: {error}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
     if !valid {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -87,8 +97,18 @@ pub async fn platform_login(
         SESSION_TTL,
     )
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let jar = jar.add(Cookie::new(PLATFORM_SESSION_COOKIE_NAME, session.token));
+    .map_err(|error| {
+        eprintln!("errore interno: {error}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    // secure sempre attivo: nessuna modalità DirectHttp in produzione dovrebbe servire login reali.
+    let jar = jar.add(
+        Cookie::build((PLATFORM_SESSION_COOKIE_NAME, session.token))
+            .http_only(true)
+            .secure(true)
+            .same_site(axum_extra::extract::cookie::SameSite::Strict)
+            .path("/"),
+    );
     Ok((jar, StatusCode::OK).into_response())
 }
 
@@ -103,8 +123,11 @@ pub async fn platform_logout(
             cookie.value(),
         )
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| {
+            eprintln!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
     }
-    let jar = jar.remove(Cookie::from(PLATFORM_SESSION_COOKIE_NAME));
+    let jar = jar.remove(Cookie::build(PLATFORM_SESSION_COOKIE_NAME).path("/"));
     Ok((jar, StatusCode::OK).into_response())
 }

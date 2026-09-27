@@ -18,8 +18,12 @@
 //! `docs/superpowers/specs/2026-09-26-yggdrasil-server-http-tls-design.md`).
 //!
 //! Non contiene ancora nessuna rotta applicativa reale di dominio oltre al
-//! placeholder `/healthz`, nessuna integrazione con `yggdrasil-acl`
-//! (autorizzazione/RBAC non collegate). Integra `yggdrasil-asterisk-supervisor`
+//! placeholder `/healthz`. L'autorizzazione/RBAC è collegata: il middleware
+//! [`auth::authenticate_tenant_user`] (lato tenant) e
+//! [`platform_auth::authenticate_platform_admin`] (lato piattaforma) validano
+//! la sessione e, per il primo, risolvono anche i ruoli effettivi via
+//! `yggdrasil_acl::resolve_effective_roles`, iniettando `Extension<EffectiveRoles>`
+//! sulla request. Integra `yggdrasil-asterisk-supervisor`
 //! per l'orchestrazione del lifecycle Asterisk tramite `run_with_asterisk` nel
 //! modulo `lifecycle`: avvia e supervisiona il processo Asterisk insieme al server
 //! HTTP/TLS. `run()` accetta un `axum::Router` dal chiamante e lo tratta come

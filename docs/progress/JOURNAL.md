@@ -471,3 +471,14 @@ backlog dettagliato nella voce yggdrasil-acl del 2026-09-25 sopra).
   dato che l'endpoint di health-check placeholder non sa nulla dello stato di Asterisk.
 - Il modulo che legge la configurazione Asterisk da Mongo è l'unico nel suo crate senza
   documentazione di modulo/funzione.
+
+## Nota — variabile d'ambiente `YGGDRASIL_SESSION_KEY` (autenticazione utente + wizard)
+
+Il piano "autenticazione utente + wiring RBAC + wizard primo avvio" introduce la variabile
+d'ambiente `YGGDRASIL_SESSION_KEY`, OBBLIGATORIA per l'avvio del binario `yggdrasil` (sia in
+modalità normale sia in setup mode): deve essere una stringa base64 che decodifica in almeno
+64 byte casuali, usata per firmare/verificare i cookie di sessione tramite
+`axum_extra::extract::cookie::Key`. Se la variabile è assente, non è base64 valido, o decodifica
+in meno di 64 byte, il servizio si rifiuta di avviarsi (`eprintln!` + `std::process::exit(1)`,
+stesso stile di error handling già in uso per `MONGODB_URI`). Esempio di generazione:
+`openssl rand -base64 64`.

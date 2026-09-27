@@ -2,8 +2,10 @@
 //! (`yggdrasil_auth::bootstrap::is_platform_bootstrapped` ritorna `Ok(false)`),
 //! `main.rs` monta solo un router minimale con questo middleware, che
 //! reindirizza ogni richiesta non diretta a [`SETUP_PATH_PREFIX`] verso il
-//! wizard di primo avvio. Le rotte reali del wizard arrivano nei task
-//! successivi di questo piano; qui c'è solo l'infrastruttura di redirect.
+//! wizard di primo avvio. Il wizard espone, per ciascuno dei tre step (platform
+//! admin, tenant iniziale, configurazione Asterisk), sia una rotta GET (form
+//! HTML minimale, nessun motore di template) sia la rotta POST che esegue
+//! l'azione dello step.
 
 use crate::tenant::AppState;
 use axum::Form;
@@ -12,7 +14,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use serde::Deserialize;
 use yggdrasil_db::{MigrationSet, TenantSlug};
 
@@ -29,8 +31,12 @@ pub async fn setup_mode_redirect(request: Request, next: Next) -> Result<Respons
 /// reale su MongoDB (nessuno stato di sessione/wizard dedicato): finché non
 /// esiste un platform admin si resta allo step 1, poi finché non esiste
 /// almeno un tenant attivo si resta allo step 2, altrimenti si passa allo
-/// step di configurazione (non ancora implementato in questo task).
-async fn current_step(state: &AppState) -> &'static str {
+/// step di configurazione. Fail-closed: qualunque errore reale di query Mongo
+/// diventa un 500 esplicito, mai un default silenzioso (in precedenza
+/// `.unwrap_or(0)`/`.unwrap_or_default()` avrebbero fatto ripartire il wizard
+/// dallo step 1 in caso di errore transitorio di Mongo, permettendo una
+/// rincreazione/escalation indesiderata).
+async fn current_step(state: &AppState) -> Result<&'static str, StatusCode> {
     let admin_count = state
         .mongo
         .control()
@@ -39,32 +45,161 @@ async fn current_step(state: &AppState) -> &'static str {
         )
         .count_documents(mongodb::bson::doc! {})
         .await
-        .unwrap_or(0);
+        .map_err(|error| {
+            eprintln!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
     if admin_count == 0 {
-        return "/setup/platform-admin";
+        return Ok("/setup/platform-admin");
     }
 
     let active_tenants = yggdrasil_db::list_active_tenants(&state.mongo)
         .await
-        .unwrap_or_default();
+        .map_err(|error| {
+            eprintln!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
     if active_tenants.is_empty() {
-        return "/setup/tenant";
+        return Ok("/setup/tenant");
     }
 
-    "/setup/config"
+    // Quarto ramo: verifica se `platform_config` esiste già. Il risultato di
+    // questa query non cambia lo step ritornato (resta comunque
+    // "/setup/config" in entrambi i casi): a differenza degli step 1 e 2, il
+    // POST di questo step è idempotente (upsert, vedi `config_step`), quindi
+    // anche a wizard "concluso" un GET su questo step deve continuare a
+    // mostrare la form invece di essere bloccato da una guardia 409 — la
+    // guardia di step in `config_step`/`config_step_form` richiede solo che
+    // il valore ritornato qui sia `"/setup/config"`, il che resta sempre vero
+    // una volta che platform admin e tenant esistono, esistesse già o no
+    // `platform_config`.
+    let _platform_config_exists = state
+        .mongo
+        .control()
+        .collection::<mongodb::bson::Document>("platform_config")
+        .count_documents(mongodb::bson::doc! { "_id": "asterisk" })
+        .await
+        .map_err(|error| {
+            eprintln!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?
+        > 0;
+
+    Ok("/setup/config")
 }
 
-async fn setup_status(State(state): State<AppState>) -> impl IntoResponse {
-    let step = current_step(&state).await;
+async fn setup_status(State(state): State<AppState>) -> Response {
+    match current_step(&state).await {
+        Ok(step) => Html(format!(
+            "<html><body><p>Prossimo step del wizard: <a href=\"{step}\">{step}</a></p></body></html>"
+        ))
+        .into_response(),
+        Err(status) => status.into_response(),
+    }
+}
+
+/// Pagina HTML leggibile mostrata quando un GET arriva su uno step del
+/// wizard diverso da quello corrente: un umano sta leggendo questa pagina in
+/// un browser, quindi un link cliccabile verso lo step giusto è più utile di
+/// un nudo errore HTTP.
+fn wrong_step_page(current: &str) -> Response {
     Html(format!(
-        "<html><body><p>Prossimo step del wizard: <a href=\"{step}\">{step}</a></p></body></html>"
+        "<html><body><p>Questo step del wizard non è quello corrente. \
+         Step corrente: <a href=\"{current}\">{current}</a></p></body></html>"
     ))
+    .into_response()
+}
+
+const RANDOM_PASSWORD_JS: &str = "document.currentScript.previousElementSibling.value = \
+    Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);";
+const TOGGLE_VISIBILITY_JS: &str = "var f = document.currentScript.previousElementSibling; \
+    f.type = (f.type === 'password') ? 'text' : 'password';";
+
+fn platform_admin_form_html() -> String {
+    format!(
+        r#"<html><body>
+<h1>Setup — amministratore piattaforma</h1>
+<form method="post" action="/setup/platform-admin">
+  <label>Nome visualizzato <input type="text" name="display_name" required></label><br>
+  <label>Username <input type="text" name="username" required></label><br>
+  <label>Email (opzionale) <input type="email" name="email"></label><br>
+  <label>Password <input type="password" name="password" required></label>
+  <button type="button" onclick="{RANDOM_PASSWORD_JS}">Genera password casuale</button>
+  <button type="button" onclick="{TOGGLE_VISIBILITY_JS}">Mostra/Nascondi</button><br>
+  <button type="submit">Crea amministratore piattaforma</button>
+</form>
+</body></html>"#
+    )
+}
+
+fn tenant_form_html() -> String {
+    format!(
+        r#"<html><body>
+<h1>Setup — tenant iniziale</h1>
+<form method="post" action="/setup/tenant">
+  <label>Slug tenant <input type="text" name="tenant_slug" required></label><br>
+  <label>Nome tenant <input type="text" name="tenant_name" required></label><br>
+  <label>Nome visualizzato admin <input type="text" name="display_name" required></label><br>
+  <label>Username admin <input type="text" name="username" required></label><br>
+  <label>Email (opzionale) <input type="email" name="email"></label><br>
+  <label>Password <input type="password" name="password" required></label>
+  <button type="button" onclick="{RANDOM_PASSWORD_JS}">Genera password casuale</button>
+  <button type="button" onclick="{TOGGLE_VISIBILITY_JS}">Mostra/Nascondi</button><br>
+  <button type="submit">Crea tenant e amministratore</button>
+</form>
+</body></html>"#
+    )
+}
+
+fn config_form_html() -> String {
+    r#"<html><body>
+<h1>Setup — configurazione di base</h1>
+<form method="post" action="/setup/config">
+  <button type="submit">Scrivi configurazione di base</button>
+</form>
+</body></html>"#
+        .to_string()
+}
+
+async fn platform_admin_step_form(State(state): State<AppState>) -> Response {
+    match current_step(&state).await {
+        Ok("/setup/platform-admin") => {}
+        Ok(other) => return wrong_step_page(other),
+        Err(status) => return status.into_response(),
+    }
+    Html(platform_admin_form_html()).into_response()
+}
+
+async fn tenant_step_form(State(state): State<AppState>) -> Response {
+    match current_step(&state).await {
+        Ok("/setup/tenant") => {}
+        Ok(other) => return wrong_step_page(other),
+        Err(status) => return status.into_response(),
+    }
+    Html(tenant_form_html()).into_response()
+}
+
+async fn config_step_form(State(state): State<AppState>) -> Response {
+    match current_step(&state).await {
+        Ok("/setup/config") => {}
+        Ok(other) => return wrong_step_page(other),
+        Err(status) => return status.into_response(),
+    }
+    Html(config_form_html()).into_response()
+}
+
+fn normalize_email(email: Option<&str>) -> Option<&str> {
+    match email {
+        Some("") | None => None,
+        Some(other) => Some(other),
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct PlatformAdminStepForm {
     display_name: String,
     username: String,
+    email: Option<String>,
     password: String,
 }
 
@@ -72,13 +207,25 @@ async fn platform_admin_step(
     State(state): State<AppState>,
     Form(form): Form<PlatformAdminStepForm>,
 ) -> Response {
-    if yggdrasil_db::apply_pending(
+    match current_step(&state).await {
+        Ok("/setup/platform-admin") => {}
+        Ok(_) => {
+            return (
+                StatusCode::CONFLICT,
+                Html("questo step del wizard è già stato completato"),
+            )
+                .into_response();
+        }
+        Err(status) => return status.into_response(),
+    }
+
+    if let Err(error) = yggdrasil_db::apply_pending(
         &state.mongo.control(),
         &yggdrasil_auth::platform_admin::PLATFORM_ADMIN_MIGRATIONS,
     )
     .await
-    .is_err()
     {
+        eprintln!("errore interno: {error}");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
 
@@ -86,7 +233,7 @@ async fn platform_admin_step(
         &state.mongo.control(),
         &form.display_name,
         &form.username,
-        None,
+        normalize_email(form.email.as_deref()),
         &form.password,
     )
     .await
@@ -95,7 +242,15 @@ async fn platform_admin_step(
         Err(yggdrasil_auth::AuthError::UsernameTaken) => {
             (StatusCode::BAD_REQUEST, Html("username già in uso")).into_response()
         }
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(yggdrasil_auth::AuthError::WeakPassword) => (
+            StatusCode::BAD_REQUEST,
+            Html("password troppo corta (minimo 8 caratteri)"),
+        )
+            .into_response(),
+        Err(error) => {
+            eprintln!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
     }
 }
 
@@ -105,6 +260,7 @@ struct TenantStepForm {
     tenant_name: String,
     display_name: String,
     username: String,
+    email: Option<String>,
     password: String,
 }
 
@@ -114,12 +270,43 @@ const EMPTY_CONTROL_MIGRATIONS: MigrationSet = MigrationSet {
 };
 
 async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepForm>) -> Response {
+    match current_step(&state).await {
+        Ok("/setup/tenant") => {}
+        Ok(_) => {
+            return (
+                StatusCode::CONFLICT,
+                Html("questo step del wizard è già stato completato"),
+            )
+                .into_response();
+        }
+        Err(status) => return status.into_response(),
+    }
+
     let slug = match TenantSlug::parse(&form.tenant_slug) {
         Ok(slug) => slug,
         Err(_) => return (StatusCode::BAD_REQUEST, Html("slug tenant non valido")).into_response(),
     };
 
-    if yggdrasil_db::provision_tenant(
+    // Difesa in profondità, indipendente dalla guardia di step sopra: rifiuta
+    // esplicitamente uno slug già esistente in qualunque stato (non solo
+    // `Active`, che `list_active_tenants` non conterebbe comunque) — copre il
+    // caso limite di un tenant `Provisioning`/`Suspended` residuo.
+    match yggdrasil_db::get_tenant(&state.mongo, &slug).await {
+        Ok(Some(_)) => {
+            return (
+                StatusCode::CONFLICT,
+                Html("esiste già un tenant con questo slug"),
+            )
+                .into_response();
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("errore interno: {error}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+
+    if let Err(error) = yggdrasil_db::provision_tenant(
         &state.mongo,
         slug.clone(),
         &form.tenant_name,
@@ -127,16 +314,16 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
         &yggdrasil_acl::SEED_MIGRATIONS,
     )
     .await
-    .is_err()
     {
+        eprintln!("errore interno: {error}");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
 
     let tenant_db = state.mongo.tenant(&slug);
-    if yggdrasil_db::apply_pending(&tenant_db, &yggdrasil_auth::user::USER_MIGRATIONS)
-        .await
-        .is_err()
+    if let Err(error) =
+        yggdrasil_db::apply_pending(&tenant_db, &yggdrasil_auth::user::USER_MIGRATIONS).await
     {
+        eprintln!("errore interno: {error}");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
 
@@ -144,7 +331,7 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
         &tenant_db,
         &form.display_name,
         &form.username,
-        None,
+        normalize_email(form.email.as_deref()),
         &form.password,
     )
     .await
@@ -153,18 +340,28 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
         Err(yggdrasil_auth::AuthError::UsernameTaken) => {
             return (StatusCode::BAD_REQUEST, Html("username già in uso")).into_response();
         }
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(yggdrasil_auth::AuthError::WeakPassword) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Html("password troppo corta (minimo 8 caratteri)"),
+            )
+                .into_response();
+        }
+        Err(error) => {
+            eprintln!("errore interno: {error}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
     };
 
-    if yggdrasil_acl::assign_roles(
+    if let Err(error) = yggdrasil_acl::assign_roles(
         &state.mongo,
         &slug,
         &user.user_id,
         vec!["tenant-admin".to_string()],
     )
     .await
-    .is_err()
     {
+        eprintln!("errore interno: {error}");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
 
@@ -172,6 +369,18 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
 }
 
 async fn config_step(State(state): State<AppState>) -> Response {
+    match current_step(&state).await {
+        Ok("/setup/config") => {}
+        Ok(_) => {
+            return (
+                StatusCode::CONFLICT,
+                Html("questo step del wizard è già stato completato"),
+            )
+                .into_response();
+        }
+        Err(status) => return status.into_response(),
+    }
+
     let doc = mongodb::bson::doc! {
         "_id": "asterisk",
         "data_dir": "/var/lib/yggdrasil/asterisk",
@@ -190,20 +399,30 @@ async fn config_step(State(state): State<AppState>) -> Response {
             "multiplier": 2.0,
         },
     };
-    if state
+    // Upsert idempotente: un secondo POST (es. un doppio submit, o un
+    // ripristino dopo un riavvio prematuro) ri-scrive lo stesso documento
+    // invece di fallire con 500 per chiave duplicata.
+    if let Err(error) = state
         .mongo
         .control()
         .collection::<mongodb::bson::Document>("platform_config")
-        .insert_one(doc)
+        .replace_one(mongodb::bson::doc! { "_id": "asterisk" }, doc)
+        .upsert(true)
         .await
-        .is_err()
     {
+        eprintln!("errore interno: {error}");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     state.shutdown.cancel();
     (
         StatusCode::OK,
-        Html("Setup completato. Riavviare il servizio per attivare tutti i sottosistemi."),
+        Html(
+            "Setup completato. PRIMA di riavviare: aggiorna manualmente in MongoDB \
+             (collezione platform_config, _id: asterisk) i campi download_url, public_keys \
+             e version con valori reali — sono placeholder e il servizio non si avvierà \
+             correttamente finché non li correggi. Poi riavvia il servizio per attivare \
+             tutti i sottosistemi.",
+        ),
     )
         .into_response()
 }
@@ -211,8 +430,11 @@ async fn config_step(State(state): State<AppState>) -> Response {
 pub fn wizard_router(state: AppState) -> Router {
     Router::new()
         .route("/setup", get(setup_status))
-        .route("/setup/platform-admin", post(platform_admin_step))
-        .route("/setup/tenant", post(tenant_step))
-        .route("/setup/config", post(config_step))
+        .route(
+            "/setup/platform-admin",
+            get(platform_admin_step_form).post(platform_admin_step),
+        )
+        .route("/setup/tenant", get(tenant_step_form).post(tenant_step))
+        .route("/setup/config", get(config_step_form).post(config_step))
         .with_state(state)
 }

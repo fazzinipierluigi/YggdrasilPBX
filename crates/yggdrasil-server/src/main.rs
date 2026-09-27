@@ -130,7 +130,13 @@ async fn main() {
             eprintln!("errore del servizio (setup mode): {error}");
             std::process::exit(1);
         }
-        println!("Setup completato. Riavviare il servizio per attivare tutti i sottosistemi.");
+        println!(
+            "Setup completato. PRIMA di riavviare: aggiorna manualmente in MongoDB \
+             (collezione platform_config, _id: asterisk) i campi download_url, public_keys \
+             e version con valori reali — sono placeholder e il servizio non si avvierà \
+             correttamente finché non li correggi. Poi riavvia il servizio per attivare \
+             tutti i sottosistemi."
+        );
         return;
     }
 

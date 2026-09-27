@@ -33,18 +33,25 @@ pub async fn tenant_login(
 ) -> Result<Response, StatusCode> {
     let Some(user) = find_user_by_username(&tenant_ctx.db, &form.username)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|error| {
+            eprintln!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?
     else {
         // User not found: perform dummy password verification to avoid timing-based
         // enumeration attacks. The Argon2 computation takes ~30-50ms, matching the
         // cost when a real user is found but password is wrong.
-        let _ = verify_password(&form.password, DUMMY_PASSWORD_HASH)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let _ = verify_password(&form.password, DUMMY_PASSWORD_HASH).map_err(|error| {
+            eprintln!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
         return Err(StatusCode::UNAUTHORIZED);
     };
 
-    let valid = verify_password(&form.password, &user.password_hash)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let valid = verify_password(&form.password, &user.password_hash).map_err(|error| {
+        eprintln!("errore interno: {error}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
     if !valid {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -56,8 +63,18 @@ pub async fn tenant_login(
         SESSION_TTL,
     )
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let jar = jar.add(Cookie::new(SESSION_COOKIE_NAME, session.token));
+    .map_err(|error| {
+        eprintln!("errore interno: {error}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    // secure sempre attivo: nessuna modalità DirectHttp in produzione dovrebbe servire login reali.
+    let jar = jar.add(
+        Cookie::build((SESSION_COOKIE_NAME, session.token))
+            .http_only(true)
+            .secure(true)
+            .same_site(axum_extra::extract::cookie::SameSite::Strict)
+            .path("/"),
+    );
     Ok((jar, StatusCode::OK).into_response())
 }
 
@@ -68,8 +85,11 @@ pub async fn tenant_logout(
     if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
         delete_session(&tenant_ctx.db, TENANT_SESSIONS_COLLECTION, cookie.value())
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(|error| {
+                eprintln!("errore interno: {error}");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
     }
-    let jar = jar.remove(Cookie::from(SESSION_COOKIE_NAME));
+    let jar = jar.remove(Cookie::build(SESSION_COOKIE_NAME).path("/"));
     Ok((jar, StatusCode::OK).into_response())
 }

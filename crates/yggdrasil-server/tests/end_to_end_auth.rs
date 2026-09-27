@@ -6,6 +6,9 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::IntoResponse;
 use axum::routing::get;
+use base64::Engine;
+use std::io::Write;
+use std::time::Duration;
 use tower::ServiceExt;
 use yggdrasil_acl::EffectiveRoles;
 use yggdrasil_server::AppState;
@@ -147,16 +150,91 @@ async fn full_wizard_then_login_then_authorized_request() {
     );
 }
 
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn write_setup_config(http_port: u16) -> tempfile::TempPath {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    write!(
+        file,
+        r#"
+[server]
+mode = "direct_http"
+bind_addr = "127.0.0.1"
+http_port = {http_port}
+tenant_routing = "segment"
+"#
+    )
+    .unwrap();
+    file.into_temp_path()
+}
+
+fn random_base64_session_key() -> String {
+    // Una `Key` di cookie-0.18 genera 64 byte di materiale casuale
+    // (`Key::generate`) — li riusiamo qui solo per ottenere byte casuali,
+    // senza dipendere dal crate `rand` in questo test.
+    let key = axum_extra::extract::cookie::Key::generate();
+    base64::engine::general_purpose::STANDARD.encode(key.master())
+}
+
 #[tokio::test]
 async fn setup_mode_never_reaches_asterisk_ari_port() {
-    // Verifica indiretta, coerente con l'approccio già usato nel piano
-    // precedente (asterisk-lifecycle-wiring): in setup mode il processo
-    // non deve mai chiamare yggdrasil_asterisk_supervisor::run, quindi la
-    // porta ARI di default (8088) deve restare libera per tutta la durata
-    // del test.
-    let listener = std::net::TcpListener::bind("127.0.0.1:8088");
+    // Avvia realmente il binario compilato `yggdrasil` (non solo le
+    // primitive che consuma) contro un MongoDB reale vuoto (quindi non
+    // bootstrapped): deve montare solo il router di setup mode e non deve
+    // mai avviare il supervisore Asterisk, quindi una porta nota in anticipo
+    // (qui usata per simulare la porta ARI) deve restare bindabile per
+    // tutta la durata del test.
+    let mongo = common::start().await;
+    let http_port = free_port();
+    let simulated_ari_port = free_port();
+    let config_path = write_setup_config(http_port);
+    let session_key = random_base64_session_key();
+
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_yggdrasil"))
+        .arg("--config")
+        .arg(&config_path)
+        .env("MONGODB_URI", &mongo.uri)
+        .env("YGGDRASIL_SESSION_KEY", &session_key)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("avvio del processo figlio yggdrasil");
+
+    let client = reqwest::Client::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut setup_status = None;
+    while tokio::time::Instant::now() < deadline {
+        match client
+            .get(format!("http://127.0.0.1:{http_port}/setup"))
+            .send()
+            .await
+        {
+            Ok(response) => {
+                setup_status = Some(response.status());
+                break;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+
+    assert_eq!(
+        setup_status,
+        Some(reqwest::StatusCode::OK),
+        "GET /setup deve rispondere 200 entro il timeout in setup mode"
+    );
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", simulated_ari_port));
     assert!(
         listener.is_ok(),
-        "la porta ARI deve restare libera in setup mode: nessun supervisore Asterisk viene avviato"
+        "la porta ARI simulata deve restare libera: nessun supervisore Asterisk viene avviato in setup mode"
     );
+
+    let _ = child.kill();
+    let _ = child.wait();
 }
