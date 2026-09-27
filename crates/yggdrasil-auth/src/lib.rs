@@ -4,6 +4,7 @@
 
 mod error;
 mod password;
+pub mod session;
 
 pub use error::AuthError;
 pub use password::{hash_password, verify_password};
