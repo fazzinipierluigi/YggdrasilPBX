@@ -37,6 +37,7 @@ axum-extra = { workspace = true }
 base64 = "0.23.1"
 serde_json = "1.0.151"
 uuid = { workspace = true }
+inventory = "0.3.24"
 
 [dev-dependencies]
 rcgen = { workspace = true }
