@@ -588,3 +588,78 @@ Ultimo pezzo esplicitamente deferred di Fase 0 completato: brainstorm → spec
 - `base64 = "0.23.1"` in `crates/yggdrasil-auth/Cargo.toml` non passa da
   `[workspace.dependencies]` (rispecchia comunque una scelta già presente in
   `yggdrasil-server`) — da uniformare per coerenza, non un difetto funzionale.
+
+## 2026-09-28 — Rotte di dominio Extensions/Trunks/Queues
+
+13 plan task + 1 giro di fix sul Task 13 + 1 fix-wave finale, completati con
+subagent-driven-development. Nuovo crate `yggdrasil-telephony` (Extension/Trunk/Queue
+tenant-scoped, CRUD, generazione dinamica di `pjsip.conf`/`extensions.conf`/`queues.conf`
+con isolamento multi-tenant su un Asterisk condiviso). `yggdrasil-asterisk-supervisor`
+guadagna un canale di reload volontario (`Arc<Notify>`, nessun backoff, distinto dal
+crash reale). `yggdrasil-server` guadagna 15 rotte CRUD protette da RBAC.
+
+**Verifiche finali:**
+- `cargo test --workspace -- --test-threads=1`: 237 test totali, 0 falliti.
+- `cargo fmt --check` (workspace intero): OK.
+- `cargo clippy --workspace --all-targets -- -D warnings`: OK.
+- Zero `unwrap()`/`expect()`/`panic!()` in qualunque `src/` (permesso solo in `tests/`).
+
+**Review finale whole-branch:** 2 Critical + 2 Important, risolti in un unico fix-wave
+(verificato con uno scoped re-review indipendente, tutti ADDRESSED, nessuna regressione):
+- C1: `generate_config` non scriveva mai una sezione `type = transport` in `pjsip.conf`
+  (rimossa dal Task 5, mai reintrodotta dal Task 4) — senza transport nessuna socket SIP,
+  nessuna chiamata possibile nonostante i test asserissero solo stringhe. Fix: sezione
+  `[transport-udp]` fissa scritta sempre, indipendentemente da tenant/entità presenti.
+- C2: nessuna validazione su identificatori/valori scritti in configurazione — un utente con
+  Scrittura su un solo tenant poteva iniettare sezioni PJSIP arbitrarie (newline nel numero),
+  o collidere deliberatamente col nome di sezione qualificato di un altro tenant (slug con
+  trattino + id non validato: tenant "acme"+interno "corp-100" == tenant "acme-corp"+interno
+  "100"). Fix: validatore di charset (`[a-zA-Z0-9_]`, niente trattino — dimostrato iniettivo
+  per `{slug}-{id}` indipendentemente da cosa contiene lo slug) su number/name/members, e
+  charset esteso (niente newline/`[`/`]`/`;`/`=`) su host/username/password del trunk;
+  `TelephonyError::InvalidIdentifier` → 400.
+- I1: `sip_username` non era qualificato per tenant (collisione credenziali SIP cross-tenant)
+  e la password generata non era mai esposta all'operatore in nessuna risposta. Fix:
+  `sip_username = "{tenant_slug}-{number}"`, `sip_password` esposta una sola volta nella
+  risposta 201 di creazione (mai in GET/list).
+- I2: il test del reload senza backoff dimostrava solo che la porta tornava connettibile,
+  non che un vero riavvio fosse avvenuto (un reload no-op avrebbe fatto passare il test lo
+  stesso). Fix: marker file scritto ad ogni avvio del processo fittizio, il test verifica che
+  il conteggio delle righe aumenti dopo il reload.
+
+### Backlog dalla review finale (9 voci)
+
+**Priorità media:**
+- `generate_config` esegue tre `std::fs::write` non atomici e non serializzati: due handler
+  CRUD concorrenti possono interlacciare le scritture sugli stessi file, e un errore di I/O
+  sul secondo file lascia un set di configurazione incoerente. Servirebbe temp-file+rename
+  più un mutex/coda attorno alla rigenerazione.
+- Se la scrittura Mongo riesce ma `generate_config` fallisce, il client riceve 500 mentre
+  l'entità esiste già e il reload non è stato notificato — nessun rollback, nessun modo per
+  l'operatore di accorgersene dalla risposta.
+- Nessun controllo di collisione tra entità diverse dello stesso tenant: un'Extension "600" e
+  una Queue "600" producono due `exten => 600,1,...` nello stesso context — Asterisk tiene il
+  primo e logga solo un warning, silenzioso per l'operatore.
+- `pjsip.conf` (contiene ora le password SIP di tutti i tenant e le credenziali dei
+  provider trunk) è scritto col umask di default, mentre `ari.conf` è esplicitamente a 0600
+  — mitigato dalla directory config a 0700, ma incoerente.
+- Buchi di copertura HTTP: nessun test su `PUT` per extensions e trunks (solo per queues),
+  nessun test negativo esplicito "config NON rigenerata su un 404 di update/delete".
+
+**Priorità bassa:**
+- `is_duplicate_key_error` duplicata identica in extension.rs/trunk.rs/queue.rs invece di un
+  helper condiviso (stesso pattern già accettato per User/PlatformAdmin in un pezzo
+  precedente).
+- `create_trunk`/`update_trunk` con `#[allow(clippy::too_many_arguments)]` (6-7 parametri
+  posizionali).
+- Un `notify_one()` che arriva mentre il supervisore dorme nel backoff lascia un permit
+  pendente: al giro successivo il processo appena spawnato viene ucciso immediatamente dal
+  ramo reload e respawnato senza backoff — un ciclo extra, l'escalation del backoff resta
+  comunque preservata (rumore, non un bypass).
+- Trunk non ha `outbound_auth` sulla sezione endpoint: le chiamate uscenti fallirebbero al
+  primo 401 — non esercitato oggi (nessun motore di routing dialplan sui trunk, è [F2]).
+
+Nota architetturale non bloccante: il criterio di uscita "una chiamata reale" di Fase 0 è
+oggi dimostrato solo a livello di configurazione generata (contenuto dei file verificato con
+assert), non con un Asterisk reale che riceve una registrazione SIP end-to-end — verrà
+verificato davvero solo col pezzo di packaging/deploy.

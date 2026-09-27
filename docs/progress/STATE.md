@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-09-26
+Aggiornato: 2026-09-28
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -143,14 +143,47 @@ CI scaffold, git con branch master/develop).
   bloccante (step 2 del wizard irrecuperabile su errore prevedibile dopo `provision_tenant`),
   corretta e riverificata in un giro dedicato.
 
+- **Rotte di dominio Extensions/Trunks/Queues** (13 plan tasks + 1 fix round Task13 + 1 fix
+  wave finale, completati con subagent-driven-development): nuovo crate `yggdrasil-telephony`
+  (modelli `Extension`/`Trunk`/`Queue` tenant-scoped, CRUD, `config_gen::generate_config` che
+  genera dinamicamente `pjsip.conf`/`extensions.conf`/`queues.conf` da dati Mongo con
+  isolamento multi-tenant su un SINGOLO Asterisk condiviso: ogni sezione PJSIP/dialplan/coda
+  è qualificata `{tenant_slug}-{identificatore}`, ogni context dialplan `tenant-{slug}`).
+  `yggdrasil-asterisk-supervisor` perde la scrittura statica di `pjsip.conf` (ora esclusiva di
+  `yggdrasil-telephony`) e guadagna un canale di reload volontario (`Arc<Notify>`) nel loop di
+  supervisione, distinto dal crash/health-check-fallito (nessun backoff sul reload volontario,
+  backoff pieno riservato ai crash reali). `yggdrasil-server` guadagna `AppState.asterisk_reload`/
+  `AppState.asterisk_config_dir` e 15 rotte CRUD (5 per ciascuna delle 3 entità) protette dal
+  RBAC esistente (`yggdrasil-acl`, mai modificato), ognuna delle quali rigenera la
+  configurazione e notifica il reload solo dopo una scrittura riuscita. Review finale
+  whole-branch: 2 Critical + 2 Important trovati e risolti in un unico fix-wave — mancava
+  completamente la sezione `type = transport` in `pjsip.conf` (nessuna socket SIP, nessuna
+  chiamata possibile nonostante i test asserissero solo stringhe), gli identificatori erano
+  scritti grezzi nel file condiviso (injection di config da un utente con Scrittura su un solo
+  tenant, e collisione deliberata di nome qualificato tra tenant tramite slug con trattino +
+  id non validato); risolti con una sezione transport fissa e un validatore di charset
+  (`[a-zA-Z0-9_]`, niente trattino — dimostrato iniettivo per la qualificazione
+  `{slug}-{id}` indipendentemente da cosa contiene lo slug) applicato a tutti gli
+  identificatori/valori scritti in configurazione, più `sip_username` ora qualificato per
+  tenant e `sip_password` esposta una sola volta nella risposta di creazione (prima non era
+  mai recuperabile da un operatore). Backlog non bloccante (identificatori duplicati,
+  concorrenza non serializzata su `generate_config`, nessun rollback su Mongo-ok-ma-config-
+  fallita, nessuna migrazione live delle chiamate in corso al reload, tra gli altri) in
+  JOURNAL.md. Testato: 237 test nel workspace (234 precedenti + nuovi del fix-wave finale),
+  `cargo fmt`/`clippy -D warnings` puliti.
+
 ## PROSSIMA AZIONE CONCRETA
-Autenticazione utente + wiring RBAC + wizard primo avvio completato — era l'ultimo pezzo
-esplicitamente deferred. Nessun pezzo Fase 0 resta aperto in questo documento; verificare i
-criteri di uscita completi di Fase 0 (§15 del kickoff) prima di dichiararla conclusa. Backlog
-non bloccante aperto in JOURNAL.md (voce di questo pezzo, 2026-09-27).
+Rotte di dominio Extensions/Trunks/Queues completate — era l'ultimo pezzo che mancava per il
+criterio di uscita "una chiamata" di Fase 0 (§15 kickoff). Nessun pezzo Fase 0 esplicitamente
+deferred resta aperto in questo documento. Restano da affrontare, in ordine, due pezzi
+concordati con l'utente (ciascuno con brainstorm/spec/piano separato): (1) pulizia backlog
+accumulato in JOURNAL.md, (2) packaging/deploy (systemd, build/deploy reale di Asterisk su
+macchina pulita) — quest'ultimo è anche l'unico modo per verificare DAVVERO il criterio di
+uscita di Fase 0 end-to-end (oggi verificato solo a livello di configurazione generata, non
+con un Asterisk reale che riceve una registrazione SIP).
 
 Note pregresse ancora valide: `tenant_routing = "domain"` rifiutato in CONFIG parse (non
-implementato per Fase 0, solo path-based), ACME per TLS (manual cert provisioning solo),
-nessuna rotta applicativa reale oltre `/healthz`. Disciplina Superpowers obbligatoria (§11).
+implementato per Fase 0, solo path-based), ACME per TLS (manual cert provisioning solo).
+Disciplina Superpowers obbligatoria (§11).
 Uscita di Fase 0 (§15): `systemctl start yggdrasil` su macchina pulita produce un sistema in
 grado di effettuare una chiamata; accesso senza permesso → 403.
