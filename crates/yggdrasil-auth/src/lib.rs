@@ -4,6 +4,7 @@
 
 mod error;
 mod password;
+pub mod platform_admin;
 pub mod session;
 pub mod user;
 
