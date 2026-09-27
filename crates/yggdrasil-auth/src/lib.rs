@@ -2,6 +2,7 @@
 //! esistente in `yggdrasil-acl`. Vedi
 //! `docs/superpowers/specs/2026-09-26-auth-rbac-wizard-design.md`.
 
+pub mod bootstrap;
 mod error;
 mod password;
 pub mod platform_admin;
