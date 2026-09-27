@@ -108,26 +108,20 @@ async fn main() {
     };
 
     let shutdown_token = tokio_util::sync::CancellationToken::new();
-
-    // Il canale di reload volontario (Task 9) verrà notificato dagli handler
-    // CRUD Extensions/Trunks/Queues una volta collegati; per ora resta un
-    // `Notify` mai notificato — nessun reload volontario finché quel wiring
-    // non è completo.
     let asterisk_reload = std::sync::Arc::new(tokio::sync::Notify::new());
 
-    let state = yggdrasil_server::AppState {
-        mongo: std::sync::Arc::new(mongo),
-        key: session_key,
-        shutdown: shutdown_token.clone(),
-        asterisk_reload: asterisk_reload.clone(),
-        // TODO(Task 9): `asterisk_config` viene caricata più in basso in questa
-        // funzione (solo quando `platform_bootstrapped` è vero), quindi qui non
-        // è ancora disponibile. Il Task 9 ristrutturerà `main()` in modo da
-        // popolare questo campo con `asterisk_config.config_dir.clone()`.
-        asterisk_config_dir: std::path::PathBuf::new(),
-    };
-
     if !platform_bootstrapped {
+        let state = yggdrasil_server::AppState {
+            mongo: std::sync::Arc::new(mongo),
+            key: session_key,
+            shutdown: shutdown_token.clone(),
+            asterisk_reload: asterisk_reload.clone(),
+            // Placeholder legittimo: in setup mode nessuna rotta di dominio
+            // Extensions/Trunks/Queues è raggiungibile, il valore non verrà
+            // mai letto.
+            asterisk_config_dir: std::path::PathBuf::new(),
+        };
+
         let setup_router = yggdrasil_server::setup::wizard_router(state.clone()).layer(
             axum::middleware::from_fn(yggdrasil_server::setup::setup_mode_redirect),
         );
@@ -152,13 +146,33 @@ async fn main() {
         return;
     }
 
-    let asterisk_config = match load_asterisk_config(&state.mongo.control()).await {
+    let asterisk_config = match load_asterisk_config(&mongo.control()).await {
         Ok(config) => config,
         Err(error) => {
             eprintln!("errore di configurazione Asterisk: {error}");
             std::process::exit(1);
         }
     };
+
+    let state = yggdrasil_server::AppState {
+        mongo: std::sync::Arc::new(mongo),
+        key: session_key,
+        shutdown: shutdown_token.clone(),
+        asterisk_reload: asterisk_reload.clone(),
+        asterisk_config_dir: asterisk_config.config_dir.clone(),
+    };
+
+    if let Err(error) = yggdrasil_asterisk_supervisor::generate_minimal_config(&asterisk_config) {
+        eprintln!("errore nella generazione della configurazione bootstrap Asterisk: {error}");
+        std::process::exit(1);
+    }
+    if let Err(error) =
+        yggdrasil_telephony::config_gen::generate_config(&state.mongo, &asterisk_config.config_dir)
+            .await
+    {
+        eprintln!("errore nella generazione della configurazione telefonia: {error}");
+        std::process::exit(1);
+    }
 
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
