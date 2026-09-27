@@ -170,6 +170,17 @@ async fn reload_signal_restarts_immediately_without_backoff() {
     });
 
     tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let start_marker_path = tmp.path().join("etc").join(".fake_asterisk_starts");
+    let starts_before_reload = std::fs::read_to_string(&start_marker_path)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert_eq!(
+        starts_before_reload, 1,
+        "prima del reload il processo deve essere partito esattamente una volta"
+    );
+
     reload.notify_one();
 
     // Se il reload avesse (erroneamente) applicato il backoff di 30s configurato
@@ -186,6 +197,19 @@ async fn reload_signal_restarts_immediately_without_backoff() {
     assert!(
         connect_result.is_ok() && connect_result.unwrap().is_ok(),
         "il processo deve essere di nuovo in ascolto entro 2s dal reload, senza attendere il backoff di 30s"
+    );
+
+    // Dimostra un vero riavvio del processo (nuovo avvio), non solo la
+    // sopravvivenza del vecchio processo: se il reload fosse un no-op, il
+    // conteggio degli avvii resterebbe invariato a 1 anche se la porta fosse
+    // ancora connettibile.
+    let starts_after_reload = std::fs::read_to_string(&start_marker_path)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert!(
+        starts_after_reload >= 2,
+        "il processo deve essere stato riavviato almeno una volta dopo il reload (avvii: {starts_after_reload})"
     );
 
     handle.abort();

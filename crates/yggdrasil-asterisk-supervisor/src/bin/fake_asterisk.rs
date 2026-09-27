@@ -56,6 +56,23 @@ fn crash_marker_path() -> Option<PathBuf> {
     None
 }
 
+/// Percorso del file marker che accumula una riga per ogni avvio del
+/// processo (a differenza di `crash_marker_path`, che scatta una volta sola):
+/// usato dai test per dimostrare che un riavvio reale è avvenuto (nuovo PID,
+/// nuovo processo), non solo che la vecchia connessione è ancora accettata.
+fn start_marker_path() -> Option<PathBuf> {
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if arg == "-C" {
+            let config_file = PathBuf::from(args.next()?);
+            return config_file
+                .parent()
+                .map(|dir| dir.join(".fake_asterisk_starts"));
+        }
+    }
+    None
+}
+
 struct Creds {
     expected_auth_header: String,
 }
@@ -79,6 +96,17 @@ async fn info(headers: HeaderMap, State(creds): State<Arc<Creds>>) -> impl IntoR
 
 #[tokio::main]
 async fn main() {
+    if let Some(path) = start_marker_path() {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(file, "start");
+        }
+    }
+
     let port: u16 = std::env::var("FAKE_ASTERISK_PORT")
         .expect("FAKE_ASTERISK_PORT deve essere impostata")
         .parse()
