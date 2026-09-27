@@ -1,6 +1,5 @@
 use crate::{
-    asterisk_config::generate_minimal_config, config::SupervisorConfig, config::next_delay,
-    error::SupervisorError, install::ensure_installed,
+    config::SupervisorConfig, config::next_delay, error::SupervisorError, install::ensure_installed,
 };
 use std::path::{Path, PathBuf};
 use tokio::process::{Child, Command};
@@ -15,9 +14,12 @@ fn spawn_asterisk(binary: &Path, config: &SupervisorConfig) -> Result<Child, Sup
     Ok(child)
 }
 
-/// Esegue il ciclo di vita completo: assicura l'installazione, genera la
-/// configurazione, avvia il processo e lo supervisiona (health check +
-/// restart con backoff) finché `shutdown` non si completa.
+/// Esegue il ciclo di vita completo: assicura l'installazione, avvia il
+/// processo e lo supervisiona (health check + restart con backoff) finché
+/// `shutdown` non si completa. Ascolta anche `reload`: quando notificato
+/// (dopo una modifica CRUD Extensions/Trunks/Queues), forza un riavvio
+/// immediato del processo, senza applicare il backoff (riservato ai crash
+/// reali) — vedi la distinzione `should_backoff` più sotto.
 ///
 /// `binary_override`: se `Some(path)`, salta del tutto `ensure_installed`
 /// (e quindi qualunque download) e lancia direttamente `path` — usato dai
@@ -27,6 +29,7 @@ pub async fn run(
     config: SupervisorConfig,
     binary_override: Option<PathBuf>,
     shutdown: impl std::future::Future<Output = ()>,
+    reload: std::sync::Arc<tokio::sync::Notify>,
 ) -> Result<(), SupervisorError> {
     // NOTA DI CORREZIONE rispetto al brief: la firma dichiarata nel brief
     // vincola `shutdown` con `+ Unpin`. Il test previsto dallo Step 1 (invariato
@@ -43,7 +46,10 @@ pub async fn run(
     // letterale) senza richiedere alcuna modifica al test.
     tokio::pin!(shutdown);
 
-    generate_minimal_config(&config)?;
+    // NOTA: generate_minimal_config NON viene più chiamata qui — è
+    // responsabilità del chiamante (main.rs) generare la configurazione
+    // (bootstrap + telefonia) PRIMA di invocare questa funzione. Vedi
+    // Task 9 del piano.
     let binary = match binary_override {
         Some(path) => path,
         None => ensure_installed(&config).await?.join("asterisk"),
@@ -76,12 +82,27 @@ pub async fn run(
         // contro il nuovo processo appena riavviato).
         let mut consecutive_failures = 0u32;
 
-        let should_restart = loop {
+        // `should_backoff` (rinominata da `should_restart`): prima significava
+        // "il processo va riavviato" (sempre vero se si esce dal loop interno
+        // senza `return`), ora distingue ESPLICITAMENTE se il riavvio deve
+        // anche attendere il backoff (`true`, crash reale o health-check
+        // fallito) oppure no (`false`, reload volontario). In entrambi i casi
+        // il loop esterno riparte comunque (nessun `return` fuori dal ramo
+        // shutdown) — solo l'attesa del backoff è condizionale.
+        let should_backoff = loop {
             tokio::select! {
                 _ = &mut shutdown => {
                     let _ = child.start_kill();
                     let _ = child.wait().await;
                     return Ok(());
+                }
+                _ = reload.notified() => {
+                    // Reload volontario (modifica CRUD Extensions/Trunks/Queues):
+                    // riavvio immediato, `should_backoff = false` — NON deve
+                    // attendere il backoff, che resta riservato ai crash reali.
+                    let _ = child.start_kill();
+                    let _ = child.wait().await;
+                    break false;
                 }
                 _ = tokio::time::sleep(config.health_check_interval) => {
                     if child.try_wait()?.is_some() {
@@ -104,7 +125,7 @@ pub async fn run(
             }
         };
 
-        if should_restart {
+        if should_backoff {
             tokio::time::sleep(backoff).await;
             backoff = next_delay(backoff, &config.restart_backoff);
         }

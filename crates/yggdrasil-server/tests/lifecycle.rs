@@ -71,6 +71,7 @@ async fn asterisk_startup_failure_also_stops_the_http_server() {
             async move {
                 let _ = shutdown_rx.await;
             },
+            std::sync::Arc::new(tokio::sync::Notify::new()),
         ),
     )
     .await
@@ -120,6 +121,7 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
         async move {
             let _ = shutdown_rx.await;
         },
+        std::sync::Arc::new(tokio::sync::Notify::new()),
     ));
 
     tokio::time::sleep(Duration::from_millis(300)).await;

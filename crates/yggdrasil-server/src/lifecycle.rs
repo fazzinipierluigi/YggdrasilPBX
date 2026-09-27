@@ -17,6 +17,7 @@ pub async fn run_with_asterisk(
     asterisk_config: SupervisorConfig,
     asterisk_binary_override: Option<PathBuf>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    asterisk_reload: std::sync::Arc<tokio::sync::Notify>,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
     let cancel_for_task = cancel.clone();
@@ -38,9 +39,20 @@ pub async fn run_with_asterisk(
 
     let asterisk_cancel = cancel.clone();
     let asterisk_fut = async move {
-        yggdrasil_asterisk_supervisor::run(asterisk_config, asterisk_binary_override, async move {
-            asterisk_cancel.cancelled().await
-        })
+        // `supervisor::run` non genera più la configurazione internamente:
+        // è responsabilità del chiamante farlo prima di invocarla (vedi
+        // Task 9 del piano per la generazione completa bootstrap +
+        // telefonia; qui ripristiniamo solo il comportamento precedente
+        // generando la configurazione minima bootstrap).
+        yggdrasil_asterisk_supervisor::generate_minimal_config(&asterisk_config).map_err(
+            |error| format!("errore nella generazione della configurazione Asterisk: {error}"),
+        )?;
+        yggdrasil_asterisk_supervisor::run(
+            asterisk_config,
+            asterisk_binary_override,
+            async move { asterisk_cancel.cancelled().await },
+            asterisk_reload,
+        )
         .await
         .map_err(|error| format!("errore supervisore Asterisk: {error}"))
     };

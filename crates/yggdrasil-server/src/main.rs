@@ -152,12 +152,19 @@ async fn main() {
         let _ = tokio::signal::ctrl_c().await;
     };
 
+    // Il canale di reload volontario (Task 9) verrà notificato dagli handler
+    // CRUD Extensions/Trunks/Queues una volta collegati; per ora resta un
+    // `Notify` mai notificato — nessun reload volontario finché quel wiring
+    // non è completo.
+    let asterisk_reload = std::sync::Arc::new(tokio::sync::Notify::new());
+
     if let Err(error) = run_with_asterisk(
         config,
         placeholder_app(state),
         asterisk_config,
         None,
         shutdown,
+        asterisk_reload,
     )
     .await
     {

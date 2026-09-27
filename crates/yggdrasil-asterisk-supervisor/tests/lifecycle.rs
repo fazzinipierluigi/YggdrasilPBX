@@ -39,6 +39,7 @@ async fn run_starts_the_process_and_stops_on_shutdown() {
     let port = free_port();
     let config = test_config(tmp.path().to_path_buf(), port);
     std::fs::create_dir_all(&config.config_dir).unwrap();
+    yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
 
     // SAFETY: mutazione di variabili d'ambiente di processo — sound solo se
     // nessun altro thread le legge/scrive concorrentemente. Questo file va
@@ -55,9 +56,14 @@ async fn run_starts_the_process_and_stops_on_shutdown() {
     let binary = fake_asterisk_path();
 
     let handle = tokio::spawn(async move {
-        run(config, Some(binary), async move {
-            let _ = shutdown_rx.await;
-        })
+        run(
+            config,
+            Some(binary),
+            async move {
+                let _ = shutdown_rx.await;
+            },
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        )
         .await
     });
 
@@ -80,6 +86,7 @@ async fn run_restarts_the_process_after_a_crash() {
     let mut config = test_config(tmp.path().to_path_buf(), port);
     config.health_check_interval = Duration::from_millis(100);
     std::fs::create_dir_all(&config.config_dir).unwrap();
+    yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
 
     // SAFETY: vedi nota nel test precedente — sound perché il file è
     // eseguito con `--test-threads=1`.
@@ -96,9 +103,14 @@ async fn run_restarts_the_process_after_a_crash() {
     let binary = fake_asterisk_path();
 
     let handle = tokio::spawn(async move {
-        run(config, Some(binary), async move {
-            let _ = shutdown_rx.await;
-        })
+        run(
+            config,
+            Some(binary),
+            async move {
+                let _ = shutdown_rx.await;
+            },
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        )
         .await
     });
 
@@ -121,4 +133,60 @@ async fn run_restarts_the_process_after_a_crash() {
         post_restart_ping.is_ok(),
         "il processo dovrebbe essere stato riavviato ed essere di nuovo raggiungibile"
     );
+}
+
+#[tokio::test]
+async fn reload_signal_restarts_immediately_without_backoff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let mut config = test_config(tmp.path().to_path_buf(), port);
+    config.restart_backoff.initial_delay = Duration::from_secs(30); // deliberatamente alto:
+    // se il reload rispettasse (per errore) il backoff, il test fallirebbe per timeout
+    yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
+
+    // SAFETY: vedi nota in cima al file — questo binario gira con --test-threads=1.
+    unsafe {
+        std::env::set_var("FAKE_ASTERISK_PORT", port.to_string());
+        std::env::set_var("FAKE_ASTERISK_ARI_USER", &config.ari_username);
+        std::env::set_var("FAKE_ASTERISK_ARI_PASS", &config.ari_password);
+        std::env::remove_var("FAKE_ASTERISK_EXIT_AFTER_MS");
+    }
+
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let reload = std::sync::Arc::new(tokio::sync::Notify::new());
+    let reload_for_run = reload.clone();
+    let binary = fake_asterisk_path();
+
+    let handle = tokio::spawn(async move {
+        run(
+            config,
+            Some(binary),
+            async move {
+                let _ = shutdown_rx.await;
+            },
+            reload_for_run,
+        )
+        .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    reload.notify_one();
+
+    // Se il reload avesse (erroneamente) applicato il backoff di 30s configurato
+    // sopra, questo timeout di 5s scadrebbe prima che il nuovo processo sia
+    // di nuovo in salute — la sola sopravvivenza al timeout è già una prova
+    // che il backoff non è stato applicato.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let connect_result = tokio::time::timeout(
+        Duration::from_millis(500),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await;
+    assert!(
+        connect_result.is_ok() && connect_result.unwrap().is_ok(),
+        "il processo deve essere di nuovo in ascolto entro 2s dal reload, senza attendere il backoff di 30s"
+    );
+
+    handle.abort();
 }
