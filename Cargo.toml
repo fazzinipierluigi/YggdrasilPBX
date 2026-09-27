@@ -16,6 +16,7 @@ members = [
     "crates/yggdrasil-telephony",
     "crates/yggdrasil-updater",
     "crates/yggdrasil-shared",
+    "crates/yggdrasil-auth",
     "muspell",
 ]
 
@@ -27,6 +28,7 @@ publish = false
 [workspace.dependencies]
 yggdrasil-shared = { path = "crates/yggdrasil-shared" }
 yggdrasil-acl = { path = "crates/yggdrasil-acl" }
+yggdrasil-auth = { path = "crates/yggdrasil-auth" }
 yggdrasil-db = { path = "crates/yggdrasil-db" }
 yggdrasil-heimdall = { path = "crates/yggdrasil-heimdall" }
 yggdrasil-ari = { path = "crates/yggdrasil-ari" }
@@ -55,3 +57,7 @@ toml = "1"
 tokio-util = "0.7.19"
 rcgen = "0.14.10"
 tempfile = "3.27.0"
+argon2 = "0.5"
+axum-extra = { version = "0.12", features = ["cookie-signed"] }
+rand = "0.8"
+uuid = { version = "1", features = ["v4"] }

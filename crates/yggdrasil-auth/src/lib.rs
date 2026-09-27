@@ -1,0 +1,9 @@
+//! Autenticazione utente (sessione + cookie firmato) e wiring del RBAC
+//! esistente in `yggdrasil-acl`. Vedi
+//! `docs/superpowers/specs/2026-09-26-auth-rbac-wizard-design.md`.
+
+mod error;
+mod password;
+
+pub use error::AuthError;
+pub use password::{hash_password, verify_password};
