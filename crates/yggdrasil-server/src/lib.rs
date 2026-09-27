@@ -29,6 +29,7 @@
 pub mod auth;
 mod config;
 mod lifecycle;
+pub mod login;
 mod proxy;
 mod redirect;
 mod serve;
