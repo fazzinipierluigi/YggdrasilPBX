@@ -289,3 +289,104 @@ async fn delete_with_scrittura_permission_removes_extension() {
 
     assert_eq!(response.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn create_with_invalid_number_returns_400_and_does_not_touch_config() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: tmp.path().to_path_buf(),
+    };
+    setup_tenant_with_user_role(
+        &state,
+        "acme",
+        "user-1",
+        Module::Extensions,
+        Level::Scrittura,
+    )
+    .await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let before = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap_or_default();
+
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/extensions")
+        .header(axum::http::header::COOKIE, cookie)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(
+            "number=100%0A%5Biniettata%5D&display_name=Reception",
+        ))
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let after = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap_or_default();
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn create_response_exposes_sip_password_but_get_does_not() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: tmp.path().to_path_buf(),
+    };
+    setup_tenant_with_user_role(
+        &state,
+        "acme",
+        "user-1",
+        Module::Extensions,
+        Level::Scrittura,
+    )
+    .await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let create = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/extensions")
+        .header(axum::http::header::COOKIE, cookie.clone())
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .unwrap();
+    let create_response = router.clone().oneshot(create).await.unwrap();
+    assert_eq!(create_response.status(), StatusCode::CREATED);
+    let create_body = axum::body::to_bytes(create_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let create_json: serde_json::Value = serde_json::from_slice(&create_body).unwrap();
+    let sip_password = create_json
+        .get("sip_password")
+        .and_then(|value| value.as_str())
+        .expect("il body di creazione deve contenere sip_password");
+    assert!(!sip_password.is_empty());
+
+    let get = axum::http::Request::builder()
+        .uri("/acme/extensions/100")
+        .header(axum::http::header::COOKIE, cookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let get_response = router.oneshot(get).await.unwrap();
+    assert_eq!(get_response.status(), StatusCode::OK);
+    let get_body = axum::body::to_bytes(get_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let get_json: serde_json::Value = serde_json::from_slice(&get_body).unwrap();
+    assert!(get_json.get("sip_password").is_none());
+}

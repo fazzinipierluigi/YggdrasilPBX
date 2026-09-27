@@ -52,6 +52,29 @@ impl From<yggdrasil_telephony::extension::Extension> for ExtensionView {
     }
 }
 
+// Nota: la password SIP viene esposta SOLO qui, nella risposta di creazione —
+// mai in `ExtensionView` (usata da list/get). È l'unica occasione in cui
+// l'API restituisce il segreto necessario a configurare un telefono; dopo la
+// creazione va letto da `pjsip.conf` sul server o rigenerato.
+#[derive(Debug, Serialize)]
+struct CreatedExtensionView {
+    number: String,
+    display_name: String,
+    sip_username: String,
+    sip_password: String,
+}
+
+impl From<yggdrasil_telephony::extension::Extension> for CreatedExtensionView {
+    fn from(extension: yggdrasil_telephony::extension::Extension) -> Self {
+        Self {
+            number: extension.number,
+            display_name: extension.display_name,
+            sip_username: extension.sip_username,
+            sip_password: extension.sip_password,
+        }
+    }
+}
+
 async fn regenerate_and_reload(state: &AppState) -> Result<(), StatusCode> {
     if let Err(error) =
         yggdrasil_telephony::config_gen::generate_config(&state.mongo, &state.asterisk_config_dir)
@@ -110,24 +133,47 @@ struct CreateExtensionForm {
     display_name: String,
 }
 
+// `Response` (`axum::http::Response<axum::body::Body>`) è un tipo grande
+// (>128 byte): usarlo come variante `Err` fa scattare
+// `clippy::result_large_err`. È comunque la scelta corretta qui — l'handler
+// deve poter restituire risposte HTTP diverse (400/409/500) a seconda
+// dell'errore di dominio — quindi si sopprime il lint invece di introdurre
+// un `Box` che complicherebbe ogni chiamata a `IntoResponse`.
+#[allow(clippy::result_large_err)]
 async fn create_handler(
     _auth: Authorized,
     State(state): State<AppState>,
     Extension(tenant_ctx): Extension<TenantContext>,
     Form(form): Form<CreateExtensionForm>,
-) -> Result<Response, StatusCode> {
-    let extension = match create_extension(&tenant_ctx.db, &form.number, &form.display_name).await {
+) -> Result<Response, Response> {
+    let extension = match create_extension(
+        &tenant_ctx.db,
+        &form.number,
+        &form.display_name,
+        tenant_ctx.slug.as_str(),
+    )
+    .await
+    {
         Ok(extension) => extension,
         Err(yggdrasil_telephony::TelephonyError::AlreadyExists) => {
-            return Err(StatusCode::CONFLICT);
+            return Err(StatusCode::CONFLICT.into_response());
+        }
+        Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(message)) => {
+            return Err((StatusCode::BAD_REQUEST, message).into_response());
         }
         Err(error) => {
             eprintln!("errore interno: {error}");
-            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
         }
     };
-    regenerate_and_reload(&state).await?;
-    Ok((StatusCode::CREATED, Json(ExtensionView::from(extension))).into_response())
+    regenerate_and_reload(&state)
+        .await
+        .map_err(|status| status.into_response())?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedExtensionView::from(extension)),
+    )
+        .into_response())
 }
 
 // Nota: `sip_username` non è indipendentemente modificabile via PUT — deriva
@@ -139,23 +185,26 @@ struct UpdateExtensionForm {
     display_name: String,
 }
 
+#[allow(clippy::result_large_err)]
 async fn update_handler(
     _auth: Authorized,
     State(state): State<AppState>,
     Extension(tenant_ctx): Extension<TenantContext>,
     Path(NumberPath { number }): Path<NumberPath>,
     Form(form): Form<UpdateExtensionForm>,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, Response> {
     let updated = update_extension(&tenant_ctx.db, &number, &form.display_name)
         .await
         .map_err(|error| {
             eprintln!("errore interno: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
         })?;
     if !updated {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::NOT_FOUND.into_response());
     }
-    regenerate_and_reload(&state).await?;
+    regenerate_and_reload(&state)
+        .await
+        .map_err(|status| status.into_response())?;
     Ok(StatusCode::OK.into_response())
 }
 

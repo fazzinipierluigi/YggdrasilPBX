@@ -118,12 +118,15 @@ struct TrunkForm {
     password: String,
 }
 
+// Vedi nota analoga in `extensions.rs`: `Response` come variante `Err` fa
+// scattare `clippy::result_large_err`, soppresso deliberatamente.
+#[allow(clippy::result_large_err)]
 async fn create_handler(
     _auth: Authorized,
     State(state): State<AppState>,
     Extension(tenant_ctx): Extension<TenantContext>,
     Form(form): Form<TrunkForm>,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, Response> {
     let trunk = match create_trunk(
         &tenant_ctx.db,
         &form.name,
@@ -137,14 +140,19 @@ async fn create_handler(
     {
         Ok(trunk) => trunk,
         Err(yggdrasil_telephony::TelephonyError::AlreadyExists) => {
-            return Err(StatusCode::CONFLICT);
+            return Err(StatusCode::CONFLICT.into_response());
+        }
+        Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(message)) => {
+            return Err((StatusCode::BAD_REQUEST, message).into_response());
         }
         Err(error) => {
             eprintln!("errore interno: {error}");
-            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
         }
     };
-    regenerate_and_reload(&state).await?;
+    regenerate_and_reload(&state)
+        .await
+        .map_err(|status| status.into_response())?;
     Ok((StatusCode::CREATED, Json(TrunkView::from(trunk))).into_response())
 }
 
@@ -157,14 +165,15 @@ struct UpdateTrunkForm {
     password: String,
 }
 
+#[allow(clippy::result_large_err)]
 async fn update_handler(
     _auth: Authorized,
     State(state): State<AppState>,
     Extension(tenant_ctx): Extension<TenantContext>,
     Path(NamePath { name }): Path<NamePath>,
     Form(form): Form<UpdateTrunkForm>,
-) -> Result<Response, StatusCode> {
-    let updated = update_trunk(
+) -> Result<Response, Response> {
+    let updated = match update_trunk(
         &tenant_ctx.db,
         &name,
         &form.display_name,
@@ -174,14 +183,22 @@ async fn update_handler(
         &form.password,
     )
     .await
-    .map_err(|error| {
-        eprintln!("errore interno: {error}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    {
+        Ok(updated) => updated,
+        Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(message)) => {
+            return Err((StatusCode::BAD_REQUEST, message).into_response());
+        }
+        Err(error) => {
+            eprintln!("errore interno: {error}");
+            return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+    };
     if !updated {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::NOT_FOUND.into_response());
     }
-    regenerate_and_reload(&state).await?;
+    regenerate_and_reload(&state)
+        .await
+        .map_err(|status| status.into_response())?;
     Ok(StatusCode::OK.into_response())
 }
 
