@@ -5,6 +5,7 @@
 //! fuori scope qui. Vedi
 //! `docs/superpowers/specs/2026-09-27-telephony-domain-entities-design.md`.
 
+pub mod config_gen;
 mod error;
 pub mod extension;
 pub mod queue;
