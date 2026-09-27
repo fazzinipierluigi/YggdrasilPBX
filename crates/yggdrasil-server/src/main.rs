@@ -16,12 +16,34 @@ fn config_path_from_args() -> PathBuf {
 }
 
 fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
-    let routes = Router::new().route("/healthz", get(|| async { "ok" }));
-    yggdrasil_server::mount_with_tenant_prefix(routes)
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            yggdrasil_server::resolve_tenant,
-        ))
+    let health = Router::new().route("/healthz", get(|| async { "ok" }));
+    let tenant_public = Router::new()
+        .route(
+            "/login",
+            axum::routing::post(yggdrasil_server::login::tenant_login),
+        )
+        .route(
+            "/logout",
+            axum::routing::post(yggdrasil_server::login::tenant_logout),
+        );
+    let tenant_routes =
+        yggdrasil_server::mount_with_tenant_prefix(health.merge(tenant_public)).layer(
+            axum::middleware::from_fn_with_state(state.clone(), yggdrasil_server::resolve_tenant),
+        );
+
+    let platform_routes = Router::new()
+        .route(
+            "/platform/login",
+            axum::routing::post(yggdrasil_server::platform_auth::platform_login),
+        )
+        .route(
+            "/platform/logout",
+            axum::routing::post(yggdrasil_server::platform_auth::platform_logout),
+        );
+
+    Router::new()
+        .merge(tenant_routes)
+        .merge(platform_routes)
         .with_state(state)
 }
 
