@@ -69,6 +69,8 @@ pub struct AppState {
     pub mongo: std::sync::Arc<MongoContext>,
     pub key: axum_extra::extract::cookie::Key,
     pub shutdown: tokio_util::sync::CancellationToken,
+    pub asterisk_reload: std::sync::Arc<tokio::sync::Notify>,
+    pub asterisk_config_dir: std::path::PathBuf,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

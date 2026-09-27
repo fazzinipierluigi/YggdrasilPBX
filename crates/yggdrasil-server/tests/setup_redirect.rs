@@ -26,6 +26,8 @@ async fn non_setup_route_is_redirected_to_setup() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
 
@@ -52,6 +54,8 @@ async fn setup_route_itself_is_not_redirected() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
 

@@ -51,6 +51,8 @@ async fn resolves_tenant_from_path_segment() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
 
@@ -79,6 +81,8 @@ async fn resolves_default_tenant_when_path_segment_absent() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
 
@@ -98,6 +102,8 @@ async fn unknown_tenant_slug_returns_404() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
 
@@ -122,6 +128,8 @@ async fn suspended_tenant_returns_403() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
 
@@ -146,6 +154,8 @@ async fn provisioning_tenant_returns_403() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
 
@@ -161,6 +171,8 @@ async fn no_active_tenants_at_all_returns_503_on_root_request() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
 
@@ -185,6 +197,8 @@ async fn same_routes_respond_both_prefixed_and_at_root() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     let routes = Router::new().route("/whoami", get(echo_tenant_slug));
     let router = mount_with_tenant_prefix(routes)

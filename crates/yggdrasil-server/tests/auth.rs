@@ -78,6 +78,8 @@ async fn request_without_cookie_is_rejected() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     insert_active_tenant(&state, "acme").await;
     let router = test_router(state);
@@ -98,6 +100,8 @@ async fn request_with_valid_session_cookie_is_authorized() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     insert_active_tenant(&state, "acme").await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
@@ -135,6 +139,8 @@ async fn request_with_tampered_cookie_is_rejected() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     insert_active_tenant(&state, "acme").await;
     let router = test_router(state);
@@ -159,6 +165,8 @@ async fn request_with_expired_session_is_rejected() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     insert_active_tenant(&state, "acme").await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());

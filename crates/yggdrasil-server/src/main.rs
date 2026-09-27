@@ -109,10 +109,22 @@ async fn main() {
 
     let shutdown_token = tokio_util::sync::CancellationToken::new();
 
+    // Il canale di reload volontario (Task 9) verrà notificato dagli handler
+    // CRUD Extensions/Trunks/Queues una volta collegati; per ora resta un
+    // `Notify` mai notificato — nessun reload volontario finché quel wiring
+    // non è completo.
+    let asterisk_reload = std::sync::Arc::new(tokio::sync::Notify::new());
+
     let state = yggdrasil_server::AppState {
         mongo: std::sync::Arc::new(mongo),
         key: session_key,
         shutdown: shutdown_token.clone(),
+        asterisk_reload: asterisk_reload.clone(),
+        // TODO(Task 9): `asterisk_config` viene caricata più in basso in questa
+        // funzione (solo quando `platform_bootstrapped` è vero), quindi qui non
+        // è ancora disponibile. Il Task 9 ristrutturerà `main()` in modo da
+        // popolare questo campo con `asterisk_config.config_dir.clone()`.
+        asterisk_config_dir: std::path::PathBuf::new(),
     };
 
     if !platform_bootstrapped {
@@ -151,12 +163,6 @@ async fn main() {
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
     };
-
-    // Il canale di reload volontario (Task 9) verrà notificato dagli handler
-    // CRUD Extensions/Trunks/Queues una volta collegati; per ora resta un
-    // `Notify` mai notificato — nessun reload volontario finché quel wiring
-    // non è completo.
-    let asterisk_reload = std::sync::Arc::new(tokio::sync::Notify::new());
 
     if let Err(error) = run_with_asterisk(
         config,

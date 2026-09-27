@@ -43,6 +43,8 @@ async fn login_then_authenticated_request_succeeds() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
         .await
@@ -90,6 +92,8 @@ async fn request_without_platform_cookie_is_rejected() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
 
@@ -109,6 +113,8 @@ async fn login_with_wrong_password_returns_401() {
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
     };
     create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
         .await
