@@ -323,6 +323,55 @@ async fn step2_with_weak_password_returns_400_not_500() {
 }
 
 #[tokio::test]
+async fn step2_recovers_after_weak_password_on_same_slug() {
+    // Regressione sulla rottura introdotta dal fix-wave precedente: un primo
+    // POST /setup/tenant con una password debole (< 8 caratteri, controllati
+    // con `.chars().count()`) deve fallire con 400 SENZA marcare il tenant
+    // come `Active` — altrimenti la guardia di step (C2) risponderebbe 409 a
+    // un ritentativo dello stesso slug, un vicolo cieco senza intervento
+    // manuale su Mongo (`provision_tenant` deve restare l'ultima operazione
+    // mutante prima di `create_user`, non la prima).
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    };
+    create_platform_admin_directly(&state).await;
+    let router = test_router(state.clone());
+
+    let weak_request = form_request(
+        "/setup/tenant",
+        "tenant_slug=acme&tenant_name=Acme&display_name=Mario+Rossi&username=mrossi&password=abc",
+    );
+    let weak_response = router.clone().oneshot(weak_request).await.unwrap();
+    assert_eq!(weak_response.status(), StatusCode::BAD_REQUEST);
+
+    let retry_request = form_request(
+        "/setup/tenant",
+        "tenant_slug=acme&tenant_name=Acme&display_name=Mario+Rossi&username=mrossi&password=password123",
+    );
+    let retry_response = router.oneshot(retry_request).await.unwrap();
+    assert_eq!(
+        retry_response.status(),
+        StatusCode::OK,
+        "un ritentativo dello stesso slug tenant con una password valida deve riuscire, \
+         non essere respinto con 409 da un tenant lasciato Active senza utenti"
+    );
+
+    let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    let count = tenant_db
+        .collection::<mongodb::bson::Document>("users")
+        .count_documents(mongodb::bson::doc! {})
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 1,
+        "dopo il recupero deve esistere esattamente un utente admin del tenant"
+    );
+}
+
+#[tokio::test]
 async fn get_setup_resumes_at_step2_when_step1_already_done() {
     let mongo = common::start().await;
     let state = AppState {
@@ -470,6 +519,11 @@ async fn get_platform_admin_form_contains_expected_fields() {
     assert!(body_text.contains(r#"name="username""#));
     assert!(body_text.contains(r#"name="email""#));
     assert!(body_text.contains(r#"name="password""#));
+    assert!(
+        body_text.contains(r#"input[name="password"]"#),
+        "i pulsanti JS di genera/mostra password devono selezionare il campo \
+         esplicitamente per nome, non via document.currentScript (null dentro onclick)"
+    );
 }
 
 #[tokio::test]
@@ -497,6 +551,11 @@ async fn get_tenant_form_contains_expected_fields() {
     assert!(body_text.contains(r#"name="display_name""#));
     assert!(body_text.contains(r#"name="username""#));
     assert!(body_text.contains(r#"name="password""#));
+    assert!(
+        body_text.contains(r#"input[name="password"]"#),
+        "i pulsanti JS di genera/mostra password devono selezionare il campo \
+         esplicitamente per nome, non via document.currentScript (null dentro onclick)"
+    );
 }
 
 #[tokio::test]

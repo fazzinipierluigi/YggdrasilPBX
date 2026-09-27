@@ -110,9 +110,16 @@ fn wrong_step_page(current: &str) -> Response {
     .into_response()
 }
 
-const RANDOM_PASSWORD_JS: &str = "document.currentScript.previousElementSibling.value = \
-    Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);";
-const TOGGLE_VISIBILITY_JS: &str = "var f = document.currentScript.previousElementSibling; \
+// `document.currentScript` è sempre `null` dentro un event handler `onclick`
+// (per specifica, non solo durante l'esecuzione diretta di un tag <script>),
+// quindi non è utilizzabile qui. In più il campo password è annidato DENTRO
+// il <label>, non un suo fratello: `previousElementSibling` del pulsante
+// punterebbe comunque al <label>, non all'<input>. Un selettore esplicito sul
+// nome del campo (che nel markup generato è sempre `password`, vedi
+// `platform_admin_form_html`/`tenant_form_html`) evita entrambi i problemi.
+const RANDOM_PASSWORD_JS: &str = "var f = document.querySelector('input[name=\"password\"]'); \
+    f.value = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);";
+const TOGGLE_VISIBILITY_JS: &str = "var f = document.querySelector('input[name=\"password\"]'); \
     f.type = (f.type === 'password') ? 'text' : 'password';";
 
 fn platform_admin_form_html() -> String {
@@ -306,6 +313,41 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
         }
     }
 
+    // Tutte le validazioni a fallimento prevedibile (password debole, username
+    // già in uso) devono avvenire PRIMA di `provision_tenant`, che è l'unica
+    // operazione qui sotto a mutare lo stato del tenant a `Active`. Se
+    // `provision_tenant` girasse prima e una di queste validazioni fallisse
+    // dopo, il tenant resterebbe `Active` con zero utenti: la guardia di step
+    // sopra farebbe allora risultare questo stesso step "già completato" a un
+    // ritentativo, un vicolo cieco senza intervento manuale su Mongo.
+    if form.password.chars().count() < 8 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Html("password troppo corta (minimo 8 caratteri)"),
+        )
+            .into_response();
+    }
+
+    // Solo un handle, nessuna I/O: sicuro da ottenere anche prima che il
+    // tenant sia provisionato.
+    let tenant_db = state.mongo.tenant(&slug);
+    if let Err(error) =
+        yggdrasil_db::apply_pending(&tenant_db, &yggdrasil_auth::user::USER_MIGRATIONS).await
+    {
+        eprintln!("errore interno: {error}");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    match yggdrasil_auth::user::find_user_by_username(&tenant_db, &form.username).await {
+        Ok(Some(_)) => {
+            return (StatusCode::BAD_REQUEST, Html("username già in uso")).into_response();
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("errore interno: {error}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+
     if let Err(error) = yggdrasil_db::provision_tenant(
         &state.mongo,
         slug.clone(),
@@ -319,14 +361,11 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
 
-    let tenant_db = state.mongo.tenant(&slug);
-    if let Err(error) =
-        yggdrasil_db::apply_pending(&tenant_db, &yggdrasil_auth::user::USER_MIGRATIONS).await
-    {
-        eprintln!("errore interno: {error}");
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-
+    // A questo punto i controlli prevedibili sono già passati: `create_user`
+    // dovrebbe sempre riuscire, salvo una race condition TOCTOU sullo
+    // username (rischio residuo noto per un wizard a operatore singolo,
+    // coerente con la nota di concorrenza già presente sopra `provision_tenant`).
+    // Il match sotto resta com'è come difesa in profondità.
     let user = match yggdrasil_auth::user::create_user(
         &tenant_db,
         &form.display_name,
