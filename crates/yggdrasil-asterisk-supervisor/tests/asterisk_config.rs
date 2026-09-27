@@ -32,7 +32,6 @@ fn writes_all_expected_files() {
     assert!(config_dir.join("asterisk.conf").is_file());
     assert!(config_dir.join("http.conf").is_file());
     assert!(config_dir.join("ari.conf").is_file());
-    assert!(config_dir.join("pjsip.conf").is_file());
 }
 
 #[test]

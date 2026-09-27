@@ -59,22 +59,5 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
         std::fs::Permissions::from_mode(0o600),
     )?;
 
-    std::fs::write(
-        config.config_dir.join("pjsip.conf"),
-        "; Generato da yggdrasil-asterisk-supervisor — endpoint di test minimo,\n\
-         ; sufficiente a dimostrare che Asterisk parte e risponde. La\n\
-         ; configurazione da interni/trunk reali arriva con yggdrasil-telephony.\n\
-         [transport-udp]\n\
-         type = transport\n\
-         protocol = udp\n\
-         bind = 0.0.0.0\n\
-         \n\
-         [test-endpoint]\n\
-         type = endpoint\n\
-         context = default\n\
-         disallow = all\n\
-         allow = ulaw\n",
-    )?;
-
     Ok(())
 }
