@@ -35,12 +35,29 @@ async fn generate_config_with_no_tenants_writes_empty_valid_files() {
     assert!(tmp.path().join("queues.conf").is_file());
 }
 
+// Fix C1 (review whole-branch): senza una sezione `transport`, `res_pjsip`
+// non apre nessuna socket SIP — nessun telefono può registrarsi. Verifica che
+// il transport sia scritto sempre, anche con zero tenant/entità (non solo
+// quando esiste già almeno un'estensione/trunk/coda).
+#[tokio::test]
+async fn generate_config_always_writes_transport_section_even_with_no_tenants() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    assert!(pjsip.contains("type = transport"));
+}
+
 #[tokio::test]
 async fn generate_config_writes_qualified_pjsip_sections_for_extension() {
     let mongo = common::start().await;
     make_active_tenant(&mongo.ctx, "acme", "Acme").await;
     let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
-    create_extension(&db, "100", "Reception").await.unwrap();
+    create_extension(&db, "100", "Reception", "acme")
+        .await
+        .unwrap();
     let tmp = tempfile::tempdir().unwrap();
 
     generate_config(&mongo.ctx, tmp.path()).await.unwrap();
@@ -61,8 +78,12 @@ async fn generate_config_isolates_same_extension_number_across_tenants() {
     make_active_tenant(&mongo.ctx, "beta", "Beta").await;
     let acme_db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
     let beta_db = mongo.ctx.tenant(&TenantSlug::parse("beta").unwrap());
-    create_extension(&acme_db, "100", "Acme 100").await.unwrap();
-    create_extension(&beta_db, "100", "Beta 100").await.unwrap();
+    create_extension(&acme_db, "100", "Acme 100", "acme")
+        .await
+        .unwrap();
+    create_extension(&beta_db, "100", "Beta 100", "beta")
+        .await
+        .unwrap();
     let tmp = tempfile::tempdir().unwrap();
 
     generate_config(&mongo.ctx, tmp.path()).await.unwrap();
@@ -102,7 +123,7 @@ async fn generate_config_writes_queue_section_and_dialplan_entry() {
     let mongo = common::start().await;
     make_active_tenant(&mongo.ctx, "acme", "Acme").await;
     let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
-    create_extension(&db, "100", "Uno").await.unwrap();
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
     create_queue(
         &db,
         "600",
@@ -123,4 +144,59 @@ async fn generate_config_writes_queue_section_and_dialplan_entry() {
 
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert!(dialplan.contains("exten => 600,1,Queue(acme-600)"));
+}
+
+// Fix C2 (review whole-branch): il nome di sezione qualificato è
+// `{tenant_slug}-{identificatore}`, e `TenantSlug` ammette il trattino. Senza
+// vietare il trattino negli identificatori (vedi `validation.rs`), tenant
+// "acme" + interno "corp-100" collide con tenant "acme-corp" + interno
+// "100": entrambi producono `[acme-corp-100]`. Ora che il trattino è vietato
+// negli identificatori, questo test dimostra che il meccanismo risultante è
+// iniettivo sui casi ammessi dal validatore (`corp100` senza trattino).
+#[tokio::test]
+async fn generate_config_produces_distinct_sections_for_adversarial_tenant_extension_pairs() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    make_active_tenant(&mongo.ctx, "acmecorp", "Acme Corp").await;
+    let acme_db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    let acmecorp_db = mongo.ctx.tenant(&TenantSlug::parse("acmecorp").unwrap());
+    create_extension(&acme_db, "corp100", "Acme corp100", "acme")
+        .await
+        .unwrap();
+    create_extension(&acmecorp_db, "100", "AcmeCorp 100", "acmecorp")
+        .await
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    assert!(pjsip.contains("[acme-corp100]"));
+    assert!(pjsip.contains("[acmecorp-100]"));
+}
+
+// Fix I1 (review whole-branch): `sip_username` deve essere qualificato per
+// tenant (`{tenant_slug}-{number}`), non bare (`{number}`) — altrimenti due
+// tenant con lo stesso interno avrebbero lo stesso `username` nella sezione
+// `auth` di `pjsip.conf`, a differenza del nome di sezione.
+#[tokio::test]
+async fn generate_config_writes_distinct_qualified_usernames_for_same_number_across_tenants() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    make_active_tenant(&mongo.ctx, "beta", "Beta").await;
+    let acme_db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    let beta_db = mongo.ctx.tenant(&TenantSlug::parse("beta").unwrap());
+    create_extension(&acme_db, "100", "Acme 100", "acme")
+        .await
+        .unwrap();
+    create_extension(&beta_db, "100", "Beta 100", "beta")
+        .await
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    assert!(pjsip.contains("username = acme-100"));
+    assert!(pjsip.contains("username = beta-100"));
 }

@@ -1,4 +1,5 @@
 use crate::error::TelephonyError;
+use crate::validation::validate_identifier;
 use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
@@ -62,6 +63,10 @@ pub async fn create_queue(
     strategy: QueueStrategy,
     members: Vec<String>,
 ) -> Result<Queue, TelephonyError> {
+    validate_identifier(number)?;
+    for member in &members {
+        validate_identifier(member)?;
+    }
     let queue = Queue {
         number: number.to_string(),
         display_name: display_name.to_string(),
@@ -108,6 +113,9 @@ pub async fn update_queue(
     strategy: QueueStrategy,
     members: Vec<String>,
 ) -> Result<bool, TelephonyError> {
+    for member in &members {
+        validate_identifier(member)?;
+    }
     let result = db
         .collection::<Queue>(QUEUES_COLLECTION)
         .update_one(

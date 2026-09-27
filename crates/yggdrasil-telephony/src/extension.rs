@@ -1,4 +1,5 @@
 use crate::error::TelephonyError;
+use crate::validation::validate_identifier;
 use base64::Engine;
 use futures::stream::TryStreamExt;
 use mongodb::Database;
@@ -36,11 +37,13 @@ pub async fn create_extension(
     db: &Database,
     number: &str,
     display_name: &str,
+    tenant_slug: &str,
 ) -> Result<Extension, TelephonyError> {
+    validate_identifier(number)?;
     let extension = Extension {
         number: number.to_string(),
         display_name: display_name.to_string(),
-        sip_username: number.to_string(),
+        sip_username: format!("{tenant_slug}-{number}"),
         sip_password: generate_sip_password(),
         created_at: DateTime::now(),
     };

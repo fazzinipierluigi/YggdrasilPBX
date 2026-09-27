@@ -20,7 +20,12 @@ pub async fn generate_config(
 ) -> Result<(), TelephonyError> {
     let tenants = yggdrasil_db::list_active_tenants(mongo).await?;
 
-    let mut pjsip = String::new();
+    let mut pjsip = String::from(
+        "[transport-udp]\n\
+         type = transport\n\
+         protocol = udp\n\
+         bind = 0.0.0.0:5060\n\n",
+    );
     let mut dialplan = String::new();
     let mut queues_conf = String::new();
 

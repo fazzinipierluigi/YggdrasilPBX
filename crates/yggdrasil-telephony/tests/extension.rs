@@ -10,7 +10,9 @@ async fn create_then_find_roundtrips() {
     let mongo = common::start().await;
     let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
 
-    let created = create_extension(&db, "100", "Reception").await.unwrap();
+    let created = create_extension(&db, "100", "Reception", "acme")
+        .await
+        .unwrap();
 
     let found = find_extension(&db, "100")
         .await
@@ -18,7 +20,7 @@ async fn create_then_find_roundtrips() {
         .expect("deve esistere");
     assert_eq!(found.number, "100");
     assert_eq!(found.display_name, "Reception");
-    assert_eq!(found.sip_username, "100");
+    assert_eq!(found.sip_username, "acme-100");
     assert_eq!(found.sip_password, created.sip_password);
     assert!(!found.sip_password.is_empty());
 }
@@ -28,8 +30,10 @@ async fn create_with_duplicate_number_fails() {
     let mongo = common::start().await;
     let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
 
-    create_extension(&db, "100", "Reception").await.unwrap();
-    let second = create_extension(&db, "100", "Altro").await;
+    create_extension(&db, "100", "Reception", "acme")
+        .await
+        .unwrap();
+    let second = create_extension(&db, "100", "Altro", "acme").await;
 
     assert!(matches!(
         second,
@@ -42,8 +46,8 @@ async fn list_returns_all_extensions_in_tenant() {
     let mongo = common::start().await;
     let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
 
-    create_extension(&db, "100", "Uno").await.unwrap();
-    create_extension(&db, "101", "Due").await.unwrap();
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_extension(&db, "101", "Due", "acme").await.unwrap();
 
     let all = list_extensions(&db).await.unwrap();
     assert_eq!(all.len(), 2);
@@ -54,7 +58,9 @@ async fn update_changes_display_name_and_returns_true() {
     let mongo = common::start().await;
     let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
 
-    create_extension(&db, "100", "Vecchio").await.unwrap();
+    create_extension(&db, "100", "Vecchio", "acme")
+        .await
+        .unwrap();
     let updated = update_extension(&db, "100", "Nuovo").await.unwrap();
 
     assert!(updated);
@@ -77,7 +83,7 @@ async fn delete_removes_extension_and_returns_true() {
     let mongo = common::start().await;
     let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
 
-    create_extension(&db, "100", "Uno").await.unwrap();
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
     let deleted = delete_extension(&db, "100").await.unwrap();
 
     assert!(deleted);
@@ -92,4 +98,25 @@ async fn delete_unknown_number_returns_false() {
     let deleted = delete_extension(&db, "999").await.unwrap();
 
     assert!(!deleted);
+}
+
+#[tokio::test]
+async fn create_with_injected_newline_in_number_fails_and_writes_nothing() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+
+    let malicious_number = "100\n[iniettata]";
+    let result = create_extension(&db, malicious_number, "Reception", "acme").await;
+
+    assert!(matches!(
+        result,
+        Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(_))
+    ));
+    assert!(
+        find_extension(&db, malicious_number)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(list_extensions(&db).await.unwrap().is_empty());
 }

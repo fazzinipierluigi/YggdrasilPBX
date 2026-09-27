@@ -1,4 +1,5 @@
 use crate::error::TelephonyError;
+use crate::validation::{validate_config_value, validate_identifier};
 use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
@@ -36,6 +37,10 @@ pub async fn create_trunk(
     username: &str,
     password: &str,
 ) -> Result<Trunk, TelephonyError> {
+    validate_identifier(name)?;
+    validate_config_value(host)?;
+    validate_config_value(username)?;
+    validate_config_value(password)?;
     let trunk = Trunk {
         name: name.to_string(),
         display_name: display_name.to_string(),
@@ -87,6 +92,9 @@ pub async fn update_trunk(
     username: &str,
     password: &str,
 ) -> Result<bool, TelephonyError> {
+    validate_config_value(host)?;
+    validate_config_value(username)?;
+    validate_config_value(password)?;
     let result = db
         .collection::<Trunk>(TRUNKS_COLLECTION)
         .update_one(

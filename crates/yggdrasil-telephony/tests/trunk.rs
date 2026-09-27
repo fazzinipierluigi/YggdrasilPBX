@@ -115,3 +115,19 @@ async fn delete_unknown_name_returns_false() {
 
     assert!(!delete_trunk(&db, "assente").await.unwrap());
 }
+
+#[tokio::test]
+async fn create_with_injected_host_fails_and_writes_nothing() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+
+    let malicious_host = "host.test;type=endpoint";
+    let result = create_trunk(&db, "provider1", "Uno", malicious_host, 5060, "u", "p").await;
+
+    assert!(matches!(
+        result,
+        Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(_))
+    ));
+    assert!(find_trunk(&db, "provider1").await.unwrap().is_none());
+    assert!(list_trunks(&db).await.unwrap().is_empty());
+}

@@ -13,6 +13,9 @@ pub enum TelephonyError {
 
     #[error("errore di I/O: {0}")]
     Io(#[from] std::io::Error),
+
+    #[error("identificatore non valido: {0}")]
+    InvalidIdentifier(String),
 }
 
 #[cfg(test)]
