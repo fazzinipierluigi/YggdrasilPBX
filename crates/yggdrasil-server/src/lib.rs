@@ -37,6 +37,7 @@ mod lifecycle;
 pub mod login;
 pub mod platform_auth;
 mod proxy;
+pub mod queues;
 mod redirect;
 mod serve;
 pub mod setup;

@@ -1,0 +1,324 @@
+mod common;
+
+use axum::Router;
+use axum::http::StatusCode;
+use tower::ServiceExt;
+use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
+use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_server::AppState;
+use yggdrasil_server::queues::router;
+
+async fn setup_tenant_with_user_role(
+    state: &AppState,
+    tenant_slug: &str,
+    user_id: &str,
+    module: Module,
+    level: Level,
+) {
+    state
+        .mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: tenant_slug.to_string(),
+            display_name: tenant_slug.to_string(),
+            status: TenantStatus::Active,
+            created_at: mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let slug = TenantSlug::parse(tenant_slug).unwrap();
+    let tenant_db = state.mongo.tenant(&slug);
+    tenant_db
+        .collection::<Role>("roles")
+        .insert_one(Role {
+            slug: "test-role".to_string(),
+            name: "Test Role".to_string(),
+            priority: 10,
+            is_system: false,
+            grants: vec![GrantEntry { module, level }],
+        })
+        .await
+        .unwrap();
+    assign_roles(&state.mongo, &slug, user_id, vec!["test-role".to_string()])
+        .await
+        .unwrap();
+}
+
+async fn login_session_cookie(state: &AppState, tenant_slug: &str, user_id: &str) -> String {
+    let slug = TenantSlug::parse(tenant_slug).unwrap();
+    let tenant_db = state.mongo.tenant(&slug);
+    let session = yggdrasil_auth::session::create_session(
+        &tenant_db,
+        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
+        user_id,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
+        axum_extra::extract::cookie::Cookie::new(
+            yggdrasil_server::auth::SESSION_COOKIE_NAME,
+            session.token,
+        ),
+    );
+    use axum::response::IntoResponse;
+    let response = jar.into_response();
+    response
+        .headers()
+        .get(axum::http::header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+fn test_router(state: AppState) -> Router {
+    router(state)
+}
+
+#[tokio::test]
+async fn list_with_elenco_permission_returns_200() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Elenco).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/acme/queues")
+        .header(axum::http::header::COOKIE, cookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn list_without_sufficient_permission_returns_403() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Nessuno).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/acme/queues")
+        .header(axum::http::header::COOKIE, cookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: tmp.path().to_path_buf(),
+    };
+    setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/queues")
+        .header(axum::http::header::COOKIE, cookie)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(
+            "number=600&display_name=Supporto&strategy=ring_all&members=100,101",
+        ))
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let queues_conf = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
+    assert!(queues_conf.contains("[acme-600]"));
+    assert!(queues_conf.contains("member => PJSIP/acme-100"));
+}
+
+#[tokio::test]
+async fn create_with_duplicate_number_returns_409() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: tmp.path().to_path_buf(),
+    };
+    setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let body = "number=600&display_name=Supporto&strategy=ring_all&members=100,101";
+    let first = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/queues")
+        .header(axum::http::header::COOKIE, cookie.clone())
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(first).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+
+    let second = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/queues")
+        .header(axum::http::header::COOKIE, cookie)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    assert_eq!(
+        router.oneshot(second).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn get_unknown_number_returns_404() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Lettura).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/acme/queues/unknown")
+        .header(axum::http::header::COOKIE, cookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn update_with_scrittura_permission_replaces_members() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: tmp.path().to_path_buf(),
+    };
+    setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let create = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/queues")
+        .header(axum::http::header::COOKIE, cookie.clone())
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(
+            "number=600&display_name=Supporto&strategy=ring_all&members=100,101",
+        ))
+        .unwrap();
+    router.clone().oneshot(create).await.unwrap();
+
+    let update = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/acme/queues/600")
+        .header(axum::http::header::COOKIE, cookie)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(
+            "display_name=Supporto+Tecnico&strategy=least_recent&members=102",
+        ))
+        .unwrap();
+    let response = router.oneshot(update).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let queues_conf = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
+    assert!(queues_conf.contains("member => PJSIP/acme-102"));
+    assert!(!queues_conf.contains("member => PJSIP/acme-100"));
+}
+
+#[tokio::test]
+async fn delete_with_scrittura_permission_removes_queue() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: tmp.path().to_path_buf(),
+    };
+    setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let create = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/queues")
+        .header(axum::http::header::COOKIE, cookie.clone())
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(
+            "number=600&display_name=Supporto&strategy=ring_all&members=100,101",
+        ))
+        .unwrap();
+    router.clone().oneshot(create).await.unwrap();
+
+    let delete = axum::http::Request::builder()
+        .method("DELETE")
+        .uri("/acme/queues/600")
+        .header(axum::http::header::COOKIE, cookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(delete).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
