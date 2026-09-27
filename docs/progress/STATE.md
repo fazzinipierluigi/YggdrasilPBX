@@ -101,13 +101,6 @@ CI scaffold, git con branch master/develop).
   tenant (YAGNI, come da spec). Testato: 28 test nel crate (8 config + 3 tls + 1 redirect +
   2 proxy + 4 serve + 3 tenant unit + 7 tenant_resolution). Workspace totale: 132 test.
 
-- **Autenticazione utente + wiring RBAC + wizard primo avvio**: variabile d'ambiente
-  `YGGDRASIL_SESSION_KEY` OBBLIGATORIA (accanto a `MONGODB_URI` sopra) — deve decodificare in
-  base64 ad almeno 64 byte casuali (usata per firmare i cookie di sessione via
-  `axum_extra::extract::cookie::Key`); il servizio si rifiuta di avviarsi (`std::process::exit(1)`)
-  se assente, non base64 valida, o troppo corta. Esempio di generazione:
-  `openssl rand -base64 64`.
-
 - **Aggancio lifecycle Asterisk al servizio `yggdrasil`** (4 plan tasks completati): il
   binario `yggdrasil` ora avvia e supervisiona Asterisk insieme al server HTTP invece di
   trattarli come due processi indipendenti. `yggdrasil-asterisk-supervisor` guadagna
@@ -127,13 +120,34 @@ CI scaffold, git con branch master/develop).
   produzione non esiste ancora — oggi l'unico modo di popolarlo è un inserimento manuale in
   Mongo.
 
+- **Autenticazione utente + wiring RBAC + wizard primo avvio** (13 plan tasks completati):
+  nuovo crate `yggdrasil-auth` (modelli `User` tenant-scoped e `PlatformAdmin` control-scoped,
+  hashing password Argon2id, `Session`+CRUD con TTL fisso 24h, `is_platform_bootstrapped` a
+  4 condizioni). `yggdrasil-server` guadagna `AppState.key`/`AppState.shutdown`, i middleware
+  `authenticate_tenant_user` (popola `Extension<EffectiveRoles>` via
+  `yggdrasil_acl::resolve_effective_roles`, mai toccato) e `authenticate_platform_admin` (flag
+  sessione valida, nessun RBAC granulare per design), rotte login/logout tenant e piattaforma
+  (cookie firmati `ygg_session`/`ygg_platform_session`, `HttpOnly`+`Secure`+`SameSite=Strict`
+  +`Path=/`), e un wizard HTTP a 3 step con vere form HTML (`/setup/platform-admin`,
+  `/setup/tenant`, `/setup/config`) protetto da una guardia di step fail-closed (rifiuta
+  slug/tenant già esistenti in qualunque stato). `main.rs` guadagna il "setup mode": se
+  `is_platform_bootstrapped` ritorna `Ok(false)`, monta SOLO il layer HTTP/TLS (mai il
+  supervisore Asterisk) con redirect verso `/setup`; a wizard completato il processo termina
+  chiedendo un riavvio. Variabile d'ambiente `YGGDRASIL_SESSION_KEY` OBBLIGATORIA (accanto a
+  `MONGODB_URI`) — base64 di almeno 64 byte casuali, `openssl rand -base64 64` per generarla;
+  il servizio si rifiuta di avviarsi se assente/non valida. Testato: 186 test nel workspace
+  (138 precedenti + nuovi in `yggdrasil-auth` e `yggdrasil-server`), `cargo fmt`/`clippy -D
+  warnings` puliti. Review finale whole-branch: 3 Critical + 7 Important trovati e risolti
+  (cookie senza attributi di sicurezza, wizard senza guardia di step, wizard senza form HTML,
+  tra gli altri) in un unico fix-wave; il fix-wave stesso ha introdotto una regressione
+  bloccante (step 2 del wizard irrecuperabile su errore prevedibile dopo `provision_tenant`),
+  corretta e riverificata in un giro dedicato.
+
 ## PROSSIMA AZIONE CONCRETA
-Aggancio lifecycle Asterisk completato. Resta un solo pezzo esplicitamente deferred:
-Autenticazione utente + wiring RBAC: collegare `yggdrasil-acl` come extractor Axum reale
-sopra `TenantContext` — oggi nessun middleware popola `Extension<EffectiveRoles>` per una
-request reale (backlog aperto in JOURNAL.md, voce yggdrasil-acl 2026-09-25). Nota collaterale
-non bloccante: il wizard di setup che crea davvero il documento `platform_config` in
-produzione resta ancora da costruire (oggi solo inserimento manuale in Mongo).
+Autenticazione utente + wiring RBAC + wizard primo avvio completato — era l'ultimo pezzo
+esplicitamente deferred. Nessun pezzo Fase 0 resta aperto in questo documento; verificare i
+criteri di uscita completi di Fase 0 (§15 del kickoff) prima di dichiararla conclusa. Backlog
+non bloccante aperto in JOURNAL.md (voce di questo pezzo, 2026-09-27).
 
 Note pregresse ancora valide: `tenant_routing = "domain"` rifiutato in CONFIG parse (non
 implementato per Fase 0, solo path-based), ACME per TLS (manual cert provisioning solo),

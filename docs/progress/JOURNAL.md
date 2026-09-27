@@ -482,3 +482,109 @@ modalità normale sia in setup mode): deve essere una stringa base64 che decodif
 in meno di 64 byte, il servizio si rifiuta di avviarsi (`eprintln!` + `std::process::exit(1)`,
 stesso stile di error handling già in uso per `MONGODB_URI`). Esempio di generazione:
 `openssl rand -base64 64`.
+
+## 2026-09-27 — Autenticazione utente + wiring RBAC + wizard primo avvio completato (13 plan tasks)
+
+Ultimo pezzo esplicitamente deferred di Fase 0 completato: brainstorm → spec
+(`docs/superpowers/specs/2026-09-26-auth-rbac-wizard-design.md`) → piano 13 task
+(`docs/superpowers/plans/2026-09-26-auth-rbac-wizard.md`) → subagent-driven-development.
+
+**Implementazione (Task 1-13):**
+- Task 1-5: nuovo crate `yggdrasil-auth` — `AuthError`, hashing password Argon2id
+  (`hash_password`/`verify_password`), `Session`+CRUD (`create_session`/`validate_session`/
+  `delete_session`, TTL fisso 24h, nessuna pulizia attiva), `User` tenant-scoped e
+  `PlatformAdmin` control-scoped (schema gemello deliberatamente non condiviso, indice unico
+  su `username` in entrambi), `is_platform_bootstrapped` (4 condizioni: tenant attivo,
+  platform admin, utente nel tenant di default, documento `platform_config`).
+- Task 6-8: `yggdrasil-server` guadagna `AppState.key` (`axum_extra::extract::cookie::Key`,
+  con `impl FromRef<AppState>`), il middleware `authenticate_tenant_user` (valida la sessione,
+  popola `Extension<EffectiveRoles>` via `yggdrasil_acl::resolve_effective_roles` — `yggdrasil-acl`
+  mai modificato, solo richiamato), le rotte login/logout tenant-scoped, il middleware
+  `authenticate_platform_admin` e le rotte login/logout piattaforma (flag sessione valida,
+  nessun RBAC granulare per gli account di gestione piattaforma, per design).
+- Task 9-11: "setup mode" in `main.rs` — se `is_platform_bootstrapped` ritorna `Ok(false)`,
+  monta solo il layer HTTP/TLS (mai il supervisore Asterisk) con redirect verso `/setup`;
+  wizard a 3 step resumibile (`/setup/platform-admin`, `/setup/tenant`, `/setup/config`), il
+  terzo step scrive il documento `platform_config` stub e cancella un `CancellationToken`
+  condiviso che ferma il servizio e chiede un riavvio.
+- Task 12-13: test di integrazione end-to-end (wizard completo → login → richiesta
+  autenticata con `EffectiveRoles` risolto), wiring delle rotte reali (`/login`, `/logout`,
+  `/platform/login`, `/platform/logout`) nel binario di produzione.
+
+**Review finale whole-branch (opus) — 3 Critical + 7 Important, tutti risolti:**
+- C1: i cookie di sessione non avevano `HttpOnly`/`Secure`/`SameSite=Strict`/`Path=/` —
+  violazione diretta di un vincolo esplicito di spec e piano (session hijacking via XSS).
+- C2: i POST del wizard non verificavano lo step corrente prima di agire — un secondo
+  platform admin con username diverso veniva creato comunque, e un `tenant_slug` corrispondente
+  a un tenant già esistente (anche non `Active`) produceva un secondo utente `tenant-admin`
+  non autorizzato in quel tenant, se la piattaforma fosse tornata in setup mode (es. per un
+  intervento manuale su `platform_config`, come la spec stessa richiede).
+- C3: nessuna form HTML per il wizard (deciso con l'utente di costruirle subito, non
+  rimandarle) — aggiunte 3 form minimali (`format!()`, nessun motore di template) con campo
+  email, genera-password e toggle mostra/nascondi.
+- I1-I7: `WeakPassword` mappato a 500 invece di 400 nel wizard; nessun `eprintln!` sulle cause
+  dei 500; step 3 non idempotente; messaggio finale del wizard che non avvisava di correggere
+  a mano `download_url`/`public_keys`/`version` prima del riavvio; test anti-regressione del
+  setup mode vacuo; `YGGDRASIL_SESSION_KEY` non documentata; doc comment obsoleti.
+- Il fix-wave di questi 10 finding ha introdotto due rotture nuove, trovate da un secondo
+  re-reviewer scoped: una BLOCCANTE (la guardia di step di C2 rendeva lo step 2 del wizard
+  irrecuperabile se un errore prevedibile — password debole, username duplicato — avveniva
+  DOPO `provision_tenant`, che muta già lo stato del tenant a `active`) e una importante non
+  bloccante (i pulsanti JS delle form usavano `document.currentScript`, sempre `null` dentro
+  un `onclick`). Entrambe corrette e riverificate in un giro dedicato, autorizzato
+  esplicitamente dall'utente.
+
+**Verifiche finali:**
+- `cargo test --workspace -- --test-threads=1`: 186 test totali, 0 falliti.
+- `cargo fmt --check` (workspace intero): OK.
+- `cargo clippy --workspace -- -D warnings`: OK.
+- Zero `unwrap()`/`expect()`/`panic!()` in qualunque `src/` (permesso solo in `tests/` e
+  `#[cfg(test)] mod tests`), verificato con grep mirato ad ogni giro di review.
+
+### Backlog dalla review finale (11 voci)
+
+**Priorità media:**
+- `crates/yggdrasil-server/src/auth.rs`: se `TenantContext` manca dalle extension della
+  richiesta (bug di ordinamento middleware, non un errore Db/Acl), il middleware ritorna 500
+  senza `eprintln!` — unico punto rimasto senza logging esplicito dopo il fix di I2.
+- Le rotte di login (tenant e piattaforma) accettano solo `application/x-www-form-urlencoded`;
+  la spec dice "form/JSON `{username, password}`" — un client che invia JSON riceve 415.
+- `crates/yggdrasil-auth/src/password.rs`: `hash_password` valida la lunghezza minima
+  contando byte (`plain.len()`), non caratteri — una password come "àèìòù" (5 caratteri, 10
+  byte) supera il minimo di 8 nonostante abbia meno caratteri reali del previsto. Il fix del
+  wizard (Task 10, round 2) ha corretto solo il pre-check locale di `tenant_step` (`.chars().count()`),
+  non la validazione di fondo in `hash_password` stessa, usata anche da `platform_admin_step`.
+- `crates/yggdrasil-server/tests/platform_auth.rs` non ha un test dedicato equivalente a
+  `login_with_unknown_username_returns_same_401_as_wrong_password` (già presente lato tenant)
+  — il comportamento anti-enumerazione è corretto (dummy hash applicato anche lì), ma non è
+  pinnato da un test su questo lato.
+- Il middleware di autenticazione non invalida il cookie nella risposta 401 quando la
+  sessione è scaduta/non valida — la spec lo prevede esplicitamente ("il cookie viene rimosso
+  dalla risposta se presente ma invalido"); il browser continua a rispedire un token morto
+  fino alla chiusura.
+- `crates/yggdrasil-server/tests/end_to_end_auth.rs`: il test anti-regressione del setup mode
+  (riscritto per avviare realmente il binario `yggdrasil`) verifica una porta "ARI simulata"
+  libera scelta a caso, non la porta ARI di default reale (8088) — il suo valore
+  anti-regressione viene soprattutto dall'asserzione `GET /setup == 200` (che fallirebbe se
+  `tokio::try_join!` abbattesse l'HTTP insieme a un ipotetico avvio di Asterisk), non dal
+  controllo della porta in sé.
+
+**Priorità bassa:**
+- `crates/yggdrasil-auth/src/{user,platform_admin}.rs`: `drop_username_index` hardcoda il
+  nome dell'indice (`"username_1"`) invece di derivarlo dai `keys` — corretto in pratica
+  (convenzione standard Mongo per un indice singolo campo ascendente), fragile se la
+  definizione dell'indice cambiasse senza aggiornare la stringa di drop.
+- `create_user`/`create_platform_admin` fanno `insert_one(x.clone())` — clone evitabile,
+  innocuo (singolo record, dopo un hash Argon2id che costa già decine di ms).
+- `AuthError::InvalidCredentials` non è mai costruita in tutto il workspace (i login usano
+  direttamente `StatusCode::UNAUTHORIZED`) — variante morta, da rimuovere o da iniziare a
+  usare per coerenza.
+- `DUMMY_PASSWORD_HASH` (protezione anti-timing nei login) è duplicata letteralmente tra
+  `login.rs` e `platform_auth.rs`, con un doc comment in inglese in un codebase altrimenti
+  commentato in italiano, che descrive la tecnica come "constant-time" mentre in realtà rende
+  solo il costo comparabile (non costante) tra i due rami.
+- `setup_mode_redirect` usa `path().starts_with("/setup")`: una richiesta a `/setupfoo` salta
+  il redirect e riceve 404 invece di essere reindirizzata a `/setup`.
+- `base64 = "0.23.1"` in `crates/yggdrasil-auth/Cargo.toml` non passa da
+  `[workspace.dependencies]` (rispecchia comunque una scelta già presente in
+  `yggdrasil-server`) — da uniformare per coerenza, non un difetto funzionale.
