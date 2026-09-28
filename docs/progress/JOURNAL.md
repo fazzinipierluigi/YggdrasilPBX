@@ -663,3 +663,72 @@ Nota architetturale non bloccante: il criterio di uscita "una chiamata reale" di
 oggi dimostrato solo a livello di configurazione generata (contenuto dei file verificato con
 assert), non con un Asterisk reale che riceve una registrazione SIP end-to-end — verrà
 verificato davvero solo col pezzo di packaging/deploy.
+
+## 2026-09-28 — Layer di logging strutturato completato (7 plan task + 1 fix mirato)
+
+Primo dei 5 sotto-pezzi della pulizia backlog (individuati da un triage completo eseguito
+prima di questo pezzo: logging, sicurezza, correttezza-robustezza, copertura-test,
+stile-debito-tecnico) completato: brainstorm → spec
+(`docs/superpowers/specs/2026-09-28-observability-logging-design.md`) → piano 7 task
+(`docs/superpowers/plans/2026-09-28-observability-logging.md`) → esecuzione via
+subagent-driven-development in worktree `feat/phase-0-observability-logging`.
+
+**Implementazione (Task 1-7 + 1 fix mirato):**
+- Task 1: dipendenze `tracing`/`tracing-subscriber` centralizzate in
+  `[workspace.dependencies]`, sezione `[logging]` in `config.toml` (`path` obbligatorio,
+  `level` opzionale, default `"info"`).
+- Task 2: `ReopenableFileWriter` (`Arc<Mutex<File>>`, `open`/`reopen`, `Clone`,
+  `impl MakeWriter`) — riapribile su rotazione esterna via logrotate (modalità `create`,
+  mai `copytruncate`).
+- Task 3: `LoggingHandle`/`build_bootstrap_layer` — reload atomico di writer+livello dietro
+  un subscriber `tracing` già inizializzato, tramite
+  `tracing_subscriber::reload::Handle::modify` su un layer `Filtered` (non `Handle::reload`,
+  verificato a sorgente reale che non funziona su quel tipo di layer).
+- Task 4: `spawn_sighup_reopen_task` — task Tokio che ad ogni SIGHUP chiama `reopen()`,
+  indipendente dal `CancellationToken` di shutdown del resto del servizio, non fatale su
+  fallimento (logga e continua).
+- Task 5: wiring in `main.rs` — inizializzazione a due fasi (bootstrap su stderr al primo
+  avvio, poi swap atomico sul file reale una volta risolto il path di config), apertura del
+  file di log fail-closed, avvio del task SIGHUP, migrazione dei 12 `eprintln!`/`println!`
+  di `main.rs` a `tracing`.
+- Fix mirato (emerso dalla review del Task 5, proprio giro di re-review scoped): il layer
+  `fmt` scriveva codici ANSI anche quando il writer era un file reale (non un terminale) —
+  `.with_ansi(false)` aggiunto in entrambi i punti che costruiscono `fmt::layer()`
+  (bootstrap e file).
+- Task 6: migrazione meccanica dei restanti 43 `eprintln!` in 8 file
+  (login/trunks/queues/setup/auth/extensions/platform_auth/tenant) a `tracing::error!`.
+- Task 7: 2 test end-to-end su un binario `yggdrasil` reale — reopen su SIGHUP (verificato
+  che il file rinominato prima del segnale resti congelato, mentre il path originale
+  riprende a crescere), fail-closed su directory di log non scrivibile.
+
+**Risultato:** zero `eprintln!`/`println!` rimasti in `crates/yggdrasil-server/src`
+(verificato più volte durante il piano, confermato di nuovo alla verifica finale). Tutte le
+review dedicate pulite — nessun fix loop necessario su nessun task, incluso il fix ANSI con
+la propria scoped re-review, anch'essa pulita. Nessun Critical/Important aperto in nessun
+punto del piano.
+
+**Verifiche finali (Task 8):**
+- `cargo test --workspace -- --test-threads=1`: exit code verificato esplicitamente (senza
+  pipe/troncamento) — 0. 263 test totali nel workspace, 0 falliti (80 blocchi
+  `test result: ok.`, nessuno `FAILED`); 14 nuovi rispetto alla base pre-Task1 (4 parsing
+  `[logging]` in `tests/config.rs` + 8 unit in `crates/yggdrasil-server/src/logging.rs` +
+  2 end-to-end in `tests/logging_sighup.rs`), confermati anche per conteggio diretto di
+  `#[test]`/`#[tokio::test]` nel sorgente (249 alla base, 263 a `HEAD`).
+- `cargo fmt --check` (workspace intero): OK.
+- `cargo clippy --workspace --all-targets -- -D warnings`: OK.
+- `grep -rn "unwrap()\|expect(\|panic!(" crates/yggdrasil-server/src`: solo occorrenze
+  preesistenti fuori scope (test `#[cfg(test)]`/`tests/` e il binario di test
+  `src/bin/fake_asterisk_lifecycle_test.rs`), nessuna nuova nel path di produzione.
+- `grep -rn "eprintln!\|println!" crates/yggdrasil-server/src`: nessuna occorrenza reale
+  (un solo falso positivo: un commento in `main.rs` che *menziona* la parola `eprintln!`
+  per spiegare perché non ne serve uno di fallback).
+
+Nota di processo: questo giro di verifica ha eseguito `cargo test` con l'output rediretto su
+file (non su pipe) proprio per controllare l'exit code reale del comando, dopo che un giro
+precedente di questo stesso piano aveva rischiato un falso positivo mascherato da `| tail`.
+
+Prossima fase: uno dei 4 sotto-pezzi rimanenti della pulizia backlog (sicurezza,
+correttezza-robustezza, copertura-test, stile-debito-tecnico), a scelta dell'utente — oppure
+il pezzo packaging/deploy già concordato in precedenza. La review finale whole-branch di
+questo pezzo non è ancora stata eseguita; i suoi finding verranno aggiunti qui in un secondo
+momento.

@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-09-28
+Aggiornato: 2026-09-28 (sessione layer di logging)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -172,15 +172,40 @@ CI scaffold, git con branch master/develop).
   JOURNAL.md. Testato: 237 test nel workspace (234 precedenti + nuovi del fix-wave finale),
   `cargo fmt`/`clippy -D warnings` puliti.
 
+- **Layer di logging strutturato in `yggdrasil-server`** (7 plan task + 1 fix mirato,
+  completati con subagent-driven-development — sotto-pezzo 1 di 5 della pulizia backlog):
+  dipendenze `tracing`/`tracing-subscriber` + sezione `[logging]` in `config.toml` (`path`
+  obbligatorio, `level` opzionale default "info"). `ReopenableFileWriter`
+  (`Arc<Mutex<File>>`, `open`/`reopen`/`Clone`/`impl MakeWriter`) riapribile su rotazione
+  esterna via logrotate (modalità `create`). `LoggingHandle`/`build_bootstrap_layer`: reload
+  atomico di writer+livello dietro un subscriber `tracing` già inizializzato, via
+  `tracing_subscriber::reload::Handle::modify` su un layer `Filtered` (non `Handle::reload`,
+  verificato a sorgente reale che non funziona su quel tipo). `spawn_sighup_reopen_task`:
+  task che ad ogni SIGHUP chiama `reopen()`, indipendente dal `CancellationToken` di
+  shutdown, non fatale su fallimento. `main.rs` guadagna un'inizializzazione a due fasi
+  (bootstrap su stderr, poi swap sul file reale), apertura fail-closed, avvio del task
+  SIGHUP. Fix mirato emerso dalla review del Task 5: il layer `fmt` scriveva codici ANSI
+  anche su un file reale (non un terminale) — `.with_ansi(false)` aggiunto in entrambi i
+  punti che costruiscono `fmt::layer()`. Migrati tutti i 55 `eprintln!`/`println!`
+  preesistenti nel crate (12 in `main.rs` + 43 nel resto: login/trunks/queues/setup/auth/
+  extensions/platform_auth/tenant) a `tracing`: **zero `eprintln!`/`println!` rimasti in
+  `crates/yggdrasil-server/src`**. Tutte le review dedicate pulite, nessun fix loop
+  necessario su nessun task (solo il fix ANSI, con la propria scoped re-review, anch'essa
+  pulita). Testato: 14 test nuovi (4 parsing `[logging]` + 8 unit
+  `ReopenableFileWriter`/`LoggingHandle`/SIGHUP + 2 end-to-end su binario `yggdrasil` reale:
+  SIGHUP+reopen col file rinominato che resta congelato, fail-closed su directory di log non
+  scrivibile). Workspace totale: 263 test, 0 falliti; `cargo fmt`/`clippy -D warnings`
+  puliti.
+
 ## PROSSIMA AZIONE CONCRETA
-Rotte di dominio Extensions/Trunks/Queues completate — era l'ultimo pezzo che mancava per il
-criterio di uscita "una chiamata" di Fase 0 (§15 kickoff). Nessun pezzo Fase 0 esplicitamente
-deferred resta aperto in questo documento. Restano da affrontare, in ordine, due pezzi
-concordati con l'utente (ciascuno con brainstorm/spec/piano separato): (1) pulizia backlog
-accumulato in JOURNAL.md, (2) packaging/deploy (systemd, build/deploy reale di Asterisk su
-macchina pulita) — quest'ultimo è anche l'unico modo per verificare DAVVERO il criterio di
-uscita di Fase 0 end-to-end (oggi verificato solo a livello di configurazione generata, non
-con un Asterisk reale che riceve una registrazione SIP).
+Layer di logging strutturato completato — era il sotto-pezzo 1 di 5 della pulizia backlog
+accumulato in JOURNAL.md (i 5 sotto-pezzi individuati da un triage completo eseguito prima di
+questo pezzo). Restano 4 sotto-pezzi della pulizia backlog, il prossimo da scegliere con
+l'utente: sicurezza, correttezza-robustezza, copertura-test, stile-debito-tecnico. Resta
+inoltre, come pezzo separato già concordato in precedenza, packaging/deploy (systemd,
+build/deploy reale di Asterisk su macchina pulita) — quest'ultimo è anche l'unico modo per
+verificare DAVVERO il criterio di uscita di Fase 0 end-to-end (oggi verificato solo a livello
+di configurazione generata, non con un Asterisk reale che riceve una registrazione SIP).
 
 Note pregresse ancora valide: `tenant_routing = "domain"` rifiutato in CONFIG parse (non
 implementato per Fase 0, solo path-based), ACME per TLS (manual cert provisioning solo).
