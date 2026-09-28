@@ -46,7 +46,7 @@ async fn current_step(state: &AppState) -> Result<&'static str, StatusCode> {
         .count_documents(mongodb::bson::doc! {})
         .await
         .map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
     if admin_count == 0 {
@@ -56,7 +56,7 @@ async fn current_step(state: &AppState) -> Result<&'static str, StatusCode> {
     let active_tenants = yggdrasil_db::list_active_tenants(&state.mongo)
         .await
         .map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
     if active_tenants.is_empty() {
@@ -80,7 +80,7 @@ async fn current_step(state: &AppState) -> Result<&'static str, StatusCode> {
         .count_documents(mongodb::bson::doc! { "_id": "asterisk" })
         .await
         .map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         })?
         > 0;
@@ -232,7 +232,7 @@ async fn platform_admin_step(
     )
     .await
     {
-        eprintln!("errore interno: {error}");
+        tracing::error!("errore interno: {error}");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
 
@@ -255,7 +255,7 @@ async fn platform_admin_step(
         )
             .into_response(),
         Err(error) => {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -308,7 +308,7 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
         }
         Ok(None) => {}
         Err(error) => {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
@@ -334,7 +334,7 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
     if let Err(error) =
         yggdrasil_db::apply_pending(&tenant_db, &yggdrasil_auth::user::USER_MIGRATIONS).await
     {
-        eprintln!("errore interno: {error}");
+        tracing::error!("errore interno: {error}");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     match yggdrasil_auth::user::find_user_by_username(&tenant_db, &form.username).await {
@@ -343,7 +343,7 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
         }
         Ok(None) => {}
         Err(error) => {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
@@ -357,7 +357,7 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
     )
     .await
     {
-        eprintln!("errore interno: {error}");
+        tracing::error!("errore interno: {error}");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
 
@@ -387,7 +387,7 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
                 .into_response();
         }
         Err(error) => {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
@@ -400,7 +400,7 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
     )
     .await
     {
-        eprintln!("errore interno: {error}");
+        tracing::error!("errore interno: {error}");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
 
@@ -449,7 +449,7 @@ async fn config_step(State(state): State<AppState>) -> Response {
         .upsert(true)
         .await
     {
-        eprintln!("errore interno: {error}");
+        tracing::error!("errore interno: {error}");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     state.shutdown.cancel();

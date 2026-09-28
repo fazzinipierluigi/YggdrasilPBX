@@ -25,7 +25,7 @@ impl IntoResponse for TenantResolutionError {
             TenantResolutionError::NotActive(_) => StatusCode::FORBIDDEN,
             TenantResolutionError::NoDefaultTenant => StatusCode::SERVICE_UNAVAILABLE,
             TenantResolutionError::Db(_) => {
-                eprintln!("errore di risoluzione tenant: {self}");
+                tracing::error!("errore di risoluzione tenant: {self}");
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };

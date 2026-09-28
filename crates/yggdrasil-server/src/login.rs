@@ -34,7 +34,7 @@ pub async fn tenant_login(
     let Some(user) = find_user_by_username(&tenant_ctx.db, &form.username)
         .await
         .map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         })?
     else {
@@ -42,14 +42,14 @@ pub async fn tenant_login(
         // enumeration attacks. The Argon2 computation takes ~30-50ms, matching the
         // cost when a real user is found but password is wrong.
         let _ = verify_password(&form.password, DUMMY_PASSWORD_HASH).map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
         return Err(StatusCode::UNAUTHORIZED);
     };
 
     let valid = verify_password(&form.password, &user.password_hash).map_err(|error| {
-        eprintln!("errore interno: {error}");
+        tracing::error!("errore interno: {error}");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     if !valid {
@@ -64,7 +64,7 @@ pub async fn tenant_login(
     )
     .await
     .map_err(|error| {
-        eprintln!("errore interno: {error}");
+        tracing::error!("errore interno: {error}");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     // secure sempre attivo: nessuna modalità DirectHttp in produzione dovrebbe servire login reali.
@@ -86,7 +86,7 @@ pub async fn tenant_logout(
         delete_session(&tenant_ctx.db, TENANT_SESSIONS_COLLECTION, cookie.value())
             .await
             .map_err(|error| {
-                eprintln!("errore interno: {error}");
+                tracing::error!("errore interno: {error}");
                 StatusCode::INTERNAL_SERVER_ERROR
             })?;
     }

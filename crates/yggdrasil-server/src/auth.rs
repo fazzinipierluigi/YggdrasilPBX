@@ -40,7 +40,7 @@ pub async fn authenticate_tenant_user(
     let session = validate_session(&tenant_ctx.db, TENANT_SESSIONS_COLLECTION, cookie.value())
         .await
         .map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             AuthRejection::Internal
         })?;
     let Some(session) = session else {
@@ -50,7 +50,7 @@ pub async fn authenticate_tenant_user(
     let roles = resolve_effective_roles(&state.mongo, &tenant_ctx.slug, &session.subject_id)
         .await
         .map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             AuthRejection::Internal
         })?;
     request.extensions_mut().insert(EffectiveRoles(roles));

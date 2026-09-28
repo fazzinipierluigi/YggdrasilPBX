@@ -42,7 +42,7 @@ pub async fn authenticate_platform_admin(
     )
     .await
     .map_err(|error| {
-        eprintln!("errore interno: {error}");
+        tracing::error!("errore interno: {error}");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     let Some(session) = session else {
@@ -68,7 +68,7 @@ pub async fn platform_login(
     let Some(admin) = find_platform_admin_by_username(&state.mongo.control(), &form.username)
         .await
         .map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         })?
     else {
@@ -76,14 +76,14 @@ pub async fn platform_login(
         // enumeration attacks. The Argon2 computation takes ~30-50ms, matching the
         // cost when a real admin is found but password is wrong.
         let _ = verify_password(&form.password, DUMMY_PASSWORD_HASH).map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
         return Err(StatusCode::UNAUTHORIZED);
     };
 
     let valid = verify_password(&form.password, &admin.password_hash).map_err(|error| {
-        eprintln!("errore interno: {error}");
+        tracing::error!("errore interno: {error}");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     if !valid {
@@ -98,7 +98,7 @@ pub async fn platform_login(
     )
     .await
     .map_err(|error| {
-        eprintln!("errore interno: {error}");
+        tracing::error!("errore interno: {error}");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     // secure sempre attivo: nessuna modalità DirectHttp in produzione dovrebbe servire login reali.
@@ -124,7 +124,7 @@ pub async fn platform_logout(
         )
         .await
         .map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
     }

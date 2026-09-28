@@ -80,7 +80,7 @@ async fn regenerate_and_reload(state: &AppState) -> Result<(), StatusCode> {
         yggdrasil_telephony::config_gen::generate_config(&state.mongo, &state.asterisk_config_dir)
             .await
     {
-        eprintln!("errore rigenerazione configurazione telefonia: {error}");
+        tracing::error!("errore rigenerazione configurazione telefonia: {error}");
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
     state.asterisk_reload.notify_one();
@@ -92,7 +92,7 @@ async fn list_handler(
     Extension(tenant_ctx): Extension<TenantContext>,
 ) -> Result<Response, StatusCode> {
     let extensions = list_extensions(&tenant_ctx.db).await.map_err(|error| {
-        eprintln!("errore interno: {error}");
+        tracing::error!("errore interno: {error}");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     let views: Vec<ExtensionView> = extensions.into_iter().map(ExtensionView::from).collect();
@@ -120,7 +120,7 @@ async fn get_handler(
     let extension = find_extension(&tenant_ctx.db, &number)
         .await
         .map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         })?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -162,7 +162,7 @@ async fn create_handler(
             return Err((StatusCode::BAD_REQUEST, message).into_response());
         }
         Err(error) => {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
         }
     };
@@ -196,7 +196,7 @@ async fn update_handler(
     let updated = update_extension(&tenant_ctx.db, &number, &form.display_name)
         .await
         .map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         })?;
     if !updated {
@@ -217,7 +217,7 @@ async fn delete_handler(
     let deleted = delete_extension(&tenant_ctx.db, &number)
         .await
         .map_err(|error| {
-            eprintln!("errore interno: {error}");
+            tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
     if !deleted {
