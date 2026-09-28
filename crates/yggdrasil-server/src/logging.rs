@@ -105,7 +105,8 @@ impl LoggingHandle {
     ) -> Result<(), tracing_subscriber::reload::Error> {
         self.handle.modify(|filtered| {
             *filtered.inner_mut() = tracing_subscriber::fmt::layer()
-                .with_writer(tracing_subscriber::fmt::writer::BoxMakeWriter::new(writer));
+                .with_writer(tracing_subscriber::fmt::writer::BoxMakeWriter::new(writer))
+                .with_ansi(false);
             *filtered.filter_mut() = level;
         })
     }
@@ -123,6 +124,7 @@ where
 {
     let bootstrap = tracing_subscriber::fmt::layer()
         .with_writer(tracing_subscriber::fmt::writer::BoxMakeWriter::new(writer))
+        .with_ansi(false)
         .with_filter(level);
     let (layer, handle) = tracing_subscriber::reload::Layer::new(bootstrap);
     (layer, LoggingHandle { handle })
@@ -331,6 +333,34 @@ mod tests {
         let file_content = std::fs::read_to_string(&path).unwrap();
         assert!(!file_content.contains("un evento INFO deve essere filtrato"));
         assert!(file_content.contains("un evento ERROR deve apparire nel file"));
+    }
+
+    #[test]
+    fn switch_to_file_never_writes_ansi_escape_codes() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let bootstrap_buffer = SharedBuffer::default();
+        let (layer, handle) = build_bootstrap_layer_with_writer(
+            bootstrap_buffer.clone(),
+            tracing::level_filters::LevelFilter::INFO,
+        );
+        let subscriber = tracing_subscriber::registry().with(layer);
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("yggdrasil.log");
+        let file_writer = ReopenableFileWriter::open(&path).unwrap();
+        handle
+            .switch_to_file(file_writer, tracing::level_filters::LevelFilter::INFO)
+            .unwrap();
+
+        tracing::error!("evento di errore dopo lo switch, non deve contenere escape ANSI");
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !content.contains('\u{1b}'),
+            "il file di log non deve mai contenere il byte di escape ANSI: {content:?}"
+        );
     }
 
     #[tokio::test]
