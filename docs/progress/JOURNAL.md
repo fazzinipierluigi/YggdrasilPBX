@@ -729,6 +729,57 @@ precedente di questo stesso piano aveva rischiato un falso positivo mascherato d
 
 Prossima fase: uno dei 4 sotto-pezzi rimanenti della pulizia backlog (sicurezza,
 correttezza-robustezza, copertura-test, stile-debito-tecnico), a scelta dell'utente — oppure
-il pezzo packaging/deploy già concordato in precedenza. La review finale whole-branch di
-questo pezzo non è ancora stata eseguita; i suoi finding verranno aggiunti qui in un secondo
-momento.
+il pezzo packaging/deploy già concordato in precedenza.
+
+**Review finale whole-branch (opus) — verdetto "With fixes":**
+- Important: `ReopenableFileWriter::open`/`reopen` creavano file e directory di log con i
+  permessi di default del sistema (umask, tipicamente 0644/0755) — leggibili da qualunque
+  account locale sulla macchina PBX. Fix: `set_permissions` esplicito dopo la creazione
+  (0640 sul file, 0750 sulla directory padre), stesso pattern già usato per `ari.conf`/
+  `config_dir` in `crates/yggdrasil-asterisk-supervisor/src/asterisk_config.rs`, applicato
+  sia in `open` sia in `reopen` (così un file ricreato da logrotate viene comunque
+  riportato a 0640 al prossimo reopen). Nota di implementazione: il `set_permissions` sulla
+  directory padre è condizionato a `!parent.exists()` prima di `create_dir_all` — un
+  `chmod` incondizionato, come inizialmente steso, sovrascriveva anche i permessi di una
+  directory già esistente (es. la directory volutamente non scrivibile 0500 del test
+  `service_refuses_to_start_when_log_directory_is_not_writable`), riportandola a 0750 e
+  quindi ripristinando la scrivibilità — il fail-closed atteso da quel test saltava e il
+  processo figlio, avviato con successo, restava bloccato in attesa di un segnale di
+  shutdown mai inviato (scoperto perché la suite `cargo test --workspace` si è bloccata
+  indefinitamente su quel test durante la verifica finale di questo giro). Il file, invece,
+  viene sempre riportato a 0640 incondizionatamente in entrambi i casi (`open`/`reopen`),
+  come da fix originale — per il file l'incondizionalità è intenzionale, non un bug.
+  Stesso giro: `main.rs` loggava per intero la
+  stringa di connessione Mongo, comprese eventuali credenziali incorporate
+  (`mongodb://utente:password@host/`) — aggiunta `redact_mongo_uri`, che rimuove tutto tra
+  il primo `@` dopo lo schema e lo schema stesso prima del log dell'errore di connessione.
+- Minor (rilievo di sicurezza): il messaggio di errore per il fallimento
+  dell'installazione del gestore SIGHUP non chiariva che, senza quel gestore, `SIGHUP`
+  resta alla disposizione di default del processo — terminarlo — quindi il primo SIGHUP
+  reale (es. il primo giro di logrotate) ucciderebbe l'intero servizio PBX, non solo il
+  reload del file di log. Fix: solo testo del messaggio, comportamento invariato
+  (non-fatale qui, per design già approvato in questo piano).
+
+### Backlog dalla review finale (5 voci)
+
+- Nessun evento di log ad avvio riuscito (corretto per lo scope di questo piano — la spec
+  vietava esplicitamente nuovi eventi — ma un operatore che segue il file di log non vede
+  nulla finché non succede un errore; da aggiungere nel pezzo packaging/deploy, probabilmente
+  un `tracing::info!` dopo il bind riuscito in `serve.rs`).
+- `level = "debug"` abiliterebbe debug anche sulle dipendenze (mongodb/hyper/rustls/tokio),
+  potenzialmente megabyte al minuto su un PBX attivo — servirebbe un `EnvFilter` con
+  direttiva di default tipo `info,yggdrasil_server=debug` invece del `LevelFilter` globale
+  attuale, fuori scope per questo pezzo.
+- Dopo un `reopen()` fallito, gli eventi restano scritti nel file vecchio (rinominato da
+  logrotate) invece che nel nuovo — se logrotate comprime il file vecchio (`compress`)
+  mentre è ancora ricevuto in append da un reopen fallito, quegli eventi diventano difficili
+  da recuperare — da annotare nel commento della configurazione logrotate quando arriverà il
+  pezzo di packaging (usare `nocompress` o `delaycompress`).
+- Il test `concurrent_writes_survive_a_concurrent_reopen_without_corrupting_lines` (Task 2)
+  si riduce quasi sempre a esecuzione sequenziale de facto — la correttezza resta comunque
+  garantita strutturalmente dal `Mutex<File>` condiviso (qualunque interleaving sarebbe
+  comunque sicuro), ma il nome del test suggerisce una copertura di regressione più forte di
+  quella reale.
+- Il test `service_refuses_to_start_when_log_directory_is_not_writable` (Task 7) avvia un
+  container Mongo che risulta superfluo (il fail-closed sul file di log scatta prima che
+  Mongo venga mai contattato) — nessun bug, solo spreco di tempo nel test.
