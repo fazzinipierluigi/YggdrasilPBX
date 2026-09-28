@@ -8,12 +8,6 @@
 //! (rinomina il file corrente, ne crea uno vuoto allo stesso path) non lasci
 //! il processo a scrivere indefinitamente nel file ormai rinominato.
 
-// `mod logging;` è ancora privato (Task 5 lo renderà `pub`), quindi nulla
-// fuori da questo file può ancora costruire `ReopenableFileWriter`: finché
-// il Task 3 non lo collega al subscriber, clippy lo segnalerebbe come dead
-// code. Rimuovere questo allow quando `logging` diventa `pub`.
-#![allow(dead_code)]
-
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};

@@ -34,7 +34,7 @@ pub mod auth;
 mod config;
 pub mod extensions;
 mod lifecycle;
-mod logging;
+pub mod logging;
 pub mod login;
 pub mod platform_auth;
 mod proxy;

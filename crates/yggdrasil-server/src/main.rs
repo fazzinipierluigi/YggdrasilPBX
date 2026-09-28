@@ -1,5 +1,7 @@
 use axum::{Router, routing::get};
 use std::path::PathBuf;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 use yggdrasil_asterisk_supervisor::load_config as load_asterisk_config;
 use yggdrasil_server::{load_config, run_with_asterisk};
 
@@ -61,12 +63,15 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
 
 #[tokio::main]
 async fn main() {
+    let (bootstrap_layer, logging_handle) = yggdrasil_server::logging::build_bootstrap_layer();
+    tracing_subscriber::registry().with(bootstrap_layer).init();
+
     let config_path = config_path_from_args();
 
     let config = match load_config(&config_path) {
         Ok(config) => config,
         Err(error) => {
-            eprintln!(
+            tracing::error!(
                 "errore di configurazione ({}): {error}",
                 config_path.display()
             );
@@ -74,25 +79,47 @@ async fn main() {
         }
     };
 
+    let log_writer =
+        match yggdrasil_server::logging::ReopenableFileWriter::open(&config.logging.path) {
+            Ok(writer) => writer,
+            Err(error) => {
+                tracing::error!(
+                    "errore nell'apertura del file di log ({}): {error}",
+                    config.logging.path.display()
+                );
+                std::process::exit(1);
+            }
+        };
+    // Se questo fallisse (solo se lo stato del layer di bootstrap non
+    // esistesse più — non può accadere, il subscriber globale vive per
+    // tutta la durata del processo), il layer di bootstrap su stderr resta
+    // comunque attivo e funzionante: `tracing::error!` continua a scrivere
+    // lì, senza bisogno di un `eprintln!` di fallback.
+    if let Err(error) = logging_handle.switch_to_file(log_writer.clone(), config.logging.level) {
+        tracing::error!("impossibile attivare il logging su file, si resta su stderr: {error}");
+    }
+    yggdrasil_server::logging::spawn_sighup_reopen_task(log_writer);
+
     let mongo_uri =
         std::env::var("MONGODB_URI").unwrap_or_else(|_| "mongodb://localhost:27017/".to_string());
     let mongo = match yggdrasil_db::MongoContext::connect(&mongo_uri).await {
         Ok(mongo) => mongo,
         Err(error) => {
-            eprintln!("errore di connessione MongoDB ({mongo_uri}): {error}");
+            tracing::error!("errore di connessione MongoDB ({mongo_uri}): {error}");
             std::process::exit(1);
         }
     };
 
-    let platform_bootstrapped = match yggdrasil_auth::bootstrap::is_platform_bootstrapped(&mongo)
-        .await
-    {
-        Ok(bootstrapped) => bootstrapped,
-        Err(error) => {
-            eprintln!("errore nella verifica dello stato di bootstrap della piattaforma: {error}");
-            std::process::exit(1);
-        }
-    };
+    let platform_bootstrapped =
+        match yggdrasil_auth::bootstrap::is_platform_bootstrapped(&mongo).await {
+            Ok(bootstrapped) => bootstrapped,
+            Err(error) => {
+                tracing::error!(
+                    "errore nella verifica dello stato di bootstrap della piattaforma: {error}"
+                );
+                std::process::exit(1);
+            }
+        };
 
     let session_key = match std::env::var("YGGDRASIL_SESSION_KEY") {
         Ok(value) => {
@@ -101,20 +128,20 @@ async fn main() {
                 Ok(bytes) => match axum_extra::extract::cookie::Key::try_from(bytes.as_slice()) {
                     Ok(key) => key,
                     Err(_) => {
-                        eprintln!(
+                        tracing::error!(
                             "YGGDRASIL_SESSION_KEY non valida: deve decodificare in almeno 64 byte"
                         );
                         std::process::exit(1);
                     }
                 },
                 Err(error) => {
-                    eprintln!("YGGDRASIL_SESSION_KEY non è base64 valido: {error}");
+                    tracing::error!("YGGDRASIL_SESSION_KEY non è base64 valido: {error}");
                     std::process::exit(1);
                 }
             }
         }
         Err(_) => {
-            eprintln!("variabile d'ambiente YGGDRASIL_SESSION_KEY mancante");
+            tracing::error!("variabile d'ambiente YGGDRASIL_SESSION_KEY mancante");
             std::process::exit(1);
         }
     };
@@ -145,10 +172,10 @@ async fn main() {
         });
         let shutdown = async move { shutdown_token.cancelled().await };
         if let Err(error) = yggdrasil_server::run(config, setup_router, shutdown).await {
-            eprintln!("errore del servizio (setup mode): {error}");
+            tracing::error!("errore del servizio (setup mode): {error}");
             std::process::exit(1);
         }
-        println!(
+        tracing::info!(
             "Setup completato. PRIMA di riavviare: aggiorna manualmente in MongoDB \
              (collezione platform_config, _id: asterisk) i campi download_url, public_keys \
              e version con valori reali — sono placeholder e il servizio non si avvierà \
@@ -161,7 +188,7 @@ async fn main() {
     let asterisk_config = match load_asterisk_config(&mongo.control()).await {
         Ok(config) => config,
         Err(error) => {
-            eprintln!("errore di configurazione Asterisk: {error}");
+            tracing::error!("errore di configurazione Asterisk: {error}");
             std::process::exit(1);
         }
     };
@@ -175,14 +202,16 @@ async fn main() {
     };
 
     if let Err(error) = yggdrasil_asterisk_supervisor::generate_minimal_config(&asterisk_config) {
-        eprintln!("errore nella generazione della configurazione bootstrap Asterisk: {error}");
+        tracing::error!(
+            "errore nella generazione della configurazione bootstrap Asterisk: {error}"
+        );
         std::process::exit(1);
     }
     if let Err(error) =
         yggdrasil_telephony::config_gen::generate_config(&state.mongo, &asterisk_config.config_dir)
             .await
     {
-        eprintln!("errore nella generazione della configurazione telefonia: {error}");
+        tracing::error!("errore nella generazione della configurazione telefonia: {error}");
         std::process::exit(1);
     }
 
@@ -200,7 +229,7 @@ async fn main() {
     )
     .await
     {
-        eprintln!("errore del servizio: {error}");
+        tracing::error!("errore del servizio: {error}");
         std::process::exit(1);
     }
 }
