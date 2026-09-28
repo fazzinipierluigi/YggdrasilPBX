@@ -168,7 +168,9 @@ pub fn spawn_sighup_reopen_task(writer: ReopenableFileWriter) {
     let mut stream = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
         Ok(stream) => stream,
         Err(error) => {
-            tracing::error!("impossibile installare il gestore SIGHUP: {error}");
+            tracing::error!(
+                "impossibile installare il gestore SIGHUP: {error} — il processo terminerà al prossimo SIGHUP reale invece di riaprire il file di log"
+            );
             return;
         }
     };
