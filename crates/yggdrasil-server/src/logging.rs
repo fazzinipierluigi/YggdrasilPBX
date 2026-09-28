@@ -144,6 +144,31 @@ pub fn build_bootstrap_layer() -> (
     build_bootstrap_layer_with_writer(std::io::stderr, tracing::level_filters::LevelFilter::INFO)
 }
 
+/// Avvia un task che vive per tutta la durata del processo: ad ogni
+/// `SIGHUP` ricevuto, riapre `writer` allo stesso path (vedi
+/// `ReopenableFileWriter::reopen`). Indipendente da qualunque
+/// `CancellationToken` di shutdown — un `SIGHUP` non termina mai il
+/// processo qui, lo fa solo riaprire il file di log.
+pub fn spawn_sighup_reopen_task(writer: ReopenableFileWriter) {
+    let mut stream = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+        Ok(stream) => stream,
+        Err(error) => {
+            tracing::error!("impossibile installare il gestore SIGHUP: {error}");
+            return;
+        }
+    };
+    tokio::spawn(async move {
+        loop {
+            if stream.recv().await.is_none() {
+                break;
+            }
+            if let Err(error) = writer.reopen() {
+                tracing::error!("errore nel riaprire il file di log dopo SIGHUP: {error}");
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +337,39 @@ mod tests {
         let file_content = std::fs::read_to_string(&path).unwrap();
         assert!(!file_content.contains("un evento INFO deve essere filtrato"));
         assert!(file_content.contains("un evento ERROR deve apparire nel file"));
+    }
+
+    #[tokio::test]
+    async fn sighup_triggers_a_reopen_of_the_shared_writer() {
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("yggdrasil.log");
+        let writer = ReopenableFileWriter::open(&path).unwrap();
+        writeln!(writer.inner.lock().unwrap(), "prima del segnale").unwrap();
+
+        super::spawn_sighup_reopen_task(writer.clone());
+        // dà tempo al task di installare l'handler prima di inviare il
+        // segnale — un self-signal a un processo che non ha ancora
+        // registrato il gestore verrebbe gestito dall'azione di default
+        // (terminazione del processo di test), quindi questa attesa non è
+        // opzionale.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let rotated_path = base.path().join("yggdrasil.log.1");
+        std::fs::rename(&path, &rotated_path).unwrap();
+
+        // SAFETY: invia SIGHUP al processo corrente (getpid()), un segnale
+        // standard verso un PID che possediamo — nessuna precondizione di
+        // libc violata.
+        unsafe {
+            libc::kill(std::process::id() as libc::pid_t, libc::SIGHUP);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        writeln!(writer.inner.lock().unwrap(), "dopo il segnale").unwrap();
+
+        let rotated_content = std::fs::read_to_string(&rotated_path).unwrap();
+        assert_eq!(rotated_content, "prima del segnale\n");
+        let new_content = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(new_content, "dopo il segnale\n");
     }
 }
