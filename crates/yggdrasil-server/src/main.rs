@@ -61,6 +61,26 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::queues::router(state))
 }
 
+/// Rimuove eventuali credenziali incorporate in una connection string Mongo
+/// (`mongodb://utente:password@host/...`) prima di loggarla — un carattere
+/// `@` letterale in utente/password deve essere percent-encoded per essere
+/// valido in un URI Mongo, quindi il primo `@` dopo lo schema è sempre il
+/// separatore tra credenziali e host, mai parte della password stessa.
+fn redact_mongo_uri(uri: &str) -> String {
+    let Some(scheme_end) = uri.find("://") else {
+        return uri.to_string();
+    };
+    let after_scheme = scheme_end + 3;
+    let Some(at_offset) = uri[after_scheme..].find('@') else {
+        return uri.to_string();
+    };
+    format!(
+        "{}***@{}",
+        &uri[..after_scheme],
+        &uri[after_scheme + at_offset + 1..]
+    )
+}
+
 #[tokio::main]
 async fn main() {
     let (bootstrap_layer, logging_handle) = yggdrasil_server::logging::build_bootstrap_layer();
@@ -105,7 +125,10 @@ async fn main() {
     let mongo = match yggdrasil_db::MongoContext::connect(&mongo_uri).await {
         Ok(mongo) => mongo,
         Err(error) => {
-            tracing::error!("errore di connessione MongoDB ({mongo_uri}): {error}");
+            tracing::error!(
+                "errore di connessione MongoDB ({}): {error}",
+                redact_mongo_uri(&mongo_uri)
+            );
             std::process::exit(1);
         }
     };
@@ -231,5 +254,26 @@ async fn main() {
     {
         tracing::error!("errore del servizio: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_mongo_uri;
+
+    #[test]
+    fn redacts_credentials_from_a_mongo_uri() {
+        assert_eq!(
+            redact_mongo_uri("mongodb://utente:segreto@host:27017/db"),
+            "mongodb://***@host:27017/db"
+        );
+    }
+
+    #[test]
+    fn leaves_a_credential_free_uri_untouched() {
+        assert_eq!(
+            redact_mongo_uri("mongodb://localhost:27017/"),
+            "mongodb://localhost:27017/"
+        );
     }
 }

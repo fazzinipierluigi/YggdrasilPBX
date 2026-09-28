@@ -10,6 +10,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -28,9 +29,23 @@ pub struct ReopenableFileWriter {
 impl ReopenableFileWriter {
     pub fn open(path: &Path) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
+            // Solo se la directory non esiste ancora: se esiste già, i suoi
+            // permessi sono una scelta deliberata di chi l'ha creata (un
+            // pacchetto, un amministratore, o — nei test — un fixture che
+            // verifica il percorso fail-closed rendendola deliberatamente
+            // non scrivibile) e non vanno sovrascritti qui. Restringere solo
+            // la directory che stiamo creando noi ora basta a risolvere il
+            // problema originale (permessi di default dell'umask su una
+            // directory nuova), senza rischiare di allargare i permessi di
+            // una directory preesistente più restrittiva.
+            let parent_already_existed = parent.exists();
             std::fs::create_dir_all(parent)?;
+            if !parent_already_existed {
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o750))?;
+            }
         }
         let file = OpenOptions::new().create(true).append(true).open(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o640))?;
         Ok(Self {
             inner: Arc::new(Mutex::new(file)),
             path: path.to_path_buf(),
@@ -42,6 +57,10 @@ impl ReopenableFileWriter {
             .create(true)
             .append(true)
             .open(&self.path)?;
+        // Riporta il file a 0640 anche se è stato ricreato da un terzo
+        // (es. logrotate in modalità `create`, che potrebbe crearlo con
+        // permessi diversi prima che questo processo lo riapra).
+        std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o640))?;
         // Il mutex può essere "avvelenato" solo se un writer precedente ha
         // panicato mentre lo teneva — non può accadere qui (nessun codice
         // fallibile viene eseguito mentre il lock è tenuto), ma recuperare
@@ -191,6 +210,42 @@ mod tests {
 
         let content = std::fs::read_to_string(&path).unwrap();
         assert_eq!(content, "riga di prova\n");
+    }
+
+    #[test]
+    fn open_creates_file_and_parent_directory_with_restrictive_permissions() {
+        let base = tempfile::tempdir().unwrap();
+        let parent = base.path().join("logs");
+        let path = parent.join("yggdrasil.log");
+
+        let writer = ReopenableFileWriter::open(&path).unwrap();
+        drop(writer);
+
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let dir_mode = std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o640, "il file di log deve avere permessi 0640");
+        assert_eq!(
+            dir_mode, 0o750,
+            "la directory del file di log deve avere permessi 0750"
+        );
+    }
+
+    #[test]
+    fn reopen_restores_restrictive_permissions_on_the_new_file() {
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("yggdrasil.log");
+        let writer = ReopenableFileWriter::open(&path).unwrap();
+
+        let rotated_path = base.path().join("yggdrasil.log.1");
+        std::fs::rename(&path, &rotated_path).unwrap();
+
+        writer.reopen().unwrap();
+
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            file_mode, 0o640,
+            "il file ricreato da reopen() deve avere permessi 0640"
+        );
     }
 
     #[test]
