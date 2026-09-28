@@ -19,6 +19,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+// Serve per `.with_filter(...)` su `fmt::Layer`, che è un metodo del trait
+// `Layer` (non inerente al tipo): senza questo import in scope, il
+// compilatore non lo trova (vedi anche `tracing_subscriber::layer::SubscriberExt`,
+// importato localmente nel test che costruisce il subscriber di prova).
+use tracing_subscriber::Layer as _;
+
 #[derive(Clone)]
 pub struct ReopenableFileWriter {
     inner: Arc<Mutex<File>>,
@@ -67,6 +73,75 @@ impl<'a> tracing_subscriber::fmt::writer::MakeWriter<'a> for ReopenableFileWrite
     fn make_writer(&'a self) -> Self::Writer {
         self.inner.make_writer()
     }
+}
+
+type FmtWriterLayer = tracing_subscriber::fmt::Layer<
+    tracing_subscriber::Registry,
+    tracing_subscriber::fmt::format::DefaultFields,
+    tracing_subscriber::fmt::format::Format,
+    tracing_subscriber::fmt::writer::BoxMakeWriter,
+>;
+
+type ReloadableLayer = tracing_subscriber::filter::Filtered<
+    FmtWriterLayer,
+    tracing::level_filters::LevelFilter,
+    tracing_subscriber::Registry,
+>;
+
+/// Handle per sostituire, a runtime e dopo il primo `set_global_default`,
+/// sia il writer sia il livello minimo del subscriber reale. Usa
+/// `Handle::modify`, non `Handle::reload`: quest'ultimo non supporta un
+/// layer `Filtered` (il tipo prodotto da `.with_filter(...)`) — vedi la
+/// nota nella documentazione di `tracing_subscriber::reload::Handle::reload`,
+/// verificata contro la sorgente di `tracing-subscriber` 0.3.23.
+pub struct LoggingHandle {
+    handle: tracing_subscriber::reload::Handle<ReloadableLayer, tracing_subscriber::Registry>,
+}
+
+impl LoggingHandle {
+    /// Sostituisce ATOMICAMENTE writer e livello. In pratica, nel percorso
+    /// di produzione, questo fallisce solo se lo stato del layer avvolto da
+    /// `reload::Layer` non esiste più (subscriber droppato) — non può
+    /// accadere qui, perché il subscriber globale registrato in `main.rs`
+    /// vive per tutta la durata del processo.
+    pub fn switch_to_file(
+        &self,
+        writer: ReopenableFileWriter,
+        level: tracing::level_filters::LevelFilter,
+    ) -> Result<(), tracing_subscriber::reload::Error> {
+        self.handle.modify(|filtered| {
+            *filtered.inner_mut() = tracing_subscriber::fmt::layer()
+                .with_writer(tracing_subscriber::fmt::writer::BoxMakeWriter::new(writer));
+            *filtered.filter_mut() = level;
+        })
+    }
+}
+
+fn build_bootstrap_layer_with_writer<W>(
+    writer: W,
+    level: tracing::level_filters::LevelFilter,
+) -> (
+    tracing_subscriber::reload::Layer<ReloadableLayer, tracing_subscriber::Registry>,
+    LoggingHandle,
+)
+where
+    W: for<'a> tracing_subscriber::fmt::writer::MakeWriter<'a> + Send + Sync + 'static,
+{
+    let bootstrap = tracing_subscriber::fmt::layer()
+        .with_writer(tracing_subscriber::fmt::writer::BoxMakeWriter::new(writer))
+        .with_filter(level);
+    let (layer, handle) = tracing_subscriber::reload::Layer::new(bootstrap);
+    (layer, LoggingHandle { handle })
+}
+
+/// Costruisce il layer di bootstrap reale (su stderr) usato da `main.rs`
+/// prima che `config.toml` sia letto — vedi `spawn_sighup_reopen_task` e
+/// `LoggingHandle::switch_to_file` per la fase successiva.
+pub fn build_bootstrap_layer() -> (
+    tracing_subscriber::reload::Layer<ReloadableLayer, tracing_subscriber::Registry>,
+    LoggingHandle,
+) {
+    build_bootstrap_layer_with_writer(std::io::stderr, tracing::level_filters::LevelFilter::INFO)
 }
 
 #[cfg(test)]
@@ -173,5 +248,69 @@ mod tests {
                 "riga corrotta o interlacciata: {line:?}"
             );
         }
+    }
+
+    #[derive(Clone, Default)]
+    struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl SharedBuffer {
+        fn contents(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    impl io::Write for SharedBuffer {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::writer::MakeWriter<'a> for SharedBuffer {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[test]
+    fn switch_to_file_moves_subsequent_writes_and_applies_the_new_level() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let bootstrap_buffer = SharedBuffer::default();
+        let (layer, handle) = build_bootstrap_layer_with_writer(
+            bootstrap_buffer.clone(),
+            tracing::level_filters::LevelFilter::INFO,
+        );
+        let subscriber = tracing_subscriber::registry().with(layer);
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        tracing::info!("prima dello switch, va nel buffer di bootstrap");
+        assert!(bootstrap_buffer.contents().contains("prima dello switch"));
+
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("yggdrasil.log");
+        let file_writer = ReopenableFileWriter::open(&path).unwrap();
+        handle
+            .switch_to_file(file_writer, tracing::level_filters::LevelFilter::WARN)
+            .unwrap();
+
+        let buffer_len_before = bootstrap_buffer.contents().len();
+        tracing::info!(
+            "dopo lo switch, un evento INFO deve essere filtrato dal nuovo livello WARN"
+        );
+        tracing::error!("dopo lo switch, un evento ERROR deve apparire nel file");
+
+        assert_eq!(
+            bootstrap_buffer.contents().len(),
+            buffer_len_before,
+            "nessuna nuova scrittura deve raggiungere il buffer di bootstrap dopo lo switch"
+        );
+        let file_content = std::fs::read_to_string(&path).unwrap();
+        assert!(!file_content.contains("un evento INFO deve essere filtrato"));
+        assert!(file_content.contains("un evento ERROR deve apparire nel file"));
     }
 }
