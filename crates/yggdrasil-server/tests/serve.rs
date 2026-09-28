@@ -2,8 +2,10 @@ use axum::{Router, routing::get};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
+use std::path::PathBuf;
 use std::time::Duration;
-use yggdrasil_server::{Config, Mode, run};
+use tracing::level_filters::LevelFilter;
+use yggdrasil_server::{Config, LoggingConfig, Mode, run};
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -37,6 +39,10 @@ async fn direct_http_serves_the_app_router() {
         bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
         http_port: port,
         domain: None,
+        logging: LoggingConfig {
+            path: PathBuf::from("/tmp/test.log"),
+            level: LevelFilter::INFO,
+        },
     };
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
 
@@ -72,6 +78,10 @@ async fn direct_tls_serves_https_and_redirects_http() {
         bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
         http_port,
         domain: None,
+        logging: LoggingConfig {
+            path: PathBuf::from("/tmp/test.log"),
+            level: LevelFilter::INFO,
+        },
     };
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
 
@@ -131,6 +141,10 @@ async fn direct_tls_fails_cleanly_when_https_port_is_already_taken() {
         bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
         http_port,
         domain: None,
+        logging: LoggingConfig {
+            path: PathBuf::from("/tmp/test.log"),
+            level: LevelFilter::INFO,
+        },
     };
     let (_shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -154,6 +168,10 @@ async fn behind_proxy_serves_the_app_router_without_redirect() {
         bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
         http_port: port,
         domain: None,
+        logging: LoggingConfig {
+            path: PathBuf::from("/tmp/test.log"),
+            level: LevelFilter::INFO,
+        },
     };
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
 

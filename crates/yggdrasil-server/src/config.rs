@@ -2,6 +2,7 @@ use serde::Deserialize;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+use tracing::level_filters::LevelFilter;
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -33,8 +34,20 @@ struct ServerSection {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+struct LoggingSection {
+    path: PathBuf,
+    #[serde(default = "default_log_level")]
+    level: String,
+}
+
+fn default_log_level() -> String {
+    "info".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize)]
 struct RawConfig {
     server: ServerSection,
+    logging: LoggingSection,
 }
 
 /// Configurazione validata del layer HTTP/TLS. `tenant_routing = "domain"`
@@ -46,6 +59,14 @@ pub struct Config {
     pub bind_addr: IpAddr,
     pub http_port: u16,
     pub domain: Option<String>,
+    pub logging: LoggingConfig,
+}
+
+/// Configurazione validata del layer di logging — vedi `crate::logging`.
+#[derive(Debug, Clone)]
+pub struct LoggingConfig {
+    pub path: PathBuf,
+    pub level: LevelFilter,
 }
 
 /// Copre sia gli errori di configurazione (lettura file, parsing, validazione
@@ -74,6 +95,9 @@ pub enum ServerConfigError {
 
     #[error("tenant_routing = \"domain\" non è ancora implementato, usa \"segment\"")]
     TenantRoutingNotImplemented,
+
+    #[error("livello di log non valido \"{level}\": usa trace, debug, info, warn, error o off")]
+    InvalidLogLevel { level: String },
 
     #[error("impossibile caricare cert/key TLS (cert: {cert_path}, key: {key_path}): {source}")]
     TlsLoad {
@@ -115,10 +139,20 @@ pub fn load_config(path: &Path) -> Result<Config, ServerConfigError> {
         });
     }
 
+    let log_level = raw.logging.level.parse::<LevelFilter>().map_err(|_| {
+        ServerConfigError::InvalidLogLevel {
+            level: raw.logging.level.clone(),
+        }
+    })?;
+
     Ok(Config {
         mode: raw.server.mode,
         bind_addr: raw.server.bind_addr,
         http_port: raw.server.http_port,
         domain: raw.server.domain,
+        logging: LoggingConfig {
+            path: raw.logging.path,
+            level: log_level,
+        },
     })
 }

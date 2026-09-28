@@ -38,6 +38,8 @@ base64 = "0.23.1"
 serde_json = "1.0.151"
 uuid = { workspace = true }
 inventory = "0.3.24"
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }
@@ -45,3 +47,4 @@ reqwest = { workspace = true, features = ["json"] }
 tempfile = { workspace = true }
 testcontainers-modules = { version = "0.15.0", features = ["mongo"] }
 tower = { version = "0.5.3", features = ["util"] }
+libc = "0.2.189"

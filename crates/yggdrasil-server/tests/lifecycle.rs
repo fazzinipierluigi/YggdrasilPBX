@@ -12,8 +12,9 @@ use axum::{Router, routing::get};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::time::Duration;
+use tracing::level_filters::LevelFilter;
 use yggdrasil_asterisk_supervisor::{BackoffConfig, SupervisorConfig};
-use yggdrasil_server::{Config, Mode, run_with_asterisk};
+use yggdrasil_server::{Config, LoggingConfig, Mode, run_with_asterisk};
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -29,6 +30,10 @@ fn test_http_config(port: u16) -> Config {
         bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
         http_port: port,
         domain: None,
+        logging: LoggingConfig {
+            path: PathBuf::from("/tmp/test.log"),
+            level: LevelFilter::INFO,
+        },
     }
 }
 

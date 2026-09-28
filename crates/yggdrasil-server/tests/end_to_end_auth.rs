@@ -160,7 +160,9 @@ fn free_port() -> u16 {
         .port()
 }
 
-fn write_setup_config(http_port: u16) -> tempfile::TempPath {
+fn write_setup_config(http_port: u16) -> (tempfile::TempPath, tempfile::TempDir) {
+    let log_dir = tempfile::TempDir::new().unwrap();
+    let log_path = log_dir.path().join("yggdrasil.log");
     let mut file = tempfile::NamedTempFile::new().unwrap();
     write!(
         file,
@@ -170,10 +172,14 @@ mode = "direct_http"
 bind_addr = "127.0.0.1"
 http_port = {http_port}
 tenant_routing = "segment"
-"#
+
+[logging]
+path = "{path}"
+"#,
+        path = log_path.display()
     )
     .unwrap();
-    file.into_temp_path()
+    (file.into_temp_path(), log_dir)
 }
 
 fn random_base64_session_key() -> String {
@@ -195,7 +201,7 @@ async fn setup_mode_never_reaches_asterisk_ari_port() {
     let mongo = common::start().await;
     let http_port = free_port();
     let simulated_ari_port = free_port();
-    let config_path = write_setup_config(http_port);
+    let (config_path, _log_dir) = write_setup_config(http_port);
     let session_key = random_base64_session_key();
 
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_yggdrasil"))

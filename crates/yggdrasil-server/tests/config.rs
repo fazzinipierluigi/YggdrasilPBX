@@ -16,6 +16,9 @@ mode = "direct_http"
 bind_addr = "127.0.0.1"
 http_port = 8080
 tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
 "#,
     );
 
@@ -38,6 +41,9 @@ cert_path = "/etc/yggdrasil/tls/fullchain.pem"
 key_path = "/etc/yggdrasil/tls/privkey.pem"
 domain = "pbx.azienda.com"
 tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
 "#,
     );
 
@@ -70,6 +76,9 @@ mode = "behind_proxy"
 bind_addr = "0.0.0.0"
 http_port = 8080
 tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
 "#,
     );
 
@@ -89,6 +98,9 @@ http_port = 8080
 cert_path = "/tmp/cert.pem"
 key_path = "/tmp/key.pem"
 tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
 "#,
     );
 
@@ -106,6 +118,9 @@ mode = "direct_http"
 bind_addr = "127.0.0.1"
 http_port = 8080
 tenant_routing = "domain"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
 "#,
     );
 
@@ -129,6 +144,9 @@ https_port = 8443
 cert_path = "/tmp/cert.pem"
 key_path = "/tmp/key.pem"
 tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
 "#,
     );
 
@@ -149,6 +167,9 @@ mode = "direct_http"
 bind_addr = "not-an-ip"
 http_port = 8080
 tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
 "#,
     );
 
@@ -170,4 +191,96 @@ fn missing_config_file_gives_a_clear_error_not_a_panic() {
         }
         other => panic!("expected Io error, got {other:?}"),
     }
+}
+
+#[test]
+fn parses_logging_section_with_explicit_level() {
+    let path = write_temp_config(
+        r#"
+[server]
+mode = "direct_http"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
+level = "debug"
+"#,
+    );
+
+    let config = load_config(&path).unwrap();
+
+    assert_eq!(
+        config.logging.path,
+        std::path::PathBuf::from("/var/log/yggdrasil/yggdrasil.log")
+    );
+    assert_eq!(
+        config.logging.level,
+        tracing::level_filters::LevelFilter::DEBUG
+    );
+}
+
+#[test]
+fn logging_level_defaults_to_info_when_omitted() {
+    let path = write_temp_config(
+        r#"
+[server]
+mode = "direct_http"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
+"#,
+    );
+
+    let config = load_config(&path).unwrap();
+
+    assert_eq!(
+        config.logging.level,
+        tracing::level_filters::LevelFilter::INFO
+    );
+}
+
+#[test]
+fn rejects_unrecognized_logging_level() {
+    let path = write_temp_config(
+        r#"
+[server]
+mode = "direct_http"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
+level = "verbose"
+"#,
+    );
+
+    let err = load_config(&path).unwrap_err();
+
+    assert!(matches!(
+        err,
+        ServerConfigError::InvalidLogLevel { level } if level == "verbose"
+    ));
+}
+
+#[test]
+fn missing_logging_section_fails_to_parse() {
+    let path = write_temp_config(
+        r#"
+[server]
+mode = "direct_http"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+"#,
+    );
+
+    let err = load_config(&path).unwrap_err();
+
+    assert!(matches!(err, ServerConfigError::TomlParse { .. }));
 }
