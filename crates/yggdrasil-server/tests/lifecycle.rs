@@ -122,6 +122,11 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
 
     yggdrasil_asterisk_supervisor::generate_minimal_config(&asterisk_config).unwrap();
 
+    // Valori ARI copiati prima dello spawn, perché `asterisk_config` viene mosso.
+    let ari_port = asterisk_config.ari_port;
+    let ari_username = asterisk_config.ari_username.clone();
+    let ari_password = asterisk_config.ari_password.clone();
+
     let handle = tokio::spawn(run_with_asterisk(
         test_http_config(http_port),
         app,
@@ -134,6 +139,49 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
     ));
 
     tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Prima dello shutdown, entrambi i sottosistemi devono essere operativi.
+    let http_response = reqwest::get(format!("http://127.0.0.1:{http_port}/ping"))
+        .await
+        .expect("HTTP /ping non raggiungibile prima dello shutdown");
+    assert_eq!(
+        http_response.status(),
+        reqwest::StatusCode::OK,
+        "HTTP /ping non risponde 200 prima dello shutdown"
+    );
+    assert_eq!(
+        http_response.text().await.unwrap(),
+        "pong",
+        "body di HTTP /ping inatteso prima dello shutdown"
+    );
+
+    // Il probe ARI usa `/ari/asterisk/info`, lo stesso endpoint del supervisor
+    // e l'unico servito dal fake asterisk. Il fake impiega un po' ad avviarsi:
+    // riproviamo per al massimo 5 s.
+    let ari_client = reqwest::Client::new();
+    let ari_url = format!("http://127.0.0.1:{ari_port}/ari/asterisk/info");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut last_ari_status = None;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(resp) = ari_client
+            .get(&ari_url)
+            .basic_auth(&ari_username, Some(&ari_password))
+            .send()
+            .await
+        {
+            last_ari_status = Some(resp.status());
+            if resp.status() == reqwest::StatusCode::OK {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        last_ari_status,
+        Some(reqwest::StatusCode::OK),
+        "ARI non risponde prima dello shutdown"
+    );
+
     let _ = shutdown_tx.send(());
 
     let result = tokio::time::timeout(Duration::from_secs(5), handle)
