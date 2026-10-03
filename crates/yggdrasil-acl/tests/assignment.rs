@@ -143,3 +143,43 @@ async fn resolve_effective_roles_skips_role_slugs_that_no_longer_exist() {
 
     assert!(roles.is_empty());
 }
+
+#[tokio::test]
+async fn resolve_effective_roles_returns_empty_for_assignment_with_no_slugs() {
+    let mongo = common::start().await;
+    let slug = TenantSlug::parse("acme").unwrap();
+    assign_roles(&mongo.ctx, &slug, "alice", vec![])
+        .await
+        .unwrap();
+
+    let roles = resolve_effective_roles(&mongo.ctx, &slug, "alice")
+        .await
+        .unwrap();
+
+    assert!(roles.is_empty());
+}
+
+// Fissa il contratto attuale (decisione del pezzo 4): gli slug duplicati in
+// `role_slugs` non vengono deduplicati, quindi il ruolo compare due volte,
+// nello stesso ordine in cui è stato assegnato.
+#[tokio::test]
+async fn resolve_effective_roles_keeps_duplicate_slugs_as_assigned() {
+    let mongo = common::start().await;
+    let slug = TenantSlug::parse("acme").unwrap();
+    insert_role(&mongo, &slug, "a", Module::Extensions, Level::Lettura).await;
+    assign_roles(
+        &mongo.ctx,
+        &slug,
+        "alice",
+        vec!["a".to_string(), "a".to_string()],
+    )
+    .await
+    .unwrap();
+
+    let roles = resolve_effective_roles(&mongo.ctx, &slug, "alice")
+        .await
+        .unwrap();
+
+    let slugs: Vec<&str> = roles.iter().map(|r| r.slug.as_str()).collect();
+    assert_eq!(slugs, vec!["a", "a"]);
+}
