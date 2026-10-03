@@ -10,7 +10,7 @@ use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use mongodb::bson::DateTime;
 use std::time::Duration;
 use tower::ServiceExt;
-use yggdrasil_acl::EffectiveRoles;
+use yggdrasil_acl::{EffectiveRoles, Elevated};
 use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::auth::{SESSION_COOKIE_NAME, authenticate_tenant_user};
@@ -22,8 +22,14 @@ async fn echo_roles(
     roles.len().to_string()
 }
 
+async fn echo_elevated(Extension(Elevated(elevated)): Extension<Elevated>) -> impl IntoResponse {
+    elevated.to_string()
+}
+
 fn test_router(state: AppState) -> Router {
-    let routes = Router::new().route("/whoami", get(echo_roles));
+    let routes = Router::new()
+        .route("/whoami", get(echo_roles))
+        .route("/elevated-status", get(echo_elevated));
     mount_with_tenant_prefix(routes)
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -190,4 +196,210 @@ async fn request_with_expired_session_is_rejected() {
     let response = router.oneshot(request).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn request_with_active_global_breakglass_grant_reports_elevated() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    insert_active_tenant(&state, "acme").await;
+    let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    let session = create_session(
+        &tenant_db,
+        TENANT_SESSIONS_COLLECTION,
+        "user-1",
+        Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+
+    yggdrasil_acl::activate_breakglass(
+        &state.mongo,
+        yggdrasil_acl::BreakglassGrant {
+            activated_by: "root-admin".to_string(),
+            elevated_user: "user-1".to_string(),
+            scope: yggdrasil_acl::BreakglassScope::Global,
+            reason: "test".to_string(),
+            expires_at: mongodb::bson::DateTime::from_system_time(
+                std::time::SystemTime::now() + Duration::from_secs(1800),
+            ),
+        },
+        true,
+    )
+    .await
+    .unwrap();
+
+    let cookie_header = signed_cookie_header(&state.key, SESSION_COOKIE_NAME, &session.token);
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/acme/elevated-status")
+        .header(axum::http::header::COOKIE, cookie_header)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body, "true".as_bytes());
+}
+
+#[tokio::test]
+async fn request_without_any_breakglass_grant_reports_not_elevated() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    insert_active_tenant(&state, "acme").await;
+    let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    let session = create_session(
+        &tenant_db,
+        TENANT_SESSIONS_COLLECTION,
+        "user-1",
+        Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+
+    let cookie_header = signed_cookie_header(&state.key, SESSION_COOKIE_NAME, &session.token);
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/acme/elevated-status")
+        .header(axum::http::header::COOKIE, cookie_header)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body, "false".as_bytes());
+}
+
+#[tokio::test]
+async fn tenant_scoped_breakglass_grant_does_not_elevate_in_a_different_tenant() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    insert_active_tenant(&state, "acme").await;
+    insert_active_tenant(&state, "other").await;
+    let other_db = state.mongo.tenant(&TenantSlug::parse("other").unwrap());
+    let session = create_session(
+        &other_db,
+        TENANT_SESSIONS_COLLECTION,
+        "user-1",
+        Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+
+    // Grant valido ma scoped solo su "acme" — la request arriva su "other".
+    yggdrasil_acl::activate_breakglass(
+        &state.mongo,
+        yggdrasil_acl::BreakglassGrant {
+            activated_by: "root-admin".to_string(),
+            elevated_user: "user-1".to_string(),
+            scope: yggdrasil_acl::BreakglassScope::Tenant(TenantSlug::parse("acme").unwrap()),
+            reason: "test".to_string(),
+            expires_at: mongodb::bson::DateTime::from_system_time(
+                std::time::SystemTime::now() + Duration::from_secs(1800),
+            ),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+
+    let cookie_header = signed_cookie_header(&state.key, SESSION_COOKIE_NAME, &session.token);
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/other/elevated-status")
+        .header(axum::http::header::COOKIE, cookie_header)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body, "false".as_bytes());
+}
+
+#[tokio::test]
+async fn expired_breakglass_grant_does_not_elevate() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    insert_active_tenant(&state, "acme").await;
+    let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    let session = create_session(
+        &tenant_db,
+        TENANT_SESSIONS_COLLECTION,
+        "user-1",
+        Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+
+    // `activate_breakglass` rifiuta expires_at nel passato (validate_expiry) —
+    // per simulare un grant scaduto bisogna scrivere il documento grezzo
+    // direttamente, bypassando la validazione applicativa.
+    state
+        .mongo
+        .control()
+        .collection::<mongodb::bson::Document>("breakglass_grants")
+        .insert_one(mongodb::bson::doc! {
+            "activated_by": "root-admin",
+            "elevated_user": "user-1",
+            "tenant_scope": mongodb::bson::Bson::Null,
+            "reason": "test",
+            "activated_at": mongodb::bson::DateTime::from_system_time(
+                std::time::SystemTime::now() - Duration::from_secs(120),
+            ),
+            "expires_at": mongodb::bson::DateTime::from_system_time(
+                std::time::SystemTime::now() - Duration::from_secs(60),
+            ),
+        })
+        .await
+        .unwrap();
+
+    let cookie_header = signed_cookie_header(&state.key, SESSION_COOKIE_NAME, &session.token);
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/acme/elevated-status")
+        .header(axum::http::header::COOKIE, cookie_header)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body, "false".as_bytes());
 }

@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
-use yggdrasil_acl::{EffectiveRoles, resolve_effective_roles};
+use yggdrasil_acl::{EffectiveRoles, Elevated, is_elevated, resolve_effective_roles};
 use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, validate_session};
 
 pub const SESSION_COOKIE_NAME: &str = "ygg_session";
@@ -53,7 +53,14 @@ pub async fn authenticate_tenant_user(
             tracing::error!("errore interno: {error}");
             AuthRejection::Internal
         })?;
+    let elevated = is_elevated(&state.mongo, &session.subject_id, &tenant_ctx.slug)
+        .await
+        .map_err(|error| {
+            tracing::error!("errore interno: {error}");
+            AuthRejection::Internal
+        })?;
     request.extensions_mut().insert(EffectiveRoles(roles));
+    request.extensions_mut().insert(Elevated(elevated));
 
     Ok(next.run(request).await)
 }
