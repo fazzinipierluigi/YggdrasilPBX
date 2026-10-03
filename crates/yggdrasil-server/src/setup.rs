@@ -21,7 +21,8 @@ use yggdrasil_db::{MigrationSet, TenantSlug};
 pub const SETUP_PATH_PREFIX: &str = "/setup";
 
 pub async fn setup_mode_redirect(request: Request, next: Next) -> Result<Response, StatusCode> {
-    if request.uri().path().starts_with(SETUP_PATH_PREFIX) {
+    let path = request.uri().path();
+    if path == SETUP_PATH_PREFIX || path.starts_with("/setup/") {
         return Ok(next.run(request).await);
     }
     Ok(Redirect::temporary(SETUP_PATH_PREFIX).into_response())

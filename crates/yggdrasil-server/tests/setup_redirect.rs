@@ -48,6 +48,34 @@ async fn non_setup_route_is_redirected_to_setup() {
 }
 
 #[tokio::test]
+async fn setup_lookalike_prefix_is_redirected_not_passed_through() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/setupx")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        response
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .unwrap(),
+        "/setup"
+    );
+}
+
+#[tokio::test]
 async fn setup_route_itself_is_not_redirected() {
     let mongo = common::start().await;
     let state = AppState {
