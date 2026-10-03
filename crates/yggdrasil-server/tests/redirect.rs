@@ -49,6 +49,9 @@ async fn request_without_host_gets_400_and_no_location() {
     let mut raw = String::new();
     stream.read_to_string(&mut raw).await.unwrap();
 
-    assert!(raw.starts_with("HTTP/1.1 400") || raw.starts_with("HTTP/1.0 400"), "{raw}");
+    assert!(
+        raw.starts_with("HTTP/1.1 400") || raw.starts_with("HTTP/1.0 400"),
+        "{raw}"
+    );
     assert!(!raw.to_ascii_lowercase().contains("location:"), "{raw}");
 }
