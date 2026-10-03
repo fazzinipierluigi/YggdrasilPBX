@@ -10,11 +10,15 @@ pub fn redirect_router() -> Router {
 }
 
 async fn redirect_to_https(request: Request) -> Response {
-    let host = request
+    // Senza un Host valido non sappiamo dove redirigere: rispondiamo 400
+    // invece di emettere un Location malformato come `https:///path`.
+    let Some(host) = request
         .headers()
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     let path_and_query = request
         .uri()
         .path_and_query()
