@@ -154,7 +154,10 @@ async fn download_to_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
     use axum::{Router, routing::get};
+    use futures::StreamExt;
+    use std::convert::Infallible;
     use tokio::net::TcpListener;
 
     async fn serve(router: Router) -> String {
@@ -168,7 +171,17 @@ mod tests {
 
     #[tokio::test]
     async fn download_over_cap_fails_explicitly() {
-        let base = serve(Router::new().route("/f", get(|| async { vec![0u8; 100] }))).await;
+        // Due chunk da 6 byte con limite 10: il cap deve valere sul cumulativo.
+        let base = serve(Router::new().route(
+            "/f",
+            get(|| async {
+                Body::from_stream(futures::stream::iter(vec![
+                    Ok::<&'static [u8], Infallible>(&b"abcdef"[..]),
+                    Ok(&b"ghijkl"[..]),
+                ]))
+            }),
+        ))
+        .await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("out");
         let result = download_to_file(
@@ -179,7 +192,10 @@ mod tests {
             10,
         )
         .await;
-        assert!(matches!(result, Err(UpdaterError::DownloadTooLarge { limit: 10 })));
+        assert!(matches!(
+            result,
+            Err(UpdaterError::DownloadTooLarge { limit: 10 })
+        ));
     }
 
     #[tokio::test]
@@ -202,6 +218,43 @@ mod tests {
             MAX_DOWNLOAD_BYTES,
         )
         .await;
-        assert!(matches!(result, Err(UpdaterError::Http(_))));
+        assert!(matches!(
+            result,
+            Err(UpdaterError::Http(ref e)) if e.is_timeout()
+        ));
+    }
+
+    /// Il timeout deve coprire anche la lettura del body: gli header arrivano
+    /// subito, poi il body stalla oltre il timeout.
+    #[tokio::test]
+    async fn download_body_stall_hits_timeout() {
+        let base = serve(Router::new().route(
+            "/f",
+            get(|| async {
+                Body::from_stream(
+                    futures::stream::once(async { Ok::<&'static [u8], Infallible>(&b"primo"[..]) })
+                        .chain(futures::stream::once(async {
+                            tokio::time::sleep(Duration::from_secs(3)).await;
+                            Ok::<&'static [u8], Infallible>(&b"tardi"[..])
+                        })),
+                )
+            }),
+        ))
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out");
+        let result = download_to_file(
+            &reqwest::Client::new(),
+            &format!("{base}/f"),
+            &dest,
+            Duration::from_millis(300),
+            MAX_DOWNLOAD_BYTES,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(UpdaterError::Http(ref e)) if e.is_timeout()
+        ));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"primo");
     }
 }
