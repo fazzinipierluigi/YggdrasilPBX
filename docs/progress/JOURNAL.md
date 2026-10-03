@@ -783,3 +783,48 @@ il pezzo packaging/deploy già concordato in precedenza.
 - Il test `service_refuses_to_start_when_log_directory_is_not_writable` (Task 7) avvia un
   container Mongo che risulta superfluo (il fail-closed sul file di log scatta prima che
   Mongo venga mai contattato) — nessun bug, solo spreco di tempo nel test.
+
+## 2026-10-03 — Pulizia backlog sicurezza (sotto-pezzo 2 di 5) completata
+
+Pezzo eseguito con subagent-driven-development sul branch `feat/phase-0-security-backlog`,
+piano in `docs/superpowers/plans/2026-10-03-security-backlog.md`, spec in
+`docs/superpowers/specs/2026-10-03-security-backlog-design.md`. Ogni task con review dedicata.
+
+Task completati:
+1. `Elevated(pub bool)` in `yggdrasil-acl`, estratto e consultato da `Authorized` (fallback
+   a non elevato se assente): l'elevazione breakglass ora ha effetto reale sulle autorizzazioni.
+2. `authenticate_tenant_user` in `yggdrasil-server` chiama `is_elevated` e inietta `Elevated`.
+3. `AclError::EmptyPermissionInventory` e guardia in `import_permissions`: un inventario binario
+   vuoto viene rifiutato senza scritture né cancellazioni.
+4. `ari_password` redatta dal `Debug` di `SupervisorConfig`/`RawSupervisorConfig`
+   (`yggdrasil-asterisk-supervisor`).
+5. `pjsip.conf` e `queues.conf` scritti a `0600` (`yggdrasil-telephony`).
+6. `docs/breakglass.md`: documentazione del meccanismo (6 sezioni: attivazione manuale,
+   rischi, fuori scope).
+
+Fix con finestra di esposizione (Task 5): la prima versione scriveva i file con i permessi di
+default e restringeva i permessi dopo, lasciando per un breve intervallo segreti in chiaro
+leggibili da altri account locali. Risolto con l'helper `write_secret_file`, che crea il file
+già a `0600` prima di scriverci dentro. Review dedicata con scope limitato: ADDRESSED.
+
+Verifiche finali (su `feat/phase-0-security-backlog`):
+- `cargo test --workspace -- --test-threads=1`: exit code 0, 281 test passati, 0 falliti
+  (+18 rispetto ai 263 di STATE al pezzo precedente).
+- `cargo fmt --check`: pulito.
+- `cargo clippy --workspace --all-targets -- -D warnings`: pulito.
+- Grep di `unwrap()`/`expect(`/`panic!(` nei file toccati dal pezzo (acl extractor/permission/
+  error, server auth.rs, asterisk-supervisor config/platform_config, telephony config_gen.rs):
+  nessuna occorrenza nuova. Le occorrenze in `yggdrasil-acl/src/module.rs` sono in test
+  preesistenti e fuori dal pezzo.
+
+### Backlog dalla review
+
+Minor notati nelle review dei task, non bloccanti, da affrontare nei prossimi sotto-pezzi:
+
+- (a) Test di redazione del Task 4 con asserzione debole su `ari_username`: `contains("yggdrasil")`
+  è soddisfatto anche dal `data_dir`. Suggerita asserzione più stretta
+  `contains("ari_username: \"yggdrasil\"")`.
+- (b) Test anti-wipe del Task 3: in mutazione fallisce già alla prima asserzione. La protezione
+  è verificata ma non isolata: un test dedicato dovrebbe fallire solo sulla guardia.
+- (c) Task 1: il test "elevated" copre solo `Module::Extensions`; gli altri moduli non sono
+  coperti dal test di elevazione.

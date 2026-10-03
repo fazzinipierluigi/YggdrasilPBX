@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-09-28 (sessione layer di logging)
+Aggiornato: 2026-10-03 (sessione sicurezza backlog, sotto-pezzo 2 di 5)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -197,11 +197,24 @@ CI scaffold, git con branch master/develop).
   scrivibile). Workspace totale: 263 test, 0 falliti; `cargo fmt`/`clippy -D warnings`
   puliti.
 
+- **Pulizia backlog sicurezza** (6 plan task + 1 fix, completati con subagent-driven-development
+  — sotto-pezzo 2 di 5 della pulizia backlog): l'elevazione breakglass è ora realmente
+  consultata da `Authorized` tramite il nuovo estrattore `Elevated` (fallback a non elevato
+  se assente), `authenticate_tenant_user` la popola da `is_elevated`. `import_permissions`
+  rifiuta un inventario binario vuoto (`AclError::EmptyPermissionInventory`) senza scritture
+  né cancellazioni. `ari_password` è redatta dal `Debug` di `SupervisorConfig`/
+  `RawSupervisorConfig`. `pjsip.conf` e `queues.conf` sono scritti a permessi `0600` tramite
+  l'helper `write_secret_file`, che chiude la finestra in cui il file avrebbe avuto i permessi
+  di default con segreti in chiaro (emersa dalla review del Task 5, risolta con fix dedicato e
+  scoped re-review pulita). Nuova documentazione `docs/breakglass.md` (attivazione manuale,
+  rischi, fuori scope). Workspace totale: 281 test, 0 falliti; `cargo fmt`/`clippy -D
+  warnings` puliti. Backlog minor da review in JOURNAL.md.
+
 ## PROSSIMA AZIONE CONCRETA
-Layer di logging strutturato completato — era il sotto-pezzo 1 di 5 della pulizia backlog
-accumulato in JOURNAL.md (i 5 sotto-pezzi individuati da un triage completo eseguito prima di
-questo pezzo). Restano 4 sotto-pezzi della pulizia backlog, il prossimo da scegliere con
-l'utente: sicurezza, correttezza-robustezza, copertura-test, stile-debito-tecnico. Resta
+Pulizia backlog sicurezza completata come sotto-pezzo 2 di 5 (i 5 sotto-pezzi sono stati
+individuati da un triage completo eseguito prima del sotto-pezzo 1, il layer di logging).
+Restano 3 sotto-pezzi della pulizia backlog, il prossimo da scegliere con l'utente:
+correttezza-robustezza, copertura-test, stile-debito-tecnico. Resta
 inoltre, come pezzo separato già concordato in precedenza, packaging/deploy (systemd,
 build/deploy reale di Asterisk su macchina pulita) — quest'ultimo è anche l'unico modo per
 verificare DAVVERO il criterio di uscita di Fase 0 end-to-end (oggi verificato solo a livello
