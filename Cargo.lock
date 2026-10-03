@@ -4380,7 +4380,7 @@ name = "yggdrasil-asterisk-supervisor"
 version = "0.1.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "flate2",
  "mongodb",
  "reqwest",
@@ -4469,16 +4469,8 @@ dependencies = [
  "yggdrasil-ari",
  "yggdrasil-asterisk-supervisor",
  "yggdrasil-auth",
- "yggdrasil-bifrost",
  "yggdrasil-db",
- "yggdrasil-heimdall",
- "yggdrasil-sandbox",
- "yggdrasil-shared",
  "yggdrasil-telephony",
- "yggdrasil-tools",
- "yggdrasil-tui",
- "yggdrasil-updater",
- "yggdrasil-vault",
 ]
 
 [[package]]

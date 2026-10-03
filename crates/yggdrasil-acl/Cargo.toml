@@ -13,7 +13,7 @@ thiserror = { workspace = true }
 futures = { workspace = true }
 axum = { workspace = true }
 http = "1.5.0"
-inventory = "0.3.24"
+inventory = { workspace = true }
 
 [dev-dependencies]
 testcontainers-modules = { version = "0.15.0", features = ["mongo"] }

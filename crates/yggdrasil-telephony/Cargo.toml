@@ -12,7 +12,7 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 futures = { workspace = true }
 rand = { workspace = true }
-base64 = "0.23.1"
+base64 = { workspace = true }
 
 [dev-dependencies]
 testcontainers-modules = { version = "0.15.0", features = ["mongo"] }

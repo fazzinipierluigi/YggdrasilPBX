@@ -18,4 +18,4 @@ tokio = { workspace = true, features = ["fs", "io-util"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "fs", "net"] }
 axum = { workspace = true }
 zipsign-api = { workspace = true, features = ["verify-tar", "sign-tar"] }
-tempfile = "3.27.0"
+tempfile = { workspace = true }

@@ -15,7 +15,7 @@ futures = { workspace = true }
 argon2 = { workspace = true }
 rand = { workspace = true }
 uuid = { workspace = true }
-base64 = "0.23.1"
+base64 = { workspace = true }
 
 [dev-dependencies]
 testcontainers-modules = { version = "0.15.0", features = ["mongo"] }
