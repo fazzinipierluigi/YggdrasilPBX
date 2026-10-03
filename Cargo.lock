@@ -4392,6 +4392,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "yggdrasil-ari",
+ "yggdrasil-asterisk-supervisor",
  "yggdrasil-db",
  "yggdrasil-updater",
  "zipsign-api",
@@ -4470,6 +4471,7 @@ dependencies = [
  "yggdrasil-asterisk-supervisor",
  "yggdrasil-auth",
  "yggdrasil-db",
+ "yggdrasil-server",
  "yggdrasil-telephony",
 ]
 

@@ -11,14 +11,24 @@ yggdrasil-ari = { path = "../yggdrasil-ari" }
 zipsign-api = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["process", "time", "signal", "rt-multi-thread", "macros", "fs", "io-util"] }
-axum = { workspace = true }
+axum = { workspace = true, optional = true }
 base64 = { workspace = true }
-serde_json = "1"
+serde_json = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["stream"] }
 mongodb = { workspace = true }
 serde = { workspace = true }
 
+[features]
+test-fixtures = ["dep:axum", "dep:serde_json"]
+
+[[bin]]
+name = "fake_asterisk"
+path = "src/bin/fake_asterisk.rs"
+required-features = ["test-fixtures"]
+
 [dev-dependencies]
+yggdrasil-asterisk-supervisor = { path = ".", features = ["test-fixtures"] }
+axum = { workspace = true }
 flate2.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 tar.workspace = true
