@@ -190,7 +190,9 @@ async fn main() {
 
         let ctrl_c_token = shutdown_token.clone();
         tokio::spawn(async move {
-            let _ = tokio::signal::ctrl_c().await;
+            if let Err(error) = tokio::signal::ctrl_c().await {
+                tracing::warn!("ascolto di ctrl_c fallito: {error}");
+            }
             ctrl_c_token.cancel();
         });
         let shutdown = async move { shutdown_token.cancelled().await };
@@ -239,7 +241,9 @@ async fn main() {
     }
 
     let shutdown = async {
-        let _ = tokio::signal::ctrl_c().await;
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            tracing::warn!("ascolto di ctrl_c fallito: {error}");
+        }
     };
 
     if let Err(error) = run_with_asterisk(
