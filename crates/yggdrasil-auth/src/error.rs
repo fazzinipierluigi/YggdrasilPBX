@@ -8,9 +8,6 @@ pub enum AuthError {
     #[error("errore hashing/verifica password: {0}")]
     Hash(String),
 
-    #[error("credenziali non valide")]
-    InvalidCredentials,
-
     #[error("username già in uso")]
     UsernameTaken,
 

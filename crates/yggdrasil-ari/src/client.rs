@@ -12,7 +12,6 @@ pub struct BuildInfo {
     pub version: String,
 }
 
-#[allow(dead_code)]
 pub struct AriClient {
     base_url: String,
     username: String,

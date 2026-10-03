@@ -11,9 +11,6 @@ pub enum SupervisorError {
     #[error("errore di I/O: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("il processo Asterisk è terminato inaspettatamente")]
-    ProcessExitedUnexpectedly,
-
     #[error(
         "nessuna configurazione Asterisk trovata in Mongo (collezione platform_config, _id=\"asterisk\") — inseriscila prima di avviare il servizio"
     )]
