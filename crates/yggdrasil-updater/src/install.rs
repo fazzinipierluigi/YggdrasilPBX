@@ -1,8 +1,15 @@
 use crate::error::UpdaterError;
 use futures::StreamExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use zipsign_api::VerifyingKey;
 use zipsign_api::verify::verify_tar;
+
+/// Timeout complessivo del download, body incluso: un tarball grande su link lento
+/// non deve essere interrotto da un timeout troppo corto.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+/// Dimensione massima accettata per il tarball scaricato.
+const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
 pub struct VersionedInstall {
     pub component: String,
@@ -59,7 +66,14 @@ pub async fn install_from_url(
     std::fs::create_dir_all(&comp_dir)?;
 
     let tmp_download = comp_dir.join(format!(".download-{}.tar.gz.tmp", target.version));
-    download_to_file(client, download_url, &tmp_download).await?;
+    download_to_file(
+        client,
+        download_url,
+        &tmp_download,
+        DOWNLOAD_TIMEOUT,
+        MAX_DOWNLOAD_BYTES,
+    )
+    .await?;
 
     {
         let mut file = std::fs::File::open(&tmp_download)?;
@@ -112,15 +126,82 @@ async fn download_to_file(
     client: &reqwest::Client,
     url: &str,
     dest: &Path,
+    timeout: Duration,
+    max_bytes: u64,
 ) -> Result<(), UpdaterError> {
-    let response = client.get(url).send().await?.error_for_status()?;
+    let response = client
+        .get(url)
+        .timeout(timeout)
+        .send()
+        .await?
+        .error_for_status()?;
     let mut stream = response.bytes_stream();
     let mut file = tokio::fs::File::create(dest).await?;
     use tokio::io::AsyncWriteExt;
+    let mut written: u64 = 0;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
+        written += chunk.len() as u64;
+        if written > max_bytes {
+            return Err(UpdaterError::DownloadTooLarge { limit: max_bytes });
+        }
         file.write_all(&chunk).await?;
     }
     file.flush().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, routing::get};
+    use tokio::net::TcpListener;
+
+    async fn serve(router: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn download_over_cap_fails_explicitly() {
+        let base = serve(Router::new().route("/f", get(|| async { vec![0u8; 100] }))).await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out");
+        let result = download_to_file(
+            &reqwest::Client::new(),
+            &format!("{base}/f"),
+            &dest,
+            Duration::from_secs(5),
+            10,
+        )
+        .await;
+        assert!(matches!(result, Err(UpdaterError::DownloadTooLarge { limit: 10 })));
+    }
+
+    #[tokio::test]
+    async fn download_slower_than_timeout_fails() {
+        let base = serve(Router::new().route(
+            "/f",
+            get(|| async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                "tardi"
+            }),
+        ))
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out");
+        let result = download_to_file(
+            &reqwest::Client::new(),
+            &format!("{base}/f"),
+            &dest,
+            Duration::from_millis(100),
+            MAX_DOWNLOAD_BYTES,
+        )
+        .await;
+        assert!(matches!(result, Err(UpdaterError::Http(_))));
+    }
 }

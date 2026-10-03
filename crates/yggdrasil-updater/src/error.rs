@@ -11,4 +11,7 @@ pub enum UpdaterError {
 
     #[error("verifica della firma fallita: {0}")]
     SignatureInvalid(#[from] VerifyTarError),
+
+    #[error("download oltre il limite di {limit} byte")]
+    DownloadTooLarge { limit: u64 },
 }
