@@ -828,3 +828,64 @@ Minor notati nelle review dei task, non bloccanti, da affrontare nei prossimi so
   è verificata ma non isolata: un test dedicato dovrebbe fallire solo sulla guardia.
 - (c) Task 1: il test "elevated" copre solo `Module::Extensions`; gli altri moduli non sono
   coperti dal test di elevazione.
+
+## 2026-10-03 — Pulizia backlog stile-debito-tecnico (sotto-pezzo 3 di 5) completata
+
+Pezzo eseguito con subagent-driven-development sul branch `feat/phase-0-tech-debt-cleanup`,
+piano in `docs/superpowers/plans/2026-10-03-tech-debt-cleanup.md` (artefatti di esecuzione in
+`.superpowers/sdd/2026-10-03-tech-debt-cleanup-plans/`). Ogni task con review dedicata.
+
+Task completati:
+1. Varianti di errore mai costruite rimosse (`AclError::Forbidden`/`RoleNotFound`,
+   `AuthError::InvalidCredentials`, `SupervisorError::ProcessExitedUnexpectedly`) e
+   `allow(dead_code)` stantio su `AriClient`. Rimossi anche i test che asserivano i messaggi
+   delle due varianti di `AclError` (da cui il calo da 281 a 279 test).
+2. `is_duplicate_key_error` in `yggdrasil-db` (`pub`): una sola definizione, usata da
+   `yggdrasil-auth` (user, platform_admin) e `yggdrasil-telephony` (extension, trunk, queue)
+   invece di cinque copie locali.
+3. `DUMMY_PASSWORD_HASH` in `yggdrasil-auth` come `pub const`, condivisa da login e
+   platform_auth in `yggdrasil-server`.
+4. Versioni centralizzate in `[workspace.dependencies]`: `base64` 0.23.1, `serde_json`
+   1.0.151, `inventory` 0.3.24; `tempfile` centralizzata. 8 dipendenze spurie rimosse da
+   `yggdrasil-server`.
+5. Binari fake (`fake_asterisk` in `yggdrasil-asterisk-supervisor`,
+   `fake_asterisk_lifecycle_test` in `yggdrasil-server`) dietro la feature non-default
+   `test-fixtures`; `cargo build --release` non produce più `fake_asterisk*` in `target/release/`.
+6. Import di `tenant.rs` riordinati, alias `DbTenantStatus` rimosso.
+
+Decisioni:
+- Pattern self dev-dependency per la feature `test-fixtures`: ogni crate con binari fake
+  dichiara se stesso in `[dev-dependencies]` con `features = ["test-fixtures"]`, così
+  `cargo test` abilita la feature e i binari sono disponibili agli integration test. Il
+  pattern è stato verificato in una scratch separata prima di applicarlo al workspace.
+- `axum` tenuto in dev-dependencies di `yggdrasil-asterisk-supervisor` per `tests/install.rs`
+  (il server di test di install usa axum direttamente, non solo il binario fake).
+- Deviazione accettata dal piano: `serde_json` di `yggdrasil-asterisk-supervisor` ora è
+  `workspace = true` e `optional`, abilitato da `test-fixtures` (il binario fake lo usa). Il
+  piano prevedeva di lasciarla fuori dalla centralizzazione del Task 4; la modifica è
+  confinata al Cargo.toml del crate.
+- Ruling su `base64` 0.22.1 residuo nel `Cargo.lock`: è tirato da `bollard` attraverso
+  `testcontainers-modules` (dev-dependency), quindi fuori dal controllo di questo pezzo.
+  Accettato.
+
+Verifiche finali (su `feat/phase-0-tech-debt-cleanup`, HEAD 18ae8f9):
+- `cargo test --workspace -- --test-threads=1`: exit code 0, 279 test passati, 0 falliti
+  (81 blocchi `test result: ok`).
+- `cargo fmt --all --check`: pulito.
+- `cargo clippy --workspace --all-targets -- -D warnings`: pulito. Nota: l'esecuzione finale
+  è riportata in cache hit, non come ricompilazione pulita da zero (nessuna azione richiesta).
+- `cargo build --release -p yggdrasil-asterisk-supervisor -p yggdrasil-server`: exit code 0,
+  zero `fake_asterisk*` in `target/release/`.
+- Grep di `unwrap()`/`expect(`/`panic!(` nei file toccati dal pezzo: le sole occorrenze sono
+  in `#[cfg(test)]` (`yggdrasil-auth/src/password.rs`); nessuna occorrenza nuova fuori dai test.
+
+### Backlog dalla review
+
+Minor notati nelle review dei task, non bloccanti:
+
+- (a) Il doc comment di `DUMMY_PASSWORD_HASH` in `yggdrasil-auth/src/password.rs` ha perso la
+  riga "Generated from" e la nota sul costo Argon2 durante lo spostamento (LOW). Da ripristinare
+  in un pezzo di documentazione.
+- (b) `#[allow(dead_code)]` preesistenti in `crates/yggdrasil-server/tests/common/mod.rs`
+  (righe 15, 17, 49), fuori dallo scope del Task 1 (che ha rimosso solo l'allow stantio su
+  `AriClient`). Da valutare in un pezzo successivo.

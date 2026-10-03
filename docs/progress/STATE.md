@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-03 (sessione sicurezza backlog, sotto-pezzo 2 di 5)
+Aggiornato: 2026-10-03 (sessione stile-debito-tecnico backlog, sotto-pezzo 3 di 5)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -210,11 +210,27 @@ CI scaffold, git con branch master/develop).
   rischi, fuori scope). Workspace totale: 281 test, 0 falliti; `cargo fmt`/`clippy -D
   warnings` puliti. Backlog minor da review in JOURNAL.md.
 
+- **Pulizia backlog stile-debito-tecnico** (7 task incluso la verifica finale, completati con
+  subagent-driven-development — sotto-pezzo 3 di 5 della pulizia backlog): duplicazioni rimosse
+  (`is_duplicate_key_error` ora una sola definizione in `yggdrasil-db`, usata da auth e
+  telephony; `DUMMY_PASSWORD_HASH` pubblica in `yggdrasil-auth`, condivisa da login e
+  platform_auth). Varianti di errore mai costruite rimosse (`AclError::Forbidden`/
+  `RoleNotFound`, `AuthError::InvalidCredentials`, `SupervisorError::ProcessExitedUnexpectedly`)
+  e `allow(dead_code)` stantio su `AriClient`. Versioni centralizzate in
+  `[workspace.dependencies]` (`base64` allineata a 0.23.1, `serde_json`, `inventory`,
+  `tempfile`); 8 dipendenze spurie rimosse da `yggdrasil-server`. Binari fake
+  (`fake_asterisk`, `fake_asterisk_lifecycle_test`) dietro la feature non-default
+  `test-fixtures`: `cargo build --release` non li produce più. Import di `tenant.rs` riordinati
+  e alias `DbTenantStatus` rimosso. Testato: 279 test passati, 0 falliti (81 blocchi
+  `test result: ok`, 2 test in meno rispetto ai 281 del pezzo precedente per le due varianti
+  di messaggio rimosse insieme a `Forbidden`/`RoleNotFound`); `cargo fmt --check` e
+  `cargo clippy -D warnings` puliti. Backlog minor in JOURNAL.md.
+
 ## PROSSIMA AZIONE CONCRETA
-Pulizia backlog sicurezza completata come sotto-pezzo 2 di 5 (i 5 sotto-pezzi sono stati
-individuati da un triage completo eseguito prima del sotto-pezzo 1, il layer di logging).
-Restano 3 sotto-pezzi della pulizia backlog, il prossimo da scegliere con l'utente:
-correttezza-robustezza, copertura-test, stile-debito-tecnico. Resta
+Pulizia backlog stile-debito-tecnico completata come sotto-pezzo 3 di 5 (i 5 sotto-pezzi sono
+stati individuati da un triage completo eseguito prima del sotto-pezzo 1, il layer di logging).
+Restano 2 sotto-pezzi della pulizia backlog, il prossimo da scegliere con l'utente:
+correttezza-robustezza, copertura-test. Resta
 inoltre, come pezzo separato già concordato in precedenza, packaging/deploy (systemd,
 build/deploy reale di Asterisk su macchina pulita) — quest'ultimo è anche l'unico modo per
 verificare DAVVERO il criterio di uscita di Fase 0 end-to-end (oggi verificato solo a livello
