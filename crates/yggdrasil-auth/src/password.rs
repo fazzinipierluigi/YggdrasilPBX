@@ -11,7 +11,7 @@ const MIN_PASSWORD_LEN: usize = 8;
 pub const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$Al25+p6PHu7rvG+tgf7xpg$qD5dngLO8KnHmUAPBB5yqF/pI5xwYnZ8VZdh7CVKA/I";
 
 pub fn hash_password(plain: &str) -> Result<String, AuthError> {
-    if plain.len() < MIN_PASSWORD_LEN {
+    if plain.chars().count() < MIN_PASSWORD_LEN {
         return Err(AuthError::WeakPassword);
     }
     let salt = SaltString::generate(&mut OsRng);
@@ -54,5 +54,12 @@ mod tests {
     fn verify_password_with_garbage_hash_returns_error() {
         let result = verify_password("anything", "not-a-valid-phc-string");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn hash_password_counts_characters_not_bytes() {
+        // 7 caratteri, 14 byte UTF-8: sotto il minimo di 8 caratteri.
+        let result = hash_password("àèìòùàè");
+        assert!(matches!(result, Err(crate::error::AuthError::WeakPassword)));
     }
 }
