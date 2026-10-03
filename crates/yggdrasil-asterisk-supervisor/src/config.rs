@@ -14,7 +14,6 @@ pub fn next_delay(current: Duration, config: &BackoffConfig) -> Duration {
     next.min(config.max_delay)
 }
 
-#[derive(Debug)]
 pub struct SupervisorConfig {
     pub data_dir: PathBuf,
     pub config_dir: PathBuf,
@@ -29,6 +28,27 @@ pub struct SupervisorConfig {
     pub restart_backoff: BackoffConfig,
 }
 
+impl std::fmt::Debug for SupervisorConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SupervisorConfig")
+            .field("data_dir", &self.data_dir)
+            .field("config_dir", &self.config_dir)
+            .field("download_url", &self.download_url)
+            .field("public_keys", &self.public_keys)
+            .field("version", &self.version)
+            .field("ari_port", &self.ari_port)
+            .field("ari_username", &self.ari_username)
+            .field("ari_password", &"***REDATTO***")
+            .field("health_check_interval", &self.health_check_interval)
+            .field(
+                "max_consecutive_health_check_failures",
+                &self.max_consecutive_health_check_failures,
+            )
+            .field("restart_backoff", &self.restart_backoff)
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -40,6 +60,37 @@ mod tests {
             max_delay: Duration::from_secs(30),
             multiplier: 2.0,
         }
+    }
+
+    fn sample_config() -> SupervisorConfig {
+        SupervisorConfig {
+            data_dir: std::path::PathBuf::from("/var/lib/yggdrasil"),
+            config_dir: std::path::PathBuf::from("/etc/yggdrasil/asterisk"),
+            download_url: "https://example.invalid/asterisk".to_string(),
+            public_keys: vec![],
+            version: "22.0.1".to_string(),
+            ari_port: 8088,
+            ari_username: "yggdrasil".to_string(),
+            ari_password: "super-segreta".to_string(),
+            health_check_interval: Duration::from_secs(5),
+            max_consecutive_health_check_failures: 3,
+            restart_backoff: backoff(),
+        }
+    }
+
+    #[test]
+    fn debug_format_redacts_ari_password_but_keeps_other_fields() {
+        let formatted = format!("{:?}", sample_config());
+
+        assert!(
+            !formatted.contains("super-segreta"),
+            "la password non deve apparire nel Debug: {formatted}"
+        );
+        assert!(
+            formatted.contains("yggdrasil"),
+            "ari_username deve restare visibile"
+        );
+        assert!(formatted.contains("8088"), "ari_port deve restare visibile");
     }
 
     #[test]

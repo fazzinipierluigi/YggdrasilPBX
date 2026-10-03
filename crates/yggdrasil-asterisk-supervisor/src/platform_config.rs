@@ -13,7 +13,7 @@ struct RawBackoffConfig {
     multiplier: f64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct RawSupervisorConfig {
     data_dir: String,
     config_dir: String,
@@ -26,6 +26,30 @@ struct RawSupervisorConfig {
     health_check_interval_secs: u64,
     max_consecutive_health_check_failures: u32,
     restart_backoff: RawBackoffConfig,
+}
+
+impl std::fmt::Debug for RawSupervisorConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RawSupervisorConfig")
+            .field("data_dir", &self.data_dir)
+            .field("config_dir", &self.config_dir)
+            .field("download_url", &self.download_url)
+            .field("public_keys", &self.public_keys)
+            .field("version", &self.version)
+            .field("ari_port", &self.ari_port)
+            .field("ari_username", &self.ari_username)
+            .field("ari_password", &"***REDATTO***")
+            .field(
+                "health_check_interval_secs",
+                &self.health_check_interval_secs,
+            )
+            .field(
+                "max_consecutive_health_check_failures",
+                &self.max_consecutive_health_check_failures,
+            )
+            .field("restart_backoff", &self.restart_backoff)
+            .finish()
+    }
 }
 
 fn decode_public_key(encoded: &str) -> Result<VerifyingKey, SupervisorError> {
@@ -80,4 +104,43 @@ pub async fn load_config(db: &mongodb::Database) -> Result<SupervisorConfig, Sup
             multiplier: raw.restart_backoff.multiplier,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_raw_config() -> RawSupervisorConfig {
+        RawSupervisorConfig {
+            data_dir: "/var/lib/yggdrasil".to_string(),
+            config_dir: "/etc/yggdrasil/asterisk".to_string(),
+            download_url: "https://example.invalid/asterisk".to_string(),
+            public_keys: vec![],
+            version: "22.0.1".to_string(),
+            ari_port: 8088,
+            ari_username: "yggdrasil".to_string(),
+            ari_password: "super-segreta".to_string(),
+            health_check_interval_secs: 5,
+            max_consecutive_health_check_failures: 3,
+            restart_backoff: RawBackoffConfig {
+                initial_delay_secs: 1,
+                max_delay_secs: 30,
+                multiplier: 2.0,
+            },
+        }
+    }
+
+    #[test]
+    fn debug_format_redacts_ari_password_but_keeps_other_fields() {
+        let formatted = format!("{:?}", sample_raw_config());
+
+        assert!(
+            !formatted.contains("super-segreta"),
+            "la password non deve apparire nel Debug: {formatted}"
+        );
+        assert!(
+            formatted.contains("yggdrasil"),
+            "ari_username deve restare visibile"
+        );
+    }
 }
