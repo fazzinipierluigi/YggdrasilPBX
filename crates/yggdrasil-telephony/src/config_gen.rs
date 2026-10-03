@@ -11,9 +11,26 @@ use crate::error::TelephonyError;
 use crate::extension::list_extensions;
 use crate::queue::list_queues;
 use crate::trunk::list_trunks;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use yggdrasil_db::{MongoContext, TenantSlug};
+
+/// Scrive un file che contiene segreti SIP: il file non viene mai esposto con
+/// permessi più ampi di 0600. Alla creazione nasce 0600 (`mode`); su file
+/// preesistente `O_TRUNC` lo svuota e `set_permissions` (fchmod sul fd) lo
+/// porta a 0600 prima di scrivere il contenuto.
+fn write_secret_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(contents.as_bytes())
+}
 
 pub async fn generate_config(
     mongo: &MongoContext,
@@ -112,16 +129,8 @@ pub async fn generate_config(
         dialplan.push('\n');
     }
 
-    std::fs::write(config_dir.join("pjsip.conf"), pjsip)?;
-    std::fs::set_permissions(
-        config_dir.join("pjsip.conf"),
-        std::fs::Permissions::from_mode(0o600),
-    )?;
+    write_secret_file(&config_dir.join("pjsip.conf"), &pjsip)?;
     std::fs::write(config_dir.join("extensions.conf"), dialplan)?;
-    std::fs::write(config_dir.join("queues.conf"), queues_conf)?;
-    std::fs::set_permissions(
-        config_dir.join("queues.conf"),
-        std::fs::Permissions::from_mode(0o600),
-    )?;
+    write_secret_file(&config_dir.join("queues.conf"), &queues_conf)?;
     Ok(())
 }
