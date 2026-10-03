@@ -200,3 +200,61 @@ async fn generate_config_writes_distinct_qualified_usernames_for_same_number_acr
     assert!(pjsip.contains("username = acme-100"));
     assert!(pjsip.contains("username = beta-100"));
 }
+
+#[tokio::test]
+async fn pjsip_and_queues_conf_are_not_readable_by_group_or_other() {
+    use std::os::unix::fs::PermissionsExt;
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+
+    let pjsip_mode = std::fs::metadata(tmp.path().join("pjsip.conf"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        pjsip_mode & 0o077,
+        0,
+        "pjsip.conf deve essere leggibile solo dal proprietario, mode={pjsip_mode:o}"
+    );
+
+    let queues_mode = std::fs::metadata(tmp.path().join("queues.conf"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        queues_mode & 0o077,
+        0,
+        "queues.conf deve essere leggibile solo dal proprietario, mode={queues_mode:o}"
+    );
+}
+
+#[tokio::test]
+async fn regenerating_corrects_permissions_set_wrong_by_a_previous_process() {
+    use std::os::unix::fs::PermissionsExt;
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Simula un file lasciato da un processo precedente con un umask diverso
+    // (es. 0644, leggibile da chiunque) — la rigenerazione deve correggerlo,
+    // non limitarsi a impostarlo bene solo alla primissima creazione.
+    std::fs::write(tmp.path().join("pjsip.conf"), "placeholder").unwrap();
+    std::fs::set_permissions(
+        tmp.path().join("pjsip.conf"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+
+    let pjsip_mode = std::fs::metadata(tmp.path().join("pjsip.conf"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        pjsip_mode & 0o077,
+        0,
+        "la rigenerazione deve correggere permessi preesistenti troppo permissivi, mode={pjsip_mode:o}"
+    );
+}

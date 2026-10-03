@@ -11,6 +11,7 @@ use crate::error::TelephonyError;
 use crate::extension::list_extensions;
 use crate::queue::list_queues;
 use crate::trunk::list_trunks;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use yggdrasil_db::{MongoContext, TenantSlug};
 
@@ -112,7 +113,15 @@ pub async fn generate_config(
     }
 
     std::fs::write(config_dir.join("pjsip.conf"), pjsip)?;
+    std::fs::set_permissions(
+        config_dir.join("pjsip.conf"),
+        std::fs::Permissions::from_mode(0o600),
+    )?;
     std::fs::write(config_dir.join("extensions.conf"), dialplan)?;
     std::fs::write(config_dir.join("queues.conf"), queues_conf)?;
+    std::fs::set_permissions(
+        config_dir.join("queues.conf"),
+        std::fs::Permissions::from_mode(0o600),
+    )?;
     Ok(())
 }
