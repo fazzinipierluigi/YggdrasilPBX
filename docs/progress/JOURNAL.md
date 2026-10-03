@@ -889,3 +889,62 @@ Minor notati nelle review dei task, non bloccanti:
 - (b) `#[allow(dead_code)]` preesistenti in `crates/yggdrasil-server/tests/common/mod.rs`
   (righe 15, 17, 49), fuori dallo scope del Task 1 (che ha rimosso solo l'allow stantio su
   `AriClient`). Da valutare in un pezzo successivo.
+
+## 2026-10-03 — Pulizia backlog correttezza e robustezza (sotto-pezzo 4 di 5) completata
+
+Pezzo eseguito sul branch `feat/correctness-robustness` (10 commit sopra `4e69ce3`, che contiene
+spec e piano), piano in `docs/superpowers/plans/2026-10-03-correctness-robustness.md`, spec in
+`docs/superpowers/specs/2026-10-03-correctness-robustness-design.md`. Ogni voce chiusa con
+commit dedicato.
+
+Voci chiuse:
+1. C1: errore di ascolto `ctrl_c` loggato invece di ignorato (`316aa5d`).
+2. C2: il backoff del supervisor è interrotto dallo shutdown (`7c7fc3d`).
+3. C3: redirect HTTPS senza header `Host` risponde 400 (`ee2fc42`).
+4. C4: il setup mode ammette come path esenti solo `/setup` e `/setup/*` (`7d2c6e5`).
+5. C5: la lunghezza minima della password conta caratteri Unicode, non byte (`31a9fcb`).
+6. C6: log su `TenantContext` assente prima del 500 (`4503b2b`).
+7. C7: risoluzione dei ruoli in una sola query `$in`, ordine preservato (`792cf91`).
+8. C8: download dell'updater con timeout 300 s e cap cumulativo 512 MiB (`900056d`, test del
+   timeout sul body e del cap in `e7180fb`).
+Style fix `cargo fmt` su `b142df0`.
+
+Decisioni e correzioni rispetto alla spec:
+- C7: il contratto di skip dei ruoli mancanti resta invariato (la query `$in` non cambia il
+  comportamento osservabile).
+- C8: timeout di 300 s, non di 30 s come indicato nella spec.
+
+Verifiche finali (su `feat/correctness-robustness`):
+- `cargo test --workspace -- --test-threads=1`: 287 test passati, 0 falliti.
+- `cargo clippy --workspace --all-targets -- -D warnings`: pulito.
+- `cargo fmt --all --check`: pulito.
+- Zero `unwrap`/`expect`/`panic!` nei `src/` di produzione.
+
+### Backlog residuo (non risolto in questo pezzo)
+
+Separato in piani dedicati, non incluso nei commit di questo pezzo:
+- Drain e graceful shutdown: se `ctrl_c` fallisce lo spegnimento è immediato; un reload
+  notificato durante il backoff genera un riavvio extra.
+- Lock/lease su `provision_tenant`: resume concorrenti di Provisioning applicano migrazioni in
+  parallelo.
+- `generate_config` atomico con rollback multi-file: `extensions.conf` viene scritto con
+  `fs::write`.
+- Healthz sotto `resolve_tenant`: da verificare in `tenant.rs:84`.
+- Collisione cross-entità: non verificata.
+- Pulizia del file `.download-*.tmp` parziale dopo cap, timeout o errore.
+
+### Minor da portare nel pezzo 5 (copertura test)
+
+- Test positivo con 8 caratteri multibyte (C5).
+- Test di lista vuota e di duplicati in `resolve_effective_roles` (C7).
+- Test con header `Host` non UTF-8 (C3).
+- Over-cap con body multi-chunk: già coperto.
+
+### Nota di processo
+
+- Una build stale della mutazione del re-review (in `target/` del worktree) causava falsi
+  fallimenti in `yggdrasil-updater`; risolto con `cargo clean -p`. Per le mutazioni future
+  usare un `CARGO_TARGET_DIR` separato.
+- Un sub-agent ha usato grep per trovare call site, in violazione di CLAUDE.md (ricerca
+  strutturale solo via codebase-memory-mcp).
+- Nessun trailer AI nei commit (regola di memoria utente).

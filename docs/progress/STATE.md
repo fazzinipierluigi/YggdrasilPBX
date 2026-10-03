@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-03 (sessione stile-debito-tecnico backlog, sotto-pezzo 3 di 5)
+Aggiornato: 2026-10-03 (sessione correttezza-robustezza backlog, sotto-pezzo 4 di 5)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -226,11 +226,40 @@ CI scaffold, git con branch master/develop).
   di messaggio rimosse insieme a `Forbidden`/`RoleNotFound`); `cargo fmt --check` e
   `cargo clippy -D warnings` puliti. Backlog minor in JOURNAL.md.
 
+- **Pulizia backlog correttezza e robustezza** (8 voci chiuse + fmt fix, completato come
+  sotto-pezzo 4 di 5 della pulizia backlog; branch `feat/correctness-robustness`, 10 commit
+  sopra `4e69ce3` spec+piano, elenco in `git log --oneline 4e69ce3..HEAD`): C1 errore di
+  ascolto `ctrl_c` ora loggato invece di ignorato (`316aa5d`); C2 il backoff del supervisor
+  è interrotto dallo shutdown (`7c7fc3d`); C3 redirect HTTPS senza header `Host` risponde
+  400 (`ee2fc42`); C4 il setup mode ammette come path esenti solo `/setup` e `/setup/*`
+  (`7d2c6e5`); C5 la lunghezza minima della password conta caratteri, non byte (`31a9fcb`);
+  C6 log su `TenantContext` assente prima del 500 (`4503b2b`); C7 risoluzione dei ruoli in
+  una sola query `$in`, ordine preservato (`792cf91`); C8 download dell'updater con timeout
+  300 s e cap cumulativo 512 MiB (`900056d`, test in `e7180fb`); style fix `cargo fmt` su
+  `b142df0`. Correzioni rispetto alla spec: C7 mantiene il contratto di skip dei ruoli
+  mancanti; C8 timeout di 300 s e non di 30 s come da spec.
+  Testato: `cargo test --workspace -- --test-threads=1` 287 passati, 0 falliti;
+  `cargo clippy --workspace --all-targets -- -D warnings` pulito; `cargo fmt --all --check`
+  pulito; zero `unwrap`/`expect`/`panic!` nei `src/` di produzione.
+
 ## PROSSIMA AZIONE CONCRETA
-Pulizia backlog stile-debito-tecnico completata come sotto-pezzo 3 di 5 (i 5 sotto-pezzi sono
+Pulizia backlog correttezza-robustezza completata come sotto-pezzo 4 di 5 (i 5 sotto-pezzi sono
 stati individuati da un triage completo eseguito prima del sotto-pezzo 1, il layer di logging).
-Restano 2 sotto-pezzi della pulizia backlog, il prossimo da scegliere con l'utente:
-correttezza-robustezza, copertura-test. Resta
+Passi successivi:
+- merge locale di `feat/correctness-robustness` in `develop`, solo dopo conferma utente
+  (non ancora eseguito);
+- pezzo 5, copertura-test (ultimo sotto-pezzo della pulizia backlog). Minor da portare in
+  questo pezzo: test positivo con 8 caratteri multibyte (C5); test di lista vuota e di
+  duplicati in `resolve_effective_roles` (C7); test con header `Host` non UTF-8 (C3); il
+  caso over-cap con body multi-chunk è già coperto.
+Backlog residuo di correttezza NON risolto in questo pezzo, da affrontare in piani dedicati:
+drain e graceful shutdown (ctrl_c fallito produce spegnimento immediato; un reload notificato
+durante il backoff genera un riavvio extra); lock/lease su `provision_tenant` (resume
+concorrenti di Provisioning applicano migrazioni in parallelo); `generate_config` atomico con
+rollback multi-file (`extensions.conf` scritto con `fs::write`); healthz sotto
+`resolve_tenant` (da verificare in `tenant.rs:84`); collisione cross-entità (non verificata);
+pulizia del file `.download-*.tmp` parziale dopo cap, timeout o errore.
+Resta
 inoltre, come pezzo separato già concordato in precedenza, packaging/deploy (systemd,
 build/deploy reale di Asterisk su macchina pulita) — quest'ultimo è anche l'unico modo per
 verificare DAVVERO il criterio di uscita di Fase 0 end-to-end (oggi verificato solo a livello
