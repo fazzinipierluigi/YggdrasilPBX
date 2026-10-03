@@ -1,7 +1,11 @@
+use axum::Router;
+use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use std::collections::HashMap;
 use thiserror::Error;
-use yggdrasil_db::{DbError, TenantStatus};
+use yggdrasil_db::{DbError, MongoContext, TenantSlug, TenantStatus, default_tenant, get_tenant};
 
 #[derive(Debug, Error)]
 pub enum TenantResolutionError {
@@ -56,14 +60,6 @@ mod tests {
     }
 }
 
-use axum::Router;
-use axum::extract::{Path, Request, State};
-use axum::middleware::Next;
-use std::collections::HashMap;
-use yggdrasil_db::{
-    MongoContext, TenantSlug, TenantStatus as DbTenantStatus, default_tenant, get_tenant,
-};
-
 #[derive(Clone)]
 pub struct AppState {
     pub mongo: std::sync::Arc<MongoContext>,
@@ -97,7 +93,7 @@ pub async fn resolve_tenant(
             let document = get_tenant(&state.mongo, &slug)
                 .await?
                 .ok_or(TenantResolutionError::NotFound)?;
-            if document.status != DbTenantStatus::Active {
+            if document.status != TenantStatus::Active {
                 return Err(TenantResolutionError::NotActive(document.status));
             }
             let db = state.mongo.tenant(&slug);
