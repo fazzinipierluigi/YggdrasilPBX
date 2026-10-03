@@ -34,6 +34,7 @@ pub async fn authenticate_tenant_user(
         return Err(AuthRejection::Unauthenticated);
     };
     let Some(tenant_ctx) = request.extensions().get::<TenantContext>().cloned() else {
+        tracing::warn!("TenantContext assente: resolve_tenant non montato su questa rotta");
         return Err(AuthRejection::Internal);
     };
 
