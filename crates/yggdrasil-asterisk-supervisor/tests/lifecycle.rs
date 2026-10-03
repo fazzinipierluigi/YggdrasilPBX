@@ -214,3 +214,30 @@ async fn reload_signal_restarts_immediately_without_backoff() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn shutdown_interrupts_restart_backoff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = test_config(tmp.path().to_path_buf(), free_port());
+    config.health_check_interval = Duration::from_millis(10);
+    config.restart_backoff = BackoffConfig {
+        initial_delay: Duration::from_secs(60),
+        max_delay: Duration::from_secs(60),
+        multiplier: 2.0,
+    };
+    let reload = std::sync::Arc::new(tokio::sync::Notify::new());
+    // /bin/false esce subito: il primo crash attiva il backoff da 60 s.
+    let shutdown = async { tokio::time::sleep(Duration::from_millis(500)).await };
+
+    let started = std::time::Instant::now();
+    let result = run(
+        config,
+        Some(std::path::PathBuf::from("/bin/false")),
+        shutdown,
+        reload,
+    )
+    .await;
+
+    assert!(result.is_ok());
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

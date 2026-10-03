@@ -126,7 +126,13 @@ pub async fn run(
         };
 
         if should_backoff {
-            tokio::time::sleep(backoff).await;
+            tokio::select! {
+                _ = &mut shutdown => {
+                    // Il processo è già terminato (crash o health-check): nessun kill da fare.
+                    return Ok(());
+                }
+                _ = tokio::time::sleep(backoff) => {}
+            }
             backoff = next_delay(backoff, &config.restart_backoff);
         }
     }
