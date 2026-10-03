@@ -4,6 +4,7 @@ use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
 use serde::{Deserialize, Serialize};
+use yggdrasil_db::is_duplicate_key_error;
 
 pub const TRUNKS_COLLECTION: &str = "trunks";
 
@@ -17,14 +18,6 @@ pub struct Trunk {
     pub username: String,
     pub password: String,
     pub created_at: DateTime,
-}
-
-fn is_duplicate_key_error(error: &mongodb::error::Error) -> bool {
-    matches!(
-        error.kind.as_ref(),
-        mongodb::error::ErrorKind::Write(mongodb::error::WriteFailure::WriteError(write_error))
-            if write_error.code == 11000
-    )
 }
 
 #[allow(clippy::too_many_arguments)]

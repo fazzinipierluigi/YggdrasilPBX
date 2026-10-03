@@ -5,6 +5,7 @@ use mongodb::bson::{DateTime, doc};
 use mongodb::options::IndexOptions;
 use mongodb::{Database, IndexModel};
 use serde::{Deserialize, Serialize};
+use yggdrasil_db::is_duplicate_key_error;
 use yggdrasil_db::{DbError, MigrationSet, MigrationStep};
 
 pub const USERS_COLLECTION: &str = "users";
@@ -52,14 +53,6 @@ pub const USER_MIGRATIONS: MigrationSet = MigrationSet {
         down: drop_username_index,
     }],
 };
-
-fn is_duplicate_key_error(error: &mongodb::error::Error) -> bool {
-    matches!(
-        error.kind.as_ref(),
-        mongodb::error::ErrorKind::Write(mongodb::error::WriteFailure::WriteError(write_error))
-            if write_error.code == 11000
-    )
-}
 
 pub async fn create_user(
     db: &Database,

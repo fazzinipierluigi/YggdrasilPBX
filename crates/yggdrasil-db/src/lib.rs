@@ -19,7 +19,7 @@ mod slug;
 mod tenant;
 
 pub use context::MongoContext;
-pub use error::DbError;
+pub use error::{DbError, is_duplicate_key_error};
 pub use migration::{MigrationSet, MigrationStep, apply_pending, rollback_to};
 pub use slug::TenantSlug;
 pub use tenant::{

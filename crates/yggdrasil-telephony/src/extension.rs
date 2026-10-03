@@ -6,6 +6,7 @@ use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use yggdrasil_db::is_duplicate_key_error;
 
 pub const EXTENSIONS_COLLECTION: &str = "extensions";
 
@@ -23,14 +24,6 @@ fn generate_sip_password() -> String {
     let mut bytes = [0u8; 24];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
-fn is_duplicate_key_error(error: &mongodb::error::Error) -> bool {
-    matches!(
-        error.kind.as_ref(),
-        mongodb::error::ErrorKind::Write(mongodb::error::WriteFailure::WriteError(write_error))
-            if write_error.code == 11000
-    )
 }
 
 pub async fn create_extension(
