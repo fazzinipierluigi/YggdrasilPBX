@@ -2,6 +2,7 @@ use crate::{
     error::AclError,
     role::{Role, RoleAssignment},
 };
+use futures::TryStreamExt;
 use mongodb::bson::doc;
 use yggdrasil_db::{MongoContext, TenantSlug};
 
@@ -48,16 +49,25 @@ pub async fn resolve_effective_roles(
         return Ok(Vec::new());
     };
 
-    let coll = ctx.tenant(tenant).collection::<Role>("roles");
-    let mut roles = Vec::new();
-    for slug in &assignment.role_slugs {
-        if let Some(role) = coll
-            .find_one(doc! { "_id": slug })
-            .await
-            .map_err(yggdrasil_db::DbError::from)?
-        {
-            roles.push(role);
-        }
+    if assignment.role_slugs.is_empty() {
+        return Ok(Vec::new());
     }
+
+    let coll = ctx.tenant(tenant).collection::<Role>("roles");
+    let fetched: Vec<Role> = coll
+        .find(doc! { "_id": { "$in": &assignment.role_slugs } })
+        .await
+        .map_err(yggdrasil_db::DbError::from)?
+        .try_collect()
+        .await
+        .map_err(yggdrasil_db::DbError::from)?;
+
+    // Ricostruisce l'ordine di `role_slugs`: `$in` non garantisce ordine.
+    // I ruoli mancanti non compaiono in `fetched` e vengono saltati.
+    let roles = assignment
+        .role_slugs
+        .iter()
+        .filter_map(|slug| fetched.iter().find(|role| &role.slug == slug).cloned())
+        .collect();
     Ok(roles)
 }

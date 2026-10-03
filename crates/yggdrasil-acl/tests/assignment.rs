@@ -107,6 +107,29 @@ async fn resolve_effective_roles_loads_assigned_role_documents() {
 }
 
 #[tokio::test]
+async fn resolve_effective_roles_preserves_assignment_order_and_skips_missing() {
+    let mongo = common::start().await;
+    let slug = TenantSlug::parse("acme").unwrap();
+    insert_role(&mongo, &slug, "a", Module::Extensions, Level::Lettura).await;
+    insert_role(&mongo, &slug, "b", Module::Extensions, Level::Scrittura).await;
+    assign_roles(
+        &mongo.ctx,
+        &slug,
+        "alice",
+        vec!["b".to_string(), "mancante".to_string(), "a".to_string()],
+    )
+    .await
+    .unwrap();
+
+    let roles = resolve_effective_roles(&mongo.ctx, &slug, "alice")
+        .await
+        .unwrap();
+
+    let slugs: Vec<&str> = roles.iter().map(|r| r.slug.as_str()).collect();
+    assert_eq!(slugs, vec!["b", "a"]);
+}
+
+#[tokio::test]
 async fn resolve_effective_roles_skips_role_slugs_that_no_longer_exist() {
     let mongo = common::start().await;
     let slug = TenantSlug::parse("acme").unwrap();
