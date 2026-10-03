@@ -62,4 +62,11 @@ mod tests {
         let result = hash_password("àèìòùàè");
         assert!(matches!(result, Err(crate::error::AuthError::WeakPassword)));
     }
+
+    #[test]
+    fn hash_password_accepts_eight_multibyte_characters() {
+        // 8 caratteri scalari, più di 8 byte UTF-8.
+        let result = hash_password("àèìòùàèì");
+        assert!(result.is_ok());
+    }
 }

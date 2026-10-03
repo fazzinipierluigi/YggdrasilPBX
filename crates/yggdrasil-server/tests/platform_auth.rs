@@ -134,3 +134,57 @@ async fn login_with_wrong_password_returns_401() {
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn platform_login_unknown_username_returns_same_401_as_wrong_password() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
+        .await
+        .unwrap();
+    let router = test_router(state);
+
+    // Username sconosciuto: il login deve rispondere come una password sbagliata
+    // su un utente esistente, senza rivelare quali username esistono.
+    let unknown_request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/platform/login")
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(
+            "username=ghost&password=password123",
+        ))
+        .unwrap();
+    let unknown_response = router.clone().oneshot(unknown_request).await.unwrap();
+    let unknown_status = unknown_response.status();
+    let unknown_body = axum::body::to_bytes(unknown_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+
+    let wrong_request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/platform/login")
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from("username=root&password=wrong"))
+        .unwrap();
+    let wrong_response = router.oneshot(wrong_request).await.unwrap();
+    let wrong_status = wrong_response.status();
+    let wrong_body = axum::body::to_bytes(wrong_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+
+    assert_eq!(unknown_status, StatusCode::UNAUTHORIZED);
+    assert_eq!(unknown_status, wrong_status);
+    assert_eq!(unknown_body, wrong_body);
+}
