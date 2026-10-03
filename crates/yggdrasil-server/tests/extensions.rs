@@ -390,3 +390,193 @@ async fn create_response_exposes_sip_password_but_get_does_not() {
     let get_json: serde_json::Value = serde_json::from_slice(&get_body).unwrap();
     assert!(get_json.get("sip_password").is_none());
 }
+
+#[tokio::test]
+async fn put_valid_extension_updates_and_regenerates_config() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: tmp.path().to_path_buf(),
+    };
+    setup_tenant_with_user_role(
+        &state,
+        "acme",
+        "user-1",
+        Module::Extensions,
+        Level::Scrittura,
+    )
+    .await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let create = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/extensions")
+        .header(axum::http::header::COOKIE, cookie.clone())
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(create).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+
+    // Sentinella: `display_name` non entra in `extensions.conf`, quindi una
+    // rigenerazione si riconosce solo dalla sostituzione del contenuto.
+    let sentinel = "; sentinella\n";
+    std::fs::write(tmp.path().join("extensions.conf"), sentinel).unwrap();
+
+    let update = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/acme/extensions/100")
+        .header(axum::http::header::COOKIE, cookie.clone())
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from("display_name=Reception+Bis"))
+        .unwrap();
+    let response = router.clone().oneshot(update).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let get = axum::http::Request::builder()
+        .uri("/acme/extensions/100")
+        .header(axum::http::header::COOKIE, cookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let get_response = router.oneshot(get).await.unwrap();
+    assert_eq!(get_response.status(), StatusCode::OK);
+    let get_body = axum::body::to_bytes(get_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let get_json: serde_json::Value = serde_json::from_slice(&get_body).unwrap();
+    assert_eq!(
+        get_json
+            .get("display_name")
+            .and_then(|value| value.as_str()),
+        Some("Reception Bis")
+    );
+
+    let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    assert_ne!(dialplan, sentinel);
+    assert!(dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100)"));
+}
+
+#[tokio::test]
+async fn put_unknown_extension_returns_404_and_does_not_regenerate_config() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: tmp.path().to_path_buf(),
+    };
+    setup_tenant_with_user_role(
+        &state,
+        "acme",
+        "user-1",
+        Module::Extensions,
+        Level::Scrittura,
+    )
+    .await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let create = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/extensions")
+        .header(axum::http::header::COOKIE, cookie.clone())
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(create).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+
+    // Sentinella: una rigenerazione indesiderata sostituirebbe questo contenuto.
+    std::fs::write(tmp.path().join("extensions.conf"), "; sentinella\n").unwrap();
+    let before = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+
+    let update = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/acme/extensions/999")
+        .header(axum::http::header::COOKIE, cookie)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from("display_name=Fantasma"))
+        .unwrap();
+    let response = router.oneshot(update).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let after = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn delete_unknown_extension_returns_404_and_does_not_regenerate_config() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: tmp.path().to_path_buf(),
+    };
+    setup_tenant_with_user_role(
+        &state,
+        "acme",
+        "user-1",
+        Module::Extensions,
+        Level::Scrittura,
+    )
+    .await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let create = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/extensions")
+        .header(axum::http::header::COOKIE, cookie.clone())
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(create).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+
+    // Sentinella: una rigenerazione indesiderata sostituirebbe questo contenuto.
+    std::fs::write(tmp.path().join("extensions.conf"), "; sentinella\n").unwrap();
+    let before = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+
+    let delete = axum::http::Request::builder()
+        .method("DELETE")
+        .uri("/acme/extensions/999")
+        .header(axum::http::header::COOKIE, cookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(delete).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let after = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    assert_eq!(before, after);
+}
