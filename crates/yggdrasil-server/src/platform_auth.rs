@@ -11,17 +11,10 @@ use yggdrasil_auth::platform_admin::find_platform_admin_by_username;
 use yggdrasil_auth::session::{
     PLATFORM_SESSIONS_COLLECTION, create_session, delete_session, validate_session,
 };
-use yggdrasil_auth::verify_password;
+use yggdrasil_auth::{DUMMY_PASSWORD_HASH, verify_password};
 
 pub const PLATFORM_SESSION_COOKIE_NAME: &str = "ygg_platform_session";
 const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// Dummy password hash (Argon2id, precalculated) used to perform a constant-time
-/// password verification when a platform admin is not found. This prevents timing-based
-/// enumeration attacks: both "admin not found" and "admin found but wrong password"
-/// paths consume comparable CPU time before returning 401.
-/// Generated from: yggdrasil_auth::hash_password("dummy-password-for-timing")
-const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$Al25+p6PHu7rvG+tgf7xpg$qD5dngLO8KnHmUAPBB5yqF/pI5xwYnZ8VZdh7CVKA/I";
 
 #[derive(Debug, Clone)]
 pub struct PlatformAdminId(pub String);

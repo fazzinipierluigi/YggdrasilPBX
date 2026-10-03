@@ -9,16 +9,9 @@ use serde::Deserialize;
 use std::time::Duration;
 use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session, delete_session};
 use yggdrasil_auth::user::find_user_by_username;
-use yggdrasil_auth::verify_password;
+use yggdrasil_auth::{DUMMY_PASSWORD_HASH, verify_password};
 
 const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// Dummy password hash (Argon2id, precalculated) used to perform a constant-time
-/// password verification when a user is not found. This prevents timing-based
-/// enumeration attacks: both "user not found" and "user found but wrong password"
-/// paths consume comparable CPU time before returning 401.
-/// Generated from: yggdrasil_auth::hash_password("dummy-password-for-timing")
-const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$Al25+p6PHu7rvG+tgf7xpg$qD5dngLO8KnHmUAPBB5yqF/pI5xwYnZ8VZdh7CVKA/I";
 
 #[derive(Debug, Deserialize)]
 pub struct TenantLoginForm {

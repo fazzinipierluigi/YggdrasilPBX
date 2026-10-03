@@ -10,4 +10,4 @@ pub mod session;
 pub mod user;
 
 pub use error::AuthError;
-pub use password::{hash_password, verify_password};
+pub use password::{DUMMY_PASSWORD_HASH, hash_password, verify_password};

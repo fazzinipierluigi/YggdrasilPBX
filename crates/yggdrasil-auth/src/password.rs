@@ -6,6 +6,10 @@ use argon2::{
 
 const MIN_PASSWORD_LEN: usize = 8;
 
+/// Hash fittizio usato per far costare a un login con utente sconosciuto lo
+/// stesso tempo di una verifica reale (anti-enumerazione).
+pub const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$Al25+p6PHu7rvG+tgf7xpg$qD5dngLO8KnHmUAPBB5yqF/pI5xwYnZ8VZdh7CVKA/I";
+
 pub fn hash_password(plain: &str) -> Result<String, AuthError> {
     if plain.len() < MIN_PASSWORD_LEN {
         return Err(AuthError::WeakPassword);
