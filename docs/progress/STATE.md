@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-03 (sessione correttezza-robustezza backlog, sotto-pezzo 4 di 5)
+Aggiornato: 2026-10-04 (sessione copertura-test backlog, sotto-pezzo 5 di 5)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -242,25 +242,41 @@ CI scaffold, git con branch master/develop).
   `cargo clippy --workspace --all-targets -- -D warnings` pulito; `cargo fmt --all --check`
   pulito; zero `unwrap`/`expect`/`panic!` nei `src/` di produzione.
 
+- **Pulizia backlog copertura test** (5 task, sotto-pezzo 5 di 5 della pulizia backlog; branch
+  `feat/test-coverage`, elenco in `git log --oneline develop..HEAD`): sola copertura, nessuna
+  modifica a codice sorgente. T1 anti-enumerazione platform con 401 (`9c8fc31`); T2 PUT e 404
+  senza rigenerazione config per extensions e trunks (`f824106`); T3 asserzioni `ari_username`
+  strette (`4c8613b`); T4 password multibyte positiva (`9c8fc31`); T5 lista ruoli vuota e slug
+  duplicati in `resolve_effective_roles` (`e47fec1`); T6 header `Host` non UTF-8 (`9c8fc31`); T7
+  shutdown verificato con probe HTTP e ARI prima di fermarsi (`8c84c63`). Guardie di
+  comportamento già corretto (passano subito, dichiarate come da spec): T1, T4, T6.
+  Deviazioni dalla spec: (1) T3, il brief parlava di riga `username = ...` in `ari.conf`, ma il
+  codice scrive `[<username>]` come header di sezione: asserito `[svc-ari]`; (2) T2,
+  `display_name` non compare nei file generati: usata sentinella nel file; (3) T7, probe ARI su
+  `/ari/asterisk/info` invece di `/ari/asterisk/ping`, perché il fake serve solo `/info`
+  (ruling del coordinatore, nessun fake modificato).
+  Testato: suite completa 298 test passati, 0 falliti (prima 287); clippy e `cargo fmt` puliti.
+
 ## PROSSIMA AZIONE CONCRETA
-Pulizia backlog correttezza-robustezza completata come sotto-pezzo 4 di 5 (i 5 sotto-pezzi sono
-stati individuati da un triage completo eseguito prima del sotto-pezzo 1, il layer di logging).
-Passi successivi:
-- merge locale di `feat/correctness-robustness` in `develop`, solo dopo conferma utente
-  (non ancora eseguito);
-- pezzo 5, copertura-test (ultimo sotto-pezzo della pulizia backlog). Minor da portare in
-  questo pezzo: test positivo con 8 caratteri multibyte (C5); test di lista vuota e di
-  duplicati in `resolve_effective_roles` (C7); test con header `Host` non UTF-8 (C3); il
-  caso over-cap con body multi-chunk è già coperto.
-Backlog residuo di correttezza NON risolto in questo pezzo, da affrontare in piani dedicati:
-drain e graceful shutdown (ctrl_c fallito produce spegnimento immediato; un reload notificato
-durante il backoff genera un riavvio extra); lock/lease su `provision_tenant` (resume
-concorrenti di Provisioning applicano migrazioni in parallelo); `generate_config` atomico con
-rollback multi-file (`extensions.conf` scritto con `fs::write`); healthz sotto
-`resolve_tenant` (da verificare in `tenant.rs:84`); collisione cross-entità (non verificata);
-pulizia del file `.download-*.tmp` parziale dopo cap, timeout o errore.
-Resta
-inoltre, come pezzo separato già concordato in precedenza, packaging/deploy (systemd,
+Pulizia backlog dei 5 sotto-pezzi completata (sotto-pezzo 5, copertura test, chiuso con il
+commit di stato). Passi successivi:
+- merge locale di `feat/test-coverage` in `develop`, solo dopo conferma utente (non ancora
+  eseguito);
+- backlog residuo NON risolto, da affrontare in piani dedicati:
+  (a) `lifecycle.rs` nei test dei crate `yggdrasil-asterisk-supervisor` e `yggdrasil-server`:
+  race `AddrInUse` con test paralleli (`free_port` bind-then-release + `set_var`
+  `FAKE_ASTERISK_PORT`). Con `--test-threads=1` passa. Causa probabile, non verificata su HEAD
+  pulito. Va risolta con un guard seriale o porta per test;
+  (b) probe HTTP `/ping` in `lifecycle.rs` senza retry e senza timeout per richiesta: rischio
+  flaky su macchina carica;
+  (c) messaggio ARI in `lifecycle.rs` non distingue connessione rifiutata da 401;
+  (d) cookie non invalidato nella risposta 401 con sessione scaduta (fix di correttezza, la
+  spec lo prevede);
+  (e) collisione cross-entità (Extension e Queue con stesso numero nello stesso context);
+  (f) drain/graceful shutdown, lock su `provision_tenant`, `generate_config` atomico, healthz
+  sotto `resolve_tenant` (da verificare in `tenant.rs:84`), pulizia dei file `.download-*.tmp`;
+  (g) boilerplate ripetuto nei test di `extensions.rs`/`trunks.rs` (helper locale opzionale).
+Resta inoltre, come pezzo separato già concordato in precedenza, packaging/deploy (systemd,
 build/deploy reale di Asterisk su macchina pulita) — quest'ultimo è anche l'unico modo per
 verificare DAVVERO il criterio di uscita di Fase 0 end-to-end (oggi verificato solo a livello
 di configurazione generata, non con un Asterisk reale che riceve una registrazione SIP).

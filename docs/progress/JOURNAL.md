@@ -948,3 +948,56 @@ Separato in piani dedicati, non incluso nei commit di questo pezzo:
 - Un sub-agent ha usato grep per trovare call site, in violazione di CLAUDE.md (ricerca
   strutturale solo via codebase-memory-mcp).
 - Nessun trailer AI nei commit (regola di memoria utente).
+
+## 2026-10-04 — Pulizia backlog copertura test (sotto-pezzo 5 di 5) completata
+
+Pezzo eseguito sul branch `feat/test-coverage`, piano in `docs/superpowers/plans/`, spec in
+`docs/superpowers/specs/`. Solo test, nessuna modifica a codice sorgente. Commit di test
+(elenco esatto in `git log --oneline develop..HEAD`):
+- `9c8fc31`: T1 anti-enumerazione platform con 401; T4 password multibyte positiva; T6 header
+  `Host` non UTF-8.
+- `f824106`: T2 PUT e 404 senza rigenerazione config per extensions e trunks.
+- `4c8613b`: T3 asserzioni `ari_username` strette.
+- `e47fec1`: T5 lista ruoli vuota e slug duplicati in `resolve_effective_roles`.
+- `8c84c63`: T7 shutdown verificato con probe HTTP e ARI prima di fermarsi.
+
+Guardie di comportamento già corretto (passano subito, dichiarate come da spec): T1, T4, T6.
+
+Deviazioni dalla spec:
+- T3: il brief parlava di riga `username = ...` in `ari.conf`, ma il codice scrive
+  `[<username>]` come header di sezione. Asserito `[svc-ari]`.
+- T2: `display_name` non compare nei file generati. Usata una sentinella nel file.
+- T7: probe ARI su `/ari/asterisk/info` invece di `/ari/asterisk/ping`, perché il fake serve
+  solo `/info`. Ruling del coordinatore, nessun fake modificato.
+
+Verifiche finali:
+- Suite completa: 298 test passati, 0 falliti (prima 287).
+- `clippy` e `cargo fmt` puliti.
+
+### Backlog residuo (non risolto in questo pezzo)
+
+- `lifecycle.rs` nei test dei crate `yggdrasil-asterisk-supervisor` e `yggdrasil-server`: race
+  `AddrInUse` con test paralleli (`free_port` bind-then-release + `set_var`
+  `FAKE_ASTERISK_PORT`). Con `--test-threads=1` passa. Causa probabile, non verificata su HEAD
+  pulito. Va risolta con un guard seriale o una porta per test.
+- Probe HTTP `/ping` in `lifecycle.rs` senza retry e senza timeout per richiesta: rischio flaky
+  su macchina carica.
+- Messaggio ARI in `lifecycle.rs` non distingue connessione rifiutata da 401.
+- Cookie non invalidato nella risposta 401 con sessione scaduta (fix di correttezza, la spec lo
+  prevede).
+- Collisione cross-entità: Extension e Queue con stesso numero nello stesso context.
+- Drain e graceful shutdown, lock su `provision_tenant`, `generate_config` atomico, healthz
+  sotto `resolve_tenant` (da verificare in `tenant.rs:84`), pulizia dei file `.download-*.tmp`.
+- Boilerplate ripetuto nei test di `extensions.rs`/`trunks.rs` (helper locale opzionale).
+
+### Chiusura
+
+La pulizia backlog dei 5 pezzi è completa. Prossima azione: merge locale in `develop` dopo
+conferma utente, poi il backlog residuo come piani dedicati.
+
+### Nota di processo
+
+- Un sub-agent ha usato grep per trovare call site, in violazione di CLAUDE.md (ricerca
+  strutturale solo via codebase-memory-mcp).
+- Il brief per `ari.conf` era sbagliato; corretto in esecuzione sul codice reale.
+- Nessun trailer AI nei commit (regola di memoria utente).
