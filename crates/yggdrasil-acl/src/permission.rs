@@ -37,6 +37,9 @@ pub async fn import_permissions(
     tenant: &TenantSlug,
     additional: &[PermissionDeclaration],
 ) -> Result<ImportReport, AclError> {
+    if inventory::iter::<PermissionDeclaration>().count() == 0 {
+        return Err(AclError::EmptyPermissionInventory);
+    }
     let db = ctx.tenant(tenant);
     let coll = db.collection::<PermissionRecord>("permissions");
 

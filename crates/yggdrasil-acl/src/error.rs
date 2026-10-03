@@ -25,6 +25,11 @@ pub enum AclError {
         "durata breakglass non valida: expires_at deve essere futuro e non oltre {max_hours} ore"
     )]
     BreakglassInvalidDuration { max_hours: u64 },
+
+    #[error(
+        "inventario permessi vuoto: nessuna PermissionDeclaration linkata nel binario corrente"
+    )]
+    EmptyPermissionInventory,
 }
 
 #[cfg(test)]
@@ -58,6 +63,15 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "durata breakglass non valida: expires_at deve essere futuro e non oltre 24 ore"
+        );
+    }
+
+    #[test]
+    fn empty_permission_inventory_has_fixed_message() {
+        let err = AclError::EmptyPermissionInventory;
+        assert_eq!(
+            err.to_string(),
+            "inventario permessi vuoto: nessuna PermissionDeclaration linkata nel binario corrente"
         );
     }
 
