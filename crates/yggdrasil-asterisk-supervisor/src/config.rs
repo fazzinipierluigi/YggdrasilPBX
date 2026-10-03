@@ -70,7 +70,7 @@ mod tests {
             public_keys: vec![],
             version: "22.0.1".to_string(),
             ari_port: 8088,
-            ari_username: "yggdrasil".to_string(),
+            ari_username: "svc-ari".to_string(),
             ari_password: "super-segreta".to_string(),
             health_check_interval: Duration::from_secs(5),
             max_consecutive_health_check_failures: 3,
@@ -87,8 +87,8 @@ mod tests {
             "la password non deve apparire nel Debug: {formatted}"
         );
         assert!(
-            formatted.contains("yggdrasil"),
-            "ari_username deve restare visibile"
+            formatted.contains("ari_username: \"svc-ari\""),
+            "ari_username deve restare visibile sulla sua riga: {formatted}"
         );
         assert!(formatted.contains("8088"), "ari_port deve restare visibile");
     }

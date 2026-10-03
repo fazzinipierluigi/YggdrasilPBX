@@ -9,7 +9,7 @@ fn test_config(config_dir: std::path::PathBuf) -> SupervisorConfig {
         public_keys: vec![],
         version: "22.0.1".to_string(),
         ari_port: 8088,
-        ari_username: "yggdrasil".to_string(),
+        ari_username: "svc-ari".to_string(),
         ari_password: "changeme".to_string(),
         health_check_interval: std::time::Duration::from_secs(5),
         max_consecutive_health_check_failures: 3,
@@ -43,8 +43,11 @@ fn ari_conf_contains_configured_credentials() {
     generate_minimal_config(&config).unwrap();
 
     let content = std::fs::read_to_string(config_dir.join("ari.conf")).unwrap();
-    assert!(content.contains("yggdrasil"));
-    assert!(content.contains("changeme"));
+    assert!(
+        content.lines().any(|line| line == "[svc-ari]"),
+        "la sezione utente di ari.conf deve essere [svc-ari]: {content}"
+    );
+    assert!(content.contains("password = changeme"));
 }
 
 #[test]
