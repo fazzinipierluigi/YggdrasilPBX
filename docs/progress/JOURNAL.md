@@ -1137,7 +1137,7 @@ Emersi e non risolti (fuori dallo scope approvato, da proporre all'utente):
 
 Pezzo eseguito sul branch `feat/files-persistence`, spec in
 `docs/superpowers/specs/2026-10-04-files-persistence-design.md`, piano in
-`docs/superpowers/plans/2026-10-04-files-persistence.md`. Un commit per voce.
+`docs/superpowers/plans/2026-10-04-files-persistence.md`. Un commit per voce, più un commit di soli test per il round di fix della voce J.
 
 Voci chiuse:
 - G: `provision_tenant` serializzata con un lock di processo (`tokio::sync::Mutex` statico).
@@ -1159,11 +1159,39 @@ Rischi dichiarati:
 - G: due istanze `yggdrasil` sullo stesso MongoDB non sono coperte dal lock.
 - H: se la scrittura di un file fallisce, quelli già sostituiti restano nuovi.
 
-Verifiche finali: suite completa 321 passati, 0 falliti; `clippy -D warnings` e
+Verifiche finali: suite completa 322 passati, 0 falliti; `clippy -D warnings` e
 `cargo fmt --all --check` puliti.
+
+### Review finale whole-branch
+
+Nessun finding critico. Codice di produzione conforme alla spec; nessun deadlock, nessun reload
+perso, nessuna cancellazione distruttiva nei percorsi end-to-end. Corretti in un fix-wave di
+soli test e documenti:
+- Mancava il test del temporaneo residuo con permessi larghi: il ramo che riporta il
+  temporaneo a `0600` prima di scrivere i segreti non aveva copertura. Aggiunto
+  `leftover_temporary_with_wide_permissions_does_not_widen_the_final_file`, rosso verificato
+  per mutazione.
+- Il test della scrittura fallita ora verifica anche che il percorso non sostituibile resti
+  invariato.
+- La spec conteneva una frase in contraddizione con "nessun rollback": corretta.
+
+Emersi e non risolti (fuori dallo scope approvato):
+- Una richiesta HTTP cancellata (client disconnesso) tra la scrittura su MongoDB e la
+  rigenerazione lascia il dato salvato senza config rigenerata né reload, fino al prossimo
+  CRUD o riavvio. Preesistente; il lock allarga la finestra sotto richieste concorrenti.
+- I temporanei dell'updater hanno nomi fissi per versione: due `install_from_url` concorrenti
+  sulla stessa versione si pesterebbero, e la guardia di una potrebbe cancellare file
+  dell'altra. Oggi non raggiungibile (un solo chiamante, un solo supervisor per processo): è
+  una precondizione da risolvere prima di aggiungere un secondo chiamante.
+- Per il packaging: il rename sostituisce l'inode, quindi `extensions.conf` rinasce a ogni
+  rigenerazione con proprietario e umask del processo e un eventuale symlink sul nome finale
+  viene rimpiazzato; `open` del temporaneo segue un symlink (valutare `O_NOFOLLOW`).
 
 ### Backlog residuo ancora aperto
 
+- Emersi dalla review finale del tema 3 (vedi sopra): richiesta cancellata tra scrittura su
+  MongoDB e rigenerazione; nomi temporanei condivisi nell'updater; proprietario, permessi e
+  symlink dei file di configurazione, da decidere con il packaging.
 - Emersi dalla review finale del tema 2: messaggio "Setup completato…" su stop, scadenza del
   graceful shutdown HTTP plain, stop differito dalle query Mongo all'avvio, disconnessione
   cross-tenant sul 401 (accettata dall'utente, a backlog).

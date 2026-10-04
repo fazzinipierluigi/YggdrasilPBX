@@ -292,7 +292,7 @@ CI scaffold, git con branch master/develop).
   puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei `src/` di produzione.
 
 - **File e persistenza** (backlog residuo, tema 3 di 3; branch `feat/files-persistence`): tre
-  fix. `provision_tenant` è serializzata da un lock di processo: due provisioning concorrenti
+  fix (elenco in `git log --oneline 0256201..feat/files-persistence`). `provision_tenant` è serializzata da un lock di processo: due provisioning concorrenti
   dello stesso tenant si comportano come due chiamate in sequenza (chiusi il TOCTOU
   sull'inserimento e le migrazioni applicate in parallelo). `install_from_url` rimuove i
   temporanei `.download-*.tmp` e `.extract-*.tmp` quando l'installazione non si completa:
@@ -302,8 +302,9 @@ CI scaffold, git con branch master/develop).
   serializzata nel processo, lettura da MongoDB compresa. Rischi dichiarati: nessun rollback
   tra i tre file di configurazione; il lock di `provision_tenant` non copre due istanze
   `yggdrasil` sullo stesso MongoDB.
-  Testato: suite completa 321 test passati, 0 falliti (prima 313); clippy e `cargo fmt`
+  Testato: suite completa 322 test passati, 0 falliti (prima 313); clippy e `cargo fmt`
   puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei `src/` di produzione.
+
 ## PROSSIMA AZIONE CONCRETA
 Backlog residuo completato: tema 3 di 3 (file e persistenza) chiuso sul branch `feat/files-persistence`. Passi successivi:
 - merge locale di `feat/files-persistence` in `develop`, fast-forward, solo dopo conferma utente (non ancora eseguito);
@@ -317,6 +318,11 @@ Backlog residuo completato: tema 3 di 3 (file e persistenza) chiuso sul branch `
     quello della sessione rimuove il cookie `ygg_session`, unico per tutti i tenant, e
     disconnette l'utente dal tenant corretto (accettato dall'utente il 2026-10-04: resta a
     backlog, da rivalutare con una UI multi-tenant reale);
+  - emerso dalla review finale del tema 3, non nello scope approvato: una richiesta HTTP
+    cancellata tra la scrittura su MongoDB e la rigenerazione lascia la config non rigenerata
+    fino al prossimo CRUD o riavvio; i temporanei dell'updater hanno nomi fissi per versione
+    (da risolvere prima di un secondo chiamante di `install_from_url`); proprietario, permessi
+    e symlink dei file di configurazione sostituiti con rename, da decidere con il packaging;
   - rinviato: drain delle chiamate attive allo shutdown (ADR-0004);
   - scartato: boilerplate nei test di `extensions.rs`/`trunks.rs` (estetico).
 Resta inoltre, come pezzo separato già concordato in precedenza, packaging/deploy (systemd,

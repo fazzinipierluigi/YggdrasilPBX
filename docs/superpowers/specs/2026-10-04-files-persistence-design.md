@@ -1,6 +1,6 @@
 # Backlog residuo, tema 3 — file e persistenza
 
-Stato: bozza, in attesa di approvazione utente (brainstorming 2026-10-04).
+Stato: approvata dall'utente il 2026-10-04 (brainstorming 2026-10-04).
 
 ## Contesto
 
@@ -43,8 +43,10 @@ chiamate concorrenti. Nessun refactor.
 - Nessun rollback multi-file: se la scrittura del terzo file fallisce, i primi due restano
   nuovi. Rischio dichiarato.
 - Test (`crates/yggdrasil-telephony/tests/config_gen.rs`):
-  - scrittura fallita (file finale reso non sostituibile) → il contenuto preesistente degli
-    altri file e di quello stesso resta leggibile e completo, e non resta alcun `.tmp`;
+  - scrittura fallita (file finale reso non sostituibile) → ogni file resta intero (quello
+    vecchio o quello nuovo), il percorso non sostituibile resta invariato e non resta alcun
+    `.tmp`;
+  - temporaneo residuo con permessi larghi (`0644`) → i file finali con segreti restano `0600`;
   - dopo una generazione riuscita non resta alcun file `.tmp` nella directory;
   - più chiamate concorrenti a `generate_config` → tutte `Ok`, file finali completi e uguali
     tra loro per contenuto atteso;
