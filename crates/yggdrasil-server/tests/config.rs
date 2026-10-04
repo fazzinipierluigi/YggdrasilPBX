@@ -334,6 +334,20 @@ fn asterisk_section_missing_a_field_fails_to_parse() {
 }
 
 #[test]
+fn asterisk_section_with_unknown_key_fails_to_parse() {
+    // Un refuso (per esempio `public_key` al posto di `public_keys`) non deve
+    // passare in silenzio: la sezione completa più una chiave sconosciuta.
+    let path = write_temp_config(&format!(
+        "{BASE_CONFIG}\n[asterisk]\ndownload_url = \"https://esempio/a.tar.gz\"\nversion = \"22.11.0\"\npublic_keys = [\"{VALID_KEY}\"]\nchiave_sconosciuta = \"x\"\n"
+    ));
+
+    assert!(matches!(
+        load_config(&path),
+        Err(ServerConfigError::TomlParse { .. })
+    ));
+}
+
+#[test]
 fn asterisk_section_with_invalid_values_is_rejected() {
     for section in [
         format!("download_url = \"\"\nversion = \"22.11.0\"\npublic_keys = [\"{VALID_KEY}\"]"),
