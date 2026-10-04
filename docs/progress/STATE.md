@@ -346,10 +346,13 @@ CI scaffold, git con branch master/develop).
   (g) `decode_public_key` non coperta da un test condiviso con `gen-key`.
 
 ## PROSSIMA AZIONE CONCRETA
-Packaging, pezzo 1 (build di Asterisk) completato sul branch `feat/asterisk-build`. Passi successivi:
-- merge di `feat/asterisk-build` in `develop` NON ancora eseguito: solo dopo conferma
-  dell'utente, nessun push (il merge precedente di `feat/files-persistence` è stato eseguito
-  il 2026-10-04, fast-forward, HEAD `b6545ae`, e i worktree dei tre temi sono stati rimossi);
+Packaging, pezzo 1 (build di Asterisk) completato e mergiato in `develop`. Passi successivi:
+- merge di `feat/asterisk-build` in `develop` eseguito il 2026-10-04 (fast-forward, HEAD
+  `dc5295f`, nessun push); worktree e branch rimossi. Tarball firmato e `runtime-deps.txt`
+  dell'ultima build in `asterisk-build/dist/` (git-ignored); chiave di sviluppo fuori dal
+  repository;
+- confermato dall'utente il 2026-10-04: solo Debian 12 supportato; lo smoke test con la
+  configurazione completa di telephony è la prima voce del pezzo 2;
 - backlog residuo NON risolto, da affrontare in piani dedicati (scope scelto dall'utente il
   2026-10-04):
   - emerso dalla review finale del tema 2, non nello scope approvato, da proporre all'utente:
