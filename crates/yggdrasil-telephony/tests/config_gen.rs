@@ -368,6 +368,17 @@ async fn failed_generation_reports_the_error_and_leaves_no_temporary_files() {
         pjsip.contains("[transport-udp]"),
         "i file scritti prima dell'errore devono essere completi"
     );
+    let occupied =
+        std::fs::read_to_string(tmp.path().join("queues.conf").join("occupato")).unwrap();
+    assert_eq!(
+        occupied, "x",
+        "il percorso non sostituibile deve restare invariato"
+    );
+    let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf"));
+    assert!(
+        dialplan.is_ok(),
+        "extensions.conf, scritto prima dell'errore, deve esistere ed essere leggibile"
+    );
 }
 
 /// Più rigenerazioni simultanee (richieste CRUD concorrenti) non devono
@@ -401,5 +412,42 @@ async fn concurrent_generations_all_succeed_with_complete_files() {
     assert!(pjsip.contains("[acme-100]"));
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert!(dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100)"));
+    assert_eq!(temporary_leftovers(tmp.path()), Vec::<String>::new());
+}
+
+/// Un temporaneo residuo (crash precedente, o file creato da terzi) con
+/// permessi larghi non deve far nascere il file finale con quei permessi:
+/// `open` con `mode(0o600)` vale solo alla creazione, quindi su un file
+/// preesistente i permessi vanno riportati a `0600` prima di scrivere i
+/// segreti.
+#[tokio::test]
+async fn leftover_temporary_with_wide_permissions_does_not_widen_the_final_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    for name in [".pjsip.conf.tmp", ".queues.conf.tmp"] {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, "residuo di una generazione interrotta").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+
+    for name in ["pjsip.conf", "queues.conf"] {
+        let mode = std::fs::metadata(tmp.path().join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "{name} deve essere leggibile solo dal proprietario anche se il temporaneo esisteva già a 0644, mode={mode:o}"
+        );
+        let contents = std::fs::read_to_string(tmp.path().join(name)).unwrap();
+        assert!(
+            !contents.contains("residuo di una generazione interrotta"),
+            "{name} non deve contenere il vecchio contenuto del temporaneo"
+        );
+    }
     assert_eq!(temporary_leftovers(tmp.path()), Vec::<String>::new());
 }
