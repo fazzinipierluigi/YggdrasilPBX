@@ -22,21 +22,35 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
         .to_string();
 
     // Asterisk non crea da sé le directory di lavoro dichiarate qui sotto.
+    // Ospitano chiavi e database: solo il proprietario, anche se esistevano già.
     for dir in ["", "spool", "run", "log"] {
-        std::fs::create_dir_all(config.data_dir.join("asterisk-var").join(dir))?;
+        let path = config.data_dir.join("asterisk-var").join(dir);
+        std::fs::create_dir_all(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
     }
+
+    // I dati statici (documentazione XML, definizioni rest-api di ARI) sono
+    // nel tarball, accanto ai moduli.
+    let astdatadir = config
+        .data_dir
+        .join("versions")
+        .join("asterisk")
+        .join(&config.version)
+        .join("data")
+        .display()
+        .to_string();
 
     std::fs::write(
         config.config_dir.join("asterisk.conf"),
         format!(
             "; Generato da yggdrasil-asterisk-supervisor — configurazione minima Fase 0.\n\
-             [directories](!)\n\
+             [directories]\n\
              astetcdir => {astetcdir}\n\
              astmoddir => {astmoddir}\n\
              astvarlibdir => {astvarlibdir}\n\
              astdbdir => {astvarlibdir}\n\
              astkeydir => {astvarlibdir}\n\
-             astdatadir => {astvarlibdir}\n\
+             astdatadir => {astdatadir}\n\
              astagidir => {astvarlibdir}/agi-bin\n\
              astspooldir => {astvarlibdir}/spool\n\
              astrundir => {astvarlibdir}/run\n\

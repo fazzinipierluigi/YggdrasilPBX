@@ -36,6 +36,14 @@ mkdir -p "$pkg/lib" "$pkg/modules"
 cp /stage/opt/asterisk/sbin/asterisk "$pkg/asterisk"
 cp -a /stage/opt/asterisk/lib/libasterisk*.so* "$pkg/lib/"
 cp /stage/opt/asterisk/lib/asterisk/modules/*.so "$pkg/modules/"
+# Dati statici (astdatadir): documentazione XML e definizioni rest-api di ARI.
+cp -a /stage/opt/asterisk/var/lib/asterisk "$pkg/data"
+for required in data/documentation/core-en_US.xml data/rest-api/resources.json; do
+    if [ ! -f "$pkg/$required" ]; then
+        echo "dato statico richiesto assente: $required" >&2
+        exit 1
+    fi
+done
 
 for module in $REQUIRED_MODULES; do
     if [ ! -f "$pkg/modules/$module.so" ]; then

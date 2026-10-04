@@ -163,3 +163,79 @@ fn working_directories_are_created() {
         );
     }
 }
+
+#[test]
+fn working_directories_are_private_even_if_they_already_existed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    let var = tmp.path().join("asterisk-var");
+    for dir in [
+        var.clone(),
+        var.join("spool"),
+        var.join("run"),
+        var.join("log"),
+    ] {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    generate_minimal_config(&config).unwrap();
+
+    for dir in [
+        var.clone(),
+        var.join("spool"),
+        var.join("run"),
+        var.join("log"),
+    ] {
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode,
+            0o700,
+            "la directory di lavoro {} deve essere 0700, mode={mode:o}",
+            dir.display()
+        );
+    }
+}
+
+#[test]
+fn asterisk_conf_directories_section_is_not_a_template() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+
+    let content = std::fs::read_to_string(config_dir.join("asterisk.conf")).unwrap();
+    assert!(
+        content.lines().any(|line| line == "[directories]"),
+        "la sezione deve essere [directories], non un template: Asterisk ignora [directories](!):\n{content}"
+    );
+    assert!(!content.contains("(!)"));
+}
+
+#[test]
+fn data_directory_points_into_the_installed_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+
+    let content = std::fs::read_to_string(config_dir.join("asterisk.conf")).unwrap();
+    let expected = format!(
+        "astdatadir => {}",
+        tmp.path()
+            .join("versions")
+            .join("asterisk")
+            .join("22.0.1")
+            .join("data")
+            .display()
+    );
+    assert!(
+        content.lines().any(|line| line == expected),
+        "atteso `{expected}` in asterisk.conf (documentazione XML e rest-api di ARI \
+         vivono nel tarball, non nella directory di lavoro):\n{content}"
+    );
+}
