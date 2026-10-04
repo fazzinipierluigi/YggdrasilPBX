@@ -28,6 +28,9 @@ asterisk_public_key="$DEFAULT_ASTERISK_PUBLIC_KEY"
 mongodb_uri=""
 mongodb_uri_given=0
 tmp=""
+# File parziale in /etc/yggdrasil in corso di scrittura (può contenere segreti):
+# la trap lo rimuove se la scrittura o il rename falliscono.
+partial_file=""
 
 usage() {
     cat <<'EOF'
@@ -69,6 +72,9 @@ step() {
 }
 
 cleanup() {
+    if [ -n "$partial_file" ]; then
+        rm -f -- "$partial_file"
+    fi
     if [ -n "$tmp" ] && [ -d "$tmp" ]; then
         rm -rf "$tmp"
     fi
@@ -117,6 +123,13 @@ parse_args() {
     [ -n "$asterisk_public_key" ] || missing="$missing --asterisk-public-key"
     if [ -n "$missing" ]; then
         usage_error "parametri obbligatori mancanti:$missing"
+    fi
+
+    if ! [[ "$verify_tool_sha256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        usage_error "--verify-tool-sha256 deve essere di 64 cifre esadecimali"
+    fi
+    if [ "$mongodb_uri_given" -eq 1 ] && [ -z "$mongodb_uri" ]; then
+        usage_error "--mongodb-uri non può essere vuoto"
     fi
 
     # I tre valori finiscono nel TOML tra virgolette, l'URI nel file env tra
@@ -170,11 +183,12 @@ fetch() {
             DEBIAN_FRONTEND=noninteractive apt-get update
             apt_install curl ca-certificates
         fi
-        curl -fsSL -o "$dest" "$source" || die "download fallito: $source"
+        curl -fsSL --connect-timeout 30 --max-time 600 -o "$dest" "$source" ||
+            die "download fallito: $source"
         ;;
     *)
         [ -f "$source" ] || die "file non trovato: $source"
-        cp "$source" "$dest" || die "copia fallita: $source"
+        cp -- "$source" "$dest" || die "copia fallita: $source"
         ;;
     esac
 }
@@ -182,7 +196,8 @@ fetch() {
 verify_release() {
     step "scarico e verifico lo strumento di verifica"
     fetch "$verify_tool" "$tmp/yggdrasil-sign"
-    if ! printf '%s  %s\n' "$verify_tool_sha256" "$tmp/yggdrasil-sign" | sha256sum -c - >/dev/null 2>&1; then
+    # sha256sum -c vuole le cifre minuscole.
+    if ! printf '%s  %s\n' "${verify_tool_sha256,,}" "$tmp/yggdrasil-sign" | sha256sum -c - >/dev/null 2>&1; then
         die "SHA-256 dello strumento di verifica non corrispondente"
     fi
     chmod +x "$tmp/yggdrasil-sign"
@@ -191,7 +206,15 @@ verify_release() {
     fetch "$tarball" "$tmp/release.tar.gz"
     printf '%s' "$public_key" | base64 -d >"$tmp/release.pub" 2>/dev/null ||
         die "--public-key non è base64 valido"
-    if ! "$tmp/yggdrasil-sign" verify "$tmp/release.pub" "$tmp/release.tar.gz" >/dev/null; then
+    local verify_status=0
+    "$tmp/yggdrasil-sign" verify "$tmp/release.pub" "$tmp/release.tar.gz" >/dev/null || verify_status=$?
+    # 126/127: lo strumento non è stato eseguito affatto (per esempio
+    # directory temporanea su un filesystem montato noexec): non è una firma
+    # sbagliata, e il messaggio lo dice.
+    if [ "$verify_status" -eq 126 ] || [ "$verify_status" -eq 127 ]; then
+        die "impossibile eseguire lo strumento di verifica in $tmp (codice $verify_status): la directory temporanea è su un filesystem noexec? Riprovare con TMPDIR su un filesystem eseguibile"
+    fi
+    if [ "$verify_status" -ne 0 ]; then
         die "verifica della firma del tarball fallita"
     fi
 }
@@ -264,10 +287,15 @@ install_mongodb() {
         if ! command -v curl >/dev/null 2>&1; then
             apt_install curl ca-certificates
         fi
-        curl -fsSL "$MONGODB_KEY_URL" -o "$tmp/mongodb.asc" || die "download della chiave di MongoDB fallito"
+        local sources_list="/etc/apt/sources.list.d/mongodb-org-$MONGODB_SERIES.list"
+        curl -fsSL --connect-timeout 30 --max-time 600 "$MONGODB_KEY_URL" -o "$tmp/mongodb.asc" ||
+            die "download della chiave di MongoDB fallito"
         gpg --batch --yes --dearmor -o "$keyring" "$tmp/mongodb.asc" || die "gpg --dearmor fallito"
         printf 'deb [ signed-by=%s ] http://repo.mongodb.org/apt/debian bookworm/mongodb-org/%s main\n' \
-            "$keyring" "$MONGODB_SERIES" >"/etc/apt/sources.list.d/mongodb-org-$MONGODB_SERIES.list"
+            "$keyring" "$MONGODB_SERIES" >"$sources_list"
+        # Permessi espliciti: con una umask restrittiva di root (077) l'utente
+        # _apt non leggerebbe la chiave e `apt-get update` fallirebbe.
+        chmod 0644 "$keyring" "$sources_list"
         DEBIAN_FRONTEND=noninteractive apt-get update
         apt_install mongodb-org
     fi
@@ -304,6 +332,7 @@ finalize_file() {
     chown root:yggdrasil "$1"
     chmod 0640 "$1"
     mv "$1" "$2"
+    partial_file=""
 }
 
 write_env() {
@@ -321,6 +350,7 @@ write_env() {
     quoted_uri=${mongodb_uri//\\/\\\\}
     quoted_uri=${quoted_uri//\"/\\\"}
     partial=$(umask 027 && mktemp /etc/yggdrasil/.yggdrasil.env.XXXXXX) || die "mktemp fallito"
+    partial_file="$partial"
     cat >"$partial" <<EOF
 YGGDRASIL_SESSION_KEY="$session_key"
 MONGODB_URI="$quoted_uri"
@@ -337,6 +367,7 @@ write_config() {
     step "creazione di $config_file"
     local partial
     partial=$(umask 027 && mktemp /etc/yggdrasil/.config.toml.XXXXXX) || die "mktemp fallito"
+    partial_file="$partial"
     cat >"$partial" <<EOF
 [server]
 mode = "direct_http"
