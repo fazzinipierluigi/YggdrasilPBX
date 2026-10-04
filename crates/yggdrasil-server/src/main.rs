@@ -173,6 +173,18 @@ async fn main() {
     let shutdown_token = tokio_util::sync::CancellationToken::new();
     let asterisk_reload = std::sync::Arc::new(tokio::sync::Notify::new());
 
+    // Registrazione fail-closed: senza SIGINT/SIGTERM il servizio non potrebbe
+    // essere fermato in modo ordinato, quindi si rifiuta di partire.
+    let shutdown_signal = match yggdrasil_server::shutdown_signal() {
+        Ok(signal) => signal,
+        Err(error) => {
+            tracing::error!(
+                "impossibile registrare i segnali di shutdown (SIGINT/SIGTERM): {error}"
+            );
+            std::process::exit(1);
+        }
+    };
+
     if !platform_bootstrapped {
         let state = yggdrasil_server::AppState {
             mongo: std::sync::Arc::new(mongo),
@@ -191,12 +203,10 @@ async fn main() {
                 yggdrasil_server::setup::setup_mode_redirect,
             ));
 
-        let ctrl_c_token = shutdown_token.clone();
+        let signal_token = shutdown_token.clone();
         tokio::spawn(async move {
-            if let Err(error) = tokio::signal::ctrl_c().await {
-                tracing::warn!("ascolto di ctrl_c fallito: {error}");
-            }
-            ctrl_c_token.cancel();
+            shutdown_signal.await;
+            signal_token.cancel();
         });
         let shutdown = async move { shutdown_token.cancelled().await };
         if let Err(error) = yggdrasil_server::run(config, setup_router, shutdown).await {
@@ -243,18 +253,12 @@ async fn main() {
         std::process::exit(1);
     }
 
-    let shutdown = async {
-        if let Err(error) = tokio::signal::ctrl_c().await {
-            tracing::warn!("ascolto di ctrl_c fallito: {error}");
-        }
-    };
-
     if let Err(error) = run_with_asterisk(
         config,
         placeholder_app(state),
         asterisk_config,
         None,
-        shutdown,
+        shutdown_signal,
         asterisk_reload,
     )
     .await

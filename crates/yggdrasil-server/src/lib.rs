@@ -44,6 +44,7 @@ pub mod queues;
 mod redirect;
 mod serve;
 pub mod setup;
+mod shutdown;
 mod tenant;
 mod tls;
 pub mod trunks;
@@ -54,6 +55,7 @@ pub use lifecycle::run_with_asterisk;
 pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};
 pub use redirect::redirect_router;
 pub use serve::run;
+pub use shutdown::shutdown_signal;
 pub use tenant::{
     AppState, TenantContext, TenantResolutionError, mount_with_tenant_prefix, resolve_tenant,
 };
