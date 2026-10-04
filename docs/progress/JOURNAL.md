@@ -1132,3 +1132,40 @@ Emersi e non risolti (fuori dallo scope approvato, da proporre all'utente):
   `.download-*.tmp`, lease su `provision_tenant`.
 - Rinviato: drain delle chiamate attive allo shutdown (ADR-0004).
 - Poi, come pezzo separato: packaging/deploy.
+
+## 2026-10-04 — Backlog residuo, tema 3: file e persistenza
+
+Pezzo eseguito sul branch `feat/files-persistence`, spec in
+`docs/superpowers/specs/2026-10-04-files-persistence-design.md`, piano in
+`docs/superpowers/plans/2026-10-04-files-persistence.md`. Un commit per voce.
+
+Voci chiuse:
+- G: `provision_tenant` serializzata con un lock di processo (`tokio::sync::Mutex` statico).
+- J: guardia RAII in `install_from_url` che rimuove download ed estrazione temporanei quando
+  l'installazione non si completa, anche per cancellazione del future.
+- J, round di fix: il test del download interrotto passava anche senza la guardia, perché
+  l'errore arrivava prima della creazione del file. Corretto ritardando l'errore del server di
+  test; rosso verificato per mutazione.
+- H: `generate_config` scrive ogni file su un temporaneo `.{nome}.tmp`, lo sincronizza e lo
+  rinomina; lock di processo sull'intera funzione. Senza il lock il test di concorrenza
+  fallisce in 5 run su 5.
+
+Decisioni dell'utente:
+- G: lock di processo, non lease nel database.
+- H: `extensions.conf` mantiene i permessi di default; solo `pjsip.conf` e `queues.conf` sono
+  `0600`. Nessun rollback multi-file.
+
+Rischi dichiarati:
+- G: due istanze `yggdrasil` sullo stesso MongoDB non sono coperte dal lock.
+- H: se la scrittura di un file fallisce, quelli già sostituiti restano nuovi.
+
+Verifiche finali: suite completa 321 passati, 0 falliti; `clippy -D warnings` e
+`cargo fmt --all --check` puliti.
+
+### Backlog residuo ancora aperto
+
+- Emersi dalla review finale del tema 2: messaggio "Setup completato…" su stop, scadenza del
+  graceful shutdown HTTP plain, stop differito dalle query Mongo all'avvio, disconnessione
+  cross-tenant sul 401 (accettata dall'utente, a backlog).
+- Rinviato: drain delle chiamate attive allo shutdown (ADR-0004).
+- Prossimo pezzo, con spec e piano propri: packaging/deploy (systemd, Asterisk reale).

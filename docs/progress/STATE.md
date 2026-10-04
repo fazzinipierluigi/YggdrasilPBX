@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-04 (backlog residuo, tema 2 di 3: correttezza runtime)
+Aggiornato: 2026-10-04 (backlog residuo, tema 3 di 3: file e persistenza)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -291,14 +291,24 @@ CI scaffold, git con branch master/develop).
   Testato: suite completa 313 test passati, 0 falliti (prima 298); clippy e `cargo fmt`
   puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei `src/` di produzione.
 
+- **File e persistenza** (backlog residuo, tema 3 di 3; branch `feat/files-persistence`): tre
+  fix. `provision_tenant` è serializzata da un lock di processo: due provisioning concorrenti
+  dello stesso tenant si comportano come due chiamate in sequenza (chiusi il TOCTOU
+  sull'inserimento e le migrazioni applicate in parallelo). `install_from_url` rimuove i
+  temporanei `.download-*.tmp` e `.extract-*.tmp` quando l'installazione non si completa:
+  errore, timeout, limite superato, archivio non estraibile e cancellazione del future (lo
+  shutdown che interrompe il download). `generate_config` sostituisce `pjsip.conf`,
+  `extensions.conf` e `queues.conf` in modo atomico (temporaneo, `sync_all`, rename) ed è
+  serializzata nel processo, lettura da MongoDB compresa. Rischi dichiarati: nessun rollback
+  tra i tre file di configurazione; il lock di `provision_tenant` non copre due istanze
+  `yggdrasil` sullo stesso MongoDB.
+  Testato: suite completa 321 test passati, 0 falliti (prima 313); clippy e `cargo fmt`
+  puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei `src/` di produzione.
 ## PROSSIMA AZIONE CONCRETA
-Backlog residuo, tema 2 di 3 (correttezza runtime) completato sul branch `feat/runtime-correctness`. Passi successivi:
-- merge locale di `feat/runtime-correctness` in `develop` eseguito il 2026-10-04
-  (fast-forward, HEAD `57a2e59`, confermato dall'utente);
+Backlog residuo completato: tema 3 di 3 (file e persistenza) chiuso sul branch `feat/files-persistence`. Passi successivi:
+- merge locale di `feat/files-persistence` in `develop`, fast-forward, solo dopo conferma utente (non ancora eseguito);
 - backlog residuo NON risolto, da affrontare in piani dedicati (scope scelto dall'utente il
   2026-10-04):
-  - tema 3, file e persistenza: `generate_config` atomico e serializzato (senza rollback
-    multi-file), pulizia dei file `.download-*.tmp`, lease su `provision_tenant`;
   - emerso dalla review finale del tema 2, non nello scope approvato, da proporre all'utente:
     in setup mode ogni stop logga "Setup completato…" anche su SIGTERM/SIGINT (`main.rs`);
     il graceful shutdown HTTP in modalità plain non ha scadenza, a differenza di quello TLS
