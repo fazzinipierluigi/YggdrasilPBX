@@ -192,6 +192,11 @@ async fn reload_signal_restarts_immediately_without_backoff() {
     let mut config = test_config(tmp.path().to_path_buf(), port);
     config.restart_backoff.initial_delay = Duration::from_secs(30); // deliberatamente alto:
     // se il reload rispettasse (per errore) il backoff, il test fallirebbe per timeout
+    // L'health check non è l'oggetto di questo test: un intervallo lungo evita
+    // che un avvio lento del fake sotto carico venga scambiato per un crash e
+    // finisca nel backoff di 30 s. Il reload resta immediato: è un ramo
+    // separato del `select!` del supervisor.
+    config.health_check_interval = Duration::from_secs(10);
     yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
     let config_dir = config.config_dir.clone();
 

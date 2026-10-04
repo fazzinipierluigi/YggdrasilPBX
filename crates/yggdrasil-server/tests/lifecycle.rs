@@ -141,20 +141,17 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
     let ping_url = format!("http://127.0.0.1:{http_port}/ping");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let http_response = loop {
-        match client.get(&ping_url).send().await {
-            Ok(response) => break response,
-            Err(error) => assert!(
-                tokio::time::Instant::now() < deadline,
-                "HTTP /ping non raggiungibile prima dello shutdown: {error}"
-            ),
-        }
+        let outcome = match client.get(&ping_url).send().await {
+            Ok(response) if response.status() == reqwest::StatusCode::OK => break response,
+            Ok(response) => format!("status {}", response.status()),
+            Err(error) => format!("errore di connessione: {error}"),
+        };
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "HTTP /ping non risponde 200 prima dello shutdown (ultimo esito: {outcome})"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    assert_eq!(
-        http_response.status(),
-        reqwest::StatusCode::OK,
-        "HTTP /ping non risponde 200 prima dello shutdown"
-    );
     assert_eq!(
         http_response.text().await.unwrap(),
         "pong",
