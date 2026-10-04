@@ -307,7 +307,9 @@ CI scaffold, git con branch master/develop).
 
 ## PROSSIMA AZIONE CONCRETA
 Backlog residuo completato: tema 3 di 3 (file e persistenza) chiuso sul branch `feat/files-persistence`. Passi successivi:
-- merge locale di `feat/files-persistence` in `develop`, fast-forward, solo dopo conferma utente (non ancora eseguito);
+- merge locale di `feat/files-persistence` in `develop` eseguito il 2026-10-04
+  (fast-forward, HEAD `b6545ae`, confermato dall'utente); worktree e branch dei tre temi
+  rimossi dopo il merge;
 - backlog residuo NON risolto, da affrontare in piani dedicati (scope scelto dall'utente il
   2026-10-04):
   - emerso dalla review finale del tema 2, non nello scope approvato, da proporre all'utente:
