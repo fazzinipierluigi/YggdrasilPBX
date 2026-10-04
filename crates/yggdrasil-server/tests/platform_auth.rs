@@ -6,11 +6,14 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
+use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use tower::ServiceExt;
 use yggdrasil_auth::platform_admin::create_platform_admin;
+use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, create_session};
 use yggdrasil_server::AppState;
 use yggdrasil_server::platform_auth::{
-    PlatformAdminId, authenticate_platform_admin, platform_login, platform_logout,
+    PLATFORM_SESSION_COOKIE_NAME, PlatformAdminId, authenticate_platform_admin, platform_login,
+    platform_logout,
 };
 
 async fn echo_admin_id(
@@ -34,6 +37,32 @@ fn test_router(state: AppState) -> Router {
         .route("/platform/login", post(platform_login))
         .route("/platform/logout", post(platform_logout))
         .with_state(state)
+}
+
+// Stesso motivo di `signed_cookie_header` in `tests/auth.rs`: il valore
+// firmato da mettere sul filo si ottiene serializzando la jar in una risposta.
+fn signed_cookie_header(key: &axum_extra::extract::cookie::Key, name: &str, value: &str) -> String {
+    let jar =
+        SignedCookieJar::new(key.clone()).add(Cookie::new(name.to_string(), value.to_string()));
+    let response = jar.into_response();
+    let set_cookie = response
+        .headers()
+        .get(axum::http::header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    set_cookie.split(';').next().unwrap().to_string()
+}
+
+/// `Set-Cookie` che rimuove il cookie `name` dalla risposta, se presente.
+fn removal_set_cookie(response: &axum::response::Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get_all(axum::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with(&format!("{name}=;")) && value.contains("Max-Age=0"))
+        .map(str::to_string)
 }
 
 #[tokio::test]
@@ -104,6 +133,13 @@ async fn request_without_platform_cookie_is_rejected() {
     let response = router.oneshot(request).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        response
+            .headers()
+            .get(axum::http::header::SET_COOKIE)
+            .is_none(),
+        "senza cookie nella richiesta la risposta non deve impostarne"
+    );
 }
 
 #[tokio::test]
@@ -187,4 +223,68 @@ async fn platform_login_unknown_username_returns_same_401_as_wrong_password() {
     assert_eq!(unknown_status, StatusCode::UNAUTHORIZED);
     assert_eq!(unknown_status, wrong_status);
     assert_eq!(unknown_body, wrong_body);
+}
+
+#[tokio::test]
+async fn expired_platform_session_is_rejected_and_cookie_removed() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    let session = create_session(
+        &state.mongo.control(),
+        PLATFORM_SESSIONS_COLLECTION,
+        "admin-1",
+        std::time::Duration::from_secs(0),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let cookie_header =
+        signed_cookie_header(&state.key, PLATFORM_SESSION_COOKIE_NAME, &session.token);
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/platform/whoami")
+        .header(axum::http::header::COOKIE, cookie_header)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let removal = removal_set_cookie(&response, PLATFORM_SESSION_COOKIE_NAME)
+        .expect("il cookie di una sessione scaduta deve essere rimosso dalla risposta 401");
+    assert!(removal.contains("Path=/"));
+}
+
+#[tokio::test]
+async fn tampered_platform_cookie_is_rejected_and_removed() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/platform/whoami")
+        .header(
+            axum::http::header::COOKIE,
+            format!("{PLATFORM_SESSION_COOKIE_NAME}=not-a-valid-signed-value"),
+        )
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let removal = removal_set_cookie(&response, PLATFORM_SESSION_COOKIE_NAME)
+        .expect("un cookie manomesso deve essere rimosso dalla risposta 401");
+    assert!(removal.contains("Path=/"));
 }

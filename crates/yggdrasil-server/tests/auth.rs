@@ -62,6 +62,17 @@ fn signed_cookie_header(key: &axum_extra::extract::cookie::Key, name: &str, valu
     set_cookie.split(';').next().unwrap().to_string()
 }
 
+/// `Set-Cookie` che rimuove il cookie `name` dalla risposta, se presente.
+fn removal_set_cookie(response: &axum::response::Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get_all(axum::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with(&format!("{name}=;")) && value.contains("Max-Age=0"))
+        .map(str::to_string)
+}
+
 async fn insert_active_tenant(state: &AppState, slug: &str) {
     state
         .mongo
@@ -97,6 +108,13 @@ async fn request_without_cookie_is_rejected() {
     let response = router.oneshot(request).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        response
+            .headers()
+            .get(axum::http::header::SET_COOKIE)
+            .is_none(),
+        "senza cookie nella richiesta la risposta non deve impostarne"
+    );
 }
 
 #[tokio::test]
@@ -162,6 +180,9 @@ async fn request_with_tampered_cookie_is_rejected() {
     let response = router.oneshot(request).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let removal = removal_set_cookie(&response, SESSION_COOKIE_NAME)
+        .expect("un cookie manomesso deve essere rimosso dalla risposta 401");
+    assert!(removal.contains("Path=/"));
 }
 
 #[tokio::test]
@@ -196,6 +217,9 @@ async fn request_with_expired_session_is_rejected() {
     let response = router.oneshot(request).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let removal = removal_set_cookie(&response, SESSION_COOKIE_NAME)
+        .expect("il cookie di una sessione scaduta deve essere rimosso dalla risposta 401");
+    assert!(removal.contains("Path=/"));
 }
 
 #[tokio::test]

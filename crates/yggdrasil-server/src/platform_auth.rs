@@ -4,7 +4,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
+use axum_extra::extract::cookie::{Cookie, CookieJar, SignedCookieJar};
 use serde::Deserialize;
 use std::time::Duration;
 use yggdrasil_auth::platform_admin::find_platform_admin_by_username;
@@ -19,14 +19,26 @@ const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Debug, Clone)]
 pub struct PlatformAdminId(pub String);
 
+/// 401 che rimuove il cookie di sessione platform se la richiesta lo portava
+/// (sessione scaduta, sconosciuta o cookie con firma non valida).
+/// `CookieJar::remove` non emette nulla per un cookie assente.
+fn unauthorized_clearing_cookie(raw_jar: CookieJar) -> Response {
+    (
+        raw_jar.remove(Cookie::build(PLATFORM_SESSION_COOKIE_NAME).path("/")),
+        StatusCode::UNAUTHORIZED,
+    )
+        .into_response()
+}
+
 pub async fn authenticate_platform_admin(
     State(state): State<AppState>,
     jar: SignedCookieJar,
+    raw_jar: CookieJar,
     mut request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
     let Some(cookie) = jar.get(PLATFORM_SESSION_COOKIE_NAME) else {
-        return Err(StatusCode::UNAUTHORIZED);
+        return Ok(unauthorized_clearing_cookie(raw_jar));
     };
     let session = validate_session(
         &state.mongo.control(),
@@ -39,7 +51,7 @@ pub async fn authenticate_platform_admin(
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     let Some(session) = session else {
-        return Err(StatusCode::UNAUTHORIZED);
+        return Ok(unauthorized_clearing_cookie(raw_jar));
     };
     request
         .extensions_mut()
