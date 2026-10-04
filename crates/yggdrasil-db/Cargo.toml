@@ -10,6 +10,7 @@ futures = { workspace = true }
 mongodb = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 testcontainers-modules = { version = "0.15.0", features = ["mongo"] }

@@ -1,8 +1,11 @@
 mod common;
 
-use mongodb::bson::doc;
+use futures::future::BoxFuture;
+use mongodb::{Database, bson::doc};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use yggdrasil_db::{
-    DbError, MigrationSet, TenantDocument, TenantSlug, TenantStatus, get_tenant, provision_tenant,
+    DbError, MigrationSet, MigrationStep, TenantDocument, TenantSlug, TenantStatus, get_tenant,
+    provision_tenant,
 };
 
 const EMPTY_SET: MigrationSet = MigrationSet {
@@ -104,4 +107,57 @@ async fn suspended_tenant_is_not_reactivated() {
 
     let doc = get_tenant(&mongo.ctx, &slug).await.unwrap().unwrap();
     assert_eq!(doc.status, TenantStatus::Suspended);
+}
+
+static CONCURRENT_UP_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+fn counting_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        CONCURRENT_UP_CALLS.fetch_add(1, Ordering::SeqCst);
+        // Una scrittura reale: cede il controllo al runtime, così senza
+        // serializzazione l'altra chiamata entra qui prima che questa
+        // registri la versione come applicata.
+        db.collection::<mongodb::bson::Document>("concurrent_probe")
+            .insert_one(doc! { "probe": true })
+            .await?;
+        Ok(())
+    })
+}
+
+fn counting_down(_db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async { Ok(()) })
+}
+
+const COUNTING_SET: MigrationSet = MigrationSet {
+    owner: "test-concurrent",
+    steps: &[MigrationStep {
+        version: 1,
+        description: "conta le esecuzioni",
+        up: counting_up,
+        down: counting_down,
+    }],
+};
+
+/// Due provisioning concorrenti dello stesso tenant nuovo devono comportarsi
+/// come due chiamate in sequenza: la prima crea e migra, la seconda trova il
+/// tenant `Active` e non fa nulla.
+#[tokio::test]
+async fn concurrent_provisioning_of_same_tenant_runs_migrations_once() {
+    let mongo = common::start().await;
+    let slug = TenantSlug::parse("delta").unwrap();
+
+    let (first, second) = tokio::join!(
+        provision_tenant(&mongo.ctx, slug.clone(), "Delta", &EMPTY_SET, &COUNTING_SET),
+        provision_tenant(&mongo.ctx, slug.clone(), "Delta", &EMPTY_SET, &COUNTING_SET),
+    );
+
+    assert!(first.is_ok(), "prima chiamata: {first:?}");
+    assert!(second.is_ok(), "seconda chiamata: {second:?}");
+    let doc = get_tenant(&mongo.ctx, &slug).await.unwrap().unwrap();
+    assert_eq!(doc.status, TenantStatus::Active);
+    assert_eq!(
+        CONCURRENT_UP_CALLS.load(Ordering::SeqCst),
+        1,
+        "la migrazione del tenant deve essere eseguita una sola volta"
+    );
 }

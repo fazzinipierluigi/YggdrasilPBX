@@ -51,6 +51,11 @@ pub async fn default_tenant(ctx: &MongoContext) -> Result<Option<TenantDocument>
         .await?)
 }
 
+/// Serializza `provision_tenant` nel processo. Il provisioning è raro (wizard
+/// di primo avvio) e fa più passi non atomici su MongoDB: un lock unico è più
+/// semplice e più sicuro di un lock per slug.
+static PROVISION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Effettua il provisioning (idempotente) di un tenant nel database di controllo,
 /// applicando le migrazioni di controllo e di tenant fornite.
 ///
@@ -68,12 +73,13 @@ pub async fn default_tenant(ctx: &MongoContext) -> Result<Option<TenantDocument>
 ///
 /// # Concorrenza
 ///
-/// Questa funzione NON è sicura da chiamare concorrentemente per lo stesso `slug` non ancora
-/// esistente: c'è una finestra TOCTOU nota tra il controllo di esistenza (`find_one`) e
-/// l'inserimento del documento iniziale (`insert_one`), durante la quale due chiamate
-/// concorrenti potrebbero entrambe osservare "assente" e tentare l'inserimento. Questo è
-/// accettabile per l'uso attuale, a operatore singolo, tramite `yggdrasil setup`; non è
-/// sicuro per chiamanti concorrenti.
+/// Le chiamate concorrenti nello stesso processo sono eseguite in sequenza
+/// (lock di processo): due provisioning dello stesso `slug` si comportano come
+/// due chiamate successive, la seconda trova il tenant `Active` e non fa nulla.
+///
+/// Il lock NON copre più processi: due istanze di `yggdrasil` collegate allo
+/// stesso MongoDB possono ancora intrecciare il provisioning dello stesso
+/// tenant. È uno scenario non previsto; servirebbe un lease nel database.
 pub async fn provision_tenant(
     ctx: &MongoContext,
     slug: TenantSlug,
@@ -81,6 +87,7 @@ pub async fn provision_tenant(
     control_migrations: &MigrationSet,
     tenant_migrations: &MigrationSet,
 ) -> Result<(), DbError> {
+    let _guard = PROVISION_LOCK.lock().await;
     let coll = ctx.control().collection::<TenantDocument>("tenants");
     let existing = coll.find_one(doc! { "_id": slug.as_str() }).await?;
 
