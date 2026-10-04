@@ -45,6 +45,25 @@ pub fn current_version(root: &Path, component: &str) -> Result<Option<PathBuf>, 
     }
 }
 
+/// Rimuove i temporanei di un'installazione quando esce dallo scope: file di
+/// download e directory di estrazione. Copre errore, timeout, limite di
+/// dimensione superato e anche la cancellazione del future a metà download
+/// (per esempio lo shutdown del servizio). A installazione riuscita i due
+/// percorsi non esistono più (il download è stato rimosso, la directory di
+/// estrazione rinominata in quella finale), quindi la rimozione non fa nulla.
+/// Gli errori di pulizia sono ignorati: non devono mascherare quello originale.
+struct TemporaryCleanup {
+    download: PathBuf,
+    extract: PathBuf,
+}
+
+impl Drop for TemporaryCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.download);
+        let _ = std::fs::remove_dir_all(&self.extract);
+    }
+}
+
 pub async fn install_from_url(
     client: &reqwest::Client,
     download_url: &str,
@@ -66,6 +85,11 @@ pub async fn install_from_url(
     std::fs::create_dir_all(&comp_dir)?;
 
     let tmp_download = comp_dir.join(format!(".download-{}.tar.gz.tmp", target.version));
+    let tmp_extract = comp_dir.join(format!(".extract-{}.tmp", target.version));
+    let _cleanup = TemporaryCleanup {
+        download: tmp_download.clone(),
+        extract: tmp_extract.clone(),
+    };
     download_to_file(
         client,
         download_url,
@@ -84,7 +108,6 @@ pub async fn install_from_url(
         }
     }
 
-    let tmp_extract = comp_dir.join(format!(".extract-{}.tmp", target.version));
     if tmp_extract.exists() {
         std::fs::remove_dir_all(&tmp_extract)?;
     }

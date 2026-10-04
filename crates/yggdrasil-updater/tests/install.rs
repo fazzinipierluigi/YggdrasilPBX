@@ -175,3 +175,138 @@ fn current_version_resolves_a_relative_symlink_target() {
 
     assert_eq!(result, Some(component_dir.join("22.0.1")));
 }
+
+/// Nomi delle voci temporanee (`*.tmp`) rimaste nella directory del
+/// componente `asterisk`.
+fn temporary_leftovers(root: &std::path::Path) -> Vec<String> {
+    let component_dir = root.join("versions").join("asterisk");
+    let Ok(entries) = std::fs::read_dir(component_dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect()
+}
+
+fn asterisk_target(root: &std::path::Path) -> VersionedInstall {
+    VersionedInstall {
+        component: "asterisk".to_string(),
+        version: "22.0.1".to_string(),
+        root: root.to_path_buf(),
+    }
+}
+
+/// Server che manda un primo pezzo di body e poi `tail`: un errore (la
+/// connessione si interrompe a metà) oppure uno stallo senza fine.
+async fn start_partial_body_server(stall_forever: bool) -> String {
+    use axum::body::Body;
+    use futures::StreamExt;
+
+    let app = Router::new().route(
+        "/artifact.tar.gz",
+        get(move || async move {
+            let first = futures::stream::once(async {
+                Ok::<Vec<u8>, std::io::Error>(b"inizio del download".to_vec())
+            });
+            let tail = futures::stream::once(async move {
+                if stall_forever {
+                    std::future::pending::<()>().await;
+                }
+                Err::<Vec<u8>, std::io::Error>(std::io::Error::other("connessione interrotta"))
+            });
+            Body::from_stream(first.chain(tail))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}/artifact.tar.gz")
+}
+
+#[tokio::test]
+async fn interrupted_download_leaves_no_temporary_file() {
+    let url = start_partial_body_server(false).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let client = reqwest::Client::new();
+
+    let result = install_from_url(
+        &client,
+        &url,
+        &[test_signing_key().verifying_key()],
+        asterisk_target(tmp.path()),
+    )
+    .await;
+
+    assert!(result.is_err(), "il download interrotto deve fallire");
+    assert_eq!(temporary_leftovers(tmp.path()), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn unextractable_archive_leaves_no_temporary_file_or_directory() {
+    // Un gzip valido e firmato che non contiene un tar: la firma passa,
+    // l'estrazione fallisce.
+    let signing_key = test_signing_key();
+    let mut not_a_tar_gz = Vec::new();
+    {
+        use std::io::Write;
+        let mut encoder =
+            flate2::write::GzEncoder::new(&mut not_a_tar_gz, flate2::Compression::default());
+        encoder.write_all(&[0xFFu8; 4096]).unwrap();
+        encoder.finish().unwrap();
+    }
+    let mut signed = Vec::new();
+    zipsign_api::sign::copy_and_sign_tar(
+        &mut Cursor::new(not_a_tar_gz),
+        &mut Cursor::new(&mut signed),
+        std::slice::from_ref(&signing_key),
+        None,
+    )
+    .unwrap();
+    let url = start_artifact_server(signed).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let client = reqwest::Client::new();
+
+    let result = install_from_url(
+        &client,
+        &url,
+        &[signing_key.verifying_key()],
+        asterisk_target(tmp.path()),
+    )
+    .await;
+
+    assert!(
+        matches!(result, Err(yggdrasil_updater::UpdaterError::Io(_))),
+        "l'estrazione di un archivio non valido deve fallire con un errore di I/O"
+    );
+    assert_eq!(temporary_leftovers(tmp.path()), Vec::<String>::new());
+}
+
+/// Lo shutdown del servizio può cancellare l'installazione a metà download
+/// (il future viene abbandonato): anche in quel caso non deve restare nulla.
+#[tokio::test]
+async fn cancelled_download_leaves_no_temporary_file() {
+    let url = start_partial_body_server(true).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let client = reqwest::Client::new();
+
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_millis(800),
+        install_from_url(
+            &client,
+            &url,
+            &[test_signing_key().verifying_key()],
+            asterisk_target(tmp.path()),
+        ),
+    )
+    .await;
+
+    assert!(
+        outcome.is_err(),
+        "il download in stallo deve essere ancora in corso quando viene cancellato"
+    );
+    assert_eq!(temporary_leftovers(tmp.path()), Vec::<String>::new());
+}
