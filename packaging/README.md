@@ -72,8 +72,10 @@ non compare in `ps`), da una shell di root:
 
 ```bash
 export MONGODB_URI='mongodb://db.esempio.org:27017/'
-./install.sh --tarball ... (gli stessi parametri di sopra)
+./install.sh --tarball /percorso/yggdrasil-0.1.0-linux-x86_64.tar.gz
 ```
+
+Seguono gli stessi parametri dell'esempio precedente.
 
 Parametri (`--help` li elenca): `--tarball`, `--verify-tool` (percorso locale o URL),
 `--verify-tool-sha256` (64 cifre esadecimali), `--public-key`, `--asterisk-url`,
@@ -90,8 +92,9 @@ Passi, nell'ordine:
 
 1. controllo di piattaforma (root, Debian 12, x86_64) e delle directory di installazione
    (vedi "Symlink rifiutati"): nessuna modifica;
-2. `curl` e `ca-certificates`: se mancano, vengono installati con apt. È l'unica modifica al
-   sistema fatta prima della verifica della firma, annunciata con una riga `==>`. Senza `curl`
+2. `curl` e `ca-certificates`: se mancano, vengono installati con apt (che aggiorna anche i
+   propri indici con `apt-get update`). È l'unica modifica al sistema fatta prima della
+   verifica della firma, annunciata con una riga `==>`. Senza `curl`
    nulla è scaricabile; `ca-certificates` serve ai download HTTPS e anche a runtime, perché
    `yggdrasil` scarica Asterisk in HTTPS con le radici di sistema. Sono pacchetti Debian,
    firmati da apt;
@@ -165,7 +168,8 @@ sudo systemctl restart yggdrasil
 Il riavvio non è automatico: possono esserci chiamate in corso, e il riavvio le interrompe.
 Finché non si riavvia, gira il binario vecchio. In questo caso i parametri `--asterisk-*`
 sono ignorati (lo script lo dice): `config.toml` esiste già e dopo il setup vale
-`platform_config`. Il passaggio da una versione a un'altra non è stato provato: il test
+`platform_config`. Se il wizard non è ancora stato completato, la sezione `[asterisk]` di
+`/etc/yggdrasil/config.toml` va corretta a mano. Il passaggio da una versione a un'altra non è stato provato: il test
 riesegue lo script con la stessa versione (vedi "Limiti noti").
 
 Nuova release di Asterisk dopo il setup: oggi si ottiene solo modificando a mano

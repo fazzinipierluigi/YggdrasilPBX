@@ -361,7 +361,7 @@ install_packages() {
 
 install_mongodb() {
     if [ "$mongodb_uri_given" -eq 1 ]; then
-        step "MongoDB: uso l'URI indicato, nessuna installazione locale"
+        step "MongoDB: uso l'URI indicato ($mongodb_uri_source), nessuna installazione locale"
         return 0
     fi
     mongodb_uri="mongodb://localhost:27017/"
@@ -410,6 +410,15 @@ install_files() {
     fi
     install -d -o root -g root -m 0755 /var/lib/yggdrasil
     check_install_paths "/var/lib/yggdrasil/versions/$version"
+    # Una directory delle versioni non di root (residuo di un layout
+    # precedente) può essere stata manipolata dall'utente di servizio: root non
+    # ci scrive dentro.
+    local owned
+    for owned in /var/lib/yggdrasil/versions "/var/lib/yggdrasil/versions/$version"; do
+        if [ -e "$owned" ] && [ "$(stat -c %u "$owned")" != "0" ]; then
+            refuse_path "$owned non appartiene a root"
+        fi
+    done
     install -d -o root -g root -m 0755 /var/lib/yggdrasil/versions
     install -d -o root -g root -m 0755 "/var/lib/yggdrasil/versions/$version"
     install -o root -g root -m 0755 "$tmp/extract/yggdrasil" "/var/lib/yggdrasil/versions/$version/yggdrasil"
@@ -502,7 +511,9 @@ EOF
 
 Avviso: i parametri --asterisk-* sono stati ignorati perché
 /etc/yggdrasil/config.toml esiste già; dopo il setup vale platform_config
-(MongoDB), non la sezione [asterisk] del file.
+(MongoDB), non la sezione [asterisk] del file. Se il setup iniziale non è
+ancora stato completato, correggere a mano la sezione [asterisk] di
+/etc/yggdrasil/config.toml.
 EOF
         fi
         return 0
