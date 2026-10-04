@@ -293,7 +293,8 @@ CI scaffold, git con branch master/develop).
 
 ## PROSSIMA AZIONE CONCRETA
 Backlog residuo, tema 2 di 3 (correttezza runtime) completato sul branch `feat/runtime-correctness`. Passi successivi:
-- merge locale di `feat/runtime-correctness` in `develop`, fast-forward, solo dopo conferma utente (non ancora eseguito);
+- merge locale di `feat/runtime-correctness` in `develop` eseguito il 2026-10-04
+  (fast-forward, HEAD `57a2e59`, confermato dall'utente);
 - backlog residuo NON risolto, da affrontare in piani dedicati (scope scelto dall'utente il
   2026-10-04):
   - tema 3, file e persistenza: `generate_config` atomico e serializzato (senza rollback
@@ -304,7 +305,8 @@ Backlog residuo, tema 2 di 3 (correttezza runtime) completato sul branch `feat/r
     (`serve.rs`); tra la registrazione dei segnali e l'avvio dei servizi lo stop attende le
     query Mongo di `load_asterisk_config` e `generate_config`; il 401 su un tenant diverso da
     quello della sessione rimuove il cookie `ygg_session`, unico per tutti i tenant, e
-    disconnette l'utente dal tenant corretto;
+    disconnette l'utente dal tenant corretto (accettato dall'utente il 2026-10-04: resta a
+    backlog, da rivalutare con una UI multi-tenant reale);
   - rinviato: drain delle chiamate attive allo shutdown (ADR-0004);
   - scartato: boilerplate nei test di `extensions.rs`/`trunks.rs` (estetico).
 Resta inoltre, come pezzo separato già concordato in precedenza, packaging/deploy (systemd,

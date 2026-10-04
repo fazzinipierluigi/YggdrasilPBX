@@ -1096,8 +1096,9 @@ Rischio residuo:
   vivono nel database del singolo tenant. Un utente loggato su un tenant che apre un URL di un
   altro tenant (o un URL senza prefisso che risolve al tenant di default) riceve un 401 che
   rimuove il cookie e lo disconnette dal tenant corretto. È una conseguenza della spec
-  ("token sconosciuto"), non sfruttabile da un altro sito grazie a `SameSite=Strict`. Da
-  decidere con l'utente.
+  ("token sconosciuto"), non sfruttabile da un altro sito grazie a `SameSite=Strict`.
+  Decisione dell'utente (2026-10-04): accettato, resta a backlog, da rivalutare con una UI
+  multi-tenant reale.
 
 Verifiche finali: suite completa 313 passati, 0 falliti; `clippy -D warnings` e
 `cargo fmt --all --check` puliti.
