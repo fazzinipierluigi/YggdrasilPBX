@@ -19,7 +19,9 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/var/lib/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil
+# Il servizio scrive solo qui. /var/lib/yggdrasil (versions, current) è di
+# root e resta in sola lettura: il servizio non può sostituire il proprio binario.
+ReadWritePaths=/var/lib/yggdrasil/asterisk /etc/yggdrasil/asterisk /var/log/yggdrasil
 
 [Install]
 WantedBy=multi-user.target

@@ -27,6 +27,12 @@ asterisk_version="$DEFAULT_ASTERISK_VERSION"
 asterisk_public_key="$DEFAULT_ASTERISK_PUBLIC_KEY"
 mongodb_uri=""
 mongodb_uri_given=0
+# Da dove arriva l'URI di MongoDB: "argomento" o "ambiente" (per i messaggi).
+mongodb_uri_source=""
+# 1 se è stato passato almeno un parametro --asterisk-*.
+asterisk_args_given=0
+# 1 se /etc/yggdrasil/config.toml esisteva già all'inizio: è un aggiornamento.
+config_existed=0
 tmp=""
 # File parziale in /etc/yggdrasil in corso di scrittura (può contenere segreti):
 # la trap lo rimuove se la scrittura o il rename falliscono.
@@ -48,10 +54,19 @@ Opzioni:
   --asterisk-public-key <base64>    chiave pubblica di firma di Asterisk
   --mongodb-uri <URI>               MongoDB esistente (altrimenti viene
                                     installato MongoDB locale). Attenzione:
-                                    un argomento è visibile in `ps`.
+                                    un argomento è visibile in `ps`: meglio
+                                    la variabile d'ambiente MONGODB_URI.
   --help                            mostra questo testo
 
+Ambiente:
+  MONGODB_URI                       come --mongodb-uri, ma non visibile in
+                                    `ps`. Se ci sono entrambi vince
+                                    l'argomento. Un valore vuoto è rifiutato.
+
 Un parametro con default vuoto nello script è obbligatorio.
+Prima di verificare la firma lo script installa, se mancanti, i pacchetti
+Debian curl e ca-certificates: è l'unica modifica al sistema fatta prima
+della verifica.
 Uscita: 0 successo, 1 errore, 2 uso errato.
 EOF
 }
@@ -81,6 +96,12 @@ cleanup() {
 }
 
 parse_args() {
+    # MONGODB_URI dall'ambiente: preferito, non compare in `ps`.
+    if [ -n "${MONGODB_URI+impostata}" ]; then
+        mongodb_uri="$MONGODB_URI"
+        mongodb_uri_given=1
+        mongodb_uri_source="ambiente"
+    fi
     while [ $# -gt 0 ]; do
         case "$1" in
         --help)
@@ -97,12 +118,23 @@ parse_args() {
             --verify-tool) verify_tool="$2" ;;
             --verify-tool-sha256) verify_tool_sha256="$2" ;;
             --public-key) public_key="$2" ;;
-            --asterisk-url) asterisk_url="$2" ;;
-            --asterisk-version) asterisk_version="$2" ;;
-            --asterisk-public-key) asterisk_public_key="$2" ;;
+            --asterisk-url)
+                asterisk_url="$2"
+                asterisk_args_given=1
+                ;;
+            --asterisk-version)
+                asterisk_version="$2"
+                asterisk_args_given=1
+                ;;
+            --asterisk-public-key)
+                asterisk_public_key="$2"
+                asterisk_args_given=1
+                ;;
             --mongodb-uri)
+                # L'argomento vince sulla variabile d'ambiente.
                 mongodb_uri="$2"
                 mongodb_uri_given=1
+                mongodb_uri_source="argomento"
                 ;;
             esac
             shift 2
@@ -129,6 +161,9 @@ parse_args() {
         usage_error "--verify-tool-sha256 deve essere di 64 cifre esadecimali"
     fi
     if [ "$mongodb_uri_given" -eq 1 ] && [ -z "$mongodb_uri" ]; then
+        if [ "$mongodb_uri_source" = "ambiente" ]; then
+            usage_error "la variabile d'ambiente MONGODB_URI non può essere vuota"
+        fi
         usage_error "--mongodb-uri non può essere vuoto"
     fi
 
@@ -173,16 +208,70 @@ apt_install() {
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
 }
 
+package_installed() {
+    [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || true)" = "installed" ]
+}
+
+# Unica modifica al sistema fatta PRIMA della verifica della firma: senza
+# curl nulla è scaricabile, e senza ca-certificates nessun download HTTPS è
+# verificabile. Sono pacchetti Debian, firmati da apt. ca-certificates serve
+# anche a runtime: l'updater scarica Asterisk in HTTPS con le radici di sistema.
+install_download_tools() {
+    local missing=() package
+    for package in curl ca-certificates; do
+        package_installed "$package" || missing+=("$package")
+    done
+    if [ ${#missing[@]} -eq 0 ]; then
+        step "curl e ca-certificates già presenti: nessuna modifica al sistema prima della verifica della firma"
+        return 0
+    fi
+    step "installazione di ${missing[*]} (pacchetti Debian): unica modifica al sistema prima della verifica della firma"
+    DEBIAN_FRONTEND=noninteractive apt-get update
+    apt_install "${missing[@]}"
+}
+
+# Messaggio comune dei rifiuti di check_install_paths.
+refuse_path() {
+    die "$1: rifiuto di proseguire, root non scrive attraverso un percorso che l'utente di servizio può aver sostituito. Controllare il percorso e rimuoverlo a mano."
+}
+
+# Le directory di installazione non devono essere symlink (né altro che una
+# directory): root vi scrive con install/ln, e un symlink piazzato dall'utente
+# di servizio porterebbe quelle scritture altrove. `current` è l'unico symlink
+# ammesso e deve puntare a una voce diretta di versions/. Non modifica nulla.
+check_install_paths() {
+    local path
+    for path in /var/lib/yggdrasil /var/lib/yggdrasil/versions /var/lib/yggdrasil/asterisk \
+        /etc/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil "$@"; do
+        if [ -L "$path" ]; then
+            refuse_path "$path è un symlink dove è attesa una directory"
+        fi
+        if [ -e "$path" ] && [ ! -d "$path" ]; then
+            refuse_path "$path esiste ma non è una directory"
+        fi
+    done
+
+    local current=/var/lib/yggdrasil/current target
+    if [ -L "$current" ]; then
+        target=$(readlink "$current")
+        if ! [[ "$target" =~ ^versions/[0-9A-Za-z+-][0-9A-Za-z.+-]*$ ]]; then
+            refuse_path "$current è un symlink che non punta dentro versions/"
+        fi
+    elif [ -e "$current" ]; then
+        refuse_path "$current esiste ma non è un symlink"
+    fi
+    # Residuo di un'esecuzione interrotta: ammesso solo come symlink (viene
+    # sostituito); una directory farebbe creare a ln il link al suo interno.
+    if [ -e "$current.new" ] && [ ! -L "$current.new" ]; then
+        refuse_path "$current.new esiste ma non è un symlink"
+    fi
+}
+
 # fetch <percorso|URL> <destinazione>
 fetch() {
     local source="$1" dest="$2"
     case "$source" in
     http://* | https://*)
-        if ! command -v curl >/dev/null 2>&1; then
-            step "installazione di curl e ca-certificates"
-            DEBIAN_FRONTEND=noninteractive apt-get update
-            apt_install curl ca-certificates
-        fi
         curl -fsSL --connect-timeout 30 --max-time 600 -o "$dest" "$source" ||
             die "download fallito: $source"
         ;;
@@ -284,9 +373,6 @@ install_mongodb() {
         if ! command -v gpg >/dev/null 2>&1; then
             apt_install gnupg
         fi
-        if ! command -v curl >/dev/null 2>&1; then
-            apt_install curl ca-certificates
-        fi
         local sources_list="/etc/apt/sources.list.d/mongodb-org-$MONGODB_SERIES.list"
         curl -fsSL --connect-timeout 30 --max-time 600 "$MONGODB_KEY_URL" -o "$tmp/mongodb.asc" ||
             die "download della chiave di MongoDB fallito"
@@ -314,7 +400,16 @@ create_user() {
 
 install_files() {
     step "directory e binario"
-    install -d -o yggdrasil -g yggdrasil -m 0750 /var/lib/yggdrasil
+    # /var/lib/yggdrasil è di root: il servizio scrive solo in asterisk/, quindi
+    # non può sostituire versions, current o asterisk. Su un'installazione
+    # precedente (yggdrasil:yggdrasil 0750) proprietario e modo vengono corretti
+    # qui; da questo momento l'utente di servizio non può più cambiare le voci
+    # della directory, e il controllo che segue vale fino alla fine.
+    if [ -L /var/lib/yggdrasil ]; then
+        refuse_path "/var/lib/yggdrasil è un symlink dove è attesa una directory"
+    fi
+    install -d -o root -g root -m 0755 /var/lib/yggdrasil
+    check_install_paths "/var/lib/yggdrasil/versions/$version"
     install -d -o root -g root -m 0755 /var/lib/yggdrasil/versions
     install -d -o root -g root -m 0755 "/var/lib/yggdrasil/versions/$version"
     install -o root -g root -m 0755 "$tmp/extract/yggdrasil" "/var/lib/yggdrasil/versions/$version/yggdrasil"
@@ -394,25 +489,56 @@ install_unit() {
 }
 
 final_message() {
+    if [ "$config_existed" -eq 1 ]; then
+        cat <<EOF
+
+Aggiornamento completato: il binario è stato aggiornato alla versione $version.
+Il servizio NON è stato riavviato (possono esserci chiamate in corso).
+Per usare la nuova versione:
+  systemctl restart yggdrasil
+EOF
+        if [ "$asterisk_args_given" -eq 1 ]; then
+            cat <<EOF
+
+Avviso: i parametri --asterisk-* sono stati ignorati perché
+/etc/yggdrasil/config.toml esiste già; dopo il setup vale platform_config
+(MongoDB), non la sezione [asterisk] del file.
+EOF
+        fi
+        return 0
+    fi
     cat <<EOF
 
 Installazione completata (versione $version).
 Passi successivi:
   1. systemctl start yggdrasil
-  2. aprire http://127.0.0.1:8080/setup e completare il wizard
+  2. completare il wizard su http://127.0.0.1:8080/setup
   3. systemctl restart yggdrasil
+
+Il wizard ascolta solo su 127.0.0.1:8080. Da un server senza desktop si
+raggiunge con un tunnel SSH, dal proprio computer:
+  ssh -L 8080:127.0.0.1:8080 utente@server
+poi si apre http://127.0.0.1:8080/setup nel proprio browser.
+Avviso: non cambiare bind_addr in /etc/yggdrasil/config.toml prima di aver
+completato il wizard, che è senza autenticazione.
 EOF
 }
 
 main() {
     parse_args "$@"
     check_platform
+    # Prima di qualunque modifica: un percorso sospetto ferma tutto subito.
+    check_install_paths
+    if [ -e /etc/yggdrasil/config.toml ]; then
+        config_existed=1
+    fi
     tmp=$(mktemp -d) || die "mktemp -d fallito"
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     chmod 0700 "$tmp"
 
+    install_download_tools
     verify_release
     extract_release
     install_packages
