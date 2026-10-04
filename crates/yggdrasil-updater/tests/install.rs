@@ -213,6 +213,10 @@ async fn start_partial_body_server(stall_forever: bool) -> String {
             let tail = futures::stream::once(async move {
                 if stall_forever {
                     std::future::pending::<()>().await;
+                } else {
+                    // L'errore arriva dopo che il client ha ricevuto header e
+                    // primo pezzo: il file parziale esiste già.
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 }
                 Err::<Vec<u8>, std::io::Error>(std::io::Error::other("connessione interrotta"))
             });
