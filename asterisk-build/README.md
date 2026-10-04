@@ -12,61 +12,104 @@ Pipeline di build della distribuzione Asterisk 22 LTS custom (PJSIP + ARI), vedi
   `lib/` (librerie `libasterisk*`), `modules/` (moduli `.so`), `data/` (documentazione XML e
   definizioni REST di ARI, usate come `astdatadir`). Il tarball è rilocabile: `asterisk`, le
   librerie e i moduli usano un rpath relativo (`$ORIGIN`), quindi si estrae in qualunque
-  directory senza `LD_LIBRARY_PATH`. Con la versione corrente (22.11.0) pesa 83005522 byte.
+  directory senza `LD_LIBRARY_PATH`. Con la versione corrente (22.11.0) pesa 83013376 byte.
+  Il container lo scrive con il nome provvisorio `…tar.gz.unsigned`: il nome finale compare
+  solo dopo la firma riuscita.
 - `asterisk-<versione>-linux-x86_64.runtime-deps.txt`: pacchetti Debian necessari a runtime
   (elenco in fondo).
-- `asterisk-<versione>.src.tar.gz`: sorgente scaricato, verificato con SHA-256.
 
-Il binario è compilato su Debian 12 (glibc 2.36): gira su sistemi con glibc 2.36 o successiva,
-cioè Debian 12 e successivi, Ubuntu 24.04 e successivi, Arch. Solo x86_64.
+Il sorgente viene scaricato e verificato con SHA-256 dentro il container e non viene copiato
+in `dist/`.
+
+## Sistemi supportati
+
+Provato solo su Debian 12 (è il sistema dello smoke test). Solo x86_64.
+
+Il binario è compilato su Debian 12 (glibc 2.36). Su altre distribuzioni con glibc 2.36 o
+successiva il requisito di glibc è soddisfatto, ma i soname delle librerie di sistema
+differiscono: su Arch, per esempio, mancano `libxml2.so.2`, `libcrypt.so.1`, `libedit.so.2` e
+`liburiparser.so.1`. Queste distribuzioni oggi non sono supportate.
+
+## Riproducibilità
+
+La versione del sorgente (con il suo SHA-256) e le immagini dei container sono fissate in
+`versions.env`. Non sono fissati i pacchetti apt installati da `install_prereq` né gli mtime
+dei file nel tar: due build non sono identiche bit a bit.
 
 ## Prerequisiti per la build
 
 - Docker, con accesso alla rete (immagine Debian, sorgenti di Asterisk, pacchetti apt).
 - La toolchain Rust del workspace (lo script usa `yggdrasil-sign` dal workspace).
-- Tempo: nella build di riferimento (Task 3) la build completa è durata circa 160 secondi.
+- Tempo: nella build di riferimento la build completa è durata circa 160 secondi.
 - Una coppia di chiavi di firma (sotto).
 
 ## Generare la coppia di chiavi
 
 ```bash
-cargo run -p yggdrasil-tools --bin yggdrasil-sign -- gen-key <privata> <pubblica>
+cargo run -p yggdrasil-tools --bin yggdrasil-sign -- gen-key /percorso/chiave.priv /percorso/chiave.pub
 ```
 
-Scrive la chiave privata in `<privata>` (permessi 0600) e quella pubblica in `<pubblica>`, e
+Scrive la chiave privata nel primo file (permessi 0600) e quella pubblica nel secondo, e
 stampa la chiave pubblica in base64, nel formato accettato da `platform_config.public_keys`.
 La chiave privata resta FUORI dal repository e non va mai committata né incollata in chat o log.
 
 ## Build
 
 ```bash
-YGGDRASIL_SIGNING_KEY=<privata> asterisk-build/build.sh
+YGGDRASIL_SIGNING_KEY=/percorso/chiave.priv asterisk-build/build.sh
 ```
 
 Le versioni e i digest sono fissati in `versions.env`. Il container di build è
 `debian:12` fissato per digest. Lo script verifica l'SHA-256 del sorgente, compila con
 PJSIP e jansson inclusi, abilita i moduli richiesti (`chan_pjsip`, `res_pjsip`,
-`res_pjsip_session`, `res_ari`, `res_ari_asterisk`, `res_http_websocket`, `res_stasis`,
-`app_dial`, `app_queue`, `pbx_config`), imposta l'rpath, controlla con `ldd` che nessuna
-dipendenza interna manchi, impacchetta e firma.
+`res_pjsip_session`, `res_pjsip_registrar`, `res_pjsip_outbound_registration`,
+`res_pjsip_authenticator_digest`, `res_pjsip_endpoint_identifier_user`, `res_pjsip_sdp_rtp`,
+`res_rtp_asterisk`, `res_ari`, `res_ari_asterisk`, `res_ari_channels`, `res_ari_bridges`,
+`res_ari_endpoints`, `res_ari_applications`, `res_ari_events`, `res_http_websocket`,
+`res_stasis`, `app_dial`, `app_queue`, `pbx_config`: la build fallisce se uno manca), imposta
+l'rpath, esegue `ldd` file per file (un `ldd` fallito o una dipendenza non risolta fermano la
+build con il nome del file), ricava i pacchetti di runtime con `dpkg -S`, impacchetta e
+firma. Se la firma fallisce non resta alcun file con il nome finale del tarball.
 
 ## Smoke test
 
 ```bash
-YGGDRASIL_VERIFY_KEY=<pubblica> asterisk-build/smoke-test.sh
+YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub asterisk-build/smoke-test.sh
 ```
 
 Verifica, in sequenza:
 
 1. la firma del tarball con la chiave pubblica (con una chiave sbagliata fallisce prima di
    avviare qualunque container);
-2. l'estrazione nella struttura `versions/asterisk/<versione>` usata dal supervisor;
+2. l'estrazione nella struttura `versions/asterisk/<versione>` usata dal supervisor (un errore
+   di `tar` fa fallire il test; devono esserci `asterisk`, `modules/` e
+   `data/documentation/core-en_US.xml`);
 3. la generazione della configurazione minima con il codice reale del supervisor
    (`yggdrasil-asterisk-config`);
 4. in un container `debian:12-slim` pulito, con i soli pacchetti di `runtime-deps.txt`,
    l'avvio di Asterisk come utente non root con lo stesso comando del supervisor;
 5. ARI risponde 200 a `GET /ari/asterisk/info` con le credenziali configurate e 401 con
-   credenziali sbagliate.
+   credenziali sbagliate;
+6. il client ARI reale legge la risposta: `yggdrasil-ari-ping` (bin di `yggdrasil-tools`)
+   chiama `AriClient::ping`, lo stesso codice dell'health check del supervisor, e deve
+   restituire la versione di `versions.env`. Il bin gira sull'host, perché è linkato alla
+   glibc dell'host (più recente di quella di Debian 12): ARI ascolta solo sul loopback del
+   container, quindi un relay TCP (`socat`, installato solo nel container di prova) lo espone
+   su una porta pubblicata su `127.0.0.1` dell'host, scelta libera da Docker.
+
+Il container ha un nome univoco e viene rimosso, insieme alla directory di lavoro
+`dist/smoke.*`, anche su errore o interruzione (INT, TERM). `docker run` ha un timeout di 600
+secondi.
+
+`yggdrasil-ari-ping` si usa anche a mano:
+
+```bash
+cargo run -p yggdrasil-tools --bin yggdrasil-ari-ping -- \
+    --url http://127.0.0.1:8088/ari --username utente --password password
+```
+
+Esce con 0 e stampa la versione di Asterisk se il ping riesce, con 1 su errore, con 2 su uso
+errato. La password non viene mai stampata.
 
 ## Aggiornare la versione
 
@@ -105,11 +148,12 @@ libasound2 libassuan0 libblkid1 libbrotli1 libbsd0 libc6 libcap2 libcodec2-1.0 l
   questo i pacchetti di runtime sono 93. Si riduce con la whitelist (punto aperto di
   ADR-0001).
 - Solo x86_64; ARM64 non coperto.
-- Nello smoke test 39 moduli non si caricano per configurazione assente (non fatale, ARI
+- Nello smoke test 38 moduli non si caricano per configurazione assente (non fatale, ARI
   risponde), tra cui `pbx_config` e `app_queue`, che pure sono compilati e nel tarball.
-  La configurazione minima non include `pjsip.conf` né `logger.conf`.
+  La configurazione minima non include `pjsip.conf` né `logger.conf`. In produzione
+  `pjsip.conf`, `extensions.conf` e `queues.conf` sono generati da telephony nella stessa
+  directory: quella combinazione non è ancora stata avviata con un Asterisk reale.
 - `res_crypto` segnala l'assenza della directory delle chiavi di Asterisk (warning).
-- `container-build.sh` ignora l'esito di `ldd` e, se `dpkg -S` restituisce più pacchetti,
-  ne usa solo il primo: da correggere nella review finale.
+- Supportato solo Debian 12 (vedi "Sistemi supportati").
 - La chiamata SIP end-to-end con un Asterisk reale non è ancora verificata: lo smoke test
   arriva fino ad ARI.

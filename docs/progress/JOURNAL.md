@@ -1248,15 +1248,76 @@ aggiunto nei `src/` rispetto a `develop`. Smoke test finale: ARI 200 con le cred
 giuste, 401 con quelle sbagliate, avvio in 1 s; con una chiave sbagliata fallisce la verifica
 della firma prima di avviare container. Tarball: 83005522 byte; `runtime-deps.txt`: 93 pacchetti.
 
-Backlog aperto emerso dalle review: 39 moduli non caricati per configurazione assente (tra cui
-`pbx_config` e `app_queue`) e `pjsip.conf`/`logger.conf` assenti, da affrontare quando il
-supervisor reale sarà collegato a `generate_config` di telephony; `version`, `ari_username` e
-`ari_password` non validati in `generate_minimal_config` (separatori di percorso, a-capo);
-`yggdrasil-asterisk-config` accetta opzioni sconosciute o duplicate; `runtime-deps.txt` con 93
-pacchetti (whitelist dei moduli, punto aperto di ADR-0001); `ldd … || true` e `dpkg -S`
-multi-pacchetto in `container-build.sh`, da correggere nella review finale.
+Backlog aperto emerso dalle review (aggiornato dopo le correzioni della review finale, voce
+successiva): `version`, `ari_username` e `ari_password` non validati in
+`generate_minimal_config` (separatori di percorso, a-capo); `yggdrasil-asterisk-config`
+accetta opzioni sconosciute o duplicate; `runtime-deps.txt` con 93 pacchetti (whitelist dei
+moduli, punto aperto di ADR-0001).
 
 Resta: pezzo 2 (unit systemd e layout di installazione), pezzo 3 (workflow di release in CI,
 con la riconciliazione tra ADR-0001 e ADR-0004 sulla firma), whitelist dei moduli, ARM64,
 chiamata SIP end-to-end con un Asterisk reale. Merge in `develop` non ancora eseguito, in
 attesa di conferma dell'utente.
+
+## 2026-10-04 — Build di Asterisk: correzioni dopo la review finale
+
+Difetto critico trovato dalla review whole-branch: `AriClient::ping` deserializzava
+`build.version`, ma in un Asterisk 22 reale `build` non ha `version` (`BuildInfo` ha `os`,
+`kernel`, `options`, `machine`, `date`, `user`); la versione è `system.version` (verificato
+su `data/rest-api/asterisk.json` del tarball). Con un Asterisk reale ogni health check
+sarebbe fallito e il supervisor avrebbe ucciso e riavviato Asterisk all'infinito. Il difetto
+non era visibile perché i due fake Asterisk e i test di `yggdrasil-ari` codificavano lo
+stesso contratto sbagliato, e lo smoke test guardava solo lo status HTTP (200) di `curl`,
+senza far leggere la risposta al client.
+
+Correzione:
+- client: `AsteriskInfo { system: SystemInfo { version, entity_id }, build: Option<BuildInfo> }`
+  con `BuildInfo` nella forma reale; firma di `ping` invariata; i campi `config` e `status`
+  sono ignorati. Test rosso con il body reale (`missing field version`), poi verde;
+- i due fake (`fake_asterisk`, `fake_asterisk_lifecycle_test`) e i test di `yggdrasil-ari`
+  rispondono nella forma reale;
+- nuovo bin `yggdrasil-ari-ping` (`yggdrasil-tools`), che chiama `AriClient::ping`. Lo smoke
+  test lo esegue contro l'Asterisk reale e fallisce se il ping non riesce o se la versione
+  letta non è quella di `versions.env` (provato per mutazione: con il campo rinominato nel
+  client lo smoke test esce con 1). Il bin dell'host non parte nel container Debian 12
+  (`GLIBC_2.38 not found`), quindi gira sull'host: ARI ascolta sul loopback del container, un
+  relay `socat` nel container lo espone su una porta pubblicata su `127.0.0.1`;
+- test in `yggdrasil-tools` con l'updater reale: un tarball con voci `./`, eseguibile 0755,
+  sottodirectory e symlink relativo, firmato con `sign_tarball`, viene installato da
+  `install_from_url`; con un'altra chiave pubblica l'updater rifiuta. Sono test di
+  caratterizzazione (verdi subito), sensibili per mutazione (chiave giusta nel test del
+  rifiuto, tarball non firmato nel test dell'installazione);
+- script: `ldd` file per file con errore esplicito; `dpkg -S` con più pacchetti; 11 moduli
+  aggiunti a `REQUIRED_MODULES` (tutti presenti in 22.11.0); `chown` in `/out` anche su
+  errore; tarball con nome provvisorio fino alla firma; smoke test con `--name`, `--init`,
+  timeout di 600 s, pulizia su EXIT/INT/TERM (provato con SIGTERM: nessun container e
+  nessuna directory `smoke.*` residui), estrazione senza `|| true`.
+
+La riga della spec "gira su … Arch" era un'assunzione, smentita: la glibc basta, ma su Arch
+mancano i soname `libxml2.so.2`, `libcrypt.so.1`, `libedit.so.2`, `liburiparser.so.1`.
+Supportato e provato solo Debian 12. "Riproducibile" vale per versione del sorgente e
+immagini; i pacchetti apt di `install_prereq` e gli mtime del tar non sono fissati.
+
+Numeri dopo le correzioni: suite completa 341 test passati, 0 falliti (prima 339);
+tarball 83013376 byte; `runtime-deps.txt` 93 pacchetti; 38 moduli non caricati nello smoke
+test (non 39, come scritto prima); avvio di ARI in 1-2 s; build in 158 s.
+
+Corretta anche una frase falsa del backlog: non è vero che il supervisor reale "sarà
+collegato" a `generate_config`. `crates/yggdrasil-server/src/main.rs` chiama già
+`generate_minimal_config` e poi `generate_config` di telephony nella stessa directory: in
+produzione `pjsip.conf`, `extensions.conf` e `queues.conf` esistono sempre. Lo smoke test non
+li include, quindi la combinazione reale (autoload + file generati da telephony) non è mai
+stata avviata.
+
+Backlog del pezzo 2:
+- PRIMA voce: smoke test con la configurazione completa generata da telephony;
+- tarball da circa 83 MB contro il timeout di download di 300 s dell'updater
+  (`crates/yggdrasil-updater/src/install.rs`), e `data/` copiata per intero;
+- `logger.conf` assente (solo log su console) e `astcachedir` non impostato;
+- `decode_public_key` non coperta da un test condiviso con `gen-key`;
+- già note: validazione di `version`, `ari_username`, `ari_password` in
+  `generate_minimal_config`; opzioni sconosciute o duplicate in `yggdrasil-asterisk-config`;
+  whitelist dei moduli (93 pacchetti di runtime).
+
+Chiuse da questa correzione: `ldd … || true` e `dpkg -S` multi-pacchetto in
+`container-build.sh`.

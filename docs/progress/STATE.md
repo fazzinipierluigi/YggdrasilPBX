@@ -10,7 +10,6 @@ CI scaffold, git con branch master/develop).
 - Repo git inizializzato, branch `master` e `develop` creati.
 - Workspace Cargo con tutti i crate previsti da §4.2 (kickoff prompt), tutti stub vuoti.
 - `muspell/` come binario separato nel workspace, stub.
-- `asterisk-build/` placeholder, in attesa di ADR-0001.
 - `.github/workflows/release.yml` scaffold, non funzionante, in attesa di ADR-0001/ADR-0004.
 - `docs/progress/` creata (STATE, JOURNAL, DECISIONS, BLOCKERS, plans/, tasks/).
 
@@ -57,7 +56,7 @@ CI scaffold, git con branch master/develop).
   per l'health check di `yggdrasil-asterisk-supervisor`. Un client ARI completo
   (WebSocket, eventi, channels, bridges) è fuori scope qui — arriverà come progetto a sé
   per Fase 5 (instradamento dinamico e attuatori). Fornisce: `AriClient`, `AsteriskInfo`,
-  `BuildInfo`, `AriError`. Testato: 5 test passati (2 unit error tests + 3 client
+  `BuildInfo`, `SystemInfo`, `AriError`. Testato: 5 test passati (2 unit error tests + 3 client
   integration tests: invalid credentials, malformed body, valid ping).
 
 - **yggdrasil-asterisk-supervisor**: Orchestrazione del ciclo di vita di Asterisk come
@@ -310,23 +309,41 @@ CI scaffold, git con branch master/develop).
   `yggdrasil-sign` (`gen-key`, `sign`, `verify`, ed25519) in `yggdrasil-tools`. `build.sh`
   compila in un container Debian 12 con versione, SHA-256 del sorgente e digest delle immagini
   fissati in `versions.env`. Layout del tarball: `asterisk`, `lib/`, `modules/`, `data/`;
-  rilocabile (rpath `$ORIGIN`, verificato con `ldd` senza `LD_LIBRARY_PATH`); 83005522 byte;
-  `runtime-deps.txt` con 93 pacchetti. `generate_minimal_config` ora scrive la sezione
+  rilocabile (rpath `$ORIGIN`, verificato con `ldd` file per file senza `LD_LIBRARY_PATH`);
+  83013376 byte; `runtime-deps.txt` con 93 pacchetti. Provato solo su Debian 12: su altre
+  distribuzioni con glibc ≥ 2.36 i soname delle librerie di sistema differiscono (su Arch
+  mancano `libxml2.so.2`, `libcrypt.so.1`, `libedit.so.2`, `liburiparser.so.1`), oggi non
+  supportate. `generate_minimal_config` ora scrive la sezione
   `[directories]` non template, imposta `astdatadir` nella versione installata e crea le
   directory di lavoro a 0700 anche se preesistenti. `smoke-test.sh` verifica firma,
   estrazione, configurazione generata dal codice reale e avvio in un container
   `debian:12-slim` pulito: ARI risponde 200 con le credenziali giuste e 401 con quelle
-  sbagliate (avvio ARI in 1 s). Testato: suite completa 339 test passati, 0 falliti (prima
-  322); clippy e `cargo fmt` puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei `src/` di
-  produzione. Backlog aperto emerso dalle review: (a) 39 moduli non caricati per
-  configurazione assente, tra cui `pbx_config` e `app_queue`, e mancano `pjsip.conf` e
-  `logger.conf` nella configurazione minima, da affrontare quando il supervisor reale sarà
-  collegato a `generate_config` di telephony; (b) `version`, `ari_username`, `ari_password`
-  non validati in `generate_minimal_config` (separatori di percorso, a-capo);
-  (c) `yggdrasil-asterisk-config` accetta opzioni sconosciute o duplicate; (d)
-  `runtime-deps.txt` con 93 pacchetti perché `install_prereq` abilita molti moduli opzionali,
-  si riduce con la whitelist dei moduli (punto aperto di ADR-0001); (e) `ldd … || true` e
-  `dpkg -S` multi-pacchetto in `container-build.sh`, da correggere nella review finale.
+  sbagliate (avvio ARI in 1-2 s) e il client reale (`AriClient::ping`, tramite il nuovo bin
+  `yggdrasil-ari-ping`) legge la versione dalla risposta. Correzioni dopo la review finale:
+  il client ARI leggeva `build.version`, che un Asterisk reale non ha (la versione è
+  `system.version`): ogni health check sarebbe fallito e il supervisor avrebbe riavviato
+  Asterisk all'infinito; corretti client, i due fake Asterisk e i test. Aggiunto un test che
+  installa con l'updater reale (`install_from_url`) un tarball firmato da `sign_tarball`.
+  Script: `ldd` file per file, `dpkg -S` con più pacchetti, tarball con nome provvisorio fino
+  alla firma, `chown` anche su errore, smoke test con container nominato, `--init`, timeout
+  e pulizia su INT/TERM; 21 moduli richiesti (ARI, PJSIP, RTP), tutti presenti in 22.11.0.
+  Testato: suite completa 341 test passati, 0 falliti (prima 322; 339 prima delle
+  correzioni della review finale); clippy e `cargo fmt` puliti; nessun
+  `unwrap`/`expect`/`panic!` nuovo nei `src/` di produzione. Backlog aperto (pezzo 2):
+  (a) PRIMA voce del pezzo 2: smoke test con la configurazione completa generata da
+  telephony. In produzione `pjsip.conf`, `extensions.conf` e `queues.conf` esistono sempre
+  (`yggdrasil-server` chiama `generate_minimal_config` e poi `generate_config` di telephony
+  nella stessa directory); lo smoke test non li include, quindi la combinazione reale
+  (autoload + file generati da telephony) non è mai stata avviata. Nello smoke test 38
+  moduli non si caricano per configurazione assente, tra cui `pbx_config` e `app_queue`;
+  (b) `version`, `ari_username`, `ari_password` non validati in `generate_minimal_config`
+  (separatori di percorso, a-capo); (c) `yggdrasil-asterisk-config` accetta opzioni
+  sconosciute o duplicate; (d) `runtime-deps.txt` con 93 pacchetti perché `install_prereq`
+  abilita molti moduli opzionali, si riduce con la whitelist dei moduli (punto aperto di
+  ADR-0001); (e) tarball da circa 83 MB contro il timeout di download di 300 s dell'updater
+  (`crates/yggdrasil-updater/src/install.rs`), e `data/` copiata per intero nel tarball;
+  (f) `logger.conf` assente (solo log su console) e `astcachedir` non impostato;
+  (g) `decode_public_key` non coperta da un test condiviso con `gen-key`.
 
 ## PROSSIMA AZIONE CONCRETA
 Packaging, pezzo 1 (build di Asterisk) completato sul branch `feat/asterisk-build`. Passi successivi:
@@ -354,7 +371,7 @@ Packaging, restano due pezzi: pezzo 2 (unit systemd e layout di installazione) e
 (workflow di release in CI, con la riconciliazione tra ADR-0001 e ADR-0004 sulla firma). Il
 criterio di uscita di Fase 0 end-to-end (una registrazione SIP su un Asterisk reale) resta
 non verificato: oggi è coperto a livello di configurazione generata e, per il pezzo 1, fino
-a ARI.
+a ARI con la sola configurazione minima.
 
 Note pregresse ancora valide: `tenant_routing = "domain"` rifiutato in CONFIG parse (non
 implementato per Fase 0, solo path-based), ACME per TLS (manual cert provisioning solo).
