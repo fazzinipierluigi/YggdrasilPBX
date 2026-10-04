@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+# Installa Yggdrasil PBX come servizio systemd su Debian 12 x86_64.
+# Uso: install.sh [opzioni] — vedi `install.sh --help`.
+set -euo pipefail
+
+# Default della release: vuoti finché il workflow di release non li compila.
+# Con un default vuoto il parametro corrispondente è obbligatorio.
+DEFAULT_TARBALL=""
+DEFAULT_VERIFY_TOOL=""
+DEFAULT_VERIFY_TOOL_SHA256=""
+DEFAULT_PUBLIC_KEY=""
+DEFAULT_ASTERISK_URL=""
+DEFAULT_ASTERISK_VERSION=""
+DEFAULT_ASTERISK_PUBLIC_KEY=""
+# Serie di MongoDB Community. Valori verificati con curl: il Release del
+# repository esiste per bookworm e la chiave è su pgp.mongodb.com
+# (www.mongodb.org/static/pgp/server-8.0.asc risponde con un 301 verso lì).
+MONGODB_SERIES="8.0"
+MONGODB_KEY_URL="https://www.mongodb.org/static/pgp/server-${MONGODB_SERIES}.asc"
+
+tarball="$DEFAULT_TARBALL"
+verify_tool="$DEFAULT_VERIFY_TOOL"
+verify_tool_sha256="$DEFAULT_VERIFY_TOOL_SHA256"
+public_key="$DEFAULT_PUBLIC_KEY"
+asterisk_url="$DEFAULT_ASTERISK_URL"
+asterisk_version="$DEFAULT_ASTERISK_VERSION"
+asterisk_public_key="$DEFAULT_ASTERISK_PUBLIC_KEY"
+mongodb_uri=""
+mongodb_uri_given=0
+tmp=""
+
+usage() {
+    cat <<'EOF'
+Uso: install.sh [opzioni]
+
+Installa Yggdrasil PBX come servizio systemd su Debian 12 x86_64 (da root).
+
+Opzioni:
+  --tarball <percorso|URL>          tarball firmato della release
+  --verify-tool <percorso|URL>      strumento yggdrasil-sign
+  --verify-tool-sha256 <hex>        SHA-256 dello strumento di verifica
+  --public-key <base64>             chiave pubblica di firma della release
+  --asterisk-url <URL>              URL del tarball di Asterisk
+  --asterisk-version <versione>     versione di Asterisk
+  --asterisk-public-key <base64>    chiave pubblica di firma di Asterisk
+  --mongodb-uri <URI>               MongoDB esistente (altrimenti viene
+                                    installato MongoDB locale). Attenzione:
+                                    un argomento è visibile in `ps`.
+  --help                            mostra questo testo
+
+Un parametro con default vuoto nello script è obbligatorio.
+Uscita: 0 successo, 1 errore, 2 uso errato.
+EOF
+}
+
+die() {
+    echo "errore: $*" >&2
+    exit 1
+}
+
+usage_error() {
+    echo "errore: $*" >&2
+    usage >&2
+    exit 2
+}
+
+step() {
+    echo "==> $*"
+}
+
+cleanup() {
+    if [ -n "$tmp" ] && [ -d "$tmp" ]; then
+        rm -rf "$tmp"
+    fi
+}
+
+parse_args() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --help)
+            usage
+            exit 0
+            ;;
+        --tarball | --verify-tool | --verify-tool-sha256 | --public-key | \
+            --asterisk-url | --asterisk-version | --asterisk-public-key | --mongodb-uri)
+            if [ $# -lt 2 ]; then
+                usage_error "manca il valore di $1"
+            fi
+            case "$1" in
+            --tarball) tarball="$2" ;;
+            --verify-tool) verify_tool="$2" ;;
+            --verify-tool-sha256) verify_tool_sha256="$2" ;;
+            --public-key) public_key="$2" ;;
+            --asterisk-url) asterisk_url="$2" ;;
+            --asterisk-version) asterisk_version="$2" ;;
+            --asterisk-public-key) asterisk_public_key="$2" ;;
+            --mongodb-uri)
+                mongodb_uri="$2"
+                mongodb_uri_given=1
+                ;;
+            esac
+            shift 2
+            ;;
+        *)
+            usage_error "opzione sconosciuta: $1"
+            ;;
+        esac
+    done
+
+    local missing=""
+    [ -n "$tarball" ] || missing="$missing --tarball"
+    [ -n "$verify_tool" ] || missing="$missing --verify-tool"
+    [ -n "$verify_tool_sha256" ] || missing="$missing --verify-tool-sha256"
+    [ -n "$public_key" ] || missing="$missing --public-key"
+    [ -n "$asterisk_url" ] || missing="$missing --asterisk-url"
+    [ -n "$asterisk_version" ] || missing="$missing --asterisk-version"
+    [ -n "$asterisk_public_key" ] || missing="$missing --asterisk-public-key"
+    if [ -n "$missing" ]; then
+        usage_error "parametri obbligatori mancanti:$missing"
+    fi
+
+    # I tre valori finiscono nel TOML tra virgolette, l'URI nel file env tra
+    # virgolette: caratteri di controllo (a-capo compresi), '"' e '\' nel TOML
+    # produrrebbero file malformati o permetterebbero di iniettare altre chiavi.
+    local name value
+    for name in asterisk_url asterisk_version asterisk_public_key; do
+        value="${!name}"
+        case "$value" in
+        *\"* | *\\*) usage_error "$name contiene un carattere non ammesso (virgolette o backslash)" ;;
+        esac
+        if [[ "$value" == *[[:cntrl:]]* ]]; then
+            usage_error "$name contiene caratteri di controllo (a-capo compresi)"
+        fi
+    done
+    if [[ "$mongodb_uri" == *[[:cntrl:]]* ]]; then
+        usage_error "l'URI di MongoDB contiene caratteri di controllo (a-capo compresi)"
+    fi
+}
+
+check_platform() {
+    step "controllo della piattaforma"
+    if [ "$(id -u)" -ne 0 ]; then
+        die "serve root: eseguire lo script come root"
+    fi
+    if [ ! -r /etc/os-release ]; then
+        die "/etc/os-release non leggibile: sistema non supportato (serve Debian 12)"
+    fi
+    local os_id version_id
+    os_id=$(. /etc/os-release && printf '%s' "${ID:-}")
+    version_id=$(. /etc/os-release && printf '%s' "${VERSION_ID:-}")
+    if [ "$os_id" != "debian" ] || [ "$version_id" != "12" ]; then
+        die "sistema non supportato: serve Debian 12 (trovato ID=$os_id VERSION_ID=$version_id)"
+    fi
+    if [ "$(uname -m)" != "x86_64" ]; then
+        die "architettura non supportata: serve x86_64 (trovata $(uname -m))"
+    fi
+}
+
+apt_install() {
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
+}
+
+# fetch <percorso|URL> <destinazione>
+fetch() {
+    local source="$1" dest="$2"
+    case "$source" in
+    http://* | https://*)
+        if ! command -v curl >/dev/null 2>&1; then
+            step "installazione di curl e ca-certificates"
+            DEBIAN_FRONTEND=noninteractive apt-get update
+            apt_install curl ca-certificates
+        fi
+        curl -fsSL -o "$dest" "$source" || die "download fallito: $source"
+        ;;
+    *)
+        [ -f "$source" ] || die "file non trovato: $source"
+        cp "$source" "$dest" || die "copia fallita: $source"
+        ;;
+    esac
+}
+
+verify_release() {
+    step "scarico e verifico lo strumento di verifica"
+    fetch "$verify_tool" "$tmp/yggdrasil-sign"
+    if ! printf '%s  %s\n' "$verify_tool_sha256" "$tmp/yggdrasil-sign" | sha256sum -c - >/dev/null 2>&1; then
+        die "SHA-256 dello strumento di verifica non corrispondente"
+    fi
+    chmod +x "$tmp/yggdrasil-sign"
+
+    step "scarico il tarball e verifico la firma"
+    fetch "$tarball" "$tmp/release.tar.gz"
+    printf '%s' "$public_key" | base64 -d >"$tmp/release.pub" 2>/dev/null ||
+        die "--public-key non è base64 valido"
+    if ! "$tmp/yggdrasil-sign" verify "$tmp/release.pub" "$tmp/release.tar.gz" >/dev/null; then
+        die "verifica della firma del tarball fallita"
+    fi
+}
+
+extract_release() {
+    step "estrazione del tarball"
+    mkdir "$tmp/extract"
+    # Il tarball è seguito dalla firma: gzip lo segnala con il codice 2
+    # ("trailing garbage ignored"), l'unico codice non zero tollerato.
+    # --no-same-owner: il proprietario scritto nel tarball non conta mai.
+    local gz_status tar_status
+    set +e
+    gzip -dc "$tmp/release.tar.gz" 2>"$tmp/gzip.err" |
+        tar -x --no-same-owner --no-same-permissions -C "$tmp/extract"
+    local statuses=("${PIPESTATUS[@]}")
+    gz_status=${statuses[0]}
+    tar_status=${statuses[1]}
+    set -e
+    if [ "$gz_status" -ne 0 ] && [ "$gz_status" -ne 2 ]; then
+        cat "$tmp/gzip.err" >&2
+        die "decompressione del tarball fallita (gzip: $gz_status)"
+    fi
+    [ "$tar_status" -eq 0 ] || die "estrazione del tarball fallita (tar: $tar_status)"
+
+    local f
+    for f in yggdrasil yggdrasil.service runtime-deps.txt VERSION; do
+        if [ ! -f "$tmp/extract/$f" ] || [ -L "$tmp/extract/$f" ]; then
+            die "il tarball non contiene il file regolare $f"
+        fi
+    done
+
+    version=$(head -n 1 "$tmp/extract/VERSION")
+    if ! [[ "$version" =~ ^[0-9A-Za-z.+-]+$ ]] || [[ "$version" == .* ]]; then
+        die "VERSION non valida nel tarball"
+    fi
+}
+
+install_packages() {
+    step "installazione dei pacchetti di runtime"
+    local packages=() line
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+        '' | '#'*) continue ;;
+        esac
+        if ! [[ "$line" =~ ^[a-z0-9][a-z0-9.+-]*$ ]]; then
+            die "nome di pacchetto non valido in runtime-deps.txt: $line"
+        fi
+        packages+=("$line")
+    done <"$tmp/extract/runtime-deps.txt"
+    DEBIAN_FRONTEND=noninteractive apt-get update
+    if [ ${#packages[@]} -gt 0 ]; then
+        apt_install "${packages[@]}"
+    fi
+}
+
+install_mongodb() {
+    if [ "$mongodb_uri_given" -eq 1 ]; then
+        step "MongoDB: uso l'URI indicato, nessuna installazione locale"
+        return 0
+    fi
+    mongodb_uri="mongodb://localhost:27017/"
+    if command -v mongod >/dev/null 2>&1; then
+        step "MongoDB: mongod è già installato, nessuna reinstallazione"
+    else
+        step "installazione di MongoDB $MONGODB_SERIES"
+        local keyring="/usr/share/keyrings/mongodb-server-$MONGODB_SERIES.gpg"
+        if ! command -v gpg >/dev/null 2>&1; then
+            apt_install gnupg
+        fi
+        if ! command -v curl >/dev/null 2>&1; then
+            apt_install curl ca-certificates
+        fi
+        curl -fsSL "$MONGODB_KEY_URL" -o "$tmp/mongodb.asc" || die "download della chiave di MongoDB fallito"
+        gpg --batch --yes --dearmor -o "$keyring" "$tmp/mongodb.asc" || die "gpg --dearmor fallito"
+        printf 'deb [ signed-by=%s ] http://repo.mongodb.org/apt/debian bookworm/mongodb-org/%s main\n' \
+            "$keyring" "$MONGODB_SERIES" >"/etc/apt/sources.list.d/mongodb-org-$MONGODB_SERIES.list"
+        DEBIAN_FRONTEND=noninteractive apt-get update
+        apt_install mongodb-org
+    fi
+    step "avvio di mongod"
+    systemctl enable --now mongod || die "avvio di mongod fallito"
+}
+
+create_user() {
+    step "utente di servizio yggdrasil"
+    if getent passwd yggdrasil >/dev/null; then
+        return 0
+    fi
+    useradd --system --user-group --no-create-home --home-dir /var/lib/yggdrasil \
+        --shell /usr/sbin/nologin yggdrasil || die "creazione dell'utente yggdrasil fallita"
+}
+
+install_files() {
+    step "directory e binario"
+    install -d -o yggdrasil -g yggdrasil -m 0750 /var/lib/yggdrasil
+    install -d -o root -g root -m 0755 /var/lib/yggdrasil/versions
+    install -d -o root -g root -m 0755 "/var/lib/yggdrasil/versions/$version"
+    install -o root -g root -m 0755 "$tmp/extract/yggdrasil" "/var/lib/yggdrasil/versions/$version/yggdrasil"
+    ln -sfn "versions/$version" /var/lib/yggdrasil/current.new
+    mv -T /var/lib/yggdrasil/current.new /var/lib/yggdrasil/current
+    install -d -o yggdrasil -g yggdrasil -m 0750 /var/lib/yggdrasil/asterisk
+    install -d -o root -g yggdrasil -m 0750 /etc/yggdrasil
+    # Devono esistere prima del primo avvio: la unit li elenca in ReadWritePaths.
+    install -d -o yggdrasil -g yggdrasil -m 0700 /etc/yggdrasil/asterisk
+    install -d -o yggdrasil -g yggdrasil -m 0750 /var/log/yggdrasil
+}
+
+# finalize_file <file temporaneo> <destinazione>: proprietario, modo, rename atomico
+finalize_file() {
+    chown root:yggdrasil "$1"
+    chmod 0640 "$1"
+    mv "$1" "$2"
+}
+
+write_env() {
+    local env_file=/etc/yggdrasil/yggdrasil.env
+    if [ -e "$env_file" ]; then
+        step "$env_file esiste già: non modificato"
+        return 0
+    fi
+    step "creazione di $env_file"
+    local session_key quoted_uri partial
+    session_key=$(head -c 64 /dev/urandom | base64 -w0) || die "generazione della chiave di sessione fallita"
+    # Quoting per systemd EnvironmentFile: valore tra virgolette doppie, dentro
+    # cui '\' e '"' vanno preceduti da '\'. Systemd non espande '$' né '%' nei
+    # file env, quindi nient'altro richiede escape. A-capo già esclusi.
+    quoted_uri=${mongodb_uri//\\/\\\\}
+    quoted_uri=${quoted_uri//\"/\\\"}
+    partial=$(umask 027 && mktemp /etc/yggdrasil/.yggdrasil.env.XXXXXX) || die "mktemp fallito"
+    cat >"$partial" <<EOF
+YGGDRASIL_SESSION_KEY="$session_key"
+MONGODB_URI="$quoted_uri"
+EOF
+    finalize_file "$partial" "$env_file"
+}
+
+write_config() {
+    local config_file=/etc/yggdrasil/config.toml
+    if [ -e "$config_file" ]; then
+        step "$config_file esiste già: non modificato"
+        return 0
+    fi
+    step "creazione di $config_file"
+    local partial
+    partial=$(umask 027 && mktemp /etc/yggdrasil/.config.toml.XXXXXX) || die "mktemp fallito"
+    cat >"$partial" <<EOF
+[server]
+mode = "direct_http"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
+
+[asterisk]
+download_url = "$asterisk_url"
+version = "$asterisk_version"
+public_keys = ["$asterisk_public_key"]
+EOF
+    finalize_file "$partial" "$config_file"
+}
+
+install_unit() {
+    step "unit systemd"
+    install -o root -g root -m 0644 "$tmp/extract/yggdrasil.service" /etc/systemd/system/yggdrasil.service
+    systemctl daemon-reload
+    systemctl enable yggdrasil
+}
+
+final_message() {
+    cat <<EOF
+
+Installazione completata (versione $version).
+Passi successivi:
+  1. systemctl start yggdrasil
+  2. aprire http://127.0.0.1:8080/setup e completare il wizard
+  3. systemctl restart yggdrasil
+EOF
+}
+
+main() {
+    parse_args "$@"
+    check_platform
+    tmp=$(mktemp -d) || die "mktemp -d fallito"
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    chmod 0700 "$tmp"
+
+    verify_release
+    extract_release
+    install_packages
+    install_mongodb
+    create_user
+    install_files
+    write_env
+    write_config
+    install_unit
+    final_message
+}
+
+version=""
+main "$@"

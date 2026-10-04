@@ -28,7 +28,8 @@ if [ ! -f "$deps" ]; then
     exit 1
 fi
 
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$repo/crates/yggdrasil-server/Cargo.toml" | head -n1)
+# Solo la sezione [package]: altre sezioni potrebbero avere una chiave "version".
+version=$(sed -n '/^\[package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p}' "$repo/crates/yggdrasil-server/Cargo.toml" | head -n1)
 if [ -z "$version" ]; then
     echo "versione di yggdrasil-server non trovata in Cargo.toml" >&2
     exit 1
@@ -41,8 +42,20 @@ tarball="$dist/$artifact.tar.gz"
 unsigned="$tarball.unsigned"
 rm -f "$unsigned" "$tarball" "$dist/yggdrasil" "$dist/yggdrasil-sign-linux-x86_64" "$dist/yggdrasil-sign-linux-x86_64.sha256"
 
+stage="$dist/stage"
 name="yggdrasil-build-release-$$"
-trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT INT TERM
+cleanup() {
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    rm -rf "$stage" "$dist/yggdrasil" "$unsigned"
+}
+# Su INT/TERM il trap esce con un codice diverso da 0; EXIT esegue la pulizia
+# (anche dopo un errore: nessun residuo in dist/).
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# docker run in background + wait: il trap scatta subito anche su INT/TERM,
+# senza dipendere dal process group in cui timeout mette docker.
 timeout -k 10 3600 docker run --rm --init --name "$name" \
     -v "$repo:/src:ro" \
     -v "$here/container-build-release.sh:/container-build-release.sh:ro" \
@@ -51,21 +64,30 @@ timeout -k 10 3600 docker run --rm --init --name "$name" \
     -e HOST_UID="$(id -u)" \
     -e HOST_GID="$(id -g)" \
     "$DEBIAN_IMAGE" \
-    bash /container-build-release.sh
+    bash /container-build-release.sh &
+wait $!
 
-stage="$dist/stage"
 rm -rf "$stage"
 mkdir -p "$stage"
 install -m 0755 "$dist/yggdrasil" "$stage/yggdrasil"
 install -m 0644 "$here/yggdrasil.service" "$stage/yggdrasil.service"
 install -m 0644 "$deps" "$stage/runtime-deps.txt"
-tar -C "$stage" -czf "$unsigned" .
+printf '%s\n' "$version" > "$stage/VERSION"
+chmod 0644 "$stage/VERSION"
+
+# Tarball riproducibile: proprietario 0/0, ordine dei file e mtime fissi
+# (SOURCE_DATE_EPOCH, altrimenti la data del commit), niente voce "./",
+# gzip senza nome e data.
+epoch="${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct)}"
+tar --owner=0 --group=0 --numeric-owner --sort=name --mtime="@$epoch" \
+    -C "$stage" -cf - VERSION runtime-deps.txt yggdrasil yggdrasil.service \
+    | gzip -n > "$unsigned"
 rm -rf "$stage" "$dist/yggdrasil"
 
-cargo run --quiet --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools --bin yggdrasil-sign -- \
+cargo run --quiet --locked --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools --bin yggdrasil-sign -- \
     sign "$YGGDRASIL_SIGNING_KEY" "$unsigned"
-mv "$unsigned" "$tarball"
 (cd "$dist" && sha256sum yggdrasil-sign-linux-x86_64 > yggdrasil-sign-linux-x86_64.sha256)
+mv "$unsigned" "$tarball"
 
 echo "tarball firmato: $tarball"
 echo "strumento di verifica: $dist/yggdrasil-sign-linux-x86_64"

@@ -26,7 +26,9 @@ CARGO_TARGET_DIR=/out/cache/target cargo build --release --locked \
 cp /out/cache/target/release/yggdrasil /out/yggdrasil
 cp /out/cache/target/release/yggdrasil-sign /out/yggdrasil-sign-linux-x86_64
 
-# Il binario non deve richiedere una glibc più recente di quella di Debian 12.
+# Controllo di sanità: ldd gira nello stesso container della build, quindi non
+# può rivelare una glibc troppo nuova (è quella di Debian 12 per costruzione).
+# Verifica solo che il binario non dipenda da librerie assenti nell'immagine.
 if ldd /out/yggdrasil | grep -q 'not found'; then
     echo "librerie mancanti per il binario yggdrasil" >&2
     ldd /out/yggdrasil >&2
