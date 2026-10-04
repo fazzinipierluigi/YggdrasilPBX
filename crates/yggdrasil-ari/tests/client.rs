@@ -105,3 +105,28 @@ async fn ping_fails_on_malformed_body() {
 
     assert!(matches!(result, Err(AriError::Http(_))));
 }
+
+/// Un Asterisk che accetta la connessione TCP ma non risponde mai non deve
+/// bloccare `ping` a tempo indeterminato: l'health check del supervisor lo
+/// attende dentro un ramo del proprio `select!`.
+#[tokio::test]
+async fn ping_times_out_when_server_accepts_but_never_responds() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        // Tiene aperte le connessioni accettate senza mai scrivere nulla.
+        let mut held = Vec::new();
+        loop {
+            if let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        }
+    });
+    let client = AriClient::new(format!("http://{addr}/ari"), "ari-user", "ari-pass");
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(4), client.ping())
+        .await
+        .expect("ping deve terminare da solo entro 4 s, senza il timeout esterno del test");
+
+    assert!(matches!(result, Err(AriError::Http(ref e)) if e.is_timeout()));
+}
