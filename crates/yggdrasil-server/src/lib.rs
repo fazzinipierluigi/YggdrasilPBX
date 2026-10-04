@@ -18,7 +18,8 @@
 //! `docs/superpowers/specs/2026-09-26-yggdrasil-server-http-tls-design.md`).
 //!
 //! Non contiene ancora nessuna rotta applicativa reale di dominio oltre al
-//! placeholder `/healthz`. L'autorizzazione/RBAC è collegata: il middleware
+//! placeholder `/healthz` ([`health_router`], montato alla radice fuori da
+//! [`resolve_tenant`]). L'autorizzazione/RBAC è collegata: il middleware
 //! [`auth::authenticate_tenant_user`] (lato tenant) e
 //! [`platform_auth::authenticate_platform_admin`] (lato piattaforma) validano
 //! la sessione e, per il primo, risolvono anche i ruoli effettivi via
@@ -33,6 +34,7 @@
 pub mod auth;
 mod config;
 pub mod extensions;
+mod health;
 mod lifecycle;
 pub mod logging;
 pub mod login;
@@ -47,6 +49,7 @@ mod tls;
 pub mod trunks;
 
 pub use config::{Config, LoggingConfig, Mode, ServerConfigError, load_config};
+pub use health::{HEALTH_PATH, health_router};
 pub use lifecycle::run_with_asterisk;
 pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};
 pub use redirect::redirect_router;

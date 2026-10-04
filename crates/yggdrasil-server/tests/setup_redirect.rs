@@ -12,11 +12,9 @@ fn test_router(state: AppState) -> Router {
     Router::new()
         .route("/setup", get(|| async { "wizard" }))
         .route("/anything-else", get(|| async { "should not be reached" }))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            setup_mode_redirect,
-        ))
-        .with_state(state)
+        .with_state(state.clone())
+        .merge(yggdrasil_server::health_router())
+        .layer(middleware::from_fn_with_state(state, setup_mode_redirect))
 }
 
 #[tokio::test]
@@ -94,4 +92,53 @@ async fn setup_route_itself_is_not_redirected() {
     let response = router.oneshot(request).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn healthz_is_served_in_setup_mode_without_redirect() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/healthz")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn healthz_lookalike_is_still_redirected_in_setup_mode() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .uri("/healthzx")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        response
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .unwrap(),
+        "/setup"
+    );
 }

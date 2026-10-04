@@ -1,4 +1,4 @@
-use axum::{Router, routing::get};
+use axum::Router;
 use std::path::PathBuf;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -18,7 +18,6 @@ fn config_path_from_args() -> PathBuf {
 }
 
 fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
-    let health = Router::new().route("/healthz", get(|| async { "ok" }));
     let tenant_public = Router::new()
         .route(
             "/login",
@@ -28,10 +27,9 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
             "/logout",
             axum::routing::post(yggdrasil_server::login::tenant_logout),
         );
-    let tenant_routes =
-        yggdrasil_server::mount_with_tenant_prefix(health.merge(tenant_public)).layer(
-            axum::middleware::from_fn_with_state(state.clone(), yggdrasil_server::resolve_tenant),
-        );
+    let tenant_routes = yggdrasil_server::mount_with_tenant_prefix(tenant_public).layer(
+        axum::middleware::from_fn_with_state(state.clone(), yggdrasil_server::resolve_tenant),
+    );
 
     let platform_routes = Router::new()
         .route(
@@ -55,7 +53,10 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(platform_routes)
         .with_state(state.clone());
 
+    // `/healthz` è montato alla radice, fuori dal layer `resolve_tenant`:
+    // la liveness non deve dipendere da MongoDB né dal tenant di default.
     tenant_and_platform_routes
+        .merge(yggdrasil_server::health_router())
         .merge(yggdrasil_server::extensions::router(state.clone()))
         .merge(yggdrasil_server::trunks::router(state.clone()))
         .merge(yggdrasil_server::queues::router(state))
@@ -184,9 +185,11 @@ async fn main() {
             asterisk_config_dir: std::path::PathBuf::new(),
         };
 
-        let setup_router = yggdrasil_server::setup::wizard_router(state.clone()).layer(
-            axum::middleware::from_fn(yggdrasil_server::setup::setup_mode_redirect),
-        );
+        let setup_router = yggdrasil_server::setup::wizard_router(state.clone())
+            .merge(yggdrasil_server::health_router())
+            .layer(axum::middleware::from_fn(
+                yggdrasil_server::setup::setup_mode_redirect,
+            ));
 
         let ctrl_c_token = shutdown_token.clone();
         tokio::spawn(async move {

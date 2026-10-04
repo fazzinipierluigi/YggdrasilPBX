@@ -10,8 +10,8 @@ use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 
 /// Replica la composizione REALE di `placeholder_app` in
-/// `crates/yggdrasil-server/src/main.rs`: monta `/healthz`, login/logout di
-/// tenant, login/logout di piattaforma e i tre router di dominio
+/// `crates/yggdrasil-server/src/main.rs`: monta `/healthz` alla radice (fuori da
+/// `resolve_tenant`), login/logout di tenant, login/logout di piattaforma e i tre router di dominio
 /// (extensions/trunks/queues) in un UNICO router. `placeholder_app` è privata
 /// dentro `main.rs` e quindi irraggiungibile da `tests/`, per cui la teniamo
 /// sincronizzata qui a mano (stesso pattern già usato in
@@ -25,7 +25,6 @@ use yggdrasil_server::AppState;
 /// anche questi ultimi in `Router<()>` con un `.with_state()` intermedio, poi
 /// mergere tutti i pezzi (ormai omogenei in `Router<()>`) tra loro.
 fn full_router(state: AppState) -> Router {
-    let health = Router::new().route("/healthz", axum::routing::get(|| async { "ok" }));
     let tenant_public = Router::new()
         .route(
             "/login",
@@ -35,10 +34,9 @@ fn full_router(state: AppState) -> Router {
             "/logout",
             axum::routing::post(yggdrasil_server::login::tenant_logout),
         );
-    let tenant_routes =
-        yggdrasil_server::mount_with_tenant_prefix(health.merge(tenant_public)).layer(
-            axum::middleware::from_fn_with_state(state.clone(), yggdrasil_server::resolve_tenant),
-        );
+    let tenant_routes = yggdrasil_server::mount_with_tenant_prefix(tenant_public).layer(
+        axum::middleware::from_fn_with_state(state.clone(), yggdrasil_server::resolve_tenant),
+    );
 
     let platform_routes = Router::new()
         .route(
@@ -56,6 +54,7 @@ fn full_router(state: AppState) -> Router {
         .with_state(state.clone());
 
     tenant_and_platform_routes
+        .merge(yggdrasil_server::health_router())
         .merge(yggdrasil_server::extensions::router(state.clone()))
         .merge(yggdrasil_server::trunks::router(state.clone()))
         .merge(yggdrasil_server::queues::router(state))
@@ -232,9 +231,9 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
 
     let router = full_router(state.clone());
 
-    // 1. /healthz raggiungibile sotto il prefisso tenant.
+    // 1. /healthz raggiungibile alla radice, fuori dalla risoluzione tenant.
     let healthz = axum::http::Request::builder()
-        .uri("/acme/healthz")
+        .uri("/healthz")
         .body(axum::body::Body::empty())
         .unwrap();
     assert_eq!(
