@@ -341,6 +341,8 @@ fn asterisk_section_with_invalid_values_is_rejected() {
         "download_url = \"https://esempio/a.tar.gz\"\nversion = \"22.11.0\"\npublic_keys = []".to_string(),
         "download_url = \"https://esempio/a.tar.gz\"\nversion = \"22.11.0\"\npublic_keys = [\"non-base64!\"]".to_string(),
         "download_url = \"https://esempio/a.tar.gz\"\nversion = \"22.11.0\"\npublic_keys = [\"AAAA\"]".to_string(),
+        // 32 byte in base64 corretto ma non una chiave ed25519 valida (y = 2 non è sulla curva).
+        "download_url = \"https://esempio/a.tar.gz\"\nversion = \"22.11.0\"\npublic_keys = [\"AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"]".to_string(),
     ] {
         let path = write_temp_config(&format!("{BASE_CONFIG}\n[asterisk]\n{section}\n"));
 

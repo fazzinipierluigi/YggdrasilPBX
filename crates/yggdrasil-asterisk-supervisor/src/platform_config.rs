@@ -52,6 +52,11 @@ impl std::fmt::Debug for RawSupervisorConfig {
     }
 }
 
+/// Valida una chiave pubblica con la stessa logica usata da `load_config`.
+pub fn validate_public_key(encoded: &str) -> Result<(), SupervisorError> {
+    decode_public_key(encoded).map(|_| ())
+}
+
 fn decode_public_key(encoded: &str) -> Result<VerifyingKey, SupervisorError> {
     use base64::Engine;
 
@@ -109,6 +114,23 @@ pub async fn load_config(db: &mongodb::Database) -> Result<SupervisorConfig, Sup
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KEY_ZERO: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    /// 32 byte (0x02 seguito da zeri): y = 2 non e' un punto della curva, quindi
+    /// `VerifyingKey::from_bytes` li rifiuta pur essendo base64 e 32 byte validi.
+    const KEY_NOT_ON_CURVE: &str = "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+    #[test]
+    fn validate_public_key_accepts_a_valid_key() {
+        assert!(validate_public_key(KEY_ZERO).is_ok());
+    }
+
+    #[test]
+    fn validate_public_key_rejects_invalid_keys() {
+        assert!(validate_public_key("non-base64!").is_err());
+        assert!(validate_public_key("AAAA").is_err());
+        assert!(validate_public_key(KEY_NOT_ON_CURVE).is_err());
+    }
 
     fn sample_raw_config() -> RawSupervisorConfig {
         RawSupervisorConfig {

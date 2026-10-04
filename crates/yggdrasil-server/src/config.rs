@@ -133,8 +133,6 @@ pub enum ServerConfigError {
 }
 
 fn validate_asterisk_release(release: &AsteriskRelease) -> Result<(), ServerConfigError> {
-    use base64::Engine;
-
     let invalid = |reason: String| ServerConfigError::InvalidAsteriskRelease { reason };
     if release.download_url.trim().is_empty() {
         return Err(invalid("download_url è vuoto".to_string()));
@@ -145,18 +143,11 @@ fn validate_asterisk_release(release: &AsteriskRelease) -> Result<(), ServerConf
     if release.public_keys.is_empty() {
         return Err(invalid("public_keys è vuoto".to_string()));
     }
+    // Stessa funzione che il supervisor applica a `platform_config`: una chiave
+    // accettata qui è una chiave con cui il servizio riparte.
     for (index, encoded) in release.public_keys.iter().enumerate() {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .map_err(|error| {
-                invalid(format!("public_keys[{index}] non è base64 valido: {error}"))
-            })?;
-        if bytes.len() != 32 {
-            return Err(invalid(format!(
-                "public_keys[{index}]: attesi 32 byte, trovati {}",
-                bytes.len()
-            )));
-        }
+        yggdrasil_asterisk_supervisor::validate_public_key(encoded)
+            .map_err(|error| invalid(format!("public_keys[{index}]: {error}")))?;
     }
     Ok(())
 }
