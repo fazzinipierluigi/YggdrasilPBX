@@ -258,3 +258,38 @@ async fn regenerating_corrects_permissions_set_wrong_by_a_previous_process() {
         "la rigenerazione deve correggere permessi preesistenti troppo permissivi, mode={pjsip_mode:o}"
     );
 }
+
+/// Guardia contro dati già in collisione (o due creazioni simultanee che
+/// hanno entrambe superato il controllo): il doppione viene inserito
+/// direttamente in Mongo, aggirando `create_queue`.
+#[tokio::test]
+async fn generate_config_keeps_only_the_extension_when_a_queue_shares_its_number() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    db.collection::<yggdrasil_telephony::queue::Queue>(
+        yggdrasil_telephony::queue::QUEUES_COLLECTION,
+    )
+    .insert_one(yggdrasil_telephony::queue::Queue {
+        number: "100".to_string(),
+        display_name: "Doppione".to_string(),
+        strategy: QueueStrategy::RingAll,
+        members: vec![],
+        created_at: mongodb::bson::DateTime::now(),
+    })
+    .await
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+
+    let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    assert!(dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100)"));
+    assert!(
+        !dialplan.contains("exten => 100,1,Queue(acme-100)"),
+        "il dialplan non deve contenere due exten per lo stesso numero:\n{dialplan}"
+    );
+    let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
+    assert!(queues.contains("[acme-100]"));
+}

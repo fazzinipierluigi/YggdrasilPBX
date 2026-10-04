@@ -33,6 +33,12 @@ pub async fn create_extension(
     tenant_slug: &str,
 ) -> Result<Extension, TelephonyError> {
     validate_identifier(number)?;
+    // Interni e code condividono il context dialplan `tenant-{slug}`: lo
+    // stesso numero in entrambe produrrebbe due `exten` e Asterisk terrebbe
+    // solo il primo, in silenzio.
+    if crate::queue::find_queue(db, number).await?.is_some() {
+        return Err(TelephonyError::AlreadyExists);
+    }
     let extension = Extension {
         number: number.to_string(),
         display_name: display_name.to_string(),

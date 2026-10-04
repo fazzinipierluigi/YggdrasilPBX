@@ -4492,6 +4492,7 @@ dependencies = [
  "testcontainers-modules",
  "thiserror",
  "tokio",
+ "tracing",
  "yggdrasil-db",
 ]
 

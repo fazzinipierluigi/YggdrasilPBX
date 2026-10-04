@@ -120,3 +120,26 @@ async fn create_with_injected_newline_in_number_fails_and_writes_nothing() {
     );
     assert!(list_extensions(&db).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn create_fails_when_number_is_used_by_a_queue() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    yggdrasil_telephony::queue::create_queue(
+        &db,
+        "600",
+        "Supporto",
+        yggdrasil_telephony::queue::QueueStrategy::RingAll,
+        vec![],
+    )
+    .await
+    .unwrap();
+
+    let result = create_extension(&db, "600", "Interno", "acme").await;
+
+    assert!(matches!(
+        result,
+        Err(yggdrasil_telephony::TelephonyError::AlreadyExists)
+    ));
+    assert!(find_extension(&db, "600").await.unwrap().is_none());
+}

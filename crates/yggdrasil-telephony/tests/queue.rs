@@ -122,3 +122,20 @@ async fn delete_unknown_number_returns_false() {
 
     assert!(!delete_queue(&db, "999").await.unwrap());
 }
+
+#[tokio::test]
+async fn create_fails_when_number_is_used_by_an_extension() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    yggdrasil_telephony::extension::create_extension(&db, "600", "Interno", "acme")
+        .await
+        .unwrap();
+
+    let result = create_queue(&db, "600", "Supporto", QueueStrategy::RingAll, vec![]).await;
+
+    assert!(matches!(
+        result,
+        Err(yggdrasil_telephony::TelephonyError::AlreadyExists)
+    ));
+    assert!(find_queue(&db, "600").await.unwrap().is_none());
+}

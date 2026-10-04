@@ -322,3 +322,43 @@ async fn delete_with_scrittura_permission_removes_queue() {
 
     assert_eq!(response.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn create_with_number_of_existing_extension_returns_409_without_config_regen() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: tmp.path().to_path_buf(),
+    };
+    setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
+    let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    yggdrasil_telephony::extension::create_extension(&tenant_db, "600", "Interno", "acme")
+        .await
+        .unwrap();
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/queues")
+        .header(axum::http::header::COOKIE, cookie)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(
+            "number=600&display_name=Supporto&strategy=ring_all&members=100",
+        ))
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(
+        !tmp.path().join("queues.conf").exists(),
+        "un 409 non deve rigenerare la configurazione"
+    );
+}

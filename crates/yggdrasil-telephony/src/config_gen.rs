@@ -6,6 +6,8 @@
 //! stesso numero di interno producono sezioni PJSIP e dialplan distinte
 //! (vedi i test in `tests/config_gen.rs`, in particolare
 //! `generate_config_isolates_same_extension_number_across_tenants`).
+//! Un numero usato sia da un interno sia da una coda produce un solo `exten`,
+//! quello dell'interno, e un `warn` nel log.
 
 use crate::error::TelephonyError;
 use crate::extension::list_extensions;
@@ -54,7 +56,13 @@ pub async fn generate_config(
 
         dialplan.push_str(&format!("[tenant-{slug_str}]\n"));
 
-        for extension in list_extensions(&db).await? {
+        let extensions = list_extensions(&db).await?;
+        let extension_numbers: std::collections::HashSet<&str> = extensions
+            .iter()
+            .map(|extension| extension.number.as_str())
+            .collect();
+
+        for extension in &extensions {
             let qualified = format!("{slug_str}-{}", extension.number);
             pjsip.push_str(&format!(
                 "[{qualified}]\n\
@@ -120,10 +128,21 @@ pub async fn generate_config(
                 "[{qualified}]\nstrategy = {strategy}\n{members}\n",
                 strategy = queue.strategy.as_asterisk_str(),
             ));
-            dialplan.push_str(&format!(
-                "exten => {number},1,Queue({qualified})\n",
-                number = queue.number,
-            ));
+            if extension_numbers.contains(queue.number.as_str()) {
+                // La creazione rifiuta già questo caso; qui si coprono dati
+                // preesistenti e due creazioni simultanee. Due `exten` per lo
+                // stesso numero nello stesso context: Asterisk terrebbe il
+                // primo in silenzio. Si scrive solo l'interno e lo si dice.
+                tracing::warn!(
+                    "tenant {slug_str}: il numero {} è sia un interno sia una coda; nel dialplan resta solo l'interno",
+                    queue.number
+                );
+            } else {
+                dialplan.push_str(&format!(
+                    "exten => {number},1,Queue({qualified})\n",
+                    number = queue.number,
+                ));
+            }
         }
 
         dialplan.push('\n');
