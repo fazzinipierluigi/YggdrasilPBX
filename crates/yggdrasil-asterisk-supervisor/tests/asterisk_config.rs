@@ -99,3 +99,67 @@ fn generating_twice_is_idempotent() {
 
     assert!(config_dir.join("ari.conf").is_file());
 }
+
+#[test]
+fn module_directory_points_into_the_installed_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+
+    let content = std::fs::read_to_string(config_dir.join("asterisk.conf")).unwrap();
+    let expected = format!(
+        "astmoddir => {}",
+        tmp.path()
+            .join("versions")
+            .join("asterisk")
+            .join("22.0.1")
+            .join("modules")
+            .display()
+    );
+    assert!(
+        content.lines().any(|line| line == expected),
+        "atteso `{expected}` in asterisk.conf:\n{content}"
+    );
+    assert!(
+        !content.contains("/usr/lib/asterisk/modules"),
+        "astmoddir non deve più puntare ai moduli di sistema"
+    );
+}
+
+#[test]
+fn modules_conf_enables_autoload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+
+    let content = std::fs::read_to_string(config_dir.join("modules.conf")).unwrap();
+    assert!(content.lines().any(|line| line == "[modules]"));
+    assert!(content.lines().any(|line| line == "autoload = yes"));
+}
+
+#[test]
+fn working_directories_are_created() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+
+    let var = tmp.path().join("asterisk-var");
+    for dir in [
+        var.clone(),
+        var.join("spool"),
+        var.join("run"),
+        var.join("log"),
+    ] {
+        assert!(
+            dir.is_dir(),
+            "directory di lavoro mancante: {}",
+            dir.display()
+        );
+    }
+}

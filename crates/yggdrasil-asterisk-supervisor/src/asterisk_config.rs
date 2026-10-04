@@ -8,13 +8,31 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
     let astetcdir = config.config_dir.display();
     let astvarlibdir = config.data_dir.join("asterisk-var").display().to_string();
 
+    // Un Asterisk installato dall'updater vive in
+    // `<data_dir>/versions/asterisk/<version>/`, con i moduli in `modules/`:
+    // la directory dei moduli segue la versione configurata, non un percorso
+    // di sistema.
+    let astmoddir = config
+        .data_dir
+        .join("versions")
+        .join("asterisk")
+        .join(&config.version)
+        .join("modules")
+        .display()
+        .to_string();
+
+    // Asterisk non crea da sé le directory di lavoro dichiarate qui sotto.
+    for dir in ["", "spool", "run", "log"] {
+        std::fs::create_dir_all(config.data_dir.join("asterisk-var").join(dir))?;
+    }
+
     std::fs::write(
         config.config_dir.join("asterisk.conf"),
         format!(
             "; Generato da yggdrasil-asterisk-supervisor — configurazione minima Fase 0.\n\
              [directories](!)\n\
              astetcdir => {astetcdir}\n\
-             astmoddir => /usr/lib/asterisk/modules\n\
+             astmoddir => {astmoddir}\n\
              astvarlibdir => {astvarlibdir}\n\
              astdbdir => {astvarlibdir}\n\
              astkeydir => {astvarlibdir}\n\
@@ -24,6 +42,14 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
              astrundir => {astvarlibdir}/run\n\
              astlogdir => {astvarlibdir}/log\n"
         ),
+    )?;
+
+    std::fs::write(
+        config.config_dir.join("modules.conf"),
+        "; Generato da yggdrasil-asterisk-supervisor — senza questo file Asterisk\n\
+         ; non carica alcun modulo.\n\
+         [modules]\n\
+         autoload = yes\n",
     )?;
 
     std::fs::write(
