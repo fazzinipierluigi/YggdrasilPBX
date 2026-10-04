@@ -1062,3 +1062,43 @@ con il tema 2.
 - Tema 3, file e persistenza: `generate_config` atomico e serializzato, pulizia dei
   `.download-*.tmp`, lease su `provision_tenant`.
 - Poi, come pezzo separato: packaging/deploy.
+
+## 2026-10-04 — Backlog residuo, tema 2: correttezza runtime
+
+Pezzo eseguito sul branch `feat/runtime-correctness`, spec in
+`docs/superpowers/specs/2026-10-04-runtime-correctness-design.md`, piano in
+`docs/superpowers/plans/2026-10-04-runtime-correctness.md`. Un commit per voce.
+
+Voci chiuse:
+- P: `AriClient::ping` con timeout di 2 s (emersa dalla review finale del tema 1).
+- F2: il reload durante il backoff del supervisor lo interrompe; nessun riavvio extra.
+- E: `create_extension`/`create_queue` rifiutano il numero già usato dall'altra entità;
+  guardia in `generate_config` con `warn`.
+- D: il 401 dei middleware tenant e platform rimuove il cookie di sessione non valido.
+- I: `/healthz` alla radice, fuori da `resolve_tenant`, servito anche in setup mode.
+- F1 + SIGTERM: `shutdown_signal()` registra SIGINT e SIGTERM, fail-closed all'avvio.
+
+Decisioni dell'utente:
+- F2: il reload interrompe il backoff (non lo attende). L'escalation del backoff resta.
+- E: controllo alla creazione più guardia; scartato il registro atomico dei numeri, perché
+  richiede una migrazione.
+- F1: registrazione dei segnali fail-closed (`exit(1)` se fallisce).
+- I: `/healthz` solo alla radice, esente dal redirect in setup mode.
+
+Rischio residuo:
+- E: due creazioni simultanee possono passare entrambe il controllo. La guardia rende il
+  dialplan deterministico (resta l'interno) e lo segnala nel log.
+- F1: il ramo "registrazione fallita" non è coperto da test: non è riproducibile in modo
+  deterministico.
+- I: il cablaggio di `/healthz` in modalità normale vive in `main.rs` (`placeholder_app`) ed è
+  coperto da una copia del router in `tests/telephony_end_to_end.rs`, non dal binario reale.
+
+Verifiche finali: suite completa 312 passati, 0 falliti; `clippy -D warnings` e
+`cargo fmt --all --check` puliti.
+
+### Backlog residuo ancora aperto
+
+- Tema 3, file e persistenza: `generate_config` atomico e serializzato, pulizia dei
+  `.download-*.tmp`, lease su `provision_tenant`.
+- Rinviato: drain delle chiamate attive allo shutdown (ADR-0004).
+- Poi, come pezzo separato: packaging/deploy.

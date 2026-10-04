@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-04 (backlog residuo, tema 1 di 3: robustezza test lifecycle)
+Aggiornato: 2026-10-04 (backlog residuo, tema 2 di 3: correttezza runtime)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -270,25 +270,29 @@ CI scaffold, git con branch master/develop).
   Testato: 10 run paralleli consecutivi verdi per ciascuno dei due `lifecycle`; suite completa
   298 test passati, 0 falliti; clippy e `cargo fmt` puliti.
 
+- **Correttezza runtime** (backlog residuo, tema 2 di 3; branch `feat/runtime-correctness`,
+  elenco in `git log --oneline develop..HEAD`): sette fix, ciascuno con il test che fallisce
+  senza il fix. `AriClient::ping` ha un timeout di 2 s: un Asterisk che accetta la connessione
+  e non risponde non blocca più health check, shutdown e reload. Un reload notificato durante
+  il backoff del supervisor lo interrompe e fa ripartire il processo una sola volta.
+  `create_extension` e `create_queue` rifiutano un numero già usato dall'altra entità
+  (`AlreadyExists`, 409); `generate_config` scrive un solo `exten` se trova comunque un
+  doppione e lo segnala con un `warn`. Il 401 dei middleware di autenticazione tenant e
+  platform rimuove il cookie di sessione scaduto, sconosciuto o manomesso. `/healthz` è alla
+  radice, fuori da `resolve_tenant`, e risponde anche in setup mode; `/{tenant}/healthz` non
+  esiste più. `shutdown_signal()` registra SIGINT e SIGTERM all'avvio (fail-closed) e
+  sostituisce i due blocchi `ctrl_c` di `main.rs`: `systemctl stop` produce ora uno shutdown
+  ordinato. Rischio residuo dichiarato: due creazioni simultanee di interno e coda con lo
+  stesso numero possono passare entrambe il controllo; interviene la guardia di
+  `generate_config`.
+  Testato: suite completa 312 test passati, 0 falliti (prima 298); clippy e `cargo fmt`
+  puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei `src/` di produzione.
+
 ## PROSSIMA AZIONE CONCRETA
-Backlog residuo, tema 1 di 3 (robustezza dei test `lifecycle`) completato sul branch
-`feat/lifecycle-test-robustness`. Passi successivi:
-- merge locale di `feat/lifecycle-test-robustness` in `develop` eseguito il 2026-10-04
-  (fast-forward, HEAD `bf1cd15`, confermato dall'utente);
+Backlog residuo, tema 2 di 3 (correttezza runtime) completato sul branch `feat/runtime-correctness`. Passi successivi:
+- merge locale di `feat/runtime-correctness` in `develop`, fast-forward, solo dopo conferma utente (non ancora eseguito);
 - backlog residuo NON risolto, da affrontare in piani dedicati (scope scelto dall'utente il
   2026-10-04):
-  - tema 2, correttezza runtime: (d) cookie non invalidato nella risposta 401 con sessione
-    scaduta o invalida, middleware tenant e platform (la spec lo prevede); (e) collisione
-    cross-entità (Extension e Queue con stesso numero nello stesso context); `ctrl_c` fallito
-    spegne subito il server (`main.rs`); SIGTERM non gestito (`main.rs` ascolta solo
-    `ctrl_c`), prerequisito del packaging con systemd; reload notificato durante il backoff
-    del supervisor genera un riavvio extra (`supervisor.rs`); `/healthz` sotto
-    `resolve_tenant` (senza tenant non risponde 404 ma 503 o 500, e in setup mode viene
-    rediretto a `/setup`);
-  - emerso dalla review finale del tema 1, non ancora nello scope approvato, da proporre
-    all'utente con il tema 2: `AriClient::ping` senza timeout nell'health check del
-    supervisor (un Asterisk che accetta la connessione e non risponde blocca anche shutdown
-    e reload);
   - tema 3, file e persistenza: `generate_config` atomico e serializzato (senza rollback
     multi-file), pulizia dei file `.download-*.tmp`, lease su `provision_tenant`;
   - rinviato: drain delle chiamate attive allo shutdown (ADR-0004);
