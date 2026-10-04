@@ -273,8 +273,8 @@ CI scaffold, git con branch master/develop).
 ## PROSSIMA AZIONE CONCRETA
 Backlog residuo, tema 1 di 3 (robustezza dei test `lifecycle`) completato sul branch
 `feat/lifecycle-test-robustness`. Passi successivi:
-- merge locale di `feat/lifecycle-test-robustness` in `develop`, fast-forward, solo dopo
-  conferma utente (non ancora eseguito);
+- merge locale di `feat/lifecycle-test-robustness` in `develop` eseguito il 2026-10-04
+  (fast-forward, HEAD `bf1cd15`, confermato dall'utente);
 - backlog residuo NON risolto, da affrontare in piani dedicati (scope scelto dall'utente il
   2026-10-04):
   - tema 2, correttezza runtime: (d) cookie non invalidato nella risposta 401 con sessione
