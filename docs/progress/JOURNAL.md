@@ -1018,7 +1018,7 @@ Voci chiuse:
 - A1/A2: i fake leggono `http.conf` e `ari.conf` dalla directory passata con `-C`; crash
   simulato tramite il file `.fake_asterisk_exit_after_ms`; nessun `set_var` nei test.
 - A3: `free_port()` con registro statico per binario di test.
-- A4: polling con scadenza di 5 s al posto delle attese fisse nel supervisor.
+- A4: polling con scadenza di 5 s al posto di tre attese fisse nel supervisor.
 - B: probe HTTP `/ping` con retry e timeout di 1 s.
 - C: il messaggio ARI riporta l'ultimo esito (status o errore di connessione).
 - L: import ridondante rimosso e timeout body-stall a 1 s in `yggdrasil-updater`.
@@ -1035,10 +1035,30 @@ Nuova voce emersa: SIGTERM non gestito in `main.rs` (va nel tema 2).
 Verifiche finali: 10 run paralleli verdi per ciascun `lifecycle`; suite completa 298 passati,
 0 falliti; `clippy -D warnings` e `cargo fmt --all --check` puliti.
 
+### Review finale whole-branch
+
+Nessun finding critico. Corretti in un unico fix-wave:
+- `STATE.md` dichiarava ancora da eseguire il merge di `feat/test-coverage`, già avvenuto:
+  sezione "PROSSIMA AZIONE CONCRETA" riscritta e allineata ai temi 2 e 3.
+- Test di reload del supervisor: `health_check_interval` portato a 10 s, perché un avvio lento
+  del fake (oltre 400 ms) veniva scambiato per un crash e finiva nel backoff di 30 s.
+- Probe HTTP `/ping` del server: riprova finché lo status è 200, come il probe ARI.
+
+Stress del reviewer, fuori dal perimetro della spec (molti processi di test insieme):
+supervisor 144 run verdi su 144; server 143 su 144 e 191 su 192 in scenario misto. I due
+fallimenti nascono da porte condivise tra processi diversi, rischio accettato dalla spec
+(il registro di `free_port()` vale per un solo processo; `cargo test` esegue i binari in
+sequenza).
+
+Emerso e non risolto: `AriClient::ping` non ha timeout; nell'health check del supervisor un
+Asterisk che accetta la connessione e non risponde blocca anche shutdown e reload. Da proporre
+con il tema 2.
+
 ### Backlog residuo ancora aperto
 
 - Tema 2, correttezza runtime: cookie non rimosso sul 401, collisione Extension/Queue,
   `ctrl_c` fallito, reload durante il backoff, SIGTERM, healthz sotto `resolve_tenant`.
+- Da proporre con il tema 2: timeout su `AriClient::ping` nell'health check del supervisor.
 - Tema 3, file e persistenza: `generate_config` atomico e serializzato, pulizia dei
   `.download-*.tmp`, lease su `provision_tenant`.
 - Poi, come pezzo separato: packaging/deploy.

@@ -1,6 +1,6 @@
 # Backlog residuo, tema 1 — robustezza dei test `lifecycle`
 
-Stato: bozza, in attesa di approvazione utente (brainstorming 2026-10-04).
+Stato: approvata dall'utente il 2026-10-04 (brainstorming 2026-10-04).
 
 ## Contesto
 
