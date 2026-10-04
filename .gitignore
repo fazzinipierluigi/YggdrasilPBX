@@ -3,3 +3,4 @@
 .DS_Store
 /style/dist
 /node_modules
+/asterisk-build/dist
