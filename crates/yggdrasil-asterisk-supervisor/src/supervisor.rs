@@ -20,6 +20,8 @@ fn spawn_asterisk(binary: &Path, config: &SupervisorConfig) -> Result<Child, Sup
 /// (dopo una modifica CRUD Extensions/Trunks/Queues), forza un riavvio
 /// immediato del processo, senza applicare il backoff (riservato ai crash
 /// reali) — vedi la distinzione `should_backoff` più sotto.
+/// Un reload notificato durante il backoff lo interrompe: il processo riparte
+/// subito, una sola volta.
 ///
 /// `binary_override`: se `Some(path)`, salta del tutto `ensure_installed`
 /// (e quindi qualunque download) e lancia direttamente `path` — usato dai
@@ -131,8 +133,17 @@ pub async fn run(
                     // Il processo è già terminato (crash o health-check): nessun kill da fare.
                     return Ok(());
                 }
+                _ = reload.notified() => {
+                    // Reload volontario durante il backoff: la configurazione
+                    // è appena stata rigenerata, quindi si riparte subito.
+                    // Il permesso del `Notify` viene consumato qui: senza
+                    // questo ramo resterebbe in sospeso e farebbe riavviare
+                    // una seconda volta il processo appena rilanciato.
+                }
                 _ = tokio::time::sleep(backoff) => {}
             }
+            // L'escalation resta anche se il backoff è stato interrotto: il
+            // crash è avvenuto.
             backoff = next_delay(backoff, &config.restart_backoff);
         }
     }

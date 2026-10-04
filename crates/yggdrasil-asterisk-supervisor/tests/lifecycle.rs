@@ -270,3 +270,84 @@ async fn shutdown_interrupts_restart_backoff() {
     assert!(result.is_ok());
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+/// Un reload notificato mentre il supervisor attende il backoff dopo un
+/// crash deve interrompere il backoff e far ripartire il processo una sola
+/// volta. Prima del fix il permesso del `Notify` restava in sospeso: il
+/// processo ripartiva solo a backoff scaduto e veniva riavviato subito una
+/// seconda volta.
+#[tokio::test]
+async fn reload_during_backoff_restarts_once_without_waiting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let mut config = test_config(tmp.path().to_path_buf(), port);
+    // Intervallo breve per rilevare presto il crash; soglia alta perché un
+    // avvio lento del fake sotto carico non venga scambiato per un crash.
+    config.health_check_interval = Duration::from_millis(250);
+    config.max_consecutive_health_check_failures = 20;
+    // Backoff deliberatamente lungo: se il reload non lo interrompesse, il
+    // secondo avvio non arriverebbe entro la scadenza del polling (5 s).
+    config.restart_backoff = BackoffConfig {
+        initial_delay: Duration::from_secs(30),
+        max_delay: Duration::from_secs(30),
+        multiplier: 2.0,
+    };
+    yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
+    let config_dir = config.config_dir.clone();
+    std::fs::write(config_dir.join(".fake_asterisk_exit_after_ms"), "300").unwrap();
+
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let reload = std::sync::Arc::new(tokio::sync::Notify::new());
+    let reload_for_run = reload.clone();
+    let binary = fake_asterisk_path();
+
+    let handle = tokio::spawn(async move {
+        run(
+            config,
+            Some(binary),
+            async move {
+                let _ = shutdown_rx.await;
+            },
+            reload_for_run,
+        )
+        .await
+    });
+
+    assert_eq!(
+        wait_for_starts(&config_dir, 1).await,
+        1,
+        "il processo deve partire una volta prima del crash"
+    );
+
+    // Crash a 300 ms dall'avvio, rilevato entro un health check (250 ms):
+    // dopo 1,5 s il supervisor è nel backoff di 30 s.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        start_count(&config_dir),
+        1,
+        "durante il backoff non deve esserci un secondo avvio"
+    );
+
+    reload.notify_one();
+
+    let starts_after_reload = wait_for_starts(&config_dir, 2).await;
+    assert_eq!(
+        starts_after_reload, 2,
+        "il reload deve interrompere il backoff di 30 s e far ripartire il processo entro 5 s"
+    );
+    assert!(
+        wait_for_listening(port).await,
+        "il processo deve essere di nuovo in ascolto dopo il reload"
+    );
+
+    // Assestamento: il permesso del reload è stato consumato dal backoff,
+    // quindi non deve seguire un riavvio extra.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        start_count(&config_dir),
+        2,
+        "il reload notificato durante il backoff non deve causare un riavvio extra"
+    );
+
+    handle.abort();
+}
