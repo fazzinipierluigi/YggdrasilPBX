@@ -1001,3 +1001,44 @@ conferma utente, poi il backlog residuo come piani dedicati.
   strutturale solo via codebase-memory-mcp).
 - Il brief per `ari.conf` era sbagliato; corretto in esecuzione sul codice reale.
 - Nessun trailer AI nei commit (regola di memoria utente).
+
+## 2026-10-04 — Backlog residuo, tema 1: robustezza dei test `lifecycle`
+
+Pezzo eseguito sul branch `feat/lifecycle-test-robustness`, spec in
+`docs/superpowers/specs/2026-10-04-lifecycle-test-robustness-design.md`, piano in
+`docs/superpowers/plans/2026-10-04-lifecycle-test-robustness.md`. Solo test e fixture.
+
+Triage del backlog residuo (voci a–l) fatto sul codice a HEAD `c377688`. Race riprodotta prima
+del fix: supervisor 6 run paralleli falliti su 6, server 1 su 6.
+- Causa nel supervisor: `FAKE_ASTERISK_PORT` è globale al processo di test, i processi figli
+  ereditano il valore dell'ultimo `set_var` e fanno bind sulla stessa porta.
+- Causa nel server: `free_port()` bind-then-release, porta riassegnata a un altro test.
+
+Voci chiuse:
+- A1/A2: i fake leggono `http.conf` e `ari.conf` dalla directory passata con `-C`; crash
+  simulato tramite il file `.fake_asterisk_exit_after_ms`; nessun `set_var` nei test.
+- A3: `free_port()` con registro statico per binario di test.
+- A4: polling con scadenza di 5 s al posto delle attese fisse nel supervisor.
+- B: probe HTTP `/ping` con retry e timeout di 1 s.
+- C: il messaggio ARI riporta l'ultimo esito (status o errore di connessione).
+- L: import ridondante rimosso e timeout body-stall a 1 s in `yggdrasil-updater`.
+
+Decisioni:
+- Il comando della suite completa resta `cargo test --workspace -- --test-threads=1`.
+- `BTreeSet` al posto di `HashSet` nel registro delle porte: `HashSet::new` non è `const`.
+- Rischio accettato: un processo esterno può occupare la porta tra rilascio e bind.
+
+Scartate nel triage: boilerplate nei test di `extensions.rs`/`trunks.rs` (estetico).
+Riclassificata: healthz senza tenant non risponde 404 ma 503/500 (va nel tema 2).
+Nuova voce emersa: SIGTERM non gestito in `main.rs` (va nel tema 2).
+
+Verifiche finali: 10 run paralleli verdi per ciascun `lifecycle`; suite completa 298 passati,
+0 falliti; `clippy -D warnings` e `cargo fmt --all --check` puliti.
+
+### Backlog residuo ancora aperto
+
+- Tema 2, correttezza runtime: cookie non rimosso sul 401, collisione Extension/Queue,
+  `ctrl_c` fallito, reload durante il backoff, SIGTERM, healthz sotto `resolve_tenant`.
+- Tema 3, file e persistenza: `generate_config` atomico e serializzato, pulizia dei
+  `.download-*.tmp`, lease su `provision_tenant`.
+- Poi, come pezzo separato: packaging/deploy.

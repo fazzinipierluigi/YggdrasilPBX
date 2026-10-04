@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-04 (sessione copertura-test backlog, sotto-pezzo 5 di 5)
+Aggiornato: 2026-10-04 (backlog residuo, tema 1 di 3: robustezza test lifecycle)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -69,8 +69,8 @@ CI scaffold, git con branch master/develop).
   `ensure_installed`, `generate_minimal_config`, `run`, `SupervisorConfig`, `BackoffConfig`,
   `next_delay`, `SupervisorError`. Testato: 12 test passati (2 config + 5 asterisk_config +
   3 install + 2 lifecycle, dopo il fix finale su versionamento e permessi file). Nota
-  operativa: i test in `tests/lifecycle.rs` condividono variabili d'ambiente e vanno
-  eseguiti con `cargo test -p yggdrasil-asterisk-supervisor -- --test-threads=1`.
+  operativa: dal 2026-10-04 i test in `tests/lifecycle.rs` non usano più variabili
+  d'ambiente e non richiedono `--test-threads=1` (vedi "Robustezza dei test lifecycle").
 
 - **yggdrasil-server** (layer di avvio HTTP/TLS): Layer di startup del binario `yggdrasil`:
   carica `config.toml`, valida cert/key TLS quando richiesti, avvia listener TCP giusti per
@@ -257,25 +257,32 @@ CI scaffold, git con branch master/develop).
   (ruling del coordinatore, nessun fake modificato).
   Testato: suite completa 298 test passati, 0 falliti (prima 287); clippy e `cargo fmt` puliti.
 
+- **Robustezza dei test `lifecycle`** (backlog residuo, tema 1 di 3; branch
+  `feat/lifecycle-test-robustness`, elenco in `git log --oneline develop..HEAD`): solo test e
+  fixture, nessuna modifica al comportamento di produzione. I due binari fake leggono porta e
+  credenziali da `http.conf` e `ari.conf` nella directory passata con `-C`, non più da
+  variabili d'ambiente di processo; spariti `set_var` e blocchi `unsafe`. `free_port()` non
+  consegna due volte la stessa porta nello stesso binario di test. Attese a tempo fisso
+  sostituite da polling con scadenza di 5 s. Probe HTTP `/ping` con retry e timeout di 1 s;
+  il messaggio ARI riporta l'ultimo esito. Updater: import ridondante rimosso, timeout del
+  test body-stall a 1 s. Causa della race verificata su HEAD `c377688` prima del fix:
+  supervisor 6 run paralleli falliti su 6 (`AddrInUse`), server 1 su 6.
+  Testato: 10 run paralleli consecutivi verdi per ciascuno dei due `lifecycle`; suite completa
+  298 test passati, 0 falliti; clippy e `cargo fmt` puliti.
+
 ## PROSSIMA AZIONE CONCRETA
 Pulizia backlog dei 5 sotto-pezzi completata (sotto-pezzo 5, copertura test, chiuso con il
 commit di stato). Passi successivi:
 - merge locale di `feat/test-coverage` in `develop`, solo dopo conferma utente (non ancora
   eseguito);
 - backlog residuo NON risolto, da affrontare in piani dedicati:
-  (a) `lifecycle.rs` nei test dei crate `yggdrasil-asterisk-supervisor` e `yggdrasil-server`:
-  race `AddrInUse` con test paralleli (`free_port` bind-then-release + `set_var`
-  `FAKE_ASTERISK_PORT`). Con `--test-threads=1` passa. Causa probabile, non verificata su HEAD
-  pulito. Va risolta con un guard seriale o porta per test;
-  (b) probe HTTP `/ping` in `lifecycle.rs` senza retry e senza timeout per richiesta: rischio
-  flaky su macchina carica;
-  (c) messaggio ARI in `lifecycle.rs` non distingue connessione rifiutata da 401;
+  (a)(b)(c) chiuse dal tema 1 (robustezza test lifecycle); (g) boilerplate nei test di
+  `extensions.rs`/`trunks.rs` scartata come estetica;
   (d) cookie non invalidato nella risposta 401 con sessione scaduta (fix di correttezza, la
   spec lo prevede);
   (e) collisione cross-entità (Extension e Queue con stesso numero nello stesso context);
   (f) drain/graceful shutdown, lock su `provision_tenant`, `generate_config` atomico, healthz
   sotto `resolve_tenant` (da verificare in `tenant.rs:84`), pulizia dei file `.download-*.tmp`;
-  (g) boilerplate ripetuto nei test di `extensions.rs`/`trunks.rs` (helper locale opzionale).
 Resta inoltre, come pezzo separato già concordato in precedenza, packaging/deploy (systemd,
 build/deploy reale di Asterisk su macchina pulita) — quest'ultimo è anche l'unico modo per
 verificare DAVVERO il criterio di uscita di Fase 0 end-to-end (oggi verificato solo a livello
