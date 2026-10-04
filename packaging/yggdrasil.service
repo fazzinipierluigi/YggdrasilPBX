@@ -1,0 +1,25 @@
+[Unit]
+Description=Yggdrasil PBX
+Wants=network-online.target
+After=network-online.target mongod.service
+
+[Service]
+Type=simple
+User=yggdrasil
+Group=yggdrasil
+EnvironmentFile=/etc/yggdrasil/yggdrasil.env
+ExecStart=/var/lib/yggdrasil/current/yggdrasil --config /etc/yggdrasil/config.toml
+Restart=on-failure
+RestartSec=2
+# Asterisk è un sottoprocesso: allo stop termina con il servizio.
+KillMode=control-group
+TimeoutStopSec=30
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil
+
+[Install]
+WantedBy=multi-user.target
