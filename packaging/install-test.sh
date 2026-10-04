@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Test di installazione: in un container Debian 12 con systemd esegue
 # install.sh, avvia il servizio, percorre il wizard di setup e verifica che
-# dopo il riavvio yggdrasil scarichi un Asterisk reale, lo avvii e ARI risponda.
+# dopo il riavvio yggdrasil scarichi in HTTPS un Asterisk reale, lo avvii e ARI
+# risponda; verifica anche i rifiuti (firma, symlink) e l'hardening della unit.
 #   YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub packaging/install-test.sh
 # Richiede Docker (container --privileged, solo per systemd), rete (apt e
 # repository di MongoDB) e una CPU con AVX (MongoDB). Non tocca l'host.
@@ -80,10 +81,10 @@ cleanup() {
     if [ -n "$child_pid" ]; then
         kill "$child_pid" 2>/dev/null || true
     fi
-    docker rm -f "$name" >/dev/null 2>&1 || true
+    timeout -k 10 60 docker rm -f "$name" >/dev/null 2>&1 || true
     if [ -n "$child_pid" ]; then
         wait "$child_pid" 2>/dev/null || true
-        docker rm -f "$name" >/dev/null 2>&1 || true
+        timeout -k 10 60 docker rm -f "$name" >/dev/null 2>&1 || true
     fi
     if [ -n "$work" ]; then
         rm -rf "$work"
@@ -121,7 +122,7 @@ run timeout -k 10 900 docker build -t yggdrasil-install-test \
 echo "==> container con systemd: $name"
 # --privileged è richiesto da systemd come PID 1; vale solo per questo
 # container. Con cgroup v2 systemd lavora nel cgroup del container stesso.
-run docker run -d --name "$name" --privileged --cgroupns=host \
+run timeout -k 10 120 docker run -d --name "$name" --privileged --cgroupns=host \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
     -v "$work/artifacts:/artifacts:ro" yggdrasil-install-test >/dev/null
 
@@ -138,7 +139,7 @@ case "$state" in
 running | degraded) echo "==> systemd avviato (stato: $state)" ;;
 *)
     echo "systemd non si è avviato nel container entro 120 s (stato: '$state')" >&2
-    docker logs "$name" 2>&1 | tail -n 50 >&2 || true
+    timeout -k 5 30 docker logs "$name" 2>&1 | tail -n 50 >&2 || true
     exit 1
     ;;
 esac
