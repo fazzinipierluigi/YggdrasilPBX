@@ -8,6 +8,7 @@
 //! `generate_config_isolates_same_extension_number_across_tenants`).
 //! Un numero usato sia da un interno sia da una coda produce un solo `exten`,
 //! quello dell'interno, e un `warn` nel log.
+//! I tre file sono sostituiti in modo atomico (temporaneo + rename) e la generazione è serializzata nel processo; non c'è rollback tra i file.
 
 use crate::error::TelephonyError;
 use crate::extension::list_extensions;
@@ -16,28 +17,66 @@ use crate::trunk::list_trunks;
 use std::path::Path;
 use yggdrasil_db::{MongoContext, TenantSlug};
 
-/// Scrive un file che contiene segreti SIP: il file non viene mai esposto con
-/// permessi più ampi di 0600. Alla creazione nasce 0600 (`mode`); su file
-/// preesistente `O_TRUNC` lo svuota e `set_permissions` (fchmod sul fd) lo
-/// porta a 0600 prima di scrivere il contenuto.
-fn write_secret_file(path: &Path, contents: &str) -> std::io::Result<()> {
+/// Scrive `contents` in `path` in modo atomico: scrive un file temporaneo
+/// nella stessa directory (`.{nome}.tmp`), lo sincronizza su disco e lo
+/// rinomina sul nome finale. Chi legge `path` vede sempre il file precedente
+/// intero o quello nuovo intero, mai un file troncato; un crash a metà lascia
+/// intatto il file precedente.
+///
+/// `mode`: se `Some`, il temporaneo nasce con quei permessi e, se esisteva già
+/// (residuo di un crash) con permessi diversi, viene riportato a quei
+/// permessi PRIMA di scriverci il contenuto. Usato a `0o600` per i file che
+/// contengono segreti SIP: il file finale non è mai esposto con permessi più
+/// ampi. Se `None`, valgono i permessi di default del processo.
+///
+/// In caso di errore il temporaneo viene rimosso e il file finale non cambia.
+fn write_atomic(path: &Path, contents: &str, mode: Option<u32>) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(contents.as_bytes())
+    let file_name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "percorso di configurazione senza nome di file",
+        )
+    })?;
+    let tmp_path = path.with_file_name(format!(".{}.tmp", file_name.to_string_lossy()));
+
+    let write_and_rename = || -> std::io::Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        if let Some(mode) = mode {
+            options.mode(mode);
+        }
+        let mut file = options.open(&tmp_path)?;
+        if let Some(mode) = mode {
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        }
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp_path, path)
+    };
+
+    let result = write_and_rename();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    result
 }
+
+/// Serializza `generate_config` nel processo. Tutti i tenant condividono la
+/// stessa directory di configurazione e gli stessi tre file: senza lock due
+/// rigenerazioni simultanee (richieste CRUD concorrenti) userebbero gli
+/// stessi file temporanei e potrebbero scrivere dati letti prima di quelli di
+/// un'altra. Il lock copre anche la lettura da MongoDB, così l'ultima
+/// scrittura contiene sempre i dati più recenti.
+static GENERATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub async fn generate_config(
     mongo: &MongoContext,
     config_dir: &Path,
 ) -> Result<(), TelephonyError> {
+    let _guard = GENERATE_LOCK.lock().await;
     let tenants = yggdrasil_db::list_active_tenants(mongo).await?;
 
     let mut pjsip = String::from(
@@ -148,8 +187,10 @@ pub async fn generate_config(
         dialplan.push('\n');
     }
 
-    write_secret_file(&config_dir.join("pjsip.conf"), &pjsip)?;
-    std::fs::write(config_dir.join("extensions.conf"), dialplan)?;
-    write_secret_file(&config_dir.join("queues.conf"), &queues_conf)?;
+    // Nessun rollback tra i tre file: se una scrittura fallisce, quelli già
+    // sostituiti restano nuovi. Ogni singolo file è comunque sempre intero.
+    write_atomic(&config_dir.join("pjsip.conf"), &pjsip, Some(0o600))?;
+    write_atomic(&config_dir.join("extensions.conf"), &dialplan, None)?;
+    write_atomic(&config_dir.join("queues.conf"), &queues_conf, Some(0o600))?;
     Ok(())
 }

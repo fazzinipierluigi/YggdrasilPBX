@@ -293,3 +293,113 @@ async fn generate_config_keeps_only_the_extension_when_a_queue_shares_its_number
     let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
     assert!(queues.contains("[acme-100]"));
 }
+
+/// Nomi dei file temporanei (`*.tmp`) rimasti nella directory di configurazione.
+fn temporary_leftovers(dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect()
+}
+
+/// Con la sostituzione atomica (temporaneo + rename) chi ha già aperto un
+/// file continua a leggere il contenuto precedente, intero: non vede mai un
+/// file troncato o scritto a metà. Con la scrittura in place leggerebbe il
+/// contenuto nuovo (o un file vuoto).
+#[tokio::test]
+async fn regeneration_replaces_files_atomically_for_an_open_reader() {
+    use std::io::Read;
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let names = ["pjsip.conf", "extensions.conf", "queues.conf"];
+    let mut readers = Vec::new();
+    for name in names {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, format!("contenuto precedente di {name}")).unwrap();
+        readers.push((name, std::fs::File::open(&path).unwrap()));
+    }
+
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+
+    for (name, mut reader) in readers {
+        let mut seen = String::new();
+        reader.read_to_string(&mut seen).unwrap();
+        assert_eq!(
+            seen,
+            format!("contenuto precedente di {name}"),
+            "il lettore già aperto di {name} deve vedere il contenuto precedente intero"
+        );
+        let current = std::fs::read_to_string(tmp.path().join(name)).unwrap();
+        assert_ne!(
+            current, seen,
+            "{name} deve essere stato sostituito dal contenuto nuovo"
+        );
+    }
+}
+
+#[tokio::test]
+async fn successful_generation_leaves_no_temporary_files() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+
+    assert_eq!(temporary_leftovers(tmp.path()), Vec::<String>::new());
+}
+
+/// Se un file non può essere sostituito, l'errore viene propagato e non
+/// resta alcun temporaneo. `queues.conf` è reso non sostituibile mettendo al
+/// suo posto una directory non vuota.
+#[tokio::test]
+async fn failed_generation_reports_the_error_and_leaves_no_temporary_files() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("queues.conf")).unwrap();
+    std::fs::write(tmp.path().join("queues.conf").join("occupato"), "x").unwrap();
+
+    let result = generate_config(&mongo.ctx, tmp.path()).await;
+
+    assert!(result.is_err(), "la generazione deve fallire");
+    assert_eq!(temporary_leftovers(tmp.path()), Vec::<String>::new());
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    assert!(
+        pjsip.contains("[transport-udp]"),
+        "i file scritti prima dell'errore devono essere completi"
+    );
+}
+
+/// Più rigenerazioni simultanee (richieste CRUD concorrenti) non devono
+/// intrecciarsi: tutte riescono e i file finali sono completi.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_generations_all_succeed_with_complete_files() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = std::sync::Arc::new(mongo.ctx);
+
+    let mut handles = Vec::new();
+    for _ in 0..16 {
+        let ctx = ctx.clone();
+        let dir = tmp.path().to_path_buf();
+        handles.push(tokio::spawn(
+            async move { generate_config(&ctx, &dir).await },
+        ));
+    }
+    for handle in handles {
+        handle
+            .await
+            .unwrap()
+            .expect("ogni rigenerazione concorrente deve riuscire");
+    }
+
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    assert!(pjsip.contains("[transport-udp]"));
+    assert!(pjsip.contains("[acme-100]"));
+    let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    assert!(dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100)"));
+    assert_eq!(temporary_leftovers(tmp.path()), Vec::<String>::new());
+}
