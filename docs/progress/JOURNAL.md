@@ -1197,3 +1197,66 @@ Emersi e non risolti (fuori dallo scope approvato):
   cross-tenant sul 401 (accettata dall'utente, a backlog).
 - Rinviato: drain delle chiamate attive allo shutdown (ADR-0004).
 - Prossimo pezzo, con spec e piano propri: packaging/deploy (systemd, Asterisk reale).
+
+## 2026-10-04 — Packaging, pezzo 1: build di Asterisk
+
+Riferimenti: spec `docs/superpowers/specs/2026-10-04-asterisk-build-design.md`, piano
+`docs/superpowers/plans/2026-10-04-asterisk-build.md`, branch `feat/asterisk-build`.
+
+Realizzato (commit `30bac56`, `544ffce`, `d350754`, `5c21203`, `e6eabac`):
+- `yggdrasil-sign` (`gen-key`, `sign`, `verify`) in `yggdrasil-tools`, con pulizia su errore
+  di `gen-key` e temporaneo di firma sicuro;
+- configurazione minima di Asterisk generata dal supervisor, con il binario
+  `yggdrasil-asterisk-config`;
+- `asterisk-build/`: `build.sh` e `container-build.sh` (build in container, tarball firmato
+  e `runtime-deps.txt`), `smoke-test.sh` e `container-smoke.sh` (prova in container pulito),
+  `versions.env`.
+
+Decisioni dell'utente: build in un container Debian 12; la chiave privata di firma resta
+fuori dal repository; smoke test in un container pulito; lo strumento di firma vive nel
+workspace.
+
+Versione e digest usati: Asterisk 22.11.0 (unica 22.x.y non rc dell'indice di download),
+SHA-256 del sorgente `3bd5ee04…c54d94` uguale a quello pubblicato; immagine di build
+`debian@sha256:f37a335e…afc26`, immagine dello smoke test `debian@sha256:3783cc01…06251`
+(valori completi in `asterisk-build/versions.env`).
+
+Scoperte:
+- Build 1 (Task 3): uscita 1 senza messaggio dopo `make install`. Causa: `set -e` silenzioso.
+  Modifica: `trap … ERR` che stampa riga e comando.
+- Build 2: pipeline delle dipendenze fallita. Causa: `ldd` esce con codice diverso da 0 su
+  alcuni file e con `pipefail` la pipeline cadeva. Modifica: `ldd` in un blocco con `|| true`
+  e controllo che `runtime-deps.txt` non sia vuoto.
+- Build 3: pipeline ancora fallita. Causa: `dpkg -S` non trova il percorso risolto con usrmerge
+  (conosce `/lib/…`, non `/usr/lib/…`) e `libc6` mancava. Modifica: `dpkg -S` sul percorso di
+  `ldd` con ripiego su `readlink -f`, errore esplicito se nessun pacchetto lo fornisce.
+  La build 4 è riuscita (160 s).
+- Smoke test 1: `Unable to open pid file` e ASTdb non inizializzato. Causa: `asterisk.conf`
+  usava `[directories](!)`, template che Asterisk non legge. Modifica: sezione
+  `[directories]` senza `(!)`.
+- Smoke test 2: `Couldn't find manager DBGet in XML documentation`, Stasis non parte. Causa: il
+  tarball non conteneva la documentazione XML e le definizioni REST di ARI cercate in
+  `astdatadir`. Modifica: `container-build.sh` copia `var/lib/asterisk` in `data/` (con
+  controllo dei file chiave) e `generate_minimal_config` imposta `astdatadir` nella versione
+  installata. Tarball ricostruito e firmato.
+- Dalla review del Task 2: le directory di lavoro vengono portate a 0700 anche se già esistenti.
+
+Verifiche finali (log `t5-*` in `.superpowers/sdd/2026-10-04-asterisk-build/logs/`): suite
+completa 339 test passati, 0 falliti (prima 322); `cargo clippy --workspace --all-targets
+-- -D warnings` e `cargo fmt --all --check` puliti; nessun `unwrap`/`expect`/`panic!`
+aggiunto nei `src/` rispetto a `develop`. Smoke test finale: ARI 200 con le credenziali
+giuste, 401 con quelle sbagliate, avvio in 1 s; con una chiave sbagliata fallisce la verifica
+della firma prima di avviare container. Tarball: 83005522 byte; `runtime-deps.txt`: 93 pacchetti.
+
+Backlog aperto emerso dalle review: 39 moduli non caricati per configurazione assente (tra cui
+`pbx_config` e `app_queue`) e `pjsip.conf`/`logger.conf` assenti, da affrontare quando il
+supervisor reale sarà collegato a `generate_config` di telephony; `version`, `ari_username` e
+`ari_password` non validati in `generate_minimal_config` (separatori di percorso, a-capo);
+`yggdrasil-asterisk-config` accetta opzioni sconosciute o duplicate; `runtime-deps.txt` con 93
+pacchetti (whitelist dei moduli, punto aperto di ADR-0001); `ldd … || true` e `dpkg -S`
+multi-pacchetto in `container-build.sh`, da correggere nella review finale.
+
+Resta: pezzo 2 (unit systemd e layout di installazione), pezzo 3 (workflow di release in CI,
+con la riconciliazione tra ADR-0001 e ADR-0004 sulla firma), whitelist dei moduli, ARM64,
+chiamata SIP end-to-end con un Asterisk reale. Merge in `develop` non ancora eseguito, in
+attesa di conferma dell'utente.

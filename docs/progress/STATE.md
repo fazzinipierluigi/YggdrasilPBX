@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-04 (backlog residuo, tema 3 di 3: file e persistenza)
+Aggiornato: 2026-10-04 (packaging, pezzo 1: build di Asterisk)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -305,11 +305,34 @@ CI scaffold, git con branch master/develop).
   Testato: suite completa 322 test passati, 0 falliti (prima 313); clippy e `cargo fmt`
   puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei `src/` di produzione.
 
+- **Build di Asterisk** (packaging, pezzo 1; branch `feat/asterisk-build`): pipeline in
+  `asterisk-build/` che produce un tarball firmato di Asterisk 22.11.0 (x86_64). Nuovo binario
+  `yggdrasil-sign` (`gen-key`, `sign`, `verify`, ed25519) in `yggdrasil-tools`. `build.sh`
+  compila in un container Debian 12 con versione, SHA-256 del sorgente e digest delle immagini
+  fissati in `versions.env`. Layout del tarball: `asterisk`, `lib/`, `modules/`, `data/`;
+  rilocabile (rpath `$ORIGIN`, verificato con `ldd` senza `LD_LIBRARY_PATH`); 83005522 byte;
+  `runtime-deps.txt` con 93 pacchetti. `generate_minimal_config` ora scrive la sezione
+  `[directories]` non template, imposta `astdatadir` nella versione installata e crea le
+  directory di lavoro a 0700 anche se preesistenti. `smoke-test.sh` verifica firma,
+  estrazione, configurazione generata dal codice reale e avvio in un container
+  `debian:12-slim` pulito: ARI risponde 200 con le credenziali giuste e 401 con quelle
+  sbagliate (avvio ARI in 1 s). Testato: suite completa 339 test passati, 0 falliti (prima
+  322); clippy e `cargo fmt` puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei `src/` di
+  produzione. Backlog aperto emerso dalle review: (a) 39 moduli non caricati per
+  configurazione assente, tra cui `pbx_config` e `app_queue`, e mancano `pjsip.conf` e
+  `logger.conf` nella configurazione minima, da affrontare quando il supervisor reale sarà
+  collegato a `generate_config` di telephony; (b) `version`, `ari_username`, `ari_password`
+  non validati in `generate_minimal_config` (separatori di percorso, a-capo);
+  (c) `yggdrasil-asterisk-config` accetta opzioni sconosciute o duplicate; (d)
+  `runtime-deps.txt` con 93 pacchetti perché `install_prereq` abilita molti moduli opzionali,
+  si riduce con la whitelist dei moduli (punto aperto di ADR-0001); (e) `ldd … || true` e
+  `dpkg -S` multi-pacchetto in `container-build.sh`, da correggere nella review finale.
+
 ## PROSSIMA AZIONE CONCRETA
-Backlog residuo completato: tema 3 di 3 (file e persistenza) chiuso sul branch `feat/files-persistence`. Passi successivi:
-- merge locale di `feat/files-persistence` in `develop` eseguito il 2026-10-04
-  (fast-forward, HEAD `b6545ae`, confermato dall'utente); worktree e branch dei tre temi
-  rimossi dopo il merge;
+Packaging, pezzo 1 (build di Asterisk) completato sul branch `feat/asterisk-build`. Passi successivi:
+- merge di `feat/asterisk-build` in `develop` NON ancora eseguito: solo dopo conferma
+  dell'utente, nessun push (il merge precedente di `feat/files-persistence` è stato eseguito
+  il 2026-10-04, fast-forward, HEAD `b6545ae`, e i worktree dei tre temi sono stati rimossi);
 - backlog residuo NON risolto, da affrontare in piani dedicati (scope scelto dall'utente il
   2026-10-04):
   - emerso dalla review finale del tema 2, non nello scope approvato, da proporre all'utente:
@@ -327,10 +350,11 @@ Backlog residuo completato: tema 3 di 3 (file e persistenza) chiuso sul branch `
     e symlink dei file di configurazione sostituiti con rename, da decidere con il packaging;
   - rinviato: drain delle chiamate attive allo shutdown (ADR-0004);
   - scartato: boilerplate nei test di `extensions.rs`/`trunks.rs` (estetico).
-Resta inoltre, come pezzo separato già concordato in precedenza, packaging/deploy (systemd,
-build/deploy reale di Asterisk su macchina pulita) — quest'ultimo è anche l'unico modo per
-verificare DAVVERO il criterio di uscita di Fase 0 end-to-end (oggi verificato solo a livello
-di configurazione generata, non con un Asterisk reale che riceve una registrazione SIP).
+Packaging, restano due pezzi: pezzo 2 (unit systemd e layout di installazione) e pezzo 3
+(workflow di release in CI, con la riconciliazione tra ADR-0001 e ADR-0004 sulla firma). Il
+criterio di uscita di Fase 0 end-to-end (una registrazione SIP su un Asterisk reale) resta
+non verificato: oggi è coperto a livello di configurazione generata e, per il pezzo 1, fino
+a ARI.
 
 Note pregresse ancora valide: `tenant_routing = "domain"` rifiutato in CONFIG parse (non
 implementato per Fase 0, solo path-based), ACME per TLS (manual cert provisioning solo).
