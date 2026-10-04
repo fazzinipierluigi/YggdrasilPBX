@@ -410,7 +410,7 @@ async fn tenant_step(State(state): State<AppState>, Form(form): Form<TenantStepF
     (StatusCode::OK, Html("tenant e amministratore creati")).into_response()
 }
 
-async fn config_step(State(state): State<AppState>) -> Response {
+async fn config_step(state: AppState, release: Option<crate::AsteriskRelease>) -> Response {
     match current_step(&state).await {
         Ok("/setup/config") => {}
         Ok(_) => {
@@ -423,13 +423,22 @@ async fn config_step(State(state): State<AppState>) -> Response {
         Err(status) => return status.into_response(),
     }
 
+    let (download_url, version, public_keys) = match &release {
+        Some(release) => (
+            release.download_url.clone(),
+            release.version.clone(),
+            release.public_keys.clone(),
+        ),
+        None => (String::new(), String::new(), Vec::new()),
+    };
+
     let doc = mongodb::bson::doc! {
         "_id": "asterisk",
         "data_dir": "/var/lib/yggdrasil/asterisk",
         "config_dir": "/etc/yggdrasil/asterisk",
-        "download_url": "",
-        "public_keys": Vec::<String>::new(),
-        "version": "",
+        "download_url": download_url,
+        "public_keys": public_keys,
+        "version": version,
         "ari_port": 8088i32,
         "ari_username": uuid::Uuid::new_v4().to_string(),
         "ari_password": uuid::Uuid::new_v4().to_string(),
@@ -456,20 +465,26 @@ async fn config_step(State(state): State<AppState>) -> Response {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     state.shutdown.cancel();
-    (
-        StatusCode::OK,
-        Html(
-            "Setup completato. PRIMA di riavviare: aggiorna manualmente in MongoDB \
-             (collezione platform_config, _id: asterisk) i campi download_url, public_keys \
-             e version con valori reali — sono placeholder e il servizio non si avvierà \
-             correttamente finché non li correggi. Poi riavvia il servizio per attivare \
-             tutti i sottosistemi.",
-        ),
-    )
-        .into_response()
+    let message = if release.is_some() {
+        "Setup completato. Riavvia il servizio per attivare tutti i sottosistemi."
+    } else {
+        "Setup completato. PRIMA di riavviare: aggiorna manualmente in MongoDB \
+         (collezione platform_config, _id: asterisk) i campi download_url, public_keys \
+         e version con valori reali — sono placeholder e il servizio non si avvierà \
+         correttamente finché non li correggi. Poi riavvia il servizio per attivare \
+         tutti i sottosistemi."
+    };
+    (StatusCode::OK, Html(message)).into_response()
 }
 
 pub fn wizard_router(state: AppState) -> Router {
+    wizard_router_with_release(state, None)
+}
+
+pub fn wizard_router_with_release(
+    state: AppState,
+    release: Option<crate::AsteriskRelease>,
+) -> Router {
     Router::new()
         .route("/setup", get(setup_status))
         .route(
@@ -477,6 +492,10 @@ pub fn wizard_router(state: AppState) -> Router {
             get(platform_admin_step_form).post(platform_admin_step),
         )
         .route("/setup/tenant", get(tenant_step_form).post(tenant_step))
-        .route("/setup/config", get(config_step_form).post(config_step))
+        .route(
+            "/setup/config",
+            get(config_step_form)
+                .post(move |State(state): State<AppState>| config_step(state, release.clone())),
+        )
         .with_state(state)
 }

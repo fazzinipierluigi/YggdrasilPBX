@@ -36,6 +36,7 @@ fn test_http_config(port: u16) -> Config {
             path: PathBuf::from("/tmp/test.log"),
             level: LevelFilter::INFO,
         },
+        asterisk_release: None,
     }
 }
 

@@ -5,8 +5,8 @@ use axum::http::StatusCode;
 use tower::ServiceExt;
 use yggdrasil_auth::platform_admin::find_platform_admin_by_username;
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
-use yggdrasil_server::AppState;
-use yggdrasil_server::setup::wizard_router;
+use yggdrasil_server::setup::{wizard_router, wizard_router_with_release};
+use yggdrasil_server::{AppState, AsteriskRelease};
 
 fn test_router(state: AppState) -> Router {
     wizard_router(state)
@@ -470,6 +470,87 @@ async fn step3_writes_placeholder_platform_config_and_cancels_shutdown_token() {
         shutdown.is_cancelled(),
         "lo step 3 deve cancellare il token di shutdown condiviso"
     );
+}
+
+#[tokio::test]
+async fn step3_with_release_writes_real_values_and_plain_restart_message() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    let release = AsteriskRelease {
+        download_url: "https://esempio/asterisk.tar.gz".to_string(),
+        version: "22.11.0".to_string(),
+        public_keys: vec!["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string()],
+    };
+    let router = wizard_router_with_release(state.clone(), Some(release));
+    complete_step1_and_step2(&router).await;
+
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/setup/config")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_text(response).await;
+    assert!(
+        !body.contains("aggiorna manualmente"),
+        "con la release configurata non va chiesta alcuna modifica manuale: {body}"
+    );
+    assert!(
+        body.contains("Riavvia il servizio"),
+        "il messaggio deve chiedere il riavvio: {body}"
+    );
+    let doc = state
+        .mongo
+        .control()
+        .collection::<mongodb::bson::Document>("platform_config")
+        .find_one(mongodb::bson::doc! { "_id": "asterisk" })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        doc.get_str("download_url").unwrap(),
+        "https://esempio/asterisk.tar.gz"
+    );
+    assert_eq!(doc.get_str("version").unwrap(), "22.11.0");
+    let keys: Vec<&str> = doc
+        .get_array("public_keys")
+        .unwrap()
+        .iter()
+        .filter_map(|value| value.as_str())
+        .collect();
+    assert_eq!(keys, vec!["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]);
+}
+
+#[tokio::test]
+async fn step3_without_release_still_asks_for_the_manual_update() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    let router = wizard_router_with_release(state, None);
+    complete_step1_and_step2(&router).await;
+
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/setup/config")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body_text(response).await.contains("aggiorna manualmente"));
 }
 
 #[tokio::test]

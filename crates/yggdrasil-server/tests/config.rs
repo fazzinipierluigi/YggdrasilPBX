@@ -284,3 +284,72 @@ tenant_routing = "segment"
 
     assert!(matches!(err, ServerConfigError::TomlParse { .. }));
 }
+
+const BASE_CONFIG: &str = r#"
+[server]
+mode = "direct_http"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
+"#;
+
+/// Base64 standard di 32 byte a zero: forma valida di una chiave pubblica.
+const VALID_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+#[test]
+fn config_without_asterisk_section_has_no_release() {
+    let path = write_temp_config(BASE_CONFIG);
+
+    let config = load_config(&path).unwrap();
+
+    assert!(config.asterisk_release.is_none());
+}
+
+#[test]
+fn config_with_asterisk_section_exposes_the_release() {
+    let path = write_temp_config(&format!(
+        "{BASE_CONFIG}\n[asterisk]\ndownload_url = \"https://esempio/a.tar.gz\"\nversion = \"22.11.0\"\npublic_keys = [\"{VALID_KEY}\"]\n"
+    ));
+
+    let release = load_config(&path).unwrap().asterisk_release.unwrap();
+
+    assert_eq!(release.download_url, "https://esempio/a.tar.gz");
+    assert_eq!(release.version, "22.11.0");
+    assert_eq!(release.public_keys, vec![VALID_KEY.to_string()]);
+}
+
+#[test]
+fn asterisk_section_missing_a_field_fails_to_parse() {
+    let path = write_temp_config(&format!(
+        "{BASE_CONFIG}\n[asterisk]\ndownload_url = \"https://esempio/a.tar.gz\"\npublic_keys = [\"{VALID_KEY}\"]\n"
+    ));
+
+    assert!(matches!(
+        load_config(&path),
+        Err(ServerConfigError::TomlParse { .. })
+    ));
+}
+
+#[test]
+fn asterisk_section_with_invalid_values_is_rejected() {
+    for section in [
+        format!("download_url = \"\"\nversion = \"22.11.0\"\npublic_keys = [\"{VALID_KEY}\"]"),
+        format!("download_url = \"https://esempio/a.tar.gz\"\nversion = \"\"\npublic_keys = [\"{VALID_KEY}\"]"),
+        "download_url = \"https://esempio/a.tar.gz\"\nversion = \"22.11.0\"\npublic_keys = []".to_string(),
+        "download_url = \"https://esempio/a.tar.gz\"\nversion = \"22.11.0\"\npublic_keys = [\"non-base64!\"]".to_string(),
+        "download_url = \"https://esempio/a.tar.gz\"\nversion = \"22.11.0\"\npublic_keys = [\"AAAA\"]".to_string(),
+    ] {
+        let path = write_temp_config(&format!("{BASE_CONFIG}\n[asterisk]\n{section}\n"));
+
+        assert!(
+            matches!(
+                load_config(&path),
+                Err(ServerConfigError::InvalidAsteriskRelease { .. })
+            ),
+            "sezione accettata per errore:\n{section}"
+        );
+    }
+}

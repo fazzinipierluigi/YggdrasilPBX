@@ -44,10 +44,23 @@ fn default_log_level() -> String {
     "info".to_string()
 }
 
+/// Valori della release di Asterisk che il wizard di setup copia in
+/// `platform_config`. Servono solo al wizard: a regime la fonte di verità è
+/// `platform_config` su MongoDB, e modificare questa sezione dopo il setup non
+/// ha effetto.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AsteriskRelease {
+    pub download_url: String,
+    pub version: String,
+    pub public_keys: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct RawConfig {
     server: ServerSection,
     logging: LoggingSection,
+    asterisk: Option<AsteriskRelease>,
 }
 
 /// Configurazione validata del layer HTTP/TLS. `tenant_routing = "domain"`
@@ -60,6 +73,7 @@ pub struct Config {
     pub http_port: u16,
     pub domain: Option<String>,
     pub logging: LoggingConfig,
+    pub asterisk_release: Option<AsteriskRelease>,
 }
 
 /// Configurazione validata del layer di logging — vedi `crate::logging`.
@@ -107,12 +121,44 @@ pub enum ServerConfigError {
         source: std::io::Error,
     },
 
+    #[error("sezione [asterisk] non valida: {reason}")]
+    InvalidAsteriskRelease { reason: String },
+
     #[error("bind fallito su {addr}: {source}")]
     Bind {
         addr: std::net::SocketAddr,
         #[source]
         source: std::io::Error,
     },
+}
+
+fn validate_asterisk_release(release: &AsteriskRelease) -> Result<(), ServerConfigError> {
+    use base64::Engine;
+
+    let invalid = |reason: String| ServerConfigError::InvalidAsteriskRelease { reason };
+    if release.download_url.trim().is_empty() {
+        return Err(invalid("download_url è vuoto".to_string()));
+    }
+    if release.version.trim().is_empty() {
+        return Err(invalid("version è vuoto".to_string()));
+    }
+    if release.public_keys.is_empty() {
+        return Err(invalid("public_keys è vuoto".to_string()));
+    }
+    for (index, encoded) in release.public_keys.iter().enumerate() {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|error| {
+                invalid(format!("public_keys[{index}] non è base64 valido: {error}"))
+            })?;
+        if bytes.len() != 32 {
+            return Err(invalid(format!(
+                "public_keys[{index}]: attesi 32 byte, trovati {}",
+                bytes.len()
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn load_config(path: &Path) -> Result<Config, ServerConfigError> {
@@ -145,6 +191,10 @@ pub fn load_config(path: &Path) -> Result<Config, ServerConfigError> {
         }
     })?;
 
+    if let Some(release) = &raw.asterisk {
+        validate_asterisk_release(release)?;
+    }
+
     Ok(Config {
         mode: raw.server.mode,
         bind_addr: raw.server.bind_addr,
@@ -154,5 +204,6 @@ pub fn load_config(path: &Path) -> Result<Config, ServerConfigError> {
             path: raw.logging.path,
             level: log_level,
         },
+        asterisk_release: raw.asterisk,
     })
 }

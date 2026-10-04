@@ -49,7 +49,7 @@ mod tenant;
 mod tls;
 pub mod trunks;
 
-pub use config::{Config, LoggingConfig, Mode, ServerConfigError, load_config};
+pub use config::{AsteriskRelease, Config, LoggingConfig, Mode, ServerConfigError, load_config};
 pub use health::{HEALTH_PATH, health_router};
 pub use lifecycle::run_with_asterisk;
 pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};

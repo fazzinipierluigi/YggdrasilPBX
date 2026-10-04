@@ -43,6 +43,7 @@ async fn direct_http_serves_the_app_router() {
             path: PathBuf::from("/tmp/test.log"),
             level: LevelFilter::INFO,
         },
+        asterisk_release: None,
     };
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
 
@@ -82,6 +83,7 @@ async fn direct_tls_serves_https_and_redirects_http() {
             path: PathBuf::from("/tmp/test.log"),
             level: LevelFilter::INFO,
         },
+        asterisk_release: None,
     };
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
 
@@ -145,6 +147,7 @@ async fn direct_tls_fails_cleanly_when_https_port_is_already_taken() {
             path: PathBuf::from("/tmp/test.log"),
             level: LevelFilter::INFO,
         },
+        asterisk_release: None,
     };
     let (_shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -172,6 +175,7 @@ async fn behind_proxy_serves_the_app_router_without_redirect() {
             path: PathBuf::from("/tmp/test.log"),
             level: LevelFilter::INFO,
         },
+        asterisk_release: None,
     };
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
 

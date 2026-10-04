@@ -186,6 +186,7 @@ async fn main() {
     };
 
     if !platform_bootstrapped {
+        let release = config.asterisk_release.clone();
         let state = yggdrasil_server::AppState {
             mongo: std::sync::Arc::new(mongo),
             key: session_key,
@@ -197,11 +198,12 @@ async fn main() {
             asterisk_config_dir: std::path::PathBuf::new(),
         };
 
-        let setup_router = yggdrasil_server::setup::wizard_router(state.clone())
-            .merge(yggdrasil_server::health_router())
-            .layer(axum::middleware::from_fn(
-                yggdrasil_server::setup::setup_mode_redirect,
-            ));
+        let setup_router =
+            yggdrasil_server::setup::wizard_router_with_release(state.clone(), release.clone())
+                .merge(yggdrasil_server::health_router())
+                .layer(axum::middleware::from_fn(
+                    yggdrasil_server::setup::setup_mode_redirect,
+                ));
 
         let signal_token = shutdown_token.clone();
         tokio::spawn(async move {
@@ -213,13 +215,19 @@ async fn main() {
             tracing::error!("errore del servizio (setup mode): {error}");
             std::process::exit(1);
         }
-        tracing::info!(
-            "Setup completato. PRIMA di riavviare: aggiorna manualmente in MongoDB \
-             (collezione platform_config, _id: asterisk) i campi download_url, public_keys \
-             e version con valori reali — sono placeholder e il servizio non si avvierà \
-             correttamente finché non li correggi. Poi riavvia il servizio per attivare \
-             tutti i sottosistemi."
-        );
+        if release.is_some() {
+            tracing::info!(
+                "Setup completato. Riavvia il servizio per attivare tutti i sottosistemi."
+            );
+        } else {
+            tracing::info!(
+                "Setup completato. PRIMA di riavviare: aggiorna manualmente in MongoDB \
+                 (collezione platform_config, _id: asterisk) i campi download_url, public_keys \
+                 e version con valori reali — sono placeholder e il servizio non si avvierà \
+                 correttamente finché non li correggi. Poi riavvia il servizio per attivare \
+                 tutti i sottosistemi."
+            );
+        }
         return;
     }
 
