@@ -54,7 +54,14 @@ pub async fn run(
     // Task 9 del piano.
     let binary = match binary_override {
         Some(path) => path,
-        None => ensure_installed(&config).await?.join("asterisk"),
+        // L'installazione può durare minuti (download fino a 300 s): lo
+        // shutdown deve poterla interrompere, altrimenti uno stop del
+        // servizio resta bloccato finché il download non finisce. Il
+        // processo Asterisk non è ancora partito: nessun kill da fare.
+        None => tokio::select! {
+            _ = &mut shutdown => return Ok(()),
+            installed = ensure_installed(&config) => installed?.join("asterisk"),
+        },
     };
 
     // NOTA DI CORREZIONE rispetto al brief: `backoff` è dichiarato QUI, fuori

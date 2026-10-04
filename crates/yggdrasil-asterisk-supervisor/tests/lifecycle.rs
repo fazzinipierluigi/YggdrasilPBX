@@ -351,3 +351,44 @@ async fn reload_during_backoff_restarts_once_without_waiting() {
 
     handle.abort();
 }
+
+/// Lo shutdown deve interrompere anche l'installazione iniziale di Asterisk
+/// (`binary_override: None`): il download ha un timeout di 300 s e, senza
+/// questa garanzia, uno stop del servizio durante il primo avvio resterebbe
+/// bloccato fino alla fine del download.
+#[tokio::test]
+async fn shutdown_interrupts_asterisk_installation() {
+    // Server che accetta la connessione e non risponde mai: il download
+    // resta appeso fino al proprio timeout.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            if let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        }
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = test_config(tmp.path().to_path_buf(), free_port());
+    config.download_url = format!("http://{addr}/asterisk.tar.gz");
+    let reload = std::sync::Arc::new(tokio::sync::Notify::new());
+    let shutdown = async { tokio::time::sleep(Duration::from_millis(300)).await };
+
+    let result = tokio::time::timeout(Duration::from_secs(5), run(config, None, shutdown, reload))
+        .await
+        .expect(
+            "run() deve tornare entro 5 s dallo shutdown, senza attendere la fine del download",
+        );
+
+    assert!(result.is_ok());
+    assert!(
+        !tmp.path()
+            .join("etc")
+            .join(".fake_asterisk_starts")
+            .exists(),
+        "nessun processo deve essere stato avviato"
+    );
+}
