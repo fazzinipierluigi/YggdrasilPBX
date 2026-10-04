@@ -1092,12 +1092,41 @@ Rischio residuo:
   deterministico.
 - I: il cablaggio di `/healthz` in modalità normale vive in `main.rs` (`placeholder_app`) ed è
   coperto da una copia del router in `tests/telephony_end_to_end.rs`, non dal binario reale.
+- D: il cookie `ygg_session` ha `Path=/` ed è unico per tutti i tenant, mentre le sessioni
+  vivono nel database del singolo tenant. Un utente loggato su un tenant che apre un URL di un
+  altro tenant (o un URL senza prefisso che risolve al tenant di default) riceve un 401 che
+  rimuove il cookie e lo disconnette dal tenant corretto. È una conseguenza della spec
+  ("token sconosciuto"), non sfruttabile da un altro sito grazie a `SameSite=Strict`. Da
+  decidere con l'utente.
 
-Verifiche finali: suite completa 312 passati, 0 falliti; `clippy -D warnings` e
+Verifiche finali: suite completa 313 passati, 0 falliti; `clippy -D warnings` e
 `cargo fmt --all --check` puliti.
+
+### Review finale whole-branch
+
+Nessun finding critico. Un finding importante, corretto in un fix-wave:
+- Da quando SIGTERM è gestito, uno stop durante l'installazione iniziale di Asterisk restava
+  bloccato fino alla fine del download (timeout 300 s): `ensure_installed` non ascoltava lo
+  shutdown. Ora `run` del supervisor lo mette in `select!` con lo shutdown. Test:
+  `shutdown_interrupts_asterisk_installation`.
+
+Posizione della registrazione dei segnali in `main.rs` (dopo config, log, connessione Mongo e
+verifica di bootstrap): confermata dal reviewer finale. In quella finestra non esiste ancora
+nulla da fermare e l'azione di default di SIGTERM termina subito il processo; anticiparla
+renderebbe non interrompibile la connessione a Mongo.
+
+Emersi e non risolti (fuori dallo scope approvato, da proporre all'utente):
+- In setup mode ogni stop logga "Setup completato…", anche su SIGTERM/SIGINT.
+- Il graceful shutdown HTTP in modalità plain non ha scadenza (quello TLS ha 10 s).
+- Tra la registrazione dei segnali e l'avvio dei servizi, lo stop attende le query Mongo di
+  `load_asterisk_config` e `generate_config`; a cancellazione già avvenuta il supervisor avvia
+  comunque Asterisk e lo uccide subito.
 
 ### Backlog residuo ancora aperto
 
+- Emersi dalla review finale del tema 2 (vedi sopra): messaggio "Setup completato…" su stop,
+  scadenza del graceful shutdown HTTP plain, stop differito dalle query Mongo all'avvio,
+  disconnessione cross-tenant sul 401.
 - Tema 3, file e persistenza: `generate_config` atomico e serializzato, pulizia dei
   `.download-*.tmp`, lease su `provision_tenant`.
 - Rinviato: drain delle chiamate attive allo shutdown (ADR-0004).

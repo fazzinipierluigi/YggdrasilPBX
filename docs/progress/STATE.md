@@ -271,8 +271,10 @@ CI scaffold, git con branch master/develop).
   298 test passati, 0 falliti; clippy e `cargo fmt` puliti.
 
 - **Correttezza runtime** (backlog residuo, tema 2 di 3; branch `feat/runtime-correctness`,
-  elenco in `git log --oneline develop..HEAD`): sette fix, ciascuno con il test che fallisce
-  senza il fix. `AriClient::ping` ha un timeout di 2 s: un Asterisk che accetta la connessione
+  elenco in `git log --oneline cad2250..feat/runtime-correctness`): otto fix. Ogni fix ha un
+  test che fallisce senza di esso, con due eccezioni dichiarate: il test SIGINT era già verde
+  prima (guardia) e il ramo "registrazione dei segnali fallita" non è testabile.
+  `AriClient::ping` ha un timeout di 2 s: un Asterisk che accetta la connessione
   e non risponde non blocca più health check, shutdown e reload. Un reload notificato durante
   il backoff del supervisor lo interrompe e fa ripartire il processo una sola volta.
   `create_extension` e `create_queue` rifiutano un numero già usato dall'altra entità
@@ -282,10 +284,11 @@ CI scaffold, git con branch master/develop).
   radice, fuori da `resolve_tenant`, e risponde anche in setup mode; `/{tenant}/healthz` non
   esiste più. `shutdown_signal()` registra SIGINT e SIGTERM all'avvio (fail-closed) e
   sostituisce i due blocchi `ctrl_c` di `main.rs`: `systemctl stop` produce ora uno shutdown
-  ordinato. Rischio residuo dichiarato: due creazioni simultanee di interno e coda con lo
+  ordinato. Lo shutdown interrompe anche l'installazione iniziale di Asterisk nel supervisor
+  (download fino a 300 s), emerso dalla review finale. Rischio residuo dichiarato: due creazioni simultanee di interno e coda con lo
   stesso numero possono passare entrambe il controllo; interviene la guardia di
   `generate_config`.
-  Testato: suite completa 312 test passati, 0 falliti (prima 298); clippy e `cargo fmt`
+  Testato: suite completa 313 test passati, 0 falliti (prima 298); clippy e `cargo fmt`
   puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei `src/` di produzione.
 
 ## PROSSIMA AZIONE CONCRETA
@@ -295,6 +298,13 @@ Backlog residuo, tema 2 di 3 (correttezza runtime) completato sul branch `feat/r
   2026-10-04):
   - tema 3, file e persistenza: `generate_config` atomico e serializzato (senza rollback
     multi-file), pulizia dei file `.download-*.tmp`, lease su `provision_tenant`;
+  - emerso dalla review finale del tema 2, non nello scope approvato, da proporre all'utente:
+    in setup mode ogni stop logga "Setup completato…" anche su SIGTERM/SIGINT (`main.rs`);
+    il graceful shutdown HTTP in modalità plain non ha scadenza, a differenza di quello TLS
+    (`serve.rs`); tra la registrazione dei segnali e l'avvio dei servizi lo stop attende le
+    query Mongo di `load_asterisk_config` e `generate_config`; il 401 su un tenant diverso da
+    quello della sessione rimuove il cookie `ygg_session`, unico per tutti i tenant, e
+    disconnette l'utente dal tenant corretto;
   - rinviato: drain delle chiamate attive allo shutdown (ADR-0004);
   - scartato: boilerplate nei test di `extensions.rs`/`trunks.rs` (estetico).
 Resta inoltre, come pezzo separato già concordato in precedenza, packaging/deploy (systemd,
