@@ -7,14 +7,32 @@ use crate::error::AriError;
 /// Asterisk bloccato trattiene il chiamante (l'health check del supervisor).
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Risposta di `GET /ari/asterisk/info`, nella forma di un Asterisk reale
+/// (modello `AsteriskInfo` di `rest-api/asterisk.json`). Si leggono solo i
+/// campi usati: gli altri (`config`, `status`) vengono ignorati.
 #[derive(Debug, Deserialize)]
 pub struct AsteriskInfo {
-    pub build: BuildInfo,
+    /// Versione ed entità: è qui che Asterisk riporta la propria versione.
+    pub system: SystemInfo,
+    /// Dati della compilazione. Non contiene la versione.
+    #[serde(default)]
+    pub build: Option<BuildInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SystemInfo {
+    pub version: String,
+    pub entity_id: String,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct BuildInfo {
-    pub version: String,
+    pub os: String,
+    pub kernel: String,
+    pub options: String,
+    pub machine: String,
+    pub date: String,
+    pub user: String,
 }
 
 pub struct AriClient {

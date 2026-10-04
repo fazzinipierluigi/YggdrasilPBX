@@ -4506,6 +4506,8 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror",
+ "tokio",
+ "yggdrasil-ari",
  "yggdrasil-asterisk-supervisor",
  "zipsign-api",
 ]

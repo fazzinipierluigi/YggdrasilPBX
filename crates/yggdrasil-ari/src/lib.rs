@@ -7,5 +7,5 @@
 mod client;
 mod error;
 
-pub use client::{AriClient, AsteriskInfo, BuildInfo};
+pub use client::{AriClient, AsteriskInfo, BuildInfo, SystemInfo};
 pub use error::AriError;

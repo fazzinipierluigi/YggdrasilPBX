@@ -83,7 +83,26 @@ async fn info(headers: HeaderMap, State(creds): State<Arc<Creds>>) -> impl IntoR
 
     (
         StatusCode::OK,
-        axum::Json(serde_json::json!({ "build": { "version": "FAKE-1.0" } })),
+        axum::Json(serde_json::json!({
+            "build": {
+                "os": "Linux",
+                "kernel": "fake",
+                "machine": "x86_64",
+                "options": "",
+                "date": "1970-01-01 00:00:00 UTC",
+                "user": "fake"
+            },
+            "system": { "version": "FAKE-1.0", "entity_id": "00:00:00:00:00:00" },
+            "config": {
+                "name": "",
+                "default_language": "en",
+                "setid": { "user": "", "group": "" }
+            },
+            "status": {
+                "startup_time": "1970-01-01T00:00:00.000+0000",
+                "last_reload_time": "1970-01-01T00:00:00.000+0000"
+            }
+        })),
     )
         .into_response()
 }

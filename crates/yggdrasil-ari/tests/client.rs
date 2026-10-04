@@ -34,13 +34,40 @@ async fn info_handler(
     }
 
     match expected.mode {
-        Mode::Ok => (
-            StatusCode::OK,
-            axum::Json(serde_json::json!({ "build": { "version": "22.0.1" } })),
-        )
-            .into_response(),
+        Mode::Ok => (StatusCode::OK, axum::Json(real_asterisk_info_body())).into_response(),
         Mode::MalformedBody => (StatusCode::OK, "non è json valido").into_response(),
     }
+}
+
+/// Corpo di `GET /ari/asterisk/info` nella forma di un Asterisk 22 reale
+/// (modelli `AsteriskInfo`, `BuildInfo`, `SystemInfo`, `ConfigInfo`,
+/// `StatusInfo` di `rest-api/asterisk.json`): `build` non ha `version`, la
+/// versione è in `system`.
+fn real_asterisk_info_body() -> serde_json::Value {
+    serde_json::json!({
+        "build": {
+            "os": "Linux",
+            "kernel": "6.1.0-28-amd64",
+            "machine": "x86_64",
+            "options": "OPTIONAL_API",
+            "date": "2026-10-04 18:00:00 UTC",
+            "user": "root"
+        },
+        "system": {
+            "version": "22.11.0",
+            "entity_id": "02:42:ac:11:00:02"
+        },
+        "config": {
+            "name": "",
+            "default_language": "en",
+            "max_channels": 0,
+            "setid": { "user": "", "group": "" }
+        },
+        "status": {
+            "startup_time": "2026-10-04T18:00:01.000+0000",
+            "last_reload_time": "2026-10-04T18:00:01.000+0000"
+        }
+    })
 }
 
 async fn start_server(expected: Expected) -> String {
@@ -65,7 +92,7 @@ fn basic_auth_header(user: &str, pass: &str) -> String {
 }
 
 #[tokio::test]
-async fn ping_succeeds_with_valid_credentials() {
+async fn ping_reads_version_from_system_in_real_asterisk_body() {
     let base_url = start_server(Expected {
         auth_header: basic_auth_header("ari-user", "ari-pass"),
         mode: Mode::Ok,
@@ -73,9 +100,15 @@ async fn ping_succeeds_with_valid_credentials() {
     .await;
     let client = AriClient::new(base_url, "ari-user", "ari-pass");
 
-    let info = client.ping().await.unwrap();
+    let info = client
+        .ping()
+        .await
+        .expect("ping deve riuscire con il body di un Asterisk reale");
 
-    assert_eq!(info.build.version, "22.0.1");
+    assert_eq!(info.system.version, "22.11.0");
+    assert_eq!(info.system.entity_id, "02:42:ac:11:00:02");
+    let build = info.build.expect("il body reale contiene `build`");
+    assert_eq!(build.machine, "x86_64");
 }
 
 #[tokio::test]

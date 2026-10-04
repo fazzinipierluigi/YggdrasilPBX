@@ -11,6 +11,8 @@ rand = { workspace = true }
 base64 = { workspace = true }
 thiserror = { workspace = true }
 yggdrasil-asterisk-supervisor = { workspace = true }
+yggdrasil-ari = { workspace = true }
+tokio = { workspace = true, features = ["rt", "net", "time"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
