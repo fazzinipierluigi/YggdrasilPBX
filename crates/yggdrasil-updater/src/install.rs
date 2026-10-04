@@ -156,7 +156,6 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::{Router, routing::get};
-    use futures::StreamExt;
     use std::convert::Infallible;
     use tokio::net::TcpListener;
 
@@ -247,7 +246,7 @@ mod tests {
             &reqwest::Client::new(),
             &format!("{base}/f"),
             &dest,
-            Duration::from_millis(300),
+            Duration::from_secs(1),
             MAX_DOWNLOAD_BYTES,
         )
         .await;
