@@ -24,9 +24,11 @@ mkdir -p "$dist"
 artifact="asterisk-${ASTERISK_VERSION}-linux-x86_64"
 tarball="$dist/$artifact.tar.gz"
 # Nome provvisorio scritto dal container: il nome finale compare solo dopo
-# la firma riuscita.
+# la firma riuscita. Il tarball di una build precedente viene rimosso subito:
+# se questa build fallisce non deve restare con il nome finale, accanto a un
+# runtime-deps.txt già riscritto.
 unsigned="$tarball.unsigned"
-rm -f "$unsigned"
+rm -f "$unsigned" "$tarball"
 
 docker run --rm \
     -v "$here/container-build.sh:/container-build.sh:ro" \
@@ -45,9 +47,6 @@ if [ ! -f "$unsigned" ]; then
     exit 1
 fi
 
-# Un tarball di una build precedente non deve restare con il nome finale se
-# la firma di questa build fallisce.
-rm -f "$tarball"
 cargo run --quiet --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools --bin yggdrasil-sign -- \
     sign "$YGGDRASIL_SIGNING_KEY" "$unsigned"
 mv "$unsigned" "$tarball"
