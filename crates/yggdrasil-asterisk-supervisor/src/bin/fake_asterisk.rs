@@ -1,31 +1,23 @@
 //! Binario di test: simula un processo Asterisk minimale per i test di
-//! `yggdrasil-asterisk-supervisor` (Task 11). Non fa parte dell'API pubblica
-//! del crate. Legge il proprio comportamento da variabili d'ambiente:
-//! - `FAKE_ASTERISK_PORT`: porta su cui rispondere per `/ari/asterisk/info`.
-//! - `FAKE_ASTERISK_ARI_USER` / `FAKE_ASTERISK_ARI_PASS`: credenziali attese.
-//! - `FAKE_ASTERISK_EXIT_AFTER_MS` (opzionale): se presente, il processo
-//!   termina con `std::process::exit(1)` dopo quel numero di millisecondi,
-//!   per simulare un crash — ma solo alla PRIMA esecuzione di un dato test
-//!   (vedi `crash_marker_path` sotto). Legge (senza validarlo) l'argomento
-//!   `-C <path>` per individuare la directory di configurazione, così da
-//!   restare coerente con l'invocazione reale di `spawn_asterisk`
-//!   (`-C <config_dir>/asterisk.conf -f`).
+//! `yggdrasil-asterisk-supervisor`. Non fa parte dell'API pubblica del crate.
 //!
-//! Nota di correzione rispetto al brief (Task 11): il brief presumeva che,
-//! nei test di riavvio, `FAKE_ASTERISK_EXIT_AFTER_MS` "non venisse ricreata"
-//! ai riavvii successivi. In realtà un processo figlio (`tokio::process::Command`)
-//! eredita per default l'intero ambiente del processo padre (il processo di
-//! test), quindi quella variabile resta impostata per TUTTI i riavvii finché
-//! il test non la rimuove esplicitamente — cosa che il test non fa. Senza
-//! correzione, questo produce un crash-loop infinito (verificato
-//! empiricamente: il test falliva in modo deterministico, non intermittente).
-//! La correzione più corretta è rendere il trigger di crash "una tantum" qui,
-//! nel fixture, tramite un file marker nella directory di configurazione
-//! (stabile per l'intera durata di un singolo test, univoca per test perché
-//! ogni test usa una propria tempdir): alla prima esecuzione crea il marker e
-//! programma il crash; alle esecuzioni successive (marker già presente) resta
-//! vivo, indipendentemente dal fatto che la variabile d'ambiente sia ancora
-//! impostata.
+//! Legge il proprio comportamento dalla directory di configurazione, cioè
+//! quella che contiene il file passato con `-C` (stessa invocazione di
+//! `spawn_asterisk`: `-C <config_dir>/asterisk.conf -f`). Non legge variabili
+//! d'ambiente: l'ambiente è globale al processo di test, quindi due test in
+//! parallelo si passerebbero la porta l'uno dell'altro.
+//! - `http.conf`: riga `bindport = N`, porta su cui rispondere per
+//!   `/ari/asterisk/info`.
+//! - `ari.conf`: la prima sezione diversa da `[general]` è l'utente atteso,
+//!   la sua riga `password = ...` è la password attesa.
+//! - `.fake_asterisk_exit_after_ms` (opzionale): se presente, il processo
+//!   termina con `std::process::exit(1)` dopo quel numero di millisecondi,
+//!   per simulare un crash. Scatta una sola volta per directory: alla prima
+//!   esecuzione il fake crea `.fake_asterisk_crash_triggered` e programma il
+//!   crash, alle esecuzioni successive resta vivo. Senza questo marker il
+//!   file resterebbe valido a ogni riavvio e il test andrebbe in crash-loop.
+//! - `.fake_asterisk_starts`: il fake aggiunge una riga a ogni avvio. I test
+//!   la usano per dimostrare che un riavvio reale è avvenuto.
 
 use axum::{
     Router,
@@ -39,35 +31,48 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
-/// Percorso del file marker usato per garantire che il crash simulato
-/// (`FAKE_ASTERISK_EXIT_AFTER_MS`) scatti al più una volta per test: deriva
-/// dalla directory contenente il file passato con `-C`, che è stabile tra i
-/// riavvii di uno stesso test ma univoca tra test diversi (tempdir separate).
-fn crash_marker_path() -> Option<PathBuf> {
+/// Directory di configurazione: quella che contiene il file passato con `-C`.
+/// È stabile tra i riavvii di uno stesso test e univoca tra test diversi
+/// (tempdir separate).
+fn config_dir() -> Option<PathBuf> {
     let mut args = std::env::args();
     while let Some(arg) = args.next() {
         if arg == "-C" {
             let config_file = PathBuf::from(args.next()?);
-            return config_file
-                .parent()
-                .map(|dir| dir.join(".fake_asterisk_crash_triggered"));
+            return config_file.parent().map(|dir| dir.to_path_buf());
         }
     }
     None
 }
 
-/// Percorso del file marker che accumula una riga per ogni avvio del
-/// processo (a differenza di `crash_marker_path`, che scatta una volta sola):
-/// usato dai test per dimostrare che un riavvio reale è avvenuto (nuovo PID,
-/// nuovo processo), non solo che la vecchia connessione è ancora accettata.
-fn start_marker_path() -> Option<PathBuf> {
-    let mut args = std::env::args();
-    while let Some(arg) = args.next() {
-        if arg == "-C" {
-            let config_file = PathBuf::from(args.next()?);
-            return config_file
-                .parent()
-                .map(|dir| dir.join(".fake_asterisk_starts"));
+/// Valore della prima riga `chiave = valore`. Divide sulla prima `=`.
+fn conf_value(contents: &str, key: &str) -> Option<String> {
+    contents.lines().find_map(|line| {
+        let (found_key, value) = line.split_once('=')?;
+        (found_key.trim() == key).then(|| value.trim().to_string())
+    })
+}
+
+/// Utente e password ARI: prima sezione diversa da `[general]` e la sua
+/// riga `password = ...`.
+fn ari_credentials(contents: &str) -> Option<(String, String)> {
+    let mut user: Option<String> = None;
+    for line in contents.lines() {
+        let line = line.trim();
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            if name != "general" && user.is_none() {
+                user = Some(name.to_string());
+            }
+            continue;
+        }
+        if let Some(user) = &user
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "password"
+        {
+            return Some((user.clone(), value.trim().to_string()));
         }
     }
     None
@@ -96,39 +101,44 @@ async fn info(headers: HeaderMap, State(creds): State<Arc<Creds>>) -> impl IntoR
 
 #[tokio::main]
 async fn main() {
-    if let Some(path) = start_marker_path() {
+    let config_dir = config_dir().expect("argomento `-C <file di configurazione>` mancante");
+
+    {
         use std::io::Write;
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&path)
+            .open(config_dir.join(".fake_asterisk_starts"))
         {
             let _ = writeln!(file, "start");
         }
     }
 
-    let port: u16 = std::env::var("FAKE_ASTERISK_PORT")
-        .expect("FAKE_ASTERISK_PORT deve essere impostata")
+    let http_conf = std::fs::read_to_string(config_dir.join("http.conf"))
+        .expect("http.conf non leggibile nella directory di configurazione");
+    let port: u16 = conf_value(&http_conf, "bindport")
+        .expect("riga `bindport` assente in http.conf")
         .parse()
-        .expect("FAKE_ASTERISK_PORT deve essere un numero di porta valido");
-    let user = std::env::var("FAKE_ASTERISK_ARI_USER").unwrap_or_default();
-    let pass = std::env::var("FAKE_ASTERISK_ARI_PASS").unwrap_or_default();
+        .expect("`bindport` in http.conf deve essere un numero di porta valido");
+
+    let ari_conf = std::fs::read_to_string(config_dir.join("ari.conf"))
+        .expect("ari.conf non leggibile nella directory di configurazione");
+    let (user, pass) =
+        ari_credentials(&ari_conf).expect("utente ARI con `password` assente in ari.conf");
     let expected_auth_header = format!(
         "Basic {}",
         base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"))
     );
 
-    if let Ok(exit_after) = std::env::var("FAKE_ASTERISK_EXIT_AFTER_MS") {
-        let marker = crash_marker_path();
-        let already_triggered = marker.as_deref().is_some_and(|p| p.exists());
-
-        if !already_triggered {
-            if let Some(path) = &marker {
-                let _ = std::fs::write(path, b"");
-            }
+    if let Ok(exit_after) = std::fs::read_to_string(config_dir.join(".fake_asterisk_exit_after_ms"))
+    {
+        let marker = config_dir.join(".fake_asterisk_crash_triggered");
+        if !marker.exists() {
+            let _ = std::fs::write(&marker, b"");
             let ms: u64 = exit_after
+                .trim()
                 .parse()
-                .expect("FAKE_ASTERISK_EXIT_AFTER_MS deve essere un numero");
+                .expect(".fake_asterisk_exit_after_ms deve contenere un numero");
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 std::process::exit(1);

@@ -1,16 +1,34 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 use yggdrasil_asterisk_supervisor::{BackoffConfig, SupervisorConfig, run};
+
+/// Scadenza e intervallo dei polling: i test girano in parallelo, quindi i
+/// tempi di avvio del processo fake non sono prevedibili.
+const POLL_DEADLINE: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 fn fake_asterisk_path() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_fake_asterisk"))
 }
 
+/// Porta libera mai consegnata prima in questo processo di test. Il kernel
+/// può riassegnare una porta appena rilasciata: senza il registro due test
+/// in parallelo possono ricevere la stessa porta. `BTreeSet` perché
+/// `HashSet::new` non è `const`.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    loop {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        if HANDED_OUT.lock().unwrap().insert(port) {
+            return port;
+        }
+    }
 }
 
 fn test_config(data_dir: std::path::PathBuf, ari_port: u16) -> SupervisorConfig {
@@ -33,6 +51,47 @@ fn test_config(data_dir: std::path::PathBuf, ari_port: u16) -> SupervisorConfig 
     }
 }
 
+/// Numero di avvii del processo fake registrati nella directory di
+/// configurazione (una riga per avvio).
+fn start_count(config_dir: &Path) -> usize {
+    std::fs::read_to_string(config_dir.join(".fake_asterisk_starts"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+/// Attende che gli avvii registrati siano almeno `at_least`. Ritorna
+/// l'ultimo conteggio osservato, anche se la scadenza è passata.
+async fn wait_for_starts(config_dir: &Path, at_least: usize) -> usize {
+    let deadline = tokio::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let count = start_count(config_dir);
+        if count >= at_least || tokio::time::Instant::now() >= deadline {
+            return count;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Attende che la porta accetti connessioni. `false` se la scadenza passa.
+async fn wait_for_listening(port: u16) -> bool {
+    let deadline = tokio::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let connect = tokio::time::timeout(
+            Duration::from_millis(500),
+            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await;
+        if matches!(connect, Ok(Ok(_))) {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 #[tokio::test]
 async fn run_starts_the_process_and_stops_on_shutdown() {
     let tmp = tempfile::tempdir().unwrap();
@@ -40,17 +99,6 @@ async fn run_starts_the_process_and_stops_on_shutdown() {
     let config = test_config(tmp.path().to_path_buf(), port);
     std::fs::create_dir_all(&config.config_dir).unwrap();
     yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
-
-    // SAFETY: mutazione di variabili d'ambiente di processo — sound solo se
-    // nessun altro thread le legge/scrive concorrentemente. Questo file va
-    // eseguito con `--test-threads=1` (vedi nota nel brief), quindi i due
-    // test di questo binario girano in sequenza e non c'è concorrenza reale.
-    unsafe {
-        std::env::set_var("FAKE_ASTERISK_PORT", port.to_string());
-        std::env::set_var("FAKE_ASTERISK_ARI_USER", &config.ari_username);
-        std::env::set_var("FAKE_ASTERISK_ARI_PASS", &config.ari_password);
-        std::env::remove_var("FAKE_ASTERISK_EXIT_AFTER_MS");
-    }
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let binary = fake_asterisk_path();
@@ -87,17 +135,11 @@ async fn run_restarts_the_process_after_a_crash() {
     config.health_check_interval = Duration::from_millis(100);
     std::fs::create_dir_all(&config.config_dir).unwrap();
     yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
+    let config_dir = config.config_dir.clone();
 
-    // SAFETY: vedi nota nel test precedente — sound perché il file è
-    // eseguito con `--test-threads=1`.
-    unsafe {
-        std::env::set_var("FAKE_ASTERISK_PORT", port.to_string());
-        std::env::set_var("FAKE_ASTERISK_ARI_USER", &config.ari_username);
-        std::env::set_var("FAKE_ASTERISK_ARI_PASS", &config.ari_password);
-        // il processo va in crash dopo 300ms dal primo avvio; ai riavvii successivi
-        // non ricrea la variabile, quindi resta vivo (evita crash-loop infinito nel test)
-        std::env::set_var("FAKE_ASTERISK_EXIT_AFTER_MS", "300");
-    }
+    // Il processo va in crash dopo 300 ms dal primo avvio. Il fake attiva il
+    // crash una sola volta per directory, quindi dopo il riavvio resta vivo.
+    std::fs::write(config_dir.join(".fake_asterisk_exit_after_ms"), "300").unwrap();
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let binary = fake_asterisk_path();
@@ -114,21 +156,29 @@ async fn run_restarts_the_process_after_a_crash() {
         .await
     });
 
-    // aspetta più a lungo del crash simulato + almeno un ciclo di health check
-    // dopo il riavvio, per dare tempo al supervisor di rilevare il crash e
-    // rilanciare il processo con successo
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // Due avvii registrati: il supervisor ha rilevato il crash e ha
+    // rilanciato il processo.
+    let starts = wait_for_starts(&config_dir, 2).await;
 
     let ari = yggdrasil_ari::AriClient::new(
         format!("http://127.0.0.1:{port}/ari"),
         "yggdrasil",
         "changeme",
     );
-    let post_restart_ping = ari.ping().await;
+    let deadline = tokio::time::Instant::now() + POLL_DEADLINE;
+    let mut post_restart_ping = ari.ping().await;
+    while post_restart_ping.is_err() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(POLL_INTERVAL).await;
+        post_restart_ping = ari.ping().await;
+    }
 
     let _ = shutdown_tx.send(());
     let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
 
+    assert!(
+        starts >= 2,
+        "il processo deve essere stato riavviato dopo il crash (avvii: {starts})"
+    );
     assert!(
         post_restart_ping.is_ok(),
         "il processo dovrebbe essere stato riavviato ed essere di nuovo raggiungibile"
@@ -143,14 +193,7 @@ async fn reload_signal_restarts_immediately_without_backoff() {
     config.restart_backoff.initial_delay = Duration::from_secs(30); // deliberatamente alto:
     // se il reload rispettasse (per errore) il backoff, il test fallirebbe per timeout
     yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
-
-    // SAFETY: vedi nota in cima al file — questo binario gira con --test-threads=1.
-    unsafe {
-        std::env::set_var("FAKE_ASTERISK_PORT", port.to_string());
-        std::env::set_var("FAKE_ASTERISK_ARI_USER", &config.ari_username);
-        std::env::set_var("FAKE_ASTERISK_ARI_PASS", &config.ari_password);
-        std::env::remove_var("FAKE_ASTERISK_EXIT_AFTER_MS");
-    }
+    let config_dir = config.config_dir.clone();
 
     let (_shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let reload = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -169,13 +212,7 @@ async fn reload_signal_restarts_immediately_without_backoff() {
         .await
     });
 
-    tokio::time::sleep(Duration::from_millis(300)).await;
-
-    let start_marker_path = tmp.path().join("etc").join(".fake_asterisk_starts");
-    let starts_before_reload = std::fs::read_to_string(&start_marker_path)
-        .unwrap_or_default()
-        .lines()
-        .count();
+    let starts_before_reload = wait_for_starts(&config_dir, 1).await;
     assert_eq!(
         starts_before_reload, 1,
         "prima del reload il processo deve essere partito esattamente una volta"
@@ -183,33 +220,20 @@ async fn reload_signal_restarts_immediately_without_backoff() {
 
     reload.notify_one();
 
-    // Se il reload avesse (erroneamente) applicato il backoff di 30s configurato
-    // sopra, questo timeout di 5s scadrebbe prima che il nuovo processo sia
-    // di nuovo in salute — la sola sopravvivenza al timeout è già una prova
-    // che il backoff non è stato applicato.
-    tokio::time::sleep(Duration::from_secs(2)).await;
-
-    let connect_result = tokio::time::timeout(
-        Duration::from_millis(500),
-        tokio::net::TcpStream::connect(("127.0.0.1", port)),
-    )
-    .await;
-    assert!(
-        connect_result.is_ok() && connect_result.unwrap().is_ok(),
-        "il processo deve essere di nuovo in ascolto entro 2s dal reload, senza attendere il backoff di 30s"
-    );
-
     // Dimostra un vero riavvio del processo (nuovo avvio), non solo la
-    // sopravvivenza del vecchio processo: se il reload fosse un no-op, il
-    // conteggio degli avvii resterebbe invariato a 1 anche se la porta fosse
-    // ancora connettibile.
-    let starts_after_reload = std::fs::read_to_string(&start_marker_path)
-        .unwrap_or_default()
-        .lines()
-        .count();
+    // sopravvivenza del vecchio processo. La scadenza del polling (5 s) è
+    // molto sotto il backoff di 30 s configurato sopra: se il reload avesse
+    // (erroneamente) applicato il backoff, il secondo avvio non arriverebbe
+    // in tempo.
+    let starts_after_reload = wait_for_starts(&config_dir, 2).await;
     assert!(
         starts_after_reload >= 2,
-        "il processo deve essere stato riavviato almeno una volta dopo il reload (avvii: {starts_after_reload})"
+        "il processo deve essere stato riavviato entro 5 s dal reload, senza attendere il backoff di 30 s (avvii: {starts_after_reload})"
+    );
+
+    assert!(
+        wait_for_listening(port).await,
+        "il processo deve essere di nuovo in ascolto dopo il reload"
     );
 
     handle.abort();
