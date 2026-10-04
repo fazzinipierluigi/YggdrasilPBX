@@ -181,3 +181,36 @@ tocca codice di produzione diventa un test nel crate interessato, poi la modific
   a 341 e va riportato.
 - `cargo clippy --workspace --all-targets -- -D warnings` e `cargo fmt --all --check` puliti.
 - Output di build e test su file, con `echo EXIT_CODE=$?`.
+
+## Scostamenti decisi in esecuzione
+
+Decisi dopo la review finale del branch; il resto della spec è lasciato com'era.
+
+- **Proprietari e `ReadWritePaths` (componenti B e D).** `/var/lib/yggdrasil`,
+  `/var/lib/yggdrasil/versions`, `versions/VERSIONE` e il symlink `current` sono `root:root`
+  (directory 0755); `/var/lib/yggdrasil/asterisk` resta `yggdrasil:yggdrasil` 0750. La unit ha
+  `ReadWritePaths=/var/lib/yggdrasil/asterisk /etc/yggdrasil/asterisk /var/log/yggdrasil` e
+  non più l'intera `/var/lib/yggdrasil`. Motivo: root non scrive mai in directory controllate
+  dal servizio; altrimenti il servizio potrebbe sostituire `versions`, `current` o `asterisk`
+  con symlink e deviare le scritture di una successiva `install.sh`. `install.sh` rifiuta i
+  symlink al posto delle directory di installazione (`current` è ammesso solo verso
+  `versions/`) e corregge proprietario e modo di un'installazione precedente. Conseguenza: il
+  self-update di ADR-0004 dovrà decidere come scrivere in `versions/`.
+- **Eccezione prima della verifica della firma (componente D, passo 2).** Prima di verificare
+  la firma `install.sh` installa con apt, se mancano, `curl` e `ca-certificates` (con le loro
+  dipendenze): senza non può scaricare nulla. È l'unica modifica al sistema che precede la
+  verifica; `ca-certificates` serve anche a runtime, per il download di Asterisk in HTTPS.
+- **Messaggio finale e aggiornamento (componente D, passo 9).** Prima installazione: avvio,
+  wizard, riavvio, con il tunnel SSH per raggiungere `127.0.0.1:8080` e l'avviso di non
+  cambiare `bind_addr` prima del wizard. Se `config.toml` esisteva già: il binario è
+  aggiornato, serve `systemctl restart yggdrasil` (mai automatico), i parametri
+  `--asterisk-*` sono ignorati.
+- **URI di MongoDB (componente D).** Accettato anche dalla variabile d'ambiente
+  `MONGODB_URI`; con entrambi vince `--mongodb-uri`; un valore vuoto è rifiutato.
+- **Test (componente E).** Gli artefatti sono serviti in HTTPS su `localhost` con una CA
+  locale aggiunta allo store di sistema (in HTTP solo per le due prove negative, che
+  precedono l'aggiunta della CA locale allo store); l'immagine non contiene `curl` né
+  `ca-certificates`. Seconda prova negativa con un byte del tarball alterato; verifica
+  dell'hardening dentro il mount namespace del servizio; casi di symlink rifiutati.
+- **Limite di avvii.** Non configurato: valgono i default di systemd (5 avvii in 10 s). Con
+  MongoDB non raggiungibile il ciclo è di circa 32 s e il servizio riprova all'infinito.

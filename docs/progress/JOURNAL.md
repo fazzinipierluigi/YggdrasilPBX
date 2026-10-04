@@ -1401,3 +1401,82 @@ parziali e timeout di `curl` non provati con guasti indotti; nessuna disinstalla
 aggiornamento provato; più le voci già in STATE (validazione di `version` e credenziali ARI,
 timeout di download di 300 s, `astcachedir`). Merge in `develop` non eseguito: solo dopo la
 conferma dell'utente, nessun push.
+
+## 2026-10-05 — Installazione e servizio systemd: correzioni dopo la review finale
+
+Review whole-branch di `feat/install-systemd` (`cebb0e2..4b92225`): "pronto dopo le
+correzioni", nessun finding critico, cinque importanti, nove minori, più i punti deboli del
+test segnalati dalla review del Task 4. Tutto corretto in un unico fix-wave.
+
+I cinque finding importanti:
+1. Root scriveva in directory dell'utente di servizio. Sintomo: `/var/lib/yggdrasil` era
+   `yggdrasil:yggdrasil` 0750 ed era in `ReadWritePaths`. Causa: la spec elencava l'intera
+   directory. Conseguenza: il servizio, o un Asterisk compromesso, poteva sostituire
+   `versions`, `asterisk` o `current` con symlink, e alla successiva `install.sh` root
+   avrebbe creato directory e file attraverso quei nomi; poteva anche ripuntare `current`.
+   Modifica: `/var/lib/yggdrasil`, `versions/`, `versions/VERSIONE` e `current` di
+   `root:root`, `ReadWritePaths=/var/lib/yggdrasil/asterisk /etc/yggdrasil/asterisk
+   /var/log/yggdrasil`; `install.sh` controlla due volte (prima di ogni modifica, e dopo aver
+   ripreso la proprietà della directory) che le directory di installazione non siano symlink
+   e che `current` punti dentro `versions/`; corregge i permessi di un'installazione
+   precedente. Verificato sul codice che il servizio scrive solo in `data_dir`
+   (`/var/lib/yggdrasil/asterisk`), `config_dir` (`/etc/yggdrasil/asterisk`) e nel file di
+   log. Scostamento dalla spec, annotato in una sezione finale della spec.
+2. `curl` installato con apt prima della verifica della firma, mentre i documenti dicevano
+   "nulla è stato modificato". Decisione: l'eccezione resta (senza `curl` nulla è
+   scaricabile), comprende sempre `ca-certificates`, è annunciata da una riga `==>` e
+   dichiarata nei documenti. Il test ora la esegue: `curl` e `ca-certificates` tolti
+   dall'immagine, e l'elenco dei pacchetti aggiunti prima della verifica è confrontato con
+   quello atteso (i due pacchetti e nove dipendenze).
+3. `ca-certificates` non era garantito e HTTPS non era mai stato provato: il test serviva
+   tutto in `http://127.0.0.1`. Ora il test genera una CA locale, la aggiunge allo store di
+   sistema e serve gli artefatti su `https://localhost:18443`; tutti gli URL passati a
+   `install.sh` sono HTTPS e Asterisk viene scaricato in HTTPS dal servizio sotto la unit.
+   Ha funzionato al primo tentativo: nessun limite da dichiarare, salvo che la catena è
+   locale e non pubblica.
+4. Il wizard ascolta solo su `127.0.0.1:8080` e nessuno diceva come raggiungerlo da un
+   server senza desktop: tunnel SSH e avviso su `bind_addr` (wizard senza autenticazione)
+   nel messaggio finale e nel README.
+5. Dopo un aggiornamento il messaggio finale ripeteva "start, wizard, restart" e il binario
+   nuovo non girava finché qualcuno non riavviava. Ora, se `config.toml` esisteva all'inizio,
+   il messaggio dice che il binario è aggiornato e che serve `systemctl restart yggdrasil`;
+   nessun riavvio automatico (chiamate in corso); avviso che i parametri `--asterisk-*` sono
+   ignorati.
+
+Altre correzioni: `MONGODB_URI` accettato dall'ambiente di `install.sh` (non visibile in
+`ps`; l'argomento vince; vuoto rifiutato con uscita 2); test Rust per una chiave sconosciuta
+nella sezione `[asterisk]` (passava già: caratterizzazione, sensibilità dimostrata togliendo
+`deny_unknown_fields`, il test fallisce).
+
+Test di installazione, da 57 a 142 verifiche, 87 s: seconda prova negativa con la chiave
+giusta e un byte del tarball alterato (la prima, con 32 byte casuali come chiave, non provava
+il confronto della firma); stato "non modificato" esteso a unit, MongoDB e file temporanei;
+proprietari nuovi; utente di servizio che non può toccare `/var/lib/yggdrasil`; hardening
+verificato da root dentro il mount namespace del servizio; corpo dell'ultimo step del
+wizard; processo `asterisk` legato al binario scaricato e `system.version` di ARI; file di
+telephony con il contesto `[tenant-acme]`; UDP 5060 attribuita ad `asterisk`; messaggio
+della seconda esecuzione; tre casi di symlink rifiutati con bersaglio intatto; segreti
+passati a `grep` da un descrittore e non come argomenti, file di log mancante = fallimento;
+riga `FALLITO` esplicita se `asterisk` non c'è; `timeout` su tutti i comandi `docker`.
+Mutazioni di controllo, ognuna fa fallire il test: firma non verificata per un tarball
+locale (fallisce il messaggio del caso "byte alterato"); unit con tutta `/var/lib/yggdrasil`
+scrivibile (fallisce la scrittura in `current` dal namespace); symlink non rifiutati
+(fallisce l'uscita 1 con `versions` come symlink).
+
+Precisazioni nei documenti: "nessun `StartLimit`" era impreciso, valgono i default di
+systemd (`StartLimitBurst=5`, `StartLimitIntervalUSec=10s`, letti con `systemctl show`); solo
+il caso MongoDB fermo, con un ciclo di circa 32 s, riprova all'infinito. "Tarball manomesso
+rifiutato" ora corrisponde a ciò che il test fa.
+
+Verifiche finali: `build-release.sh` (la unit sta nel tarball), `install-test.sh`, suite
+completa 350 test passati e 0 falliti (349 più il test nuovo), clippy e `cargo fmt --all
+--check` puliti; prova SIGTERM del test ripetuta (uscita 143, nessun container né directory
+residui).
+
+Backlog dichiarato, non risolto: rotazione dei log (manca logrotate, il SIGHUP di riapertura
+esiste); MongoDB locale senza autenticazione (chi ha accesso locale può riscrivere
+`download_url` e `public_keys` in `platform_config`); nuova release di Asterisk dopo il setup
+solo modificando `platform_config`; scrittura in `versions/` da parte del self-update
+(ADR-0004); URL pubblico e default di release di `install.sh` (pezzo 3), con la
+raccomandazione "scarica, leggi, poi esegui"; HTTPS provato solo con una CA locale;
+aggiornamento provato solo con la stessa versione. Merge in `develop` non eseguito.

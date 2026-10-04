@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-05 (packaging, pezzo 2: installazione e servizio systemd)
+Aggiornato: 2026-10-05 (packaging, pezzo 2: installazione e servizio systemd, correzioni dopo la review finale)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -358,12 +358,12 @@ CI scaffold, git con branch master/develop).
   `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`; `ReadWritePaths` su tre directory),
   `build-release.sh` (tarball firmato con `VERSION`, `runtime-deps.txt`, binario e unit,
   proprietario 0/0; 107 s la prima build, 31 s con cache calda) e `install.sh` (Debian 12
-  x86_64, verifica della firma prima di ogni modifica, MongoDB 8.0 locale oppure
-  `--mongodb-uri`, utente `yggdrasil`, `env` e `config.toml` creati solo se assenti). (4)
+  x86_64, verifica della firma prima di ogni modifica salvo `curl` e `ca-certificates`,
+  MongoDB 8.0 locale oppure `MONGODB_URI`/`--mongodb-uri`, utente `yggdrasil`, `env` e `config.toml` creati solo se assenti). (4)
   `f5b71bf`: `packaging/install-test.sh`, test in un container Debian 12 con systemd
-  (`--privileged`, solo per quel container): 57 verifiche, tutte OK in due esecuzioni complete
-  e nella riesecuzione indipendente del controller, 81 s. Percorso provato: tarball
-  manomesso rifiutato, installazione, avvio, wizard in tre POST, riavvio, download e avvio di
+  (`--privileged`, solo per quel container): 57 verifiche in 81 s prima della review finale,
+  142 in 87 s dopo le correzioni (vedi sotto). Percorso provato: chiave sbagliata e tarball
+  con un byte alterato rifiutati, installazione, avvio, wizard in tre POST, riavvio, download e avvio di
   Asterisk 22.11.0 come utente `yggdrasil`, ARI 200 con le credenziali di `platform_config`,
   `pbx_config`, `app_queue` e `res_pjsip` in esecuzione con i file generati da telephony,
   UDP 5060, seconda `install.sh` idempotente. Il test non ha trovato difetti nel codice Rust
@@ -371,28 +371,60 @@ CI scaffold, git con branch master/develop).
   `install.sh` emersi dalla review del Task 3 (permessi del keyring di MongoDB con umask 077,
   validazione dello SHA-256, `cp --`, timeout di `curl`, messaggio per `noexec`, file
   parziali, `--mongodb-uri` vuoto). Guida: `packaging/README.md`.
-  Testato: suite completa 349 test passati, 0 falliti (prima 341: +6 nel server per la
-  sezione `[asterisk]` e il wizard, +2 nel supervisor per `validate_public_key`); clippy e
-  `cargo fmt --all --check` puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei `src/`.
+  Correzioni dopo la review finale whole-branch (cinque finding importanti, nessun critico):
+  (I1) `/var/lib/yggdrasil` era dell'utente di servizio ed era in `ReadWritePaths`: il
+  servizio poteva sostituire `versions`, `current` o `asterisk` con symlink e far scrivere
+  root altrove alla successiva `install.sh`. Ora `/var/lib/yggdrasil`, `versions/` e
+  `current` sono `root:root` (0755), `ReadWritePaths` è `/var/lib/yggdrasil/asterisk
+  /etc/yggdrasil/asterisk /var/log/yggdrasil`, e `install.sh` rifiuta i symlink al posto
+  delle directory di installazione (`current` ammesso solo verso `versions/`) e corregge i
+  permessi di un'installazione precedente. Regola: root non scrive mai in directory
+  controllate dal servizio. Scostamento dalla spec, annotato nella spec; il self-update di
+  ADR-0004 dovrà decidere come scrivere in `versions/`. (I2) `curl` e `ca-certificates`
+  installati con apt prima della verifica della firma: eccezione mantenuta, dichiarata nei
+  documenti e nel messaggio `==>`, ed eseguita davvero dal test (tolti dall'immagine). (I3)
+  `ca-certificates` sempre installato (serve all'updater a runtime) e download di Asterisk
+  provato in HTTPS sotto la unit, con una CA locale nello store di sistema. (I4) wizard solo
+  su `127.0.0.1:8080`: tunnel SSH e avviso su `bind_addr` nel messaggio finale e nel README.
+  (I5) aggiornamento: se `config.toml` esisteva, il messaggio finale chiede `systemctl
+  restart yggdrasil` (nessun riavvio automatico) e avvisa che `--asterisk-*` sono ignorati.
+  In più: `MONGODB_URI` accettato dall'ambiente (l'argomento vince, vuoto rifiutato); test
+  con tarball alterato di un byte, hardening verificato dentro il mount namespace del
+  servizio, file di telephony e contesto `[tenant-acme]`, UDP 5060 attribuita ad `asterisk`,
+  processo legato al binario scaricato, `system.version` di ARI, segreti mai negli argomenti
+  dei comandi; tre mutazioni di controllo fanno fallire il test.
+  Testato: suite completa 350 test passati, 0 falliti (prima 341: +6 nel server per la
+  sezione `[asterisk]` e il wizard, +2 nel supervisor per `validate_public_key`, +1 per le
+  chiavi sconosciute nella sezione `[asterisk]`); clippy e `cargo fmt --all --check` puliti;
+  nessun `unwrap`/`expect`/`panic!` nuovo nei `src/`.
   Backlog aperto (pezzo 3 o successivi): (a) `logger.conf` e directory `keys` non generati:
   un ERROR di Asterisk a ogni avvio e log di Asterisk solo nel journal; (b) 36 moduli di
   Asterisk non caricati per configurazione assente (fra gli altri `res_parking`,
   `app_confbridge`, `res_pjsip_notify`; elenco nel report del Task 4); (c) gli errori di
   avvio di `yggdrasil` finiscono in `yggdrasil.log`, non nel journal; (d) con MongoDB non
-  raggiungibile il servizio riprova all'infinito (`RestartSec=2`, nessun `StartLimit`): da
-  decidere; (e) il test copre zero interni, zero code, zero trunk: `pjsip.conf` con entità
+  raggiungibile il servizio riprova all'infinito: il ciclo è di circa 32 s e il limite di
+  default di systemd (5 avvii in 10 s), che vale per gli altri errori di avvio, non scatta:
+  da decidere; (e) il test copre zero interni, zero code, zero trunk: `pjsip.conf` con entità
   reali non provato contro Asterisk reale, nessuna chiamata SIP end-to-end; (f) rustup-init
   non fissato per versione/hash nella build di release, pacchetti apt non fissati, build non
   identica bit a bit; (g) default di release vuoti in `install.sh` (URL, hash, chiavi): li
   compila il pezzo 3; (h) chiave del repository MongoDB non verificata per fingerprint; (i)
   `install.sh`: gruppo `yggdrasil` esistente senza utente non gestito, rimozione dei file
-  parziali e timeout di `curl` non provati con guasti indotti; (j) nessuna disinstallazione,
-  nessun aggiornamento provato (il passaggio da una versione a un'altra non è testato).
+  parziali e timeout di `curl` non provati con guasti indotti; (j) nessuna disinstallazione;
+  l'aggiornamento è provato solo rieseguendo `install.sh` con la stessa versione, non da una
+  versione a un'altra; (k) rotazione dei log assente: `yggdrasil.log` cresce senza limite, il
+  SIGHUP di riapertura esiste nel codice ma manca la configurazione di logrotate; (l) MongoDB
+  locale senza autenticazione: chi ha accesso locale può riscrivere `download_url` e
+  `public_keys` in `platform_config`; (m) nuova release di Asterisk dopo il setup: solo
+  modificando `platform_config` a mano; (n) il servizio non può scrivere in `versions/`: da
+  decidere con il self-update di ADR-0004; (o) HTTPS provato solo con una CA locale e un
+  server su `localhost`; (p) URL pubblico di `install.sh` e raccomandazione "scarica, leggi,
+  poi esegui": l'URL arriva con il pezzo 3.
 
 ## PROSSIMA AZIONE CONCRETA
 Packaging, pezzo 1 (build di Asterisk) completato e mergiato in `develop`. Pezzo 2
-(installazione e servizio systemd) completato sul branch `feat/install-systemd` (HEAD prima
-del commit dei documenti `f5b71bf`): merge in `develop` NON ancora eseguito, solo dopo
+(installazione e servizio systemd) completato sul branch `feat/install-systemd`, comprese le
+correzioni dopo la review finale: merge in `develop` NON ancora eseguito, solo dopo
 conferma dell'utente, nessun push. Resta il pezzo 3 (workflow di release in CI, default di
 `install.sh`, riconciliazione ADR-0001/ADR-0004) e il backlog del pezzo 2 qui sopra. Passi
 successivi:

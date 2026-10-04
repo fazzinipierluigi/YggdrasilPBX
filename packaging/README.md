@@ -50,6 +50,12 @@ Durata misurata: 107 s la prima volta (rustup e compilazione dell'intero workspa
 
 Sistema supportato: solo Debian 12, solo x86_64. Su altri sistemi lo script esce con errore.
 
+Come si ottiene `install.sh`: oggi dal repository (`packaging/install.sh`). L'URL pubblico di
+download e i default di release (URL, SHA-256, chiavi) arrivano con il pezzo 3 (workflow di
+release). In ogni caso: scaricare lo script, leggerlo, poi eseguirlo. Non usare
+`curl ... | bash`: lo script gira da root e una pipe esegue ciò che arriva senza che nessuno
+l'abbia visto, anche se il download si interrompe a metà.
+
 ```bash
 sudo ./install.sh \
     --tarball https://esempio.org/release/yggdrasil-0.1.0-linux-x86_64.tar.gz \
@@ -58,44 +64,63 @@ sudo ./install.sh \
     --public-key CHIAVE_PUBBLICA_DI_FIRMA_DELLA_RELEASE_IN_BASE64 \
     --asterisk-url https://esempio.org/release/asterisk-22.11.0-linux-x86_64.tar.gz \
     --asterisk-version 22.11.0 \
-    --asterisk-public-key CHIAVE_PUBBLICA_DI_FIRMA_DI_ASTERISK_IN_BASE64 \
-    --mongodb-uri mongodb://db.esempio.org:27017/
+    --asterisk-public-key CHIAVE_PUBBLICA_DI_FIRMA_DI_ASTERISK_IN_BASE64
+```
+
+Con un MongoDB esistente, l'URI si passa nella variabile d'ambiente `MONGODB_URI` (preferita:
+non compare in `ps`), da una shell di root:
+
+```bash
+export MONGODB_URI='mongodb://db.esempio.org:27017/'
+./install.sh --tarball ... (gli stessi parametri di sopra)
 ```
 
 Parametri (`--help` li elenca): `--tarball`, `--verify-tool` (percorso locale o URL),
 `--verify-tool-sha256` (64 cifre esadecimali), `--public-key`, `--asterisk-url`,
 `--asterisk-version`, `--asterisk-public-key` (base64), `--mongodb-uri` (facoltativo). Un
-parametro con default vuoto nello script è obbligatorio: oggi lo sono tutti tranne
-`--mongodb-uri` (vedi "Limiti noti"). Senza `--mongodb-uri` lo script installa MongoDB
-Community 8.0 in locale dal repository ufficiale e usa `mongodb://localhost:27017/`. Un
-argomento è visibile in `ps`: l'URI di MongoDB con credenziali va passato sapendolo. Uscita: 0
-successo, 1 errore, 2 uso errato.
+parametro con default vuoto nello script è obbligatorio: oggi lo sono tutti tranne l'URI di
+MongoDB (vedi "Limiti noti"). L'URI di MongoDB si passa con la variabile d'ambiente
+`MONGODB_URI` oppure con `--mongodb-uri`; se ci sono entrambi vince l'argomento, e un valore
+vuoto è rifiutato in entrambi i casi (uscita 2). Un argomento è visibile in `ps`: per un URI
+con credenziali usare la variabile. Senza URI lo script installa MongoDB Community 8.0 in
+locale dal repository ufficiale e usa `mongodb://localhost:27017/`. Uscita: 0 successo, 1
+errore, 2 uso errato.
 
 Passi, nell'ordine:
 
-1. controllo di piattaforma (root, Debian 12, x86_64);
-2. download dello strumento di verifica e controllo del suo SHA-256;
-3. download del tarball e verifica della firma con la chiave pubblica indicata: se fallisce,
-   nulla è stato ancora installato;
-4. estrazione in una directory temporanea (`--no-same-owner`: il proprietario scritto nel
+1. controllo di piattaforma (root, Debian 12, x86_64) e delle directory di installazione
+   (vedi "Symlink rifiutati"): nessuna modifica;
+2. `curl` e `ca-certificates`: se mancano, vengono installati con apt. È l'unica modifica al
+   sistema fatta prima della verifica della firma, annunciata con una riga `==>`. Senza `curl`
+   nulla è scaricabile; `ca-certificates` serve ai download HTTPS e anche a runtime, perché
+   `yggdrasil` scarica Asterisk in HTTPS con le radici di sistema. Sono pacchetti Debian,
+   firmati da apt;
+3. download dello strumento di verifica e controllo del suo SHA-256;
+4. download del tarball e verifica della firma con la chiave pubblica indicata: se fallisce lo
+   script esce con 1 e, oltre ai due pacchetti del passo 2 (con le loro dipendenze), il sistema
+   non è stato modificato; la directory temporanea viene rimossa;
+5. estrazione in una directory temporanea (`--no-same-owner`: il proprietario scritto nel
    tarball non conta) e controllo che i quattro file siano regolari;
-5. installazione dei pacchetti di `runtime-deps.txt` con apt;
-6. MongoDB: se non è stato dato `--mongodb-uri` e `mongod` manca, installa `mongodb-org` 8.0 e
-   avvia `mongod`; altrimenti nessuna installazione locale;
-7. utente di sistema `yggdrasil` (shell `nologin`);
-8. directory, binario in `versions/VERSIONE/` e symlink `current`;
-9. `yggdrasil.env` (chiave di sessione casuale e URI di MongoDB) e `config.toml`, solo se non
-   esistono già;
-10. unit in `/etc/systemd/system`, `daemon-reload` e `enable` (non avvia il servizio).
+6. installazione dei pacchetti di `runtime-deps.txt` con apt;
+7. MongoDB: se non è stato dato un URI e `mongod` manca, installa `mongodb-org` 8.0 e avvia
+   `mongod`; altrimenti nessuna installazione locale;
+8. utente di sistema `yggdrasil` (shell `nologin`);
+9. directory, binario in `versions/VERSIONE/` e symlink `current`;
+10. `yggdrasil.env` (chiave di sessione casuale e URI di MongoDB) e `config.toml`, solo se non
+    esistono già;
+11. unit in `/etc/systemd/system`, `daemon-reload` e `enable` (non avvia né riavvia il
+    servizio);
+12. messaggio finale: i passi del primo avvio, oppure, su un sistema già configurato, la
+    richiesta di riavvio (vedi "Aggiornamento").
 
 File e directory creati:
 
 | Percorso | Proprietario | Modo |
 |---|---|---|
-| `/var/lib/yggdrasil` | yggdrasil:yggdrasil | 0750 |
+| `/var/lib/yggdrasil` | root:root | 0755 |
 | `/var/lib/yggdrasil/versions`, `versions/VERSIONE` | root:root | 0755 |
 | `/var/lib/yggdrasil/versions/VERSIONE/yggdrasil` | root:root | 0755 |
-| `/var/lib/yggdrasil/current` | symlink a `versions/VERSIONE` | |
+| `/var/lib/yggdrasil/current` | symlink a `versions/VERSIONE`, di root | |
 | `/var/lib/yggdrasil/asterisk` | yggdrasil:yggdrasil | 0750 |
 | `/etc/yggdrasil` | root:yggdrasil | 0750 |
 | `/etc/yggdrasil/asterisk` | yggdrasil:yggdrasil | 0700 |
@@ -105,19 +130,67 @@ File e directory creati:
 | `/etc/systemd/system/yggdrasil.service` | root:root | 0644 |
 | keyring e `.list` del repository MongoDB (solo se installato) | root:root | 0644 |
 
+Regola dei proprietari: root non scrive mai in una directory che l'utente di servizio
+controlla. `/var/lib/yggdrasil`, `versions/` e `current` sono di root; il servizio (e
+l'Asterisk che avvia) scrive solo in `/var/lib/yggdrasil/asterisk`, `/etc/yggdrasil/asterisk`
+e `/var/log/yggdrasil`. Così un servizio compromesso non può sostituire il proprio binario né
+ripuntare `current`, e una successiva esecuzione di `install.sh` non può essere portata a
+scrivere da root altrove. Conseguenza per il futuro: il self-update di ADR-0004 dovrà decidere
+come scrivere in `versions/` (oggi il servizio non può).
+
+Symlink rifiutati: prima di qualunque modifica, e di nuovo prima di creare le directory,
+`install.sh` esce con 1 se `/var/lib/yggdrasil`, `/var/lib/yggdrasil/versions`,
+`versions/VERSIONE`, `/var/lib/yggdrasil/asterisk`, `/etc/yggdrasil`,
+`/etc/yggdrasil/asterisk` o `/var/log/yggdrasil` esistono come symlink (o come qualcosa che
+non è una directory). `current` è l'unico symlink ammesso e deve puntare a una voce di
+`versions/`. Il messaggio nomina il percorso: va controllato e rimosso a mano.
+
 Idempotenza: rieseguire lo script è sicuro. `yggdrasil.env` e `config.toml` esistenti non
 vengono toccati (la chiave di sessione resta la stessa); il symlink `current` viene sostituito
-in modo atomico con `mv -T`; utente e directory esistenti sono riusati. Il test di installazione
-lo verifica con una seconda esecuzione (hash dei due file invariati, servizio di nuovo sano).
-Il passaggio da una versione a un'altra non è stato provato (vedi "Limiti noti").
+in modo atomico con `mv -T`; utente e directory esistenti sono riusati. Su un'installazione
+fatta con una versione precedente dello script (`/var/lib/yggdrasil` di
+`yggdrasil:yggdrasil`, 0750) proprietario e modo vengono corretti. Il test di installazione lo
+verifica con una seconda esecuzione (hash dei due file invariati, permessi corretti, servizio
+di nuovo sano).
+
+## Aggiornamento
+
+Si riesegue `install.sh` con il tarball nuovo. Se `/etc/yggdrasil/config.toml` esisteva già
+all'inizio, lo script aggiorna binario, symlink `current` e unit, e alla fine dice che serve:
+
+```bash
+sudo systemctl restart yggdrasil
+```
+
+Il riavvio non è automatico: possono esserci chiamate in corso, e il riavvio le interrompe.
+Finché non si riavvia, gira il binario vecchio. In questo caso i parametri `--asterisk-*`
+sono ignorati (lo script lo dice): `config.toml` esiste già e dopo il setup vale
+`platform_config`. Il passaggio da una versione a un'altra non è stato provato: il test
+riesegue lo script con la stessa versione (vedi "Limiti noti").
+
+Nuova release di Asterisk dopo il setup: oggi si ottiene solo modificando a mano
+`download_url`, `version` e `public_keys` nel documento `_id: "asterisk"` della collezione
+`platform_config` (database `yggdrasil_control`) e riavviando il servizio. Non c'è un comando
+dedicato: è a backlog.
 
 ## Primo avvio
 
 ```bash
 sudo systemctl start yggdrasil
-# aprire http://127.0.0.1:8080/setup e completare il wizard (tre passi)
+# completare il wizard (tre passi) su http://127.0.0.1:8080/setup
 sudo systemctl restart yggdrasil
 ```
+
+Il wizard ascolta solo su `127.0.0.1:8080`. Da un server senza desktop si raggiunge con un
+tunnel SSH, dal proprio computer:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 utente@server
+```
+
+e poi si apre `http://127.0.0.1:8080/setup` nel proprio browser. Non cambiare `bind_addr` in
+`/etc/yggdrasil/config.toml` prima di aver completato il wizard: il wizard è senza
+autenticazione, e chiunque raggiunga la porta potrebbe creare l'amministratore.
 
 Dopo il terzo passo del wizard il servizio esce con codice 0 (`Restart=on-failure` non lo
 riavvia), perciò il riavvio è manuale. Al secondo avvio `yggdrasil` scarica Asterisk
@@ -128,9 +201,12 @@ Log: il log di `yggdrasil` è in `/var/log/yggdrasil/yggdrasil.log` (percorso de
 `journalctl -u yggdrasil`, dove si vede solo l'uscita con codice 1. I messaggi di Asterisk vanno
 nel journal della unit (nessun `logger.conf` è generato).
 
+Il file di log non ha rotazione: `yggdrasil.log` cresce senza limite. Il servizio riapre il
+file su SIGHUP, ma nessuna configurazione di logrotate è installata (vedi "Limiti noti").
+
 TLS: `install.sh` configura `direct_http` su `127.0.0.1:8080`. Certificati, `bind_addr` e
 porta si cambiano a mano nella sezione `[server]` di `/etc/yggdrasil/config.toml` (non
-scrivibile dal servizio), poi `systemctl restart yggdrasil`. Non esiste un reverse proxy
+scrivibile dal servizio), a wizard completato, poi `systemctl restart yggdrasil`. Non esiste un reverse proxy
 preconfigurato.
 
 ## Sezione `[asterisk]` del TOML
@@ -156,19 +232,28 @@ con la stessa funzione del supervisor, con errore all'avvio.
 Opzioni di hardening attive: `NoNewPrivileges=yes`, `ProtectSystem=strict` (filesystem in sola
 lettura salvo le eccezioni sotto), `ProtectHome=yes`, `PrivateTmp=yes`. `KillMode=control-group`
 fa terminare Asterisk, sottoprocesso del servizio, con il servizio. `Restart=on-failure` con
-`RestartSec=2`; `TimeoutStopSec=30`.
+`RestartSec=2`; `TimeoutStopSec=30`. Il limite di avvii non è configurato, quindi valgono i
+default di systemd (5 avvii in 10 s, poi la unit resta ferma in stato `failed`): un servizio
+che esce subito dopo l'avvio viene fermato dopo cinque tentativi. Fa eccezione il caso di
+MongoDB non raggiungibile: il servizio esce dopo 30 s di attesa, il ciclo è di circa 32 s e il
+limite non scatta mai, quindi riprova all'infinito finché MongoDB torna.
 
 Le uniche deroghe sono le tre directory scrivibili di `ReadWritePaths`, ciascuna con il suo
 motivo:
 
-- `/var/lib/yggdrasil`: tarball di Asterisk scaricato, versioni installate e `current`;
+- `/var/lib/yggdrasil/asterisk`: tarball di Asterisk scaricato, versioni di Asterisk
+  installate, dati di Asterisk;
 - `/etc/yggdrasil/asterisk`: configurazione di Asterisk generata dal servizio;
 - `/var/log/yggdrasil`: file di log.
 
+Il resto di `/var/lib/yggdrasil` (`versions/`, `current`) è in sola lettura per il servizio.
 Le tre directory devono esistere prima dell'avvio (con `ProtectSystem=strict` un percorso
 mancante in `ReadWritePaths` fa fallire il namespace): le crea `install.sh`. `config.toml` e
-`yggdrasil.env` restano in sola lettura per il servizio, voluto. Nel test sotto systemd reale
-nessuna opzione ha impedito qualcosa: non è stato necessario allentare alcun'opzione.
+`yggdrasil.env` restano in sola lettura per il servizio, voluto. Il test lo verifica sotto
+systemd reale, entrando da root nel mount namespace del servizio: la scrittura in `/usr`, in
+`config.toml`, in `/var/lib/yggdrasil` e in `current` fallisce, quella in
+`/var/lib/yggdrasil/asterisk` riesce. Nessuna opzione ha impedito il funzionamento: non è
+stato necessario allentarne alcuna.
 
 ## Test di installazione
 
@@ -180,20 +265,65 @@ Prerequisiti: `build-release.sh` e `asterisk-build/build.sh` già eseguiti, Dock
 repository di MongoDB) e una CPU con AVX (richiesta da MongoDB). Il container usa `--privileged`
 (con cgroup v2, `--cgroupns=host`, `/sys/fs/cgroup` in lettura e scrittura) perché systemd gira
 come PID 1; lo è solo quel container, con nome univoco, rimosso a fine script, su errore e su
-INT/TERM. Non viene toccato l'host. Durata nell'esecuzione di riferimento: 81 s (immagine in
-cache).
+INT/TERM; ogni comando `docker` ha un `timeout`. Non viene toccato l'host. Durata
+nell'esecuzione di riferimento: 87 s (immagine in cache).
 
-Sequenza, 57 verifiche in tutto: server HTTP locale per gli artefatti; installazione con
-tarball manomesso rifiutata (nessun utente, nessuna directory, nessun `current`); installazione
-reale con MongoDB locale (log senza chiave di sessione né URI); proprietari e modi della
-tabella; avvio e `/healthz`; wizard in tre POST, servizio terminato con codice 0 e senza il
-messaggio di aggiornamento manuale; secondo avvio che scarica e avvia Asterisk 22.11.0 come
-utente `yggdrasil`; credenziali ARI da `platform_config` e `GET /asterisk/info` a 200; PID
-invariato dopo 35 s e `NRestarts=0`; `pbx_config`, `app_queue` e `res_pjsip` in esecuzione con
-i file generati da telephony e UDP 5060 in ascolto; seconda `install.sh` che lascia i file
-invariati; stop senza processi `asterisk`; `yggdrasil.env` a 0640.
+L'immagine di test non contiene `curl` né `ca-certificates`: li installa `install.sh`, ed è
+quel ramo a essere eseguito. Contiene `openssl` e `python3`, che servono solo al test.
 
-Prove a mano nello stesso container, fuori dal test automatico: con MongoDB fermo il servizio
+Sequenza, 142 verifiche in tutto:
+
+1. server HTTP locale per gli artefatti (`python3`);
+2. prova negativa con una chiave pubblica diversa (32 byte casuali): uscita 1, messaggio
+   `verifica della firma del tarball fallita`; nessun utente, nessuna directory, nessuna
+   unit, niente MongoDB, nessun file temporaneo rimasto. Unica modifica: `curl`,
+   `ca-certificates` e le loro dipendenze (l'elenco dei pacchetti aggiunti è confrontato con
+   quello atteso);
+3. prova negativa con la chiave giusta e una copia del tarball con un byte alterato: stesso
+   rifiuto, stesso stato. È questo il caso "tarball manomesso"; il caso 2 da solo non lo
+   prova, perché una chiave casuale può essere rifiutata già alla decodifica;
+4. HTTPS: una CA locale generata con `openssl` viene aggiunta allo store di sistema
+   (`update-ca-certificates`) e gli artefatti sono serviti su `https://localhost:18443`;
+   prima dell'aggiunta `curl` rifiuta il certificato (codice 60), dopo lo accetta;
+5. installazione reale con tutti gli URL in HTTPS, MongoDB locale e `umask 077` (log senza
+   chiave di sessione né URI; messaggio finale con tunnel SSH e avviso su `bind_addr`);
+6. proprietari e modi della tabella;
+7. l'utente `yggdrasil` non può creare, rinominare o sostituire nulla in
+   `/var/lib/yggdrasil` (prove con `runuser`), ma scrive in `asterisk/`;
+8. primo avvio e `/healthz`;
+9. hardening effettivo: da root dentro il mount namespace del servizio (`nsenter`) la
+   scrittura in `/usr`, in `config.toml`, in `/var/lib/yggdrasil` e in `current` fallisce,
+   quella in `asterisk/` riesce; `ProtectSystem`, `NoNewPrivileges` e `ReadWritePaths`
+   riportati da `systemctl show`, `NoNewPrivs: 1` nel processo;
+10. wizard in tre POST; l'ultimo risponde "Riavvia il servizio" e il servizio termina con
+    codice 0;
+11. secondo avvio;
+12. Asterisk 22.11.0 scaricato da `https://localhost` (il log del server HTTPS registra il
+    GET, quello HTTP no), installato e avviato come utente `yggdrasil`; il processo esegue
+    proprio il binario scaricato (`/proc/PID/exe`);
+13. credenziali ARI da `platform_config`, `GET /asterisk/info` a 200 e `system.version`
+    uguale alla versione attesa;
+14. PID invariato dopo 35 s e `NRestarts=0`;
+15. `pbx_config`, `app_queue` e `res_pjsip` in esecuzione; `pjsip.conf`, `extensions.conf` e
+    `queues.conf` presenti, con il contesto `[tenant-acme]` del tenant creato dal wizard;
+16. UDP 5060 in ascolto, del processo `asterisk`;
+17. seconda `install.sh` su permessi da vecchia installazione: file invariati, permessi
+    corretti, messaggio di aggiornamento (riavvio richiesto, parametri `--asterisk-*`
+    ignorati), servizio non riavviato dallo script; poi riavvio e servizio sano;
+18. stop senza processi `asterisk`;
+19. symlink al posto di `versions`, `current` che punta fuori da `versions/`, symlink al
+    posto di `/etc/yggdrasil/asterisk`: `install.sh` rifiuta con uscita 1 e il bersaglio
+    resta vuoto; stato ripristinato e servizio di nuovo sano;
+20. `yggdrasil.env` a 0640; chiave di sessione e password ARI assenti da tutti i log (un log
+    mancante è un fallimento).
+
+Mutazioni di controllo eseguite una volta, a mano (ognuna fa fallire il test): firma non
+verificata per un tarball locale; unit con tutta `/var/lib/yggdrasil` scrivibile; symlink non
+rifiutati.
+
+Prove a mano in un container uguale, fuori dal test automatico: `MONGODB_URI` dall'ambiente
+finisce in `yggdrasil.env` senza installare MongoDB e senza comparire nel log, e con anche
+`--mongodb-uri` vince l'argomento; con MongoDB fermo il servizio
 esce con 1 dopo 30 s e systemd lo riavvia ogni 32 s, tornando sano appena `mongod` riparte;
 dopo `kill -9` di Asterisk il supervisor lo riavvia senza che la unit si riavvii; dopo un
 riavvio del container `mongod` e `yggdrasil` ripartono da soli.
@@ -204,9 +334,19 @@ riavvio del container `mongod` e `yggdrasil` ripartono da soli.
   scritto con rename atomico da un temporaneo con umask 027; il valore è tra virgolette doppie
   con escape di `\` e `"`. Caratteri di controllo e, nei valori del TOML, virgolette e backslash
   sono rifiutati per impedire l'iniezione di altre chiavi.
-- La verifica della firma avviene prima di qualunque modifica al sistema: se fallisce, lo script
-  esce con 1 e non resta nulla. La chiave pubblica e lo SHA-256 dello strumento di verifica
-  sono parametri; lo strumento ha un SHA-256 controllato prima di essere eseguito.
+- La verifica della firma avviene prima di ogni modifica al sistema, con una sola eccezione
+  dichiarata: i pacchetti Debian `curl` e `ca-certificates`, installati con apt se mancano
+  (con le loro dipendenze). Se la verifica fallisce lo script esce con 1, la directory
+  temporanea è rimossa e, oltre a quei pacchetti, il sistema è com'era. La chiave pubblica e
+  lo SHA-256 dello strumento di verifica sono parametri; lo strumento ha un SHA-256
+  controllato prima di essere eseguito.
+- Root non scrive in directory controllate dall'utente di servizio, e `install.sh` rifiuta i
+  symlink al posto delle directory di installazione (vedi "Installazione").
+- MongoDB locale è installato senza autenticazione e ascolta su `localhost`: chi ha accesso
+  locale alla macchina (qualunque utente o processo) può riscrivere `download_url` e
+  `public_keys` in `platform_config`, cioè far scaricare ed eseguire al servizio un Asterisk
+  a sua scelta al riavvio successivo. Limite dichiarato, a backlog (autenticazione di MongoDB
+  o dati della release fuori dal database).
 - `curl` ha `--connect-timeout 30` e `--max-time 600`.
 - I default di release di `install.sh` (URL, SHA-256, chiavi) sono ancora vuoti: li compila il
   pezzo 3 (workflow di release). Finché sono vuoti, ogni parametro va passato.
@@ -222,12 +362,25 @@ riavvio del container `mongod` e `yggdrasil` ripartono da soli.
   `res_parking`, `app_confbridge`, `res_pjsip_notify`; `app_page` è scartato per dipendenza).
 - Il test copre zero interni, zero code e zero trunk: un `pjsip.conf` con entità reali non è
   stato provato contro un Asterisk reale, e nessuna chiamata SIP end-to-end.
-- Con MongoDB non raggiungibile il servizio riprova all'infinito (`RestartSec=2`, nessun
-  `StartLimit`).
+- Con MongoDB non raggiungibile il servizio riprova all'infinito: il ciclo è di circa 32 s e
+  il limite di avvii di default di systemd (5 in 10 s) non scatta. Per gli altri errori di
+  avvio quel limite vale e ferma la unit.
+- Rotazione dei log assente: `yggdrasil.log` cresce senza limite. Il servizio riapre il file
+  su SIGHUP, ma manca la configurazione di logrotate. Backlog.
+- MongoDB locale senza autenticazione: chi ha accesso locale può riscrivere `download_url` e
+  `public_keys` in `platform_config` (vedi "Sicurezza"). Backlog.
+- Nuova release di Asterisk dopo il setup: solo modificando `platform_config` a mano. Backlog.
+- Il servizio non può scrivere in `versions/`: il self-update di ADR-0004 dovrà decidere come
+  installare un binario nuovo (oggi lo fa solo `install.sh`, da root).
+- HTTPS nel test: provato con una CA locale aggiunta allo store di sistema e un server
+  `python3` su `localhost`; non contro un server pubblico con una catena reale.
+- `install.sh` si ottiene oggi dal repository: URL pubblico e default di release arrivano con
+  il pezzo 3.
 - `install.sh`: il caso di un gruppo `yggdrasil` esistente senza utente non è gestito; la
   rimozione dei file parziali e i timeout di `curl` non sono stati provati con guasti indotti.
 - Nessuna disinstallazione e nessun self-update; l'aggiornamento (sostituzione del symlink
-  `current`) non è stato provato da una versione a un'altra.
+  `current`) è provato solo rieseguendo lo script con la stessa versione, non da una versione
+  a un'altra.
 - Solo Debian 12 x86_64: niente ARM64 né altre distribuzioni.
 - Backlog già noto del pezzo 1: tarball di Asterisk da circa 83 MB contro il timeout di
   download di 300 s dell'updater; `astcachedir` non impostato.
