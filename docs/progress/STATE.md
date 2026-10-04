@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-04 (packaging, pezzo 1: build di Asterisk)
+Aggiornato: 2026-10-05 (packaging, pezzo 2: installazione e servizio systemd)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -330,8 +330,9 @@ CI scaffold, git con branch master/develop).
   Testato: suite completa 341 test passati, 0 falliti (prima 322; 339 prima delle
   correzioni della review finale); clippy e `cargo fmt` puliti; nessun
   `unwrap`/`expect`/`panic!` nuovo nei `src/` di produzione. Backlog aperto (pezzo 2):
-  (a) PRIMA voce del pezzo 2: smoke test con la configurazione completa generata da
-  telephony. In produzione `pjsip.conf`, `extensions.conf` e `queues.conf` esistono sempre
+  (a) CHIUSA dal pezzo 2 (test di installazione, con il limite zero interni/code/trunk, vedi
+  la voce "Installazione e servizio systemd"): smoke test con la configurazione completa
+  generata da telephony. In produzione `pjsip.conf`, `extensions.conf` e `queues.conf` esistono sempre
   (`yggdrasil-server` chiama `generate_minimal_config` e poi `generate_config` di telephony
   nella stessa directory); lo smoke test non li include, quindi la combinazione reale
   (autoload + file generati da telephony) non è mai stata avviata. Nello smoke test 38
@@ -342,17 +343,67 @@ CI scaffold, git con branch master/develop).
   abilita molti moduli opzionali, si riduce con la whitelist dei moduli (punto aperto di
   ADR-0001); (e) tarball da circa 83 MB contro il timeout di download di 300 s dell'updater
   (`crates/yggdrasil-updater/src/install.rs`), e `data/` copiata per intero nel tarball;
-  (f) `logger.conf` assente (solo log su console) e `astcachedir` non impostato;
+  (f) `logger.conf` assente (solo log su console, ancora aperto: vedi pezzo 2) e `astcachedir` non impostato;
   (g) `decode_public_key` non coperta da un test condiviso con `gen-key`.
 
+- **Installazione e servizio systemd** (packaging, pezzo 2; branch `feat/install-systemd`;
+  spec `docs/superpowers/specs/2026-10-05-install-systemd-design.md`, piano
+  `docs/superpowers/plans/2026-10-05-install-systemd.md`): cinque task con
+  subagent-driven-development. (1) `7a6ad97`, `e56ea8e`: sezione facoltativa `[asterisk]` di
+  `config.toml` (`download_url`, `version`, `public_keys`, validata in `load_config`) e wizard
+  (`wizard_router_with_release`): con la sezione il passo 3 scrive i valori reali in
+  `platform_config` e chiede un semplice riavvio; la chiave pubblica è validata con la stessa
+  funzione del supervisor (`validate_public_key`), non con un controllo duplicato. (2) `727c802`
+  e (3) `a51ed17`: `packaging/yggdrasil.service` (hardening: `NoNewPrivileges`,
+  `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`; `ReadWritePaths` su tre directory),
+  `build-release.sh` (tarball firmato con `VERSION`, `runtime-deps.txt`, binario e unit,
+  proprietario 0/0; 107 s la prima build, 31 s con cache calda) e `install.sh` (Debian 12
+  x86_64, verifica della firma prima di ogni modifica, MongoDB 8.0 locale oppure
+  `--mongodb-uri`, utente `yggdrasil`, `env` e `config.toml` creati solo se assenti). (4)
+  `f5b71bf`: `packaging/install-test.sh`, test in un container Debian 12 con systemd
+  (`--privileged`, solo per quel container): 57 verifiche, tutte OK in due esecuzioni complete
+  e nella riesecuzione indipendente del controller, 81 s. Percorso provato: tarball
+  manomesso rifiutato, installazione, avvio, wizard in tre POST, riavvio, download e avvio di
+  Asterisk 22.11.0 come utente `yggdrasil`, ARI 200 con le credenziali di `platform_config`,
+  `pbx_config`, `app_queue` e `res_pjsip` in esecuzione con i file generati da telephony,
+  UDP 5060, seconda `install.sh` idempotente. Il test non ha trovato difetti nel codice Rust
+  né nella unit (nessun allentamento dell'hardening); ha fatto correggere sette punti di
+  `install.sh` emersi dalla review del Task 3 (permessi del keyring di MongoDB con umask 077,
+  validazione dello SHA-256, `cp --`, timeout di `curl`, messaggio per `noexec`, file
+  parziali, `--mongodb-uri` vuoto). Guida: `packaging/README.md`.
+  Testato: suite completa 349 test passati, 0 falliti (prima 341: +6 nel server per la
+  sezione `[asterisk]` e il wizard, +2 nel supervisor per `validate_public_key`); clippy e
+  `cargo fmt --all --check` puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei `src/`.
+  Backlog aperto (pezzo 3 o successivi): (a) `logger.conf` e directory `keys` non generati:
+  un ERROR di Asterisk a ogni avvio e log di Asterisk solo nel journal; (b) 36 moduli di
+  Asterisk non caricati per configurazione assente (fra gli altri `res_parking`,
+  `app_confbridge`, `res_pjsip_notify`; elenco nel report del Task 4); (c) gli errori di
+  avvio di `yggdrasil` finiscono in `yggdrasil.log`, non nel journal; (d) con MongoDB non
+  raggiungibile il servizio riprova all'infinito (`RestartSec=2`, nessun `StartLimit`): da
+  decidere; (e) il test copre zero interni, zero code, zero trunk: `pjsip.conf` con entità
+  reali non provato contro Asterisk reale, nessuna chiamata SIP end-to-end; (f) rustup-init
+  non fissato per versione/hash nella build di release, pacchetti apt non fissati, build non
+  identica bit a bit; (g) default di release vuoti in `install.sh` (URL, hash, chiavi): li
+  compila il pezzo 3; (h) chiave del repository MongoDB non verificata per fingerprint; (i)
+  `install.sh`: gruppo `yggdrasil` esistente senza utente non gestito, rimozione dei file
+  parziali e timeout di `curl` non provati con guasti indotti; (j) nessuna disinstallazione,
+  nessun aggiornamento provato (il passaggio da una versione a un'altra non è testato).
+
 ## PROSSIMA AZIONE CONCRETA
-Packaging, pezzo 1 (build di Asterisk) completato e mergiato in `develop`. Passi successivi:
+Packaging, pezzo 1 (build di Asterisk) completato e mergiato in `develop`. Pezzo 2
+(installazione e servizio systemd) completato sul branch `feat/install-systemd` (HEAD prima
+del commit dei documenti `f5b71bf`): merge in `develop` NON ancora eseguito, solo dopo
+conferma dell'utente, nessun push. Resta il pezzo 3 (workflow di release in CI, default di
+`install.sh`, riconciliazione ADR-0001/ADR-0004) e il backlog del pezzo 2 qui sopra. Passi
+successivi:
 - merge di `feat/asterisk-build` in `develop` eseguito il 2026-10-04 (fast-forward, HEAD
   `dc5295f`, nessun push); worktree e branch rimossi. Tarball firmato e `runtime-deps.txt`
   dell'ultima build in `asterisk-build/dist/` (git-ignored); chiave di sviluppo fuori dal
   repository;
 - confermato dall'utente il 2026-10-04: solo Debian 12 supportato; lo smoke test con la
-  configurazione completa di telephony è la prima voce del pezzo 2;
+  configurazione completa di telephony era la prima voce del pezzo 2: chiusa dal test di
+  installazione (`pbx_config`, `app_queue`, `res_pjsip` in esecuzione con i file generati da
+  telephony), con il limite zero interni/code/trunk;
 - backlog residuo NON risolto, da affrontare in piani dedicati (scope scelto dall'utente il
   2026-10-04):
   - emerso dalla review finale del tema 2, non nello scope approvato, da proporre all'utente:
@@ -370,7 +421,7 @@ Packaging, pezzo 1 (build di Asterisk) completato e mergiato in `develop`. Passi
     e symlink dei file di configurazione sostituiti con rename, da decidere con il packaging;
   - rinviato: drain delle chiamate attive allo shutdown (ADR-0004);
   - scartato: boilerplate nei test di `extensions.rs`/`trunks.rs` (estetico).
-Packaging, restano due pezzi: pezzo 2 (unit systemd e layout di installazione) e pezzo 3
+Packaging, resta un pezzo: il pezzo 3
 (workflow di release in CI, con la riconciliazione tra ADR-0001 e ADR-0004 sulla firma). Il
 criterio di uscita di Fase 0 end-to-end (una registrazione SIP su un Asterisk reale) resta
 non verificato: oggi è coperto a livello di configurazione generata e, per il pezzo 1, fino

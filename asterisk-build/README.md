@@ -2,6 +2,7 @@
 
 Pipeline di build della distribuzione Asterisk 22 LTS custom (PJSIP + ARI), vedi ADR-0001
 (`docs/progress/DECISIONS.md`). Spec: `docs/superpowers/specs/2026-10-04-asterisk-build-design.md`.
+Installazione del servizio e build di release di `yggdrasil`: `packaging/README.md`.
 
 ## Cosa produce
 
@@ -152,7 +153,8 @@ libasound2 libassuan0 libblkid1 libbrotli1 libbsd0 libc6 libcap2 libcodec2-1.0 l
   risponde), tra cui `pbx_config` e `app_queue`, che pure sono compilati e nel tarball.
   La configurazione minima non include `pjsip.conf` né `logger.conf`. In produzione
   `pjsip.conf`, `extensions.conf` e `queues.conf` sono generati da telephony nella stessa
-  directory: quella combinazione non è ancora stata avviata con un Asterisk reale.
+  directory: la combinazione con zero interni, zero code e zero trunk è stata avviata dal test
+  di installazione (`packaging/README.md`); con entità reali non è ancora stata provata.
 - `res_crypto` segnala l'assenza della directory delle chiavi di Asterisk (warning).
 - Supportato solo Debian 12 (vedi "Sistemi supportati").
 - La chiamata SIP end-to-end con un Asterisk reale non è ancora verificata: lo smoke test

@@ -1321,3 +1321,83 @@ Backlog del pezzo 2:
 
 Chiuse da questa correzione: `ldd … || true` e `dpkg -S` multi-pacchetto in
 `container-build.sh`.
+
+## 2026-10-05 — Packaging, pezzo 2: installazione e servizio systemd
+
+Spec `docs/superpowers/specs/2026-10-05-install-systemd-design.md`, piano
+`docs/superpowers/plans/2026-10-05-install-systemd.md`; branch `feat/install-systemd` da
+`cebb0e2`, subagent-driven-development, cinque task. Guida operativa: `packaging/README.md`.
+
+Decisioni dell'utente: lo script di installazione si scarica da GitHub; MongoDB lo installa lo
+script (oppure `--mongodb-uri`); il test gira in un container con systemd (`--privileged`
+ammesso solo per quel container); i dati della release Asterisk arrivano da una sezione
+`[asterisk]` del TOML, letta solo dal wizard. Procedere sul piano, inclusi effetti fuori dal
+repository (immagini Docker, download di rustup e MongoDB nei container); nulla installato
+sull'host.
+
+Componenti, per commit:
+- `7a6ad97`, `e56ea8e` (Task 1): sezione `[asterisk]` e wizard. `load_config` la valida
+  (campi tutti obbligatori, chiavi sconosciute rifiutate); `wizard_router_with_release` scrive
+  i valori in `platform_config` al passo 3 e chiede un semplice riavvio. Il test del brief
+  asseriva `riavvia` minuscolo mentre il messaggio prescritto dice "Riavvia il servizio":
+  cambiata l'asserzione, non il messaggio. Dalla review: la validazione delle chiavi non
+  applicava `VerifyingKey::from_bytes` come il supervisor, quindi una chiave di 32 byte non
+  valida sarebbe stata scritta dal wizard e avrebbe fatto fallire il riavvio. Fix: il
+  supervisor esporta `validate_public_key`, usata dal server; test rosso con 32 byte (0x02 e
+  31 zeri) che non sono un punto della curva.
+- `727c802` (Task 2): `yggdrasil.service`, `build-release.sh`, `container-build-release.sh`,
+  `versions.env` (`RUST_TOOLCHAIN=1.99.0`, da `rustc --version`). Prima build 107 s, tarball
+  9428620 byte, `ldd` pulito in `debian:12-slim`. La riga `Documentation=` è stata tolta
+  perché il repository non ha remote.
+- `a51ed17` (Task 3): `install.sh` e correzioni a `build-release.sh` dalla review del Task 2.
+  Sintomo: tarball con proprietario uid dell'host e mtime variabile; causa: `tar` senza
+  opzioni; modifica: `--owner=0 --group=0 --numeric-owner --sort=name`, mtime da
+  `SOURCE_DATE_EPOCH` o dal commit, `gzip -n`, file `VERSION` nel tarball, `cargo run
+  --locked`, versione letta solo dalla sezione `[package]`, trap con `INT`/`TERM`, pulizia dei
+  residui su errore. Scoperta della prova in container: `PIPESTATUS[1]` dopo l'assegnazione di
+  `PIPESTATUS[0]` era vuoto con `set -u`; ora è copiato in un array (il codice 2 di gzip, per
+  la firma in coda, è tollerato). Quoting del file env e rifiuto dei caratteri di controllo
+  per evitare l'iniezione di altre chiavi.
+- `f5b71bf` (Task 4): `install-test.sh`, `test/Dockerfile`, `test/in-container-test.sh`
+  e sette correzioni di `install.sh` dalla review del Task 3. Sintomo e causa: con `umask 077`
+  di root il keyring e il `.list` di MongoDB sarebbero illeggibili per l'utente `_apt` e
+  `apt-get update` fallirebbe; modifica: `chmod 0644` esplicito, provato installando a
+  `umask 077`. Le altre: `--verify-tool-sha256` validato (64 cifre esadecimali), `cp --`,
+  `curl --connect-timeout 30 --max-time 600`, messaggio distinto per strumento non eseguibile
+  (codici 126/127, provato con `TMPDIR` su tmpfs `noexec`), file parziali in `/etc/yggdrasil`
+  rimossi dalla trap, `--mongodb-uri ""` rifiutato.
+
+Test di installazione: 57 verifiche, esito OK in due esecuzioni complete del Task 4, nella
+riesecuzione indipendente del controller (81 s, `logs/controller-run.log`) e nessuna fallita.
+Systemd parte con `--privileged --cgroupns=host`, `/sys/fs/cgroup` rw, `--tmpfs /run` e
+`/run/lock` (Docker 29.8, cgroup v2). Ha provato il percorso completo fino ad ARI e i tre
+moduli `pbx_config`, `app_queue`, `res_pjsip` con i file di telephony. Non ha trovato difetti
+nel codice Rust né nella unit: nessun `src/` toccato nel Task 4, nessun allentamento
+dell'hardening. Osservazioni: dopo lo step 3 del wizard il servizio esce con codice 0 e non
+viene riavviato; `logger.conf` assente produce un ERROR di Asterisk a ogni avvio; la
+directory `keys` assente un WARNING; l'errore per MongoDB irraggiungibile è solo in
+`yggdrasil.log`. Prove a mano: con MongoDB fermo il servizio esce con 1 dopo 30 s e riparte
+ogni 32 s, poi si riprende da solo; `kill -9` di Asterisk lo fa riavviare al supervisor;
+riavvio del container senza unit fallite. La chiave "diversa" della prova negativa sono 32
+byte casuali: circa metà delle volte non è un punto della curva, quindi il rifiuto può venire
+dalla decodifica e non dal confronto; il messaggio di `install.sh` è lo stesso.
+
+Verifiche finali (Task 5, `HEAD` `f5b71bf` più i documenti): suite completa 349 test passati,
+0 falliti (prima 341: +6 nel server e +2 nel supervisor); `cargo clippy --workspace
+--all-targets -- -D warnings` e `cargo fmt --all --check` puliti; nessuna riga aggiunta con
+`unwrap`/`expect`/`panic!` nel diff dei `src/` rispetto a `develop`.
+
+Chiuso: la prima voce del pezzo 2 (smoke test con la configurazione completa di telephony),
+con il limite che il test usa zero interni, zero code, zero trunk.
+
+Resta (pezzo 3 o successivi): `logger.conf` e `keys` non generati; 36 moduli di Asterisk non
+caricati per configurazione assente (fra gli altri `res_parking`, `app_confbridge`,
+`res_pjsip_notify`); errori di avvio solo in `yggdrasil.log`; riavvio infinito con MongoDB
+irraggiungibile (`RestartSec=2`, nessun `StartLimit`), da decidere; `pjsip.conf` con entità
+reali e chiamata SIP end-to-end non provati; rustup-init, pacchetti apt e build non
+riproducibile bit a bit; default di release vuoti in `install.sh` (pezzo 3); chiave del
+repository MongoDB senza fingerprint; gruppo `yggdrasil` esistente senza utente, file
+parziali e timeout di `curl` non provati con guasti indotti; nessuna disinstallazione né
+aggiornamento provato; più le voci già in STATE (validazione di `version` e credenziali ARI,
+timeout di download di 300 s, `astcachedir`). Merge in `develop` non eseguito: solo dopo la
+conferma dell'utente, nessun push.
