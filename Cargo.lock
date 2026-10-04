@@ -4499,6 +4499,15 @@ dependencies = [
 [[package]]
 name = "yggdrasil-tools"
 version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "rand 0.8.8",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "zipsign-api",
+]
 
 [[package]]
 name = "yggdrasil-tui"
