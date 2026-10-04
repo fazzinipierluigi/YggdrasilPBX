@@ -5,7 +5,23 @@
 set -euo pipefail
 trap 'echo "errore alla riga $LINENO: $BASH_COMMAND" >&2' ERR
 
-REQUIRED_MODULES="chan_pjsip res_pjsip res_pjsip_session res_ari res_ari_asterisk res_http_websocket res_stasis app_dial app_queue pbx_config"
+# Il tarball esce con un nome provvisorio: build.sh gli dà il nome finale
+# solo dopo la firma riuscita.
+tarball="/out/$ARTIFACT_NAME.tar.gz.unsigned"
+deps_file="/out/$ARTIFACT_NAME.runtime-deps.txt"
+
+# I file scritti in /out passano all'utente dell'host anche quando lo script
+# fallisce: altrimenti resterebbero di root nella directory dell'host.
+give_output_to_host_user() {
+    for output in "$tarball" "$deps_file"; do
+        if [ -e "$output" ]; then
+            chown "$HOST_UID:$HOST_GID" "$output" || true
+        fi
+    done
+}
+trap give_output_to_host_user EXIT
+
+REQUIRED_MODULES="chan_pjsip res_pjsip res_pjsip_session res_ari res_ari_asterisk res_http_websocket res_stasis app_dial app_queue pbx_config res_ari_channels res_ari_bridges res_ari_endpoints res_ari_applications res_ari_events res_pjsip_registrar res_pjsip_outbound_registration res_pjsip_authenticator_digest res_pjsip_endpoint_identifier_user res_pjsip_sdp_rtp res_rtp_asterisk"
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -62,37 +78,68 @@ for module in "$pkg"/modules/*.so; do
 done
 
 # Prova della rilocabilità: senza LD_LIBRARY_PATH nessuna dipendenza deve mancare.
+# `ldd` gira file per file: se fallisce su un file che deve essere dinamico
+# la build si ferma con il nome del file, invece di proseguire con un elenco
+# di dipendenze incompleto.
 unset LD_LIBRARY_PATH
-missing=$(ldd "$pkg/asterisk" "$pkg"/modules/*.so "$pkg"/lib/*.so* 2>&1 | grep 'not found' || true)
-if [ -n "$missing" ]; then
-    echo "dipendenze non risolte via rpath \$ORIGIN:" >&2
-    echo "$missing" >&2
+elf_files=("$pkg/asterisk" "$pkg"/modules/*.so)
+for lib in "$pkg"/lib/*.so*; do
+    [ -L "$lib" ] || elf_files+=("$lib")
+done
+ldd_output=/work/ldd-output.txt
+: > "$ldd_output"
+for elf in "${elf_files[@]}"; do
+    if ! resolved=$(ldd "$elf" 2>&1); then
+        echo "ldd fallito su $elf:" >&2
+        echo "$resolved" >&2
+        exit 1
+    fi
+    printf '%s\n' "$resolved" | sed "s|^|$elf:|" >> "$ldd_output"
+done
+if grep 'not found' "$ldd_output" >&2; then
+    echo "dipendenze non risolte via rpath \$ORIGIN (elenco sopra)" >&2
     exit 1
 fi
 
 # Librerie di sistema richieste a runtime e pacchetti che le forniscono.
-deps_file="/out/$ARTIFACT_NAME.runtime-deps.txt"
+libraries=/work/runtime-libraries.txt
+awk '/=> \// { print $(NF-1) }' "$ldd_output" | sort -u | { grep -v "^$pkg/" || true; } > "$libraries"
+packages=/work/runtime-packages.txt
+: > "$packages"
+while read -r library; do
+    # Con usrmerge dpkg conosce il percorso /lib/..., non quello risolto in /usr/lib/...
+    owner=$(dpkg -S "$library" 2>/dev/null || dpkg -S "$(readlink -f "$library")" 2>/dev/null) || {
+        echo "nessun pacchetto Debian fornisce $library" >&2
+        exit 1
+    }
+    # `dpkg -S` stampa `pacchetto: percorso`, `pacchetto:arch: percorso` oppure,
+    # per un file di più pacchetti, `a, b: percorso`: una riga per pacchetto,
+    # senza architettura, spazi né virgole.
+    names=$(printf '%s\n' "$owner" \
+        | { grep -v '^diversion ' || true; } \
+        | sed 's|: /.*$||' \
+        | tr ',' '\n' \
+        | sed 's/^ *//; s/ *$//; s/:[^:]*$//')
+    if [ -z "$names" ]; then
+        echo "risposta di dpkg -S non interpretabile per $library: $owner" >&2
+        exit 1
+    fi
+    while read -r name; do
+        if ! [[ "$name" =~ ^[a-z0-9][a-z0-9+.-]*$ ]]; then
+            echo "nome di pacchetto non valido per $library: '$name' (da: $owner)" >&2
+            exit 1
+        fi
+        echo "$name" >> "$packages"
+    done <<< "$names"
+done < "$libraries"
 {
     echo "# Pacchetti Debian 12 richiesti a runtime da Asterisk $ASTERISK_VERSION."
     echo "# Generato da asterisk-build/container-build.sh con ldd + dpkg -S."
-    { ldd "$pkg/asterisk" "$pkg"/modules/*.so "$pkg"/lib/*.so* 2>/dev/null || true; } \
-        | awk '/=> \// { print $3 }' \
-        | sort -u \
-        | grep -v "^$pkg/" \
-        | while read -r library; do
-            # Con usrmerge dpkg conosce il percorso /lib/..., non quello risolto in /usr/lib/...
-            owner=$(dpkg -S "$library" 2>/dev/null || dpkg -S "$(readlink -f "$library")" 2>/dev/null) || {
-                echo "nessun pacchetto Debian fornisce $library" >&2
-                exit 1
-            }
-            echo "$owner" | head -n1 | cut -d: -f1
-        done \
-        | sort -u
+    sort -u "$packages"
 } > "$deps_file"
 if ! grep -qv '^#' "$deps_file"; then
     echo "nessun pacchetto di runtime individuato in $deps_file" >&2
     exit 1
 fi
 
-tar -C "$pkg" -czf "/out/$ARTIFACT_NAME.tar.gz" .
-chown "$HOST_UID:$HOST_GID" "/out/$ARTIFACT_NAME.tar.gz" "$deps_file"
+tar -C "$pkg" -czf "$tarball" .

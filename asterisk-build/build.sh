@@ -22,6 +22,11 @@ fi
 dist="$here/dist"
 mkdir -p "$dist"
 artifact="asterisk-${ASTERISK_VERSION}-linux-x86_64"
+tarball="$dist/$artifact.tar.gz"
+# Nome provvisorio scritto dal container: il nome finale compare solo dopo
+# la firma riuscita.
+unsigned="$tarball.unsigned"
+rm -f "$unsigned"
 
 docker run --rm \
     -v "$here/container-build.sh:/container-build.sh:ro" \
@@ -35,8 +40,17 @@ docker run --rm \
     "$DEBIAN_IMAGE" \
     bash /container-build.sh
 
-cargo run --quiet --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools --bin yggdrasil-sign -- \
-    sign "$YGGDRASIL_SIGNING_KEY" "$dist/$artifact.tar.gz"
+if [ ! -f "$unsigned" ]; then
+    echo "il container non ha prodotto $unsigned" >&2
+    exit 1
+fi
 
-echo "tarball firmato: $dist/$artifact.tar.gz"
+# Un tarball di una build precedente non deve restare con il nome finale se
+# la firma di questa build fallisce.
+rm -f "$tarball"
+cargo run --quiet --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools --bin yggdrasil-sign -- \
+    sign "$YGGDRASIL_SIGNING_KEY" "$unsigned"
+mv "$unsigned" "$tarball"
+
+echo "tarball firmato: $tarball"
 echo "prerequisiti di runtime: $dist/$artifact.runtime-deps.txt"
