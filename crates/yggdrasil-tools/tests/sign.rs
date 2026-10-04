@@ -117,3 +117,77 @@ fn key_generation_refuses_to_overwrite_existing_files() {
 
     assert_eq!(std::fs::read(&private).unwrap(), original);
 }
+
+#[test]
+fn failed_key_generation_leaves_no_orphan_private_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("chiave.priv");
+    let public = dir.path().join("inesistente").join("chiave.pub");
+
+    assert!(generate_key_pair(&private, &public).is_err());
+
+    assert!(!private.exists(), "la privata orfana deve essere rimossa");
+}
+
+#[test]
+fn key_generation_with_same_path_for_both_keys_leaves_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chiave");
+
+    assert!(generate_key_pair(&path, &path).is_err());
+
+    assert!(!path.exists());
+}
+
+#[test]
+fn signing_keeps_the_permissions_of_the_original_tarball() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("chiave.priv");
+    let public = dir.path().join("chiave.pub");
+    let tarball = dir.path().join("artefatto.tar.gz");
+    generate_key_pair(&private, &public).unwrap();
+    write_sample_tarball(&tarball);
+    std::fs::set_permissions(&tarball, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+    sign_tarball(&private, &tarball).unwrap();
+
+    let mode = std::fs::metadata(&tarball).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+}
+
+#[test]
+fn failed_signing_leaves_original_and_no_temporary_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("chiave.priv");
+    let public = dir.path().join("chiave.pub");
+    let tarball = dir.path().join("artefatto.tar.gz");
+    generate_key_pair(&private, &public).unwrap();
+    // zipsign non valida il contenuto: per far fallire la copia l'ingresso
+    // è una directory (aperta con successo, ma non leggibile).
+    std::fs::create_dir(&tarball).unwrap();
+
+    assert!(sign_tarball(&private, &tarball).is_err());
+
+    assert!(tarball.is_dir());
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".signing.tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "residui: {leftovers:?}");
+}
+
+#[test]
+fn signing_with_wrong_length_private_key_fails_and_keeps_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("chiave.priv");
+    let tarball = dir.path().join("artefatto.tar.gz");
+    std::fs::write(&private, b"corta").unwrap();
+    write_sample_tarball(&tarball);
+    let original = std::fs::read(&tarball).unwrap();
+
+    assert!(sign_tarball(&private, &tarball).is_err());
+
+    assert_eq!(std::fs::read(&tarball).unwrap(), original);
+    assert!(!dir.path().join("artefatto.tar.gz.signing.tmp").exists());
+}

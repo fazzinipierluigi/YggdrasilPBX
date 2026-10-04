@@ -84,7 +84,17 @@ pub fn generate_key_pair(private_path: &Path, public_path: &Path) -> Result<Stri
     let public = signing_key.verifying_key().to_bytes();
 
     write_new_file(private_path, &secret, 0o600)?;
-    write_new_file(public_path, &public, 0o644)?;
+    // La privata l'ha creata questa chiamata: se la pubblica non si scrive,
+    // la privata non deve restare orfana. Un errore di rimozione si ignora.
+    if let Err(error) = write_new_file(public_path, &public, 0o644) {
+        let _ = std::fs::remove_file(private_path);
+        // La pubblica si rimuove solo se non esisteva già (AlreadyExists
+        // significa file preesistente, da non toccare).
+        if !matches!(error, ToolError::AlreadyExists(_)) {
+            let _ = std::fs::remove_file(public_path);
+        }
+        return Err(error);
+    }
 
     Ok(base64::engine::general_purpose::STANDARD.encode(public))
 }
@@ -101,11 +111,18 @@ pub fn sign_tarball(private_path: &Path, tarball: &Path) -> Result<(), ToolError
     let tmp_path = std::path::PathBuf::from(tmp_name);
 
     let mut sign = || -> Result<(), ToolError> {
+        // Un residuo (anche un symlink) si rimuove, poi si crea un file
+        // nuovo: `create_new` non segue symlink e non riusa file esistenti.
+        match std::fs::remove_file(&tmp_path) {
+            Ok(()) => {}
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(io_error(&tmp_path, source)),
+        }
         let mut output = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
+            .mode(0o600)
             .open(&tmp_path)
             .map_err(|source| io_error(&tmp_path, source))?;
         zipsign_api::sign::copy_and_sign_tar(
@@ -117,6 +134,12 @@ pub fn sign_tarball(private_path: &Path, tarball: &Path) -> Result<(), ToolError
         .map_err(|error| ToolError::Sign(error.to_string()))?;
         output
             .sync_all()
+            .map_err(|source| io_error(&tmp_path, source))?;
+        let permissions = input
+            .metadata()
+            .map_err(|source| io_error(tarball, source))?
+            .permissions();
+        std::fs::set_permissions(&tmp_path, permissions)
             .map_err(|source| io_error(&tmp_path, source))?;
         std::fs::rename(&tmp_path, tarball).map_err(|source| io_error(tarball, source))
     };
