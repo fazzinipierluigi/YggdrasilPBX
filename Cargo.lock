@@ -4500,15 +4500,18 @@ dependencies = [
 name = "yggdrasil-tools"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "base64 0.23.1",
  "flate2",
  "rand 0.8.8",
+ "reqwest",
  "tar",
  "tempfile",
  "thiserror",
  "tokio",
  "yggdrasil-ari",
  "yggdrasil-asterisk-supervisor",
+ "yggdrasil-updater",
  "zipsign-api",
 ]
 
