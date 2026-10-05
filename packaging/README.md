@@ -454,13 +454,23 @@ altri workflow. Ha un solo job, `gate`, su `ubuntu-24.04` (timeout 60 minuti, pe
 Un'esecuzione più nuova sullo stesso ramo cancella quella in corso.
 
 `release.yml` parte su push di un tag `MAJOR.MINOR.PATCH` o `MAJOR.MINOR.PATCH-canary.*`. Ha
-tre job, e nessun permesso a livello di workflow:
+quattro job, e nessun permesso a livello di workflow. Presuppone runner effimeri ospitati da
+GitHub (vedi "Presupposti e limiti"):
 
 1. `gate`: richiama `ci.yml`. Se fallisce, nulla viene costruito.
-2. `build` (timeout 120 minuti, solo `contents: read`), nell'environment `release`, dopo il
-   gate. Checkout con storia completa (`fetch-depth: 0`) e senza credenziali salvate, poi, in
+2. `preflight` (timeout 10 minuti, solo `contents: read`), senza environment e in parallelo a
+   `gate`: non ha bisogno dell'approvazione del revisore, quindi un tag sbagliato o un file
+   pubblico mancante falliscono subito. Checkout con storia completa (`fetch-depth: 0`) e
+   senza credenziali salvate, poi, in ordine: elenco a log dei riferimenti remoti
+   (`git for-each-ref --format='%(refname)' refs/remotes/origin`, utile a diagnosticare il
+   primo rilascio); `packaging/check-release-tag.sh` sul tag; controllo che
+   `packaging/release-signing.pub.b64` esista nel commit taggato, con un errore che rimanda a
+   questa guida.
+3. `build` (timeout 120 minuti, solo `contents: read`), nell'environment `release`, dopo
+   `gate` e `preflight`. Checkout con storia completa e senza credenziali salvate, poi, in
    ordine:
-   - `packaging/check-release-tag.sh` sul tag;
+   - `packaging/check-release-tag.sh` sul tag (di nuovo: difesa in profondità, costa un
+     secondo);
    - toolchain Rust;
    - scrittura della chiave privata, dal secret `YGGDRASIL_SIGNING_KEY_B64`, in
      `RUNNER_TEMP` (fuori dal workspace e dai file caricati), con `umask 077`, e controllo che
@@ -469,16 +479,21 @@ tre job, e nessun permesso a livello di workflow:
    - decodifica di `packaging/release-signing.pub.b64` in un file della chiave pubblica;
    - `asterisk-build/build.sh` e `asterisk-build/smoke-test.sh`;
    - `packaging/build-release.sh` con `YGGDRASIL_RELEASE_VERSION` uguale al tag;
+   - rimozione della chiave privata (sempre, anche dopo un errore): è l'ultimo uso della
+     chiave, e il passo successivo avvia un container privilegiato che scarica pacchetti
+     dalla rete;
    - `packaging/install-test.sh` in modalità `rendered`, con la stessa variabile;
    - `packaging/assemble-release.sh` con `--base-url` sull'indirizzo dei download della
      release del repository;
-   - rimozione della chiave privata (sempre, anche dopo un errore) e caricamento della
-     directory assemblata come artefatto `release-assets`, conservato 7 giorni.
-3. `publish` (timeout 15 minuti; `contents: write`, `id-token: write`, `attestations: write`):
-   scarica l'artefatto, verifica `SHA256SUMS`, attesta la provenienza dei due tarball e dello
-   strumento di verifica con `actions/attest-build-provenance` e crea la release con
-   `softprops/action-gh-release` (con note generate; `prerelease` se il tag contiene
-   `-canary.`). È l'unico job che scrive, e non vede la chiave di firma.
+   - caricamento della directory assemblata come artefatto `release-assets`, conservato 7
+     giorni.
+4. `publish` (timeout 15 minuti; `contents: write`, `id-token: write`, `attestations: write`):
+   scarica l'artefatto, verifica `SHA256SUMS`, attesta la provenienza dei due tarball, dello
+   strumento di verifica, di `install.sh` e di `SHA256SUMS` con
+   `actions/attest-build-provenance` e crea la release con `softprops/action-gh-release` (con
+   note generate; `prerelease` se il tag contiene `-canary.`). È l'unico job che scrive, e non
+   vede la chiave di firma. `install.sh` è attestato perché è l'unico file che l'utente
+   esegue come root e contiene la chiave pubblica e lo SHA-256 dello strumento.
 
 Tutte le azioni di terze parti sono fissate per SHA di commit, con il tag nel commento. I
 valori dei contesti (`github.ref_name` e simili) entrano nei comandi solo attraverso variabili
@@ -533,7 +548,10 @@ codice del progetto verifica.
 
 ### Regole dei tag
 
-- Stabili: `0.1.0`, da `master`. Canary: `0.1.0-canary.1`, da `develop`. Niente prefisso `v`.
+- Stabili: `0.1.0`, da un commit di `master`. Canary: `0.1.0-canary.1`, da un commit di
+  `develop`. Niente prefisso `v`. Il commit taggato deve contenere i workflow, gli script di
+  `packaging/` e `packaging/release-signing.pub.b64`: `master` non li ha finché `develop`
+  non vi viene portato (vedi "Primo rilascio").
 - La parte `MAJOR.MINOR.PATCH` del tag è la versione di `crates/yggdrasil-server/Cargo.toml`
   nel commit taggato: per rilasciare `0.2.0` si porta prima il crate a `0.2.0` e lo si
   committa, poi si tagga. Un tag canary ha la stessa versione del crate (`0.1.0-canary.1`
@@ -554,20 +572,38 @@ sudo ./install.sh
 I passaggi successivi sono quelli di "Installazione" e "Primo avvio". Come controlli in più
 si può confrontare `install.sh` e gli altri file con `SHA256SUMS`
 (`sha256sum -c SHA256SUMS` nella directory dei file scaricati) e controllare l'attestazione
-con `gh attestation verify yggdrasil-0.1.0-linux-x86_64.tar.gz --repo proprietario/yggdrasil-pbx`
-(nomi d'esempio). Il comando `gh attestation verify` è citato come possibilità: non è stato
-provato. Non si usa `curl ... | bash`.
+con `gh attestation verify install.sh --repo proprietario/yggdrasil-pbx` (nomi d'esempio):
+`install.sh` è il file eseguito come root e la radice di fiducia dell'utente, quindi è quello
+da verificare per primo, non il tarball. Si confronta anche il valore di `DEFAULT_PUBLIC_KEY`
+nello script scaricato con il contenuto di `packaging/release-signing.pub.b64` del repository
+al tag della release. Il comando `gh attestation verify`, come il resto dell'attestazione, è
+citato come possibilità: non è stato provato. Non si usa `curl ... | bash`.
 
 ### Primo rilascio
 
 Procedura per chi gestisce il progetto. Il repository GitHub non esiste ancora, e nessuno dei
-passi seguenti è stato eseguito: finché `packaging/release-signing.pub.b64` non è committato,
-un tag fallisce nel passo "Controllo della chiave". Il fallimento arriva solo dopo il gate e
-dopo l'eventuale approvazione dell'environment `release`, non subito.
+passi seguenti è stato eseguito. Il file `packaging/release-signing.pub.b64` deve esistere nel
+commit taggato: se manca, il job `preflight` fallisce subito, prima del gate e prima
+dell'approvazione dell'environment `release`. Il job `build` ha comunque il proprio controllo
+della chiave, che fallisce anche se i due file non sono la stessa coppia.
 
-1. Creare il repository GitHub, pubblico.
+Lo stato dei rami oggi: `master` è indietro rispetto a `develop` (239 commit, da
+`git rev-list --count master..develop`) e non contiene né i workflow, né gli script di
+`packaging/`, né il file della chiave pubblica. Un tag stabile da `master` ha senso solo dopo
+averlo portato a `develop` (passo 5).
+
+1. Creare il repository GitHub, pubblico, e creare l'environment `release` (passo 4) PRIMA
+   del primo push di un tag. Se manca, il secret non c'è e il passo "Chiave di firma"
+   fallisce con "secret YGGDRASIL_SIGNING_KEY_B64 assente nell'environment release" (il
+   messaggio è quello di `release.yml`; il comportamento di GitHub non è provato). Si
+   suppone inoltre che GitHub crei da solo, al primo riferimento, un environment mancante,
+   senza revisori né regole: una supposizione non verificata, ma è un motivo in più per
+   crearlo e configurarlo prima.
 2. Generare la coppia di chiavi di release su una macchina fidata, con lo strumento del
-   progetto (esempio, con percorsi d'esempio):
+   progetto. Il comando va lanciato dalla radice del repository, con una toolchain Rust
+   installata; la directory di destinazione deve esistere già (il comando non la crea) e
+   nessuno dei due file deve esistere (`gen-key` rifiuta di sovrascrivere). Esempio, con
+   percorsi d'esempio:
 
    ```bash
    cargo run --locked -p yggdrasil-tools --bin yggdrasil-sign -- gen-key /percorso/sicuro/release-signing.priv /percorso/sicuro/release-signing.pub
@@ -575,8 +611,16 @@ dopo l'eventuale approvazione dell'environment `release`, non subito.
 
    La chiave privata (32 byte, modo 0600) va custodita fuori dal repository e non va mai
    incollata in log o chat. Il comando stampa la chiave pubblica come una riga base64.
-3. Scrivere quella riga in `packaging/release-signing.pub.b64` e committare il file. È una
-   sola riga di 44 caratteri; la chiave pubblica non è un segreto.
+3. Scrivere la chiave pubblica in `packaging/release-signing.pub.b64` senza copiare e
+   incollare a mano, derivandola dalla privata, e controllare la coppia:
+
+   ```bash
+   cargo run --locked -q -p yggdrasil-tools --bin yggdrasil-sign -- public-key /percorso/sicuro/release-signing.priv > packaging/release-signing.pub.b64
+   packaging/check-release-key.sh /percorso/sicuro/release-signing.priv
+   ```
+
+   Il file è una sola riga di 44 caratteri; la chiave pubblica non è un segreto. Committarlo
+   su `develop`.
 4. Su GitHub, creare l'environment `release` e, al suo interno, il secret
    `YGGDRASIL_SIGNING_KEY_B64`, con il risultato di:
 
@@ -585,17 +629,35 @@ dopo l'eventuale approvazione dell'environment `release`, non subito.
    ```
 
    Configurare l'environment con revisori obbligatori e con una regola di deployment limitata
-   ai tag (una regola "solo rami protetti" bloccherebbe ogni esecuzione da tag). È questa la
-   protezione reale della chiave: `check-release-tag.sh` e i workflow sono letti dal commit
-   taggato, quindi proteggono dagli errori, non da chi ha il permesso di push e modifica gli
-   script o i workflow nel commit che tagga.
-
-5. Aggiungere il remote al repository locale e fare il push di `master` e di `develop`.
-   Entrambi i rami devono esistere sul remote prima di un tag: il controllo del tag li legge.
-6. Creare il tag e farne il push: `0.1.0` da `master`, oppure `0.1.0-canary.1` da `develop`.
-   Il workflow parte dal push del tag.
+   ai tag, in Settings, Environments, `release`, "Deployment branches and tags" (una regola
+   "solo rami protetti" bloccherebbe ogni esecuzione da tag). È questa la protezione reale
+   della chiave: `check-release-tag.sh` e i workflow sono letti dal commit taggato, quindi
+   proteggono dagli errori, non da chi ha il permesso di push e modifica gli script o i
+   workflow nel commit che tagga.
+5. Per un tag stabile, portare `develop` in `master` (per esempio con un merge in
+   fast-forward, se `master` è un antenato di `develop`, come risulta da
+   `git rev-list --count develop..master` uguale a 0): il commit taggato deve contenere i
+   workflow e il file della chiave pubblica. Poi aggiungere il remote al repository locale e
+   fare il push di `master` e di `develop`. Entrambi i rami devono esistere sul remote prima
+   di un tag: il controllo del tag li legge.
+6. Creare il tag e farne il push: `0.1.0` dal commit di `master` che contiene tutto, oppure
+   `0.1.0-canary.1` da `develop`. Il workflow parte dal push del tag.
 
 Al primo rilascio vanno controllati i punti elencati in "Cosa non è stato provato", qui sotto.
+
+### Una release pubblicata non si riesegue
+
+Le build non sono riproducibili bit a bit: rilanciare il workflow su un tag già pubblicato,
+o ripubblicarlo spostandolo, sostituirebbe i file della release con altri dallo stesso nome e
+con hash diversi. Un `install.sh` già scaricato fallirebbe sullo SHA-256 dello strumento,
+che porta compilato. Un errore nella release si corregge con un tag nuovo (per esempio
+`0.1.1`, o `0.1.0-canary.2`), mai riusando il vecchio.
+
+Si raccomanda di configurare su GitHub una regola sui tag (chi può crearli; nessuno
+spostamento né cancellazione) e, se disponibili per il repository, le release immutabili.
+Nessuna delle due è stata provata né configurata. Un errore a metà del caricamento dei file
+lascia una release pubblica incompleta: il passo di pubblicazione non è atomico, e va
+trattata come sbagliata (si corregge con un tag nuovo, e si segna la release incompleta).
 
 ### Chiave non corrispondente
 
@@ -620,6 +682,9 @@ continua a fidarsi di ciò che la vecchia privata firma, finché non viene aggio
 - I workflow presuppongono runner effimeri ospitati da GitHub. Su un runner self-hosted la
   rimozione della chiave con `if: always()` non è garantita in caso di timeout del job.
 - Il confronto dei rami usa lo stato al momento del fetch del checkout.
+- La chiave privata resta in `RUNNER_TEMP` dal passo "Chiave di firma" al passo "Rimozione
+  della chiave", subito dopo la build di `yggdrasil`: nessuno dei passi successivi la usa
+  (verificato con `grep` negli script di `packaging/`).
 
 ### Cosa non è stato provato
 
@@ -652,10 +717,21 @@ script sui loro casi, e una simulazione del job `build` con un tag fittizio. Nel
   non quelli di GitHub: gli URL reali nello script generato dal workflow non sono stati
   provati;
 - la rotazione della chiave e la migrazione delle installazioni esistenti;
-- ARM64 e le distribuzioni diverse da Debian 12.
+- ARM64 e le distribuzioni diverse da Debian 12;
+- `LC_ALL=C` in `build-release.sh` vale anche per docker, cargo e tar che lo script avvia:
+  provato con una sola build;
+- le 10 esecuzioni consecutive della sonda dei descrittori precedono le ultime modifiche di
+  `install-test.sh`: dopo c'è una esecuzione per modalità (`explicit` e `rendered`);
+- il redirect di GitHub dall'indirizzo di download della release verso l'host degli asset,
+  seguito dall'updater (`reqwest`), e il timeout di 300 s dell'updater per un download di
+  circa 83 MB (il tarball di Asterisk);
+- il comportamento di `softprops/action-gh-release` su una release già esistente per lo
+  stesso tag (sostituzione, errore o altro);
+- l'attestazione di `install.sh` e `SHA256SUMS` e `gh attestation verify install.sh`.
 
-Da controllare al primo rilascio: che il gate passi su un runner pulito; che il passo "Controllo
-del tag" trovi i due rami remoti; che `check-release-key.sh` confermi la coppia; che la build di
+Da controllare al primo rilascio: che il gate passi su un runner pulito; che l'elenco dei
+riferimenti remoti di `preflight` mostri `refs/remotes/origin/master` e
+`refs/remotes/origin/develop` e che il passo "Controllo del tag" li trovi; che `check-release-key.sh` confermi la coppia; che la build di
 Asterisk e quella di `yggdrasil` stiano nel tempo e nello spazio disponibili; che il container
 con systemd parta; che i file della release siano sette e `SHA256SUMS` torni; che l'attestazione
 sia creata; che `install.sh` scaricato dalla release si installi senza parametri su una Debian

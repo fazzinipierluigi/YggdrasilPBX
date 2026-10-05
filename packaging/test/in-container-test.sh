@@ -852,9 +852,11 @@ echo "== 20. nessun descrittore di root passato ai processi dell'utente di servi
 # Il servizio è fermo: l'unico figlio di runuser dell'utente yggdrasil è lo
 # script che install.sh esegue. Una sonda (root) ne legge /proc/PID/fd
 # appena compare, senza fermarlo (uno SIGSTOP al figlio ferma anche runuser,
-# che poi non riparte da solo); una lettura incompleta viene ripetuta. install.sh gira con stdout e stderr su un file di
-# root e con un descrittore in più (7) aperto in scrittura su un altro file di
-# root: nessuno dei due deve arrivare al processo dell'utente di servizio.
+# che poi non riparte da solo). Una fotografia dei descrittori è una sola
+# lettura: viene accettata solo se due letture consecutive coincidono, se no
+# la sonda riprova. install.sh gira con stdout e stderr su un file di root e
+# con un descrittore in più (7) aperto in scrittura su un altro file di root:
+# nessuno dei due deve arrivare al processo dell'utente di servizio.
 check "controllo: nessun processo dell'utente yggdrasil prima della prova" \
     test -z "$(pgrep -u yggdrasil || true)"
 install -m 0600 /dev/null /root/descrittore-di-root

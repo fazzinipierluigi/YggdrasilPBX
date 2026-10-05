@@ -1643,6 +1643,22 @@ l'attestazione; gli URL reali di GitHub nello script generato (la modalità `ren
 `https://localhost:18443`). Limite: `check-release-tag.sh` e i workflow sono letti dal commit
 taggato, quindi proteggono dagli errori e non da chi può modificarli nel commit che tagga; la
 protezione della chiave è l'environment `release` con revisori obbligatori e regola di
-deployment limitata ai tag. L'assenza di `packaging/release-signing.pub.b64` fa fallire una
-release solo dopo il gate e l'approvazione dell'environment. Merge in `develop` NON eseguito:
-solo dopo conferma dell'utente.
+deployment limitata ai tag. Merge in `develop` NON eseguito: solo dopo conferma dell'utente.
+
+Review finale del branch e fix-wave (dopo `973d791`). Workflow: (W1) la chiave privata
+restava in `RUNNER_TEMP` durante il test di installazione, che avvia un container
+privilegiato con rete e non la usa: il passo di rimozione sta ora subito dopo la build di
+`yggdrasil`, ultimo uso (nessuno fra `install-test.sh`, `assemble-release.sh`,
+`render-install.sh` e `test/in-container-test.sh` nomina `YGGDRASIL_SIGNING_KEY` o il file
+`.priv`); (W2) `install.sh`, radice di fiducia eseguita come root, e `SHA256SUMS` entrano nei
+soggetti dell'attestazione; (W3) nuovo job `preflight`, senza environment e in parallelo al
+gate, con elenco dei ref remoti a log, controllo del tag e del file pubblico, così gli
+errori emergono prima dell'approvazione del revisore (`build` ripete il controllo del tag);
+(W4) il commento di testa dichiara il presupposto di runner effimeri di GitHub. Documenti:
+(D1) la procedura di primo rilascio diceva `master`, che è 239 commit dietro `develop` e non
+ha workflow né script: ora il file pubblico si committa su `develop` e `develop` si porta in
+`master` prima del tag stabile; il resto (D2-D10) chiarisce il comando `gen-key`, la
+scrittura del file pubblico con `public-key`, i limiti non provati, il percorso
+dell'environment, l'autenticità di `install.sh`, il divieto di rieseguire una release
+pubblicata e l'ordine di creazione dell'environment. Verifica: `actionlint` senza
+segnalazioni; nessuna esecuzione su GitHub. Merge in `develop` NON eseguito.

@@ -1,6 +1,6 @@
 # Packaging, pezzo 3 — CI e release
 
-Stato: bozza, in attesa di approvazione utente (brainstorming 2026-10-05).
+Stato: approvata dall'utente il 2026-10-05 (brainstorming 2026-10-05).
 
 ## Contesto
 
@@ -169,3 +169,32 @@ ciò che va controllato al primo rilascio.
 - `cargo test --workspace -- --test-threads=1`: tutti i test passano; il totale sale rispetto
   a 350 e va riportato. `clippy` e `fmt` puliti.
 - Output di build e test su file, con `echo EXIT_CODE=$?`.
+
+## Scostamenti decisi in esecuzione
+
+Decisi durante l'esecuzione del piano e dopo la review finale del branch; il resto della spec
+è lasciato com'era.
+
+- **Quattro job, non sette (componente B).** I sette passi elencati come job sono diventati
+  quattro job: `gate`, `preflight`, `build` e `publish`. Controllo del tag, chiave, build di
+  Asterisk e di `yggdrasil`, test di installazione e assemblaggio stanno in un solo job
+  (`build`), perché la chiave privata non passa fra job e non viene mai caricata come
+  artefatto. `publish` è l'unico con permessi di scrittura. `preflight`, senza environment
+  e in parallelo a `gate`, anticipa il controllo del tag e quello del file della chiave
+  pubblica, che altrimenti emergerebbero dopo l'approvazione del revisore dell'environment.
+  `build` ripete il controllo del tag (difesa in profondità).
+- **Logica in script di `packaging/`.** I controlli e l'assemblaggio sono script
+  (`check-release-tag.sh`, `check-release-key.sh`, `render-install.sh`,
+  `assemble-release.sh`), provabili in locale; il workflow li chiama.
+- **Riferimenti completi in `check-release-tag.sh`.** Il confronto usa
+  `refs/remotes/origin/master` e `refs/remotes/origin/develop`, non `origin/master`: git
+  risolve un nome breve prima fra i tag, e un tag con quel nome aggirava il controllo del
+  ramo (riprodotto, corretto).
+- **Attestazione estesa.** Oltre ai due tarball e allo strumento di verifica, l'attestazione
+  copre `install.sh` e `SHA256SUMS`: `install.sh` è il file eseguito come root e contiene la
+  chiave pubblica e lo SHA-256 dello strumento. La chiave privata è rimossa subito dopo
+  l'ultimo uso, prima del test di installazione.
+- **Sonda dei descrittori del test di installazione (preesistente).** La verifica 20 del
+  test (pezzo 2) fotografava `/proc/PID/fd` in modo non atomico e falliva a caso, 2
+  esecuzioni su 5. Corretta: una fotografia è una sola lettura (un solo `find`), accettata se
+  due letture consecutive coincidono; asserzioni invariate.

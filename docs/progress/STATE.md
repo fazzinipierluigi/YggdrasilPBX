@@ -461,10 +461,21 @@ CI scaffold, git con branch master/develop).
   canary fittizio. Merge in `develop` NON eseguito. Non provato: i workflow non sono mai
   stati eseguiti su GitHub (elenco in `packaging/README.md`, "Cosa non è stato provato").
   Backlog nuovo: workflow mai eseguiti; rotazione della chiave manuale per le installazioni
-  esistenti; ARM64; dalla review dei workflow (minori rinviati): elenco dei ref remoti a log
-  nel passo di controllo del tag, controllo anticipato dell'esistenza del file pubblico,
-  passo della toolchain duplicato fra i due workflow, `cancel-in-progress: true` anche sui
-  push a `master` e `develop`. Limite: `check-release-tag.sh` e i workflow sono letti dal
+  esistenti; ARM64. Review finale del branch e fix-wave (W1-W4 sui workflow, D1-D13 sui
+  documenti): la chiave privata è rimossa subito dopo la build di `yggdrasil`, prima del test
+  di installazione (container privilegiato con rete); `install.sh` e `SHA256SUMS` sono nei
+  soggetti dell'attestazione; nuovo job `preflight` (senza environment, in parallelo al gate)
+  con elenco dei ref remoti a log, controllo del tag e del file pubblico prima
+  dell'approvazione; `build` ripete il controllo del tag; la procedura di "Primo rilascio" in
+  `packaging/README.md` porta `develop` in `master` prima del tag stabile (`master` è 239
+  commit indietro), dichiara che una release pubblicata non si riesegue e aggiunge limiti non
+  provati. Backlog nuovo dalla review finale: `--locked` mancante in `asterisk-build/build.sh`
+  e `asterisk-build/smoke-test.sh`; `render-install.sh` accetta anche `http://`; il binario
+  potrebbe non esporre la versione canary (da verificare); passo della toolchain duplicato
+  fra i due workflow; `cancel-in-progress: true` anche sui push a `master` e `develop`;
+  finestra teorica della sonda dei descrittori; prova negativa di `assemble-release.sh` solo
+  su yggdrasil; `install-test.sh` in modalità `explicit` senza confronto di `VERSION`; minori
+  del Task 1. Limite: `check-release-tag.sh` e i workflow sono letti dal
   commit taggato e non proteggono da chi può modificarli nel commit che tagga; la protezione
   della chiave è la configurazione dell'environment `release`.
 
@@ -482,7 +493,7 @@ pezzo 3: default di release vuoti di `install.sh`, gate dell'ADR senza `--test-t
 riconciliazione ADR-0001/ADR-0004. Backlog nuovo: i workflow non sono mai stati eseguiti su
 GitHub (elenco di ciò che non è provato nel README); la rotazione o sostituzione della chiave
 di release è manuale per le installazioni esistenti; ARM64 non supportato. Il backlog del
-pezzo 2 qui sopra resta, tolte le voci (g) e (p). Minori dell'ultima re-review di sicurezza di `install.sh`, non corretti,
+pezzo 2 qui sopra resta; le voci (g) e (p) sono marcate chiuse, non cancellate. Minori dell'ultima re-review di sicurezza di `install.sh`, non corretti,
 a backlog: output dei comandi eseguiti come `yggdrasil` ristampato senza prefisso (un
 servizio compromesso può falsificare righe di testo); chiusura dei descrittori fail-open se
 `/proc/$BASHPID/fd` non è leggibile; `service-output` creato con la umask di root; nessun
