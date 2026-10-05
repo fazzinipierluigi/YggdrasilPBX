@@ -1558,3 +1558,91 @@ dal caso `versions/VERSIONE` e dal caso `asterisk` (prima c'era il rosso del sol
 `versions`). Il caso `current`/`current.new` prova le opzioni `-n`/`-T`, non il modello dei
 privilegi. Limite dichiarato: la prova di sicurezza è statica, senza sostituzioni
 concorrenti né hardlink. Test di installazione: 192 verifiche, 94 s.
+
+## 2026-10-05 — Packaging, pezzo 3: CI e release
+
+Spec `docs/superpowers/specs/2026-10-05-ci-release-design.md`, piano
+`docs/superpowers/plans/2026-10-05-ci-release.md`; branch `feat/ci-release` da `bb913ed`,
+subagent-driven-development, quattro task. Guida operativa: `packaging/README.md`, sezione
+"Rilascio".
+
+Decisioni dell'utente: il repository GitHub non esiste ancora (owner e nome si ricavano a
+runtime nel workflow); zipsign resta l'unica prova di autenticità verificata dal codice e
+l'attestazione di provenienza è un'aggiunta informativa; una sola chiave di release, privata
+come secret di un environment protetto e pubblica committata nel repository. Nessun remote,
+nessun push, nessun tag, nessuna chiave di produzione: sono azioni dell'utente.
+
+Componenti, per commit:
+- `c183a03` (Task 1): `yggdrasil-sign public-key`, con 4 test contro `public_key_base64`.
+  Rosso (E0432, la funzione non esisteva), verde, mutazione (funzione che ritorna `AAAA`)
+  fa fallire il test della corrispondenza con `gen-key`.
+- `88ec713`, `53d695b`, `49c40fd` (Task 2 e fix round 1): `check-release-tag.sh`,
+  `check-release-key.sh`, `render-install.sh`, `assemble-release.sh`,
+  `YGGDRASIL_RELEASE_VERSION` in `build-release.sh`, modalità `explicit` e `rendered` di
+  `install-test.sh`.
+- `914ae7a` (Task 3): `ci.yml` e `release.yml`, tre job (`gate`, `build`, `publish`). La spec
+  elencava sette passi come job: vale la struttura a tre job del piano, perché un solo job di
+  build evita di caricare la chiave come artefatto e `publish` è l'unico con permessi di
+  scrittura.
+- Task 4: ADR-0001 (correzione datata: zipsign, attestazione informativa, gate con
+  `--test-threads=1`, Debian 12 x86_64) e ADR-0004 (nota datata: dove stanno davvero le
+  chiavi pubbliche), README, STATE, questa voce.
+
+Azioni fissate per SHA, da `git ls-remote` sul repository di ciascuna azione, scegliendo il
+tag `vN.x.y` più alto con `sort -V`: `actions/checkout` v7.0.1
+(`3d3c42e5aac5ba805825da76410c181273ba90b1`), `actions/upload-artifact` v7.0.1
+(`043fb46d1a93c77aae656e7c1c64a875d1fc6a0a`), `actions/download-artifact` v8.0.1
+(`3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c`), `actions/attest-build-provenance` v4.2.2
+(`4d101475d8b20a2381f78447822ac1eab6504dd8`), `softprops/action-gh-release` v3.0.3
+(`efb35369e0ad2afab669f228072c1b0d510eae64`, il commit `^{}` del tag annotato). `actionlint`
+1.7.12, immagine `rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667`:
+uscita 0, nessun output.
+
+Scoperte, tutte dalla review dei task:
+- `check-release-tag.sh` confrontava `HEAD` con il nome breve `origin/master`, che git risolve
+  prima fra i tag: un tag con quel nome sul commit sbagliato aggirava il controllo del ramo
+  (riprodotto: lo script vecchio accettava `0.1.0`, uscita 0). Ora usa
+  `refs/remotes/origin/master` e `refs/remotes/origin/develop`, e rifiuta valori che non
+  iniziano con `refs/`. Leggeva anche la versione del crate dall'albero di lavoro: ora dal
+  commit `HEAD`; un `git merge-base` fallito è un errore distinto da "non raggiungibile".
+- La sonda dei descrittori del test di installazione (verifica 20, già a backlog come "sonda a
+  campione unico") era non atomica: espandeva il glob di `/proc/PID/fd` e leggeva i link uno a
+  uno, e poteva fotografare a cavallo della redirezione di dash. Falliva a caso, 2 esecuzioni
+  su 5, e il workflow l'avrebbe eseguita a ogni release. Ora una fotografia è un solo `find`
+  (elenco e link nello stesso processo) confermato da una seconda lettura; asserzioni
+  invariate; 10 esecuzioni su 10 verdi (5 `explicit` da 192 verifiche, 5 `rendered` da 201).
+  Resta una finestra teorica dichiarata: due letture identiche in uno stato transitorio
+  (fallisce chiuso).
+- La validazione dei valori dipendeva dalla lingua: con `it_IT.UTF-8` un intervallo come
+  `[A-Za-z]` accettava `é`. Gli script fissano `LC_ALL=C`; provato con `é` in ciascun
+  parametro.
+- `assemble-release.sh` non verificava nulla della release assemblata: ora controlla le firme
+  dei due tarball con lo strumento e la chiave pubblica che pubblica, e il `VERSION` del
+  tarball contro il tag.
+- Il filtro di tag del workflow (`-canary.*`) è più largo della regola dello script: non è
+  un conflitto, il workflow fallisce nel controllo del tag prima di costruire.
+- Il passo di rimozione della chiave ha `if: always()`; vale per runner effimeri di GitHub,
+  non è garantito su un runner self-hosted in caso di timeout.
+
+Verifiche con numeri reali: suite completa `cargo test --workspace --no-fail-fast --
+--test-threads=1`, uscita 0, 354 test passati, 0 falliti (somma dei `N passed` di 88 righe
+`test result`; prima 350); clippy `-D warnings` e `cargo fmt --all --check` uscita 0; nel
+diff dei `src/` contro `bb913ed` nessuna riga `unwrap`/`expect`/`panic!` aggiunta. Script:
+`bash -n` e shellcheck 0.11.0 puliti; drivers di tag, chiave, render, assemble e build con
+valori ostili. Simulazione locale del job `build` con il tag fittizio `0.1.0-canary.1`: chiave,
+build e smoke test di Asterisk (ARI 200/401), build di `yggdrasil`, test di installazione
+`rendered` (201 verifiche), assemblaggio, `sha256sum -c` su 6 file; poi pulizia e build di
+default. Nessun container rimasto oltre ai tre preesistenti.
+
+Non provato: i workflow non sono mai stati eseguiti su GitHub (permessi, environment, secret,
+runner, container `--privileged` con systemd, tempi, spazio, attestazione, pubblicazione); se
+`refs/remotes/origin/master` e `origin/develop` esistano dopo `actions/checkout` con
+`fetch-depth: 0` su un push di tag (se mancano, il controllo fallisce in modo sicuro);
+`git merge-base` su un clone reale; lo strumento di verifica eseguito su un runner;
+l'attestazione; gli URL reali di GitHub nello script generato (la modalità `rendered` usa
+`https://localhost:18443`). Limite: `check-release-tag.sh` e i workflow sono letti dal commit
+taggato, quindi proteggono dagli errori e non da chi può modificarli nel commit che tagga; la
+protezione della chiave è l'environment `release` con revisori obbligatori e regola di
+deployment limitata ai tag. L'assenza di `packaging/release-signing.pub.b64` fa fallire una
+release solo dopo il gate e l'approvazione dell'environment. Merge in `develop` NON eseguito:
+solo dopo conferma dell'utente.

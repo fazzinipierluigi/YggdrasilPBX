@@ -42,6 +42,15 @@
   `softprops/action-gh-release`. Scaffold in `.github/workflows/release.yml`.
 - **Aperto** (non bloccante per Fase 0): whitelist esatta moduli menuselect, da definire
   quando si implementa `asterisk-build/`.
+- **Correzione 2026-10-05** (packaging, pezzo 3): la firma è zipsign (ed25519), obbligatoria,
+  ed è l'unica verificata dal codice (l'updater e `install.sh`). `actions/attest-build-provenance`
+  resta come informazione supplementare, che nessun codice verifica. `SHA256SUMS` è un
+  controllo di trasporto. La chiave privata è il secret dell'environment `release`; la
+  pubblica sta in `packaging/release-signing.pub.b64`. Il gate della release è
+  `cargo test --workspace -- --test-threads=1`. Il supporto dichiarato è Debian 12 x86_64: il
+  tarball di Asterisk dipende dai soname di Debian 12. Motivo della correzione: ADR-0004 e il
+  codice usavano già zipsign, e il testo originale ("zero gestione chiavi", solo
+  attestazione) non corrispondeva a ciò che il codice verifica.
 
 ## ADR-0002 — Sandboxing multi-linguaggio senza container
 
@@ -99,3 +108,9 @@
   custom (nessuna crate la fornisce); gestione/rotazione chiavi ed25519 a carico del
   progetto; locking anti-race per update concorrenti da implementare a mano; comportamento
   `rename()` su binario in esecuzione da validare con test su ext4/xfs/overlayfs.
+- **Nota 2026-10-05**: nel codice la chiave pubblica di Asterisk sta in `platform_config`
+  (scritta dal wizard dalla sezione `[asterisk]` del TOML) e quella di `yggdrasil` nei default
+  di `install.sh`; "chiave pubblica compilata nel binario" resta l'opzione prevista per il
+  self-update, non realizzata. Decisione dell'utente del 2026-10-05: il servizio può scrivere
+  in `/var/lib/yggdrasil` per il self-update diretto, e `install.sh` vi opera solo come
+  utente di servizio.

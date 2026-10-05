@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-05 (packaging, pezzo 2: installazione e servizio systemd, correzioni dopo la review finale)
+Aggiornato: 2026-10-05 (packaging, pezzo 3: CI e release)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -10,7 +10,7 @@ CI scaffold, git con branch master/develop).
 - Repo git inizializzato, branch `master` e `develop` creati.
 - Workspace Cargo con tutti i crate previsti da §4.2 (kickoff prompt), tutti stub vuoti.
 - `muspell/` come binario separato nel workspace, stub.
-- `.github/workflows/release.yml` scaffold, non funzionante, in attesa di ADR-0001/ADR-0004.
+- `.github/workflows/release.yml` era uno scaffold non funzionante: sostituito dal pezzo 3 (vedi "CI e release"), mai eseguito su GitHub.
 - `docs/progress/` creata (STATE, JOURNAL, DECISIONS, BLOCKERS, plans/, tasks/).
 
 ## ADR validate 2026-09-22 (con correzioni utente)
@@ -420,8 +420,8 @@ CI scaffold, git con branch master/develop).
   da decidere; (e) il test copre zero interni, zero code, zero trunk: `pjsip.conf` con entità
   reali non provato contro Asterisk reale, nessuna chiamata SIP end-to-end; (f) rustup-init
   non fissato per versione/hash nella build di release, pacchetti apt non fissati, build non
-  identica bit a bit; (g) default di release vuoti in `install.sh` (URL, hash, chiavi): li
-  compila il pezzo 3; (h) chiave del repository MongoDB non verificata per fingerprint; (i)
+  identica bit a bit; (g) default di release vuoti in `install.sh` (URL, hash, chiavi): chiusa dal pezzo 3
+  (`render-install.sh`); (h) chiave del repository MongoDB non verificata per fingerprint; (i)
   `install.sh`: gruppo `yggdrasil` esistente senza utente non gestito, rimozione dei file
   parziali e timeout di `curl` non provati con guasti indotti; (j) nessuna disinstallazione;
   l'aggiornamento è provato solo rieseguendo `install.sh` con la stessa versione, non da una
@@ -433,20 +433,64 @@ CI scaffold, git con branch master/develop).
   permessi lo consentono); `install.sh` non corregge voci non di `yggdrasil` dentro
   `/var/lib/yggdrasil`, le nomina ed esce con 1; (o) HTTPS provato solo con una CA locale e un
   server su `localhost`; (p) URL pubblico di `install.sh` e raccomandazione "scarica, leggi,
-  poi esegui": l'URL arriva con il pezzo 3.
+  poi esegui": chiusa dal pezzo 3 (l'URL è quello della release, ancora da pubblicare).
+
+- **CI e release** (packaging, pezzo 3; branch `feat/ci-release`; spec
+  `docs/superpowers/specs/2026-10-05-ci-release-design.md`, piano
+  `docs/superpowers/plans/2026-10-05-ci-release.md`): quattro task con subagent-driven-development.
+  (1) `c183a03`: `yggdrasil-sign public-key FILE-PRIVATA` stampa la chiave pubblica derivata
+  (funzione `public_key_base64` con 4 test). (2) `88ec713`, `53d695b`, `49c40fd`: script
+  `check-release-tag.sh`, `check-release-key.sh`, `render-install.sh` (i sette `DEFAULT_*`),
+  `assemble-release.sh`, `YGGDRASIL_RELEASE_VERSION` in `build-release.sh`, modalità
+  `explicit`/`rendered` di `install-test.sh` (192 e 201 verifiche). (3) `914ae7a`:
+  `.github/workflows/ci.yml` (gate: fmt, clippy, test) e `release.yml` (gate, build firmata
+  nell'environment `release`, publish con attestazione e release). (4) ADR-0001 e ADR-0004
+  corretti con note datate, `packaging/README.md` con la sezione "Rilascio", questo stato.
+  La firma è zipsign, l'unica verificata dal codice; l'attestazione è informativa;
+  `SHA256SUMS` è un controllo di trasporto. Una sola chiave di release: privata come secret
+  `YGGDRASIL_SIGNING_KEY_B64` dell'environment `release`, pubblica in
+  `packaging/release-signing.pub.b64` (non esiste: la crea l'utente). La review dei task ha
+  fatto correggere: `check-release-tag.sh` usa riferimenti completi `refs/remotes/origin/...`
+  (un tag chiamato `origin/master` aggirava il controllo del ramo); la sonda dei descrittori
+  del test di installazione era non atomica e falliva 2 volte su 5 (ora una lettura confermata
+  da una seconda, 10 su 10 verdi); la validazione dei valori dipendeva dalla lingua
+  (`LC_ALL=C`); `assemble-release.sh` verifica le firme e `VERSION` della release assemblata.
+  Testato: suite completa 354 test passati, 0 falliti (350 più 4 di `public-key`); clippy
+  `-D warnings` e `cargo fmt --all --check` puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei
+  `src/`; `actionlint` 1.7.12 senza segnalazioni; simulazione locale del job `build` con un tag
+  canary fittizio. Merge in `develop` NON eseguito. Non provato: i workflow non sono mai
+  stati eseguiti su GitHub (elenco in `packaging/README.md`, "Cosa non è stato provato").
+  Backlog nuovo: workflow mai eseguiti; rotazione della chiave manuale per le installazioni
+  esistenti; ARM64; dalla review dei workflow (minori rinviati): elenco dei ref remoti a log
+  nel passo di controllo del tag, controllo anticipato dell'esistenza del file pubblico,
+  passo della toolchain duplicato fra i due workflow, `cancel-in-progress: true` anche sui
+  push a `master` e `develop`. Limite: `check-release-tag.sh` e i workflow sono letti dal
+  commit taggato e non proteggono da chi può modificarli nel commit che tagga; la protezione
+  della chiave è la configurazione dell'environment `release`.
 
 ## PROSSIMA AZIONE CONCRETA
 Packaging, pezzo 1 (build di Asterisk) e pezzo 2 (installazione e servizio systemd)
 completati e mergiati in `develop`. Merge di `feat/install-systemd` eseguito il 2026-10-05
 (fast-forward, HEAD `25c84a7`, nessun push); worktree e branch rimossi; artefatti in
-`packaging/dist/` e `asterisk-build/dist/` (git-ignored). Resta il pezzo 3 (workflow di
-release in CI, default di `install.sh`, riconciliazione ADR-0001/ADR-0004) e il backlog del
-pezzo 2 qui sopra. Minori dell'ultima re-review di sicurezza di `install.sh`, non corretti,
+`packaging/dist/` e `asterisk-build/dist/` (git-ignored). Pezzo 3 (CI e release) completato
+sul branch `feat/ci-release`: il merge in `develop` NON è stato eseguito (solo dopo conferma
+dell'utente; nessun remote, nessun push, nessun tag). Il packaging è concluso, salvo il primo
+rilascio reale, che richiede azioni dell'utente: repository GitHub, coppia di chiavi di
+release, `packaging/release-signing.pub.b64`, environment `release` con il secret, push dei
+rami e del tag (procedura in `packaging/README.md`, sezione "Rilascio"). Backlog chiuso dal
+pezzo 3: default di release vuoti di `install.sh`, gate dell'ADR senza `--test-threads=1`,
+riconciliazione ADR-0001/ADR-0004. Backlog nuovo: i workflow non sono mai stati eseguiti su
+GitHub (elenco di ciò che non è provato nel README); la rotazione o sostituzione della chiave
+di release è manuale per le installazioni esistenti; ARM64 non supportato. Il backlog del
+pezzo 2 qui sopra resta, tolte le voci (g) e (p). Minori dell'ultima re-review di sicurezza di `install.sh`, non corretti,
 a backlog: output dei comandi eseguiti come `yggdrasil` ristampato senza prefisso (un
 servizio compromesso può falsificare righe di testo); chiusura dei descrittori fail-open se
 `/proc/$BASHPID/fd` non è leggibile; `service-output` creato con la umask di root; nessun
-timeout su `runuser` (uno SIGSTOP blocca `install.sh`); nel test, sonda a campione unico,
-verifica "directory root:root 700" non discriminante, descrittori >9 provati solo a mano.
+timeout su `runuser` (uno SIGSTOP blocca `install.sh`); nel test, sonda dei descrittori: la fotografia
+era a campione unico e non atomica (fallimenti a caso); il pezzo 3 l'ha corretta (una sola lettura
+confermata da una seconda, asserzioni invariate), resta una finestra teorica dichiarata che
+fallisce chiusa; verifica "directory root:root 700" non discriminante, descrittori >9 provati
+solo a mano.
 Passi successivi:
 - merge di `feat/asterisk-build` in `develop` eseguito il 2026-10-04 (fast-forward, HEAD
   `dc5295f`, nessun push); worktree e branch rimossi. Tarball firmato e `runtime-deps.txt`
@@ -473,9 +517,8 @@ Passi successivi:
     e symlink dei file di configurazione sostituiti con rename, da decidere con il packaging;
   - rinviato: drain delle chiamate attive allo shutdown (ADR-0004);
   - scartato: boilerplate nei test di `extensions.rs`/`trunks.rs` (estetico).
-Packaging, resta un pezzo: il pezzo 3
-(workflow di release in CI, con la riconciliazione tra ADR-0001 e ADR-0004 sulla firma). Il
-criterio di uscita di Fase 0 end-to-end (una registrazione SIP su un Asterisk reale) resta
+Packaging: i tre pezzi sono scritti (il terzo sul branch, non ancora mergiato); resta il primo
+rilascio reale. Il criterio di uscita di Fase 0 end-to-end (una registrazione SIP su un Asterisk reale) resta
 non verificato: oggi è coperto a livello di configurazione generata e, per il pezzo 1, fino
 a ARI con la sola configurazione minima.
 
