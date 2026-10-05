@@ -1,10 +1,21 @@
 name: release
 
-# Scaffolding Fase 0. Pipeline reale (build asterisk-build/, checksum/firma,
-# pubblicazione release) per ADR-0001/ADR-0004 (docs/progress/DECISIONS.md).
-# Target: solo Linux (nessun supporto macOS, deciso dall'utente 2026-09-22).
-# Tag stabili: SEMVER puro senza prefisso "v" (es. 1.4.0). Tag prerelease/canary
-# da develop: SEMVER-canary.N (es. 1.4.0-canary.3).
+# Pipeline di release (ADR-0001/ADR-0004, docs/progress/DECISIONS.md).
+# Target: solo Linux x86_64 (nessun supporto macOS, deciso dall'utente 2026-09-22).
+# Tag stabili: SEMVER puro senza prefisso "v" (es. 1.4.0), solo da master.
+# Tag prerelease/canary da develop: SEMVER-canary.N (es. 1.4.0-canary.3).
+#
+# Tre job:
+#   gate     richiama ci.yml (formattazione, clippy, test);
+#   build    controlla tag e chiave, costruisce e firma i due tarball, prova
+#            l'installazione, assembla i file della release. Gira
+#            nell'environment "release", che custodisce il secret
+#            YGGDRASIL_SIGNING_KEY_B64 (base64 dei 32 byte della chiave
+#            privata) e può imporre un'approvazione manuale. Nessun permesso
+#            di scrittura;
+#   publish  scarica l'artefatto, verifica SHA256SUMS, attesta la provenienza
+#            e crea la release su GitHub. È l'unico job con permessi di
+#            scrittura e non vede la chiave di firma.
 
 on:
   push:
@@ -12,27 +23,136 @@ on:
       - "[0-9]+.[0-9]+.[0-9]+"
       - "[0-9]+.[0-9]+.[0-9]+-canary.*"
 
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build-yggdrasil:
-    strategy:
-      matrix:
-        target: [x86_64-unknown-linux-gnu] # arm64 da valutare in ADR-0001
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Placeholder — attende ADR-0001
-        run: echo "TODO: cargo build --workspace --release, cargo-leptos build, packaging"
-
-  build-asterisk:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Placeholder — attende ADR-0001
-        run: echo "TODO: pipeline asterisk-build/, menuselect non interattivo, checksum, firma zipsign"
-
   gate:
-    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: release
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_REPOSITORY: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Placeholder — attende Definition of Done (§9)
-        run: echo "TODO: cargo test --workspace, cargo fmt --check, cargo clippy -- -D warnings"
+      # Storia completa: check-release-tag.sh confronta HEAD con
+      # refs/remotes/origin/master e refs/remotes/origin/develop.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Controllo del tag
+        run: packaging/check-release-tag.sh "$RELEASE_TAG"
+      - name: Toolchain Rust
+        run: |
+          set -euo pipefail
+          . packaging/versions.env
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      # La chiave privata sta in RUNNER_TEMP, fuori dal workspace e dalla
+      # directory caricata come artefatto, con permessi 0600.
+      - name: Chiave di firma
+        env:
+          SIGNING_KEY_B64: ${{ secrets.YGGDRASIL_SIGNING_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY_B64" ]; then
+            echo "secret YGGDRASIL_SIGNING_KEY_B64 assente nell'environment release" >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$SIGNING_KEY_B64" | base64 -d > "$RUNNER_TEMP/release-signing.priv"
+          if [ "$(wc -c < "$RUNNER_TEMP/release-signing.priv")" -ne 32 ]; then
+            echo "YGGDRASIL_SIGNING_KEY_B64 non decodifica in 32 byte" >&2
+            rm -f "$RUNNER_TEMP/release-signing.priv"
+            exit 1
+          fi
+      - name: Controllo della chiave
+        run: packaging/check-release-key.sh "$RUNNER_TEMP/release-signing.priv"
+      - name: Chiave pubblica su file
+        run: |
+          set -euo pipefail
+          base64 -d packaging/release-signing.pub.b64 > "$RUNNER_TEMP/release-signing.pub"
+      - name: Build di Asterisk
+        env:
+          YGGDRASIL_SIGNING_KEY: ${{ runner.temp }}/release-signing.priv
+        run: asterisk-build/build.sh
+      - name: Smoke test di Asterisk
+        env:
+          YGGDRASIL_VERIFY_KEY: ${{ runner.temp }}/release-signing.pub
+        run: asterisk-build/smoke-test.sh
+      - name: Build di yggdrasil
+        env:
+          YGGDRASIL_SIGNING_KEY: ${{ runner.temp }}/release-signing.priv
+          YGGDRASIL_RELEASE_VERSION: ${{ github.ref_name }}
+        run: packaging/build-release.sh
+      - name: Test di installazione
+        env:
+          YGGDRASIL_INSTALL_TEST_MODE: rendered
+          YGGDRASIL_VERIFY_KEY: ${{ runner.temp }}/release-signing.pub
+          YGGDRASIL_RELEASE_VERSION: ${{ github.ref_name }}
+        run: packaging/install-test.sh
+      - name: Assemblaggio della release
+        run: |
+          set -euo pipefail
+          packaging/assemble-release.sh \
+            --tag "$RELEASE_TAG" \
+            --base-url "https://github.com/$RELEASE_REPOSITORY/releases/download/$RELEASE_TAG" \
+            --public-key-file packaging/release-signing.pub.b64 \
+            --output "$RUNNER_TEMP/release-assets"
+      - name: Rimozione della chiave
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-signing.priv"
+      - name: Caricamento dei file della release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release-assets
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Scaricamento dei file della release
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Verifica di SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum -c SHA256SUMS
+      - name: Attestazione di provenienza
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/yggdrasil-*-linux-x86_64.tar.gz
+            release-assets/asterisk-*-linux-x86_64.tar.gz
+            release-assets/yggdrasil-sign-linux-x86_64
+      - name: Pubblicazione della release
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          files: release-assets/*
+          prerelease: ${{ contains(github.ref_name, '-canary.') }}
+          fail_on_unmatched_files: true
+          generate_release_notes: true

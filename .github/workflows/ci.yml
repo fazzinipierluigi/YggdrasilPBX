@@ -1,0 +1,44 @@
+name: ci
+
+# Controlli di qualità del workspace: formattazione, clippy, test.
+# Parte su push e pull request verso develop e master; release.yml lo
+# richiama come primo job (gate) prima di costruire e firmare qualsiasi cosa.
+
+on:
+  push:
+    branches: [develop, master]
+  pull_request:
+    branches: [develop, master]
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Quando release.yml richiama questo workflow, github.workflow è "release" e
+# il gruppo diventa ci-release-<tag>: diverso da quello della release
+# (release-<tag>), quindi non può cancellarla né bloccarla.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain Rust
+        run: |
+          set -euo pipefail
+          . packaging/versions.env
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Formattazione
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked -- --test-threads=1
