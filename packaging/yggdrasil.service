@@ -19,9 +19,13 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-# Il servizio scrive solo qui. /var/lib/yggdrasil (versions, current) è di
-# root e resta in sola lettura: il servizio non può sostituire il proprio binario.
-ReadWritePaths=/var/lib/yggdrasil/asterisk /etc/yggdrasil/asterisk /var/log/yggdrasil
+# Il servizio scrive solo qui. /var/lib/yggdrasil intera (versions, current,
+# asterisk) è scelta dell'utente per il self-update di ADR-0004: staging in
+# versions/ e rename del symlink current. Conseguenza dichiarata: un servizio
+# compromesso può sostituire il proprio binario, che gira comunque come
+# yggdrasil, mai come root. /etc/yggdrasil (config.toml, yggdrasil.env) resta
+# in sola lettura.
+ReadWritePaths=/var/lib/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil
 
 [Install]
 WantedBy=multi-user.target

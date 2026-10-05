@@ -5,6 +5,9 @@
 # /artifacts (sola lettura).
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa journal e log, segreti oscurati
+# Gli script passati a `sh -c` tra apici singoli usano $1 e $2 della shell che
+# li esegue (come utente di servizio), non di questa.
+# shellcheck disable=SC2016
 set -euo pipefail
 
 env_file=/etc/yggdrasil/yggdrasil.env
@@ -270,6 +273,34 @@ as_service_user() {
     runuser -u yggdrasil -- "$@" 2>/dev/null
 }
 
+# Dentro il mount namespace del servizio E con il suo utente e gruppo: è ciò
+# che il processo del servizio può davvero fare.
+as_service_in_namespace() {
+    nsenter -t "$main_pid" -m -S "$(id -u yggdrasil)" -G "$(id -g yggdrasil)" -- "$@" 2>/dev/null
+}
+
+# Tutto ciò che sta sotto /var/lib/yggdrasil (directory compresa) è
+# dell'utente di servizio: root lì non crea nulla.
+all_owned_by_service() {
+    local foreign
+    foreign=$(find /var/lib/yggdrasil \( ! -user yggdrasil -o ! -group yggdrasil \) -print | head -n 5)
+    if [ -n "$foreign" ]; then
+        echo "   non di yggdrasil:yggdrasil: $foreign"
+        return 1
+    fi
+}
+
+# Fotografia della directory bersaglio della prova di sicurezza: proprietario,
+# modo e mtime della directory e della sentinella, elenco dei file, contenuto.
+target=/opt/bersaglio
+target_snapshot() {
+    {
+        stat -c '%n %U:%G %a %Y' "$target" "$target/sentinella"
+        find "$target" -mindepth 1 | sort
+        sha256sum "$target/sentinella"
+    } 2>&1
+}
+
 http_base=http://127.0.0.1:18080
 https_base=https://localhost:18443
 base_url="$http_base"
@@ -425,16 +456,28 @@ check "nessuna directory temporanea di install.sh rimasta in /tmp" \
     test -z "$(find /tmp -mindepth 1 -maxdepth 1 -name 'tmp.*' -print)"
 
 echo "== 6. proprietari, modi, unit, MongoDB"
-check "/var/lib/yggdrasil root:root 755" owner_mode_is /var/lib/yggdrasil "root:root 755"
-check "/var/lib/yggdrasil/versions root:root 755" owner_mode_is /var/lib/yggdrasil/versions "root:root 755"
-check "versions/$YGGDRASIL_VERSION root:root 755" \
-    owner_mode_is "/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION" "root:root 755"
-check "binario root:root 755" \
-    owner_mode_is "/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION/yggdrasil" "root:root 755"
+check "/var/lib/yggdrasil yggdrasil:yggdrasil 750" owner_mode_is /var/lib/yggdrasil "yggdrasil:yggdrasil 750"
+check "/var/lib/yggdrasil/versions yggdrasil:yggdrasil 755" \
+    owner_mode_is /var/lib/yggdrasil/versions "yggdrasil:yggdrasil 755"
+check "versions/$YGGDRASIL_VERSION yggdrasil:yggdrasil 755" \
+    owner_mode_is "/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION" "yggdrasil:yggdrasil 755"
+check "binario yggdrasil:yggdrasil 755" \
+    owner_mode_is "/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION/yggdrasil" "yggdrasil:yggdrasil 755"
+check "il binario installato è identico a quello del tarball firmato" \
+    test "$(sha256sum <"/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION/yggdrasil")" \
+    = "$(tar -xzOf "/artifacts/$tarball_name" yggdrasil 2>/dev/null | sha256sum)"
 check "current -> versions/$YGGDRASIL_VERSION" \
     test "$(readlink /var/lib/yggdrasil/current)" = "versions/$YGGDRASIL_VERSION"
-check "current è di root" test "$(stat -c '%U:%G' /var/lib/yggdrasil/current)" = "root:root"
+check "current è di yggdrasil" test "$(stat -c '%U:%G' /var/lib/yggdrasil/current)" = "yggdrasil:yggdrasil"
+check "nessun residuo di installazione (current.new, .yggdrasil.new)" \
+    test -z "$(find /var/lib/yggdrasil -name 'current.new' -o -name '.yggdrasil.new')"
 check "/var/lib/yggdrasil/asterisk yggdrasil:yggdrasil 750" owner_mode_is "$asterisk_data" "yggdrasil:yggdrasil 750"
+check "tutto sotto /var/lib/yggdrasil è yggdrasil:yggdrasil (root lì non crea nulla)" all_owned_by_service
+# I genitori delle directory su cui root agisce ancora sono di root e non
+# scrivibili da altri: l'utente di servizio non può sostituirne le voci.
+check "/var/lib root:root 755" owner_mode_is /var/lib "root:root 755"
+check "/etc root:root 755" owner_mode_is /etc "root:root 755"
+check "/var/log root:root 755" owner_mode_is /var/log "root:root 755"
 check "/etc/yggdrasil root:yggdrasil 750" owner_mode_is /etc/yggdrasil "root:yggdrasil 750"
 check "/etc/yggdrasil/asterisk yggdrasil:yggdrasil 700" owner_mode_is /etc/yggdrasil/asterisk "yggdrasil:yggdrasil 700"
 check "yggdrasil.env root:yggdrasil 640" owner_mode_is "$env_file" "root:yggdrasil 640"
@@ -450,25 +493,53 @@ check "sorgente apt di MongoDB leggibile da tutti nonostante umask 077" \
 check "systemctl is-enabled yggdrasil" systemctl -q is-enabled yggdrasil
 check "systemctl is-active mongod" systemctl -q is-active mongod
 
-echo "== 7. l'utente di servizio non controlla /var/lib/yggdrasil"
-check "controllo: l'utente yggdrasil scrive in /var/lib/yggdrasil/asterisk" \
+echo "== 7. l'utente di servizio controlla /var/lib/yggdrasil (self-update di ADR-0004), non ciò che è di root"
+check "l'utente yggdrasil scrive in /var/lib/yggdrasil/asterisk" \
     as_service_user touch "$asterisk_data/.prova-scrittura"
 rm -f "$asterisk_data/.prova-scrittura"
-check "l'utente yggdrasil non crea file in /var/lib/yggdrasil" \
-    not as_service_user touch /var/lib/yggdrasil/intruso
-check "l'utente yggdrasil non crea symlink in /var/lib/yggdrasil" \
-    not as_service_user ln -s /tmp /var/lib/yggdrasil/intruso
-check "l'utente yggdrasil non sostituisce current" \
-    not as_service_user ln -sfn /tmp /var/lib/yggdrasil/current
-check "l'utente yggdrasil non rinomina versions" \
-    not as_service_user mv /var/lib/yggdrasil/versions /var/lib/yggdrasil/versions.via
-check "l'utente yggdrasil non rinomina asterisk" \
-    not as_service_user mv "$asterisk_data" /var/lib/yggdrasil/asterisk.via
-check "l'utente yggdrasil non scrive in versions/$YGGDRASIL_VERSION" \
-    not as_service_user touch "/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION/intruso"
-check "nulla è cambiato: current -> versions/$YGGDRASIL_VERSION, nessun 'intruso'" \
-    test "$(readlink /var/lib/yggdrasil/current) $(find /var/lib/yggdrasil -name 'intruso*' -o -name '*.via' | wc -l)" \
-    = "versions/$YGGDRASIL_VERSION 0"
+check "l'utente yggdrasil crea e rimuove un file in versions/" \
+    as_service_user sh -c 'touch /var/lib/yggdrasil/versions/.prova && rm /var/lib/yggdrasil/versions/.prova'
+# La sequenza di ADR-0004: staging in versions/, rename, current ripuntato
+# con un secondo rename.
+check "l'utente yggdrasil esegue la sequenza del self-update (staging, rename, current ripuntato con rename)" \
+    as_service_user sh -euc '
+cd /var/lib/yggdrasil
+mkdir versions/.staging-prova
+cp "versions/$1/yggdrasil" versions/.staging-prova/yggdrasil
+mv -T versions/.staging-prova versions/prova-self-update
+ln -sfnT versions/prova-self-update current.new
+mv -fT current.new current
+' sh "$YGGDRASIL_VERSION"
+check "dopo la sequenza current -> versions/prova-self-update, con il binario eseguibile" \
+    test "$(readlink /var/lib/yggdrasil/current) $(realpath -e /var/lib/yggdrasil/current/yggdrasil)" \
+    = "versions/prova-self-update /var/lib/yggdrasil/versions/prova-self-update/yggdrasil"
+check "l'utente yggdrasil torna alla versione precedente (rollback: current ripuntato, versione di prova rimossa)" \
+    as_service_user sh -euc '
+cd /var/lib/yggdrasil
+ln -sfnT "versions/$1" current.new
+mv -fT current.new current
+rm -r versions/prova-self-update
+' sh "$YGGDRASIL_VERSION"
+check "stato ripristinato: current -> versions/$YGGDRASIL_VERSION, in versions/ solo $YGGDRASIL_VERSION" \
+    test "$(readlink /var/lib/yggdrasil/current) $(find /var/lib/yggdrasil/versions -mindepth 1 -maxdepth 1 -printf '%f ')" \
+    = "versions/$YGGDRASIL_VERSION $YGGDRASIL_VERSION "
+check "l'utente yggdrasil non crea file in /etc/yggdrasil" \
+    not as_service_user touch /etc/yggdrasil/intruso
+check "l'utente yggdrasil non modifica config.toml" \
+    not as_service_user sh -c 'echo "# prova" >> /etc/yggdrasil/config.toml'
+check "l'utente yggdrasil non modifica yggdrasil.env" \
+    not as_service_user sh -c 'echo "# prova" >> /etc/yggdrasil/yggdrasil.env'
+check "l'utente yggdrasil non rinomina /etc/yggdrasil/asterisk (il genitore è di root)" \
+    not as_service_user mv /etc/yggdrasil/asterisk /etc/yggdrasil/asterisk.via
+check "l'utente yggdrasil non rinomina /var/lib/yggdrasil (il genitore è di root)" \
+    not as_service_user mv /var/lib/yggdrasil /var/lib/yggdrasil.via
+check "l'utente yggdrasil non rinomina /var/log/yggdrasil (il genitore è di root)" \
+    not as_service_user mv /var/log/yggdrasil /var/log/yggdrasil.via
+check "l'utente yggdrasil non sostituisce la unit" \
+    not as_service_user sh -c 'echo "# prova" >> /etc/systemd/system/yggdrasil.service'
+check "nulla è cambiato: nessun 'intruso', nessun '*.via', config.toml e yggdrasil.env senza la riga di prova" \
+    test "$(find /etc/yggdrasil /var/lib /var/log -maxdepth 2 \( -name 'intruso*' -o -name '*.via' \) | wc -l) $(grep -c '^# prova$' "$config_file" "$env_file" /etc/systemd/system/yggdrasil.service | tr '\n' ' ')" \
+    = "0 $config_file:0 $env_file:0 /etc/systemd/system/yggdrasil.service:0 "
 
 echo "== 8. primo avvio (setup mode)"
 check "systemctl start yggdrasil" systemctl start yggdrasil
@@ -487,21 +558,34 @@ check "nel namespace del servizio la scrittura in /usr fallisce" \
     not in_service_namespace touch /usr/.prova-namespace
 check "nel namespace del servizio la scrittura in /etc/yggdrasil/config.toml fallisce" \
     not in_service_namespace sh -c 'echo "# prova" >> /etc/yggdrasil/config.toml'
-check "nel namespace del servizio la scrittura in /var/lib/yggdrasil/current fallisce" \
-    not in_service_namespace touch /var/lib/yggdrasil/current/.prova-namespace
-check "nel namespace del servizio la sostituzione di /var/lib/yggdrasil/current fallisce" \
-    not in_service_namespace ln -sfn /tmp /var/lib/yggdrasil/current
-check "nel namespace del servizio la scrittura in /var/lib/yggdrasil fallisce" \
-    not in_service_namespace touch /var/lib/yggdrasil/.prova-namespace
-check "nessun file di prova rimasto, current intatto" \
-    test "$(readlink /var/lib/yggdrasil/current) $(find /usr /var/lib/yggdrasil -maxdepth 3 -name '.prova-namespace' | wc -l)" \
-    = "versions/$YGGDRASIL_VERSION 0"
+check "nel namespace del servizio la scrittura in /etc/yggdrasil fallisce" \
+    not in_service_namespace touch /etc/yggdrasil/.prova-namespace
+check "nel namespace del servizio la scrittura in /etc/yggdrasil/yggdrasil.env fallisce" \
+    not in_service_namespace sh -c 'echo "# prova" >> /etc/yggdrasil/yggdrasil.env'
+check "nel namespace del servizio la scrittura in /var/lib (genitore di /var/lib/yggdrasil) fallisce" \
+    not in_service_namespace touch /var/lib/.prova-namespace
+# Scelta dell'utente per il self-update di ADR-0004: /var/lib/yggdrasil è
+# scrivibile dal servizio.
+check "nel namespace del servizio, come utente yggdrasil, si crea un file in versions/" \
+    as_service_in_namespace touch /var/lib/yggdrasil/versions/.prova-namespace
+check "il file creato dal servizio in versions/ è visibile da fuori, di yggdrasil" \
+    owner_mode_is /var/lib/yggdrasil/versions/.prova-namespace "yggdrasil:yggdrasil 644"
+check "nel namespace del servizio, come utente yggdrasil, si rimuove il file da versions/" \
+    as_service_in_namespace rm /var/lib/yggdrasil/versions/.prova-namespace
+check "nel namespace del servizio, come utente yggdrasil, current si ripunta con un rename" \
+    as_service_in_namespace sh -euc 'cd /var/lib/yggdrasil && ln -sfnT "versions/$1" current.new && mv -fT current.new current' \
+    sh "$YGGDRASIL_VERSION"
+check "nel namespace del servizio, come utente yggdrasil, la scrittura in /usr e in config.toml fallisce" \
+    not as_service_in_namespace sh -c 'touch /usr/.prova-namespace || echo "# prova" >> /etc/yggdrasil/config.toml'
+check "nessun file di prova rimasto, current intatto, config.toml e yggdrasil.env senza la riga di prova" \
+    test "$(readlink /var/lib/yggdrasil/current) $(find /usr /etc/yggdrasil /var/lib -maxdepth 3 -name '.prova-namespace' | wc -l) $(grep -c '^# prova$' "$config_file" "$env_file" | tr '\n' ' ')" \
+    = "versions/$YGGDRASIL_VERSION 0 $config_file:0 $env_file:0 "
 check "ProtectSystem=strict e NoNewPrivileges=yes secondo systemctl show" \
     test "$(systemctl show yggdrasil -p ProtectSystem -p NoNewPrivileges | sort | tr '\n' ' ')" \
     = "NoNewPrivileges=yes ProtectSystem=strict "
 check "ReadWritePaths secondo systemctl show" \
     test "$(systemctl show yggdrasil -p ReadWritePaths --value)" \
-    = "/var/lib/yggdrasil/asterisk /etc/yggdrasil/asterisk /var/log/yggdrasil"
+    = "/var/lib/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil"
 check "NoNewPrivs: 1 nel processo del servizio" grep -q '^NoNewPrivs:[[:space:]]*1$' "/proc/$main_pid/status"
 
 echo "== 10. wizard di setup"
@@ -577,10 +661,10 @@ check "porta UDP 5060 in ascolto, del processo asterisk" \
     grep -Eq ':5060[[:space:]].*users:\(\("asterisk",' /root/ss.txt
 
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
-# Stato lasciato dalle versioni precedenti di install.sh: la seconda
-# esecuzione deve correggerlo.
-chown yggdrasil:yggdrasil /var/lib/yggdrasil
-chmod 0750 /var/lib/yggdrasil
+# Proprietario e modo di /var/lib/yggdrasil lasciati da una versione
+# precedente di install.sh: la seconda esecuzione deve correggerli.
+chown root:root /var/lib/yggdrasil
+chmod 0755 /var/lib/yggdrasil
 sums_before=$(sha256sum "$env_file" "$config_file")
 second_status=0
 run_install "$PUBLIC_KEY_B64" /root/install-2.log || second_status=$?
@@ -589,7 +673,12 @@ if [ "$second_status" -ne 0 ]; then
 fi
 check "seconda esecuzione di install.sh: codice 0 (codice $second_status)" test "$second_status" -eq 0
 check "yggdrasil.env e config.toml invariati" test "$(sha256sum "$env_file" "$config_file")" = "$sums_before"
-check "/var/lib/yggdrasil riportato a root:root 755" owner_mode_is /var/lib/yggdrasil "root:root 755"
+check "/var/lib/yggdrasil riportato a yggdrasil:yggdrasil 750" \
+    owner_mode_is /var/lib/yggdrasil "yggdrasil:yggdrasil 750"
+check "dopo la seconda esecuzione tutto sotto /var/lib/yggdrasil è ancora yggdrasil:yggdrasil" all_owned_by_service
+check "dopo la seconda esecuzione il binario è 755 e current -> versions/$YGGDRASIL_VERSION" \
+    test "$(stat -c %a "/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION/yggdrasil") $(readlink /var/lib/yggdrasil/current)" \
+    = "755 versions/$YGGDRASIL_VERSION"
 check "messaggio della seconda esecuzione: binario aggiornato" \
     grep -q 'il binario è stato aggiornato alla versione' /root/install-2.log
 check "messaggio della seconda esecuzione: serve 'systemctl restart yggdrasil'" \
@@ -609,43 +698,84 @@ check "systemctl stop yggdrasil" systemctl stop yggdrasil
 check "nessun processo asterisk entro 35 s" wait_for 35 no_asterisk_process
 check "il servizio si è fermato senza errore" not systemctl -q is-failed yggdrasil
 
-echo "== 19. symlink al posto delle directory di installazione: install.sh rifiuta"
+echo "== 19. prova di sicurezza: l'utente di servizio piazza symlink, root esegue install.sh, il bersaglio di root resta intatto"
 # Ultima fase che tocca l'installazione: lo stato viene ripristinato dopo
-# ogni caso e ricontrollato alla fine.
-target=/root/bersaglio
-mkdir "$target"
-mv /var/lib/yggdrasil/versions /var/lib/yggdrasil/versions.vero
-ln -s "$target" /var/lib/yggdrasil/versions
-symlink_status=0
-run_install "$PUBLIC_KEY_B64" /root/install-symlink-versions.log || symlink_status=$?
-check "versions come symlink: install.sh esce con codice 1 (codice $symlink_status)" test "$symlink_status" -eq 1
-check "versions come symlink: il messaggio nomina il percorso e il motivo" \
-    grep -q '^errore: /var/lib/yggdrasil/versions è un symlink dove è attesa una directory' \
-    /root/install-symlink-versions.log
-check "versions come symlink: il bersaglio del symlink è rimasto vuoto" \
-    test -z "$(find "$target" -mindepth 1 -print -quit)"
-rm /var/lib/yggdrasil/versions
-mv /var/lib/yggdrasil/versions.vero /var/lib/yggdrasil/versions
+# ogni caso e ricontrollato alla fine. Il bersaglio è una directory di root
+# raggiungibile dall'utente yggdrasil (/opt è attraversabile) ma non sua: a
+# proteggerla non è un percorso irraggiungibile, sono i privilegi con cui
+# install.sh opera sotto /var/lib/yggdrasil.
+mkdir -m 0700 "$target"
+echo "contenuto di root" >"$target/sentinella"
+chmod 0600 "$target/sentinella"
+# mtime nel passato: una modifica della directory si vede anche entro lo
+# stesso secondo.
+touch -d '2020-01-01 00:00:00' "$target/sentinella" "$target"
+target_before=$(target_snapshot)
+check "controllo: il bersaglio è root:root 700 con la sola sentinella" \
+    test "$(stat -c '%U:%G %a' "$target") $(find "$target" -mindepth 1 -printf '%f ')" = "root:root 700 sentinella "
+check "controllo: l'utente yggdrasil non scrive nel bersaglio" not as_service_user touch "$target/intruso"
 
-ln -sfn "$target" /var/lib/yggdrasil/current
-symlink_status=0
-run_install "$PUBLIC_KEY_B64" /root/install-symlink-current.log || symlink_status=$?
-check "current fuori da versions/: install.sh esce con codice 1 (codice $symlink_status)" test "$symlink_status" -eq 1
-check "current fuori da versions/: il messaggio nomina il percorso e il motivo" \
-    grep -q '^errore: /var/lib/yggdrasil/current è un symlink che non punta dentro versions/' \
-    /root/install-symlink-current.log
-check "current fuori da versions/: il bersaglio è rimasto vuoto e current non è stato toccato" \
-    test "$(readlink /var/lib/yggdrasil/current) $(find "$target" -mindepth 1 | wc -l)" = "$target 0"
-ln -sfn "versions/$YGGDRASIL_VERSION" /var/lib/yggdrasil/current
+# security_case <nome> <file di log> <codice atteso>: esegue install.sh da
+# root e verifica PRIMA DI TUTTO che il bersaglio sia intatto, qualunque sia
+# l'esito; poi che l'esito sia quello atteso.
+security_case() {
+    local status=0
+    run_install "$PUBLIC_KEY_B64" "$2" || status=$?
+    check "$1: il bersaglio di root è intatto (proprietario, modo, mtime, elenco dei file, sentinella)" \
+        test "$(target_snapshot)" = "$target_before"
+    check "$1: install.sh esce con codice $3 (codice $status)" test "$status" -eq "$3"
+}
 
+check "caso 1: l'utente yggdrasil sostituisce versions con un symlink al bersaglio" \
+    as_service_user sh -euc 'cd /var/lib/yggdrasil && mv -T versions versions.vero && ln -s "$1" versions' sh "$target"
+security_case "versions come symlink" /root/install-sicurezza-versions.log 1
+check "versions come symlink: il messaggio nomina il percorso" \
+    grep -q '/var/lib/yggdrasil/versions è un symlink dove è attesa una directory' /root/install-sicurezza-versions.log
+check "versions come symlink: ripristino come utente yggdrasil" \
+    as_service_user sh -euc 'cd /var/lib/yggdrasil && rm versions && mv -T versions.vero versions'
+
+check "caso 2: l'utente yggdrasil sostituisce versions/$YGGDRASIL_VERSION con un symlink al bersaglio" \
+    as_service_user sh -euc 'cd /var/lib/yggdrasil/versions && mv -T "$2" "$2.vero" && ln -s "$1" "$2"' \
+    sh "$target" "$YGGDRASIL_VERSION"
+security_case "versions/$YGGDRASIL_VERSION come symlink" /root/install-sicurezza-versione.log 1
+check "versions/$YGGDRASIL_VERSION come symlink: il messaggio nomina il percorso" \
+    grep -q "/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION è un symlink dove è attesa una directory" \
+    /root/install-sicurezza-versione.log
+check "versions/$YGGDRASIL_VERSION come symlink: ripristino come utente yggdrasil" \
+    as_service_user sh -euc 'cd /var/lib/yggdrasil/versions && rm "$1" && mv -T "$1.vero" "$1"' sh "$YGGDRASIL_VERSION"
+
+check "caso 3: l'utente yggdrasil sostituisce asterisk con un symlink al bersaglio" \
+    as_service_user sh -euc 'cd /var/lib/yggdrasil && mv -T asterisk asterisk.vero && ln -s "$1" asterisk' sh "$target"
+security_case "asterisk come symlink" /root/install-sicurezza-asterisk.log 1
+check "asterisk come symlink: il messaggio nomina il percorso" \
+    grep -q '/var/lib/yggdrasil/asterisk è un symlink dove è attesa una directory' /root/install-sicurezza-asterisk.log
+check "asterisk come symlink: ripristino come utente yggdrasil" \
+    as_service_user sh -euc 'cd /var/lib/yggdrasil && rm asterisk && mv -T asterisk.vero asterisk'
+
+# current e current.new verso il bersaglio: il symlink viene sostituito, mai
+# seguito, quindi install.sh riesce e ripunta current.
+check "caso 4: l'utente yggdrasil punta current e current.new al bersaglio" \
+    as_service_user sh -euc 'cd /var/lib/yggdrasil && ln -sfnT "$1" current && ln -sfnT "$1" current.new' sh "$target"
+security_case "current e current.new verso il bersaglio" /root/install-sicurezza-current.log 0
+check "current e current.new verso il bersaglio: current ripuntato a versions/$YGGDRASIL_VERSION, current.new sparito" \
+    test "$(readlink /var/lib/yggdrasil/current) $(find /var/lib/yggdrasil -maxdepth 1 -name current.new | wc -l)" \
+    = "versions/$YGGDRASIL_VERSION 0"
+check "dopo i quattro casi tutto sotto /var/lib/yggdrasil è yggdrasil:yggdrasil e nulla è rimasto (*.vero)" \
+    test "$(all_owned_by_service && find /var/lib/yggdrasil -maxdepth 2 -name '*.vero' | wc -l)" = "0"
+
+# Dove root scrive ancora (/etc/yggdrasil è di root, il servizio non può
+# piazzarvi nulla: lo fa il test da root) il symlink è rifiutato.
 mv /etc/yggdrasil/asterisk /etc/yggdrasil/asterisk.vero
 ln -s "$target" /etc/yggdrasil/asterisk
 symlink_status=0
 run_install "$PUBLIC_KEY_B64" /root/install-symlink-etc.log || symlink_status=$?
 check "/etc/yggdrasil/asterisk come symlink: install.sh esce con codice 1 (codice $symlink_status)" \
     test "$symlink_status" -eq 1
-check "/etc/yggdrasil/asterisk come symlink: bersaglio vuoto, proprietario invariato" \
-    test "$(stat -c '%U:%G' "$target") $(find "$target" -mindepth 1 | wc -l)" = "root:root 0"
+check "/etc/yggdrasil/asterisk come symlink: il messaggio nomina il percorso e il motivo" \
+    grep -q '^errore: /etc/yggdrasil/asterisk è un symlink dove è attesa una directory' \
+    /root/install-symlink-etc.log
+check "/etc/yggdrasil/asterisk come symlink: il bersaglio di root è intatto" \
+    test "$(target_snapshot)" = "$target_before"
 rm /etc/yggdrasil/asterisk
 mv /etc/yggdrasil/asterisk.vero /etc/yggdrasil/asterisk
 
@@ -654,6 +784,7 @@ check "/healthz risponde 200 entro 60 s dopo il ripristino" wait_for 60 health_i
 check "ARI risponde 200 entro 60 s dopo il ripristino" wait_for 60 ari_info_is_200
 check "systemctl stop yggdrasil" systemctl stop yggdrasil
 check "nessun processo asterisk entro 35 s" wait_for 35 no_asterisk_process
+check "a fine test tutto sotto /var/lib/yggdrasil è yggdrasil:yggdrasil" all_owned_by_service
 
 echo "== 20. permessi e segreti"
 env_mode=$(stat -c %a "$env_file")
@@ -662,7 +793,8 @@ journalctl --no-pager >/root/journal.txt 2>&1
 sleep 1
 check "nessun segreto (chiave di sessione, password ARI) nei log del test, di install.sh, del servizio e nel journal" \
     secrets_absent "$test_log" /root/install-negativa.log /root/install-manomesso.log /root/install-1.log \
-    /root/install-2.log /root/install-symlink-versions.log /root/install-symlink-current.log \
+    /root/install-2.log /root/install-sicurezza-versions.log /root/install-sicurezza-versione.log \
+    /root/install-sicurezza-asterisk.log /root/install-sicurezza-current.log \
     /root/install-symlink-etc.log /root/journal.txt /var/log/yggdrasil/yggdrasil.log /root/setup-config.body
 
 echo "test di installazione superato"

@@ -232,17 +232,18 @@ install_download_tools() {
 
 # Messaggio comune dei rifiuti di check_install_paths.
 refuse_path() {
-    die "$1: rifiuto di proseguire, root non scrive attraverso un percorso che l'utente di servizio può aver sostituito. Controllare il percorso e rimuoverlo a mano."
+    die "$1: rifiuto di proseguire, root non agisce su un percorso che non è una directory reale. Controllare il percorso e rimuoverlo a mano."
 }
 
-# Le directory di installazione non devono essere symlink (né altro che una
-# directory): root vi scrive con install/ln, e un symlink piazzato dall'utente
-# di servizio porterebbe quelle scritture altrove. `current` è l'unico symlink
-# ammesso e deve puntare a una voce diretta di versions/. Non modifica nulla.
+# Le directory su cui root agisce ancora con install/chown/chmod non devono
+# essere symlink (né altro che una directory). Non modifica nulla.
+# Ciò che sta DENTRO /var/lib/yggdrasil (versions, current, asterisk) qui non
+# è controllato: lì root non scrive, opera l'utente di servizio (vedi
+# install_files), e un controllo "non è un symlink" seguito da una scrittura
+# di root sarebbe comunque una race.
 check_install_paths() {
     local path
-    for path in /var/lib/yggdrasil /var/lib/yggdrasil/versions /var/lib/yggdrasil/asterisk \
-        /etc/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil "$@"; do
+    for path in /var/lib/yggdrasil /etc/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil; do
         if [ -L "$path" ]; then
             refuse_path "$path è un symlink dove è attesa una directory"
         fi
@@ -250,20 +251,43 @@ check_install_paths() {
             refuse_path "$path esiste ma non è una directory"
         fi
     done
+}
 
-    local current=/var/lib/yggdrasil/current target
-    if [ -L "$current" ]; then
-        target=$(readlink "$current")
-        if ! [[ "$target" =~ ^versions/[0-9A-Za-z+-][0-9A-Za-z.+-]*$ ]]; then
-            refuse_path "$current è un symlink che non punta dentro versions/"
-        fi
-    elif [ -e "$current" ]; then
-        refuse_path "$current esiste ma non è un symlink"
+# as_service_user <comando…>: esegue il comando come utente yggdrasil.
+# - runuser -u e non su: l'utente ha shell nologin;
+# - cd /: la directory corrente di root può non essere leggibile da yggdrasil;
+# - env -i: l'ambiente di root (MONGODB_URI compreso) non passa al comando;
+# - setsid: il comando non ha il terminale di root come terminale di
+#   controllo. Un processo dell'utente yggdrasil può essere manipolato da un
+#   altro processo dello stesso utente (ptrace), e senza setsid potrebbe
+#   iniettare tasti nel terminale di root (TIOCSTI).
+as_service_user() {
+    (cd / && exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin setsid -w runuser -u yggdrasil -- "$@")
+}
+
+# require_root_parent <directory>: la directory deve essere di root e non
+# scrivibile dall'utente yggdrasil. È la condizione che rende sicuri
+# install/chown/chmod di root su una sua voce: l'utente di servizio non può
+# sostituire quella voce (con un symlink o altro) né prima né dopo il
+# controllo. Il controllo è fatto da root sui permessi (proprietario, bit di
+# scrittura, gruppi dell'utente), senza chiedere nulla a un processo
+# dell'utente yggdrasil, la cui risposta non sarebbe affidabile. Le ACL non
+# sono considerate.
+require_root_parent() {
+    local dir="$1" uid gid mode perm
+    if [ ! -d "$dir" ]; then
+        die "$dir non è una directory"
     fi
-    # Residuo di un'esecuzione interrotta: ammesso solo come symlink (viene
-    # sostituito); una directory farebbe creare a ln il link al suo interno.
-    if [ -e "$current.new" ] && [ ! -L "$current.new" ]; then
-        refuse_path "$current.new esiste ma non è un symlink"
+    read -r uid gid mode < <(stat -c '%u %g %a' "$dir") || die "stat di $dir fallito"
+    perm=$((8#$mode))
+    if [ "$uid" != "0" ]; then
+        die "$dir non appartiene a root: rifiuto di proseguire"
+    fi
+    if [ $((perm & 8#002)) -ne 0 ]; then
+        die "$dir è scrivibile da tutti: rifiuto di proseguire, root non agisce su voci che l'utente di servizio può sostituire"
+    fi
+    if [ $((perm & 8#020)) -ne 0 ] && [[ " $(id -G yggdrasil) " == *" $gid "* ]]; then
+        die "$dir è scrivibile da un gruppo dell'utente yggdrasil: rifiuto di proseguire, root non agisce su voci che l'utente di servizio può sostituire"
     fi
 }
 
@@ -398,35 +422,111 @@ create_user() {
         --shell /usr/sbin/nologin yggdrasil || die "creazione dell'utente yggdrasil fallita"
 }
 
-install_files() {
-    step "directory e binario"
-    # /var/lib/yggdrasil è di root: il servizio scrive solo in asterisk/, quindi
-    # non può sostituire versions, current o asterisk. Su un'installazione
-    # precedente (yggdrasil:yggdrasil 0750) proprietario e modo vengono corretti
-    # qui; da questo momento l'utente di servizio non può più cambiare le voci
-    # della directory, e il controllo che segue vale fino alla fine.
-    if [ -L /var/lib/yggdrasil ]; then
-        refuse_path "/var/lib/yggdrasil è un symlink dove è attesa una directory"
-    fi
-    install -d -o root -g root -m 0755 /var/lib/yggdrasil
-    check_install_paths "/var/lib/yggdrasil/versions/$version"
-    # Una directory delle versioni non di root (residuo di un layout
-    # precedente) può essere stata manipolata dall'utente di servizio: root non
-    # ci scrive dentro.
-    local owned
-    for owned in /var/lib/yggdrasil/versions "/var/lib/yggdrasil/versions/$version"; do
-        if [ -e "$owned" ] && [ "$(stat -c %u "$owned")" != "0" ]; then
-            refuse_path "$owned non appartiene a root"
+# Eseguito da sh COME UTENTE yggdrasil (mai da root), con la versione in $1 e
+# il binario sullo stdin. Tutto ciò che sta sotto /var/lib/yggdrasil viene
+# creato qui. Prima le directory, così un percorso sbagliato ferma tutto prima
+# di qualunque modifica; il binario e current sono sostituiti con rename (il
+# binario in esecuzione non viene mai aperto in scrittura). -T: la
+# destinazione non è mai trattata come directory in cui entrare.
+# shellcheck disable=SC2016 # È il testo di uno script: lo espande sh, non bash.
+SERVICE_INSTALL_SCRIPT='
+set -eu
+umask 022
+cd /var/lib/yggdrasil
+install -d -m 0755 versions "versions/$1"
+install -d -m 0750 asterisk
+rm -f "versions/$1/.yggdrasil.new"
+cat >"versions/$1/.yggdrasil.new"
+chmod 0755 "versions/$1/.yggdrasil.new"
+mv -fT "versions/$1/.yggdrasil.new" "versions/$1/yggdrasil"
+ln -sfnT "versions/$1" current.new
+mv -fT current.new current
+'
+
+# Solo diagnosi, dopo un fallimento dello script qui sopra: dice quale voce
+# sotto /var/lib/yggdrasil non è come attesa. Legge soltanto (lstat/stat): non
+# è una protezione, root lì non scrive comunque.
+diagnose_service_paths() {
+    local data=/var/lib/yggdrasil path
+    for path in "$data/versions" "$data/versions/$version" "$data/asterisk"; do
+        if [ -L "$path" ]; then
+            echo "  $path è un symlink dove è attesa una directory" >&2
+        elif [ -e "$path" ] && [ ! -d "$path" ]; then
+            echo "  $path esiste ma non è una directory" >&2
+        elif [ -e "$path" ] && [ "$(stat -c %U "$path" 2>/dev/null || true)" != "yggdrasil" ]; then
+            echo "  $path non appartiene all'utente yggdrasil" >&2
         fi
     done
-    install -d -o root -g root -m 0755 /var/lib/yggdrasil/versions
-    install -d -o root -g root -m 0755 "/var/lib/yggdrasil/versions/$version"
-    install -o root -g root -m 0755 "$tmp/extract/yggdrasil" "/var/lib/yggdrasil/versions/$version/yggdrasil"
-    ln -sfn "versions/$version" /var/lib/yggdrasil/current.new
-    mv -T /var/lib/yggdrasil/current.new /var/lib/yggdrasil/current
-    install -d -o yggdrasil -g yggdrasil -m 0750 /var/lib/yggdrasil/asterisk
+    if [ -e "$data/current" ] && [ ! -L "$data/current" ]; then
+        echo "  $data/current esiste ma non è un symlink" >&2
+    fi
+    if [ -e "$data/current.new" ] && [ ! -L "$data/current.new" ]; then
+        echo "  $data/current.new esiste ma non è un symlink" >&2
+    fi
+}
+
+# Root controlla (in sola lettura) il percorso che systemd eseguirà: deve
+# essere un file regolare eseguibile che risolve dentro versions/.
+verify_current() {
+    local exe=/var/lib/yggdrasil/current/yggdrasil resolved
+    resolved=$(realpath -e -- "$exe" 2>/dev/null) ||
+        die "$exe non esiste dopo l'installazione"
+    case "$resolved" in
+    /var/lib/yggdrasil/versions/*) ;;
+    *) die "$exe risolve fuori da /var/lib/yggdrasil/versions/ (${resolved@Q}): non è il binario installato" ;;
+    esac
+    if [ ! -f "$resolved" ] || [ ! -x "$resolved" ]; then
+        die "$exe (${resolved@Q}) non è un file regolare eseguibile"
+    fi
+}
+
+install_files() {
+    step "directory e binario"
+    local data=/var/lib/yggdrasil
+    # I genitori delle directory su cui root agisce: di root, non scrivibili
+    # dall'utente di servizio. Da qui in poi le voci /var/lib/yggdrasil,
+    # /etc/yggdrasil e /var/log/yggdrasil non possono essere sostituite da lui.
+    require_root_parent /var/lib
+    require_root_parent /etc
+    require_root_parent /var/log
+    check_install_paths
+
+    # /var/lib/yggdrasil è dell'utente di servizio, che la deve poter
+    # scrivere per il self-update (ADR-0004: staging in versions/ e rename di
+    # current, che sta proprio in questa directory). Scelta dell'utente.
+    # Una directory scrivibile dall'utente di servizio è ostile per root:
+    # root qui crea la directory se manca, oppure ne corregge proprietario e
+    # modo (solo l'inode della directory: la voce sta in /var/lib, che è di
+    # root, quindi non è sostituibile; mai chown -R). Sotto /var/lib/yggdrasil
+    # root non crea, non scrive, non fa chown/chmod e non rinomina NULLA.
+    if [ -d "$data" ]; then
+        chown -h yggdrasil:yggdrasil "$data"
+        chmod 0750 "$data"
+    else
+        install -d -o yggdrasil -g yggdrasil -m 0750 "$data"
+    fi
+
+    # Tutto il resto lo fa l'utente yggdrasil: se ha piazzato un symlink,
+    # l'operazione fallisce o agisce con i suoi soli privilegi, mai con quelli
+    # di root. Il binario estratto è in una directory temporanea di root
+    # (0700): passa sullo stdin, già aperto da root, senza esporre la
+    # directory. (Non /dev/stdin come percorso: riaprirlo richiederebbe a
+    # yggdrasil il permesso di lettura sul file di root.)
+    if ! as_service_user sh -c "$SERVICE_INSTALL_SCRIPT" sh "$version" <"$tmp/extract/yggdrasil"; then
+        diagnose_service_paths
+        die "installazione del binario come utente yggdrasil fallita sotto $data: root lì non scrive. Controllare le voci indicate e correggerle a mano."
+    fi
+    verify_current
+
+    # /etc/yggdrasil è di root e l'utente di servizio (gruppo, r-x) non può
+    # scriverci: dopo questo comando la voce /etc/yggdrasil/asterisk non è più
+    # sostituibile, e il controllo che segue vale fino alla fine.
     install -d -o root -g yggdrasil -m 0750 /etc/yggdrasil
-    # Devono esistere prima del primo avvio: la unit li elenca in ReadWritePaths.
+    check_install_paths
+    # Devono esistere prima del primo avvio: la unit li elenca in
+    # ReadWritePaths. Sono dell'utente di servizio, ma root tocca solo l'inode
+    # della directory (mkdir, chown, chmod), mai il contenuto, e i genitori
+    # (/etc/yggdrasil, /var/log) sono di root.
     install -d -o yggdrasil -g yggdrasil -m 0700 /etc/yggdrasil/asterisk
     install -d -o yggdrasil -g yggdrasil -m 0750 /var/log/yggdrasil
 }
