@@ -67,11 +67,16 @@ fn write_new_file(path: &Path, bytes: &[u8], mode: u32) -> Result<(), ToolError>
         .map_err(|source| io_error(path, source))
 }
 
+fn encode_public_key(public: &[u8; 32]) -> String {
+    use base64::Engine;
+
+    base64::engine::general_purpose::STANDARD.encode(public)
+}
+
 /// Genera una coppia di chiavi ed25519. Scrive la privata (32 byte, `0600`)
 /// e la pubblica (32 byte, `0644`) e ritorna la pubblica in base64 standard,
 /// il formato di `platform_config.public_keys`.
 pub fn generate_key_pair(private_path: &Path, public_path: &Path) -> Result<String, ToolError> {
-    use base64::Engine;
     use rand::RngCore;
 
     if public_path.exists() {
@@ -96,7 +101,15 @@ pub fn generate_key_pair(private_path: &Path, public_path: &Path) -> Result<Stri
         return Err(error);
     }
 
-    Ok(base64::engine::general_purpose::STANDARD.encode(public))
+    Ok(encode_public_key(&public))
+}
+
+/// Deriva dalla chiave privata in `private_path` la chiave pubblica in base64
+/// standard, il formato di `platform_config.public_keys` e dei default di
+/// `install.sh`. Non scrive nulla.
+pub fn public_key_base64(private_path: &Path) -> Result<String, ToolError> {
+    let signing_key = SigningKey::from_bytes(&read_key_bytes(private_path)?);
+    Ok(encode_public_key(&signing_key.verifying_key().to_bytes()))
 }
 
 /// Firma `tarball` sul posto. Scrive la versione firmata in un file

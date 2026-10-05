@@ -1,5 +1,5 @@
 use std::os::unix::fs::PermissionsExt;
-use yggdrasil_tools::{generate_key_pair, sign_tarball, verify_tarball};
+use yggdrasil_tools::{generate_key_pair, public_key_base64, sign_tarball, verify_tarball};
 
 /// Un `.tar.gz` minimo con un solo file.
 fn write_sample_tarball(path: &std::path::Path) {
@@ -190,4 +190,48 @@ fn signing_with_wrong_length_private_key_fails_and_keeps_original() {
 
     assert_eq!(std::fs::read(&tarball).unwrap(), original);
     assert!(!dir.path().join("artefatto.tar.gz.signing.tmp").exists());
+}
+
+#[test]
+fn derived_public_key_matches_the_generated_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("chiave.priv");
+    let public = dir.path().join("chiave.pub");
+    let printed = generate_key_pair(&private, &public).unwrap();
+
+    assert_eq!(public_key_base64(&private).unwrap(), printed);
+}
+
+#[test]
+fn deriving_the_public_key_does_not_touch_the_private_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("chiave.priv");
+    let public = dir.path().join("chiave.pub");
+    generate_key_pair(&private, &public).unwrap();
+    let before = std::fs::read(&private).unwrap();
+
+    public_key_base64(&private).unwrap();
+
+    assert_eq!(std::fs::read(&private).unwrap(), before);
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        2,
+        "nessun file nuovo deve comparire accanto alle chiavi"
+    );
+}
+
+#[test]
+fn deriving_from_a_wrong_length_private_key_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("corta.priv");
+    std::fs::write(&private, [0u8; 31]).unwrap();
+
+    assert!(public_key_base64(&private).is_err());
+}
+
+#[test]
+fn deriving_from_a_missing_private_key_fails() {
+    let dir = tempfile::tempdir().unwrap();
+
+    assert!(public_key_base64(&dir.path().join("assente.priv")).is_err());
 }
