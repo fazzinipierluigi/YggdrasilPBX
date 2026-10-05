@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Eseguito DENTRO il container di test (Debian 12 con systemd), come root, da
 # packaging/install-test.sh. Variabili attese: VERIFY_TOOL_SHA256,
-# PUBLIC_KEY_B64, ASTERISK_VERSION, YGGDRASIL_VERSION. Gli artefatti sono in
-# /artifacts (sola lettura).
+# PUBLIC_KEY_B64, ASTERISK_VERSION, YGGDRASIL_VERSION; INSTALL_TEST_MODE è
+# facoltativa (explicit, il default, oppure rendered). Gli artefatti sono in
+# /artifacts (sola lettura); in modalità rendered c'è anche
+# /artifacts/install-rendered.sh, l'install.sh generato con i default.
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa journal e log, segreti oscurati
 # Gli script passati a `sh -c` tra apici singoli usano $1 e $2 della shell che
@@ -73,6 +75,14 @@ fi
 : "${PUBLIC_KEY_B64:?variabile mancante}"
 : "${ASTERISK_VERSION:?variabile mancante}"
 : "${YGGDRASIL_VERSION:?variabile mancante}"
+install_test_mode="${INSTALL_TEST_MODE:-explicit}"
+case "$install_test_mode" in
+explicit | rendered) ;;
+*)
+    echo "INSTALL_TEST_MODE non valida: $install_test_mode" >&2
+    exit 1
+    ;;
+esac
 
 # Tutto l'output finisce anche in un file: l'ultima verifica vi cerca i segreti.
 test_log=/root/test.log
@@ -321,6 +331,19 @@ run_install() {
         --asterisk-public-key "$PUBLIC_KEY_B64" >"$2" 2>&1
 }
 
+# Modalità rendered: lo script generato, eseguito SENZA alcun parametro. Tutto
+# ciò che gli serve sta nei suoi default.
+rendered_install=/artifacts/install-rendered.sh
+run_rendered_install() {
+    bash "$rendered_install" >"$1" 2>&1
+}
+
+# rendered_default_is <NOME> <valore>: la riga NOME="valore" compare, identica,
+# una sola volta nello script generato.
+rendered_default_is() {
+    [ "$(grep -cxF -- "$1=\"$2\"" "$rendered_install")" = "1" ]
+}
+
 echo "== 1. server HTTP locale per gli artefatti (senza curl: l'immagine non lo contiene)"
 check "curl non è nell'immagine di test" not has_command curl
 check "ca-certificates non è nell'immagine di test" not package_installed ca-certificates
@@ -437,7 +460,12 @@ asterisk_url="$base_url/$asterisk_name"
 
 echo "== 5. installazione, tutti gli URL in HTTPS (con umask 077, il caso più restrittivo per root)"
 install_status=0
-(umask 077 && run_install "$PUBLIC_KEY_B64" /root/install-1.log) || install_status=$?
+if [ "$install_test_mode" = "rendered" ]; then
+    echo "   modalità rendered: $rendered_install senza parametri"
+    (umask 077 && run_rendered_install /root/install-1.log) || install_status=$?
+else
+    (umask 077 && run_install "$PUBLIC_KEY_B64" /root/install-1.log) || install_status=$?
+fi
 if [ "$install_status" -ne 0 ]; then
     tail -n 40 /root/install-1.log
 fi
@@ -454,6 +482,35 @@ check "messaggio finale: avviso su bind_addr" grep -q 'non cambiare bind_addr' /
 # si cercano solo le directory di mktemp.
 check "nessuna directory temporanea di install.sh rimasta in /tmp" \
     test -z "$(find /tmp -mindepth 1 -maxdepth 1 -name 'tmp.*' -print)"
+
+if [ "$install_test_mode" = "rendered" ]; then
+    echo "== 5b. modalità rendered: default dello script generato e config.toml"
+    check "lo script generato contiene i sette DEFAULT_* non vuoti, nessuno vuoto" \
+        test "$(grep -Ec '^DEFAULT_[A-Z0-9_]+="[^"]+"$' "$rendered_install") $(grep -Ec '^DEFAULT_[A-Z0-9_]+=""$' "$rendered_install")" \
+        = "7 0"
+    check "lo script generato differisce dal sorgente install.sh solo nelle righe DEFAULT_*" \
+        cmp -s <(grep -v '^DEFAULT_' /artifacts/install.sh) <(grep -v '^DEFAULT_' "$rendered_install")
+    # La versione installata viene dal file VERSION del tarball: è quella che
+    # install.sh ha usato per versions/ e current.
+    installed_version=$(basename "$(readlink /var/lib/yggdrasil/current)")
+    check "DEFAULT_TARBALL: URL HTTPS del tarball con la versione del suo file VERSION ($installed_version)" \
+        rendered_default_is DEFAULT_TARBALL "$https_base/yggdrasil-$installed_version-linux-x86_64.tar.gz"
+    check "DEFAULT_VERIFY_TOOL e DEFAULT_VERIFY_TOOL_SHA256: strumento di verifica in HTTPS e il suo SHA-256" \
+        test "$(rendered_default_is DEFAULT_VERIFY_TOOL "$https_base/yggdrasil-sign-linux-x86_64" &&
+            rendered_default_is DEFAULT_VERIFY_TOOL_SHA256 "$VERIFY_TOOL_SHA256" && echo ok)" = "ok"
+    check "DEFAULT_PUBLIC_KEY e DEFAULT_ASTERISK_PUBLIC_KEY: la chiave pubblica di firma" \
+        test "$(rendered_default_is DEFAULT_PUBLIC_KEY "$PUBLIC_KEY_B64" &&
+            rendered_default_is DEFAULT_ASTERISK_PUBLIC_KEY "$PUBLIC_KEY_B64" && echo ok)" = "ok"
+    check "DEFAULT_ASTERISK_VERSION e DEFAULT_ASTERISK_URL: Asterisk $ASTERISK_VERSION in HTTPS" \
+        test "$(rendered_default_is DEFAULT_ASTERISK_VERSION "$ASTERISK_VERSION" &&
+            rendered_default_is DEFAULT_ASTERISK_URL "$asterisk_url" && echo ok)" = "ok"
+    check "config.toml: version = \"$ASTERISK_VERSION\" (dal default dello script generato)" \
+        grep -qxF "version = \"$ASTERISK_VERSION\"" "$config_file"
+    check "config.toml: download_url = \"$asterisk_url\"" \
+        grep -qxF "download_url = \"$asterisk_url\"" "$config_file"
+    check "config.toml: public_keys con la chiave pubblica di firma" \
+        grep -qxF "public_keys = [\"$PUBLIC_KEY_B64\"]" "$config_file"
+fi
 
 echo "== 6. proprietari, modi, unit, MongoDB"
 check "/var/lib/yggdrasil yggdrasil:yggdrasil 750" owner_mode_is /var/lib/yggdrasil "yggdrasil:yggdrasil 750"

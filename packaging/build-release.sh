@@ -3,6 +3,8 @@
 # tarball firmato e lo strumento di verifica. Richiede Docker, rete e la
 # chiave privata di firma:
 #   YGGDRASIL_SIGNING_KEY=/percorso/chiave.priv packaging/build-release.sh
+# YGGDRASIL_RELEASE_VERSION (facoltativa): versione della release al posto di
+# quella di crates/yggdrasil-server/Cargo.toml.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -33,6 +35,16 @@ version=$(sed -n '/^\[package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p}' "$repo/crat
 if [ -z "$version" ]; then
     echo "versione di yggdrasil-server non trovata in Cargo.toml" >&2
     exit 1
+fi
+# Versione della release (il tag): sostituisce quella di Cargo.toml nel nome
+# del tarball e in VERSION. Stessa regola che install.sh applica a VERSION;
+# il controllo avviene prima di avviare qualunque container.
+if [ -n "${YGGDRASIL_RELEASE_VERSION:-}" ]; then
+    if ! [[ "$YGGDRASIL_RELEASE_VERSION" =~ ^[0-9A-Za-z.+-]+$ ]] || [[ "$YGGDRASIL_RELEASE_VERSION" == .* ]]; then
+        echo "YGGDRASIL_RELEASE_VERSION non valida (${YGGDRASIL_RELEASE_VERSION@Q}): ammessi lettere, cifre, '.', '+' e '-', non può iniziare con '.'" >&2
+        exit 1
+    fi
+    version="$YGGDRASIL_RELEASE_VERSION"
 fi
 
 dist="$here/dist"
