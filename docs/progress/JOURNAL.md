@@ -1502,8 +1502,9 @@ Modifiche:
 - `install.sh`: `versions/`, `versions/VERSIONE/`, binario, `current.new`, `current` e
   `asterisk/` creati da uno script eseguito come utente `yggdrasil` (`runuser -u`, perché
   la shell dell'utente è `nologin`), con `cd /`, ambiente vuoto (`env -i`: l'URI di MongoDB
-  non passa) e sessione separata (`setsid`: un processo dell'utente di servizio non ha il
-  terminale di root). Il binario verificato passa sullo stdin: `/dev/stdin` come percorso
+  non passa) e sessione separata (`setsid`: toglie al comando il terminale di CONTROLLO di
+  root, non i descrittori aperti; a quelli pensa la correzione descritta in fondo a questa
+  voce). Il binario verificato passa sullo stdin: `/dev/stdin` come percorso
   non funziona, perché riaprirlo richiede il permesso di lettura sul file di root. Binario
   e `current` sostituiti con rename. Prima di agire root controlla che `/var/lib`, `/etc` e
   `/var/log` siano suoi e non scrivibili dall'utente `yggdrasil` (controllo sui permessi,
@@ -1521,7 +1522,8 @@ Modifiche:
   di servizio (`versions`, `versions/VERSIONE`, `asterisk`, `current` con `current.new`):
   dopo `install.sh` da root il bersaglio è intatto.
 
-Test di installazione: da 142 a 179 verifiche, 92 s. Prima il test (rosso sul primo
+Test di installazione: da 142 a 179 verifiche, 92 s (192 in 94 s dopo la correzione sui
+descrittori, vedi sotto). Prima il test (rosso sul primo
 controllo dei proprietari), poi il codice: verde alla prima esecuzione completa. Mutazione
 di controllo: con le stesse operazioni eseguite da root, senza `runuser`, la prova di
 sicurezza fallisce al primo caso (il bersaglio cambia modo e riceve una directory).
@@ -1532,3 +1534,27 @@ Limiti: `install.sh` non corregge voci non di `yggdrasil` dentro `/var/lib/yggdr
 nomina ed esce con 1); il controllo finale di `current` e il controllo dei genitori sono
 provati a mano in un container, non dal test automatico; le ACL non sono considerate; il
 self-update non è ancora scritto. Merge in `develop` non eseguito.
+
+Correzione dopo la re-review di sicurezza (stesso giorno). Sintomo: il comando eseguito come
+`yggdrasil` ereditava i descrittori 1 e 2 di root (terminale in lettura e scrittura, oppure
+il file o la pipe di una redirezione) e ogni descrittore da 3 in su di chi aveva lanciato
+`install.sh`. Causa: il wrapper ripuliva ambiente, directory corrente e terminale di
+controllo, ma `setsid` non chiude i descrittori. Conseguenza: un servizio compromesso con lo
+stesso utente poteva agganciare quel processo (ptrace, `pidfd_getfd`) e ottenere un
+descrittore sul terminale o su un file di root. Modifica: stdout e stderr del comando vanno
+su un file nella directory temporanea di root (0700), aperto da root e passato già aperto
+(un file e non una pipe: un processo superstite la terrebbe aperta); root lo ristampa
+lasciando passare solo ASCII stampabile, tabulazioni e a-capo, fino a 64 KiB; lo stdin è un
+file indicato da chi chiama, in sola lettura; i descrittori da 3 in su vengono chiusi.
+Test: sezione nuova con una sonda che legge `/proc/PID/fd` dello script eseguito come
+`yggdrasil` mentre `install.sh` gira con l'output su un file di root e un descrittore 7 su
+un altro file di root. Scoperta durante la scrittura della sonda: dash applica le
+redirezioni di un comando nel processo dello script e tiene una copia dello stdout su un
+descrittore da 10 in su, quindi la verifica guarda dove punta ogni descrittore, non solo il
+numero; e uno SIGSTOP al figlio ferma anche `runuser`, che non riparte da solo (la sonda non
+ferma nulla). Mutazioni di controllo: wrapper con descrittori ereditati, la verifica nuova
+fallisce; operazioni da root senza `runuser`, la prova di sicurezza fallisce anche partendo
+dal caso `versions/VERSIONE` e dal caso `asterisk` (prima c'era il rosso del solo caso
+`versions`). Il caso `current`/`current.new` prova le opzioni `-n`/`-T`, non il modello dei
+privilegi. Limite dichiarato: la prova di sicurezza è statica, senza sostituzioni
+concorrenti né hardlink. Test di installazione: 192 verifiche, 94 s.

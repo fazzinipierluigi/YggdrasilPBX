@@ -362,7 +362,7 @@ CI scaffold, git con branch master/develop).
   MongoDB 8.0 locale oppure `MONGODB_URI`/`--mongodb-uri`, utente `yggdrasil`, `env` e `config.toml` creati solo se assenti). (4)
   `f5b71bf`: `packaging/install-test.sh`, test in un container Debian 12 con systemd
   (`--privileged`, solo per quel container): 57 verifiche in 81 s prima della review finale,
-  142 in 87 s dopo le correzioni, 179 in 92 s con il modello di permessi per il self-update
+  142 in 87 s dopo le correzioni, 192 in 94 s con il modello di permessi per il self-update
   (vedi sotto). Percorso provato: chiave sbagliata e tarball
   con un byte alterato rifiutati, installazione, avvio, wizard in tre POST, riavvio, download e avvio di
   Asterisk 22.11.0 come utente `yggdrasil`, ARI 200 con le credenziali di `platform_config`,
@@ -401,7 +401,11 @@ CI scaffold, git con branch master/develop).
   servizio, file di telephony e contesto `[tenant-acme]`, UDP 5060 attribuita ad `asterisk`,
   processo legato al binario scaricato, `system.version` di ARI, segreti mai negli argomenti
   dei comandi; mutazioni di controllo fanno fallire il test (fra queste: `install.sh` che
-  opera da root sotto `/var/lib/yggdrasil` fa fallire la prova di sicurezza).
+  opera da root sotto `/var/lib/yggdrasil` fa fallire la prova di sicurezza; `install.sh`
+  che lascia ereditare i propri descrittori al comando dell'utente di servizio fa fallire
+  la verifica dei descrittori). Il comando eseguito come `yggdrasil` non riceve descrittori
+  di root: stdin dal binario in sola lettura, stdout e stderr su un file nella directory
+  temporanea di root, ristampato filtrato; descrittori da 3 in su chiusi.
   Testato: suite completa 350 test passati, 0 falliti (prima 341: +6 nel server per la
   sezione `[asterisk]` e il wizard, +2 nel supervisor per `validate_public_key`, +1 per le
   chiavi sconosciute nella sezione `[asterisk]`); clippy e `cargo fmt --all --check` puliti;

@@ -155,9 +155,16 @@ Perciò `install.sh`, che gira da root:
   considerate), altrimenti esce con 1;
 - sotto `/var/lib/yggdrasil` non crea, non scrive, non cambia proprietario o modo e non
   rinomina nulla. `versions/`, `versions/VERSIONE/`, il binario, `current.new`, `current` e
-  `asterisk/` sono creati come utente `yggdrasil` (`runuser -u yggdrasil`, in una sessione
-  separata, con ambiente vuoto e directory corrente `/`). Il binario verificato passa sullo
-  stdin, senza aprire all'utente di servizio la directory temporanea di root. Se l'utente
+  `asterisk/` sono creati come utente `yggdrasil` (`runuser -u yggdrasil`, con ambiente
+  vuoto e directory corrente `/`). Un processo dell'utente `yggdrasil` può essere
+  agganciato da un servizio compromesso con lo stesso utente (ptrace, `pidfd_getfd`),
+  quindi non riceve nulla di root che possa usare: `setsid` gli toglie il terminale di
+  controllo di root (non i descrittori aperti); i descrittori da 3 in su ereditati vengono
+  chiusi; lo stdin è il binario verificato, aperto da root in sola lettura; stdout e stderr
+  vanno su un file nella directory temporanea di root (0700), che root apre e passa già
+  aperto, mai sul terminale, sul file o sulla pipe dove scrive root. A comando finito root
+  ristampa quel file lasciando passare solo ASCII stampabile, tabulazioni e a-capo, fino a
+  64 KiB (nessuna sequenza di escape verso il terminale di root). Se l'utente
   di servizio ha piazzato un symlink, l'operazione fallisce o agisce con i suoi soli
   privilegi: lo script esce con 1 e nomina la voce da controllare;
 - alla fine controlla, in sola lettura, che `/var/lib/yggdrasil/current/yggdrasil` (il
@@ -305,12 +312,12 @@ repository di MongoDB) e una CPU con AVX (richiesta da MongoDB). Il container us
 (con cgroup v2, `--cgroupns=host`, `/sys/fs/cgroup` in lettura e scrittura) perché systemd gira
 come PID 1; lo è solo quel container, con nome univoco, rimosso a fine script, su errore e su
 INT/TERM; ogni comando `docker` ha un `timeout`. Non viene toccato l'host. Durata
-nell'esecuzione di riferimento: 92 s (immagine in cache).
+nell'esecuzione di riferimento: 94 s (immagine in cache).
 
 L'immagine di test non contiene `curl` né `ca-certificates`: li installa `install.sh`, ed è
 quel ramo a essere eseguito. Contiene `openssl` e `python3`, che servono solo al test.
 
-Sequenza, 179 verifiche in tutto:
+Sequenza, 192 verifiche in tutto:
 
 1. server HTTP locale per gli artefatti (`python3`);
 2. prova negativa con una chiave pubblica diversa (32 byte casuali): uscita 1, messaggio
@@ -359,20 +366,31 @@ Sequenza, 179 verifiche in tutto:
 18. stop senza processi `asterisk`;
 19. prova di sicurezza: una directory di root (`/opt/bersaglio`, 0700, con un file
     sentinella) è il bersaglio. Come utente `yggdrasil` il test sostituisce con un symlink
-    al bersaglio, un caso alla volta, `versions`, `versions/VERSIONE`, `asterisk`, e infine
-    `current` insieme a `current.new`; ogni volta esegue `install.sh` da root e verifica che
-    il bersaglio sia intatto (proprietario, modo, mtime, elenco dei file, contenuto della
-    sentinella). Nei primi tre casi lo script esce con 1 e nomina la voce; nel quarto riesce
-    e ripunta `current` (un symlink viene sostituito, mai seguito). In più, un symlink al
-    posto di `/etc/yggdrasil/asterisk` (piazzato da root: il servizio non può) è rifiutato
-    con uscita 1. Stato ripristinato e servizio di nuovo sano;
-20. `yggdrasil.env` a 0640; chiave di sessione e password ARI assenti da tutti i log (un log
+    al bersaglio, un caso alla volta, `versions`, `versions/VERSIONE` e `asterisk`; ogni
+    volta esegue `install.sh` da root e verifica che il bersaglio sia intatto (proprietario,
+    modo, mtime, elenco dei file, contenuto della sentinella). Lo script esce con 1, nomina
+    la voce e ristampa l'errore del comando eseguito come `yggdrasil`. Sono questi tre casi
+    a provare il modello dei privilegi. Un quarto caso punta `current` e `current.new` al
+    bersaglio: `install.sh` riesce e ripunta `current`; prova solo che `ln -sfnT` e `mv -fT`
+    sostituiscono un symlink senza seguirlo, e passerebbe anche se a eseguirli fosse root.
+    In più, un symlink al posto di `/etc/yggdrasil/asterisk` (piazzato da root: il servizio
+    non può) è rifiutato con uscita 1. Stato ripristinato e servizio di nuovo sano;
+20. descrittori: `install.sh` gira con stdout e stderr su un file di root e con un
+    descrittore in più (7) aperto in scrittura su un altro file di root; una sonda legge
+    `/proc/PID/fd` dello script eseguito come `yggdrasil`. Ogni descrittore punta al binario
+    estratto o al file di output nella directory temporanea di root (0700), oppure al file
+    che lo script stesso apre sotto `/var/lib/yggdrasil`; nessuno al log di root, al file
+    del descrittore 7, a un terminale, a una pipe o a un socket;
+21. `yggdrasil.env` a 0640; chiave di sessione e password ARI assenti da tutti i log (un log
     mancante è un fallimento).
 
 Mutazioni di controllo eseguite una volta, a mano (ognuna fa fallire il test): firma non
 verificata per un tarball locale; `install.sh` che esegue da root, senza `runuser`, le
-operazioni sotto `/var/lib/yggdrasil` (fallisce la prova di sicurezza: il bersaglio di root
-cambia modo e riceve una directory).
+operazioni sotto `/var/lib/yggdrasil` (fallisce la prova di sicurezza, verificato
+separatamente per i casi `versions`, `versions/VERSIONE` e `asterisk`: il bersaglio di root
+cambia modo e, nel primo caso, riceve una directory); `install.sh` che lascia ereditare i
+propri descrittori al comando dell'utente di servizio (fallisce la verifica 20: il log di
+root e il file del descrittore 7 compaiono fra i descrittori del processo).
 
 Prove a mano in un container uguale, fuori dal test automatico: `MONGODB_URI` dall'ambiente
 finisce in `yggdrasil.env` senza installare MongoDB e senza comparire nel log, e con anche
@@ -432,6 +450,14 @@ riavvio del container `mongod` e `yggdrasil` ripartono da soli.
   (root lì non agisce): esce con 1 e le nomina. Il controllo finale di `current` da root è
   provato a mano, non dal test automatico. Le ACL non sono considerate nel controllo dei
   genitori di root.
+- La prova di sicurezza del test è statica: i symlink sono piazzati prima di `install.sh`.
+  Non sono provate sostituzioni concorrenti durante l'esecuzione né hardlink; contro questi
+  casi vale la regola (root non scrive sotto `/var/lib/yggdrasil`), non una verifica. Il
+  filtro e il limite dell'output ristampato e la chiusura dei descrittori da 3 in su sono
+  provati anche a mano in un container, con sequenze di escape, 200 kB di output e un
+  processo superstite. Un processo dell'utente di servizio può comunque rallentare o
+  bloccare `install.sh` (per esempio fermando il comando con un segnale): è un disservizio,
+  non una scrittura di root.
 - HTTPS nel test: provato con una CA locale aggiunta allo store di sistema e un server
   `python3` su `localhost`; non contro un server pubblico con una catena reale.
 - `install.sh` si ottiene oggi dal repository: URL pubblico e default di release arrivano con
