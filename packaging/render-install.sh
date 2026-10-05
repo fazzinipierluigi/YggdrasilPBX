@@ -11,6 +11,9 @@
 # packaging/install.sh (usata nei test).
 # Uscita: 0 successo, 1 errore, 2 uso errato o valore non ammesso.
 set -euo pipefail
+# Classi di caratteri ([A-Za-z], [0-9]) uguali per tutti: con una lingua come
+# it_IT.UTF-8 un intervallo accetterebbe anche lettere accentate.
+export LC_ALL=C
 
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -113,10 +116,11 @@ declare -A values=(
 # install.sh cambia forma, la generazione si ferma invece di pubblicare uno
 # script con un default rimasto vuoto.
 for name in "${names[@]}"; do
+    # Confronto fra stringhe: se grep fallisce (file illeggibile) il conteggio
+    # è vuoto, e un confronto numerico darebbe un errore scambiato per "falso".
     count=$(grep -cxF -- "$name=\"\"" "$source_file" || true)
-    if [ "$count" -ne 1 ]; then
-        die "nel sorgente $source_file la riga $name=\"\" compare $count volte: ne serve esattamente una"
-    fi
+    [ "$count" = "1" ] ||
+        die "nel sorgente $source_file la riga $name=\"\" compare ${count:-un numero non leggibile di} volte: ne serve esattamente una"
 done
 
 partial=""

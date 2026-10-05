@@ -9,6 +9,9 @@
 # Della chiave privata si usa solo il percorso: il contenuto non viene mai
 # stampato. La chiave pubblica non è un segreto.
 set -euo pipefail
+# Classi di caratteri ([A-Za-z], [0-9]) uguali per tutti: con una lingua come
+# it_IT.UTF-8 un intervallo accetterebbe anche lettere accentate.
+export LC_ALL=C
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
@@ -49,7 +52,7 @@ derived=$(cargo run --quiet --locked --manifest-path "$repo/Cargo.toml" -p yggdr
     die "impossibile derivare la chiave pubblica da $private_key"
 
 if [ "$derived" != "$expected" ]; then
-    die "la chiave privata non corrisponde a $public_key_file"
+    die "la chiave privata non corrisponde a $public_key_file: il secret di firma e la chiave committata non sono la stessa coppia: aggiornare l'uno o l'altra (vedi packaging/README.md)"
 fi
 
 echo "la chiave privata corrisponde a $public_key_file"

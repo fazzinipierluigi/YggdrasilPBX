@@ -8,12 +8,17 @@
 #   explicit (default)  install.sh del repository, con tutti i parametri;
 #   rendered            l'installazione reale usa l'install.sh generato da
 #                       render-install.sh, senza alcun parametro, come farà chi
-#                       scarica una release. Il tarball è l'unico
-#                       yggdrasil-*-linux-x86_64.tar.gz in packaging/dist/,
-#                       oppure quello di YGGDRASIL_RELEASE_VERSION.
+#                       scarica una release.
+# Quale tarball: quello di YGGDRASIL_RELEASE_VERSION, se impostata (in
+# entrambe le modalità); altrimenti in explicit quello della versione di
+# crates/yggdrasil-server/Cargo.toml, in rendered l'unico
+# yggdrasil-*-linux-x86_64.tar.gz in packaging/dist/.
 # Richiede Docker (container --privileged, solo per systemd), rete (apt e
 # repository di MongoDB) e una CPU con AVX (MongoDB). Non tocca l'host.
 set -euo pipefail
+# Classi di caratteri ([A-Za-z], [0-9]) uguali per tutti: con una lingua come
+# it_IT.UTF-8 un intervallo accetterebbe anche lettere accentate.
+export LC_ALL=C
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
@@ -44,20 +49,21 @@ esac
 . "$repo/asterisk-build/versions.env"
 
 dist="$here/dist"
-if [ "$mode" = "explicit" ]; then
+if [ -n "${YGGDRASIL_RELEASE_VERSION:-}" ]; then
+    # Come in build-release.sh, in entrambe le modalità. Stessa regola che
+    # install.sh applica a VERSION.
+    if ! [[ "$YGGDRASIL_RELEASE_VERSION" =~ ^[0-9A-Za-z.+-]+$ ]] || [[ "$YGGDRASIL_RELEASE_VERSION" == .* ]]; then
+        echo "YGGDRASIL_RELEASE_VERSION non valida (${YGGDRASIL_RELEASE_VERSION@Q})" >&2
+        exit 1
+    fi
+    version="$YGGDRASIL_RELEASE_VERSION"
+elif [ "$mode" = "explicit" ]; then
     # Stessa regola di build-release.sh: solo la sezione [package].
     version=$(sed -n '/^\[package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p}' "$repo/crates/yggdrasil-server/Cargo.toml" | head -n1)
     if [ -z "$version" ]; then
         echo "versione di yggdrasil-server non trovata in Cargo.toml" >&2
         exit 1
     fi
-elif [ -n "${YGGDRASIL_RELEASE_VERSION:-}" ]; then
-    # Stessa regola che install.sh applica a VERSION.
-    if ! [[ "$YGGDRASIL_RELEASE_VERSION" =~ ^[0-9A-Za-z.+-]+$ ]] || [[ "$YGGDRASIL_RELEASE_VERSION" == .* ]]; then
-        echo "YGGDRASIL_RELEASE_VERSION non valida (${YGGDRASIL_RELEASE_VERSION@Q})" >&2
-        exit 1
-    fi
-    version="$YGGDRASIL_RELEASE_VERSION"
 else
     # Il tarball di una release ha la versione del tag, non quella di
     # Cargo.toml: si usa quello presente, se è uno solo.

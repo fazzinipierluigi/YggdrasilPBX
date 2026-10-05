@@ -6,6 +6,9 @@
 # YGGDRASIL_RELEASE_VERSION (facoltativa): versione della release al posto di
 # quella di crates/yggdrasil-server/Cargo.toml.
 set -euo pipefail
+# Classi di caratteri ([A-Za-z], [0-9]) uguali per tutti: con una lingua come
+# it_IT.UTF-8 un intervallo accetterebbe anche lettere accentate.
+export LC_ALL=C
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)

@@ -6,6 +6,9 @@
 #       --public-key-file <file .b64> --output <directory>
 # Gli artefatti devono già esistere in packaging/dist/ (build-release.sh con
 # YGGDRASIL_RELEASE_VERSION=<tag>) e in asterisk-build/dist/ (build.sh).
+# Prima di generare install.sh la release è verificata con sé stessa: le firme
+# dei due tarball con lo strumento e la chiave pubblica che vengono pubblicati,
+# e il file VERSION del tarball di yggdrasil contro il tag.
 # <directory> deve essere nuova o vuota.
 # Uscita: 0 successo, 1 errore, 2 uso errato.
 set -euo pipefail
@@ -119,8 +122,12 @@ else
 fi
 output=$(cd -- "$output" && pwd)
 
+key_tmp=""
 cleanup() {
     local status=$?
+    if [ -n "$key_tmp" ]; then
+        rm -f -- "$key_tmp"
+    fi
     if [ "$status" -ne 0 ]; then
         if [ "$created" -eq 1 ]; then
             rm -rf -- "$output"
@@ -143,6 +150,40 @@ install -m 0644 "$here/dist/$tool_name.sha256" "$output/$tool_name.sha256"
 # che viene pubblicato.
 (cd "$output" && sha256sum -c --quiet "$tool_name.sha256") ||
     die "$tool_name.sha256 non corrisponde a $tool_name"
+
+# La release deve essere verificabile con ciò che pubblica: lo strumento
+# copiato e la chiave pubblica che finisce in install.sh. Una chiave diversa
+# da quella che ha firmato darebbe una release che nessuno può installare.
+key_tmp=$(mktemp "$(dirname "$output")/.assemble-release.XXXXXX") || die "mktemp fallito"
+printf '%s' "$public_key" | base64 -d >"$key_tmp" 2>/dev/null ||
+    die "$public_key_file non è base64 valido"
+for f in "$tarball_name" "$asterisk_name"; do
+    verify_status=0
+    "$output/$tool_name" verify "$key_tmp" "$output/$f" >/dev/null || verify_status=$?
+    if [ "$verify_status" -eq 126 ] || [ "$verify_status" -eq 127 ]; then
+        die "impossibile eseguire lo strumento di verifica $output/$tool_name (codice $verify_status)"
+    fi
+    if [ "$verify_status" -ne 0 ]; then
+        die "la firma di $f non è verificata dalla chiave pubblica di $public_key_file"
+    fi
+done
+rm -f -- "$key_tmp"
+key_tmp=""
+
+# install.sh installa in versions/<VERSION del tarball>: deve essere il tag.
+# Il tarball è seguito dalla firma: gzip lo segnala con il codice 2, l'unico
+# codice non zero tollerato (come in install.sh).
+read_tarball_version() {
+    local statuses
+    gzip -dc "$1" 2>/dev/null | tar -xO VERSION 2>/dev/null
+    statuses=("${PIPESTATUS[@]}")
+    { [ "${statuses[0]}" -eq 0 ] || [ "${statuses[0]}" -eq 2 ]; } && [ "${statuses[1]}" -eq 0 ]
+}
+tarball_version=$(read_tarball_version "$output/$tarball_name") ||
+    die "impossibile leggere VERSION da $tarball_name"
+if [ "$tarball_version" != "$tag" ]; then
+    die "VERSION nel tarball $tarball_name (${tarball_version@Q}) è diversa dal tag ($tag)"
+fi
 
 "$here/render-install.sh" \
     --base-url "$base_url" \
