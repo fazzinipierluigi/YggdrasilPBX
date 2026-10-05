@@ -253,16 +253,57 @@ check_install_paths() {
     done
 }
 
-# as_service_user <comando…>: esegue il comando come utente yggdrasil.
+# Quanto output di un comando dell'utente di servizio root ristampa, al massimo.
+SERVICE_OUTPUT_MAX=65536
+
+# print_service_output <file>: ristampa su stderr l'output di un comando
+# eseguito come utente yggdrasil. Quell'output non è fidato: passano solo
+# ASCII stampabile, tabulazione e a-capo (nessuna sequenza di escape arriva al
+# terminale di root) e al massimo SERVICE_OUTPUT_MAX byte.
+print_service_output() {
+    [ -s "$1" ] || return 0
+    head -c "$SERVICE_OUTPUT_MAX" -- "$1" | LC_ALL=C tr -cd '\11\12\40-\176' >&2 || true
+    if [ "$(stat -c %s -- "$1")" -gt "$SERVICE_OUTPUT_MAX" ]; then
+        echo "  (output del comando dell'utente yggdrasil troncato a $SERVICE_OUTPUT_MAX byte)" >&2
+    fi
+}
+
+# as_service_user <file per lo stdin> <comando…>: esegue il comando come
+# utente yggdrasil. Un processo dell'utente yggdrasil può essere agganciato da
+# un altro processo dello stesso utente (ptrace, pidfd_getfd), quindi tutto ciò
+# che gli si passa va considerato in mano a un servizio compromesso:
 # - runuser -u e non su: l'utente ha shell nologin;
 # - cd /: la directory corrente di root può non essere leggibile da yggdrasil;
 # - env -i: l'ambiente di root (MONGODB_URI compreso) non passa al comando;
 # - setsid: il comando non ha il terminale di root come terminale di
-#   controllo. Un processo dell'utente yggdrasil può essere manipolato da un
-#   altro processo dello stesso utente (ptrace), e senza setsid potrebbe
-#   iniettare tasti nel terminale di root (TIOCSTI).
+#   CONTROLLO. Non chiude i descrittori aperti: a quelli pensano i punti sotto;
+# - descrittori: il comando riceve solo 0, 1 e 2, e nessuno è di root salvo
+#   questi due file. Lo stdin è il file indicato, aperto da root in sola
+#   lettura (/dev/null se non serve). Stdout e stderr vanno su un file nella
+#   directory temporanea di root (0700): è aperto da root e passato già
+#   aperto, quindi il processo di yggdrasil ottiene un descrittore in
+#   scrittura su QUEL file soltanto, in una directory che non può
+#   attraversare; mai il terminale, il file o la pipe su cui scrive root. Un
+#   file e non una pipe: un processo superstite terrebbe aperta la pipe e
+#   bloccherebbe lo script. Tutti i descrittori da 3 in su ereditati da chi ha
+#   lanciato install.sh vengono chiusi.
+# Dopo l'uscita del comando root ristampa quel file, filtrato e limitato.
 as_service_user() {
-    (cd / && exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin setsid -w runuser -u yggdrasil -- "$@")
+    local stdin_file="$1" out="$tmp/service-output" status=0 fd_path fd
+    shift
+    : >"$out"
+    (
+        cd / || exit 1
+        for fd_path in "/proc/$BASHPID/fd"/*; do
+            fd=${fd_path##*/}
+            if [[ "$fd" =~ ^[0-9]+$ ]] && [ "$fd" -gt 2 ]; then
+                eval "exec $fd>&-"
+            fi
+        done
+        exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin setsid -w runuser -u yggdrasil -- "$@"
+    ) <"$stdin_file" >"$out" 2>&1 || status=$?
+    print_service_output "$out"
+    return "$status"
 }
 
 # require_root_parent <directory>: la directory deve essere di root e non
@@ -512,7 +553,7 @@ install_files() {
     # (0700): passa sullo stdin, già aperto da root, senza esporre la
     # directory. (Non /dev/stdin come percorso: riaprirlo richiederebbe a
     # yggdrasil il permesso di lettura sul file di root.)
-    if ! as_service_user sh -c "$SERVICE_INSTALL_SCRIPT" sh "$version" <"$tmp/extract/yggdrasil"; then
+    if ! as_service_user "$tmp/extract/yggdrasil" sh -c "$SERVICE_INSTALL_SCRIPT" sh "$version"; then
         diagnose_service_paths
         die "installazione del binario come utente yggdrasil fallita sotto $data: root lì non scrive. Controllare le voci indicate e correggerle a mano."
     fi

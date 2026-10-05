@@ -729,6 +729,9 @@ security_case() {
 check "caso 1: l'utente yggdrasil sostituisce versions con un symlink al bersaglio" \
     as_service_user sh -euc 'cd /var/lib/yggdrasil && mv -T versions versions.vero && ln -s "$1" versions' sh "$target"
 security_case "versions come symlink" /root/install-sicurezza-versions.log 1
+check "versions come symlink: l'errore del comando dell'utente yggdrasil è ristampato da root nel log" \
+    grep -q "^install: cannot change permissions of 'versions': Operation not permitted$" \
+    /root/install-sicurezza-versions.log
 check "versions come symlink: il messaggio nomina il percorso" \
     grep -q '/var/lib/yggdrasil/versions è un symlink dove è attesa una directory' /root/install-sicurezza-versions.log
 check "versions come symlink: ripristino come utente yggdrasil" \
@@ -753,7 +756,9 @@ check "asterisk come symlink: ripristino come utente yggdrasil" \
     as_service_user sh -euc 'cd /var/lib/yggdrasil && rm asterisk && mv -T asterisk.vero asterisk'
 
 # current e current.new verso il bersaglio: il symlink viene sostituito, mai
-# seguito, quindi install.sh riesce e ripunta current.
+# seguito, quindi install.sh riesce e ripunta current. Questo caso prova le
+# opzioni -n e -T di ln e mv, non il modello dei privilegi: passerebbe anche
+# se le stesse operazioni fossero eseguite da root.
 check "caso 4: l'utente yggdrasil punta current e current.new al bersaglio" \
     as_service_user sh -euc 'cd /var/lib/yggdrasil && ln -sfnT "$1" current && ln -sfnT "$1" current.new' sh "$target"
 security_case "current e current.new verso il bersaglio" /root/install-sicurezza-current.log 0
@@ -786,7 +791,78 @@ check "systemctl stop yggdrasil" systemctl stop yggdrasil
 check "nessun processo asterisk entro 35 s" wait_for 35 no_asterisk_process
 check "a fine test tutto sotto /var/lib/yggdrasil è yggdrasil:yggdrasil" all_owned_by_service
 
-echo "== 20. permessi e segreti"
+echo "== 20. nessun descrittore di root passato ai processi dell'utente di servizio"
+# Il servizio è fermo: l'unico figlio di runuser dell'utente yggdrasil è lo
+# script che install.sh esegue. Una sonda (root) ne legge /proc/PID/fd
+# appena compare, senza fermarlo (uno SIGSTOP al figlio ferma anche runuser,
+# che poi non riparte da solo); una lettura incompleta viene ripetuta. install.sh gira con stdout e stderr su un file di
+# root e con un descrittore in più (7) aperto in scrittura su un altro file di
+# root: nessuno dei due deve arrivare al processo dell'utente di servizio.
+check "controllo: nessun processo dell'utente yggdrasil prima della prova" \
+    test -z "$(pgrep -u yggdrasil || true)"
+install -m 0600 /dev/null /root/descrittore-di-root
+probe=/root/descrittori.txt
+: >"$probe"
+(
+    while [ ! -e /root/sonda-ferma ]; do
+        # Solo il figlio diretto di runuser: i figli di quello sh (per
+        # esempio prima dell'exec di cat) hanno le redirezioni dello script.
+        pid=""
+        parents=$(pgrep -x runuser -d, || true)
+        if [ -n "$parents" ]; then
+            pid=$(pgrep -u yggdrasil -x sh -P "$parents" | head -n 1 || true)
+        fi
+        if [ -n "$pid" ]; then
+            for fd_path in "/proc/$pid/fd"/*; do
+                link=$(readlink "$fd_path" 2>/dev/null) || continue
+                printf '%s %s\n' "${fd_path##*/}" "$link"
+            done >"$probe.parziale"
+            out_dir=$(dirname "$(readlink "/proc/$pid/fd/2" 2>/dev/null || echo /nessuno)")
+            printf 'directory-di-stderr %s\n' "$(stat -c '%U:%G %a' "$out_dir" 2>/dev/null || echo sconosciuta)" \
+                >>"$probe.parziale"
+            if grep -q '^0 ' "$probe.parziale" && grep -q '^directory-di-stderr [a-z]*:' "$probe.parziale"; then
+                mv "$probe.parziale" "$probe"
+                break
+            fi
+        fi
+    done
+) &
+probe_pid=$!
+fd_status=0
+run_install "$PUBLIC_KEY_B64" /root/install-descrittori.log "" 7>>/root/descrittore-di-root || fd_status=$?
+touch /root/sonda-ferma
+wait "$probe_pid" 2>/dev/null || true
+sed 's/^/   sonda: /' "$probe"
+check "la sonda ha osservato il processo sh dell'utente yggdrasil durante install.sh" \
+    grep -q '^0 ' "$probe"
+# Ammessi: i due file della directory temporanea di root che il wrapper passa
+# (binario sullo stdin, file di output) e il file che lo script stesso apre,
+# come utente yggdrasil, sotto /var/lib/yggdrasil. dash applica le redirezioni
+# di un comando nel processo dello script e tiene una copia dello stdout
+# originale su un descrittore da 10 in su: per questo si controlla dove punta
+# ogni descrittore, non solo il suo numero.
+tmp_re='/tmp/tmp\.[A-Za-z0-9]+'
+own_re="/var/lib/yggdrasil/versions/${YGGDRASIL_VERSION//./\\.}/\\.yggdrasil\\.new"
+check "ogni descrittore punta a un file della directory temporanea di root o al file che lo script apre sotto /var/lib/yggdrasil" \
+    test "$(grep -E '^[0-9]+ ' "$probe" | grep -Evc "^[0-9]+ ($tmp_re/extract/yggdrasil|$tmp_re/service-output|$own_re)\$")" = "0"
+check "i descrittori 0, 1 e 2 sono aperti" \
+    test "$(grep -Ec '^[012] ' "$probe")" = "3"
+check "descrittore 0: il binario estratto, nella directory temporanea di root" \
+    grep -Eq "^0 $tmp_re/extract/yggdrasil\$" "$probe"
+check "descrittore 2: il file di output nella directory temporanea di root" \
+    grep -Eq "^2 $tmp_re/service-output\$" "$probe"
+check "lo stdout ricevuto dal wrapper (descrittore 1, o la copia che dash ne tiene) è lo stesso file di output" \
+    test "$(grep -Ec "^[0-9]+ $tmp_re/service-output\$" "$probe")" = "2"
+check "la directory temporanea è root:root 700 (l'utente di servizio non la attraversa)" \
+    grep -qx 'directory-di-stderr root:root 700' "$probe"
+check "nessun descrittore verso il log di root, il file di root, un terminale, una pipe o un socket" \
+    not grep -Eq 'install-descrittori|descrittore-di-root|/dev/(pts|tty|console)|pipe:|socket:' "$probe"
+check "install.sh esce con codice 0 (codice $fd_status)" test "$fd_status" -eq 0
+check "il file di root del descrittore 7 è rimasto vuoto" test ! -s /root/descrittore-di-root
+check "dopo la prova current -> versions/$YGGDRASIL_VERSION e tutto è di yggdrasil" \
+    test "$(all_owned_by_service && readlink /var/lib/yggdrasil/current)" = "versions/$YGGDRASIL_VERSION"
+
+echo "== 21. permessi e segreti"
 env_mode=$(stat -c %a "$env_file")
 check "yggdrasil.env non leggibile da 'other' (modo $env_mode)" test "${env_mode: -1}" = "0"
 journalctl --no-pager >/root/journal.txt 2>&1
@@ -794,7 +870,7 @@ sleep 1
 check "nessun segreto (chiave di sessione, password ARI) nei log del test, di install.sh, del servizio e nel journal" \
     secrets_absent "$test_log" /root/install-negativa.log /root/install-manomesso.log /root/install-1.log \
     /root/install-2.log /root/install-sicurezza-versions.log /root/install-sicurezza-versione.log \
-    /root/install-sicurezza-asterisk.log /root/install-sicurezza-current.log \
+    /root/install-sicurezza-asterisk.log /root/install-sicurezza-current.log /root/install-descrittori.log \
     /root/install-symlink-etc.log /root/journal.txt /var/log/yggdrasil/yggdrasil.log /root/setup-config.body
 
 echo "test di installazione superato"
