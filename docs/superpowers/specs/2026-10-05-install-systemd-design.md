@@ -186,16 +186,24 @@ tocca codice di produzione diventa un test nel crate interessato, poi la modific
 
 Decisi dopo la review finale del branch; il resto della spec è lasciato com'era.
 
-- **Proprietari e `ReadWritePaths` (componenti B e D).** `/var/lib/yggdrasil`,
-  `/var/lib/yggdrasil/versions`, `versions/VERSIONE` e il symlink `current` sono `root:root`
-  (directory 0755); `/var/lib/yggdrasil/asterisk` resta `yggdrasil:yggdrasil` 0750. La unit ha
-  `ReadWritePaths=/var/lib/yggdrasil/asterisk /etc/yggdrasil/asterisk /var/log/yggdrasil` e
-  non più l'intera `/var/lib/yggdrasil`. Motivo: root non scrive mai in directory controllate
-  dal servizio; altrimenti il servizio potrebbe sostituire `versions`, `current` o `asterisk`
-  con symlink e deviare le scritture di una successiva `install.sh`. `install.sh` rifiuta i
-  symlink al posto delle directory di installazione (`current` è ammesso solo verso
-  `versions/`) e corregge proprietario e modo di un'installazione precedente. Conseguenza: il
-  self-update di ADR-0004 dovrà decidere come scrivere in `versions/`.
+- **Proprietari e `ReadWritePaths` (componenti B e D).** Decisione dell'utente
+  (2026-10-05): il servizio deve poter scrivere `versions/` e ripuntare `current` per il
+  self-update diretto di ADR-0004, quindi `/var/lib/yggdrasil` intera è dell'utente di
+  servizio (`yggdrasil:yggdrasil` 0750; `versions/`, `versions/VERSIONE` e il binario 0755;
+  `asterisk/` 0750) e la unit ha `ReadWritePaths=/var/lib/yggdrasil /etc/yggdrasil/asterisk
+  /var/log/yggdrasil`, come nel componente B. Conseguenza accettata dall'utente: un servizio
+  compromesso può sostituire il proprio binario, che gira comunque come `yggdrasil`, mai
+  come root. Scostamento rispetto al componente D: `install.sh` non scrive da root sotto
+  `/var/lib/yggdrasil`. Una directory scrivibile dall'utente di servizio è ostile per root
+  (un controllo "non è un symlink" seguito da una scrittura è una race), quindi root crea
+  la directory se manca, oppure ne corregge proprietario e modo (la voce sta in `/var/lib`,
+  di root), e tutto il resto (`versions/`, `versions/VERSIONE/`, binario, `current.new`,
+  `current`, `asterisk/`) è creato come utente `yggdrasil` con `runuser`; il binario
+  verificato passa sullo stdin. Alla fine root controlla in sola lettura che
+  `/var/lib/yggdrasil/current/yggdrasil` sia un file regolare eseguibile dentro `versions/`.
+  I symlink sono rifiutati solo dove root agisce ancora: `/var/lib/yggdrasil`,
+  `/etc/yggdrasil`, `/etc/yggdrasil/asterisk`, `/var/log/yggdrasil`, i cui genitori sono di
+  root.
 - **Eccezione prima della verifica della firma (componente D, passo 2).** Prima di verificare
   la firma `install.sh` installa con apt, se mancano, `curl` e `ca-certificates` (con le loro
   dipendenze): senza non può scaricare nulla. È l'unica modifica al sistema che precede la
@@ -211,6 +219,8 @@ Decisi dopo la review finale del branch; il resto della spec è lasciato com'era
   locale aggiunta allo store di sistema (in HTTP solo per le due prove negative, che
   precedono l'aggiunta della CA locale allo store); l'immagine non contiene `curl` né
   `ca-certificates`. Seconda prova negativa con un byte del tarball alterato; verifica
-  dell'hardening dentro il mount namespace del servizio; casi di symlink rifiutati.
+  dell'hardening dentro il mount namespace del servizio; prova di sicurezza: l'utente di
+  servizio sostituisce con symlink le voci di `/var/lib/yggdrasil`, root esegue `install.sh`
+  e la directory di root bersaglio resta intatta.
 - **Limite di avvii.** Non configurato: valgono i default di systemd (5 avvii in 10 s). Con
   MongoDB non raggiungibile il ciclo è di circa 32 s e il servizio riprova all'infinito.

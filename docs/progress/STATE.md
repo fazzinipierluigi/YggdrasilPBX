@@ -362,7 +362,8 @@ CI scaffold, git con branch master/develop).
   MongoDB 8.0 locale oppure `MONGODB_URI`/`--mongodb-uri`, utente `yggdrasil`, `env` e `config.toml` creati solo se assenti). (4)
   `f5b71bf`: `packaging/install-test.sh`, test in un container Debian 12 con systemd
   (`--privileged`, solo per quel container): 57 verifiche in 81 s prima della review finale,
-  142 in 87 s dopo le correzioni (vedi sotto). Percorso provato: chiave sbagliata e tarball
+  142 in 87 s dopo le correzioni, 179 in 92 s con il modello di permessi per il self-update
+  (vedi sotto). Percorso provato: chiave sbagliata e tarball
   con un byte alterato rifiutati, installazione, avvio, wizard in tre POST, riavvio, download e avvio di
   Asterisk 22.11.0 come utente `yggdrasil`, ARI 200 con le credenziali di `platform_config`,
   `pbx_config`, `app_queue` e `res_pjsip` in esecuzione con i file generati da telephony,
@@ -374,13 +375,20 @@ CI scaffold, git con branch master/develop).
   Correzioni dopo la review finale whole-branch (cinque finding importanti, nessun critico):
   (I1) `/var/lib/yggdrasil` era dell'utente di servizio ed era in `ReadWritePaths`: il
   servizio poteva sostituire `versions`, `current` o `asterisk` con symlink e far scrivere
-  root altrove alla successiva `install.sh`. Ora `/var/lib/yggdrasil`, `versions/` e
-  `current` sono `root:root` (0755), `ReadWritePaths` è `/var/lib/yggdrasil/asterisk
-  /etc/yggdrasil/asterisk /var/log/yggdrasil`, e `install.sh` rifiuta i symlink al posto
-  delle directory di installazione (`current` ammesso solo verso `versions/`) e corregge i
-  permessi di un'installazione precedente. Regola: root non scrive mai in directory
-  controllate dal servizio. Scostamento dalla spec, annotato nella spec; il self-update di
-  ADR-0004 dovrà decidere come scrivere in `versions/`. (I2) `curl` e `ca-certificates`
+  root altrove alla successiva `install.sh`. Soluzione finale, dopo la decisione dell'utente
+  del 2026-10-05 (il servizio deve poter scrivere `versions/` e ripuntare `current` per il
+  self-update di ADR-0004): `/var/lib/yggdrasil` resta dell'utente di servizio
+  (`yggdrasil:yggdrasil` 0750, tutto il contenuto suo) e in `ReadWritePaths`
+  (`/var/lib/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil`), ma `install.sh` non
+  scrive da root sotto `/var/lib/yggdrasil`: root crea la directory o ne corregge
+  proprietario e modo (la voce sta in `/var/lib`, di root), e `versions/`, il binario,
+  `current` e `asterisk/` sono creati come utente `yggdrasil` con `runuser` (binario sullo
+  stdin); alla fine root controlla in sola lettura che `current/yggdrasil` sia un file
+  eseguibile dentro `versions/`. Conseguenza accettata dall'utente: un servizio compromesso
+  può sostituire il proprio binario, che gira come `yggdrasil`, mai come root. Scostamento
+  dalla spec annotato nella spec. Il test lo prova: l'utente di servizio sostituisce con
+  symlink `versions`, `versions/VERSIONE`, `asterisk`, `current`, root esegue `install.sh`
+  e una directory di root bersaglio resta intatta. (I2) `curl` e `ca-certificates`
   installati con apt prima della verifica della firma: eccezione mantenuta, dichiarata nei
   documenti e nel messaggio `==>`, ed eseguita davvero dal test (tolti dall'immagine). (I3)
   `ca-certificates` sempre installato (serve all'updater a runtime) e download di Asterisk
@@ -392,7 +400,8 @@ CI scaffold, git con branch master/develop).
   con tarball alterato di un byte, hardening verificato dentro il mount namespace del
   servizio, file di telephony e contesto `[tenant-acme]`, UDP 5060 attribuita ad `asterisk`,
   processo legato al binario scaricato, `system.version` di ARI, segreti mai negli argomenti
-  dei comandi; tre mutazioni di controllo fanno fallire il test.
+  dei comandi; mutazioni di controllo fanno fallire il test (fra queste: `install.sh` che
+  opera da root sotto `/var/lib/yggdrasil` fa fallire la prova di sicurezza).
   Testato: suite completa 350 test passati, 0 falliti (prima 341: +6 nel server per la
   sezione `[asterisk]` e il wizard, +2 nel supervisor per `validate_public_key`, +1 per le
   chiavi sconosciute nella sezione `[asterisk]`); clippy e `cargo fmt --all --check` puliti;
@@ -416,8 +425,9 @@ CI scaffold, git con branch master/develop).
   SIGHUP di riapertura esiste nel codice ma manca la configurazione di logrotate; (l) MongoDB
   locale senza autenticazione: chi ha accesso locale può riscrivere `download_url` e
   `public_keys` in `platform_config`; (m) nuova release di Asterisk dopo il setup: solo
-  modificando `platform_config` a mano; (n) il servizio non può scrivere in `versions/`: da
-  decidere con il self-update di ADR-0004; (o) HTTPS provato solo con una CA locale e un
+  modificando `platform_config` a mano; (n) self-update di ADR-0004 non ancora scritto (i
+  permessi lo consentono); `install.sh` non corregge voci non di `yggdrasil` dentro
+  `/var/lib/yggdrasil`, le nomina ed esce con 1; (o) HTTPS provato solo con una CA locale e un
   server su `localhost`; (p) URL pubblico di `install.sh` e raccomandazione "scarica, leggi,
   poi esegui": l'URL arriva con il pezzo 3.
 

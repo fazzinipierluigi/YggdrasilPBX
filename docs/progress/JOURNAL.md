@@ -1480,3 +1480,55 @@ solo modificando `platform_config`; scrittura in `versions/` da parte del self-u
 (ADR-0004); URL pubblico e default di release di `install.sh` (pezzo 3), con la
 raccomandazione "scarica, leggi, poi esegui"; HTTPS provato solo con una CA locale;
 aggiornamento provato solo con la stessa versione. Merge in `develop` non eseguito.
+
+## 2026-10-05 — Installazione: modello di permessi per il self-update
+
+Decisione dell'utente: il servizio deve poter scrivere `versions/` per il self-update
+diretto di ADR-0004 (staging in `/var/lib/yggdrasil/versions/<ver>/`, rename, symlink
+`current` ripuntato con un secondo rename). Il rename di `current` avviene in
+`/var/lib/yggdrasil`: serve la scrittura sulla directory intera. L'utente accetta che un
+servizio compromesso possa sostituire il proprio binario (che gira come `yggdrasil`, mai
+come root). Questo sostituisce il modello della voce precedente (directory di root,
+`ReadWritePaths` ristretto a `asterisk/`).
+
+Il problema da non riaprire: `install.sh` gira da root, e una directory scrivibile
+dall'utente di servizio è ostile per root. Un controllo "non è un symlink" seguito da una
+scrittura è una race, quindi i controlli non bastano. Regola adottata: root non crea, non
+scrive, non fa `chown`/`chmod` e non rinomina nulla sotto `/var/lib/yggdrasil`, tranne
+creare la directory se manca o correggerne proprietario e modo (solo il suo inode: la voce
+sta in `/var/lib`, che è di root).
+
+Modifiche:
+- `install.sh`: `versions/`, `versions/VERSIONE/`, binario, `current.new`, `current` e
+  `asterisk/` creati da uno script eseguito come utente `yggdrasil` (`runuser -u`, perché
+  la shell dell'utente è `nologin`), con `cd /`, ambiente vuoto (`env -i`: l'URI di MongoDB
+  non passa) e sessione separata (`setsid`: un processo dell'utente di servizio non ha il
+  terminale di root). Il binario verificato passa sullo stdin: `/dev/stdin` come percorso
+  non funziona, perché riaprirlo richiede il permesso di lettura sul file di root. Binario
+  e `current` sostituiti con rename. Prima di agire root controlla che `/var/lib`, `/etc` e
+  `/var/log` siano suoi e non scrivibili dall'utente `yggdrasil` (controllo sui permessi,
+  fatto da root: la risposta di un processo dell'utente di servizio non sarebbe
+  affidabile). Dopo, controlla in sola lettura che `current/yggdrasil` sia un file regolare
+  eseguibile dentro `versions/`. I controlli preventivi sui symlink restano solo dove root
+  agisce (`/var/lib/yggdrasil`, `/etc/yggdrasil`, `/etc/yggdrasil/asterisk`,
+  `/var/log/yggdrasil`); dentro `/var/lib/yggdrasil` c'è solo una diagnosi dopo un
+  fallimento.
+- unit: `ReadWritePaths=/var/lib/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil`.
+- test: proprietari nuovi; l'utente di servizio esegue la sequenza del self-update e non
+  tocca ciò che è di root; nel mount namespace del servizio, con il suo utente, la
+  scrittura in `versions/` riesce; prova di sicurezza con una directory di root bersaglio
+  (`/opt/bersaglio`, 0700, con sentinella) e quattro casi di symlink piazzati dall'utente
+  di servizio (`versions`, `versions/VERSIONE`, `asterisk`, `current` con `current.new`):
+  dopo `install.sh` da root il bersaglio è intatto.
+
+Test di installazione: da 142 a 179 verifiche, 92 s. Prima il test (rosso sul primo
+controllo dei proprietari), poi il codice: verde alla prima esecuzione completa. Mutazione
+di controllo: con le stesse operazioni eseguite da root, senza `runuser`, la prova di
+sicurezza fallisce al primo caso (il bersaglio cambia modo e riceve una directory).
+`build-release.sh` rieseguito (la unit sta nel tarball); `bash -n` e shellcheck 0.9.0 puliti
+sui file toccati. Nessun codice Rust cambiato: suite non rieseguita.
+
+Limiti: `install.sh` non corregge voci non di `yggdrasil` dentro `/var/lib/yggdrasil` (le
+nomina ed esce con 1); il controllo finale di `current` e il controllo dei genitori sono
+provati a mano in un container, non dal test automatico; le ACL non sono considerate; il
+self-update non è ancora scritto. Merge in `develop` non eseguito.

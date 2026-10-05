@@ -90,7 +90,7 @@ errore, 2 uso errato.
 
 Passi, nell'ordine:
 
-1. controllo di piattaforma (root, Debian 12, x86_64) e delle directory di installazione
+1. controllo di piattaforma (root, Debian 12, x86_64) e delle directory su cui root agisce
    (vedi "Symlink rifiutati"): nessuna modifica;
 2. `curl` e `ca-certificates`: se mancano, vengono installati con apt (che aggiorna anche i
    propri indici con `apt-get update`). È l'unica modifica al sistema fatta prima della
@@ -108,7 +108,9 @@ Passi, nell'ordine:
 7. MongoDB: se non è stato dato un URI e `mongod` manca, installa `mongodb-org` 8.0 e avvia
    `mongod`; altrimenti nessuna installazione locale;
 8. utente di sistema `yggdrasil` (shell `nologin`);
-9. directory, binario in `versions/VERSIONE/` e symlink `current`;
+9. directory; binario in `versions/VERSIONE/` e symlink `current`, creati come utente
+   `yggdrasil` (vedi "Regola dei proprietari"); controllo, da root e in sola lettura, che
+   `/var/lib/yggdrasil/current/yggdrasil` sia un file regolare eseguibile dentro `versions/`;
 10. `yggdrasil.env` (chiave di sessione casuale e URI di MongoDB) e `config.toml`, solo se non
     esistono già;
 11. unit in `/etc/systemd/system`, `daemon-reload` e `enable` (non avvia né riavvia il
@@ -120,10 +122,10 @@ File e directory creati:
 
 | Percorso | Proprietario | Modo |
 |---|---|---|
-| `/var/lib/yggdrasil` | root:root | 0755 |
-| `/var/lib/yggdrasil/versions`, `versions/VERSIONE` | root:root | 0755 |
-| `/var/lib/yggdrasil/versions/VERSIONE/yggdrasil` | root:root | 0755 |
-| `/var/lib/yggdrasil/current` | symlink a `versions/VERSIONE`, di root | |
+| `/var/lib/yggdrasil` | yggdrasil:yggdrasil | 0750 |
+| `/var/lib/yggdrasil/versions`, `versions/VERSIONE` | yggdrasil:yggdrasil | 0755 |
+| `/var/lib/yggdrasil/versions/VERSIONE/yggdrasil` | yggdrasil:yggdrasil | 0755 |
+| `/var/lib/yggdrasil/current` | symlink a `versions/VERSIONE`, di yggdrasil | |
 | `/var/lib/yggdrasil/asterisk` | yggdrasil:yggdrasil | 0750 |
 | `/etc/yggdrasil` | root:yggdrasil | 0750 |
 | `/etc/yggdrasil/asterisk` | yggdrasil:yggdrasil | 0700 |
@@ -133,28 +135,58 @@ File e directory creati:
 | `/etc/systemd/system/yggdrasil.service` | root:root | 0644 |
 | keyring e `.list` del repository MongoDB (solo se installato) | root:root | 0644 |
 
-Regola dei proprietari: root non scrive mai in una directory che l'utente di servizio
-controlla. `/var/lib/yggdrasil`, `versions/` e `current` sono di root; il servizio (e
-l'Asterisk che avvia) scrive solo in `/var/lib/yggdrasil/asterisk`, `/etc/yggdrasil/asterisk`
-e `/var/log/yggdrasil`. Così un servizio compromesso non può sostituire il proprio binario né
-ripuntare `current`, e una successiva esecuzione di `install.sh` non può essere portata a
-scrivere da root altrove. Conseguenza per il futuro: il self-update di ADR-0004 dovrà decidere
-come scrivere in `versions/` (oggi il servizio non può).
+Regola dei proprietari: tutto ciò che sta sotto `/var/lib/yggdrasil` è dell'utente di
+servizio, che lo può scrivere. È una decisione dell'utente (2026-10-05) per il self-update di
+ADR-0004: il servizio prepara la versione nuova in `versions/` e ripunta `current` con un
+rename, che avviene in `/var/lib/yggdrasil`; serve quindi la scrittura sulla directory
+intera. Conseguenza accettata: un servizio compromesso (o l'Asterisk che avvia) può
+sostituire il proprio binario e ripuntare `current`. Quel binario gira comunque come utente
+`yggdrasil`, mai come root, e non può scrivere in `/etc/yggdrasil` (`config.toml`,
+`yggdrasil.env`), nella unit o nel resto del sistema.
+
+Root non scrive sotto `/var/lib/yggdrasil`. Una directory scrivibile dall'utente di servizio
+è ostile per root: un controllo "non è un symlink" seguito da una scrittura è una race.
+Perciò `install.sh`, che gira da root:
+
+- sulla directory `/var/lib/yggdrasil` fa solo la creazione (se manca) oppure `chown` e
+  `chmod` del suo inode (mai `chown -R`). È sicuro perché la voce sta in `/var/lib`, che è
+  di root: lo script controlla che `/var/lib`, `/etc` e `/var/log` siano di root e non
+  scrivibili dall'utente `yggdrasil` (bit di scrittura e gruppi; le ACL non sono
+  considerate), altrimenti esce con 1;
+- sotto `/var/lib/yggdrasil` non crea, non scrive, non cambia proprietario o modo e non
+  rinomina nulla. `versions/`, `versions/VERSIONE/`, il binario, `current.new`, `current` e
+  `asterisk/` sono creati come utente `yggdrasil` (`runuser -u yggdrasil`, in una sessione
+  separata, con ambiente vuoto e directory corrente `/`). Il binario verificato passa sullo
+  stdin, senza aprire all'utente di servizio la directory temporanea di root. Se l'utente
+  di servizio ha piazzato un symlink, l'operazione fallisce o agisce con i suoi soli
+  privilegi: lo script esce con 1 e nomina la voce da controllare;
+- alla fine controlla, in sola lettura, che `/var/lib/yggdrasil/current/yggdrasil` (il
+  percorso che systemd esegue) sia un file regolare eseguibile che risolve dentro
+  `/var/lib/yggdrasil/versions/`.
+
+Root scrive ancora in `/etc/yggdrasil` (`root:yggdrasil` 0750: il servizio legge, non
+scrive) e crea o corregge le directory `/etc/yggdrasil/asterisk` e `/var/log/yggdrasil`, che
+sono dell'utente di servizio: di queste tocca solo l'inode (`install -d`), mai il contenuto,
+e i genitori (`/etc/yggdrasil`, `/var/log`) sono di root, quindi il servizio non può
+sostituirle con altro.
 
 Symlink rifiutati: prima di qualunque modifica, e di nuovo prima di creare le directory,
-`install.sh` esce con 1 se `/var/lib/yggdrasil`, `/var/lib/yggdrasil/versions`,
-`versions/VERSIONE`, `/var/lib/yggdrasil/asterisk`, `/etc/yggdrasil`,
-`/etc/yggdrasil/asterisk` o `/var/log/yggdrasil` esistono come symlink (o come qualcosa che
-non è una directory). `current` è l'unico symlink ammesso e deve puntare a una voce di
-`versions/`. Il messaggio nomina il percorso: va controllato e rimosso a mano.
+`install.sh` esce con 1 se `/var/lib/yggdrasil`, `/etc/yggdrasil`, `/etc/yggdrasil/asterisk`
+o `/var/log/yggdrasil` esistono come symlink (o come qualcosa che non è una directory). Il
+messaggio nomina il percorso: va controllato e rimosso a mano. Le voci dentro
+`/var/lib/yggdrasil` non hanno un controllo preventivo, che non proteggerebbe nulla: lì
+agisce l'utente di servizio, e se l'operazione fallisce lo script dice quale voce non è come
+attesa.
 
 Idempotenza: rieseguire lo script è sicuro. `yggdrasil.env` e `config.toml` esistenti non
 vengono toccati (la chiave di sessione resta la stessa); il symlink `current` viene sostituito
-in modo atomico con `mv -T`; utente e directory esistenti sono riusati. Su un'installazione
-fatta con una versione precedente dello script (`/var/lib/yggdrasil` di
-`yggdrasil:yggdrasil`, 0750) proprietario e modo vengono corretti. Il test di installazione lo
+in modo atomico con `mv -T` e il binario con un rename (quello in esecuzione non viene
+aperto in scrittura); utente e directory esistenti sono riusati. Proprietario e modo della
+directory `/var/lib/yggdrasil` vengono corretti se diversi. Il test di installazione lo
 verifica con una seconda esecuzione (hash dei due file invariati, permessi corretti, servizio
-di nuovo sano).
+di nuovo sano). Limite: se dentro `/var/lib/yggdrasil` ci sono voci non dell'utente
+`yggdrasil` (per esempio `versions/` di root), lo script non le corregge, perché root lì non
+agisce: esce con 1 e le nomina; vanno corrette a mano.
 
 ## Aggiornamento
 
@@ -245,19 +277,22 @@ limite non scatta mai, quindi riprova all'infinito finché MongoDB torna.
 Le uniche deroghe sono le tre directory scrivibili di `ReadWritePaths`, ciascuna con il suo
 motivo:
 
-- `/var/lib/yggdrasil/asterisk`: tarball di Asterisk scaricato, versioni di Asterisk
-  installate, dati di Asterisk;
+- `/var/lib/yggdrasil`: versioni di `yggdrasil` (`versions/`) e symlink `current`, per il
+  self-update di ADR-0004; in `asterisk/` il tarball di Asterisk scaricato, le versioni di
+  Asterisk installate e i dati di Asterisk;
 - `/etc/yggdrasil/asterisk`: configurazione di Asterisk generata dal servizio;
 - `/var/log/yggdrasil`: file di log.
 
-Il resto di `/var/lib/yggdrasil` (`versions/`, `current`) è in sola lettura per il servizio.
-Le tre directory devono esistere prima dell'avvio (con `ProtectSystem=strict` un percorso
-mancante in `ReadWritePaths` fa fallire il namespace): le crea `install.sh`. `config.toml` e
-`yggdrasil.env` restano in sola lettura per il servizio, voluto. Il test lo verifica sotto
-systemd reale, entrando da root nel mount namespace del servizio: la scrittura in `/usr`, in
-`config.toml`, in `/var/lib/yggdrasil` e in `current` fallisce, quella in
-`/var/lib/yggdrasil/asterisk` riesce. Nessuna opzione ha impedito il funzionamento: non è
-stato necessario allentarne alcuna.
+`/var/lib/yggdrasil` intera è una scelta dell'utente, con la conseguenza dichiarata in
+"Regola dei proprietari": un servizio compromesso può sostituire il proprio binario, che
+gira comunque come `yggdrasil`. Le tre directory devono esistere prima dell'avvio (con
+`ProtectSystem=strict` un percorso mancante in `ReadWritePaths` fa fallire il namespace): le
+crea `install.sh`. `config.toml` e `yggdrasil.env` restano in sola lettura per il servizio,
+voluto. Il test lo verifica sotto systemd reale, entrando nel mount namespace del servizio:
+da root la scrittura in `/usr`, in `/etc/yggdrasil`, in `config.toml`, in `yggdrasil.env` e
+in `/var/lib` fallisce; con l'utente e il gruppo del servizio la creazione e la rimozione di
+un file in `versions/` e il rename di `current` riescono. Nessuna opzione ha impedito il
+funzionamento: non è stato necessario allentarne alcuna.
 
 ## Test di installazione
 
@@ -270,12 +305,12 @@ repository di MongoDB) e una CPU con AVX (richiesta da MongoDB). Il container us
 (con cgroup v2, `--cgroupns=host`, `/sys/fs/cgroup` in lettura e scrittura) perché systemd gira
 come PID 1; lo è solo quel container, con nome univoco, rimosso a fine script, su errore e su
 INT/TERM; ogni comando `docker` ha un `timeout`. Non viene toccato l'host. Durata
-nell'esecuzione di riferimento: 87 s (immagine in cache).
+nell'esecuzione di riferimento: 92 s (immagine in cache).
 
 L'immagine di test non contiene `curl` né `ca-certificates`: li installa `install.sh`, ed è
 quel ramo a essere eseguito. Contiene `openssl` e `python3`, che servono solo al test.
 
-Sequenza, 142 verifiche in tutto:
+Sequenza, 179 verifiche in tutto:
 
 1. server HTTP locale per gli artefatti (`python3`);
 2. prova negativa con una chiave pubblica diversa (32 byte casuali): uscita 1, messaggio
@@ -291,14 +326,20 @@ Sequenza, 142 verifiche in tutto:
    prima dell'aggiunta `curl` rifiuta il certificato (codice 60), dopo lo accetta;
 5. installazione reale con tutti gli URL in HTTPS, MongoDB locale e `umask 077` (log senza
    chiave di sessione né URI; messaggio finale con tunnel SSH e avviso su `bind_addr`);
-6. proprietari e modi della tabella;
-7. l'utente `yggdrasil` non può creare, rinominare o sostituire nulla in
-   `/var/lib/yggdrasil` (prove con `runuser`), ma scrive in `asterisk/`;
+6. proprietari e modi della tabella; tutto sotto `/var/lib/yggdrasil` è di
+   `yggdrasil:yggdrasil`; il binario installato è identico a quello del tarball; `/var/lib`,
+   `/etc` e `/var/log` sono `root:root` 0755;
+7. l'utente `yggdrasil` (prove con `runuser`) scrive in `versions/` ed esegue la sequenza
+   del self-update (staging, rename, `current` ripuntato, rollback); non può scrivere in
+   `/etc/yggdrasil`, in `config.toml`, in `yggdrasil.env`, nella unit, né rinominare
+   `/etc/yggdrasil/asterisk`, `/var/lib/yggdrasil` e `/var/log/yggdrasil`;
 8. primo avvio e `/healthz`;
-9. hardening effettivo: da root dentro il mount namespace del servizio (`nsenter`) la
-   scrittura in `/usr`, in `config.toml`, in `/var/lib/yggdrasil` e in `current` fallisce,
-   quella in `asterisk/` riesce; `ProtectSystem`, `NoNewPrivileges` e `ReadWritePaths`
-   riportati da `systemctl show`, `NoNewPrivs: 1` nel processo;
+9. hardening effettivo, dentro il mount namespace del servizio (`nsenter`): da root la
+   scrittura in `/usr`, in `/etc/yggdrasil`, in `config.toml`, in `yggdrasil.env` e in
+   `/var/lib` fallisce; con utente e gruppo del servizio la creazione e la rimozione di un
+   file in `versions/` e il rename di `current` riescono; `ProtectSystem`,
+   `NoNewPrivileges` e `ReadWritePaths` riportati da `systemctl show`, `NoNewPrivs: 1` nel
+   processo;
 10. wizard in tre POST; l'ultimo risponde "Riavvia il servizio" e il servizio termina con
     codice 0;
 11. secondo avvio;
@@ -311,19 +352,27 @@ Sequenza, 142 verifiche in tutto:
 15. `pbx_config`, `app_queue` e `res_pjsip` in esecuzione; `pjsip.conf`, `extensions.conf` e
     `queues.conf` presenti, con il contesto `[tenant-acme]` del tenant creato dal wizard;
 16. UDP 5060 in ascolto, del processo `asterisk`;
-17. seconda `install.sh` su permessi da vecchia installazione: file invariati, permessi
-    corretti, messaggio di aggiornamento (riavvio richiesto, parametri `--asterisk-*`
-    ignorati), servizio non riavviato dallo script; poi riavvio e servizio sano;
+17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
+    proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
+    `--asterisk-*` ignorati), servizio non riavviato dallo script; poi riavvio e servizio
+    sano;
 18. stop senza processi `asterisk`;
-19. symlink al posto di `versions`, `current` che punta fuori da `versions/`, symlink al
-    posto di `/etc/yggdrasil/asterisk`: `install.sh` rifiuta con uscita 1 e il bersaglio
-    resta vuoto; stato ripristinato e servizio di nuovo sano;
+19. prova di sicurezza: una directory di root (`/opt/bersaglio`, 0700, con un file
+    sentinella) è il bersaglio. Come utente `yggdrasil` il test sostituisce con un symlink
+    al bersaglio, un caso alla volta, `versions`, `versions/VERSIONE`, `asterisk`, e infine
+    `current` insieme a `current.new`; ogni volta esegue `install.sh` da root e verifica che
+    il bersaglio sia intatto (proprietario, modo, mtime, elenco dei file, contenuto della
+    sentinella). Nei primi tre casi lo script esce con 1 e nomina la voce; nel quarto riesce
+    e ripunta `current` (un symlink viene sostituito, mai seguito). In più, un symlink al
+    posto di `/etc/yggdrasil/asterisk` (piazzato da root: il servizio non può) è rifiutato
+    con uscita 1. Stato ripristinato e servizio di nuovo sano;
 20. `yggdrasil.env` a 0640; chiave di sessione e password ARI assenti da tutti i log (un log
     mancante è un fallimento).
 
 Mutazioni di controllo eseguite una volta, a mano (ognuna fa fallire il test): firma non
-verificata per un tarball locale; unit con tutta `/var/lib/yggdrasil` scrivibile; symlink non
-rifiutati.
+verificata per un tarball locale; `install.sh` che esegue da root, senza `runuser`, le
+operazioni sotto `/var/lib/yggdrasil` (fallisce la prova di sicurezza: il bersaglio di root
+cambia modo e riceve una directory).
 
 Prove a mano in un container uguale, fuori dal test automatico: `MONGODB_URI` dall'ambiente
 finisce in `yggdrasil.env` senza installare MongoDB e senza comparire nel log, e con anche
@@ -344,8 +393,11 @@ riavvio del container `mongod` e `yggdrasil` ripartono da soli.
   temporanea è rimossa e, oltre a quei pacchetti, il sistema è com'era. La chiave pubblica e
   lo SHA-256 dello strumento di verifica sono parametri; lo strumento ha un SHA-256
   controllato prima di essere eseguito.
-- Root non scrive in directory controllate dall'utente di servizio, e `install.sh` rifiuta i
-  symlink al posto delle directory di installazione (vedi "Installazione").
+- `/var/lib/yggdrasil` è scrivibile dal servizio (decisione dell'utente per il self-update):
+  un servizio compromesso può sostituire il proprio binario, che gira come `yggdrasil`, mai
+  come root. Root non scrive sotto `/var/lib/yggdrasil`: lì `install.sh` opera come utente
+  di servizio, e rifiuta i symlink al posto delle directory su cui root agisce (vedi
+  "Installazione").
 - MongoDB locale è installato senza autenticazione e ascolta su `localhost`: chi ha accesso
   locale alla macchina (qualunque utente o processo) può riscrivere `download_url` e
   `public_keys` in `platform_config`, cioè far scaricare ed eseguire al servizio un Asterisk
@@ -374,8 +426,12 @@ riavvio del container `mongod` e `yggdrasil` ripartono da soli.
 - MongoDB locale senza autenticazione: chi ha accesso locale può riscrivere `download_url` e
   `public_keys` in `platform_config` (vedi "Sicurezza"). Backlog.
 - Nuova release di Asterisk dopo il setup: solo modificando `platform_config` a mano. Backlog.
-- Il servizio non può scrivere in `versions/`: il self-update di ADR-0004 dovrà decidere come
-  installare un binario nuovo (oggi lo fa solo `install.sh`, da root).
+- Il self-update di ADR-0004 non esiste ancora: i permessi lo consentono (il servizio scrive
+  in `/var/lib/yggdrasil`), ma oggi un binario nuovo lo installa solo `install.sh`.
+- `install.sh` non corregge voci non dell'utente `yggdrasil` dentro `/var/lib/yggdrasil`
+  (root lì non agisce): esce con 1 e le nomina. Il controllo finale di `current` da root è
+  provato a mano, non dal test automatico. Le ACL non sono considerate nel controllo dei
+  genitori di root.
 - HTTPS nel test: provato con una CA locale aggiunta allo store di sistema e un server
   `python3` su `localhost`; non contro un server pubblico con una catena reale.
 - `install.sh` si ottiene oggi dal repository: URL pubblico e default di release arrivano con
