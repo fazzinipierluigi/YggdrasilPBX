@@ -5,17 +5,25 @@ name: release
 # Tag stabili: SEMVER puro senza prefisso "v" (es. 1.4.0), solo da master.
 # Tag prerelease/canary da develop: SEMVER-canary.N (es. 1.4.0-canary.3).
 #
-# Tre job:
-#   gate     richiama ci.yml (formattazione, clippy, test);
-#   build    controlla tag e chiave, costruisce e firma i due tarball, prova
-#            l'installazione, assembla i file della release. Gira
-#            nell'environment "release", che custodisce il secret
-#            YGGDRASIL_SIGNING_KEY_B64 (base64 dei 32 byte della chiave
-#            privata) e può imporre un'approvazione manuale. Nessun permesso
-#            di scrittura;
-#   publish  scarica l'artefatto, verifica SHA256SUMS, attesta la provenienza
-#            e crea la release su GitHub. È l'unico job con permessi di
-#            scrittura e non vede la chiave di firma.
+# Il workflow presuppone runner effimeri ospitati da GitHub, distrutti a fine
+# job: il passo di rimozione della chiave è una difesa in più, non l'unica.
+# Con runner self-hosted persistenti questa ipotesi non vale e il workflow
+# non è pensato per girarci.
+#
+# Quattro job:
+#   gate       richiama ci.yml (formattazione, clippy, test);
+#   preflight  senza environment, in parallelo a gate: controlla subito il tag
+#              e l'esistenza del file della chiave pubblica, prima
+#              dell'approvazione del revisore. Sola lettura;
+#   build      ricontrolla il tag, costruisce e firma i due tarball, rimuove
+#              la chiave subito dopo l'ultimo uso, prova l'installazione e
+#              assembla i file della release. Gira nell'environment
+#              "release", che custodisce il secret YGGDRASIL_SIGNING_KEY_B64
+#              (base64 dei 32 byte della chiave privata) e può imporre
+#              un'approvazione manuale. Nessun permesso di scrittura;
+#   publish    scarica l'artefatto, verifica SHA256SUMS, attesta la provenienza
+#              e crea la release su GitHub. È l'unico job con permessi di
+#              scrittura e non vede la chiave di firma.
 
 on:
   push:
@@ -35,8 +43,38 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci.yml
 
+  # Controlli che non servono né la chiave né l'approvazione: falliscono prima
+  # che il revisore dell'environment sia chiamato. Il controllo del tag è
+  # ripetuto in build (difesa in profondità).
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Serve alla diagnosi del primo rilascio: mostra quali rami remoti
+      # esistono davvero nel clone.
+      - name: Elenco dei riferimenti remoti
+        run: git for-each-ref --format='%(refname)' refs/remotes/origin
+      - name: Controllo del tag
+        run: packaging/check-release-tag.sh "$RELEASE_TAG"
+      - name: Controllo del file della chiave pubblica
+        run: |
+          set -euo pipefail
+          if [ ! -f packaging/release-signing.pub.b64 ]; then
+            echo "packaging/release-signing.pub.b64 non esiste nel commit taggato: vedi la sezione Primo rilascio di packaging/README.md" >&2
+            exit 1
+          fi
+
   build:
-    needs: gate
+    needs: [gate, preflight]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     environment: release
@@ -98,6 +136,11 @@ jobs:
           YGGDRASIL_SIGNING_KEY: ${{ runner.temp }}/release-signing.priv
           YGGDRASIL_RELEASE_VERSION: ${{ github.ref_name }}
         run: packaging/build-release.sh
+      # Ultimo uso della chiave privata: il test di installazione avvia un
+      # container privilegiato che scarica pacchetti dalla rete, e non la usa.
+      - name: Rimozione della chiave
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-signing.priv"
       - name: Test di installazione
         env:
           YGGDRASIL_INSTALL_TEST_MODE: rendered
@@ -112,9 +155,6 @@ jobs:
             --base-url "https://github.com/$RELEASE_REPOSITORY/releases/download/$RELEASE_TAG" \
             --public-key-file packaging/release-signing.pub.b64 \
             --output "$RUNNER_TEMP/release-assets"
-      - name: Rimozione della chiave
-        if: always()
-        run: rm -f "$RUNNER_TEMP/release-signing.priv"
       - name: Caricamento dei file della release
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -149,6 +189,8 @@ jobs:
             release-assets/yggdrasil-*-linux-x86_64.tar.gz
             release-assets/asterisk-*-linux-x86_64.tar.gz
             release-assets/yggdrasil-sign-linux-x86_64
+            release-assets/install.sh
+            release-assets/SHA256SUMS
       - name: Pubblicazione della release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
