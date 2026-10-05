@@ -860,6 +860,15 @@ check "controllo: nessun processo dell'utente yggdrasil prima della prova" \
 install -m 0600 /dev/null /root/descrittore-di-root
 probe=/root/descrittori.txt
 : >"$probe"
+# fd_snapshot <PID>: "numero destinazione" per ogni descrittore, una riga
+# ciascuno. Una fotografia è un solo processo (find), con l'elenco e la
+# lettura dei link ravvicinati: un ciclo con un readlink per descrittore
+# elencava i nomi prima di una redirezione e li leggeva dopo, perdendo il
+# descrittore nato nel frattempo. `|| true`: se il PID sparisce, pipefail non
+# deve fermare la sonda.
+fd_snapshot() {
+    find "/proc/$1/fd" -mindepth 1 -maxdepth 1 -printf '%f %l\n' 2>/dev/null | sort || true
+}
 (
     while [ ! -e /root/sonda-ferma ]; do
         # Solo il figlio diretto di runuser: i figli di quello sh (per
@@ -870,11 +879,17 @@ probe=/root/descrittori.txt
             pid=$(pgrep -u yggdrasil -x sh -P "$parents" | head -n 1 || true)
         fi
         if [ -n "$pid" ]; then
-            for fd_path in "/proc/$pid/fd"/*; do
-                link=$(readlink "$fd_path" 2>/dev/null) || continue
-                printf '%s %s\n' "${fd_path##*/}" "$link"
-            done >"$probe.parziale"
-            out_dir=$(dirname "$(readlink "/proc/$pid/fd/2" 2>/dev/null || echo /nessuno)")
+            # Accettata solo se due letture consecutive coincidono: lo script
+            # osservato cambia i propri descrittori mentre gira (dash, quando
+            # applica una redirezione, ne salva una copia da 10 in su).
+            first=$(fd_snapshot "$pid")
+            second=$(fd_snapshot "$pid")
+            if [ -z "$first" ] || [ "$first" != "$second" ]; then
+                continue
+            fi
+            printf '%s\n' "$first" >"$probe.parziale"
+            # Il descrittore 2 della stessa fotografia, non una nuova lettura.
+            out_dir=$(dirname "$(sed -n 's/^2 //p' "$probe.parziale" | grep . || echo /nessuno)")
             printf 'directory-di-stderr %s\n' "$(stat -c '%U:%G %a' "$out_dir" 2>/dev/null || echo sconosciuta)" \
                 >>"$probe.parziale"
             if grep -q '^0 ' "$probe.parziale" && grep -q '^directory-di-stderr [a-z]*:' "$probe.parziale"; then
