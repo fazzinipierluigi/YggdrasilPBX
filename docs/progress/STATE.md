@@ -436,12 +436,18 @@ CI scaffold, git con branch master/develop).
   poi esegui": l'URL arriva con il pezzo 3.
 
 ## PROSSIMA AZIONE CONCRETA
-Packaging, pezzo 1 (build di Asterisk) completato e mergiato in `develop`. Pezzo 2
-(installazione e servizio systemd) completato sul branch `feat/install-systemd`, comprese le
-correzioni dopo la review finale: merge in `develop` NON ancora eseguito, solo dopo
-conferma dell'utente, nessun push. Resta il pezzo 3 (workflow di release in CI, default di
-`install.sh`, riconciliazione ADR-0001/ADR-0004) e il backlog del pezzo 2 qui sopra. Passi
-successivi:
+Packaging, pezzo 1 (build di Asterisk) e pezzo 2 (installazione e servizio systemd)
+completati e mergiati in `develop`. Merge di `feat/install-systemd` eseguito il 2026-10-05
+(fast-forward, HEAD `25c84a7`, nessun push); worktree e branch rimossi; artefatti in
+`packaging/dist/` e `asterisk-build/dist/` (git-ignored). Resta il pezzo 3 (workflow di
+release in CI, default di `install.sh`, riconciliazione ADR-0001/ADR-0004) e il backlog del
+pezzo 2 qui sopra. Minori dell'ultima re-review di sicurezza di `install.sh`, non corretti,
+a backlog: output dei comandi eseguiti come `yggdrasil` ristampato senza prefisso (un
+servizio compromesso può falsificare righe di testo); chiusura dei descrittori fail-open se
+`/proc/$BASHPID/fd` non è leggibile; `service-output` creato con la umask di root; nessun
+timeout su `runuser` (uno SIGSTOP blocca `install.sh`); nel test, sonda a campione unico,
+verifica "directory root:root 700" non discriminante, descrittori >9 provati solo a mano.
+Passi successivi:
 - merge di `feat/asterisk-build` in `develop` eseguito il 2026-10-04 (fast-forward, HEAD
   `dc5295f`, nessun push); worktree e branch rimossi. Tarball firmato e `runtime-deps.txt`
   dell'ultima build in `asterisk-build/dist/` (git-ignored); chiave di sviluppo fuori dal
