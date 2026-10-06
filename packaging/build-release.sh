@@ -27,12 +27,6 @@ fi
 # shellcheck source=versions.env
 . "$here/versions.env"
 
-deps="$repo/asterisk-build/dist/asterisk-${ASTERISK_VERSION}-linux-x86_64.runtime-deps.txt"
-if [ ! -f "$deps" ]; then
-    echo "manca $deps: eseguire prima asterisk-build/build.sh" >&2
-    exit 1
-fi
-
 # Solo la sezione [package]: altre sezioni potrebbero avere una chiave "version".
 version=$(sed -n '/^\[package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p}' "$repo/crates/yggdrasil-server/Cargo.toml" | head -n1)
 if [ -z "$version" ]; then
@@ -60,9 +54,17 @@ rm -rf "$dist/tools"
 
 stage="$dist/stage"
 name="yggdrasil-build-release-$$"
+completed=0
 cleanup() {
     docker rm -f "$name" >/dev/null 2>&1 || true
     rm -rf "$stage" "$dist/yggdrasil" "$unsigned"
+    # Build non arrivata in fondo: nessun binario resta in dist/ (gli
+    # strumenti di dist/tools sono usati dagli smoke test, che altrimenti
+    # eseguirebbero binari non verificati o di una build precedente).
+    if [ "$completed" -ne 1 ]; then
+        rm -rf "$dist/tools"
+        rm -f "$tarball" "$dist/yggdrasil-sign-linux-x86_64" "$dist/yggdrasil-sign-linux-x86_64.sha256"
+    fi
 }
 # Su INT/TERM il trap esce con un codice diverso da 0; EXIT esegue la pulizia
 # (anche dopo un errore: nessun residuo in dist/).
@@ -87,7 +89,7 @@ rm -rf "$stage"
 mkdir -p "$stage"
 install -m 0755 "$dist/yggdrasil" "$stage/yggdrasil"
 install -m 0644 "$here/yggdrasil.service" "$stage/yggdrasil.service"
-install -m 0644 "$deps" "$stage/runtime-deps.txt"
+install -m 0755 "$here/yggdrasil.openrc" "$stage/yggdrasil.openrc"
 printf '%s\n' "$version" > "$stage/VERSION"
 chmod 0644 "$stage/VERSION"
 
@@ -96,7 +98,7 @@ chmod 0644 "$stage/VERSION"
 # gzip senza nome e data.
 epoch="${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct)}"
 tar --owner=0 --group=0 --numeric-owner --sort=name --mtime="@$epoch" \
-    -C "$stage" -cf - VERSION runtime-deps.txt yggdrasil yggdrasil.service \
+    -C "$stage" -cf - VERSION yggdrasil yggdrasil.openrc yggdrasil.service \
     | gzip -n > "$unsigned"
 rm -rf "$stage" "$dist/yggdrasil"
 
@@ -104,6 +106,7 @@ cargo run --quiet --locked --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools
     sign "$YGGDRASIL_SIGNING_KEY" "$unsigned"
 (cd "$dist" && sha256sum yggdrasil-sign-linux-x86_64 > yggdrasil-sign-linux-x86_64.sha256)
 mv "$unsigned" "$tarball"
+completed=1
 
 echo "tarball firmato: $tarball"
 echo "strumento di verifica: $dist/yggdrasil-sign-linux-x86_64"

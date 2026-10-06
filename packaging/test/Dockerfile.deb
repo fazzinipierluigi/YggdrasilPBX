@@ -1,0 +1,18 @@
+ARG BASE
+FROM ${BASE}
+ENV DEBIAN_FRONTEND=noninteractive
+# Tre gruppi di pacchetti:
+# - l'init: systemd (con libnss-systemd, che un'installazione reale ha e che
+#   mette "systemd" in nsswitch.conf);
+# - ciò che install.sh pretende di trovare già (non installa più nulla):
+#   curl, ca-certificates, util-linux (runuser, setsid), bash;
+# - ciò che serve solo al test: openssl (CA locale di HTTPS), python3 (server
+#   degli artefatti), procps (pgrep, ps), iproute2 (ss).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends systemd systemd-sysv dbus libnss-systemd \
+        curl ca-certificates util-linux bash \
+        openssl python3 procps iproute2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && systemctl mask getty.target console-getty.service
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

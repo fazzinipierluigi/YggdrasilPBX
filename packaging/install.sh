@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Installa Yggdrasil PBX come servizio systemd su Debian 12 x86_64.
+# Installa Yggdrasil PBX come servizio (systemd oppure OpenRC) su Linux x86_64.
+# Non installa nulla dal gestore di pacchetti del sistema: ciò che gli serve
+# deve esserci già (lo controlla check_requirements), MongoDB compreso, che
+# va installato e configurato a parte.
 # Uso: install.sh [opzioni] — vedi `install.sh --help`.
 set -euo pipefail
 
@@ -12,11 +15,19 @@ DEFAULT_PUBLIC_KEY=""
 DEFAULT_ASTERISK_URL=""
 DEFAULT_ASTERISK_VERSION=""
 DEFAULT_ASTERISK_PUBLIC_KEY=""
-# Serie di MongoDB Community. Valori verificati con curl: il Release del
-# repository esiste per bookworm e la chiave è su pgp.mongodb.com
-# (www.mongodb.org/static/pgp/server-8.0.asc risponde con un 301 verso lì).
-MONGODB_SERIES="8.0"
-MONGODB_KEY_URL="https://www.mongodb.org/static/pgp/server-${MONGODB_SERIES}.asc"
+# Comandi che lo script esegue da root, cercati nel PATH di chi lo lancia.
+# L'elenco è ricavato dal testo dello script: ogni comando esterno che root
+# esegue sta qui, oppure fra quelli che dipendono dall'init (systemctl;
+# rc-service e rc-update) o dallo strumento per creare l'utente (groupadd e
+# useradd; addgroup e adduser), controllati in check_requirements.
+ROOT_COMMANDS="base64 cat chmod chown cp curl env getent gzip head id install mkdir mktemp mv realpath rm sha256sum stat tar tr uname"
+# Comandi eseguiti come utente yggdrasil (vedi as_service_user): il loro PATH
+# è fisso, non quello di chi lancia lo script, e lì vengono cercati.
+SERVICE_PATH=/usr/sbin:/usr/bin:/sbin:/bin
+SERVICE_COMMANDS="setsid runuser sh install rm cat chmod mv ln"
+# Archivio dei certificati CA: basta uno di questi percorsi. Serve a curl e,
+# a runtime, all'updater che scarica Asterisk in HTTPS.
+CA_BUNDLES="/etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem /etc/ssl/ca-bundle.pem"
 
 tarball="$DEFAULT_TARBALL"
 verify_tool="$DEFAULT_VERIFY_TOOL"
@@ -33,6 +44,11 @@ mongodb_uri_source=""
 asterisk_args_given=0
 # 1 se /etc/yggdrasil/config.toml esisteva già all'inizio: è un aggiornamento.
 config_existed=0
+# Rilevati da check_requirements: "systemd" oppure "openrc"; "shadow"
+# (groupadd/useradd) oppure "busybox" (addgroup/adduser); la shell senza login.
+init_system=""
+user_tool=""
+nologin_shell=""
 tmp=""
 # File parziale in /etc/yggdrasil in corso di scrittura (può contenere segreti):
 # la trap lo rimuove se la scrittura o il rename falliscono.
@@ -42,7 +58,8 @@ usage() {
     cat <<'EOF'
 Uso: install.sh [opzioni]
 
-Installa Yggdrasil PBX come servizio systemd su Debian 12 x86_64 (da root).
+Installa Yggdrasil PBX come servizio su Linux x86_64 (da root), con systemd
+oppure OpenRC.
 
 Opzioni:
   --tarball <percorso|URL>          tarball firmato della release
@@ -52,10 +69,10 @@ Opzioni:
   --asterisk-url <URL>              URL del tarball di Asterisk
   --asterisk-version <versione>     versione di Asterisk
   --asterisk-public-key <base64>    chiave pubblica di firma di Asterisk
-  --mongodb-uri <URI>               MongoDB esistente (altrimenti viene
-                                    installato MongoDB locale). Attenzione:
-                                    un argomento è visibile in `ps`: meglio
-                                    la variabile d'ambiente MONGODB_URI.
+  --mongodb-uri <URI>               URI di MongoDB (obbligatorio, qui o
+                                    nell'ambiente). Attenzione: un argomento
+                                    è visibile in `ps`: meglio la variabile
+                                    d'ambiente MONGODB_URI.
   --help                            mostra questo testo
 
 Ambiente:
@@ -64,9 +81,12 @@ Ambiente:
                                     l'argomento. Un valore vuoto è rifiutato.
 
 Un parametro con default vuoto nello script è obbligatorio.
-Prima di verificare la firma lo script installa, se mancanti, i pacchetti
-Debian curl e ca-certificates: è l'unica modifica al sistema fatta prima
-della verifica.
+MongoDB va installato e configurato a parte (vedi docs/mongodb.md): lo
+script riceve il suo URI, lo scrive in /etc/yggdrasil/yggdrasil.env e non
+contatta MongoDB.
+Lo script non installa nulla dal sistema: se manca un comando che gli serve
+(curl, runuser, setsid di util-linux, ...) o l'archivio dei certificati CA,
+li elenca ed esce prima di qualunque modifica.
 Uscita: 0 successo, 1 errore, 2 uso errato.
 EOF
 }
@@ -160,7 +180,10 @@ parse_args() {
     if ! [[ "$verify_tool_sha256" =~ ^[0-9a-fA-F]{64}$ ]]; then
         usage_error "--verify-tool-sha256 deve essere di 64 cifre esadecimali"
     fi
-    if [ "$mongodb_uri_given" -eq 1 ] && [ -z "$mongodb_uri" ]; then
+    if [ "$mongodb_uri_given" -ne 1 ]; then
+        usage_error "manca l'URI di MongoDB: indicarlo con la variabile d'ambiente MONGODB_URI oppure con --mongodb-uri. MongoDB va installato e configurato a parte: vedi docs/mongodb.md"
+    fi
+    if [ -z "$mongodb_uri" ]; then
         if [ "$mongodb_uri_source" = "ambiente" ]; then
             usage_error "la variabile d'ambiente MONGODB_URI non può essere vuota"
         fi
@@ -185,49 +208,104 @@ parse_args() {
     fi
 }
 
-check_platform() {
-    step "controllo della piattaforma"
-    if [ "$(id -u)" -ne 0 ]; then
-        die "serve root: eseguire lo script come root"
-    fi
-    if [ ! -r /etc/os-release ]; then
-        die "/etc/os-release non leggibile: sistema non supportato (serve Debian 12)"
-    fi
-    local os_id version_id
-    os_id=$(. /etc/os-release && printf '%s' "${ID:-}")
-    version_id=$(. /etc/os-release && printf '%s' "${VERSION_ID:-}")
-    if [ "$os_id" != "debian" ] || [ "$version_id" != "12" ]; then
-        die "sistema non supportato: serve Debian 12 (trovato ID=$os_id VERSION_ID=$version_id)"
-    fi
-    if [ "$(uname -m)" != "x86_64" ]; then
-        die "architettura non supportata: serve x86_64 (trovata $(uname -m))"
-    fi
-}
-
-apt_install() {
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
-}
-
-package_installed() {
-    [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || true)" = "installed" ]
-}
-
-# Unica modifica al sistema fatta PRIMA della verifica della firma: senza
-# curl nulla è scaricabile, e senza ca-certificates nessun download HTTPS è
-# verificabile. Sono pacchetti Debian, firmati da apt. ca-certificates serve
-# anche a runtime: l'updater scarica Asterisk in HTTPS con le radici di sistema.
-install_download_tools() {
-    local missing=() package
-    for package in curl ca-certificates; do
-        package_installed "$package" || missing+=("$package")
+# in_path <PATH> <comando>: il comando è un file eseguibile in una directory
+# dell'elenco. Non usa `command -v`, che troverebbe anche funzioni e builtin
+# e guarda solo il PATH corrente. Una voce vuota (directory corrente) non conta.
+in_path() {
+    local dirs dir
+    IFS=: read -ra dirs <<<"$1"
+    for dir in "${dirs[@]}"; do
+        if [ -n "$dir" ] && [ -f "$dir/$2" ] && [ -x "$dir/$2" ]; then
+            return 0
+        fi
     done
-    if [ ${#missing[@]} -eq 0 ]; then
-        step "curl e ca-certificates già presenti: nessuna modifica al sistema prima della verifica della firma"
-        return 0
+    return 1
+}
+
+# Tutto ciò che serve allo script, controllato PRIMA di qualunque modifica al
+# sistema: le mancanze vengono raccolte e stampate insieme. Qui non si crea e
+# non si scrive nulla.
+check_requirements() {
+    step "controllo dei requisiti"
+    local problems=() command bundle found shell
+
+    if [ "$EUID" -ne 0 ]; then
+        problems+=("serve root: eseguire lo script come root")
     fi
-    step "installazione di ${missing[*]} (pacchetti Debian): unica modifica al sistema prima della verifica della firma"
-    DEBIAN_FRONTEND=noninteractive apt-get update
-    apt_install "${missing[@]}"
+    if in_path "$PATH" uname; then
+        local kernel machine
+        kernel=$(uname -s)
+        machine=$(uname -m)
+        if [ "$kernel" != "Linux" ]; then
+            problems+=("sistema non supportato: serve Linux (trovato $kernel)")
+        fi
+        if [ "$machine" != "x86_64" ]; then
+            problems+=("architettura non supportata: serve x86_64 (trovata $machine)")
+        fi
+    fi
+
+    for command in $ROOT_COMMANDS; do
+        in_path "$PATH" "$command" || problems+=("comando non trovato: $command")
+    done
+    for command in $SERVICE_COMMANDS; do
+        in_path "$SERVICE_PATH" "$command" ||
+            problems+=("comando non trovato in $SERVICE_PATH: $command")
+    done
+    # setsid deve accettare -w (attendere il comando e riportarne il codice
+    # d'uscita): quello di BusyBox non lo fa. La prova esegue solo `sh -c :`.
+    if in_path "$SERVICE_PATH" setsid && in_path "$SERVICE_PATH" sh &&
+        ! PATH="$SERVICE_PATH" setsid -w sh -c : >/dev/null 2>&1; then
+        problems+=("setsid non accetta l'opzione -w: serve il setsid di util-linux, quello di BusyBox non basta")
+    fi
+
+    if [ -d /run/systemd/system ] && in_path "$PATH" systemctl; then
+        init_system=systemd
+    elif in_path "$PATH" rc-service && { [ -e /run/openrc ] || [ -e /sbin/openrc ]; }; then
+        init_system=openrc
+        in_path "$PATH" rc-update || problems+=("comando non trovato: rc-update")
+    else
+        problems+=("init non supportato: servono systemd oppure OpenRC")
+    fi
+
+    # Strumenti per creare utente e gruppo: servono solo se l'utente manca.
+    if in_path "$PATH" getent && ! getent passwd yggdrasil >/dev/null; then
+        if getent group yggdrasil >/dev/null; then
+            problems+=("il gruppo yggdrasil esiste già ma l'utente yggdrasil no: rimuovere il gruppo, oppure creare a mano l'utente di sistema yggdrasil con quel gruppo primario")
+        fi
+        if in_path "$PATH" groupadd && in_path "$PATH" useradd; then
+            user_tool=shadow
+        elif in_path "$PATH" addgroup && in_path "$PATH" adduser; then
+            user_tool=busybox
+        else
+            problems+=("comandi per creare utente e gruppo non trovati: servono groupadd e useradd, oppure addgroup e adduser")
+        fi
+        for shell in /usr/sbin/nologin /sbin/nologin /usr/bin/nologin /bin/false /usr/bin/false; do
+            if [ -x "$shell" ]; then
+                nologin_shell="$shell"
+                break
+            fi
+        done
+        [ -n "$nologin_shell" ] || problems+=("comando non trovato: nologin (né false) come shell dell'utente di servizio")
+    fi
+
+    found=0
+    for bundle in $CA_BUNDLES; do
+        if [ -s "$bundle" ]; then
+            found=1
+            break
+        fi
+    done
+    if [ "$found" -ne 1 ]; then
+        problems+=("archivio dei certificati CA non trovato (cercato in: $CA_BUNDLES): installare i certificati CA del sistema")
+    fi
+
+    if [ ${#problems[@]} -gt 0 ]; then
+        {
+            echo "errore: requisiti mancanti, nessuna modifica è stata fatta al sistema:"
+            printf '  - %s\n' "${problems[@]}"
+        } >&2
+        exit 1
+    fi
 }
 
 # Messaggio comune dei rifiuti di check_install_paths.
@@ -300,7 +378,7 @@ as_service_user() {
                 eval "exec $fd>&-"
             fi
         done
-        exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin setsid -w runuser -u yggdrasil -- "$@"
+        exec env -i PATH="$SERVICE_PATH" setsid -w runuser -u yggdrasil -- "$@"
     ) <"$stdin_file" >"$out" 2>&1 || status=$?
     print_service_output "$out"
     return "$status"
@@ -382,7 +460,7 @@ extract_release() {
     local gz_status tar_status
     set +e
     gzip -dc "$tmp/release.tar.gz" 2>"$tmp/gzip.err" |
-        tar -x --no-same-owner --no-same-permissions -C "$tmp/extract"
+        tar -x -f - --no-same-owner --no-same-permissions -C "$tmp/extract"
     local statuses=("${PIPESTATUS[@]}")
     gz_status=${statuses[0]}
     tar_status=${statuses[1]}
@@ -394,7 +472,7 @@ extract_release() {
     [ "$tar_status" -eq 0 ] || die "estrazione del tarball fallita (tar: $tar_status)"
 
     local f
-    for f in yggdrasil yggdrasil.service runtime-deps.txt VERSION; do
+    for f in yggdrasil yggdrasil.service yggdrasil.openrc VERSION; do
         if [ ! -f "$tmp/extract/$f" ] || [ -L "$tmp/extract/$f" ]; then
             die "il tarball non contiene il file regolare $f"
         fi
@@ -406,61 +484,30 @@ extract_release() {
     fi
 }
 
-install_packages() {
-    step "installazione dei pacchetti di runtime"
-    local packages=() line
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in
-        '' | '#'*) continue ;;
-        esac
-        if ! [[ "$line" =~ ^[a-z0-9][a-z0-9.+-]*$ ]]; then
-            die "nome di pacchetto non valido in runtime-deps.txt: $line"
-        fi
-        packages+=("$line")
-    done <"$tmp/extract/runtime-deps.txt"
-    DEBIAN_FRONTEND=noninteractive apt-get update
-    if [ ${#packages[@]} -gt 0 ]; then
-        apt_install "${packages[@]}"
-    fi
-}
-
-install_mongodb() {
-    if [ "$mongodb_uri_given" -eq 1 ]; then
-        step "MongoDB: uso l'URI indicato ($mongodb_uri_source), nessuna installazione locale"
-        return 0
-    fi
-    mongodb_uri="mongodb://localhost:27017/"
-    if command -v mongod >/dev/null 2>&1; then
-        step "MongoDB: mongod è già installato, nessuna reinstallazione"
-    else
-        step "installazione di MongoDB $MONGODB_SERIES"
-        local keyring="/usr/share/keyrings/mongodb-server-$MONGODB_SERIES.gpg"
-        if ! command -v gpg >/dev/null 2>&1; then
-            apt_install gnupg
-        fi
-        local sources_list="/etc/apt/sources.list.d/mongodb-org-$MONGODB_SERIES.list"
-        curl -fsSL --connect-timeout 30 --max-time 600 "$MONGODB_KEY_URL" -o "$tmp/mongodb.asc" ||
-            die "download della chiave di MongoDB fallito"
-        gpg --batch --yes --dearmor -o "$keyring" "$tmp/mongodb.asc" || die "gpg --dearmor fallito"
-        printf 'deb [ signed-by=%s ] http://repo.mongodb.org/apt/debian bookworm/mongodb-org/%s main\n' \
-            "$keyring" "$MONGODB_SERIES" >"$sources_list"
-        # Permessi espliciti: con una umask restrittiva di root (077) l'utente
-        # _apt non leggerebbe la chiave e `apt-get update` fallirebbe.
-        chmod 0644 "$keyring" "$sources_list"
-        DEBIAN_FRONTEND=noninteractive apt-get update
-        apt_install mongodb-org
-    fi
-    step "avvio di mongod"
-    systemctl enable --now mongod || die "avvio di mongod fallito"
-}
-
 create_user() {
     step "utente di servizio yggdrasil"
     if getent passwd yggdrasil >/dev/null; then
         return 0
     fi
-    useradd --system --user-group --no-create-home --home-dir /var/lib/yggdrasil \
-        --shell /usr/sbin/nologin yggdrasil || die "creazione dell'utente yggdrasil fallita"
+    # Stessi attributi con i due strumenti: utente di sistema, gruppo omonimo,
+    # nessuna shell di login, home /var/lib/yggdrasil non creata qui.
+    case "$user_tool" in
+    shadow)
+        useradd --system --user-group --no-create-home --home-dir /var/lib/yggdrasil \
+            --shell "$nologin_shell" yggdrasil || die "creazione dell'utente yggdrasil fallita"
+        ;;
+    busybox)
+        addgroup -S yggdrasil || die "creazione del gruppo yggdrasil fallita"
+        if ! adduser -S -D -H -h /var/lib/yggdrasil -s "$nologin_shell" -G yggdrasil yggdrasil; then
+            # Il gruppo appena creato non resta senza il suo utente.
+            delgroup yggdrasil >/dev/null 2>&1 || true
+            die "creazione dell'utente yggdrasil fallita"
+        fi
+        ;;
+    *)
+        die "strumento per creare l'utente non determinato"
+        ;;
+    esac
 }
 
 # Eseguito da sh COME UTENTE yggdrasil (mai da root), con la versione in $1 e
@@ -506,12 +553,15 @@ diagnose_service_paths() {
     fi
 }
 
-# Root controlla (in sola lettura) il percorso che systemd eseguirà: deve
+# Root controlla (in sola lettura) il percorso che il servizio eseguirà: deve
 # essere un file regolare eseguibile che risolve dentro versions/.
 verify_current() {
     local exe=/var/lib/yggdrasil/current/yggdrasil resolved
-    resolved=$(realpath -e -- "$exe" 2>/dev/null) ||
+    # Senza opzioni: il realpath di BusyBox non conosce -e né "--" (il
+    # percorso è una costante). L'esistenza è controllata subito dopo.
+    resolved=$(realpath "$exe" 2>/dev/null) ||
         die "$exe non esiste dopo l'installazione"
+    [ -e "$resolved" ] || die "$exe non esiste dopo l'installazione"
     case "$resolved" in
     /var/lib/yggdrasil/versions/*) ;;
     *) die "$exe risolve fuori da /var/lib/yggdrasil/versions/ (${resolved@Q}): non è il binario installato" ;;
@@ -564,8 +614,9 @@ install_files() {
     # sostituibile, e il controllo che segue vale fino alla fine.
     install -d -o root -g yggdrasil -m 0750 /etc/yggdrasil
     check_install_paths
-    # Devono esistere prima del primo avvio: la unit li elenca in
-    # ReadWritePaths. Sono dell'utente di servizio, ma root tocca solo l'inode
+    # Devono esistere prima del primo avvio: la unit systemd li elenca in
+    # ReadWritePaths, e con OpenRC supervise-daemon apre in /var/log/yggdrasil,
+    # già come utente yggdrasil, i file di stdout e stderr del servizio. Sono dell'utente di servizio, ma root tocca solo l'inode
     # della directory (mkdir, chown, chmod), mai il contenuto, e i genitori
     # (/etc/yggdrasil, /var/log) sono di root.
     install -d -o yggdrasil -g yggdrasil -m 0700 /etc/yggdrasil/asterisk
@@ -592,6 +643,8 @@ write_env() {
     # Quoting per systemd EnvironmentFile: valore tra virgolette doppie, dentro
     # cui '\' e '"' vanno preceduti da '\'. Systemd non espande '$' né '%' nei
     # file env, quindi nient'altro richiede escape. A-capo già esclusi.
+    # Lo script OpenRC legge lo stesso file, come testo e con la stessa regola
+    # (non lo esegue come shell).
     quoted_uri=${mongodb_uri//\\/\\\\}
     quoted_uri=${quoted_uri//\"/\\\"}
     partial=$(umask 027 && mktemp /etc/yggdrasil/.yggdrasil.env.XXXXXX) || die "mktemp fallito"
@@ -631,21 +684,48 @@ EOF
     finalize_file "$partial" "$config_file"
 }
 
-install_unit() {
-    step "unit systemd"
-    install -o root -g root -m 0644 "$tmp/extract/yggdrasil.service" /etc/systemd/system/yggdrasil.service
-    systemctl daemon-reload
-    systemctl enable yggdrasil
+install_service() {
+    case "$init_system" in
+    systemd)
+        step "unit systemd"
+        install -o root -g root -m 0644 "$tmp/extract/yggdrasil.service" /etc/systemd/system/yggdrasil.service
+        systemctl daemon-reload
+        systemctl enable yggdrasil
+        ;;
+    openrc)
+        step "servizio OpenRC"
+        install -o root -g root -m 0755 "$tmp/extract/yggdrasil.openrc" /etc/init.d/yggdrasil
+        rc-update add yggdrasil default
+        ;;
+    *)
+        die "init non determinato"
+        ;;
+    esac
 }
 
 final_message() {
+    local start_cmd restart_cmd status_cmd logs_hint
+    case "$init_system" in
+    systemd)
+        start_cmd="systemctl start yggdrasil"
+        restart_cmd="systemctl restart yggdrasil"
+        status_cmd="systemctl status yggdrasil"
+        logs_hint="journalctl -u yggdrasil"
+        ;;
+    *)
+        start_cmd="rc-service yggdrasil start"
+        restart_cmd="rc-service yggdrasil restart"
+        status_cmd="rc-service yggdrasil status"
+        logs_hint="/var/log/yggdrasil/openrc.err.log e openrc.out.log"
+        ;;
+    esac
     if [ "$config_existed" -eq 1 ]; then
         cat <<EOF
 
 Aggiornamento completato: il binario è stato aggiornato alla versione $version.
 Il servizio NON è stato riavviato (possono esserci chiamate in corso).
 Per usare la nuova versione:
-  systemctl restart yggdrasil
+  $restart_cmd
 EOF
         if [ "$asterisk_args_given" -eq 1 ]; then
             cat <<EOF
@@ -663,9 +743,16 @@ EOF
 
 Installazione completata (versione $version).
 Passi successivi:
-  1. systemctl start yggdrasil
+  1. $start_cmd
   2. completare il wizard su http://127.0.0.1:8080/setup
-  3. systemctl restart yggdrasil
+  3. $restart_cmd
+
+Stato del servizio: $status_cmd
+Log del servizio:   $logs_hint
+                    /var/log/yggdrasil/yggdrasil.log
+MongoDB: il servizio userà l'URI indicato, scritto in
+/etc/yggdrasil/yggdrasil.env. Questo script non ha contattato MongoDB: se non
+è raggiungibile, il servizio esce e viene riavviato finché non lo diventa.
 
 Il wizard ascolta solo su 127.0.0.1:8080. Da un server senza desktop si
 raggiunge con un tunnel SSH, dal proprio computer:
@@ -674,11 +761,21 @@ poi si apre http://127.0.0.1:8080/setup nel proprio browser.
 Avviso: non cambiare bind_addr in /etc/yggdrasil/config.toml prima di aver
 completato il wizard, che è senza autenticazione.
 EOF
+    if [ "$init_system" = "openrc" ]; then
+        cat <<EOF
+
+OpenRC: il servizio gira senza l'isolamento che la unit systemd applica
+(ProtectSystem, ProtectHome, PrivateTmp, ReadWritePaths): lo proteggono solo
+l'utente dedicato e i permessi dei file. Al termine del wizard
+supervise-daemon riavvia il servizio da solo: il passo 3 serve solo se non
+è ripartito.
+EOF
+    fi
 }
 
 main() {
     parse_args "$@"
-    check_platform
+    check_requirements
     # Prima di qualunque modifica: un percorso sospetto ferma tutto subito.
     check_install_paths
     if [ -e /etc/yggdrasil/config.toml ]; then
@@ -690,16 +787,13 @@ main() {
     trap 'exit 143' TERM
     chmod 0700 "$tmp"
 
-    install_download_tools
     verify_release
     extract_release
-    install_packages
-    install_mongodb
     create_user
     install_files
     write_env
     write_config
-    install_unit
+    install_service
     final_message
 }
 

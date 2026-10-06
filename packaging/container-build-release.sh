@@ -32,20 +32,32 @@ CARGO_TARGET_DIR=/out/cache/target cargo build --release --locked \
     -p yggdrasil-tools --bin yggdrasil-ari-ping
 
 release=/out/cache/target/x86_64-unknown-linux-musl/release
+binaries=(yggdrasil yggdrasil-sign yggdrasil-asterisk-config yggdrasil-ari-ping)
+
+# Controllo di sanità, PRIMA di copiare qualunque cosa in /out: i binari devono
+# essere statici. Un interprete dinamico (INTERP) o una dipendenza (NEEDED)
+# significa che la libc di sistema è rientrata. L'output di readelf viene letto
+# per intero in una variabile e cercato dopo: con `readelf | grep -q` e
+# pipefail, un SIGPIPE a readelf (codice 141) renderebbe falso l'`if` e un
+# binario dinamico passerebbe in silenzio.
+check_static() {
+    local binary="$1" headers dynamic
+    headers=$(readelf -lW "$binary") || { echo "readelf -l fallito su $binary" >&2; return 1; }
+    dynamic=$(readelf -dW "$binary") || { echo "readelf -d fallito su $binary" >&2; return 1; }
+    case "$headers" in
+    *INTERP*) echo "$binary ha un interprete dinamico: non è statico" >&2; return 1 ;;
+    esac
+    case "$dynamic" in
+    *NEEDED*) echo "$binary dipende da librerie condivise" >&2; return 1 ;;
+    esac
+}
+for binary in "${binaries[@]}"; do
+    check_static "$release/$binary" || exit 1
+done
+
 mkdir -p /out/tools
 cp "$release/yggdrasil" /out/yggdrasil
 cp "$release/yggdrasil-sign" /out/yggdrasil-sign-linux-x86_64
 cp "$release/yggdrasil-sign" /out/tools/yggdrasil-sign
 cp "$release/yggdrasil-asterisk-config" /out/tools/yggdrasil-asterisk-config
 cp "$release/yggdrasil-ari-ping" /out/tools/yggdrasil-ari-ping
-
-# Controllo di sanità: i binari devono essere statici. Un interprete dinamico
-# (INTERP) o una dipendenza (NEEDED) significa che la libc di sistema è rientrata.
-for binary in /out/yggdrasil /out/yggdrasil-sign-linux-x86_64 /out/tools/*; do
-    if readelf -lW "$binary" | grep -q 'INTERP'; then
-        echo "$binary ha un interprete dinamico: non è statico" >&2; exit 1
-    fi
-    if readelf -dW "$binary" | grep -q 'NEEDED'; then
-        echo "$binary dipende da librerie condivise" >&2; exit 1
-    fi
-done

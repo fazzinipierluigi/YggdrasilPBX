@@ -1,0 +1,19 @@
+ARG BASE
+FROM ${BASE}
+# Tre gruppi di pacchetti:
+# - l'init: openrc (con /sbin/init di BusyBox come PID 1);
+# - ciò che install.sh pretende di trovare già (non installa nulla): bash,
+#   curl, ca-certificates, runuser e util-linux (il setsid di BusyBox non ha
+#   -w). Utente e gruppo si creano con addgroup/adduser di BusyBox: niente
+#   shadow, niente coreutils, è il caso reale di Alpine;
+# - ciò che serve solo al test: openssl (CA locale di HTTPS), python3 (server
+#   degli artefatti), procps (pgrep -u, ps -o), iproute2 (ss), findutils
+#   (find -printf, che il find di BusyBox non ha).
+# OpenRC come PID 1 in un container: basta togliere da /etc/inittab le righe
+# dei getty (nel container non ci sono tty1-6: init li rilancerebbe senza
+# sosta). Nessun servizio va disattivato: installando openrc i runlevel
+# restano vuoti.
+RUN apk add --no-cache openrc bash curl ca-certificates runuser util-linux \
+        openssl python3 procps iproute2 findutils \
+    && sed -i '/getty/d' /etc/inittab
+CMD ["/sbin/init"]

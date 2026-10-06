@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Test di installazione: in un container Debian 12 con systemd esegue
-# install.sh, avvia il servizio, percorre il wizard di setup e verifica che
-# dopo il riavvio yggdrasil scarichi in HTTPS un Asterisk reale, lo avvii e ARI
-# risponda; verifica anche i rifiuti (firma, symlink) e l'hardening della unit.
-#   YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub packaging/install-test.sh
+# Test di installazione: in un container del sistema scelto, con il suo init
+# (systemd oppure OpenRC), esegue install.sh, avvia il servizio, percorre il
+# wizard di setup e verifica che dopo il riavvio yggdrasil scarichi in HTTPS
+# un Asterisk reale, lo avvii e ARI risponda; verifica anche i rifiuti
+# (requisiti, firma, symlink) e, con systemd, l'hardening della unit.
+#   YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub packaging/install-test.sh [id-sistema]
+# <id-sistema> è una riga di packaging/test/systems.txt (default: debian-12).
+# MongoDB non viene installato da install.sh: gira in un container separato,
+# con autenticazione, su una rete Docker creata per il test; install.sh ne
+# riceve l'URI dall'ambiente.
 # YGGDRASIL_INSTALL_TEST_MODE (facoltativa):
 #   explicit (default)  install.sh del repository, con tutti i parametri;
 #   rendered            l'installazione reale usa l'install.sh generato da
@@ -13,8 +18,9 @@
 # entrambe le modalità); altrimenti in explicit quello della versione di
 # crates/yggdrasil-server/Cargo.toml, in rendered l'unico
 # yggdrasil-*-linux-x86_64.tar.gz in packaging/dist/.
-# Richiede Docker (container --privileged, solo per systemd), rete (apt e
-# repository di MongoDB) e una CPU con AVX (MongoDB). Non tocca l'host.
+# Richiede Docker (container --privileged, solo quello con l'init), rete (i
+# pacchetti dell'immagine di test) e una CPU con AVX (MongoDB). Non tocca
+# l'host: container, rete e immagine di test vengono rimossi a fine script.
 set -euo pipefail
 # Classi di caratteri ([A-Za-z], [0-9]) uguali per tutti: con una lingua come
 # it_IT.UTF-8 un intervallo accetterebbe anche lettere accentate.
@@ -35,6 +41,47 @@ if [ "$(wc -c <"$YGGDRASIL_VERIFY_KEY")" -ne 32 ]; then
     echo "YGGDRASIL_VERIFY_KEY non è una chiave pubblica di 32 byte: $YGGDRASIL_VERIFY_KEY" >&2
     exit 1
 fi
+
+# Immagine di MongoDB: la stessa versione maggiore della suite di test del
+# progetto (testcontainers-modules 0.15.0, src/mongo/mod.rs: TAG = "5.0.6").
+mongo_image="mongo:5"
+
+system_id="${1:-debian-12}"
+if [ $# -gt 1 ]; then
+    echo "uso: install-test.sh [id-sistema]" >&2
+    exit 1
+fi
+systems_file="$here/test/systems.txt"
+if [ ! -f "$systems_file" ]; then
+    echo "file mancante: $systems_file" >&2
+    exit 1
+fi
+system_image=""
+system_family=""
+system_init=""
+while read -r id image family init _; do
+    case "$id" in
+    '' | '#'*) continue ;;
+    esac
+    if [ "$id" = "$system_id" ]; then
+        system_image="$image"
+        system_family="$family"
+        system_init="$init"
+        break
+    fi
+done <"$systems_file"
+if [ -z "$system_image" ] || [ -z "$system_family" ] || [ -z "$system_init" ]; then
+    echo "sistema sconosciuto o riga incompleta in $systems_file: ${system_id@Q}" >&2
+    exit 1
+fi
+case "$system_init" in
+systemd | openrc) ;;
+*)
+    echo "init non previsto per $system_id in $systems_file: ${system_init@Q}" >&2
+    exit 1
+    ;;
+esac
+dockerfile="$here/test/Dockerfile.$system_family"
 
 mode="${YGGDRASIL_INSTALL_TEST_MODE:-explicit}"
 case "$mode" in
@@ -94,7 +141,7 @@ if [ ! -f "$asterisk_tarball" ]; then
     echo "artefatto mancante: $asterisk_tarball (eseguire prima asterisk-build/build.sh)" >&2
     missing=1
 fi
-for f in "$here/install.sh" "$here/render-install.sh" "$here/test/in-container-test.sh" "$here/test/Dockerfile"; do
+for f in "$here/install.sh" "$here/render-install.sh" "$here/test/in-container-test.sh" "$dockerfile"; do
     if [ ! -f "$f" ]; then
         echo "file mancante: $f" >&2
         missing=1
@@ -138,23 +185,42 @@ fi
 # nel container confronta i default generati con il proprio URL.
 rendered_base_url=https://localhost:18443
 
-# Il container e la directory di lavoro spariscono comunque: a fine script,
-# su errore e su interruzione (INT, TERM).
+# Container, rete, immagine di test e directory di lavoro spariscono comunque:
+# a fine script, su errore e su interruzione (INT, TERM).
 work=""
 child_pid=""
+relay_pid=""
 name="yggdrasil-install-test-$$-$(date +%s)"
+mongo_name="yggdrasil-test-mongo-$$"
+network="yggdrasil-test-$$"
+test_image="yggdrasil-install-test-$$:$system_id"
 # Invocata dal trap EXIT qui sotto: shellcheck non lo vede.
 # shellcheck disable=SC2329
+remove_docker_objects() {
+    # -v: anche i volumi anonimi (i dati di MongoDB).
+    timeout -k 10 60 docker rm -f -v "$name" "$mongo_name" >/dev/null 2>&1 || true
+    timeout -k 10 60 docker network rm "$network" >/dev/null 2>&1 || true
+    timeout -k 10 60 docker image rm "$test_image" >/dev/null 2>&1 || true
+}
+# shellcheck disable=SC2329
 cleanup() {
-    # Prima si ferma il comando docker in corso, poi si rimuove il container;
-    # la seconda rimozione copre una creazione arrivata nel frattempo.
+    # Prima si fermano i comandi in corso, poi si rimuove tutto; la seconda
+    # rimozione copre una creazione arrivata nel frattempo.
+    if [ -n "$relay_pid" ]; then
+        kill "$relay_pid" 2>/dev/null || true
+    fi
     if [ -n "$child_pid" ]; then
         kill "$child_pid" 2>/dev/null || true
     fi
-    timeout -k 10 60 docker rm -f "$name" >/dev/null 2>&1 || true
+    remove_docker_objects
     if [ -n "$child_pid" ]; then
         wait "$child_pid" 2>/dev/null || true
-        timeout -k 10 60 docker rm -f "$name" >/dev/null 2>&1 || true
+    fi
+    if [ -n "$relay_pid" ]; then
+        wait "$relay_pid" 2>/dev/null || true
+    fi
+    if [ -n "$child_pid" ] || [ -n "$relay_pid" ]; then
+        remove_docker_objects
     fi
     if [ -n "$work" ]; then
         rm -rf "$work"
@@ -175,8 +241,44 @@ run() {
     return "$status"
 }
 
+# random_token <byte>: lettere e cifre casuali.
+random_token() {
+    head -c "$1" /dev/urandom | base64 -w0 | tr -d '+/='
+}
+
+# percent_encode <testo>: tutto ciò che non è un carattere "unreserved" di un
+# URI (RFC 3986) diventa %XX, byte per byte (LC_ALL=C).
+percent_encode() {
+    local text="$1" out="" i char
+    for ((i = 0; i < ${#text}; i++)); do
+        char=${text:i:1}
+        case "$char" in
+        [A-Za-z0-9._~-]) out+="$char" ;;
+        *) out+=$(printf '%%%02X' "'$char") ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+# Credenziali di MongoDB, nuove a ogni esecuzione. Non compaiono mai negli
+# argomenti di un comando: passano a docker dall'ambiente (-e NOME senza
+# valore). La password dell'utente applicativo contiene caratteri che
+# nell'URI vanno scritti con il percent-encoding ('@', ':', '/', '?', '#',
+# '%', '&', '=', '+', '$', '!' e lo spazio).
+mongo_root_user="root-$(random_token 6)"
+mongo_root_password=$(random_token 24)
+mongo_app_user="yggdrasil-$(random_token 6)"
+mongo_app_password="p@ss:$(random_token 12)/w?rd#%&=+\$! $(random_token 6)"
+mongo_app_password_encoded=$(percent_encode "$mongo_app_password")
+# L'URI che riceve install.sh. appName contiene un '$' letterale: né il file
+# env né l'init devono espanderlo.
+mongodb_uri="mongodb://${mongo_app_user}:${mongo_app_password_encoded}@mongodb:27017/?authSource=admin&appName=yggdrasil\$install\$test"
+
 work=$(mktemp -d "$dist/install-test.XXXXXX")
 mkdir "$work/artifacts"
+# Canale per le letture da MongoDB chieste dal test nel container (che non
+# ha un client): vedi relay_loop.
+mkdir -m 0700 "$work/relay"
 cp "$dist/$tarball_name" "$dist/$tool_name" "$asterisk_tarball" \
     "$here/install.sh" "$here/test/in-container-test.sh" "$work/artifacts/"
 # Il bind mount conserva i permessi: i file devono essere leggibili dal
@@ -194,37 +296,139 @@ chmod 0755 "$work" "$work/artifacts"
 chmod 0644 "$work/artifacts"/*
 chmod 0755 "$work/artifacts/$tool_name"
 
+echo "==> sistema: $system_id (immagine $system_image, famiglia $system_family, init $system_init)"
 echo "==> immagine di test"
-run timeout -k 10 900 docker build -t yggdrasil-install-test \
-    --build-arg BASE="$DEBIAN_IMAGE" "$here/test"
+# --force-rm: con il builder classico un passo fallito lascerebbe un container.
+run timeout -k 10 900 docker build --force-rm -t "$test_image" \
+    --build-arg BASE="$system_image" -f "$dockerfile" "$here/test"
 
-echo "==> container con systemd: $name"
-# --privileged è richiesto da systemd come PID 1; vale solo per questo
-# container. Con cgroup v2 systemd lavora nel cgroup del container stesso.
-run timeout -k 10 120 docker run -d --name "$name" --privileged --cgroupns=host \
-    -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
-    -v "$work/artifacts:/artifacts:ro" yggdrasil-install-test >/dev/null
+echo "==> rete Docker: $network"
+run timeout -k 10 60 docker network create "$network" >/dev/null
 
-state=""
+echo "==> container MongoDB ($mongo_image), con autenticazione: $mongo_name"
+# Non privilegiato. Raggiungibile dagli altri container della rete con il
+# nome "mongodb".
+MONGO_INITDB_ROOT_USERNAME="$mongo_root_user" MONGO_INITDB_ROOT_PASSWORD="$mongo_root_password" \
+    run timeout -k 10 300 docker run -d --name "$mongo_name" --network "$network" --network-alias mongodb \
+    -e MONGO_INITDB_ROOT_USERNAME -e MONGO_INITDB_ROOT_PASSWORD "$mongo_image" >/dev/null
+
+# Utente applicativo con il ruolo readWriteAnyDatabase su admin, creato con
+# mongosh: è ciò che la guida prescrive. La connessione usa il nome del
+# container e non 127.0.0.1: durante l'inizializzazione l'immagine avvia un
+# mongod provvisorio che ascolta solo su 127.0.0.1 e poi lo ferma.
+# shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
+create_user_js='
+const enc = encodeURIComponent;
+const conn = new Mongo("mongodb://" + enc(process.env.ROOT_USER) + ":" + enc(process.env.ROOT_PASSWORD) + "@" + require("os").hostname() + ":27017/admin");
+conn.getDB("admin").createUser({user: process.env.APP_USER, pwd: process.env.APP_PASSWORD, roles: [{role: "readWriteAnyDatabase", db: "admin"}]});
+print("utente-applicativo-creato");
+'
+create_app_user() {
+    ROOT_USER="$mongo_root_user" ROOT_PASSWORD="$mongo_root_password" \
+        APP_USER="$mongo_app_user" APP_PASSWORD="$mongo_app_password" \
+        timeout -k 5 60 docker exec -e ROOT_USER -e ROOT_PASSWORD -e APP_USER -e APP_PASSWORD \
+        "$mongo_name" mongosh --quiet --nodb --eval "$create_user_js" 2>&1
+}
+created=""
 deadline=$((SECONDS + 120))
 while [ "$SECONDS" -lt "$deadline" ]; do
-    state=$(timeout -k 5 30 docker exec "$name" systemctl is-system-running --wait 2>/dev/null || true)
-    case "$state" in
-    running | degraded) break ;;
+    created=$(create_app_user || true)
+    case "$created" in
+    *utente-applicativo-creato*) break ;;
     esac
     sleep 2
 done
-case "$state" in
-running | degraded) echo "==> systemd avviato (stato: $state)" ;;
+case "$created" in
+*utente-applicativo-creato*) echo "==> MongoDB pronto, utente applicativo creato" ;;
 *)
-    echo "systemd non si è avviato nel container entro 120 s (stato: '$state')" >&2
+    echo "MongoDB non è pronto o l'utente applicativo non è stato creato entro 120 s" >&2
+    timeout -k 5 30 docker logs "$mongo_name" 2>&1 | tail -n 30 >&2 || true
+    exit 1
+    ;;
+esac
+
+# Il test nel container non ha un client MongoDB (non esiste un pacchetto
+# comune a tutte le distribuzioni). Quando gli serve il documento "asterisk"
+# di yggdrasil_control.platform_config crea /relay/richiesta: questo ciclo
+# lo legge con mongosh nel container di MongoDB, collegandosi con l'URI
+# dell'utente applicativo (lo stesso dato a install.sh), e scrive la
+# risposta in /relay/risposta: URL, versione, "utente:password" di ARI, una
+# riga ciascuno. La directory è 0700 e sparisce con $work.
+# shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
+platform_config_js='
+const conn = new Mongo(process.env.MONGODB_URI);
+const d = conn.getDB("yggdrasil_control").platform_config.findOne({_id: "asterisk"});
+if (d) { print(d.download_url); print(d.version); print(d.ari_username + ":" + d.ari_password); }
+'
+# Eseguita in background: shellcheck non vede la chiamata.
+# shellcheck disable=SC2329
+relay_loop() {
+    local answer
+    while :; do
+        if [ -e "$work/relay/richiesta" ]; then
+            answer=$(MONGODB_URI="$mongodb_uri" timeout -k 5 60 docker exec -e MONGODB_URI \
+                "$mongo_name" mongosh --quiet --nodb --eval "$platform_config_js" 2>/dev/null) || answer=""
+            (umask 077 && printf '%s\n' "$answer" >"$work/relay/risposta.parziale")
+            mv -f "$work/relay/risposta.parziale" "$work/relay/risposta"
+            rm -f "$work/relay/richiesta"
+        fi
+        sleep 0.5
+    done
+}
+relay_loop &
+relay_pid=$!
+
+echo "==> container con $system_init: $name"
+# --privileged è richiesto dall'init come PID 1; vale solo per questo
+# container.
+case "$system_init" in
+systemd)
+    # Con cgroup v2 systemd lavora nel cgroup del container stesso.
+    init_args=(--cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock)
+    ;;
+openrc)
+    # OpenRC crea il cgroup di ogni servizio (openrc.<nome>) direttamente
+    # sotto /sys/fs/cgroup: con il namespace dei cgroup dell'host lo creerebbe
+    # nella radice dei cgroup dell'HOST. Con un namespace privato quella
+    # radice è il cgroup del container, e l'host non viene toccato.
+    init_args=(--cgroupns=private --tmpfs /run)
+    ;;
+esac
+run timeout -k 10 120 docker run -d --name "$name" --privileged "${init_args[@]}" \
+    --network "$network" \
+    -v "$work/artifacts:/artifacts:ro" -v "$work/relay:/relay" "$test_image" >/dev/null
+
+init_state() {
+    case "$system_init" in
+    systemd) timeout -k 5 30 docker exec "$name" systemctl is-system-running --wait 2>/dev/null || true ;;
+    openrc) timeout -k 5 30 docker exec "$name" rc-status -r 2>/dev/null || true ;;
+    esac
+}
+state=""
+deadline=$((SECONDS + 120))
+while [ "$SECONDS" -lt "$deadline" ]; do
+    state=$(init_state)
+    case "$system_init:$state" in
+    systemd:running | systemd:degraded | openrc:default) break ;;
+    esac
+    sleep 2
+done
+case "$system_init:$state" in
+systemd:running | systemd:degraded | openrc:default) echo "==> $system_init avviato (stato: $state)" ;;
+*)
+    echo "$system_init non si è avviato nel container entro 120 s (stato: '$state')" >&2
     timeout -k 5 30 docker logs "$name" 2>&1 | tail -n 50 >&2 || true
     exit 1
     ;;
 esac
 
 status=0
-run timeout -k 10 1800 docker exec \
+MONGODB_URI="$mongodb_uri" MONGO_APP_PASSWORD="$mongo_app_password" \
+    MONGO_APP_PASSWORD_ENCODED="$mongo_app_password_encoded" \
+    run timeout -k 10 1800 docker exec \
+    -e MONGODB_URI -e MONGO_APP_PASSWORD -e MONGO_APP_PASSWORD_ENCODED \
+    -e INIT_SYSTEM="$system_init" \
+    -e PKG_FAMILY="$system_family" \
     -e VERIFY_TOOL_SHA256="$verify_tool_sha256" \
     -e PUBLIC_KEY_B64="$public_key_b64" \
     -e ASTERISK_VERSION="$ASTERISK_VERSION" \
@@ -234,9 +438,12 @@ run timeout -k 10 1800 docker exec \
 
 if [ "$status" -ne 0 ]; then
     echo "il test nel container è fallito (codice $status): diagnostica" >&2
-    # journalctl -u yggdrasil -n 200 e ultimi log di Asterisk, con i segreti
-    # (chiave di sessione, password ARI) oscurati dallo script nel container.
-    run timeout -k 10 120 docker exec "$name" \
+    # Log del servizio e ultimi log di Asterisk, con i segreti (chiave di
+    # sessione, password ARI, password di MongoDB) oscurati dallo script nel
+    # container.
+    MONGO_APP_PASSWORD="$mongo_app_password" MONGO_APP_PASSWORD_ENCODED="$mongo_app_password_encoded" \
+        run timeout -k 10 120 docker exec -e MONGO_APP_PASSWORD -e MONGO_APP_PASSWORD_ENCODED \
+        -e INIT_SYSTEM="$system_init" -e PKG_FAMILY="$system_family" "$name" \
         bash /artifacts/in-container-test.sh --diagnostica >&2 || true
 fi
 exit "$status"

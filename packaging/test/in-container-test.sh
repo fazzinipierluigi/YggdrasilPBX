@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Eseguito DENTRO il container di test (Debian 12 con systemd), come root, da
-# packaging/install-test.sh. Variabili attese: VERIFY_TOOL_SHA256,
-# PUBLIC_KEY_B64, ASTERISK_VERSION, YGGDRASIL_VERSION; INSTALL_TEST_MODE è
-# facoltativa (explicit, il default, oppure rendered). Gli artefatti sono in
-# /artifacts (sola lettura); in modalità rendered c'è anche
+# Eseguito DENTRO il container di test (il sistema scelto, con il suo init),
+# come root, da packaging/install-test.sh. Variabili attese:
+# VERIFY_TOOL_SHA256, PUBLIC_KEY_B64, ASTERISK_VERSION, YGGDRASIL_VERSION,
+# INIT_SYSTEM (systemd oppure openrc), PKG_FAMILY (deb oppure apk),
+# MONGODB_URI (l'URI che install.sh riceve), MONGO_APP_PASSWORD e
+# MONGO_APP_PASSWORD_ENCODED (la password di MongoDB, in chiaro e come compare
+# nell'URI: servono solo a cercarla nei log); INSTALL_TEST_MODE è facoltativa
+# (explicit, il default, oppure rendered). Gli artefatti sono in /artifacts
+# (sola lettura); in modalità rendered c'è anche
 # /artifacts/install-rendered.sh, l'install.sh generato con i default.
+# /relay è il canale verso MongoDB (vedi mongo_platform_config).
 #   in-container-test.sh               esegue il test
-#   in-container-test.sh --diagnostica stampa journal e log, segreti oscurati
+#   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # Gli script passati a `sh -c` tra apici singoli usano $1 e $2 della shell che
 # li esegue (come utente di servizio), non di questa.
 # shellcheck disable=SC2016
@@ -23,14 +28,150 @@ read_session_key() {
     sed -n 's/^YGGDRASIL_SESSION_KEY="\(.*\)"$/\1/p' "$env_file" 2>/dev/null || true
 }
 
-# "utente:password" di ARI da platform_config, senza stamparli.
-read_ari_credentials() {
-    mongosh --quiet yggdrasil_control --eval \
-        'const d = db.platform_config.findOne({_id: "asterisk"}); if (d) { print(d.ari_username + ":" + d.ari_password); }' \
-        2>/dev/null || true
+init_system="${INIT_SYSTEM:?variabile mancante}"
+pkg_family="${PKG_FAMILY:?variabile mancante}"
+case "$init_system" in
+systemd | openrc) ;;
+*)
+    echo "INIT_SYSTEM non valida: $init_system" >&2
+    exit 1
+    ;;
+esac
+case "$pkg_family" in
+deb | apk) ;;
+*)
+    echo "PKG_FAMILY non valida: $pkg_family" >&2
+    exit 1
+    ;;
+esac
+mongo_password="${MONGO_APP_PASSWORD:-}"
+mongo_password_encoded="${MONGO_APP_PASSWORD_ENCODED:-}"
+
+# Il servizio, qualunque sia l'init: ogni verifica comune passa da qui.
+svc_start() {
+    case "$init_system" in
+    systemd) systemctl start yggdrasil ;;
+    openrc) rc-service yggdrasil start ;;
+    esac
 }
 
-# Sostituisce sullo stdin ogni occorrenza dei segreti passati in SECRET_1..3.
+svc_stop() {
+    case "$init_system" in
+    systemd) systemctl stop yggdrasil ;;
+    openrc) rc-service yggdrasil stop ;;
+    esac
+}
+
+svc_restart() {
+    case "$init_system" in
+    systemd) systemctl restart yggdrasil ;;
+    openrc) rc-service yggdrasil restart ;;
+    esac
+}
+
+svc_is_active() {
+    case "$init_system" in
+    systemd) [ "$(systemctl is-active yggdrasil 2>/dev/null || true)" = "active" ] ;;
+    openrc) rc-service yggdrasil status >/dev/null 2>&1 ;;
+    esac
+}
+
+# Fallito: "failed" per systemd; per OpenRC lo stato "crashed" (codice 32 di
+# `rc-service status`).
+svc_is_failed() {
+    local status=0
+    case "$init_system" in
+    systemd) systemctl -q is-failed yggdrasil ;;
+    openrc)
+        rc-service yggdrasil status >/dev/null 2>&1 || status=$?
+        [ "$status" -eq 32 ]
+        ;;
+    esac
+}
+
+svc_is_enabled() {
+    case "$init_system" in
+    systemd) systemctl -q is-enabled yggdrasil ;;
+    openrc) rc-update show default 2>/dev/null | grep -Eq '^[[:space:]]*yggdrasil[[:space:]]*\|' ;;
+    esac
+}
+
+# PID del processo principale del servizio (yggdrasil), o nulla.
+svc_pid() {
+    local pid=""
+    case "$init_system" in
+    systemd) pid=$(systemctl show yggdrasil -p MainPID --value 2>/dev/null || true) ;;
+    openrc) pid=$(cat /run/openrc/options/yggdrasil/child_pid 2>/dev/null || true) ;;
+    esac
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 0 ] && [ -d "/proc/$pid" ]; then
+        echo "$pid"
+    fi
+}
+
+# svc_logs [righe]: stdout e stderr del servizio raccolti dall'init.
+svc_logs() {
+    case "$init_system" in
+    systemd)
+        if [ -n "${1:-}" ]; then
+            journalctl -u yggdrasil --no-pager -n "$1" 2>&1 || true
+        else
+            journalctl --no-pager 2>&1 || true
+        fi
+        ;;
+    openrc)
+        local f
+        for f in /var/log/yggdrasil/openrc.out.log /var/log/yggdrasil/openrc.err.log; do
+            echo "-- $f"
+            if [ -n "${1:-}" ]; then
+                tail -n "$1" "$f" 2>&1 || true
+            else
+                cat "$f" 2>&1 || true
+            fi
+        done
+        ;;
+    esac
+}
+
+# Il file che l'init esegue: la unit, oppure lo script di /etc/init.d.
+case "$init_system" in
+systemd)
+    svc_file=/etc/systemd/system/yggdrasil.service
+    svc_file_mode="root:root 644"
+    ;;
+openrc)
+    svc_file=/etc/init.d/yggdrasil
+    svc_file_mode="root:root 755"
+    ;;
+esac
+
+# Il test non ha un client MongoDB: chiede a install-test.sh (sull'host) il
+# documento "asterisk" di yggdrasil_control.platform_config, che lo legge
+# con mongosh collegandosi con lo stesso URI dato a install.sh. Risposta in
+# $platform_config_file: URL, versione, "utente:password" di ARI, una riga
+# ciascuno (file vuoto se il documento non c'è).
+platform_config_file=/root/platform-config.txt
+mongo_platform_config() {
+    local deadline=$((SECONDS + 90))
+    rm -f /relay/risposta
+    : >/relay/richiesta
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if [ -f /relay/risposta ] && [ ! -e /relay/richiesta ]; then
+            (umask 077 && cat /relay/risposta >"$platform_config_file")
+            rm -f /relay/risposta
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
+# "utente:password" di ARI da platform_config, senza stamparli.
+read_ari_credentials() {
+    mongo_platform_config 2>/dev/null || return 0
+    sed -n 3p "$platform_config_file" 2>/dev/null || true
+}
+
+# Sostituisce sullo stdin ogni occorrenza dei segreti passati in SECRET_*.
 redact() {
     python3 -c '
 import os, sys
@@ -50,10 +191,13 @@ diagnostica() {
         ari_password=${ari_credentials#*:}
     fi
     {
-        echo "== systemctl status yggdrasil"
-        systemctl status yggdrasil --no-pager -l 2>&1 || true
-        echo "== journalctl -u yggdrasil -n 200"
-        journalctl -u yggdrasil --no-pager -n 200 2>&1 || true
+        echo "== stato del servizio ($init_system)"
+        case "$init_system" in
+        systemd) systemctl status yggdrasil --no-pager -l 2>&1 || true ;;
+        openrc) rc-service yggdrasil status 2>&1 || true ;;
+        esac
+        echo "== log del servizio raccolti dall'init (ultime 200 righe)"
+        svc_logs 200
         echo "== /var/log/yggdrasil/yggdrasil.log (ultime 100 righe)"
         tail -n 100 /var/log/yggdrasil/yggdrasil.log 2>&1 || true
         echo "== log di Asterisk (ultime 100 righe per file)"
@@ -63,7 +207,8 @@ diagnostica() {
         done
         echo "== ultime righe dei log di install.sh"
         tail -n 30 /root/install-*.log 2>&1 || true
-    } | SECRET_1="$session_key" SECRET_2="$ari_password" SECRET_3="$ari_credentials" redact
+    } | SECRET_1="$session_key" SECRET_2="$ari_password" SECRET_3="$ari_credentials" \
+        SECRET_4="$mongo_password" SECRET_5="$mongo_password_encoded" redact
 }
 
 if [ "${1:-}" = "--diagnostica" ]; then
@@ -75,6 +220,13 @@ fi
 : "${PUBLIC_KEY_B64:?variabile mancante}"
 : "${ASTERISK_VERSION:?variabile mancante}"
 : "${YGGDRASIL_VERSION:?variabile mancante}"
+: "${MONGODB_URI:?variabile mancante}"
+: "${MONGO_APP_PASSWORD:?variabile mancante}"
+: "${MONGO_APP_PASSWORD_ENCODED:?variabile mancante}"
+# L'URI resta in una variabile di shell non esportata: lo ricevono solo le
+# esecuzioni di install.sh che lo devono avere, dall'ambiente.
+mongodb_uri="$MONGODB_URI"
+unset MONGODB_URI MONGO_APP_PASSWORD MONGO_APP_PASSWORD_ENCODED
 install_test_mode="${INSTALL_TEST_MODE:-explicit}"
 case "$install_test_mode" in
 explicit | rendered) ;;
@@ -105,10 +257,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+checks=0
 check() {
     local description="$1"
     shift
     if "$@"; then
+        checks=$((checks + 1))
         echo "OK $description"
     else
         echo "FALLITO $description"
@@ -141,17 +295,45 @@ health_is_200() {
     [ "$(http_status "$health_url")" = "200" ]
 }
 
-# Prima di install.sh nell'immagine non c'è curl: si usa python3.
-python_fetch_ok() {
-    python3 -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=5).read(1)' "$1" 2>/dev/null
-}
-
 has_command() {
     command -v "$1" >/dev/null 2>&1
 }
 
-package_installed() {
-    [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || true)" = "installed" ]
+# Elenco dei pacchetti installati, con le versioni, nel formato del gestore
+# della famiglia: install.sh non deve cambiarlo.
+list_packages() {
+    case "$pkg_family" in
+    deb) dpkg-query -W -f='${Package} ${Version} ${db:Status-Status}\n' | sort ;;
+    apk) apk info -v 2>/dev/null | sort ;;
+    esac
+}
+
+packages_unchanged() {
+    list_packages >/root/pacchetti-ora.txt
+    if ! cmp -s /root/pacchetti-prima.txt /root/pacchetti-ora.txt; then
+        echo "   differenze nell'elenco dei pacchetti:"
+        diff /root/pacchetti-prima.txt /root/pacchetti-ora.txt | head -n 20 || true
+        return 1
+    fi
+}
+
+# Trappola per i gestori di pacchetti: una directory, messa in testa al PATH
+# di ogni esecuzione di install.sh, in cui ogni nome di gestore è uno script
+# che registra la chiamata e fallisce. Il registro deve restare vuoto.
+tripwire_dir=/root/trappola
+tripwire_log=/root/trappola.log
+mkdir "$tripwire_dir"
+: >"$tripwire_log"
+for manager in apt apt-get apt-cache aptitude dpkg dpkg-query apk dnf yum rpm pacman zypper; do
+    printf '#!/bin/sh\necho "%s $*" >>%s\nexit 1\n' "$manager" "$tripwire_log" >"$tripwire_dir/$manager"
+    chmod 0755 "$tripwire_dir/$manager"
+done
+no_package_manager_run() {
+    if [ -s "$tripwire_log" ]; then
+        echo "   gestori di pacchetti avviati:"
+        head -n 10 "$tripwire_log"
+        return 1
+    fi
 }
 
 # Il server HTTPS accetta connessioni (senza verificare il certificato: serve
@@ -192,15 +374,67 @@ owner_mode_is() {
     fi
 }
 
-# Stampa il PID di asterisk dell'utente yggdrasil, o nulla se non c'è (senza
-# far uscire lo script: chi chiama verifica con `check`).
-asterisk_pid() {
-    pgrep -x asterisk -u yggdrasil 2>/dev/null | head -n 1 || true
+# L'Asterisk installato da yggdrasil: il tarball (asterisk-build) sta in
+# $asterisk_dir, con il wrapper `asterisk`, il binario vero `asterisk.bin` e
+# le librerie in lib/, loader compreso. Il wrapper fa exec del loader, quindi
+# del processo in esecuzione /proc/PID/exe è il loader incluso, il nome
+# (comm) è "ld-linux-x86-64" e il binario compare fra gli argomenti.
+asterisk_dir="$asterisk_data/versions/asterisk/$ASTERISK_VERSION"
+asterisk_binary="$asterisk_dir/asterisk"
+asterisk_loader="$asterisk_dir/lib/ld-linux-x86-64.so.2"
+
+# proc_args <PID>: gli argomenti del processo, uno per riga.
+proc_args() {
+    tr '\0' '\n' <"/proc/$1/cmdline" 2>/dev/null || true
 }
 
-asterisk_binary="$asterisk_data/versions/asterisk/$ASTERISK_VERSION/asterisk"
+# is_installed_asterisk <PID>: il processo esegue il loader di $asterisk_dir
+# e ha fra gli argomenti, per intero, il binario $asterisk_dir/asterisk.bin.
+is_installed_asterisk() {
+    local args
+    [ "$(readlink "/proc/$1/exe" 2>/dev/null || true)" = "$asterisk_loader" ] || return 1
+    args=$(proc_args "$1")
+    grep -qxF -- "$asterisk_dir/asterisk.bin" <<<"$args"
+}
+
+# Stampa il PID dell'Asterisk installato, dell'utente yggdrasil, o nulla se
+# non c'è (senza far uscire lo script: chi chiama verifica con `check`).
+# Solo quel processo: non un altro Asterisk, non un altro utente.
+asterisk_pid() {
+    local pid
+    for pid in $(pgrep -u yggdrasil 2>/dev/null || true); do
+        if is_installed_asterisk "$pid"; then
+            echo "$pid"
+            return 0
+        fi
+    done
+}
+
 asterisk_installed_and_running() {
     [ -f "$asterisk_binary" ] && [ -x "$asterisk_binary" ] && [ -n "$(asterisk_pid)" ]
+}
+
+# asterisk_cmdline_is_expected <PID>: gli argomenti sono quelli del wrapper
+# installato: loader, librerie da lib/ del tarball, argv0 del wrapper,
+# binario vero.
+asterisk_cmdline_is_expected() {
+    local args expected
+    args=$(proc_args "$1" | head -n 7)
+    expected=$(printf '%s\n' "$asterisk_loader" --inhibit-cache --library-path "$asterisk_dir/lib" \
+        --argv0 "$asterisk_binary" "$asterisk_dir/asterisk.bin")
+    if [ "$args" != "$expected" ]; then
+        echo "   argomenti trovati: $(tr '\n' ' ' <<<"$args")"
+        return 1
+    fi
+}
+
+# Librerie condivise mappate dal processo che NON vengono dal tarball
+# installato (una per riga; nulla se tutte vengono da lì).
+foreign_libraries() {
+    local maps
+    maps=$(cat "/proc/$1/maps" 2>/dev/null || true)
+    awk '{ print $6 }' <<<"$maps" | grep -E '\.so(\.[0-9]+)*$' | sort -u |
+        grep -vF -- "$asterisk_dir/" || true
 }
 
 module_is_running() {
@@ -209,16 +443,46 @@ module_is_running() {
 }
 
 service_is_not_active() {
-    [ "$(systemctl is-active yggdrasil 2>/dev/null || true)" != "active" ]
+    ! svc_is_active
+}
+
+# PID di QUALUNQUE processo Asterisk, di qualunque utente e da qualunque
+# percorso: un argomento che è `asterisk` o `asterisk.bin`, o che finisce con
+# `/asterisk` o `/asterisk.bin`. Volutamente più largo di asterisk_pid: serve
+# a dire "non ne è rimasto nessuno".
+any_asterisk_pids() {
+    local dir args
+    for dir in /proc/[0-9]*; do
+        args=$(proc_args "${dir#/proc/}")
+        if grep -Eq '(^|/)asterisk(\.bin)?$' <<<"$args"; then
+            echo "${dir#/proc/}"
+        fi
+    done
 }
 
 no_asterisk_process() {
-    ! pgrep -x asterisk >/dev/null
+    [ -z "$(any_asterisk_pids)" ]
+}
+
+no_service_user_process() {
+    [ -z "$(pgrep -u yggdrasil 2>/dev/null || true)" ]
+}
+
+process_is_gone() {
+    [ ! -d "/proc/$1" ]
+}
+
+# Il servizio ha un processo principale diverso da $1 e /healthz risponde.
+restarted_and_healthy() {
+    local pid
+    pid=$(svc_pid)
+    [ -n "$pid" ] && [ "$pid" != "$1" ] && health_is_200
 }
 
 # file_lacks_secrets <file>: i segreti arrivano a grep da un descrittore
 # (printf è un builtin), mai come argomenti di un comando visibile in `ps`.
 # Un file mancante è un fallimento: "non l'ho potuto leggere" non è "assente".
+# Anche la password di MongoDB, in chiaro e come compare nell'URI.
 session_key=""
 ari_password=""
 file_lacks_secrets() {
@@ -229,6 +493,8 @@ file_lacks_secrets() {
     local patterns=() status=0
     [ -z "$session_key" ] || patterns+=("$session_key")
     [ -z "$ari_password" ] || patterns+=("$ari_password")
+    [ -z "$mongo_password" ] || patterns+=("$mongo_password")
+    [ -z "$mongo_password_encoded" ] || patterns+=("$mongo_password_encoded")
     if [ ${#patterns[@]} -eq 0 ]; then
         echo "   nessun segreto noto da cercare"
         return 1
@@ -247,7 +513,8 @@ file_lacks_secrets() {
     esac
 }
 
-# secrets_absent <file…>: né la chiave di sessione né la password ARI.
+# secrets_absent <file…>: né la chiave di sessione, né la password ARI, né
+# quella di MongoDB.
 secrets_absent() {
     local f
     for f in "$@"; do
@@ -266,10 +533,57 @@ system_untouched() {
     check "$description: l'utente yggdrasil non esiste" not getent passwd yggdrasil
     check "$description: /etc/yggdrasil non esiste" test ! -e /etc/yggdrasil
     check "$description: /var/log/yggdrasil non esiste" test ! -e /var/log/yggdrasil
-    check "$description: nessuna unit yggdrasil.service" test ! -e /etc/systemd/system/yggdrasil.service
-    check "$description: mongod non installato" not has_command mongod
+    check "$description: il gruppo yggdrasil non esiste" not getent group yggdrasil
+    check "$description: nessun file del servizio ($svc_file)" test ! -e "$svc_file"
+    check "$description: nessun gestore di pacchetti avviato" no_package_manager_run
+    check "$description: elenco dei pacchetti installati identico" packages_unchanged
     check "$description: nessun file temporaneo rimasto in /tmp e /var/tmp" \
         test "$(tmp_listing)" = "$tmp_before"
+}
+
+# env_file_uri: il valore di MONGODB_URI in yggdrasil.env, tolte le virgolette
+# e gli escape di EnvironmentFile ('\\' e '\"').
+env_file_uri() {
+    local line
+    line=$(grep '^MONGODB_URI=' "$env_file" || true)
+    line=${line#MONGODB_URI=\"}
+    line=${line%\"}
+    line=${line//\\\"/\"}
+    line=${line//\\\\/\\}
+    printf '%s' "$line"
+}
+
+# process_env_uri <PID>: il valore di MONGODB_URI nell'ambiente del processo.
+process_env_uri() {
+    local line
+    while IFS= read -r -d '' line; do
+        case "$line" in
+        MONGODB_URI=*)
+            printf '%s' "${line#MONGODB_URI=}"
+            return 0
+            ;;
+        esac
+    done <"/proc/$1/environ"
+}
+
+# Gli argomenti di tutti i processi (ciò che `ps` mostra a chiunque), in un
+# file: lì la password di MongoDB non deve comparire.
+snapshot_cmdlines() {
+    local dir
+    : >"$1"
+    for dir in /proc/[0-9]*; do
+        proc_args "${dir#/proc/}" >>"$1"
+    done
+}
+
+# ids_are <PID> <utente>: UID e GID reali, effettivi, salvati e di
+# filesystem del processo sono tutti quelli dell'utente.
+ids_are() {
+    local uid gid
+    uid=$(id -u "$2")
+    gid=$(id -g "$2")
+    [ "$(sed -n 's/^Uid:[[:space:]]*//p' "/proc/$1/status" | tr -s '[:space:]' ' ')" = "$uid $uid $uid $uid " ] &&
+        [ "$(sed -n 's/^Gid:[[:space:]]*//p' "/proc/$1/status" | tr -s '[:space:]' ' ')" = "$gid $gid $gid $gid " ]
 }
 
 # Dentro il mount namespace del servizio, da root: ciò che la unit rende di
@@ -320,8 +634,10 @@ tenant_slug=acme
 
 # run_install <chiave pubblica della release> <file di log> [tarball]
 # Usa $base_url corrente; il tarball è l'URL della release se non indicato.
+# L'URI di MongoDB arriva dall'ambiente, mai da un argomento. In testa al
+# PATH la trappola per i gestori di pacchetti.
 run_install() {
-    bash /artifacts/install.sh \
+    MONGODB_URI="$mongodb_uri" PATH="$tripwire_dir:$PATH" bash /artifacts/install.sh \
         --tarball "${3:-$base_url/$tarball_name}" \
         --verify-tool "$base_url/yggdrasil-sign-linux-x86_64" \
         --verify-tool-sha256 "$VERIFY_TOOL_SHA256" \
@@ -331,11 +647,69 @@ run_install() {
         --asterisk-public-key "$PUBLIC_KEY_B64" >"$2" 2>&1
 }
 
+# run_install_in_env <file di log> <assegnazioni per env…>: come run_install
+# con la chiave giusta, ma con l'ambiente indicato (per le prove sui
+# requisiti: senza MONGODB_URI, con un PATH ridotto).
+bash_path=$(command -v bash)
+run_install_in_env() {
+    local log="$1"
+    shift
+    env "$@" "$bash_path" /artifacts/install.sh \
+        --tarball "$base_url/$tarball_name" \
+        --verify-tool "$base_url/yggdrasil-sign-linux-x86_64" \
+        --verify-tool-sha256 "$VERIFY_TOOL_SHA256" \
+        --public-key "$PUBLIC_KEY_B64" \
+        --asterisk-url "$base_url/$asterisk_name" \
+        --asterisk-version "$ASTERISK_VERSION" \
+        --asterisk-public-key "$PUBLIC_KEY_B64" >"$log" 2>&1
+}
+
 # Modalità rendered: lo script generato, eseguito SENZA alcun parametro. Tutto
-# ciò che gli serve sta nei suoi default.
+# ciò che gli serve sta nei suoi default (l'URI di MongoDB nell'ambiente).
+# $1: file di log; $2: PATH da usare.
 rendered_install=/artifacts/install-rendered.sh
 run_rendered_install() {
-    bash "$rendered_install" >"$1" 2>&1
+    MONGODB_URI="$mongodb_uri" PATH="$2" "$bash_path" "$rendered_install" >"$1" 2>&1
+}
+
+# I comandi che install.sh dichiara di usare: i due elenchi del suo testo, più
+# quelli dell'init e quelli per creare l'utente (che lo script sceglie fra
+# due coppie: qui la stessa scelta).
+declared_commands() {
+    sed -n 's/^ROOT_COMMANDS="\(.*\)"$/\1/p; s/^SERVICE_COMMANDS="\(.*\)"$/\1/p' /artifacts/install.sh | tr '\n' ' '
+    case "$init_system" in
+    systemd) printf 'systemctl ' ;;
+    openrc) printf 'rc-service rc-update ' ;;
+    esac
+    if has_command groupadd && has_command useradd; then
+        printf 'groupadd useradd '
+    else
+        printf 'addgroup adduser '
+    fi
+}
+
+# make_path_dir <directory> <comandi esclusi, separati da spazi>: una
+# directory con un symlink per ogni comando dichiarato, tranne gli esclusi.
+# Usata come unico PATH, dà a install.sh SOLO quei comandi.
+make_path_dir() {
+    local dir="$1" excluded=" $2 " command target
+    mkdir "$dir"
+    for command in $(declared_commands); do
+        case "$excluded" in
+        *" $command "*) continue ;;
+        esac
+        target=$(command -v "$command") || {
+            echo "   comando dichiarato da install.sh ma assente nel sistema di test: $command"
+            return 1
+        }
+        ln -sf "$target" "$dir/$command"
+    done
+}
+
+# requirement_lines <file di log>: le righe "  - ..." dell'elenco dei
+# requisiti mancanti.
+requirement_lines() {
+    grep -c '^  - ' "$1" || true
 }
 
 # rendered_default_is <NOME> <valore>: la riga NOME="valore" compare, identica,
@@ -344,14 +718,21 @@ rendered_default_is() {
     [ "$(grep -cxF -- "$1=\"$2\"" "$rendered_install")" = "1" ]
 }
 
-echo "== 1. server HTTP locale per gli artefatti (senza curl: l'immagine non lo contiene)"
-check "curl non è nell'immagine di test" not has_command curl
-check "ca-certificates non è nell'immagine di test" not package_installed ca-certificates
+echo "== 1. server HTTP locale per gli artefatti, stato iniziale del sistema"
 python3 -m http.server 18080 --bind 127.0.0.1 --directory /artifacts >/root/http.log 2>&1 &
 http_pid=$!
-check "il server degli artefatti risponde" wait_for 20 python_fetch_ok "$http_base/install.sh"
+check "il server degli artefatti risponde" wait_for 20 curl -fs -o /dev/null --max-time 5 "$http_base/install.sh"
 tmp_before=$(tmp_listing)
-dpkg-query -W -f='${Package}\n' | sort >/root/pacchetti-prima.txt
+list_packages >/root/pacchetti-prima.txt
+check "l'elenco dei pacchetti installati non è vuoto ($(wc -l </root/pacchetti-prima.txt) righe)" \
+    test -s /root/pacchetti-prima.txt
+check "controllo: la trappola registra un gestore di pacchetti avviato dal PATH di install.sh" \
+    test "$(PATH="$tripwire_dir:$PATH" sh -c 'apt-get update; dnf install x; apk add x; pacman -S x' >/dev/null 2>&1; wc -l <"$tripwire_log")" = "4"
+: >"$tripwire_log"
+check "init del sistema di test: $init_system" test -n "$init_system"
+# Informazione per chi legge il log: i moduli NSS che il sistema nomina (la
+# glibc inclusa nel tarball di Asterisk li cercherebbe).
+echo "   nsswitch.conf: $(grep -E '^(passwd|group|hosts):' /etc/nsswitch.conf 2>/dev/null | tr -s '[:space:]' ' ' || true)"
 
 echo "== 2. prova negativa: chiave pubblica diversa"
 wrong_key=$(head -c 32 /dev/urandom | base64 -w0)
@@ -361,29 +742,9 @@ check "install.sh con una chiave diversa esce con codice 1 (codice $negative_sta
     test "$negative_status" -eq 1
 check "il messaggio è 'verifica della firma del tarball fallita'" \
     grep -q 'verifica della firma del tarball fallita' /root/install-negativa.log
+check "prima della verifica install.sh ha controllato i requisiti (riga '==>')" \
+    grep -qx '==> controllo dei requisiti' /root/install-negativa.log
 system_untouched "chiave diversa"
-# Unica modifica dichiarata prima della verifica: curl e ca-certificates
-# (pacchetti Debian) con le loro dipendenze.
-check "install.sh ha annunciato l'installazione di curl e ca-certificates con una riga '==>'" \
-    grep -q '^==> installazione di curl ca-certificates (pacchetti Debian): unica modifica al sistema prima della verifica della firma$' \
-    /root/install-negativa.log
-check "curl è ora installato" has_command curl
-check "ca-certificates è ora installato" package_installed ca-certificates
-dpkg-query -W -f='${Package}\n' | sort >/root/pacchetti-dopo.txt
-new_packages=$(comm -13 /root/pacchetti-prima.txt /root/pacchetti-dopo.txt | tr '\n' ' ')
-echo "   pacchetti aggiunti prima della verifica: $new_packages"
-# Dipendenze di curl e ca-certificates in Debian 12 (elenco ricavato da
-# un'esecuzione reale su questa immagine); nient'altro è ammesso.
-allowed_packages=" curl ca-certificates libcurl4 libbrotli1 libldap-2.5-0 libnghttp2-14 libpsl5 librtmp1 libsasl2-2 libsasl2-modules-db libssh2-1 "
-unexpected_packages=""
-for package in $new_packages; do
-    case "$allowed_packages" in
-    *" $package "*) ;;
-    *) unexpected_packages="$unexpected_packages $package" ;;
-    esac
-done
-check "nessun pacchetto oltre a curl, ca-certificates e alle loro dipendenze (inattesi:${unexpected_packages:- nessuno})" \
-    test -z "$unexpected_packages"
 
 echo "== 3. prova negativa: chiave giusta, tarball con un byte alterato"
 mkdir /root/manomesso
@@ -402,9 +763,59 @@ check "install.sh con il tarball manomesso esce con codice 1 (codice $tampered_s
 check "il messaggio è 'verifica della firma del tarball fallita'" \
     grep -q 'verifica della firma del tarball fallita' /root/install-manomesso.log
 system_untouched "tarball manomesso"
-check "seconda esecuzione: curl e ca-certificates già presenti, nessuna modifica prima della verifica" \
-    grep -q '^==> curl e ca-certificates già presenti: nessuna modifica al sistema prima della verifica della firma$' \
-    /root/install-manomesso.log
+
+echo "== 3b. prove negative sui requisiti: MongoDB obbligatorio, comandi mancanti, init non riconosciuto"
+# Tutte con la chiave giusta e il tarball buono: a fermare install.sh è solo
+# il requisito mancante, prima di qualunque modifica.
+no_uri_status=0
+run_install_in_env /root/install-senza-uri.log -u MONGODB_URI PATH="$tripwire_dir:$PATH" || no_uri_status=$?
+check "senza URI di MongoDB (né variabile né argomento) install.sh esce con codice 2 (codice $no_uri_status)" \
+    test "$no_uri_status" -eq 2
+check "senza URI: il messaggio dice come indicarlo e rimanda a docs/mongodb.md" \
+    grep -qxF "errore: manca l'URI di MongoDB: indicarlo con la variabile d'ambiente MONGODB_URI oppure con --mongodb-uri. MongoDB va installato e configurato a parte: vedi docs/mongodb.md" \
+    /root/install-senza-uri.log
+system_untouched "URI assente"
+
+empty_uri_status=0
+run_install_in_env /root/install-uri-vuoto.log MONGODB_URI= PATH="$tripwire_dir:$PATH" || empty_uri_status=$?
+check "con MONGODB_URI vuota install.sh esce con codice 2 (codice $empty_uri_status)" \
+    test "$empty_uri_status" -eq 2
+check "MONGODB_URI vuota: il messaggio lo dice" \
+    grep -qxF "errore: la variabile d'ambiente MONGODB_URI non può essere vuota" /root/install-uri-vuoto.log
+system_untouched "MONGODB_URI vuota"
+
+# PATH ridotto a una directory con i soli comandi che install.sh dichiara,
+# meno curl e sha256sum: il messaggio deve nominarli entrambi, e solo loro.
+check "PATH ridotto ai comandi dichiarati da install.sh, senza curl e sha256sum" \
+    make_path_dir /root/path-senza-due "curl sha256sum"
+missing_status=0
+run_install_in_env /root/install-comandi-mancanti.log MONGODB_URI="$mongodb_uri" PATH=/root/path-senza-due ||
+    missing_status=$?
+check "senza curl e sha256sum install.sh esce con codice 1 (codice $missing_status)" \
+    test "$missing_status" -eq 1
+check "comandi mancanti: il messaggio nomina curl" \
+    grep -qxF '  - comando non trovato: curl' /root/install-comandi-mancanti.log
+check "comandi mancanti: il messaggio nomina sha256sum" \
+    grep -qxF '  - comando non trovato: sha256sum' /root/install-comandi-mancanti.log
+check "comandi mancanti: un solo messaggio, con quelle due mancanze e nessun'altra" \
+    test "$(grep -c '^errore: requisiti mancanti, nessuna modifica è stata fatta al sistema:$' /root/install-comandi-mancanti.log) $(requirement_lines /root/install-comandi-mancanti.log)" \
+    = "1 2"
+system_untouched "comandi mancanti"
+
+# Init non riconosciuto: stesso PATH ridotto, completo ma senza i comandi
+# dell'init (systemctl; rc-service e rc-update). Il container non viene
+# toccato: è install.sh a non trovarli.
+check "PATH ridotto ai comandi dichiarati da install.sh, senza quelli dell'init" \
+    make_path_dir /root/path-senza-init "systemctl rc-service rc-update"
+no_init_status=0
+run_install_in_env /root/install-senza-init.log MONGODB_URI="$mongodb_uri" PATH=/root/path-senza-init ||
+    no_init_status=$?
+check "senza i comandi dell'init install.sh esce con codice 1 (codice $no_init_status)" \
+    test "$no_init_status" -eq 1
+check "init non riconosciuto: il messaggio lo dice, ed è l'unica mancanza" \
+    test "$(grep -cxF '  - init non supportato: servono systemd oppure OpenRC' /root/install-senza-init.log) $(requirement_lines /root/install-senza-init.log)" \
+    = "1 1"
+system_untouched "init non riconosciuto"
 
 echo "== 4. HTTPS: CA locale nello store di sistema, artefatti serviti su https://localhost"
 tls_dir=/root/tls
@@ -451,20 +862,32 @@ untrusted_status=0
 curl -fs -o /dev/null --max-time 5 "$https_base/install.sh" || untrusted_status=$?
 check "senza la CA nello store curl rifiuta il certificato con il codice 60 (codice $untrusted_status)" \
     test "$untrusted_status" -eq 60
-install -m 0644 "$tls_dir/ca.crt" /usr/local/share/ca-certificates/yggdrasil-install-test.crt
-check "update-ca-certificates" update-ca-certificates
+# Il comando della famiglia per aggiungere una CA allo store di sistema.
+case "$pkg_family" in
+deb | apk)
+    mkdir -p /usr/local/share/ca-certificates
+    install -m 0644 "$tls_dir/ca.crt" /usr/local/share/ca-certificates/yggdrasil-install-test.crt
+    check "update-ca-certificates" update-ca-certificates
+    ;;
+esac
 check "con la CA nello store curl accetta https://localhost senza opzioni" \
     wait_for 20 curl -fs -o /dev/null --max-time 5 "$https_base/install.sh"
 base_url="$https_base"
 asterisk_url="$base_url/$asterisk_name"
 
-echo "== 5. installazione, tutti gli URL in HTTPS (con umask 077, il caso più restrittivo per root)"
+echo "== 5. installazione, tutti gli URL in HTTPS (umask 077; PATH ridotto ai soli comandi dichiarati da install.sh)"
+# Il PATH è una directory con i soli comandi che install.sh dichiara in
+# check_requirements: se lo script ne usasse uno non dichiarato,
+# l'installazione fallirebbe qui. Nessun gestore di pacchetti è raggiungibile.
+check "PATH ridotto ai comandi dichiarati da install.sh" make_path_dir /root/path-dichiarato ""
+echo "   comandi: $(find /root/path-dichiarato -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ')"
 install_status=0
 if [ "$install_test_mode" = "rendered" ]; then
     echo "   modalità rendered: $rendered_install senza parametri"
-    (umask 077 && run_rendered_install /root/install-1.log) || install_status=$?
+    (umask 077 && run_rendered_install /root/install-1.log /root/path-dichiarato) || install_status=$?
 else
-    (umask 077 && run_install "$PUBLIC_KEY_B64" /root/install-1.log) || install_status=$?
+    (umask 077 && run_install_in_env /root/install-1.log MONGODB_URI="$mongodb_uri" PATH=/root/path-dichiarato) ||
+        install_status=$?
 fi
 if [ "$install_status" -ne 0 ]; then
     tail -n 40 /root/install-1.log
@@ -472,14 +895,28 @@ fi
 check "install.sh esce con codice 0 (codice $install_status)" test "$install_status" -eq 0
 session_key=$(read_session_key)
 check "la chiave di sessione è stata generata" test -n "$session_key"
-check "il log di installazione non contiene la chiave di sessione" file_lacks_secrets /root/install-1.log
+check "il log di installazione non contiene la chiave di sessione né la password di MongoDB" \
+    file_lacks_secrets /root/install-1.log
 check "il log di installazione non contiene 'mongodb://'" \
     not grep -q 'mongodb://' /root/install-1.log
 check "messaggio finale: prima installazione, con wizard e tunnel SSH" \
     grep -q 'ssh -L 8080:127.0.0.1:8080 utente@server' /root/install-1.log
 check "messaggio finale: avviso su bind_addr" grep -q 'non cambiare bind_addr' /root/install-1.log
-# Dopo l'installazione /tmp contiene anche file di altri (socket di mongod):
-# si cercano solo le directory di mktemp.
+case "$init_system" in
+systemd)
+    check "messaggio finale: comandi di systemd per avvio, stato e log" \
+        test "$(grep -cxE '  1\. systemctl start yggdrasil|Stato del servizio: systemctl status yggdrasil|Log del servizio:   journalctl -u yggdrasil' /root/install-1.log)" = "3"
+    check "messaggio finale: nessuna riga su OpenRC" not grep -q 'OpenRC' /root/install-1.log
+    ;;
+openrc)
+    check "messaggio finale: comandi di OpenRC per avvio, stato e log" \
+        test "$(grep -cxE '  1\. rc-service yggdrasil start|Stato del servizio: rc-service yggdrasil status|Log del servizio:   /var/log/yggdrasil/openrc\.err\.log e openrc\.out\.log' /root/install-1.log)" = "3"
+    check "messaggio finale: dichiara l'assenza dell'isolamento di systemd" \
+        grep -q '^OpenRC: il servizio gira senza l.isolamento che la unit systemd applica$' /root/install-1.log
+    ;;
+esac
+check "install.sh non ha avviato alcun gestore di pacchetti" no_package_manager_run
+check "elenco dei pacchetti installati identico a prima di install.sh" packages_unchanged
 check "nessuna directory temporanea di install.sh rimasta in /tmp" \
     test -z "$(find /tmp -mindepth 1 -maxdepth 1 -name 'tmp.*' -print)"
 
@@ -512,7 +949,20 @@ if [ "$install_test_mode" = "rendered" ]; then
         grep -qxF "public_keys = [\"$PUBLIC_KEY_B64\"]" "$config_file"
 fi
 
-echo "== 6. proprietari, modi, unit, MongoDB"
+echo "== 6. utente, proprietari, modi, file del servizio, URI di MongoDB"
+passwd_entry=$(getent passwd yggdrasil)
+IFS=: read -r _ _ service_uid service_gid _ service_home service_shell <<<"$passwd_entry"
+check "utente yggdrasil di sistema (UID $service_uid < 1000), home /var/lib/yggdrasil" \
+    test "$([ "$service_uid" -gt 0 ] && [ "$service_uid" -lt 1000 ] && echo sistema) $service_home" = "sistema /var/lib/yggdrasil"
+check "utente yggdrasil senza shell di login ($service_shell)" \
+    test "$(basename "$service_shell") $([ -x "$service_shell" ] && echo esiste)" = "nologin esiste"
+# useradd lascia vuoto l'elenco dei membri del gruppo primario; adduser di
+# BusyBox vi scrive l'utente stesso. In entrambi i casi nessun ALTRO membro.
+group_members=$(getent group "$service_gid" | cut -d: -f4)
+check "gruppo primario omonimo, unico gruppo dell'utente" \
+    test "$(getent group "$service_gid" | cut -d: -f1) $(id -Gn yggdrasil)" = "yggdrasil yggdrasil"
+check "il gruppo yggdrasil non ha altri membri (elenco: '${group_members}')" \
+    test "$group_members" = "" -o "$group_members" = "yggdrasil"
 check "/var/lib/yggdrasil yggdrasil:yggdrasil 750" owner_mode_is /var/lib/yggdrasil "yggdrasil:yggdrasil 750"
 check "/var/lib/yggdrasil/versions yggdrasil:yggdrasil 755" \
     owner_mode_is /var/lib/yggdrasil/versions "yggdrasil:yggdrasil 755"
@@ -540,15 +990,15 @@ check "/etc/yggdrasil/asterisk yggdrasil:yggdrasil 700" owner_mode_is /etc/yggdr
 check "yggdrasil.env root:yggdrasil 640" owner_mode_is "$env_file" "root:yggdrasil 640"
 check "config.toml root:yggdrasil 640" owner_mode_is "$config_file" "root:yggdrasil 640"
 check "/var/log/yggdrasil yggdrasil:yggdrasil 750" owner_mode_is /var/log/yggdrasil "yggdrasil:yggdrasil 750"
-check "yggdrasil.service root:root 644" owner_mode_is /etc/systemd/system/yggdrasil.service "root:root 644"
+check "$svc_file $svc_file_mode" owner_mode_is "$svc_file" "$svc_file_mode"
 check "nessun file parziale in /etc/yggdrasil" \
     test -z "$(find /etc/yggdrasil -maxdepth 1 -name '.*' ! -name . -print)"
-check "keyring di MongoDB leggibile da tutti nonostante umask 077" \
-    owner_mode_is "$(find /usr/share/keyrings -name 'mongodb-server-*.gpg' | head -n 1)" "root:root 644"
-check "sorgente apt di MongoDB leggibile da tutti nonostante umask 077" \
-    owner_mode_is "$(find /etc/apt/sources.list.d -name 'mongodb-org-*.list' | head -n 1)" "root:root 644"
-check "systemctl is-enabled yggdrasil" systemctl -q is-enabled yggdrasil
-check "systemctl is-active mongod" systemctl -q is-active mongod
+check "il servizio è abilitato all'avvio ($init_system)" svc_is_enabled
+check "install.sh non ha avviato il servizio" not svc_is_active
+check "yggdrasil.env contiene l'URI di MongoDB passato, byte per byte" test "$(env_file_uri)" = "$mongodb_uri"
+check "yggdrasil.env ha due sole righe: YGGDRASIL_SESSION_KEY e MONGODB_URI" \
+    test "$(sed 's/=.*//' "$env_file" | tr '\n' ' ')" = "YGGDRASIL_SESSION_KEY MONGODB_URI "
+check "nessun mongod nel sistema di test: MongoDB è solo quello esterno" not has_command mongod
 
 echo "== 7. l'utente di servizio controlla /var/lib/yggdrasil (self-update di ADR-0004), non ciò che è di root"
 check "l'utente yggdrasil scrive in /var/lib/yggdrasil/asterisk" \
@@ -592,20 +1042,32 @@ check "l'utente yggdrasil non rinomina /var/lib/yggdrasil (il genitore è di roo
     not as_service_user mv /var/lib/yggdrasil /var/lib/yggdrasil.via
 check "l'utente yggdrasil non rinomina /var/log/yggdrasil (il genitore è di root)" \
     not as_service_user mv /var/log/yggdrasil /var/log/yggdrasil.via
-check "l'utente yggdrasil non sostituisce la unit" \
-    not as_service_user sh -c 'echo "# prova" >> /etc/systemd/system/yggdrasil.service'
+check "l'utente yggdrasil non modifica il file del servizio ($svc_file)" \
+    not as_service_user sh -c 'echo "# prova" >> "$1"' sh "$svc_file"
 check "nulla è cambiato: nessun 'intruso', nessun '*.via', config.toml e yggdrasil.env senza la riga di prova" \
-    test "$(find /etc/yggdrasil /var/lib /var/log -maxdepth 2 \( -name 'intruso*' -o -name '*.via' \) | wc -l) $(grep -c '^# prova$' "$config_file" "$env_file" /etc/systemd/system/yggdrasil.service | tr '\n' ' ')" \
-    = "0 $config_file:0 $env_file:0 /etc/systemd/system/yggdrasil.service:0 "
+    test "$(find /etc/yggdrasil /var/lib /var/log -maxdepth 2 \( -name 'intruso*' -o -name '*.via' \) | wc -l) $(grep -c '^# prova$' "$config_file" "$env_file" "$svc_file" | tr '\n' ' ')" \
+    = "0 $config_file:0 $env_file:0 $svc_file:0 "
 
 echo "== 8. primo avvio (setup mode)"
-check "systemctl start yggdrasil" systemctl start yggdrasil
+check "avvio del servizio ($init_system)" svc_start
 check "/healthz risponde 200 entro 60 s" wait_for 60 health_is_200
-main_pid=$(systemctl show yggdrasil -p MainPID --value)
-check "il servizio ha un MainPID (valore: $main_pid)" test "${main_pid:-0}" -gt 0
-check "il processo gira come utente yggdrasil" \
-    test "$(ps -o user= -p "$main_pid" | tr -d ' ')" = "yggdrasil"
+main_pid=$(svc_pid)
+check "il servizio ha un processo principale (PID: ${main_pid:-nessuno})" test -n "$main_pid"
+check "il processo gira come utente e gruppo yggdrasil (UID e GID reali, effettivi, salvati, di filesystem)" \
+    ids_are "$main_pid" yggdrasil
+check "il processo esegue il binario installato" \
+    test "$(readlink "/proc/$main_pid/exe")" = "/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION/yggdrasil"
+check "l'ambiente del processo contiene MONGODB_URI identico a quello passato a install.sh" \
+    test "$(process_env_uri "$main_pid")" = "$mongodb_uri"
+snapshot_cmdlines /root/argomenti-dei-processi.txt
+check "controllo: l'elenco degli argomenti dei processi contiene il servizio" \
+    grep -qxF -- '/var/lib/yggdrasil/current/yggdrasil' /root/argomenti-dei-processi.txt
+check "la password di MongoDB non compare negli argomenti di alcun processo (ciò che mostra ps)" \
+    file_lacks_secrets /root/argomenti-dei-processi.txt
+check "'mongodb://' non compare negli argomenti di alcun processo" \
+    not grep -q 'mongodb://' /root/argomenti-dei-processi.txt
 
+if [ "$init_system" = "systemd" ]; then
 echo "== 9. hardening effettivo (dentro il mount namespace del servizio, da root)"
 check "controllo: nel namespace del servizio la scrittura in /var/lib/yggdrasil/asterisk riesce" \
     in_service_namespace touch "$asterisk_data/.prova-namespace"
@@ -644,6 +1106,53 @@ check "ReadWritePaths secondo systemctl show" \
     test "$(systemctl show yggdrasil -p ReadWritePaths --value)" \
     = "/var/lib/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil"
 check "NoNewPrivs: 1 nel processo del servizio" grep -q '^NoNewPrivs:[[:space:]]*1$' "/proc/$main_pid/status"
+else
+echo "== 9. OpenRC: nessun mount namespace, restano utente, permessi e supervise-daemon"
+# La sezione 9 di systemd verifica ProtectSystem, ReadWritePaths e il mount
+# namespace del servizio: OpenRC non ha nulla di equivalente (lo dichiarano
+# lo script di init e il messaggio finale di install.sh), quindi lì quelle
+# verifiche non hanno un oggetto. Al loro posto: ciò che su OpenRC protegge
+# davvero il sistema.
+# L'elenco può ripetere il GID (adduser di BusyBox scrive l'utente fra i
+# membri del suo gruppo primario, e initgroups lo aggiunge una seconda volta):
+# conta l'insieme, che deve essere il solo gruppo yggdrasil. Nessuno dei
+# gruppi di root (disk, wheel, ...) deve arrivare al servizio.
+check "il processo non ha gruppi supplementari oltre a yggdrasil" \
+    test "$(sed -n 's/^Groups:[[:space:]]*//p' "/proc/$main_pid/status" | tr -s '[:space:]' '\n' | sort -u | tr '\n' ' ')" \
+    = "$(id -g yggdrasil) "
+check "NoNewPrivs: 1 nel processo del servizio (no_new_privs di supervise-daemon)" \
+    grep -q '^NoNewPrivs:[[:space:]]*1$' "/proc/$main_pid/status"
+check "con utente e gruppo del servizio la scrittura in config.toml fallisce" \
+    not as_service_user sh -c 'echo "# prova" >> /etc/yggdrasil/config.toml'
+check "con utente e gruppo del servizio la scrittura in yggdrasil.env fallisce" \
+    not as_service_user sh -c 'echo "# prova" >> /etc/yggdrasil/yggdrasil.env'
+check "con utente e gruppo del servizio la scrittura in /etc/init.d/yggdrasil fallisce" \
+    not as_service_user sh -c 'echo "# prova" >> /etc/init.d/yggdrasil'
+check "con utente e gruppo del servizio non si crea né si sostituisce nulla in /etc/init.d e in /etc/yggdrasil" \
+    not as_service_user sh -c 'touch /etc/init.d/.prova || mv /etc/init.d/yggdrasil /etc/init.d/yggdrasil.via || touch /etc/yggdrasil/.prova'
+check "nulla è cambiato: nessun file di prova, config.toml, yggdrasil.env e /etc/init.d/yggdrasil senza la riga di prova" \
+    test "$(find /etc/init.d /etc/yggdrasil -maxdepth 1 \( -name '.prova' -o -name '*.via' \) | wc -l) $(grep -c '^# prova$' "$config_file" "$env_file" /etc/init.d/yggdrasil | tr '\n' ' ')" \
+    = "0 $config_file:0 $env_file:0 /etc/init.d/yggdrasil:0 "
+check "i log di stdout e stderr del servizio sono stati aperti come utente yggdrasil (root non scrive in /var/log/yggdrasil)" \
+    test "$(stat -c '%U:%G' /var/log/yggdrasil/openrc.out.log /var/log/yggdrasil/openrc.err.log | tr '\n' ' ')" \
+    = "yggdrasil:yggdrasil yggdrasil:yggdrasil "
+check "il servizio è sorvegliato da supervise-daemon (padre del processo principale, di root)" \
+    test "$(supervisor_pid=$(ps -o ppid= -p "$main_pid" | tr -d ' ') && stat -c '%u' "/proc/$supervisor_pid" && readlink "/proc/$supervisor_pid/exe")" \
+    = "0
+$(command -v supervise-daemon)"
+check "gli argomenti di supervise-daemon non contengono variabili d'ambiente del servizio" \
+    not grep -Eq 'YGGDRASIL_SESSION_KEY|MONGODB_URI' /root/argomenti-dei-processi.txt
+killed_pid="$main_pid"
+check "SIGKILL al processo principale (PID $killed_pid)" kill -KILL "$killed_pid"
+check "supervise-daemon lo riavvia: nuovo PID e /healthz a 200 entro 60 s" \
+    wait_for 60 restarted_and_healthy "$killed_pid"
+main_pid=$(svc_pid)
+check "il processo riavviato (PID: ${main_pid:-nessuno}) gira ancora come yggdrasil, con NoNewPrivs" \
+    test "$(ids_are "$main_pid" yggdrasil && grep -c '^NoNewPrivs:[[:space:]]*1$' "/proc/$main_pid/status")" = "1"
+check "il servizio non è in stato 'crashed'" not svc_is_failed
+# Che `rc-service yggdrasil stop` termini anche Asterisk si verifica nella
+# sezione 18, quando Asterisk è in esecuzione (qui, in setup mode, non c'è).
+fi
 
 echo "== 10. wizard di setup"
 form=(-H 'Content-Type: application/x-www-form-urlencoded')
@@ -660,19 +1169,37 @@ check "la risposta dell'ultimo step dice 'Riavvia il servizio'" \
     grep -q 'Riavvia il servizio' /root/setup-config.body
 check "la risposta non chiede di aggiornare manualmente MongoDB" \
     not grep -q 'aggiorna manualmente' /root/setup-config.body
-check "il servizio termina da solo entro 30 s" wait_for 30 service_is_not_active
-check "il servizio è terminato con codice 0" \
-    test "$(systemctl show yggdrasil -p ExecMainStatus --value)" = "0"
-check "il servizio non è in stato failed" not systemctl -q is-failed yggdrasil
+check "il processo del servizio (PID $main_pid) termina da solo entro 30 s" wait_for 30 process_is_gone "$main_pid"
+case "$init_system" in
+systemd)
+    check "il servizio non è più attivo" wait_for 30 service_is_not_active
+    check "il servizio è terminato con codice 0" \
+        test "$(systemctl show yggdrasil -p ExecMainStatus --value)" = "0"
+    check "il servizio non è in stato failed" not svc_is_failed
+    ;;
+openrc)
+    # supervise-daemon riavvia il servizio dopo ogni uscita, anche con codice
+    # 0 (systemd, con Restart=on-failure, no): qui il servizio riparte da
+    # solo. Il codice d'uscita non è leggibile da OpenRC: supervise-daemon lo
+    # scrive solo su syslog, che nel container non c'è.
+    check "supervise-daemon riavvia il servizio da solo: nuovo PID e /healthz a 200 entro 60 s" \
+        wait_for 60 restarted_and_healthy "$main_pid"
+    check "il servizio non è in stato 'crashed'" not svc_is_failed
+    ;;
+esac
 
 echo "== 11. secondo avvio (servizio completo)"
-check "systemctl start yggdrasil" systemctl start yggdrasil
+# Con OpenRC il servizio è già ripartito: l'avvio è un comando senza effetto
+# che deve comunque riuscire.
+check "avvio del servizio ($init_system)" svc_start
 check "/healthz risponde 200 entro 60 s" wait_for 60 health_is_200
+main_pid=$(svc_pid)
+check "il servizio ha un processo principale (PID: ${main_pid:-nessuno})" test -n "$main_pid"
 
 echo "== 12. Asterisk scaricato in HTTPS e avviato"
+check "platform_config letto da MongoDB con l'URI dell'utente applicativo" mongo_platform_config
 check "platform_config contiene l'URL HTTPS e la versione passati a install.sh" \
-    test "$(mongosh --quiet yggdrasil_control --eval \
-        'const d = db.platform_config.findOne({_id: "asterisk"}); print(d.download_url + " " + d.version)')" \
+    test "$(sed -n 1p "$platform_config_file") $(sed -n 2p "$platform_config_file")" \
     = "$asterisk_url $ASTERISK_VERSION"
 check "l'URL di download è https://localhost" test "${asterisk_url#https://localhost:}" != "$asterisk_url"
 check "binario di Asterisk $ASTERISK_VERSION installato e processo dell'utente yggdrasil entro 300 s" \
@@ -683,8 +1210,24 @@ check "il server HTTP in chiaro non ha servito il tarball di Asterisk" \
     not grep -q "GET /$asterisk_name" /root/http.log
 running_pid=$(asterisk_pid)
 check "il processo asterisk esiste (PID: ${running_pid:-nessuno})" test -n "$running_pid"
-check "il processo asterisk esegue il binario scaricato ($asterisk_binary)" \
-    test "$(readlink "/proc/$running_pid/exe")" = "$asterisk_binary"
+# Il wrapper fa exec del loader incluso: l'eseguibile del processo è quel
+# loader, e il binario vero è fra gli argomenti. Entrambi devono essere
+# quelli della versione installata sotto /var/lib/yggdrasil, per intero.
+check "il processo asterisk esegue il loader del tarball scaricato ($asterisk_loader)" \
+    test "$(readlink "/proc/$running_pid/exe")" = "$asterisk_loader"
+check "gli argomenti del processo sono quelli del wrapper installato: librerie da lib/ e binario $asterisk_dir/asterisk.bin" \
+    asterisk_cmdline_is_expected "$running_pid"
+check "wrapper, binario e loader installati sono file regolari dell'utente yggdrasil" \
+    test "$(stat -c '%F %U' "$asterisk_binary" "$asterisk_dir/asterisk.bin" "$asterisk_loader" | sort -u)" \
+    = "regular file yggdrasil"
+check "il processo asterisk è figlio del processo principale del servizio (PID $main_pid), utente yggdrasil" \
+    test "$(ps -o ppid=,user= -p "$running_pid" | tr -s ' ' | sed 's/^ //; s/ $//')" = "$main_pid yggdrasil"
+check "è l'unico processo Asterisk del sistema" test "$(any_asterisk_pids | tr '\n' ' ')" = "$running_pid "
+foreign=$(foreign_libraries "$running_pid" | tr '\n' ' ')
+check "controllo: il processo mappa la libc del tarball" \
+    grep -qF -- "$asterisk_dir/lib/libc.so.6" "/proc/$running_pid/maps"
+check "Asterisk non ha caricato librerie del sistema, solo quelle del proprio tarball (estranee: ${foreign:-nessuna})" \
+    test -z "$foreign"
 
 echo "== 13. ARI"
 ari_credentials=$(read_ari_credentials)
@@ -700,7 +1243,10 @@ pid_before=$(asterisk_pid)
 check "il processo asterisk esiste prima dell'attesa (PID: ${pid_before:-nessuno})" test -n "$pid_before"
 sleep 35
 check "PID di asterisk invariato dopo 35 s ($pid_before)" test "$(asterisk_pid)" = "$pid_before"
-check "NRestarts = 0" test "$(systemctl show yggdrasil -p NRestarts --value)" = "0"
+check "PID del processo principale del servizio invariato ($main_pid)" test "$(svc_pid)" = "$main_pid"
+if [ "$init_system" = "systemd" ]; then
+    check "NRestarts = 0" test "$(systemctl show yggdrasil -p NRestarts --value)" = "0"
+fi
 
 echo "== 15. moduli e file generati da telephony"
 for module in pbx_config.so app_queue.so res_pjsip.so; do
@@ -714,8 +1260,9 @@ check "extensions.conf contiene il contesto [tenant-$tenant_slug] del tenant cre
 
 echo "== 16. SIP"
 ss -lunp >/root/ss.txt 2>&1 || true
-check "porta UDP 5060 in ascolto, del processo asterisk" \
-    grep -Eq ':5060[[:space:]].*users:\(\("asterisk",' /root/ss.txt
+# Il nome del processo (comm) è quello del loader: lo si riconosce dal PID.
+check "porta UDP 5060 in ascolto, del processo asterisk (PID $pid_before)" \
+    grep -Eq ":5060[[:space:]].*users:\(\(\"[^\"]+\",pid=$pid_before," /root/ss.txt
 
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione
@@ -738,22 +1285,61 @@ check "dopo la seconda esecuzione il binario è 755 e current -> versions/$YGGDR
     = "755 versions/$YGGDRASIL_VERSION"
 check "messaggio della seconda esecuzione: binario aggiornato" \
     grep -q 'il binario è stato aggiornato alla versione' /root/install-2.log
-check "messaggio della seconda esecuzione: serve 'systemctl restart yggdrasil'" \
-    grep -q '^  systemctl restart yggdrasil$' /root/install-2.log
+case "$init_system" in
+systemd) restart_line='  systemctl restart yggdrasil' ;;
+openrc) restart_line='  rc-service yggdrasil restart' ;;
+esac
+check "messaggio della seconda esecuzione: serve '${restart_line#  }'" \
+    grep -qxF -- "$restart_line" /root/install-2.log
 check "messaggio della seconda esecuzione: non ripete start, wizard e tunnel" \
-    not grep -Eq 'systemctl start yggdrasil|wizard|ssh -L' /root/install-2.log
+    not grep -Eq 'systemctl start yggdrasil|rc-service yggdrasil start|wizard|ssh -L' /root/install-2.log
 check "messaggio della seconda esecuzione: avviso che --asterisk-* sono ignorati" \
     grep -q 'i parametri --asterisk-\* sono stati ignorati' /root/install-2.log
 check "install.sh non ha riavviato il servizio (PID di asterisk invariato: $pid_before)" \
     test "$(asterisk_pid)" = "$pid_before"
-check "systemctl restart yggdrasil" systemctl restart yggdrasil
+check "install.sh non ha riavviato il servizio (PID principale invariato: $main_pid)" \
+    test "$(svc_pid)" = "$main_pid"
+check "la seconda esecuzione non ha avviato alcun gestore di pacchetti" no_package_manager_run
+check "elenco dei pacchetti installati identico dopo la seconda esecuzione" packages_unchanged
+check "riavvio del servizio ($init_system)" svc_restart
 check "/healthz risponde 200 entro 60 s dopo il riavvio" wait_for 60 health_is_200
 check "ARI risponde 200 entro 60 s dopo il riavvio" wait_for 60 ari_info_is_200
 
-echo "== 18. stop"
-check "systemctl stop yggdrasil" systemctl stop yggdrasil
+echo "== 18. SIGKILL del processo principale con Asterisk in esecuzione, poi stop"
+# Il caso che lo stop normale non prova: yggdrasil muore senza poter fermare
+# Asterisk. systemd termina tutto il cgroup prima di riavviare; con OpenRC
+# l'Asterisk rimasto sopravvive al riavvio (limite dichiarato nello script di
+# init) e deve sparire allo stop, che termina ciò che resta del servizio.
+main_pid=$(svc_pid)
+old_asterisk=$(asterisk_pid)
+check "prima della prova: il servizio ha un processo principale (PID: ${main_pid:-nessuno})" test -n "$main_pid"
+check "prima della prova: Asterisk è in esecuzione (PID: ${old_asterisk:-nessuno})" test -n "$old_asterisk"
+check "SIGKILL al processo principale" kill -KILL "$main_pid"
+check "l'init riavvia il servizio: nuovo PID e /healthz a 200 entro 60 s" \
+    wait_for 60 restarted_and_healthy "$main_pid"
+if [ "$init_system" = "systemd" ]; then
+    check "systemd ha terminato l'Asterisk rimasto dal processo ucciso (PID $old_asterisk)" \
+        wait_for 35 process_is_gone "$old_asterisk"
+else
+    # Solo informazione, nessuna asserzione: è lo stato degradato che il
+    # limite di OpenRC produce, e che lo stop qui sotto deve ripulire.
+    sleep 20
+    if [ -d "/proc/$old_asterisk" ]; then
+        echo "   OpenRC: l'Asterisk del processo ucciso (PID $old_asterisk) è ancora vivo dopo il riavvio: è il limite dichiarato, lo termina lo stop"
+    else
+        echo "   OpenRC: l'Asterisk del processo ucciso (PID $old_asterisk) non c'è più"
+    fi
+    for pid in $(any_asterisk_pids); do
+        echo "   OpenRC: processo Asterisk $pid, padre $(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ' || true) (processo principale del servizio: $(svc_pid))"
+    done
+    echo "   OpenRC: ARI risponde 200: $(ari_info_is_200 && echo sì || echo no)"
+fi
+echo "   processi Asterisk prima dello stop: $(any_asterisk_pids | tr '\n' ' ')"
+check "stop del servizio ($init_system)" svc_stop
 check "nessun processo asterisk entro 35 s" wait_for 35 no_asterisk_process
-check "il servizio si è fermato senza errore" not systemctl -q is-failed yggdrasil
+check "nessun processo dell'utente yggdrasil dopo lo stop" wait_for 10 no_service_user_process
+check "il servizio non è attivo e non è in stato di errore" \
+    test "$(svc_is_active && echo attivo; svc_is_failed && echo fallito; echo fine)" = "fine"
 
 echo "== 19. prova di sicurezza: l'utente di servizio piazza symlink, root esegue install.sh, il bersaglio di root resta intatto"
 # Ultima fase che tocca l'installazione: lo stato viene ripristinato dopo
@@ -772,6 +1358,21 @@ check "controllo: il bersaglio è root:root 700 con la sola sentinella" \
     test "$(stat -c '%U:%G %a' "$target") $(find "$target" -mindepth 1 -printf '%f ')" = "root:root 700 sentinella "
 check "controllo: l'utente yggdrasil non scrive nel bersaglio" not as_service_user touch "$target/intruso"
 
+# Il testo dell'errore che `install -d` dà, come utente yggdrasil, su un
+# symlink verso una directory di root dipende da chi fornisce `install`: GNU
+# coreutils oppure BusyBox. L'asserzione è la stessa (root ristampa l'errore
+# del comando dell'utente di servizio), il testo atteso è quello dello
+# strumento presente.
+install_version=$(install --version 2>/dev/null || true)
+case "$install_version" in
+*"GNU coreutils"*)
+    install_chmod_error="^install: cannot change permissions of 'versions': Operation not permitted\$"
+    ;;
+*)
+    install_chmod_error="^install: can't change permissions of versions: Operation not permitted\$"
+    ;;
+esac
+
 # security_case <nome> <file di log> <codice atteso>: esegue install.sh da
 # root e verifica PRIMA DI TUTTO che il bersaglio sia intatto, qualunque sia
 # l'esito; poi che l'esito sia quello atteso.
@@ -787,8 +1388,7 @@ check "caso 1: l'utente yggdrasil sostituisce versions con un symlink al bersagl
     as_service_user sh -euc 'cd /var/lib/yggdrasil && mv -T versions versions.vero && ln -s "$1" versions' sh "$target"
 security_case "versions come symlink" /root/install-sicurezza-versions.log 1
 check "versions come symlink: l'errore del comando dell'utente yggdrasil è ristampato da root nel log" \
-    grep -q "^install: cannot change permissions of 'versions': Operation not permitted$" \
-    /root/install-sicurezza-versions.log
+    grep -q "$install_chmod_error" /root/install-sicurezza-versions.log
 check "versions come symlink: il messaggio nomina il percorso" \
     grep -q '/var/lib/yggdrasil/versions è un symlink dove è attesa una directory' /root/install-sicurezza-versions.log
 check "versions come symlink: ripristino come utente yggdrasil" \
@@ -841,10 +1441,10 @@ check "/etc/yggdrasil/asterisk come symlink: il bersaglio di root è intatto" \
 rm /etc/yggdrasil/asterisk
 mv /etc/yggdrasil/asterisk.vero /etc/yggdrasil/asterisk
 
-check "stato ripristinato: systemctl start yggdrasil" systemctl start yggdrasil
+check "stato ripristinato: avvio del servizio ($init_system)" svc_start
 check "/healthz risponde 200 entro 60 s dopo il ripristino" wait_for 60 health_is_200
 check "ARI risponde 200 entro 60 s dopo il ripristino" wait_for 60 ari_info_is_200
-check "systemctl stop yggdrasil" systemctl stop yggdrasil
+check "stop del servizio ($init_system)" svc_stop
 check "nessun processo asterisk entro 35 s" wait_for 35 no_asterisk_process
 check "a fine test tutto sotto /var/lib/yggdrasil è yggdrasil:yggdrasil" all_owned_by_service
 
@@ -882,8 +1482,9 @@ fd_snapshot() {
         fi
         if [ -n "$pid" ]; then
             # Accettata solo se due letture consecutive coincidono: lo script
-            # osservato cambia i propri descrittori mentre gira (dash, quando
-            # applica una redirezione, ne salva una copia da 10 in su).
+            # osservato cambia i propri descrittori mentre gira (dash e l'ash
+            # di BusyBox, quando applicano una redirezione, ne salvano una
+            # copia da 10 in su).
             first=$(fd_snapshot "$pid")
             second=$(fd_snapshot "$pid")
             if [ -z "$first" ] || [ "$first" != "$second" ]; then
@@ -911,10 +1512,12 @@ check "la sonda ha osservato il processo sh dell'utente yggdrasil durante instal
     grep -q '^0 ' "$probe"
 # Ammessi: i due file della directory temporanea di root che il wrapper passa
 # (binario sullo stdin, file di output) e il file che lo script stesso apre,
-# come utente yggdrasil, sotto /var/lib/yggdrasil. dash applica le redirezioni
-# di un comando nel processo dello script e tiene una copia dello stdout
-# originale su un descrittore da 10 in su: per questo si controlla dove punta
-# ogni descrittore, non solo il suo numero.
+# come utente yggdrasil, sotto /var/lib/yggdrasil. dash (sh di Debian) e
+# l'ash di BusyBox (sh di Alpine, dove `cat` è un applet eseguito nel processo
+# della shell) applicano le redirezioni di un comando nel processo dello
+# script e tengono una copia dello stdout originale su un descrittore da 10
+# in su: per questo si controlla dove punta ogni descrittore, non solo il suo
+# numero.
 tmp_re='/tmp/tmp\.[A-Za-z0-9]+'
 own_re="/var/lib/yggdrasil/versions/${YGGDRASIL_VERSION//./\\.}/\\.yggdrasil\\.new"
 check "ogni descrittore punta a un file della directory temporanea di root o al file che lo script apre sotto /var/lib/yggdrasil" \
@@ -925,7 +1528,7 @@ check "descrittore 0: il binario estratto, nella directory temporanea di root" \
     grep -Eq "^0 $tmp_re/extract/yggdrasil\$" "$probe"
 check "descrittore 2: il file di output nella directory temporanea di root" \
     grep -Eq "^2 $tmp_re/service-output\$" "$probe"
-check "lo stdout ricevuto dal wrapper (descrittore 1, o la copia che dash ne tiene) è lo stesso file di output" \
+check "lo stdout ricevuto dal wrapper (descrittore 1, o la copia che la shell ne tiene) è lo stesso file di output" \
     test "$(grep -Ec "^[0-9]+ $tmp_re/service-output\$" "$probe")" = "2"
 check "la directory temporanea è root:root 700 (l'utente di servizio non la attraversa)" \
     grep -qx 'directory-di-stderr root:root 700' "$probe"
@@ -939,12 +1542,26 @@ check "dopo la prova current -> versions/$YGGDRASIL_VERSION e tutto è di yggdra
 echo "== 21. permessi e segreti"
 env_mode=$(stat -c %a "$env_file")
 check "yggdrasil.env non leggibile da 'other' (modo $env_mode)" test "${env_mode: -1}" = "0"
-journalctl --no-pager >/root/journal.txt 2>&1
+svc_logs >/root/log-del-servizio.txt 2>&1
+snapshot_cmdlines /root/argomenti-dei-processi-fine.txt
 sleep 1
-check "nessun segreto (chiave di sessione, password ARI) nei log del test, di install.sh, del servizio e nel journal" \
-    secrets_absent "$test_log" /root/install-negativa.log /root/install-manomesso.log /root/install-1.log \
+check "nessun segreto (chiave di sessione, password ARI, password di MongoDB) nei log del test, di install.sh, del servizio e raccolti dall'init" \
+    secrets_absent "$test_log" /root/install-negativa.log /root/install-manomesso.log \
+    /root/install-senza-uri.log /root/install-uri-vuoto.log /root/install-comandi-mancanti.log \
+    /root/install-senza-init.log /root/install-1.log \
     /root/install-2.log /root/install-sicurezza-versions.log /root/install-sicurezza-versione.log \
     /root/install-sicurezza-asterisk.log /root/install-sicurezza-current.log /root/install-descrittori.log \
-    /root/install-symlink-etc.log /root/journal.txt /var/log/yggdrasil/yggdrasil.log /root/setup-config.body
+    /root/install-symlink-etc.log /root/log-del-servizio.txt /var/log/yggdrasil/yggdrasil.log /root/setup-config.body \
+    /root/argomenti-dei-processi.txt /root/argomenti-dei-processi-fine.txt
+check "'mongodb://' non compare in nessun log di install.sh" \
+    not grep -lq 'mongodb://' /root/install-negativa.log /root/install-manomesso.log \
+    /root/install-senza-uri.log /root/install-uri-vuoto.log /root/install-comandi-mancanti.log \
+    /root/install-senza-init.log /root/install-1.log /root/install-2.log \
+    /root/install-sicurezza-versions.log /root/install-sicurezza-versione.log \
+    /root/install-sicurezza-asterisk.log /root/install-sicurezza-current.log /root/install-descrittori.log \
+    /root/install-symlink-etc.log
+check "in tutto il test install.sh non ha avviato alcun gestore di pacchetti" no_package_manager_run
+check "a fine test l'elenco dei pacchetti installati è identico a quello iniziale" packages_unchanged
 
+echo "verifiche superate: $checks"
 echo "test di installazione superato"

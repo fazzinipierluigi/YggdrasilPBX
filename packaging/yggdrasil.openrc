@@ -1,0 +1,147 @@
+#!/sbin/openrc-run
+# Servizio OpenRC di Yggdrasil PBX, sorvegliato da supervise-daemon.
+# Installato da install.sh in /etc/init.d/yggdrasil (root:root 0755).
+#
+# Differenze rispetto alla unit systemd (yggdrasil.service), da conoscere:
+# - nessun equivalente di ProtectSystem, ProtectHome, PrivateTmp e
+#   ReadWritePaths: il servizio vede l'intero filesystem con i soli permessi
+#   dell'utente yggdrasil. A proteggere /etc/yggdrasil e questo script sono i
+#   proprietari e i modi dei file, non un mount namespace;
+# - NoNewPrivileges: ottenuto con no_new_privs, dove supervise-daemon lo
+#   prevede (verificato con OpenRC 0.62.6); una versione che non conosce la
+#   variabile la ignora, e allora manca anche questo;
+# - supervise-daemon riavvia il servizio dopo OGNI uscita, anche con codice 0
+#   (systemd, con Restart=on-failure, solo dopo un errore): al termine del
+#   wizard di setup il servizio riparte da solo;
+# - allo stop supervise-daemon segnala solo il processo principale. Ciò che
+#   resta (Asterisk, se yggdrasil non ha potuto fermarlo) viene terminato da
+#   stop_post: vedi sotto i limiti.
+#
+# Per shellcheck: le variabili qui sotto le legge openrc-run (SC2034), e
+# `local` è usato dagli script di OpenRC stesso (SC3043).
+# shellcheck shell=sh disable=SC2034,SC3043
+
+name="Yggdrasil PBX"
+supervisor=supervise-daemon
+command=/var/lib/yggdrasil/current/yggdrasil
+command_args="--config /etc/yggdrasil/config.toml"
+command_user="yggdrasil:yggdrasil"
+# Come RestartSec=2 della unit; 0 = nessun limite al numero di riavvii (con
+# MongoDB irraggiungibile il servizio esce e va ritentato finché torna).
+respawn_delay=2
+respawn_max=0
+# Come TimeoutStopSec=30 della unit.
+retry="TERM/30/KILL/5"
+no_new_privs=yes
+# Stdout e stderr del servizio (con systemd vanno nel journal). I due file
+# sono aperti da supervise-daemon DOPO il passaggio all'utente yggdrasil:
+# root non scrive in /var/log/yggdrasil, che è dell'utente di servizio.
+# Nessuna rotazione: è a carico di chi amministra il sistema.
+output_log=/var/log/yggdrasil/openrc.out.log
+error_log=/var/log/yggdrasil/openrc.err.log
+
+yggdrasil_env_file=/etc/yggdrasil/yggdrasil.env
+yggdrasil_pgid=""
+yggdrasil_cgroup=""
+
+depend() {
+    need net
+}
+
+# Carica le variabili da yggdrasil.env, lo stesso file della unit systemd
+# (formato EnvironmentFile: NOME="valore", dentro le virgolette '\' e '"'
+# preceduti da '\'). Il file NON viene eseguito come shell: ogni riga è letta
+# come testo, quindi '$', backtick e simili nel valore restano caratteri.
+# Le variabili esportate qui passano al servizio tramite l'ambiente di
+# supervise-daemon, mai tramite i suoi argomenti (visibili in `ps`).
+yggdrasil_load_env() {
+    local line key value
+    if [ ! -r "$yggdrasil_env_file" ]; then
+        eerror "$yggdrasil_env_file non leggibile"
+        return 1
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+        '' | '#'*) continue ;;
+        *=*) ;;
+        *)
+            eerror "$yggdrasil_env_file: riga senza '='"
+            return 1
+            ;;
+        esac
+        key=${line%%=*}
+        value=${line#*=}
+        case "$key" in
+        '' | [0-9]* | *[!A-Za-z0-9_]*)
+            eerror "$yggdrasil_env_file: nome di variabile non valido"
+            return 1
+            ;;
+        esac
+        case "$value" in
+        '"'*'"')
+            value=${value#\"}
+            value=${value%\"}
+            value=$(printf '%s\n' "$value" | sed 's/\\\(.\)/\1/g') || return 1
+            ;;
+        esac
+        export "$key=$value"
+    done <"$yggdrasil_env_file"
+}
+
+start_pre() {
+    yggdrasil_load_env
+}
+
+# Prima dello stop: il gruppo di processi del servizio (supervise-daemon avvia
+# il figlio con setsid, quindi il PID del figlio è anche il suo PGID e
+# Asterisk, suo sottoprocesso, ne fa parte) e, se OpenRC ha messo il servizio
+# in un cgroup v2 proprio, la directory di quel cgroup.
+stop_pre() {
+    yggdrasil_pgid=$(service_get_value child_pid)
+    case "$yggdrasil_pgid" in
+    '' | 0 | 1 | *[!0-9]*) yggdrasil_pgid="" ;;
+    esac
+    yggdrasil_cgroup="/sys/fs/cgroup/openrc.${RC_SVCNAME}"
+    if [ ! -f "$yggdrasil_cgroup/cgroup.procs" ]; then
+        yggdrasil_cgroup=""
+    fi
+    return 0
+}
+
+# yggdrasil_signal_leftovers <segnale>: segnala ciò che resta del servizio.
+# Esce con 0 se ha trovato almeno un processo.
+yggdrasil_signal_leftovers() {
+    local found=1 pid
+    if [ -n "$yggdrasil_pgid" ] && kill -s "$1" -- "-$yggdrasil_pgid" 2>/dev/null; then
+        found=0
+    fi
+    if [ -n "$yggdrasil_cgroup" ] && [ -f "$yggdrasil_cgroup/cgroup.procs" ]; then
+        while read -r pid; do
+            case "$pid" in
+            '' | 0 | 1 | "$$" | *[!0-9]*) continue ;;
+            esac
+            if kill -s "$1" "$pid" 2>/dev/null; then
+                found=0
+            fi
+        done <"$yggdrasil_cgroup/cgroup.procs"
+    fi
+    return "$found"
+}
+
+# Dopo lo stop del processo principale: TERM a ciò che resta, fino a 5 s di
+# attesa, poi KILL. È l'equivalente, parziale, di KillMode=control-group.
+# Limiti: senza cgroup v2 (o con una versione di OpenRC che dà al cgroup un
+# altro nome) viene raggiunto solo il gruppo di processi dell'ultimo avvio;
+# un processo rimasto da un avvio precedente (yggdrasil ucciso con SIGKILL e
+# riavviato da supervise-daemon) o uscito dal gruppo non viene trovato.
+stop_post() {
+    local waited=0
+    yggdrasil_signal_leftovers TERM || return 0
+    while [ "$waited" -lt 5 ]; do
+        sleep 1
+        waited=$((waited + 1))
+        yggdrasil_signal_leftovers 0 || return 0
+    done
+    yggdrasil_signal_leftovers KILL || true
+    return 0
+}
