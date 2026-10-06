@@ -24,8 +24,17 @@ if [ ! -f "$tarball" ] || [ ! -f "$deps" ]; then
     exit 1
 fi
 
+# Gli strumenti sono i binari statici (musl) prodotti da packaging/build-release.sh:
+# gli stessi girano su qualunque sistema, anche nei container Alpine e AlmaLinux.
+tools="$repo/packaging/dist/tools"
+for tool in yggdrasil-sign yggdrasil-asterisk-config yggdrasil-ari-ping; do
+    if [ ! -x "$tools/$tool" ]; then
+        echo "manca $tools/$tool: eseguire prima packaging/build-release.sh" >&2
+        exit 1
+    fi
+done
 run_tool() {
-    cargo run --quiet --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools --bin "$1" -- "${@:2}"
+    "$tools/$1" "${@:2}"
 }
 
 # Il container e la directory di lavoro spariscono comunque: a fine script,
@@ -99,9 +108,6 @@ run_tool yggdrasil-asterisk-config \
     --data-dir "$work/data" --config-dir "$work/etc" \
     --version "$ASTERISK_VERSION" \
     --ari-port "$ari_port" --ari-username "$ari_user" --ari-password "$ari_password"
-
-# Compilato prima di avviare il container: il ping non deve aspettare cargo.
-cargo build --quiet --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools --bin yggdrasil-ari-ping
 
 packages=$(grep -v '^#' "$deps" | tr '\n' ' ')
 

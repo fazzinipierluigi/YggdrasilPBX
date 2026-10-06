@@ -47,7 +47,7 @@ if [ ! -f "$unsigned" ]; then
     exit 1
 fi
 
-cargo run --quiet --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools --bin yggdrasil-sign -- \
+cargo run --quiet --locked --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools --bin yggdrasil-sign -- \
     sign "$YGGDRASIL_SIGNING_KEY" "$unsigned"
 mv "$unsigned" "$tarball"
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compila yggdrasil in un container Debian 12 e produce in packaging/dist/ il
+# Compila yggdrasil (statico, musl) in un container Debian 12 e produce in packaging/dist/ il
 # tarball firmato e lo strumento di verifica. Richiede Docker, rete e la
 # chiave privata di firma:
 #   YGGDRASIL_SIGNING_KEY=/percorso/chiave.priv packaging/build-release.sh
@@ -56,6 +56,7 @@ artifact="yggdrasil-${version}-linux-x86_64"
 tarball="$dist/$artifact.tar.gz"
 unsigned="$tarball.unsigned"
 rm -f "$unsigned" "$tarball" "$dist/yggdrasil" "$dist/yggdrasil-sign-linux-x86_64" "$dist/yggdrasil-sign-linux-x86_64.sha256"
+rm -rf "$dist/tools"
 
 stage="$dist/stage"
 name="yggdrasil-build-release-$$"

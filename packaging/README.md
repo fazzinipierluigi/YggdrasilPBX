@@ -43,10 +43,12 @@ Artefatti in `packaging/dist/` (git-ignored):
 - `yggdrasil-VERSIONE-linux-x86_64.tar.gz`: tarball firmato (firma ed25519 in coda al flusso
   gzip). Contiene `VERSION`, `runtime-deps.txt`, `yggdrasil` (binario) e `yggdrasil.service`,
   con proprietario 0/0, ordine dei file e mtime fissi (`SOURCE_DATE_EPOCH`, altrimenti la data
-  dell'ultimo commit) e gzip senza nome e data. Pesa circa 9,4 MB, il binario circa 28,7 MB;
+  dell'ultimo commit) e gzip senza nome e data. Pesa circa 9,8 MB, il binario circa 27,7 MB. Il binario è statico (musl), senza dipendenze dalla libc del sistema;
 - `yggdrasil-sign-linux-x86_64` e `yggdrasil-sign-linux-x86_64.sha256`: lo strumento che
   `install.sh` usa per verificare la firma, con il suo SHA-256;
-- `cache/` (circa 1,7 GB): rustup, cargo e target della build, per le build successive.
+- `tools/`: `yggdrasil-sign`, `yggdrasil-asterisk-config` e `yggdrasil-ari-ping`, statici, che
+  `asterisk-build/smoke-test.sh` esegue (non fanno parte della release);
+- `cache/` (circa 2,5 GB): rustup, cargo e target della build, per le build successive.
 
 Variabile facoltativa `YGGDRASIL_RELEASE_VERSION`: se impostata, al posto della versione di
 `Cargo.toml` dà il nome al tarball e il contenuto al file `VERSION` (così un tag canary
