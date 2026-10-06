@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # Verifica il tarball prodotto da build.sh: firma, estrazione, avvio in un
-# container Debian 12 pulito con la configurazione generata dal codice reale
-# del supervisor, risposta di ARI letta dal client reale (`AriClient::ping`).
+# container pulito, SENZA alcun pacchetto di runtime per Asterisk, con la
+# configurazione generata dal codice reale del supervisor, risposta di ARI
+# letta dal client reale (`AriClient::ping`).
 #   YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub asterisk-build/smoke-test.sh
+# Il sistema della prova si sceglie con ASTERISK_SMOKE_IMAGE (default:
+# l'immagine Debian 12 slim di versions.env), per esempio `alpine:3.22`
+# (nessuna glibc nel sistema) o `almalinux:8` (glibc più vecchia di quella
+# inclusa). L'elenco dei moduli caricati viene salvato per sistema in
+# dist/smoke-modules/ e confrontato con quelli già salvati per lo stesso tarball.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,11 +24,12 @@ fi
 
 artifact="asterisk-${ASTERISK_VERSION}-linux-x86_64"
 tarball="$here/dist/$artifact.tar.gz"
-deps="$here/dist/$artifact.runtime-deps.txt"
-if [ ! -f "$tarball" ] || [ ! -f "$deps" ]; then
-    echo "artefatti mancanti in $here/dist: eseguire prima build.sh" >&2
+if [ ! -f "$tarball" ]; then
+    echo "tarball mancante in $here/dist: eseguire prima build.sh" >&2
     exit 1
 fi
+image="${ASTERISK_SMOKE_IMAGE:-$DEBIAN_SLIM_IMAGE}"
+echo "sistema della prova: $image"
 
 # Gli strumenti sono i binari statici (musl) prodotti da packaging/build-release.sh:
 # gli stessi girano su qualunque sistema, anche nei container Alpine e AlmaLinux.
@@ -33,6 +40,7 @@ for tool in yggdrasil-sign yggdrasil-asterisk-config yggdrasil-ari-ping; do
         exit 1
     fi
 done
+
 run_tool() {
     "$tools/$1" "${@:2}"
 }
@@ -84,8 +92,14 @@ if [ "${pipe_status[1]}" -ne 0 ]; then
     echo "estrazione fallita: tar è uscito con codice ${pipe_status[1]}" >&2
     exit 1
 fi
-if [ ! -x "$install_dir/asterisk" ]; then
-    echo "estrazione incompleta: $install_dir/asterisk assente o non eseguibile" >&2
+for executable in asterisk asterisk.bin lib/ld-linux-x86-64.so.2; do
+    if [ ! -x "$install_dir/$executable" ]; then
+        echo "estrazione incompleta: $install_dir/$executable assente o non eseguibile" >&2
+        exit 1
+    fi
+done
+if [ ! -f "$install_dir/LIBRARIES.txt" ]; then
+    echo "estrazione incompleta: $install_dir/LIBRARIES.txt assente" >&2
     exit 1
 fi
 if [ ! -d "$install_dir/modules" ]; then
@@ -104,18 +118,25 @@ ari_port=8088
 relay_port=18088
 ari_user=smoke
 ari_password=smoke-password
-run_tool yggdrasil-asterisk-config \
-    --data-dir "$work/data" --config-dir "$work/etc" \
-    --version "$ASTERISK_VERSION" \
-    --ari-port "$ari_port" --ari-username "$ari_user" --ari-password "$ari_password"
+# La directory di lavoro è montata nel container a un percorso corto, e lì
+# `yggdrasil-asterisk-config` (statico) genera la configurazione: il socket di
+# controllo di Asterisk (`astrundir/asterisk.ctl`, usato da `asterisk -rx`)
+# deve stare in un percorso di al più 107 caratteri (limite di `sun_path`),
+# che il percorso dell'host sotto dist/ supera.
+container_work=/smoke
 
-packages=$(grep -v '^#' "$deps" | tr '\n' ' ')
+# Nome risolto solo da /etc/hosts del container (`--add-host`): Asterisk deve
+# risolverlo con la glibc inclusa.
+hosts_name=yggdrasil-smoke-host
 
 timeout -k 10 600 docker run --rm --init --name "$container" \
     -p "127.0.0.1::$relay_port" \
+    --add-host "$hosts_name:127.0.0.1" \
     -v "$here/container-smoke.sh:/container-smoke.sh:ro" \
-    -v "$work:$work" \
-    -e WORK="$work" \
+    -v "$here/check-closure.sh:/check-closure.sh:ro" \
+    -v "$tools:/tools:ro" \
+    -v "$work:$container_work" \
+    -e WORK="$container_work" \
     -e ASTERISK_VERSION="$ASTERISK_VERSION" \
     -e ARI_PORT="$ari_port" \
     -e ARI_RELAY_PORT="$relay_port" \
@@ -123,9 +144,9 @@ timeout -k 10 600 docker run --rm --init --name "$container" \
     -e ARI_PASSWORD="$ari_password" \
     -e HOST_UID="$(id -u)" \
     -e HOST_GID="$(id -g)" \
-    -e RUNTIME_PACKAGES="$packages" \
-    "$DEBIAN_SLIM_IMAGE" \
-    bash /container-smoke.sh &
+    -e HOSTS_NAME="$hosts_name" \
+    "$image" \
+    sh -c 'command -v bash > /dev/null 2>&1 || apk add --no-cache bash || exit 1; exec bash /container-smoke.sh' &
 docker_pid=$!
 
 # Il container segnala con `ari-ready` che ARI risponde 200, poi aspetta
@@ -162,5 +183,34 @@ fi
 if [ "$ping_ok" != "yes" ]; then
     echo "il client ARI reale non ha letto la risposta di Asterisk" >&2
     exit 1
+fi
+
+# Elenco dei moduli caricati: salvato per sistema e confrontato con quelli
+# degli altri sistemi già provati con lo STESSO tarball (stesso SHA-256).
+modules_list="$work/modules.txt"
+if [ ! -s "$modules_list" ]; then
+    echo "il container non ha lasciato l'elenco dei moduli caricati" >&2
+    exit 1
+fi
+tarball_sha=$(sha256sum "$tarball" | cut -d' ' -f1)
+modules_dir="$here/dist/smoke-modules/$tarball_sha"
+mkdir -p "$modules_dir"
+label=$(printf '%s' "$image" | tr -c 'A-Za-z0-9._-' '_')
+cp "$modules_list" "$modules_dir/$label.txt"
+echo "moduli caricati su $image: $(tail -n 1 "$modules_list") (elenco in $modules_dir/$label.txt)"
+compared=0
+for other in "$modules_dir"/*.txt; do
+    if [ "$other" = "$modules_dir/$label.txt" ]; then
+        continue
+    fi
+    compared=$((compared + 1))
+    if ! diff "$other" "$modules_dir/$label.txt"; then
+        echo "l'elenco dei moduli caricati su $image differisce da $other" >&2
+        exit 1
+    fi
+    echo "elenco dei moduli identico a $(basename "$other")"
+done
+if [ "$compared" -eq 0 ]; then
+    echo "nessun altro sistema già provato con questo tarball: confronto degli elenchi non eseguito"
 fi
 echo "smoke test superato"

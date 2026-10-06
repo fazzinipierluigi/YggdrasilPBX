@@ -25,13 +25,14 @@ artifact="asterisk-${ASTERISK_VERSION}-linux-x86_64"
 tarball="$dist/$artifact.tar.gz"
 # Nome provvisorio scritto dal container: il nome finale compare solo dopo
 # la firma riuscita. Il tarball di una build precedente viene rimosso subito:
-# se questa build fallisce non deve restare con il nome finale, accanto a un
-# runtime-deps.txt già riscritto.
+# se questa build fallisce non deve restare con il nome finale.
 unsigned="$tarball.unsigned"
 rm -f "$unsigned" "$tarball"
 
 docker run --rm \
     -v "$here/container-build.sh:/container-build.sh:ro" \
+    -v "$here/asterisk-wrapper.sh:/asterisk-wrapper.sh:ro" \
+    -v "$here/check-closure.sh:/check-closure.sh:ro" \
     -v "$dist:/out" \
     -e ASTERISK_VERSION="$ASTERISK_VERSION" \
     -e ASTERISK_SOURCE_URL="$ASTERISK_SOURCE_URL" \
@@ -52,4 +53,3 @@ cargo run --quiet --locked --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools
 mv "$unsigned" "$tarball"
 
 echo "tarball firmato: $tarball"
-echo "prerequisiti di runtime: $dist/$artifact.runtime-deps.txt"

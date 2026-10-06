@@ -2,22 +2,21 @@
 # Eseguito DENTRO il container di build (debian:12), come root.
 # Variabili attese: ASTERISK_VERSION, ASTERISK_SOURCE_URL,
 # ASTERISK_SOURCE_SHA256, ARTIFACT_NAME, HOST_UID, HOST_GID. Output in /out.
+# File attesi: /asterisk-wrapper.sh (wrapper di avvio) e /check-closure.sh
+# (verifica di chiusura), montati da build.sh.
 set -euo pipefail
 trap 'echo "errore alla riga $LINENO: $BASH_COMMAND" >&2' ERR
 
 # Il tarball esce con un nome provvisorio: build.sh gli dà il nome finale
 # solo dopo la firma riuscita.
 tarball="/out/$ARTIFACT_NAME.tar.gz.unsigned"
-deps_file="/out/$ARTIFACT_NAME.runtime-deps.txt"
 
-# I file scritti in /out passano all'utente dell'host anche quando lo script
-# fallisce: altrimenti resterebbero di root nella directory dell'host.
+# Il tarball scritto in /out passa all'utente dell'host anche quando lo script
+# fallisce: altrimenti resterebbe di root nella directory dell'host.
 give_output_to_host_user() {
-    for output in "$tarball" "$deps_file"; do
-        if [ -e "$output" ]; then
-            chown "$HOST_UID:$HOST_GID" "$output" || true
-        fi
-    done
+    if [ -e "$tarball" ]; then
+        chown "$HOST_UID:$HOST_GID" "$tarball" || true
+    fi
 }
 trap give_output_to_host_user EXIT
 
@@ -46,10 +45,13 @@ menuselect/menuselect $enable_args menuselect.makeopts
 make -j"$(nproc)"
 make install DESTDIR=/stage
 
-# Layout del tarball: `asterisk` alla radice, `lib/`, `modules/`.
+# Layout del tarball: `asterisk` (wrapper di avvio) e `asterisk.bin` (binario
+# vero) alla radice, `lib/` (tutte le librerie, glibc e loader compresi),
+# `modules/`, `data/`, `LIBRARIES.txt`.
 pkg=/work/pkg
 mkdir -p "$pkg/lib" "$pkg/modules"
-cp /stage/opt/asterisk/sbin/asterisk "$pkg/asterisk"
+cp /stage/opt/asterisk/sbin/asterisk "$pkg/asterisk.bin"
+install -m 0755 /asterisk-wrapper.sh "$pkg/asterisk"
 cp -a /stage/opt/asterisk/lib/libasterisk*.so* "$pkg/lib/"
 cp /stage/opt/asterisk/lib/asterisk/modules/*.so "$pkg/modules/"
 # Dati statici (astdatadir): documentazione XML e definizioni rest-api di ARI.
@@ -68,48 +70,170 @@ for module in $REQUIRED_MODULES; do
     fi
 done
 
-# Rilocabilità: librerie cercate rispetto alla posizione del file.
-patchelf --set-rpath '$ORIGIN/lib' "$pkg/asterisk"
+# Rilocabilità di ciò che Asterisk costruisce: librerie cercate rispetto alla
+# posizione del file. `$ORIGIN` è letterale: lo espande il loader, non la shell.
+# shellcheck disable=SC2016
+{
+patchelf --set-rpath '$ORIGIN/lib' "$pkg/asterisk.bin"
 for lib in "$pkg"/lib/*.so*; do
     [ -L "$lib" ] || patchelf --set-rpath '$ORIGIN' "$lib"
 done
 for module in "$pkg"/modules/*.so; do
     patchelf --set-rpath '$ORIGIN/../lib' "$module"
 done
+}
 
-# Prova della rilocabilità: senza LD_LIBRARY_PATH nessuna dipendenza deve mancare.
-# `ldd` gira file per file: se fallisce su un file che deve essere dinamico
-# la build si ferma con il nome del file, invece di proseguire con un elenco
-# di dipendenze incompleto.
-unset LD_LIBRARY_PATH
-elf_files=("$pkg/asterisk" "$pkg"/modules/*.so)
-for lib in "$pkg"/lib/*.so*; do
-    [ -L "$lib" ] || elf_files+=("$lib")
+# Loader di glibc: il wrapper lo invoca per nome, con queste opzioni.
+loader_name=ld-linux-x86-64.so.2
+system_loader=/lib64/$loader_name
+loader_help=$("$system_loader" --help)
+for option in --library-path --inhibit-cache --argv0 --list; do
+    if ! printf '%s\n' "$loader_help" | grep -q -- "^  $option"; then
+        echo "il loader $system_loader non conosce l'opzione $option usata dal wrapper" >&2
+        exit 1
+    fi
 done
-ldd_output=/work/ldd-output.txt
-: > "$ldd_output"
-for elf in "${elf_files[@]}"; do
+
+# Origine di ogni file copiato in lib/: `nome<TAB>percorso nel sistema di build`.
+origins=/work/library-origins.txt
+: > "$origins"
+copy_library() {
+    local name=$1 source=$2
+    if [[ "$name" == */* ]]; then
+        echo "nome di libreria con un percorso, non gestito: $name ($source)" >&2
+        exit 1
+    fi
+    # Una variante scelta per la CPU della macchina di build non è portabile.
+    case "$source" in
+        */glibc-hwcaps/* | */haswell/* | */tls/*)
+            echo "libreria risolta in una directory specifica della CPU di build: $source" >&2
+            exit 1
+            ;;
+    esac
+    cp -L "$source" "$pkg/lib/$name"
+    printf '%s\t%s\n' "$name" "$source" >> "$origins"
+}
+copy_library "$loader_name" "$system_loader"
+chmod 0755 "$pkg/lib/$loader_name"
+
+# Chiusura: ogni libreria risolta fuori da $pkg entra in lib/ con il proprio
+# soname (il file vero, seguendo i symlink), glibc compresa. Le librerie
+# copiate hanno dipendenze proprie: si ripete finché non ne compaiono di nuove.
+# `ldd` gira file per file: se fallisce o non risolve una dipendenza la build
+# si ferma con il nome del file.
+unset LD_LIBRARY_PATH
+declare -A scanned=()
+scan_dependencies() {
+    local elf=$1 resolved name source
     if ! resolved=$(ldd "$elf" 2>&1); then
         echo "ldd fallito su $elf:" >&2
         echo "$resolved" >&2
         exit 1
     fi
-    printf '%s\n' "$resolved" | sed "s|^|$elf:|" >> "$ldd_output"
-done
-if grep 'not found' "$ldd_output" >&2; then
-    echo "dipendenze non risolte via rpath \$ORIGIN (elenco sopra)" >&2
+    if printf '%s\n' "$resolved" | grep 'not found' >&2; then
+        echo "dipendenze non risolte di $elf (elenco sopra)" >&2
+        exit 1
+    fi
+    while read -r name source; do
+        [ -n "$name" ] || continue
+        case "$source" in "$pkg"/*) continue ;; esac
+        if [ ! -e "$pkg/lib/$name" ]; then
+            copy_library "$name" "$source"
+            added=$((added + 1))
+        fi
+    done < <(printf '%s\n' "$resolved" | awk '$2 == "=>" && $3 ~ /^\// { print $1, $3 }')
+}
+
+# Plugin che glibc apre a runtime con `dlopen` e che `ldd` non vede: i moduli
+# NSS. Si copiano quelli del pacchetto libc6 che sono file separati.
+libc_path=$(ldd "$pkg/asterisk.bin" | awk '$1 == "libc.so.6" && $2 == "=>" { print $3 }')
+if [ -z "$libc_path" ]; then
+    echo "libc.so.6 non trovata tra le dipendenze di asterisk.bin" >&2
     exit 1
 fi
+libc_dir=$(dirname "$libc_path")
+echo "glibc dell'immagine di build: $(dpkg-query -W -f '${Package} ${Version}' libc6)"
+echo "moduli NSS presenti in $libc_dir:"
+ls -l "$libc_dir"/libnss_*.so.2
+for nss in "$libc_dir"/libnss_*.so.2; do
+    nss_owner=$(dpkg -S "$nss" 2>/dev/null || dpkg -S "$(readlink -f "$nss")" 2>/dev/null || true)
+    case "$nss_owner" in
+        libc6:*) copy_library "$(basename "$nss")" "$nss" ;;
+        *) echo "modulo NSS non di libc6, non incluso: $nss ($nss_owner)" ;;
+    esac
+done
 
-# Librerie di sistema richieste a runtime e pacchetti che le forniscono.
-libraries=/work/runtime-libraries.txt
-awk '/=> \// { print $(NF-1) }' "$ldd_output" | sort -u | { grep -v "^$pkg/" || true; } > "$libraries"
-packages=/work/runtime-packages.txt
-: > "$packages"
-while read -r library; do
+pass=0
+close_over_dependencies() {
+    local lib elf candidates
+    while :; do
+        pass=$((pass + 1))
+        added=0
+        candidates=("$pkg/asterisk.bin" "$pkg"/modules/*.so)
+        for lib in "$pkg"/lib/*.so*; do
+            [ -L "$lib" ] || [ "$lib" = "$pkg/lib/$loader_name" ] || candidates+=("$lib")
+        done
+        for elf in "${candidates[@]}"; do
+            if [ -z "${scanned[$elf]:-}" ]; then
+                scan_dependencies "$elf"
+                scanned[$elf]=1
+            fi
+        done
+        echo "chiusura delle librerie, passata $pass: $added librerie aggiunte"
+        [ "$added" -gt 0 ] || break
+    done
+}
+close_over_dependencies
+
+# Altri plugin aperti con `dlopen`, che `ldd` non vede. Emersi dallo smoke
+# test (strace sull'avvio): la libsrtp2 di Debian usa NSS di Mozilla, che
+# all'inizializzazione apre libsoftokn3.so e questa libfreeblpriv3.so; senza,
+# res_srtp non si inizializza e Asterisk non parte. Si copiano tutti i plugin
+# del pacchetto libnss3, con i file `.chk` che NSS verifica in modalità FIPS,
+# dalla directory di libnss3.so.
+nss3_source=$(awk -F'\t' '$1 == "libnss3.so" { print $2 }' "$origins")
+if [ -n "$nss3_source" ]; then
+    nss3_dir=$(dirname "$nss3_source")
+    for plugin in libsoftokn3.so libsoftokn3.chk libfreeblpriv3.so libfreeblpriv3.chk \
+        libfreebl3.so libfreebl3.chk libnssdbm3.so libnssdbm3.chk libnssckbi.so; do
+        if [ ! -f "$nss3_dir/$plugin" ]; then
+            echo "plugin di NSS atteso e assente: $nss3_dir/$plugin" >&2
+            exit 1
+        fi
+        copy_library "$plugin" "$nss3_dir/$plugin"
+    done
+    close_over_dependencies
+else
+    echo "libnss3.so non è tra le librerie incluse: nessun plugin di NSS da copiare"
+fi
+
+# rpath/runpath assoluti nelle librerie copiate: punterebbero a directory del
+# sistema di build. Si riscrivono, e solo quelli; il loader e libc.so.6 non si
+# toccano mai.
+while IFS=$'\t' read -r name source; do
+    case "$name" in "$loader_name" | libc.so.6 | *.chk) continue ;; esac
+    rpath=$(patchelf --print-rpath "$pkg/lib/$name")
+    case ":$rpath" in
+        *:/*)
+            # shellcheck disable=SC2016
+            patchelf --set-rpath '$ORIGIN' "$pkg/lib/$name"
+            echo "rpath assoluto riscritto in \$ORIGIN: $name (era: $rpath)"
+            ;;
+    esac
+done < "$origins"
+
+# LIBRARIES.txt: per ogni file di lib/ non costruito da Asterisk, il pacchetto
+# Debian d'origine e la versione.
+libraries_file="$pkg/LIBRARIES.txt"
+{
+    echo "# Librerie incluse in lib/ con Asterisk $ASTERISK_VERSION, non costruite da Asterisk."
+    echo "# Generato da asterisk-build/container-build.sh con ldd, dpkg -S e dpkg-query -W."
+    echo "# Colonne (separate da tabulazione): file in lib/, pacchetto Debian 12, versione."
+} > "$libraries_file"
+while IFS=$'\t' read -r name source; do
     # Con usrmerge dpkg conosce il percorso /lib/..., non quello risolto in /usr/lib/...
-    owner=$(dpkg -S "$library" 2>/dev/null || dpkg -S "$(readlink -f "$library")" 2>/dev/null) || {
-        echo "nessun pacchetto Debian fornisce $library" >&2
+    owner=$(dpkg -S "$source" 2>/dev/null || dpkg -S "$(readlink -f "$source")" 2>/dev/null) || {
+        echo "nessun pacchetto Debian fornisce $source" >&2
         exit 1
     }
     # `dpkg -S` stampa `pacchetto: percorso`, `pacchetto:arch: percorso` oppure,
@@ -121,24 +245,37 @@ while read -r library; do
         | tr ',' '\n' \
         | sed 's/^ *//; s/ *$//; s/:[^:]*$//')
     if [ -z "$names" ]; then
-        echo "risposta di dpkg -S non interpretabile per $library: $owner" >&2
+        echo "risposta di dpkg -S non interpretabile per $source: $owner" >&2
         exit 1
     fi
-    while read -r name; do
-        if ! [[ "$name" =~ ^[a-z0-9][a-z0-9+.-]*$ ]]; then
-            echo "nome di pacchetto non valido per $library: '$name' (da: $owner)" >&2
+    while read -r package; do
+        if ! [[ "$package" =~ ^[a-z0-9][a-z0-9+.-]*$ ]]; then
+            echo "nome di pacchetto non valido per $source: '$package' (da: $owner)" >&2
             exit 1
         fi
-        echo "$name" >> "$packages"
+        version=$(dpkg-query -W -f '${Version}\n' "$package" | sort -u)
+        if [ -z "$version" ] || [ "$(printf '%s\n' "$version" | wc -l)" -ne 1 ]; then
+            echo "versione non univoca del pacchetto $package per $source: '$version'" >&2
+            exit 1
+        fi
+        printf '%s\t%s\t%s\n' "$name" "$package" "$version"
     done <<< "$names"
-done < "$libraries"
-{
-    echo "# Pacchetti Debian 12 richiesti a runtime da Asterisk $ASTERISK_VERSION."
-    echo "# Generato da asterisk-build/container-build.sh con ldd + dpkg -S."
-    sort -u "$packages"
-} > "$deps_file"
-if ! grep -qv '^#' "$deps_file"; then
-    echo "nessun pacchetto di runtime individuato in $deps_file" >&2
+done < <(sort "$origins") >> "$libraries_file"
+if ! grep -qv '^#' "$libraries_file"; then
+    echo "nessuna libreria elencata in $libraries_file" >&2
+    exit 1
+fi
+echo "librerie incluse: $(grep -cv '^#' "$libraries_file") righe in LIBRARIES.txt, $(find "$pkg/lib" -type f | wc -l) file in lib/"
+
+# Verifica di chiusura con il loader INCLUSO: ogni ELF del tarball risolve
+# tutto dentro $pkg. Fallisce con il nome del file.
+sh /check-closure.sh "$pkg"
+
+# Il wrapper avvia davvero il binario con il loader e le librerie incluse.
+wrapper_version=$("$pkg/asterisk" -V)
+echo "versione letta tramite il wrapper: $wrapper_version"
+if [ "$wrapper_version" != "Asterisk $ASTERISK_VERSION" ]; then
+    echo "il wrapper non ha stampato la versione attesa 'Asterisk $ASTERISK_VERSION'" >&2
     exit 1
 fi
 
