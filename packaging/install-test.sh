@@ -42,9 +42,9 @@ if [ "$(wc -c <"$YGGDRASIL_VERIFY_KEY")" -ne 32 ]; then
     exit 1
 fi
 
-# Immagine di MongoDB: la stessa versione maggiore della suite di test del
-# progetto (testcontainers-modules 0.15.0, src/mongo/mod.rs: TAG = "5.0.6").
-mongo_image="mongo:5"
+# Immagine di MongoDB: la serie 8, quella corrente (la suite di test del
+# progetto usa ancora la 5.0.6 di testcontainers-modules, fuori supporto).
+mongo_image="mongo:8"
 
 system_id="${1:-debian-12}"
 if [ $# -gt 1 ]; then
@@ -339,7 +339,9 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     sleep 2
 done
 case "$created" in
-*utente-applicativo-creato*) echo "==> MongoDB pronto, utente applicativo creato" ;;
+*utente-applicativo-creato*)
+    echo "==> MongoDB pronto ($(timeout -k 5 30 docker exec "$mongo_name" mongod --version 2>/dev/null | head -n 1 || true)), utente applicativo creato"
+    ;;
 *)
     echo "MongoDB non è pronto o l'utente applicativo non è stato creato entro 120 s" >&2
     timeout -k 5 30 docker logs "$mongo_name" 2>&1 | tail -n 30 >&2 || true

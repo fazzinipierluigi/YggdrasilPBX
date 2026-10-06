@@ -90,6 +90,7 @@ mkdir -p "$stage"
 install -m 0755 "$dist/yggdrasil" "$stage/yggdrasil"
 install -m 0644 "$here/yggdrasil.service" "$stage/yggdrasil.service"
 install -m 0755 "$here/yggdrasil.openrc" "$stage/yggdrasil.openrc"
+install -m 0755 "$here/yggdrasil-openrc-launcher.sh" "$stage/yggdrasil-openrc-launcher.sh"
 printf '%s\n' "$version" > "$stage/VERSION"
 chmod 0644 "$stage/VERSION"
 
@@ -98,7 +99,7 @@ chmod 0644 "$stage/VERSION"
 # gzip senza nome e data.
 epoch="${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct)}"
 tar --owner=0 --group=0 --numeric-owner --sort=name --mtime="@$epoch" \
-    -C "$stage" -cf - VERSION yggdrasil yggdrasil.openrc yggdrasil.service \
+    -C "$stage" -cf - VERSION yggdrasil yggdrasil-openrc-launcher.sh yggdrasil.openrc yggdrasil.service \
     | gzip -n > "$unsigned"
 rm -rf "$stage" "$dist/yggdrasil"
 

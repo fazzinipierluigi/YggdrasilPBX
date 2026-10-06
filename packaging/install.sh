@@ -19,7 +19,7 @@ DEFAULT_ASTERISK_PUBLIC_KEY=""
 # L'elenco è ricavato dal testo dello script: ogni comando esterno che root
 # esegue sta qui, oppure fra quelli che dipendono dall'init (systemctl;
 # rc-service e rc-update) o dallo strumento per creare l'utente (groupadd e
-# useradd; addgroup e adduser), controllati in check_requirements.
+# useradd; addgroup, adduser e delgroup), controllati in check_requirements.
 ROOT_COMMANDS="base64 cat chmod chown cp curl env getent gzip head id install mkdir mktemp mv realpath rm sha256sum stat tar tr uname"
 # Comandi eseguiti come utente yggdrasil (vedi as_service_user): il loro PATH
 # è fisso, non quello di chi lancia lo script, e lì vengono cercati.
@@ -228,6 +228,8 @@ in_path() {
 check_requirements() {
     step "controllo dei requisiti"
     local problems=() command bundle found shell
+    # Comandi cercati nel PATH e non trovati: servono alla nota finale.
+    local not_in_path=() misplaced=()
 
     if [ "$EUID" -ne 0 ]; then
         problems+=("serve root: eseguire lo script come root")
@@ -245,7 +247,10 @@ check_requirements() {
     fi
 
     for command in $ROOT_COMMANDS; do
-        in_path "$PATH" "$command" || problems+=("comando non trovato: $command")
+        if ! in_path "$PATH" "$command"; then
+            problems+=("comando non trovato: $command")
+            not_in_path+=("$command")
+        fi
     done
     for command in $SERVICE_COMMANDS; do
         in_path "$SERVICE_PATH" "$command" ||
@@ -262,9 +267,13 @@ check_requirements() {
         init_system=systemd
     elif in_path "$PATH" rc-service && { [ -e /run/openrc ] || [ -e /sbin/openrc ]; }; then
         init_system=openrc
-        in_path "$PATH" rc-update || problems+=("comando non trovato: rc-update")
+        if ! in_path "$PATH" rc-update; then
+            problems+=("comando non trovato: rc-update")
+            not_in_path+=(rc-update)
+        fi
     else
         problems+=("init non supportato: servono systemd oppure OpenRC")
+        not_in_path+=(systemctl rc-service rc-update)
     fi
 
     # Strumenti per creare utente e gruppo: servono solo se l'utente manca.
@@ -276,8 +285,14 @@ check_requirements() {
             user_tool=shadow
         elif in_path "$PATH" addgroup && in_path "$PATH" adduser; then
             user_tool=busybox
+            # Usato da create_user per non lasciare il gruppo senza utente.
+            if ! in_path "$PATH" delgroup; then
+                problems+=("comando non trovato: delgroup")
+                not_in_path+=(delgroup)
+            fi
         else
-            problems+=("comandi per creare utente e gruppo non trovati: servono groupadd e useradd, oppure addgroup e adduser")
+            problems+=("comandi per creare utente e gruppo non trovati: servono groupadd e useradd, oppure addgroup e adduser (con delgroup)")
+            not_in_path+=(groupadd useradd addgroup adduser)
         fi
         for shell in /usr/sbin/nologin /sbin/nologin /usr/bin/nologin /bin/false /usr/bin/false; do
             if [ -x "$shell" ]; then
@@ -300,9 +315,19 @@ check_requirements() {
     fi
 
     if [ ${#problems[@]} -gt 0 ]; then
+        # Un comando che manca dal PATH ma esiste in una directory di sistema
+        # di root: il PATH è incompleto (succede con `su` senza `-`).
+        for command in "${not_in_path[@]}"; do
+            if in_path /usr/local/sbin:/usr/sbin:/sbin "$command"; then
+                misplaced+=("$command")
+            fi
+        done
         {
             echo "errore: requisiti mancanti, nessuna modifica è stata fatta al sistema:"
             printf '  - %s\n' "${problems[@]}"
+            if [ ${#misplaced[@]} -gt 0 ]; then
+                echo "Nota: ${misplaced[*]} esistono in /usr/local/sbin, /usr/sbin o /sbin ma non nel PATH: controllare il PATH di root (succede con \`su\` senza \`-\`) e rieseguire lo script da una shell di login di root."
+            fi
         } >&2
         exit 1
     fi
@@ -472,7 +497,7 @@ extract_release() {
     [ "$tar_status" -eq 0 ] || die "estrazione del tarball fallita (tar: $tar_status)"
 
     local f
-    for f in yggdrasil yggdrasil.service yggdrasil.openrc VERSION; do
+    for f in yggdrasil yggdrasil.service yggdrasil.openrc yggdrasil-openrc-launcher.sh VERSION; do
         if [ ! -f "$tmp/extract/$f" ] || [ -L "$tmp/extract/$f" ]; then
             die "il tarball non contiene il file regolare $f"
         fi
@@ -694,6 +719,22 @@ install_service() {
         ;;
     openrc)
         step "servizio OpenRC"
+        # Il lanciatore che lo script di init esegue come utente yggdrasil
+        # (vedi il suo commento di testa). Sta in /etc/yggdrasil: directory di
+        # root già gestita da questo script, che il servizio attraversa e
+        # legge ma non può scrivere; non in /etc/init.d, dove OpenRC lo
+        # elencherebbe fra i servizi, e mai sotto /var/lib/yggdrasil, che è
+        # del servizio. File temporaneo e rename: un riavvio di
+        # supervise-daemon durante un aggiornamento non trova mai uno script
+        # scritto a metà.
+        local launcher=/etc/yggdrasil/yggdrasil-openrc-launcher.sh partial
+        partial=$(mktemp /etc/yggdrasil/.yggdrasil-openrc-launcher.XXXXXX) || die "mktemp fallito"
+        partial_file="$partial"
+        cat "$tmp/extract/yggdrasil-openrc-launcher.sh" >"$partial"
+        chown root:root "$partial"
+        chmod 0755 "$partial"
+        mv -f "$partial" "$launcher"
+        partial_file=""
         install -o root -g root -m 0755 "$tmp/extract/yggdrasil.openrc" /etc/init.d/yggdrasil
         rc-update add yggdrasil default
         ;;
@@ -726,6 +767,11 @@ Aggiornamento completato: il binario è stato aggiornato alla versione $version.
 Il servizio NON è stato riavviato (possono esserci chiamate in corso).
 Per usare la nuova versione:
   $restart_cmd
+
+Avviso: l'URI di MongoDB indicato NON è stato applicato, perché
+/etc/yggdrasil/yggdrasil.env esiste già e non viene modificato. Per
+cambiarlo: modificare MONGODB_URI in /etc/yggdrasil/yggdrasil.env e
+riavviare il servizio.
 EOF
         if [ "$asterisk_args_given" -eq 1 ]; then
             cat <<EOF
@@ -766,7 +812,9 @@ EOF
 
 OpenRC: il servizio gira senza l'isolamento che la unit systemd applica
 (ProtectSystem, ProtectHome, PrivateTmp, ReadWritePaths): lo proteggono solo
-l'utente dedicato e i permessi dei file. Al termine del wizard
+l'utente dedicato e i permessi dei file. NoNewPrivileges c'è solo dove
+supervise-daemon conosce no_new_privs (una versione che non lo conosce lo
+ignora, senza errori). Al termine del wizard
 supervise-daemon riavvia il servizio da solo: il passo 3 serve solo se non
 è ripartito.
 EOF

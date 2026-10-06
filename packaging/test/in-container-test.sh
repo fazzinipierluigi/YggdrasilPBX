@@ -468,6 +468,13 @@ no_service_user_process() {
     [ -z "$(pgrep -u yggdrasil 2>/dev/null || true)" ]
 }
 
+# Un Asterisk installato è in esecuzione ed è diverso da $1 (il precedente).
+new_asterisk_running() {
+    local pid
+    pid=$(asterisk_pid)
+    [ -n "$pid" ] && [ "$pid" != "$1" ]
+}
+
 process_is_gone() {
     [ ! -d "/proc/$1" ]
 }
@@ -684,7 +691,7 @@ declared_commands() {
     if has_command groupadd && has_command useradd; then
         printf 'groupadd useradd '
     else
-        printf 'addgroup adduser '
+        printf 'addgroup adduser delgroup '
     fi
 }
 
@@ -815,7 +822,89 @@ check "senza i comandi dell'init install.sh esce con codice 1 (codice $no_init_s
 check "init non riconosciuto: il messaggio lo dice, ed è l'unica mancanza" \
     test "$(grep -cxF '  - init non supportato: servono systemd oppure OpenRC' /root/install-senza-init.log) $(requirement_lines /root/install-senza-init.log)" \
     = "1 1"
+# La nota sul PATH compare solo se un comando cercato esiste in una directory
+# di sistema di root fuori dal PATH: rc-service e rc-update stanno in /sbin,
+# systemctl no.
+case "$init_system" in
+openrc)
+    check "init non riconosciuto: la nota dice che rc-service e rc-update esistono fuori dal PATH e di controllare il PATH di root" \
+        grep -q '^Nota: rc-service rc-update esistono in /usr/local/sbin, /usr/sbin o /sbin ma non nel PATH: controllare il PATH di root' \
+        /root/install-senza-init.log
+    ;;
+systemd)
+    check "init non riconosciuto: nessuna nota sul PATH (systemctl non sta in una directory sbin)" \
+        not grep -q '^Nota:' /root/install-senza-init.log
+    ;;
+esac
 system_untouched "init non riconosciuto"
+
+# Le tre prove che seguono spostano per un momento un file del sistema di
+# test (il container è a perdere) e lo rimettono subito a posto, prima di
+# qualunque altra verifica: i comandi dell'utente di servizio sono cercati in
+# un PATH fisso (/usr/sbin:/usr/bin:/sbin:/bin), che un PATH ridotto non può
+# nascondere. L'elenco dei pacchetti non cambia.
+service_path=/usr/sbin:/usr/bin:/sbin:/bin
+
+runuser_path=$(PATH="$service_path" command -v runuser)
+mv "$runuser_path" /root/runuser.spostato
+service_command_status=0
+run_install "$PUBLIC_KEY_B64" /root/install-senza-runuser.log || service_command_status=$?
+mv /root/runuser.spostato "$runuser_path"
+check "runuser rimesso a posto ($runuser_path)" test -x "$runuser_path"
+check "senza runuser nel PATH dell'utente di servizio install.sh esce con codice 1 (codice $service_command_status)" \
+    test "$service_command_status" -eq 1
+check "comando dell'utente di servizio mancante: il messaggio nomina runuser e il PATH in cui è cercato, ed è l'unica mancanza" \
+    test "$(grep -cxF "  - comando non trovato in $service_path: runuser" /root/install-senza-runuser.log) $(requirement_lines /root/install-senza-runuser.log)" \
+    = "1 1"
+system_untouched "comando dell'utente di servizio mancante"
+
+# setsid senza -w: dove c'è BusyBox (Alpine) al posto del setsid di util-linux
+# va il suo, che è il caso reale; altrove uno script che rifiuta -w come lui.
+setsid_path=$(PATH="$service_path" command -v setsid)
+mv "$setsid_path" /root/setsid.spostato
+if [ -x /bin/busybox ] && /bin/busybox --list 2>/dev/null | grep -qx setsid; then
+    ln -s /bin/busybox "$setsid_path"
+    setsid_kind="quello di BusyBox"
+else
+    printf '#!/bin/sh\nif [ "$1" = "-w" ]; then echo "setsid: unrecognized option: w" >&2; exit 1; fi\nexec /root/setsid.spostato "$@"\n' >"$setsid_path"
+    chmod 0755 "$setsid_path"
+    setsid_kind="uno script che rifiuta -w"
+fi
+setsid_status=0
+run_install "$PUBLIC_KEY_B64" /root/install-setsid-senza-w.log || setsid_status=$?
+rm -f "$setsid_path"
+mv /root/setsid.spostato "$setsid_path"
+check "setsid rimesso a posto ($setsid_path), e accetta -w" setsid -w true
+check "con un setsid che non accetta -w ($setsid_kind) install.sh esce con codice 1 (codice $setsid_status)" \
+    test "$setsid_status" -eq 1
+check "setsid senza -w: il messaggio lo dice, ed è l'unica mancanza" \
+    test "$(grep -cxF "  - setsid non accetta l'opzione -w: serve il setsid di util-linux, quello di BusyBox non basta" /root/install-setsid-senza-w.log) $(requirement_lines /root/install-setsid-senza-w.log)" \
+    = "1 1"
+system_untouched "setsid senza -w"
+
+# Archivio dei certificati CA assente: i percorsi che install.sh conosce
+# vengono spostati (un symlink verso un file spostato resta, ma non porta a
+# nulla) e rimessi a posto.
+moved_bundles=()
+for bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem /etc/ssl/ca-bundle.pem; do
+    if [ -f "$bundle" ] && [ ! -L "$bundle" ]; then
+        mv "$bundle" "$bundle.spostato"
+        moved_bundles+=("$bundle")
+    fi
+done
+check "controllo: almeno un archivio di certificati CA era presente (spostati: ${moved_bundles[*]:-nessuno})" \
+    test "${#moved_bundles[@]}" -ge 1
+ca_status=0
+run_install "$PUBLIC_KEY_B64" /root/install-senza-ca.log || ca_status=$?
+for bundle in "${moved_bundles[@]}"; do
+    mv "$bundle.spostato" "$bundle"
+done
+check "archivio dei certificati CA rimesso a posto" test -s "${moved_bundles[0]}"
+check "senza archivio dei certificati CA install.sh esce con codice 1 (codice $ca_status)" test "$ca_status" -eq 1
+check "certificati CA assenti: il messaggio dice di installarli, ed è l'unica mancanza" \
+    test "$(grep -c '^  - archivio dei certificati CA non trovato (cercato in: .*): installare i certificati CA del sistema$' /root/install-senza-ca.log) $(requirement_lines /root/install-senza-ca.log)" \
+    = "1 1"
+system_untouched "certificati CA assenti"
 
 echo "== 4. HTTPS: CA locale nello store di sistema, artefatti serviti su https://localhost"
 tls_dir=/root/tls
@@ -913,6 +1002,8 @@ openrc)
         test "$(grep -cxE '  1\. rc-service yggdrasil start|Stato del servizio: rc-service yggdrasil status|Log del servizio:   /var/log/yggdrasil/openrc\.err\.log e openrc\.out\.log' /root/install-1.log)" = "3"
     check "messaggio finale: dichiara l'assenza dell'isolamento di systemd" \
         grep -q '^OpenRC: il servizio gira senza l.isolamento che la unit systemd applica$' /root/install-1.log
+    check "messaggio finale: NoNewPrivileges solo dove supervise-daemon conosce no_new_privs" \
+        grep -q "NoNewPrivileges c'è solo dove" /root/install-1.log
     ;;
 esac
 check "install.sh non ha avviato alcun gestore di pacchetti" no_package_manager_run
@@ -993,6 +1084,20 @@ check "/var/log/yggdrasil yggdrasil:yggdrasil 750" owner_mode_is /var/log/yggdra
 check "$svc_file $svc_file_mode" owner_mode_is "$svc_file" "$svc_file_mode"
 check "nessun file parziale in /etc/yggdrasil" \
     test -z "$(find /etc/yggdrasil -maxdepth 1 -name '.*' ! -name . -print)"
+launcher=/etc/yggdrasil/yggdrasil-openrc-launcher.sh
+case "$init_system" in
+openrc)
+    check "lanciatore di OpenRC root:root 755, fuori da /var/lib/yggdrasil" owner_mode_is "$launcher" "root:root 755"
+    check "il lanciatore installato è identico a quello del tarball firmato" \
+        test "$(sha256sum <"$launcher")" \
+        = "$(tar -xzOf "/artifacts/$tarball_name" yggdrasil-openrc-launcher.sh 2>/dev/null | sha256sum)"
+    check "lo script di init esegue il lanciatore" grep -qxF "command=$launcher" "$svc_file"
+    ;;
+systemd)
+    check "con systemd il lanciatore di OpenRC e lo script di init non sono installati" \
+        test "$(find "$launcher" /etc/init.d/yggdrasil 2>/dev/null | wc -l)" = "0"
+    ;;
+esac
 check "il servizio è abilitato all'avvio ($init_system)" svc_is_enabled
 check "install.sh non ha avviato il servizio" not svc_is_active
 check "yggdrasil.env contiene l'URI di MongoDB passato, byte per byte" test "$(env_file_uri)" = "$mongodb_uri"
@@ -1128,6 +1233,11 @@ check "con utente e gruppo del servizio la scrittura in yggdrasil.env fallisce" 
     not as_service_user sh -c 'echo "# prova" >> /etc/yggdrasil/yggdrasil.env'
 check "con utente e gruppo del servizio la scrittura in /etc/init.d/yggdrasil fallisce" \
     not as_service_user sh -c 'echo "# prova" >> /etc/init.d/yggdrasil'
+check "con utente e gruppo del servizio la scrittura nel lanciatore fallisce, e non lo si può sostituire" \
+    not as_service_user sh -c 'echo "# prova" >> "$1" || mv "$1" "$1.via" || rm "$1"' sh "$launcher"
+check "il lanciatore è intatto (identico a quello del tarball firmato)" \
+    test "$(sha256sum <"$launcher")" \
+    = "$(tar -xzOf "/artifacts/$tarball_name" yggdrasil-openrc-launcher.sh 2>/dev/null | sha256sum)"
 check "con utente e gruppo del servizio non si crea né si sostituisce nulla in /etc/init.d e in /etc/yggdrasil" \
     not as_service_user sh -c 'touch /etc/init.d/.prova || mv /etc/init.d/yggdrasil /etc/init.d/yggdrasil.via || touch /etc/yggdrasil/.prova'
 check "nulla è cambiato: nessun file di prova, config.toml, yggdrasil.env e /etc/init.d/yggdrasil senza la riga di prova" \
@@ -1293,6 +1403,8 @@ check "messaggio della seconda esecuzione: serve '${restart_line#  }'" \
     grep -qxF -- "$restart_line" /root/install-2.log
 check "messaggio della seconda esecuzione: non ripete start, wizard e tunnel" \
     not grep -Eq 'systemctl start yggdrasil|rc-service yggdrasil start|wizard|ssh -L' /root/install-2.log
+check "messaggio della seconda esecuzione: avviso che l'URI di MongoDB indicato NON è stato applicato, e come cambiarlo" \
+    test "$(grep -cxE "Avviso: l'URI di MongoDB indicato NON è stato applicato, perché|cambiarlo: modificare MONGODB_URI in /etc/yggdrasil/yggdrasil.env e" /root/install-2.log)" = "2"
 check "messaggio della seconda esecuzione: avviso che --asterisk-* sono ignorati" \
     grep -q 'i parametri --asterisk-\* sono stati ignorati' /root/install-2.log
 check "install.sh non ha riavviato il servizio (PID di asterisk invariato: $pid_before)" \
@@ -1307,9 +1419,8 @@ check "ARI risponde 200 entro 60 s dopo il riavvio" wait_for 60 ari_info_is_200
 
 echo "== 18. SIGKILL del processo principale con Asterisk in esecuzione, poi stop"
 # Il caso che lo stop normale non prova: yggdrasil muore senza poter fermare
-# Asterisk. systemd termina tutto il cgroup prima di riavviare; con OpenRC
-# l'Asterisk rimasto sopravvive al riavvio (limite dichiarato nello script di
-# init) e deve sparire allo stop, che termina ciò che resta del servizio.
+# Asterisk. Un Asterisk orfano continuerebbe a servire le chiamate con una
+# configurazione che nessuno aggiorna più: non deve sopravvivere al riavvio.
 main_pid=$(svc_pid)
 old_asterisk=$(asterisk_pid)
 check "prima della prova: il servizio ha un processo principale (PID: ${main_pid:-nessuno})" test -n "$main_pid"
@@ -1317,24 +1428,22 @@ check "prima della prova: Asterisk è in esecuzione (PID: ${old_asterisk:-nessun
 check "SIGKILL al processo principale" kill -KILL "$main_pid"
 check "l'init riavvia il servizio: nuovo PID e /healthz a 200 entro 60 s" \
     wait_for 60 restarted_and_healthy "$main_pid"
-if [ "$init_system" = "systemd" ]; then
-    check "systemd ha terminato l'Asterisk rimasto dal processo ucciso (PID $old_asterisk)" \
-        wait_for 35 process_is_gone "$old_asterisk"
-else
-    # Solo informazione, nessuna asserzione: è lo stato degradato che il
-    # limite di OpenRC produce, e che lo stop qui sotto deve ripulire.
-    sleep 20
-    if [ -d "/proc/$old_asterisk" ]; then
-        echo "   OpenRC: l'Asterisk del processo ucciso (PID $old_asterisk) è ancora vivo dopo il riavvio: è il limite dichiarato, lo termina lo stop"
-    else
-        echo "   OpenRC: l'Asterisk del processo ucciso (PID $old_asterisk) non c'è più"
-    fi
-    for pid in $(any_asterisk_pids); do
-        echo "   OpenRC: processo Asterisk $pid, padre $(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ' || true) (processo principale del servizio: $(svc_pid))"
-    done
-    echo "   OpenRC: ARI risponde 200: $(ari_info_is_200 && echo sì || echo no)"
-fi
-echo "   processi Asterisk prima dello stop: $(any_asterisk_pids | tr '\n' ' ')"
+# Chi termina l'Asterisk rimasto: systemd (tutto il cgroup, prima di
+# riavviare); con OpenRC il lanciatore, come utente yggdrasil, prima di
+# avviare il nuovo yggdrasil. Le asserzioni sono le stesse.
+new_main_pid=$(svc_pid)
+check "l'Asterisk rimasto dal processo ucciso (PID $old_asterisk) non esiste più entro 35 s" \
+    wait_for 35 process_is_gone "$old_asterisk"
+check "il nuovo processo principale avvia un nuovo Asterisk entro 120 s" \
+    wait_for 120 new_asterisk_running "$old_asterisk"
+new_asterisk=$(asterisk_pid)
+check "c'è esattamente un processo Asterisk (PID: ${new_asterisk:-nessuno})" \
+    test "$(any_asterisk_pids | tr '\n' ' ')" = "$new_asterisk "
+check "il nuovo Asterisk è figlio del nuovo processo principale (PID $new_main_pid), che è ancora quello del servizio" \
+    test "$(ps -o ppid= -p "$new_asterisk" | tr -d ' ') $(svc_pid)" = "$new_main_pid $new_main_pid"
+check "ARI risponde 200 entro 60 s dopo il riavvio" wait_for 60 ari_info_is_200
+check "dopo l'attesa c'è ancora esattamente quel processo Asterisk" \
+    test "$(any_asterisk_pids | tr '\n' ' ')" = "$new_asterisk "
 check "stop del servizio ($init_system)" svc_stop
 check "nessun processo asterisk entro 35 s" wait_for 35 no_asterisk_process
 check "nessun processo dell'utente yggdrasil dopo lo stop" wait_for 10 no_service_user_process
@@ -1462,6 +1571,12 @@ check "controllo: nessun processo dell'utente yggdrasil prima della prova" \
 install -m 0600 /dev/null /root/descrittore-di-root
 probe=/root/descrittori.txt
 : >"$probe"
+# Per la verifica dell'ambiente: install.sh riceve, oltre a MONGODB_URI, una
+# variabile di root riconoscibile; nessuna delle due deve arrivare al
+# processo dell'utente di servizio.
+probe_env=/root/descrittori-ambiente.txt
+: >"$probe_env"
+root_marker_value="valore-di-root-$(head -c 12 /dev/urandom | base64 -w0 | tr -d '+/=')"
 # fd_snapshot <PID>: "numero destinazione" per ogni descrittore, una riga
 # ciascuno. Una fotografia è un solo processo (find), con l'elenco e la
 # lettura dei link ravvicinati: un ciclo con un readlink per descrittore
@@ -1485,17 +1600,39 @@ fd_snapshot() {
             # osservato cambia i propri descrittori mentre gira (dash e l'ash
             # di BusyBox, quando applicano una redirezione, ne salvano una
             # copia da 10 in su).
+            # Prima l'ambiente del processo (non cambia finché vive: è quello
+            # ricevuto all'avvio), letto senza avviare altri processi. Se la
+            # lettura fallisce o è vuota il processo è già uscito: si riprova.
+            environ=""
+            while IFS= read -r -d '' entry; do
+                environ+="$entry"$'\n'
+            done 2>/dev/null <"/proc/$pid/environ" || true
+            if [ -z "$environ" ]; then
+                continue
+            fi
             first=$(fd_snapshot "$pid")
             second=$(fd_snapshot "$pid")
             if [ -z "$first" ] || [ "$first" != "$second" ]; then
                 continue
             fi
+            {
+                while IFS= read -r entry; do
+                    [ -z "$entry" ] || echo "variabile ${entry%%=*}"
+                done <<<"$environ" | sort
+                case "$environ" in
+                *"$mongodb_uri"* | *"$mongo_password"* | *"$mongo_password_encoded"* | *"$root_marker_value"*)
+                    echo "valore-di-root presente"
+                    ;;
+                *) echo "valore-di-root assente" ;;
+                esac
+            } >"$probe_env.parziale"
             printf '%s\n' "$first" >"$probe.parziale"
             # Il descrittore 2 della stessa fotografia, non una nuova lettura.
             out_dir=$(dirname "$(sed -n 's/^2 //p' "$probe.parziale" | grep . || echo /nessuno)")
             printf 'directory-di-stderr %s\n' "$(stat -c '%U:%G %a' "$out_dir" 2>/dev/null || echo sconosciuta)" \
                 >>"$probe.parziale"
             if grep -q '^0 ' "$probe.parziale" && grep -q '^directory-di-stderr [a-z]*:' "$probe.parziale"; then
+                mv "$probe_env.parziale" "$probe_env"
                 mv "$probe.parziale" "$probe"
                 break
             fi
@@ -1504,7 +1641,8 @@ fd_snapshot() {
 ) &
 probe_pid=$!
 fd_status=0
-run_install "$PUBLIC_KEY_B64" /root/install-descrittori.log "" 7>>/root/descrittore-di-root || fd_status=$?
+YGGDRASIL_TEST_VARIABILE_DI_ROOT="$root_marker_value" \
+    run_install "$PUBLIC_KEY_B64" /root/install-descrittori.log "" 7>>/root/descrittore-di-root || fd_status=$?
 touch /root/sonda-ferma
 wait "$probe_pid" 2>/dev/null || true
 sed 's/^/   sonda: /' "$probe"
@@ -1534,6 +1672,18 @@ check "la directory temporanea è root:root 700 (l'utente di servizio non la att
     grep -qx 'directory-di-stderr root:root 700' "$probe"
 check "nessun descrittore verso il log di root, il file di root, un terminale, una pipe o un socket" \
     not grep -Eq 'install-descrittori|descrittore-di-root|/dev/(pts|tty|console)|pipe:|socket:' "$probe"
+# Ambiente dello stesso processo osservato dalla sonda (/proc/PID/environ):
+# install.sh lo avvia con `env -i` e il solo PATH; runuser può aggiungere le
+# variabili dell'utente di destinazione. Nulla dell'ambiente di root.
+sed 's/^/   sonda, ambiente: /' "$probe_env"
+check "la sonda ha letto l'ambiente del processo dell'utente yggdrasil (c'è PATH)" \
+    grep -qx 'variabile PATH' "$probe_env"
+check "l'ambiente del processo non contiene MONGODB_URI né la variabile di root passata a install.sh" \
+    not grep -Eq '^variabile (MONGODB_URI|YGGDRASIL_TEST_VARIABILE_DI_ROOT)$' "$probe_env"
+check "nessun valore dell'ambiente di root (URI e password di MongoDB, valore della variabile di root) fra i valori" \
+    grep -qx 'valore-di-root assente' "$probe_env"
+check "l'ambiente contiene solo PATH e, al più, le variabili che runuser imposta per l'utente (HOME, LOGNAME, SHELL, USER)" \
+    test "$(grep '^variabile ' "$probe_env" | grep -Evc '^variabile (PATH|HOME|LOGNAME|SHELL|USER)$')" = "0"
 check "install.sh esce con codice 0 (codice $fd_status)" test "$fd_status" -eq 0
 check "il file di root del descrittore 7 è rimasto vuoto" test ! -s /root/descrittore-di-root
 check "dopo la prova current -> versions/$YGGDRASIL_VERSION e tutto è di yggdrasil" \

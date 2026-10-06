@@ -15,7 +15,15 @@
 #   wizard di setup il servizio riparte da solo;
 # - allo stop supervise-daemon segnala solo il processo principale. Ciò che
 #   resta (Asterisk, se yggdrasil non ha potuto fermarlo) viene terminato da
-#   stop_post: vedi sotto i limiti.
+#   stop_post: vedi sotto i limiti;
+# - se yggdrasil muore senza fermare Asterisk, supervise-daemon lo riavvia
+#   senza toccare l'orfano: per questo `command` è un lanciatore
+#   (yggdrasil-openrc-launcher.sh) che, come utente yggdrasil, termina gli
+#   Asterisk rimasti e poi fa exec di yggdrasil;
+# - yggdrasil.env è letto da questo script, non da systemd: vale la sola forma
+#   che install.sh scrive (NOME="valore"); un file modificato a mano con altre
+#   forme ammesse da EnvironmentFile può essere letto diversamente;
+# - stdout e stderr del servizio finiscono in due file senza rotazione.
 #
 # Per shellcheck: le variabili qui sotto le legge openrc-run (SC2034), e
 # `local` è usato dagli script di OpenRC stesso (SC3043).
@@ -23,7 +31,9 @@
 
 name="Yggdrasil PBX"
 supervisor=supervise-daemon
-command=/var/lib/yggdrasil/current/yggdrasil
+# Il lanciatore finisce con `exec /var/lib/yggdrasil/current/yggdrasil "$@"`:
+# il processo sorvegliato (child_pid) è yggdrasil.
+command=/etc/yggdrasil/yggdrasil-openrc-launcher.sh
 command_args="--config /etc/yggdrasil/config.toml"
 command_user="yggdrasil:yggdrasil"
 # Come RestartSec=2 della unit; 0 = nessun limite al numero di riavvii (con
@@ -42,6 +52,7 @@ error_log=/var/log/yggdrasil/openrc.err.log
 
 yggdrasil_env_file=/etc/yggdrasil/yggdrasil.env
 yggdrasil_pgid=""
+yggdrasil_uid=""
 yggdrasil_cgroup=""
 
 depend() {
@@ -71,9 +82,18 @@ yggdrasil_load_env() {
         esac
         key=${line%%=*}
         value=${line#*=}
+        # In sh `export NOME=valore` assegna anche la variabile di shell di
+        # questo script, che gira da root dentro openrc-run: passano solo
+        # nomi in maiuscolo, e non quelli che cambierebbero il comportamento
+        # di openrc-run, di supervise-daemon o del loader. Il valore non viene
+        # mai stampato.
         case "$key" in
-        '' | [0-9]* | *[!A-Za-z0-9_]*)
-            eerror "$yggdrasil_env_file: nome di variabile non valido"
+        '' | [!A-Z_]* | *[!A-Z0-9_]*)
+            eerror "$yggdrasil_env_file: nome di variabile non valido (ammessi A-Z, 0-9 e _, non una cifra all'inizio)"
+            return 1
+            ;;
+        PATH | IFS | ENV | HOME | LD_* | RC_* | SSD_*)
+            eerror "$yggdrasil_env_file: la variabile $key non è ammessa"
             return 1
             ;;
         esac
@@ -94,12 +114,17 @@ start_pre() {
 
 # Prima dello stop: il gruppo di processi del servizio (supervise-daemon avvia
 # il figlio con setsid, quindi il PID del figlio è anche il suo PGID e
-# Asterisk, suo sottoprocesso, ne fa parte) e, se OpenRC ha messo il servizio
-# in un cgroup v2 proprio, la directory di quel cgroup.
+# Asterisk, suo sottoprocesso, ne fa parte), l'UID dell'utente di servizio e,
+# se OpenRC ha messo il servizio in un cgroup v2 proprio, la directory di quel
+# cgroup.
 stop_pre() {
     yggdrasil_pgid=$(service_get_value child_pid)
     case "$yggdrasil_pgid" in
     '' | 0 | 1 | *[!0-9]*) yggdrasil_pgid="" ;;
+    esac
+    yggdrasil_uid=$(id -u yggdrasil 2>/dev/null) || yggdrasil_uid=""
+    case "$yggdrasil_uid" in
+    '' | 0 | *[!0-9]*) yggdrasil_uid="" ;;
     esac
     yggdrasil_cgroup="/sys/fs/cgroup/openrc.${RC_SVCNAME}"
     if [ ! -f "$yggdrasil_cgroup/cgroup.procs" ]; then
@@ -108,12 +133,43 @@ stop_pre() {
     return 0
 }
 
-# yggdrasil_signal_leftovers <segnale>: segnala ciò che resta del servizio.
-# Esce con 0 se ha trovato almeno un processo.
+# yggdrasil_in_group <PID>: il processo è dell'utente yggdrasil (UID reale) E
+# il suo gruppo di processi è quello del servizio. Letti da /proc al momento:
+# root non manda mai un segnale a un numero ricordato (`kill -- -PGID`), che
+# dopo lo svuotamento del gruppo potrebbe essere di un processo estraneo.
+yggdrasil_in_group() {
+    local field value stat pgrp owner=""
+    while read -r field value _; do
+        if [ "$field" = "Uid:" ]; then
+            owner=$value
+            break
+        fi
+    done 2>/dev/null <"/proc/$1/status" || return 1
+    [ "$owner" = "$yggdrasil_uid" ] || return 1
+    # /proc/PID/stat: "pid (nome) stato ppid pgrp ...". Il nome può contenere
+    # spazi e parentesi: si legge da dopo l'ULTIMA ")".
+    read -r stat 2>/dev/null <"/proc/$1/stat" || return 1
+    stat=${stat##*) }
+    # shellcheck disable=SC2086 # Divisione in campi voluta.
+    set -- $stat
+    pgrp=${3:-}
+    [ "$pgrp" = "$yggdrasil_pgid" ]
+}
+
+# yggdrasil_signal_leftovers <segnale>: segnala ciò che resta del servizio (il
+# segnale 0 conta soltanto). Esce con 0 se ha trovato almeno un processo.
 yggdrasil_signal_leftovers() {
-    local found=1 pid
-    if [ -n "$yggdrasil_pgid" ] && kill -s "$1" -- "-$yggdrasil_pgid" 2>/dev/null; then
-        found=0
+    local found=1 pid dir
+    if [ -n "$yggdrasil_pgid" ] && [ -n "$yggdrasil_uid" ]; then
+        for dir in /proc/[0-9]*; do
+            pid=${dir#/proc/}
+            case "$pid" in
+            1 | "$$") continue ;;
+            esac
+            if yggdrasil_in_group "$pid" && kill -s "$1" "$pid" 2>/dev/null; then
+                found=0
+            fi
+        done
     fi
     if [ -n "$yggdrasil_cgroup" ] && [ -f "$yggdrasil_cgroup/cgroup.procs" ]; then
         while read -r pid; do
@@ -129,11 +185,12 @@ yggdrasil_signal_leftovers() {
 }
 
 # Dopo lo stop del processo principale: TERM a ciò che resta, fino a 5 s di
-# attesa, poi KILL. È l'equivalente, parziale, di KillMode=control-group.
-# Limiti: senza cgroup v2 (o con una versione di OpenRC che dà al cgroup un
-# altro nome) viene raggiunto solo il gruppo di processi dell'ultimo avvio;
-# un processo rimasto da un avvio precedente (yggdrasil ucciso con SIGKILL e
-# riavviato da supervise-daemon) o uscito dal gruppo non viene trovato.
+# attesa, poi KILL. È l'equivalente, parziale, di KillMode=control-group, e
+# serve quando yggdrasil è stato fermato con KILL (non ha risposto a TERM
+# entro 30 s) senza fermare Asterisk. Senza cgroup v2 (o con una versione di
+# OpenRC che dà al cgroup un altro nome) viene raggiunto solo il gruppo di
+# processi dell'ultimo avvio; un processo uscito dal gruppo non viene trovato
+# (un Asterisk, comunque, lo termina il lanciatore all'avvio successivo).
 stop_post() {
     local waited=0
     yggdrasil_signal_leftovers TERM || return 0
