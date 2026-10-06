@@ -4,11 +4,15 @@
 # configurazione generata dal codice reale del supervisor, risposta di ARI
 # letta dal client reale (`AriClient::ping`).
 #   YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub asterisk-build/smoke-test.sh
-# Il sistema della prova si sceglie con ASTERISK_SMOKE_IMAGE (default:
-# l'immagine Debian 12 slim di versions.env), per esempio `alpine:3.22`
-# (nessuna glibc nel sistema) o `almalinux:8` (glibc più vecchia di quella
-# inclusa). L'elenco dei moduli caricati viene salvato per sistema in
-# dist/smoke-modules/ e confrontato con quelli già salvati per lo stesso tarball.
+# Il sistema della prova si sceglie con ASTERISK_SMOKE_SYSTEM, tra le immagini
+# fissate per digest in versions.env: `debian12` (default), `alpine` (nessuna
+# glibc nel sistema), `almalinux8` (glibc più vecchia di quella inclusa),
+# `debian13` e `ubuntu2404` (glibc più nuova). ASTERISK_SMOKE_IMAGE, se
+# impostata, indica direttamente un'immagine e ha la precedenza.
+# L'elenco dei moduli caricati viene salvato per sistema in dist/smoke-modules/
+# e confrontato con quelli già salvati per lo stesso tarball: la directory
+# serve al confronto tra esecuzioni distinte, quelle di altri tarball vengono
+# rimosse.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,7 +32,18 @@ if [ ! -f "$tarball" ]; then
     echo "tarball mancante in $here/dist: eseguire prima build.sh" >&2
     exit 1
 fi
-image="${ASTERISK_SMOKE_IMAGE:-$DEBIAN_SLIM_IMAGE}"
+case "${ASTERISK_SMOKE_SYSTEM:-debian12}" in
+    debian12) system_image=$DEBIAN_SLIM_IMAGE ;;
+    alpine) system_image=$ALPINE_IMAGE ;;
+    almalinux8) system_image=$ALMALINUX_IMAGE ;;
+    debian13) system_image=$DEBIAN13_IMAGE ;;
+    ubuntu2404) system_image=$UBUNTU_IMAGE ;;
+    *)
+        echo "ASTERISK_SMOKE_SYSTEM non valido: '${ASTERISK_SMOKE_SYSTEM}' (debian12, alpine, almalinux8, debian13, ubuntu2404)" >&2
+        exit 1
+        ;;
+esac
+image="${ASTERISK_SMOKE_IMAGE:-$system_image}"
 echo "sistema della prova: $image"
 
 # Gli strumenti sono i binari statici (musl) prodotti da packaging/build-release.sh:
@@ -50,6 +65,10 @@ run_tool() {
 work=""
 docker_pid=""
 container="yggdrasil-smoke-$$-$(date +%s)"
+# Rete Docker definita dall'utente: solo lì il DNS interno di Docker risolve
+# l'alias del container, usato per la prova di risoluzione DNS.
+network="yggdrasil-smoke-net-$$-$(date +%s)"
+network_created=no
 cleanup() {
     # Prima si ferma il client `docker run` (potrebbe non aver ancora creato
     # il container), poi si rimuove il container; la seconda rimozione copre
@@ -61,6 +80,9 @@ cleanup() {
     if [ -n "$docker_pid" ]; then
         wait "$docker_pid" 2> /dev/null || true
         docker rm -f "$container" > /dev/null 2>&1 || true
+    fi
+    if [ "$network_created" = yes ]; then
+        docker network rm "$network" > /dev/null 2>&1 || true
     fi
     if [ -n "$work" ]; then
         rm -rf "$work"
@@ -128,9 +150,16 @@ container_work=/smoke
 # Nome risolto solo da /etc/hosts del container (`--add-host`): Asterisk deve
 # risolverlo con la glibc inclusa.
 hosts_name=yggdrasil-smoke-host
+# Nome risolto solo dal DNS interno di Docker (alias del container sulla rete
+# della prova): non compare in /etc/hosts.
+dns_name=yggdrasil-smoke-dns
+
+docker network create "$network" > /dev/null
+network_created=yes
 
 timeout -k 10 600 docker run --rm --init --name "$container" \
     -p "127.0.0.1::$relay_port" \
+    --network "$network" --network-alias "$dns_name" \
     --add-host "$hosts_name:127.0.0.1" \
     -v "$here/container-smoke.sh:/container-smoke.sh:ro" \
     -v "$here/check-closure.sh:/check-closure.sh:ro" \
@@ -145,6 +174,7 @@ timeout -k 10 600 docker run --rm --init --name "$container" \
     -e HOST_UID="$(id -u)" \
     -e HOST_GID="$(id -g)" \
     -e HOSTS_NAME="$hosts_name" \
+    -e DNS_NAME="$dns_name" \
     "$image" \
     sh -c 'command -v bash > /dev/null 2>&1 || apk add --no-cache bash || exit 1; exec bash /container-smoke.sh' &
 docker_pid=$!
@@ -195,6 +225,11 @@ fi
 tarball_sha=$(sha256sum "$tarball" | cut -d' ' -f1)
 modules_dir="$here/dist/smoke-modules/$tarball_sha"
 mkdir -p "$modules_dir"
+for stale in "$here/dist/smoke-modules"/*; do
+    if [ -d "$stale" ] && [ "$stale" != "$modules_dir" ]; then
+        rm -rf "$stale"
+    fi
+done
 label=$(printf '%s' "$image" | tr -c 'A-Za-z0-9._-' '_')
 cp "$modules_list" "$modules_dir/$label.txt"
 echo "moduli caricati su $image: $(tail -n 1 "$modules_list") (elenco in $modules_dir/$label.txt)"

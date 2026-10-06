@@ -10,6 +10,13 @@ unset LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT LD_ASSUME_KERNEL LD_BIND_NOT \
     LD_BIND_NOW LD_DEBUG LD_DEBUG_OUTPUT LD_DYNAMIC_WEAK LD_HWCAP_MASK \
     LD_ORIGIN_PATH LD_PREFER_MAP_32BIT_EXEC LD_PROFILE LD_PROFILE_OUTPUT \
     LD_SHOW_AUXV LD_TRACE_LOADED_OBJECTS LD_USE_LOAD_BIAS LD_VERBOSE LD_WARN
+# Oltre all'elenco noto (che non dipende da comandi esterni), ogni altra
+# variabile LD_* presente. I nomi passano dal filtro di `sed`: solo lettere,
+# cifre e `_`, mai eseguiti come codice.
+for ld_name in $(env | sed -n 's/^\(LD_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    unset "$ld_name"
+done
+unset ld_name
 # `--inhibit-cache`: /etc/ld.so.cache elenca le librerie del sistema, il
 # loader incluso non deve consultarla (vale anche per i `dlopen` successivi).
 # `--argv0` è il percorso di questo wrapper: per riavviarsi (`core restart`)

@@ -144,8 +144,11 @@ scan_dependencies() {
     done < <(printf '%s\n' "$resolved" | awk '$2 == "=>" && $3 ~ /^\// { print $1, $3 }')
 }
 
-# Plugin che glibc apre a runtime con `dlopen` e che `ldd` non vede: i moduli
-# NSS. Si copiano quelli del pacchetto libc6 che sono file separati.
+# Librerie del pacchetto libc6 che `ldd` può non vedere: i moduli NSS, che
+# glibc apre a runtime con `dlopen`, e le librerie rimaste come stub dopo la
+# fusione in libc.so.6 (libdl, librt, libutil, libanl, libpthread...), che una
+# libreria non inclusa e più vecchia potrebbe ancora chiedere. Si copiano tutte
+# le librerie di libc6 che stanno accanto a libc.so.6.
 libc_path=$(ldd "$pkg/asterisk.bin" | awk '$1 == "libc.so.6" && $2 == "=>" { print $3 }')
 if [ -z "$libc_path" ]; then
     echo "libc.so.6 non trovata tra le dipendenze di asterisk.bin" >&2
@@ -155,12 +158,24 @@ libc_dir=$(dirname "$libc_path")
 echo "glibc dell'immagine di build: $(dpkg-query -W -f '${Package} ${Version}' libc6)"
 echo "moduli NSS presenti in $libc_dir:"
 ls -l "$libc_dir"/libnss_*.so.2
-for nss in "$libc_dir"/libnss_*.so.2; do
-    nss_owner=$(dpkg -S "$nss" 2>/dev/null || dpkg -S "$(readlink -f "$nss")" 2>/dev/null || true)
-    case "$nss_owner" in
-        libc6:*) copy_library "$(basename "$nss")" "$nss" ;;
-        *) echo "modulo NSS non di libc6, non incluso: $nss ($nss_owner)" ;;
-    esac
+libc6_files=$(dpkg -L libc6)
+libc6_copied=0
+while read -r libc6_file; do
+    case "$libc6_file" in *.so | *.so.*) ;; *) continue ;; esac
+    [ "$(dirname "$libc6_file")" = "$libc_dir" ] || continue
+    [ -f "$libc6_file" ] || continue
+    libc6_name=$(basename "$libc6_file")
+    if [ ! -e "$pkg/lib/$libc6_name" ]; then
+        copy_library "$libc6_name" "$libc6_file"
+        libc6_copied=$((libc6_copied + 1))
+    fi
+done <<< "$libc6_files"
+echo "librerie del pacchetto libc6 copiate da $libc_dir: $libc6_copied"
+for required in libc.so.6 libnss_files.so.2 libnss_dns.so.2 libdl.so.2 librt.so.1 libutil.so.1 libanl.so.1 libpthread.so.0; do
+    if [ ! -f "$pkg/lib/$required" ]; then
+        echo "libreria di libc6 attesa e non copiata: $required" >&2
+        exit 1
+    fi
 done
 
 pass=0
@@ -221,6 +236,28 @@ while IFS=$'\t' read -r name source; do
             ;;
     esac
 done < "$origins"
+
+# Directory predefinite del loader (/lib/x86_64-linux-gnu, /usr/lib/x86_64-linux-gnu,
+# /lib, /usr/lib): il loader incluso le cercherebbe dopo lib/, e un `dlopen`
+# per nome di una libreria assente dal tarball prenderebbe quella del sistema
+# (osservato: libnss_myhostname.so.2 di Debian caricata nel processo). Il flag
+# ELF DF_1_NODEFLIB sull'oggetto che chiede il caricamento le esclude: si
+# imposta su ogni ELF del tarball, glibc compresa (è libc.so.6 a fare `dlopen`
+# dei moduli NSS). Il loader non si tocca.
+nodeflib_count=0
+while read -r elf; do
+    patchelf --no-default-lib "$elf"
+    if ! readelf -d "$elf" | grep -q 'NODEFLIB'; then
+        echo "flag NODEFLIB non impostato da patchelf su $elf" >&2
+        exit 1
+    fi
+    nodeflib_count=$((nodeflib_count + 1))
+done < <({
+    echo "$pkg/asterisk.bin"
+    find "$pkg/modules" -type f -name '*.so'
+    find "$pkg/lib" -type f ! -name "$loader_name" ! -name '*.chk'
+} | sort)
+echo "flag NODEFLIB impostato su $nodeflib_count file ELF (tutti tranne il loader)"
 
 # LIBRARIES.txt: per ogni file di lib/ non costruito da Asterisk, il pacchetto
 # Debian d'origine e la versione.

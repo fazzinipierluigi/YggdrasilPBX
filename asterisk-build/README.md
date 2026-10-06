@@ -17,32 +17,46 @@ radice:
 - `asterisk`: wrapper `sh` (sorgente: `asterisk-wrapper.sh`). È il file che il supervisor avvia.
   Esegue con `exec` il loader incluso
   (`lib/ld-linux-x86-64.so.2 --inhibit-cache --library-path lib --argv0 <wrapper> asterisk.bin …`)
-  dopo aver tolto dall'ambiente le variabili `LD_*`. Stessi argomenti, stesso PID, segnali e
+  dopo aver tolto dall'ambiente ogni variabile `LD_*`. Stessi argomenti, stesso PID, segnali e
   codice di uscita invariati;
 - `asterisk.bin`: il binario vero;
-- `lib/`: tutte le librerie (125 file con la versione corrente): le `libasterisk*` costruite da
+- `lib/`: tutte le librerie (136 file con la versione corrente): le `libasterisk*` costruite da
   Asterisk, ogni libreria di Debian 12 richiesta dal binario, dai moduli o da un'altra libreria
-  (chiusura calcolata con `ldd`), glibc 2.36 e il suo loader, più i plugin aperti con `dlopen`
-  che `ldd` non vede: i moduli NSS di glibc (`libnss_files`, `libnss_dns`, `libnss_compat`,
-  `libnss_hesiod`) e i plugin di NSS di Mozilla usati da libsrtp2 (`libsoftokn3.so`,
-  `libfreeblpriv3.so`, `libfreebl3.so`, `libnssdbm3.so`, `libnssckbi.so`, con i file `.chk`);
+  (chiusura calcolata con `ldd`), il loader e tutte le librerie del pacchetto `libc6` (glibc
+  2.36: `libc.so.6`, i moduli NSS `libnss_files`, `libnss_dns`, `libnss_compat`, `libnss_hesiod`
+  e gli stub `libdl`, `librt`, `libutil`, `libanl`, `libpthread` e simili), più i plugin di NSS
+  di Mozilla che libsrtp2 apre con `dlopen` (`libsoftokn3.so`, `libfreeblpriv3.so`,
+  `libfreebl3.so`, `libnssdbm3.so`, `libnssckbi.so`, con i file `.chk`). Ogni ELF, tranne il
+  loader, ha il flag `DF_1_NODEFLIB` (`patchelf --no-default-lib`): il loader incluso non cerca
+  nelle proprie directory predefinite (`/lib/x86_64-linux-gnu`, `/usr/lib/x86_64-linux-gnu`,
+  `/lib`, `/usr/lib`), quindi un `dlopen` per nome non prende mai una libreria del sistema;
 - `modules/`: moduli `.so`;
 - `data/`: documentazione XML e definizioni REST di ARI, usate come `astdatadir`;
 - `LIBRARIES.txt`: per ogni file di `lib/` non costruito da Asterisk, pacchetto Debian d'origine
   e versione.
 
-Si estrae in qualunque directory. Con la versione corrente (22.11.0) pesa 129858525 byte
-(279 MB estratto); prima di includere le librerie pesava 83006042 byte.
+Si estrae in qualunque directory. Con la versione corrente (22.11.0) pesa 130527844 byte
+(282 MB estratto); prima di includere le librerie pesava 83006042 byte.
 
 Il sorgente viene scaricato e verificato con SHA-256 dentro il container e non viene copiato
 in `dist/`.
 
 ## Sistemi supportati
 
-Solo x86_64. Lo smoke test è stato eseguito su Debian 12 slim, Alpine 3.22 (nessuna glibc nel
-sistema) e AlmaLinux 8 (glibc 2.28, più vecchia di quella inclusa), con lo stesso elenco di
-moduli caricati sui tre sistemi. Serve un kernel Linux che la glibc 2.36 inclusa accetti
+Solo x86_64. Lo smoke test è stato eseguito, con lo stesso elenco di moduli caricati, su cinque
+sistemi (immagini fissate per digest in `versions.env`): Debian 12 slim, Alpine 3.22 (nessuna
+glibc nel sistema), AlmaLinux 8 (glibc 2.28, più vecchia di quella inclusa), Debian 13 e
+Ubuntu 24.04 (glibc più nuova). Serve un kernel Linux che la glibc 2.36 inclusa accetti
 (3.2 o successivo) e una shell POSIX in `/bin/sh` per il wrapper.
+
+Ciò che dipende dal sistema, per sistema (esiti dello smoke test):
+
+| | Debian 12 | Alpine 3.22 | AlmaLinux 8 | Debian 13 | Ubuntu 24.04 |
+|---|---|---|---|---|---|
+| localizzazione `C.UTF-8` | file del sistema | assente: resta `C` (ASCII) | file del sistema | file del sistema | file del sistema |
+| `ICONV()` da ISO-8859-1 | riesce, modulo gconv del sistema | fallisce (`-1`) | fallisce (`-1`) | riesce, modulo gconv del sistema | riesce, modulo gconv del sistema |
+| HTTPS da `CURL()` con `CURLOPT(ssl_cainfo)` | riesce | riesce | riesce | riesce | riesce |
+| HTTPS da `CURL()` senza CA esplicita | riesce se la CA è in `/etc/ssl/certs/ca-certificates.crt` | idem | fallisce sempre: il file non esiste | come Debian 12 | come Debian 12 |
 
 Conseguenze del wrapper per chi osserva il processo: `/proc/PID/comm` è `ld-linux-x86-64`
 (non `asterisk`: `pgrep -x asterisk` non lo trova), `/proc/PID/exe` è
@@ -90,7 +104,8 @@ PJSIP e jansson inclusi, abilita i moduli richiesti (`chan_pjsip`, `res_pjsip`,
 l'rpath di ciò che Asterisk costruisce, copia in `lib/` il loader e la chiusura delle librerie
 (`ldd` file per file, ripetuto finché non compaiono librerie nuove: un `ldd` fallito o una
 dipendenza non risolta fermano la build con il nome del file), aggiunge i plugin aperti con
-`dlopen`, scrive `LIBRARIES.txt` con `dpkg -S` e `dpkg-query -W`, poi verifica la chiusura con
+`dlopen`, imposta `DF_1_NODEFLIB` su ogni ELF tranne il loader, scrive `LIBRARIES.txt` con
+`dpkg -S` e `dpkg-query -W`, poi verifica la chiusura con
 `check-closure.sh`: ogni ELF del tarball, elencato con il loader INCLUSO
 (`--library-path lib --list`), deve risolvere tutto dentro il tarball. Infine legge la versione
 tramite il wrapper, impacchetta e firma. Se la firma fallisce non resta alcun file con il nome
@@ -100,15 +115,18 @@ finale del tarball.
 
 ```bash
 YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub asterisk-build/smoke-test.sh
-ASTERISK_SMOKE_IMAGE=alpine:3.22 YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub asterisk-build/smoke-test.sh
-ASTERISK_SMOKE_IMAGE=almalinux:8 YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub asterisk-build/smoke-test.sh
+ASTERISK_SMOKE_SYSTEM=alpine YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub asterisk-build/smoke-test.sh
 ```
 
 Richiede gli strumenti statici di `packaging/build-release.sh` in `packaging/dist/tools/`.
-`ASTERISK_SMOKE_IMAGE` sceglie il sistema della prova (default: l'immagine Debian 12 slim di
-`versions.env`). Nel container non viene installato alcun pacchetto per Asterisk: solo gli
-strumenti della prova (`curl`, `socat`, `setpriv`; `bash` su Alpine), con `apt-get`, `dnf` o
-`apk`. Verifica, in sequenza:
+`ASTERISK_SMOKE_SYSTEM` sceglie il sistema della prova tra le immagini fissate per digest in
+`versions.env`: `debian12` (default), `alpine`, `almalinux8`, `debian13`, `ubuntu2404`.
+`ASTERISK_SMOKE_IMAGE`, se impostata, indica direttamente un'immagine. Nel container non viene
+installato alcun pacchetto per Asterisk: solo gli strumenti della prova (`curl`, `socat`,
+`setpriv`, `openssl`; `bash` su Alpine), con `apt-get`, `dnf` o `apk`. Sulla famiglia Debian
+vengono installati anche `libnss-systemd` e `libnss-myhostname`, nominati in
+`/etc/nsswitch.conf` per `hosts`, `passwd` e `group`: stanno nelle directory predefinite del
+loader e non devono entrare nel processo. Verifica, in sequenza:
 
 1. la firma del tarball con la chiave pubblica (con una chiave sbagliata fallisce prima di
    avviare qualunque container);
@@ -120,37 +138,52 @@ strumenti della prova (`curl`, `socat`, `setpriv`; `bash` su Alpine), con `apt-g
 5. la generazione della configurazione minima con il codice reale del supervisor
    (`yggdrasil-asterisk-config`, eseguito nel container);
 6. l'avvio di Asterisk come utente non root, tramite il wrapper, con lo stesso comando del
-   supervisor e con `LD_LIBRARY_PATH` puntata alle librerie del sistema;
+   supervisor e con `LD_LIBRARY_PATH` puntata alle librerie del sistema, `LD_PRELOAD` verso un
+   file inesistente e una variabile `LD_*` di nome qualunque;
 7. ARI risponde 200 a `GET /ari/asterisk/info` con le credenziali configurate e 401 con
    credenziali sbagliate;
 8. il PID scritto prima di `exec` è quello del processo Asterisk, il cui eseguibile è il
-   loader incluso e il cui ambiente non ha variabili `LD_*`;
+   loader incluso e il cui ambiente non ha alcuna variabile `LD_*`;
 9. l'elenco dei moduli caricati (`module show` tramite il wrapper), salvato in
    `dist/smoke-modules/<SHA-256 del tarball>/<immagine>.txt` e confrontato con `diff` con
-   quelli degli altri sistemi già provati con lo stesso tarball: deve essere identico;
-10. la risoluzione dei nomi con la glibc inclusa: la funzione `CURL` del dialplan
-    (`dialplan eval function CURL(http://…@nome:porta/ari/asterisk/info)`) legge ARI passando
-    per `localhost` e per un nome definito solo in `/etc/hosts` del container; un nome
-    inesistente non deve dare la risposta;
-11. nessuna libreria del sistema: `/proc/PID/maps` non contiene file `.so` fuori dal tarball
+   quelli degli altri sistemi già provati con lo stesso tarball: deve essere identico (la
+   directory serve a questo confronto tra esecuzioni distinte; quelle di altri tarball vengono
+   rimosse);
+10. nessuna libreria del sistema: `/proc/PID/maps` non contiene file `.so` fuori dal tarball
     estratto, e contiene il loader, la glibc, `res_curl.so`, `libcurl.so.4` e `libnghttp2.so.14`
     del tarball (la libreria di un modulo e una sua dipendenza: `--library-path` vale anche
-    per i `dlopen`). Gli altri file mappati fuori dal tarball vengono stampati;
-12. `core restart now`: Asterisk si riavvia ripassando dal wrapper, con lo stesso PID, e ARI
+    per i `dlopen`). Controllato dopo l'avvio e di nuovo dopo le prove dei nomi e di TLS. Gli
+    altri file mappati fuori dal tarball vengono stampati;
+11. la risoluzione dei nomi con la glibc inclusa, con la funzione `CURL` del dialplan
+    (`dialplan eval function CURL(http://…@nome:porta/ari/asterisk/info)`): un nome definito
+    solo in `/etc/hosts` del container (modulo NSS `files`); un alias risolto solo dal DNS
+    interno di Docker, su una rete creata per la prova e rimossa alla fine (modulo NSS `dns`);
+    un nome inesistente, che attraversa tutta la catena di `nsswitch.conf` e non deve dare la
+    risposta;
+12. TLS in loopback: due terminatori TLS (`socat`) davanti ad ARI, con due certificati
+    autofirmati generati nel container. Da Asterisk, con `CURL(https://…)`: il certificato mai
+    messo in un archivio deve essere rifiutato; con `CURLOPT(ssl_cainfo)` la richiesta deve
+    riuscire, e con quella sola CA l'altro certificato deve essere rifiutato; la richiesta
+    senza CA esplicita verso il certificato aggiunto all'archivio del sistema viene solo
+    registrata (riuscita o fallita);
+13. `ICONV(ISO-8859-1,UTF-8,…)`: Asterisk non deve cadere; l'esito viene registrato. Dove
+    riesce, il modulo gconv del sistema risulta mappato nel processo ed è l'unica libreria del
+    sistema ammessa, dichiarata nell'esito;
+14. `core restart now`: Asterisk si riavvia ripassando dal wrapper, con lo stesso PID, e ARI
     risponde di nuovo 200;
-13. il client ARI reale legge la risposta: `yggdrasil-ari-ping` (bin di `yggdrasil-tools`)
+15. il client ARI reale legge la risposta: `yggdrasil-ari-ping` (bin di `yggdrasil-tools`)
     chiama `AriClient::ping`, lo stesso codice dell'health check del supervisor, e deve
     restituire la versione di `versions.env`. Il bin gira sull'host: ARI ascolta solo sul
     loopback del container, quindi un relay TCP (`socat`) lo espone su una porta pubblicata su
     `127.0.0.1` dell'host, scelta libera da Docker;
-14. `SIGTERM` al PID avviato: Asterisk termina con codice 0 e non resta alcun processo del
+16. `SIGTERM` al PID avviato: Asterisk termina con codice 0 e non resta alcun processo del
     tarball.
 
-Il container ha un nome univoco e viene rimosso, insieme alla directory di lavoro
-`dist/smoke.*`, anche su errore o interruzione (INT, TERM). `docker run` ha un timeout di 600
-secondi. La directory di lavoro è montata nel container in `/smoke`: il socket di controllo di
-Asterisk (`astrundir/asterisk.ctl`, usato da `asterisk -rx`) non funziona oltre i 107 caratteri
-di percorso.
+Il container ha un nome univoco e viene rimosso, insieme alla rete Docker e alla directory di
+lavoro `dist/smoke.*`, anche su errore o interruzione (INT, TERM). `docker run` ha un timeout
+di 600 secondi. La directory di lavoro è montata nel container in `/smoke`: il socket di
+controllo di Asterisk (`astrundir/asterisk.ctl`, usato da `asterisk -rx`) non funziona oltre i
+107 caratteri di percorso.
 
 `yggdrasil-ari-ping` si usa anche a mano:
 
@@ -164,7 +197,9 @@ errato. La password non viene mai stampata.
 
 ## Aggiornare la versione
 
-In `versions.env` vanno aggiornati insieme i cinque valori:
+In `versions.env` vanno aggiornati insieme i cinque valori (le immagini degli altri sistemi
+dello smoke test, `ALPINE_IMAGE`, `ALMALINUX_IMAGE`, `DEBIAN13_IMAGE` e `UBUNTU_IMAGE`, si
+aggiornano allo stesso modo di `DEBIAN_IMAGE`):
 
 - `ASTERISK_VERSION`: la versione 22.x.y non rc elencata in
   `https://downloads.asterisk.org/pub/telephony/asterisk/`
@@ -188,28 +223,39 @@ Poi rieseguire build e smoke test.
 ## Limiti noti
 
 - Whitelist dei moduli non ristretta: `install_prereq` abilita molti moduli opzionali, per
-  questo le librerie incluse vengono da 93 pacchetti Debian e il tarball pesa 130 MB. Si riduce
+  questo le librerie incluse vengono da 93 pacchetti Debian e il tarball pesa 131 MB. Si riduce
   con la whitelist (punto aperto di ADR-0001).
 - Solo x86_64; ARM64 non coperto.
-- Il loader incluso cerca comunque, dopo `lib/`, nelle directory predefinite della glibc di
-  Debian (`/lib/x86_64-linux-gnu`, `/usr/lib/x86_64-linux-gnu`, `/lib`, `/usr/lib`): non c'è
-  un'opzione per escluderle. Una libreria chiesta con `dlopen` e assente da `lib/` può quindi
-  essere presa dal sistema, se lì esiste con lo stesso nome: per esempio un modulo NSS nominato
-  in `/etc/nsswitch.conf` (`libnss_systemd`, `libnss_sss`, `libnss_myhostname`) su un sistema
-  Debian o Ubuntu. Sui tre sistemi dello smoke test non succede. `/etc/ld.so.cache` non viene
-  consultata (`--inhibit-cache`).
-- Plugin aperti con `dlopen` da percorsi assoluti di Debian e NON inclusi, perché nessuna prova
-  li ha richiesti: moduli `gconv` di glibc (conversioni `iconv` diverse da UTF-8, UCS e ASCII,
-  per esempio ISO-8859-1), plugin SASL e Kerberos, driver ODBC, plugin ALSA, moduli PKCS#11
-  di p11-kit, provider `legacy` ed engine di OpenSSL, moduli Perl di Net-SNMP. Le funzioni di
-  Asterisk che ne dipendono non sono provate fuori da Debian.
-- Dati letti da percorsi del sistema: la glibc inclusa carica i file di localizzazione
-  `C.UTF-8` da `/usr/lib/locale` se esistono (osservato su Debian 12 e AlmaLinux 8, dove sono
-  quelli della glibc del sistema; su Alpine non esistono e usa quelli interni); la OpenSSL
-  inclusa cerca configurazione e certificati in `/usr/lib/ssl` (`openssl.cnf`, `certs/`), e
-  libcurl il file `/etc/ssl/certs/ca-certificates.crt`: dove mancano (AlmaLinux, Alpine) la
-  verifica dei certificati TLS con le autorità predefinite non ha un archivio da cui leggere.
-  TLS non è provato dallo smoke test.
+- Moduli NSS del sistema mai usati. Con `DF_1_NODEFLIB` e `--inhibit-cache` la glibc inclusa
+  carica solo i moduli NSS del tarball (`files`, `dns`, `compat`, `hesiod`). Un modulo nominato
+  in `/etc/nsswitch.conf` e presente solo nel sistema (`systemd`, `sss`, `myhostname`, `ldap`,
+  `mdns`) viene saltato: Asterisk non vede gli utenti e i nomi che solo quel modulo fornisce.
+  Nello smoke test la catena di `hosts` è attraversata davvero; quella di `passwd` e `group`
+  no (Asterisk, avviato come utente non root, non fa ricerche che la percorrano).
+- gconv. I moduli di conversione di glibc non sono nel tarball e glibc li cerca nel percorso
+  assoluto `/usr/lib/x86_64-linux-gnu/gconv`. Conversioni `iconv` diverse da UTF-8, UCS e ASCII
+  (per esempio `ICONV()` da ISO-8859-1): su Alpine e AlmaLinux falliscono in modo pulito (la
+  funzione restituisce `-1`, Asterisk resta attivo); su Debian 12, Debian 13 e Ubuntu 24.04
+  riescono perché la glibc inclusa carica il modulo gconv DEL SISTEMA
+  (`/usr/lib/x86_64-linux-gnu/gconv/ISO8859-1.so`), costruito per una glibc diversa dalla 2.36
+  inclusa su Debian 13 e Ubuntu 24.04. È l'unico caso noto in cui una libreria del sistema
+  entra nel processo.
+- Localizzazione. Asterisk chiede `C.UTF-8`; la glibc 2.36 non lo ha interno e lo legge da
+  `/usr/lib/locale`. Dove i file esistono (Debian, Ubuntu, AlmaLinux: sono quelli della glibc
+  del sistema, mappati nel processo) la richiesta riesce; su Alpine non esistono, la richiesta
+  fallisce e il processo resta nella localizzazione `C` (codifica ASCII).
+- TLS. Percorsi predefiniti, compilati nelle librerie di Debian incluse: OpenSSL usa
+  `/usr/lib/ssl` (`openssl.cnf`, `cert.pem`, `certs/`; engine e provider in
+  `/usr/lib/x86_64-linux-gnu/engines-3` e `ossl-modules`, non inclusi); libcurl e GnuTLS usano
+  il file `/etc/ssl/certs/ca-certificates.crt` (libcurl anche la directory `/etc/ssl/certs`).
+  Su Debian, Ubuntu e Alpine il file esiste e una CA lì presente viene accettata. Su AlmaLinux
+  non esiste (l'archivio è `/etc/pki/tls/certs/ca-bundle.crt`): ogni richiesta HTTPS di
+  `CURL()` senza CA esplicita fallisce con `error setting certificate file`. Con la CA indicata
+  esplicitamente (`CURLOPT(ssl_cainfo)`) funziona su tutti i sistemi. GnuTLS e il TLS di PJSIP
+  e del server HTTP di Asterisk non sono provati.
+- Altri plugin aperti con `dlopen` da percorsi assoluti di Debian e NON inclusi, perché nessuna
+  prova li ha richiesti: plugin SASL e Kerberos, driver ODBC, plugin ALSA, moduli PKCS#11 di
+  p11-kit, moduli Perl di Net-SNMP. Le funzioni di Asterisk che ne dipendono non sono provate.
 - Nello smoke test 38 moduli non si caricano per configurazione assente (non fatale, ARI
   risponde), tra cui `pbx_config` e `app_queue`, che pure sono compilati e nel tarball.
   La configurazione minima non include `pjsip.conf` né `logger.conf`. In produzione

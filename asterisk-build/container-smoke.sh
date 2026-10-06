@@ -3,23 +3,50 @@
 # Variabili attese: WORK (directory di lavoro dell'host, montata a un percorso
 # corto, con il tarball estratto in data/versions/asterisk/<versione>),
 # ASTERISK_VERSION, ARI_PORT, ARI_RELAY_PORT, ARI_USER, ARI_PASSWORD, HOST_UID,
-# HOST_GID, HOSTS_NAME (nome presente solo in /etc/hosts del container).
+# HOST_GID, HOSTS_NAME (nome presente solo in /etc/hosts del container),
+# DNS_NAME (alias del container, risolto solo dal DNS interno di Docker).
 # File attesi: /check-closure.sh e /tools/yggdrasil-asterisk-config (statico).
 # Nessun pacchetto viene installato per
-# Asterisk: solo gli strumenti della prova (curl, socat, setpriv).
+# Asterisk: solo gli strumenti della prova (curl, socat, setpriv, openssl) e,
+# sulla famiglia Debian, i moduli NSS di systemd, che stanno nelle directory
+# predefinite del loader incluso e NON devono entrare nel processo.
 set -euo pipefail
 
+system_nss=no
 if command -v apt-get > /dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
-    apt-get install -y --no-install-recommends ca-certificates curl util-linux socat
+    apt-get install -y --no-install-recommends ca-certificates curl util-linux socat openssl \
+        libnss-systemd libnss-myhostname
+    system_nss=yes
 elif command -v dnf > /dev/null 2>&1; then
-    dnf install -y curl util-linux socat
+    dnf install -y curl util-linux socat openssl
 elif command -v apk > /dev/null 2>&1; then
-    apk add --no-cache curl util-linux socat
+    apk add --no-cache curl util-linux socat openssl
 else
     echo "nessun gestore di pacchetti noto (apt-get, dnf, apk) per gli strumenti della prova" >&2
     exit 1
+fi
+
+# Famiglia Debian: i moduli NSS di systemd stanno in una directory predefinita
+# del loader incluso e hanno lo stesso soname che glibc cercherebbe. Li si
+# nomina in nsswitch.conf per hosts, passwd e group, con `myhostname` PRIMA di
+# `dns`: la risoluzione di un nome assente da /etc/hosts li attraversa.
+if [ "$system_nss" = yes ]; then
+    for module in libnss_systemd.so.2 libnss_myhostname.so.2; do
+        found=no
+        for dir in /lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu; do
+            if [ -f "$dir/$module" ]; then
+                found=yes
+            fi
+        done
+        if [ "$found" != yes ]; then
+            echo "modulo NSS di sistema $module non installato nelle directory predefinite del loader: la prova non è valida" >&2
+            exit 1
+        fi
+    done
+    sed -i -E 's/^(passwd|group):.*/\1: files systemd/; s/^hosts:.*/hosts: files myhostname dns/' /etc/nsswitch.conf
+    echo "moduli NSS di sistema installati (libnss_systemd, libnss_myhostname) e nominati in /etc/nsswitch.conf"
 fi
 
 install_dir="$WORK/data/versions/asterisk/$ASTERISK_VERSION"
@@ -84,10 +111,14 @@ as_user /tools/yggdrasil-asterisk-config \
 # chiamato direttamente e non tramite la funzione `as_user`: così `$!` è il PID
 # della catena di `exec` (setpriv, env, sh, wrapper, loader) e non di una
 # subshell di bash.
+# In più: LD_PRELOAD verso un file inesistente (se arrivasse al loader incluso
+# resterebbe nell'ambiente del processo e il loader lo segnalerebbe) e una
+# variabile LD_* di nome qualunque, fuori dall'elenco noto del wrapper.
 pid_file="$WORK/pid-before-exec"
 # shellcheck disable=SC2016
 setpriv --reuid="$HOST_UID" --regid="$HOST_GID" --clear-groups \
     env LD_LIBRARY_PATH=/lib:/usr/lib:/lib64:/usr/lib64:/usr/lib/x86_64-linux-gnu \
+    LD_PRELOAD=/yggdrasil-smoke-assente/preload.so LD_YGGDRASIL_SMOKE=1 \
     sh -c 'echo "$$" > "$1"; shift; exec "$@"' sh "$pid_file" \
     "$install_dir/asterisk" -C "$conf" -f > "$log" 2>&1 &
 asterisk_pid=$!
@@ -114,7 +145,17 @@ dump_asterisk_logs() {
     cat "$log" >&2
     find "$WORK/data/asterisk-var/log" -type f -exec sh -c 'echo "== $1" >&2; cat "$1" >&2' _ {} \; 2>/dev/null || true
 }
+helper_pids=""
+stop_helpers() {
+    local helper
+    for helper in $helper_pids; do
+        kill "$helper" 2>/dev/null || true
+        wait "$helper" 2>/dev/null || true
+    done
+    helper_pids=""
+}
 stop_asterisk() {
+    stop_helpers
     kill "$asterisk_pid" 2>/dev/null || true
     wait "$asterisk_pid" 2>/dev/null || true
 }
@@ -175,65 +216,232 @@ if [ "$modules_loaded" -lt 1 ]; then
     fail "'module show' non elenca alcun modulo"
 fi
 
+# Relay TCP verso ARI (che ascolta solo sul loopback): serve al client reale
+# sull'host, tramite la porta pubblicata, e alla prova DNS, che raggiunge il
+# container dal suo indirizzo sulla rete Docker.
+socat "TCP-LISTEN:$ARI_RELAY_PORT,fork,reuseaddr" "TCP:127.0.0.1:$ARI_PORT" &
+relay_pid=$!
+helper_pids="$relay_pid"
+
+# Nessuna libreria presa dal sistema: ogni file `.so` mappato dal processo sta
+# nella directory del tarball estratto. Controllo positivo: la lettura di maps
+# è quella giusta solo se contiene il loader e la glibc inclusi, e una libreria
+# richiesta solo da un modulo (libcurl, da res_curl) con una sua dipendenza
+# (libnghttp2): provano che `--library-path` vale anche per i `dlopen`.
+check_maps() {
+    local moment=$1 mapped_files inside outside outside_libraries expected
+    as_user cat "/proc/$asterisk_pid/maps" > "$WORK/maps.txt"
+    mapped_files=$(awk '$6 ~ /^\// { print $6 }' "$WORK/maps.txt" | sort -u)
+    inside=$(printf '%s\n' "$mapped_files" | grep -c "^$install_dir/" || true)
+    outside=$(printf '%s\n' "$mapped_files" | grep -v "^$install_dir/" || true)
+    outside_libraries=$(printf '%s\n' "$outside" | grep -E '\.so([.0-9]*)?$' || true)
+    echo "maps ($moment): $inside file mappati dentro il tarball"
+    if [ -n "$outside" ]; then
+        echo "maps ($moment): file mappati fuori dal tarball:"
+        printf '%s\n' "$outside"
+    else
+        echo "maps ($moment): nessun file mappato fuori dal tarball"
+    fi
+    if [ -n "$outside_libraries" ]; then
+        fail "librerie del sistema caricate dal processo Asterisk ($moment): $outside_libraries"
+    fi
+    for expected in lib/ld-linux-x86-64.so.2 lib/libc.so.6 lib/libcurl.so.4 lib/libnghttp2.so.14 modules/res_curl.so; do
+        if ! printf '%s\n' "$mapped_files" | grep -qx "$install_dir/$expected"; then
+            fail "il processo non ha mappato $install_dir/$expected ($moment)"
+        fi
+    done
+}
+check_maps "dopo l'avvio"
+
+# Funzioni di dialplan valutate da Asterisk, tramite la CLI e il wrapper.
+eval_function() {
+    asterisk_cli "dialplan eval function $1" 2>&1 || true
+}
+# Vero se la risposta è quella di ARI (`/ari/asterisk/info`).
+is_ari_answer() {
+    case "$1" in
+        *"\"version\":\"$ASTERISK_VERSION\""*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+ari_url_path="$ARI_USER:$ARI_PASSWORD@"
+last_curl_warning() {
+    sed "s/$(printf '\033')\[[0-9;]*m//g" "$log" | grep 'acf_curl_helper' | tail -n 1 | sed 's/.*acf_curl_helper: //' | sed "s/$ARI_PASSWORD/***/g"
+}
+
 # Risoluzione dei nomi con la glibc inclusa: la funzione di dialplan CURL
 # (func_curl, libcurl, `getaddrinfo` di glibc) legge ARI passando per un nome.
-# `localhost` e il nome definito solo in /etc/hosts devono dare la risposta
-# di ARI; un nome inesistente (dominio riservato .invalid) non deve darla.
-resolve_through_asterisk() {
-    asterisk_cli "dialplan eval function CURL(http://$ARI_USER:$ARI_PASSWORD@$1:$ARI_PORT/ari/asterisk/info)" 2>&1 || true
-}
-for name in localhost "$HOSTS_NAME"; do
-    answer=$(resolve_through_asterisk "$name")
-    case "$answer" in
-        *"\"version\":\"$ASTERISK_VERSION\""*)
-            echo "nome '$name' risolto da Asterisk (CURL ha letto ARI, versione $ASTERISK_VERSION)"
-            ;;
-        *)
-            echo "risposta per '$name': $answer" >&2
-            fail "Asterisk non ha risolto il nome '$name'"
-            ;;
-    esac
-done
+# - nome definito solo in /etc/hosts del container (modulo NSS `files`);
+# - alias risolto solo dal DNS interno di Docker (modulo NSS `dns`, libresolv);
+# - nome inesistente (dominio riservato .invalid): attraversa tutta la catena
+#   di nsswitch.conf, moduli di sistema compresi, e non deve dare la risposta.
+if grep -q "$DNS_NAME" /etc/hosts; then
+    fail "il nome $DNS_NAME è in /etc/hosts: la prova DNS non passerebbe dal DNS"
+fi
+answer=$(eval_function "CURL(http://$ari_url_path$HOSTS_NAME:$ARI_PORT/ari/asterisk/info)")
+if ! is_ari_answer "$answer"; then
+    echo "risposta per '$HOSTS_NAME': $answer" >&2
+    fail "Asterisk non ha risolto il nome '$HOSTS_NAME' di /etc/hosts"
+fi
+echo "nomi: '$HOSTS_NAME' (solo in /etc/hosts) risolto da Asterisk, CURL ha letto ARI"
+answer=$(eval_function "CURL(http://$ari_url_path$DNS_NAME:$ARI_RELAY_PORT/ari/asterisk/info)")
+if ! is_ari_answer "$answer"; then
+    echo "risposta per '$DNS_NAME': $answer" >&2
+    fail "Asterisk non ha risolto il nome '$DNS_NAME' tramite il DNS (ultimo avviso: $(last_curl_warning))"
+fi
+echo "nomi: '$DNS_NAME' (solo nel DNS interno di Docker, server $(sed -n 's/^nameserver //p' /etc/resolv.conf | tr '\n' ' ')) risolto da Asterisk, CURL ha letto ARI"
 missing_name=yggdrasil-smoke-assente.invalid
-answer=$(resolve_through_asterisk "$missing_name")
-case "$answer" in
-    *"\"version\":\"$ASTERISK_VERSION\""*)
-        fail "il nome inesistente '$missing_name' ha dato la risposta di ARI: la prova dei nomi non distingue"
-        ;;
-esac
-echo "nome inesistente '$missing_name' non risolto, come atteso. Risposta: $(printf '%s' "$answer" | tr '\n' ' ')"
+answer=$(eval_function "CURL(http://$ari_url_path$missing_name:$ARI_PORT/ari/asterisk/info)")
+if is_ari_answer "$answer"; then
+    fail "il nome inesistente '$missing_name' ha dato la risposta di ARI: la prova dei nomi non distingue"
+fi
+echo "nomi: '$missing_name' non risolto, come atteso ($(last_curl_warning))"
 if ! is_running "$asterisk_pid"; then
     fail "Asterisk è terminato durante la prova di risoluzione dei nomi"
 fi
 
-# Nessuna libreria presa dal sistema: ogni file `.so` mappato dal processo sta
-# nella directory del tarball estratto. Si controlla dopo la risoluzione dei
-# nomi, che fa caricare a glibc i moduli NSS.
-as_user cat "/proc/$asterisk_pid/maps" > "$WORK/maps.txt"
-mapped_files=$(awk '$6 ~ /^\// { print $6 }' "$WORK/maps.txt" | sort -u)
-inside=$(printf '%s\n' "$mapped_files" | grep -c "^$install_dir/" || true)
-outside=$(printf '%s\n' "$mapped_files" | grep -v "^$install_dir/" || true)
-outside_libraries=$(printf '%s\n' "$outside" | grep -E '\.so([.0-9]*)?$' || true)
-echo "file mappati dal processo: $inside dentro il tarball"
-if [ -n "$outside" ]; then
-    echo "file mappati fuori dal tarball:"
-    printf '%s\n' "$outside"
+if [ -d /usr/lib/locale/C.utf8 ]; then
+    echo "localizzazione: /usr/lib/locale/C.utf8 esiste nel sistema"
 else
-    echo "nessun file mappato fuori dal tarball"
+    echo "localizzazione: /usr/lib/locale/C.utf8 assente nel sistema"
 fi
-if [ -n "$outside_libraries" ]; then
-    fail "librerie del sistema caricate dal processo Asterisk: $outside_libraries"
-fi
-# Controllo positivo: la lettura di maps è quella giusta solo se contiene il
-# loader e la glibc inclusi, e una libreria richiesta solo da un modulo
-# (libcurl, da res_curl) con una sua dipendenza (libnghttp2): provano che
-# `--library-path` vale anche per i `dlopen`.
-for expected in lib/ld-linux-x86-64.so.2 lib/libc.so.6 lib/libcurl.so.4 lib/libnghttp2.so.14 modules/res_curl.so; do
-    if ! printf '%s\n' "$mapped_files" | grep -qx "$install_dir/$expected"; then
-        fail "il processo non ha mappato $install_dir/$expected"
+
+# TLS in loopback: due terminatori TLS (socat) davanti ad ARI, ciascuno con un
+# certificato autofirmato per il nome di /etc/hosts. La richiesta HTTPS la fa
+# Asterisk con CURL() (libcurl e OpenSSL del tarball).
+# - certificato B, mai messo in alcun archivio: senza CA esplicita DEVE
+#   fallire (la verifica è attiva), con CURLOPT(ssl_cainfo) DEVE riuscire;
+# - certificato A, aggiunto all'archivio delle CA del sistema: richiesta senza
+#   CA esplicita, esito da registrare (dipende da dove la libreria inclusa
+#   cerca l'archivio predefinito: non è un fallimento della prova).
+tls_dir="$WORK/tls"
+as_user mkdir -p "$tls_dir"
+tls_port_a=18443
+tls_port_b=18444
+for id in a b; do
+    if ! as_user openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+        -keyout "$tls_dir/$id.key" -out "$tls_dir/$id.crt" \
+        -subj "/CN=$HOSTS_NAME" -addext "subjectAltName=DNS:$HOSTS_NAME" > "$tls_dir/$id.log" 2>&1; then
+        cat "$tls_dir/$id.log" >&2
+        fail "generazione del certificato autofirmato $id fallita"
     fi
 done
-echo "loader, glibc, moduli e librerie dei moduli mappati dal tarball"
+socat "OPENSSL-LISTEN:$tls_port_a,bind=127.0.0.1,fork,reuseaddr,cert=$tls_dir/a.crt,key=$tls_dir/a.key,verify=0" "TCP:127.0.0.1:$ARI_PORT" 2> "$tls_dir/socat-a.log" &
+helper_pids="$helper_pids $!"
+socat "OPENSSL-LISTEN:$tls_port_b,bind=127.0.0.1,fork,reuseaddr,cert=$tls_dir/b.crt,key=$tls_dir/b.key,verify=0" "TCP:127.0.0.1:$ARI_PORT" 2> "$tls_dir/socat-b.log" &
+helper_pids="$helper_pids $!"
+# I terminatori funzionano: li prova il curl del sistema, con la CA esplicita.
+for id in a b; do
+    port=$tls_port_a
+    [ "$id" = a ] || port=$tls_port_b
+    tls_status=000
+    for _ in $(seq 1 15); do
+        tls_status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 --cacert "$tls_dir/$id.crt" \
+            -u "$ARI_USER:$ARI_PASSWORD" "https://$HOSTS_NAME:$port/ari/asterisk/info" || true)
+        [ "$tls_status" = 200 ] && break
+        sleep 1
+    done
+    if [ "$tls_status" != 200 ]; then
+        cat "$tls_dir/socat-$id.log" >&2
+        fail "il terminatore TLS $id non risponde al curl del sistema (stato $tls_status)"
+    fi
+done
+answer=$(eval_function "CURL(https://$ari_url_path$HOSTS_NAME:$tls_port_b/ari/asterisk/info)")
+if is_ari_answer "$answer"; then
+    fail "TLS: una richiesta verso un certificato autofirmato sconosciuto è riuscita: la verifica dei certificati non è attiva"
+fi
+echo "TLS: certificato sconosciuto rifiutato, come atteso ($(last_curl_warning))"
+system_store=nessuno
+for candidate in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+    if [ -f "$candidate" ]; then
+        system_store=$candidate
+        break
+    fi
+done
+if [ "$system_store" != nessuno ]; then
+    cat "$tls_dir/a.crt" >> "$system_store"
+fi
+answer=$(eval_function "CURL(https://$ari_url_path$HOSTS_NAME:$tls_port_a/ari/asterisk/info)")
+if is_ari_answer "$answer"; then
+    echo "TLS senza CA esplicita, CA aggiunta all'archivio del sistema ($system_store): RIUSCITA"
+else
+    echo "TLS senza CA esplicita, CA aggiunta all'archivio del sistema ($system_store): FALLITA ($(last_curl_warning))"
+fi
+for path in /etc/ssl/certs/ca-certificates.crt /usr/lib/ssl/cert.pem /usr/lib/ssl/certs /usr/lib/ssl/openssl.cnf; do
+    if [ -e "$path" ]; then
+        echo "TLS: $path esiste nel sistema"
+    else
+        echo "TLS: $path assente nel sistema"
+    fi
+done
+# CURLOPT senza canale imposta l'opzione globale di func_curl: si scrive
+# tramite ARI (`POST /asterisk/variable` accetta una funzione di dialplan).
+set_status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "$ARI_USER:$ARI_PASSWORD" -X POST \
+    --data-urlencode "variable=CURLOPT(ssl_cainfo)" --data-urlencode "value=$tls_dir/b.crt" \
+    "http://127.0.0.1:$ARI_PORT/ari/asterisk/variable" || true)
+if [ "$set_status" != 204 ]; then
+    fail "impostazione di CURLOPT(ssl_cainfo) tramite ARI fallita (stato $set_status)"
+fi
+answer=$(eval_function "CURL(https://$ari_url_path$HOSTS_NAME:$tls_port_b/ari/asterisk/info)")
+if ! is_ari_answer "$answer"; then
+    echo "risposta: $answer" >&2
+    fail "TLS con CA esplicita (CURLOPT(ssl_cainfo)) fallita ($(last_curl_warning))"
+fi
+echo "TLS con CA esplicita (CURLOPT(ssl_cainfo)=certificato B): RIUSCITA, CURL ha letto ARI in HTTPS"
+# Con la sola CA B, il certificato A deve essere rifiutato: su ogni sistema la
+# verifica è davvero attiva (dove manca l'archivio predefinito il primo rifiuto
+# qui sopra è un errore di lettura dell'archivio, non una verifica).
+answer=$(eval_function "CURL(https://$ari_url_path$HOSTS_NAME:$tls_port_a/ari/asterisk/info)")
+if is_ari_answer "$answer"; then
+    fail "TLS: con la sola CA B la richiesta verso il certificato A è riuscita: la verifica dei certificati non è attiva"
+fi
+echo "TLS con CA esplicita B, certificato A: rifiutato, come atteso ($(last_curl_warning))"
+if ! is_running "$asterisk_pid"; then
+    fail "Asterisk è terminato durante le prove TLS"
+fi
+
+# Dopo avere esercitato NSS (files, dns, moduli di sistema) e TLS.
+check_maps "dopo NSS e TLS"
+
+# gconv: i moduli di conversione di glibc NON sono nel tarball, e glibc li
+# cerca in un percorso assoluto compilato (/usr/lib/x86_64-linux-gnu/gconv),
+# che esiste solo sulla famiglia Debian. Una conversione non interna (da
+# ISO-8859-1) deve riuscire oppure fallire in modo pulito: Asterisk non deve
+# cadere. Dove riesce è perché la glibc inclusa ha caricato il modulo gconv
+# DEL SISTEMA: è l'unica libreria del sistema ammessa in maps, viene
+# dichiarata nell'esito, e per questo la prova sta DOPO il controllo di maps
+# che copre NSS e TLS. Ogni altra libreria del sistema resta un errore.
+answer=$(eval_function "ICONV(ISO-8859-1,UTF-8,prova)")
+if ! is_running "$asterisk_pid"; then
+    fail "Asterisk è terminato valutando ICONV(ISO-8859-1,UTF-8,prova)"
+fi
+as_user cat "/proc/$asterisk_pid/maps" > "$WORK/maps-gconv.txt"
+system_libraries=$(awk '$6 ~ /^\// { print $6 }' "$WORK/maps-gconv.txt" | sort -u \
+    | grep -v "^$install_dir/" | grep -E '\.so([.0-9]*)?$' || true)
+system_gconv=$(printf '%s\n' "$system_libraries" | grep '^/usr/lib/x86_64-linux-gnu/gconv/' || true)
+system_other=$(printf '%s\n' "$system_libraries" | grep -v '^/usr/lib/x86_64-linux-gnu/gconv/' || true)
+if [ -n "$system_other" ]; then
+    fail "librerie del sistema caricate dal processo Asterisk (dopo ICONV): $system_other"
+fi
+case "$answer" in
+    *"Result: prova"*)
+        if [ -z "$system_gconv" ]; then
+            fail "ICONV(ISO-8859-1,UTF-8) è riuscita senza alcun modulo gconv mappato: esito non spiegato"
+        fi
+        echo "gconv: ICONV(ISO-8859-1,UTF-8) RIUSCITA con il modulo gconv DEL SISTEMA caricato nel processo: $(printf '%s' "$system_gconv" | tr '\n' ' ')"
+        ;;
+    *)
+        if [ -n "$system_gconv" ]; then
+            fail "ICONV(ISO-8859-1,UTF-8) è fallita ma un modulo gconv del sistema è mappato: $system_gconv"
+        fi
+        echo "gconv: ICONV(ISO-8859-1,UTF-8) FALLITA in modo pulito, Asterisk resta attivo, nessun modulo gconv caricato. Risposta: $(printf '%s' "$answer" | tr '\n' ' ')"
+        ;;
+esac
+if [ -d /usr/lib/x86_64-linux-gnu/gconv ]; then
+    echo "gconv: /usr/lib/x86_64-linux-gnu/gconv esiste nel sistema"
+else
+    echo "gconv: /usr/lib/x86_64-linux-gnu/gconv assente nel sistema"
+fi
 
 # Riavvio chiesto ad Asterisk (`core restart now`): Asterisk riesegue il
 # proprio argv[0], che deve essere il wrapper. Stesso PID, di nuovo il loader
@@ -282,8 +490,6 @@ echo "'core restart now': Asterisk riavviato tramite il wrapper, stesso PID $ast
 # lo espone sulla porta pubblicata. Lo script dell'host scrive l'esito in
 # `ping-result`.
 ping_result=assente
-socat "TCP-LISTEN:$ARI_RELAY_PORT,fork,reuseaddr" "TCP:127.0.0.1:$ARI_PORT" &
-relay_pid=$!
 touch "$WORK/ari-ready"
 for _ in $(seq 1 60); do
     if [ -f "$WORK/ping-result" ]; then
@@ -292,8 +498,7 @@ for _ in $(seq 1 60); do
     fi
     sleep 1
 done
-kill "$relay_pid" 2>/dev/null || true
-wait "$relay_pid" 2>/dev/null || true
+stop_helpers
 if [ "$ping_result" != "yes" ]; then
     fail "il client ARI reale (AriClient::ping) non è riuscito: esito '$ping_result'"
 fi
