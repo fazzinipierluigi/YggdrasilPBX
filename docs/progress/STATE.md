@@ -458,7 +458,8 @@ CI scaffold, git con branch master/develop).
   Testato: suite completa 354 test passati, 0 falliti (350 più 4 di `public-key`); clippy
   `-D warnings` e `cargo fmt --all --check` puliti; nessun `unwrap`/`expect`/`panic!` nuovo nei
   `src/`; `actionlint` 1.7.12 senza segnalazioni; simulazione locale del job `build` con un tag
-  canary fittizio. Merge in `develop` NON eseguito. Non provato: i workflow non sono mai
+  canary fittizio. Merge in `develop` eseguito il 2026-10-06 (fast-forward, HEAD `0edd58d`,
+  nessun push). Non provato: i workflow non sono mai
   stati eseguiti su GitHub (elenco in `packaging/README.md`, "Cosa non è stato provato").
   Backlog nuovo: workflow mai eseguiti; rotazione della chiave manuale per le installazioni
   esistenti; ARM64. Review finale del branch e fix-wave (W1-W4 sui workflow, D1-D13 sui
@@ -483,9 +484,12 @@ CI scaffold, git con branch master/develop).
 Packaging, pezzo 1 (build di Asterisk) e pezzo 2 (installazione e servizio systemd)
 completati e mergiati in `develop`. Merge di `feat/install-systemd` eseguito il 2026-10-05
 (fast-forward, HEAD `25c84a7`, nessun push); worktree e branch rimossi; artefatti in
-`packaging/dist/` e `asterisk-build/dist/` (git-ignored). Pezzo 3 (CI e release) completato
-sul branch `feat/ci-release`: il merge in `develop` NON è stato eseguito (solo dopo conferma
-dell'utente; nessun remote, nessun push, nessun tag). Il packaging è concluso, salvo il primo
+`packaging/dist/` e `asterisk-build/dist/` (git-ignored). Pezzo 3 (CI e release) completato e
+mergiato in `develop` il 2026-10-06 (fast-forward, HEAD `0edd58d`; worktree e branch
+`feat/ci-release` rimossi; nessun remote, nessun push, nessun tag). Deciso dall'utente il
+2026-10-06, da progettare come pezzo 4: `install.sh` non installa più MongoDB (a carico
+dell'utente, documentato con rimando alla documentazione ufficiale) e deve funzionare su più
+distribuzioni, con le librerie di Asterisk dentro il tarball. Il packaging è concluso, salvo il primo
 rilascio reale, che richiede azioni dell'utente: repository GitHub, coppia di chiavi di
 release, `packaging/release-signing.pub.b64`, environment `release` con il secret, push dei
 rami e del tag (procedura in `packaging/README.md`, sezione "Rilascio"). Backlog chiuso dal

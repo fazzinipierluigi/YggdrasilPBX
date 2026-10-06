@@ -583,7 +583,7 @@ citato come possibilità: non è stato provato. Non si usa `curl ... | bash`.
 
 Procedura per chi gestisce il progetto. Il repository GitHub non esiste ancora, e nessuno dei
 passi seguenti è stato eseguito. Il file `packaging/release-signing.pub.b64` deve esistere nel
-commit taggato: se manca, il job `preflight` fallisce subito, prima del gate e prima
+commit taggato: se manca, il job `preflight` fallisce subito, in parallelo al gate e prima
 dell'approvazione dell'environment `release`. Il job `build` ha comunque il proprio controllo
 della chiave, che fallisce anche se i due file non sono la stessa coppia.
 
