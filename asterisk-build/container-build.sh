@@ -88,7 +88,7 @@ loader_name=ld-linux-x86-64.so.2
 system_loader=/lib64/$loader_name
 loader_help=$("$system_loader" --help)
 for option in --library-path --inhibit-cache --argv0 --list; do
-    if ! printf '%s\n' "$loader_help" | grep -q -- "^  $option"; then
+    if ! printf '%s\n' "$loader_help" | grep -- "^  $option" > /dev/null; then
         echo "il loader $system_loader non conosce l'opzione $option usata dal wrapper" >&2
         exit 1
     fi
@@ -148,7 +148,10 @@ scan_dependencies() {
 # glibc apre a runtime con `dlopen`, e le librerie rimaste come stub dopo la
 # fusione in libc.so.6 (libdl, librt, libutil, libanl, libpthread...), che una
 # libreria non inclusa e più vecchia potrebbe ancora chiedere. Si copiano tutte
-# le librerie di libc6 che stanno accanto a libc.so.6.
+# le librerie di libc6 che stanno accanto a libc.so.6, tranne quelle di solo
+# debug e profilazione, che si usano con LD_PRELOAD o da un debugger e che il
+# wrapper non può mai caricare: libmemusage.so, libpcprofile.so,
+# libc_malloc_debug.so.0, libthread_db.so.1.
 libc_path=$(ldd "$pkg/asterisk.bin" | awk '$1 == "libc.so.6" && $2 == "=>" { print $3 }')
 if [ -z "$libc_path" ]; then
     echo "libc.so.6 non trovata tra le dipendenze di asterisk.bin" >&2
@@ -165,6 +168,9 @@ while read -r libc6_file; do
     [ "$(dirname "$libc6_file")" = "$libc_dir" ] || continue
     [ -f "$libc6_file" ] || continue
     libc6_name=$(basename "$libc6_file")
+    case "$libc6_name" in
+        libmemusage.so | libpcprofile.so | libc_malloc_debug.so.0 | libthread_db.so.1) continue ;;
+    esac
     if [ ! -e "$pkg/lib/$libc6_name" ]; then
         copy_library "$libc6_name" "$libc6_file"
         libc6_copied=$((libc6_copied + 1))
@@ -177,6 +183,51 @@ for required in libc.so.6 libnss_files.so.2 libnss_dns.so.2 libdl.so.2 librt.so.
         exit 1
     fi
 done
+
+# Moduli gconv di glibc (conversioni di `iconv` diverse da quelle interne):
+# glibc li apre con `dlopen` da un percorso assoluto compilato, che fuori da
+# Debian non esiste e su Debian contiene i moduli della glibc del sistema.
+# Entrano in lib/gconv/ (accanto alla glibc a cui appartengono, dentro la
+# directory che la verifica di chiusura già copre) e il wrapper li indica con
+# GCONV_PATH. Si copiano i file del pacchetto libc6: `gconv-modules`,
+# `gconv-modules.d/`, i moduli e le loro librerie ausiliarie (libJIS, libGB,
+# libCNS, libKSC, libISOIR165...). `gconv-modules.cache` non si copia: vale
+# solo per il percorso predefinito, glibc la ignora quando GCONV_PATH è
+# impostata.
+gconv_source="$(readlink -f "$libc_dir")/gconv"
+gconv_count=0
+while read -r gconv_file; do
+    case "$gconv_file" in "$gconv_source"/*) ;; *) continue ;; esac
+    [ -f "$gconv_file" ] || continue
+    gconv_relative=${gconv_file#"$gconv_source"/}
+    [ "$gconv_relative" != gconv-modules.cache ] || continue
+    mkdir -p "$(dirname "$pkg/lib/gconv/$gconv_relative")"
+    cp -L "$gconv_file" "$pkg/lib/gconv/$gconv_relative"
+    printf 'gconv/%s\t%s\n' "$gconv_relative" "$gconv_file" >> "$origins"
+    gconv_count=$((gconv_count + 1))
+done <<< "$libc6_files"
+echo "file gconv del pacchetto libc6 copiati da $gconv_source: $gconv_count"
+for required in gconv-modules ISO8859-1.so EUC-JP.so libJIS.so GBK.so libGB.so; do
+    if [ ! -f "$pkg/lib/gconv/$required" ]; then
+        echo "file gconv atteso e non copiato: $required" >&2
+        exit 1
+    fi
+done
+
+# Vero se il file è un ELF (in lib/ ci sono anche i `.chk` e i file di
+# configurazione di gconv).
+is_elf() {
+    [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]
+}
+# Vero se il file ha accanto la propria firma `.chk`: sono le librerie di NSS
+# di Mozilla che NSS verifica in modalità FIPS. `patchelf` ne cambierebbe i
+# byte e invaliderebbe la firma: non si toccano mai.
+is_signed() {
+    case "$1" in
+        *.so) [ -f "${1%.so}.chk" ] ;;
+        *) return 1 ;;
+    esac
+}
 
 pass=0
 close_over_dependencies() {
@@ -226,8 +277,18 @@ fi
 # sistema di build. Si riscrivono, e solo quelli; il loader e libc.so.6 non si
 # toccano mai.
 while IFS=$'\t' read -r name source; do
-    case "$name" in "$loader_name" | libc.so.6 | *.chk) continue ;; esac
+    case "$name" in "$loader_name" | libc.so.6) continue ;; esac
+    is_elf "$pkg/lib/$name" || continue
     rpath=$(patchelf --print-rpath "$pkg/lib/$name")
+    if is_signed "$pkg/lib/$name"; then
+        case ":$rpath" in
+            *:/*)
+                echo "libreria firmata con rpath assoluto, non modificabile: $name ($rpath)" >&2
+                exit 1
+                ;;
+        esac
+        continue
+    fi
     case ":$rpath" in
         *:/*)
             # shellcheck disable=SC2016
@@ -242,12 +303,22 @@ done < "$origins"
 # per nome di una libreria assente dal tarball prenderebbe quella del sistema
 # (osservato: libnss_myhostname.so.2 di Debian caricata nel processo). Il flag
 # ELF DF_1_NODEFLIB sull'oggetto che chiede il caricamento le esclude: si
-# imposta su ogni ELF del tarball, glibc compresa (è libc.so.6 a fare `dlopen`
-# dei moduli NSS). Il loader non si tocca.
+# imposta su ogni ELF del tarball, glibc e moduli gconv compresi (è libc.so.6
+# a fare `dlopen` dei moduli NSS). Non si toccano il loader e le librerie
+# firmate di NSS di Mozilla (vedi `is_signed`), che restano senza il flag: ciò
+# che aprono con `dlopen` sta in lib/ e si risolve da `--library-path`.
+echo "versione di patchelf: $(patchelf --version)"
 nodeflib_count=0
+signed_count=0
 while read -r elf; do
+    is_elf "$elf" || continue
+    if is_signed "$elf"; then
+        echo "libreria firmata, non modificata: ${elf#"$pkg"/}"
+        signed_count=$((signed_count + 1))
+        continue
+    fi
     patchelf --no-default-lib "$elf"
-    if ! readelf -d "$elf" | grep -q 'NODEFLIB'; then
+    if ! readelf -d "$elf" | grep 'NODEFLIB' > /dev/null; then
         echo "flag NODEFLIB non impostato da patchelf su $elf" >&2
         exit 1
     fi
@@ -255,9 +326,47 @@ while read -r elf; do
 done < <({
     echo "$pkg/asterisk.bin"
     find "$pkg/modules" -type f -name '*.so'
-    find "$pkg/lib" -type f ! -name "$loader_name" ! -name '*.chk'
+    find "$pkg/lib" -type f ! -name "$loader_name"
 } | sort)
-echo "flag NODEFLIB impostato su $nodeflib_count file ELF (tutti tranne il loader)"
+echo "flag NODEFLIB impostato su $nodeflib_count file ELF (tutti tranne il loader e $signed_count librerie firmate)"
+
+# Integrità delle librerie firmate: ogni file che ha un `.chk` accanto, e il
+# `.chk` stesso, devono essere byte per byte quelli del sistema di build, e
+# questi quelli del pacchetto Debian (md5sums di dpkg). Altrimenti la firma
+# che NSS verifica non vale più.
+signed_checked=0
+for chk in "$pkg"/lib/*.chk; do
+    signed="${chk%.chk}.so"
+    if [ ! -f "$signed" ]; then
+        echo "firma senza libreria: $chk" >&2
+        exit 1
+    fi
+    for file in "$signed" "$chk"; do
+        name=$(basename "$file")
+        source=$(awk -F'\t' -v name="$name" '$1 == name { print $2 }' "$origins")
+        if [ -z "$source" ]; then
+            echo "origine sconosciuta per il file firmato $name" >&2
+            exit 1
+        fi
+        if [ "$(sha256sum < "$file")" != "$(sha256sum < "$source")" ]; then
+            echo "file firmato modificato rispetto al sistema di build: $name ($source)" >&2
+            exit 1
+        fi
+        # md5sums di dpkg usa il percorso reale, senza la barra iniziale.
+        resolved=$(readlink -f "$source")
+        package_md5=$({ grep -h "  ${resolved#/}\$" /var/lib/dpkg/info/libnss3*.md5sums || true; } | cut -d' ' -f1)
+        if [ -z "$package_md5" ] || [ "$package_md5" != "$(md5sum < "$file" | cut -d' ' -f1)" ]; then
+            echo "file firmato diverso da quello del pacchetto Debian (md5sums di dpkg): $name" >&2
+            exit 1
+        fi
+        echo "file firmato identico al pacchetto Debian: $name sha256=$(sha256sum < "$file" | cut -d' ' -f1)"
+    done
+    signed_checked=$((signed_checked + 1))
+done
+if [ "$signed_checked" -ne "$signed_count" ] || [ "$signed_count" -lt 1 ]; then
+    echo "librerie firmate: $signed_count escluse da patchelf, $signed_checked verificate" >&2
+    exit 1
+fi
 
 # LIBRARIES.txt: per ogni file di lib/ non costruito da Asterisk, il pacchetto
 # Debian d'origine e la versione.

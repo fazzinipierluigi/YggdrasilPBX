@@ -17,6 +17,11 @@ for ld_name in $(env | sed -n 's/^\(LD_[A-Za-z0-9_]*\)=.*/\1/p'); do
     unset "$ld_name"
 done
 unset ld_name
+# Moduli gconv (conversioni di `iconv`): la glibc inclusa li cercherebbe in un
+# percorso assoluto del sistema. GCONV_PATH è l'unica variabile che il wrapper
+# aggiunge; la ereditano anche i processi figli di Asterisk.
+GCONV_PATH="$here/lib/gconv"
+export GCONV_PATH
 # `--inhibit-cache`: /etc/ld.so.cache elenca le librerie del sistema, il
 # loader incluso non deve consultarla (vale anche per i `dlopen` successivi).
 # `--argv0` è il percorso di questo wrapper: per riavviarsi (`core restart`)

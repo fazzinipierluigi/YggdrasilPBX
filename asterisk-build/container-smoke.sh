@@ -234,7 +234,8 @@ check_maps() {
     mapped_files=$(awk '$6 ~ /^\// { print $6 }' "$WORK/maps.txt" | sort -u)
     inside=$(printf '%s\n' "$mapped_files" | grep -c "^$install_dir/" || true)
     outside=$(printf '%s\n' "$mapped_files" | grep -v "^$install_dir/" || true)
-    outside_libraries=$(printf '%s\n' "$outside" | grep -E '\.so([.0-9]*)?$' || true)
+    # Vietati: ogni `.so` e ogni file di gconv (moduli, `gconv-modules.cache`).
+    outside_libraries=$(printf '%s\n' "$outside" | grep -E '\.so([.0-9]*)?$|/gconv/' || true)
     echo "maps ($moment): $inside file mappati dentro il tarball"
     if [ -n "$outside" ]; then
         echo "maps ($moment): file mappati fuori dal tarball:"
@@ -243,10 +244,10 @@ check_maps() {
         echo "maps ($moment): nessun file mappato fuori dal tarball"
     fi
     if [ -n "$outside_libraries" ]; then
-        fail "librerie del sistema caricate dal processo Asterisk ($moment): $outside_libraries"
+        fail "librerie o file gconv del sistema mappati dal processo Asterisk ($moment): $outside_libraries"
     fi
     for expected in lib/ld-linux-x86-64.so.2 lib/libc.so.6 lib/libcurl.so.4 lib/libnghttp2.so.14 modules/res_curl.so; do
-        if ! printf '%s\n' "$mapped_files" | grep -qx "$install_dir/$expected"; then
+        if ! printf '%s\n' "$mapped_files" | grep -x "$install_dir/$expected" > /dev/null; then
             fail "il processo non ha mappato $install_dir/$expected ($moment)"
         fi
     done
@@ -400,48 +401,144 @@ if ! is_running "$asterisk_pid"; then
     fail "Asterisk è terminato durante le prove TLS"
 fi
 
-# Dopo avere esercitato NSS (files, dns, moduli di sistema) e TLS.
+# Lo stesso controllo, dopo avere esercitato NSS (files, dns, moduli di
+# sistema) e TLS.
 check_maps "dopo NSS e TLS"
 
-# gconv: i moduli di conversione di glibc NON sono nel tarball, e glibc li
-# cerca in un percorso assoluto compilato (/usr/lib/x86_64-linux-gnu/gconv),
-# che esiste solo sulla famiglia Debian. Una conversione non interna (da
-# ISO-8859-1) deve riuscire oppure fallire in modo pulito: Asterisk non deve
-# cadere. Dove riesce è perché la glibc inclusa ha caricato il modulo gconv
-# DEL SISTEMA: è l'unica libreria del sistema ammessa in maps, viene
-# dichiarata nell'esito, e per questo la prova sta DOPO il controllo di maps
-# che copre NSS e TLS. Ogni altra libreria del sistema resta un errore.
-answer=$(eval_function "ICONV(ISO-8859-1,UTF-8,prova)")
-if ! is_running "$asterisk_pid"; then
-    fail "Asterisk è terminato valutando ICONV(ISO-8859-1,UTF-8,prova)"
+# gconv: i moduli di conversione sono nel tarball (lib/gconv) e il wrapper li
+# indica con GCONV_PATH. Conversioni non interne a glibc, con byte non ASCII
+# passati così come sono alla CLI; il risultato si confronta byte per byte.
+# - ISO-8859-1 -> UTF-8, "caffè": modulo ISO8859-1.so;
+# - EUC-JP -> UTF-8, "日本": modulo EUC-JP.so con la libreria ausiliaria libJIS.so.
+process_gconv=$(as_user cat "/proc/$asterisk_pid/environ" | tr '\0' '\n' | sed -n 's/^GCONV_PATH=//p')
+if [ "$process_gconv" != "$install_dir/lib/gconv" ]; then
+    fail "GCONV_PATH del processo Asterisk è '$process_gconv', atteso '$install_dir/lib/gconv'"
 fi
-as_user cat "/proc/$asterisk_pid/maps" > "$WORK/maps-gconv.txt"
-system_libraries=$(awk '$6 ~ /^\// { print $6 }' "$WORK/maps-gconv.txt" | sort -u \
-    | grep -v "^$install_dir/" | grep -E '\.so([.0-9]*)?$' || true)
-system_gconv=$(printf '%s\n' "$system_libraries" | grep '^/usr/lib/x86_64-linux-gnu/gconv/' || true)
-system_other=$(printf '%s\n' "$system_libraries" | grep -v '^/usr/lib/x86_64-linux-gnu/gconv/' || true)
-if [ -n "$system_other" ]; then
-    fail "librerie del sistema caricate dal processo Asterisk (dopo ICONV): $system_other"
-fi
-case "$answer" in
-    *"Result: prova"*)
-        if [ -z "$system_gconv" ]; then
-            fail "ICONV(ISO-8859-1,UTF-8) è riuscita senza alcun modulo gconv mappato: esito non spiegato"
+convert_hex() {
+    asterisk_cli "dialplan eval function ICONV($1,UTF-8,$2)" > "$WORK/iconv.out" 2>&1 || true
+    sed -n 's/^Result: //p' "$WORK/iconv.out" | tr -d '\n' | od -An -tx1 | tr -d ' \n'
+}
+# Dopo ogni conversione riuscita i moduli usati (argomenti dal quinto in poi)
+# devono risultare mappati dal tarball. `grep` senza `-q`: con `pipefail`
+# un `grep -q` che esce al primo riscontro fa fallire per SIGPIPE il comando
+# che lo alimenta.
+check_conversion() {
+    local charset=$1 input=$2 expected=$3 label=$4 got module
+    got=$(convert_hex "$charset" "$input")
+    if ! is_running "$asterisk_pid"; then
+        fail "Asterisk è terminato valutando ICONV($charset,UTF-8,$label)"
+    fi
+    if [ "$got" != "$expected" ]; then
+        cat "$WORK/iconv.out" >&2
+        fail "gconv: ICONV($charset,UTF-8,$label) ha dato i byte '$got', attesi '$expected'"
+    fi
+    as_user cat "/proc/$asterisk_pid/maps" > "$WORK/maps-gconv.txt"
+    shift 4
+    for module in "$@"; do
+        if ! awk '{ print $6 }' "$WORK/maps-gconv.txt" | grep -x "$install_dir/lib/gconv/$module" > /dev/null; then
+            fail "dopo ICONV($charset,UTF-8,$label) il processo non ha mappato $install_dir/lib/gconv/$module"
         fi
-        echo "gconv: ICONV(ISO-8859-1,UTF-8) RIUSCITA con il modulo gconv DEL SISTEMA caricato nel processo: $(printf '%s' "$system_gconv" | tr '\n' ' ')"
-        ;;
-    *)
-        if [ -n "$system_gconv" ]; then
-            fail "ICONV(ISO-8859-1,UTF-8) è fallita ma un modulo gconv del sistema è mappato: $system_gconv"
-        fi
-        echo "gconv: ICONV(ISO-8859-1,UTF-8) FALLITA in modo pulito, Asterisk resta attivo, nessun modulo gconv caricato. Risposta: $(printf '%s' "$answer" | tr '\n' ' ')"
-        ;;
-esac
+    done
+    echo "gconv: ICONV($charset,UTF-8,$label) riuscita nel processo, byte $got, moduli mappati dal tarball: $*"
+}
+check_conversion ISO-8859-1 $'caff\xe8' 63616666c3a8 'caffè' ISO8859-1.so
+check_conversion EUC-JP $'\xc6\xfc\xcb\xdc' e697a5e69cac '日本' EUC-JP.so libJIS.so
 if [ -d /usr/lib/x86_64-linux-gnu/gconv ]; then
     echo "gconv: /usr/lib/x86_64-linux-gnu/gconv esiste nel sistema"
 else
     echo "gconv: /usr/lib/x86_64-linux-gnu/gconv assente nel sistema"
 fi
+
+# Lo stesso controllo severo, dopo le conversioni: nessun `.so` e nessun file
+# gconv del sistema.
+check_maps "dopo ICONV"
+echo "gconv: file di lib/gconv del tarball mappati dopo le conversioni: $(awk '{ print $6 }' "$WORK/maps.txt" | sort -u | grep "^$install_dir/lib/gconv/" | sed 's|.*/||' | tr '\n' ' ')"
+
+# Costo di GCONV_PATH: i processi figli di Asterisk la ereditano e usano la
+# libc del sistema. Si misura con un figlio lanciato da Asterisk che esegue
+# l'`iconv` del sistema, con la variabile ereditata e senza. L'esito è un dato
+# da registrare: fa fallire la prova solo la caduta di Asterisk.
+# Il figlio nasce dall'applicazione System() del dialplan: la funzione SHELL()
+# dalla CLI è rifiutata da Asterisk (funzione "pericolosa" fuori dal
+# dialplan). Serve quindi un dialplan minimo, scritto e caricato solo adesso,
+# dopo l'elenco dei moduli e tutti i controlli: `pbx_config`, che all'avvio
+# declina per configurazione assente, viene caricato a mano.
+cat > "$WORK/child-iconv.sh" <<'CHILD'
+#!/bin/sh
+# $1: con | senza (GCONV_PATH ereditata o tolta); $2: file dell'esito.
+if [ "$1" = senza ]; then
+    unset GCONV_PATH
+fi
+{
+    echo "GCONV_PATH=${GCONV_PATH-<non impostata>}"
+    if command -v iconv > /dev/null 2>&1; then
+        echo "iconv=$(command -v iconv)"
+        out=$(printf 'caff\350' | iconv -f ISO-8859-1 -t UTF-8 2> "$2.err1")
+        echo "ISO-8859-1 rc=$? hex=$(printf '%s' "$out" | od -An -tx1 | tr -d ' \n')"
+        out=$(printf '\306\374\313\334' | iconv -f EUC-JP -t UTF-8 2> "$2.err2")
+        echo "EUC-JP rc=$? hex=$(printf '%s' "$out" | od -An -tx1 | tr -d ' \n')"
+    else
+        echo "iconv=assente"
+    fi
+} > "$2"
+CHILD
+chmod 0755 "$WORK/child-iconv.sh"
+chown "$HOST_UID:$HOST_GID" "$WORK/child-iconv.sh"
+cat > "$WORK/etc/extensions.conf" <<DIALPLAN
+[yggdrasil-smoke]
+exten => con,1,Answer()
+ same => n,System($WORK/child-iconv.sh con $WORK/child-con.txt)
+ same => n,Hangup()
+exten => senza,1,Answer()
+ same => n,System($WORK/child-iconv.sh senza $WORK/child-senza.txt)
+ same => n,Hangup()
+DIALPLAN
+chown "$HOST_UID:$HOST_GID" "$WORK/etc/extensions.conf"
+asterisk_cli 'module load pbx_config.so' > "$WORK/pbx-config-load.txt" 2>&1 || true
+if ! asterisk_cli 'dialplan show yggdrasil-smoke' 2>&1 | grep "'con' =>" > /dev/null; then
+    cat "$WORK/pbx-config-load.txt" >&2
+    fail "il dialplan di prova per il processo figlio non è stato caricato"
+fi
+report_child() {
+    local mode=$1 result="$WORK/child-$1.txt" line charset expected rc hex verdict
+    rm -f "$result" "$result.err1" "$result.err2"
+    asterisk_cli "channel originate Local/$mode@yggdrasil-smoke application Wait 1" > /dev/null 2>&1 || true
+    for _ in $(seq 1 20); do
+        if [ -s "$result" ] && grep -q '^iconv=assente\|^EUC-JP ' "$result"; then
+            break
+        fi
+        sleep 1
+    done
+    if ! is_running "$asterisk_pid"; then
+        fail "Asterisk è terminato lanciando il processo figlio ($mode GCONV_PATH)"
+    fi
+    if [ ! -s "$result" ] || ! grep -q '^iconv=assente\|^EUC-JP ' "$result"; then
+        fail "il processo figlio lanciato da Asterisk con System() non ha scritto l'esito ($mode GCONV_PATH)"
+    fi
+    echo "figlio ($mode GCONV_PATH): $(sed -n '1p' "$result"), $(sed -n '2p' "$result")"
+    if grep -qx 'iconv=assente' "$result"; then
+        echo "figlio ($mode GCONV_PATH): nessun iconv nel sistema, niente da misurare"
+        return 0
+    fi
+    for charset in ISO-8859-1 EUC-JP; do
+        expected=63616666c3a8
+        [ "$charset" = ISO-8859-1 ] || expected=e697a5e69cac
+        line=$(grep "^$charset " "$result" || true)
+        rc=$(printf '%s' "$line" | sed -n 's/.* rc=\([0-9]*\) .*/\1/p')
+        hex=$(printf '%s' "$line" | sed -n 's/.* hex=//p')
+        if [ "$rc" = 0 ] && [ "$hex" = "$expected" ]; then
+            verdict="RIESCE"
+        elif [ -n "$rc" ] && [ "$rc" -ge 128 ]; then
+            verdict="CRASH (codice $rc)"
+        else
+            verdict="FALLISCE in modo pulito (codice '$rc', byte '$hex')"
+        fi
+        echo "figlio ($mode GCONV_PATH): iconv del sistema $charset -> UTF-8: $verdict"
+    done
+    cat "$result.err1" "$result.err2" 2> /dev/null | sed "s/^/figlio ($mode GCONV_PATH) stderr: /" | head -n 6
+}
+report_child con
+report_child senza
 
 # Riavvio chiesto ad Asterisk (`core restart now`): Asterisk riesegue il
 # proprio argv[0], che deve essere il wrapper. Stesso PID, di nuovo il loader

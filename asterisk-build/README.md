@@ -17,26 +17,39 @@ radice:
 - `asterisk`: wrapper `sh` (sorgente: `asterisk-wrapper.sh`). È il file che il supervisor avvia.
   Esegue con `exec` il loader incluso
   (`lib/ld-linux-x86-64.so.2 --inhibit-cache --library-path lib --argv0 <wrapper> asterisk.bin …`)
-  dopo aver tolto dall'ambiente ogni variabile `LD_*`. Stessi argomenti, stesso PID, segnali e
+  dopo aver tolto dall'ambiente ogni variabile `LD_*` e impostato `GCONV_PATH` a `lib/gconv`
+  (l'unica variabile che aggiunge). Richiede `/bin/sh` e `dirname`; `env` e `sed` servono solo
+  a togliere le variabili `LD_*` fuori dall'elenco noto e possono mancare. Stessi argomenti, stesso PID, segnali e
   codice di uscita invariati;
 - `asterisk.bin`: il binario vero;
-- `lib/`: tutte le librerie (136 file con la versione corrente): le `libasterisk*` costruite da
-  Asterisk, ogni libreria di Debian 12 richiesta dal binario, dai moduli o da un'altra libreria
-  (chiusura calcolata con `ldd`), il loader e tutte le librerie del pacchetto `libc6` (glibc
-  2.36: `libc.so.6`, i moduli NSS `libnss_files`, `libnss_dns`, `libnss_compat`, `libnss_hesiod`
-  e gli stub `libdl`, `librt`, `libutil`, `libanl`, `libpthread` e simili), più i plugin di NSS
-  di Mozilla che libsrtp2 apre con `dlopen` (`libsoftokn3.so`, `libfreeblpriv3.so`,
-  `libfreebl3.so`, `libnssdbm3.so`, `libnssckbi.so`, con i file `.chk`). Ogni ELF, tranne il
-  loader, ha il flag `DF_1_NODEFLIB` (`patchelf --no-default-lib`): il loader incluso non cerca
-  nelle proprie directory predefinite (`/lib/x86_64-linux-gnu`, `/usr/lib/x86_64-linux-gnu`,
-  `/lib`, `/usr/lib`), quindi un `dlopen` per nome non prende mai una libreria del sistema;
+- `lib/`: tutte le librerie (387 file con la versione corrente, 132 in `lib/` e 255 in
+  `lib/gconv/`): le `libasterisk*` costruite da Asterisk, ogni libreria di Debian 12 richiesta
+  dal binario, dai moduli o da un'altra libreria (chiusura calcolata con `ldd`), il loader e le
+  librerie del pacchetto `libc6` (glibc 2.36: `libc.so.6`, i moduli NSS `libnss_files`,
+  `libnss_dns`, `libnss_compat`, `libnss_hesiod` e gli stub `libdl`, `librt`, `libutil`,
+  `libanl`, `libpthread` e simili; escluse quelle di solo debug e profilazione), più i plugin di
+  NSS di Mozilla che libsrtp2 apre con `dlopen` (`libsoftokn3.so`, `libfreeblpriv3.so`,
+  `libfreebl3.so`, `libnssdbm3.so`, `libnssckbi.so`, con i file `.chk`);
+- `lib/gconv/`: i moduli di conversione di glibc (`gconv-modules`, `gconv-modules.d/`, 253
+  moduli e librerie ausiliarie come `libJIS.so`), che glibc cercherebbe in un percorso assoluto
+  del sistema: il wrapper li indica con `GCONV_PATH`;
 - `modules/`: moduli `.so`;
 - `data/`: documentazione XML e definizioni REST di ARI, usate come `astdatadir`;
 - `LIBRARIES.txt`: per ogni file di `lib/` non costruito da Asterisk, pacchetto Debian d'origine
   e versione.
 
-Si estrae in qualunque directory. Con la versione corrente (22.11.0) pesa 130527844 byte
-(282 MB estratto); prima di includere le librerie pesava 83006042 byte.
+Le librerie incluse NON corrispondono per hash a quelle dei pacchetti Debian: la build le
+modifica con `patchelf` 0.14.3, che imposta il flag ELF `DF_1_NODEFLIB` su ogni ELF tranne il
+loader e ne riscrive il layout. Con quel flag il loader incluso non cerca nelle proprie
+directory predefinite (`/lib/x86_64-linux-gnu`, `/usr/lib/x86_64-linux-gnu`, `/lib`,
+`/usr/lib`), quindi un `dlopen` per nome non prende mai una libreria del sistema. Fanno
+eccezione le quattro librerie di NSS firmate (`libsoftokn3.so`, `libfreeblpriv3.so`,
+`libfreebl3.so`, `libnssdbm3.so`), che restano byte per byte quelle del pacchetto `libnss3`
+insieme ai loro `.chk`: la build fallisce se non lo sono. Restano senza il flag; ciò che aprono
+con `dlopen` sta in `lib/`.
+
+Si estrae in qualunque directory. Con la versione corrente (22.11.0) pesa 133319292 byte
+(291 MB estratto, 1347 file); prima di includere le librerie pesava 83006042 byte.
 
 Il sorgente viene scaricato e verificato con SHA-256 dentro il container e non viene copiato
 in `dist/`.
@@ -54,7 +67,9 @@ Ciò che dipende dal sistema, per sistema (esiti dello smoke test):
 | | Debian 12 | Alpine 3.22 | AlmaLinux 8 | Debian 13 | Ubuntu 24.04 |
 |---|---|---|---|---|---|
 | localizzazione `C.UTF-8` | file del sistema | assente: resta `C` (ASCII) | file del sistema | file del sistema | file del sistema |
-| `ICONV()` da ISO-8859-1 | riesce, modulo gconv del sistema | fallisce (`-1`) | fallisce (`-1`) | riesce, modulo gconv del sistema | riesce, modulo gconv del sistema |
+| `ICONV()` nel processo (ISO-8859-1, EUC-JP) | riesce | riesce | riesce | riesce | riesce |
+| `iconv` del sistema in un processo figlio, con `GCONV_PATH` ereditata | riesce | riesce (musl la ignora) | **fallisce** (`failed to start conversion processing`) | riesce | riesce |
+| lo stesso, senza `GCONV_PATH` | riesce | riesce | ISO-8859-1 riesce, EUC-JP no (manca nel sistema) | riesce | riesce |
 | HTTPS da `CURL()` con `CURLOPT(ssl_cainfo)` | riesce | riesce | riesce | riesce | riesce |
 | HTTPS da `CURL()` senza CA esplicita | riesce se la CA è in `/etc/ssl/certs/ca-certificates.crt` | idem | fallisce sempre: il file non esiste | come Debian 12 | come Debian 12 |
 
@@ -104,7 +119,9 @@ PJSIP e jansson inclusi, abilita i moduli richiesti (`chan_pjsip`, `res_pjsip`,
 l'rpath di ciò che Asterisk costruisce, copia in `lib/` il loader e la chiusura delle librerie
 (`ldd` file per file, ripetuto finché non compaiono librerie nuove: un `ldd` fallito o una
 dipendenza non risolta fermano la build con il nome del file), aggiunge i plugin aperti con
-`dlopen`, imposta `DF_1_NODEFLIB` su ogni ELF tranne il loader, scrive `LIBRARIES.txt` con
+`dlopen` e i moduli gconv, imposta `DF_1_NODEFLIB` su ogni ELF tranne il loader e le quattro
+librerie firmate di NSS, verifica che queste e i loro `.chk` siano identici ai file del
+pacchetto Debian (SHA-256 e `md5sums` di `dpkg`), scrive `LIBRARIES.txt` con
 `dpkg -S` e `dpkg-query -W`, poi verifica la chiusura con
 `check-closure.sh`: ogni ELF del tarball, elencato con il loader INCLUSO
 (`--library-path lib --list`), deve risolvere tutto dentro il tarball. Infine legge la versione
@@ -152,8 +169,10 @@ loader e non devono entrare nel processo. Verifica, in sequenza:
 10. nessuna libreria del sistema: `/proc/PID/maps` non contiene file `.so` fuori dal tarball
     estratto, e contiene il loader, la glibc, `res_curl.so`, `libcurl.so.4` e `libnghttp2.so.14`
     del tarball (la libreria di un modulo e una sua dipendenza: `--library-path` vale anche
-    per i `dlopen`). Controllato dopo l'avvio e di nuovo dopo le prove dei nomi e di TLS. Gli
-    altri file mappati fuori dal tarball vengono stampati;
+    per i `dlopen`). È vietato anche ogni file gconv del sistema (moduli e
+    `gconv-modules.cache`). Lo stesso controllo gira dopo l'avvio, dopo le prove dei nomi e di
+    TLS, e dopo le conversioni. Gli altri file mappati fuori dal tarball (i file di
+    localizzazione del sistema) vengono stampati;
 11. la risoluzione dei nomi con la glibc inclusa, con la funzione `CURL` del dialplan
     (`dialplan eval function CURL(http://…@nome:porta/ari/asterisk/info)`): un nome definito
     solo in `/etc/hosts` del container (modulo NSS `files`); un alias risolto solo dal DNS
@@ -166,9 +185,12 @@ loader e non devono entrare nel processo. Verifica, in sequenza:
     riuscire, e con quella sola CA l'altro certificato deve essere rifiutato; la richiesta
     senza CA esplicita verso il certificato aggiunto all'archivio del sistema viene solo
     registrata (riuscita o fallita);
-13. `ICONV(ISO-8859-1,UTF-8,…)`: Asterisk non deve cadere; l'esito viene registrato. Dove
-    riesce, il modulo gconv del sistema risulta mappato nel processo ed è l'unica libreria del
-    sistema ammessa, dichiarata nell'esito;
+13. gconv: `ICONV()` da ISO-8859-1 (`caffè`) e da EUC-JP (`日本`, che usa la libreria ausiliaria
+    `libJIS.so`) verso UTF-8, con byte non ASCII in ingresso: il risultato si confronta byte per
+    byte e i moduli usati devono risultare mappati da `lib/gconv` del tarball. Poi, come dato
+    da registrare, un processo figlio lanciato da Asterisk con `System()` (un dialplan minimo
+    caricato solo a quel punto) esegue l'`iconv` del sistema con `GCONV_PATH` ereditata e
+    senza: fa fallire la prova solo la caduta di Asterisk;
 14. `core restart now`: Asterisk si riavvia ripassando dal wrapper, con lo stesso PID, e ARI
     risponde di nuovo 200;
 15. il client ARI reale legge la risposta: `yggdrasil-ari-ping` (bin di `yggdrasil-tools`)
@@ -223,7 +245,7 @@ Poi rieseguire build e smoke test.
 ## Limiti noti
 
 - Whitelist dei moduli non ristretta: `install_prereq` abilita molti moduli opzionali, per
-  questo le librerie incluse vengono da 93 pacchetti Debian e il tarball pesa 131 MB. Si riduce
+  questo le librerie incluse vengono da 93 pacchetti Debian e il tarball pesa 133 MB. Si riduce
   con la whitelist (punto aperto di ADR-0001).
 - Solo x86_64; ARM64 non coperto.
 - Moduli NSS del sistema mai usati. Con `DF_1_NODEFLIB` e `--inhibit-cache` la glibc inclusa
@@ -232,14 +254,28 @@ Poi rieseguire build e smoke test.
   `mdns`) viene saltato: Asterisk non vede gli utenti e i nomi che solo quel modulo fornisce.
   Nello smoke test la catena di `hosts` è attraversata davvero; quella di `passwd` e `group`
   no (Asterisk, avviato come utente non root, non fa ricerche che la percorrano).
-- gconv. I moduli di conversione di glibc non sono nel tarball e glibc li cerca nel percorso
-  assoluto `/usr/lib/x86_64-linux-gnu/gconv`. Conversioni `iconv` diverse da UTF-8, UCS e ASCII
-  (per esempio `ICONV()` da ISO-8859-1): su Alpine e AlmaLinux falliscono in modo pulito (la
-  funzione restituisce `-1`, Asterisk resta attivo); su Debian 12, Debian 13 e Ubuntu 24.04
-  riescono perché la glibc inclusa carica il modulo gconv DEL SISTEMA
-  (`/usr/lib/x86_64-linux-gnu/gconv/ISO8859-1.so`), costruito per una glibc diversa dalla 2.36
-  inclusa su Debian 13 e Ubuntu 24.04. È l'unico caso noto in cui una libreria del sistema
-  entra nel processo.
+- gconv e processi figli. `GCONV_PATH` passa ai processi che Asterisk lancia (`System()`, AGI,
+  script), che usano la libc del sistema. Misurato con l'`iconv` del sistema: su AlmaLinux 8
+  (glibc 2.28) con la variabile ereditata le conversioni provate (ISO-8859-1, EUC-JP) falliscono in
+  modo pulito (`iconv: failed to start conversion processing`, codice 1), mentre senza la
+  variabile ISO-8859-1 funziona; su Debian 12, Debian 13 e Ubuntu 24.04 funziona in entrambi i
+  casi; su Alpine musl ignora la variabile. Nessun crash osservato. Uno script lanciato da
+  Asterisk che usa `iconv` su un sistema della famiglia RHEL deve togliere la variabile
+  (`unset GCONV_PATH`).
+- gconv, configurazione del sistema. Con `GCONV_PATH` impostata glibc aggiunge comunque in coda
+  il proprio percorso predefinito: su Debian e Ubuntu la glibc inclusa legge anche
+  `/usr/lib/x86_64-linux-gnu/gconv/gconv-modules` e `gconv-modules.d/` del sistema (file di
+  testo; `gconv-modules.cache` non viene più letta e nessun modulo del sistema viene aperto
+  nelle conversioni provate). Un set di caratteri definito solo dalla configurazione del
+  sistema potrebbe ancora risolversi in un modulo del sistema: non provato.
+- Librerie modificate da `patchelf` 0.14.3. Oltre al flag, `patchelf` sposta la sezione
+  `.dynamic`: in 639 ELF su 725 finisce fuori dal segmento `GNU_RELRO` (non è più resa di sola
+  lettura dopo il caricamento), e in 267 ELF (14 librerie di glibc e i 253 moduli gconv) il
+  segmento `PT_GNU_PROPERTY` non punta più alla sezione `.note.gnu.property`. Nelle prove non
+  ha avuto effetti; su un sistema con CET attivo il comportamento non è provato.
+- FIPS non supportato. I `.chk` di NSS sono quelli del pacchetto Debian, accanto alle librerie
+  non modificate, ma la modalità FIPS non è mai stata esercitata e i provider di OpenSSL non
+  sono inclusi.
 - Localizzazione. Asterisk chiede `C.UTF-8`; la glibc 2.36 non lo ha interno e lo legge da
   `/usr/lib/locale`. Dove i file esistono (Debian, Ubuntu, AlmaLinux: sono quelli della glibc
   del sistema, mappati nel processo) la richiesta riesce; su Alpine non esistono, la richiesta
@@ -253,9 +289,11 @@ Poi rieseguire build e smoke test.
   `CURL()` senza CA esplicita fallisce con `error setting certificate file`. Con la CA indicata
   esplicitamente (`CURLOPT(ssl_cainfo)`) funziona su tutti i sistemi. GnuTLS e il TLS di PJSIP
   e del server HTTP di Asterisk non sono provati.
-- Altri plugin aperti con `dlopen` da percorsi assoluti di Debian e NON inclusi, perché nessuna
-  prova li ha richiesti: plugin SASL e Kerberos, driver ODBC, plugin ALSA, moduli PKCS#11 di
-  p11-kit, moduli Perl di Net-SNMP. Le funzioni di Asterisk che ne dipendono non sono provate.
+- Altri plugin e file a percorso assoluto di Debian NON inclusi né provati: provider ed engine
+  di OpenSSL (`/usr/lib/x86_64-linux-gnu/ossl-modules`, `engines-3`) e
+  `/usr/lib/ssl/openssl.cnf`, plugin SASL e Kerberos, moduli PKCS#11 di p11-kit, driver ODBC,
+  plugin ALSA, moduli Perl di Net-SNMP. Le funzioni di Asterisk che ne dipendono possono
+  mancare o, su Debian e Ubuntu, usare file del sistema.
 - Nello smoke test 38 moduli non si caricano per configurazione assente (non fatale, ARI
   risponde), tra cui `pbx_config` e `app_queue`, che pure sono compilati e nel tarball.
   La configurazione minima non include `pjsip.conf` né `logger.conf`. In produzione

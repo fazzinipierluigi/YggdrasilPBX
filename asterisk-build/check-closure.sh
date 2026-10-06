@@ -29,9 +29,11 @@ trap 'rm -f "$list"' EXIT
     echo "$root/asterisk.bin"
     find "$root/modules" -type f -name '*.so'
     # Il loader non si elenca: è l'interprete, non ha dipendenze
-    # (`--list` su se stesso risponde "statically linked"). I file `.chk`
-    # non sono ELF: sono le firme che NSS verifica in modalità FIPS.
-    find "$root/lib" -type f ! -path "$loader" ! -name '*.chk'
+    # (`--list` su se stesso risponde "statically linked"). Non sono ELF:
+    # i file `.chk` (le firme che NSS verifica in modalità FIPS) e, in
+    # lib/gconv/, `gconv-modules` e i file di `gconv-modules.d/`.
+    find "$root/lib" -type f ! -path "$loader" ! -name '*.chk' \
+        ! -name 'gconv-modules' ! -path "$root/lib/gconv/gconv-modules.d/*"
 } | sort > "$list"
 
 checked=0
