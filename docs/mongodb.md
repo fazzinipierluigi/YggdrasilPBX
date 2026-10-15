@@ -1,0 +1,249 @@
+# MongoDB per Yggdrasil PBX
+
+Yggdrasil PBX conserva tutti i suoi dati in MongoDB. `install.sh` non installa MongoDB e non
+lo configura: riceve un URI, lo scrive in `/etc/yggdrasil/yggdrasil.env` e non contatta il
+database. Questa guida dice come preparare MongoDB per `yggdrasil` e cosa è stato provato.
+Installazione e servizio: `packaging/README.md`.
+
+I collegamenti alla documentazione ufficiale di MongoDB sono stati verificati il 2026-10-15
+con `curl -fsSIL` (risposta 200 dopo gli eventuali redirect).
+
+## Perché `install.sh` non installa MongoDB
+
+Decisione dell'utente del 2026-10-06 (spec `docs/superpowers/specs/2026-10-06-portable-install-design.md`):
+
+- in un'installazione ad alta affidabilità MongoDB sta su un'altra macchina, o su più
+  macchine, e chi lo amministra ne sceglie versione, configurazione, backup e
+  aggiornamenti: non è compito dello script di installazione del centralino;
+- lo script deve funzionare su qualunque distribuzione Linux x86_64 con systemd oppure
+  OpenRC, senza usare il gestore di pacchetti del sistema; MongoDB non è disponibile allo
+  stesso modo dappertutto (per esempio non esiste un pacchetto ufficiale per Alpine).
+
+Fino al pezzo 3 del packaging lo script installava MongoDB 8.0 dal repository apt di MongoDB,
+senza autenticazione, quando non riceveva un URI. Quel comportamento non esiste più: senza
+URI `install.sh` esce con codice 2 prima di qualunque modifica e rimanda a questa guida.
+
+## Installazione
+
+Solo dalla documentazione ufficiale di MongoDB:
+
+- sistemi supportati e procedura per ciascuno:
+  https://www.mongodb.com/docs/manual/installation/
+- in un container Docker:
+  https://www.mongodb.com/docs/manual/administration/install-community-docker/
+  (l'indirizzo `…/tutorial/install-mongodb-community-with-docker/` porta qui con un redirect).
+
+Requisiti di MongoDB sull'hardware (per esempio le istruzioni AVX richieste dalle versioni
+recenti sui processori x86_64) e sistemi supportati sono quelli indicati da MongoDB per la
+versione scelta.
+
+## Versione provata
+
+| Dove | Versione | Da dove viene |
+|---|---|---|
+| Test di installazione (`packaging/install-test.sh`), su tutti i quattordici sistemi della matrice, 28 esecuzioni | MongoDB **8.3.11** (immagine `mongo:8`, `mongo@sha256:d731d77bfd7afd66bd487bdf627b5bf7ce4c3602ec461d635977021db529ebbc`) | riga `MongoDB pronto (db version v8.3.11)` di ogni log della matrice (`mongod --version` nel container); digest da `docker image inspect mongo:8 --format '{{index .RepoDigests 0}}'` |
+| Suite di test del progetto (`cargo test --workspace`) | MongoDB **5.0.6** | `const TAG: &str = "5.0.6";` in `testcontainers-modules` 0.15.0 (`src/mongo/mod.rs`; versione da `Cargo.lock`) |
+
+Driver usato da `yggdrasil`: crate `mongodb` 3.9.1 (`Cargo.lock`), con le funzioni di
+default (TLS con rustls, risoluzione DNS per `mongodb+srv`).
+
+La serie 5.0 è usata solo dalla suite e non è più supportata da MongoDB: per un'installazione
+si usa una versione supportata. Altre versioni non sono state provate.
+
+## Autenticazione e utente dedicato
+
+L'autenticazione va attivata. Senza, chiunque raggiunga la porta di MongoDB può riscrivere
+`download_url` e `public_keys` nel documento `platform_config` e far scaricare ed eseguire
+al servizio un Asterisk a sua scelta al riavvio successivo.
+
+Come attivarla (utente amministratore, `security.authorization`):
+https://www.mongodb.com/docs/manual/tutorial/configure-scram-client-authentication/
+
+Poi si crea un utente per `yggdrasil`, nel database `admin`, con il ruolo
+`readWriteAnyDatabase`. Da `mongosh`, collegati come amministratore:
+
+```javascript
+db.getSiblingDB("admin").createUser({
+  user: "yggdrasil",
+  pwd: passwordPrompt(),
+  roles: [{ role: "readWriteAnyDatabase", db: "admin" }]
+})
+```
+
+È la stessa chiamata `createUser` (utente in `admin`, ruolo `readWriteAnyDatabase` su
+`admin`) con cui il test di installazione crea l'utente applicativo su ogni sistema della
+matrice, e con quell'utente il servizio completa il wizard, crea il tenant e avvia Asterisk.
+`passwordPrompt()` (la password chiesta da `mongosh` invece di scriverla nel comando) non è
+usata dal test: lì la password arriva da una variabile d'ambiente. Ruoli predefiniti di
+MongoDB: https://www.mongodb.com/docs/manual/reference/built-in-roles/
+
+Perché `readWriteAnyDatabase` e non un ruolo su un solo database: Yggdrasil usa un database
+di controllo `yggdrasil_control` più un database `tenant_SLUG` per ogni tenant (ADR-0003 in
+`docs/progress/DECISIONS.md`), e i database dei tenant sono creati a runtime, quando si crea
+un tenant. Un ruolo limitato a database elencati in anticipo non basterebbe.
+
+Conseguenza: l'utente `yggdrasil` legge e scrive OGNI database dell'istanza (tranne quelli di
+sistema, come `admin`, `local` e `config`). Per questo l'istanza (o il replica set) va dedicata
+a Yggdrasil: dati di altre applicazioni sulla stessa istanza sarebbero leggibili e
+modificabili dal servizio, e da chiunque ne ottenga le credenziali.
+
+## URI
+
+Forma, con un solo server:
+
+```text
+mongodb://yggdrasil:PASSWORD@db.esempio.org:27017/?authSource=admin
+```
+
+- `authSource=admin`: l'utente è definito nel database `admin`. Senza l'opzione il driver
+  autentica sul database del percorso dell'URI (qui nessuno, quindi `admin` lo stesso); con un
+  percorso diverso (per esempio `/yggdrasil_control`) l'autenticazione fallirebbe. Indicarla
+  sempre evita l'ambiguità.
+- Il nome dei database non va indicato: `yggdrasil` usa sempre `yggdrasil_control` e
+  `tenant_SLUG`.
+- Caratteri speciali in utente e password (`@ : / ? # [ ] %` e simili, spazio compreso) vanno
+  scritti con il percent-encoding. Per esempio `p@ss:w/rd` diventa `p%40ss%3Aw%2Frd`. Un modo,
+  che legge la password dallo standard input invece che dalla riga di comando:
+
+  ```bash
+  read -rs PASSWORD_MONGODB
+  printf '%s' "$PASSWORD_MONGODB" | python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read(), safe=""))'
+  ```
+
+  Sulla password di prova `p@ss:abc/w?rd#%&=+$! xyz~._-` questo comando dà lo stesso risultato
+  della funzione `percent_encode` del test di installazione (confronto eseguito il
+  2026-10-15). Il test usa una password con `@ : / ? # % & = + $ !` e lo spazio, e il
+  servizio si collega con quell'URI su tutti i sistemi della matrice.
+
+Riferimento della forma e delle opzioni:
+https://www.mongodb.com/docs/manual/reference/connection-string/ e
+https://www.mongodb.com/docs/manual/reference/connection-string-options/
+
+### Passarlo a `install.sh`
+
+L'URI si passa con la variabile d'ambiente `MONGODB_URI`: un argomento come `--mongodb-uri`
+è visibile in `ps` a ogni utente della macchina, l'ambiente di un processo no (lo leggono solo
+root e lo stesso utente). Da una shell di root, senza scrivere l'URI nella cronologia:
+
+```bash
+read -rs MONGODB_URI
+export MONGODB_URI
+./install.sh
+unset MONGODB_URI
+```
+
+(Con lo script del repository vanno aggiunti gli altri parametri, vedi `packaging/README.md`.)
+Il test di installazione passa l'URI così, dall'ambiente; la lettura con `read -rs` non fa
+parte del test. Se ci sono sia la variabile sia `--mongodb-uri` vince l'argomento; un valore
+vuoto è rifiutato (uscita 2), come un URI con caratteri di controllo.
+
+### Dove finisce
+
+In `/etc/yggdrasil/yggdrasil.env` (`root:yggdrasil`, modo 0640: lo legge solo il servizio),
+come riga `MONGODB_URI="…"`, con `\` e `"` preceduti da `\`. `$` e `%` restano letterali.
+Systemd lo passa al servizio con `EnvironmentFile=`; su OpenRC lo legge lo script
+`/etc/init.d/yggdrasil` (come testo, senza eseguirlo) e lo passa con l'ambiente di
+`supervise-daemon`. L'URI non compare nei log di `install.sh` né, con la password, negli
+argomenti dei processi (verificato dal test su ogni sistema). Nel log del servizio un errore
+di connessione riporta l'URI senza credenziali.
+
+`install.sh` non modifica un `yggdrasil.env` esistente: rieseguito con un URI diverso, non lo
+applica e lo dice con un avviso.
+
+### Cambiarlo dopo l'installazione
+
+1. Modificare la riga `MONGODB_URI="…"` in `/etc/yggdrasil/yggdrasil.env`, da root,
+   lasciando proprietario e modo (`root:yggdrasil`, 0640). Dentro le virgolette, `\` e `"`
+   vanno preceduti da `\`.
+2. Riavviare il servizio:
+
+   ```bash
+   systemctl restart yggdrasil      # systemd
+   rc-service yggdrasil restart     # OpenRC
+   ```
+
+Su OpenRC il file è letto dallo script di init, che accetta solo la forma scritta da
+`install.sh`: una variabile per riga, `NOME="valore"` (oppure `NOME=valore` senza
+virgolette, preso alla lettera), righe vuote e righe che iniziano con `#`. Nomi ammessi:
+maiuscole, cifre e `_`, non una cifra all'inizio; `PATH`, `IFS`, `ENV`, `HOME`, `LC_ALL` e i
+nomi che iniziano con `LD_`, `RC_` o `SSD_` sono rifiutati. Una riga non valida impedisce
+l'avvio, con un messaggio che non stampa il valore. Altre forme che `EnvironmentFile=` di
+systemd accetta (virgolette semplici, righe continuate con `\`, commenti in fondo alla riga,
+spazi attorno a `=`) possono essere lette in modo diverso su OpenRC: non usarle.
+
+## MongoDB su un'altra macchina
+
+È il caso provato: nel test di installazione MongoDB gira in un container separato,
+raggiunto per nome sulla rete Docker, con autenticazione attiva.
+
+- Indirizzo di ascolto: di default `mongod` ascolta solo su `127.0.0.1`. Per accettare
+  connessioni da `yggdrasil` va aggiunto l'indirizzo dell'interfaccia giusta in
+  `net.bindIp` (opzione `--bind_ip`), mai `0.0.0.0` senza autenticazione e firewall.
+  https://www.mongodb.com/docs/manual/core/security-mongodb-configuration/ e
+  https://www.mongodb.com/docs/manual/reference/configuration-options/
+- Firewall: la porta di MongoDB (27017 di default) va aperta solo verso la macchina di
+  Yggdrasil. https://www.mongodb.com/docs/manual/core/security-hardening/
+- Lista di controllo di sicurezza di MongoDB:
+  https://www.mongodb.com/docs/manual/administration/security-checklist/
+- TLS: configurazione del server in
+  https://www.mongodb.com/docs/manual/tutorial/configure-ssl/; dal lato di `yggdrasil` si
+  attiva con le opzioni dell'URI, per esempio
+  `mongodb://yggdrasil:PASSWORD@db.esempio.org:27017/?authSource=admin&tls=true`.
+  Letto nel codice del driver (`mongodb` 3.9.1, `src/runtime/tls_rustls.rs`) e NON provato:
+  senza `tlsCAFile` il certificato del server è verificato solo contro le autorità di
+  certificazione pubbliche incluse nel binario (`webpki-roots`), NON contro l'archivio CA del
+  sistema; con una CA privata serve `tlsCAFile=/percorso/ca.pem`, e allora vale solo quella
+  CA. Il file deve essere leggibile dall'utente `yggdrasil` (per esempio
+  `/etc/yggdrasil/mongodb-ca.pem`, `root:yggdrasil` 0640; con systemd `/home` e `/root` non
+  sono visibili al servizio).
+
+## Replica set
+
+Non richiesto: il codice non usa transazioni né change stream (nessuna chiamata a
+`start_session`, `start_transaction`, `with_transaction` o `watch` nei crate). Un replica set
+si usa indicando i membri e il nome nell'URI, per esempio:
+
+```text
+mongodb://yggdrasil:PASSWORD@db1.esempio.org:27017,db2.esempio.org:27017,db3.esempio.org:27017/?authSource=admin&replicaSet=rs0
+```
+
+oppure con un record DNS `mongodb+srv://`. https://www.mongodb.com/docs/manual/replication/
+Nessuna delle due forme è stata provata.
+
+## Se MongoDB non è raggiungibile
+
+`install.sh` non contatta MongoDB: un URI sbagliato si vede al primo avvio del servizio.
+`yggdrasil` aspetta MongoDB per circa 30 s, poi esce con codice 1 e l'errore (con l'URI senza
+credenziali) in `/var/log/yggdrasil/yggdrasil.log`. systemd lo riavvia dopo 2 s, all'infinito
+(il ciclo di circa 32 s non fa scattare il limite di avvii); su OpenRC `supervise-daemon` fa
+lo stesso (`respawn_delay=2`, `respawn_max=0`). Il servizio torna sano da solo quando MongoDB
+diventa raggiungibile. Provato a mano con systemd su Debian 12 (pezzo 2 del packaging); su
+OpenRC è provato il riavvio illimitato, non il caso di MongoDB irraggiungibile.
+
+## Backup
+
+A carico di chi amministra MongoDB: `install.sh` e `yggdrasil` non fanno backup. Vanno
+salvati `yggdrasil_control` e ogni `tenant_SLUG` (in pratica: l'intera istanza, dedicata a
+Yggdrasil). Metodi: https://www.mongodb.com/docs/manual/core/backups/
+
+Anche `/etc/yggdrasil/yggdrasil.env` va salvato, in un luogo protetto: contiene l'URI con la
+password e la chiave di sessione.
+
+## SELinux
+
+Su Fedora e AlmaLinux SELinux può bloccare le connessioni di rete del servizio o
+l'esecuzione del binario sotto `/var/lib/yggdrasil`. I container del test non lo applicano:
+non è provato. Se il servizio non si collega su un sistema con SELinux attivo,
+`getenforce` dice se è in modalità `Enforcing` e `ausearch -m avc` mostra i rifiuti
+registrati (vedi `packaging/README.md`).
+
+## Cosa non è stato provato
+
+- Replica set e URI `mongodb+srv://`.
+- TLS verso MongoDB (con CA pubblica o con `tlsCAFile`).
+- Versioni di MongoDB diverse dalla 8.3.11 (test di installazione) e dalla 5.0.6 (suite).
+- MongoDB Atlas.
+- MongoDB irraggiungibile o con credenziali sbagliate su OpenRC; credenziali sbagliate su
+  systemd.
+- Un'istanza MongoDB su una macchina vera (nel test è un container sulla stessa macchina,
+  raggiunto attraverso una rete Docker).
