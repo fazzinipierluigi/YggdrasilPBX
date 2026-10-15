@@ -541,7 +541,9 @@ pam_session_modules() {
         line=${line%%#*}
         # Un controllo tra parentesi quadre ([success=1 default=ignore])
         # contiene spazi: diventa una parola sola.
-        line=$(sed 's/\[[^]]*\]/complesso/' <<<"$line")
+        while [[ "$line" == *\[*\]* ]]; do
+            line="${line%%\[*}complesso${line#*\]}"
+        done
         read -r kind control module _ <<<"$line" || true
         case "$kind" in
         @include)
@@ -895,6 +897,35 @@ else
         not grep -q '^Nota:' /root/install-senza-init.log
 fi
 system_untouched "init non riconosciuto"
+
+# Il caso che la nota NON deve coprire: systemctl è nel PATH, ma install.sh non
+# riconosce systemd come init in esecuzione (manca /run/systemd/system, il
+# segno che sd_booted() guarda). La nota direbbe che systemctl "non è nel
+# PATH": falso, e su Fedora e Arch (/usr/sbin = /usr/bin) succederebbe. Solo
+# con systemd: è l'unico init di cui il test può nascondere il segno senza
+# fermare il sistema (la directory è spostata per la sola durata di
+# install.sh e rimessa a posto); per OpenRC install.sh guarda /run/openrc e
+# /sbin/openrc, che servono a rc-service stesso.
+# Log di install.sh prodotti solo su alcuni sistemi: entrano nelle verifiche
+# finali sui segreti.
+optional_logs=()
+if [ "$init_system" = "systemd" ]; then
+    optional_logs+=(/root/install-init-nascosto.log)
+    mv /run/systemd/system /run/systemd/system.spostato
+    hidden_init_status=0
+    run_install_in_env /root/install-init-nascosto.log MONGODB_URI="$mongodb_uri" PATH="$tripwire_dir:$PATH" ||
+        hidden_init_status=$?
+    mv /run/systemd/system.spostato /run/systemd/system
+    check "/run/systemd/system rimessa a posto" test -d /run/systemd/system
+    check "systemctl nel PATH ma systemd non in esecuzione: install.sh esce con codice 1 (codice $hidden_init_status)" \
+        test "$hidden_init_status" -eq 1
+    check "systemctl nel PATH ma systemd non in esecuzione: init non supportato, unica mancanza" \
+        test "$(grep -cxF '  - init non supportato: servono systemd oppure OpenRC' /root/install-init-nascosto.log) $(requirement_lines /root/install-init-nascosto.log)" \
+        = "1 1"
+    check "systemctl nel PATH ma systemd non in esecuzione: la nota non dice che systemctl manca dal PATH" \
+        not grep -Eq '^Nota: .*systemctl' /root/install-init-nascosto.log
+    system_untouched "systemd non in esecuzione"
+fi
 
 # Le tre prove che seguono spostano per un momento un file del sistema di
 # test (il container è a perdere) e lo rimettono subito a posto, prima di
@@ -1871,6 +1902,7 @@ check "nessun segreto (chiave di sessione, password ARI, password di MongoDB) ne
     secrets_absent "$test_log" /root/install-negativa.log /root/install-manomesso.log \
     /root/install-senza-uri.log /root/install-uri-vuoto.log /root/install-comandi-mancanti.log \
     /root/install-senza-init.log /root/install-1.log \
+    "${optional_logs[@]}" \
     /root/install-2.log /root/install-sicurezza-versions.log /root/install-sicurezza-versione.log \
     /root/install-sicurezza-asterisk.log /root/install-sicurezza-current.log /root/install-descrittori.log \
     /root/install-symlink-etc.log /root/install-solo-env.log /root/install-solo-config.log \
@@ -1880,6 +1912,7 @@ check "'mongodb://' non compare in nessun log di install.sh" \
     not grep -lq 'mongodb://' /root/install-negativa.log /root/install-manomesso.log \
     /root/install-senza-uri.log /root/install-uri-vuoto.log /root/install-comandi-mancanti.log \
     /root/install-senza-init.log /root/install-1.log /root/install-2.log \
+    "${optional_logs[@]}" \
     /root/install-sicurezza-versions.log /root/install-sicurezza-versione.log \
     /root/install-sicurezza-asterisk.log /root/install-sicurezza-current.log /root/install-descrittori.log \
     /root/install-symlink-etc.log /root/install-solo-env.log /root/install-solo-config.log
