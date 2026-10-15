@@ -531,6 +531,42 @@ secrets_absent() {
     done
 }
 
+# pam_session_modules <servizio>: i moduli "session" della pila PAM del
+# servizio (/etc/pam.d/<servizio>), con include, substack e @include risolti;
+# uno per riga, solo il nome del file.
+pam_session_modules() {
+    local file="/etc/pam.d/$1" line kind control module
+    [ -f "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%%#*}
+        # Un controllo tra parentesi quadre ([success=1 default=ignore])
+        # contiene spazi: diventa una parola sola.
+        line=$(sed 's/\[[^]]*\]/complesso/' <<<"$line")
+        read -r kind control module _ <<<"$line" || true
+        case "$kind" in
+        @include)
+            pam_session_modules "$control"
+            continue
+            ;;
+        esac
+        [ "${kind#-}" = "session" ] || continue
+        case "$control" in
+        include | substack) pam_session_modules "$module" ;;
+        *) [ -z "$module" ] || basename "$module" ;;
+        esac
+    done <"$file"
+}
+
+# Nomi delle variabili che pam_env imposta (righe non commentate di
+# /etc/environment e di /etc/security/pam_env.conf).
+pam_env_names() {
+    local f
+    for f in /etc/environment /etc/security/pam_env.conf; do
+        [ -f "$f" ] || continue
+        sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\).*/\2/p' "$f"
+    done
+}
+
 # Stato "sistema non modificato" dopo un rifiuto di install.sh.
 tmp_listing() {
     find /tmp /var/tmp -mindepth 1 -maxdepth 1 | sort
@@ -1714,6 +1750,9 @@ fd_snapshot() {
             {
                 while IFS= read -r entry; do
                     [ -z "$entry" ] || echo "variabile ${entry%%=*}"
+                    case "$entry" in
+                    XDG_RUNTIME_DIR=* | XDG_SESSION_CLASS=* | MAIL=*) echo "valore $entry" ;;
+                    esac
                 done <<<"$environ" | sort
                 case "$environ" in
                 *"$mongodb_uri"* | *"$mongo_password"* | *"$mongo_password_encoded"* | *"$root_marker_value"*)
@@ -1778,8 +1817,45 @@ check "l'ambiente del processo non contiene MONGODB_URI né la variabile di root
     not grep -Eq '^variabile (MONGODB_URI|YGGDRASIL_TEST_VARIABILE_DI_ROOT)$' "$probe_env"
 check "nessun valore dell'ambiente di root (URI e password di MongoDB, valore della variabile di root) fra i valori" \
     grep -qx 'valore-di-root assente' "$probe_env"
-check "l'ambiente contiene solo PATH e, al più, le variabili che runuser imposta per l'utente (HOME, LOGNAME, SHELL, USER)" \
-    test "$(grep '^variabile ' "$probe_env" | grep -Evc '^variabile (PATH|HOME|LOGNAME|SHELL|USER)$')" = "0"
+# Oltre a PATH, runuser imposta HOME, LOGNAME, SHELL e USER dell'utente di
+# destinazione, e i moduli "session" della sua pila PAM (/etc/pam.d/runuser)
+# possono aggiungerne altre, calcolate per QUELL'utente. La pila cambia da un
+# sistema all'altro: su Arch runuser include system-login (pam_systemd,
+# pam_mail, pam_motd, pam_env), su Debian, Ubuntu, Fedora e AlmaLinux no.
+# L'elenco ammesso è ricavato dalla pila del sistema di test; i valori che
+# riguardano l'utente sono verificati qui sotto.
+pam_extra=""
+pam_modules=$(pam_session_modules runuser | sort -u | tr '\n' ' ')
+echo "   moduli PAM di sessione di runuser: ${pam_modules:-nessuno}"
+case " $pam_modules " in
+*" pam_systemd.so "*) pam_extra+="XDG_RUNTIME_DIR XDG_SESSION_CLASS XDG_SESSION_ID XDG_SESSION_TYPE " ;;
+esac
+case " $pam_modules " in
+*" pam_mail.so "*) pam_extra+="MAIL " ;;
+esac
+case " $pam_modules " in
+*" pam_motd.so "*) pam_extra+="MOTD_SHOWN " ;;
+esac
+case " $pam_modules " in
+*" pam_env.so "*) pam_extra+="$(pam_env_names | tr '\n' ' ')" ;;
+esac
+allowed_env="PATH HOME LOGNAME SHELL USER $pam_extra"
+check "l'ambiente contiene solo PATH e, al più, le variabili che runuser imposta per l'utente (ammesse qui: ${allowed_env% })" \
+    test "$(grep '^variabile ' "$probe_env" | while read -r _ name; do case " $allowed_env " in *" $name "*) ;; *) echo "$name" ;; esac; done | wc -l)" = "0"
+if grep -q '^valore ' "$probe_env"; then
+    check "le variabili della sessione PAM riguardano l'utente yggdrasil (XDG_RUNTIME_DIR=/run/user/$(id -u yggdrasil), MAIL dell'utente, sessione 'background*' senza user manager)" \
+        test "$(grep '^valore ' "$probe_env" | while IFS= read -r line; do
+            line=${line#valore }
+            case "$line" in
+            "XDG_RUNTIME_DIR=/run/user/$(id -u yggdrasil)" | MAIL=*/yggdrasil | XDG_SESSION_CLASS=background*) ;;
+            *) echo "$line" ;;
+            esac
+        done | wc -l)" = "0"
+fi
+if [ "$init_system" = "systemd" ]; then
+    check "nessun user manager di systemd avviato per l'utente yggdrasil (user@$(id -u yggdrasil).service non attivo)" \
+        not systemctl -q is-active "user@$(id -u yggdrasil).service"
+fi
 check "install.sh esce con codice 0 (codice $fd_status)" test "$fd_status" -eq 0
 check "il file di root del descrittore 7 è rimasto vuoto" test ! -s /root/descrittore-di-root
 check "dopo la prova current -> versions/$YGGDRASIL_VERSION e tutto è di yggdrasil" \
