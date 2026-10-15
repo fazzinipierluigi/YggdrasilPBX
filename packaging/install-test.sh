@@ -19,6 +19,11 @@
 # entrambe le modalità); altrimenti in explicit quello della versione di
 # crates/yggdrasil-server/Cargo.toml, in rendered l'unico
 # yggdrasil-*-linux-x86_64.tar.gz in packaging/dist/.
+# YGGDRASIL_ARTIFACTS_DIR (facoltativa): directory da cui prendere il tarball
+#   di yggdrasil, quello di Asterisk, lo strumento di verifica e il suo
+#   .sha256 (per esempio i file di una release assemblata da
+#   assemble-release.sh), al posto di packaging/dist/ e asterisk-build/dist/.
+#   La directory di lavoro del test resta in packaging/dist/.
 # YGGDRASIL_INSTALL_TEST_KEEP_IMAGE (facoltativa): con il valore 1 l'immagine
 #   di test prende il nome fisso yggdrasil-install-test-matrix:<id-sistema> e
 #   NON viene rimossa a fine script: un'esecuzione successiva per lo stesso
@@ -102,6 +107,23 @@ esac
 . "$repo/asterisk-build/versions.env"
 
 dist="$here/dist"
+# Da dove vengono gli artefatti: packaging/dist/ e asterisk-build/dist/,
+# oppure un'unica directory indicata da YGGDRASIL_ARTIFACTS_DIR.
+if [ -n "${YGGDRASIL_ARTIFACTS_DIR:-}" ]; then
+    if [ ! -d "$YGGDRASIL_ARTIFACTS_DIR" ]; then
+        echo "YGGDRASIL_ARTIFACTS_DIR non è una directory: $YGGDRASIL_ARTIFACTS_DIR" >&2
+        exit 1
+    fi
+    artifacts=$(cd -- "$YGGDRASIL_ARTIFACTS_DIR" && pwd)
+    asterisk_dist="$artifacts"
+    artifacts_hint="YGGDRASIL_ARTIFACTS_DIR deve contenere i file di una release"
+    asterisk_hint="$artifacts_hint"
+else
+    artifacts="$dist"
+    asterisk_dist="$repo/asterisk-build/dist"
+    artifacts_hint="eseguire prima packaging/build-release.sh"
+    asterisk_hint="eseguire prima asterisk-build/build.sh"
+fi
 if [ -n "${YGGDRASIL_RELEASE_VERSION:-}" ]; then
     # Come in build-release.sh, in entrambe le modalità. Stessa regola che
     # install.sh applica a VERSION.
@@ -121,10 +143,10 @@ else
     # Il tarball di una release ha la versione del tag, non quella di
     # Cargo.toml: si usa quello presente, se è uno solo.
     shopt -s nullglob
-    candidates=("$dist"/yggdrasil-*-linux-x86_64.tar.gz)
+    candidates=("$artifacts"/yggdrasil-*-linux-x86_64.tar.gz)
     shopt -u nullglob
     if [ "${#candidates[@]}" -ne 1 ]; then
-        echo "modalità rendered: in $dist ci sono ${#candidates[@]} tarball yggdrasil-*-linux-x86_64.tar.gz, ne serve uno solo (oppure indicare la versione con YGGDRASIL_RELEASE_VERSION)" >&2
+        echo "modalità rendered: in $artifacts ci sono ${#candidates[@]} tarball yggdrasil-*-linux-x86_64.tar.gz, ne serve uno solo (oppure indicare la versione con YGGDRASIL_RELEASE_VERSION)" >&2
         exit 1
     fi
     version=$(basename "${candidates[0]}")
@@ -134,17 +156,17 @@ fi
 tarball_name="yggdrasil-${version}-linux-x86_64.tar.gz"
 tool_name="yggdrasil-sign-linux-x86_64"
 asterisk_name="asterisk-${ASTERISK_VERSION}-linux-x86_64.tar.gz"
-asterisk_tarball="$repo/asterisk-build/dist/$asterisk_name"
+asterisk_tarball="$asterisk_dist/$asterisk_name"
 
 missing=0
-for f in "$dist/$tarball_name" "$dist/$tool_name" "$dist/$tool_name.sha256"; do
+for f in "$artifacts/$tarball_name" "$artifacts/$tool_name" "$artifacts/$tool_name.sha256"; do
     if [ ! -f "$f" ]; then
-        echo "artefatto mancante: $f (eseguire prima packaging/build-release.sh)" >&2
+        echo "artefatto mancante: $f ($artifacts_hint)" >&2
         missing=1
     fi
 done
 if [ ! -f "$asterisk_tarball" ]; then
-    echo "artefatto mancante: $asterisk_tarball (eseguire prima asterisk-build/build.sh)" >&2
+    echo "artefatto mancante: $asterisk_tarball ($asterisk_hint)" >&2
     missing=1
 fi
 for f in "$here/install.sh" "$here/render-install.sh" "$here/test/in-container-test.sh" "$dockerfile"; do
@@ -159,9 +181,9 @@ fi
 
 # Lo SHA-256 pubblicato accanto allo strumento: se non corrisponde al file,
 # install.sh lo rifiuta e il test fallisce.
-verify_tool_sha256=$(awk 'NR == 1 { print $1 }' "$dist/$tool_name.sha256")
+verify_tool_sha256=$(awk 'NR == 1 { print $1 }' "$artifacts/$tool_name.sha256")
 if ! [[ "$verify_tool_sha256" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "SHA-256 non valido in $dist/$tool_name.sha256" >&2
+    echo "SHA-256 non valido in $artifacts/$tool_name.sha256" >&2
     exit 1
 fi
 public_key_b64=$(base64 -w0 <"$YGGDRASIL_VERIFY_KEY")
@@ -177,8 +199,8 @@ read_tarball_version() {
     { [ "${statuses[0]}" -eq 0 ] || [ "${statuses[0]}" -eq 2 ]; } && [ "${statuses[1]}" -eq 0 ]
 }
 if [ "$mode" = "rendered" ]; then
-    if ! tarball_version=$(read_tarball_version "$dist/$tarball_name"); then
-        echo "impossibile leggere VERSION da $dist/$tarball_name" >&2
+    if ! tarball_version=$(read_tarball_version "$artifacts/$tarball_name"); then
+        echo "impossibile leggere VERSION da $artifacts/$tarball_name" >&2
         exit 1
     fi
     if [ "$tarball_version" != "$version" ]; then
@@ -290,12 +312,15 @@ mongo_app_password_encoded=$(percent_encode "$mongo_app_password")
 # env né l'init devono espanderlo.
 mongodb_uri="mongodb://${mongo_app_user}:${mongo_app_password_encoded}@mongodb:27017/?authSource=admin&appName=yggdrasil\$install\$test"
 
+# packaging/dist/ manca in un checkout pulito (per esempio nel job
+# install-test del workflow, che prende gli artefatti da YGGDRASIL_ARTIFACTS_DIR).
+mkdir -p "$dist"
 work=$(mktemp -d "$dist/install-test.XXXXXX")
 mkdir "$work/artifacts"
 # Canale per le letture da MongoDB chieste dal test nel container (che non
 # ha un client): vedi relay_loop.
 mkdir -m 0700 "$work/relay"
-cp "$dist/$tarball_name" "$dist/$tool_name" "$asterisk_tarball" \
+cp "$artifacts/$tarball_name" "$artifacts/$tool_name" "$asterisk_tarball" \
     "$here/install.sh" "$here/test/in-container-test.sh" "$work/artifacts/"
 # Il bind mount conserva i permessi: i file devono essere leggibili dal
 # server HTTP del test, qualunque sia la umask di chi lancia lo script.

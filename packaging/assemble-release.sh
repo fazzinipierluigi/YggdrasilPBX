@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Assembla in una directory i file di una release: i due tarball firmati, i
-# prerequisiti di runtime di Asterisk, lo strumento di verifica con il suo
-# SHA-256, l'install.sh generato con i default e SHA256SUMS.
+# Assembla in una directory i file di una release: i due tarball firmati, lo
+# strumento di verifica con il suo SHA-256, l'install.sh generato con i
+# default e SHA256SUMS.
 #   packaging/assemble-release.sh --tag <tag> --base-url <URL> \
 #       --public-key-file <file .b64> --output <directory>
 # Gli artefatti devono già esistere in packaging/dist/ (build-release.sh con
@@ -73,7 +73,6 @@ fi
 tarball_name="yggdrasil-${tag}-linux-x86_64.tar.gz"
 tool_name="yggdrasil-sign-linux-x86_64"
 asterisk_name="asterisk-${ASTERISK_VERSION}-linux-x86_64.tar.gz"
-deps_name="asterisk-${ASTERISK_VERSION}-linux-x86_64.runtime-deps.txt"
 
 missing_files=0
 for f in "$here/dist/$tarball_name" "$here/dist/$tool_name" "$here/dist/$tool_name.sha256"; do
@@ -82,12 +81,10 @@ for f in "$here/dist/$tarball_name" "$here/dist/$tool_name" "$here/dist/$tool_na
         missing_files=1
     fi
 done
-for f in "$repo/asterisk-build/dist/$asterisk_name" "$repo/asterisk-build/dist/$deps_name"; do
-    if [ ! -f "$f" ]; then
-        echo "artefatto mancante: $f (eseguire prima asterisk-build/build.sh)" >&2
-        missing_files=1
-    fi
-done
+if [ ! -f "$repo/asterisk-build/dist/$asterisk_name" ]; then
+    echo "artefatto mancante: $repo/asterisk-build/dist/$asterisk_name (eseguire prima asterisk-build/build.sh)" >&2
+    missing_files=1
+fi
 if [ ! -f "$public_key_file" ]; then
     echo "file della chiave pubblica mancante: $public_key_file" >&2
     missing_files=1
@@ -142,7 +139,6 @@ trap 'exit 143' TERM
 
 install -m 0644 "$here/dist/$tarball_name" "$output/$tarball_name"
 install -m 0644 "$repo/asterisk-build/dist/$asterisk_name" "$output/$asterisk_name"
-install -m 0644 "$repo/asterisk-build/dist/$deps_name" "$output/$deps_name"
 install -m 0755 "$here/dist/$tool_name" "$output/$tool_name"
 install -m 0644 "$here/dist/$tool_name.sha256" "$output/$tool_name.sha256"
 

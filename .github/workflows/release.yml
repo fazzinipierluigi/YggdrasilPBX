@@ -10,20 +10,28 @@ name: release
 # Con runner self-hosted persistenti questa ipotesi non vale e il workflow
 # non è pensato per girarci.
 #
-# Quattro job:
-#   gate       richiama ci.yml (formattazione, clippy, test);
-#   preflight  senza environment, in parallelo a gate: controlla subito il tag
-#              e l'esistenza del file della chiave pubblica, prima
-#              dell'approvazione del revisore. Sola lettura;
-#   build      ricontrolla il tag, costruisce e firma i due tarball, rimuove
-#              la chiave subito dopo l'ultimo uso, prova l'installazione e
-#              assembla i file della release. Gira nell'environment
-#              "release", che custodisce il secret YGGDRASIL_SIGNING_KEY_B64
-#              (base64 dei 32 byte della chiave privata) e può imporre
-#              un'approvazione manuale. Nessun permesso di scrittura;
-#   publish    scarica l'artefatto, verifica SHA256SUMS, attesta la provenienza
-#              e crea la release su GitHub. È l'unico job con permessi di
-#              scrittura e non vede la chiave di firma.
+# Sei job:
+#   gate          richiama ci.yml (formattazione, clippy, test);
+#   preflight     senza environment, in parallelo a gate: controlla subito il
+#                 tag e l'esistenza del file della chiave pubblica, prima
+#                 dell'approvazione del revisore. Sola lettura;
+#   build         ricontrolla il tag, costruisce e firma i due tarball, rimuove
+#                 la chiave subito dopo l'ultima firma (prima di ogni smoke
+#                 test), prova Asterisk e assembla i file della release
+#                 nell'artefatto "release-assets". Gira nell'environment
+#                 "release", che custodisce il secret YGGDRASIL_SIGNING_KEY_B64
+#                 (base64 dei 32 byte della chiave privata) e può imporre
+#                 un'approvazione manuale. Nessun permesso di scrittura;
+#   matrix-setup  senza environment, sola lettura: legge gli id dei sistemi da
+#                 packaging/test/systems.txt e li dà in output come lista JSON;
+#   install-test  un job per sistema della matrice, senza environment né
+#                 secret, sola lettura: scarica "release-assets" e prova
+#                 l'installazione con l'install.sh generato (modalità
+#                 rendered). Un sistema che fallisce non ferma gli altri;
+#   publish       dopo build e install-test: scarica l'artefatto, verifica
+#                 SHA256SUMS, attesta la provenienza e crea la release su
+#                 GitHub. È l'unico job con permessi di scrittura e non vede la
+#                 chiave di firma.
 
 on:
   push:
@@ -127,26 +135,21 @@ jobs:
         env:
           YGGDRASIL_SIGNING_KEY: ${{ runner.temp }}/release-signing.priv
         run: asterisk-build/build.sh
-      - name: Smoke test di Asterisk
-        env:
-          YGGDRASIL_VERIFY_KEY: ${{ runner.temp }}/release-signing.pub
-        run: asterisk-build/smoke-test.sh
       - name: Build di yggdrasil
         env:
           YGGDRASIL_SIGNING_KEY: ${{ runner.temp }}/release-signing.priv
           YGGDRASIL_RELEASE_VERSION: ${{ github.ref_name }}
         run: packaging/build-release.sh
-      # Ultimo uso della chiave privata: il test di installazione avvia un
-      # container privilegiato che scarica pacchetti dalla rete, e non la usa.
+      # Ultima firma fatta: la chiave privata sparisce prima di ogni smoke
+      # test (che avvia container e scarica dalla rete) e di ogni altro passo.
+      # Nessun passo successivo la usa.
       - name: Rimozione della chiave
         if: always()
         run: rm -f "$RUNNER_TEMP/release-signing.priv"
-      - name: Test di installazione
+      - name: Smoke test di Asterisk
         env:
-          YGGDRASIL_INSTALL_TEST_MODE: rendered
           YGGDRASIL_VERIFY_KEY: ${{ runner.temp }}/release-signing.pub
-          YGGDRASIL_RELEASE_VERSION: ${{ github.ref_name }}
-        run: packaging/install-test.sh
+        run: asterisk-build/smoke-test.sh
       - name: Assemblaggio della release
         run: |
           set -euo pipefail
@@ -163,8 +166,82 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Gli id dei sistemi del test di installazione, dal file tracciato nel
+  # repository. Lo script legge il file e scrive l'output senza interpolare
+  # nulla del contesto del workflow.
+  matrix-setup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      systems: ${{ steps.systems.outputs.systems }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sistemi della matrice
+        id: systems
+        run: |
+          set -euo pipefail
+          systems=$(python3 -I -c '
+          import json, re, sys
+          ids = []
+          with open(sys.argv[1], encoding="utf-8") as f:
+              for line in f:
+                  fields = line.split()
+                  if not fields or fields[0].startswith("#"):
+                      continue
+                  if not re.fullmatch(r"[0-9A-Za-z._-]+", fields[0]):
+                      sys.exit("id di sistema non valido in " + sys.argv[1] + ": " + repr(fields[0]))
+                  ids.append(fields[0])
+          if not ids:
+              sys.exit("nessun sistema in " + sys.argv[1])
+          print(json.dumps(ids, separators=(",", ":")))
+          ' packaging/test/systems.txt)
+          echo "systems=$systems" >> "$GITHUB_OUTPUT"
+
+  # Un job per sistema, senza environment e senza secret: prova i file della
+  # release così come verranno pubblicati, con l'install.sh generato senza
+  # parametri. Avvia un container privilegiato con l'init del sistema e
+  # scarica pacchetti dalla rete. Il tempo massimo tiene conto di Arch, che
+  # attende la rete dell'immagine per circa tre minuti.
+  install-test:
+    needs: [build, matrix-setup]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(needs.matrix-setup.outputs.systems) }}
+    env:
+      SYSTEM: ${{ matrix.system }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scaricamento dei file della release
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release-assets
+      - name: Chiave pubblica su file
+        run: |
+          set -euo pipefail
+          base64 -d packaging/release-signing.pub.b64 > "$RUNNER_TEMP/release-signing.pub"
+      - name: Test di installazione
+        env:
+          YGGDRASIL_ARTIFACTS_DIR: ${{ runner.temp }}/release-assets
+          YGGDRASIL_INSTALL_TEST_MODE: rendered
+          YGGDRASIL_VERIFY_KEY: ${{ runner.temp }}/release-signing.pub
+        run: packaging/install-test.sh "$SYSTEM"
+
   publish:
-    needs: build
+    needs: [build, install-test]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
