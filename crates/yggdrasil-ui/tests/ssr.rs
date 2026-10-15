@@ -19,3 +19,43 @@ fn shell_renders_themed_document() {
         "risorsa esterna: {html}"
     );
 }
+
+fn render_at(url: &str) -> String {
+    let options = leptos::config::LeptosOptions::builder()
+        .output_name("yggdrasil")
+        .build();
+    let url = url.to_string();
+    Owner::new().with(move || {
+        provide_context(leptos_router::location::RequestUrl::new(&url));
+        yggdrasil_ui::shell(options).to_html()
+    })
+}
+
+#[test]
+fn route_skeleton_renders_each_page() {
+    for (url, text) in [
+        ("/acme/", "Dashboard"),
+        ("/acme/login", "Accedi"),
+        ("/platform/", "Piattaforma"),
+        ("/platform/login", "Accesso alla piattaforma"),
+        ("/acme/sconosciuta", "Pagina non trovata"),
+    ] {
+        let html = render_at(url);
+        assert!(html.contains(text), "{url}: {html}");
+    }
+    // `/platform/` non è letta come dashboard di un tenant `platform`.
+    assert!(!render_at("/platform/").contains(">Dashboard<"));
+}
+
+#[test]
+fn forbidden_document_is_themed_without_hydration() {
+    let html = Owner::new().with(|| yggdrasil_ui::forbidden_document().to_html());
+    assert!(html.contains("<html"), "{html}");
+    assert!(html.contains("Accesso negato"), "{html}");
+    assert!(html.contains("/pkg/yggdrasil.css"), "{html}");
+    assert!(!html.contains("yggdrasil.wasm"), "{html}");
+    assert!(
+        !html.contains("http://") && !html.contains("https://"),
+        "risorsa esterna: {html}"
+    );
+}

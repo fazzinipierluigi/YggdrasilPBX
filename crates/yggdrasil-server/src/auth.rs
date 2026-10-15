@@ -4,8 +4,9 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SignedCookieJar};
-use yggdrasil_acl::{EffectiveRoles, Elevated, is_elevated, resolve_effective_roles};
+use yggdrasil_acl::{EffectiveRoles, Elevated, Role, is_elevated, resolve_effective_roles};
 use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, validate_session};
+use yggdrasil_db::TenantSlug;
 
 pub const SESSION_COOKIE_NAME: &str = "ygg_session";
 
@@ -46,30 +47,63 @@ pub async fn authenticate_tenant_user(
         return Err(AuthRejection::Internal);
     };
 
-    let session = validate_session(&tenant_ctx.db, TENANT_SESSIONS_COLLECTION, cookie.value())
+    let Some(principal) =
+        tenant_principal(&state, &tenant_ctx.slug, &tenant_ctx.db, cookie.value()).await?
+    else {
+        return Err(AuthRejection::Unauthenticated(raw_jar));
+    };
+    request
+        .extensions_mut()
+        .insert(EffectiveRoles(principal.roles));
+    request
+        .extensions_mut()
+        .insert(Elevated(principal.elevated));
+
+    Ok(next.run(request).await)
+}
+
+/// Utente di una sessione del tenant, con ruoli effettivi e breakglass.
+pub(crate) struct TenantPrincipal {
+    pub(crate) user_id: String,
+    pub(crate) roles: Vec<Role>,
+    pub(crate) elevated: bool,
+}
+
+/// Sessione `token` nel database `db` del tenant `slug` → ruoli effettivi e
+/// breakglass. `Ok(None)` se la sessione non esiste o è scaduta. Condivisa
+/// da [`authenticate_tenant_user`] e da `ui_auth::authorize_tenant`; l'unico
+/// errore è [`AuthRejection::Internal`], già registrato nel log.
+pub(crate) async fn tenant_principal(
+    state: &AppState,
+    slug: &TenantSlug,
+    db: &mongodb::Database,
+    token: &str,
+) -> Result<Option<TenantPrincipal>, AuthRejection> {
+    let session = validate_session(db, TENANT_SESSIONS_COLLECTION, token)
         .await
         .map_err(|error| {
             tracing::error!("errore interno: {error}");
             AuthRejection::Internal
         })?;
     let Some(session) = session else {
-        return Err(AuthRejection::Unauthenticated(raw_jar));
+        return Ok(None);
     };
 
-    let roles = resolve_effective_roles(&state.mongo, &tenant_ctx.slug, &session.subject_id)
+    let roles = resolve_effective_roles(&state.mongo, slug, &session.subject_id)
         .await
         .map_err(|error| {
             tracing::error!("errore interno: {error}");
             AuthRejection::Internal
         })?;
-    let elevated = is_elevated(&state.mongo, &session.subject_id, &tenant_ctx.slug)
+    let elevated = is_elevated(&state.mongo, &session.subject_id, slug)
         .await
         .map_err(|error| {
             tracing::error!("errore interno: {error}");
             AuthRejection::Internal
         })?;
-    request.extensions_mut().insert(EffectiveRoles(roles));
-    request.extensions_mut().insert(Elevated(elevated));
-
-    Ok(next.run(request).await)
+    Ok(Some(TenantPrincipal {
+        user_id: session.subject_id,
+        roles,
+        elevated,
+    }))
 }

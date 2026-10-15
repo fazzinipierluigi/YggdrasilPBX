@@ -21,7 +21,7 @@ mod tenant;
 pub use context::MongoContext;
 pub use error::{DbError, is_duplicate_key_error};
 pub use migration::{MigrationSet, MigrationStep, apply_pending, rollback_to};
-pub use slug::TenantSlug;
+pub use slug::{RESERVED_TENANT_SLUGS, TenantSlug};
 pub use tenant::{
     TenantDocument, TenantStatus, default_tenant, get_tenant, list_active_tenants, provision_tenant,
 };

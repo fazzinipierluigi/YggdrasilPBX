@@ -1,5 +1,25 @@
 use crate::error::DbError;
 
+/// Slug che non possono identificare un tenant: coincidono con il primo
+/// segmento di un percorso statico montato alla radice dal server (asset
+/// della UI, server function, piattaforma, wizard, `/healthz` e le rotte
+/// senza prefisso del tenant di default). Il router (matchit) preferisce il
+/// segmento statico al parametro `{tenant}`: un tenant con uno di questi
+/// slug sarebbe irraggiungibile o finirebbe sulle rotte sbagliate.
+pub const RESERVED_TENANT_SLUGS: &[&str] = &[
+    "pkg",
+    "fonts",
+    "platform",
+    "setup",
+    "healthz",
+    "api",
+    "login",
+    "logout",
+    "extensions",
+    "trunks",
+    "queues",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TenantSlug(String);
 
@@ -11,10 +31,12 @@ impl TenantSlug {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
         let edges_ok = !raw.starts_with('-') && !raw.ends_with('-');
 
-        if len_ok && chars_ok && edges_ok {
-            Ok(Self(raw.to_string()))
-        } else {
+        if !(len_ok && chars_ok && edges_ok) {
             Err(DbError::InvalidSlug(raw.to_string()))
+        } else if RESERVED_TENANT_SLUGS.contains(&raw) {
+            Err(DbError::ReservedSlug(raw.to_string()))
+        } else {
+            Ok(Self(raw.to_string()))
         }
     }
 
@@ -83,6 +105,56 @@ mod tests {
     fn accepts_maximum_length() {
         let raw = "a".repeat(32);
         assert!(TenantSlug::parse(&raw).is_ok());
+    }
+
+    #[test]
+    fn rejects_every_reserved_slug() {
+        for raw in [
+            "pkg",
+            "fonts",
+            "platform",
+            "setup",
+            "healthz",
+            "api",
+            "login",
+            "logout",
+            "extensions",
+            "trunks",
+            "queues",
+        ] {
+            let err = TenantSlug::parse(raw).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("slug '{raw}' riservato: coincide con un percorso del server"),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn reserved_list_matches_the_rejected_slugs() {
+        assert_eq!(
+            RESERVED_TENANT_SLUGS,
+            &[
+                "pkg",
+                "fonts",
+                "platform",
+                "setup",
+                "healthz",
+                "api",
+                "login",
+                "logout",
+                "extensions",
+                "trunks",
+                "queues",
+            ]
+        );
+    }
+
+    #[test]
+    fn accepts_slugs_that_only_contain_a_reserved_word() {
+        assert!(TenantSlug::parse("api-corp").is_ok());
+        assert!(TenantSlug::parse("my-platform").is_ok());
     }
 
     #[test]

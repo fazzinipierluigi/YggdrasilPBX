@@ -58,3 +58,128 @@ async fn seeding_twice_is_idempotent() {
         .unwrap();
     assert_eq!(count, 2);
 }
+
+/// Solo la versione 1 del seed: lo stato di un tenant creato prima del
+/// modulo `Stato`.
+fn seed_v1_only() -> yggdrasil_db::MigrationSet {
+    yggdrasil_db::MigrationSet {
+        owner: SEED_MIGRATIONS.owner,
+        steps: &SEED_MIGRATIONS.steps[..1],
+    }
+}
+
+fn stato_grants(role: &yggdrasil_acl::Role) -> Vec<Level> {
+    role.grants
+        .iter()
+        .filter(|grant| grant.module == Module::Stato)
+        .map(|grant| grant.level)
+        .collect()
+}
+
+async fn role(db: &mongodb::Database, slug: &str) -> yggdrasil_acl::Role {
+    db.collection::<yggdrasil_acl::Role>("roles")
+        .find_one(mongodb::bson::doc! { "_id": slug })
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("ruolo {slug} assente"))
+}
+
+#[tokio::test]
+async fn fresh_seed_grants_stato_lettura_to_tenant_admin_only() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("gamma").unwrap());
+
+    let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    assert_eq!(applied, vec![1, 2]);
+
+    let tenant_admin = role(&db, "tenant-admin").await;
+    assert_eq!(stato_grants(&tenant_admin), vec![Level::Lettura]);
+    assert_eq!(tenant_admin.level_for(Module::Stato), Level::Lettura);
+    let privacy_admin = role(&db, "privacy-admin").await;
+    assert_eq!(stato_grants(&privacy_admin), vec![Level::Nessuno]);
+    assert_eq!(privacy_admin.level_for(Module::Stato), Level::Nessuno);
+}
+
+#[tokio::test]
+async fn upgrade_from_v1_adds_stato_and_down_removes_it() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("delta").unwrap());
+
+    apply_pending(&db, &seed_v1_only()).await.unwrap();
+    let before = role(&db, "tenant-admin").await;
+    assert!(stato_grants(&before).is_empty());
+    assert_eq!(before.level_for(Module::Stato), Level::Nessuno);
+
+    let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    assert_eq!(applied, vec![2]);
+    let tenant_admin = role(&db, "tenant-admin").await;
+    assert_eq!(stato_grants(&tenant_admin), vec![Level::Lettura]);
+    // Le grant della versione 1 restano invariate.
+    assert_eq!(
+        tenant_admin
+            .grants
+            .iter()
+            .filter(|grant| grant.module != Module::Stato)
+            .copied()
+            .collect::<Vec<_>>(),
+        before.grants
+    );
+    assert_eq!(
+        stato_grants(&role(&db, "privacy-admin").await),
+        vec![Level::Nessuno]
+    );
+
+    yggdrasil_db::rollback_to(&db, &SEED_MIGRATIONS, 1)
+        .await
+        .unwrap();
+    let after_down = role(&db, "tenant-admin").await;
+    assert!(stato_grants(&after_down).is_empty());
+    assert_eq!(after_down.grants, before.grants);
+    assert!(stato_grants(&role(&db, "privacy-admin").await).is_empty());
+    // Dopo il rollback i documenti si leggono anche come stringhe: nessun
+    // valore "Stato" resta per un binario che non conosce la variante.
+    let raw = db
+        .collection::<mongodb::bson::Document>("roles")
+        .find_one(mongodb::bson::doc! { "grants.module": "Stato" })
+        .await
+        .unwrap();
+    assert!(raw.is_none(), "{raw:?}");
+
+    // Di nuovo su: la versione 2 si riapplica.
+    let reapplied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    assert_eq!(reapplied, vec![2]);
+    assert_eq!(
+        stato_grants(&role(&db, "tenant-admin").await),
+        vec![Level::Lettura]
+    );
+}
+
+#[tokio::test]
+async fn stato_step_up_is_idempotent_and_keeps_a_customized_grant() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("epsilon").unwrap());
+    apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    let step = &SEED_MIGRATIONS.steps[1];
+    assert_eq!(step.version, 2);
+
+    // Grant già presente (per esempio cambiata da un amministratore): l'up
+    // non la duplica né la sovrascrive.
+    db.collection::<mongodb::bson::Document>("roles")
+        .update_one(
+            mongodb::bson::doc! { "_id": "privacy-admin", "grants.module": "Stato" },
+            mongodb::bson::doc! { "$set": { "grants.$.level": "Elenco" } },
+        )
+        .await
+        .unwrap();
+    (step.up)(&db).await.unwrap();
+    (step.up)(&db).await.unwrap();
+
+    assert_eq!(
+        stato_grants(&role(&db, "tenant-admin").await),
+        vec![Level::Lettura]
+    );
+    assert_eq!(
+        stato_grants(&role(&db, "privacy-admin").await),
+        vec![Level::Elenco]
+    );
+}

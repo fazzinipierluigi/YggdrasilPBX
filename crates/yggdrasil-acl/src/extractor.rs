@@ -66,19 +66,86 @@ impl<S: Send + Sync> FromRequestParts<S> for Authorized {
             .map(|Extension(Elevated(value))| value)
             .unwrap_or(false);
 
-        let actual = if elevated {
-            Level::Scrittura
-        } else {
-            effective_level(&roles, required.module)
-        };
-        if actual >= required.level {
-            Ok(Authorized)
-        } else {
-            Err(AclRejection::Forbidden {
-                module: required.module,
-                required: required.level,
-                actual,
-            })
+        check_permission(&roles, elevated, required).map(|()| Authorized)
+    }
+}
+
+/// Valutazione di un permesso, condivisa da [`Authorized`] e dalla guardia
+/// della UI: un grant breakglass attivo vale `Scrittura` su ogni modulo,
+/// altrimenti conta il livello effettivo dei ruoli (il massimo tra quelli
+/// concessi).
+pub fn check_permission(
+    roles: &[Role],
+    elevated: bool,
+    required: RequiredPermission,
+) -> Result<(), AclRejection> {
+    let actual = if elevated {
+        Level::Scrittura
+    } else {
+        effective_level(roles, required.module)
+    };
+    if actual >= required.level {
+        Ok(())
+    } else {
+        Err(AclRejection::Forbidden {
+            module: required.module,
+            required: required.level,
+            actual,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::role::GrantEntry;
+
+    fn role_with(module: Module, level: Level) -> Role {
+        Role {
+            slug: "r".to_string(),
+            name: "R".to_string(),
+            priority: 10,
+            is_system: false,
+            grants: vec![GrantEntry { module, level }],
         }
+    }
+
+    const STATO_LETTURA: RequiredPermission = RequiredPermission {
+        module: Module::Stato,
+        level: Level::Lettura,
+    };
+
+    #[test]
+    fn sufficient_level_is_allowed() {
+        let roles = [role_with(Module::Stato, Level::Scrittura)];
+        assert!(check_permission(&roles, false, STATO_LETTURA).is_ok());
+    }
+
+    #[test]
+    fn insufficient_level_reports_the_actual_level() {
+        let roles = [role_with(Module::Stato, Level::Elenco)];
+        match check_permission(&roles, false, STATO_LETTURA) {
+            Err(AclRejection::Forbidden {
+                module,
+                required,
+                actual,
+            }) => {
+                assert_eq!(module, Module::Stato);
+                assert_eq!(required, Level::Lettura);
+                assert_eq!(actual, Level::Elenco);
+            }
+            other => panic!("atteso Forbidden, ottenuto {other:?}"),
+        }
+    }
+
+    #[test]
+    fn grant_on_another_module_does_not_count() {
+        let roles = [role_with(Module::Extensions, Level::Scrittura)];
+        assert!(check_permission(&roles, false, STATO_LETTURA).is_err());
+    }
+
+    #[test]
+    fn breakglass_allows_without_roles() {
+        assert!(check_permission(&[], true, STATO_LETTURA).is_ok());
     }
 }

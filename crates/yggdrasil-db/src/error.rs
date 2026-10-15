@@ -7,6 +7,9 @@ pub enum DbError {
     )]
     InvalidSlug(String),
 
+    #[error("slug '{0}' riservato: coincide con un percorso del server")]
+    ReservedSlug(String),
+
     #[error("errore di connessione o query MongoDB: {0}")]
     Connection(#[from] mongodb::error::Error),
 

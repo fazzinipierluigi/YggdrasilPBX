@@ -330,7 +330,8 @@ mod tests {
     async fn placeholder_app_serves_the_ui() {
         let app = placeholder_app(state_without_mongo().await);
 
-        let home = get(app.clone(), "/").await;
+        // Pagina pubblica (login del tenant); `/` non è più una pagina.
+        let home = get(app.clone(), "/acme/login").await;
         assert_eq!(home.status(), StatusCode::OK);
         let css = get(app.clone(), "/pkg/yggdrasil.css").await;
         assert_eq!(css.status(), StatusCode::OK);

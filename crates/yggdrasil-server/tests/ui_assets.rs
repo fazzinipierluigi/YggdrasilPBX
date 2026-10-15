@@ -154,7 +154,10 @@ async fn assets_are_revalidated_with_etag() {
 
 #[tokio::test]
 async fn home_page_is_rendered_with_site_assets() {
-    let response = get(ui::router(state_without_mongo().await), "/").await;
+    // Pagina pubblica (login del tenant): la guardia non consulta MongoDB.
+    // Prima del Task 4 era `/`, la pagina provvisoria sostituita dallo
+    // scheletro delle route con permessi dichiarati.
+    let response = get(ui::router(state_without_mongo().await), "/acme/login").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     assert!(content_type(&response).starts_with("text/html"));

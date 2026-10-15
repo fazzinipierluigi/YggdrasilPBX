@@ -117,12 +117,72 @@ fn remove_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Grant del modulo `Stato` (dashboard della UI) per ciascun ruolo
+/// built-in, aggiunte dalla versione 2 del seed. Le grant della versione 1
+/// (`tenant_admin()`, `privacy_admin()`) restano quelle originali: un tenant
+/// nuovo passa da 1 a 2 come uno già esistente.
+///
+/// - `tenant-admin`: `Lettura`. Gestisce interni, trunk e code: deve vedere
+///   lo stato di Asterisk e MongoDB.
+/// - `privacy-admin`: `Nessuno`, esplicito. Il ruolo è separato dalle
+///   operazioni (vedi la nota sulla separazione dei compiti sopra) e il seed
+///   gli nega già ogni modulo operativo.
+const STATO_GRANTS: [(&str, Level); 2] = [
+    ("tenant-admin", Level::Lettura),
+    ("privacy-admin", Level::Nessuno),
+];
+
+/// Aggiunge la grant di `Stato` ai ruoli built-in che non ne hanno una.
+/// Una grant già presente (anche cambiata da un amministratore) resta com'è,
+/// quindi il passo è idempotente.
+fn grant_stato_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, level) in STATO_GRANTS {
+            let grant = mongodb::bson::to_bson(&GrantEntry {
+                module: Module::Stato,
+                level,
+            })
+            .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": "Stato" } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie dai ruoli built-in ogni grant di `Stato`: dopo il rollback nessun
+/// documento contiene la variante, illeggibile per un binario precedente.
+fn revoke_stato_from_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let slugs: Vec<&str> = STATO_GRANTS.iter().map(|(slug, _)| *slug).collect();
+        db.collection::<Role>("roles")
+            .update_many(
+                mongodb::bson::doc! { "_id": { "$in": slugs } },
+                mongodb::bson::doc! { "$pull": { "grants": { "module": "Stato" } } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
-    steps: &[MigrationStep {
-        version: 1,
-        description: "seed ruoli built-in tenant-admin e privacy-admin",
-        up: seed_builtin_roles,
-        down: remove_builtin_roles,
-    }],
+    steps: &[
+        MigrationStep {
+            version: 1,
+            description: "seed ruoli built-in tenant-admin e privacy-admin",
+            up: seed_builtin_roles,
+            down: remove_builtin_roles,
+        },
+        MigrationStep {
+            version: 2,
+            description: "modulo Stato: Lettura a tenant-admin, Nessuno a privacy-admin",
+            up: grant_stato_to_builtin_roles,
+            down: revoke_stato_from_builtin_roles,
+        },
+    ],
 };

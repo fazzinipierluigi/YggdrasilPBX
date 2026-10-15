@@ -29,7 +29,9 @@ pub use breakglass::{
     BreakglassGrant, BreakglassScope, activate_breakglass, authorize_activation, is_elevated,
 };
 pub use error::AclError;
-pub use extractor::{AclRejection, Authorized, EffectiveRoles, Elevated, RequiredPermission};
+pub use extractor::{
+    AclRejection, Authorized, EffectiveRoles, Elevated, RequiredPermission, check_permission,
+};
 pub use lock::{Lock, can_override};
 pub use module::{Level, Module};
 pub use permission::{ImportReport, PermissionDeclaration, import_permissions};

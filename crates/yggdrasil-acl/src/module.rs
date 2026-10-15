@@ -8,6 +8,8 @@ pub enum Module {
     Cdr,
     CallRecordings,
     PersonalData,
+    /// Stato del sistema (dashboard della UI: Asterisk, MongoDB).
+    Stato,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -67,6 +69,26 @@ mod tests {
             .max()
             .unwrap()
         );
+    }
+
+    /// I nomi delle varianti sono il valore salvato in MongoDB (ruoli e
+    /// permessi): cambiarli renderebbe illeggibili i documenti esistenti.
+    #[test]
+    fn module_serializes_as_the_variant_name() {
+        for (module, name) in [
+            (Module::Extensions, "Extensions"),
+            (Module::Trunks, "Trunks"),
+            (Module::Queues, "Queues"),
+            (Module::Cdr, "Cdr"),
+            (Module::CallRecordings, "CallRecordings"),
+            (Module::PersonalData, "PersonalData"),
+            (Module::Stato, "Stato"),
+        ] {
+            let value = mongodb::bson::to_bson(&module).unwrap();
+            assert_eq!(value, mongodb::bson::Bson::String(name.to_string()));
+            let back: Module = mongodb::bson::from_bson(value).unwrap();
+            assert_eq!(back, module);
+        }
     }
 
     #[test]

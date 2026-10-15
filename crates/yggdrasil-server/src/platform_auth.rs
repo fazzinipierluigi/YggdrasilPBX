@@ -8,9 +8,7 @@ use axum_extra::extract::cookie::{Cookie, CookieJar, SignedCookieJar};
 use serde::Deserialize;
 use std::time::Duration;
 use yggdrasil_auth::platform_admin::find_platform_admin_by_username;
-use yggdrasil_auth::session::{
-    PLATFORM_SESSIONS_COLLECTION, create_session, delete_session, validate_session,
-};
+use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, create_session, delete_session};
 use yggdrasil_auth::{DUMMY_PASSWORD_HASH, verify_password};
 
 pub const PLATFORM_SESSION_COOKIE_NAME: &str = "ygg_platform_session";
@@ -37,26 +35,16 @@ pub async fn authenticate_platform_admin(
     mut request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let Some(cookie) = jar.get(PLATFORM_SESSION_COOKIE_NAME) else {
-        return Ok(unauthorized_clearing_cookie(raw_jar));
-    };
-    let session = validate_session(
-        &state.mongo.control(),
-        PLATFORM_SESSIONS_COLLECTION,
-        cookie.value(),
-    )
-    .await
-    .map_err(|error| {
-        tracing::error!("errore interno: {error}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    let Some(session) = session else {
-        return Ok(unauthorized_clearing_cookie(raw_jar));
-    };
-    request
-        .extensions_mut()
-        .insert(PlatformAdminId(session.subject_id));
-    Ok(next.run(request).await)
+    match crate::ui_auth::authorize_platform(&state, &jar).await {
+        Ok(admin) => {
+            request.extensions_mut().insert(admin);
+            Ok(next.run(request).await)
+        }
+        Err(crate::ui_auth::UiAuthError::Internal) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        Err(
+            crate::ui_auth::UiAuthError::Unauthenticated | crate::ui_auth::UiAuthError::Forbidden,
+        ) => Ok(unauthorized_clearing_cookie(raw_jar)),
+    }
 }
 
 #[derive(Debug, Deserialize)]

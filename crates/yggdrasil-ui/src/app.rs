@@ -2,8 +2,8 @@
 
 use leptos::prelude::*;
 use leptos_meta::{MetaTags, Title, provide_meta_context};
-use leptos_router::StaticSegment;
 use leptos_router::components::{Route, Router, Routes};
+use leptos_router::path;
 
 /// Documento HTML completo per l'SSR: `<head>` con gli script di idratazione,
 /// il foglio di stile del sito e i meta di `leptos_meta`; `<body>` con [`App`].
@@ -38,6 +38,15 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
 }
 
 /// Componente radice: meta della pagina e instradamento.
+///
+/// Ogni percorso ha una voce in `yggdrasil_server::ui_auth::UI_PAGES` con il
+/// suo accesso (pubblico, sessione di piattaforma o permesso del tenant): un
+/// test del server fallisce se ne manca una. Le pagine di piattaforma
+/// precedono quelle con `:tenant`, così `/platform/` non è letto come un
+/// tenant (lo slug `platform` è comunque riservato).
+///
+/// Scheletro: titolo e poco altro; il contenuto vero arriva con il guscio, il
+/// login e la dashboard.
 #[component]
 pub fn App() -> impl IntoView {
     provide_meta_context();
@@ -45,17 +54,82 @@ pub fn App() -> impl IntoView {
     view! {
         <Title text="Yggdrasil PBX"/>
         <Router>
+            <header>
+                <p class="text-sm font-semibold text-primary">"Yggdrasil PBX"</p>
+            </header>
             <main>
-                <Routes fallback=|| "Pagina non trovata.".into_view()>
-                    <Route path=StaticSegment("") view=Home/>
+                <Routes fallback=NotFound>
+                    <Route path=path!("/platform/login") view=PlatformLogin/>
+                    <Route path=path!("/platform/") view=PlatformDashboard/>
+                    <Route path=path!("/:tenant/login") view=TenantLogin/>
+                    <Route path=path!("/:tenant/") view=TenantDashboard/>
                 </Routes>
             </main>
         </Router>
     }
 }
 
-/// Pagina iniziale provvisoria.
+/// Dashboard del tenant (richiede `Stato: Lettura`).
 #[component]
-fn Home() -> impl IntoView {
-    view! { <h1 class="text-2xl font-semibold text-primary">"Yggdrasil PBX"</h1> }
+fn TenantDashboard() -> impl IntoView {
+    view! { <h1 class="text-2xl font-semibold">"Dashboard"</h1> }
+}
+
+/// Accesso degli utenti del tenant.
+#[component]
+fn TenantLogin() -> impl IntoView {
+    view! { <h1 class="text-2xl font-semibold">"Accedi"</h1> }
+}
+
+/// Dashboard della piattaforma (richiede la sessione di piattaforma).
+#[component]
+fn PlatformDashboard() -> impl IntoView {
+    view! { <h1 class="text-2xl font-semibold">"Piattaforma"</h1> }
+}
+
+/// Accesso degli amministratori della piattaforma.
+#[component]
+fn PlatformLogin() -> impl IntoView {
+    view! { <h1 class="text-2xl font-semibold">"Accesso alla piattaforma"</h1> }
+}
+
+/// Pagina 404.
+#[component]
+pub fn NotFound() -> impl IntoView {
+    view! { <h1 class="text-2xl font-semibold">"Pagina non trovata"</h1> }
+}
+
+/// Contenuto della pagina 403.
+#[component]
+pub fn Forbidden() -> impl IntoView {
+    view! {
+        <h1 class="text-2xl font-semibold">"Accesso negato"</h1>
+        <p>"Non hai il permesso di vedere questa pagina."</p>
+    }
+}
+
+/// Documento HTML completo della pagina 403, risposto dalla guardia delle
+/// pagine con lo stato 403: stessa `<head>` di [`shell`] (foglio di stile del
+/// sito), senza gli script di idratazione. Il WASM idraterebbe [`App`], che
+/// per l'URL della richiesta renderizzerebbe la pagina protetta e non questa.
+pub fn forbidden_document() -> impl IntoView {
+    view! {
+        <!DOCTYPE html>
+        <html lang="it">
+            <head>
+                <meta charset="utf-8"/>
+                <meta name="viewport" content="width=device-width, initial-scale=1"/>
+                <link id="leptos" rel="stylesheet" href="/pkg/yggdrasil.css"/>
+                <title>"Accesso negato · Yggdrasil PBX"</title>
+            </head>
+            <body>
+                <header>
+                    <p class="text-sm font-semibold text-primary">"Yggdrasil PBX"</p>
+                </header>
+                <main>
+                    <Forbidden/>
+                </main>
+            </body>
+        </html>
+    }
 }

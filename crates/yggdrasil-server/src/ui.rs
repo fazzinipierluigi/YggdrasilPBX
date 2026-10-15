@@ -51,20 +51,27 @@ pub fn assets_router() -> Router {
 }
 
 /// Asset del sito più le pagine di [`yggdrasil_ui::App`], renderizzate da
-/// Leptos. `state` è disponibile nel contesto reattivo di ogni pagina
+/// Leptos dietro la guardia [`crate::ui_auth::ui_guard`] (permessi di
+/// `UI_PAGES`). `state` è disponibile nel contesto reattivo di ogni pagina
 /// (`use_context::<AppState>()`).
 pub fn router(state: AppState) -> Router {
     let options = leptos_options();
     let routes = generate_route_list(yggdrasil_ui::App);
     let shell_options = options.clone();
+    let context_state = state.clone();
     Router::new()
         .leptos_routes_with_context(
             &options,
             routes,
-            move || provide_context(state.clone()),
+            move || provide_context(context_state.clone()),
             move || yggdrasil_ui::shell(shell_options.clone()),
         )
         .with_state(options)
+        // Su ogni pagina e server function montata sopra, non sugli asset.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state,
+            crate::ui_auth::ui_guard,
+        ))
         .merge(assets_router())
 }
 
