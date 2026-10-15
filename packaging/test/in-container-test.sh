@@ -1595,13 +1595,16 @@ check "controllo: l'utente yggdrasil non scrive nel bersaglio" not as_service_us
 
 # Il testo dell'errore che `install -d` dà, come utente yggdrasil, su un
 # symlink verso una directory di root dipende da chi fornisce `install`: GNU
-# coreutils oppure BusyBox. L'asserzione è la stessa (root ristampa l'errore
-# del comando dell'utente di servizio), il testo atteso è quello dello
-# strumento presente.
+# coreutils, uutils coreutils (Ubuntu 26.04) oppure BusyBox. L'asserzione è la
+# stessa (root ristampa l'errore del comando dell'utente di servizio), il
+# testo atteso è quello dello strumento presente.
 install_version=$(install --version 2>/dev/null || true)
 case "$install_version" in
 *"GNU coreutils"*)
     install_chmod_error="^install: cannot change permissions of 'versions': Operation not permitted\$"
+    ;;
+*"uutils coreutils"*)
+    install_chmod_error="^install: versions: chmod failed with error Operation not permitted (os error 1)\$"
     ;;
 *)
     install_chmod_error="^install: can't change permissions of versions: Operation not permitted\$"
