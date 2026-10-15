@@ -512,7 +512,10 @@ CI scaffold, git con branch master/develop).
 Pezzo 4 (installazione portabile) completato sul branch `feat/portable-install`
 (worktree `.claude/worktrees/portable-install`). Merge in `develop` NON eseguito: solo dopo
 conferma dell'utente, nessun push. Prima del merge è prevista la fix-wave finale dei minori di
-codice rinviati dalle review dei task 4 e 5. Backlog chiuso dal pezzo 4: MongoDB locale senza
+codice rinviati dalle review: task 4 e 5 (T4-M1, M2, M4, M5; T5-M1..M4) e task 1 e 2
+(`head` sotto `pipefail` in `asterisk-build/container-smoke.sh:538` e
+`asterisk-build/smoke-test.sh:187`; messaggio di build fuorviante se i plugin di NSS uscissero
+dal tarball; `yggdrasil-sign` copiato due volte in `packaging/container-build-release.sh`). Backlog chiuso dal pezzo 4: MongoDB locale senza
 autenticazione; `--locked` in `asterisk-build` (`build.sh` lo usa, `smoke-test.sh` non usa più
 `cargo`); supporto solo Debian 12; chiave del repository MongoDB non verificata; gruppo
 `yggdrasil` senza utente. Backlog nuovo: SELinux su Fedora e AlmaLinux (non provabile in
@@ -531,10 +534,10 @@ completati e mergiati in `develop`. Merge di `feat/install-systemd` eseguito il 
 (fast-forward, HEAD `25c84a7`, nessun push); worktree e branch rimossi; artefatti in
 `packaging/dist/` e `asterisk-build/dist/` (git-ignored). Pezzo 3 (CI e release) completato e
 mergiato in `develop` il 2026-10-06 (fast-forward, HEAD `0edd58d`; worktree e branch
-`feat/ci-release` rimossi; nessun remote, nessun push, nessun tag). Deciso dall'utente il
-2026-10-06, da progettare come pezzo 4: `install.sh` non installa più MongoDB (a carico
-dell'utente, documentato con rimando alla documentazione ufficiale) e deve funzionare su più
-distribuzioni, con le librerie di Asterisk dentro il tarball. Il packaging è concluso, salvo il primo
+`feat/ci-release` rimossi; nessun remote, nessun push, nessun tag). Il pezzo 4,
+deciso dall'utente il 2026-10-06 (`install.sh` senza MongoDB, qualsiasi distribuzione,
+librerie di Asterisk nel tarball), è completato sul branch `feat/portable-install` (vedi
+sopra). Il packaging è concluso, salvo il merge del pezzo 4 e il primo
 rilascio reale, che richiede azioni dell'utente: repository GitHub, coppia di chiavi di
 release, `packaging/release-signing.pub.b64`, environment `release` con il secret, push dei
 rami e del tag (procedura in `packaging/README.md`, sezione "Rilascio"). Backlog chiuso dal

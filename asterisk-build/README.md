@@ -56,7 +56,12 @@ con `dlopen` sta in `lib/`.
 
 Si estrae in qualunque directory il cui percorso non contenga `:` (il wrapper mette il
 percorso in `GCONV_PATH`, un elenco separato da `:`: un `:` lo spezzerebbe). Il supervisor di
-`yggdrasil` lo estrae sempre in `/var/lib/yggdrasil/asterisk/versions/asterisk/VERSIONE`. Con la versione corrente (22.11.0) pesa 133319292 byte
+`yggdrasil` lo estrae in `DATA_DIR/versions/asterisk/VERSIONE`, dove `DATA_DIR` è il
+`data_dir` di `platform_config`: il wizard scrive `/var/lib/yggdrasil/asterisk`
+(`crates/yggdrasil-server/src/setup.rs`), quindi di norma
+`/var/lib/yggdrasil/asterisk/versions/asterisk/VERSIONE`
+(`crates/yggdrasil-asterisk-supervisor/src/install.rs`). Un `data_dir` cambiato a mano non deve
+contenere `:`. Con la versione corrente (22.11.0) pesa 133319292 byte
 (291 MB estratto, 1347 file); prima di includere le librerie pesava 83006042 byte.
 
 Il sorgente viene scaricato e verificato con SHA-256 dentro il container e non viene copiato

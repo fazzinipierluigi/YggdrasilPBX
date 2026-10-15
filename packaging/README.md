@@ -128,7 +128,9 @@ parametro va passato. In ogni caso: scaricare lo script, leggerlo, poi eseguirlo
 l'abbia visto, anche se il download si interrompe a metà.
 
 L'URI di MongoDB è obbligatorio e si passa con la variabile d'ambiente `MONGODB_URI`, che non
-compare in `ps`. Da una shell di root:
+compare in `ps`. Da una shell di root (`read -rs` legge l'URI senza mostrarlo; provato con
+bash e con la `sh` di BusyBox). Se la password contiene caratteri speciali, l'URI si
+costruisce senza stamparlo come in `docs/mongodb.md`, "Passarlo a `install.sh`":
 
 ```bash
 read -rs MONGODB_URI
@@ -206,7 +208,7 @@ File e directory creati:
 | `/etc/systemd/system/yggdrasil.service` (solo systemd) | root:root | 0644 |
 | `/etc/init.d/yggdrasil` (solo OpenRC) | root:root | 0755 |
 | `/etc/yggdrasil/yggdrasil-openrc-launcher.sh` (solo OpenRC) | root:root | 0755 |
-| `/var/log/yggdrasil/openrc.out.log`, `openrc.err.log` (solo OpenRC, creati da `supervise-daemon` all'avvio come utente `yggdrasil`) | yggdrasil | 0600 |
+| `/var/log/yggdrasil/openrc.out.log`, `openrc.err.log` (solo OpenRC, creati da `supervise-daemon` all'avvio come utente `yggdrasil`) | yggdrasil:yggdrasil | modo non verificato dal test |
 
 Regola dei proprietari: tutto ciò che sta sotto `/var/lib/yggdrasil` è dell'utente di
 servizio, che lo può scrivere. È una decisione dell'utente (2026-10-05) per il self-update di
@@ -928,6 +930,10 @@ averlo portato a `develop` (passo 5).
    ```bash
    base64 -w0 /percorso/sicuro/release-signing.priv
    ```
+
+   Il comando stampa la chiave privata (codificata) sul terminale, perché va incollata nel
+   secret: eseguirlo sulla macchina fidata, in un terminale senza registrazione, e pulire poi
+   la cronologia dello scorrimento.
 
    Configurare l'environment con revisori obbligatori e con una regola di deployment limitata
    ai tag, in Settings, Environments, `release`, "Deployment branches and tags" (una regola

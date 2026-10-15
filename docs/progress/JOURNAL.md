@@ -1663,7 +1663,7 @@ dell'environment, l'autenticità di `install.sh`, il divieto di rieseguire una r
 pubblicata e l'ordine di creazione dell'environment. Verifica: `actionlint` senza
 segnalazioni; nessuna esecuzione su GitHub. Merge in `develop` NON eseguito.
 
-## 2026-10-06 — Packaging, pezzo 4: installazione portabile
+## 2026-10-15 — Packaging, pezzo 4: installazione portabile (iniziato il 2026-10-06)
 
 Spec `docs/superpowers/specs/2026-10-06-portable-install-design.md` (approvata dall'utente il
 2026-10-06), piano `docs/superpowers/plans/2026-10-06-portable-install.md`, branch
@@ -1731,7 +1731,7 @@ tarball di `yggdrasil` 9804569 byte, di Asterisk 133319292 byte (1347 file); smo
 Asterisk verde su cinque sistemi con 359 moduli identici.
 
 Non provato: SELinux (Fedora, AlmaLinux); macchine vere invece di container; OpenRC fuori da
-Alpine e senza cgroup v2 (solo a mano); allocatore di musl sotto carico; TLS di Asterisk
+Alpine (mai provato); OpenRC senza cgroup v2 (solo lo stop, a mano); allocatore di musl sotto carico; TLS di Asterisk
 senza CA esplicita fuori dai cinque sistemi dello smoke; FIPS; CET; MongoDB con TLS, replica
 set, Atlas, versioni diverse da 8.3.11 e 5.0.6; workflow mai eseguiti su GitHub (quattordici
 job di `install-test` compresi); aggiornamento da un'installazione del pezzo 3. Minori di

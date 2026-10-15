@@ -82,8 +82,11 @@ di controllo `yggdrasil_control` più un database `tenant_SLUG` per ogni tenant 
 `docs/progress/DECISIONS.md`), e i database dei tenant sono creati a runtime, quando si crea
 un tenant. Un ruolo limitato a database elencati in anticipo non basterebbe.
 
-Conseguenza: l'utente `yggdrasil` legge e scrive OGNI database dell'istanza (tranne quelli di
-sistema, come `admin`, `local` e `config`). Per questo l'istanza (o il replica set) va dedicata
+Conseguenza: l'utente `yggdrasil` legge e scrive OGNI database dell'istanza. Secondo la
+pagina dei ruoli predefiniti (letta il 2026-10-15), `readWriteAnyDatabase` "provides the same
+privileges as `readWrite` on all databases except `local` and `config`", più
+`listDatabases`; `readWrite` esclude le collezioni di sistema. Quindi anche il database
+`admin` è compreso, salvo le sue collezioni `system.*` (utenti e ruoli). Per questo l'istanza (o il replica set) va dedicata
 a Yggdrasil: dati di altre applicazioni sulla stessa istanza sarebbero leggibili e
 modificabili dal servizio, e da chiunque ne ottenga le credenziali.
 
@@ -102,18 +105,11 @@ mongodb://yggdrasil:PASSWORD@db.esempio.org:27017/?authSource=admin
 - Il nome dei database non va indicato: `yggdrasil` usa sempre `yggdrasil_control` e
   `tenant_SLUG`.
 - Caratteri speciali in utente e password (`@ : / ? # [ ] %` e simili, spazio compreso) vanno
-  scritti con il percent-encoding. Per esempio `p@ss:w/rd` diventa `p%40ss%3Aw%2Frd`. Un modo,
-  che legge la password dallo standard input invece che dalla riga di comando:
-
-  ```bash
-  read -rs PASSWORD_MONGODB
-  printf '%s' "$PASSWORD_MONGODB" | python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read(), safe=""))'
-  ```
-
-  Sulla password di prova `p@ss:abc/w?rd#%&=+$! xyz~._-` questo comando dà lo stesso risultato
-  della funzione `percent_encode` del test di installazione (confronto eseguito il
-  2026-10-15). Il test usa una password con `@ : / ? # % & = + $ !` e lo spazio, e il
-  servizio si collega con quell'URI su tutti i sistemi della matrice.
+  scritti con il percent-encoding. Per esempio `p@ss:w/rd` diventa `p%40ss%3Aw%2Frd`. Il
+  modo consigliato è in "Passarlo a `install.sh`", sotto: costruisce l'URI direttamente in una
+  variabile, senza stamparlo e senza mettere la password negli argomenti di un comando. Il
+  test usa una password con `@ : / ? # % & = + $ !` e lo spazio, e il servizio si collega con
+  quell'URI su tutti i sistemi della matrice.
 
 Riferimento della forma e delle opzioni:
 https://www.mongodb.com/docs/manual/reference/connection-string/ e
@@ -123,18 +119,30 @@ https://www.mongodb.com/docs/manual/reference/connection-string-options/
 
 L'URI si passa con la variabile d'ambiente `MONGODB_URI`: un argomento come `--mongodb-uri`
 è visibile in `ps` a ogni utente della macchina, l'ambiente di un processo no (lo leggono solo
-root e lo stesso utente). Da una shell di root, senza scrivere l'URI nella cronologia:
+root e lo stesso utente). Da una shell di root, con la password chiesta senza eco (`read -rs`),
+codificata e inserita nell'URI senza mai stamparla né metterla in un argomento:
 
 ```bash
-read -rs MONGODB_URI
+read -rs PASSWORD_MONGODB
+MONGODB_URI="mongodb://yggdrasil:$(printf '%s' "$PASSWORD_MONGODB" | python3 -I -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.quote(sys.stdin.read(), safe=""))')@db.esempio.org:27017/?authSource=admin"
+unset PASSWORD_MONGODB
 export MONGODB_URI
 ./install.sh
 unset MONGODB_URI
 ```
 
-(Con lo script del repository vanno aggiunti gli altri parametri, vedi `packaging/README.md`.)
-Il test di installazione passa l'URI così, dall'ambiente; la lettura con `read -rs` non fa
-parte del test. Se ci sono sia la variabile sia `--mongodb-uri` vince l'argomento; un valore
+Utente, indirizzo e opzioni dell'URI vanno adattati. La password passa a `python3` dallo
+standard input (`printf` è un comando interno della shell, quindi non compare in `ps`), e
+l'URI resta solo nella variabile. Serve `python3` sulla macchina dove si esegue il comando;
+in alternativa si scrive a mano la password codificata. Se la password non ha caratteri
+speciali basta `read -rs MONGODB_URI` con l'URI intero. Con lo script del repository vanno
+aggiunti gli altri parametri (vedi `packaging/README.md`).
+
+Provato il 2026-10-15, non dal test di installazione: con una password di prova
+(`p@ss:abc/w?rd#%&=+$! xyz~._-`) l'URI costruito così è identico a quello che produce la
+funzione `percent_encode` del test; `read -rs` funziona sia con bash sia con la `sh` di
+BusyBox (Alpine 3.22): su un terminale l'input non viene mostrato, senza `-s` sì. Il test di
+installazione passa l'URI a `install.sh` dall'ambiente, come qui. Se ci sono sia la variabile sia `--mongodb-uri` vince l'argomento; un valore
 vuoto è rifiutato (uscita 2), come un URI con caratteri di controllo.
 
 ### Dove finisce
@@ -144,8 +152,10 @@ come riga `MONGODB_URI="…"`, con `\` e `"` preceduti da `\`. `$` e `%` restano
 Systemd lo passa al servizio con `EnvironmentFile=`; su OpenRC lo legge lo script
 `/etc/init.d/yggdrasil` (come testo, senza eseguirlo) e lo passa con l'ambiente di
 `supervise-daemon`. L'URI non compare nei log di `install.sh` né, con la password, negli
-argomenti dei processi (verificato dal test su ogni sistema). Nel log del servizio un errore
-di connessione riporta l'URI senza credenziali.
+argomenti dei processi (verificato dal test su ogni sistema). `yggdrasil` scrive l'URI nel
+proprio log solo se non riesce nemmeno a interpretarlo (URI malformato, oppure un record
+`mongodb+srv` non risolto), e allora senza credenziali (`redact_mongo_uri`,
+`crates/yggdrasil-server/src/main.rs`).
 
 `install.sh` non modifica un `yggdrasil.env` esistente: rieseguito con un URI diverso, non lo
 applica e lo dice con un avviso.
@@ -213,8 +223,13 @@ Nessuna delle due forme è stata provata.
 ## Se MongoDB non è raggiungibile
 
 `install.sh` non contatta MongoDB: un URI sbagliato si vede al primo avvio del servizio.
-`yggdrasil` aspetta MongoDB per circa 30 s, poi esce con codice 1 e l'errore (con l'URI senza
-credenziali) in `/var/log/yggdrasil/yggdrasil.log`. systemd lo riavvia dopo 2 s, all'infinito
+La connessione del driver è pigra: la prima operazione vera (la verifica dello stato di
+bootstrap della piattaforma) aspetta MongoDB per circa 30 s, poi `yggdrasil` esce con codice 1
+e scrive in `/var/log/yggdrasil/yggdrasil.log` `errore nella verifica dello stato di bootstrap
+della piattaforma: …` con il messaggio del driver, senza l'URI. Così si presentano sia un
+MongoDB irraggiungibile sia credenziali sbagliate. Solo un URI che il driver non riesce a
+interpretare dà subito `errore di connessione MongoDB (URI senza credenziali): …`
+(`crates/yggdrasil-server/src/main.rs`, `crates/yggdrasil-db/src/context.rs`). systemd lo riavvia dopo 2 s, all'infinito
 (il ciclo di circa 32 s non fa scattare il limite di avvii); su OpenRC `supervise-daemon` fa
 lo stesso (`respawn_delay=2`, `respawn_max=0`). Il servizio torna sano da solo quando MongoDB
 diventa raggiungibile. Provato a mano con systemd su Debian 12 (pezzo 2 del packaging); su
