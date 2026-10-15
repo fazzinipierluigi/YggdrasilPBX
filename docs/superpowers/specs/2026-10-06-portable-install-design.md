@@ -276,6 +276,12 @@ Dai report dei sei task e dalle decisioni prese durante le review (2026-10-06 �
   moduli; non per i file di dati della configurazione gconv e della localizzazione, che restano
   letti dal sistema (limite dichiarato).
 - Tarball: 133319292 byte (prima 83006042), 1347 file.
+- Licenze: la componente B chiedeva che le librerie incluse portassero le proprie licenze. Il
+  tarball contiene solo `LIBRARIES.txt` (file, pacchetto Debian d'origine e versione: 93
+  pacchetti distinti), non i testi delle licenze né indicazioni sui sorgenti corrispondenti.
+  Gli obblighi di ridistribuzione restano da valutare: è una decisione dell'utente, da
+  prendere prima del primo tag (punto della checklist "Primo rilascio" in
+  `packaging/README.md`).
 
 **D — `install.sh`**
 - OpenRC: il `command` del servizio è un lanciatore (`yggdrasil-openrc-launcher.sh`, quinto
@@ -285,8 +291,11 @@ Dai report dei sei task e dalle decisioni prese durante le review (2026-10-06 �
   `supervise-daemon` lo ha); `respawn_max=0` e `retry="TERM/30/KILL/5"`, allineati alla unit;
   `stop_post` termina ciò che resta del servizio (gruppo di processi, cgroup).
 - `yggdrasil.env` su OpenRC: letto come testo, nomi ammessi solo in maiuscolo; rifiutati
-  `PATH`, `IFS`, `ENV`, `HOME`, `LC_ALL`, `LD_*`, `RC_*`, `SSD_*`. `LC_ALL` è rifiutato perché
-  lo script la imposta a `C` durante la lettura e un valore scritto nel file andrebbe perso.
+  `PATH`, `IFS`, `ENV`, `HOME`, `LC_ALL`, `LD_*`, `RC_*`, `SSD_*` e (fix-wave finale) le
+  variabili della glibc `GLIBC_TUNABLES`, `GCONV_PATH`, `LOCPATH`, `MALLOC_*`, `NLSPATH`,
+  `HOSTALIASES`, `RES_OPTIONS`, che lo script esporterebbe anche ai processi di root avviati da
+  `openrc-run`. `LC_ALL` è rifiutato perché lo script la imposta a `C` durante la lettura e un
+  valore scritto nel file andrebbe perso.
 - `runuser` richiesto ovunque (su Alpine è un pacchetto a parte); `setsid` deve accettare `-w`
   (prova funzionale); `delgroup` richiesto con BusyBox; un gruppo `yggdrasil` senza utente è un
   errore dichiarato.
@@ -313,7 +322,8 @@ Dai report dei sei task e dalle decisioni prese durante le review (2026-10-06 �
   riusare l'immagine fra le modalità; `YGGDRASIL_ARTIFACTS_DIR` per provare i file di una
   release.
 - Esito: 28 esecuzioni su 28 verdi (350/359 verifiche sui sistemi systemd, 340/349 su OpenRC,
-  351/360 su Arch). Nessun sistema escluso.
+  351/360 su Arch). Nessun sistema escluso. Dopo la fix-wave finale riprovati solo debian-12,
+  fedora-44, alpine-3.22 e arch (355/364, 355/364, 356/365, 359/368), tutti verdi.
 
 **F — workflow**
 - Sei job: il test di installazione esce da `build` e diventa `install-test` (un job per

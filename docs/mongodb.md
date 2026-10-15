@@ -44,6 +44,12 @@ versione scelta.
 | Test di installazione (`packaging/install-test.sh`), su tutti i quattordici sistemi della matrice, 28 esecuzioni | MongoDB **8.3.11** (immagine `mongo:8`, `mongo@sha256:d731d77bfd7afd66bd487bdf627b5bf7ce4c3602ec461d635977021db529ebbc`) | riga `MongoDB pronto (db version v8.3.11)` di ogni log della matrice (`mongod --version` nel container); digest da `docker image inspect mongo:8 --format '{{index .RepoDigests 0}}'` |
 | Suite di test del progetto (`cargo test --workspace`) | MongoDB **5.0.6** | `const TAG: &str = "5.0.6";` in `testcontainers-modules` 0.15.0 (`src/mongo/mod.rs`; versione da `Cargo.lock`) |
 
+La 8.3.11 è la versione della matrice eseguita in locale il 2026-10-15. Nel workflow di
+release le immagini dei sistemi (`packaging/test/systems.txt`) e `mongo:8`
+(`packaging/install-test.sh`) sono indicate per tag mobile, non per digest: un job può
+trovare un MongoDB 8 diverso dalla 8.3.11. Il log di ogni job stampa la versione usata, nella
+riga `MongoDB pronto (db version v…)`.
+
 Driver usato da `yggdrasil`: crate `mongodb` 3.9.1 (`Cargo.lock`), con le funzioni di
 default (TLS con rustls, risoluzione DNS per `mongodb+srv`).
 
@@ -119,30 +125,45 @@ https://www.mongodb.com/docs/manual/reference/connection-string-options/
 
 L'URI si passa con la variabile d'ambiente `MONGODB_URI`: un argomento come `--mongodb-uri`
 è visibile in `ps` a ogni utente della macchina, l'ambiente di un processo no (lo leggono solo
-root e lo stesso utente). Da una shell di root, con la password chiesta senza eco (`read -rs`),
+root e lo stesso utente). Da una shell di root, con la password chiesta senza eco (`IFS= read -rs`),
 codificata e inserita nell'URI senza mai stamparla né metterla in un argomento:
 
 ```bash
-read -rs PASSWORD_MONGODB
-MONGODB_URI="mongodb://yggdrasil:$(printf '%s' "$PASSWORD_MONGODB" | python3 -I -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.quote(sys.stdin.read(), safe=""))')@db.esempio.org:27017/?authSource=admin"
-unset PASSWORD_MONGODB
-export MONGODB_URI
-./install.sh
+unset MONGODB_URI
+IFS= read -rs PASSWORD_MONGODB
+if ! command -v python3 > /dev/null 2>&1; then
+    echo "python3 non trovato: URI non costruito" >&2
+elif PASSWORD_CODIFICATA=$(printf '%s' "$PASSWORD_MONGODB" | python3 -I -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.quote(sys.stdin.read(), safe=""))') &&
+    [ -n "$PASSWORD_CODIFICATA" ]; then
+    MONGODB_URI="mongodb://yggdrasil:$PASSWORD_CODIFICATA@db.esempio.org:27017/?authSource=admin"
+    export MONGODB_URI
+else
+    echo "password vuota o codifica non riuscita: URI non costruito" >&2
+fi
+unset PASSWORD_MONGODB PASSWORD_CODIFICATA
+if [ -n "${MONGODB_URI:-}" ]; then ./install.sh; fi
 unset MONGODB_URI
 ```
 
-Utente, indirizzo e opzioni dell'URI vanno adattati. La password passa a `python3` dallo
-standard input (`printf` è un comando interno della shell, quindi non compare in `ps`), e
-l'URI resta solo nella variabile. Serve `python3` sulla macchina dove si esegue il comando;
-in alternativa si scrive a mano la password codificata. Se la password non ha caratteri
-speciali basta `read -rs MONGODB_URI` con l'URI intero. Con lo script del repository vanno
-aggiunti gli altri parametri (vedi `packaging/README.md`).
+Utente, indirizzo e opzioni dell'URI vanno adattati. `IFS=` conserva gli spazi iniziali e
+finali della password (senza, `read` li toglie), `-r` le barre rovesciate. La password passa
+a `python3` dallo standard input (`printf` è un comando interno della shell, quindi non
+compare in `ps`), e l'URI resta solo nella variabile. Se `python3` manca, se la codifica non
+riesce o se la password è vuota, l'URI non viene costruito, `install.sh` non parte e un
+messaggio lo dice, senza mostrare la password; in quel caso si scrive a mano la password
+codificata. Se la password non ha caratteri speciali basta `IFS= read -rs MONGODB_URI` con
+l'URI intero. Con lo script del repository vanno aggiunti gli altri parametri (vedi
+`packaging/README.md`).
 
-Provato il 2026-10-15, non dal test di installazione: con una password di prova
-(`p@ss:abc/w?rd#%&=+$! xyz~._-`) l'URI costruito così è identico a quello che produce la
-funzione `percent_encode` del test; `read -rs` funziona sia con bash sia con la `sh` di
-BusyBox (Alpine 3.22): su un terminale l'input non viene mostrato, senza `-s` sì. Il test di
-installazione passa l'URI a `install.sh` dall'ambiente, come qui. Se ci sono sia la variabile sia `--mongodb-uri` vince l'argomento; un valore
+Provato il 2026-10-15, non dal test di installazione, eseguendo il blocco qui sopra così com'è
+con bash (AlmaLinux 9) e con la `sh` di BusyBox (Alpine 3.22): con una password di prova
+(`p@ss:abc/w?rd#%&=+$! xyz~._-`, anche con uno spazio iniziale e uno finale) l'URI è identico
+a quello che produce la funzione `percent_encode` del test, e senza `IFS=` no (gli spazi
+vanno persi); con password vuota, senza `python3` o con un `python3` che fallisce
+`install.sh` non parte, il messaggio compare e né la password né la sua forma codificata
+vengono stampate; dopo il blocco nessuna delle tre variabili resta impostata. `read -rs`
+funziona con entrambe le shell: su un terminale l'input non viene mostrato, senza `-s` sì. Il
+test di installazione passa l'URI a `install.sh` dall'ambiente, come qui. Se ci sono sia la variabile sia `--mongodb-uri` vince l'argomento; un valore
 vuoto è rifiutato (uscita 2), come un URI con caratteri di controllo.
 
 ### Dove finisce
@@ -175,8 +196,9 @@ applica e lo dice con un avviso.
 Su OpenRC il file è letto dallo script di init, che accetta solo la forma scritta da
 `install.sh`: una variabile per riga, `NOME="valore"` (oppure `NOME=valore` senza
 virgolette, preso alla lettera), righe vuote e righe che iniziano con `#`. Nomi ammessi:
-maiuscole, cifre e `_`, non una cifra all'inizio; `PATH`, `IFS`, `ENV`, `HOME`, `LC_ALL` e i
-nomi che iniziano con `LD_`, `RC_` o `SSD_` sono rifiutati. Una riga non valida impedisce
+maiuscole, cifre e `_`, non una cifra all'inizio; `PATH`, `IFS`, `ENV`, `HOME`, `LC_ALL`,
+`GLIBC_TUNABLES`, `GCONV_PATH`, `LOCPATH`, `NLSPATH`, `HOSTALIASES`, `RES_OPTIONS` e i nomi
+che iniziano con `LD_`, `RC_`, `SSD_` o `MALLOC_` sono rifiutati. Una riga non valida impedisce
 l'avvio, con un messaggio che non stampa il valore. Altre forme che `EnvironmentFile=` di
 systemd accetta (virgolette semplici, righe continuate con `\`, commenti in fondo alla riga,
 spazi attorno a `=`) possono essere lette in modo diverso su OpenRC: non usarle.

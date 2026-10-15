@@ -128,12 +128,13 @@ parametro va passato. In ogni caso: scaricare lo script, leggerlo, poi eseguirlo
 l'abbia visto, anche se il download si interrompe a metà.
 
 L'URI di MongoDB è obbligatorio e si passa con la variabile d'ambiente `MONGODB_URI`, che non
-compare in `ps`. Da una shell di root (`read -rs` legge l'URI senza mostrarlo; provato con
-bash e con la `sh` di BusyBox). Se la password contiene caratteri speciali, l'URI si
-costruisce senza stamparlo come in `docs/mongodb.md`, "Passarlo a `install.sh`":
+compare in `ps`. Da una shell di root (`IFS= read -rs` legge l'URI senza mostrarlo e senza
+togliere spazi iniziali e finali; provato con bash e con la `sh` di BusyBox). Se la password
+contiene caratteri speciali, l'URI si costruisce senza stamparlo come in `docs/mongodb.md`,
+"Passarlo a `install.sh`":
 
 ```bash
-read -rs MONGODB_URI
+IFS= read -rs MONGODB_URI
 export MONGODB_URI
 ./install.sh \
     --tarball https://esempio.org/release/yggdrasil-0.1.0-linux-x86_64.tar.gz \
@@ -296,6 +297,19 @@ Nuova release di Asterisk dopo il setup: oggi si ottiene solo modificando a mano
 `platform_config` (database `yggdrasil_control`) e riavviando il servizio. Non c'è un comando
 dedicato: è a backlog.
 
+Installazioni fatte con lo script del pezzo 3: il tarball di Asterisk autonomo di questo pezzo
+(con le librerie incluse) ha la stessa versione, `22.11.0`, di quello del pezzo 3, che usava
+le librerie del sistema. Il supervisor non riscarica Asterisk se la directory della versione
+esiste già: `ensure_installed` (`crates/yggdrasil-asterisk-supervisor/src/install.rs`) e
+`install_from_url` (`crates/yggdrasil-updater/src/install.rs`) controllano solo che
+`<data_dir>/versions/asterisk/22.11.0` sia una directory, non che cosa contiene. Con il
+`data_dir` predefinito è `/var/lib/yggdrasil/asterisk/versions/asterisk/22.11.0`: se c'è, dopo
+l'aggiornamento gira ancora l'Asterisk del pezzo 3, con le dipendenze del sistema. Rimedio a
+mano: fermare il servizio, spostare quella directory fuori da `versions/asterisk` (o
+rimuoverla) e riavviare il servizio; al primo avvio il supervisor scarica da `download_url`
+il tarball nuovo, ne verifica la firma e ripunta `current`. Letto nel codice, non provato. A
+backlog: un suffisso di revisione nella versione del tarball quando il contenuto cambia.
+
 ## Primo avvio
 
 Con systemd:
@@ -430,7 +444,9 @@ Su OpenRC (provato su Alpine) `install.sh` installa `/etc/init.d/yggdrasil` (sor
   continuerebbe a servire chiamate con una configurazione che nessuno aggiorna. Il `command`
   del servizio è quindi il lanciatore, che gira già come utente `yggdrasil`: termina gli
   Asterisk rimasti (processi dell'utente il cui eseguibile sta sotto
-  `/var/lib/yggdrasil/asterisk/`), TERM, fino a 5 s, KILL, fino a 5 s, e poi fa `exec` di
+  `/var/lib/yggdrasil/asterisk/`, con i symlink del percorso risolti come in
+  `/proc/PID/exe`: vale anche se `/var` o `/var/lib` sono un symlink, provato a mano su
+  Alpine), TERM, fino a 5 s, KILL, fino a 5 s, e poi fa `exec` di
   `yggdrasil` (stesso PID, quello sorvegliato). Se dopo il KILL ne resta uno esce con 1, e
   `supervise-daemon` riprova. Se nel `PATH` del servizio mancano `id`, `readlink` o `sleep`
   esce con 1 e lo dice, invece di avviare `yggdrasil` accanto a un orfano. Il percorso
@@ -448,7 +464,11 @@ Su OpenRC (provato su Alpine) `install.sh` installa `/etc/init.d/yggdrasil` (sor
   diverso: un file modificato a mano va tenuto in quella forma. Nomi ammessi: maiuscole,
   cifre e `_`, non una cifra all'inizio. Rifiutati, con l'avvio bloccato e un messaggio che
   non stampa il valore: `PATH`, `IFS`, `ENV`, `HOME`, `LC_ALL` e i nomi che iniziano con
-  `LD_`, `RC_`, `SSD_`. `LC_ALL` è rifiutato perché lo script la imposta a `C` mentre legge il
+  `LD_`, `RC_`, `SSD_`; inoltre le variabili della glibc `GLIBC_TUNABLES`, `GCONV_PATH`,
+  `LOCPATH`, `NLSPATH`, `HOSTALIASES`, `RES_OPTIONS` e i nomi che iniziano con `MALLOC_`,
+  perché lo script gira da root dentro `openrc-run` e le esporterebbe anche ai processi di root
+  che avvia da lì (provato nel test con `GLIBC_TUNABLES` e `MALLOC_ARENA_MAX` su Alpine).
+  `LC_ALL` è rifiutato perché lo script la imposta a `C` mentre legge il
   file (i filtri sui nomi usano intervalli come `[A-Z]`, che valgono come in ASCII solo nel
   locale C): un `LC_ALL` scritto nel file andrebbe perso in silenzio, e un errore dichiarato è
   preferibile.
@@ -505,13 +525,21 @@ Alpine; su AlmaLinux 8 `python3.11` con il nome `python3`, perché Python 3.6 no
 il server degli artefatti usa). Sulla famiglia Debian c'è anche `libnss-systemd`, come in
 un'installazione reale.
 
-MongoDB: un container separato (`mongo:8`; nella matrice finale `db version v8.3.11`), con
+MongoDB: un container separato (`mongo:8`; nella matrice eseguita in locale il 2026-10-15
+`db version v8.3.11`), con
 autenticazione, sulla stessa rete Docker, raggiunto con il nome `mongodb`. Un utente
 applicativo con `readWriteAnyDatabase` e una password con `@ : / ? # % & = + $ !` e spazio,
 percent-encoded nell'URI, che `install.sh` riceve dall'ambiente: prova il caso "MongoDB su
 un'altra macchina" e l'autenticazione (`docs/mongodb.md`). Il container del sistema non ha un
 client MongoDB: le letture di `platform_config` che il test fa le esegue `mongosh` nel
 container di MongoDB, con lo stesso URI, su richiesta del test.
+
+Immagini per tag mobile: le immagini dei sistemi (`test/systems.txt`, per esempio `debian:12`
+o `archlinux:latest`) e `mongo:8` sono indicate per tag, non per digest, in locale come nel
+job `install-test` del workflow di release. In CI un job può quindi provare un'immagine più
+recente di quella provata qui, e un MongoDB 8 diverso dalla 8.3.11. Il log di ogni esecuzione
+stampa la versione di `mongod` (riga `MongoDB pronto (db version v…)`), oltre alle
+informazioni sul sistema.
 
 Modalità, scelta con `YGGDRASIL_INSTALL_TEST_MODE`:
 
@@ -560,6 +588,13 @@ comprende la costruzione dell'immagine:
 
 Versioni dalla riga `versione dell'init` di ogni log (`systemctl --version`, `openrc
 --version`). Sistemi: AlmaLinux 10.2, 9.8, 8.10; Ubuntu 26.04.1, 24.04.5, 22.04.5.
+
+Riprova dopo la fix-wave finale (2026-10-15, commit `0aaac5e`), solo su quattro sistemi in
+entrambe le modalità, tutte verdi: debian-12 355 / 364 (87 / 60 s), fedora-44 355 / 364
+(82 / 60 s), alpine-3.22 356 / 365 (72 / 65 s), arch 359 / 368 (201 / 181 s). Le verifiche
+in più sono i valori di `HOME`, `USER` e `LOGNAME` (e di `XDG_SESSION_ID` dove c'è, cioè su
+Arch) nella sezione 20 e, su OpenRC, i nomi della glibc rifiutati in `yggdrasil.env`. Gli
+altri dieci sistemi non sono stati riprovati dopo la fix-wave: hanno i numeri della tabella.
 
 Perché i numeri differiscono: su OpenRC le verifiche dell'hardening di systemd non girano, al
 loro posto quelle di ciò che OpenRC garantisce; alcune verifiche esistono solo su un init
@@ -866,7 +901,7 @@ di root senza parametri (i sette default sono compilati nello script), con il so
 MongoDB nell'ambiente (`docs/mongodb.md`):
 
 ```bash
-read -rs MONGODB_URI
+IFS= read -rs MONGODB_URI
 export MONGODB_URI
 ./install.sh
 unset MONGODB_URI
@@ -947,7 +982,11 @@ averlo portato a `develop` (passo 5).
    workflow e il file della chiave pubblica. Poi aggiungere il remote al repository locale e
    fare il push di `master` e di `develop`. Entrambi i rami devono esistere sul remote prima
    di un tag: il controllo del tag li legge.
-6. Creare il tag e farne il push: `0.1.0` dal commit di `master` che contiene tutto, oppure
+6. Decisione sulle licenze delle librerie incluse presa prima del primo tag. Il tarball di
+   Asterisk contiene solo `LIBRARIES.txt` (file, pacchetto Debian d'origine e versione), non i
+   testi delle licenze né indicazioni sui sorgenti: se e come includerli, per i pacchetti
+   elencati, lo decide chi gestisce il progetto, prima di pubblicare.
+7. Creare il tag e farne il push: `0.1.0` dal commit di `master` che contiene tutto, oppure
    `0.1.0-canary.1` da `develop`. Il workflow parte dal push del tag.
 
 Al primo rilascio vanno controllati i punti elencati in "Cosa non è stato provato", qui sotto.

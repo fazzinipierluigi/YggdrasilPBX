@@ -511,11 +511,19 @@ CI scaffold, git con branch master/develop).
 ## PROSSIMA AZIONE CONCRETA
 Pezzo 4 (installazione portabile) completato sul branch `feat/portable-install`
 (worktree `.claude/worktrees/portable-install`). Merge in `develop` NON eseguito: solo dopo
-conferma dell'utente, nessun push. Prima del merge è prevista la fix-wave finale dei minori di
-codice rinviati dalle review: task 4 e 5 (T4-M1, M2, M4, M5; T5-M1..M4) e task 1 e 2
-(`head` sotto `pipefail` in `asterisk-build/container-smoke.sh:538` e
-`asterisk-build/smoke-test.sh:187`; messaggio di build fuorviante se i plugin di NSS uscissero
-dal tarball; `yggdrasil-sign` copiato due volte in `packaging/container-build-release.sh`). Backlog chiuso dal pezzo 4: MongoDB locale senza
+conferma dell'utente, nessun push. Fix-wave finale eseguita (2026-10-15): nota sul `PATH`,
+valori di `HOME`/`USER`/`LOGNAME` nella sezione 20 del test, commento della prova CA,
+`install-test` del workflow con `SHA256SUMS` e versione del tag, `head` sotto `pipefail` negli
+smoke di Asterisk, messaggio di build sui plugin di NSS, `IFS= read -rs` ed esempio dell'URI
+che non nasce con password vuota, lanciatore OpenRC con il prefisso di Asterisk risolto
+(`/var` o `/var/lib` come symlink), nomi della glibc (`GLIBC_TUNABLES`, `GCONV_PATH`,
+`LOCPATH`, `MALLOC_*`, `NLSPATH`, `HOSTALIASES`, `RES_OPTIONS`) rifiutati in `yggdrasil.env`
+su OpenRC, licenze e versione del tarball di Asterisk documentate. Riprovata su debian-12,
+fedora-44, alpine-3.22 e arch, entrambe le modalità. Restano a backlog: T4-M4 (`docker image
+rm` ignorato e nome d'immagine fisso in `install-test-matrix.sh`), T5-M2 (variabile impostata
+ma vuota in `install-test.sh`), T5-M4 (prova negativa senza il tarball di Asterisk),
+`yggdrasil-sign` copiato due volte in `packaging/container-build-release.sh`, minori dello
+smoke di Asterisk già documentati. Backlog chiuso dal pezzo 4: MongoDB locale senza
 autenticazione; `--locked` in `asterisk-build` (`build.sh` lo usa, `smoke-test.sh` non usa più
 `cargo`); supporto solo Debian 12; chiave del repository MongoDB non verificata; gruppo
 `yggdrasil` senza utente. Backlog nuovo: SELinux su Fedora e AlmaLinux (non provabile in
@@ -527,7 +535,10 @@ vere, OpenRC fuori da Alpine, senza cgroup v2); automatismo di aggiornamento del
 (oggi una riga di `systems.txt` a mano); controllo degli Asterisk orfani nel supervisor,
 indipendente dall'init; `patchelf` più recente (`PT_GNU_PROPERTY`, `.dynamic` fuori da
 RELRO); PAM di `runuser` su Arch (`setpriv` come alternativa); TLS di Asterisk senza CA
-esplicita sulla famiglia RHEL; tarball di 133 MB contro il timeout di 300 s dell'updater.
+esplicita sulla famiglia RHEL; tarball di 133 MB contro il timeout di 300 s dell'updater;
+suffisso di revisione nella versione del tarball di Asterisk quando il contenuto cambia (oggi
+il 22.11.0 autonomo ha la stessa versione di quello del pezzo 3, e l'updater non riscarica se
+la directory della versione esiste: rimedio a mano in `packaging/README.md`, "Aggiornamento").
 
 Packaging, pezzo 1 (build di Asterisk) e pezzo 2 (installazione e servizio systemd)
 completati e mergiati in `develop`. Merge di `feat/install-systemd` eseguito il 2026-10-05
