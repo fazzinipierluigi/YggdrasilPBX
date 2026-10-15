@@ -16,7 +16,8 @@
 # yggdrasil accanto a un orfano.
 #
 # Un "Asterisk rimasto" è un processo dell'utente corrente il cui eseguibile
-# (/proc/PID/exe) sta sotto la directory in cui yggdrasil installa Asterisk.
+# (/proc/PID/exe) sta sotto la directory in cui yggdrasil installa Asterisk
+# (con i symlink del percorso risolti, come in /proc/PID/exe).
 # Non "tutti i processi dell'utente": fra quelli può esserci lo script che un
 # install.sh in corso esegue come utente yggdrasil. L'ultima riga è un exec:
 # il PID resta quello che supervise-daemon sorveglia.
@@ -39,6 +40,15 @@ if [ -n "$missing" ]; then
 fi
 
 my_uid=$(id -u) || exit 1
+
+# /proc/PID/exe dà il percorso con i symlink risolti: se /var o /var/lib sono
+# un symlink (dati su un altro disco), il prefisso letterale non
+# corrisponderebbe mai e nessun Asterisk rimasto verrebbe riconosciuto. Il
+# prefisso si risolve allo stesso modo, con i builtin cd -P e pwd -P (nessun
+# comando esterno in più). Se la directory non esiste resta quello letterale.
+if resolved_root=$(cd -P -- "$asterisk_root" 2>/dev/null && pwd -P); then
+    asterisk_root=$resolved_root
+fi
 
 # is_residual <PID>: il processo è dell'utente corrente (UID reale, da
 # /proc/PID/status) e il suo eseguibile sta sotto $asterisk_root.

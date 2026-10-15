@@ -90,14 +90,20 @@ yggdrasil_load_env() {
         # In sh `export NOME=valore` assegna anche la variabile di shell di
         # questo script, che gira da root dentro openrc-run: passano solo
         # nomi in maiuscolo, e non quelli che cambierebbero il comportamento
-        # di openrc-run, di supervise-daemon o del loader. Il valore non viene
-        # mai stampato.
+        # di openrc-run, di supervise-daemon, del loader o della glibc dei
+        # processi che root avvia da qui (GLIBC_TUNABLES, GCONV_PATH,
+        # LOCPATH, MALLOC_*, NLSPATH, HOSTALIASES, RES_OPTIONS). Il valore
+        # non viene mai stampato.
         case "$key" in
         '' | [!A-Z_]* | *[!A-Z0-9_]*)
             eerror "$yggdrasil_env_file: nome di variabile non valido (ammessi A-Z, 0-9 e _, non una cifra all'inizio)"
             return 1
             ;;
         PATH | IFS | ENV | HOME | LC_ALL | LD_* | RC_* | SSD_*)
+            eerror "$yggdrasil_env_file: la variabile $key non è ammessa"
+            return 1
+            ;;
+        GLIBC_TUNABLES | GCONV_PATH | LOCPATH | MALLOC_* | NLSPATH | HOSTALIASES | RES_OPTIONS)
             eerror "$yggdrasil_env_file: la variabile $key non è ammessa"
             return 1
             ;;

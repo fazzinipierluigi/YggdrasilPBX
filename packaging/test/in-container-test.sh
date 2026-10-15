@@ -890,7 +890,7 @@ done
 echo "   comandi dell'init presenti in una directory sbin: ${misplaced_expected:-nessuno}"
 if [ -n "$misplaced_expected" ]; then
     check "init non riconosciuto: la nota dice che ${misplaced_expected% } (e solo quelli) esistono fuori dal PATH e di controllare il PATH di root" \
-        grep -qxF "Nota: ${misplaced_expected% } esistono in /usr/local/sbin, /usr/sbin o /sbin ma non nel PATH: controllare il PATH di root (succede con \`su\` senza \`-\`) e rieseguire lo script da una shell di login di root." \
+        grep -qxF "Nota: comandi presenti in /usr/local/sbin, /usr/sbin o /sbin ma non nel PATH: ${misplaced_expected% }. Controllare il PATH di root (succede con \`su\` senza \`-\`) e rieseguire lo script da una shell di login di root." \
         /root/install-senza-init.log
 else
     check "init non riconosciuto: nessuna nota sul PATH (nessun comando dell'init sta in una directory sbin)" \
@@ -973,11 +973,14 @@ system_untouched "setsid senza -w"
 
 # Archivio dei certificati CA assente: i percorsi che install.sh conosce
 # vengono spostati e rimessi a posto. Si sposta la voce così com'è, file o
-# symlink: su Fedora, AlmaLinux e Arch tutti quei percorsi sono symlink verso
-# un file che sta altrove (/etc/pki/ca-trust/extracted, /etc/ca-certificates/
-# extracted) e che non viene toccato. Dove due percorsi sono la stessa voce
-# (AlmaLinux: /etc/ssl/certs è un symlink a /etc/pki/tls/certs) il secondo,
-# dopo lo spostamento del primo, non esiste più e viene saltato.
+# symlink: su Fedora, AlmaLinux e Arch quelli presenti sono symlink verso un
+# file che sta altrove (/etc/pki/ca-trust/extracted, /etc/ca-certificates/
+# extracted) e che non viene toccato. Si spostano solo i percorsi che esistono:
+# su AlmaLinux 8, 9 e 10 /etc/ssl/certs/ca-certificates.crt manca fin
+# dall'inizio (/etc/ssl/certs è un symlink a /etc/pki/tls/certs, dove c'è solo
+# ca-bundle.crt) e viene saltato; su Fedora e Arch c'è, come symlink, e viene
+# spostato insieme agli altri (lo mostrano le righe "archivio CA:" stampate
+# più avanti nel log, dopo l'aggiunta della CA di prova).
 moved_bundles=()
 for bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem /etc/ssl/ca-bundle.pem; do
     if [ -e "$bundle" ] || [ -L "$bundle" ]; then
@@ -1218,6 +1221,34 @@ openrc)
         = "yggdrasil-openrc-launcher: comandi non trovati nel PATH del servizio: readlink: yggdrasil non viene avviato"
     check "lanciatore con un PATH senza readlink: nessun processo dell'utente yggdrasil avviato" no_service_user_process
     rm -r /opt/path-senza-readlink
+    # Nomi rifiutati in yggdrasil.env: lo script di init lo legge da root
+    # dentro openrc-run, e variabili della glibc come GLIBC_TUNABLES o
+    # MALLOC_* cambierebbero il comportamento dei processi di root avviati da
+    # lì. Una riga in più nel file: l'avvio è bloccato con il messaggio, il
+    # valore non viene stampato, nessun processo dell'utente yggdrasil parte.
+    # Il servizio non è ancora avviato; il file torna poi identico.
+    env_sum_before=$(sha256sum <"$env_file")
+    cp -p "$env_file" /root/yggdrasil.env.prima-dei-nomi
+    for rejected in GLIBC_TUNABLES=glibc.malloc.check=3 MALLOC_ARENA_MAX=valore-di-prova-2; do
+        rejected_name=${rejected%%=*}
+        rejected_value=${rejected#*=}
+        cp -p /root/yggdrasil.env.prima-dei-nomi "$env_file"
+        printf '%s="%s"\n' "$rejected_name" "$rejected_value" >>"$env_file"
+        rejected_status=0
+        rc-service yggdrasil start >"/root/avvio-$rejected_name.log" 2>&1 || rejected_status=$?
+        sed "s/^/   avvio con $rejected_name: /" "/root/avvio-$rejected_name.log"
+        check "$rejected_name in yggdrasil.env: l'avvio del servizio fallisce (codice $rejected_status)" \
+            test "$rejected_status" -ne 0
+        check "$rejected_name in yggdrasil.env: il messaggio dice che la variabile non è ammessa" \
+            grep -qF "$env_file: la variabile $rejected_name non è ammessa" "/root/avvio-$rejected_name.log"
+        check "$rejected_name in yggdrasil.env: il valore non compare nel messaggio" \
+            not grep -qF "$rejected_value" "/root/avvio-$rejected_name.log"
+        check "$rejected_name in yggdrasil.env: nessun processo dell'utente yggdrasil avviato" no_service_user_process
+        check "$rejected_name in yggdrasil.env: il servizio non è attivo" not svc_is_active
+    done
+    mv -f /root/yggdrasil.env.prima-dei-nomi "$env_file"
+    check "dopo le prove dei nomi rifiutati yggdrasil.env è identico a prima, root:yggdrasil 640" \
+        test "$(sha256sum <"$env_file") $(stat -c '%U:%G %a' "$env_file")" = "$env_sum_before root:yggdrasil 640"
     ;;
 systemd)
     check "con systemd il lanciatore di OpenRC e lo script di init non sono installati" \
@@ -1787,6 +1818,12 @@ fd_snapshot() {
                     case "$entry" in
                     XDG_RUNTIME_DIR=* | XDG_SESSION_CLASS=* | MAIL=*) echo "valore $entry" ;;
                     esac
+                    # Valori dell'identità dell'utente: verificati sotto,
+                    # con un prefisso proprio (le righe "valore" hanno già
+                    # la loro verifica a elenco chiuso).
+                    case "$entry" in
+                    HOME=* | USER=* | LOGNAME=* | XDG_SESSION_ID=*) echo "utente $entry" ;;
+                    esac
                 done <<<"$environ" | sort
                 case "$environ" in
                 *"$mongodb_uri"* | *"$mongo_password"* | *"$mongo_password_encoded"* | *"$root_marker_value"*)
@@ -1885,6 +1922,37 @@ if grep -q '^valore ' "$probe_env"; then
             *) echo "$line" ;;
             esac
         done | wc -l)" = "0"
+fi
+# HOME, USER e LOGNAME sono quelli dell'utente yggdrasil (runuser li imposta
+# sempre per l'utente di destinazione), non quelli di root. La home attesa è
+# quella del database degli utenti (getent), non un percorso scritto qui.
+service_home=$(getent passwd yggdrasil | cut -d: -f6)
+check "HOME del processo è la home dell'utente yggdrasil secondo getent (${service_home:-vuota})" \
+    test "$(grep '^utente HOME=' "$probe_env")" = "utente HOME=$service_home"
+check "controllo: la home di yggdrasil secondo getent non è vuota" test -n "$service_home"
+check "controllo: la home di yggdrasil secondo getent non è quella di root" \
+    test "$service_home" != "$(getent passwd root | cut -d: -f6)"
+check "USER del processo è yggdrasil" \
+    test "$(grep '^utente USER=' "$probe_env")" = "utente USER=yggdrasil"
+check "LOGNAME del processo è yggdrasil" \
+    test "$(grep '^utente LOGNAME=' "$probe_env")" = "utente LOGNAME=yggdrasil"
+# XDG_SESSION_ID, se c'è (pam_systemd, oggi solo su Arch), è la sessione
+# transitoria aperta da runuser per yggdrasil: non deve essere quella di root,
+# né come variabile dell'ambiente di root né come sessione di audit del
+# processo di root (/proc/self/sessionid; 4294967295 vuol dire "nessuna").
+root_session_env=${XDG_SESSION_ID:-}
+root_session_audit=$(cat /proc/self/sessionid 2>/dev/null || true)
+if [ "$root_session_audit" = "4294967295" ]; then
+    root_session_audit=""
+fi
+echo "   sessione di root: ambiente ${root_session_env:-nessuna}, audit ${root_session_audit:-nessuna}"
+if grep -q '^utente XDG_SESSION_ID=' "$probe_env"; then
+    service_session=$(sed -n 's/^utente XDG_SESSION_ID=//p' "$probe_env")
+    check "XDG_SESSION_ID del processo non è vuoto" test -n "$service_session"
+    check "XDG_SESSION_ID del processo ($service_session) non è la sessione di root dell'ambiente (${root_session_env:-nessuna})" \
+        test "$service_session" != "$root_session_env"
+    check "XDG_SESSION_ID del processo ($service_session) non è la sessione di audit di root (${root_session_audit:-nessuna})" \
+        test "$service_session" != "$root_session_audit"
 fi
 if [ "$init_system" = "systemd" ]; then
     check "nessun user manager di systemd avviato per l'utente yggdrasil (user@$(id -u yggdrasil).service non attivo)" \

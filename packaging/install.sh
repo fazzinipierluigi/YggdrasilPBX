@@ -336,7 +336,7 @@ check_requirements() {
             echo "errore: requisiti mancanti, nessuna modifica è stata fatta al sistema:"
             printf '  - %s\n' "${problems[@]}"
             if [ ${#misplaced[@]} -gt 0 ]; then
-                echo "Nota: ${misplaced[*]} esistono in /usr/local/sbin, /usr/sbin o /sbin ma non nel PATH: controllare il PATH di root (succede con \`su\` senza \`-\`) e rieseguire lo script da una shell di login di root."
+                echo "Nota: comandi presenti in /usr/local/sbin, /usr/sbin o /sbin ma non nel PATH: ${misplaced[*]}. Controllare il PATH di root (succede con \`su\` senza \`-\`) e rieseguire lo script da una shell di login di root."
             fi
         } >&2
         exit 1
