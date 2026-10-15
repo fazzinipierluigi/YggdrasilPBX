@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-16 (packaging, pezzo 4: installazione portabile, mergiato in `develop`)
+Aggiornato: 2026-10-16 (roadmap ricostruita; prossimo: UI di Fase 0)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -509,6 +509,11 @@ CI scaffold, git con branch master/develop).
   `packaging/README.md`, `asterisk-build/README.md`, `docs/mongodb.md`).
 
 ## PROSSIMA AZIONE CONCRETA
+Roadmap ricostruita dal kickoff (`docs/kickoff.md`, `docs/roadmap.md`, 2026-10-16). Decisione
+dell'utente: sviluppo spedito fase per fase fino alla Fase 11; tutto il backlog si chiude solo
+nella Fase 11, poi il primo rilascio. Prossimo pezzo: chiusura della Fase 0 con la UI
+(Leptos + rust-ui + `style/theme.css`, `yggdrasil-ui` oggi vuoto), poi Fase 1 (MVP telefonico).
+
 Pezzo 4 (installazione portabile) completato e mergiato in `develop` il 2026-10-16
 (fast-forward, HEAD `c9a41ec`; worktree e branch `feat/portable-install` rimossi; nessun
 push). Fix-wave finale eseguita (2026-10-15): nota sul `PATH`,
