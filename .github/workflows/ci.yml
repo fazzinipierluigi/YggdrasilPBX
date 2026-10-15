@@ -1,6 +1,8 @@
 name: ci
 
-# Controlli di qualità del workspace: formattazione, clippy, test.
+# Controlli di qualità del workspace: formattazione, clippy, test. Prima di
+# clippy e dei test costruisce il sito della UI web (packaging/ui/build-site.sh,
+# in container): il binario yggdrasil lo incorpora e senza non compila.
 # Parte su push e pull request verso develop e master; release.yml lo
 # richiama come primo job (gate) prima di costruire e firmare qualsiasi cosa.
 
@@ -24,7 +26,9 @@ concurrency:
 jobs:
   gate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Comprende la build dell'immagine degli strumenti della UI (cargo
+    # install di cargo-leptos, wasm-bindgen-cli, wasm-opt, ui-cli).
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,6 +42,8 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
       - name: Formattazione
         run: cargo fmt --all --check
+      - name: Sito della UI web
+        run: packaging/ui/build-site.sh
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test

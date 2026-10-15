@@ -78,6 +78,9 @@ wasm-bindgen = "=0.2.129"
 tw_merge = { version = "0.1.22", features = ["variant"] }
 icons = { version = "0.19.0", features = ["leptos"] }
 leptos_ui = "0.3.22"
+# Asset della UI incorporati nel binario: `cargo search rust-embed`,
+# `cargo info rust-embed@8.13.0`.
+rust-embed = "8.13.0"
 
 # Profilo del WASM della UI (lib-profile-release di cargo-leptos): dimensione
 # minima, il WASM è incluso nel binario.
@@ -100,7 +103,8 @@ site-root = "target/site"
 site-pkg-dir = "pkg"
 tailwind-input-file = "crates/yggdrasil-ui/style/main.css"
 assets-dir = "crates/yggdrasil-ui/assets"
-bin-features = ["ssr"]
+# Nessun `bin-features`: yggdrasil-server dipende sempre da yggdrasil-ui con
+# la feature `ssr` e non ha feature proprie per la UI.
 lib-features = ["hydrate"]
 lib-profile-release = "wasm-release"
 # Browser di riferimento per il CSS (lightningcss di cargo-leptos): quelli

@@ -55,11 +55,28 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
 
     // `/healthz` è montato alla radice, fuori dal layer `resolve_tenant`:
     // la liveness non deve dipendere da MongoDB né dal tenant di default.
+    // Così anche la UI web (asset e pagine renderizzate da Leptos).
     tenant_and_platform_routes
         .merge(yggdrasil_server::health_router())
         .merge(yggdrasil_server::extensions::router(state.clone()))
         .merge(yggdrasil_server::trunks::router(state.clone()))
-        .merge(yggdrasil_server::queues::router(state))
+        .merge(yggdrasil_server::queues::router(state.clone()))
+        .merge(yggdrasil_server::ui::router(state))
+}
+
+/// Router della modalità setup (piattaforma non ancora inizializzata): il
+/// wizard, `/healthz` e, della UI web, solo gli asset; ogni altro percorso
+/// rimanda a `/setup`.
+fn setup_app(
+    state: yggdrasil_server::AppState,
+    release: Option<yggdrasil_server::AsteriskRelease>,
+) -> Router {
+    yggdrasil_server::setup::wizard_router_with_release(state, release)
+        .merge(yggdrasil_server::health_router())
+        .merge(yggdrasil_server::ui::assets_router())
+        .layer(axum::middleware::from_fn(
+            yggdrasil_server::setup::setup_mode_redirect,
+        ))
 }
 
 /// Rimuove eventuali credenziali incorporate in una connection string Mongo
@@ -198,12 +215,7 @@ async fn main() {
             asterisk_config_dir: std::path::PathBuf::new(),
         };
 
-        let setup_router =
-            yggdrasil_server::setup::wizard_router_with_release(state.clone(), release.clone())
-                .merge(yggdrasil_server::health_router())
-                .layer(axum::middleware::from_fn(
-                    yggdrasil_server::setup::setup_mode_redirect,
-                ));
+        let setup_router = setup_app(state, release.clone());
 
         let signal_token = shutdown_token.clone();
         tokio::spawn(async move {
@@ -278,7 +290,58 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::redact_mongo_uri;
+    use super::{placeholder_app, redact_mongo_uri, setup_app};
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+
+    /// Stato senza MongoDB raggiungibile: il driver si collega solo alla
+    /// prima operazione, e le richieste di questi test non ne fanno.
+    async fn state_without_mongo() -> yggdrasil_server::AppState {
+        let mongo = yggdrasil_db::MongoContext::connect("mongodb://127.0.0.1:1/")
+            .await
+            .unwrap();
+        yggdrasil_server::AppState {
+            mongo: std::sync::Arc::new(mongo),
+            key: axum_extra::extract::cookie::Key::generate(),
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+            asterisk_config_dir: std::env::temp_dir(),
+        }
+    }
+
+    async fn get(router: axum::Router, uri: &str) -> axum::response::Response {
+        let request = axum::http::Request::builder()
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        router.oneshot(request).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn placeholder_app_serves_the_ui() {
+        let app = placeholder_app(state_without_mongo().await);
+
+        let home = get(app.clone(), "/").await;
+        assert_eq!(home.status(), StatusCode::OK);
+        let css = get(app.clone(), "/pkg/yggdrasil.css").await;
+        assert_eq!(css.status(), StatusCode::OK);
+        let font = get(app, "/fonts/InterVariable.woff2").await;
+        assert_eq!(font.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn setup_app_serves_ui_assets_but_not_ui_pages() {
+        let app = setup_app(state_without_mongo().await, None);
+
+        let css = get(app.clone(), "/pkg/yggdrasil.css").await;
+        assert_eq!(css.status(), StatusCode::OK);
+        let home = get(app, "/").await;
+        assert_eq!(home.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            home.headers().get(axum::http::header::LOCATION).unwrap(),
+            "/setup"
+        );
+    }
 
     #[test]
     fn redacts_credentials_from_a_mongo_uri() {

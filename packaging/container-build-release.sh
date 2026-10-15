@@ -19,6 +19,11 @@ fi
 rustup default "$RUST_TOOLCHAIN"
 rustup target add x86_64-unknown-linux-musl
 
+# yggdrasil incorpora il sito della UI web, /src/target/site, costruito da
+# build-release.sh (packaging/ui/build-site.sh) prima di avviare questo
+# container: senza, la compilazione si ferma (crates/yggdrasil-server/build.rs).
+# LEPTOS_OUTPUT_NAME arriva da /src/.cargo/config.toml.
+#
 # Binari statici (musl): non dipendono dalla libc del sistema che li esegue.
 # Oltre ai due della release, gli strumenti che gli script di asterisk-build/
 # eseguono (e che i test di installazione eseguiranno in container Alpine e

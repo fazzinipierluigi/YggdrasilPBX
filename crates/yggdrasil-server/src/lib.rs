@@ -48,6 +48,7 @@ mod shutdown;
 mod tenant;
 mod tls;
 pub mod trunks;
+pub mod ui;
 
 pub use config::{AsteriskRelease, Config, LoggingConfig, Mode, ServerConfigError, load_config};
 pub use health::{HEALTH_PATH, health_router};

@@ -40,6 +40,14 @@ uuid = { workspace = true }
 inventory = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+yggdrasil-ui = { workspace = true, features = ["ssr"] }
+leptos = { workspace = true, features = ["ssr"] }
+leptos_axum = { workspace = true }
+# `interpolate-folder-path`: percorso del sito relativo al crate;
+# `debug-embed`: anche le build di debug e i test usano gli asset incorporati;
+# `include-exclude`: esclusione dei file non serviti; `deterministic-timestamps`:
+# nessuna data di modifica dei file nel binario (build riproducibile).
+rust-embed = { workspace = true, features = ["interpolate-folder-path", "debug-embed", "include-exclude", "deterministic-timestamps"] }
 
 [dev-dependencies]
 yggdrasil-server = { path = ".", features = ["test-fixtures"] }

@@ -1,0 +1,12 @@
+# Configurazione di cargo per tutto il workspace (host, container di release,
+# CI): vale per ogni `cargo build/test/clippy` lanciato nel repository.
+
+[env]
+# Nome dei file del sito della UI (`output-name` di
+# [[workspace.metadata.leptos]] nel Cargo.toml radice). Il crate `leptos` lo
+# legge a compilazione (`option_env!` in `HydrationScripts`): senza, le pagine
+# rimanderebbero a /pkg/yggdrasil_bg.wasm, che non esiste. Deve stare qui e non
+# nel build.rs del server: `cargo::rustc-env` vale solo per il crate del
+# build.rs, non per le sue dipendenze. cargo-leptos, che lo imposta da sé, ha
+# la precedenza (nessun `force`).
+LEPTOS_OUTPUT_NAME = "yggdrasil"

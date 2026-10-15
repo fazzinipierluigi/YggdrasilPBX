@@ -24,7 +24,14 @@ pub async fn setup_mode_redirect(request: Request, next: Next) -> Result<Respons
     let path = request.uri().path();
     // `/healthz` (match esatto) resta raggiungibile: i probe di liveness
     // devono funzionare anche prima del bootstrap.
-    if path == SETUP_PATH_PREFIX || path.starts_with("/setup/") || path == crate::HEALTH_PATH {
+    // Gli asset della UI web (`/pkg/*`, `/fonts/*`) servono anche alle
+    // pagine del wizard.
+    if path == SETUP_PATH_PREFIX
+        || path.starts_with("/setup/")
+        || path == crate::HEALTH_PATH
+        || path.starts_with(crate::ui::PKG_PATH_PREFIX)
+        || path.starts_with(crate::ui::FONTS_PATH_PREFIX)
+    {
         return Ok(next.run(request).await);
     }
     Ok(Redirect::temporary(SETUP_PATH_PREFIX).into_response())

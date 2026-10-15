@@ -11,11 +11,14 @@ name: release
 # non è pensato per girarci.
 #
 # Sei job:
-#   gate          richiama ci.yml (formattazione, clippy, test);
+#   gate          richiama ci.yml (formattazione, sito della UI web, clippy,
+#                 test);
 #   preflight     senza environment, in parallelo a gate: controlla subito il
 #                 tag e l'esistenza del file della chiave pubblica, prima
 #                 dell'approvazione del revisore. Sola lettura;
-#   build         ricontrolla il tag, costruisce e firma i due tarball, rimuove
+#   build         ricontrolla il tag, costruisce e firma i due tarball (quello
+#                 di yggdrasil con il sito della UI web, costruito da
+#                 build-release.sh prima del binario), rimuove
 #                 la chiave subito dopo l'ultima firma (prima di ogni smoke
 #                 test), prova Asterisk e assembla i file della release
 #                 nell'artefatto "release-assets". Gira nell'environment
@@ -135,6 +138,8 @@ jobs:
         env:
           YGGDRASIL_SIGNING_KEY: ${{ runner.temp }}/release-signing.priv
         run: asterisk-build/build.sh
+      # build-release.sh costruisce prima il sito della UI web
+      # (packaging/ui/build-site.sh), poi il binario musl che lo incorpora.
       - name: Build di yggdrasil
         env:
           YGGDRASIL_SIGNING_KEY: ${{ runner.temp }}/release-signing.priv

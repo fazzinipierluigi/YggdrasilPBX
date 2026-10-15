@@ -1,0 +1,134 @@
+//! UI web servita dal binario `yggdrasil`: asset del sito (WASM, JS, CSS,
+//! font) incorporati a compilazione da `target/site` e pagine di
+//! `yggdrasil_ui::App` renderizzate lato server da Leptos.
+//!
+//! Il sito è prodotto da `packaging/ui/build-site.sh`; `build.rs` ferma la
+//! compilazione se manca. Il nome dei file (`yggdrasil.*`) è lo stesso di
+//! `output-name` in `[[workspace.metadata.leptos]]` e di
+//! `LEPTOS_OUTPUT_NAME` in `.cargo/config.toml`.
+
+use crate::tenant::AppState;
+use axum::Router;
+use axum::extract::Path;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use leptos::config::{Env, LeptosOptions};
+use leptos::prelude::provide_context;
+use leptos_axum::{LeptosRoutes, generate_route_list};
+
+/// Nome dei file del sito (`/pkg/yggdrasil.wasm`, `.js`, `.css`).
+pub const OUTPUT_NAME: &str = "yggdrasil";
+/// Prefisso degli asset di cargo-leptos (WASM, JS, CSS).
+pub const PKG_PATH_PREFIX: &str = "/pkg/";
+/// Prefisso dei font (da `crates/yggdrasil-ui/assets/fonts`).
+pub const FONTS_PATH_PREFIX: &str = "/fonts/";
+
+/// Sito della UI incorporato nel binario, anche nelle build di debug e nei
+/// test (`debug-embed`). I file di tipi `.d.ts` di wasm-bindgen non servono
+/// al browser e restano fuori.
+#[derive(rust_embed::Embed)]
+#[folder = "$CARGO_MANIFEST_DIR/../../target/site"]
+#[exclude = "*.d.ts"]
+pub struct SiteAssets;
+
+/// Opzioni di Leptos definite nel codice: il binario non legge `Cargo.toml`
+/// né variabili `LEPTOS_*` a runtime.
+pub fn leptos_options() -> LeptosOptions {
+    LeptosOptions::builder()
+        .output_name(OUTPUT_NAME)
+        .site_pkg_dir("pkg")
+        .env(Env::PROD)
+        .build()
+}
+
+/// Solo gli asset del sito (`/pkg/*`, `/fonts/*`), senza pagine: è quello che
+/// serve in modalità setup.
+pub fn assets_router() -> Router {
+    Router::new()
+        .route("/pkg/{*path}", get(pkg_asset))
+        .route("/fonts/{*path}", get(font_asset))
+}
+
+/// Asset del sito più le pagine di [`yggdrasil_ui::App`], renderizzate da
+/// Leptos. `state` è disponibile nel contesto reattivo di ogni pagina
+/// (`use_context::<AppState>()`).
+pub fn router(state: AppState) -> Router {
+    let options = leptos_options();
+    let routes = generate_route_list(yggdrasil_ui::App);
+    let shell_options = options.clone();
+    Router::new()
+        .leptos_routes_with_context(
+            &options,
+            routes,
+            move || provide_context(state.clone()),
+            move || yggdrasil_ui::shell(shell_options.clone()),
+        )
+        .with_state(options)
+        .merge(assets_router())
+}
+
+async fn pkg_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
+    serve_asset(&format!("pkg/{path}"), &headers)
+}
+
+async fn font_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
+    serve_asset(&format!("fonts/{path}"), &headers)
+}
+
+/// Risposta con il file incorporato `path`. I nomi non contengono un hash
+/// del contenuto, quindi niente cache a lungo termine: `no-cache` più un
+/// `ETag` (SHA-256 del file) e il 304 quando il browser ha già quella
+/// versione.
+fn serve_asset(path: &str, headers: &HeaderMap) -> Response {
+    let Some(file) = SiteAssets::get(path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let etag = format!("\"{}\"", hex(&file.metadata.sha256_hash()));
+    let cache_headers = [
+        (header::ETAG, etag.clone()),
+        (header::CACHE_CONTROL, "no-cache".to_string()),
+    ];
+    if if_none_match(headers, &etag) {
+        return (StatusCode::NOT_MODIFIED, cache_headers).into_response();
+    }
+    (
+        cache_headers,
+        [(header::CONTENT_TYPE, content_type(path))],
+        file.data.into_owned(),
+    )
+        .into_response()
+}
+
+/// `If-None-Match` contiene `etag` (o `*`).
+fn if_none_match(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|tag| tag == etag || tag == "*" || tag.strip_prefix("W/") == Some(etag))
+}
+
+/// Tipo del contenuto dall'estensione del file.
+fn content_type(path: &str) -> &'static str {
+    match path.rsplit_once('.').map(|(_, extension)| extension) {
+        Some("css") => "text/css; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("woff2") => "font/woff2",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}

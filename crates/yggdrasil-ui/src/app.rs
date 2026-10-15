@@ -13,10 +13,12 @@ use leptos_router::components::{Route, Router, Routes};
 /// l'integrazione con Axum raccoglie i meta (`ServerMetaContext`), mentre il
 /// CSS deve esserci in ogni documento. Il markup è lo stesso (`id="leptos"`,
 /// usato da cargo-leptos per ricaricare il CSS).
+///
+/// Il `Router` lato server legge l'URL della richiesta dal contesto
+/// (`RequestUrl`), fornito da `leptos_axum` per ogni richiesta servita da
+/// `yggdrasil_server::ui::router`; chi renderizza la shell fuori da lì (i
+/// test) deve fornirlo.
 pub fn shell(options: LeptosOptions) -> impl IntoView {
-    #[cfg(feature = "ssr")]
-    ensure_request_url();
-
     view! {
         <!DOCTYPE html>
         <html lang="it">
@@ -32,19 +34,6 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <App/>
             </body>
         </html>
-    }
-}
-
-/// Il `Router` lato server legge l'URL della richiesta dal contesto
-/// (`RequestUrl`, fornito da `leptos_axum`) e senza di esso va in panic.
-/// Se il contesto manca (rendering fuori da una richiesta, per esempio nei
-/// test) si usa la radice `/` invece di interrompere il processo.
-#[cfg(feature = "ssr")]
-fn ensure_request_url() {
-    use leptos_router::location::RequestUrl;
-
-    if use_context::<RequestUrl>().is_none() {
-        provide_context(RequestUrl::default());
     }
 }
 

@@ -142,3 +142,49 @@ async fn healthz_lookalike_is_still_redirected_in_setup_mode() {
         "/setup"
     );
 }
+
+/// Gli asset della UI (`/pkg/*`, `/fonts/*`) restano raggiungibili in
+/// modalità setup: le pagine del wizard li usano. Il middleware non legge lo
+/// stato, quindi qui non serve MongoDB.
+#[tokio::test]
+async fn ui_assets_are_served_in_setup_mode_without_redirect() {
+    let router =
+        yggdrasil_server::ui::assets_router().layer(middleware::from_fn(setup_mode_redirect));
+
+    for uri in ["/pkg/yggdrasil.css", "/fonts/InterVariable.woff2"] {
+        let request = axum::http::Request::builder()
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn ui_asset_lookalikes_are_still_redirected_in_setup_mode() {
+    let router =
+        yggdrasil_server::ui::assets_router().layer(middleware::from_fn(setup_mode_redirect));
+
+    for uri in [
+        "/pkg",
+        "/pkgx/yggdrasil.css",
+        "/fonts",
+        "/fontsx/InterVariable.woff2",
+    ] {
+        let request = axum::http::Request::builder()
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT, "{uri}");
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::LOCATION)
+                .unwrap(),
+            "/setup",
+            "{uri}"
+        );
+    }
+}

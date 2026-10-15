@@ -7,8 +7,11 @@
 # Inter in target/site/fonts/.
 #
 # Costruisce solo la parte front-end (--frontend-only): il binario server viene
-# compilato dalla build normale (cargo build / build-release.sh), che incorpora
-# il contenuto di target/site.
+# compilato dalla build normale (cargo build sull'host, la build musl di
+# build-release.sh, la CI), che incorpora il contenuto di target/site e si
+# ferma se manca (crates/yggdrasil-server/build.rs). Una build completa di
+# cargo-leptos compilerebbe qui anche il server, per glibc e senza usarlo.
+# Dopo ogni modifica della UI va rilanciato: cargo vede solo target/site.
 set -euo pipefail
 export LC_ALL=C
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Compila yggdrasil (statico, musl) in un container Debian 12 e produce in packaging/dist/ il
-# tarball firmato e lo strumento di verifica. Richiede Docker, rete e la
-# chiave privata di firma:
+# tarball firmato e lo strumento di verifica. Prima costruisce il sito della
+# UI web (packaging/ui/build-site.sh, nel container degli strumenti della UI),
+# che il binario incorpora. Richiede Docker, rete e la chiave privata di firma:
 #   YGGDRASIL_SIGNING_KEY=/percorso/chiave.priv packaging/build-release.sh
 # YGGDRASIL_RELEASE_VERSION (facoltativa): versione della release al posto di
 # quella di crates/yggdrasil-server/Cargo.toml.
@@ -71,6 +72,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Sito della UI web in target/site, sempre ricostruito: il binario incorpora
+# quello che trova (crates/yggdrasil-server/build.rs si ferma se manca), quindi
+# un sito di una build precedente finirebbe nella release. Stesse immagine e
+# versioni degli strumenti di packaging/ui/ (Dockerfile e versions.env).
+"$here/ui/build-site.sh"
 
 # docker run in background + wait: il trap scatta subito anche su INT/TERM,
 # senza dipendere dal process group in cui timeout mette docker.
