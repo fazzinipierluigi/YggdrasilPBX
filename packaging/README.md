@@ -530,7 +530,7 @@ altrimenti in `explicit` quello della versione di `Cargo.toml`, in `rendered` l'
 ### Matrice di prova
 
 Le ultime tre versioni stabili di ogni distribuzione ancora supportate dal produttore (LTS per
-Ubuntu), da `https://endoflife.date/api/<distribuzione>.json` letto il 2026-10-06; Debian 11 e
+Ubuntu), da `https://endoflife.date/api/DISTRIBUZIONE.json` letto il 2026-10-06; Debian 11 e
 Fedora 42 escluse perché a fine vita. Le quattordici immagini sono state confermate con
 `docker manifest inspect`. Aggiungere o togliere un sistema è una modifica di una riga di
 `test/systems.txt` (nessun automatismo).
