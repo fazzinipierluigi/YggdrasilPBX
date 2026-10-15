@@ -35,10 +35,16 @@ radice:
   del sistema: il wrapper li indica con `GCONV_PATH`;
 - `modules/`: moduli `.so`;
 - `data/`: documentazione XML e definizioni REST di ARI, usate come `astdatadir`;
-- `LIBRARIES.txt`: per ogni file di `lib/` non costruito da Asterisk, pacchetto Debian d'origine
-  e versione.
+- `LIBRARIES.txt`: per ogni file di `lib/` non costruito da Asterisk (anche quelli di
+  `lib/gconv/`, come `gconv/FILE`), pacchetto Debian d'origine e versione, ricavati nella
+  build con `dpkg -S` e `dpkg-query -W` (385 righe, 93 pacchetti, con la versione corrente).
+  `runtime-deps.txt`, l'elenco dei pacchetti Debian da installare che esisteva fino al pezzo 3,
+  non viene più prodotto né pubblicato.
 
-Le librerie incluse NON corrispondono per hash a quelle dei pacchetti Debian: la build le
+La validità dei quattro `.chk` è stabilita per identità di byte con la coppia libreria-firma
+del pacchetto Debian (controllo della build); la review del pezzo 4 ha verificato a parte, in
+modo crittografico, le firme DSA dei quattro `.chk`. Le librerie incluse, tranne quelle
+quattro, NON corrispondono per hash a quelle dei pacchetti Debian: la build le
 modifica con `patchelf` 0.14.3, che imposta il flag ELF `DF_1_NODEFLIB` su ogni ELF tranne il
 loader e ne riscrive il layout. Con quel flag il loader incluso non cerca nelle proprie
 directory predefinite (`/lib/x86_64-linux-gnu`, `/usr/lib/x86_64-linux-gnu`, `/lib`,
@@ -48,11 +54,29 @@ eccezione le quattro librerie di NSS firmate (`libsoftokn3.so`, `libfreeblpriv3.
 insieme ai loro `.chk`: la build fallisce se non lo sono. Restano senza il flag; ciò che aprono
 con `dlopen` sta in `lib/`.
 
-Si estrae in qualunque directory. Con la versione corrente (22.11.0) pesa 133319292 byte
+Si estrae in qualunque directory il cui percorso non contenga `:` (il wrapper mette il
+percorso in `GCONV_PATH`, un elenco separato da `:`: un `:` lo spezzerebbe). Il supervisor di
+`yggdrasil` lo estrae sempre in `/var/lib/yggdrasil/asterisk/versions/asterisk/VERSIONE`. Con la versione corrente (22.11.0) pesa 133319292 byte
 (291 MB estratto, 1347 file); prima di includere le librerie pesava 83006042 byte.
 
 Il sorgente viene scaricato e verificato con SHA-256 dentro il container e non viene copiato
 in `dist/`.
+
+## Aggiornamenti di sicurezza delle librerie
+
+Le librerie incluse (glibc, OpenSSL, libcurl, libxml2 e le altre di `LIBRARIES.txt`) sono
+quelle di Debian 12 al momento della build, e il processo di Asterisk non usa mai quelle del
+sistema. Conseguenza: gli aggiornamenti di sicurezza del sistema su cui gira Yggdrasil NON
+correggono Asterisk. Una correzione di sicurezza di una libreria inclusa arriva solo con una
+nuova build del tarball (che prende i pacchetti di Debian 12 correnti) e una nuova release,
+installata aggiornando `platform_config`. Chi pubblica le release deve seguire gli avvisi di
+sicurezza di Debian per i 93 pacchetti di `LIBRARIES.txt`; nessun automatismo lo fa.
+
+Licenze e ridistribuzione: le librerie incluse portano le proprie licenze, e
+`LIBRARIES.txt` dice da quale pacchetto Debian viene ciascuna. Gli obblighi di
+ridistribuzione (testi delle licenze, offerta dei sorgenti per le librerie con licenza che lo
+richiede) per i 93 pacchetti non sono stati valutati: è una decisione aperta, da prendere
+prima di pubblicare una release.
 
 ## Sistemi supportati
 
@@ -61,6 +85,13 @@ sistemi (immagini fissate per digest in `versions.env`): Debian 12 slim, Alpine 
 glibc nel sistema), AlmaLinux 8 (glibc 2.28, più vecchia di quella inclusa), Debian 13 e
 Ubuntu 24.04 (glibc più nuova). Serve un kernel Linux che la glibc 2.36 inclusa accetti
 (3.2 o successivo) e una shell POSIX in `/bin/sh` per il wrapper.
+
+In più, il test di installazione (`packaging/README.md`, "Matrice di prova") avvia questo
+tarball, scaricato e installato da `yggdrasil`, sui quattordici sistemi della matrice (Debian
+13 e 12, Ubuntu 26.04, 24.04 e 22.04, Fedora 44 e 43, AlmaLinux 10, 9 e 8, Alpine 3.24, 3.23 e
+3.22, Arch): ARI risponde, `res_pjsip`, `pbx_config` e `app_queue` sono in esecuzione e
+`/proc/PID/maps` non contiene alcuna `.so` fuori dal tarball. Le prove della tabella
+seguente (TLS, gconv, localizzazione) girano solo nello smoke test, sui cinque sistemi.
 
 Ciò che dipende dal sistema, per sistema (esiti dello smoke test):
 
@@ -72,6 +103,12 @@ Ciò che dipende dal sistema, per sistema (esiti dello smoke test):
 | lo stesso, senza `GCONV_PATH` | riesce | riesce | ISO-8859-1 riesce, EUC-JP no (manca nel sistema) | riesce | riesce |
 | HTTPS da `CURL()` con `CURLOPT(ssl_cainfo)` | riesce | riesce | riesce | riesce | riesce |
 | HTTPS da `CURL()` senza CA esplicita | riesce se la CA è in `/etc/ssl/certs/ca-certificates.crt` | idem | fallisce sempre: il file non esiste | come Debian 12 | come Debian 12 |
+
+Sugli altri sistemi della matrice la prova HTTPS non è stata eseguita. Dalle immagini usate
+nel test di installazione: `/etc/ssl/certs/ca-certificates.crt` manca anche su AlmaLinux 9 e
+10 (come su AlmaLinux 8: famiglia RHEL, dove l'archivio è
+`/etc/pki/tls/certs/ca-bundle.crt`), e c'è, come symlink all'archivio del sistema, su Fedora
+43 e 44 e su Arch.
 
 Conseguenze del wrapper per chi osserva il processo: `/proc/PID/comm` è `ld-linux-x86-64`
 (non `asterisk`: `pgrep -x asterisk` non lo trova), `/proc/PID/exe` è
@@ -89,7 +126,7 @@ dei file nel tar: due build non sono identiche bit a bit.
 - Docker, con accesso alla rete (immagine Debian, sorgenti di Asterisk, pacchetti apt).
 - La toolchain Rust del workspace (lo script usa `yggdrasil-sign` dal workspace).
 - Tempo: nella build di riferimento, prima di includere le librerie, la build completa è
-  durata circa 160 secondi.
+  durata circa 160 secondi; con le librerie incluse non è stata rimisurata.
 - Una coppia di chiavi di firma (sotto).
 
 ## Generare la coppia di chiavi
@@ -248,6 +285,9 @@ Poi rieseguire build e smoke test.
   questo le librerie incluse vengono da 93 pacchetti Debian e il tarball pesa 133 MB. Si riduce
   con la whitelist (punto aperto di ADR-0001).
 - Solo x86_64; ARM64 non coperto.
+- Dimensione: 133319292 byte, scaricati dall'updater di `yggdrasil` con un timeout di 300 s
+  (servono almeno circa 0,45 MB/s). Prima del pezzo 4 erano 83 MB. La whitelist dei moduli li
+  ridurrebbe.
 - Moduli NSS del sistema mai usati. Con `DF_1_NODEFLIB` e `--inhibit-cache` la glibc inclusa
   carica solo i moduli NSS del tarball (`files`, `dns`, `compat`, `hesiod`). Un modulo nominato
   in `/etc/nsswitch.conf` e presente solo nel sistema (`systemd`, `sss`, `myhostname`, `ldap`,
@@ -259,9 +299,12 @@ Poi rieseguire build e smoke test.
   (glibc 2.28) con la variabile ereditata le conversioni provate (ISO-8859-1, EUC-JP) falliscono in
   modo pulito (`iconv: failed to start conversion processing`, codice 1), mentre senza la
   variabile ISO-8859-1 funziona; su Debian 12, Debian 13 e Ubuntu 24.04 funziona in entrambi i
-  casi; su Alpine musl ignora la variabile. Nessun crash osservato. Uno script lanciato da
-  Asterisk che usa `iconv` su un sistema della famiglia RHEL deve togliere la variabile
-  (`unset GCONV_PATH`).
+  casi; su Alpine musl ignora la variabile. Nessun crash osservato. Il costo riguarda,
+  verosimilmente, ogni sistema con una glibc più vecchia della 2.36 inclusa (misurato solo
+  sulla 2.28 di AlmaLinux 8); su una glibc 2.36 o più nuova il figlio probabilmente usa i
+  moduli gconv 2.36 del tarball (non provato). Rimedio: uno script lanciato da Asterisk che
+  usa `iconv` toglie la variabile (`unset GCONV_PATH` in uno script di shell); un programma
+  lanciato senza shell si avvia con `env -u GCONV_PATH PROGRAMMA ...`.
 - gconv, configurazione del sistema. Con `GCONV_PATH` impostata glibc aggiunge comunque in coda
   il proprio percorso predefinito: su Debian e Ubuntu la glibc inclusa legge anche
   `/usr/lib/x86_64-linux-gnu/gconv/gconv-modules` e `gconv-modules.d/` del sistema (file di
@@ -272,21 +315,34 @@ Poi rieseguire build e smoke test.
   `.dynamic`: in 639 ELF su 725 finisce fuori dal segmento `GNU_RELRO` (non è più resa di sola
   lettura dopo il caricamento), e in 267 ELF (14 librerie di glibc e i 253 moduli gconv) il
   segmento `PT_GNU_PROPERTY` non punta più alla sezione `.note.gnu.property`. Nelle prove non
-  ha avuto effetti; su un sistema con CET attivo il comportamento non è provato.
+  ha avuto effetti; su un sistema con CET attivo il comportamento non è provato. A backlog:
+  una versione più recente di `patchelf`.
 - FIPS non supportato. I `.chk` di NSS sono quelli del pacchetto Debian, accanto alle librerie
   non modificate, ma la modalità FIPS non è mai stata esercitata e i provider di OpenSSL non
   sono inclusi.
 - Localizzazione. Asterisk chiede `C.UTF-8`; la glibc 2.36 non lo ha interno e lo legge da
-  `/usr/lib/locale`. Dove i file esistono (Debian, Ubuntu, AlmaLinux: sono quelli della glibc
-  del sistema, mappati nel processo) la richiesta riesce; su Alpine non esistono, la richiesta
-  fallisce e il processo resta nella localizzazione `C` (codifica ASCII).
+  `/usr/lib/locale`. Dove i file esistono (Debian, Ubuntu, AlmaLinux: sono i 12 file `LC_*` di
+  `C.utf8` della glibc del sistema, mappati nel processo) la richiesta riesce; su Alpine non
+  esistono, la richiesta fallisce e il processo resta nella localizzazione `C` (codifica
+  ASCII). Quali funzioni di Asterisk cambiano comportamento fra `C` e `C.UTF-8` non è stato
+  verificato. Impedire la lettura dei file del sistema richiederebbe `LOCPATH`, che passerebbe
+  ai processi figli come `GCONV_PATH`: non usata.
+- Controllo di `/proc/PID/maps` nello smoke test: vieta ogni `.so` e ogni file gconv fuori dal
+  tarball, ma gli altri file del sistema mappati (oggi i file `LC_*`) sono solo stampati, non
+  confrontati con un elenco chiuso; il controllo non viene ripetuto dopo `System()` e dopo
+  `core restart now`.
 - TLS. Percorsi predefiniti, compilati nelle librerie di Debian incluse: OpenSSL usa
   `/usr/lib/ssl` (`openssl.cnf`, `cert.pem`, `certs/`; engine e provider in
   `/usr/lib/x86_64-linux-gnu/engines-3` e `ossl-modules`, non inclusi); libcurl e GnuTLS usano
   il file `/etc/ssl/certs/ca-certificates.crt` (libcurl anche la directory `/etc/ssl/certs`).
   Su Debian, Ubuntu e Alpine il file esiste e una CA lì presente viene accettata. Su AlmaLinux
-  non esiste (l'archivio è `/etc/pki/tls/certs/ca-bundle.crt`): ogni richiesta HTTPS di
-  `CURL()` senza CA esplicita fallisce con `error setting certificate file`. Con la CA indicata
+  8 non esiste (l'archivio è `/etc/pki/tls/certs/ca-bundle.crt`): ogni richiesta HTTPS di
+  `CURL()` senza CA esplicita fallisce con `error setting certificate file`. Il file manca
+  anche nelle immagini di AlmaLinux 9 e 10, quindi vale per la famiglia RHEL; c'è nelle
+  immagini di Fedora 43 e 44 e di Arch (non provato lì). Su quei sistemi si indica la CA
+  (`CURLOPT(ssl_cainfo)`, per esempio `/etc/pki/tls/certs/ca-bundle.crt`). Il wrapper non
+  imposta `SSL_CERT_FILE`, che passerebbe ai processi figli. `yggdrasil` stesso, statico, trova
+  l'archivio su tutti i sistemi della matrice. Con la CA indicata
   esplicitamente (`CURLOPT(ssl_cainfo)`) funziona su tutti i sistemi. GnuTLS e il TLS di PJSIP
   e del server HTTP di Asterisk non sono provati.
 - Altri plugin e file a percorso assoluto di Debian NON inclusi né provati: provider ed engine

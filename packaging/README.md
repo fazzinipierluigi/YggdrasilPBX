@@ -580,7 +580,7 @@ Differenze fra i sistemi emerse e gestite nel test (non in `install.sh`, salvo d
   "fuori dal PATH" nomina solo comandi che nel `PATH` mancano davvero (corretto in
   `install.sh`).
 - Fedora, AlmaLinux, Arch: gli archivi CA sono symlink; su AlmaLinux 8, 9 e 10
-  `/etc/ssl/certs/ca-certificates.crt` non esiste. `yggdrasil` (statico) trova l'archivio
+  `/etc/ssl/certs/ca-certificates.crt` non esiste (su Fedora 43 e 44 e su Arch sì). `yggdrasil` (statico) trova l'archivio
   ovunque: cerca nell'ordine `/etc/ssl/certs/ca-certificates.crt`,
   `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`, `/etc/pki/tls/certs/ca-bundle.crt` e
   altri (`openssl-probe` 0.2.1); il download HTTPS di Asterisk è verde su tutte le famiglie.
@@ -1086,8 +1086,10 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
   altri `res_parking`, `app_confbridge`, `res_pjsip_notify`; `app_page` è scartato per
   dipendenza).
 - Limiti del tarball di Asterisk autonomo, descritti in `asterisk-build/README.md`: HTTPS di
-  Asterisk (`CURL()`) senza CA esplicita fallisce sulla famiglia RHEL (AlmaLinux 8, 9, 10 e,
-  verosimilmente, Fedora), dove `/etc/ssl/certs/ca-certificates.crt` non esiste; su Alpine
+  Asterisk (`CURL()`) senza CA esplicita fallisce dove `/etc/ssl/certs/ca-certificates.crt`
+  non esiste: provato su AlmaLinux 8, e il file manca anche nelle immagini di AlmaLinux 9 e 10
+  (famiglia RHEL); nelle immagini di Fedora 43 e 44 e di Arch il file c'è (symlink
+  all'archivio del sistema), quindi lì dovrebbe funzionare, ma non è provato; su Alpine
   Asterisk gira nella localizzazione `C`; i processi lanciati da Asterisk ereditano
   `GCONV_PATH` (rimedio: `unset GCONV_PATH` o `env -u GCONV_PATH`); moduli NSS del sistema
   (`systemd`, `sss`, `ldap`, `myhostname`) mai usati da Asterisk; FIPS non supportato; le
