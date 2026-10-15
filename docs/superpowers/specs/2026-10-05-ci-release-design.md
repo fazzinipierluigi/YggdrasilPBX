@@ -198,3 +198,22 @@ Decisi durante l'esecuzione del piano e dopo la review finale del branch; il res
   test (pezzo 2) fotografava `/proc/PID/fd` in modo non atomico e falliva a caso, 2
   esecuzioni su 5. Corretta: una fotografia è una sola lettura (un solo `find`), accettata se
   due letture consecutive coincidono; asserzioni invariate.
+
+## Superato dal pezzo 4 (2026-10-06)
+
+La spec `docs/superpowers/specs/2026-10-06-portable-install-design.md` (installazione
+portabile) supera questi punti:
+
+- "Unico sistema supportato: Debian 12 x86_64": il supporto è Linux x86_64 con systemd oppure
+  OpenRC.
+- I file della release sono sei: `runtime-deps.txt` non esiste più, e `SHA256SUMS` ha cinque
+  voci.
+- Il test di installazione esce dal job `build`: un job `matrix-setup` legge
+  `packaging/test/systems.txt` e un job `install-test` per sistema (quattordici, senza
+  environment né secret) prova i file della release assemblata; `publish` dipende da tutti.
+  La chiave privata è rimossa subito dopo la build di `yggdrasil`, prima dello smoke test di
+  Asterisk.
+- "Autenticazione di MongoDB" fuori scope: `install.sh` non installa più MongoDB, e la guida
+  `docs/mongodb.md` prescrive l'autenticazione.
+
+Stato attuale: `packaging/README.md`, sezione "Rilascio".

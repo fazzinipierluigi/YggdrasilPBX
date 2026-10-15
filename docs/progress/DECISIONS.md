@@ -51,6 +51,20 @@
   tarball di Asterisk dipende dai soname di Debian 12. Motivo della correzione: ADR-0004 e il
   codice usavano già zipsign, e il testo originale ("zero gestione chiavi", solo
   attestazione) non corrispondeva a ciò che il codice verifica.
+- **Correzione 2026-10-06** (packaging, pezzo 4): il supporto dichiarato è Linux x86_64 con
+  systemd oppure OpenRC, non più solo Debian 12. I binari sono autonomi: `yggdrasil` e
+  `yggdrasil-sign` sono statici (musl, `x86_64-unknown-linux-musl`); il tarball di Asterisk
+  include glibc 2.36, il loader e tutte le librerie (93 pacchetti Debian 12, elencati in
+  `LIBRARIES.txt`) e `asterisk` è un wrapper `sh` che avvia il binario con il loader incluso.
+  `runtime-deps.txt` non esiste più e la release ha sei file. `install.sh` non installa
+  pacchetti; MongoDB è un prerequisito esterno, indicato con un URI obbligatorio
+  (`docs/mongodb.md`). Il test di installazione gira su una matrice di quattordici sistemi
+  (`packaging/test/systems.txt`), anche nel workflow di release, che pubblica solo se tutti
+  passano. Motivo: decisione dell'utente del 2026-10-06, per l'alta affidabilità (MongoDB su
+  altre macchine, amministrato a parte) e per l'installazione su qualsiasi distribuzione.
+  Conseguenze: le correzioni di sicurezza delle librerie incluse in Asterisk arrivano solo con
+  una nuova release; su OpenRC il servizio non ha l'isolamento della unit systemd. Spec:
+  `docs/superpowers/specs/2026-10-06-portable-install-design.md`.
 
 ## ADR-0002 — Sandboxing multi-linguaggio senza container
 

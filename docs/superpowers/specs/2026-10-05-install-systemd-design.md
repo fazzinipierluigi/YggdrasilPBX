@@ -224,3 +224,25 @@ Decisi dopo la review finale del branch; il resto della spec è lasciato com'era
   e la directory di root bersaglio resta intatta.
 - **Limite di avvii.** Non configurato: valgono i default di systemd (5 avvii in 10 s). Con
   MongoDB non raggiungibile il ciclo è di circa 32 s e il servizio riprova all'infinito.
+
+## Superato dal pezzo 4 (2026-10-06)
+
+La spec `docs/superpowers/specs/2026-10-06-portable-install-design.md` (installazione
+portabile) supera questi punti:
+
+- "Unico sistema supportato: Debian 12 x86_64": il supporto è Linux x86_64 con systemd oppure
+  OpenRC; `install.sh` non controlla più la distribuzione.
+- Installazione dei pacchetti con `apt-get` (`curl`, `ca-certificates`, i pacchetti di
+  `runtime-deps.txt`): `install.sh` non installa nulla e controlla all'inizio i requisiti,
+  elencando tutte le mancanze prima di qualunque modifica.
+- Installazione di MongoDB Community 8.0 quando manca `--mongodb-uri`: MongoDB è un
+  prerequisito esterno, l'URI è obbligatorio (`--mongodb-uri` o `MONGODB_URI`) e
+  `docs/mongodb.md` spiega come prepararlo, con autenticazione.
+- `After=network-online.target mongod.service`: `mongod.service` è tolto dalla unit.
+- Utente creato solo con `useradd`: anche con `adduser` di BusyBox.
+- Il tarball di `yggdrasil` non contiene più `runtime-deps.txt`; contiene in più lo script
+  OpenRC e il suo lanciatore.
+- Il test di installazione non gira solo su Debian 12: gira su quattordici sistemi, con
+  MongoDB in un container separato con autenticazione.
+
+Stato attuale e limiti: `packaging/README.md`.

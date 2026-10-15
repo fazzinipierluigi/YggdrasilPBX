@@ -1,6 +1,8 @@
 # Packaging, pezzo 4 — installazione portabile, MongoDB a carico dell'utente
 
-Stato: bozza, in attesa di approvazione utente (brainstorming 2026-10-06).
+Stato: approvata dall'utente il 2026-10-06 (brainstorming 2026-10-06); implementata sul branch
+`feat/portable-install` (piano `docs/superpowers/plans/2026-10-06-portable-install.md`), con gli
+scostamenti in fondo.
 
 ## Contesto
 
@@ -232,3 +234,100 @@ va verificata con un comando prima di scriverle nel file.
   `clippy` e `fmt` puliti.
 - Host intatto dopo le prove: nessun utente `yggdrasil`, nessuna `/etc/yggdrasil`, nessuna
   `/var/lib/yggdrasil`, nessun container residuo.
+
+## Scostamenti decisi in esecuzione
+
+Dai report dei sei task e dalle decisioni prese durante le review (2026-10-06 – 2026-10-15).
+
+**A — binari statici**
+- Gli strumenti usati dallo smoke test di Asterisk (`yggdrasil-sign`,
+  `yggdrasil-asterisk-config`, `yggdrasil-ari-ping`) sono compilati statici nello stesso
+  container della release e finiscono in `packaging/dist/tools/` (l'host non ha il target
+  musl): lo smoke test richiede `packaging/build-release.sh` già eseguito. Per musl serve solo
+  `musl-tools` in più. Il controllo di staticità usa `readelf` (nessun `INTERP`, nessun
+  `NEEDED`) e precede ogni copia.
+
+**B, C — tarball di Asterisk**
+- Wrapper: `--argv0` con il percorso del wrapper e non `asterisk` (con `asterisk`
+  `core restart now` uccideva il processo, che cercava `asterisk` nel `PATH`); `--inhibit-cache`
+  (senza, il loader incluso apriva librerie del sistema tramite `/etc/ld.so.cache`); toglie
+  ogni variabile `LD_*`.
+- `patchelf --no-default-lib` (`DF_1_NODEFLIB`) su ogni ELF tranne il loader, `libc.so.6`
+  compresa, oltre il "non toccare libc" del piano: è l'unico modo trovato perché nessun modulo
+  NSS del sistema entri nel processo. Conseguenza: i moduli NSS presenti solo nel sistema
+  (`systemd`, `sss`, `ldap`, `myhostname`) non sono mai usati da Asterisk.
+- Le quattro librerie di NSS di Mozilla firmate (`.chk`) restano escluse da `patchelf`, byte
+  per byte quelle del pacchetto Debian, con un controllo in build; FIPS dichiarato non
+  supportato.
+- gconv: prima escluso, poi incluso (`lib/gconv`, 255 file) con `GCONV_PATH` impostata dal
+  wrapper, perché senza inclusione codice gconv del sistema entrava nel processo sulla
+  famiglia Debian e le conversioni fallivano altrove. Costo misurato: un processo figlio di
+  Asterisk che usa l'`iconv` di una glibc più vecchia (AlmaLinux 8) fallisce, in modo pulito;
+  rimedio documentato (`unset GCONV_PATH`, `env -u GCONV_PATH`). Restano letti la
+  configurazione gconv del sistema sulla famiglia Debian e i file di localizzazione `C.utf8`
+  del sistema (impedirli richiederebbe di ricompilare glibc o `LOCPATH`).
+- Inclusi in più: i plugin di NSS di Mozilla che libsrtp2 apre con `dlopen` (senza, Asterisk
+  non partiva), tutte le librerie del pacchetto `libc6` tranne quelle di debug.
+- Verifica di chiusura in un file separato (`check-closure.sh`), usata anche sui sistemi di
+  prova; smoke test con la configurazione generata nel container (limite di 107 caratteri del
+  socket di controllo) e su cinque sistemi invece di tre (aggiunti Debian 13 e Ubuntu 24.04),
+  con prove di DNS, TLS in loopback, gconv e riavvio.
+- Il "Review Focus 1" del piano (nessun plugin di glibc dal sistema) vale per librerie e
+  moduli; non per i file di dati della configurazione gconv e della localizzazione, che restano
+  letti dal sistema (limite dichiarato).
+- Tarball: 133319292 byte (prima 83006042), 1347 file.
+
+**D — `install.sh`**
+- OpenRC: il `command` del servizio è un lanciatore (`yggdrasil-openrc-launcher.sh`, quinto
+  file del tarball di `yggdrasil`) che termina gli Asterisk rimasti da un `yggdrasil` ucciso
+  prima di avviarlo; il controllo equivalente nel supervisor va a backlog.
+- OpenRC: `no_new_privs=yes` (la spec diceva "nessun equivalente di NoNewPrivileges", ma
+  `supervise-daemon` lo ha); `respawn_max=0` e `retry="TERM/30/KILL/5"`, allineati alla unit;
+  `stop_post` termina ciò che resta del servizio (gruppo di processi, cgroup).
+- `yggdrasil.env` su OpenRC: letto come testo, nomi ammessi solo in maiuscolo; rifiutati
+  `PATH`, `IFS`, `ENV`, `HOME`, `LC_ALL`, `LD_*`, `RC_*`, `SSD_*`. `LC_ALL` è rifiutato perché
+  lo script la imposta a `C` durante la lettura e un valore scritto nel file andrebbe perso.
+- `runuser` richiesto ovunque (su Alpine è un pacchetto a parte); `setsid` deve accettare `-w`
+  (prova funzionale); `delgroup` richiesto con BusyBox; un gruppo `yggdrasil` senza utente è un
+  errore dichiarato.
+- La nota sui comandi presenti in una directory `sbin` ma fuori dal `PATH` nomina solo i
+  comandi che nel `PATH` mancano davvero (Fedora 44 e Arch hanno `/usr/sbin` uguale a `bin`).
+- L'avviso "URI non applicato" dipende dall'esistenza di `yggdrasil.env`, non di
+  `config.toml`.
+
+**E — test di installazione**
+- MongoDB del test: `mongo:8` (8.3.11 nella matrice finale), non la 5 della suite, che è fuori
+  supporto. Le letture di `platform_config` sono fatte con `mongosh` nel container di MongoDB
+  (relay), perché non esiste un client comune ai quattordici sistemi.
+- Container OpenRC con `--cgroupns=private` (con quello dell'host OpenRC creerebbe il cgroup
+  del servizio nella radice dei cgroup dell'host).
+- Installazione reale con il `PATH` ridotto ai comandi dichiarati da `install.sh`;
+  directory-trappola per i gestori di pacchetti.
+- Arch: l'elenco delle variabili ammesse nell'ambiente dei comandi dell'utente di servizio è
+  ricavato dalla pila PAM di `runuser` del sistema (su Arch `system-login` aggiunge variabili
+  di sessione); `setpriv` considerato e non adottato.
+- Archivi CA: il test sposta anche i symlink; store CA con `update-ca-trust` su rpm e Arch;
+  `python3.11` su AlmaLinux 8; testo d'errore di `install` per GNU, BusyBox e uutils (Ubuntu
+  26.04).
+- `install-test-matrix.sh` per l'intera matrice; `YGGDRASIL_INSTALL_TEST_KEEP_IMAGE` per
+  riusare l'immagine fra le modalità; `YGGDRASIL_ARTIFACTS_DIR` per provare i file di una
+  release.
+- Esito: 28 esecuzioni su 28 verdi (350/359 verifiche sui sistemi systemd, 340/349 su OpenRC,
+  351/360 su Arch). Nessun sistema escluso.
+
+**F — workflow**
+- Sei job: il test di installazione esce da `build` e diventa `install-test` (un job per
+  sistema, senza environment né secret, `timeout-minutes: 30`), alimentato da `matrix-setup`
+  (script `python3`, non `jq`); `publish` dipende da `install-test`.
+- La chiave privata è rimossa subito dopo la build di `yggdrasil`, prima dello smoke test di
+  Asterisk.
+- `install-test.sh` crea `packaging/dist/` se manca (checkout pulito del job).
+- Il workflow non è mai stato eseguito su GitHub.
+
+**G — guida MongoDB**
+- Oltre a quanto previsto: con TLS il driver (`mongodb` 3.9.1, rustls) usa le autorità
+  pubbliche incluse nel binario e non l'archivio del sistema; una CA privata va indicata con
+  `tlsCAFile` (letto nel codice, non provato).
+
+Limiti e "non provato" aggiornati: `packaging/README.md`, `asterisk-build/README.md`,
+`docs/mongodb.md`.

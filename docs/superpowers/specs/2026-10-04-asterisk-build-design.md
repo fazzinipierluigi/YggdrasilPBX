@@ -143,3 +143,20 @@ modifica testata del componente C o dello script B.
   rispetto a 322 e va riportato.
 - `cargo clippy --workspace --all-targets -- -D warnings` e `cargo fmt --all --check` puliti.
 - Output di build e test su file, con `echo EXIT_CODE=$?`.
+
+## Superato dal pezzo 4 (2026-10-06)
+
+La spec `docs/superpowers/specs/2026-10-06-portable-install-design.md` (installazione
+portabile) supera questi punti:
+
+- `runtime-deps.txt` non viene più prodotto né pubblicato: il tarball include tutte le
+  librerie richieste da binario e moduli, glibc 2.36, il loader, i moduli NSS e gconv di glibc
+  e i plugin aperti con `dlopen`, con `LIBRARIES.txt` (pacchetto Debian d'origine e versione).
+- `asterisk` nella radice del tarball è un wrapper `sh`; il binario vero è `asterisk.bin`,
+  avviato con il loader incluso. Il nome del processo diventa `ld-linux-x86-64`.
+- Il tarball non richiede più "sistemi con glibc ≥ 2.36": gira anche senza glibc nel sistema
+  (Alpine) e con una glibc più vecchia (AlmaLinux 8).
+- Lo smoke test non installa i pacchetti di `runtime-deps.txt`: gira su cinque sistemi senza
+  alcun pacchetto per Asterisk, e confronta gli elenchi dei moduli caricati.
+
+Stato attuale e limiti: `asterisk-build/README.md`.
