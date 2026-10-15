@@ -17,6 +17,7 @@ async fn state_without_mongo() -> AppState {
         key: axum_extra::extract::cookie::Key::generate(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     }
 }

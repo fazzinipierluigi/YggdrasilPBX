@@ -11,6 +11,22 @@ impl MongoContext {
         Ok(Self { client })
     }
 
+    /// Verifica che MongoDB risponda a `{ ping: 1 }` sul database di controllo
+    /// entro `timeout`. Alla scadenza ritorna un errore di connessione.
+    pub async fn ping(&self, timeout: std::time::Duration) -> Result<(), DbError> {
+        let control = self.control();
+        let command = control.run_command(mongodb::bson::doc! { "ping": 1 });
+        match tokio::time::timeout(timeout, command).await {
+            Ok(outcome) => outcome.map(|_| ()).map_err(DbError::from),
+            Err(_) => Err(DbError::from(mongodb::error::Error::from(
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("ping di MongoDB senza risposta entro {timeout:?}"),
+                ),
+            ))),
+        }
+    }
+
     pub fn control(&self) -> Database {
         self.client.database("yggdrasil_control")
     }

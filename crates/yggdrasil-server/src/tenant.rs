@@ -67,6 +67,9 @@ pub struct AppState {
     pub shutdown: tokio_util::sync::CancellationToken,
     pub asterisk_reload: std::sync::Arc<tokio::sync::Notify>,
     pub asterisk_config_dir: std::path::PathBuf,
+    /// Stato del supervisore di Asterisk, pubblicato dal supervisore stesso.
+    pub asterisk_status:
+        tokio::sync::watch::Receiver<yggdrasil_asterisk_supervisor::AsteriskStatus>,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

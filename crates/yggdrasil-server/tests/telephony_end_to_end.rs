@@ -69,6 +69,7 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: tmp.path().to_path_buf(),
     };
 
@@ -186,6 +187,7 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: tmp.path().to_path_buf(),
     };
 

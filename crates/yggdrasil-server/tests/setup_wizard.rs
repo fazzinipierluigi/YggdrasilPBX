@@ -39,6 +39,7 @@ async fn step1_creates_platform_admin() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state.clone());
@@ -64,6 +65,7 @@ async fn step1_twice_with_same_username_is_rejected_by_step_guard() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state.clone());
@@ -105,6 +107,7 @@ async fn step1_twice_with_different_username_is_still_rejected() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state.clone());
@@ -157,6 +160,7 @@ async fn step1_empty_email_field_is_stored_as_none() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state.clone());
@@ -198,6 +202,7 @@ async fn step2_creates_tenant_admin_with_tenant_admin_role() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     create_platform_admin_directly(&state).await;
@@ -233,6 +238,7 @@ async fn step2_twice_fails_the_second_time() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     create_platform_admin_directly(&state).await;
@@ -272,6 +278,7 @@ async fn step2_rejects_slug_of_tenant_already_active_created_outside_the_wizard(
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     create_platform_admin_directly(&state).await;
@@ -324,6 +331,7 @@ async fn step2_with_weak_password_returns_400_not_500() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     create_platform_admin_directly(&state).await;
@@ -353,6 +361,7 @@ async fn step2_recovers_after_weak_password_on_same_slug() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     create_platform_admin_directly(&state).await;
@@ -397,6 +406,7 @@ async fn get_setup_resumes_at_step2_when_step1_already_done() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     create_platform_admin_directly(&state).await;
@@ -444,6 +454,7 @@ async fn step3_writes_placeholder_platform_config_and_cancels_shutdown_token() {
         key: common::test_cookie_key(),
         shutdown: shutdown.clone(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = wizard_router(state.clone());
@@ -480,6 +491,7 @@ async fn step3_with_release_writes_real_values_and_plain_restart_message() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let release = AsteriskRelease {
@@ -537,6 +549,7 @@ async fn step3_without_release_still_asks_for_the_manual_update() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = wizard_router_with_release(state, None);
@@ -561,6 +574,7 @@ async fn step3_twice_is_idempotent_not_a_500() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = wizard_router(state.clone());
@@ -609,6 +623,7 @@ async fn get_platform_admin_form_contains_expected_fields() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
@@ -641,6 +656,7 @@ async fn get_tenant_form_contains_expected_fields() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     create_platform_admin_directly(&state).await;
@@ -675,6 +691,7 @@ async fn get_config_form_contains_submit_button() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = wizard_router(state.clone());
@@ -700,6 +717,7 @@ async fn get_wrong_step_shows_readable_message_instead_of_bare_409() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     // Nessun platform admin ancora: lo step corrente è /setup/platform-admin,

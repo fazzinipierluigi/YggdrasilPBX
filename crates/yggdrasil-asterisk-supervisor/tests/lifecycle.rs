@@ -111,6 +111,7 @@ async fn run_starts_the_process_and_stops_on_shutdown() {
                 let _ = shutdown_rx.await;
             },
             std::sync::Arc::new(tokio::sync::Notify::new()),
+            yggdrasil_asterisk_supervisor::status_channel().0,
         )
         .await
     });
@@ -152,6 +153,7 @@ async fn run_restarts_the_process_after_a_crash() {
                 let _ = shutdown_rx.await;
             },
             std::sync::Arc::new(tokio::sync::Notify::new()),
+            yggdrasil_asterisk_supervisor::status_channel().0,
         )
         .await
     });
@@ -213,6 +215,7 @@ async fn reload_signal_restarts_immediately_without_backoff() {
                 let _ = shutdown_rx.await;
             },
             reload_for_run,
+            yggdrasil_asterisk_supervisor::status_channel().0,
         )
         .await
     });
@@ -264,6 +267,7 @@ async fn shutdown_interrupts_restart_backoff() {
         Some(std::path::PathBuf::from("/bin/false")),
         shutdown,
         reload,
+        yggdrasil_asterisk_supervisor::status_channel().0,
     )
     .await;
 
@@ -309,6 +313,7 @@ async fn reload_during_backoff_restarts_once_without_waiting() {
                 let _ = shutdown_rx.await;
             },
             reload_for_run,
+            yggdrasil_asterisk_supervisor::status_channel().0,
         )
         .await
     });
@@ -377,11 +382,18 @@ async fn shutdown_interrupts_asterisk_installation() {
     let reload = std::sync::Arc::new(tokio::sync::Notify::new());
     let shutdown = async { tokio::time::sleep(Duration::from_millis(300)).await };
 
-    let result = tokio::time::timeout(Duration::from_secs(5), run(config, None, shutdown, reload))
-        .await
-        .expect(
-            "run() deve tornare entro 5 s dallo shutdown, senza attendere la fine del download",
-        );
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        run(
+            config,
+            None,
+            shutdown,
+            reload,
+            yggdrasil_asterisk_supervisor::status_channel().0,
+        ),
+    )
+    .await
+    .expect("run() deve tornare entro 5 s dallo shutdown, senza attendere la fine del download");
 
     assert!(result.is_ok());
     assert!(

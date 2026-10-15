@@ -1,8 +1,36 @@
 use crate::{
-    config::SupervisorConfig, config::next_delay, error::SupervisorError, install::ensure_installed,
+    config::SupervisorConfig,
+    config::next_delay,
+    error::SupervisorError,
+    install::ensure_installed,
+    status::{AsteriskState, AsteriskStatus},
 };
 use std::path::{Path, PathBuf};
 use tokio::process::{Child, Command};
+use tokio::sync::watch;
+
+/// Secondi Unix correnti; 0 se l'orologio è precedente all'epoca.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// Pubblica una transizione. `send_modify` non fallisce se nessun ricevitore
+/// è in ascolto (a differenza di `send`).
+fn publish(status: &watch::Sender<AsteriskStatus>, update: impl FnOnce(&mut AsteriskStatus)) {
+    status.send_modify(update);
+}
+
+/// Registra un riavvio (crash, health check fallito o reload).
+fn publish_restart(status: &watch::Sender<AsteriskStatus>) {
+    publish(status, |current| {
+        current.state = AsteriskState::Restarting;
+        current.restarts = current.restarts.saturating_add(1);
+        current.last_restart_unix = Some(unix_now());
+    });
+}
 
 fn spawn_asterisk(binary: &Path, config: &SupervisorConfig) -> Result<Child, SupervisorError> {
     let child = Command::new(binary)
@@ -27,11 +55,28 @@ fn spawn_asterisk(binary: &Path, config: &SupervisorConfig) -> Result<Child, Sup
 /// (e quindi qualunque download) e lancia direttamente `path` — usato dai
 /// test per puntare al binario `fake_asterisk`. Se `None` (uso reale),
 /// chiama `ensure_installed` e lancia l'eseguibile `asterisk` installato.
+///
+/// `status`: a ogni transizione pubblica un [`AsteriskStatus`] (Installing,
+/// Starting, Running, Restarting) e, all'uscita da `run` per qualunque
+/// motivo, Stopped. Nessun errore se nessuno è in ascolto.
 pub async fn run(
     config: SupervisorConfig,
     binary_override: Option<PathBuf>,
     shutdown: impl std::future::Future<Output = ()>,
     reload: std::sync::Arc<tokio::sync::Notify>,
+    status: watch::Sender<AsteriskStatus>,
+) -> Result<(), SupervisorError> {
+    let result = run_supervised(config, binary_override, shutdown, reload, &status).await;
+    publish(&status, |current| current.state = AsteriskState::Stopped);
+    result
+}
+
+async fn run_supervised(
+    config: SupervisorConfig,
+    binary_override: Option<PathBuf>,
+    shutdown: impl std::future::Future<Output = ()>,
+    reload: std::sync::Arc<tokio::sync::Notify>,
+    status: &watch::Sender<AsteriskStatus>,
 ) -> Result<(), SupervisorError> {
     // NOTA DI CORREZIONE rispetto al brief: la firma dichiarata nel brief
     // vincola `shutdown` con `+ Unpin`. Il test previsto dallo Step 1 (invariato
@@ -58,10 +103,13 @@ pub async fn run(
         // shutdown deve poterla interrompere, altrimenti uno stop del
         // servizio resta bloccato finché il download non finisce. Il
         // processo Asterisk non è ancora partito: nessun kill da fare.
-        None => tokio::select! {
+        None => {
+            publish(status, |current| current.state = AsteriskState::Installing);
+            tokio::select! {
             _ = &mut shutdown => return Ok(()),
             installed = ensure_installed(&config) => installed?.join("asterisk"),
-        },
+            }
+        }
     };
 
     // NOTA DI CORREZIONE rispetto al brief: `backoff` è dichiarato QUI, fuori
@@ -79,6 +127,7 @@ pub async fn run(
 
     loop {
         let mut child = spawn_asterisk(&binary, &config)?;
+        publish(status, |current| current.state = AsteriskState::Starting);
         let ari = yggdrasil_ari::AriClient::new(
             format!("http://127.0.0.1:{}/ari", config.ari_port),
             config.ari_username.clone(),
@@ -111,21 +160,29 @@ pub async fn run(
                     // attendere il backoff, che resta riservato ai crash reali.
                     let _ = child.start_kill();
                     let _ = child.wait().await;
+                    publish_restart(status);
                     break false;
                 }
                 _ = tokio::time::sleep(config.health_check_interval) => {
                     if child.try_wait()?.is_some() {
+                        publish_restart(status);
                         break true;
                     }
                     match ari.ping().await {
                         Ok(_) => {
                             consecutive_failures = 0;
+                            publish(status, |current| {
+                                current.state = AsteriskState::Running;
+                                current.last_health_ok = Some(true);
+                            });
                         }
                         Err(_) => {
                             consecutive_failures += 1;
+                            publish(status, |current| current.last_health_ok = Some(false));
                             if consecutive_failures >= config.max_consecutive_health_check_failures {
                                 let _ = child.start_kill();
                                 let _ = child.wait().await;
+                                publish_restart(status);
                                 break true;
                             }
                         }

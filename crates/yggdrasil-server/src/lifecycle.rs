@@ -18,6 +18,7 @@ pub async fn run_with_asterisk(
     asterisk_binary_override: Option<PathBuf>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     asterisk_reload: std::sync::Arc<tokio::sync::Notify>,
+    asterisk_status: tokio::sync::watch::Sender<yggdrasil_asterisk_supervisor::AsteriskStatus>,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
     let cancel_for_task = cancel.clone();
@@ -44,6 +45,7 @@ pub async fn run_with_asterisk(
             asterisk_binary_override,
             async move { asterisk_cancel.cancelled().await },
             asterisk_reload,
+            asterisk_status,
         )
         .await
         .map_err(|error| format!("errore supervisore Asterisk: {error}"))

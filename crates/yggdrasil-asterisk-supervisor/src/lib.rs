@@ -19,6 +19,7 @@ mod config;
 mod error;
 mod install;
 mod platform_config;
+mod status;
 mod supervisor;
 
 pub use asterisk_config::generate_minimal_config;
@@ -26,4 +27,5 @@ pub use config::{BackoffConfig, SupervisorConfig, next_delay};
 pub use error::SupervisorError;
 pub use install::ensure_installed;
 pub use platform_config::{load_config, validate_public_key};
+pub use status::{AsteriskState, AsteriskStatus, status_channel};
 pub use supervisor::run;

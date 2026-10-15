@@ -202,6 +202,11 @@ async fn main() {
         }
     };
 
+    // Canale di stato del supervisore di Asterisk. In setup mode Asterisk non
+    // gira: il ricevitore resta allo stato iniziale (`Starting`) e il mittente
+    // viene lasciato cadere.
+    let (asterisk_status_tx, asterisk_status_rx) = yggdrasil_asterisk_supervisor::status_channel();
+
     if !platform_bootstrapped {
         let release = config.asterisk_release.clone();
         let state = yggdrasil_server::AppState {
@@ -209,6 +214,7 @@ async fn main() {
             key: session_key,
             shutdown: shutdown_token.clone(),
             asterisk_reload: asterisk_reload.clone(),
+            asterisk_status: asterisk_status_rx.clone(),
             // Placeholder legittimo: in setup mode nessuna rotta di dominio
             // Extensions/Trunks/Queues è raggiungibile, il valore non verrà
             // mai letto.
@@ -256,6 +262,7 @@ async fn main() {
         key: session_key,
         shutdown: shutdown_token.clone(),
         asterisk_reload: asterisk_reload.clone(),
+        asterisk_status: asterisk_status_rx,
         asterisk_config_dir: asterisk_config.config_dir.clone(),
     };
 
@@ -280,6 +287,7 @@ async fn main() {
         None,
         shutdown_signal,
         asterisk_reload,
+        asterisk_status_tx,
     )
     .await
     {
@@ -305,6 +313,7 @@ mod tests {
             key: axum_extra::extract::cookie::Key::generate(),
             shutdown: tokio_util::sync::CancellationToken::new(),
             asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+            asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
             asterisk_config_dir: std::env::temp_dir(),
         }
     }

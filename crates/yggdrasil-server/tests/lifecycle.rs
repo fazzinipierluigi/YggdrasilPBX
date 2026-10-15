@@ -82,6 +82,7 @@ async fn asterisk_startup_failure_also_stops_the_http_server() {
                 let _ = shutdown_rx.await;
             },
             std::sync::Arc::new(tokio::sync::Notify::new()),
+            yggdrasil_asterisk_supervisor::status_channel().0,
         ),
     )
     .await
@@ -120,6 +121,8 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
     let ari_username = asterisk_config.ari_username.clone();
     let ari_password = asterisk_config.ari_password.clone();
 
+    let (status_tx, mut status_rx) = yggdrasil_asterisk_supervisor::status_channel();
+
     let handle = tokio::spawn(run_with_asterisk(
         test_http_config(http_port),
         app,
@@ -129,6 +132,7 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
             let _ = shutdown_rx.await;
         },
         std::sync::Arc::new(tokio::sync::Notify::new()),
+        status_tx,
     ));
 
     // Prima dello shutdown, entrambi i sottosistemi devono essere operativi.
@@ -186,6 +190,19 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
         "ARI non risponde 200 prima dello shutdown (ultimo esito: {last_ari_outcome})"
     );
 
+    // Il supervisore pubblica lo stato sul canale ricevuto da `run_with_asterisk`.
+    let running = tokio::time::timeout(
+        Duration::from_secs(5),
+        status_rx.wait_for(|status| {
+            status.state == yggdrasil_asterisk_supervisor::AsteriskState::Running
+        }),
+    )
+    .await
+    .expect("lo stato Running non è stato pubblicato entro il timeout")
+    .expect("canale di stato chiuso")
+    .clone();
+    assert_eq!(running.last_health_ok, Some(true));
+
     let _ = shutdown_tx.send(());
 
     let result = tokio::time::timeout(Duration::from_secs(5), handle)
@@ -194,4 +211,8 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
         .unwrap();
 
     assert!(result.is_ok());
+    assert_eq!(
+        status_rx.borrow().state,
+        yggdrasil_asterisk_supervisor::AsteriskState::Stopped
+    );
 }

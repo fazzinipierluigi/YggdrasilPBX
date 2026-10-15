@@ -52,6 +52,7 @@ async fn resolves_tenant_from_path_segment() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
@@ -82,6 +83,7 @@ async fn resolves_default_tenant_when_path_segment_absent() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
@@ -103,6 +105,7 @@ async fn unknown_tenant_slug_returns_404() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
@@ -129,6 +132,7 @@ async fn suspended_tenant_returns_403() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
@@ -155,6 +159,7 @@ async fn provisioning_tenant_returns_403() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
@@ -172,6 +177,7 @@ async fn no_active_tenants_at_all_returns_503_on_root_request() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
@@ -198,6 +204,7 @@ async fn same_routes_respond_both_prefixed_and_at_root() {
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let routes = Router::new().route("/whoami", get(echo_tenant_slug));
