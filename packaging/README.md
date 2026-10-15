@@ -1,8 +1,11 @@
 # packaging
 
-Build di release, installazione di Yggdrasil PBX come servizio systemd e pubblicazione delle
-release. La build di Asterisk (il tarball che `yggdrasil` scarica al primo avvio) sta in
-`asterisk-build/`, vedi `asterisk-build/README.md`. Spec:
+Build di release, installazione di Yggdrasil PBX come servizio (systemd oppure OpenRC) e
+pubblicazione delle release. La build di Asterisk (il tarball che `yggdrasil` scarica al
+primo avvio) sta in `asterisk-build/`, vedi `asterisk-build/README.md`. MongoDB è un
+prerequisito esterno: `docs/mongodb.md`. Spec:
+`docs/superpowers/specs/2026-10-06-portable-install-design.md` (installazione portabile, pezzo
+4, che supera le parti corrispondenti delle due seguenti),
 `docs/superpowers/specs/2026-10-05-install-systemd-design.md` (installazione) e
 `docs/superpowers/specs/2026-10-05-ci-release-design.md` (CI e release).
 
@@ -10,13 +13,17 @@ release. La build di Asterisk (il tarball che `yggdrasil` scarica al primo avvio
 
 | File | Cosa fa |
 |---|---|
-| `build-release.sh` | Sull'host: compila `yggdrasil` in un container Debian 12 e produce in `packaging/dist/` il tarball firmato, lo strumento di verifica e il suo SHA-256. |
+| `build-release.sh` | Sull'host: compila `yggdrasil` statico (musl) in un container Debian 12 e produce in `packaging/dist/` il tarball firmato, lo strumento di verifica e il suo SHA-256. |
 | `container-build-release.sh` | Eseguito dentro il container di build (non si lancia a mano). |
 | `versions.env` | Toolchain Rust della build di release (`RUST_TOOLCHAIN`). Le immagini Docker sono quelle di `asterisk-build/versions.env`. |
 | `yggdrasil.service` | La unit systemd, copiata nel tarball. |
-| `install.sh` | Installa il servizio su Debian 12 x86_64, da root. |
-| `install-test.sh` | Test di installazione in un container Debian 12 con systemd. |
-| `test/Dockerfile`, `test/in-container-test.sh` | Immagine e verifiche del test di installazione. |
+| `yggdrasil.openrc` | Lo script di servizio OpenRC (`/etc/init.d/yggdrasil`), copiato nel tarball. |
+| `yggdrasil-openrc-launcher.sh` | Il lanciatore che lo script OpenRC esegue come utente `yggdrasil` (vedi "OpenRC"), copiato nel tarball. |
+| `install.sh` | Installa il servizio su Linux x86_64 con systemd oppure OpenRC, da root. Non installa pacchetti. |
+| `install-test.sh` | Test di installazione in un container di un sistema della matrice, con il suo init. |
+| `install-test-matrix.sh` | Esegue `install-test.sh` su tutta la matrice e stampa un riepilogo. |
+| `test/systems.txt` | I sistemi della matrice, una riga ciascuno: letto dal test locale e dal workflow di release. |
+| `test/Dockerfile.deb`, `.rpm`, `.apk`, `.pacman`, `test/in-container-test.sh` | Immagini (una per famiglia) e verifiche del test di installazione. |
 | `check-release-tag.sh` | Controlla che un tag di release sia ammesso (forma, versione del crate, ramo). |
 | `check-release-key.sh` | Controlla che la chiave privata di firma corrisponda alla pubblica committata. |
 | `render-install.sh` | Genera l'`install.sh` di una release, con i sette default compilati. |
@@ -28,9 +35,11 @@ release. La build di Asterisk (il tarball che `yggdrasil` scarica al primo avvio
 Prerequisiti:
 
 - Docker e accesso alla rete (immagine Debian, pacchetti apt, rustup, crates);
-- la chiave privata di firma, fuori dal repository, mai committata né incollata in log o chat;
-- i due artefatti di `asterisk-build/` (`asterisk-build/build.sh` li produce): serve
-  `asterisk-build/dist/asterisk-VERSIONE-linux-x86_64.runtime-deps.txt`.
+- la chiave privata di firma, fuori dal repository, mai committata né incollata in log o chat.
+
+La build non legge più gli artefatti di `asterisk-build/` (fino al pezzo 3 copiava nel tarball
+il `runtime-deps.txt` di Asterisk, che non esiste più). Nel container si installa in più
+soltanto `musl-tools` e il target Rust `x86_64-unknown-linux-musl`.
 
 Comando:
 
@@ -41,14 +50,22 @@ YGGDRASIL_SIGNING_KEY=/percorso/chiave.priv packaging/build-release.sh
 Artefatti in `packaging/dist/` (git-ignored):
 
 - `yggdrasil-VERSIONE-linux-x86_64.tar.gz`: tarball firmato (firma ed25519 in coda al flusso
-  gzip). Contiene `VERSION`, `runtime-deps.txt`, `yggdrasil` (binario) e `yggdrasil.service`,
-  con proprietario 0/0, ordine dei file e mtime fissi (`SOURCE_DATE_EPOCH`, altrimenti la data
-  dell'ultimo commit) e gzip senza nome e data. Pesa circa 9,8 MB, il binario circa 27,7 MB. Il binario è statico (musl), senza dipendenze dalla libc del sistema;
+  gzip). Contiene cinque file: `VERSION`, `yggdrasil` (binario), `yggdrasil.service`,
+  `yggdrasil.openrc` e `yggdrasil-openrc-launcher.sh`, con proprietario 0/0, ordine dei file e
+  mtime fissi (`SOURCE_DATE_EPOCH`, altrimenti la data dell'ultimo commit) e gzip senza nome e
+  data. Pesa circa 9,8 MB (9804569 byte nell'ultima build), il binario circa 27,7 MB;
 - `yggdrasil-sign-linux-x86_64` e `yggdrasil-sign-linux-x86_64.sha256`: lo strumento che
   `install.sh` usa per verificare la firma, con il suo SHA-256;
 - `tools/`: `yggdrasil-sign`, `yggdrasil-asterisk-config` e `yggdrasil-ari-ping`, statici, che
-  `asterisk-build/smoke-test.sh` esegue (non fanno parte della release);
+  `asterisk-build/smoke-test.sh` esegue (non fanno parte della release). Per questo lo smoke
+  test di Asterisk richiede che `build-release.sh` sia già stato eseguito;
 - `cache/` (circa 2,5 GB): rustup, cargo e target della build, per le build successive.
+
+Tutti i binari (`yggdrasil`, `yggdrasil-sign` e i tre di `tools/`) sono collegati in modo
+statico con musl (`x86_64-unknown-linux-musl`): nessun interprete dinamico e nessuna libreria
+richiesta, quindi nessuna dipendenza dalla libc del sistema. La build lo verifica con
+`readelf` (nessun `INTERP`, nessun `NEEDED`) su ogni binario prima di copiarlo, e fallisce
+altrimenti. I certificati CA restano quelli del sistema, letti a runtime.
 
 Variabile facoltativa `YGGDRASIL_RELEASE_VERSION`: se impostata, al posto della versione di
 `Cargo.toml` dà il nome al tarball e il contenuto al file `VERSION` (così un tag canary
@@ -56,14 +73,53 @@ produce `yggdrasil-0.1.0-canary.1-linux-x86_64.tar.gz`). Ammessi lettere, cifre,
 `-`, e non può iniziare con `.`; un valore diverso fa uscire lo script con 1 prima di
 qualunque `docker run`. Il controllo è indipendente dalla lingua (`LC_ALL=C`).
 
-Durata misurata: 107 s la prima volta (rustup e compilazione dell'intero workspace in release),
-31 s con la cache calda. La versione `VERSIONE` è quella di `crates/yggdrasil-server/Cargo.toml`
+Durata misurata prima del passaggio a musl: 107 s la prima volta (rustup e compilazione
+dell'intero workspace in release), 31 s con la cache calda. Dopo il passaggio non è stata
+rimisurata a freddo: una build con la cache calda per il target glibc ma con il target musl
+nuovo ha richiesto 1 min 35 s. La versione `VERSIONE` è quella di `crates/yggdrasil-server/Cargo.toml`
 (sezione `[package]`). Il tarball si può verificare a mano con
 `yggdrasil-sign verify chiave.pub tarball`.
 
 ## Installazione
 
-Sistema supportato: solo Debian 12, solo x86_64. Su altri sistemi lo script esce con errore.
+### Requisiti
+
+`install.sh` non installa nulla: né pacchetti del sistema, né MongoDB. Controlla tutto ciò che
+gli serve all'inizio, prima di qualunque modifica, e se manca qualcosa elenca TUTTE le
+mancanze in un solo messaggio (`errore: requisiti mancanti, nessuna modifica è stata fatta
+al sistema:`, una riga per mancanza) ed esce con 1. Serve:
+
+- root, kernel Linux (`uname -s`), architettura x86_64 (`uname -m`);
+- bash (lo script è bash; su Alpine non c'è di serie);
+- un init fra systemd (`/run/systemd/system` e `systemctl`) e OpenRC (`rc-service`,
+  `rc-update` e `/run/openrc` oppure `/sbin/openrc`); altrimenti
+  `init non supportato: servono systemd oppure OpenRC`;
+- i comandi che root esegue, cercati nel `PATH` di chi lancia lo script: `base64 cat chmod
+  chown cp curl env getent gzip head id install mkdir mktemp mv realpath rm sha256sum stat tar
+  tr uname`;
+- i comandi che l'utente di servizio esegue, cercati nel `PATH` fisso
+  `/usr/sbin:/usr/bin:/sbin:/bin`: `setsid runuser sh install rm cat chmod mv ln`. `setsid` deve
+  accettare `-w` (quello di util-linux; quello di BusyBox no: provato con una prova funzionale);
+  `runuser` è di util-linux (su Alpine: pacchetti `runuser` e `util-linux`);
+- solo se l'utente `yggdrasil` non esiste: `groupadd` e `useradd`, oppure `addgroup`, `adduser`
+  e `delgroup` di BusyBox; una shell senza login fra `/usr/sbin/nologin`, `/sbin/nologin`,
+  `/usr/bin/nologin`, `/bin/false`, `/usr/bin/false`. Un gruppo `yggdrasil` esistente senza
+  l'utente è un errore;
+- un archivio di certificati CA non vuoto fra `/etc/ssl/certs/ca-certificates.crt`,
+  `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/cert.pem`, `/etc/ssl/ca-bundle.pem` (serve a
+  `curl` e, a runtime, a `yggdrasil` che scarica Asterisk in HTTPS);
+- un MongoDB raggiungibile dalla macchina, con autenticazione e un utente dedicato, indicato
+  con un URI: `docs/mongodb.md`. Lo script non contatta MongoDB.
+
+Se un comando manca dal `PATH` ma esiste in `/usr/local/sbin`, `/usr/sbin` o `/sbin`, il
+messaggio aggiunge una nota (succede con `su` senza `-`): si riesegue da una shell di login di
+root.
+
+Lo stesso `install.sh` e la stessa coppia di tarball valgono per tutti i sistemi: `yggdrasil`
+è statico, il tarball di Asterisk porta con sé glibc, il loader e tutte le librerie
+(`asterisk-build/README.md`). Sistemi provati: "Matrice di prova", sotto.
+
+### Come si ottiene ed esegue
 
 Come si ottiene `install.sh`: dalla release (vedi "Rilascio"), dove è generato con i default
 compilati, oppure dal repository (`packaging/install.sh`), dove i default sono vuoti e ogni
@@ -71,8 +127,13 @@ parametro va passato. In ogni caso: scaricare lo script, leggerlo, poi eseguirlo
 `curl ... | bash`: lo script gira da root e una pipe esegue ciò che arriva senza che nessuno
 l'abbia visto, anche se il download si interrompe a metà.
 
+L'URI di MongoDB è obbligatorio e si passa con la variabile d'ambiente `MONGODB_URI`, che non
+compare in `ps`. Da una shell di root:
+
 ```bash
-sudo ./install.sh \
+read -rs MONGODB_URI
+export MONGODB_URI
+./install.sh \
     --tarball https://esempio.org/release/yggdrasil-0.1.0-linux-x86_64.tar.gz \
     --verify-tool https://esempio.org/release/yggdrasil-sign-linux-x86_64 \
     --verify-tool-sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
@@ -80,59 +141,53 @@ sudo ./install.sh \
     --asterisk-url https://esempio.org/release/asterisk-22.11.0-linux-x86_64.tar.gz \
     --asterisk-version 22.11.0 \
     --asterisk-public-key CHIAVE_PUBBLICA_DI_FIRMA_DI_ASTERISK_IN_BASE64
+unset MONGODB_URI
 ```
 
-Con un MongoDB esistente, l'URI si passa nella variabile d'ambiente `MONGODB_URI` (preferita:
-non compare in `ps`), da una shell di root:
-
-```bash
-export MONGODB_URI='mongodb://db.esempio.org:27017/'
-./install.sh --tarball /percorso/yggdrasil-0.1.0-linux-x86_64.tar.gz
-```
-
-Seguono gli stessi parametri dell'esempio precedente.
+Forma dell'URI, utente e permessi: `docs/mongodb.md`.
 
 Parametri (`--help` li elenca): `--tarball`, `--verify-tool` (percorso locale o URL),
 `--verify-tool-sha256` (64 cifre esadecimali), `--public-key`, `--asterisk-url`,
-`--asterisk-version`, `--asterisk-public-key` (base64), `--mongodb-uri` (facoltativo). Un
-parametro con default vuoto nello script è obbligatorio: nello script del repository lo sono
-tutti tranne l'URI di MongoDB; nello script di una release i sette default sono compilati e
-si possono sempre sovrascrivere da riga di comando. L'URI di MongoDB si passa con la variabile d'ambiente
-`MONGODB_URI` oppure con `--mongodb-uri`; se ci sono entrambi vince l'argomento, e un valore
-vuoto è rifiutato in entrambi i casi (uscita 2). Un argomento è visibile in `ps`: per un URI
-con credenziali usare la variabile. Senza URI lo script installa MongoDB Community 8.0 in
-locale dal repository ufficiale e usa `mongodb://localhost:27017/`. Uscita: 0 successo, 1
-errore, 2 uso errato.
+`--asterisk-version`, `--asterisk-public-key` (base64), `--mongodb-uri`. Un parametro con
+default vuoto nello script è obbligatorio: nello script del repository lo sono tutti; nello
+script di una release i sette default sono compilati e si possono sempre sovrascrivere da riga
+di comando. L'URI di MongoDB si passa con la variabile d'ambiente `MONGODB_URI` oppure con
+`--mongodb-uri`; se ci sono entrambi vince l'argomento. Senza URI, o con un valore vuoto, lo
+script esce con 2 prima di qualunque modifica e rimanda a `docs/mongodb.md`. Un argomento è
+visibile in `ps`: per un URI con credenziali usare la variabile. Uscita: 0 successo, 1 errore,
+2 uso errato.
 
 Passi, nell'ordine:
 
-1. controllo di piattaforma (root, Debian 12, x86_64) e delle directory su cui root agisce
-   (vedi "Symlink rifiutati"): nessuna modifica;
-2. `curl` e `ca-certificates`: se mancano, vengono installati con apt (che aggiorna anche i
-   propri indici con `apt-get update`). È l'unica modifica al sistema fatta prima della
-   verifica della firma, annunciata con una riga `==>`. Senza `curl`
-   nulla è scaricabile; `ca-certificates` serve ai download HTTPS e anche a runtime, perché
-   `yggdrasil` scarica Asterisk in HTTPS con le radici di sistema. Sono pacchetti Debian,
-   firmati da apt;
+1. parametri e URI di MongoDB (uscita 2 se mancano);
+2. requisiti (vedi sopra) e controllo delle directory su cui root agisce (vedi "Symlink
+   rifiutati"): nessuna modifica;
 3. download dello strumento di verifica e controllo del suo SHA-256;
 4. download del tarball e verifica della firma con la chiave pubblica indicata: se fallisce lo
-   script esce con 1 e, oltre ai due pacchetti del passo 2 (con le loro dipendenze), il sistema
-   non è stato modificato; la directory temporanea viene rimossa;
+   script esce con 1 e il sistema non è stato modificato; la directory temporanea viene
+   rimossa;
 5. estrazione in una directory temporanea (`--no-same-owner`: il proprietario scritto nel
-   tarball non conta) e controllo che i quattro file siano regolari;
-6. installazione dei pacchetti di `runtime-deps.txt` con apt;
-7. MongoDB: se non è stato dato un URI e `mongod` manca, installa `mongodb-org` 8.0 e avvia
-   `mongod`; altrimenti nessuna installazione locale;
-8. utente di sistema `yggdrasil` (shell `nologin`);
-9. directory; binario in `versions/VERSIONE/` e symlink `current`, creati come utente
+   tarball non conta) e controllo che i cinque file siano regolari;
+6. utente di sistema `yggdrasil` (shell senza login), con `useradd` oppure con `adduser` di
+   BusyBox, stessi attributi;
+7. directory; binario in `versions/VERSIONE/` e symlink `current`, creati come utente
    `yggdrasil` (vedi "Regola dei proprietari"); controllo, da root e in sola lettura, che
    `/var/lib/yggdrasil/current/yggdrasil` sia un file regolare eseguibile dentro `versions/`;
-10. `yggdrasil.env` (chiave di sessione casuale e URI di MongoDB) e `config.toml`, solo se non
-    esistono già;
-11. unit in `/etc/systemd/system`, `daemon-reload` e `enable` (non avvia né riavvia il
-    servizio);
-12. messaggio finale: i passi del primo avvio, oppure, su un sistema già configurato, la
-    richiesta di riavvio (vedi "Aggiornamento").
+8. `yggdrasil.env` (chiave di sessione casuale e URI di MongoDB) e `config.toml`, solo se non
+   esistono già;
+9. servizio: con systemd la unit in `/etc/systemd/system`, `daemon-reload` e `enable`; con
+   OpenRC il lanciatore in `/etc/yggdrasil`, lo script in `/etc/init.d/yggdrasil` e
+   `rc-update add yggdrasil default`. In nessun caso avvia o riavvia il servizio;
+10. messaggio finale, con i comandi dell'init presente: i passi del primo avvio, oppure, su
+    un sistema già configurato, la richiesta di riavvio (vedi "Aggiornamento"). Su OpenRC
+    dice anche quale isolamento manca.
+
+Cosa `install.sh` non fa più (fino al pezzo 3 lo faceva): controllare che il sistema sia
+Debian 12; installare `curl` e `ca-certificates` con apt; installare i pacchetti di
+`runtime-deps.txt` (file che non esiste più); installare MongoDB 8.0 dal repository di
+MongoDB, senza autenticazione, quando non riceveva un URI. Nessuna chiamata a gestori di
+pacchetti (`apt`, `apt-get`, `dpkg`, `dnf`, `yum`, `rpm`, `pacman`, `apk`, `zypper`) è nello
+script (ricerca testuale), e il test confronta l'elenco dei pacchetti installati prima e dopo.
 
 File e directory creati:
 
@@ -148,8 +203,10 @@ File e directory creati:
 | `/var/log/yggdrasil` | yggdrasil:yggdrasil | 0750 |
 | `/etc/yggdrasil/yggdrasil.env` | root:yggdrasil | 0640 |
 | `/etc/yggdrasil/config.toml` | root:yggdrasil | 0640 |
-| `/etc/systemd/system/yggdrasil.service` | root:root | 0644 |
-| keyring e `.list` del repository MongoDB (solo se installato) | root:root | 0644 |
+| `/etc/systemd/system/yggdrasil.service` (solo systemd) | root:root | 0644 |
+| `/etc/init.d/yggdrasil` (solo OpenRC) | root:root | 0755 |
+| `/etc/yggdrasil/yggdrasil-openrc-launcher.sh` (solo OpenRC) | root:root | 0755 |
+| `/var/log/yggdrasil/openrc.out.log`, `openrc.err.log` (solo OpenRC, creati da `supervise-daemon` all'avvio come utente `yggdrasil`) | yggdrasil | 0600 |
 
 Regola dei proprietari: tutto ciò che sta sotto `/var/lib/yggdrasil` è dell'utente di
 servizio, che lo può scrivere. È una decisione dell'utente (2026-10-05) per il self-update di
@@ -158,7 +215,8 @@ rename, che avviene in `/var/lib/yggdrasil`; serve quindi la scrittura sulla dir
 intera. Conseguenza accettata: un servizio compromesso (o l'Asterisk che avvia) può
 sostituire il proprio binario e ripuntare `current`. Quel binario gira comunque come utente
 `yggdrasil`, mai come root, e non può scrivere in `/etc/yggdrasil` (`config.toml`,
-`yggdrasil.env`), nella unit o nel resto del sistema.
+`yggdrasil.env`, il lanciatore di OpenRC), nella unit, nello script di init o nel resto del
+sistema.
 
 Root non scrive sotto `/var/lib/yggdrasil`. Una directory scrivibile dall'utente di servizio
 è ostile per root: un controllo "non è un symlink" seguito da una scrittura è una race.
@@ -184,7 +242,7 @@ Perciò `install.sh`, che gira da root:
   di servizio ha piazzato un symlink, l'operazione fallisce o agisce con i suoi soli
   privilegi: lo script esce con 1 e nomina la voce da controllare;
 - alla fine controlla, in sola lettura, che `/var/lib/yggdrasil/current/yggdrasil` (il
-  percorso che systemd esegue) sia un file regolare eseguibile che risolve dentro
+  percorso che il servizio esegue) sia un file regolare eseguibile che risolve dentro
   `/var/lib/yggdrasil/versions/`.
 
 Root scrive ancora in `/etc/yggdrasil` (`root:yggdrasil` 0750: il servizio legge, non
@@ -214,17 +272,21 @@ agisce: esce con 1 e le nomina; vanno corrette a mano.
 ## Aggiornamento
 
 Si riesegue `install.sh` con il tarball nuovo. Se `/etc/yggdrasil/config.toml` esisteva già
-all'inizio, lo script aggiorna binario, symlink `current` e unit, e alla fine dice che serve:
+all'inizio, lo script aggiorna binario, symlink `current` e file del servizio (unit, oppure
+script OpenRC e lanciatore), e alla fine dice che serve:
 
 ```bash
-sudo systemctl restart yggdrasil
+systemctl restart yggdrasil      # systemd
+rc-service yggdrasil restart     # OpenRC
 ```
 
 Il riavvio non è automatico: possono esserci chiamate in corso, e il riavvio le interrompe.
 Finché non si riavvia, gira il binario vecchio. In questo caso i parametri `--asterisk-*`
 sono ignorati (lo script lo dice): `config.toml` esiste già e dopo il setup vale
 `platform_config`. Se il wizard non è ancora stato completato, la sezione `[asterisk]` di
-`/etc/yggdrasil/config.toml` va corretta a mano. Il passaggio da una versione a un'altra non è stato provato: il test
+`/etc/yggdrasil/config.toml` va corretta a mano. Anche l'URI di MongoDB non viene
+applicato se `/etc/yggdrasil/yggdrasil.env` esiste già (lo script lo dice); se manca, viene
+creato con l'URI indicato e una chiave di sessione nuova. Il passaggio da una versione a un'altra non è stato provato: il test
 riesegue lo script con la stessa versione (vedi "Limiti noti").
 
 Nuova release di Asterisk dopo il setup: oggi si ottiene solo modificando a mano
@@ -234,11 +296,15 @@ dedicato: è a backlog.
 
 ## Primo avvio
 
+Con systemd:
+
 ```bash
-sudo systemctl start yggdrasil
+systemctl start yggdrasil
 # completare il wizard (tre passi) su http://127.0.0.1:8080/setup
-sudo systemctl restart yggdrasil
+systemctl restart yggdrasil
 ```
+
+Con OpenRC i comandi sono `rc-service yggdrasil start` e `rc-service yggdrasil restart`.
 
 Il wizard ascolta solo su `127.0.0.1:8080`. Da un server senza desktop si raggiunge con un
 tunnel SSH, dal proprio computer:
@@ -251,21 +317,24 @@ e poi si apre `http://127.0.0.1:8080/setup` nel proprio browser. Non cambiare `b
 `/etc/yggdrasil/config.toml` prima di aver completato il wizard: il wizard è senza
 autenticazione, e chiunque raggiunga la porta potrebbe creare l'amministratore.
 
-Dopo il terzo passo del wizard il servizio esce con codice 0 (`Restart=on-failure` non lo
-riavvia), perciò il riavvio è manuale. Al secondo avvio `yggdrasil` scarica Asterisk
+Dopo il terzo passo del wizard il servizio esce con codice 0. Con systemd
+(`Restart=on-failure`) non viene riavviato, perciò il riavvio è manuale; con OpenRC
+`supervise-daemon` lo riavvia da solo, e il terzo comando serve solo se non è ripartito. Al secondo avvio `yggdrasil` scarica Asterisk
 dall'URL configurato, ne verifica la firma, lo avvia e controlla ARI.
 
 Log: il log di `yggdrasil` è in `/var/log/yggdrasil/yggdrasil.log` (percorso della sezione
 `[logging]`); gli errori di avvio (per esempio MongoDB non raggiungibile) finiscono lì e non in
-`journalctl -u yggdrasil`, dove si vede solo l'uscita con codice 1. I messaggi di Asterisk vanno
-nel journal della unit (nessun `logger.conf` è generato).
+`journalctl -u yggdrasil` (OpenRC: `/var/log/yggdrasil/openrc.out.log` e `openrc.err.log`),
+dove si vede solo l'uscita con codice 1. I messaggi di Asterisk vanno dove va l'output del
+servizio, il journal della unit oppure quei due file (nessun `logger.conf` è generato).
 
 Il file di log non ha rotazione: `yggdrasil.log` cresce senza limite. Il servizio riapre il
-file su SIGHUP, ma nessuna configurazione di logrotate è installata (vedi "Limiti noti").
+file su SIGHUP, ma nessuna configurazione di logrotate è installata (vedi "Limiti noti"). Lo
+stesso vale, su OpenRC, per `openrc.out.log` e `openrc.err.log`.
 
 TLS: `install.sh` configura `direct_http` su `127.0.0.1:8080`. Certificati, `bind_addr` e
 porta si cambiano a mano nella sezione `[server]` di `/etc/yggdrasil/config.toml` (non
-scrivibile dal servizio), a wizard completato, poi `systemctl restart yggdrasil`. Non esiste un reverse proxy
+scrivibile dal servizio), a wizard completato, poi si riavvia il servizio. Non esiste un reverse proxy
 preconfigurato.
 
 ## Sezione `[asterisk]` del TOML
@@ -286,7 +355,15 @@ sezione `[asterisk]` di un sistema già configurato non ha effetto. La sezione �
 sono tutti obbligatori, chiavi sconosciute sono rifiutate e ogni chiave pubblica è validata
 con la stessa funzione del supervisor, con errore all'avvio.
 
-## La unit
+## La unit (systemd)
+
+`After=network-online.target` (con `Wants=`); fino al pezzo 3 c'era anche `mongod.service`,
+tolto perché MongoDB non è più locale per forza. Dove l'attesa della rete non si conclude, il
+primo avvio aspetta il suo timeout: nell'immagine `archlinux:latest` della matrice
+`systemd-networkd-wait-online` è abilitato e l'interfaccia del container non è gestita da
+networkd, quindi `network-online.target` arriva dopo circa 120 s ("Timeout occurred while
+waiting for network connectivity"), poi il servizio parte. Una macchina Arch con networkd
+abilitato e nessun collegamento configurato aspetterebbe allo stesso modo.
 
 Opzioni di hardening attive: `NoNewPrivileges=yes`, `ProtectSystem=strict` (filesystem in sola
 lettura salvo le eccezioni sotto), `ProtectHome=yes`, `PrivateTmp=yes`. `KillMode=control-group`
@@ -317,97 +394,291 @@ in `/var/lib` fallisce; con l'utente e il gruppo del servizio la creazione e la 
 un file in `versions/` e il rename di `current` riescono. Nessuna opzione ha impedito il
 funzionamento: non è stato necessario allentarne alcuna.
 
+## OpenRC
+
+Su OpenRC (provato su Alpine) `install.sh` installa `/etc/init.d/yggdrasil` (sorgente
+`yggdrasil.openrc`), un servizio sorvegliato da `supervise-daemon`, e il lanciatore
+`/etc/yggdrasil/yggdrasil-openrc-launcher.sh`. Differenze rispetto a systemd, da conoscere:
+
+- Nessun hardening equivalente a `ProtectSystem`, `ProtectHome`, `PrivateTmp`,
+  `ReadWritePaths`: il servizio vede l'intero filesystem con i soli permessi dell'utente
+  `yggdrasil`. A proteggere `/etc/yggdrasil`, lo script di init e il lanciatore sono
+  proprietari e modi dei file. `install.sh` lo dice a fine installazione. `NoNewPrivileges`
+  c'è (`no_new_privs=yes`): il test verifica `NoNewPrivs: 1` nel processo su Alpine 3.22, 3.23
+  e 3.24 (OpenRC 0.62.6, 0.63, 0.63.2); una versione di OpenRC che non conosce la variabile la
+  ignora, senza errori.
+- Utente e gruppo `yggdrasil:yggdrasil` (`command_user`); i gruppi di root non arrivano al
+  servizio (provato).
+- Riavvio: `respawn_delay=2`, `respawn_max=0` (nessun limite), come `RestartSec=2` della unit.
+  `supervise-daemon` riavvia dopo OGNI uscita, anche con codice 0: al termine del wizard il
+  servizio riparte da solo. Con MongoDB irraggiungibile riprova all'infinito.
+- Stop: `retry="TERM/30/KILL/5"` (come `TimeoutStopSec=30`). `supervise-daemon` segnala solo
+  il processo principale; ciò che resta (un Asterisk che `yggdrasil` non ha potuto fermare)
+  lo termina `stop_post`: TERM, fino a 5 s, poi KILL, ai processi dell'utente `yggdrasil` nel
+  gruppo di processi del servizio e ai processi del cgroup `/sys/fs/cgroup/openrc.yggdrasil`,
+  se esiste. Senza cgroup v2 (o con una versione di OpenRC che dà al cgroup un altro nome) è
+  raggiunto solo il gruppo di processi dell'ultimo avvio: un processo uscito dal gruppo non è
+  trovato dallo stop (un Asterisk lo termina comunque il lanciatore all'avvio successivo). Il
+  ramo del cgroup segnala, da root, i PID elencati nel cgroup del servizio senza controllarne
+  l'UID. `rc_cgroup_cleanup=yes` di OpenRC non funziona in 0.62.6 (cerca
+  `/sys/fs/cgroup/yggdrasil`, mentre il cgroup si chiama `openrc.yggdrasil`): per questo lo
+  script non lo usa.
+- Lanciatore. Se `yggdrasil` muore senza fermare Asterisk (SIGKILL, OOM), systemd termina
+  tutto il cgroup prima di riavviare; `supervise-daemon` riavvia e basta, e l'Asterisk orfano
+  continuerebbe a servire chiamate con una configurazione che nessuno aggiorna. Il `command`
+  del servizio è quindi il lanciatore, che gira già come utente `yggdrasil`: termina gli
+  Asterisk rimasti (processi dell'utente il cui eseguibile sta sotto
+  `/var/lib/yggdrasil/asterisk/`), TERM, fino a 5 s, KILL, fino a 5 s, e poi fa `exec` di
+  `yggdrasil` (stesso PID, quello sorvegliato). Se dopo il KILL ne resta uno esce con 1, e
+  `supervise-daemon` riprova. Se nel `PATH` del servizio mancano `id`, `readlink` o `sleep`
+  esce con 1 e lo dice, invece di avviare `yggdrasil` accanto a un orfano. Il percorso
+  `/var/lib/yggdrasil/asterisk/` è scritto nel lanciatore: è il `data_dir` che il wizard
+  scrive in `platform_config` (`crates/yggdrasil-server/src/setup.rs`), ma non viene letto da
+  lì; se `data_dir` venisse cambiato a mano in `platform_config`, il lanciatore non
+  riconoscerebbe più gli Asterisk rimasti.
+- Ambiente. `/etc/yggdrasil/yggdrasil.env` è letto dallo script di init come testo, riga per
+  riga (mai eseguito come shell), e le variabili passano al servizio con l'ambiente di
+  `supervise-daemon`, non con i suoi argomenti: `ps` non le mostra. Vale solo la forma che
+  `install.sh` scrive: `NOME="valore"` (dentro le virgolette `\` e `"` preceduti da `\`), oppure
+  `NOME=valore` preso alla lettera; righe vuote e righe che iniziano con `#` sono saltate.
+  Altre forme accettate da `EnvironmentFile=` di systemd (virgolette semplici, righe
+  continuate, commenti in fondo alla riga, spazi attorno a `=`) possono essere lette in modo
+  diverso: un file modificato a mano va tenuto in quella forma. Nomi ammessi: maiuscole,
+  cifre e `_`, non una cifra all'inizio. Rifiutati, con l'avvio bloccato e un messaggio che
+  non stampa il valore: `PATH`, `IFS`, `ENV`, `HOME`, `LC_ALL` e i nomi che iniziano con
+  `LD_`, `RC_`, `SSD_`. `LC_ALL` è rifiutato perché lo script la imposta a `C` mentre legge il
+  file (i filtri sui nomi usano intervalli come `[A-Z]`, che valgono come in ASCII solo nel
+  locale C): un `LC_ALL` scritto nel file andrebbe perso in silenzio, e un errore dichiarato è
+  preferibile.
+- Log: stdout e stderr del servizio vanno in `/var/log/yggdrasil/openrc.out.log` e
+  `openrc.err.log`, aperti da `supervise-daemon` già come utente `yggdrasil`. Nessuna
+  rotazione: è a carico di chi amministra il sistema.
+- `need net`: il servizio parte dopo `net`.
+
+Provato solo su Alpine (3.22, 3.23, 3.24), in container: OpenRC su altre distribuzioni, su
+una macchina vera (avvio al boot, rete reale) e senza cgroup v2 non è provato, se non a mano
+per lo stop senza cgroup.
+
 ## Test di installazione
 
+Un sistema per esecuzione:
+
 ```bash
-YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub packaging/install-test.sh
+YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub packaging/install-test.sh debian-12
 ```
 
-Prerequisiti: `build-release.sh` e `asterisk-build/build.sh` già eseguiti, Docker, rete (apt,
-repository di MongoDB) e una CPU con AVX (richiesta da MongoDB). Il container usa `--privileged`
-(con cgroup v2, `--cgroupns=host`, `/sys/fs/cgroup` in lettura e scrittura) perché systemd gira
-come PID 1; lo è solo quel container, con nome univoco, rimosso a fine script, su errore e su
-INT/TERM; ogni comando `docker` ha un `timeout`. Non viene toccato l'host. Durata
-nell'esecuzione di riferimento: 94 s (immagine in cache).
+L'argomento è un `id` di `packaging/test/systems.txt` (default `debian-12`). Tutta la matrice,
+un sistema dopo l'altro, con un log per esecuzione e un riepilogo (`id modalità esito
+verifiche secondi`, anche in `riepilogo.txt`); non si ferma ai fallimenti ed esce con 0 solo
+se tutto è verde:
 
-L'immagine di test non contiene `curl` né `ca-certificates`: li installa `install.sh`, ed è
-quel ramo a essere eseguito. Contiene `openssl` e `python3`, che servono solo al test.
+```bash
+YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub packaging/install-test-matrix.sh --mode both --logs /percorso/dei/log
+```
+
+(`--mode explicit`, `rendered` oppure `both`, il default.)
+
+Prerequisiti: `build-release.sh` e `asterisk-build/build.sh` già eseguiti, Docker, rete (i
+pacchetti delle immagini di test e l'immagine di MongoDB) e una CPU con AVX (richiesta da
+MongoDB). Il container del sistema usa `--privileged` perché l'init gira come PID 1 (systemd
+con `--cgroupns=host` e `/sys/fs/cgroup` in lettura e scrittura; OpenRC con
+`--cgroupns=private`, perché OpenRC crea il cgroup del servizio direttamente sotto
+`/sys/fs/cgroup`, e con il namespace dell'host lo creerebbe nella radice dei cgroup
+dell'host). È l'unico container privilegiato, con nome univoco, rimosso a fine script, su
+errore e su INT/TERM insieme al container di MongoDB, alla rete Docker e all'immagine di test;
+ogni comando `docker` ha un `timeout`. Non viene toccato l'host.
+
+Variabili facoltative: `YGGDRASIL_INSTALL_TEST_MODE` (sotto); `YGGDRASIL_RELEASE_VERSION`
+(quale tarball); `YGGDRASIL_ARTIFACTS_DIR`, una directory da cui prendere tarball, strumento e
+`.sha256` invece di `packaging/dist/` e `asterisk-build/dist/` (per esempio i file di una
+release assemblata: la usa il workflow); `YGGDRASIL_INSTALL_TEST_KEEP_IMAGE=1`, che conserva
+l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
+`install-test-matrix.sh`, che poi la rimuove).
+
+Immagini: una per famiglia (`test/Dockerfile.deb`, `.rpm`, `.apk`, `.pacman`), costruite
+sull'immagine di base indicata in `systems.txt`. Contengono l'init, ciò che `install.sh`
+pretende di trovare già (`bash`, `curl`, certificati CA, `runuser` e `setsid` di util-linux)
+e ciò che serve solo al test (`openssl`, `python3`, `procps`, `iproute2`; `findutils` su
+Alpine; su AlmaLinux 8 `python3.11` con il nome `python3`, perché Python 3.6 non ha ciò che
+il server degli artefatti usa). Sulla famiglia Debian c'è anche `libnss-systemd`, come in
+un'installazione reale.
+
+MongoDB: un container separato (`mongo:8`; nella matrice finale `db version v8.3.11`), con
+autenticazione, sulla stessa rete Docker, raggiunto con il nome `mongodb`. Un utente
+applicativo con `readWriteAnyDatabase` e una password con `@ : / ? # % & = + $ !` e spazio,
+percent-encoded nell'URI, che `install.sh` riceve dall'ambiente: prova il caso "MongoDB su
+un'altra macchina" e l'autenticazione (`docs/mongodb.md`). Il container del sistema non ha un
+client MongoDB: le letture di `platform_config` che il test fa le esegue `mongosh` nel
+container di MongoDB, con lo stesso URI, su richiesta del test.
 
 Modalità, scelta con `YGGDRASIL_INSTALL_TEST_MODE`:
 
-- `explicit` (default): l'installazione reale usa `packaging/install.sh` con tutti i parametri.
-  192 verifiche;
+- `explicit` (default): l'installazione reale usa `packaging/install.sh` con tutti i parametri;
 - `rendered`: l'installazione reale usa l'`install.sh` generato da `render-install.sh` con
   `--base-url https://localhost:18443`, eseguito senza alcun parametro, come farà chi scarica
-  una release. 201 verifiche: le 192 più 9 di una sezione 5b, che controlla che i sette
-  default siano compilati e coerenti (il generato differisce dal sorgente solo nelle righe
-  `DEFAULT_*`; tarball, strumento e relativo SHA-256, le due chiavi, versione e URL di
-  Asterisk; le righe `version`, `download_url` e `public_keys` di `config.toml`). Le prove
-  negative, la seconda esecuzione e le prove di sicurezza usano ancora `install.sh` con i
-  parametri espliciti. Gli URL sono quelli del server locale, non quelli di GitHub.
+  una release. Nove verifiche in più, in una sezione 5b, controllano che i sette default siano
+  compilati e coerenti (il generato differisce dal sorgente solo nelle righe `DEFAULT_*`;
+  tarball, strumento e relativo SHA-256, le due chiavi, versione e URL di Asterisk; le righe
+  `version`, `download_url` e `public_keys` di `config.toml`). Le prove negative, la seconda
+  esecuzione e le prove di sicurezza usano ancora `install.sh` con i parametri espliciti. Gli
+  URL sono quelli del server locale, non quelli di GitHub.
 
 Quale tarball: quello di `YGGDRASIL_RELEASE_VERSION` se impostata (in entrambe le modalità);
 altrimenti in `explicit` quello della versione di `Cargo.toml`, in `rendered` l'unico
-`yggdrasil-*-linux-x86_64.tar.gz` presente in `packaging/dist/` (con più di uno, errore).
+`yggdrasil-*-linux-x86_64.tar.gz` presente (con più di uno, errore).
 
-Sequenza (192 verifiche in `explicit`, 201 in `rendered`):
+### Matrice di prova
 
-1. server HTTP locale per gli artefatti (`python3`);
+Le ultime tre versioni stabili di ogni distribuzione ancora supportate dal produttore (LTS per
+Ubuntu), da `https://endoflife.date/api/<distribuzione>.json` letto il 2026-10-06; Debian 11 e
+Fedora 42 escluse perché a fine vita. Le quattordici immagini sono state confermate con
+`docker manifest inspect`. Aggiungere o togliere un sistema è una modifica di una riga di
+`test/systems.txt` (nessun automatismo).
+
+Esecuzione finale della matrice (commit `57a6378`, 28 esecuzioni su 28 verdi, uscita 0). Numero
+di verifiche superate e durata in secondi; la durata della prima modalità di ogni sistema
+comprende la costruzione dell'immagine:
+
+| Sistema | Init | Versione dell'init | explicit | rendered | s (explicit / rendered) |
+|---|---|---|---|---|---|
+| debian-13 | systemd | 257 (257.13-1~deb13u1) | 350 | 359 | 73 / 58 |
+| debian-12 | systemd | 252 (252.39-1~deb12u2) | 350 | 359 | 73 / 58 |
+| ubuntu-26.04 | systemd | 259 (259.5-0ubuntu3.4) | 350 | 359 | 78 / 58 |
+| ubuntu-24.04 | systemd | 255 (255.4-1ubuntu8.18) | 350 | 359 | 76 / 59 |
+| ubuntu-22.04 | systemd | 249 (249.11-0ubuntu3.23) | 350 | 359 | 74 / 59 |
+| fedora-44 | systemd | 259 (259.9-1.fc44) | 350 | 359 | 77 / 60 |
+| fedora-43 | systemd | 258 (258.11-1.fc43) | 350 | 359 | 79 / 60 |
+| almalinux-10 | systemd | 257 (257-23.el10_2.2.alma.1) | 350 | 359 | 81 / 61 |
+| almalinux-9 | systemd | 252 (252-67.el9_8.6.alma.1) | 350 | 359 | 77 / 58 |
+| almalinux-8 | systemd | 239 (239-82.el8_10.19) | 350 | 359 | 96 / 63 |
+| alpine-3.24 | OpenRC | 0.63.2 | 340 | 349 | 73 / 67 |
+| alpine-3.23 | OpenRC | 0.63 | 340 | 349 | 74 / 67 |
+| alpine-3.22 | OpenRC | 0.62.6 | 340 | 349 | 71 / 64 |
+| arch | systemd | 262 (262-1-arch) | 351 | 360 | 192 / 181 |
+
+Versioni dalla riga `versione dell'init` di ogni log (`systemctl --version`, `openrc
+--version`). Sistemi: AlmaLinux 10.2, 9.8, 8.10; Ubuntu 26.04.1, 24.04.5, 22.04.5.
+
+Perché i numeri differiscono: su OpenRC le verifiche dell'hardening di systemd non girano, al
+loro posto quelle di ciò che OpenRC garantisce; alcune verifiche esistono solo su un init
+(per esempio `NRestarts=0` su systemd, il lanciatore su OpenRC); Arch ha una verifica in più
+(i valori delle variabili della sessione PAM, presenti solo lì, vedi sotto); `rendered` =
+`explicit` + 9 ovunque. Ogni verifica condizionata ha il motivo scritto nel test.
+
+Differenze fra i sistemi emerse e gestite nel test (non in `install.sh`, salvo dove detto):
+
+- Arch: `runuser` passa per la pila PAM `system-login` (`pam_loginuid`, `pam_motd`, `pam_mail`,
+  `pam_systemd`, `pam_env`); il comando dell'utente di servizio riceve, oltre a `PATH HOME
+  LOGNAME SHELL USER`, variabili calcolate da PAM per l'utente `yggdrasil` (`MAIL`,
+  `MOTD_SHOWN`, `XDG_RUNTIME_DIR`, `XDG_SESSION_CLASS`, `XDG_SESSION_ID`, `XDG_SESSION_TYPE`).
+  Nessun valore dell'ambiente di root arriva al processo. L'elenco ammesso dal test è ricavato
+  dalla pila PAM reale di `runuser` del sistema, e i valori sono verificati. Vedi "Limiti
+  noti" per il costo.
+- Ubuntu 26.04: `install` è quello di uutils (`install (uutils coreutils) 0.10.0`), con un testo
+  d'errore diverso da GNU; nessun'altra differenza emersa.
+- Fedora 44 e Arch: `/usr/sbin` è un symlink a `bin`; la nota di `install.sh` sui comandi
+  "fuori dal PATH" nomina solo comandi che nel `PATH` mancano davvero (corretto in
+  `install.sh`).
+- Fedora, AlmaLinux, Arch: gli archivi CA sono symlink; su AlmaLinux 8, 9 e 10
+  `/etc/ssl/certs/ca-certificates.crt` non esiste. `yggdrasil` (statico) trova l'archivio
+  ovunque: cerca nell'ordine `/etc/ssl/certs/ca-certificates.crt`,
+  `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`, `/etc/pki/tls/certs/ca-bundle.crt` e
+  altri (`openssl-probe` 0.2.1); il download HTTPS di Asterisk è verde su tutte le famiglie.
+  Per Asterisk vedi "Limiti noti".
+- Alpine: `runuser` è un pacchetto a parte, `setsid` di BusyBox non ha `-w` (serve quello di
+  util-linux), utente e gruppo si creano con `addgroup`/`adduser` di BusyBox, `realpath` di
+  BusyBox non conosce `-e` né `--` (corretto in `install.sh`).
+- AlmaLinux 8: systemd 239 parte come PID 1 su un host con cgroup v2 puro, con gli stessi
+  argomenti degli altri.
+- Arch: il primo avvio aspetta circa 120 s la rete (vedi "La unit"), quindi circa 180 s per
+  esecuzione contro circa 60.
+
+Sequenza delle verifiche (sezioni del log; il test gira identico su ogni sistema, con le
+differenze dell'init isolate nelle funzioni `svc_*`):
+
+1. server HTTP locale per gli artefatti; stato iniziale del sistema (elenco dei pacchetti
+   installati, con le versioni) e una directory-trappola in testa al `PATH` di ogni
+   `install.sh`, con i nomi di dodici gestori di pacchetti: un'invocazione per nome viene
+   registrata e fallisce;
 2. prova negativa con una chiave pubblica diversa (32 byte casuali): uscita 1, messaggio
-   `verifica della firma del tarball fallita`; nessun utente, nessuna directory, nessuna
-   unit, niente MongoDB, nessun file temporaneo rimasto. Unica modifica: `curl`,
-   `ca-certificates` e le loro dipendenze (l'elenco dei pacchetti aggiunti è confrontato con
-   quello atteso);
+   `verifica della firma del tarball fallita`; nessun utente, nessuna directory, nessun file
+   del servizio, nessun file temporaneo rimasto, pacchetti invariati;
 3. prova negativa con la chiave giusta e una copia del tarball con un byte alterato: stesso
    rifiuto, stesso stato. È questo il caso "tarball manomesso"; il caso 2 da solo non lo
    prova, perché una chiave casuale può essere rifiutata già alla decodifica;
+3b. prove negative sui requisiti, ognuna con uscita, testo esatto e sistema intatto: URI di
+   MongoDB assente (uscita 2) o vuoto; `PATH` senza `curl` e `sha256sum` (li nomina entrambi, e
+   solo loro); init non riconosciuto; `runuser` assente; `setsid` senza `-w`; archivio CA
+   assente; la nota sui comandi presenti in una directory `sbin` ma non nel `PATH`, attesa
+   esatta ricavata dal filesystem del sistema; con systemd, `systemctl` nel `PATH` e
+   `/run/systemd/system` nascosta;
 4. HTTPS: una CA locale generata con `openssl` viene aggiunta allo store di sistema
-   (`update-ca-certificates`) e gli artefatti sono serviti su `https://localhost:18443`;
-   prima dell'aggiunta `curl` rifiuta il certificato (codice 60), dopo lo accetta;
-5. installazione reale con tutti gli URL in HTTPS, MongoDB locale e `umask 077` (log senza
-   chiave di sessione né URI; messaggio finale con tunnel SSH e avviso su `bind_addr`);
+   (`update-ca-certificates` su Debian, Ubuntu e Alpine, `update-ca-trust` su Fedora,
+   AlmaLinux e Arch) e gli artefatti sono serviti su `https://localhost:18443`; prima
+   dell'aggiunta `curl` rifiuta il certificato (codice 60), dopo lo accetta;
+5. installazione reale con tutti gli URL in HTTPS, `umask 077` e `PATH` ridotto a una
+   directory con i soli comandi che `install.sh` dichiara (un comando non dichiarato farebbe
+   fallire l'installazione); log senza chiave di sessione né URI; messaggio finale con i
+   comandi dell'init, tunnel SSH e avviso su `bind_addr` (su OpenRC anche l'isolamento che
+   manca); pacchetti invariati;
 6. proprietari e modi della tabella; tutto sotto `/var/lib/yggdrasil` è di
    `yggdrasil:yggdrasil`; il binario installato è identico a quello del tarball; `/var/lib`,
-   `/etc` e `/var/log` sono `root:root` 0755;
+   `/etc` e `/var/log` sono `root:root` 0755; attributi di utente e gruppo; l'URI in
+   `yggdrasil.env` byte per byte; servizio abilitato e non avviato; su OpenRC il lanciatore
+   `root:root` 0755 identico a quello del tarball;
 7. l'utente `yggdrasil` (prove con `runuser`) scrive in `versions/` ed esegue la sequenza
    del self-update (staging, rename, `current` ripuntato, rollback); non può scrivere in
-   `/etc/yggdrasil`, in `config.toml`, in `yggdrasil.env`, nella unit, né rinominare
-   `/etc/yggdrasil/asterisk`, `/var/lib/yggdrasil` e `/var/log/yggdrasil`;
-8. primo avvio e `/healthz`;
-9. hardening effettivo, dentro il mount namespace del servizio (`nsenter`): da root la
-   scrittura in `/usr`, in `/etc/yggdrasil`, in `config.toml`, in `yggdrasil.env` e in
-   `/var/lib` fallisce; con utente e gruppo del servizio la creazione e la rimozione di un
-   file in `versions/` e il rename di `current` riescono; `ProtectSystem`,
-   `NoNewPrivileges` e `ReadWritePaths` riportati da `systemctl show`, `NoNewPrivs: 1` nel
-   processo;
-10. wizard in tre POST; l'ultimo risponde "Riavvia il servizio" e il servizio termina con
-    codice 0;
+   `/etc/yggdrasil`, in `config.toml`, in `yggdrasil.env`, nei file del servizio, né
+   rinominare `/etc/yggdrasil/asterisk`, `/var/lib/yggdrasil` e `/var/log/yggdrasil`;
+8. primo avvio e `/healthz`; UID e GID del processo, `exe`, `MONGODB_URI` nel suo ambiente
+   identico a quello passato, password e `mongodb://` assenti dagli argomenti di ogni processo;
+9. con systemd, hardening effettivo dentro il mount namespace del servizio (`nsenter`): da
+   root la scrittura in `/usr`, in `/etc/yggdrasil`, in `config.toml`, in `yggdrasil.env` e in
+   `/var/lib` fallisce; con utente e gruppo del servizio la creazione e la rimozione di un file
+   in `versions/` e il rename di `current` riescono; `ProtectSystem`, `NoNewPrivileges` e
+   `ReadWritePaths` riportati da `systemctl show`, `NoNewPrivs: 1` nel processo. Con OpenRC:
+   gruppi del processo, `NoNewPrivs: 1`, scritture negate al servizio (`config.toml`,
+   `yggdrasil.env`, `/etc/init.d/yggdrasil`, lanciatore), log aperti come `yggdrasil`, padre
+   `supervise-daemon`, SIGKILL seguito da riavvio;
+10. wizard in tre POST; l'ultimo risponde "Riavvia il servizio" e il processo termina (con
+    systemd: inattivo, codice 0, non `failed`; con OpenRC riparte da solo);
 11. secondo avvio;
 12. Asterisk 22.11.0 scaricato da `https://localhost` (il log del server HTTPS registra il
-    GET, quello HTTP no), installato e avviato come utente `yggdrasil`; il processo esegue
-    proprio il binario scaricato (`/proc/PID/exe`);
+    GET, quello HTTP no), installato e avviato come utente `yggdrasil`: il processo ha come
+    `exe` il loader del tarball installato e come argomento `asterisk.bin`, gli stessi primi
+    argomenti del wrapper installato, è figlio del processo principale ed è l'unico Asterisk;
+    nessuna `.so` mappata fuori dal tarball (con `libnss-systemd` nel sistema sulla famiglia
+    Debian);
 13. credenziali ARI da `platform_config`, `GET /asterisk/info` a 200 e `system.version`
     uguale alla versione attesa;
-14. PID invariato dopo 35 s e `NRestarts=0`;
+14. PID principale invariato dopo 35 s (e `NRestarts=0` con systemd);
 15. `pbx_config`, `app_queue` e `res_pjsip` in esecuzione; `pjsip.conf`, `extensions.conf` e
     `queues.conf` presenti, con il contesto `[tenant-acme]` del tenant creato dal wizard;
-16. UDP 5060 in ascolto, del processo `asterisk`;
+16. UDP 5060 in ascolto, del processo di Asterisk;
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
-    `--asterisk-*` ignorati), servizio non riavviato dallo script; poi riavvio e servizio
-    sano;
-18. stop senza processi `asterisk`;
+    `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
+    riavvio e servizio sano; pacchetti invariati;
+18. SIGKILL del processo principale con Asterisk in esecuzione: il vecchio Asterisk non esiste
+    più entro 35 s, un nuovo Asterisk entro 120 s, unico, figlio del nuovo processo principale,
+    ARI 200; dopo lo stop nessun Asterisk e nessun processo dell'utente `yggdrasil`. Stesse
+    asserzioni sui due init (su OpenRC è il lanciatore a terminare l'orfano);
 19. prova di sicurezza: una directory di root (`/opt/bersaglio`, 0700, con un file
     sentinella) è il bersaglio. Come utente `yggdrasil` il test sostituisce con un symlink
     al bersaglio, un caso alla volta, `versions`, `versions/VERSIONE` e `asterisk`; ogni
     volta esegue `install.sh` da root e verifica che il bersaglio sia intatto (proprietario,
     modo, mtime, elenco dei file, contenuto della sentinella). Lo script esce con 1, nomina
-    la voce e ristampa l'errore del comando eseguito come `yggdrasil`. Sono questi tre casi
-    a provare il modello dei privilegi. Un quarto caso punta `current` e `current.new` al
-    bersaglio: `install.sh` riesce e ripunta `current`; prova solo che `ln -sfnT` e `mv -fT`
-    sostituiscono un symlink senza seguirlo, e passerebbe anche se a eseguirli fosse root.
-    In più, un symlink al posto di `/etc/yggdrasil/asterisk` (piazzato da root: il servizio
-    non può) è rifiutato con uscita 1. Stato ripristinato e servizio di nuovo sano;
+    la voce e ristampa l'errore del comando eseguito come `yggdrasil` (il testo dipende da
+    `install`: GNU, uutils o BusyBox). Sono questi tre casi a provare il modello dei
+    privilegi. Un quarto caso punta `current` e `current.new` al bersaglio: `install.sh`
+    riesce e ripunta `current`; prova solo che `ln -sfnT` e `mv -fT` sostituiscono un symlink
+    senza seguirlo, e passerebbe anche se a eseguirli fosse root. In più, un symlink al posto
+    di `/etc/yggdrasil/asterisk` (piazzato da root: il servizio non può) è rifiutato con
+    uscita 1. Stato ripristinato e servizio di nuovo sano;
+19b. l'avviso "URI non applicato" dipende da `yggdrasil.env` e non da `config.toml`: con solo
+    `yggdrasil.env` presente compare nel messaggio di prima installazione; con solo
+    `config.toml` il messaggio di aggiornamento dice che il file è stato creato, con l'URI byte
+    per byte e `root:yggdrasil` 0640;
 20. descrittori: `install.sh` gira con stdout e stderr su un file di root e con un
     descrittore in più (7) aperto in scrittura su un altro file di root; una sonda legge
     `/proc/PID/fd` dello script eseguito come `yggdrasil`. Ogni descrittore punta al binario
@@ -415,36 +686,46 @@ Sequenza (192 verifiche in `explicit`, 201 in `rendered`):
     che lo script stesso apre sotto `/var/lib/yggdrasil`; nessuno al log di root, al file
     del descrittore 7, a un terminale, a una pipe o a un socket. La fotografia di
     `/proc/PID/fd` è una sola lettura (elenco e destinazioni nello stesso processo),
-    accettata solo se una seconda lettura la conferma: prima si espandeva il glob e si
-    leggevano i link uno alla volta, e la sonda poteva fotografare a cavallo della
-    redirezione di dash, fallendo a caso (2 esecuzioni su 5). Le asserzioni non sono
-    cambiate; dopo la correzione 10 esecuzioni su 10 sono verdi. Resta una finestra teorica
+    accettata solo se una seconda lettura la conferma. Resta una finestra teorica
     dichiarata: due letture identiche ma entrambe prese in uno stato transitorio (la prova
-    fallirebbe comunque, non passerebbe a torto);
-21. `yggdrasil.env` a 0640; chiave di sessione e password ARI assenti da tutti i log (un log
-    mancante è un fallimento).
+    fallirebbe comunque, non passerebbe a torto). La stessa sonda legge prima
+    `/proc/PID/environ`: solo le variabili che `runuser` imposta per l'utente (più quelle di
+    PAM su Arch), nessun valore di root;
+21. `yggdrasil.env` a 0640; chiave di sessione, password ARI e password di MongoDB assenti da
+    tutti i log (un log mancante è un fallimento), `mongodb://` assente dai log di
+    `install.sh`; trappola dei gestori di pacchetti mai scattata; pacchetti finali invariati.
 
-Mutazioni di controllo eseguite una volta, a mano (ognuna fa fallire il test): firma non
-verificata per un tarball locale; `install.sh` che esegue da root, senza `runuser`, le
-operazioni sotto `/var/lib/yggdrasil` (fallisce la prova di sicurezza, verificato
-separatamente per i casi `versions`, `versions/VERSIONE` e `asterisk`: il bersaglio di root
-cambia modo e, nel primo caso, riceve una directory); `install.sh` che lascia ereditare i
-propri descrittori al comando dell'utente di servizio (fallisce la verifica 20: il log di
-root e il file del descrittore 7 compaiono fra i descrittori del processo).
+Mutazioni di controllo eseguite a mano (ognuna fa fallire il test), dai pezzi 2 e 4: firma
+non verificata per un tarball locale; `install.sh` che esegue da root, senza `runuser`, le
+operazioni sotto `/var/lib/yggdrasil` (fallisce la prova di sicurezza nei casi `versions`,
+`versions/VERSIONE` e `asterisk`); `install.sh` che lascia ereditare i propri descrittori al
+comando dell'utente di servizio (fallisce la sezione 20); URI assente accettato; un binario
+dinamico fra quelli che la build controlla; lanciatore OpenRC senza terminazione degli
+Asterisk rimasti (fallisce la sezione 18); senza la correzione della nota sul `PATH`
+(Fedora 44), senza il controllo dei comandi in testa al lanciatore (Alpine 3.22, `PATH` senza
+`readlink`), con l'avviso sull'URI legato a `config.toml` (Alpine 3.22).
 
-Prove a mano in un container uguale, fuori dal test automatico: `MONGODB_URI` dall'ambiente
-finisce in `yggdrasil.env` senza installare MongoDB e senza comparire nel log, e con anche
-`--mongodb-uri` vince l'argomento; con MongoDB fermo il servizio
-esce con 1 dopo 30 s e systemd lo riavvia ogni 32 s, tornando sano appena `mongod` riparte;
-dopo `kill -9` di Asterisk il supervisor lo riavvia senza che la unit si riavvii; dopo un
-riavvio del container `mongod` e `yggdrasil` ripartono da soli.
+Prove a mano fuori dal test automatico, del pezzo 2 (Debian 12, systemd, con il vecchio
+`install.sh`): con MongoDB fermo il servizio esce con 1 dopo 30 s e systemd lo riavvia ogni
+32 s, tornando sano appena MongoDB riparte; dopo `kill -9` di Asterisk il supervisor lo
+riavvia senza che la unit si riavvii; dopo un riavvio del container il servizio riparte da
+solo. Del pezzo 4, su OpenRC (Alpine 3.22): valori ostili in `yggdrasil.env` (`$`, backtick,
+`$(…)`, `;`, `#`) passati intatti e mai eseguiti; righe malformate e nomi rifiutati che
+bloccano l'avvio senza stampare il valore; stop senza cgroup (solo gruppo di processi) e con
+un processo che ignora TERM (KILL dopo 31 s); orfano che ignora TERM terminato dal
+lanciatore con KILL.
+
+Non provato dal test: il ramo `exit 1` del lanciatore (un Asterisk che sopravvive al KILL);
+il lanciatore con un `PATH` senza `id` o `sleep` (è provato solo senza `readlink`, stessa riga
+di codice); il ramo `groupadd`/`useradd` della nota sui comandi fuori dal `PATH` (nessuna
+prova di mutazione); il caso reale di `su` senza `-`.
 
 ## Rilascio
 
-Pezzo 3 del packaging: due workflow GitHub in `.github/workflows/` (descritti qui come sono nel
-commit che li introduce) e gli script che chiamano. La decisione è in ADR-0001 (con la
-correzione del 2026-10-05) e in ADR-0004, in `docs/progress/DECISIONS.md`. Il supporto
-dichiarato è Debian 12 x86_64.
+Pezzi 3 e 4 del packaging: due workflow GitHub in `.github/workflows/` e gli script che
+chiamano. La decisione è in ADR-0001 (con le correzioni del 2026-10-05 e del 2026-10-06) e in
+ADR-0004, in `docs/progress/DECISIONS.md`. Il supporto dichiarato è Linux x86_64 con systemd
+oppure OpenRC.
 
 ### I workflow
 
@@ -456,7 +737,7 @@ altri workflow. Ha un solo job, `gate`, su `ubuntu-24.04` (timeout 60 minuti, pe
 Un'esecuzione più nuova sullo stesso ramo cancella quella in corso.
 
 `release.yml` parte su push di un tag `MAJOR.MINOR.PATCH` o `MAJOR.MINOR.PATCH-canary.*`. Ha
-quattro job, e nessun permesso a livello di workflow. Presuppone runner effimeri ospitati da
+sei job, e nessun permesso a livello di workflow. Presuppone runner effimeri ospitati da
 GitHub (vedi "Presupposti e limiti"):
 
 1. `gate`: richiama `ci.yml`. Se fallisce, nulla viene costruito.
@@ -479,18 +760,31 @@ GitHub (vedi "Presupposti e limiti"):
      siano 32 byte;
    - `packaging/check-release-key.sh` sulla chiave scritta;
    - decodifica di `packaging/release-signing.pub.b64` in un file della chiave pubblica;
-   - `asterisk-build/build.sh` e `asterisk-build/smoke-test.sh`;
-   - `packaging/build-release.sh` con `YGGDRASIL_RELEASE_VERSION` uguale al tag;
+   - `asterisk-build/build.sh`;
+   - `packaging/build-release.sh` con `YGGDRASIL_RELEASE_VERSION` uguale al tag (produce anche
+     gli strumenti statici che lo smoke test usa);
    - rimozione della chiave privata (sempre, anche dopo un errore): è l'ultimo uso della
-     chiave, e il passo successivo avvia un container privilegiato che scarica pacchetti
-     dalla rete;
-   - `packaging/install-test.sh` in modalità `rendered`, con la stessa variabile;
+     chiave, e i passi successivi avviano container;
+   - `asterisk-build/smoke-test.sh` (sistema di default, Debian 12 slim);
    - `packaging/assemble-release.sh` con `--base-url` sull'indirizzo dei download della
      release del repository;
    - caricamento della directory assemblata come artefatto `release-assets`, conservato 7
      giorni.
-4. `publish` (timeout 15 minuti; `contents: write`, `id-token: write`, `attestations: write`):
-   scarica l'artefatto, verifica `SHA256SUMS`, attesta la provenienza dei due tarball, dello
+4. `matrix-setup` (timeout 5 minuti, solo `contents: read`, senza environment): uno script
+   `python3` legge gli id di `packaging/test/systems.txt` (righe non vuote e non commentate,
+   primo campo), rifiuta id fuori da `[0-9A-Za-z._-]` e un elenco vuoto, e li dà in output
+   come lista JSON.
+5. `install-test` (timeout 30 minuti, solo `contents: read`, senza environment né secret),
+   dopo `build` e `matrix-setup`: un job per sistema della matrice (quattordici), con
+   `fail-fast: false`. Scarica `release-assets`, decodifica la chiave pubblica e lancia
+   `packaging/install-test.sh` sul sistema, in modalità `rendered`, con
+   `YGGDRASIL_ARTIFACTS_DIR` sulla directory scaricata: prova i file della release così come
+   verranno pubblicati, con l'`install.sh` generato senza parametri. Il container privilegiato
+   gira in un job che non ha mai visto la chiave. Il timeout tiene conto di Arch (circa 3
+   minuti per esecuzione in locale, contro 1-1,5 degli altri).
+6. `publish` (timeout 15 minuti; `contents: write`, `id-token: write`, `attestations: write`),
+   dopo `build` e `install-test` (quindi solo se tutti i sistemi sono verdi): scarica
+   l'artefatto, verifica `SHA256SUMS`, attesta la provenienza dei due tarball, dello
    strumento di verifica, di `install.sh` e di `SHA256SUMS` con
    `actions/attest-build-provenance` e crea la release con `softprops/action-gh-release` (con
    note generate; `prerelease` se il tag contiene `-canary.`). È l'unico job che scrive, e non
@@ -529,9 +823,9 @@ sovrappongono (`cancel-in-progress: false`: una in corso non viene cancellata).
   variabile `INSTALL_SOURCE` indica un altro sorgente al posto di `packaging/install.sh`
   (test).
 - `assemble-release.sh --tag TAG --base-url URL --public-key-file FILE --output DIR`: copia in
-  `DIR` (nuova o vuota) il tarball di `yggdrasil`, quello di Asterisk con il suo
-  `runtime-deps.txt`, lo strumento di verifica con il suo `.sha256`, genera `install.sh` e
-  scrive `SHA256SUMS` (sei voci, senza percorsi). Prima di generare `install.sh` verifica la
+  `DIR` (nuova o vuota) il tarball di `yggdrasil`, quello di Asterisk, lo strumento di
+  verifica con il suo `.sha256`, genera `install.sh` e scrive `SHA256SUMS` (cinque voci, senza
+  percorsi: non contiene sé stesso). Prima di generare `install.sh` verifica la
   release con sé stessa: le firme dei due tarball con lo strumento e la chiave pubblica che
   vengono pubblicati, e il file `VERSION` del tarball di `yggdrasil` contro il tag. In caso
   di errore non lascia una release a metà.
@@ -540,9 +834,10 @@ sovrappongono (`cancel-in-progress: false`: una in corso non viene cancellata).
 
 ### Cosa contiene una release
 
-Sette file: `yggdrasil-VERSIONE-linux-x86_64.tar.gz`, `asterisk-22.11.0-linux-x86_64.tar.gz`,
-`asterisk-22.11.0-linux-x86_64.runtime-deps.txt`, `yggdrasil-sign-linux-x86_64`,
-`yggdrasil-sign-linux-x86_64.sha256`, `install.sh` e `SHA256SUMS`. L'unica firma verificata
+Sei file: `yggdrasil-VERSIONE-linux-x86_64.tar.gz`, `asterisk-22.11.0-linux-x86_64.tar.gz`,
+`yggdrasil-sign-linux-x86_64`, `yggdrasil-sign-linux-x86_64.sha256`, `install.sh` e
+`SHA256SUMS`. `runtime-deps.txt` non esiste più: il tarball di Asterisk porta con sé tutte le
+librerie. L'unica firma verificata
 dal codice è quella zipsign (ed25519) dei due tarball: `install.sh` la controlla prima di
 modificare il sistema, e l'updater di `yggdrasil` quella di Asterisk. `SHA256SUMS` è un
 controllo di trasporto; l'attestazione di provenienza è un'informazione in più che nessun
@@ -564,11 +859,15 @@ codice del progetto verifica.
 
 ### Come si installa una release
 
-Dalla pagina della release si scarica `install.sh`, lo si legge, e lo si esegue come root,
-senza parametri (i sette default sono compilati nello script):
+Dalla pagina della release si scarica `install.sh`, lo si legge, e lo si esegue da una shell
+di root senza parametri (i sette default sono compilati nello script), con il solo URI di
+MongoDB nell'ambiente (`docs/mongodb.md`):
 
 ```bash
-sudo ./install.sh
+read -rs MONGODB_URI
+export MONGODB_URI
+./install.sh
+unset MONGODB_URI
 ```
 
 I passaggi successivi sono quelli di "Installazione" e "Primo avvio". Come controlli in più
@@ -691,7 +990,11 @@ continua a fidarsi di ciò che la vecchia privata firma, finché non viene aggio
 ### Cosa non è stato provato
 
 I workflow non sono mai stati eseguiti su GitHub. Le prove sono state fatte in locale: gli
-script sui loro casi, e una simulazione del job `build` con un tag fittizio. Nello specifico:
+script sui loro casi, una simulazione del job `build` con un tag fittizio (pezzo 3), lo script
+di `matrix-setup` estratto dal workflow ed eseguito (quattordici id, nell'ordine del file;
+file vuoto, solo commenti o un id non ammesso: uscita 1) e il job `install-test` simulato su
+`debian-12` e `alpine-3.22` con i file di una release assemblata, tutti a 0644 come dopo
+`download-artifact` (pezzo 4). Nello specifico non è provato:
 
 - `actionlint` 1.7.12 (immagine `rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667`)
   esce con 0 senza output, ma controlla la sintassi e gli input noti, non la
@@ -709,8 +1012,12 @@ script sui loro casi, e una simulazione del job `build` con un tag fittizio. Nel
   `actions/upload-artifact` v7.0.1, `actions/download-artifact` v8.0.1,
   `actions/attest-build-provenance` v4.2.2, `softprops/action-gh-release` v3.0.3);
 - `rustup` e la toolchain di `packaging/versions.env` sul runner `ubuntu-24.04`;
-- il container `--privileged --cgroupns=host` con systemd sui runner `ubuntu-24.04`, la CPU con AVX per
-  MongoDB, i tempi (i timeout sono 60 e 120 minuti) e lo spazio su disco;
+- i quattordici job di `install-test`: `fromJSON` nella matrice, i container `--privileged`
+  con systemd o OpenRC sui runner `ubuntu-24.04`, la CPU con AVX per MongoDB, i permessi dei
+  file dopo `download-artifact`, i tempi (i timeout sono 60, 120 e 30 minuti, quest'ultimo
+  stimato dai tempi locali), lo spazio su disco e i limiti di Docker Hub ai download anonimi
+  (in locale due immagini su nove hanno dato `429 Too Many Requests` al primo tentativo);
+- `mkdir -p` di `packaging/dist/` in `install-test.sh` su un checkout pulito;
 - `cargo test --workspace` del gate su un runner pulito (compresi i test che avviano MongoDB
   con Docker), `rustup` preinstallato sul runner;
 - l'attestazione di provenienza (su un repository privato può fallire per il piano), la creazione della release, il flag `prerelease`, le note
@@ -719,14 +1026,17 @@ script sui loro casi, e una simulazione del job `build` con un tag fittizio. Nel
   non quelli di GitHub: gli URL reali nello script generato dal workflow non sono stati
   provati;
 - la rotazione della chiave e la migrazione delle installazioni esistenti;
-- ARM64 e le distribuzioni diverse da Debian 12;
+- ARM64; i sistemi fuori dalla matrice;
 - `LC_ALL=C` in `build-release.sh` vale anche per docker, cargo e tar che lo script avvia:
   provato con una sola build;
-- le 10 esecuzioni consecutive della sonda dei descrittori precedono le ultime modifiche di
-  `install-test.sh`: dopo c'è una esecuzione per modalità (`explicit` e `rendered`);
+- la sonda dei descrittori, che nel pezzo 2 falliva a caso prima della correzione, è stata
+  verde in 10 esecuzioni consecutive su Debian 12 (pezzo 2), in tre esecuzioni `explicit` per
+  sistema su Debian 12 e Alpine 3.22 (pezzo 4) e in una per modalità su ciascuno dei
+  quattordici sistemi: non è stata ripetuta oltre;
 - il redirect di GitHub dall'indirizzo di download della release verso l'host degli asset,
   seguito dall'updater (`reqwest`), e il timeout di 300 s dell'updater per un download di
-  circa 83 MB (il tarball di Asterisk);
+  circa 133 MB (il tarball di Asterisk, 133319292 byte, da 83 MB prima del pezzo 4: serve
+  almeno circa 0,45 MB/s);
 - il comportamento di `softprops/action-gh-release` su una release già esistente per lo
   stesso tag (sostituzione, errore o altro);
 - l'attestazione di `install.sh` e `SHA256SUMS` e `gh attestation verify install.sh`.
@@ -734,10 +1044,10 @@ script sui loro casi, e una simulazione del job `build` con un tag fittizio. Nel
 Da controllare al primo rilascio: che il gate passi su un runner pulito; che l'elenco dei
 riferimenti remoti di `preflight` mostri `refs/remotes/origin/master` e
 `refs/remotes/origin/develop` e che il passo "Controllo del tag" li trovi; che `check-release-key.sh` confermi la coppia; che la build di
-Asterisk e quella di `yggdrasil` stiano nel tempo e nello spazio disponibili; che il container
-con systemd parta; che i file della release siano sette e `SHA256SUMS` torni; che l'attestazione
-sia creata; che `install.sh` scaricato dalla release si installi senza parametri su una Debian
-12 pulita.
+Asterisk e quella di `yggdrasil` stiano nel tempo e nello spazio disponibili; che i
+quattordici job di `install-test` partano e passino; che i file della release siano sei e
+`SHA256SUMS` (cinque voci) torni; che l'attestazione sia creata; che `install.sh` scaricato
+dalla release si installi senza parametri su un sistema pulito della matrice.
 
 ## Sicurezza
 
@@ -745,48 +1055,81 @@ sia creata; che `install.sh` scaricato dalla release si installi senza parametri
   scritto con rename atomico da un temporaneo con umask 027; il valore è tra virgolette doppie
   con escape di `\` e `"`. Caratteri di controllo e, nei valori del TOML, virgolette e backslash
   sono rifiutati per impedire l'iniezione di altre chiavi.
-- La verifica della firma avviene prima di ogni modifica al sistema, con una sola eccezione
-  dichiarata: i pacchetti Debian `curl` e `ca-certificates`, installati con apt se mancano
-  (con le loro dipendenze). Se la verifica fallisce lo script esce con 1, la directory
-  temporanea è rimossa e, oltre a quei pacchetti, il sistema è com'era. La chiave pubblica e
-  lo SHA-256 dello strumento di verifica sono parametri; lo strumento ha un SHA-256
-  controllato prima di essere eseguito.
+- La verifica della firma avviene prima di ogni modifica al sistema, senza eccezioni: lo
+  script non installa più nulla prima (fino al pezzo 3 installava `curl` e `ca-certificates`).
+  Se la verifica fallisce lo script esce con 1, la directory temporanea è rimossa e il sistema
+  è com'era. La chiave pubblica e lo SHA-256 dello strumento di verifica sono parametri; lo
+  strumento ha un SHA-256 controllato prima di essere eseguito.
 - `/var/lib/yggdrasil` è scrivibile dal servizio (decisione dell'utente per il self-update):
   un servizio compromesso può sostituire il proprio binario, che gira come `yggdrasil`, mai
   come root. Root non scrive sotto `/var/lib/yggdrasil`: lì `install.sh` opera come utente
   di servizio, e rifiuta i symlink al posto delle directory su cui root agisce (vedi
   "Installazione").
-- MongoDB locale è installato senza autenticazione e ascolta su `localhost`: chi ha accesso
-  locale alla macchina (qualunque utente o processo) può riscrivere `download_url` e
-  `public_keys` in `platform_config`, cioè far scaricare ed eseguire al servizio un Asterisk
-  a sua scelta al riavvio successivo. Limite dichiarato, a backlog (autenticazione di MongoDB
-  o dati della release fuori dal database).
+- MongoDB: chi può scrivere in `platform_config` può riscrivere `download_url` e
+  `public_keys`, cioè far scaricare ed eseguire al servizio un Asterisk a sua scelta al
+  riavvio successivo. Per questo `docs/mongodb.md` prescrive autenticazione, un utente
+  dedicato e un'istanza dedicata. Il test di installazione usa MongoDB con autenticazione. Con
+  un MongoDB senza autenticazione il rischio resta, ed è a carico di chi lo amministra.
+- Su OpenRC il servizio non ha l'isolamento della unit systemd (vedi "OpenRC").
 - `curl` ha `--connect-timeout 30` e `--max-time 600`.
 - I default di release di `install.sh` (URL, SHA-256, chiavi) sono vuoti nel repository: li
   compila `render-install.sh` quando si assembla una release (vedi "Rilascio"). Con lo script
   del repository ogni parametro va passato.
-- La chiave del repository MongoDB è scaricata via HTTPS ma non verificata per fingerprint.
 
 ## Limiti noti
 
 - La build di release non è riproducibile bit a bit: rustup-init è scaricato da sh.rustup.rs
   senza versione né hash fissati, i pacchetti apt non sono fissati. La toolchain Rust è fissata.
 - Asterisk: `logger.conf` e la directory `keys` non sono generati (un ERROR di Asterisk a ogni
-  avvio e un WARNING per le chiavi, entrambi non fatali; il log di Asterisk è solo nel
-  journal); 36 moduli non si caricano per configurazione assente (fra gli altri
-  `res_parking`, `app_confbridge`, `res_pjsip_notify`; `app_page` è scartato per dipendenza).
+  avvio e un WARNING per le chiavi, entrambi non fatali; il log di Asterisk è solo
+  nell'output del servizio); 36 moduli non si caricano per configurazione assente (fra gli
+  altri `res_parking`, `app_confbridge`, `res_pjsip_notify`; `app_page` è scartato per
+  dipendenza).
+- Limiti del tarball di Asterisk autonomo, descritti in `asterisk-build/README.md`: HTTPS di
+  Asterisk (`CURL()`) senza CA esplicita fallisce sulla famiglia RHEL (AlmaLinux 8, 9, 10 e,
+  verosimilmente, Fedora), dove `/etc/ssl/certs/ca-certificates.crt` non esiste; su Alpine
+  Asterisk gira nella localizzazione `C`; i processi lanciati da Asterisk ereditano
+  `GCONV_PATH` (rimedio: `unset GCONV_PATH` o `env -u GCONV_PATH`); moduli NSS del sistema
+  (`systemd`, `sss`, `ldap`, `myhostname`) mai usati da Asterisk; FIPS non supportato; le
+  correzioni di sicurezza delle librerie incluse arrivano solo con una nuova release del
+  tarball, non con gli aggiornamenti del sistema.
+- Il tarball di Asterisk pesa circa 133 MB contro il timeout di download di 300 s
+  dell'updater (circa 0,45 MB/s di banda minima); `astcachedir` non impostato.
 - Il test copre zero interni, zero code e zero trunk: un `pjsip.conf` con entità reali non è
   stato provato contro un Asterisk reale, e nessuna chiamata SIP end-to-end.
-- Con MongoDB non raggiungibile il servizio riprova all'infinito: il ciclo è di circa 32 s e
-  il limite di avvii di default di systemd (5 in 10 s) non scatta. Per gli altri errori di
-  avvio quel limite vale e ferma la unit.
-- Rotazione dei log assente: `yggdrasil.log` cresce senza limite. Il servizio riapre il file
-  su SIGHUP, ma manca la configurazione di logrotate. Backlog.
-- MongoDB locale senza autenticazione: chi ha accesso locale può riscrivere `download_url` e
-  `public_keys` in `platform_config` (vedi "Sicurezza"). Backlog.
+- Con MongoDB non raggiungibile il servizio riprova all'infinito: con systemd il ciclo è di
+  circa 32 s e il limite di avvii di default (5 in 10 s) non scatta; con OpenRC
+  `respawn_max=0`. Per gli altri errori di avvio, con systemd quel limite vale e ferma la
+  unit; con OpenRC il servizio viene riavviato senza limite.
+- Rotazione dei log assente: `yggdrasil.log` (e, su OpenRC, `openrc.out.log` e
+  `openrc.err.log`) cresce senza limite. Il servizio riapre `yggdrasil.log` su SIGHUP, ma manca
+  la configurazione di logrotate. Backlog.
 - Nuova release di Asterisk dopo il setup: solo modificando `platform_config` a mano. Backlog.
 - Il self-update di ADR-0004 non esiste ancora: i permessi lo consentono (il servizio scrive
   in `/var/lib/yggdrasil`), ma oggi un binario nuovo lo installa solo `install.sh`.
+- Un Asterisk orfano (rimasto da un `yggdrasil` ucciso) è terminato dal cgroup con systemd e dal
+  lanciatore con OpenRC: il supervisor di `yggdrasil` non controlla nulla prima di avviare
+  Asterisk. Un controllo nel supervisor, indipendente dall'init, è a backlog.
+- Arch Linux: `runuser` passa per la pila PAM `system-login`, quindi ogni comando che
+  `install.sh` esegue come utente `yggdrasil` apre una sessione: `pam_loginuid` imposta il
+  `loginuid` del processo, `pam_systemd` registra una sessione logind transitoria (classe
+  `background-light`, con `user-runtime-dir@UID.service` ma senza `user@UID.service`),
+  `pam_lastlog2` aggiorna il registro degli accessi, `pam_motd` può scrivere il messaggio del
+  giorno nell'output che `install.sh` ristampa. Misurato: circa 30 ms per chiamata nel
+  container. Non misurato: un'eventuale attesa su D-Bus dove logind manca o non risponde. Su
+  sistemi con una pila PAM che impone moduli più invasivi (`pam_mount`, limiti) `runuser` ne
+  subisce gli effetti. Nessun valore dell'ambiente di root arriva al processo (provato). Una
+  scelta futura possibile è `setpriv --reuid --regid --init-groups` (util-linux), che non passa
+  da PAM: provato a mano, non adottato per non cambiare `as_service_user`, già rivisto.
+- SELinux (Fedora, AlmaLinux) non è provato: i container non lo applicano, e su una macchina
+  vera può impedire l'esecuzione di `yggdrasil` e del loader di Asterisk sotto
+  `/var/lib/yggdrasil` o le loro connessioni. Per accorgersene: `getenforce` (`Enforcing`
+  significa attivo) e `ausearch -m avc` (rifiuti registrati). Politica SELinux fuori scope.
+- Container contro macchine vere: tutte le prove girano in container (init, cgroup, rete e
+  logind del container; kernel dell'host). Avvio al boot, NetworkManager o networkd reali,
+  OpenRC fuori da Alpine e sistemi senza cgroup v2 non sono provati.
+- L'allocatore di memoria di musl, usato da `yggdrasil` statico, è più lento di quello di
+  glibc sotto carico: nessuna misura fatta. Backlog.
 - `install.sh` non corregge voci non dell'utente `yggdrasil` dentro `/var/lib/yggdrasil`
   (root lì non agisce): esce con 1 e le nomina. Il controllo finale di `current` da root è
   provato a mano, non dal test automatico. Le ACL non sono considerate nel controllo dei
@@ -803,11 +1146,12 @@ sia creata; che `install.sh` scaricato dalla release si installi senza parametri
   `python3` su `localhost`; non contro un server pubblico con una catena reale.
 - `install.sh` con i default compilati esiste solo in una release: nessuna è stata ancora
   pubblicata (vedi "Rilascio", "Cosa non è stato provato").
-- `install.sh`: il caso di un gruppo `yggdrasil` esistente senza utente non è gestito; la
-  rimozione dei file parziali e i timeout di `curl` non sono stati provati con guasti indotti.
+- `install.sh`: la rimozione dei file parziali e i timeout di `curl` non sono stati provati
+  con guasti indotti; non è provato `install.sh` lanciato da un utente non root, né il ramo
+  `delgroup` dopo un `adduser` fallito, né le shell di ripiego `/bin/false`.
 - Nessuna disinstallazione e nessun self-update; l'aggiornamento (sostituzione del symlink
   `current`) è provato solo rieseguendo lo script con la stessa versione, non da una versione
-  a un'altra.
-- Solo Debian 12 x86_64: niente ARM64 né altre distribuzioni.
-- Backlog già noto del pezzo 1: tarball di Asterisk da circa 83 MB contro il timeout di
-  download di 300 s dell'updater; `astcachedir` non impostato.
+  a un'altra. Non è provato l'aggiornamento di un'installazione fatta con lo script del pezzo
+  3 (unit con `After=mongod.service`, MongoDB locale senza autenticazione): il nuovo script
+  sostituisce la unit e non tocca MongoDB né `yggdrasil.env`.
+- Solo x86_64: niente ARM64.
