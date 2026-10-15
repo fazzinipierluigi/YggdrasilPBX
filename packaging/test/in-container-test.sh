@@ -2,7 +2,7 @@
 # Eseguito DENTRO il container di test (il sistema scelto, con il suo init),
 # come root, da packaging/install-test.sh. Variabili attese:
 # VERIFY_TOOL_SHA256, PUBLIC_KEY_B64, ASTERISK_VERSION, YGGDRASIL_VERSION,
-# INIT_SYSTEM (systemd oppure openrc), PKG_FAMILY (deb oppure apk),
+# INIT_SYSTEM (systemd oppure openrc), PKG_FAMILY (deb, rpm, apk oppure pacman),
 # MONGODB_URI (l'URI che install.sh riceve), MONGO_APP_PASSWORD e
 # MONGO_APP_PASSWORD_ENCODED (la password di MongoDB, in chiaro e come compare
 # nell'URI: servono solo a cercarla nei log); INSTALL_TEST_MODE è facoltativa
@@ -38,7 +38,7 @@ systemd | openrc) ;;
     ;;
 esac
 case "$pkg_family" in
-deb | apk) ;;
+deb | rpm | apk | pacman) ;;
 *)
     echo "PKG_FAMILY non valida: $pkg_family" >&2
     exit 1
@@ -305,6 +305,8 @@ list_packages() {
     case "$pkg_family" in
     deb) dpkg-query -W -f='${Package} ${Version} ${db:Status-Status}\n' | sort ;;
     apk) apk info -v 2>/dev/null | sort ;;
+    rpm) rpm -qa --qf '%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort ;;
+    pacman) pacman -Q | sort ;;
     esac
 }
 
@@ -737,6 +739,14 @@ check "controllo: la trappola registra un gestore di pacchetti avviato dal PATH 
     test "$(PATH="$tripwire_dir:$PATH" sh -c 'apt-get update; dnf install x; apk add x; pacman -S x' >/dev/null 2>&1; wc -l <"$tripwire_log")" = "4"
 : >"$tripwire_log"
 check "init del sistema di test: $init_system" test -n "$init_system"
+# Informazioni per chi legge il log (e per la tabella della matrice): il
+# sistema e la versione dell'init.
+echo "   sistema: $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' || true)"
+case "$init_system" in
+systemd) echo "   versione dell'init: $(systemctl --version 2>/dev/null | head -n 1 || true)" ;;
+openrc) echo "   versione dell'init: $(openrc --version 2>/dev/null | head -n 1 || true)" ;;
+esac
+echo "   coreutils: $(install --version 2>&1 | head -n 1 || true)"
 # Informazione per chi legge il log: i moduli NSS che il sistema nomina (la
 # glibc inclusa nel tarball di Asterisk li cercherebbe).
 echo "   nsswitch.conf: $(grep -E '^(passwd|group|hosts):' /etc/nsswitch.conf 2>/dev/null | tr -s '[:space:]' ' ' || true)"
@@ -823,19 +833,31 @@ check "init non riconosciuto: il messaggio lo dice, ed è l'unica mancanza" \
     test "$(grep -cxF '  - init non supportato: servono systemd oppure OpenRC' /root/install-senza-init.log) $(requirement_lines /root/install-senza-init.log)" \
     = "1 1"
 # La nota sul PATH compare solo se un comando cercato esiste in una directory
-# di sistema di root fuori dal PATH: rc-service e rc-update stanno in /sbin,
-# systemctl no.
-case "$init_system" in
-openrc)
-    check "init non riconosciuto: la nota dice che rc-service e rc-update esistono fuori dal PATH e di controllare il PATH di root" \
-        grep -q '^Nota: rc-service rc-update esistono in /usr/local/sbin, /usr/sbin o /sbin ma non nel PATH: controllare il PATH di root' \
+# di sistema di root fuori dal PATH, e nomina solo quei comandi. Quali siano
+# dipende dal sistema: rc-service e rc-update stanno in /sbin (Alpine);
+# systemctl sta in /usr/bin, che su Debian, Ubuntu e AlmaLinux è distinta da
+# /usr/sbin (nessuna nota), mentre su Fedora e Arch /usr/sbin è un symlink a
+# /usr/bin e quindi systemctl "esiste in /usr/sbin". L'attesa è ricavata da
+# dove stanno davvero i comandi nel sistema di test, guardando il filesystem
+# (non il PATH, e non con il codice di install.sh).
+misplaced_expected=""
+for init_command in systemctl rc-service rc-update; do
+    for sbin_dir in /usr/local/sbin /usr/sbin /sbin; do
+        if [ -f "$sbin_dir/$init_command" ] && [ -x "$sbin_dir/$init_command" ]; then
+            misplaced_expected+="$init_command "
+            break
+        fi
+    done
+done
+echo "   comandi dell'init presenti in una directory sbin: ${misplaced_expected:-nessuno}"
+if [ -n "$misplaced_expected" ]; then
+    check "init non riconosciuto: la nota dice che ${misplaced_expected% } (e solo quelli) esistono fuori dal PATH e di controllare il PATH di root" \
+        grep -qxF "Nota: ${misplaced_expected% } esistono in /usr/local/sbin, /usr/sbin o /sbin ma non nel PATH: controllare il PATH di root (succede con \`su\` senza \`-\`) e rieseguire lo script da una shell di login di root." \
         /root/install-senza-init.log
-    ;;
-systemd)
-    check "init non riconosciuto: nessuna nota sul PATH (systemctl non sta in una directory sbin)" \
+else
+    check "init non riconosciuto: nessuna nota sul PATH (nessun comando dell'init sta in una directory sbin)" \
         not grep -q '^Nota:' /root/install-senza-init.log
-    ;;
-esac
+fi
 system_untouched "init non riconosciuto"
 
 # Le tre prove che seguono spostano per un momento un file del sistema di
@@ -883,11 +905,15 @@ check "setsid senza -w: il messaggio lo dice, ed è l'unica mancanza" \
 system_untouched "setsid senza -w"
 
 # Archivio dei certificati CA assente: i percorsi che install.sh conosce
-# vengono spostati (un symlink verso un file spostato resta, ma non porta a
-# nulla) e rimessi a posto.
+# vengono spostati e rimessi a posto. Si sposta la voce così com'è, file o
+# symlink: su Fedora, AlmaLinux e Arch tutti quei percorsi sono symlink verso
+# un file che sta altrove (/etc/pki/ca-trust/extracted, /etc/ca-certificates/
+# extracted) e che non viene toccato. Dove due percorsi sono la stessa voce
+# (AlmaLinux: /etc/ssl/certs è un symlink a /etc/pki/tls/certs) il secondo,
+# dopo lo spostamento del primo, non esiste più e viene saltato.
 moved_bundles=()
 for bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem /etc/ssl/ca-bundle.pem; do
-    if [ -f "$bundle" ] && [ ! -L "$bundle" ]; then
+    if [ -e "$bundle" ] || [ -L "$bundle" ]; then
         mv "$bundle" "$bundle.spostato"
         moved_bundles+=("$bundle")
     fi
@@ -899,7 +925,8 @@ run_install "$PUBLIC_KEY_B64" /root/install-senza-ca.log || ca_status=$?
 for bundle in "${moved_bundles[@]}"; do
     mv "$bundle.spostato" "$bundle"
 done
-check "archivio dei certificati CA rimesso a posto" test -s "${moved_bundles[0]}"
+check "archivio dei certificati CA rimesso a posto (${#moved_bundles[@]} percorsi, nessuno vuoto)" \
+    test "$(for bundle in "${moved_bundles[@]}"; do [ -s "$bundle" ] && echo ok; done | wc -l)" = "${#moved_bundles[@]}"
 check "senza archivio dei certificati CA install.sh esce con codice 1 (codice $ca_status)" test "$ca_status" -eq 1
 check "certificati CA assenti: il messaggio dice di installarli, ed è l'unica mancanza" \
     test "$(grep -c '^  - archivio dei certificati CA non trovato (cercato in: .*): installare i certificati CA del sistema$' /root/install-senza-ca.log) $(requirement_lines /root/install-senza-ca.log)" \
@@ -958,7 +985,22 @@ deb | apk)
     install -m 0644 "$tls_dir/ca.crt" /usr/local/share/ca-certificates/yggdrasil-install-test.crt
     check "update-ca-certificates" update-ca-certificates
     ;;
+rpm)
+    install -m 0644 "$tls_dir/ca.crt" /etc/pki/ca-trust/source/anchors/yggdrasil-install-test.crt
+    check "update-ca-trust" update-ca-trust
+    ;;
+pacman)
+    install -m 0644 "$tls_dir/ca.crt" /etc/ca-certificates/trust-source/anchors/yggdrasil-install-test.crt
+    check "update-ca-trust" update-ca-trust
+    ;;
 esac
+# Informazione per chi legge il log: dove sta, in questo sistema, l'archivio
+# che install.sh accetta (il binario statico di yggdrasil deve trovarlo da sé).
+for bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem /etc/ssl/ca-bundle.pem; do
+    if [ -e "$bundle" ]; then
+        echo "   archivio CA: $bundle -> $(realpath "$bundle")"
+    fi
+done
 check "con la CA nello store curl accetta https://localhost senza opzioni" \
     wait_for 20 curl -fs -o /dev/null --max-time 5 "$https_base/install.sh"
 base_url="$https_base"
@@ -1092,6 +1134,23 @@ openrc)
         test "$(sha256sum <"$launcher")" \
         = "$(tar -xzOf "/artifacts/$tarball_name" yggdrasil-openrc-launcher.sh 2>/dev/null | sha256sum)"
     check "lo script di init esegue il lanciatore" grep -qxF "command=$launcher" "$svc_file"
+    # Il lanciatore con un PATH in cui manca readlink (ci sono solo id e
+    # sleep): senza readlink non riconoscerebbe alcun Asterisk rimasto. Deve
+    # dirlo e uscire con errore, senza avviare yggdrasil. Eseguito come utente
+    # yggdrasil, come fa supervise-daemon; il servizio non è ancora avviato.
+    mkdir /opt/path-senza-readlink
+    ln -s "$(command -v id)" /opt/path-senza-readlink/id
+    ln -s "$(command -v sleep)" /opt/path-senza-readlink/sleep
+    launcher_status=0
+    timeout -k 5 30 runuser -u yggdrasil -- env -i PATH=/opt/path-senza-readlink /bin/sh "$launcher" \
+        --config "$config_file" >/root/lanciatore-senza-readlink.log 2>&1 || launcher_status=$?
+    check "lanciatore con un PATH senza readlink: esce con codice 1 (codice $launcher_status)" \
+        test "$launcher_status" -eq 1
+    check "lanciatore con un PATH senza readlink: il messaggio nomina readlink, e solo quello" \
+        test "$(cat /root/lanciatore-senza-readlink.log)" \
+        = "yggdrasil-openrc-launcher: comandi non trovati nel PATH del servizio: readlink: yggdrasil non viene avviato"
+    check "lanciatore con un PATH senza readlink: nessun processo dell'utente yggdrasil avviato" no_service_user_process
+    rm -r /opt/path-senza-readlink
     ;;
 systemd)
     check "con systemd il lanciatore di OpenRC e lo script di init non sono installati" \
@@ -1550,6 +1609,43 @@ check "/etc/yggdrasil/asterisk come symlink: il bersaglio di root è intatto" \
 rm /etc/yggdrasil/asterisk
 mv /etc/yggdrasil/asterisk.vero /etc/yggdrasil/asterisk
 
+echo "== 19b. l'avviso sull'URI di MongoDB dipende da yggdrasil.env, non da config.toml"
+# Il servizio è fermo. Due esecuzioni di install.sh con uno solo dei due file
+# presente; alla fine i due file sono di nuovo quelli di prima.
+# (a) yggdrasil.env c'è, config.toml no: per install.sh è una prima
+# installazione, ma l'URI indicato NON viene applicato e il messaggio lo deve
+# dire (e non deve dire che il servizio userà l'URI indicato).
+mv "$config_file" /root/config.toml.vero
+env_only_status=0
+run_install "$PUBLIC_KEY_B64" /root/install-solo-env.log || env_only_status=$?
+check "yggdrasil.env presente e config.toml assente: install.sh esce con codice 0 (codice $env_only_status)" \
+    test "$env_only_status" -eq 0
+check "yggdrasil.env presente e config.toml assente: messaggio di prima installazione con l'avviso che l'URI NON è stato applicato" \
+    test "$(grep -cxE "Installazione completata \\(versione .*\\)\\.|Avviso: l'URI di MongoDB indicato NON è stato applicato, perché|cambiarlo: modificare MONGODB_URI in /etc/yggdrasil/yggdrasil.env e" /root/install-solo-env.log)" = "3"
+check "yggdrasil.env presente e config.toml assente: il messaggio non dice che il servizio userà l'URI indicato" \
+    not grep -q "il servizio userà l'URI indicato" /root/install-solo-env.log
+check "yggdrasil.env presente e config.toml assente: yggdrasil.env invariato, config.toml ricreato identico (root:yggdrasil 640)" \
+    test "$(sha256sum <"$env_file") $(cmp -s "$config_file" /root/config.toml.vero && echo identico) $(stat -c '%U:%G %a' "$config_file")" \
+    = "$(sed -n 1p <<<"$sums_before" | cut -d' ' -f1)  - identico root:yggdrasil 640"
+rm -f /root/config.toml.vero
+# (b) config.toml c'è, yggdrasil.env no: per install.sh è un aggiornamento,
+# ma yggdrasil.env viene creato con l'URI indicato: l'avviso sarebbe falso.
+mv "$env_file" /root/yggdrasil.env.vero
+config_only_status=0
+run_install "$PUBLIC_KEY_B64" /root/install-solo-config.log || config_only_status=$?
+check "config.toml presente e yggdrasil.env assente: install.sh esce con codice 0 (codice $config_only_status)" \
+    test "$config_only_status" -eq 0
+check "config.toml presente e yggdrasil.env assente: messaggio di aggiornamento, senza l'avviso sull'URI non applicato" \
+    test "$(grep -c 'il binario è stato aggiornato alla versione' /root/install-solo-config.log) $(grep -c 'NON è stato applicato' /root/install-solo-config.log)" \
+    = "1 0"
+check "config.toml presente e yggdrasil.env assente: il messaggio dice che yggdrasil.env è stato creato" \
+    grep -qxF '/etc/yggdrasil/yggdrasil.env mancava ed è stato creato: contiene l'"'"'URI di' /root/install-solo-config.log
+check "config.toml presente e yggdrasil.env assente: il nuovo yggdrasil.env contiene l'URI passato, root:yggdrasil 640" \
+    test "$(env_file_uri) $(stat -c '%U:%G %a' "$env_file")" = "$mongodb_uri root:yggdrasil 640"
+mv -f /root/yggdrasil.env.vero "$env_file"
+check "dopo le due prove yggdrasil.env e config.toml sono quelli di prima" \
+    test "$(sha256sum "$env_file" "$config_file")" = "$sums_before"
+
 check "stato ripristinato: avvio del servizio ($init_system)" svc_start
 check "/healthz risponde 200 entro 60 s dopo il ripristino" wait_for 60 health_is_200
 check "ARI risponde 200 entro 60 s dopo il ripristino" wait_for 60 ari_info_is_200
@@ -1701,7 +1797,8 @@ check "nessun segreto (chiave di sessione, password ARI, password di MongoDB) ne
     /root/install-senza-init.log /root/install-1.log \
     /root/install-2.log /root/install-sicurezza-versions.log /root/install-sicurezza-versione.log \
     /root/install-sicurezza-asterisk.log /root/install-sicurezza-current.log /root/install-descrittori.log \
-    /root/install-symlink-etc.log /root/log-del-servizio.txt /var/log/yggdrasil/yggdrasil.log /root/setup-config.body \
+    /root/install-symlink-etc.log /root/install-solo-env.log /root/install-solo-config.log \
+    /root/log-del-servizio.txt /var/log/yggdrasil/yggdrasil.log /root/setup-config.body \
     /root/argomenti-dei-processi.txt /root/argomenti-dei-processi-fine.txt
 check "'mongodb://' non compare in nessun log di install.sh" \
     not grep -lq 'mongodb://' /root/install-negativa.log /root/install-manomesso.log \
@@ -1709,7 +1806,7 @@ check "'mongodb://' non compare in nessun log di install.sh" \
     /root/install-senza-init.log /root/install-1.log /root/install-2.log \
     /root/install-sicurezza-versions.log /root/install-sicurezza-versione.log \
     /root/install-sicurezza-asterisk.log /root/install-sicurezza-current.log /root/install-descrittori.log \
-    /root/install-symlink-etc.log
+    /root/install-symlink-etc.log /root/install-solo-env.log /root/install-solo-config.log
 check "in tutto il test install.sh non ha avviato alcun gestore di pacchetti" no_package_manager_run
 check "a fine test l'elenco dei pacchetti installati è identico a quello iniziale" packages_unchanged
 

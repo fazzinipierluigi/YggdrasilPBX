@@ -6,6 +6,7 @@
 # (requisiti, firma, symlink) e, con systemd, l'hardening della unit.
 #   YGGDRASIL_VERIFY_KEY=/percorso/chiave.pub packaging/install-test.sh [id-sistema]
 # <id-sistema> è una riga di packaging/test/systems.txt (default: debian-12).
+# Tutta la matrice, un sistema dopo l'altro: packaging/install-test-matrix.sh.
 # MongoDB non viene installato da install.sh: gira in un container separato,
 # con autenticazione, su una rete Docker creata per il test; install.sh ne
 # riceve l'URI dall'ambiente.
@@ -18,6 +19,11 @@
 # entrambe le modalità); altrimenti in explicit quello della versione di
 # crates/yggdrasil-server/Cargo.toml, in rendered l'unico
 # yggdrasil-*-linux-x86_64.tar.gz in packaging/dist/.
+# YGGDRASIL_INSTALL_TEST_KEEP_IMAGE (facoltativa): con il valore 1 l'immagine
+#   di test prende il nome fisso yggdrasil-install-test-matrix:<id-sistema> e
+#   NON viene rimossa a fine script: un'esecuzione successiva per lo stesso
+#   sistema la ritrova e non reinstalla i pacchetti dalla rete. La rimuove chi
+#   l'ha chiesta (lo fa install-test-matrix.sh).
 # Richiede Docker (container --privileged, solo quello con l'init), rete (i
 # pacchetti dell'immagine di test) e una CPU con AVX (MongoDB). Non tocca
 # l'host: container, rete e immagine di test vengono rimossi a fine script.
@@ -193,14 +199,24 @@ relay_pid=""
 name="yggdrasil-install-test-$$-$(date +%s)"
 mongo_name="yggdrasil-test-mongo-$$"
 network="yggdrasil-test-$$"
-test_image="yggdrasil-install-test-$$:$system_id"
+keep_image="${YGGDRASIL_INSTALL_TEST_KEEP_IMAGE:-0}"
+case "$keep_image" in
+0) test_image="yggdrasil-install-test-$$:$system_id" ;;
+1) test_image="yggdrasil-install-test-matrix:$system_id" ;;
+*)
+    echo "YGGDRASIL_INSTALL_TEST_KEEP_IMAGE non valida (${keep_image@Q}): ammessi 0 e 1" >&2
+    exit 1
+    ;;
+esac
 # Invocata dal trap EXIT qui sotto: shellcheck non lo vede.
 # shellcheck disable=SC2329
 remove_docker_objects() {
     # -v: anche i volumi anonimi (i dati di MongoDB).
     timeout -k 10 60 docker rm -f -v "$name" "$mongo_name" >/dev/null 2>&1 || true
     timeout -k 10 60 docker network rm "$network" >/dev/null 2>&1 || true
-    timeout -k 10 60 docker image rm "$test_image" >/dev/null 2>&1 || true
+    if [ "$keep_image" != "1" ]; then
+        timeout -k 10 60 docker image rm "$test_image" >/dev/null 2>&1 || true
+    fi
 }
 # shellcheck disable=SC2329
 cleanup() {

@@ -25,6 +25,19 @@ set -u
 asterisk_root=/var/lib/yggdrasil/asterisk
 yggdrasil_binary=/var/lib/yggdrasil/current/yggdrasil
 
+# I comandi esterni che servono qui sotto, cercati nel PATH che il servizio
+# riceve da supervise-daemon. Senza readlink nessun Asterisk rimasto verrebbe
+# riconosciuto, in silenzio, e yggdrasil partirebbe accanto a un orfano:
+# meglio non partire, e dirlo.
+missing=""
+for needed in id readlink sleep; do
+    command -v "$needed" >/dev/null 2>&1 || missing="$missing $needed"
+done
+if [ -n "$missing" ]; then
+    echo "yggdrasil-openrc-launcher: comandi non trovati nel PATH del servizio:$missing: yggdrasil non viene avviato" >&2
+    exit 1
+fi
+
 my_uid=$(id -u) || exit 1
 
 # is_residual <PID>: il processo è dell'utente corrente (UID reale, da

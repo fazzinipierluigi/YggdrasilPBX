@@ -67,6 +67,11 @@ depend() {
 # supervise-daemon, mai tramite i suoi argomenti (visibili in `ps`).
 yggdrasil_load_env() {
     local line key value
+    # Gli intervalli [A-Z] e [0-9] dei filtri qui sotto valgono come in ASCII
+    # solo nel locale C: con un'altra lingua una shell può farvi rientrare
+    # altre lettere. `local`: il valore torna quello di prima all'uscita, e
+    # non viene esportato (se non lo era già).
+    local LC_ALL=C
     if [ ! -r "$yggdrasil_env_file" ]; then
         eerror "$yggdrasil_env_file non leggibile"
         return 1
@@ -92,7 +97,7 @@ yggdrasil_load_env() {
             eerror "$yggdrasil_env_file: nome di variabile non valido (ammessi A-Z, 0-9 e _, non una cifra all'inizio)"
             return 1
             ;;
-        PATH | IFS | ENV | HOME | LD_* | RC_* | SSD_*)
+        PATH | IFS | ENV | HOME | LC_ALL | LD_* | RC_* | SSD_*)
             eerror "$yggdrasil_env_file: la variabile $key non è ammessa"
             return 1
             ;;
