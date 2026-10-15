@@ -1,0 +1,82 @@
+/*
+ * Foglio di stile del sito (tailwind-input-file di cargo-leptos), generato da
+ * `ui init` (ui-cli 0.3.16) e adattato:
+ * - i colori generati da `ui init` sono sostituiti dal tema del progetto,
+ *   style/theme.css, importato invariato;
+ * - tw-animate-css è vendorizzato in vendor/ (nessuna dipendenza npm a build);
+ * - font Inter servito dal binario (/fonts/, da assets/fonts/).
+ */
+@import "tailwindcss";
+@import "./vendor/tw-animate.css";
+@import "../../../style/theme.css";
+
+/* Token usati da rust-ui che style/theme.css non definisce: valori generati da
+ * `ui init` (base "neutral"). */
+:root {
+  --destructive: oklch(0.577 0.245 27.325);
+}
+
+.dark {
+  --destructive: oklch(0.704 0.191 22.216);
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/InterVariable.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/InterVariable-Italic.woff2") format("woff2");
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--font-sans);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  dialog {
+    margin: auto;
+  }
+}

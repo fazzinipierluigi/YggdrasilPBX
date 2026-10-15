@@ -5,3 +5,5 @@
 /node_modules
 /asterisk-build/dist
 /packaging/dist
+/packaging/ui/cache
+/crates/yggdrasil-ui/package.json
