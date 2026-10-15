@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-05 (packaging, pezzo 3: CI e release)
+Aggiornato: 2026-10-15 (packaging, pezzo 4: installazione portabile, sul branch `feat/portable-install`)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -421,14 +421,17 @@ CI scaffold, git con branch master/develop).
   reali non provato contro Asterisk reale, nessuna chiamata SIP end-to-end; (f) rustup-init
   non fissato per versione/hash nella build di release, pacchetti apt non fissati, build non
   identica bit a bit; (g) default di release vuoti in `install.sh` (URL, hash, chiavi): chiusa dal pezzo 3
-  (`render-install.sh`); (h) chiave del repository MongoDB non verificata per fingerprint; (i)
-  `install.sh`: gruppo `yggdrasil` esistente senza utente non gestito, rimozione dei file
+  (`render-install.sh`); (h) chiave del repository MongoDB non verificata per fingerprint: chiusa dal pezzo 4
+  (`install.sh` non installa più MongoDB); (i)
+  `install.sh`: gruppo `yggdrasil` esistente senza utente non gestito (chiusa dal pezzo 4:
+  errore dichiarato fra i requisiti), rimozione dei file
   parziali e timeout di `curl` non provati con guasti indotti; (j) nessuna disinstallazione;
   l'aggiornamento è provato solo rieseguendo `install.sh` con la stessa versione, non da una
   versione a un'altra; (k) rotazione dei log assente: `yggdrasil.log` cresce senza limite, il
   SIGHUP di riapertura esiste nel codice ma manca la configurazione di logrotate; (l) MongoDB
   locale senza autenticazione: chi ha accesso locale può riscrivere `download_url` e
-  `public_keys` in `platform_config`; (m) nuova release di Asterisk dopo il setup: solo
+  `public_keys` in `platform_config` (chiusa dal pezzo 4: MongoDB è esterno, la guida
+  `docs/mongodb.md` prescrive autenticazione e un'istanza dedicata); (m) nuova release di Asterisk dopo il setup: solo
   modificando `platform_config` a mano; (n) self-update di ADR-0004 non ancora scritto (i
   permessi lo consentono); `install.sh` non corregge voci non di `yggdrasil` dentro
   `/var/lib/yggdrasil`, le nomina ed esce con 1; (o) HTTPS provato solo con una CA locale e un
@@ -480,7 +483,49 @@ CI scaffold, git con branch master/develop).
   commit taggato e non proteggono da chi può modificarli nel commit che tagga; la protezione
   della chiave è la configurazione dell'environment `release`.
 
+- **Installazione portabile** (packaging, pezzo 4; branch `feat/portable-install`; spec
+  `docs/superpowers/specs/2026-10-06-portable-install-design.md`, piano
+  `docs/superpowers/plans/2026-10-06-portable-install.md`): sei task con
+  subagent-driven-development, base `aa2359e`. Decisione dell'utente del 2026-10-06:
+  `install.sh` non installa MongoDB e funziona su qualsiasi distribuzione. (1) `01f7be8`:
+  `yggdrasil`, `yggdrasil-sign` e gli strumenti dello smoke test statici (musl), controllo
+  `readelf` nella build. (2) `de234da`, `8f3b921`, `0222407`: tarball di Asterisk autonomo
+  (glibc 2.36, loader, 93 pacchetti Debian in `LIBRARIES.txt`, plugin NSS di Mozilla, gconv con
+  `GCONV_PATH`), wrapper `sh` con `--inhibit-cache`, `DF_1_NODEFLIB` su ogni ELF tranne il
+  loader e le quattro librerie firmate di NSS, `check-closure.sh`; smoke test verde su Debian
+  12, Alpine 3.22, AlmaLinux 8, Debian 13, Ubuntu 24.04 con 359 moduli identici; 133 MB.
+  (3) `bbcd5d8`, `f8acd79`: `install.sh` senza gestori di pacchetti né MongoDB, requisiti
+  controllati tutti insieme, URI obbligatorio, utente con `useradd` o `adduser` di BusyBox,
+  servizio OpenRC con lanciatore che termina gli Asterisk orfani; test con MongoDB 8 in un
+  container separato con autenticazione. (4) `3a03460`..`57a6378`: matrice di quattordici
+  sistemi (`packaging/test/systems.txt`), 28 esecuzioni su 28 verdi (350/359 verifiche su
+  systemd, 340/349 su OpenRC, 351/360 su Arch), `install-test-matrix.sh`. (5) `067151a`:
+  release a sei file (`SHA256SUMS` con cinque voci), `release.yml` a sei job con
+  `matrix-setup` e `install-test` per sistema senza secret. (6) guida `docs/mongodb.md`,
+  README, ADR-0001 (correzione 2026-10-06), note di superamento nelle spec dei pezzi 1-3,
+  questo stato. Testato: suite 354 test passati, 0 falliti; clippy e fmt puliti (nessun `src/`
+  cambiato). Non provato: SELinux, macchine vere, OpenRC fuori da Alpine, TLS di Asterisk senza
+  CA esplicita fuori dallo smoke, MongoDB con TLS o replica set, workflow su GitHub (elenchi in
+  `packaging/README.md`, `asterisk-build/README.md`, `docs/mongodb.md`).
+
 ## PROSSIMA AZIONE CONCRETA
+Pezzo 4 (installazione portabile) completato sul branch `feat/portable-install`
+(worktree `.claude/worktrees/portable-install`). Merge in `develop` NON eseguito: solo dopo
+conferma dell'utente, nessun push. Prima del merge è prevista la fix-wave finale dei minori di
+codice rinviati dalle review dei task 4 e 5. Backlog chiuso dal pezzo 4: MongoDB locale senza
+autenticazione; `--locked` in `asterisk-build` (`build.sh` lo usa, `smoke-test.sh` non usa più
+`cargo`); supporto solo Debian 12; chiave del repository MongoDB non verificata; gruppo
+`yggdrasil` senza utente. Backlog nuovo: SELinux su Fedora e AlmaLinux (non provabile in
+container); prestazioni dell'allocatore di musl (nessuna misura); aggiornamenti di sicurezza
+delle librerie incluse nel tarball di Asterisk (solo con una nuova release, nessun
+automatismo); obblighi di ridistribuzione delle licenze dei 93 pacchetti inclusi (decisione
+dell'utente prima di pubblicare); sistemi eventualmente non provabili in container (macchine
+vere, OpenRC fuori da Alpine, senza cgroup v2); automatismo di aggiornamento della matrice
+(oggi una riga di `systems.txt` a mano); controllo degli Asterisk orfani nel supervisor,
+indipendente dall'init; `patchelf` più recente (`PT_GNU_PROPERTY`, `.dynamic` fuori da
+RELRO); PAM di `runuser` su Arch (`setpriv` come alternativa); TLS di Asterisk senza CA
+esplicita sulla famiglia RHEL; tarball di 133 MB contro il timeout di 300 s dell'updater.
+
 Packaging, pezzo 1 (build di Asterisk) e pezzo 2 (installazione e servizio systemd)
 completati e mergiati in `develop`. Merge di `feat/install-systemd` eseguito il 2026-10-05
 (fast-forward, HEAD `25c84a7`, nessun push); worktree e branch rimossi; artefatti in
@@ -511,7 +556,8 @@ Passi successivi:
   `dc5295f`, nessun push); worktree e branch rimossi. Tarball firmato e `runtime-deps.txt`
   dell'ultima build in `asterisk-build/dist/` (git-ignored); chiave di sviluppo fuori dal
   repository;
-- confermato dall'utente il 2026-10-04: solo Debian 12 supportato; lo smoke test con la
+- confermato dall'utente il 2026-10-04: solo Debian 12 supportato (superato il 2026-10-06:
+  pezzo 4, Linux x86_64 con systemd oppure OpenRC); lo smoke test con la
   configurazione completa di telephony era la prima voce del pezzo 2: chiusa dal test di
   installazione (`pbx_config`, `app_queue`, `res_pjsip` in esecuzione con i file generati da
   telephony), con il limite zero interni/code/trunk;

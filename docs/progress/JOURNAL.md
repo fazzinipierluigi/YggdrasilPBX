@@ -1662,3 +1662,78 @@ scrittura del file pubblico con `public-key`, i limiti non provati, il percorso
 dell'environment, l'autenticità di `install.sh`, il divieto di rieseguire una release
 pubblicata e l'ordine di creazione dell'environment. Verifica: `actionlint` senza
 segnalazioni; nessuna esecuzione su GitHub. Merge in `develop` NON eseguito.
+
+## 2026-10-06 — Packaging, pezzo 4: installazione portabile
+
+Spec `docs/superpowers/specs/2026-10-06-portable-install-design.md` (approvata dall'utente il
+2026-10-06), piano `docs/superpowers/plans/2026-10-06-portable-install.md`, branch
+`feat/portable-install`, base `aa2359e`, sei task con subagent-driven-development (lavoro
+dal 2026-10-06 al 2026-10-15, con interruzioni per i limiti di sessione).
+
+Decisioni dell'utente: `install.sh` non installa MongoDB (alta affidabilità: MongoDB su altre
+macchine, amministrato a parte; la guida rimanda alla documentazione ufficiale); il
+centralino si installa su qualsiasi distribuzione; tutte le librerie di Asterisk nel tarball;
+binari autonomi (`yggdrasil` statico, glibc e loader nel tarball di Asterisk); OpenRC per
+Alpine; matrice con le ultime tre versioni supportate di ogni distribuzione (LTS per Ubuntu).
+
+Componenti e scoperte per task:
+- Task 1 (`01f7be8`): binari statici musl; basta `musl-tools`; gli strumenti dello smoke test
+  diventano statici, quindi lo smoke richiede `build-release.sh` già eseguito.
+- Task 2 (`de234da`, fix `8f3b921`, `0222407`): prova di fattibilità superata (stesso tarball
+  su Debian 12, Alpine 3.22 senza glibc, AlmaLinux 8 con glibc 2.28). Scoperte: con
+  `--argv0 asterisk` il `core restart now` uccideva Asterisk; senza `--inhibit-cache` il
+  loader prendeva librerie del sistema da `ld.so.cache`; libsrtp2 apre i plugin di NSS di
+  Mozilla con `dlopen`; senza `DF_1_NODEFLIB` (anche su `libc.so.6`) `libnss_myhostname` del
+  sistema restava mappata su Debian 12; `patchelf` invalida i `.chk` delle librerie firmate di
+  NSS (escluse); gconv, prima escluso, è incluso con `GCONV_PATH` perché sulla famiglia Debian
+  entravano moduli del sistema: costo misurato, l'`iconv` del sistema in un figlio di Asterisk
+  fallisce su AlmaLinux 8 con la variabile ereditata. HTTPS di `CURL()` senza CA esplicita
+  fallisce su AlmaLinux 8 (`/etc/ssl/certs/ca-certificates.crt` assente); su Alpine Asterisk
+  resta nella localizzazione `C`. Tarball da 83 a 133 MB.
+- Task 3 (`bbcd5d8`, fix `f8acd79`): `install.sh` senza gestori di pacchetti, requisiti tutti
+  insieme, URI obbligatorio, OpenRC con `supervise-daemon`. Scoperte: `setsid` di BusyBox non
+  ha `-w`; `realpath` di BusyBox non conosce `-e`; su OpenRC un `yggdrasil` ucciso lasciava
+  Asterisk orfano (risolto con il lanciatore); `rc_cgroup_cleanup` non funziona in OpenRC
+  0.62.6; `supervise-daemon` ha `no_new_privs`. Test con MongoDB in un container separato con
+  autenticazione (`mongo:8`, 8.3.11) e password con caratteri speciali.
+- Task 4 (`3a03460`..`57a6378`): matrice completa. Scoperte: su Arch `runuser` apre una
+  sessione PAM (`system-login`); Ubuntu 26.04 usa `install` di uutils; su Fedora 44 e Arch
+  `/usr/sbin` è `bin` (nota sul PATH corretta); archivi CA tutti symlink su rpm e Arch; su
+  AlmaLinux 8, 9, 10 manca `/etc/ssl/certs/ca-certificates.crt`; l'immagine di Arch aspetta la
+  rete 120 s; `LC_ALL` rifiutato in `yggdrasil.env` su OpenRC.
+- Task 5 (`067151a`): release a sei file, `SHA256SUMS` a cinque voci, `release.yml` a sei job
+  (`matrix-setup`, `install-test` per sistema senza secret, `publish` dopo tutti).
+- Task 6: `docs/mongodb.md` (link ufficiali verificati il 2026-10-15), README di `packaging/`
+  e `asterisk-build/`, ADR-0001, spec, stato.
+
+Matrice finale (commit `57a6378`, 28 esecuzioni su 28 verdi; verifiche explicit/rendered,
+secondi):
+
+| Sistema | Init | explicit | rendered | s |
+|---|---|---|---|---|
+| debian-13 | systemd 257 | 350 | 359 | 73 / 58 |
+| debian-12 | systemd 252 | 350 | 359 | 73 / 58 |
+| ubuntu-26.04 | systemd 259 | 350 | 359 | 78 / 58 |
+| ubuntu-24.04 | systemd 255 | 350 | 359 | 76 / 59 |
+| ubuntu-22.04 | systemd 249 | 350 | 359 | 74 / 59 |
+| fedora-44 | systemd 259 | 350 | 359 | 77 / 60 |
+| fedora-43 | systemd 258 | 350 | 359 | 79 / 60 |
+| almalinux-10 | systemd 257 | 350 | 359 | 81 / 61 |
+| almalinux-9 | systemd 252 | 350 | 359 | 77 / 58 |
+| almalinux-8 | systemd 239 | 350 | 359 | 96 / 63 |
+| alpine-3.24 | OpenRC 0.63.2 | 340 | 349 | 73 / 67 |
+| alpine-3.23 | OpenRC 0.63 | 340 | 349 | 74 / 67 |
+| alpine-3.22 | OpenRC 0.62.6 | 340 | 349 | 71 / 64 |
+| arch | systemd 262 | 351 | 360 | 192 / 181 |
+
+Numeri: suite 354 test passati, 0 falliti (nessun `src/` cambiato); clippy e fmt puliti;
+tarball di `yggdrasil` 9804569 byte, di Asterisk 133319292 byte (1347 file); smoke test di
+Asterisk verde su cinque sistemi con 359 moduli identici.
+
+Non provato: SELinux (Fedora, AlmaLinux); macchine vere invece di container; OpenRC fuori da
+Alpine e senza cgroup v2 (solo a mano); allocatore di musl sotto carico; TLS di Asterisk
+senza CA esplicita fuori dai cinque sistemi dello smoke; FIPS; CET; MongoDB con TLS, replica
+set, Atlas, versioni diverse da 8.3.11 e 5.0.6; workflow mai eseguiti su GitHub (quattordici
+job di `install-test` compresi); aggiornamento da un'installazione del pezzo 3. Minori di
+codice delle review dei task 4 e 5 rinviati alla fix-wave finale. Merge in `develop` NON
+eseguito: solo dopo conferma dell'utente, nessun push.
