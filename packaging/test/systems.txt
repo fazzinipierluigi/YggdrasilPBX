@@ -2,5 +2,17 @@
 # Una riga per sistema: id, immagine Docker, famiglia (sceglie
 # test/Dockerfile.<famiglia> e i comandi del gestore di pacchetti usati dal
 # test), init (systemd oppure openrc).
+debian-13 debian:13 deb systemd
 debian-12 debian:12 deb systemd
+ubuntu-26.04 ubuntu:26.04 deb systemd
+ubuntu-24.04 ubuntu:24.04 deb systemd
+ubuntu-22.04 ubuntu:22.04 deb systemd
+fedora-44 fedora:44 rpm systemd
+fedora-43 fedora:43 rpm systemd
+almalinux-10 almalinux:10 rpm systemd
+almalinux-9 almalinux:9 rpm systemd
+almalinux-8 almalinux:8 rpm systemd
+alpine-3.24 alpine:3.24 apk openrc
+alpine-3.23 alpine:3.23 apk openrc
 alpine-3.22 alpine:3.22 apk openrc
+arch archlinux:latest pacman systemd

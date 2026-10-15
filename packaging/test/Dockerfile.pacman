@@ -1,0 +1,19 @@
+ARG BASE
+FROM ${BASE}
+# Arch Linux. Tre gruppi di pacchetti (molti sono già nell'immagine: --needed
+# non li reinstalla):
+# - l'init: systemd;
+# - ciò che install.sh pretende di trovare già (non installa nulla): bash,
+#   curl, ca-certificates, util-linux (runuser, setsid), shadow (groupadd,
+#   useradd), tar, gzip;
+# - ciò che serve solo al test: openssl (CA locale di HTTPS), python (server
+#   degli artefatti), procps-ng (pgrep, ps), iproute2 (ss), findutils,
+#   diffutils (cmp, diff).
+# -Syu e non -Sy: su Arch un aggiornamento parziale non è supportato.
+RUN pacman -Syu --noconfirm --needed systemd \
+        bash curl ca-certificates util-linux shadow tar gzip \
+        openssl python procps-ng iproute2 findutils diffutils \
+    && rm -rf /var/cache/pacman/pkg/* \
+    && systemctl mask getty.target console-getty.service
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

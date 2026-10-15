@@ -1,0 +1,30 @@
+ARG BASE
+FROM ${BASE}
+# Fedora e AlmaLinux 8, 9 e 10. Tre gruppi di pacchetti:
+# - l'init: systemd (nelle immagini di AlmaLinux c'è già, in quelle di Fedora
+#   no);
+# - ciò che install.sh pretende di trovare già (non installa nulla): bash,
+#   curl, ca-certificates, util-linux (runuser, setsid), shadow-utils
+#   (groupadd, useradd), tar, gzip;
+# - ciò che serve solo al test: openssl (CA locale di HTTPS), python3 (server
+#   degli artefatti), procps-ng (pgrep, ps), iproute (ss), findutils,
+#   diffutils (cmp, diff).
+# Differenze fra le versioni, gestite qui:
+# - curl: l'immagine di AlmaLinux 9 ha curl-minimal, che fornisce lo stesso
+#   comando ed è in conflitto con il pacchetto curl: si installa curl solo
+#   dove il comando manca;
+# - python3: su AlmaLinux 8 il pacchetto python3 è Python 3.6, che non ha
+#   http.server --directory né ThreadingHTTPServer (usati dal test): lì si
+#   installa python3.11 e gli si dà il nome python3.
+RUN . /etc/os-release \
+    && case "$ID-${VERSION_ID%%.*}" in almalinux-8) python=python3.11 ;; *) python=python3 ;; esac \
+    && if command -v curl >/dev/null 2>&1; then curl=""; else curl=curl; fi \
+    && dnf -y install --setopt=install_weak_deps=False systemd \
+        bash $curl ca-certificates util-linux shadow-utils tar gzip \
+        openssl "$python" procps-ng iproute findutils diffutils \
+    && dnf clean all \
+    && { command -v python3 >/dev/null 2>&1 || ln -s "/usr/bin/$python" /usr/local/bin/python3; } \
+    && python3 -c 'import http.server; http.server.ThreadingHTTPServer' \
+    && systemctl mask getty.target console-getty.service
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

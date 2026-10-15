@@ -44,6 +44,9 @@ mongodb_uri_source=""
 asterisk_args_given=0
 # 1 se /etc/yggdrasil/config.toml esisteva già all'inizio: è un aggiornamento.
 config_existed=0
+# 1 se /etc/yggdrasil/yggdrasil.env esisteva già all'inizio: non viene
+# modificato, e l'URI di MongoDB indicato non viene applicato.
+env_existed=0
 # Rilevati da check_requirements: "systemd" oppure "openrc"; "shadow"
 # (groupadd/useradd) oppure "busybox" (addgroup/adduser); la shell senza login.
 init_system=""
@@ -273,7 +276,12 @@ check_requirements() {
         fi
     else
         problems+=("init non supportato: servono systemd oppure OpenRC")
-        not_in_path+=(systemctl rc-service rc-update)
+        # Solo i comandi che nel PATH non ci sono davvero: dove /usr/sbin
+        # coincide con /usr/bin, o dove systemctl c'è ma systemd non è l'init
+        # in esecuzione, la nota finale direbbe il falso.
+        for command in systemctl rc-service rc-update; do
+            in_path "$PATH" "$command" || not_in_path+=("$command")
+        done
     fi
 
     # Strumenti per creare utente e gruppo: servono solo se l'utente manca.
@@ -292,7 +300,9 @@ check_requirements() {
             fi
         else
             problems+=("comandi per creare utente e gruppo non trovati: servono groupadd e useradd, oppure addgroup e adduser (con delgroup)")
-            not_in_path+=(groupadd useradd addgroup adduser)
+            for command in groupadd useradd addgroup adduser; do
+                in_path "$PATH" "$command" || not_in_path+=("$command")
+            done
         fi
         for shell in /usr/sbin/nologin /sbin/nologin /usr/bin/nologin /bin/false /usr/bin/false; do
             if [ -x "$shell" ]; then
@@ -744,6 +754,18 @@ install_service() {
     esac
 }
 
+# L'avviso dipende dal file env, non da config.toml: è yggdrasil.env, se
+# esisteva già, a non essere stato toccato.
+uri_not_applied_warning() {
+    cat <<EOF
+
+Avviso: l'URI di MongoDB indicato NON è stato applicato, perché
+/etc/yggdrasil/yggdrasil.env esiste già e non viene modificato. Per
+cambiarlo: modificare MONGODB_URI in /etc/yggdrasil/yggdrasil.env e
+riavviare il servizio.
+EOF
+}
+
 final_message() {
     local start_cmd restart_cmd status_cmd logs_hint
     case "$init_system" in
@@ -767,12 +789,16 @@ Aggiornamento completato: il binario è stato aggiornato alla versione $version.
 Il servizio NON è stato riavviato (possono esserci chiamate in corso).
 Per usare la nuova versione:
   $restart_cmd
-
-Avviso: l'URI di MongoDB indicato NON è stato applicato, perché
-/etc/yggdrasil/yggdrasil.env esiste già e non viene modificato. Per
-cambiarlo: modificare MONGODB_URI in /etc/yggdrasil/yggdrasil.env e
-riavviare il servizio.
 EOF
+        if [ "$env_existed" -eq 1 ]; then
+            uri_not_applied_warning
+        else
+            cat <<EOF
+
+/etc/yggdrasil/yggdrasil.env mancava ed è stato creato: contiene l'URI di
+MongoDB indicato e una chiave di sessione nuova.
+EOF
+        fi
         if [ "$asterisk_args_given" -eq 1 ]; then
             cat <<EOF
 
@@ -796,9 +822,18 @@ Passi successivi:
 Stato del servizio: $status_cmd
 Log del servizio:   $logs_hint
                     /var/log/yggdrasil/yggdrasil.log
+EOF
+    if [ "$env_existed" -eq 1 ]; then
+        uri_not_applied_warning
+    else
+        cat <<EOF
 MongoDB: il servizio userà l'URI indicato, scritto in
-/etc/yggdrasil/yggdrasil.env. Questo script non ha contattato MongoDB: se non
-è raggiungibile, il servizio esce e viene riavviato finché non lo diventa.
+/etc/yggdrasil/yggdrasil.env.
+EOF
+    fi
+    cat <<EOF
+Questo script non ha contattato MongoDB: se non è raggiungibile, il servizio
+esce e viene riavviato finché non lo diventa.
 
 Il wizard ascolta solo su 127.0.0.1:8080. Da un server senza desktop si
 raggiunge con un tunnel SSH, dal proprio computer:
@@ -828,6 +863,10 @@ main() {
     check_install_paths
     if [ -e /etc/yggdrasil/config.toml ]; then
         config_existed=1
+    fi
+    # Rilevato qui, prima di write_env: dopo, il file esiste comunque.
+    if [ -e /etc/yggdrasil/yggdrasil.env ]; then
+        env_existed=1
     fi
     tmp=$(mktemp -d) || die "mktemp -d fallito"
     trap cleanup EXIT

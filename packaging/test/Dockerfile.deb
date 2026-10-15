@@ -1,7 +1,7 @@
 ARG BASE
 FROM ${BASE}
 ENV DEBIAN_FRONTEND=noninteractive
-# Tre gruppi di pacchetti:
+# Debian 12 e 13, Ubuntu 22.04, 24.04 e 26.04. Tre gruppi di pacchetti:
 # - l'init: systemd (con libnss-systemd, che un'installazione reale ha e che
 #   mette "systemd" in nsswitch.conf);
 # - ciò che install.sh pretende di trovare già (non installa più nulla):
