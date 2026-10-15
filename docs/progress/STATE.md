@@ -1,6 +1,6 @@
 # STATE
 
-Aggiornato: 2026-10-15 (packaging, pezzo 4: installazione portabile, sul branch `feat/portable-install`)
+Aggiornato: 2026-10-16 (packaging, pezzo 4: installazione portabile, mergiato in `develop`)
 
 ## Fase corrente
 Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -509,9 +509,9 @@ CI scaffold, git con branch master/develop).
   `packaging/README.md`, `asterisk-build/README.md`, `docs/mongodb.md`).
 
 ## PROSSIMA AZIONE CONCRETA
-Pezzo 4 (installazione portabile) completato sul branch `feat/portable-install`
-(worktree `.claude/worktrees/portable-install`). Merge in `develop` NON eseguito: solo dopo
-conferma dell'utente, nessun push. Fix-wave finale eseguita (2026-10-15): nota sul `PATH`,
+Pezzo 4 (installazione portabile) completato e mergiato in `develop` il 2026-10-16
+(fast-forward, HEAD `c9a41ec`; worktree e branch `feat/portable-install` rimossi; nessun
+push). Fix-wave finale eseguita (2026-10-15): nota sul `PATH`,
 valori di `HOME`/`USER`/`LOGNAME` nella sezione 20 del test, commento della prova CA,
 `install-test` del workflow con `SHA256SUMS` e versione del tag, `head` sotto `pipefail` negli
 smoke di Asterisk, messaggio di build sui plugin di NSS, `IFS= read -rs` ed esempio dell'URI
@@ -547,8 +547,8 @@ completati e mergiati in `develop`. Merge di `feat/install-systemd` eseguito il 
 mergiato in `develop` il 2026-10-06 (fast-forward, HEAD `0edd58d`; worktree e branch
 `feat/ci-release` rimossi; nessun remote, nessun push, nessun tag). Il pezzo 4,
 deciso dall'utente il 2026-10-06 (`install.sh` senza MongoDB, qualsiasi distribuzione,
-librerie di Asterisk nel tarball), è completato sul branch `feat/portable-install` (vedi
-sopra). Il packaging è concluso, salvo il merge del pezzo 4 e il primo
+librerie di Asterisk nel tarball), è completato e mergiato in `develop` il 2026-10-16 (vedi
+sopra). Il packaging è concluso, salvo la decisione sulle licenze e il primo
 rilascio reale, che richiede azioni dell'utente: repository GitHub, coppia di chiavi di
 release, `packaging/release-signing.pub.b64`, environment `release` con il secret, push dei
 rami e del tag (procedura in `packaging/README.md`, sezione "Rilascio"). Backlog chiuso dal
@@ -592,7 +592,7 @@ Passi successivi:
     e symlink dei file di configurazione sostituiti con rename, da decidere con il packaging;
   - rinviato: drain delle chiamate attive allo shutdown (ADR-0004);
   - scartato: boilerplate nei test di `extensions.rs`/`trunks.rs` (estetico).
-Packaging: i tre pezzi sono scritti (il terzo sul branch, non ancora mergiato); resta il primo
+Packaging: i quattro pezzi sono scritti e mergiati; resta il primo
 rilascio reale. Il criterio di uscita di Fase 0 end-to-end (una registrazione SIP su un Asterisk reale) resta
 non verificato: oggi è coperto a livello di configurazione generata e, per il pezzo 1, fino
 a ARI con la sola configurazione minima.
