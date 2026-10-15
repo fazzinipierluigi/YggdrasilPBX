@@ -270,7 +270,9 @@ if [ -n "$nss3_source" ]; then
     done
     close_over_dependencies
 else
-    echo "libnss3.so non è tra le librerie incluse: nessun plugin di NSS da copiare"
+    # La build si fermerà più avanti, al controllo delle librerie firmate
+    # (senza NSS non ce n'è nessuna): qui lo si dice, perché la causa è questa.
+    echo "libnss3.so non è tra le librerie incluse: nessun plugin di NSS da copiare (il controllo delle librerie firmate, più avanti, fermerà la build)"
 fi
 
 # rpath/runpath assoluti nelle librerie copiate: punterebbero a directory del
@@ -363,7 +365,14 @@ for chk in "$pkg"/lib/*.chk; do
     done
     signed_checked=$((signed_checked + 1))
 done
-if [ "$signed_checked" -ne "$signed_count" ] || [ "$signed_count" -lt 1 ]; then
+# Nessuna libreria firmata: i plugin di NSS di Mozilla non sono nel tarball
+# (libnss3.so non è più fra le dipendenze). Non è un errore di integrità, ma
+# questo controllo e la copia dei plugin vanno rivisti: lo si dice così.
+if [ "$signed_count" -lt 1 ]; then
+    echo "nessuna libreria firmata (con il proprio .chk) in lib/: i plugin di NSS di Mozilla non sono nel tarball, probabilmente perché libnss3.so non è più fra le librerie incluse; rivedere la copia dei plugin di NSS e questo controllo prima di proseguire" >&2
+    exit 1
+fi
+if [ "$signed_checked" -ne "$signed_count" ]; then
     echo "librerie firmate: $signed_count escluse da patchelf, $signed_checked verificate" >&2
     exit 1
 fi

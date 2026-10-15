@@ -535,7 +535,10 @@ report_child() {
         fi
         echo "figlio ($mode GCONV_PATH): iconv del sistema $charset -> UTF-8: $verdict"
     done
-    cat "$result.err1" "$result.err2" 2> /dev/null | sed "s/^/figlio ($mode GCONV_PATH) stderr: /" | head -n 6
+    # Le prime 6 righe dei due file, senza pipeline: con pipefail un `head`
+    # che chiude la pipe prima della fine darebbe un errore (SIGPIPE) che
+    # non c'è. sed numera le righe di seguito attraverso i file.
+    sed -e "s/^/figlio ($mode GCONV_PATH) stderr: /" -e 6q "$result.err1" "$result.err2" 2> /dev/null
 }
 report_child con
 report_child senza

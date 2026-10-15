@@ -184,7 +184,10 @@ docker_pid=$!
 ping_ok=no
 while kill -0 "$docker_pid" 2> /dev/null; do
     if [ -f "$work/ari-ready" ]; then
-        published=$(docker port "$container" "$relay_port/tcp" | head -n1)
+        # Prima riga senza pipeline (con pipefail `head` potrebbe dare un
+        # errore SIGPIPE spurio): docker port può stampare IPv4 e IPv6.
+        published=$(docker port "$container" "$relay_port/tcp")
+        published=${published%%$'\n'*}
         host_port=${published##*:}
         if version=$(run_tool yggdrasil-ari-ping \
             --url "http://127.0.0.1:$host_port/ari" \
