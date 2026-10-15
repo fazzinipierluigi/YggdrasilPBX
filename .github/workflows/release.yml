@@ -202,9 +202,13 @@ jobs:
           ' packaging/test/systems.txt)
           echo "systems=$systems" >> "$GITHUB_OUTPUT"
 
-  # Un job per sistema, senza environment e senza secret: prova i file della
-  # release così come verranno pubblicati, con l'install.sh generato senza
-  # parametri. Avvia un container privilegiato con l'init del sistema e
+  # Un job per sistema, senza environment e senza secret: prova i tarball e lo
+  # strumento della release così come verranno pubblicati (verificati prima
+  # con SHA256SUMS). L'install.sh usato è rigenerato da render-install.sh con
+  # gli stessi parametri di quello pubblicato (versione, SHA-256 dello
+  # strumento, chiave pubblica, versione di Asterisk) salvo l'URL di base, che
+  # punta al server HTTPS del test; poi gira senza alcun parametro, come per
+  # chi installa. Avvia un container privilegiato con l'init del sistema e
   # scarica pacchetti dalla rete. Il tempo massimo tiene conto di Arch, che
   # attende la rete dell'immagine per circa tre minuti.
   install-test:
@@ -229,6 +233,11 @@ jobs:
         with:
           name: release-assets
           path: ${{ runner.temp }}/release-assets
+      - name: Verifica di SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-assets"
+          sha256sum -c SHA256SUMS
       - name: Chiave pubblica su file
         run: |
           set -euo pipefail
@@ -236,6 +245,7 @@ jobs:
       - name: Test di installazione
         env:
           YGGDRASIL_ARTIFACTS_DIR: ${{ runner.temp }}/release-assets
+          YGGDRASIL_RELEASE_VERSION: ${{ github.ref_name }}
           YGGDRASIL_INSTALL_TEST_MODE: rendered
           YGGDRASIL_VERIFY_KEY: ${{ runner.temp }}/release-signing.pub
         run: packaging/install-test.sh "$SYSTEM"
