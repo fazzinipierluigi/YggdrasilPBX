@@ -58,6 +58,27 @@ async fn foreign_dns_names_are_rejected_in_setup_mode() {
     }
 }
 
+/// Con HTTP/2 l'host arriva come `:authority` e non c'è un header `Host`:
+/// la guardia controlla l'authority dell'URI.
+#[tokio::test]
+async fn foreign_authority_without_host_header_is_rejected() {
+    for uri in [
+        "http://evil.example/healthz",
+        "https://evil.example:8443/setup",
+    ] {
+        let (status, body) = get_with_host(uri, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        assert!(body.contains("Accesso negato"), "{uri}: {body}");
+    }
+    for uri in [
+        "http://127.0.0.1:8080/healthz",
+        "https://[::1]:8443/healthz",
+    ] {
+        let (status, body) = get_with_host(uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    }
+}
+
 #[tokio::test]
 async fn ip_literals_and_localhost_pass_in_setup_mode() {
     for host in [

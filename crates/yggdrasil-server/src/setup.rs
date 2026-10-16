@@ -57,17 +57,22 @@ pub async fn setup_mode_redirect(request: Request, next: Next) -> Result<Respons
 /// pagina di un altro sito che fa risolvere il proprio nome verso il server
 /// ha `Origin` e `Host` entrambi suoi e passerebbe il controllo d'origine.
 /// Passano gli IP letterali (IPv4, IPv6 tra `[]`) e `localhost`, con o senza
-/// porta, e le richieste senza `Host`. Durante il setup si accede quindi via
-/// IP o `localhost` (vedi `packaging/README.md`).
+/// porta, e le richieste senza `Host` né authority. Senza `Host` (HTTP/2,
+/// dove l'host arriva come `:authority`) vale l'authority dell'URI. Durante
+/// il setup si accede quindi via IP o `localhost` (vedi `packaging/README.md`).
 pub async fn setup_host_guard(request: Request, next: Next) -> Response {
     let allowed = match request.headers().get(header::HOST) {
-        None => true,
         Some(value) => value.to_str().is_ok_and(setup_host_allowed),
+        None => request
+            .uri()
+            .authority()
+            .is_none_or(|authority| setup_host_allowed(authority.as_str())),
     };
     if !allowed {
         tracing::warn!(
-            "richiesta in modalità setup con Host non ammesso: {:?}",
-            request.headers().get(header::HOST)
+            "richiesta in modalità setup con Host non ammesso: {:?} (authority {:?})",
+            request.headers().get(header::HOST),
+            request.uri().authority()
         );
         return crate::ui_auth::forbidden_response();
     }
