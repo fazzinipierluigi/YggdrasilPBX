@@ -51,6 +51,58 @@ pub async fn setup_mode_redirect(request: Request, next: Next) -> Result<Respons
     Ok(Redirect::temporary(SETUP_PATH_PREFIX).into_response())
 }
 
+/// In modalità setup il wizard è aperto a chiunque raggiunga la porta: una
+/// richiesta con un `Host` che è un nome DNS diverso da `localhost` riceve
+/// 403 (documento statico "Accesso negato"). Difende dal DNS rebinding: una
+/// pagina di un altro sito che fa risolvere il proprio nome verso il server
+/// ha `Origin` e `Host` entrambi suoi e passerebbe il controllo d'origine.
+/// Passano gli IP letterali (IPv4, IPv6 tra `[]`) e `localhost`, con o senza
+/// porta, e le richieste senza `Host`. Durante il setup si accede quindi via
+/// IP o `localhost` (vedi `packaging/README.md`).
+pub async fn setup_host_guard(request: Request, next: Next) -> Response {
+    let allowed = match request.headers().get(header::HOST) {
+        None => true,
+        Some(value) => value.to_str().is_ok_and(setup_host_allowed),
+    };
+    if !allowed {
+        tracing::warn!(
+            "richiesta in modalità setup con Host non ammesso: {:?}",
+            request.headers().get(header::HOST)
+        );
+        return crate::ui_auth::forbidden_response();
+    }
+    next.run(request).await
+}
+
+/// `host` (valore dell'header `Host`) è `localhost` o un IP letterale, con o
+/// senza porta numerica.
+fn setup_host_allowed(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let (name, port) = if let Some(rest) = host.strip_prefix('[') {
+        let Some((address, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if address.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        return match after {
+            "" => true,
+            other => other
+                .strip_prefix(':')
+                .is_some_and(|port| port.parse::<u16>().is_ok()),
+        };
+    } else {
+        match host.split_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (host.as_str(), None),
+        }
+    };
+    if port.is_some_and(|port| port.parse::<u16>().is_err()) {
+        return false;
+    }
+    name == "localhost" || name.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
 /// Ricalcola lo step corrente del wizard a ogni GET, ispezionando lo stato
 /// reale su MongoDB (nessuno stato di sessione/wizard dedicato): finché non
 /// esiste un platform admin si resta allo step 1, poi finché non esiste
@@ -694,12 +746,14 @@ pub fn wizard_router_with_release(
 
 /// Router completo della modalità setup (piattaforma non ancora
 /// inizializzata): il wizard, `/healthz` e, della UI web, solo gli asset;
-/// ogni altro percorso rimanda a `/setup` ([`setup_mode_redirect`]).
+/// ogni altro percorso rimanda a `/setup` ([`setup_mode_redirect`]). Prima di
+/// tutto, il controllo dell'header `Host` ([`setup_host_guard`]).
 pub fn setup_app(state: AppState, release: Option<crate::AsteriskRelease>) -> Router {
     wizard_router_with_release(state, release)
         .merge(crate::health_router())
         .merge(crate::ui::assets_router())
         .layer(axum::middleware::from_fn(setup_mode_redirect))
+        .layer(axum::middleware::from_fn(setup_host_guard))
 }
 
 #[cfg(test)]

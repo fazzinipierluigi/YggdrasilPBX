@@ -383,6 +383,13 @@ e poi si apre `http://127.0.0.1:8080/setup` nel proprio browser. Non cambiare `b
 `/etc/yggdrasil/config.toml` prima di aver completato il wizard: il wizard è senza
 autenticazione, e chiunque raggiunga la porta potrebbe creare l'amministratore.
 
+Durante il setup si accede solo con un indirizzo IP (`127.0.0.1`, `[::1]`, `192.168.1.10`…)
+o con `localhost`, con o senza porta: una richiesta il cui header `Host` è un altro nome DNS
+(per esempio `pbx.azienda.it`, anche attraverso un reverse proxy che conserva `Host`) riceve
+403 "Accesso negato". È la difesa dal DNS rebinding: una pagina di un altro sito che fa
+risolvere il proprio nome verso il server non può usare il wizard dal browser di chi la apre.
+Il nome DNS si usa dopo il setup.
+
 Dopo il terzo passo del wizard il servizio esce con codice 0. Con systemd
 (`Restart=on-failure`) non viene riavviato, perciò il riavvio è manuale; con OpenRC
 `supervise-daemon` lo riavvia da solo, e il terzo comando serve solo se non è ripartito. Al secondo avvio `yggdrasil` scarica Asterisk
