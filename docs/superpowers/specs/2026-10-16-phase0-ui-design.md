@@ -1,7 +1,10 @@
 # UI web di Fase 0 (Leptos + rust-ui) — design
 
 Data: 2026-10-16. Stato: approvato in conversazione dall'utente (approccio A, ambito "guscio +
-login + stato", font Inter).
+login + stato", font Inter); implementato il 2026-10-16 sul branch `feat/phase0-ui` (piano
+`docs/superpowers/plans/2026-10-16-phase0-ui.md`, otto task), con gli scostamenti elencati in
+fondo, "Scostamenti decisi in esecuzione". Merge in `develop` dopo la review finale e la
+conferma dell'utente.
 
 ## Obiettivo
 
@@ -111,3 +114,87 @@ WebSocket e CTI (Fase 4), TUI (pezzo di Fase 1).
   provare per prima nel piano (task di fattibilità), prima delle pagine.
 - `ui-cli` cambia rapidamente (0.1 → 0.3): versione fissata e file generati committati.
 - Dimensione del binario: misurata e riportata.
+
+## Scostamenti decisi in esecuzione
+
+Decisioni prese durante l'esecuzione del piano (ledger del 2026-10-16) che cambiano o
+precisano questa spec. Dove è indicato "fix-wave", la voce è aperta e si chiude nella
+fix-wave finale del branch, prima del merge.
+
+Build e asset:
+
+- **CSS minificato**: cargo-leptos 0.3.11 minifica sempre il CSS con lightningcss (non si
+  disattiva). I valori di `style/theme.css` restano gli stessi ma cambiano forma: il primario
+  `oklch(0.508 0.118 165.612)` compare come `oklch(50.8% .118 165.612)`, ed è questa la forma
+  cercata dai test degli asset e dal test di installazione.
+- **Sito costruito in un container separato**, non in `container-build-release.sh`:
+  `packaging/ui/build-site.sh` (immagine con cargo-leptos, wasm-bindgen, wasm-opt, Tailwind
+  standalone, versioni in `packaging/ui/versions.env`) produce `target/site/` con
+  `--frontend-only`; poi il container musl compila il server, che incorpora il sito
+  (`rust-embed`; `build.rs` si ferma se manca). `build-release.sh` e la CI lo eseguono sempre;
+  sull'host va rilanciato a mano dopo ogni modifica della UI (`build.rs` vede solo l'assenza
+  del sito, non asset vecchi): scritto in `packaging/README.md`, "UI web". Gate della CI con
+  `timeout-minutes: 90` (era 60). `LEPTOS_OUTPUT_NAME=yggdrasil` in `.cargo/config.toml`.
+- Tailwind con `source("../src")` (CSS riproducibile, indipendente dai file del repository).
+- **Componenti rust-ui copiati byte per byte dal registro Leptos** (`button`, `card`, `input`,
+  `label`, `separator`, `alert`, `sidenav`) invece che con `ui add`: `ui-cli` 0.3.16 punta al
+  registro Dioxus. Sorgente e sha256 registrati; aggiornamenti futuri a mano.
+  `SidenavWrapper`/`SidenavTrigger` non si usano (abortiscono il processo in SSR fuori da
+  wasm32) e sono vietati in `clippy.toml`; sotto `md` la sidebar è nascosta senza un menu
+  alternativo (a backlog).
+- `tw-animate-css` 1.4.0 vendorizzato (MIT, da `registry.npmjs.org`, integrity verificata); il
+  token `--destructive` è aggiunto in `main.css`, non in `style/theme.css`, che resta invariato.
+- Asset serviti con `Cache-Control: no-cache` ed ETag (304); `/pkg` e `/fonts` raggiungibili
+  anche in modalità setup.
+- Dimensione: binario di release 38945608 byte (era 27,7 MB), tarball 13821261 byte; WASM
+  936502 byte.
+
+Rotte e guardia:
+
+- **Slug riservati**: `TenantSlug::parse` rifiuta 11 slug che collidono con le rotte montate
+  (`pkg`, `fonts`, `platform`, `setup`, `healthz`, `api`, `login`, `logout`, `extensions`,
+  `trunks`, `queues`).
+- `/` → 303 verso `/{tenant di default}/login` se esiste, altrimenti `/platform/login`;
+  fallback 404 con un documento statico temato (mai `App`); segmento del tenant con
+  percent-encoding o UTF-8 non valido → 404; tenant inesistente o non attivo → 303 al login;
+  metodo non ammesso su una pagina → 405 con `Allow: GET, HEAD`.
+- **MongoDB fermo: 503** sulle pagine protette (documento temato "Servizio non disponibile",
+  senza dettagli), non la dashboard con "non raggiungibile": la sessione sta in MongoDB e
+  senza MongoDB non si può autorizzare. "MongoDB non raggiungibile" nella dashboard (200) resta
+  per il caso in cui l'autorizzazione riesce e il `ping` fallisce. Il login risponde con un
+  errore leggibile.
+- **Modulo `Stato`**: `tenant-admin` con `Lettura`, `privacy-admin` con `Nessuno` esplicito
+  (versione 2 del seed, `down` con `$pull` di `Stato` da tutti i ruoli). La migrazione si
+  applica oggi solo in `provision_tenant`: applicarla a ogni tenant attivo all'avvio è nella
+  fix-wave.
+- **Controllo d'origine contro il login CSRF** (non previsto dalla spec): ogni POST a
+  `/api/*`, `/setup/api/*`, agli handler storici `POST /{t}/login`, `POST /platform/login` e
+  ai passi del wizard è rifiutato con 403 se `Sec-Fetch-Site` non è `same-origin`/`none` o se
+  `Origin` non coincide con `Host`. Dietro un proxy inverso `Host` va conservato
+  (`packaging/README.md`). I messaggi d'errore del login mostrati dall'URL passano da una
+  allowlist; il form senza JavaScript torna alla pagina di login giusta, non al `Referer`.
+- **Inventario e sonda**: oltre al test d'inventario, una sonda generica chiama ogni server
+  function non pubblica senza cookie (atteso 401/403), con un utente al livello subito
+  inferiore a quello dichiarato (atteso 403), con `Accept: text/html` e con il cookie di un
+  altro tenant; ogni voce porta un `probe_body`.
+- **Accessi dichiarati in più**: `UiAccess::TenantSession` per `tenant_logout` (chiudere la
+  propria sessione non è un'operazione su un modulo), `PlatformSession` per le funzioni di
+  piattaforma, `SetupMode` per il wizard.
+- **`system_status` diviso** in `tenant_system_status(tenant)` (`Tenant(Stato: Lettura)`) e
+  `platform_system_status()` (`PlatformSession`), con logica comune: ogni server function ha
+  un solo accesso esplicito. Il polling si ferma dopo 401/403 e un errore resta accanto
+  all'ultimo stato valido; l'esito dell'health check si mostra solo con Asterisk in
+  esecuzione. Sul server il polling non registra nulla: la pulizia (`on_cleanup`) di un valore
+  `LocalStorage` girava sul thread che chiude la risposta in streaming e andava in panic su un
+  altro thread del runtime multi-thread, interrompendo la pagina prima dello stato (trovato
+  dal test di installazione, corretto nel Task 8 con un test su runtime multi-thread).
+- **Wizard**: server function sotto `/setup/api/*` (coperte dall'esenzione `/setup/` di
+  `setup_mode_redirect`; tutte le altre restano sotto `/api` e in modalità setup rimandano a
+  `/setup`). Il backend del wizard rifiuta con 403 fuori dalla modalità setup (marcatore
+  `SetupMode`); `/setup` in modalità normale → 303 `/`; errori interni del wizard → 503. Le
+  pagine GET storiche dei passi restano raggiungibili accanto a quella Leptos (fix-wave).
+
+Test di installazione: l'utente senza `Stato` della prova del 403 è creato direttamente in
+MongoDB da `mongosh` nel container di MongoDB, su richiesta del test (`packaging/install-test.sh`),
+con lo stesso hash di password dell'amministratore del tenant; il login è fatto come dal browser
+(POST form-urlencoded a `/api/tenant_login`).

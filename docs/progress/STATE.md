@@ -1,9 +1,11 @@
 # STATE
 
-Aggiornato: 2026-10-16 (roadmap ricostruita; prossimo: UI di Fase 0)
+Aggiornato: 2026-10-16 (UI di Fase 0 conclusa sul branch `feat/phase0-ui`, merge in attesa; Fase 0 chiusa)
 
 ## Fase corrente
-Fase 0 — Fondamenta. Scaffolding iniziale completato (workspace Cargo, docs/progress,
+Fase 0 — Fondamenta: chiusa il 2026-10-16 con la UI web (branch `feat/phase0-ui`, merge in
+`develop` dopo la review finale e la conferma dell'utente). Prossima: Fase 1 (MVP telefonico).
+Storico: Scaffolding iniziale completato (workspace Cargo, docs/progress,
 CI scaffold, git con branch master/develop).
 
 ## Fatto
@@ -508,7 +510,55 @@ CI scaffold, git con branch master/develop).
   CA esplicita fuori dallo smoke, MongoDB con TLS o replica set, workflow su GitHub (elenchi in
   `packaging/README.md`, `asterisk-build/README.md`, `docs/mongodb.md`).
 
+- **UI web di Fase 0** (branch `feat/phase0-ui`, base `c0158e0`; spec
+  `docs/superpowers/specs/2026-10-16-phase0-ui-design.md`, piano
+  `docs/superpowers/plans/2026-10-16-phase0-ui.md`): otto task con subagent-driven-development
+  (dettaglio in JOURNAL, 2026-10-16). `yggdrasil-ui` in Leptos 0.8 con componenti rust-ui, tema
+  invariato, Inter; sito costruito in container e incorporato nel binario musl; guscio, login
+  e logout di tenant e piattaforma, dashboard (Asterisk e MongoDB), 403/404/503, wizard in
+  Leptos; modulo ACL `Stato`, guardia con inventario e sonda delle server function, controllo
+  d'origine sui POST. Test di installazione con la UI (sezione 16b) sulla matrice ridotta.
+  Suite 478 test passati, 0 falliti; fmt e clippy puliti; matrice ridotta 4 esecuzioni su 4 verdi
+  (debian-12 378/387, alpine-3.22 379/388; la prima debian-12 `explicit` fallita nella sonda
+  della sezione 20 con l'host carico, ripetuta verde). Corretto nel Task 8 (`3c5bebf`): la
+  dashboard servita dal binario si interrompeva in streaming (panic in `on_cleanup` sul runtime
+  multi-thread). Scostamenti dalla spec nella sua ultima sezione.
+
 ## PROSSIMA AZIONE CONCRETA
+UI di Fase 0 conclusa sul branch `feat/phase0-ui` (worktree `.claude/worktrees/phase0-ui`):
+otto task completati, Fase 0 chiusa (roadmap, 2026-10-16). Merge in `develop` NON eseguito.
+Prossimi passi, in ordine: (1) review finale dell'intero branch; (2) fix-wave finale del branch
+con i minori marcati "→ fix-wave finale" nel ledger: T2-M1 (container del sito con il
+repository in sola lettura), T2-M3 (`site_root` esplicito e manifest di wasm-split), T2-M4
+(`build.rs` che accetta file vuoti), T2-M5 (warning `cdylib` nella build musl, da dichiarare),
+T3-M1..M4 (test del supervisore: `Installing` non provato, `last_health_ok = Some(false)`,
+`Restarting` coalescente, `last_health_ok` da azzerare allo spawn), migrazioni ACL (`Stato`)
+applicate a ogni tenant attivo all'avvio, T4-M2 (404 HTML anche sulle API sconosciute), T4-M3
+(sonda POST-only), T6-N2 (sonda `Tenant` con cookie di un altro tenant con permesso pieno),
+T7-M1..M10 (GET storici del wizard, `POST /setup/config` senza marcatore, ramo 403 per stato
+HTTP, DNS rebinding in modalità setup, mutex del wizard, password in `Debug`, passo 3 senza
+JS, `Math.random()`, percorsi ripetuti, test del passo 3); (3) conferma dell'utente e merge
+fast-forward locale in `develop`, nessun push; (4) Fase 1 (MVP telefonico), che comprende la
+verifica end-to-end di una chiamata lasciata aperta dalla Fase 0.
+
+Backlog nuovo per la Fase 11 (regola dell'utente del 2026-10-16, minori di review della UI):
+T1-M1 (dimensione del CSS misurata sul build precedente), T1-M4 (dipendenze `tw_merge`,
+`icons`, `leptos_ui` non ancora usate), T1-M6 (test SSR senza verifica di tema/Inter e senza
+mutazioni per "Yggdrasil PBX" e URL esterni), ramo "file mancante" e trap di `build-site.sh`
+non provati, clippy per `wasm32` mai eseguito; errore BSON incapsulato come
+`DbError::Connection` in `crates/yggdrasil-acl/src/seed.rs`; T5-M5 (un nuovo login non
+invalida la sessione precedente del cookie fino al TTL); GET sugli endpoint `/api/*_logout`
+non provato (atteso 405); T5-N2 (il controllo d'origine non confronta lo schema http/https);
+T5-N3 (un futuro form protetto che riceve 403 manda al login con "Accesso negato"); sidebar
+nascosta sotto `md` senza menu alternativo; nei test, con un router nuovo per ogni richiesta
+costruiti in parallelo su runtime multi-thread alcune risposte della dashboard restano
+bloccate (mai con un router condiviso, come nel binario; causa non individuata); polling, `on_cleanup` e idratazione mai provati in
+un browser; CI su GitHub mai eseguita con la UI (tempi del gate stimati); matrice completa di
+installazione con la UI (provati solo debian-12 e alpine-3.22). Chiuso dal Task 8: T5-N1
+(`Host` conservato dal proxy, scritto in `packaging/README.md`), `build-release.sh` intero con
+il sito mai eseguito (eseguito, `readelf` verde).
+
+Precedente (2026-10-16):
 Roadmap ricostruita dal kickoff (`docs/kickoff.md`, `docs/roadmap.md`, 2026-10-16). Decisione
 dell'utente: sviluppo spedito fase per fase fino alla Fase 11; tutto il backlog si chiude solo
 nella Fase 11, poi il primo rilascio. Prossimo pezzo: chiusura della Fase 0 con la UI

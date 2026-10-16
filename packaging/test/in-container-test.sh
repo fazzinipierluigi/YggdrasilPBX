@@ -165,6 +165,27 @@ mongo_platform_config() {
     return 1
 }
 
+# Chiede a install-test.sh (sull'host) di creare in MongoDB, nel tenant
+# "acme" del wizard, il ruolo "senza-stato" (le grant di tenant-admin tranne
+# quella del modulo Stato) e l'utente "senzastato" che ha solo quel ruolo
+# (stesso hash di password di mrossi). L'esito, una riga, finisce in
+# $no_stato_file.
+no_stato_file=/root/utente-senza-stato.txt
+mongo_create_no_stato_user() {
+    local deadline=$((SECONDS + 90))
+    rm -f /relay/esito-utente-senza-stato
+    : >/relay/crea-utente-senza-stato
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if [ -f /relay/esito-utente-senza-stato ] && [ ! -e /relay/crea-utente-senza-stato ]; then
+            cat /relay/esito-utente-senza-stato >"$no_stato_file"
+            rm -f /relay/esito-utente-senza-stato
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
 # "utente:password" di ARI da platform_config, senza stamparli.
 read_ari_credentials() {
     mongo_platform_config 2>/dev/null || return 0
@@ -1530,6 +1551,95 @@ ss -lunp >/root/ss.txt 2>&1 || true
 # Il nome del processo (comm) è quello del loader: lo si riconosce dal PID.
 check "porta UDP 5060 in ascolto, del processo asterisk (PID $pid_before)" \
     grep -Eq ":5060[[:space:]].*users:\(\(\"[^\"]+\",pid=$pid_before," /root/ss.txt
+
+echo "== 16b. UI web servita dal binario: asset, guardia, login, dashboard, 403"
+ui_base=http://127.0.0.1:8080
+# ui_request <nome> <curl args…>: corpo in /root/ui-<nome>.body, intestazioni
+# in /root/ui-<nome>.headers, stampa il codice HTTP.
+ui_request() {
+    local name="$1"
+    shift
+    curl -s -o "/root/ui-$name.body" -D "/root/ui-$name.headers" -w '%{http_code}' --max-time 10 "$@" || true
+}
+# header_values <nome> <intestazione in minuscolo>: i valori, uno per riga.
+header_values() {
+    awk -v name="$2" '{ sub(/\r$/, "") } tolower(substr($0, 1, length(name) + 1)) == name ":" {
+        value = substr($0, length(name) + 2); sub(/^[ \t]+/, "", value); print value }' "/root/ui-$1.headers"
+}
+# session_cookie <nome>: "ygg_session=…" dal Set-Cookie della risposta, senza
+# attributi (non viene stampato).
+session_cookie() {
+    header_values "$1" set-cookie | sed -n 's/^\(ygg_session=[^;]*\).*/\1/p' | head -n 1
+}
+login_form=(-X POST -H 'Content-Type: application/x-www-form-urlencoded'
+    -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
+
+ui_status=$(ui_request login-page "$ui_base/$tenant_slug/login")
+check "GET /$tenant_slug/login -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la pagina di login collega /pkg/yggdrasil.css" grep -qF '/pkg/yggdrasil.css' /root/ui-login-page.body
+ui_status=$(ui_request css "$ui_base/pkg/yggdrasil.css")
+check "GET /pkg/yggdrasil.css -> 200 (stato $ui_status)" test "$ui_status" = "200"
+# CSS minificato da lightningcss (cargo-leptos): oklch(0.508 0.118 165.612)
+# del tema compare come oklch(50.8% .118 165.612), stesso valore.
+check "il CSS contiene il colore primario del tema (oklch(50.8% .118 165.612))" \
+    grep -qF 'oklch(50.8% .118 165.612)' /root/ui-css.body
+ui_status=$(ui_request wasm "$ui_base/pkg/yggdrasil.wasm")
+check "GET /pkg/yggdrasil.wasm -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "/pkg/yggdrasil.wasm ha Content-Type application/wasm ($(header_values wasm content-type))" \
+    test "$(header_values wasm content-type)" = "application/wasm"
+ui_status=$(ui_request dashboard-anonima "$ui_base/$tenant_slug/")
+check "GET /$tenant_slug/ senza cookie -> 303 (stato $ui_status)" test "$ui_status" = "303"
+check "senza cookie il redirect porta a /$tenant_slug/login ($(header_values dashboard-anonima location))" \
+    test "$(header_values dashboard-anonima location)" = "/$tenant_slug/login"
+# Controllo d'origine: un form da un altro sito non entra, nessun cookie.
+ui_status=$(ui_request login-cross-site "${login_form[@]}" -H 'Origin: https://evil.example' \
+    --data "tenant=$tenant_slug&username=mrossi&password=password123" "$ui_base/api/tenant_login")
+check "login con Origin: https://evil.example -> 403 senza Set-Cookie (stato $ui_status)" \
+    test "$ui_status $(header_values login-cross-site set-cookie | wc -l)" = "403 0"
+# Come il browser: form della pagina di login, stessa origine.
+ui_status=$(ui_request login-admin "${login_form[@]}" -H "Origin: $ui_base" -H 'Sec-Fetch-Site: same-origin' \
+    --data "tenant=$tenant_slug&username=mrossi&password=password123" "$ui_base/api/tenant_login")
+check "login dell'amministratore del tenant (POST /api/tenant_login, stessa origine) -> 303 (stato $ui_status)" \
+    test "$ui_status" = "303"
+check "dopo il login il redirect porta a /$tenant_slug/ ($(header_values login-admin location))" \
+    test "$(header_values login-admin location)" = "/$tenant_slug/"
+admin_cookie=$(session_cookie login-admin)
+check "il login imposta il cookie ygg_session" test -n "$admin_cookie"
+ui_status=$(ui_request dashboard-admin -H "Cookie: $admin_cookie" "$ui_base/$tenant_slug/")
+check "GET /$tenant_slug/ con la sessione dell'amministratore -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la dashboard mostra Asterisk" grep -qF 'Asterisk' /root/ui-dashboard-admin.body
+check "la dashboard mostra 'In esecuzione'" grep -qF 'In esecuzione' /root/ui-dashboard-admin.body
+# La pagina arriva in streaming (lo stato è un frammento finale): ripetuta,
+# deve arrivare sempre intera. Un panic nella pulizia del componente su un
+# altro thread del runtime interrompeva circa tre risposte su quattro (curl
+# con codice 18) prima del frammento con lo stato.
+dashboard_always_complete() {
+    local i rc
+    for i in $(seq 1 30); do
+        rc=0
+        curl -s -o /root/ui-dashboard-ripetuta.body --max-time 10 -H "Cookie: $admin_cookie" \
+            "$ui_base/$tenant_slug/" || rc=$?
+        if [ "$rc" -ne 0 ] || ! grep -qF 'In esecuzione' /root/ui-dashboard-ripetuta.body; then
+            echo "   richiesta $i: codice di curl $rc, 'In esecuzione' $(grep -cF 'In esecuzione' /root/ui-dashboard-ripetuta.body) volte"
+            return 1
+        fi
+    done
+}
+check "30 GET /$tenant_slug/ di fila: risposta sempre intera (curl 0) e con 'In esecuzione'" \
+    dashboard_always_complete
+check "utente senza grant Stato creato in MongoDB (ruolo senza-stato)" mongo_create_no_stato_user
+check "esito della creazione: $(cat "$no_stato_file" 2>/dev/null)" \
+    grep -qx 'utente-senza-stato-creato grant-stato=0' "$no_stato_file"
+# Senza Origin né Sec-Fetch-Site (client non browser): ammesso.
+ui_status=$(ui_request login-senza-stato "${login_form[@]}" \
+    --data "tenant=$tenant_slug&username=senzastato&password=password123" "$ui_base/api/tenant_login")
+check "login dell'utente senza Stato -> 303 (stato $ui_status)" test "$ui_status" = "303"
+no_stato_cookie=$(session_cookie login-senza-stato)
+check "il login dell'utente senza Stato imposta il cookie ygg_session" test -n "$no_stato_cookie"
+ui_status=$(ui_request dashboard-senza-stato -H "Cookie: $no_stato_cookie" "$ui_base/$tenant_slug/")
+check "GET /$tenant_slug/ con l'utente senza Stato -> 403 (stato $ui_status)" test "$ui_status" = "403"
+check "la risposta 403 è la pagina 'Accesso negato'" grep -qF 'Accesso negato' /root/ui-dashboard-senza-stato.body
+check "la risposta 403 non mostra lo stato di Asterisk" not grep -qF 'In esecuzione' /root/ui-dashboard-senza-stato.body
 
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione

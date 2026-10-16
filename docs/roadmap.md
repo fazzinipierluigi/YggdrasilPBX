@@ -32,8 +32,8 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 
 | Fase | Contenuto (kickoff §15) | Stato |
 |---|---|---|
-| 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | Quasi chiusa: manca la UI (Leptos + rust-ui + `style/theme.css`), `yggdrasil-ui` è vuoto |
-| 1 | MVP telefonico: chiamate base end-to-end | Da fare |
+| 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Chiusa il 2026-10-16** (UI web sul branch `feat/phase0-ui`, merge in `develop` dopo la review finale e la conferma dell'utente). La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 |
+| 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | Da fare |
 | 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | Da fare; esistono solo CRUD API di interni, trunk, code |
 | 3 | Provisioning e rubriche | Da fare |
 | 4 | API/WebSocket/Web CTI | Da fare |
@@ -57,3 +57,13 @@ setup, login, tenant, TLS, ciclo di vita, CRUD API di interni/trunk/code);
 `yggdrasil-ari` (solo health check); `yggdrasil-updater` (primitiva firmata); packaging
 completo in quattro pezzi (build di Asterisk autonomo, `install.sh` portabile, CI e release,
 test su quattordici distribuzioni).
+
+UI web (2026-10-16, branch `feat/phase0-ui`): `yggdrasil-ui` in Leptos 0.8 (SSR con
+idratazione) e componenti rust-ui, tema `style/theme.css` invariato, font Inter; sito
+incorporato nel binario musl. Guscio, login di tenant e piattaforma, dashboard con lo stato di
+Asterisk e MongoDB, pagine 403/404/503, wizard di setup in Leptos; modulo ACL `Stato`, guardia
+con inventario delle pagine e delle server function, controllo d'origine sui POST. Test di
+installazione con la UI verde su debian-12 e alpine-3.22. Uscita di Fase 0: bootstrap con
+Asterisk e UI temata provati dal test di installazione, 403 senza permesso provato; la
+chiamata end-to-end è verificata nella Fase 1. Scostamenti dalla spec:
+`docs/superpowers/specs/2026-10-16-phase0-ui-design.md`, ultima sezione.

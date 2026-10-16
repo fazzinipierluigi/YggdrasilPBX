@@ -28,6 +28,7 @@ prerequisito esterno: `docs/mongodb.md`. Spec:
 | `check-release-key.sh` | Controlla che la chiave privata di firma corrisponda alla pubblica committata. |
 | `render-install.sh` | Genera l'`install.sh` di una release, con i sette default compilati. |
 | `assemble-release.sh` | Raccoglie in una directory i file di una release, li verifica e scrive `SHA256SUMS`. |
+| `ui/build-site.sh`, `ui/Dockerfile`, `ui/versions.env` | Costruiscono il sito della UI web (WASM, JS, CSS, font) in `target/site/`, in un container con gli strumenti della UI (vedi "UI web"). |
 | `release-signing.pub.b64` | Chiave pubblica di firma della release (una riga, base64). Non esiste ancora: la crea chi gestisce il progetto, vedi "Rilascio". |
 
 ## Build di release
@@ -53,7 +54,8 @@ Artefatti in `packaging/dist/` (git-ignored):
   gzip). Contiene cinque file: `VERSION`, `yggdrasil` (binario), `yggdrasil.service`,
   `yggdrasil.openrc` e `yggdrasil-openrc-launcher.sh`, con proprietario 0/0, ordine dei file e
   mtime fissi (`SOURCE_DATE_EPOCH`, altrimenti la data dell'ultimo commit) e gzip senza nome e
-  data. Pesa circa 9,8 MB (9804569 byte nell'ultima build), il binario circa 27,7 MB;
+  data. Pesa circa 13,8 MB (13821261 byte nella build del 2026-10-16, con la UI web), il
+  binario circa 38,9 MB (38945608 byte; 27,7 MB prima della UI, che incorpora sito e font);
 - `yggdrasil-sign-linux-x86_64` e `yggdrasil-sign-linux-x86_64.sha256`: lo strumento che
   `install.sh` usa per verificare la firma, con il suo SHA-256;
 - `tools/`: `yggdrasil-sign`, `yggdrasil-asterisk-config` e `yggdrasil-ari-ping`, statici, che
@@ -79,6 +81,54 @@ rimisurata a freddo: una build con la cache calda per il target glibc ma con il 
 nuovo ha richiesto 1 min 35 s. La versione `VERSIONE` è quella di `crates/yggdrasil-server/Cargo.toml`
 (sezione `[package]`). Il tarball si può verificare a mano con
 `yggdrasil-sign verify chiave.pub tarball`.
+
+## UI web
+
+La UI web (Leptos, SSR con idratazione) è servita dal binario `yggdrasil` stesso: il sito
+costruito (`target/site/pkg/yggdrasil.{wasm,js,css}` e i font Inter in `target/site/fonts/`)
+è incorporato a compilazione (`rust-embed`) e servito su `/pkg/` e `/fonts/`. Nessun file
+della UI viene installato a parte e nessuna risorsa viene da CDN. Pagine: `/{tenant}/login`,
+`/{tenant}/` (dashboard), `/platform/login`, `/platform/` e il wizard `/setup`.
+
+Il sito si costruisce **solo in container**, con `packaging/ui/build-site.sh` (immagine
+`yggdrasil-ui-build:<toolchain>-leptos-<versione>` da `packaging/ui/Dockerfile`, versioni
+fissate in `packaging/ui/versions.env`): `cargo-leptos`, `wasm-bindgen`, `wasm-opt`, Tailwind e
+il target `wasm32-unknown-unknown` non si installano mai sull'host. La cache del container sta
+in `packaging/ui/cache/` (git-ignored).
+
+Ordine obbligatorio sull'host:
+
+```bash
+packaging/ui/build-site.sh       # prima di ogni cargo build/test/clippy
+cargo test --workspace -- --test-threads=1
+```
+
+`crates/yggdrasil-server/build.rs` ferma la compilazione se il sito manca, ma vede solo la sua
+**assenza**, non se è vecchio: dopo ogni modifica di `crates/yggdrasil-ui/` (componenti, stile,
+font) `build-site.sh` va rilanciato, altrimenti binario e test girano sugli asset della build
+precedente. `build-release.sh` e la CI lo ricostruiscono sempre.
+
+Dimensioni (build del 2026-10-16): WASM 936502 byte, JS 25344, CSS 37872 (minificato da
+lightningcss: il colore primario del tema `oklch(0.508 0.118 165.612)` compare come
+`oklch(50.8% .118 165.612)`), font 740216 byte in tutto; il binario di release cresce di circa
+11 MB rispetto a prima della UI (vedi "Build di release").
+
+Tempi: in locale `build-release.sh` intero, con le immagini e le cache già presenti, ha
+richiesto 76 s la prima volta (sito circa 10 s, binario musl 25 s, il resto firma e tarball)
+e 57 s la seconda. La prima build
+dell'immagine degli strumenti della UI richiede circa 6,5 min (`cargo install` di cargo-leptos,
+ui-cli, wasm-bindgen-cli e wasm-opt). In CI, dove l'immagine non è in cache, il gate (`ci.yml`)
+ha `timeout-minutes: 90` e il job `build` di `release.yml` 120: sono stime, la CI non è ancora
+stata eseguita su GitHub.
+
+**Dietro un proxy inverso l'header `Host` va conservato** (in nginx
+`proxy_set_header Host $host;`, in Caddy è il comportamento predefinito). Ogni POST alle server
+function (`/api/*`, `/setup/api/*`) e ai login passa da un controllo d'origine contro il login
+CSRF: si rifiuta con 403 una richiesta con `Sec-Fetch-Site` diverso da `same-origin`/`none`
+oppure con un `Origin` il cui host e porta non coincidono con `Host`. Un proxy che riscrive
+`Host` (per esempio in `127.0.0.1:8080`) fa rifiutare tutti i login dal browser. Un client non
+browser che non invia né `Origin` né `Sec-Fetch-Site` è ammesso. Lo schema (http/https) non è
+confrontato.
 
 ## Installazione
 
@@ -531,8 +581,9 @@ autenticazione, sulla stessa rete Docker, raggiunto con il nome `mongodb`. Un ut
 applicativo con `readWriteAnyDatabase` e una password con `@ : / ? # % & = + $ !` e spazio,
 percent-encoded nell'URI, che `install.sh` riceve dall'ambiente: prova il caso "MongoDB su
 un'altra macchina" e l'autenticazione (`docs/mongodb.md`). Il container del sistema non ha un
-client MongoDB: le letture di `platform_config` che il test fa le esegue `mongosh` nel
-container di MongoDB, con lo stesso URI, su richiesta del test.
+client MongoDB: le letture di `platform_config` e la creazione dell'utente senza `Stato`
+(sezione 16b) le esegue `mongosh` nel container di MongoDB, con lo stesso URI, su richiesta
+del test.
 
 Immagini per tag mobile: le immagini dei sistemi (`test/systems.txt`, per esempio `debian:12`
 o `archlinux:latest`) e `mongo:8` sono indicate per tag, non per digest, in locale come nel
@@ -595,6 +646,14 @@ entrambe le modalità, tutte verdi: debian-12 355 / 364 (87 / 60 s), fedora-44 3
 in più sono i valori di `HOME`, `USER` e `LOGNAME` (e di `XDG_SESSION_ID` dove c'è, cioè su
 Arch) nella sezione 20 e, su OpenRC, i nomi della glibc rifiutati in `yggdrasil.env`. Gli
 altri dieci sistemi non sono stati riprovati dopo la fix-wave: hanno i numeri della tabella.
+
+Con la UI web (2026-10-16, branch `feat/phase0-ui`, sezione 16b con 23 verifiche, asserzioni
+delle altre sezioni invariate), solo debian-12 e alpine-3.22 in entrambe le modalità, tutte
+verdi: debian-12 378 / 387 (79 / 69 s), alpine-3.22 379 / 388 (76 / 69 s). La prima
+esecuzione `explicit` su debian-12 è fallita nella sezione 20 (sonda dei descrittori vuota,
+`install.sh` riuscito) con l'host occupato da una compilazione di cargo; ripetuta a host
+scarico, verde. Gli altri dodici sistemi non sono stati provati con la UI (matrice completa
+rinviata alla Fase 11).
 
 Perché i numeri differiscono: su OpenRC le verifiche dell'hardening di systemd non girano, al
 loro posto quelle di ciò che OpenRC garantisce; alcune verifiche esistono solo su un init
@@ -692,6 +751,21 @@ differenze dell'init isolate nelle funzioni `svc_*`):
 15. `pbx_config`, `app_queue` e `res_pjsip` in esecuzione; `pjsip.conf`, `extensions.conf` e
     `queues.conf` presenti, con il contesto `[tenant-acme]` del tenant creato dal wizard;
 16. UDP 5060 in ascolto, del processo di Asterisk;
+16b. UI web servita dal binario installato: `GET /acme/login` 200 con il link a
+    `/pkg/yggdrasil.css`; il CSS contiene il colore primario del tema
+    (`oklch(50.8% .118 165.612)`, forma minificata); `GET /pkg/yggdrasil.wasm` 200 con
+    `Content-Type: application/wasm`; `GET /acme/` senza cookie 303 verso `/acme/login`; un
+    login con `Origin: https://evil.example` riceve 403 senza `Set-Cookie`; login di `mrossi`
+    come lo fa il browser (POST form-urlencoded a `/api/tenant_login`, `Accept: text/html`,
+    `Origin` uguale all'host, `Sec-Fetch-Site: same-origin`) 303 verso `/acme/` con il cookie
+    `ygg_session`; con quel cookie `GET /acme/` 200 con "Asterisk" e "In esecuzione", poi 30
+    `GET /acme/` di fila, ognuna intera (curl con codice 0) e con "In esecuzione" (la pagina
+    arriva in streaming: un panic sul server la interrompeva prima dello stato). Poi un
+    utente senza il modulo `Stato`, creato direttamente in MongoDB (ruolo `senza-stato` con
+    le grant di `tenant-admin` tranne `Stato`, utente `senzastato` con lo stesso hash di
+    password di `mrossi`; lo scrive `mongosh` nel container di MongoDB, su richiesta del test,
+    come le letture di `platform_config`): login senza `Origin` né `Sec-Fetch-Site` 303, poi
+    `GET /acme/` 403 con la pagina "Accesso negato" e senza lo stato di Asterisk;
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

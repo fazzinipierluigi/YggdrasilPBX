@@ -403,6 +403,29 @@ const conn = new Mongo(process.env.MONGODB_URI);
 const d = conn.getDB("yggdrasil_control").platform_config.findOne({_id: "asterisk"});
 if (d) { print(d.download_url); print(d.version); print(d.ari_username + ":" + d.ari_password); }
 '
+# Utente senza il modulo Stato, per la prova del 403 della dashboard (sezione
+# 16b del test nel container, che crea /relay/crea-utente-senza-stato e legge
+# /relay/esito-utente-senza-stato). Nel tenant "acme" creato dal wizard: il
+# ruolo "senza-stato" ha le grant di tenant-admin tranne quella di Stato;
+# l'utente "senzastato" ha solo quel ruolo e lo stesso hash di password di
+# mrossi (quindi la stessa password, nota al test). Documenti con la forma di
+# quelli scritti da yggdrasil (Role, User, RoleAssignment). L'esito stampa il
+# numero di grant di Stato rimaste nel ruolo (deve essere 0).
+# shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
+no_stato_user_js='
+const db = new Mongo(process.env.MONGODB_URI).getDB("tenant_acme");
+const admin = db.users.findOne({username: "mrossi"});
+const role = db.roles.findOne({_id: "tenant-admin"});
+if (!admin || !role) { print("mrossi o tenant-admin mancanti"); quit(1); }
+db.roles.insertOne({_id: "senza-stato", name: "Senza Stato", priority: role.priority,
+    grants: role.grants.filter(g => g.module !== "Stato"), is_system: false});
+const id = require("crypto").randomUUID();
+db.users.insertOne({_id: id, display_name: "Senza Stato", username: "senzastato", email: null,
+    password_hash: admin.password_hash, created_at: new Date()});
+db.role_assignments.insertOne({_id: id, role_slugs: ["senza-stato"]});
+const saved = db.roles.findOne({_id: "senza-stato"});
+print("utente-senza-stato-creato grant-stato=" + saved.grants.filter(g => g.module === "Stato").length);
+'
 # Eseguita in background: shellcheck non vede la chiamata.
 # shellcheck disable=SC2329
 relay_loop() {
@@ -414,6 +437,13 @@ relay_loop() {
             (umask 077 && printf '%s\n' "$answer" >"$work/relay/risposta.parziale")
             mv -f "$work/relay/risposta.parziale" "$work/relay/risposta"
             rm -f "$work/relay/richiesta"
+        fi
+        if [ -e "$work/relay/crea-utente-senza-stato" ]; then
+            answer=$(MONGODB_URI="$mongodb_uri" timeout -k 5 60 docker exec -e MONGODB_URI \
+                "$mongo_name" mongosh --quiet --nodb --eval "$no_stato_user_js" 2>/dev/null) || answer="errore di mongosh"
+            printf '%s\n' "$answer" >"$work/relay/esito-utente-senza-stato.parziale"
+            mv -f "$work/relay/esito-utente-senza-stato.parziale" "$work/relay/esito-utente-senza-stato"
+            rm -f "$work/relay/crea-utente-senza-stato"
         fi
         sleep 0.5
     done

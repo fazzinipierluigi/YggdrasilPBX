@@ -1737,3 +1737,73 @@ set, Atlas, versioni diverse da 8.3.11 e 5.0.6; workflow mai eseguiti su GitHub 
 job di `install-test` compresi); aggiornamento da un'installazione del pezzo 3. Minori di
 codice delle review dei task 4 e 5 rinviati alla fix-wave finale. Merge in `develop` NON
 eseguito: solo dopo conferma dell'utente, nessun push.
+
+## 2026-10-16 — UI web di Fase 0 (Leptos + rust-ui), chiusura della Fase 0
+
+Spec `docs/superpowers/specs/2026-10-16-phase0-ui-design.md`, piano
+`docs/superpowers/plans/2026-10-16-phase0-ui.md`; branch `feat/phase0-ui`, base `c0158e0`;
+otto task con subagent-driven-development, ognuno con review (conformità e qualità).
+
+- Task 1 (`96c3fc8`): crate `yggdrasil-ui` con Leptos 0.8.22 e rust-ui, tema
+  `style/theme.css` invariato, Inter v4.1 vendorizzato; sito costruito in container
+  (`packaging/ui/build-site.sh`, cargo-leptos 0.3.11, wasm-bindgen 0.2.129, wasm-opt 0.116.1,
+  Tailwind v4.3.3 standalone). CSS minificato da lightningcss (`oklch(50.8% .118 165.612)`).
+- Task 2 (`fb798f7`): asset incorporati nel binario (`rust-embed`, `build.rs` si ferma se il
+  sito manca), `no-cache` + ETag; `build-release.sh` costruisce prima il sito; CI con il passo
+  del sito e gate a 90 min.
+- Task 3 (`9aef5a3`): stato del supervisore di Asterisk su `tokio::sync::watch`, `ping` di
+  MongoDB.
+- Task 4 (`098aa47`, fix `bd1f5f1`): modulo ACL `Stato` (seed v2), inventario di pagine e
+  server function, guardia, 11 slug riservati, 503/404 temati, `/` → login, 405 sulle pagine.
+- Task 5 (`69c7e5e`, fix `b709cb1`, `b6d2c64`): guscio, login e logout di tenant e
+  piattaforma, 403/404; componenti copiati byte per byte dal registro Leptos di rust-ui;
+  controllo d'origine contro il login CSRF; messaggi d'errore da allowlist.
+- Task 6 (`594597a`, fix `d5670e2`): dashboard con Asterisk e MongoDB, `system_status` diviso
+  in `tenant_system_status` e `platform_system_status`, polling che si ferma su 401/403.
+- Task 7 (`1579f9b`, `0a7b5ac`, `05424a1`): wizard di setup in Leptos, server function sotto
+  `/setup/api`, marcatore `SetupMode`, controllo d'origine anche sugli handler storici.
+- Task 8 (`3c5bebf`): la dashboard servita dal binario installato arrivava interrotta in
+  circa tre risposte su quattro (curl con codice 18; 224 su 300 in una prova ripetuta): panic
+  "Dereferenced SendWrapper<T> variable from a thread different to the one it has been created
+  with" in `on_cleanup` del polling (valore `StoredValue::new_local` letto dal thread che chiude
+  la risposta in streaming, sul runtime multi-thread del binario). I test `#[tokio::test]`, a un
+  thread, non lo vedevano. Correzione: il polling non fa nulla fuori da wasm32; test nuovo
+  `tests/ui_dashboard_multi_thread.rs` (40 richieste concorrenti su runtime a 4 thread, rosso
+  3 volte su 3 senza la correzione, verde 5 su 5 con). Osservato solo nei test: con un router
+  nuovo per ogni richiesta, costruiti in parallelo, alcune risposte restano bloccate; mai con un
+  router condiviso, come nel binario (a backlog). Il tarball di Asterisk in `asterisk-build/dist/`
+  del repository principale era quello non autonomo del pezzo 3 (83 MB, `libxml2.so.2` mancante
+  sul sistema): ricostruito con `asterisk-build/build.sh` (133346287 byte, 264 s).
+- Task 8: sezione 16b del test di installazione (UI servita dal binario installato, asset,
+  redirect senza cookie, login come dal browser, dashboard con "In esecuzione", 403 per un
+  utente senza `Stato` creato in MongoDB, 403 senza cookie per un `Origin` estraneo);
+  `packaging/README.md` ("UI web"), roadmap, spec (stato e scostamenti), questo stato.
+
+Primo giro completo di `build-release.sh` con il sito (chiave di sviluppo, cache calde): 76 s,
+`readelf` verde; dopo la correzione della dashboard 57 s, binario 38945608 byte (era 27,7 MB),
+tarball 13821261 byte; sito: WASM 936502 byte, JS 25344, CSS 37872, font 740216.
+
+Matrice ridotta con la UI (release con la correzione `3c5bebf`, Asterisk ricostruito, MongoDB
+8.3.11), 23 verifiche nella sezione 16b, asserzioni delle altre sezioni invariate:
+
+| Sistema | explicit | rendered | s |
+|---|---|---|---|
+| debian-12 | 378 | 387 | 79 / 69 |
+| alpine-3.22 | 379 | 388 | 76 / 69 |
+
+La prima esecuzione di debian-12 `explicit` è fallita nella sezione 20 ("la sonda ha osservato
+il processo sh…": sonda vuota, `install.sh` uscito con 0) mentre sull'host compilavo e
+eseguivo la suite di cargo in parallelo: la sonda, un ciclo di `pgrep`, non ha visto in tempo il
+processo breve dell'utente `yggdrasil` (fallisce chiusa, finestra già dichiarata nel README).
+Ripetuta a host scarico: verde. Log di entrambe in `logs/t8-matrix/` del piano.
+
+Uscita di Fase 0 (kickoff §15): bootstrap con Asterisk scaricato, firmato e supervisionato,
+UI temata servita dal binario, 403 senza permesso: provati dal test di installazione. La
+chiamata end-to-end (registrazione SIP su Asterisk reale) non è verificata: passa alla Fase 1.
+
+Non provato: idratazione ed esecuzione del WASM in un browser vero (nessun browser
+automatico); CI e workflow su GitHub (tempi del gate stimati); matrice completa con la UI (solo
+debian-12 e alpine-3.22); proxy inverso reale davanti alla UI. Minori delle review: quelli
+marcati per la fix-wave restano per la fix-wave finale del branch; gli altri sono a backlog
+per la Fase 11 (STATE, "PROSSIMA AZIONE CONCRETA"). Merge in `develop` NON eseguito: dopo la
+review finale e la conferma dell'utente, nessun push.
