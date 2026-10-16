@@ -70,7 +70,12 @@ fn initial_status_is_starting() {
 #[tokio::test]
 async fn status_follows_start_crash_and_shutdown() {
     let tmp = tempfile::tempdir().unwrap();
-    let config = test_config(tmp.path().to_path_buf());
+    let mut config = test_config(tmp.path().to_path_buf());
+    // `Restarting` dura quanto l'attesa prima del riavvio: con 100 ms il
+    // `watch` poteva coalescere `Restarting` nel `Running` successivo e
+    // l'attesa del test scadere. Con 2 s lo stato resta osservabile; il test
+    // attende comunque una condizione (il contatore), non un tempo fisso.
+    config.restart_backoff.initial_delay = Duration::from_secs(2);
     std::fs::create_dir_all(&config.config_dir).unwrap();
     yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
     // Crash del finto 600 ms dopo il primo avvio (una sola volta per directory).
@@ -104,11 +109,10 @@ async fn status_follows_start_crash_and_shutdown() {
     assert_eq!(running.last_health_ok, Some(true));
     assert_eq!(running.restarts, 0);
 
-    let restarting = wait_status(&mut status_rx, "Restarting", |s| {
-        s.state == AsteriskState::Restarting
-    })
-    .await;
-    assert_eq!(restarting.restarts, 1);
+    // Il contatore sale insieme al passaggio a `Restarting` (stessa
+    // pubblicazione): si attende il contatore, poi si verifica lo stato.
+    let restarting = wait_status(&mut status_rx, "primo riavvio", |s| s.restarts == 1).await;
+    assert_eq!(restarting.state, AsteriskState::Restarting);
     assert!(restarting.last_restart_unix.is_some());
 
     // Dopo il riavvio il finto resta vivo: si torna a Running.
@@ -167,28 +171,50 @@ async fn reload_counts_as_a_restart() {
     let _ = tokio::time::timeout(WAIT, handle).await;
 }
 
+/// Lo stato `Installing` si vede davvero (installazione appesa su un server
+/// che accetta la connessione e non risponde), e lo shutdown durante
+/// l'installazione porta a `Stopped`.
 #[tokio::test]
 async fn shutdown_during_installation_ends_stopped() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            if let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        }
+    });
     let tmp = tempfile::tempdir().unwrap();
-    // `example.invalid` non risolve: l'installazione resta in corso o fallisce;
-    // lo shutdown immediato la interrompe comunque.
-    let config = test_config(tmp.path().to_path_buf());
+    let mut config = test_config(tmp.path().to_path_buf());
+    config.download_url = format!("http://{addr}/asterisk.tar.gz");
     let (status_tx, mut status_rx) = status_channel();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let handle = tokio::spawn(async move {
         run(
             config,
             None,
-            tokio::time::sleep(Duration::from_millis(300)),
+            async move {
+                let _ = shutdown_rx.await;
+            },
             std::sync::Arc::new(tokio::sync::Notify::new()),
             status_tx,
         )
         .await
     });
-    wait_status(&mut status_rx, "Installing", |s| {
-        s.state == AsteriskState::Installing || s.state == AsteriskState::Stopped
+    let installing = wait_status(&mut status_rx, "Installing", |s| {
+        s.state == AsteriskState::Installing
     })
     .await;
-    let _ = tokio::time::timeout(WAIT, handle).await;
+    assert_eq!(installing.restarts, 0);
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(WAIT, handle)
+        .await
+        .expect("run() non è terminato dopo lo shutdown")
+        .unwrap()
+        .unwrap();
     wait_status(&mut status_rx, "Stopped", |s| {
         s.state == AsteriskState::Stopped
     })
