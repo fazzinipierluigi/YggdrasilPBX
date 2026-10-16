@@ -1,11 +1,13 @@
 //! Pagine della UI. Ogni percorso ha una voce in
 //! `yggdrasil_server::ui_auth::UI_PAGES` con il suo accesso.
 
+pub mod dashboard;
 pub mod errors;
 pub mod login;
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::layout::AppShell;
+use crate::pages::dashboard::SystemStatusPanel;
 use crate::server::{PlatformLogout, TenantLogout};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -21,7 +23,10 @@ pub fn TenantDashboard() -> impl IntoView {
     let logout = view! { <TenantLogoutForm tenant=tenant.clone() /> }.into_any();
     view! {
         <AppShell home=format!("/{tenant}/") nav_label="Dashboard" logout=logout>
-            <h1 class="text-2xl font-semibold">"Dashboard"</h1>
+            <div class="flex flex-col gap-6">
+                <h1 class="text-2xl font-semibold">"Dashboard"</h1>
+                <SystemStatusPanel tenant=Some(tenant) />
+            </div>
         </AppShell>
     }
 }
@@ -32,7 +37,10 @@ pub fn PlatformDashboard() -> impl IntoView {
     let logout = view! { <PlatformLogoutForm /> }.into_any();
     view! {
         <AppShell home="/platform/" nav_label="Piattaforma" logout=logout>
-            <h1 class="text-2xl font-semibold">"Piattaforma"</h1>
+            <div class="flex flex-col gap-6">
+                <h1 class="text-2xl font-semibold">"Piattaforma"</h1>
+                <SystemStatusPanel tenant=None />
+            </div>
         </AppShell>
     }
 }

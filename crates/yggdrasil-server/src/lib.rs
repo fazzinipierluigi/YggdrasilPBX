@@ -50,6 +50,7 @@ mod tls;
 pub mod trunks;
 pub mod ui;
 pub mod ui_auth;
+pub mod ui_status;
 
 pub use config::{AsteriskRelease, Config, LoggingConfig, Mode, ServerConfigError, load_config};
 pub use health::{HEALTH_PATH, health_router};

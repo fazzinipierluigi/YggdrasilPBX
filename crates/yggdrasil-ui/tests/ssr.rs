@@ -20,19 +20,32 @@ fn shell_renders_themed_document() {
     );
 }
 
+/// Backend dello stato che non risponde mai: le pagine con la dashboard
+/// avviano la `Resource` di `system_status`, che per il rendering sincrono
+/// resta in attesa (l'HTML contiene il segnaposto di caricamento).
+fn pending_status_backend() -> yggdrasil_ui::server::StatusBackend {
+    yggdrasil_ui::server::StatusBackend {
+        system_status: |_| Box::pin(std::future::pending()),
+    }
+}
+
 fn render_at(url: &str) -> String {
+    // La `Resource` della dashboard avvia un future: serve un esecutore
+    // (quindi un runtime tokio nei test che renderizzano la dashboard).
+    let _ = any_spawner::Executor::init_tokio();
     let options = leptos::config::LeptosOptions::builder()
         .output_name("yggdrasil")
         .build();
     let url = url.to_string();
     Owner::new().with(move || {
+        provide_context(pending_status_backend());
         provide_context(leptos_router::location::RequestUrl::new(&url));
         yggdrasil_ui::shell(options).to_html()
     })
 }
 
-#[test]
-fn route_skeleton_renders_each_page() {
+#[tokio::test]
+async fn route_skeleton_renders_each_page() {
     for (url, text) in [
         ("/acme/", "Dashboard"),
         ("/acme/login", "Accedi"),
@@ -163,20 +176,22 @@ fn current_user(html: &str) -> Option<&str> {
 }
 
 fn render_as(url: &str, user: &str) -> String {
+    let _ = any_spawner::Executor::init_tokio();
     let options = leptos::config::LeptosOptions::builder()
         .output_name("yggdrasil")
         .build();
     let url = url.to_string();
     let user = user.to_string();
     Owner::new().with(move || {
+        provide_context(pending_status_backend());
         provide_context(leptos_router::location::RequestUrl::new(&url));
         provide_context(yggdrasil_ui::server::CurrentUser { name: user });
         yggdrasil_ui::shell(options).to_html()
     })
 }
 
-#[test]
-fn tenant_shell_has_sidebar_user_theme_toggle_and_logout() {
+#[tokio::test]
+async fn tenant_shell_has_sidebar_user_theme_toggle_and_logout() {
     let html = render_as("/acme/", "mrossi");
     assert!(html.contains("data-name=\"Sidenav\""), "{html}");
     assert!(html.contains(">Dashboard<"), "{html}");
@@ -193,8 +208,8 @@ fn tenant_shell_has_sidebar_user_theme_toggle_and_logout() {
     assert_no_external_resources(&html);
 }
 
-#[test]
-fn platform_shell_has_sidebar_user_and_logout() {
+#[tokio::test]
+async fn platform_shell_has_sidebar_user_and_logout() {
     let html = render_as("/platform/", "root");
     assert!(html.contains("data-name=\"Sidenav\""), "{html}");
     assert!(html.contains("href=\"/platform/\""), "{html}");
@@ -258,4 +273,113 @@ fn login_page_ignores_forged_error_messages() {
             "{page}: {html}"
         );
     }
+}
+
+// --- Dashboard (Task 6) ---------------------------------------------------
+
+use yggdrasil_ui::pages::dashboard::{StatusView, format_restart};
+use yggdrasil_ui::server::{AsteriskState, AsteriskStatus, SystemStatus};
+
+/// 2026-10-16 14:03:00 UTC (`date -u -d "2026-10-16 14:03:00" +%s`).
+const RESTART_AT: i64 = 1_792_159_380;
+
+fn status(
+    state: AsteriskState,
+    health: Option<bool>,
+    restart: Option<i64>,
+    mongo_ok: bool,
+) -> SystemStatus {
+    SystemStatus {
+        asterisk: AsteriskStatus {
+            state,
+            restarts: if restart.is_some() { 2 } else { 0 },
+            last_restart_unix: restart,
+            last_health_ok: health,
+        },
+        mongo_ok,
+    }
+}
+
+fn render_status(status: SystemStatus) -> String {
+    Owner::new().with(move || view! { <StatusView status=status /> }.to_html())
+}
+
+#[test]
+fn dashboard_shows_a_running_asterisk_and_a_reachable_mongo() {
+    let html = render_status(status(
+        AsteriskState::Running,
+        Some(true),
+        Some(RESTART_AT),
+        true,
+    ));
+    assert!(html.contains(">Asterisk<"), "{html}");
+    assert!(html.contains(">In esecuzione<"), "{html}");
+    assert!(html.contains(">MongoDB<"), "{html}");
+    assert!(html.contains(">Raggiungibile<"), "{html}");
+    assert!(!html.contains("Non raggiungibile"), "{html}");
+    assert!(html.contains("16 ottobre 2026, 14:03 UTC"), "{html}");
+    // Esito dell'health check, solo con Asterisk in esecuzione.
+    assert!(html.contains("Health check"), "{html}");
+    assert!(html.contains(">Superato<"), "{html}");
+    assert!(html.contains("data-name=\"Card\""), "{html}");
+}
+
+#[test]
+fn dashboard_shows_the_label_of_every_asterisk_state() {
+    for (state, text) in [
+        (AsteriskState::Installing, ">In installazione<"),
+        (AsteriskState::Starting, ">In avvio<"),
+        (AsteriskState::Running, ">In esecuzione<"),
+        (AsteriskState::Restarting, ">In riavvio<"),
+        (AsteriskState::Stopped, ">Fermo<"),
+    ] {
+        let html = render_status(status(state.clone(), None, None, true));
+        assert!(html.contains(text), "{state:?}: {html}");
+    }
+}
+
+#[test]
+fn dashboard_shows_an_unreachable_mongo() {
+    let html = render_status(status(AsteriskState::Running, Some(true), None, false));
+    assert!(html.contains(">Non raggiungibile<"), "{html}");
+    assert!(!html.contains(">Raggiungibile<"), "{html}");
+}
+
+/// `last_health_ok` resta quello del processo precedente dopo un riavvio:
+/// fuori da `Running` l'esito non si mostra, né positivo né negativo.
+#[test]
+fn dashboard_hides_the_health_check_unless_asterisk_is_running() {
+    for health in [Some(true), Some(false)] {
+        for state in [
+            AsteriskState::Installing,
+            AsteriskState::Starting,
+            AsteriskState::Restarting,
+            AsteriskState::Stopped,
+        ] {
+            let html = render_status(status(state.clone(), health, Some(RESTART_AT), true));
+            assert!(!html.contains("Health check"), "{state:?}: {html}");
+            assert!(!html.contains("Superato"), "{state:?}: {html}");
+            assert!(!html.contains("Non superato"), "{state:?}: {html}");
+        }
+    }
+    let html = render_status(status(AsteriskState::Running, Some(false), None, true));
+    assert!(html.contains(">Non superato<"), "{html}");
+    let html = render_status(status(AsteriskState::Running, None, None, true));
+    assert!(html.contains(">Non ancora eseguito<"), "{html}");
+}
+
+#[test]
+fn dashboard_says_when_asterisk_was_never_restarted() {
+    let html = render_status(status(AsteriskState::Running, None, None, true));
+    assert!(html.contains("Mai riavviato"), "{html}");
+}
+
+#[test]
+fn restart_dates_are_readable_italian_in_utc() {
+    assert_eq!(format_restart(0), "1 gennaio 1970, 00:00 UTC");
+    assert_eq!(format_restart(RESTART_AT), "16 ottobre 2026, 14:03 UTC");
+    // 2000-02-29 23:59:00 UTC: anno bisestile.
+    assert_eq!(format_restart(951_868_740), "29 febbraio 2000, 23:59 UTC");
+    // Prima del 1970.
+    assert_eq!(format_restart(-1), "31 dicembre 1969, 23:59 UTC");
 }

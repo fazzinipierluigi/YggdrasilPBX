@@ -106,7 +106,8 @@ pub const UI_PAGES: &[UiPage] = &[
 ];
 
 /// Server function della UI (`yggdrasil_ui::server`). Login: pubblico. Logout:
-/// la sessione che chiude (del tenant indicato o della piattaforma).
+/// la sessione che chiude (del tenant indicato o della piattaforma). Stato del
+/// sistema: `Stato: Lettura` del tenant (o la piattaforma, vedi la voce).
 pub const UI_SERVER_FNS: &[UiServerFn] = &[
     UiServerFn {
         path: "/api/tenant_login",
@@ -132,10 +133,25 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.platform_session_delete",
         probe_body: "",
     },
+    // Con `tenant` richiede `Stato: Lettura` su quel tenant (dichiarato qui),
+    // senza `tenant` la sessione di piattaforma: la funzione stessa sceglie
+    // il controllo (`require_tenant` o `require_platform`) e la sonda
+    // generica la chiama col tenant. Il ramo di piattaforma lo prova
+    // `tests/ui_dashboard.rs`.
+    UiServerFn {
+        path: "/api/system_status",
+        access: UiAccess::Tenant(STATO_LETTURA),
+        operation: "ui.system_status",
+        probe_body: "tenant=acme",
+    },
 ];
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Stato, level: Level::Lettura, operation: "ui.tenant_dashboard", route: "GET /{tenant}/" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Stato, level: Level::Lettura, operation: "ui.system_status", route: "POST /api/system_status" }
 }
 
 /// Percorsi di `paths` (le pagine dell'app) senza una voce in [`UI_PAGES`].

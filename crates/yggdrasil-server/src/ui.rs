@@ -16,7 +16,7 @@ use axum::routing::get;
 use leptos::config::{Env, LeptosOptions};
 use leptos::prelude::{provide_context, use_context};
 use leptos_axum::{LeptosRoutes, generate_route_list};
-use yggdrasil_ui::server::{BackendFuture, SessionBackend};
+use yggdrasil_ui::server::{BackendFuture, SessionBackend, StatusBackend};
 
 /// Nome dei file del sito (`/pkg/yggdrasil.wasm`, `.js`, `.css`).
 pub const OUTPUT_NAME: &str = "yggdrasil";
@@ -60,6 +60,24 @@ pub fn assets_router() -> Router {
 /// `UI_PAGES`). `state` è disponibile nel contesto reattivo di ogni pagina
 /// (`use_context::<AppState>()`).
 pub fn router(state: AppState) -> Router {
+    build_router(state, None)
+}
+
+/// Come [`router`], con il `ping` di MongoDB della dashboard
+/// (`system_status`) verso `mongo` invece che verso `state.mongo`.
+///
+/// Serve ai test: l'autorizzazione usa sempre `state.mongo` (se non risponde
+/// la guardia dà 503), quindi per provare la dashboard con un MongoDB che non
+/// risponde al `ping` ad autorizzazione riuscita il `ping` va puntato
+/// altrove. In produzione si usa [`router`].
+pub fn router_with_status_mongo(
+    state: AppState,
+    mongo: std::sync::Arc<yggdrasil_db::MongoContext>,
+) -> Router {
+    build_router(state, Some(crate::ui_status::StatusMongo(mongo)))
+}
+
+fn build_router(state: AppState, status_mongo: Option<crate::ui_status::StatusMongo>) -> Router {
     let options = leptos_options();
     let routes = generate_route_list(yggdrasil_ui::App);
     let shell_options = options.clone();
@@ -68,7 +86,7 @@ pub fn router(state: AppState) -> Router {
         .leptos_routes_with_context(
             &options,
             routes,
-            move || provide_request_context(&context_state),
+            move || provide_request_context(&context_state, status_mongo.clone()),
             move || yggdrasil_ui::shell(shell_options.clone()),
         )
         .with_state(options)
@@ -91,9 +109,13 @@ pub fn router(state: AppState) -> Router {
 /// guardia ha autorizzato, l'utente corrente (dalle estensioni della
 /// richiesta, che `leptos_axum` mette nel contesto come `Parts` prima di
 /// questa funzione).
-fn provide_request_context(state: &AppState) {
+fn provide_request_context(state: &AppState, status_mongo: Option<crate::ui_status::StatusMongo>) {
     provide_context(state.clone());
     provide_context(SESSION_BACKEND);
+    provide_context(STATUS_BACKEND);
+    if let Some(status_mongo) = status_mongo {
+        provide_context(status_mongo);
+    }
     let user = use_context::<axum::http::request::Parts>().and_then(|parts| {
         parts
             .extensions
@@ -111,6 +133,11 @@ pub const SESSION_BACKEND: SessionBackend = SessionBackend {
     tenant_logout: tenant_logout_backend,
     platform_login: platform_login_backend,
     platform_logout: platform_logout_backend,
+};
+
+/// Implementazione di `system_status` di `yggdrasil_ui`.
+pub const STATUS_BACKEND: StatusBackend = StatusBackend {
+    system_status: crate::ui_status::system_status_backend,
 };
 
 fn tenant_login_backend(tenant: String, username: String, password: String) -> BackendFuture {

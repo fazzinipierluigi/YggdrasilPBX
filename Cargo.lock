@@ -5741,13 +5741,16 @@ version = "0.1.0"
 name = "yggdrasil-ui"
 version = "0.1.0"
 dependencies = [
+ "any_spawner",
  "icons",
  "leptos",
  "leptos_axum",
  "leptos_meta",
  "leptos_router",
  "leptos_ui",
+ "serde",
  "strum",
+ "tokio",
  "tw_merge",
  "wasm-bindgen",
  "yggdrasil-ui",

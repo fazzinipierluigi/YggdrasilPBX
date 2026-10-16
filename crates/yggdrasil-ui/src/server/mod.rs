@@ -10,8 +10,10 @@
 //! `yggdrasil_server::ui_auth::UI_SERVER_FNS` con il suo accesso dichiarato.
 
 pub mod session;
+pub mod status;
 
 pub use session::{PlatformLogin, PlatformLogout, TenantLogin, TenantLogout};
+pub use status::{AsteriskState, AsteriskStatus, SystemStatus, system_status};
 
 /// Utente della pagina corrente (nome utente del tenant o
 /// dell'amministratore della piattaforma). Il server lo mette nel contesto
@@ -22,7 +24,7 @@ pub struct CurrentUser {
 }
 
 #[cfg(feature = "ssr")]
-pub use backend::{BackendFuture, SessionBackend};
+pub use backend::{BackendFuture, SessionBackend, StatusBackend, StatusFuture};
 
 #[cfg(feature = "ssr")]
 mod backend {
@@ -42,6 +44,26 @@ mod backend {
         pub tenant_logout: fn(String) -> BackendFuture,
         pub platform_login: fn(String, String) -> BackendFuture,
         pub platform_logout: fn() -> BackendFuture,
+    }
+
+    /// Esito di [`StatusBackend::system_status`].
+    pub type StatusFuture =
+        Pin<Box<dyn Future<Output = Result<super::SystemStatus, ServerFnError>> + Send>>;
+
+    /// Implementazione lato server di `system_status`, fornita da
+    /// `yggdrasil-server` nel contesto di Leptos. Controlla da sé l'accesso
+    /// (`Stato: Lettura` del tenant, oppure la sessione di piattaforma).
+    #[derive(Clone, Copy)]
+    pub struct StatusBackend {
+        pub system_status: fn(Option<String>) -> StatusFuture,
+    }
+
+    /// Backend dello stato dal contesto; se manca, un errore generico.
+    pub(crate) fn status_backend() -> Result<StatusBackend, ServerFnError> {
+        use_context::<StatusBackend>().ok_or_else(|| {
+            leptos::logging::error!("StatusBackend assente dal contesto della server function");
+            ServerFnError::ServerError(super::SERVICE_UNAVAILABLE.to_string())
+        })
     }
 
     /// Backend dal contesto; se manca (configurazione sbagliata del server)
