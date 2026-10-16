@@ -323,27 +323,22 @@ async fn wrong_password_gives_the_generic_message_and_no_cookie() {
     assert!(reply.set_cookies().is_empty(), "{:?}", reply.set_cookies());
     assert_eq!(tenant_sessions(&state).await, 0);
 
-    // Senza JavaScript: ritorno alla pagina di login con l'errore nell'URL,
-    // che la pagina mostra.
+    // Senza JavaScript: 303 alla pagina di login del tenant (non al
+    // `Referer`, fix round 1) con l'errore nell'URL, che la pagina mostra.
     let reply = form_post(
         &state,
         "/api/tenant_login",
         "tenant=acme&username=mrossi&password=sbagliata",
-        LOGIN_PAGE,
+        "https://pbx.example/acme/altra-pagina",
         None,
     )
     .await;
-    assert!(reply.status.is_redirection(), "{}", reply.status);
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
     assert!(reply.set_cookies().is_empty(), "{:?}", reply.set_cookies());
     let location = reply.location().unwrap().to_string();
-    assert!(location.starts_with(LOGIN_PAGE), "{location}");
+    assert!(location.starts_with("/acme/login?"), "{location}");
     assert!(location.contains("__err="), "{location}");
-    let page = get(
-        &state,
-        location.strip_prefix("https://pbx.example").unwrap(),
-        None,
-    )
-    .await;
+    let page = get(&state, &location, None).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(
         page.body.contains("Nome utente o password non validi"),
@@ -584,4 +579,190 @@ async fn unknown_path_gets_the_themed_404() {
         reply.body
     );
     assert!(!reply.body.contains("yggdrasil.wasm"), "{}", reply.body);
+}
+
+/// POST di un form senza JavaScript con intestazioni a scelta (nessun
+/// `Referer` se non è fra queste).
+async fn form_post_with(state: &AppState, path: &str, body: &str, extra: &[(&str, &str)]) -> Reply {
+    let mut request = axum::http::Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::ACCEPT, "text/html,*/*;q=0.8");
+    for (name, value) in extra {
+        request = request.header(*name, *value);
+    }
+    send(
+        state,
+        request
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+}
+
+const GOOD_LOGIN: &str = "tenant=acme&username=mrossi&password=password123";
+
+/// CSRF sul login: un form di un altro sito che invia le credenziali
+/// dell'attaccante non deve far memorizzare il suo cookie alla vittima.
+#[tokio::test]
+async fn cross_site_server_fn_posts_are_rejected() {
+    let (_mongo, state) = fixture().await;
+    for (case, headers) in [
+        (
+            "Origin di un altro sito",
+            vec![("host", "pbx.example"), ("origin", "https://evil.example")],
+        ),
+        (
+            "Origin con un'altra porta",
+            vec![
+                ("host", "pbx.example"),
+                ("origin", "https://pbx.example:8443"),
+            ],
+        ),
+        (
+            "Origin null",
+            vec![("host", "pbx.example"), ("origin", "null")],
+        ),
+        (
+            "Sec-Fetch-Site cross-site",
+            vec![("host", "pbx.example"), ("sec-fetch-site", "cross-site")],
+        ),
+        (
+            "Sec-Fetch-Site same-site",
+            vec![("host", "pbx.example"), ("sec-fetch-site", "same-site")],
+        ),
+        (
+            "Origin giusto ma Sec-Fetch-Site cross-site",
+            vec![
+                ("host", "pbx.example"),
+                ("origin", "https://pbx.example"),
+                ("sec-fetch-site", "cross-site"),
+            ],
+        ),
+    ] {
+        let reply = form_post_with(&state, "/api/tenant_login", GOOD_LOGIN, &headers).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{case}");
+        assert!(reply.set_cookies().is_empty(), "{case}");
+        assert!(reply.location().is_none(), "{case}");
+        let reply = form_post_with(
+            &state,
+            "/api/platform_login",
+            "username=root&password=password123",
+            &headers,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "piattaforma, {case}");
+        assert!(reply.set_cookies().is_empty(), "piattaforma, {case}");
+    }
+    assert_eq!(tenant_sessions(&state).await, 0);
+    assert_eq!(platform_sessions(&state).await, 0);
+}
+
+/// Stessa origine (o navigazione diretta, `none`) passa.
+#[tokio::test]
+async fn same_origin_server_fn_posts_pass() {
+    let (_mongo, state) = fixture().await;
+    for (case, headers) in [
+        (
+            "same-origin con Origin uguale all'host",
+            vec![
+                ("host", "pbx.example"),
+                ("origin", "https://pbx.example"),
+                ("sec-fetch-site", "same-origin"),
+            ],
+        ),
+        (
+            "host con porta",
+            vec![
+                ("host", "pbx.example:8443"),
+                ("origin", "https://pbx.example:8443"),
+            ],
+        ),
+        ("Sec-Fetch-Site none", vec![("sec-fetch-site", "none")]),
+    ] {
+        let reply = form_post_with(&state, "/api/tenant_login", GOOD_LOGIN, &headers).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::SEE_OTHER,
+            "{case}: {}",
+            reply.body
+        );
+        assert_eq!(reply.location(), Some("/acme/"), "{case}");
+        reply.cookie_pair("ygg_session");
+    }
+}
+
+/// Errore di un form senza JavaScript e senza `Referer`: il redirect va al
+/// login (del tenant o della piattaforma) con l'errore nell'URL, che la
+/// pagina mostra.
+#[tokio::test]
+async fn form_errors_go_to_the_login_page_without_referer() {
+    let (_mongo, state) = fixture().await;
+    for (path, body, login) in [
+        (
+            "/api/tenant_login",
+            "tenant=acme&username=mrossi&password=sbagliata",
+            "/acme/login?",
+        ),
+        (
+            "/api/platform_login",
+            "username=root&password=sbagliata",
+            "/platform/login?",
+        ),
+    ] {
+        let reply = form_post_with(&state, path, body, &[]).await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{path}");
+        assert!(reply.set_cookies().is_empty(), "{path}");
+        let location = reply.location().unwrap().to_string();
+        assert!(location.starts_with(login), "{path}: {location}");
+        assert!(location.contains("__err="), "{path}: {location}");
+        let page = get(&state, &location, None).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}");
+        assert!(
+            page.body.contains("Nome utente o password non validi"),
+            "{path}: {}",
+            page.body
+        );
+    }
+
+    // Logout di un tenant senza sessione: al login di quel tenant.
+    let reply = form_post_with(&state, "/api/tenant_logout", "tenant=acme", &[]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert!(
+        reply.location().unwrap().starts_with("/acme/login?"),
+        "{:?}",
+        reply.location()
+    );
+}
+
+/// Sessione di piattaforma di un amministratore che non esiste più: la
+/// dashboard rimanda al login.
+#[tokio::test]
+async fn platform_session_of_a_deleted_admin_goes_to_the_login() {
+    let (_mongo, state) = fixture().await;
+    let login = client_call(
+        &state,
+        "/api/platform_login",
+        "username=root&password=password123",
+        None,
+    )
+    .await;
+    let cookie = login.cookie_pair("ygg_platform_session");
+    assert_eq!(
+        get(&state, "/platform/", Some(&cookie)).await.status,
+        StatusCode::OK
+    );
+    state
+        .mongo
+        .control()
+        .collection::<mongodb::bson::Document>(
+            yggdrasil_auth::platform_admin::PLATFORM_ADMINS_COLLECTION,
+        )
+        .delete_many(mongodb::bson::doc! {})
+        .await
+        .unwrap();
+    let reply = get(&state, "/platform/", Some(&cookie)).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(reply.location(), Some("/platform/login"));
 }

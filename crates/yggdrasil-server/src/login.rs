@@ -126,18 +126,22 @@ pub async fn tenant_logout(
 
 /// Messaggio di credenziali non valide (utente inesistente o password
 /// sbagliata: stesso testo, nessuna enumerazione).
-pub const INVALID_CREDENTIALS: &str = "Nome utente o password non validi";
+pub use yggdrasil_ui::server::INVALID_CREDENTIALS;
 
 /// Errore di login per la UI: 401 con [`INVALID_CREDENTIALS`] o 503 con il
 /// messaggio generico; il dettaglio di un errore interno è già nel log.
-pub(crate) fn login_failure(error: LoginError) -> leptos::prelude::ServerFnError {
+pub(crate) fn login_failure(
+    error: LoginError,
+    login: crate::ui_auth::LoginPage<'_>,
+) -> leptos::prelude::ServerFnError {
     match error {
         LoginError::InvalidCredentials => {
-            crate::ui_auth::server_fn_failure(StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS)
+            crate::ui_auth::server_fn_failure(StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS, login)
         }
         LoginError::Internal => crate::ui_auth::server_fn_failure(
             StatusCode::SERVICE_UNAVAILABLE,
             crate::ui_auth::SERVICE_UNAVAILABLE,
+            login,
         ),
     }
 }
@@ -173,7 +177,8 @@ pub async fn ui_tenant_login(
     username: String,
     password: String,
 ) -> Result<(), leptos::prelude::ServerFnError> {
-    let (state, jar) = crate::ui_auth::server_fn_request().await?;
+    let login = crate::ui_auth::LoginPage::Tenant(&tenant);
+    let (state, jar) = crate::ui_auth::server_fn_request(login).await?;
     let session = match active_tenant(&state, &tenant).await {
         Ok(Some((slug, db))) => create_tenant_session(&db, &username, &password)
             .await
@@ -181,7 +186,7 @@ pub async fn ui_tenant_login(
         Ok(None) => dummy_password_verification(&password).and(Err(LoginError::InvalidCredentials)),
         Err(error) => Err(error),
     };
-    let (slug, session) = session.map_err(login_failure)?;
+    let (slug, session) = session.map_err(|error| login_failure(error, login))?;
     crate::ui_auth::set_response_cookies(
         jar.add(session_cookie(SESSION_COOKIE_NAME, session.token)),
     );
@@ -193,7 +198,8 @@ pub async fn ui_tenant_login(
 /// tenant, la cancella, rimuove il cookie e rimanda al login del tenant.
 pub async fn ui_tenant_logout(tenant: String) -> Result<(), leptos::prelude::ServerFnError> {
     let user = crate::ui_auth::require_tenant_session(&tenant).await?;
-    let (state, jar) = crate::ui_auth::server_fn_request().await?;
+    let login = crate::ui_auth::LoginPage::Tenant(&tenant);
+    let (state, jar) = crate::ui_auth::server_fn_request(login).await?;
     if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
         delete_session(
             &state.mongo.tenant(&user.tenant),
@@ -201,7 +207,7 @@ pub async fn ui_tenant_logout(tenant: String) -> Result<(), leptos::prelude::Ser
             cookie.value(),
         )
         .await
-        .map_err(|error| login_failure(internal(error)))?;
+        .map_err(|error| login_failure(internal(error), login))?;
     }
     crate::ui_auth::set_response_cookies(jar.remove(Cookie::build(SESSION_COOKIE_NAME).path("/")));
     crate::ui_auth::redirect_after(&format!("/{}/login", user.tenant.as_str()));

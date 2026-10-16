@@ -56,12 +56,35 @@ mod backend {
 
 /// Messaggio per ogni errore interno, senza dettagli.
 pub const SERVICE_UNAVAILABLE: &str = "Servizio non disponibile, riprovare";
+/// Credenziali non valide (utente inesistente o password sbagliata).
+pub const INVALID_CREDENTIALS: &str = "Nome utente o password non validi";
+/// Nessuna sessione valida.
+pub const SESSION_MISSING: &str = "Sessione assente o scaduta";
+/// Sessione valida senza il permesso richiesto.
+pub const ACCESS_DENIED: &str = "Accesso negato";
 
-/// Messaggio da mostrare per l'errore di una server function: il testo
-/// in italiano preparato dal server, oppure quello generico.
+/// Gli unici messaggi d'errore che la UI mostra così come arrivano.
+pub const KNOWN_ERROR_MESSAGES: &[&str] = &[
+    SERVICE_UNAVAILABLE,
+    INVALID_CREDENTIALS,
+    SESSION_MISSING,
+    ACCESS_DENIED,
+];
+
+/// Messaggio da mostrare per l'errore di una server function.
+///
+/// Solo i messaggi di [`KNOWN_ERROR_MESSAGES`]; qualunque altro testo diventa
+/// il messaggio generico. L'errore di un form senza JavaScript arriva
+/// nell'URL (`__path`, `__err`), quindi chiunque può costruire un link che lo
+/// contiene: senza questo filtro la pagina mostrerebbe, con l'aspetto di un
+/// avviso ufficiale, un testo scelto da altri.
 pub fn error_message(error: &leptos::prelude::ServerFnError) -> String {
     match error {
-        leptos::prelude::ServerFnError::ServerError(message) => message.clone(),
+        leptos::prelude::ServerFnError::ServerError(message)
+            if KNOWN_ERROR_MESSAGES.contains(&message.as_str()) =>
+        {
+            message.clone()
+        }
         _ => SERVICE_UNAVAILABLE.to_string(),
     }
 }

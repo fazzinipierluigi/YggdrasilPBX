@@ -134,10 +134,11 @@ pub async fn ui_platform_login(
     username: String,
     password: String,
 ) -> Result<(), leptos::prelude::ServerFnError> {
-    let (state, jar) = crate::ui_auth::server_fn_request().await?;
+    let login = crate::ui_auth::LoginPage::Platform;
+    let (state, jar) = crate::ui_auth::server_fn_request(login).await?;
     let session = create_platform_session(&state.mongo.control(), &username, &password)
         .await
-        .map_err(login::login_failure)?;
+        .map_err(|error| login::login_failure(error, login))?;
     crate::ui_auth::set_response_cookies(jar.add(login::session_cookie(
         PLATFORM_SESSION_COOKIE_NAME,
         session.token,
@@ -151,7 +152,8 @@ pub async fn ui_platform_login(
 /// cookie e rimanda a `/platform/login`.
 pub async fn ui_platform_logout() -> Result<(), leptos::prelude::ServerFnError> {
     crate::ui_auth::require_platform().await?;
-    let (state, jar) = crate::ui_auth::server_fn_request().await?;
+    let login = crate::ui_auth::LoginPage::Platform;
+    let (state, jar) = crate::ui_auth::server_fn_request(login).await?;
     if let Some(cookie) = jar.get(PLATFORM_SESSION_COOKIE_NAME) {
         delete_session(
             &state.mongo.control(),
@@ -159,7 +161,7 @@ pub async fn ui_platform_logout() -> Result<(), leptos::prelude::ServerFnError> 
             cookie.value(),
         )
         .await
-        .map_err(|error| login::login_failure(login::internal(error)))?;
+        .map_err(|error| login::login_failure(login::internal(error), login))?;
     }
     crate::ui_auth::set_response_cookies(
         jar.remove(Cookie::build(PLATFORM_SESSION_COOKIE_NAME).path("/")),

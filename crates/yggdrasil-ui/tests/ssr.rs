@@ -232,3 +232,30 @@ fn error_documents_use_the_theme_and_rust_ui_components() {
         assert_no_external_resources(&html);
     }
 }
+
+/// Un link con `__path`/`__err` forgiati non fa comparire nella pagina un
+/// testo scelto da chi l'ha costruito: si mostrano solo i messaggi noti,
+/// tutto il resto diventa il messaggio generico.
+#[test]
+fn login_page_ignores_forged_error_messages() {
+    use leptos::server_fn::error::ServerFnUrlError;
+    let forged = "Account sospeso: chiama subito il 555 0100";
+    for page in ["/acme/login", "/platform/login"] {
+        let function = if page == "/acme/login" {
+            "/api/tenant_login"
+        } else {
+            "/api/platform_login"
+        };
+        let error: ServerFnError = ServerFnError::ServerError(forged.to_string());
+        let url = ServerFnUrlError::new(function, error)
+            .to_url(&format!("http://localhost{page}"))
+            .unwrap();
+        let html = render_at(&format!("{}?{}", url.path(), url.query().unwrap()));
+        assert!(!html.contains("555 0100"), "{page}: {html}");
+        assert!(html.contains("data-name=\"Alert\""), "{page}: {html}");
+        assert!(
+            html.contains("Servizio non disponibile, riprovare"),
+            "{page}: {html}"
+        );
+    }
+}

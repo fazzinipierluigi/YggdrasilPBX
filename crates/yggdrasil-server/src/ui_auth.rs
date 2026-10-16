@@ -287,58 +287,146 @@ pub async fn require_tenant(
     tenant: &str,
     required: RequiredPermission,
 ) -> Result<TenantUser, ServerFnError> {
-    let (state, jar) = server_fn_request().await?;
+    let login = LoginPage::Tenant(tenant);
+    let (state, jar) = server_fn_request(login).await?;
     authorize_tenant(&state, tenant, &jar, required)
         .await
-        .map_err(server_fn_rejection)
+        .map_err(|error| server_fn_rejection(error, login))
 }
 
 /// Come [`require_tenant`] senza permesso: utente autenticato del tenant
 /// (accesso `TenantSession`).
 pub async fn require_tenant_session(tenant: &str) -> Result<TenantUser, ServerFnError> {
-    let (state, jar) = server_fn_request().await?;
+    let login = LoginPage::Tenant(tenant);
+    let (state, jar) = server_fn_request(login).await?;
     authenticate_tenant_session(&state, tenant, &jar)
         .await
-        .map_err(server_fn_rejection)
+        .map_err(|error| server_fn_rejection(error, login))
 }
 
 /// Come [`require_tenant`], per le server function di piattaforma.
 pub async fn require_platform() -> Result<PlatformAdminId, ServerFnError> {
-    let (state, jar) = server_fn_request().await?;
+    let (state, jar) = server_fn_request(LoginPage::Platform).await?;
     authorize_platform(&state, &jar)
         .await
-        .map_err(server_fn_rejection)
+        .map_err(|error| server_fn_rejection(error, LoginPage::Platform))
+}
+
+/// Pagina di login verso cui un form senza JavaScript torna con l'errore.
+#[derive(Debug, Clone, Copy)]
+pub enum LoginPage<'a> {
+    /// Login del tenant indicato (argomento della server function); uno
+    /// slug non valido porta a `/`, che rimanda al login del tenant di
+    /// default.
+    Tenant(&'a str),
+    /// Login della piattaforma.
+    Platform,
+}
+
+impl LoginPage<'_> {
+    fn path(self) -> String {
+        match self {
+            LoginPage::Tenant(tenant) => match TenantSlug::parse(tenant) {
+                Ok(slug) => format!("/{}/login", slug.as_str()),
+                Err(_) => "/".to_string(),
+            },
+            LoginPage::Platform => "/platform/login".to_string(),
+        }
+    }
 }
 
 /// Stato dell'app (contesto di Leptos) e cookie firmati della richiesta di
-/// una server function.
-pub(crate) async fn server_fn_request() -> Result<(AppState, SignedCookieJar), ServerFnError> {
+/// una server function; `login` è la pagina a cui torna un form senza
+/// JavaScript se manca qualcosa.
+pub(crate) async fn server_fn_request(
+    login: LoginPage<'_>,
+) -> Result<(AppState, SignedCookieJar), ServerFnError> {
     let Some(state) = use_context::<AppState>() else {
         tracing::error!("AppState assente dal contesto della server function");
-        return Err(server_fn_rejection(UiAuthError::Internal));
+        return Err(server_fn_rejection(UiAuthError::Internal, login));
     };
     let jar = leptos_axum::extract_with_state::<SignedCookieJar, AppState>(&state)
         .await
-        .map_err(|error| server_fn_rejection(internal(error)))?;
+        .map_err(|error| server_fn_rejection(internal(error), login))?;
     Ok((state, jar))
 }
 
-fn server_fn_rejection(error: UiAuthError) -> ServerFnError {
+fn server_fn_rejection(error: UiAuthError, login: LoginPage<'_>) -> ServerFnError {
     let (status, message) = match error {
-        UiAuthError::Unauthenticated => (StatusCode::UNAUTHORIZED, "Sessione assente o scaduta"),
-        UiAuthError::Forbidden => (StatusCode::FORBIDDEN, "Accesso negato"),
+        UiAuthError::Unauthenticated => (StatusCode::UNAUTHORIZED, SESSION_MISSING),
+        UiAuthError::Forbidden => (StatusCode::FORBIDDEN, ACCESS_DENIED),
         UiAuthError::Internal => (StatusCode::SERVICE_UNAVAILABLE, SERVICE_UNAVAILABLE),
     };
-    server_fn_failure(status, message)
+    server_fn_failure(status, message, login)
 }
 
-/// Messaggio di ogni errore interno verso il browser, senza dettagli.
-pub const SERVICE_UNAVAILABLE: &str = yggdrasil_ui::server::SERVICE_UNAVAILABLE;
+/// Messaggi d'errore verso il browser: quelli che la UI mostra
+/// (`yggdrasil_ui::server::KNOWN_ERROR_MESSAGES`), senza dettagli interni.
+pub use yggdrasil_ui::server::{ACCESS_DENIED, SERVICE_UNAVAILABLE, SESSION_MISSING};
 
 /// La richiesta della server function è il POST di un form HTML senza
 /// JavaScript (accetta `text/html`), non una chiamata del client WASM.
 pub(crate) fn plain_form_post() -> bool {
     use_context::<axum::http::request::Parts>().is_some_and(|parts| accepts_html(&parts.headers))
+}
+
+/// Richiesta a una server function partita da un'altra origine (CSRF, per
+/// esempio un form di un altro sito che invia il login con le credenziali
+/// dell'attaccante: il cookie `SameSite=Strict` della risposta verrebbe
+/// comunque memorizzato).
+///
+/// - `Sec-Fetch-Site` presente e diverso da `same-origin` e `none`: sì.
+/// - `Origin` presente e con host:porta diversi da quelli della richiesta
+///   (`Host`, altrimenti l'autorità dell'URI), oppure non interpretabile
+///   (`null`): sì.
+/// - Nessuno dei due (client che non sono browser, test): no.
+pub fn cross_site_request(request: &Request) -> bool {
+    let headers = request.headers();
+    if let Some(site) = headers.get("sec-fetch-site")
+        && !matches!(site.to_str(), Ok("same-origin" | "none"))
+    {
+        return true;
+    }
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return false;
+    };
+    let Some((scheme, origin_authority)) = origin
+        .to_str()
+        .ok()
+        .and_then(|origin| origin.parse::<axum::http::Uri>().ok())
+        .and_then(|uri| {
+            let scheme = uri.scheme_str()?.to_ascii_lowercase();
+            let authority = uri.authority()?.as_str().to_ascii_lowercase();
+            Some((scheme, authority))
+        })
+    else {
+        return true;
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .map(str::to_ascii_lowercase)
+        .or_else(|| {
+            request
+                .uri()
+                .authority()
+                .map(|authority| authority.as_str().to_ascii_lowercase())
+        });
+    let Some(host) = host else {
+        return true;
+    };
+    let default_port = match scheme.as_str() {
+        "https" => ":443",
+        "http" => ":80",
+        _ => return true,
+    };
+    let strip = |authority: &str| {
+        authority
+            .strip_suffix(default_port)
+            .unwrap_or(authority)
+            .to_string()
+    };
+    strip(&origin_authority) != strip(&host)
 }
 
 fn accepts_html(headers: &axum::http::HeaderMap) -> bool {
@@ -349,16 +437,57 @@ fn accepts_html(headers: &axum::http::HeaderMap) -> bool {
 }
 
 /// Errore di una server function con il suo stato HTTP e un messaggio in
-/// italiano. Per il POST di un form senza JavaScript lo stato resta quello
-/// del redirect che server_fn prepara verso la pagina del form (con
-/// l'errore nell'URL): un 401 al suo posto mostrerebbe una pagina vuota.
-pub(crate) fn server_fn_failure(status: StatusCode, message: &str) -> ServerFnError {
-    if !plain_form_post()
-        && let Some(options) = use_context::<leptos_axum::ResponseOptions>()
-    {
+/// italiano (uno di `KNOWN_ERROR_MESSAGES`).
+///
+/// - Dal client: lo stato (401, 403, 503…), il client legge il messaggio.
+/// - Da un form senza JavaScript: 303 verso la pagina `login` con l'errore
+///   nell'URL (`__path`, `__err`), che la pagina mostra. Non si usa il
+///   `Referer`, che può mancare o venire da un'altra pagina, e non lo stato
+///   d'errore, che al posto del redirect mostrerebbe una pagina vuota.
+pub(crate) fn server_fn_failure(
+    status: StatusCode,
+    message: &str,
+    login: LoginPage<'_>,
+) -> ServerFnError {
+    let error: ServerFnError = ServerFnError::ServerError(message.to_string());
+    let Some(options) = use_context::<leptos_axum::ResponseOptions>() else {
+        tracing::error!("ResponseOptions assente dal contesto della server function");
+        return error;
+    };
+    let parts = use_context::<axum::http::request::Parts>();
+    let form = parts
+        .as_ref()
+        .is_some_and(|parts| accepts_html(&parts.headers));
+    if !form {
         options.set_status(status);
+        return error;
     }
-    ServerFnError::ServerError(message.to_string())
+    let function = parts
+        .as_ref()
+        .map(|parts| parts.uri.path().to_string())
+        .unwrap_or_default();
+    let base = format!("http://localhost{}", login.path());
+    let location = leptos::server_fn::error::ServerFnUrlError::new(function, error.clone())
+        .to_url(&base)
+        .ok()
+        .and_then(|url| {
+            let location = match url.query() {
+                Some(query) => format!("{}?{query}", url.path()),
+                None => url.path().to_string(),
+            };
+            axum::http::HeaderValue::from_str(&location).ok()
+        });
+    match location {
+        Some(location) => {
+            options.insert_header(header::LOCATION, location);
+            options.set_status(StatusCode::SEE_OTHER);
+        }
+        None => {
+            tracing::error!("redirect d'errore non costruibile per {}", login.path());
+            options.set_status(status);
+        }
+    }
+    error
 }
 
 /// Aggiunge alla risposta della server function i `Set-Cookie` di `jar`
@@ -455,6 +584,10 @@ pub async fn ui_guard(
             tracing::error!("percorso della UI senza permesso dichiarato: {path}");
             return forbidden_response();
         };
+        if cross_site_request(&request) {
+            tracing::warn!("server function {path} chiamata da un'altra origine: rifiutata");
+            return forbidden_response();
+        }
         let mut request = request;
         return match server_fn_access(&state, &jar, function).await {
             Ok(admin) => {
@@ -502,11 +635,9 @@ pub async fn ui_guard(
                 Err(error) => return rejection(error, "/platform/login"),
             };
             request.extensions_mut().insert(admin);
-            if let Some(name) = name {
-                request
-                    .extensions_mut()
-                    .insert(yggdrasil_ui::server::CurrentUser { name });
-            }
+            request
+                .extensions_mut()
+                .insert(yggdrasil_ui::server::CurrentUser { name });
             next.run(request).await
         }
         UiAccess::Tenant(_) | UiAccess::TenantSession => {
@@ -537,22 +668,21 @@ pub async fn ui_guard(
 }
 
 /// Nome utente dell'amministratore della sessione di piattaforma, per la
-/// barra superiore. `None` se il documento non c'è più: come il middleware
-/// [`crate::platform_auth::authenticate_platform_admin`], la guardia non
-/// verifica che l'amministratore esista ancora, quindi la pagina si apre
-/// senza nome.
+/// barra superiore. Se il documento non c'è più l'amministratore non è
+/// autenticato: la pagina rimanda al login.
 async fn platform_admin_name(
     state: &AppState,
     admin: &PlatformAdminId,
-) -> Result<Option<String>, UiAuthError> {
-    let found = state
+) -> Result<String, UiAuthError> {
+    state
         .mongo
         .control()
         .collection::<PlatformAdmin>(PLATFORM_ADMINS_COLLECTION)
         .find_one(doc! { "_id": &admin.0 })
         .await
-        .map_err(internal)?;
-    Ok(found.map(|admin| admin.username))
+        .map_err(internal)?
+        .map(|admin| admin.username)
+        .ok_or(UiAuthError::Unauthenticated)
 }
 
 /// Slug del segmento `{tenant}` della rotta, se c'è. `Err` (→ 404) se il

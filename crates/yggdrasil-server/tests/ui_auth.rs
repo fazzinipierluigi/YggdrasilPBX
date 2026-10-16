@@ -475,7 +475,18 @@ async fn platform_dashboard_requires_a_platform_session() {
     let response = get(&state, "/platform/", Some(&tenant)).await;
     assert_redirect(&response, "/platform/login");
 
-    let platform = platform_cookie(&state, "admin-1").await;
+    // Sessione di un amministratore esistente: dal fix round 1 del Task 5 la
+    // guardia rimanda al login se l'amministratore non c'è più.
+    let admin = yggdrasil_auth::platform_admin::create_platform_admin(
+        &state.mongo.control(),
+        "Amministratore",
+        "root",
+        None,
+        "password123",
+    )
+    .await
+    .unwrap();
+    let platform = platform_cookie(&state, &admin.admin_id).await;
     let response = get(&state, "/platform/", Some(&platform)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = html(response).await;

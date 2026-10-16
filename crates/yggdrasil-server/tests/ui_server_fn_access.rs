@@ -109,6 +109,25 @@ struct Fixture {
     unprivileged: String,
     /// Contatore per i nomi degli utenti creati dalla sonda.
     next_user: std::sync::atomic::AtomicUsize,
+    /// Cookie valido di un utente del tenant `beta` (la sonda chiama le
+    /// funzioni con `tenant=acme`).
+    other_tenant_cookie: String,
+    /// Token della sessione di `other_tenant_cookie`.
+    other_tenant_token: String,
+}
+
+const OTHER_TENANT: &str = "beta";
+
+async fn other_tenant_session_is_valid(fixture: &Fixture) -> bool {
+    let slug = TenantSlug::parse(OTHER_TENANT).unwrap();
+    yggdrasil_auth::session::validate_session(
+        &fixture.state.mongo.tenant(&slug),
+        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
+        &fixture.other_tenant_token,
+    )
+    .await
+    .unwrap()
+    .is_some()
 }
 
 /// Livello subito inferiore a `level`; `None` per `Nessuno`.
@@ -237,19 +256,67 @@ async fn fixture() -> Fixture {
     .await
     .unwrap();
     let unprivileged = signed_cookie_pair(&state, session.token);
+
+    // Secondo tenant, con un utente e una sessione valida.
+    state
+        .mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: OTHER_TENANT.to_string(),
+            display_name: OTHER_TENANT.to_string(),
+            status: TenantStatus::Active,
+            created_at: mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let other_db = state
+        .mongo
+        .tenant(&TenantSlug::parse(OTHER_TENANT).unwrap());
+    let other_user =
+        yggdrasil_auth::user::create_user(&other_db, "Bianca", "bverdi", None, "password123")
+            .await
+            .unwrap();
+    let other_session = yggdrasil_auth::session::create_session(
+        &other_db,
+        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
+        &other_user.user_id,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    let other_tenant_cookie = signed_cookie_pair(&state, other_session.token.clone());
     Fixture {
         _mongo: mongo,
         state,
         unprivileged,
         next_user: std::sync::atomic::AtomicUsize::new(0),
+        other_tenant_cookie,
+        other_tenant_token: other_session.token,
     }
 }
 
-async fn call(router: Router, function: &UiServerFn, cookie: Option<&str>) -> (StatusCode, String) {
+/// Come arriva la chiamata: dal client delle server function (WASM) o da un
+/// form HTML senza JavaScript (`Accept: text/html`).
+#[derive(Clone, Copy, Debug)]
+enum Caller {
+    Client,
+    Form,
+}
+
+async fn call(
+    router: Router,
+    function: &UiServerFn,
+    cookie: Option<&str>,
+    caller: Caller,
+) -> (StatusCode, String) {
     let mut request = axum::http::Request::builder()
         .method("POST")
         .uri(function.path)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if let Caller::Form = caller {
+        request = request.header(header::ACCEPT, "text/html,*/*;q=0.8");
+    }
     if let Some(cookie) = cookie {
         request = request.header(header::COOKIE, cookie);
     }
@@ -280,9 +347,17 @@ async fn probe(
     for function in functions {
         let attempts: Vec<(String, Option<String>, &[StatusCode])> = match function.access {
             UiAccess::Public => continue,
-            UiAccess::PlatformSession | UiAccess::TenantSession => {
+            UiAccess::PlatformSession => {
                 vec![("senza cookie".to_string(), None, REJECTED)]
             }
+            UiAccess::TenantSession => vec![
+                ("senza cookie".to_string(), None, REJECTED),
+                (
+                    "cookie valido di un altro tenant".to_string(),
+                    Some(fixture.other_tenant_cookie.clone()),
+                    REJECTED,
+                ),
+            ],
             UiAccess::Tenant(required) => {
                 let Some(below) = level_below(required.level) else {
                     violations.push(format!(
@@ -303,13 +378,38 @@ async fn probe(
             }
         };
         for (case, cookie, allowed) in attempts {
-            let (status, body) =
-                call(router(fixture.state.clone()), function, cookie.as_deref()).await;
-            // Il corpo ammesso è un breve messaggio d'errore: nessun dato
-            // (il segreto delle sonde, o qualunque risposta lunga).
-            if !allowed.contains(&status) || body.contains(SECRET) || body.len() > 200 {
-                violations.push(format!("{} {case}: {status} {body}", function.path));
+            for caller in [Caller::Client, Caller::Form] {
+                let (status, body) = call(
+                    router(fixture.state.clone()),
+                    function,
+                    cookie.as_deref(),
+                    caller,
+                )
+                .await;
+                // Dal client: 401/403. Da un form senza JavaScript: un
+                // redirect (al login, con l'errore nell'URL). In entrambi i
+                // casi il corpo è al più un breve messaggio d'errore: nessun
+                // dato (il segreto delle sonde, o qualunque risposta lunga).
+                let status_ok = match caller {
+                    Caller::Client => allowed.contains(&status),
+                    Caller::Form => status.is_redirection(),
+                };
+                if !status_ok || body.contains(SECRET) || body.len() > 200 {
+                    violations.push(format!(
+                        "{} {case} ({caller:?}): {status} {body}",
+                        function.path
+                    ));
+                }
             }
+        }
+        // La sessione dell'altro tenant non è stata toccata.
+        if let UiAccess::TenantSession = function.access
+            && !other_tenant_session_is_valid(fixture).await
+        {
+            violations.push(format!(
+                "{}: ha chiuso la sessione di un altro tenant",
+                function.path
+            ));
         }
     }
     violations
@@ -353,17 +453,26 @@ async fn the_probe_accepts_server_fns_that_check_access() {
 async fn the_probe_fails_on_server_fns_checking_a_lower_level() {
     let fixture = fixture().await;
     let violations = probe(&fixture, unguarded, &[TENANT_LOW_LEVEL]).await;
-    assert_eq!(violations.len(), 1, "{violations:#?}");
+    // L'utente con `Elenco`, dal client e dal form.
+    assert_eq!(violations.len(), 2, "{violations:#?}");
     assert!(violations[0].contains("Elenco"), "{violations:#?}");
 }
 
 #[tokio::test]
 async fn the_probe_fails_on_server_fns_without_a_check() {
     let fixture = fixture().await;
+    // Senza cookie e con l'utente di livello inferiore, ciascuno dal client e
+    // dal form senza JavaScript: il form riceve un redirect ma il corpo porta
+    // il dato, e la sonda lo vede.
     let violations = probe(&fixture, unguarded, &[TENANT_UNCHECKED]).await;
-    assert_eq!(violations.len(), 2, "{violations:#?}");
+    assert_eq!(violations.len(), 4, "{violations:#?}");
+    assert_eq!(
+        violations.iter().filter(|v| v.contains("(Form)")).count(),
+        2,
+        "{violations:#?}"
+    );
     let violations = probe(&fixture, unguarded, &[PLATFORM_UNCHECKED]).await;
-    assert_eq!(violations.len(), 1, "{violations:#?}");
+    assert_eq!(violations.len(), 2, "{violations:#?}");
 }
 
 /// La guardia verifica la sessione di piattaforma prima della funzione
