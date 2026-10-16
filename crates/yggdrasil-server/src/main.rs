@@ -339,6 +339,93 @@ mod tests {
         assert_eq!(font.status(), StatusCode::OK);
     }
 
+    async fn body_text(response: axum::response::Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&bytes).to_string()
+    }
+
+    /// La guardia della UI sopravvive alla composizione con le altre rotte
+    /// (per esempio `POST /{tenant}/login` sullo stesso percorso di
+    /// `GET /{tenant}/login`). Nessuna richiesta tocca MongoDB.
+    #[tokio::test]
+    async fn placeholder_app_keeps_the_ui_guard() {
+        let app = placeholder_app(state_without_mongo().await);
+
+        let dashboard = get(app.clone(), "/acme/").await;
+        assert_eq!(dashboard.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            dashboard
+                .headers()
+                .get(axum::http::header::LOCATION)
+                .unwrap(),
+            "/acme/login"
+        );
+
+        for uri in ["/acme", "/%61cme/", "/acme/sconosciuta"] {
+            let response = get(app.clone(), uri).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+            assert!(
+                body_text(response).await.contains("Pagina non trovata"),
+                "{uri}"
+            );
+        }
+
+        let post = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/acme/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert!(!body_text(post).await.contains("Dashboard"));
+
+        let login = get(app, "/acme/login").await;
+        assert_eq!(login.status(), StatusCode::OK);
+    }
+
+    /// I POST di login esistenti, sullo stesso percorso delle pagine di
+    /// login, arrivano ancora ai loro handler e non alla guardia (che
+    /// risponderebbe 405). MongoDB irraggiungibile con timeout di 300 ms:
+    /// gli handler rispondono 500, la guardia non lo farebbe mai.
+    #[tokio::test]
+    async fn login_posts_bypass_the_ui_guard() {
+        let mongo = yggdrasil_db::MongoContext::connect(
+            "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=300",
+        )
+        .await
+        .unwrap();
+        let mut state = state_without_mongo().await;
+        state.mongo = std::sync::Arc::new(mongo);
+        let app = placeholder_app(state);
+
+        for uri in ["/acme/login", "/platform/login"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .body(axum::body::Body::from("username=a&password=b"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{uri}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn setup_app_serves_ui_assets_but_not_ui_pages() {
         let app = setup_app(state_without_mongo().await, None);

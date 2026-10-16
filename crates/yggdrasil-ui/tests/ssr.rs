@@ -59,3 +59,26 @@ fn forbidden_document_is_themed_without_hydration() {
         "risorsa esterna: {html}"
     );
 }
+
+#[test]
+fn error_documents_are_themed_without_hydration() {
+    for (html, text) in [
+        (
+            Owner::new().with(|| yggdrasil_ui::not_found_document().to_html()),
+            "Pagina non trovata",
+        ),
+        (
+            Owner::new().with(|| yggdrasil_ui::unavailable_document().to_html()),
+            "Servizio non disponibile",
+        ),
+    ] {
+        assert!(html.contains("<html"), "{html}");
+        assert!(html.contains(text), "{html}");
+        assert!(html.contains("/pkg/yggdrasil.css"), "{html}");
+        assert!(!html.contains("yggdrasil.wasm"), "{html}");
+        assert!(
+            !html.contains("http://") && !html.contains("https://"),
+            "risorsa esterna: {html}"
+        );
+    }
+}

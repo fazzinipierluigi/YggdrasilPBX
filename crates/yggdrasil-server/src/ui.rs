@@ -24,6 +24,10 @@ pub const PKG_PATH_PREFIX: &str = "/pkg/";
 /// Prefisso dei font (da `crates/yggdrasil-ui/assets/fonts`).
 pub const FONTS_PATH_PREFIX: &str = "/fonts/";
 
+/// Pagine della UI servite da axum (non da Leptos) dietro la stessa guardia,
+/// ciascuna con la sua voce in `ui_auth::UI_PAGES`: `/` rimanda al login.
+pub const AXUM_PAGES: &[&str] = &["/"];
+
 /// Sito della UI incorporato nel binario, anche nelle build di debug e nei
 /// test (`debug-embed`). I file di tipi `.d.ts` di wasm-bindgen non servono
 /// al browser e restano fuori.
@@ -67,12 +71,18 @@ pub fn router(state: AppState) -> Router {
             move || yggdrasil_ui::shell(shell_options.clone()),
         )
         .with_state(options)
+        .route(
+            "/",
+            get(crate::ui_auth::root_redirect).with_state(state.clone()),
+        )
         // Su ogni pagina e server function montata sopra, non sugli asset.
         .route_layer(axum::middleware::from_fn_with_state(
             state,
             crate::ui_auth::ui_guard,
         ))
         .merge(assets_router())
+        // Percorso sconosciuto: documento statico temato, mai `App`.
+        .fallback(|| async { crate::ui_auth::not_found_response() })
 }
 
 async fn pkg_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {

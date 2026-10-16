@@ -358,10 +358,105 @@ async fn invalid_tenant_segment_is_not_found_and_never_redirected() {
         "/Acme/",
         "/a%2Fb/",
         "/%2F%2Fevil.example/login",
+        // Segmento codificato che decodificato sarebbe uno slug valido:
+        // il percorso canonico è `/acme/`, questo no.
+        "/%61cme/",
+        "/%61cme/login",
+        // Non UTF-8.
+        "/%FF/",
+        "/%FF/login",
     ] {
         let response = get(&state, uri, None).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
         assert!(response.headers().get(header::LOCATION).is_none(), "{uri}");
+        assert_not_found_page(response, uri).await;
+    }
+}
+
+async fn assert_not_found_page(response: axum::response::Response, uri: &str) {
+    assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    let body = html(response).await;
+    assert!(body.contains("Pagina non trovata"), "{uri}: {body}");
+    assert!(body.contains("/pkg/yggdrasil.css"), "{uri}: {body}");
+    // Documento statico: `App` (e con essa la pagina protetta) non è mai
+    // renderizzata dal fallback.
+    assert!(!body.contains("yggdrasil.wasm"), "{uri}: {body}");
+    assert!(!body.contains(">Dashboard<"), "{uri}: {body}");
+}
+
+#[tokio::test]
+async fn unknown_paths_get_the_themed_404() {
+    let (_mongo, state) = state().await;
+    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_role(&state, "acme", "osservatore", Module::Stato, Level::Lettura).await;
+    let user = add_user(&state, "acme", "mrossi", vec!["osservatore".into()]).await;
+    let cookie = tenant_cookie(&state, "acme", &user).await;
+
+    for uri in [
+        "/acme",
+        "/acme/sconosciuta",
+        "/platform",
+        "/qualcosa/di/altro",
+    ] {
+        assert_not_found_page(get(&state, uri, None).await, uri).await;
+        assert_not_found_page(get(&state, uri, Some(&cookie)).await, uri).await;
+    }
+}
+
+#[tokio::test]
+async fn root_redirects_to_the_default_tenant_login() {
+    let (_mongo, state) = state().await;
+
+    // Nessun tenant: login della piattaforma.
+    assert_redirect(&get(&state, "/", None).await, "/platform/login");
+
+    add_tenant(&state, "primo", TenantStatus::Active).await;
+    add_tenant(&state, "secondo", TenantStatus::Active).await;
+    assert_redirect(&get(&state, "/", None).await, "/primo/login");
+}
+
+/// MongoDB che non risponde: la pagina protetta risponde 503 con la pagina
+/// temata, senza dettagli interni. Lo stato punta a una porta chiusa con
+/// `serverSelectionTimeoutMS=300` nell'URI (opzione standard del driver),
+/// così ogni operazione fallisce in 300 ms invece dei 30 s predefiniti.
+#[tokio::test]
+async fn unreachable_mongodb_gives_the_themed_503() {
+    let ctx =
+        yggdrasil_db::MongoContext::connect("mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=300")
+            .await
+            .unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    let tenant = signed_cookie(&state, SESSION_COOKIE_NAME, "token-qualsiasi".to_string());
+    let platform = signed_cookie(
+        &state,
+        PLATFORM_SESSION_COOKIE_NAME,
+        "token-qualsiasi".to_string(),
+    );
+
+    for (uri, cookie) in [
+        ("/acme/", Some(tenant.as_str())),
+        ("/platform/", Some(platform.as_str())),
+        ("/", None),
+    ] {
+        let started = std::time::Instant::now();
+        let response = get(&state, uri, cookie).await;
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{uri}"
+        );
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+        let body = html(response).await;
+        assert!(body.contains("Servizio non disponibile"), "{uri}: {body}");
+        assert!(body.contains("/pkg/yggdrasil.css"), "{uri}: {body}");
+        for detail in ["127.0.0.1", "mongodb", "selection", "errore"] {
+            assert!(!body.to_lowercase().contains(detail), "{uri}: {body}");
+        }
     }
 }
 

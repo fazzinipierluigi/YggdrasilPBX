@@ -34,15 +34,45 @@ fn every_page_of_the_app_is_declared() {
     );
 }
 
+/// Ogni voce di `UI_PAGES` è una pagina di Leptos o una delle pagine servite
+/// da axum dietro la stessa guardia (`ui::AXUM_PAGES`, oggi il redirect di `/`).
 #[test]
 fn every_declared_page_exists_in_the_app() {
     let paths = app_route_paths();
     let stale: Vec<&str> = UI_PAGES
         .iter()
         .map(|page| page.path)
-        .filter(|declared| !paths.iter().any(|path| path == declared))
+        .filter(|declared| {
+            !paths.iter().any(|path| path == declared)
+                && !yggdrasil_server::ui::AXUM_PAGES.contains(declared)
+        })
         .collect();
     assert!(stale.is_empty(), "voci di UI_PAGES senza pagina: {stale:?}");
+}
+
+#[test]
+fn every_axum_page_is_declared() {
+    for path in yggdrasil_server::ui::AXUM_PAGES {
+        assert!(
+            UI_PAGES.iter().any(|page| page.path == *path),
+            "{path} senza voce in UI_PAGES"
+        );
+    }
+}
+
+/// Ogni voce non pubblica di `UI_SERVER_FNS` ha un corpo di prova per la
+/// sonda di `tests/ui_server_fn_access.rs`.
+#[test]
+fn every_protected_server_fn_has_a_probe_body_shape() {
+    for function in UI_SERVER_FNS {
+        if let UiAccess::Tenant(_) = function.access {
+            assert!(
+                function.probe_body.contains("tenant=acme"),
+                "{}: il corpo di prova deve usare il tenant acme",
+                function.path
+            );
+        }
+    }
 }
 
 #[test]

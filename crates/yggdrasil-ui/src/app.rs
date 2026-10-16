@@ -108,11 +108,21 @@ pub fn Forbidden() -> impl IntoView {
     }
 }
 
-/// Documento HTML completo della pagina 403, risposto dalla guardia delle
-/// pagine con lo stato 403: stessa `<head>` di [`shell`] (foglio di stile del
-/// sito), senza gli script di idratazione. Il WASM idraterebbe [`App`], che
-/// per l'URL della richiesta renderizzerebbe la pagina protetta e non questa.
-pub fn forbidden_document() -> impl IntoView {
+/// Contenuto della pagina 503.
+#[component]
+pub fn Unavailable() -> impl IntoView {
+    view! {
+        <h1 class="text-2xl font-semibold">"Servizio non disponibile"</h1>
+        <p>"Il servizio non risponde in questo momento. Riprovare tra poco."</p>
+    }
+}
+
+/// Documento HTML completo per le risposte d'errore della guardia e del
+/// fallback del server (403, 404, 503): stessa `<head>` di [`shell`] (foglio
+/// di stile del sito), senza gli script di idratazione. Il WASM idraterebbe
+/// [`App`], che per l'URL della richiesta renderizzerebbe un'altra pagina.
+/// Contenuto statico: nessun dettaglio della richiesta né dell'errore.
+fn error_document(title: &'static str, content: AnyView) -> impl IntoView {
     view! {
         <!DOCTYPE html>
         <html lang="it">
@@ -120,16 +130,33 @@ pub fn forbidden_document() -> impl IntoView {
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
                 <link id="leptos" rel="stylesheet" href="/pkg/yggdrasil.css"/>
-                <title>"Accesso negato · Yggdrasil PBX"</title>
+                <title>{title}" · Yggdrasil PBX"</title>
             </head>
             <body>
                 <header>
                     <p class="text-sm font-semibold text-primary">"Yggdrasil PBX"</p>
                 </header>
-                <main>
-                    <Forbidden/>
-                </main>
+                <main>{content}</main>
             </body>
         </html>
     }
+}
+
+/// Pagina 403 ("Accesso negato"), risposta dalla guardia delle pagine.
+pub fn forbidden_document() -> impl IntoView {
+    error_document("Accesso negato", view! { <Forbidden/> }.into_any())
+}
+
+/// Pagina 404 ("Pagina non trovata"), risposta dal fallback del server.
+pub fn not_found_document() -> impl IntoView {
+    error_document("Pagina non trovata", view! { <NotFound/> }.into_any())
+}
+
+/// Pagina 503 ("Servizio non disponibile"), risposta dalla guardia quando
+/// MongoDB non risponde.
+pub fn unavailable_document() -> impl IntoView {
+    error_document(
+        "Servizio non disponibile",
+        view! { <Unavailable/> }.into_any(),
+    )
 }

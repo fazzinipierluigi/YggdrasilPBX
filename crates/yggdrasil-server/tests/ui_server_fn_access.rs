@@ -1,0 +1,316 @@
+//! Ogni server function dichiarata in `UI_SERVER_FNS` con un accesso non
+//! pubblico rifiuta davvero chi non ha diritto: chiamata senza cookie → 401
+//! o 403; per le `Tenant(..)`, chiamata di un utente autenticato senza il
+//! permesso → 403. In entrambi i casi il corpo è solo un breve messaggio
+//! d'errore, mai dati.
+//!
+//! La sonda ([`probe`]) chiama ogni voce con il suo `probe_body`. Che fallisca
+//! per costruzione su una server function senza controllo lo provano le
+//! funzioni fittizie di questo binario (mai nel codice di produzione),
+//! montate SENZA la guardia: quella che chiama `require_tenant` o
+//! `require_platform` passa la sonda, quella che non controlla nulla no.
+
+mod common;
+
+use axum::Router;
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
+use leptos::prelude::{ServerFnError, provide_context};
+use tower::ServiceExt;
+use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
+use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_server::AppState;
+use yggdrasil_server::ui_auth::{
+    STATO_LETTURA, UI_SERVER_FNS, UiAccess, UiServerFn, require_platform, require_tenant,
+    server_fn_access,
+};
+
+/// Tenant usato dai `probe_body` (`tenant=acme`).
+const PROBE_TENANT: &str = "acme";
+/// Dato restituito dalle funzioni fittizie: non deve mai uscire.
+const SECRET: &str = "dato-riservato-della-sonda";
+
+#[leptos::server(prefix = "/api", endpoint = "sonda_tenant_controllata")]
+pub async fn sonda_tenant_controllata(tenant: String) -> Result<String, ServerFnError> {
+    require_tenant(&tenant, STATO_LETTURA).await?;
+    Ok(SECRET.to_string())
+}
+
+#[leptos::server(prefix = "/api", endpoint = "sonda_tenant_senza_controllo")]
+pub async fn sonda_tenant_senza_controllo(tenant: String) -> Result<String, ServerFnError> {
+    let _ = tenant;
+    Ok(SECRET.to_string())
+}
+
+#[leptos::server(prefix = "/api", endpoint = "sonda_piattaforma_controllata")]
+pub async fn sonda_piattaforma_controllata() -> Result<String, ServerFnError> {
+    require_platform().await?;
+    Ok(SECRET.to_string())
+}
+
+#[leptos::server(prefix = "/api", endpoint = "sonda_piattaforma_senza_controllo")]
+pub async fn sonda_piattaforma_senza_controllo() -> Result<String, ServerFnError> {
+    Ok(SECRET.to_string())
+}
+
+const TENANT_CHECKED: UiServerFn = UiServerFn {
+    path: "/api/sonda_tenant_controllata",
+    access: UiAccess::Tenant(STATO_LETTURA),
+    operation: "test.sonda_tenant_controllata",
+    probe_body: "tenant=acme",
+};
+const TENANT_UNCHECKED: UiServerFn = UiServerFn {
+    path: "/api/sonda_tenant_senza_controllo",
+    access: UiAccess::Tenant(STATO_LETTURA),
+    operation: "test.sonda_tenant_senza_controllo",
+    probe_body: "tenant=acme",
+};
+const PLATFORM_CHECKED: UiServerFn = UiServerFn {
+    path: "/api/sonda_piattaforma_controllata",
+    access: UiAccess::PlatformSession,
+    operation: "test.sonda_piattaforma_controllata",
+    probe_body: "",
+};
+const PLATFORM_UNCHECKED: UiServerFn = UiServerFn {
+    path: "/api/sonda_piattaforma_senza_controllo",
+    access: UiAccess::PlatformSession,
+    operation: "test.sonda_piattaforma_senza_controllo",
+    probe_body: "",
+};
+
+struct Fixture {
+    _mongo: common::TestMongo,
+    state: AppState,
+    /// Cookie di un utente del tenant `acme` senza alcun permesso su `Stato`.
+    unprivileged: String,
+}
+
+async fn fixture() -> Fixture {
+    let mongo = common::start().await;
+    let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
+        .await
+        .unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    state
+        .mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: PROBE_TENANT.to_string(),
+            display_name: PROBE_TENANT.to_string(),
+            status: TenantStatus::Active,
+            created_at: mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let slug = TenantSlug::parse(PROBE_TENANT).unwrap();
+    let db = state.mongo.tenant(&slug);
+    db.collection::<Role>("roles")
+        .insert_one(Role {
+            slug: "centralino".to_string(),
+            name: "Centralino".to_string(),
+            priority: 10,
+            is_system: false,
+            grants: vec![GrantEntry {
+                module: Module::Extensions,
+                level: Level::Scrittura,
+            }],
+        })
+        .await
+        .unwrap();
+    let user = yggdrasil_auth::user::create_user(&db, "Mario", "mrossi", None, "password123")
+        .await
+        .unwrap();
+    assign_roles(
+        &state.mongo,
+        &slug,
+        &user.user_id,
+        vec!["centralino".into()],
+    )
+    .await
+    .unwrap();
+    let session = yggdrasil_auth::session::create_session(
+        &db,
+        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
+        &user.user_id,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    let response = SignedCookieJar::new(state.key.clone())
+        .add(Cookie::new(
+            yggdrasil_server::auth::SESSION_COOKIE_NAME,
+            session.token,
+        ))
+        .into_response();
+    let unprivileged = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    Fixture {
+        _mongo: mongo,
+        state,
+        unprivileged,
+    }
+}
+
+async fn call(router: Router, function: &UiServerFn, cookie: Option<&str>) -> (StatusCode, String) {
+    let mut request = axum::http::Request::builder()
+        .method("POST")
+        .uri(function.path)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    let response = router
+        .oneshot(
+            request
+                .body(axum::body::Body::from(function.probe_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&body).to_string())
+}
+
+/// Violazioni dell'accesso dichiarato per ciascuna voce non pubblica di
+/// `functions`, chiamate tramite il router costruito da `router`.
+async fn probe(
+    fixture: &Fixture,
+    router: impl Fn(AppState) -> Router,
+    functions: &[UiServerFn],
+) -> Vec<String> {
+    let mut violations = Vec::new();
+    for function in functions {
+        let attempts: Vec<(&str, Option<&str>, &[StatusCode])> = match function.access {
+            UiAccess::Public => continue,
+            UiAccess::PlatformSession => vec![(
+                "senza cookie",
+                None,
+                &[StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN],
+            )],
+            UiAccess::Tenant(_) => vec![
+                (
+                    "senza cookie",
+                    None,
+                    &[StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN],
+                ),
+                (
+                    "utente senza permesso",
+                    Some(fixture.unprivileged.as_str()),
+                    &[StatusCode::FORBIDDEN],
+                ),
+            ],
+        };
+        for (case, cookie, allowed) in attempts {
+            let (status, body) = call(router(fixture.state.clone()), function, cookie).await;
+            // Il corpo ammesso è un breve messaggio d'errore: nessun dato
+            // (il segreto delle sonde, o qualunque risposta lunga).
+            if !allowed.contains(&status) || body.contains(SECRET) || body.len() > 200 {
+                violations.push(format!("{} {case}: {status} {body}", function.path));
+            }
+        }
+    }
+    violations
+}
+
+/// Router di sole server function, SENZA la guardia: la sonda vede quello che
+/// fa la funzione da sola.
+fn unguarded(state: AppState) -> Router {
+    let handler = move |request: axum::extract::Request| {
+        let state = state.clone();
+        async move {
+            leptos_axum::handle_server_fns_with_context(
+                move || provide_context(state.clone()),
+                request,
+            )
+            .await
+        }
+    };
+    Router::new().route("/api/{*function}", axum::routing::post(handler))
+}
+
+#[tokio::test]
+async fn declared_server_fns_reject_unauthorized_calls() {
+    let fixture = fixture().await;
+    let violations = probe(&fixture, yggdrasil_server::ui::router, UI_SERVER_FNS).await;
+    assert!(violations.is_empty(), "{violations:#?}");
+}
+
+#[tokio::test]
+async fn the_probe_accepts_server_fns_that_check_access() {
+    let fixture = fixture().await;
+    let violations = probe(&fixture, unguarded, &[TENANT_CHECKED, PLATFORM_CHECKED]).await;
+    assert!(violations.is_empty(), "{violations:#?}");
+}
+
+#[tokio::test]
+async fn the_probe_fails_on_server_fns_without_a_check() {
+    let fixture = fixture().await;
+    let violations = probe(&fixture, unguarded, &[TENANT_UNCHECKED]).await;
+    assert_eq!(violations.len(), 2, "{violations:#?}");
+    let violations = probe(&fixture, unguarded, &[PLATFORM_UNCHECKED]).await;
+    assert_eq!(violations.len(), 1, "{violations:#?}");
+}
+
+/// La guardia verifica la sessione di piattaforma prima della funzione
+/// (`server_fn_access`, il ramo della guardia per le server function
+/// dichiarate): anche una server function di piattaforma che dimentica il
+/// controllo risponde 401 senza sessione. `UI_SERVER_FNS` oggi è vuota, quindi
+/// il ramo si prova direttamente con la voce fittizia.
+#[tokio::test]
+async fn the_guard_enforces_the_platform_session_on_server_fns() {
+    let fixture = fixture().await;
+    let empty = SignedCookieJar::new(fixture.state.key.clone());
+    let outcome = server_fn_access(&fixture.state, &empty, &PLATFORM_UNCHECKED).await;
+    assert_eq!(outcome.err(), Some(StatusCode::UNAUTHORIZED));
+
+    // Il cookie di un utente del tenant non è una sessione di piattaforma.
+    let tenant_jar = jar_from_cookie(&fixture.state, &fixture.unprivileged);
+    let outcome = server_fn_access(&fixture.state, &tenant_jar, &PLATFORM_UNCHECKED).await;
+    assert_eq!(outcome.err(), Some(StatusCode::UNAUTHORIZED));
+
+    let session = yggdrasil_auth::session::create_session(
+        &fixture.state.mongo.control(),
+        yggdrasil_auth::session::PLATFORM_SESSIONS_COLLECTION,
+        "admin-1",
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    let platform_jar = SignedCookieJar::new(fixture.state.key.clone()).add(Cookie::new(
+        yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME,
+        session.token,
+    ));
+    let outcome = server_fn_access(&fixture.state, &platform_jar, &PLATFORM_UNCHECKED).await;
+    assert_eq!(outcome.unwrap().unwrap().0, "admin-1");
+
+    // Le voci del tenant passano: il tenant è un argomento, controlla la funzione.
+    let outcome = server_fn_access(&fixture.state, &empty, &TENANT_UNCHECKED).await;
+    assert!(outcome.unwrap().is_none());
+}
+
+/// Jar firmata ricostruita dall'header `Cookie` (`nome=valore` firmato).
+fn jar_from_cookie(state: &AppState, cookie: &str) -> SignedCookieJar {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(header::COOKIE, cookie.parse().unwrap());
+    SignedCookieJar::from_headers(&headers, state.key.clone())
+}

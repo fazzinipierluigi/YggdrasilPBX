@@ -2,7 +2,7 @@
 //! nel browser con il WASM costruito da cargo-leptos).
 
 pub mod app;
-pub use app::{App, forbidden_document, shell};
+pub use app::{App, forbidden_document, not_found_document, shell, unavailable_document};
 
 /// Punto d'ingresso del WASM: idrata il documento prodotto dall'SSR.
 #[cfg(feature = "hydrate")]

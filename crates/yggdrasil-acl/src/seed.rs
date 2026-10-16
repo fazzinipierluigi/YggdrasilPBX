@@ -154,14 +154,15 @@ fn grant_stato_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbErr
     })
 }
 
-/// Toglie dai ruoli built-in ogni grant di `Stato`: dopo il rollback nessun
-/// documento contiene la variante, illeggibile per un binario precedente.
-fn revoke_stato_from_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+/// Toglie ogni grant di `Stato` da TUTTI i ruoli del tenant, non solo dai
+/// due built-in: anche un ruolo creato da un amministratore dopo l'`up` può
+/// contenerla, e un binario precedente non saprebbe leggere nessun documento
+/// con la variante. Dopo il rollback nessun ruolo nomina `Stato`.
+fn revoke_stato_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     Box::pin(async move {
-        let slugs: Vec<&str> = STATO_GRANTS.iter().map(|(slug, _)| *slug).collect();
         db.collection::<Role>("roles")
             .update_many(
-                mongodb::bson::doc! { "_id": { "$in": slugs } },
+                mongodb::bson::doc! { "grants.module": "Stato" },
                 mongodb::bson::doc! { "$pull": { "grants": { "module": "Stato" } } },
             )
             .await?;
@@ -182,7 +183,7 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             version: 2,
             description: "modulo Stato: Lettura a tenant-admin, Nessuno a privacy-admin",
             up: grant_stato_to_builtin_roles,
-            down: revoke_stato_from_builtin_roles,
+            down: revoke_stato_from_all_roles,
         },
     ],
 };

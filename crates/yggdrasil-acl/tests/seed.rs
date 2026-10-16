@@ -183,3 +183,51 @@ async fn stato_step_up_is_idempotent_and_keeps_a_customized_grant() {
         vec![Level::Elenco]
     );
 }
+
+/// Il `down` toglie `Stato` da ogni ruolo, anche da quelli creati da un
+/// amministratore: un binario precedente non saprebbe leggere nessun
+/// documento con la variante.
+#[tokio::test]
+async fn stato_step_down_removes_the_grant_from_custom_roles_too() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("zeta").unwrap());
+    apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    db.collection::<yggdrasil_acl::Role>("roles")
+        .insert_one(yggdrasil_acl::Role {
+            slug: "osservatore".to_string(),
+            name: "Osservatore".to_string(),
+            priority: 10,
+            is_system: false,
+            grants: vec![
+                yggdrasil_acl::GrantEntry {
+                    module: Module::Extensions,
+                    level: Level::Elenco,
+                },
+                yggdrasil_acl::GrantEntry {
+                    module: Module::Stato,
+                    level: Level::Lettura,
+                },
+            ],
+        })
+        .await
+        .unwrap();
+
+    yggdrasil_db::rollback_to(&db, &SEED_MIGRATIONS, 1)
+        .await
+        .unwrap();
+
+    let raw = db
+        .collection::<mongodb::bson::Document>("roles")
+        .find_one(mongodb::bson::doc! { "grants.module": "Stato" })
+        .await
+        .unwrap();
+    assert!(raw.is_none(), "{raw:?}");
+    let custom = role(&db, "osservatore").await;
+    assert_eq!(
+        custom.grants,
+        vec![yggdrasil_acl::GrantEntry {
+            module: Module::Extensions,
+            level: Level::Elenco,
+        }]
+    );
+}

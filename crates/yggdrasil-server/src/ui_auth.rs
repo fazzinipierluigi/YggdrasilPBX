@@ -15,11 +15,11 @@ use crate::auth::{SESSION_COOKIE_NAME, tenant_principal};
 use crate::platform_auth::{PLATFORM_SESSION_COOKIE_NAME, PlatformAdminId};
 use crate::tenant::AppState;
 use axum::extract::{FromRequestParts, MatchedPath, RawPathParams, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
-use leptos::prelude::{Owner, RenderHtml};
+use leptos::prelude::{Owner, RenderHtml, ServerFnError, use_context};
 use mongodb::bson::doc;
 use yggdrasil_acl::{Level, Module, PermissionDeclaration, RequiredPermission, check_permission};
 use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, validate_session};
@@ -47,15 +47,23 @@ pub struct UiPage {
 }
 
 /// Server function della UI: percorso completo (prefisso compreso, `/api/…`
-/// o `/setup/api/…`), accesso dichiarato e nome dell'operazione. La server
-/// function stessa verifica l'accesso con [`authorize_tenant`] o
-/// [`authorize_platform`]: il tenant è un suo argomento, non un segmento del
-/// percorso, quindi la guardia non può farlo al suo posto.
+/// o `/setup/api/…`), accesso dichiarato e nome dell'operazione.
+///
+/// - `PlatformSession`: la guardia verifica la sessione prima della funzione
+///   (401 senza sessione); la funzione chiama comunque [`require_platform`].
+/// - `Tenant(..)`: il tenant è un argomento della funzione, non un segmento
+///   del percorso, quindi la funzione stessa chiama [`require_tenant`].
+///
+/// `probe_body` è un corpo `application/x-www-form-urlencoded` con argomenti
+/// validi nella forma (tenant `acme` per le voci `Tenant`): la sonda di
+/// `tests/ui_server_fn_access.rs` chiama ogni voce non pubblica senza cookie
+/// e con un utente senza permesso, e fallisce se la funzione risponde.
 #[derive(Debug, Clone, Copy)]
 pub struct UiServerFn {
     pub path: &'static str,
     pub access: UiAccess,
     pub operation: &'static str,
+    pub probe_body: &'static str,
 }
 
 /// Permesso della dashboard del tenant.
@@ -65,6 +73,11 @@ pub const STATO_LETTURA: RequiredPermission = RequiredPermission {
 };
 
 pub const UI_PAGES: &[UiPage] = &[
+    UiPage {
+        path: "/",
+        access: UiAccess::Public,
+        operation: "ui.root_redirect",
+    },
     UiPage {
         path: "/{tenant}/",
         access: UiAccess::Tenant(STATO_LETTURA),
@@ -110,7 +123,7 @@ pub fn undeclared_pages(paths: &[String]) -> Vec<String> {
 pub fn undeclared_server_fns() -> Vec<String> {
     let mut naked: Vec<String> = leptos::server_fn::axum::server_fn_paths()
         .map(|(path, _method)| path)
-        .filter(|path| !is_declared_server_fn(path))
+        .filter(|path| declared_server_fn(path).is_none())
         .map(str::to_string)
         .collect();
     naked.sort();
@@ -118,8 +131,8 @@ pub fn undeclared_server_fns() -> Vec<String> {
     naked
 }
 
-fn is_declared_server_fn(path: &str) -> bool {
-    UI_SERVER_FNS.iter().any(|function| function.path == path)
+fn declared_server_fn(path: &str) -> Option<&'static UiServerFn> {
+    UI_SERVER_FNS.iter().find(|function| function.path == path)
 }
 
 /// Esito negativo di un controllo d'accesso della UI.
@@ -211,6 +224,75 @@ pub async fn authorize_platform(
     }
 }
 
+/// Controllo d'accesso all'inizio di una server function con accesso
+/// `Tenant(..)`: [`authorize_tenant`] con lo stato dell'app (contesto di
+/// Leptos) e i cookie della richiesta. In caso di rifiuto imposta lo stato
+/// HTTP della risposta (401, 403, 503) e restituisce un errore con un
+/// messaggio in italiano, senza dettagli interni.
+pub async fn require_tenant(
+    tenant: &str,
+    required: RequiredPermission,
+) -> Result<TenantUser, ServerFnError> {
+    let (state, jar) = server_fn_request().await?;
+    authorize_tenant(&state, tenant, &jar, required)
+        .await
+        .map_err(server_fn_rejection)
+}
+
+/// Come [`require_tenant`], per le server function di piattaforma.
+pub async fn require_platform() -> Result<PlatformAdminId, ServerFnError> {
+    let (state, jar) = server_fn_request().await?;
+    authorize_platform(&state, &jar)
+        .await
+        .map_err(server_fn_rejection)
+}
+
+async fn server_fn_request() -> Result<(AppState, SignedCookieJar), ServerFnError> {
+    let Some(state) = use_context::<AppState>() else {
+        tracing::error!("AppState assente dal contesto della server function");
+        return Err(server_fn_rejection(UiAuthError::Internal));
+    };
+    let jar = leptos_axum::extract_with_state::<SignedCookieJar, AppState>(&state)
+        .await
+        .map_err(|error| server_fn_rejection(internal(error)))?;
+    Ok((state, jar))
+}
+
+fn server_fn_rejection(error: UiAuthError) -> ServerFnError {
+    let (status, message) = match error {
+        UiAuthError::Unauthenticated => (StatusCode::UNAUTHORIZED, "Sessione assente o scaduta"),
+        UiAuthError::Forbidden => (StatusCode::FORBIDDEN, "Accesso negato"),
+        UiAuthError::Internal => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Servizio non disponibile, riprovare",
+        ),
+    };
+    if let Some(options) = use_context::<leptos_axum::ResponseOptions>() {
+        options.set_status(status);
+    }
+    ServerFnError::ServerError(message.to_string())
+}
+
+/// Ramo della guardia per una server function dichiarata: con accesso
+/// `PlatformSession` verifica la sessione (401 senza, 503 se MongoDB non
+/// risponde) e restituisce l'amministratore; le altre passano (`None`).
+pub async fn server_fn_access(
+    state: &AppState,
+    jar: &SignedCookieJar,
+    function: &UiServerFn,
+) -> Result<Option<PlatformAdminId>, StatusCode> {
+    match function.access {
+        UiAccess::PlatformSession => match authorize_platform(state, jar).await {
+            Ok(admin) => Ok(Some(admin)),
+            Err(UiAuthError::Internal) => Err(StatusCode::SERVICE_UNAVAILABLE),
+            Err(UiAuthError::Unauthenticated | UiAuthError::Forbidden) => {
+                Err(StatusCode::UNAUTHORIZED)
+            }
+        },
+        UiAccess::Public | UiAccess::Tenant(_) => Ok(None),
+    }
+}
+
 fn internal(error: impl std::fmt::Display) -> UiAuthError {
     tracing::error!("errore interno: {error}");
     UiAuthError::Internal
@@ -220,13 +302,16 @@ fn internal(error: impl std::fmt::Display) -> UiAuthError {
 /// `route_layer` da [`crate::ui::router`]: il percorso della rotta
 /// (`MatchedPath`, per esempio `/{tenant}/`) si cerca in [`UI_PAGES`].
 ///
+/// - Pagina con un metodo diverso da GET/HEAD: 405.
+/// - Segmento `{tenant}` non canonico (percent-encoding, non UTF-8) o non
+///   valido come slug: 404 temato, mai nel `Location`.
 /// - `Public`: passa.
 /// - `PlatformSession`: senza sessione 303 verso `/platform/login`.
-/// - `Tenant(..)`: segmento `{tenant}` non valido → 404 (mai nel
-///   `Location`); senza sessione per quel tenant 303 verso `/{t}/login`;
+/// - `Tenant(..)`: senza sessione per quel tenant 303 verso `/{t}/login`;
 ///   senza permesso 403 con la pagina "Accesso negato".
-/// - Server function dichiarata in [`UI_SERVER_FNS`]: passa, il controllo è
-///   nella funzione. Qualunque altro percorso: 403 e un errore nel log.
+/// - MongoDB che non risponde: 503 con la pagina "Servizio non disponibile".
+/// - Server function dichiarata in [`UI_SERVER_FNS`]: [`server_fn_access`].
+///   Qualunque altro percorso: 403 e un errore nel log.
 pub async fn ui_guard(
     State(state): State<AppState>,
     jar: SignedCookieJar,
@@ -242,27 +327,39 @@ pub async fn ui_guard(
         return forbidden_response();
     };
     let Some(page) = UI_PAGES.iter().find(|page| page.path == path) else {
-        if is_declared_server_fn(&path) {
-            return next.run(request).await;
-        }
-        tracing::error!("percorso della UI senza permesso dichiarato: {path}");
-        return forbidden_response();
+        let Some(function) = declared_server_fn(&path) else {
+            tracing::error!("percorso della UI senza permesso dichiarato: {path}");
+            return forbidden_response();
+        };
+        let mut request = request;
+        return match server_fn_access(&state, &jar, function).await {
+            Ok(admin) => {
+                if let Some(admin) = admin {
+                    request.extensions_mut().insert(admin);
+                }
+                next.run(request).await
+            }
+            Err(status) => status.into_response(),
+        };
     };
 
+    // Le pagine rispondono solo a GET (e HEAD). La guardia avvolge anche il
+    // 405 del router: senza questo controllo `POST /{t}/` riceverebbe il
+    // redirect al login invece di 405.
+    if request.method() != Method::GET && request.method() != Method::HEAD {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, "GET, HEAD")],
+        )
+            .into_response();
+    }
+
     let (mut parts, body) = request.into_parts();
-    let tenant = match RawPathParams::from_request_parts(&mut parts, &state).await {
-        Ok(params) => params
-            .iter()
-            .find(|(name, _)| *name == "tenant")
-            .map(|(_, value)| TenantSlug::parse(value)),
-        Err(_) => None,
+    let tenant = match tenant_segment(&mut parts, &state).await {
+        Ok(tenant) => tenant,
+        Err(()) => return not_found_response(),
     };
     let mut request = Request::from_parts(parts, body);
-    let tenant = match tenant {
-        None => None,
-        Some(Ok(slug)) => Some(slug),
-        Some(Err(_)) => return StatusCode::NOT_FOUND.into_response(),
-    };
 
     match page.access {
         UiAccess::Public => next.run(request).await,
@@ -289,19 +386,89 @@ pub async fn ui_guard(
     }
 }
 
+/// Slug del segmento `{tenant}` della rotta, se c'è. `Err` (→ 404) se il
+/// segmento non è canonico — il primo segmento grezzo dell'URI differisce
+/// da quello decodificato (`/%61cme/`), oppure non è UTF-8 valido
+/// (`/%FF/`) — o non è uno slug valido. Sono richieste del client, non
+/// errori del server: al più un log `debug`.
+async fn tenant_segment(
+    parts: &mut axum::http::request::Parts,
+    state: &AppState,
+) -> Result<Option<TenantSlug>, ()> {
+    let params = match RawPathParams::from_request_parts(parts, state).await {
+        Ok(params) => params,
+        Err(rejection) => {
+            tracing::debug!("segmento del percorso non valido: {rejection}");
+            return Err(());
+        }
+    };
+    let Some(decoded) = params
+        .iter()
+        .find(|(name, _)| *name == "tenant")
+        .map(|(_, value)| value.to_string())
+    else {
+        return Ok(None);
+    };
+    let raw = parts.uri.path().split('/').nth(1).unwrap_or_default();
+    if raw != decoded {
+        tracing::debug!("segmento del tenant non canonico: {raw}");
+        return Err(());
+    }
+    TenantSlug::parse(&decoded).map(Some).map_err(|_| ())
+}
+
+/// `GET /`: 303 verso il login del tenant di default (il più vecchio tenant
+/// attivo, come `resolve_tenant`), altrimenti verso il login della
+/// piattaforma. Dichiarata in [`UI_PAGES`] come pagina pubblica.
+pub async fn root_redirect(State(state): State<AppState>) -> Response {
+    match yggdrasil_db::default_tenant(&state.mongo).await {
+        Ok(Some(document)) => match TenantSlug::parse(&document.slug) {
+            Ok(slug) => Redirect::to(&format!("/{}/login", slug.as_str())).into_response(),
+            Err(error) => {
+                tracing::error!("slug del tenant di default non valido: {error}");
+                Redirect::to("/platform/login").into_response()
+            }
+        },
+        Ok(None) => Redirect::to("/platform/login").into_response(),
+        Err(error) => {
+            tracing::error!("errore interno: {error}");
+            unavailable_response()
+        }
+    }
+}
+
 fn rejection(error: UiAuthError, login: &str) -> Response {
     match error {
         UiAuthError::Unauthenticated => Redirect::to(login).into_response(),
         UiAuthError::Forbidden => forbidden_response(),
-        UiAuthError::Internal => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        UiAuthError::Internal => unavailable_response(),
     }
 }
 
 /// 403 con la pagina temata "Accesso negato" ([`yggdrasil_ui::forbidden_document`]).
 pub fn forbidden_response() -> Response {
     let html = Owner::new().with(|| yggdrasil_ui::forbidden_document().to_html());
+    document_response(StatusCode::FORBIDDEN, html)
+}
+
+/// 404 con la pagina temata "Pagina non trovata"
+/// ([`yggdrasil_ui::not_found_document`]): documento statico, mai `App`
+/// (che renderizzerebbe la pagina protetta aggirando la guardia).
+pub fn not_found_response() -> Response {
+    let html = Owner::new().with(|| yggdrasil_ui::not_found_document().to_html());
+    document_response(StatusCode::NOT_FOUND, html)
+}
+
+/// 503 con la pagina temata "Servizio non disponibile"
+/// ([`yggdrasil_ui::unavailable_document`]); il dettaglio resta nel log.
+pub fn unavailable_response() -> Response {
+    let html = Owner::new().with(|| yggdrasil_ui::unavailable_document().to_html());
+    document_response(StatusCode::SERVICE_UNAVAILABLE, html)
+}
+
+fn document_response(status: StatusCode, html: String) -> Response {
     (
-        StatusCode::FORBIDDEN,
+        status,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         html,
     )
