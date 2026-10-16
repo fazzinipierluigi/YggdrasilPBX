@@ -136,6 +136,19 @@ Build e asset:
   del sito, non asset vecchi): scritto in `packaging/README.md`, "UI web". Gate della CI con
   `timeout-minutes: 90` (era 60). `LEPTOS_OUTPUT_NAME=yggdrasil` in `.cargo/config.toml`.
 - Tailwind con `source("../src")` (CSS riproducibile, indipendente dai file del repository).
+- **Foglio di stile con un `<link id="leptos">` scritto a mano** nella shell
+  (`yggdrasil_ui::shell`), non con `<Stylesheet>` di `leptos_meta`, che senza il contesto di
+  `leptos_axum` non si renderizzava nel test SSR del Task 1 (ruling del Task 1, confermato nel
+  Task 2: un solo link al CSS, nessun doppione).
+- `build-site.sh` monta il repository **in sola lettura** nel container (come la build musl);
+  scrivibili solo `packaging/ui/cache` e la cartella d'uscita `packaging/ui/cache/site`,
+  montata su `target/site` nel container e copiata in `target/site` sull'host a build riuscita.
+- `build.rs` rifiuta anche gli asset del sito **vuoti**, non solo quelli assenti (stesso
+  controllo `-s` di `build-site.sh`).
+- `site_root` di Leptos fissato a un percorso assoluto in cui nessun file può esistere
+  (`/dev/null/yggdrasil-site`): Leptos 0.8 legge `{site_root}/pkg/__wasm_split_manifest.json`
+  e fa `expect` se il file c'è ma non è JSON valido; con il valore predefinito (`.`) dipendeva
+  dalla directory corrente del servizio.
 - **Componenti rust-ui copiati byte per byte dal registro Leptos** (`button`, `card`, `input`,
   `label`, `separator`, `alert`, `sidenav`) invece che con `ui add`: `ui-cli` 0.3.16 punta al
   registro Dioxus. Sorgente e sha256 registrati; aggiornamenti futuri a mano.
@@ -147,7 +160,7 @@ Build e asset:
 - Asset serviti con `Cache-Control: no-cache` ed ETag (304); `/pkg` e `/fonts` raggiungibili
   anche in modalità setup.
 - Dimensione: binario di release 38945608 byte (era 27,7 MB), tarball 13821261 byte; WASM
-  936502 byte.
+  936502 byte (936654 dopo la fix-wave).
 
 Rotte e guardia:
 
@@ -164,9 +177,12 @@ Rotte e guardia:
   per il caso in cui l'autorizzazione riesce e il `ping` fallisce. Il login risponde con un
   errore leggibile.
 - **Modulo `Stato`**: `tenant-admin` con `Lettura`, `privacy-admin` con `Nessuno` esplicito
-  (versione 2 del seed, `down` con `$pull` di `Stato` da tutti i ruoli). La migrazione si
-  applica oggi solo in `provision_tenant`: applicarla a ogni tenant attivo all'avvio è nella
-  fix-wave.
+  (versione 2 del seed, `down` con `$pull` di `Stato` da tutti i ruoli). Oltre che in
+  `provision_tenant`, all'avvio in modalità normale le migrazioni del seed si applicano a OGNI
+  tenant registrato (attivo, sospeso o con provisioning interrotto,
+  `yggdrasil_server::migrate_tenants`); se falliscono l'avvio si ferma con l'errore nel log.
+  Un downgrade a un binario senza `Stato` richiede prima `rollback_to` alla versione 1 con il
+  binario nuovo (da scrivere nel README di packaging, Fase 11).
 - **Controllo d'origine contro il login CSRF** (non previsto dalla spec): ogni POST a
   `/api/*`, `/setup/api/*`, agli handler storici `POST /{t}/login`, `POST /platform/login` e
   ai passi del wizard è rifiutato con 403 se `Sec-Fetch-Site` non è `same-origin`/`none` o se
@@ -176,7 +192,11 @@ Rotte e guardia:
 - **Inventario e sonda**: oltre al test d'inventario, una sonda generica chiama ogni server
   function non pubblica senza cookie (atteso 401/403), con un utente al livello subito
   inferiore a quello dichiarato (atteso 403), con `Accept: text/html` e con il cookie di un
-  altro tenant; ogni voce porta un `probe_body`.
+  altro tenant (anche con permesso pieno sullo stesso modulo nel proprio tenant); per le voci
+  di piattaforma anche con la sessione valida di un amministratore cancellato. Ogni voce porta
+  un `probe_body`.
+- **Sessione di piattaforma**: vale solo se l'amministratore esiste ancora
+  (`authorize_platform`, usato da guardia, server function e middleware storico).
 - **Accessi dichiarati in più**: `UiAccess::TenantSession` per `tenant_logout` (chiudere la
   propria sessione non è un'operazione su un modulo), `PlatformSession` per le funzioni di
   piattaforma, `SetupMode` per il wizard.
@@ -192,7 +212,14 @@ Rotte e guardia:
   `setup_mode_redirect`; tutte le altre restano sotto `/api` e in modalità setup rimandano a
   `/setup`). Il backend del wizard rifiuta con 403 fuori dalla modalità setup (marcatore
   `SetupMode`); `/setup` in modalità normale → 303 `/`; errori interni del wizard → 503. Le
-  pagine GET storiche dei passi restano raggiungibili accanto a quella Leptos (fix-wave).
+  pagine GET storiche dei passi (`/setup/platform-admin`, `/setup/tenant`, `/setup/config`)
+  rispondono 303 verso `/setup`: il wizard è solo quello di Leptos. Restano i POST storici
+  (usati dal test di installazione); `POST /setup/config` (upsert) esige anch'esso il
+  marcatore `SetupMode`; in modalità normale i tre POST rispondono 404.
+- **Host in modalità setup** (DNS rebinding): una richiesta con `Host` che è un nome DNS
+  diverso da `localhost` riceve 403; passano gli IP letterali (IPv4, IPv6 tra `[]`) e
+  `localhost`, con o senza porta. Durante il setup si accede via IP o `localhost`
+  (`packaging/README.md`).
 
 Test di installazione: l'utente senza `Stato` della prova del 403 è creato direttamente in
 MongoDB da `mongosh` nel container di MongoDB, su richiesta del test (`packaging/install-test.sh`),

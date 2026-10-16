@@ -32,7 +32,7 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 
 | Fase | Contenuto (kickoff §15) | Stato |
 |---|---|---|
-| 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Chiusa il 2026-10-16** (UI web sul branch `feat/phase0-ui`, merge in `develop` dopo la review finale e la conferma dell'utente). La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 |
+| 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Completata sul branch** `feat/phase0-ui` il 2026-10-16 (UI web, review finale e fix-wave finale), **merge in `develop` in attesa di conferma** dell'utente. La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 (da confermare dall'utente) |
 | 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | Da fare |
 | 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | Da fare; esistono solo CRUD API di interni, trunk, code |
 | 3 | Provisioning e rubriche | Da fare |

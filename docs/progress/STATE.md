@@ -1,10 +1,11 @@
 # STATE
 
-Aggiornato: 2026-10-16 (UI di Fase 0 conclusa sul branch `feat/phase0-ui`, merge in attesa; Fase 0 chiusa)
+Aggiornato: 2026-10-16 (Fase 0 completata sul branch `feat/phase0-ui` con la fix-wave finale; merge in `develop` in attesa di conferma)
 
 ## Fase corrente
-Fase 0 — Fondamenta: chiusa il 2026-10-16 con la UI web (branch `feat/phase0-ui`, merge in
-`develop` dopo la review finale e la conferma dell'utente). Prossima: Fase 1 (MVP telefonico).
+Fase 0 — Fondamenta: completata sul branch `feat/phase0-ui` (UI web, review finale e fix-wave
+finale fatte il 2026-10-16), merge in `develop` in attesa di conferma dell'utente. Prossima:
+Fase 1 (MVP telefonico).
 Storico: Scaffolding iniziale completato (workspace Cargo, docs/progress,
 CI scaffold, git con branch master/develop).
 
@@ -522,41 +523,63 @@ CI scaffold, git con branch master/develop).
   (debian-12 378/387, alpine-3.22 379/388; la prima debian-12 `explicit` fallita nella sonda
   della sezione 20 con l'host carico, ripetuta verde). Corretto nel Task 8 (`3c5bebf`): la
   dashboard servita dal binario si interrompeva in streaming (panic in `on_cleanup` sul runtime
-  multi-thread). Scostamenti dalla spec nella sua ultima sezione.
+  multi-thread). Scostamenti dalla spec nella sua ultima sezione. Dopo la review finale e la
+  fix-wave finale (2026-10-16, 13 commit): suite 487 test passati, 0 falliti; fmt e clippy
+  puliti; `build-site.sh` verde; test di installazione non rieseguito (script di installazione
+  e test invariati).
 
 ## PROSSIMA AZIONE CONCRETA
-UI di Fase 0 conclusa sul branch `feat/phase0-ui` (worktree `.claude/worktrees/phase0-ui`):
-otto task completati, Fase 0 chiusa (roadmap, 2026-10-16). Merge in `develop` NON eseguito.
-Prossimi passi, in ordine: (1) review finale dell'intero branch; (2) fix-wave finale del branch
-con i minori marcati "→ fix-wave finale" nel ledger: T2-M1 (container del sito con il
-repository in sola lettura), T2-M3 (`site_root` esplicito e manifest di wasm-split), T2-M4
-(`build.rs` che accetta file vuoti), T2-M5 (warning `cdylib` nella build musl, da dichiarare),
-T3-M1..M4 (test del supervisore: `Installing` non provato, `last_health_ok = Some(false)`,
-`Restarting` coalescente, `last_health_ok` da azzerare allo spawn), migrazioni ACL (`Stato`)
-applicate a ogni tenant attivo all'avvio, T4-M2 (404 HTML anche sulle API sconosciute), T4-M3
-(sonda POST-only), T6-N2 (sonda `Tenant` con cookie di un altro tenant con permesso pieno),
-T7-M1..M10 (GET storici del wizard, `POST /setup/config` senza marcatore, ramo 403 per stato
-HTTP, DNS rebinding in modalità setup, mutex del wizard, password in `Debug`, passo 3 senza
-JS, `Math.random()`, percorsi ripetuti, test del passo 3); (3) conferma dell'utente e merge
-fast-forward locale in `develop`, nessun push; (4) Fase 1 (MVP telefonico), che comprende la
-verifica end-to-end di una chiamata lasciata aperta dalla Fase 0.
+Fase 0 completata sul branch `feat/phase0-ui` (worktree `.claude/worktrees/phase0-ui`), merge in
+`develop` in attesa di conferma: otto task, review finale dell'intero branch e fix-wave finale
+(2026-10-16) fatti. Merge in `develop` NON eseguito. Prossimi passi, in ordine: (1) conferma
+dell'utente e merge fast-forward locale in `develop`, nessun push; (2) Fase 1 (MVP telefonico).
 
-Backlog nuovo per la Fase 11 (regola dell'utente del 2026-10-16, minori di review della UI):
-T1-M1 (dimensione del CSS misurata sul build precedente), T1-M4 (dipendenze `tw_merge`,
-`icons`, `leptos_ui` non ancora usate), T1-M6 (test SSR senza verifica di tema/Inter e senza
-mutazioni per "Yggdrasil PBX" e URL esterni), ramo "file mancante" e trap di `build-site.sh`
-non provati, clippy per `wasm32` mai eseguito; errore BSON incapsulato come
-`DbError::Connection` in `crates/yggdrasil-acl/src/seed.rs`; T5-M5 (un nuovo login non
-invalida la sessione precedente del cookie fino al TTL); GET sugli endpoint `/api/*_logout`
-non provato (atteso 405); T5-N2 (il controllo d'origine non confronta lo schema http/https);
-T5-N3 (un futuro form protetto che riceve 403 manda al login con "Accesso negato"); sidebar
-nascosta sotto `md` senza menu alternativo; nei test, con un router nuovo per ogni richiesta
-costruiti in parallelo su runtime multi-thread alcune risposte della dashboard restano
-bloccate (mai con un router condiviso, come nel binario; causa non individuata); polling, `on_cleanup` e idratazione mai provati in
-un browser; CI su GitHub mai eseguita con la UI (tempi del gate stimati); matrice completa di
-installazione con la UI (provati solo debian-12 e alpine-3.22). Chiuso dal Task 8: T5-N1
-(`Host` conservato dal proxy, scritto in `packaging/README.md`), `build-release.sh` intero con
-il sito mai eseguito (eseguito, `readelf` verde).
+Da confermare dall'utente (decisione T8-M5): la verifica end-to-end di una chiamata (kickoff §8,
+registrazione SIP su un Asterisk reale) è rinviata alla Fase 1, che è l'MVP telefonico; l'uscita
+di Fase 0 del kickoff §15 (bootstrap con Asterisk, UI temata, 403 senza permesso) è provata dal
+test di installazione.
+
+Fix-wave finale del branch (fatta, 2026-10-16): N1 (la sessione di piattaforma vale solo se
+l'amministratore esiste ancora), migrazioni ACL (`Stato`) applicate a ogni tenant (attivi e
+sospesi) all'avvio in modalità normale, con arresto dell'avvio se falliscono, T2-M1
+(`build-site.sh` con il repository in sola lettura), T2-M3 (`site_root` esplicito), T2-M4
+(`build.rs` rifiuta asset vuoti), T3-M1 (`Installing` provato), T3-M3 (attese su condizione nel
+test di `Restarting`), T6-N2 (sonda `Tenant` con il cookie di un altro tenant con permesso
+pieno), T7-M1 (GET storici del wizard → 303 `/setup`), T7-M2 (`POST /setup/config` con il
+marcatore `SetupMode`, POST del wizard 404 in modalità normale), T7-M4 (in modalità setup solo
+`Host` IP o `localhost`), T7-M8 (`crypto.getRandomValues` al posto di `Math.random()`), T8-M1
+(timeout di 30 s per risposta nel test multi-thread), T8-M6 e N2 (documenti). Dettagli e
+verifiche: `.superpowers/sdd/2026-10-16-phase0-ui/final-fixwave-report.md`.
+
+Backlog per la Fase 11 (regola dell'utente del 2026-10-16, minori di review della UI non presi
+dalla fix-wave): T1-M1 (dimensione del CSS misurata sul build precedente), T1-M6 (test SSR
+senza verifica di tema/Inter e senza mutazioni per "Yggdrasil PBX" e URL esterni), ramo "file
+mancante" e trap di `build-site.sh` non provati, clippy per `wasm32` mai eseguito; T2-M5
+(warning `dropping unsupported crate type cdylib` nella build musl, accettabile); T3-M2 (nessun
+test per `last_health_ok = Some(false)`, `Restarting` da health check, shutdown in backoff);
+T3-M4 (`last_health_ok` conserva il valore del processo precedente allo spawn); errore BSON
+incapsulato come `DbError::Connection` in `crates/yggdrasil-acl/src/seed.rs`; T4-M2 (fallback
+404 HTML anche sui percorsi API sconosciuti); T4-M3 (la sonda POST-only darebbe una violazione
+falsa su una server function GET); T5-M5 (un nuovo login non invalida la sessione precedente
+del cookie fino al TTL); GET sugli endpoint `/api/*_logout` non provato (atteso 405); T5-N2 (il
+controllo d'origine non confronta lo schema http/https); T5-N3 (un futuro form protetto che
+riceve 403 manda al login con "Accesso negato"); T7-M3 (ramo 403 di `ui_guard` legato al
+wizard per stato HTTP, non per `UiAccess::SetupMode`); T7-M5 (corsa fra POST concorrenti ai
+passi 1-2, mutex del wizard); T7-M6 (password in strutture con `Debug` derivato); T7-M7 (passo
+3 senza JS: rispondere 200 con l'esito invece del redirect); T7-M9 (percorsi delle server
+function del wizard scritti tre volte); T7-M10 (test del passo 3 in modalità normale verifica
+solo 403); T8-M2 (nessun divieto in `clippy.toml` per `StoredValue::new_local`); T8-M3
+(verifica grant-stato=0 tautologica nel test di installazione); T8-M4 (`Location` del login di
+`senzastato` non verificata); N3 (un downgrade a un binario senza `Module::Stato` richiede
+prima `rollback_to` alla versione 1 delle migrazioni ACL con il binario nuovo: da scrivere nel
+README di packaging); sidebar nascosta sotto `md` senza menu alternativo; nei test, con un
+router nuovo per ogni richiesta costruiti in parallelo su runtime multi-thread alcune risposte
+della dashboard restano bloccate (mai con un router condiviso, come nel binario; causa non
+individuata); polling, `on_cleanup` e idratazione mai provati in un browser; CI su GitHub mai
+eseguita con la UI (tempi del gate stimati); matrice completa di installazione con la UI
+(provati solo debian-12 e alpine-3.22). Chiusi: T1-M4 (le dipendenze `tw_merge`, `icons`,
+`leptos_ui` sono usate dai componenti), dal Task 8 T5-N1 (`Host` conservato dal proxy, scritto
+in `packaging/README.md`) e `build-release.sh` intero con il sito (eseguito, `readelf` verde).
 
 Precedente (2026-10-16):
 Roadmap ricostruita dal kickoff (`docs/kickoff.md`, `docs/roadmap.md`, 2026-10-16). Decisione
