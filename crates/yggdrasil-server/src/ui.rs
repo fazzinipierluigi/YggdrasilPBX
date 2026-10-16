@@ -64,12 +64,13 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// Come [`router`], con il `ping` di MongoDB della dashboard
-/// (`system_status`) verso `mongo` invece che verso `state.mongo`.
+/// (`tenant_system_status` e `platform_system_status`) verso `mongo` invece che verso `state.mongo`.
 ///
 /// Serve ai test: l'autorizzazione usa sempre `state.mongo` (se non risponde
 /// la guardia dà 503), quindi per provare la dashboard con un MongoDB che non
 /// risponde al `ping` ad autorizzazione riuscita il `ping` va puntato
 /// altrove. In produzione si usa [`router`].
+#[doc(hidden)]
 pub fn router_with_status_mongo(
     state: AppState,
     mongo: std::sync::Arc<yggdrasil_db::MongoContext>,
@@ -137,7 +138,8 @@ pub const SESSION_BACKEND: SessionBackend = SessionBackend {
 
 /// Implementazione di `system_status` di `yggdrasil_ui`.
 pub const STATUS_BACKEND: StatusBackend = StatusBackend {
-    system_status: crate::ui_status::system_status_backend,
+    tenant_system_status: crate::ui_status::tenant_system_status_backend,
+    platform_system_status: crate::ui_status::platform_system_status_backend,
 };
 
 fn tenant_login_backend(tenant: String, username: String, password: String) -> BackendFuture {

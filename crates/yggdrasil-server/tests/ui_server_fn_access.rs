@@ -431,7 +431,13 @@ fn unguarded(state: AppState) -> Router {
         let state = state.clone();
         async move {
             leptos_axum::handle_server_fns_with_context(
-                move || provide_context(state.clone()),
+                move || {
+                    provide_context(state.clone());
+                    // Come `ui::router`: le server function reali delegano a
+                    // questi backend.
+                    provide_context(yggdrasil_server::ui::SESSION_BACKEND);
+                    provide_context(yggdrasil_server::ui::STATUS_BACKEND);
+                },
                 request,
             )
             .await
@@ -444,6 +450,17 @@ fn unguarded(state: AppState) -> Router {
 async fn declared_server_fns_reject_unauthorized_calls() {
     let fixture = fixture().await;
     let violations = probe(&fixture, yggdrasil_server::ui::router, UI_SERVER_FNS).await;
+    assert!(violations.is_empty(), "{violations:#?}");
+}
+
+/// Le server function reali controllano l'accesso DA SOLE, anche senza la
+/// guardia (difesa in profondità: la guardia verifica già la sessione di
+/// piattaforma, quindi con essa montata un controllo mancante non si
+/// vedrebbe). Qui la sonda chiama ogni voce non pubblica senza la guardia.
+#[tokio::test]
+async fn declared_server_fns_check_access_even_without_the_guard() {
+    let fixture = fixture().await;
+    let violations = probe(&fixture, unguarded, UI_SERVER_FNS).await;
     assert!(violations.is_empty(), "{violations:#?}");
 }
 

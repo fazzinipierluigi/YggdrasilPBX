@@ -32,7 +32,7 @@ pub struct AsteriskStatus {
     pub last_health_ok: Option<bool>,
 }
 
-/// Risposta di [`system_status`].
+/// Risposta di [`tenant_system_status`] e [`platform_system_status`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemStatus {
     pub asterisk: AsteriskStatus,
@@ -40,9 +40,16 @@ pub struct SystemStatus {
     pub mongo_ok: bool,
 }
 
-/// Stato di Asterisk e di MongoDB. Accesso dichiarato: `Some(tenant)` richiede
-/// `Stato: Lettura` su quel tenant, `None` la sessione di piattaforma.
-#[server(name = SystemStatusCall, prefix = "/api", endpoint = "system_status")]
-pub async fn system_status(tenant: Option<String>) -> Result<SystemStatus, ServerFnError> {
-    (super::backend::status_backend()?.system_status)(tenant).await
+/// Stato di Asterisk e di MongoDB per il tenant `tenant`. Accesso dichiarato:
+/// `Stato: Lettura` su quel tenant.
+#[server(prefix = "/api", endpoint = "tenant_system_status")]
+pub async fn tenant_system_status(tenant: String) -> Result<SystemStatus, ServerFnError> {
+    (super::backend::status_backend()?.tenant_system_status)(tenant).await
+}
+
+/// Stato di Asterisk e di MongoDB per la piattaforma. Accesso dichiarato:
+/// sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_system_status")]
+pub async fn platform_system_status() -> Result<SystemStatus, ServerFnError> {
+    (super::backend::status_backend()?.platform_system_status)().await
 }

@@ -8,7 +8,10 @@
 
 use crate::components::ui::alert::{Alert, AlertDescription};
 use crate::components::ui::card::{Card, CardContent, CardHeader, CardTitle};
-use crate::server::{AsteriskState, SystemStatus, error_message, system_status};
+use crate::server::{
+    ACCESS_DENIED, AsteriskState, SESSION_MISSING, SystemStatus, error_message,
+    platform_system_status, tenant_system_status,
+};
 use leptos::prelude::*;
 use std::time::Duration;
 
@@ -17,14 +20,42 @@ pub const REFRESH_SECONDS: u64 = 5;
 
 /// Stato del sistema per il tenant `tenant` (`Stato: Lettura`) o per la
 /// piattaforma (`None`).
+///
+/// Errori del polling:
+/// - sessione assente o scaduta, accesso negato: l'aggiornamento si ferma
+///   (inutile ripetere) e l'avviso sostituisce lo stato, che non è più
+///   autorizzato;
+/// - qualunque altro errore (per esempio un servizio che non risponde per un
+///   istante): l'avviso compare sopra l'ultimo stato valido, che resta, e il
+///   polling continua.
+///
+/// Il client delle server function invia `Accept: application/json` (il tipo
+/// del codec di uscita), non `text/html`: un 401 resta un 401 e non diventa un
+/// redirect.
 #[component]
 pub fn SystemStatusPanel(tenant: Option<String>) -> impl IntoView {
     let refresh = RwSignal::new(0u32);
+    let stopped = RwSignal::new(false);
+    let last_valid: RwSignal<Option<SystemStatus>> = RwSignal::new(None);
     let status = Resource::new(
         move || refresh.get(),
-        move |_| system_status(tenant.clone()),
+        move |_| {
+            let tenant = tenant.clone();
+            async move {
+                match tenant {
+                    Some(tenant) => tenant_system_status(tenant).await,
+                    None => platform_system_status().await,
+                }
+            }
+        },
     );
-    refresh_periodically(refresh);
+    // Solo nel browser (gli effetti non girano durante l'SSR).
+    Effect::new(move |_| match status.get() {
+        Some(Ok(status)) => last_valid.set(Some(status)),
+        Some(Err(error)) if is_session_error(&error) => stopped.set(true),
+        _ => {}
+    });
+    refresh_periodically(refresh, stopped);
     view! {
         <Transition fallback=|| {
             view! { <p class="text-sm text-muted-foreground">"Caricamento dello stato…"</p> }
@@ -35,13 +66,21 @@ pub fn SystemStatusPanel(tenant: Option<String>) -> impl IntoView {
                     .map(|outcome| match outcome {
                         Ok(status) => view! { <StatusView status=status /> }.into_any(),
                         Err(error) => {
+                            let previous = if is_session_error(&error) {
+                                None
+                            } else {
+                                last_valid.get()
+                            };
                             view! {
-                                <Alert
-                                    class="border-destructive/50 text-destructive"
-                                    attr:role="alert"
-                                >
-                                    <AlertDescription>{error_message(&error)}</AlertDescription>
-                                </Alert>
+                                <div class="flex flex-col gap-4">
+                                    <Alert
+                                        class="border-destructive/50 text-destructive"
+                                        attr:role="alert"
+                                    >
+                                        <AlertDescription>{error_message(&error)}</AlertDescription>
+                                    </Alert>
+                                    {previous.map(|status| view! { <StatusView status=status /> })}
+                                </div>
                             }
                                 .into_any()
                         }
@@ -51,25 +90,39 @@ pub fn SystemStatusPanel(tenant: Option<String>) -> impl IntoView {
     }
 }
 
-/// Incrementa `refresh` ogni [`REFRESH_SECONDS`] secondi, solo nel browser
-/// (gli effetti non girano durante l'SSR), e ferma l'intervallo allo
-/// smontaggio del componente.
-fn refresh_periodically(refresh: RwSignal<u32>) {
+/// Errore che ripetere non risolve: nessuna sessione valida o nessun permesso.
+pub fn is_session_error(error: &ServerFnError) -> bool {
+    matches!(
+        error,
+        ServerFnError::ServerError(message)
+            if message == SESSION_MISSING || message == ACCESS_DENIED
+    )
+}
+
+/// Incrementa `refresh` ogni [`REFRESH_SECONDS`] secondi, solo nel browser,
+/// e ferma l'intervallo quando `stopped` diventa vero o il componente viene
+/// smontato.
+fn refresh_periodically(refresh: RwSignal<u32>, stopped: RwSignal<bool>) {
     let handle: StoredValue<Option<IntervalHandle>, LocalStorage> = StoredValue::new_local(None);
+    let stop = move || {
+        if let Some(started) = handle.get_value() {
+            started.clear();
+            handle.set_value(None);
+        }
+    };
     Effect::new(move |_| {
-        let started = set_interval_with_handle(
-            move || refresh.update(|count| *count = count.wrapping_add(1)),
-            Duration::from_secs(REFRESH_SECONDS),
-        );
-        if let Ok(started) = started {
+        if stopped.get() {
+            stop();
+        } else if handle.get_value().is_none()
+            && let Ok(started) = set_interval_with_handle(
+                move || refresh.update(|count| *count = count.wrapping_add(1)),
+                Duration::from_secs(REFRESH_SECONDS),
+            )
+        {
             handle.set_value(Some(started));
         }
     });
-    on_cleanup(move || {
-        if let Some(started) = handle.get_value() {
-            started.clear();
-        }
-    });
+    on_cleanup(stop);
 }
 
 /// Card di Asterisk e di MongoDB.
@@ -113,7 +166,7 @@ pub fn StatusView(status: SystemStatus) -> impl IntoView {
                             .map(|health| {
                                 view! {
                                     <p>
-                                        <span class="text-muted-foreground">"Health check: "</span>
+                                        <span class="text-muted-foreground">"Verifica ARI: "</span>
                                         <span>{health}</span>
                                     </p>
                                 }

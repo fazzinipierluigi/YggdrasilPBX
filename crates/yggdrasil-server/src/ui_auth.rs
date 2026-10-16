@@ -133,16 +133,17 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.platform_session_delete",
         probe_body: "",
     },
-    // Con `tenant` richiede `Stato: Lettura` su quel tenant (dichiarato qui),
-    // senza `tenant` la sessione di piattaforma: la funzione stessa sceglie
-    // il controllo (`require_tenant` o `require_platform`) e la sonda
-    // generica la chiama col tenant. Il ramo di piattaforma lo prova
-    // `tests/ui_dashboard.rs`.
     UiServerFn {
-        path: "/api/system_status",
+        path: "/api/tenant_system_status",
         access: UiAccess::Tenant(STATO_LETTURA),
-        operation: "ui.system_status",
+        operation: "ui.tenant_system_status",
         probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/platform_system_status",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform_system_status",
+        probe_body: "",
     },
 ];
 
@@ -151,7 +152,7 @@ inventory::submit! {
 }
 
 inventory::submit! {
-    PermissionDeclaration { module: Module::Stato, level: Level::Lettura, operation: "ui.system_status", route: "POST /api/system_status" }
+    PermissionDeclaration { module: Module::Stato, level: Level::Lettura, operation: "ui.tenant_system_status", route: "POST /api/tenant_system_status" }
 }
 
 /// Percorsi di `paths` (le pagine dell'app) senza una voce in [`UI_PAGES`].

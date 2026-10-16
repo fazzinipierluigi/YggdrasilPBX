@@ -25,7 +25,8 @@ fn shell_renders_themed_document() {
 /// resta in attesa (l'HTML contiene il segnaposto di caricamento).
 fn pending_status_backend() -> yggdrasil_ui::server::StatusBackend {
     yggdrasil_ui::server::StatusBackend {
-        system_status: |_| Box::pin(std::future::pending()),
+        tenant_system_status: |_| Box::pin(std::future::pending()),
+        platform_system_status: || Box::pin(std::future::pending()),
     }
 }
 
@@ -319,7 +320,7 @@ fn dashboard_shows_a_running_asterisk_and_a_reachable_mongo() {
     assert!(!html.contains("Non raggiungibile"), "{html}");
     assert!(html.contains("16 ottobre 2026, 14:03 UTC"), "{html}");
     // Esito dell'health check, solo con Asterisk in esecuzione.
-    assert!(html.contains("Health check"), "{html}");
+    assert!(html.contains("Verifica ARI"), "{html}");
     assert!(html.contains(">Superato<"), "{html}");
     assert!(html.contains("data-name=\"Card\""), "{html}");
 }
@@ -357,7 +358,7 @@ fn dashboard_hides_the_health_check_unless_asterisk_is_running() {
             AsteriskState::Stopped,
         ] {
             let html = render_status(status(state.clone(), health, Some(RESTART_AT), true));
-            assert!(!html.contains("Health check"), "{state:?}: {html}");
+            assert!(!html.contains("Verifica ARI"), "{state:?}: {html}");
             assert!(!html.contains("Superato"), "{state:?}: {html}");
             assert!(!html.contains("Non superato"), "{state:?}: {html}");
         }
@@ -382,4 +383,21 @@ fn restart_dates_are_readable_italian_in_utc() {
     assert_eq!(format_restart(951_868_740), "29 febbraio 2000, 23:59 UTC");
     // Prima del 1970.
     assert_eq!(format_restart(-1), "31 dicembre 1969, 23:59 UTC");
+}
+
+/// Il polling si ferma solo per gli errori che ripetere non risolve.
+#[test]
+fn only_session_errors_stop_the_polling() {
+    use yggdrasil_ui::pages::dashboard::is_session_error;
+    use yggdrasil_ui::server::{
+        ACCESS_DENIED, INVALID_CREDENTIALS, SERVICE_UNAVAILABLE, SESSION_MISSING,
+    };
+    let error = |message: &str| ServerFnError::ServerError(message.to_string());
+    assert!(is_session_error(&error(SESSION_MISSING)));
+    assert!(is_session_error(&error(ACCESS_DENIED)));
+    assert!(!is_session_error(&error(SERVICE_UNAVAILABLE)));
+    assert!(!is_session_error(&error(INVALID_CREDENTIALS)));
+    assert!(!is_session_error(&ServerFnError::Request(
+        "rete".to_string()
+    )));
 }

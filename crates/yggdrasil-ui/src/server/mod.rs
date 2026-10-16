@@ -13,7 +13,9 @@ pub mod session;
 pub mod status;
 
 pub use session::{PlatformLogin, PlatformLogout, TenantLogin, TenantLogout};
-pub use status::{AsteriskState, AsteriskStatus, SystemStatus, system_status};
+pub use status::{
+    AsteriskState, AsteriskStatus, SystemStatus, platform_system_status, tenant_system_status,
+};
 
 /// Utente della pagina corrente (nome utente del tenant o
 /// dell'amministratore della piattaforma). Il server lo mette nel contesto
@@ -46,16 +48,18 @@ mod backend {
         pub platform_logout: fn() -> BackendFuture,
     }
 
-    /// Esito di [`StatusBackend::system_status`].
+    /// Esito di [`StatusBackend`].
     pub type StatusFuture =
         Pin<Box<dyn Future<Output = Result<super::SystemStatus, ServerFnError>> + Send>>;
 
-    /// Implementazione lato server di `system_status`, fornita da
-    /// `yggdrasil-server` nel contesto di Leptos. Controlla da sé l'accesso
-    /// (`Stato: Lettura` del tenant, oppure la sessione di piattaforma).
+    /// Implementazione lato server di `tenant_system_status` e
+    /// `platform_system_status`, fornita da `yggdrasil-server` nel contesto
+    /// di Leptos. Ognuna controlla da sé l'accesso (`Stato: Lettura` del
+    /// tenant, sessione di piattaforma).
     #[derive(Clone, Copy)]
     pub struct StatusBackend {
-        pub system_status: fn(Option<String>) -> StatusFuture,
+        pub tenant_system_status: fn(String) -> StatusFuture,
+        pub platform_system_status: fn() -> StatusFuture,
     }
 
     /// Backend dello stato dal contesto; se manca, un errore generico.

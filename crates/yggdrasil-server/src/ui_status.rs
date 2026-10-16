@@ -1,11 +1,14 @@
-//! Server function `system_status` della dashboard: stato di Asterisk
+//! Server function `tenant_system_status` e `platform_system_status` della dashboard: stato di Asterisk
 //! (canale `AppState.asterisk_status`) e raggiungibilità di MongoDB (`ping`).
 //!
-//! Con `tenant` richiede `Stato: Lettura` su quel tenant, senza la sessione di
+//! La prima richiede `Stato: Lettura` sul tenant, la seconda la sessione di
 //! piattaforma. Il controllo avviene prima di leggere qualunque dato.
 
 use crate::tenant::AppState;
-use crate::ui_auth::{STATO_LETTURA, require_platform, require_tenant};
+use crate::ui_auth::{
+    LoginPage, STATO_LETTURA, require_platform, require_tenant, server_fn_failure,
+};
+use axum::http::StatusCode;
 use leptos::prelude::{ServerFnError, use_context};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,27 +24,36 @@ pub const PING_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// MongoDB a cui puntare il `ping` al posto di `AppState.mongo`: solo i test
 /// lo mettono nel contesto (`ui::router_with_status_mongo`).
+#[doc(hidden)]
 #[derive(Clone)]
 pub struct StatusMongo(pub Arc<MongoContext>);
 
-/// Corpo di `system_status` per `SessionBackend`-style: vedi
-/// [`yggdrasil_ui::server::StatusBackend`].
-pub fn system_status_backend(tenant: Option<String>) -> StatusFuture {
-    Box::pin(system_status(tenant))
+/// Corpo di `tenant_system_status` per
+/// [`yggdrasil_ui::server::StatusBackend`]: `Stato: Lettura` sul tenant.
+pub fn tenant_system_status_backend(tenant: String) -> StatusFuture {
+    Box::pin(async move {
+        require_tenant(&tenant, STATO_LETTURA).await?;
+        read_status(LoginPage::Tenant(&tenant)).await
+    })
 }
 
-async fn system_status(tenant: Option<String>) -> Result<SystemStatus, ServerFnError> {
-    match tenant.as_deref() {
-        Some(tenant) => {
-            require_tenant(tenant, STATO_LETTURA).await?;
-        }
-        None => {
-            require_platform().await?;
-        }
-    }
+/// Corpo di `platform_system_status`: sessione di piattaforma.
+pub fn platform_system_status_backend() -> StatusFuture {
+    Box::pin(async move {
+        require_platform().await?;
+        read_status(LoginPage::Platform).await
+    })
+}
+
+/// Stato di Asterisk e `ping` di MongoDB; l'accesso è già stato verificato.
+async fn read_status(login: LoginPage<'_>) -> Result<SystemStatus, ServerFnError> {
     let Some(state) = use_context::<AppState>() else {
         tracing::error!("AppState assente dal contesto di system_status");
-        return Err(ServerFnError::ServerError(SERVICE_UNAVAILABLE.to_string()));
+        return Err(server_fn_failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            SERVICE_UNAVAILABLE,
+            login,
+        ));
     };
     let mongo = use_context::<StatusMongo>()
         .map(|status_mongo| status_mongo.0)

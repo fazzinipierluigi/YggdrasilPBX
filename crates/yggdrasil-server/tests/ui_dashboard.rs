@@ -1,4 +1,4 @@
-//! Dashboard di stato: server function `system_status` e pagine che la
+//! Dashboard di stato: server function `tenant_system_status` e `platform_system_status` e pagine che la
 //! mostrano, chiamate attraverso `ui::router` come farebbe il browser.
 //!
 //! - Senza sessione 401; con un utente senza `Stato: Lettura` 403; la
@@ -179,7 +179,11 @@ async fn send(router: axum::Router, request: axum::http::Request<axum::body::Bod
 async fn status_call(router: axum::Router, body: &str, cookie: Option<&str>, form: bool) -> Reply {
     let mut request = axum::http::Request::builder()
         .method("POST")
-        .uri("/api/system_status")
+        .uri(if body.is_empty() {
+            "/api/platform_system_status"
+        } else {
+            "/api/tenant_system_status"
+        })
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
     request = request.header(
         header::ACCEPT,
@@ -415,7 +419,7 @@ async fn the_dashboard_pages_show_asterisk_and_mongo() {
     });
     let reply = page(ui::router(fixture.state.clone()), "/acme/", &fixture.reader).await;
     assert!(reply.body.contains("In riavvio"), "{}", reply.body);
-    assert!(!reply.body.contains("Health check"), "{}", reply.body);
+    assert!(!reply.body.contains("Verifica ARI"), "{}", reply.body);
     assert!(!reply.body.contains("Superato"), "{}", reply.body);
 }
 
@@ -439,4 +443,41 @@ async fn the_dashboard_page_shows_an_unreachable_mongo() {
     assert_eq!(reply.status, StatusCode::OK);
     assert!(reply.body.contains("Non raggiungibile"), "{}", reply.body);
     assert!(!reply.body.contains(">Raggiungibile<"), "{}", reply.body);
+}
+
+/// Ogni stato del supervisore arriva al client con il proprio nome: uno
+/// scambio nella conversione (per esempio `Installing` con `Starting`) lo
+/// farebbe sbagliare qui.
+#[tokio::test]
+async fn every_supervisor_state_is_returned_with_its_own_name() {
+    let fixture = fixture().await;
+    for (state, name) in [
+        (AsteriskState::Installing, "Installing"),
+        (AsteriskState::Starting, "Starting"),
+        (AsteriskState::Running, "Running"),
+        (AsteriskState::Restarting, "Restarting"),
+        (AsteriskState::Stopped, "Stopped"),
+    ] {
+        fixture.status.send_replace(AsteriskStatus {
+            state,
+            restarts: 7,
+            last_restart_unix: Some(42),
+            last_health_ok: Some(false),
+        });
+        for (body, cookie) in [("tenant=acme", &fixture.reader), ("", &fixture.platform)] {
+            let reply =
+                status_call(ui::router(fixture.state.clone()), body, Some(cookie), false).await;
+            assert_eq!(reply.status, StatusCode::OK, "{name}: {}", reply.body);
+            assert_eq!(
+                json(&reply)["asterisk"],
+                serde_json::json!({
+                    "state": name,
+                    "restarts": 7,
+                    "last_restart_unix": 42,
+                    "last_health_ok": false
+                }),
+                "{name} {body:?}"
+            );
+        }
+    }
 }
