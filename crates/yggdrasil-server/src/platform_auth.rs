@@ -92,11 +92,20 @@ pub async fn create_platform_session(
     .map_err(login::internal)
 }
 
+/// `POST /platform/login` (form, fuori dalla guardia della UI). Un POST da
+/// un'altra origine riceve 403 senza cookie (login CSRF), come per le server
+/// function ([`crate::ui_auth::cross_site_request`]).
 pub async fn platform_login(
     State(state): State<AppState>,
     jar: SignedCookieJar,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
     Form(form): Form<PlatformLoginForm>,
 ) -> Result<Response, StatusCode> {
+    if crate::ui_auth::cross_site_headers(&headers, &uri) {
+        tracing::warn!("login della piattaforma da un'altra origine: rifiutato");
+        return Ok(crate::ui_auth::forbidden_response());
+    }
     let session = create_platform_session(&state.mongo.control(), &form.username, &form.password)
         .await
         .map_err(login::status_of)?;

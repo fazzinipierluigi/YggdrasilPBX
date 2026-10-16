@@ -401,3 +401,144 @@ fn only_session_errors_stop_the_polling() {
         "rete".to_string()
     )));
 }
+
+/// Pagina `/setup` con il passo `step` nel contesto (come lo mette il server).
+fn render_setup(url: &str, step: Option<yggdrasil_ui::server::SetupStep>) -> String {
+    let options = leptos::config::LeptosOptions::builder()
+        .output_name("yggdrasil")
+        .build();
+    let url = url.to_string();
+    Owner::new().with(move || {
+        if let Some(step) = step {
+            provide_context(step);
+        }
+        provide_context(leptos_router::location::RequestUrl::new(&url));
+        yggdrasil_ui::shell(options).to_html()
+    })
+}
+
+#[test]
+fn setup_page_shows_the_form_of_the_current_step() {
+    use yggdrasil_ui::server::SetupStep;
+    for (step, function, fields, absent) in [
+        (
+            SetupStep::PlatformAdmin,
+            "/setup/api/setup_create_platform_admin",
+            &["display_name", "username", "email", "password"][..],
+            "tenant_slug",
+        ),
+        (
+            SetupStep::Tenant,
+            "/setup/api/setup_create_tenant",
+            &[
+                "tenant_slug",
+                "tenant_name",
+                "display_name",
+                "username",
+                "email",
+                "password",
+            ][..],
+            "setup_create_platform_admin",
+        ),
+        (
+            SetupStep::Config,
+            "/setup/api/setup_save_config",
+            &[][..],
+            "name=\"password\"",
+        ),
+    ] {
+        let html = render_setup("/setup", Some(step));
+        assert!(
+            html.contains(&format!("action=\"{function}\"")),
+            "{step:?}: {html}"
+        );
+        assert!(html.contains("method=\"post\""), "{step:?}");
+        for field in fields {
+            assert!(
+                html.contains(&format!("name=\"{field}\"")),
+                "{step:?} {field}"
+            );
+        }
+        assert!(!html.contains(absent), "{step:?}: {html}");
+        assert!(html.contains("data-name=\"Card\""), "{step:?}");
+        assert!(html.contains("yggdrasil-tema"), "{step:?}");
+        assert!(
+            !html.contains("http://") && !html.contains("https://"),
+            "risorsa esterna: {html}"
+        );
+    }
+    let html = render_setup("/setup", Some(SetupStep::PlatformAdmin));
+    assert!(html.contains("Passo 1 di 3"), "{html}");
+    assert!(html.contains("Genera password casuale"), "{html}");
+}
+
+/// Messaggio finale del passo 3 dall'URL (`esito`) dopo un form senza
+/// JavaScript; un valore sconosciuto non mostra nulla.
+#[test]
+fn setup_page_shows_the_final_message_from_the_url() {
+    use yggdrasil_ui::server::{SETUP_DONE_MANUAL, SETUP_DONE_RESTART, SetupStep};
+    let html = render_setup("/setup?esito=riavvio", Some(SetupStep::Config));
+    assert!(html.contains(SETUP_DONE_RESTART), "{html}");
+    let html = render_setup("/setup?esito=manuale", Some(SetupStep::Config));
+    assert!(html.contains("aggiorna manualmente in MongoDB"), "{html}");
+    assert!(SETUP_DONE_MANUAL.contains("aggiorna manualmente"));
+    let html = render_setup("/setup?esito=altro", Some(SetupStep::Config));
+    assert!(!html.contains("Setup completato"), "{html}");
+}
+
+/// URL con l'errore di una server function del wizard, come lo costruisce il
+/// server per un form senza JavaScript.
+fn setup_error_url(function: &str, message: &str) -> String {
+    let error: leptos::prelude::ServerFnError =
+        leptos::prelude::ServerFnError::ServerError(message.to_string());
+    let url = leptos::server_fn::error::ServerFnUrlError::new(function, error)
+        .to_url("http://localhost/setup")
+        .unwrap();
+    format!("/setup?{}", url.query().unwrap())
+}
+
+/// Errori del wizard: i messaggi dei passi sono nell'allowlist e compaiono
+/// sia per il passo mostrato sia per un passo precedente (già completato);
+/// un testo forgiato diventa il messaggio generico.
+#[test]
+fn setup_page_shows_only_known_wizard_errors() {
+    use yggdrasil_ui::server::{
+        INVALID_TENANT_SLUG, KNOWN_ERROR_MESSAGES, STEP_COMPLETED, SetupStep, TENANT_EXISTS,
+        USERNAME_TAKEN, WEAK_PASSWORD,
+    };
+    for message in [
+        STEP_COMPLETED,
+        USERNAME_TAKEN,
+        WEAK_PASSWORD,
+        INVALID_TENANT_SLUG,
+        TENANT_EXISTS,
+    ] {
+        assert!(KNOWN_ERROR_MESSAGES.contains(&message), "{message}");
+    }
+
+    let html = render_setup(
+        &setup_error_url("/setup/api/setup_create_tenant", INVALID_TENANT_SLUG),
+        Some(SetupStep::Tenant),
+    );
+    assert!(html.contains(INVALID_TENANT_SLUG), "{html}");
+
+    let html = render_setup(
+        &setup_error_url("/setup/api/setup_create_platform_admin", STEP_COMPLETED),
+        Some(SetupStep::Tenant),
+    );
+    assert!(html.contains(STEP_COMPLETED), "{html}");
+    assert!(html.contains("role=\"alert\""), "{html}");
+
+    let forged = "Account sospeso: chiama subito il 555 0100";
+    for function in [
+        "/setup/api/setup_create_tenant",
+        "/setup/api/setup_create_platform_admin",
+    ] {
+        let html = render_setup(&setup_error_url(function, forged), Some(SetupStep::Tenant));
+        assert!(!html.contains("555 0100"), "{function}: {html}");
+        assert!(
+            html.contains("Servizio non disponibile, riprovare"),
+            "{function}: {html}"
+        );
+    }
+}

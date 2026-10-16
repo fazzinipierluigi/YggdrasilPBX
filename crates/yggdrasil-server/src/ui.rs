@@ -114,6 +114,9 @@ fn provide_request_context(state: &AppState, status_mongo: Option<crate::ui_stat
     provide_context(state.clone());
     provide_context(SESSION_BACKEND);
     provide_context(STATUS_BACKEND);
+    // Il wizard di setup rifiuta da sé fuori dalla modalità setup (manca
+    // `setup::SetupMode` nel contesto); la guardia lo rifiuta già prima.
+    provide_context(crate::setup::SETUP_BACKEND);
     if let Some(status_mongo) = status_mongo {
         provide_context(status_mongo);
     }

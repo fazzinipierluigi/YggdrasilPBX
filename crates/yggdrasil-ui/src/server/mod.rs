@@ -10,9 +10,14 @@
 //! `yggdrasil_server::ui_auth::UI_SERVER_FNS` con il suo accesso dichiarato.
 
 pub mod session;
+pub mod setup;
 pub mod status;
 
 pub use session::{PlatformLogin, PlatformLogout, TenantLogin, TenantLogout};
+pub use setup::{
+    NewPlatformAdmin, NewTenant, SETUP_DONE_MANUAL, SETUP_DONE_RESTART, SetupCreatePlatformAdmin,
+    SetupCreateTenant, SetupOutcome, SetupSaveConfig, SetupStep,
+};
 pub use status::{
     AsteriskState, AsteriskStatus, SystemStatus, platform_system_status, tenant_system_status,
 };
@@ -26,7 +31,9 @@ pub struct CurrentUser {
 }
 
 #[cfg(feature = "ssr")]
-pub use backend::{BackendFuture, SessionBackend, StatusBackend, StatusFuture};
+pub use backend::{
+    BackendFuture, SessionBackend, SetupBackend, SetupFuture, StatusBackend, StatusFuture,
+};
 
 #[cfg(feature = "ssr")]
 mod backend {
@@ -70,6 +77,29 @@ mod backend {
         })
     }
 
+    /// Esito di [`SetupBackend::save_config`].
+    pub type SetupFuture =
+        Pin<Box<dyn Future<Output = Result<super::SetupOutcome, ServerFnError>> + Send>>;
+
+    /// Implementazione lato server delle server function del wizard di
+    /// setup, fornita da `yggdrasil-server` nel contesto di Leptos. Ognuna
+    /// verifica da sé di girare in modalità setup e applica le regole dei
+    /// passi del wizard.
+    #[derive(Clone, Copy)]
+    pub struct SetupBackend {
+        pub create_platform_admin: fn(super::NewPlatformAdmin) -> BackendFuture,
+        pub create_tenant: fn(super::NewTenant) -> BackendFuture,
+        pub save_config: fn() -> SetupFuture,
+    }
+
+    /// Backend del wizard dal contesto; se manca, un errore generico.
+    pub(crate) fn setup_backend() -> Result<SetupBackend, ServerFnError> {
+        use_context::<SetupBackend>().ok_or_else(|| {
+            leptos::logging::error!("SetupBackend assente dal contesto della server function");
+            ServerFnError::ServerError(super::SERVICE_UNAVAILABLE.to_string())
+        })
+    }
+
     /// Backend dal contesto; se manca (configurazione sbagliata del server)
     /// un errore generico, senza dettagli.
     pub(crate) fn session_backend() -> Result<SessionBackend, ServerFnError> {
@@ -89,12 +119,28 @@ pub const SESSION_MISSING: &str = "Sessione assente o scaduta";
 /// Sessione valida senza il permesso richiesto.
 pub const ACCESS_DENIED: &str = "Accesso negato";
 
+/// Wizard di setup: nome utente già usato.
+pub const USERNAME_TAKEN: &str = "username già in uso";
+/// Wizard di setup: password più corta di 8 caratteri.
+pub const WEAK_PASSWORD: &str = "password troppo corta (minimo 8 caratteri)";
+/// Wizard di setup: slug del tenant non valido.
+pub const INVALID_TENANT_SLUG: &str = "slug tenant non valido";
+/// Wizard di setup: esiste già un tenant con lo slug indicato.
+pub const TENANT_EXISTS: &str = "esiste già un tenant con questo slug";
+/// Wizard di setup: il passo non è più quello corrente.
+pub const STEP_COMPLETED: &str = "questo step del wizard è già stato completato";
+
 /// Gli unici messaggi d'errore che la UI mostra così come arrivano.
 pub const KNOWN_ERROR_MESSAGES: &[&str] = &[
     SERVICE_UNAVAILABLE,
     INVALID_CREDENTIALS,
     SESSION_MISSING,
     ACCESS_DENIED,
+    USERNAME_TAKEN,
+    WEAK_PASSWORD,
+    INVALID_TENANT_SLUG,
+    TENANT_EXISTS,
+    STEP_COMPLETED,
 ];
 
 /// Messaggio da mostrare per l'errore di una server function.

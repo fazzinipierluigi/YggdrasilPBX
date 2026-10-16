@@ -138,3 +138,77 @@ async fn login_with_unknown_username_returns_same_401_as_wrong_password() {
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+/// Intestazioni d'origine di un POST: da un altro sito (CSRF) o dalla stessa
+/// origine dell'host `localhost`.
+const CROSS_SITE: &[(&str, &str)] = &[("origin", "https://evil.example"), ("host", "localhost")];
+const SAME_ORIGIN: &[(&str, &str)] = &[
+    ("origin", "http://localhost"),
+    ("host", "localhost"),
+    ("sec-fetch-site", "same-origin"),
+];
+
+fn login_request(headers: &[(&str, &str)]) -> axum::http::Request<axum::body::Body> {
+    let mut request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/login")
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        );
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    request
+        .body(axum::body::Body::from(
+            "username=mrossi&password=password123",
+        ))
+        .unwrap()
+}
+
+/// Login CSRF: il form di un altro sito che invia il login non riceve il
+/// cookie (403, nessun `Set-Cookie`, nessuna sessione); dalla stessa origine
+/// il login riesce come sempre.
+#[tokio::test]
+async fn cross_site_login_post_is_rejected() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    setup_tenant_with_user(&state).await;
+    let router = test_router(state.clone());
+
+    let response = router
+        .clone()
+        .oneshot(login_request(CROSS_SITE))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(
+        response
+            .headers()
+            .get(axum::http::header::SET_COOKIE)
+            .is_none()
+    );
+    let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    let sessions = tenant_db
+        .collection::<mongodb::bson::Document>(yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION)
+        .count_documents(mongodb::bson::doc! {})
+        .await
+        .unwrap();
+    assert_eq!(sessions, 0);
+
+    let response = router.oneshot(login_request(SAME_ORIGIN)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response
+            .headers()
+            .get(axum::http::header::SET_COOKIE)
+            .is_some()
+    );
+}

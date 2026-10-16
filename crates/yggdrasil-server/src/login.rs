@@ -96,11 +96,21 @@ pub(crate) fn status_of(error: LoginError) -> StatusCode {
     }
 }
 
+/// `POST /{tenant}/login` (form, fuori dalla guardia della UI). Un POST da
+/// un'altra origine riceve 403 senza cookie: un form di un altro sito non
+/// può far entrare il browser con le credenziali dell'attaccante (login
+/// CSRF), come per le server function ([`crate::ui_auth::cross_site_request`]).
 pub async fn tenant_login(
     Extension(tenant_ctx): Extension<TenantContext>,
     jar: SignedCookieJar,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
     Form(form): Form<TenantLoginForm>,
 ) -> Result<Response, StatusCode> {
+    if crate::ui_auth::cross_site_headers(&headers, &uri) {
+        tracing::warn!("login del tenant da un'altra origine: rifiutato");
+        return Ok(crate::ui_auth::forbidden_response());
+    }
     let session = create_tenant_session(&tenant_ctx.db, &form.username, &form.password)
         .await
         .map_err(status_of)?;

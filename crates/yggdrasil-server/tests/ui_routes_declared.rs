@@ -154,3 +154,32 @@ fn session_server_fns_declare_their_access() {
         UiAccess::PlatformSession
     ));
 }
+
+/// Il wizard di setup (pagina e server function `/setup/api/*`) è
+/// dichiarato `SetupMode`: pubblico solo in modalità setup.
+#[test]
+fn setup_wizard_declares_setup_mode() {
+    let page = UI_PAGES.iter().find(|page| page.path == "/setup").unwrap();
+    assert!(matches!(page.access, UiAccess::SetupMode));
+    let setup_fns: Vec<_> = UI_SERVER_FNS
+        .iter()
+        .filter(|function| function.path.starts_with("/setup/api/"))
+        .collect();
+    assert_eq!(setup_fns.len(), 3, "{setup_fns:?}");
+    for function in setup_fns {
+        assert!(
+            matches!(function.access, UiAccess::SetupMode),
+            "{}",
+            function.path
+        );
+    }
+    for function in UI_SERVER_FNS {
+        if let UiAccess::SetupMode = function.access {
+            assert!(
+                function.path.starts_with("/setup/api/"),
+                "{}",
+                function.path
+            );
+        }
+    }
+}

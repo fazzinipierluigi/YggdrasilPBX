@@ -420,8 +420,12 @@ async fn get_setup_resumes_at_step2_when_step1_already_done() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let body_text = body_text(response).await;
+    // `/setup` è ora la pagina di Leptos con il form del passo corrente
+    // (server function `setup_create_tenant`), non più un collegamento a
+    // `/setup/tenant`.
     assert!(
-        body_text.contains("/setup/tenant"),
+        body_text.contains("/setup/api/setup_create_tenant")
+            && !body_text.contains("/setup/api/setup_create_platform_admin"),
         "con il platform admin già creato, il wizard deve mostrare lo step del tenant, non quello del platform admin"
     );
 }
@@ -734,4 +738,92 @@ async fn get_wrong_step_shows_readable_message_instead_of_bare_409() {
     assert_eq!(response.status(), StatusCode::OK);
     let body_text = body_text(response).await;
     assert!(body_text.contains("/setup/platform-admin"));
+}
+
+fn form_request_with(
+    uri: &str,
+    body: &'static str,
+    headers: &[(&str, &str)],
+) -> axum::http::Request<axum::body::Body> {
+    let mut request = axum::http::Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        );
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    request.body(axum::body::Body::from(body)).unwrap()
+}
+
+const EVIL_ORIGIN: &[(&str, &str)] = &[("origin", "https://evil.example"), ("host", "localhost")];
+const SAME_ORIGIN: &[(&str, &str)] = &[
+    ("origin", "http://localhost"),
+    ("host", "localhost"),
+    ("sec-fetch-site", "same-origin"),
+];
+
+/// CSRF sugli handler POST del wizard: da un altro sito 403 e nessun effetto
+/// (nessun amministratore, tenant o configurazione; il token di shutdown non
+/// è cancellato); dalla stessa origine ogni passo riesce.
+#[tokio::test]
+async fn cross_site_wizard_posts_are_rejected() {
+    let mongo = common::start().await;
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: shutdown.clone(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    let router = test_router(state.clone());
+    let count = |collection: &'static str| {
+        let state = state.clone();
+        async move {
+            state
+                .mongo
+                .control()
+                .collection::<mongodb::bson::Document>(collection)
+                .count_documents(mongodb::bson::doc! {})
+                .await
+                .unwrap()
+        }
+    };
+    let steps = [
+        (
+            "/setup/platform-admin",
+            "display_name=Ops+Root&username=root&password=password123",
+            "platform_admins",
+        ),
+        (
+            "/setup/tenant",
+            "tenant_slug=acme&tenant_name=Acme&display_name=Mario+Rossi&username=mrossi&password=password123",
+            "tenants",
+        ),
+        ("/setup/config", "", "platform_config"),
+    ];
+    for (uri, body, collection) in steps {
+        let response = router
+            .clone()
+            .oneshot(form_request_with(uri, body, EVIL_ORIGIN))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
+        assert!(!body_text(response).await.contains("creat"), "{uri}");
+        assert_eq!(count(collection).await, 0, "{uri}");
+        assert!(!shutdown.is_cancelled(), "{uri}");
+
+        let response = router
+            .clone()
+            .oneshot(form_request_with(uri, body, SAME_ORIGIN))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        assert_eq!(count(collection).await, 1, "{uri}");
+    }
+    assert!(shutdown.is_cancelled());
 }

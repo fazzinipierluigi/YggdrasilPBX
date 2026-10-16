@@ -4,6 +4,7 @@
 pub mod dashboard;
 pub mod errors;
 pub mod login;
+pub mod setup;
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::layout::AppShell;

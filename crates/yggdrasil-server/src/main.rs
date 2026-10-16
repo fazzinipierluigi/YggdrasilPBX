@@ -64,21 +64,6 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::ui::router(state))
 }
 
-/// Router della modalità setup (piattaforma non ancora inizializzata): il
-/// wizard, `/healthz` e, della UI web, solo gli asset; ogni altro percorso
-/// rimanda a `/setup`.
-fn setup_app(
-    state: yggdrasil_server::AppState,
-    release: Option<yggdrasil_server::AsteriskRelease>,
-) -> Router {
-    yggdrasil_server::setup::wizard_router_with_release(state, release)
-        .merge(yggdrasil_server::health_router())
-        .merge(yggdrasil_server::ui::assets_router())
-        .layer(axum::middleware::from_fn(
-            yggdrasil_server::setup::setup_mode_redirect,
-        ))
-}
-
 /// Rimuove eventuali credenziali incorporate in una connection string Mongo
 /// (`mongodb://utente:password@host/...`) prima di loggarla — un carattere
 /// `@` letterale in utente/password deve essere percent-encoded per essere
@@ -221,7 +206,7 @@ async fn main() {
             asterisk_config_dir: std::path::PathBuf::new(),
         };
 
-        let setup_router = setup_app(state, release.clone());
+        let setup_router = yggdrasil_server::setup::setup_app(state, release.clone());
 
         let signal_token = shutdown_token.clone();
         tokio::spawn(async move {
@@ -298,9 +283,10 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{placeholder_app, redact_mongo_uri, setup_app};
+    use super::{placeholder_app, redact_mongo_uri};
     use axum::http::StatusCode;
     use tower::ServiceExt;
+    use yggdrasil_server::setup::setup_app;
 
     /// Stato senza MongoDB raggiungibile: il driver si collega solo alla
     /// prima operazione, e le richieste di questi test non ne fanno.

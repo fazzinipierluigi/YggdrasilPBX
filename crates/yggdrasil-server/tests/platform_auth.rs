@@ -294,3 +294,78 @@ async fn tampered_platform_cookie_is_rejected_and_removed() {
         .expect("un cookie manomesso deve essere rimosso dalla risposta 401");
     assert!(removal.contains("Path=/"));
 }
+
+fn platform_login_request(headers: &[(&str, &str)]) -> axum::http::Request<axum::body::Body> {
+    let mut request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/platform/login")
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        );
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    request
+        .body(axum::body::Body::from("username=root&password=password123"))
+        .unwrap()
+}
+
+/// Login CSRF sulla piattaforma: `Origin` di un altro sito → 403 senza
+/// cookie né sessione; dalla stessa origine il login riesce.
+#[tokio::test]
+async fn cross_site_platform_login_post_is_rejected() {
+    let mongo = common::start().await;
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        asterisk_config_dir: std::env::temp_dir(),
+    };
+    create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
+        .await
+        .unwrap();
+    let router = test_router(state.clone());
+
+    let response = router
+        .clone()
+        .oneshot(platform_login_request(&[
+            ("origin", "https://evil.example"),
+            ("host", "localhost"),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(
+        response
+            .headers()
+            .get(axum::http::header::SET_COOKIE)
+            .is_none()
+    );
+    let sessions = state
+        .mongo
+        .control()
+        .collection::<mongodb::bson::Document>(PLATFORM_SESSIONS_COLLECTION)
+        .count_documents(mongodb::bson::doc! {})
+        .await
+        .unwrap();
+    assert_eq!(sessions, 0);
+
+    let response = router
+        .oneshot(platform_login_request(&[
+            ("origin", "http://localhost"),
+            ("host", "localhost"),
+            ("sec-fetch-site", "same-origin"),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response
+            .headers()
+            .get(axum::http::header::SET_COOKIE)
+            .is_some()
+    );
+}

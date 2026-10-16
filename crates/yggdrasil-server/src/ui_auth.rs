@@ -39,6 +39,11 @@ pub enum UiAccess {
     /// Utente autenticato del tenant, qualunque permesso abbia: solo per
     /// chiudere la propria sessione (logout), che non espone dati.
     TenantSession,
+    /// Chiunque, ma solo in modalità setup (piattaforma non ancora
+    /// inizializzata): il wizard di primo avvio. Il router della modalità
+    /// normale lo rifiuta sempre (pagina → redirect a `/`, server function →
+    /// 403); in modalità setup lo serve `crate::setup::setup_app`.
+    SetupMode,
 }
 
 /// Pagina della UI: percorso nel formato di axum (quello di
@@ -103,11 +108,17 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::Public,
         operation: "ui.platform_login",
     },
+    UiPage {
+        path: "/setup",
+        access: UiAccess::SetupMode,
+        operation: "ui.setup_wizard",
+    },
 ];
 
 /// Server function della UI (`yggdrasil_ui::server`). Login: pubblico. Logout:
 /// la sessione che chiude (del tenant indicato o della piattaforma). Stato del
 /// sistema: `Stato: Lettura` del tenant (o la piattaforma, vedi la voce).
+/// Wizard di setup (`/setup/api/*`): solo in modalità setup.
 pub const UI_SERVER_FNS: &[UiServerFn] = &[
     UiServerFn {
         path: "/api/tenant_login",
@@ -145,6 +156,24 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.platform_system_status",
         probe_body: "",
     },
+    UiServerFn {
+        path: "/setup/api/setup_create_platform_admin",
+        access: UiAccess::SetupMode,
+        operation: "ui.setup_platform_admin_create",
+        probe_body: "display_name=Sonda&username=sonda&email=&password=password123",
+    },
+    UiServerFn {
+        path: "/setup/api/setup_create_tenant",
+        access: UiAccess::SetupMode,
+        operation: "ui.setup_tenant_create",
+        probe_body: "tenant_slug=sonda&tenant_name=Sonda&display_name=Sonda&username=sonda&email=&password=password123",
+    },
+    UiServerFn {
+        path: "/setup/api/setup_save_config",
+        access: UiAccess::SetupMode,
+        operation: "ui.setup_config_save",
+        probe_body: "",
+    },
 ];
 
 inventory::submit! {
@@ -178,7 +207,7 @@ pub fn undeclared_server_fns() -> Vec<String> {
     naked
 }
 
-fn declared_server_fn(path: &str) -> Option<&'static UiServerFn> {
+pub(crate) fn declared_server_fn(path: &str) -> Option<&'static UiServerFn> {
     UI_SERVER_FNS.iter().find(|function| function.path == path)
 }
 
@@ -338,9 +367,12 @@ pub enum LoginPage<'a> {
     Tenant(&'a str),
     /// Login della piattaforma.
     Platform,
+    /// Wizard di setup (`/setup`), con il percorso della server function
+    /// del passo che ha dato l'errore.
+    Setup(&'a str),
 }
 
-impl LoginPage<'_> {
+impl<'a> LoginPage<'a> {
     fn path(self) -> String {
         match self {
             LoginPage::Tenant(tenant) => match TenantSlug::parse(tenant) {
@@ -348,16 +380,18 @@ impl LoginPage<'_> {
                 Err(_) => "/".to_string(),
             },
             LoginPage::Platform => "/platform/login".to_string(),
+            LoginPage::Setup(_) => crate::setup::SETUP_PATH_PREFIX.to_string(),
         }
     }
 
     /// Server function del form di quella pagina: l'errore nell'URL porta
     /// questo percorso (`__path`), perché la pagina lo mostra solo se è il
     /// suo (`ServerAction` confronta il percorso).
-    fn form_function(self) -> &'static str {
+    fn form_function(self) -> &'a str {
         match self {
             LoginPage::Tenant(_) => "/api/tenant_login",
             LoginPage::Platform => "/api/platform_login",
+            LoginPage::Setup(function) => function,
         }
     }
 }
@@ -408,7 +442,13 @@ pub(crate) fn plain_form_post() -> bool {
 ///   (`null`): sì.
 /// - Nessuno dei due (client che non sono browser, test): no.
 pub fn cross_site_request(request: &Request) -> bool {
-    let headers = request.headers();
+    cross_site_headers(request.headers(), request.uri())
+}
+
+/// [`cross_site_request`] su intestazioni e URI già estratti: per gli handler
+/// POST che accettano un form fuori dalla guardia (login esistenti, passi del
+/// wizard).
+pub fn cross_site_headers(headers: &axum::http::HeaderMap, uri: &axum::http::Uri) -> bool {
     if let Some(site) = headers.get("sec-fetch-site")
         && !matches!(site.to_str(), Ok("same-origin" | "none"))
     {
@@ -434,9 +474,7 @@ pub fn cross_site_request(request: &Request) -> bool {
         .and_then(|host| host.to_str().ok())
         .map(str::to_ascii_lowercase)
         .or_else(|| {
-            request
-                .uri()
-                .authority()
+            uri.authority()
                 .map(|authority| authority.as_str().to_ascii_lowercase())
         });
     let Some(host) = host else {
@@ -569,6 +607,9 @@ pub async fn server_fn_access(
                 Err(StatusCode::UNAUTHORIZED)
             }
         },
+        // Il router di questa guardia è quello della modalità normale: il
+        // wizard di setup non esiste più.
+        UiAccess::SetupMode => Err(StatusCode::FORBIDDEN),
         UiAccess::Public | UiAccess::Tenant(_) | UiAccess::TenantSession => Ok(None),
     }
 }
@@ -633,6 +674,16 @@ pub async fn ui_guard(
                     None => Redirect::to("/platform/login").into_response(),
                 }
             }
+            // Form senza JavaScript verso il wizard fuori dalla modalità
+            // setup: 303 con l'errore nell'URL, come le altre server function.
+            Err(StatusCode::FORBIDDEN) if accepts_html(request.headers()) => {
+                match error_location(ACCESS_DENIED, LoginPage::Setup(function.path)) {
+                    Some(location) => {
+                        (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response()
+                    }
+                    None => forbidden_response(),
+                }
+            }
             Err(status) => status.into_response(),
         };
     };
@@ -657,6 +708,9 @@ pub async fn ui_guard(
 
     match page.access {
         UiAccess::Public => next.run(request).await,
+        // Wizard di setup in modalità normale: la piattaforma è già
+        // inizializzata, si torna alla pagina iniziale.
+        UiAccess::SetupMode => Redirect::to("/").into_response(),
         UiAccess::PlatformSession => {
             let admin = match authorize_platform(&state, &jar).await {
                 Ok(admin) => admin,

@@ -1,6 +1,9 @@
 //! Ogni server function dichiarata in `UI_SERVER_FNS` con un accesso non
 //! pubblico rifiuta davvero chi non ha diritto: chiamata senza cookie → 401
-//! o 403; per le `Tenant(..)`, chiamata di un utente autenticato con il
+//! o 403; per le `PlatformSession`, anche con il cookie valido di un utente
+//! del tenant; per le `SetupMode` (wizard), chiamata in modalità normale
+//! (router della UI, contesto senza `setup::SetupMode`) → 401 o 403; per le
+//! `Tenant(..)`, chiamata di un utente autenticato con il
 //! livello SUBITO INFERIORE a quello dichiarato sullo stesso modulo (per
 //! esempio `Stato: Elenco` per una voce `Stato: Lettura`) → 403, così anche
 //! un controllo a un livello troppo basso viene scoperto. In ogni caso il
@@ -70,6 +73,30 @@ pub async fn sonda_piattaforma_controllata() -> Result<String, ServerFnError> {
 pub async fn sonda_piattaforma_senza_controllo() -> Result<String, ServerFnError> {
     Ok(SECRET.to_string())
 }
+
+#[leptos::server(prefix = "/setup/api", endpoint = "sonda_setup_controllata")]
+pub async fn sonda_setup_controllata() -> Result<String, ServerFnError> {
+    yggdrasil_server::setup::require_setup_mode("/setup/api/sonda_setup_controllata").await?;
+    Ok(SECRET.to_string())
+}
+
+#[leptos::server(prefix = "/setup/api", endpoint = "sonda_setup_senza_controllo")]
+pub async fn sonda_setup_senza_controllo() -> Result<String, ServerFnError> {
+    Ok(SECRET.to_string())
+}
+
+const SETUP_CHECKED: UiServerFn = UiServerFn {
+    path: "/setup/api/sonda_setup_controllata",
+    access: UiAccess::SetupMode,
+    operation: "test.sonda_setup_controllata",
+    probe_body: "",
+};
+const SETUP_UNCHECKED: UiServerFn = UiServerFn {
+    path: "/setup/api/sonda_setup_senza_controllo",
+    access: UiAccess::SetupMode,
+    operation: "test.sonda_setup_senza_controllo",
+    probe_body: "",
+};
 
 const TENANT_CHECKED: UiServerFn = UiServerFn {
     path: "/api/sonda_tenant_controllata",
@@ -351,8 +378,16 @@ async fn probe(
     for function in functions {
         let attempts: Vec<(String, Option<String>, &[StatusCode])> = match function.access {
             UiAccess::Public => continue,
-            UiAccess::PlatformSession => {
-                vec![("senza cookie".to_string(), None, REJECTED)]
+            UiAccess::PlatformSession => vec![
+                ("senza cookie".to_string(), None, REJECTED),
+                (
+                    "cookie valido di un utente del tenant".to_string(),
+                    Some(fixture.unprivileged.clone()),
+                    REJECTED,
+                ),
+            ],
+            UiAccess::SetupMode => {
+                vec![("modalità normale".to_string(), None, REJECTED)]
             }
             UiAccess::TenantSession => vec![
                 ("senza cookie".to_string(), None, REJECTED),
@@ -437,13 +472,16 @@ fn unguarded(state: AppState) -> Router {
                     // questi backend.
                     provide_context(yggdrasil_server::ui::SESSION_BACKEND);
                     provide_context(yggdrasil_server::ui::STATUS_BACKEND);
+                    provide_context(yggdrasil_server::setup::SETUP_BACKEND);
                 },
                 request,
             )
             .await
         }
     };
-    Router::new().route("/api/{*function}", axum::routing::post(handler))
+    Router::new()
+        .route("/api/{*function}", axum::routing::post(handler.clone()))
+        .route("/setup/api/{*function}", axum::routing::post(handler))
 }
 
 #[tokio::test]
@@ -467,8 +505,27 @@ async fn declared_server_fns_check_access_even_without_the_guard() {
 #[tokio::test]
 async fn the_probe_accepts_server_fns_that_check_access() {
     let fixture = fixture().await;
-    let violations = probe(&fixture, unguarded, &[TENANT_CHECKED, PLATFORM_CHECKED]).await;
+    let violations = probe(
+        &fixture,
+        unguarded,
+        &[TENANT_CHECKED, PLATFORM_CHECKED, SETUP_CHECKED],
+    )
+    .await;
     assert!(violations.is_empty(), "{violations:#?}");
+}
+
+/// Una server function del wizard che non verifica la modalità setup
+/// risponde anche in modalità normale: la sonda lo vede, dal client e dal
+/// form.
+#[tokio::test]
+async fn the_probe_fails_on_setup_server_fns_without_a_check() {
+    let fixture = fixture().await;
+    let violations = probe(&fixture, unguarded, &[SETUP_UNCHECKED]).await;
+    assert_eq!(violations.len(), 2, "{violations:#?}");
+    assert!(
+        violations.iter().all(|v| v.contains("modalità normale")),
+        "{violations:#?}"
+    );
 }
 
 /// Ruling della sonda: l'utente "senza permesso" ha il livello subito
@@ -497,8 +554,18 @@ async fn the_probe_fails_on_server_fns_without_a_check() {
         2,
         "{violations:#?}"
     );
+    // Senza cookie e con il cookie di un utente del tenant, ciascuno dal
+    // client e dal form.
     let violations = probe(&fixture, unguarded, &[PLATFORM_UNCHECKED]).await;
-    assert_eq!(violations.len(), 2, "{violations:#?}");
+    assert_eq!(violations.len(), 4, "{violations:#?}");
+    assert_eq!(
+        violations
+            .iter()
+            .filter(|v| v.contains("cookie valido di un utente del tenant"))
+            .count(),
+        2,
+        "{violations:#?}"
+    );
 }
 
 /// La guardia verifica la sessione di piattaforma prima della funzione

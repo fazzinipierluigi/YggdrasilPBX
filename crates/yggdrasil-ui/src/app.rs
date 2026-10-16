@@ -3,6 +3,7 @@
 use crate::layout::HeadCommon;
 use crate::pages::errors::NotFound;
 use crate::pages::login::{PlatformLoginPage, TenantLoginPage};
+use crate::pages::setup::SetupPage;
 use crate::pages::{PlatformDashboard, TenantDashboard};
 use leptos::prelude::*;
 use leptos_meta::{MetaTags, Title, provide_meta_context};
@@ -40,7 +41,8 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
 /// suo accesso (pubblico, sessione di piattaforma o permesso del tenant): un
 /// test del server fallisce se ne manca una. Le pagine di piattaforma
 /// precedono quelle con `:tenant`, così `/platform/` non è letto come un
-/// tenant (lo slug `platform` è comunque riservato).
+/// tenant (lo slug `platform` è comunque riservato). `/setup` è il wizard di
+/// primo avvio, servito solo in modalità setup.
 #[component]
 pub fn App() -> impl IntoView {
     provide_meta_context();
@@ -49,6 +51,7 @@ pub fn App() -> impl IntoView {
         <Title text="Yggdrasil PBX" />
         <Router>
             <Routes fallback=NotFound>
+                <Route path=path!("/setup") view=SetupPage />
                 <Route path=path!("/platform/login") view=PlatformLoginPage />
                 <Route path=path!("/platform/") view=PlatformDashboard />
                 <Route path=path!("/:tenant/login") view=TenantLoginPage />
