@@ -141,6 +141,9 @@ struct Fixture {
     other_tenant_cookie: String,
     /// Token della sessione di `other_tenant_cookie`.
     other_tenant_token: String,
+    /// Cookie di una sessione di piattaforma valida il cui amministratore
+    /// non esiste più (cancellato dopo il login).
+    deleted_admin_cookie: String,
 }
 
 const OTHER_TENANT: &str = "beta";
@@ -169,11 +172,13 @@ fn level_below(level: Level) -> Option<Level> {
 
 /// `nome=valore` del cookie di sessione firmato con la chiave dello stato.
 fn signed_cookie_pair(state: &AppState, token: String) -> String {
+    signed_named_cookie_pair(state, yggdrasil_server::auth::SESSION_COOKIE_NAME, token)
+}
+
+/// `nome=valore` del cookie `name` firmato con la chiave dello stato.
+fn signed_named_cookie_pair(state: &AppState, name: &'static str, token: String) -> String {
     let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(
-            yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            token,
-        ))
+        .add(Cookie::new(name, token))
         .into_response();
     response
         .headers()
@@ -313,6 +318,39 @@ async fn fixture() -> Fixture {
     .await
     .unwrap();
     let other_tenant_cookie = signed_cookie_pair(&state, other_session.token.clone());
+
+    // Amministratore di piattaforma che fa login e poi viene cancellato: la
+    // sua sessione resta valida nel database.
+    let control = state.mongo.control();
+    let admin = yggdrasil_auth::platform_admin::create_platform_admin(
+        &control,
+        "Ex amministratore",
+        "ex-admin",
+        None,
+        "password123",
+    )
+    .await
+    .unwrap();
+    let admin_session = yggdrasil_auth::session::create_session(
+        &control,
+        yggdrasil_auth::session::PLATFORM_SESSIONS_COLLECTION,
+        &admin.admin_id,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    control
+        .collection::<mongodb::bson::Document>(
+            yggdrasil_auth::platform_admin::PLATFORM_ADMINS_COLLECTION,
+        )
+        .delete_one(mongodb::bson::doc! { "_id": &admin.admin_id })
+        .await
+        .unwrap();
+    let deleted_admin_cookie = signed_named_cookie_pair(
+        &state,
+        yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME,
+        admin_session.token,
+    );
     Fixture {
         _mongo: mongo,
         state,
@@ -320,6 +358,7 @@ async fn fixture() -> Fixture {
         next_user: std::sync::atomic::AtomicUsize::new(0),
         other_tenant_cookie,
         other_tenant_token: other_session.token,
+        deleted_admin_cookie,
     }
 }
 
@@ -383,6 +422,11 @@ async fn probe(
                 (
                     "cookie valido di un utente del tenant".to_string(),
                     Some(fixture.unprivileged.clone()),
+                    REJECTED,
+                ),
+                (
+                    "sessione valida di un amministratore cancellato".to_string(),
+                    Some(fixture.deleted_admin_cookie.clone()),
                     REJECTED,
                 ),
             ],
@@ -554,10 +598,10 @@ async fn the_probe_fails_on_server_fns_without_a_check() {
         2,
         "{violations:#?}"
     );
-    // Senza cookie e con il cookie di un utente del tenant, ciascuno dal
-    // client e dal form.
+    // Senza cookie, con il cookie di un utente del tenant e con la sessione
+    // di un amministratore cancellato, ciascuno dal client e dal form.
     let violations = probe(&fixture, unguarded, &[PLATFORM_UNCHECKED]).await;
-    assert_eq!(violations.len(), 4, "{violations:#?}");
+    assert_eq!(violations.len(), 6, "{violations:#?}");
     assert_eq!(
         violations
             .iter()
@@ -586,10 +630,19 @@ async fn the_guard_enforces_the_platform_session_on_server_fns() {
     let outcome = server_fn_access(&fixture.state, &tenant_jar, &PLATFORM_UNCHECKED).await;
     assert_eq!(outcome.err(), Some(StatusCode::UNAUTHORIZED));
 
+    let admin = yggdrasil_auth::platform_admin::create_platform_admin(
+        &fixture.state.mongo.control(),
+        "Amministratore",
+        "admin",
+        None,
+        "password123",
+    )
+    .await
+    .unwrap();
     let session = yggdrasil_auth::session::create_session(
         &fixture.state.mongo.control(),
         yggdrasil_auth::session::PLATFORM_SESSIONS_COLLECTION,
-        "admin-1",
+        &admin.admin_id,
         std::time::Duration::from_secs(3600),
     )
     .await
@@ -599,7 +652,12 @@ async fn the_guard_enforces_the_platform_session_on_server_fns() {
         session.token,
     ));
     let outcome = server_fn_access(&fixture.state, &platform_jar, &PLATFORM_UNCHECKED).await;
-    assert_eq!(outcome.unwrap().unwrap().0, "admin-1");
+    assert_eq!(outcome.unwrap().unwrap().0, admin.admin_id);
+
+    // Sessione valida di un amministratore cancellato: come senza sessione.
+    let deleted_jar = jar_from_cookie(&fixture.state, &fixture.deleted_admin_cookie);
+    let outcome = server_fn_access(&fixture.state, &deleted_jar, &PLATFORM_UNCHECKED).await;
+    assert_eq!(outcome.err(), Some(StatusCode::UNAUTHORIZED));
 
     // Le voci del tenant passano: il tenant è un argomento, controlla la funzione.
     let outcome = server_fn_access(&fixture.state, &empty, &TENANT_UNCHECKED).await;

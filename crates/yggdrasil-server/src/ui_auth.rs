@@ -302,26 +302,45 @@ async fn authenticate_tenant(
     ))
 }
 
-/// Sessione di piattaforma valida → id dell'amministratore. Usata anche dal
-/// middleware [`crate::platform_auth::authenticate_platform_admin`].
+/// Sessione di piattaforma valida di un amministratore che esiste ancora →
+/// id dell'amministratore. Una sessione rimasta dopo la cancellazione
+/// dell'amministratore vale come nessuna sessione (`Unauthenticated`).
+/// Usata dalla guardia (pagine e server function), da [`require_platform`]
+/// e dal middleware [`crate::platform_auth::authenticate_platform_admin`].
 pub async fn authorize_platform(
     state: &AppState,
     jar: &SignedCookieJar,
 ) -> Result<PlatformAdminId, UiAuthError> {
+    authenticate_platform(state, jar)
+        .await
+        .map(|(admin, _)| admin)
+}
+
+/// Come [`authorize_platform`], con il nome utente dell'amministratore (per
+/// la barra superiore delle pagine).
+async fn authenticate_platform(
+    state: &AppState,
+    jar: &SignedCookieJar,
+) -> Result<(PlatformAdminId, String), UiAuthError> {
     let Some(cookie) = jar.get(PLATFORM_SESSION_COOKIE_NAME) else {
         return Err(UiAuthError::Unauthenticated);
     };
-    let session = validate_session(
-        &state.mongo.control(),
-        PLATFORM_SESSIONS_COLLECTION,
-        cookie.value(),
-    )
-    .await
-    .map_err(internal)?;
-    match session {
-        Some(session) => Ok(PlatformAdminId(session.subject_id)),
-        None => Err(UiAuthError::Unauthenticated),
-    }
+    let control = state.mongo.control();
+    let Some(session) = validate_session(&control, PLATFORM_SESSIONS_COLLECTION, cookie.value())
+        .await
+        .map_err(internal)?
+    else {
+        return Err(UiAuthError::Unauthenticated);
+    };
+    let Some(admin) = control
+        .collection::<PlatformAdmin>(PLATFORM_ADMINS_COLLECTION)
+        .find_one(doc! { "_id": &session.subject_id })
+        .await
+        .map_err(internal)?
+    else {
+        return Err(UiAuthError::Unauthenticated);
+    };
+    Ok((PlatformAdminId(session.subject_id), admin.username))
 }
 
 /// Controllo d'accesso all'inizio di una server function con accesso
@@ -712,12 +731,8 @@ pub async fn ui_guard(
         // inizializzata, si torna alla pagina iniziale.
         UiAccess::SetupMode => Redirect::to("/").into_response(),
         UiAccess::PlatformSession => {
-            let admin = match authorize_platform(&state, &jar).await {
+            let (admin, name) = match authenticate_platform(&state, &jar).await {
                 Ok(admin) => admin,
-                Err(error) => return rejection(error, "/platform/login"),
-            };
-            let name = match platform_admin_name(&state, &admin).await {
-                Ok(name) => name,
                 Err(error) => return rejection(error, "/platform/login"),
             };
             request.extensions_mut().insert(admin);
@@ -751,24 +766,6 @@ pub async fn ui_guard(
             }
         }
     }
-}
-
-/// Nome utente dell'amministratore della sessione di piattaforma, per la
-/// barra superiore. Se il documento non c'è più l'amministratore non è
-/// autenticato: la pagina rimanda al login.
-async fn platform_admin_name(
-    state: &AppState,
-    admin: &PlatformAdminId,
-) -> Result<String, UiAuthError> {
-    state
-        .mongo
-        .control()
-        .collection::<PlatformAdmin>(PLATFORM_ADMINS_COLLECTION)
-        .find_one(doc! { "_id": &admin.0 })
-        .await
-        .map_err(internal)?
-        .map(|admin| admin.username)
-        .ok_or(UiAuthError::Unauthenticated)
 }
 
 /// Slug del segmento `{tenant}` della rotta, se c'è. `Err` (→ 404) se il
