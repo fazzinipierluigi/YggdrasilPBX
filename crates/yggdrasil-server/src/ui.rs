@@ -37,11 +37,21 @@ pub const AXUM_PAGES: &[&str] = &["/"];
 #[exclude = "*.d.ts"]
 pub struct SiteAssets;
 
+/// `site_root` di Leptos: un percorso assoluto sotto `/dev/null`, che non è
+/// una directory, quindi nessun file vi può esistere. Gli asset sono
+/// incorporati nel binario e il sito su disco non serve; Leptos 0.8
+/// (`HydrationScripts`) però legge `{site_root}/pkg/__wasm_split_manifest.json`
+/// e fa `expect` se il file c'è ma non è JSON valido. Con il valore
+/// predefinito (`.`) dipenderebbe dalla directory corrente del servizio.
+pub const SITE_ROOT: &str = "/dev/null/yggdrasil-site";
+
 /// Opzioni di Leptos definite nel codice: il binario non legge `Cargo.toml`
-/// né variabili `LEPTOS_*` a runtime.
+/// né variabili `LEPTOS_*` a runtime, e nessun file dalla directory corrente
+/// ([`SITE_ROOT`]).
 pub fn leptos_options() -> LeptosOptions {
     LeptosOptions::builder()
         .output_name(OUTPUT_NAME)
+        .site_root(SITE_ROOT)
         .site_pkg_dir("pkg")
         .env(Env::PROD)
         .build()
