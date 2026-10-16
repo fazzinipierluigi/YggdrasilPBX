@@ -612,3 +612,40 @@ fn jar_from_cookie(state: &AppState, cookie: &str) -> SignedCookieJar {
     headers.insert(header::COOKIE, cookie.parse().unwrap());
     SignedCookieJar::from_headers(&headers, state.key.clone())
 }
+
+/// La guardia della modalità normale rifiuta le server function del wizard
+/// (`SetupMode`) prima della funzione, con o senza sessione di piattaforma:
+/// il wizard esiste solo in modalità setup. La funzione rifiuta comunque da
+/// sé (sonda senza guardia).
+#[tokio::test]
+async fn the_guard_rejects_setup_server_fns_in_normal_mode() {
+    let fixture = fixture().await;
+    let empty = SignedCookieJar::new(fixture.state.key.clone());
+    let session = yggdrasil_auth::session::create_session(
+        &fixture.state.mongo.control(),
+        yggdrasil_auth::session::PLATFORM_SESSIONS_COLLECTION,
+        "admin-1",
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    let platform_jar = SignedCookieJar::new(fixture.state.key.clone()).add(Cookie::new(
+        yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME,
+        session.token,
+    ));
+    for function in [SETUP_UNCHECKED].iter().chain(
+        UI_SERVER_FNS
+            .iter()
+            .filter(|f| matches!(f.access, UiAccess::SetupMode)),
+    ) {
+        for jar in [&empty, &platform_jar] {
+            let outcome = server_fn_access(&fixture.state, jar, function).await;
+            assert_eq!(
+                outcome.err(),
+                Some(StatusCode::FORBIDDEN),
+                "{}",
+                function.path
+            );
+        }
+    }
+}
