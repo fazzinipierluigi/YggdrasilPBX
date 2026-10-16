@@ -46,6 +46,7 @@ mod serve;
 pub mod setup;
 mod shutdown;
 mod tenant;
+mod tenant_migrations;
 mod tls;
 pub mod trunks;
 pub mod ui;
@@ -62,4 +63,5 @@ pub use shutdown::shutdown_signal;
 pub use tenant::{
     AppState, TenantContext, TenantResolutionError, mount_with_tenant_prefix, resolve_tenant,
 };
+pub use tenant_migrations::migrate_tenants;
 pub use tls::load_tls_config;

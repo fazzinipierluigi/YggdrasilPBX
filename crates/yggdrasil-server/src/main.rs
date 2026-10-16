@@ -234,6 +234,17 @@ async fn main() {
         return;
     }
 
+    // Migrazioni dei tenant (seed ACL) su ogni tenant registrato, attivo o
+    // sospeso: un tenant a metà migrazione non va servito, quindi un errore
+    // ferma l'avvio.
+    match yggdrasil_server::migrate_tenants(&mongo).await {
+        Ok(count) => tracing::info!("migrazioni dei tenant verificate su {count} tenant"),
+        Err(error) => {
+            tracing::error!("errore nelle migrazioni dei tenant all'avvio: {error}");
+            std::process::exit(1);
+        }
+    }
+
     let asterisk_config = match load_asterisk_config(&mongo.control()).await {
         Ok(config) => config,
         Err(error) => {
