@@ -27,7 +27,12 @@ image="yggdrasil-ui-build:${RUST_TOOLCHAIN}-leptos-${CARGO_LEPTOS_VERSION}"
 # Cache del container (git-ignored): registro di cargo, target del WASM, HOME.
 cache="$here/cache"
 site="$repo/target/site"
+# Uscita del container: cartella scrivibile dedicata, copiata in target/site
+# solo a build riuscita.
+out="$cache/site"
 mkdir -p "$cache/cargo-home" "$cache/target" "$cache/home"
+rm -rf "$out"
+mkdir -p "$out"
 
 name="yggdrasil-build-site-$$"
 completed=0
@@ -55,17 +60,30 @@ docker build \
     --build-arg TAILWIND_LINUX_X64_SHA256="$TAILWIND_LINUX_X64_SHA256" \
     -t "$image" - < "$here/Dockerfile"
 
+# Il repository è montato in sola lettura, come nella build musl
+# (build-release.sh); scrivibili solo la cache (packaging/ui/cache) e la
+# cartella d'uscita, montata sul punto in cui cargo-leptos scrive il sito
+# (site-root = target/site). Il punto di montaggio deve esistere nel
+# repository: target/site viene creato vuoto se manca.
+mkdir -p "$site"
 # docker run in background + wait: il trap scatta subito anche su INT/TERM.
-# Utente dell'host: i file prodotti in target/ e nella cache restano suoi.
+# Utente dell'host: i file prodotti nella cache restano suoi.
 timeout -k 10 3600 docker run --rm --init --name "$name" \
     --user "$(id -u):$(id -g)" \
-    -v "$repo:/src" -w /src \
+    -v "$repo:/src:ro" \
+    -v "$cache:/src/packaging/ui/cache" \
+    -v "$out:/src/target/site" \
+    -w /src \
     -e CARGO_HOME=/src/packaging/ui/cache/cargo-home \
     -e CARGO_TARGET_DIR=/src/packaging/ui/cache/target \
     -e HOME=/src/packaging/ui/cache/home \
     "$image" \
     cargo leptos build --release --project yggdrasil --frontend-only --cargo-locked &
 wait $!
+
+# Sito nuovo al posto del precedente in target/site.
+find "$site" -mindepth 1 -delete
+cp -a "$out/." "$site/"
 
 missing=0
 for f in "$site/pkg/yggdrasil.wasm" "$site/pkg/yggdrasil.js" "$site/pkg/yggdrasil.css" \
