@@ -102,7 +102,16 @@ pub fn is_session_error(error: &ServerFnError) -> bool {
 /// Incrementa `refresh` ogni [`REFRESH_SECONDS`] secondi, solo nel browser,
 /// e ferma l'intervallo quando `stopped` diventa vero o il componente viene
 /// smontato.
+///
+/// Sul server non fa nulla: lì non c'è intervallo da avviare (gli effetti non
+/// girano durante l'SSR), e `on_cleanup` verrebbe eseguito dal thread che
+/// chiude la risposta in streaming, spesso diverso da quello che ha creato il
+/// valore `LocalStorage`: leggerlo da lì è un panic che interrompe la
+/// risposta prima del frammento con lo stato.
 fn refresh_periodically(refresh: RwSignal<u32>, stopped: RwSignal<bool>) {
+    if !cfg!(target_arch = "wasm32") {
+        return;
+    }
     let handle: StoredValue<Option<IntervalHandle>, LocalStorage> = StoredValue::new_local(None);
     let stop = move || {
         if let Some(started) = handle.get_value() {
