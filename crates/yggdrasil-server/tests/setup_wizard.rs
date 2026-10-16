@@ -619,76 +619,13 @@ async fn step3_twice_is_idempotent_not_a_500() {
     );
 }
 
+/// Le pagine GET storiche dei passi (HTML scritto a mano) non esistono più:
+/// il wizard è la pagina di Leptos `/setup`, che mostra il passo corrente.
+/// Ogni GET storico, qualunque sia il passo corrente, rimanda lì con 303.
+/// (Sostituisce i test che verificavano i campi dei form storici e la
+/// pagina "step sbagliato" con il link al passo corrente.)
 #[tokio::test]
-async fn get_platform_admin_form_contains_expected_fields() {
-    let mongo = common::start().await;
-    let state = AppState {
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        asterisk_config_dir: std::env::temp_dir(),
-    };
-    let router = test_router(state);
-
-    let request = axum::http::Request::builder()
-        .uri("/setup/platform-admin")
-        .body(axum::body::Body::empty())
-        .unwrap();
-    let response = router.oneshot(request).await.unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body_text = body_text(response).await;
-    assert!(body_text.contains("<form"));
-    assert!(body_text.contains(r#"name="display_name""#));
-    assert!(body_text.contains(r#"name="username""#));
-    assert!(body_text.contains(r#"name="email""#));
-    assert!(body_text.contains(r#"name="password""#));
-    assert!(
-        body_text.contains(r#"input[name="password"]"#),
-        "i pulsanti JS di genera/mostra password devono selezionare il campo \
-         esplicitamente per nome, non via document.currentScript (null dentro onclick)"
-    );
-}
-
-#[tokio::test]
-async fn get_tenant_form_contains_expected_fields() {
-    let mongo = common::start().await;
-    let state = AppState {
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        asterisk_config_dir: std::env::temp_dir(),
-    };
-    create_platform_admin_directly(&state).await;
-    let router = test_router(state);
-
-    let request = axum::http::Request::builder()
-        .uri("/setup/tenant")
-        .body(axum::body::Body::empty())
-        .unwrap();
-    let response = router.oneshot(request).await.unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body_text = body_text(response).await;
-    assert!(body_text.contains("<form"));
-    assert!(body_text.contains(r#"name="tenant_slug""#));
-    assert!(body_text.contains(r#"name="tenant_name""#));
-    assert!(body_text.contains(r#"name="display_name""#));
-    assert!(body_text.contains(r#"name="username""#));
-    assert!(body_text.contains(r#"name="password""#));
-    assert!(
-        body_text.contains(r#"input[name="password"]"#),
-        "i pulsanti JS di genera/mostra password devono selezionare il campo \
-         esplicitamente per nome, non via document.currentScript (null dentro onclick)"
-    );
-}
-
-#[tokio::test]
-async fn get_config_form_contains_submit_button() {
+async fn historic_step_pages_redirect_to_the_leptos_wizard() {
     let mongo = common::start().await;
     let state = AppState {
         mongo: std::sync::Arc::new(mongo.ctx),
@@ -699,45 +636,44 @@ async fn get_config_form_contains_submit_button() {
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = wizard_router(state.clone());
-    complete_step1_and_step2(&router).await;
-
-    let request = axum::http::Request::builder()
-        .uri("/setup/config")
-        .body(axum::body::Body::empty())
-        .unwrap();
-    let response = router.oneshot(request).await.unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body_text = body_text(response).await;
-    assert!(body_text.contains("<form"));
-    assert!(body_text.contains("Scrivi configurazione di base"));
-}
-
-#[tokio::test]
-async fn get_wrong_step_shows_readable_message_instead_of_bare_409() {
-    let mongo = common::start().await;
-    let state = AppState {
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        asterisk_config_dir: std::env::temp_dir(),
-    };
-    // Nessun platform admin ancora: lo step corrente è /setup/platform-admin,
-    // quindi un GET su /setup/tenant deve mostrare un messaggio leggibile con
-    // link, non un 409 nudo.
-    let router = test_router(state);
-
-    let request = axum::http::Request::builder()
-        .uri("/setup/tenant")
-        .body(axum::body::Body::empty())
-        .unwrap();
-    let response = router.oneshot(request).await.unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body_text = body_text(response).await;
-    assert!(body_text.contains("/setup/platform-admin"));
+    for completed in 0..3 {
+        for uri in ["/setup/platform-admin", "/setup/tenant", "/setup/config"] {
+            let request = axum::http::Request::builder()
+                .uri(uri)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::SEE_OTHER,
+                "{uri} ({completed})"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get(axum::http::header::LOCATION)
+                    .unwrap(),
+                "/setup",
+                "{uri} ({completed})"
+            );
+            let body = body_text(response).await;
+            assert!(!body.contains("<form"), "{uri}: {body}");
+        }
+        match completed {
+            0 => create_platform_admin_directly(&state).await,
+            1 => {
+                let step2 = form_request(
+                    "/setup/tenant",
+                    "tenant_slug=acme&tenant_name=Acme&display_name=Mario+Rossi&username=mrossi&password=password123",
+                );
+                assert_eq!(
+                    router.clone().oneshot(step2).await.unwrap().status(),
+                    StatusCode::OK
+                );
+            }
+            _ => {}
+        }
+    }
 }
 
 fn form_request_with(

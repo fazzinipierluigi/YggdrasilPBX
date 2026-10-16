@@ -7,14 +7,15 @@
 //! Il wizard è la pagina di Leptos `/setup` (`yggdrasil_ui`), che mostra il
 //! passo corrente, con le server function `/setup/api/*`. Restano anche, per
 //! ciascuno dei tre step (platform admin, tenant iniziale, configurazione
-//! Asterisk), la rotta GET (form HTML minimale) e la rotta POST che esegue
-//! l'azione dello step. Handler POST e server function usano la stessa logica
+//! Asterisk), la rotta POST che esegue l'azione dello step; il GET di quelle
+//! rotte (un tempo un form HTML scritto a mano) rimanda a `/setup`. Handler POST e server function usano la stessa logica
 //! ([`create_platform_admin_step`], [`create_tenant_step`],
 //! [`save_config_step`]): stesse regole, stessi messaggi. Ogni POST da
 //! un'altra origine riceve 403 ([`crate::ui_auth::cross_site_headers`]).
 
 use crate::tenant::AppState;
 use crate::ui_auth::{LoginPage, UiAccess, server_fn_failure};
+use axum::Extension;
 use axum::Form;
 use axum::Router;
 use axum::extract::{MatchedPath, Request, State};
@@ -111,101 +112,11 @@ async fn current_step(state: &AppState) -> Result<&'static str, StatusCode> {
     Ok("/setup/config")
 }
 
-/// Pagina HTML leggibile mostrata quando un GET arriva su uno step del
-/// wizard diverso da quello corrente: un umano sta leggendo questa pagina in
-/// un browser, quindi un link cliccabile verso lo step giusto è più utile di
-/// un nudo errore HTTP.
-fn wrong_step_page(current: &str) -> Response {
-    Html(format!(
-        "<html><body><p>Questo step del wizard non è quello corrente. \
-         Step corrente: <a href=\"{current}\">{current}</a></p></body></html>"
-    ))
-    .into_response()
-}
-
-// `document.currentScript` è sempre `null` dentro un event handler `onclick`
-// (per specifica, non solo durante l'esecuzione diretta di un tag <script>),
-// quindi non è utilizzabile qui. In più il campo password è annidato DENTRO
-// il <label>, non un suo fratello: `previousElementSibling` del pulsante
-// punterebbe comunque al <label>, non all'<input>. Un selettore esplicito sul
-// nome del campo (che nel markup generato è sempre `password`, vedi
-// `platform_admin_form_html`/`tenant_form_html`) evita entrambi i problemi.
-const RANDOM_PASSWORD_JS: &str = "var f = document.querySelector('input[name=\"password\"]'); \
-    f.value = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);";
-const TOGGLE_VISIBILITY_JS: &str = "var f = document.querySelector('input[name=\"password\"]'); \
-    f.type = (f.type === 'password') ? 'text' : 'password';";
-
-fn platform_admin_form_html() -> String {
-    format!(
-        r#"<html><body>
-<h1>Setup — amministratore piattaforma</h1>
-<form method="post" action="/setup/platform-admin">
-  <label>Nome visualizzato <input type="text" name="display_name" required></label><br>
-  <label>Username <input type="text" name="username" required></label><br>
-  <label>Email (opzionale) <input type="email" name="email"></label><br>
-  <label>Password <input type="password" name="password" required></label>
-  <button type="button" onclick="{RANDOM_PASSWORD_JS}">Genera password casuale</button>
-  <button type="button" onclick="{TOGGLE_VISIBILITY_JS}">Mostra/Nascondi</button><br>
-  <button type="submit">Crea amministratore piattaforma</button>
-</form>
-</body></html>"#
-    )
-}
-
-fn tenant_form_html() -> String {
-    format!(
-        r#"<html><body>
-<h1>Setup — tenant iniziale</h1>
-<form method="post" action="/setup/tenant">
-  <label>Slug tenant <input type="text" name="tenant_slug" required></label><br>
-  <label>Nome tenant <input type="text" name="tenant_name" required></label><br>
-  <label>Nome visualizzato admin <input type="text" name="display_name" required></label><br>
-  <label>Username admin <input type="text" name="username" required></label><br>
-  <label>Email (opzionale) <input type="email" name="email"></label><br>
-  <label>Password <input type="password" name="password" required></label>
-  <button type="button" onclick="{RANDOM_PASSWORD_JS}">Genera password casuale</button>
-  <button type="button" onclick="{TOGGLE_VISIBILITY_JS}">Mostra/Nascondi</button><br>
-  <button type="submit">Crea tenant e amministratore</button>
-</form>
-</body></html>"#
-    )
-}
-
-fn config_form_html() -> String {
-    r#"<html><body>
-<h1>Setup — configurazione di base</h1>
-<form method="post" action="/setup/config">
-  <button type="submit">Scrivi configurazione di base</button>
-</form>
-</body></html>"#
-        .to_string()
-}
-
-async fn platform_admin_step_form(State(state): State<AppState>) -> Response {
-    match current_step(&state).await {
-        Ok("/setup/platform-admin") => {}
-        Ok(other) => return wrong_step_page(other),
-        Err(status) => return status.into_response(),
-    }
-    Html(platform_admin_form_html()).into_response()
-}
-
-async fn tenant_step_form(State(state): State<AppState>) -> Response {
-    match current_step(&state).await {
-        Ok("/setup/tenant") => {}
-        Ok(other) => return wrong_step_page(other),
-        Err(status) => return status.into_response(),
-    }
-    Html(tenant_form_html()).into_response()
-}
-
-async fn config_step_form(State(state): State<AppState>) -> Response {
-    match current_step(&state).await {
-        Ok("/setup/config") => {}
-        Ok(other) => return wrong_step_page(other),
-        Err(status) => return status.into_response(),
-    }
-    Html(config_form_html()).into_response()
+/// Pagine GET storiche dei passi (`/setup/platform-admin`, `/setup/tenant`,
+/// `/setup/config`): il wizard è la pagina di Leptos `/setup`, che mostra il
+/// passo corrente; un vecchio link o segnalibro ci arriva con 303.
+async fn historic_step_page() -> Response {
+    Redirect::to(SETUP_PATH_PREFIX).into_response()
 }
 
 fn normalize_email(email: Option<&str>) -> Option<&str> {
@@ -515,16 +426,24 @@ pub async fn save_config_step(
     })
 }
 
+/// `POST /setup/config`. Il passo 3 è un upsert (resta eseguibile anche a
+/// setup concluso): senza il marcatore [`SetupMode`], che solo il router del
+/// wizard aggiunge, risponde 403 senza toccare nulla, come le server function
+/// del wizard.
 async fn config_step(
-    state: AppState,
-    release: Option<crate::AsteriskRelease>,
+    State(state): State<AppState>,
+    mode: Option<Extension<SetupMode>>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
+    let Some(Extension(mode)) = mode else {
+        tracing::warn!("passo 3 del wizard fuori dalla modalità setup: rifiutato");
+        return crate::ui_auth::forbidden_response();
+    };
     if let Some(rejection) = cross_site_rejection(&headers, &uri) {
         return rejection;
     }
-    match save_config_step(&state, release.as_ref()).await {
+    match save_config_step(&state, mode.release.as_ref()).await {
         Ok(outcome) => (StatusCode::OK, Html(outcome.message())).into_response(),
         Err(error) => error.into_response(),
     }
@@ -733,27 +652,23 @@ pub fn wizard_router(state: AppState) -> Router {
 }
 
 /// Il wizard: la pagina di Leptos `/setup` con le sue server function
-/// (`/setup/api/*`) dietro [`setup_guard`], più le rotte GET/POST dei singoli
-/// passi (`/setup/platform-admin`, `/setup/tenant`, `/setup/config`).
+/// (`/setup/api/*`) dietro [`setup_guard`], più le rotte POST dei singoli
+/// passi (`/setup/platform-admin`, `/setup/tenant`, `/setup/config`); il GET
+/// di quelle rotte rimanda a `/setup`.
 pub fn wizard_router_with_release(
     state: AppState,
     release: Option<crate::AsteriskRelease>,
 ) -> Router {
-    let config_release = release.clone();
     let steps = Router::new()
         .route(
             "/setup/platform-admin",
-            get(platform_admin_step_form).post(platform_admin_step),
+            get(historic_step_page).post(platform_admin_step),
         )
-        .route("/setup/tenant", get(tenant_step_form).post(tenant_step))
-        .route(
-            "/setup/config",
-            get(config_step_form).post(
-                move |State(state): State<AppState>, headers: HeaderMap, uri: Uri| {
-                    config_step(state, config_release.clone(), headers, uri)
-                },
-            ),
-        )
+        .route("/setup/tenant", get(historic_step_page).post(tenant_step))
+        .route("/setup/config", get(historic_step_page).post(config_step))
+        .layer(Extension(SetupMode {
+            release: release.clone(),
+        }))
         .with_state(state.clone());
 
     let options = crate::ui::leptos_options();
@@ -785,4 +700,47 @@ pub fn setup_app(state: AppState, release: Option<crate::AsteriskRelease>) -> Ro
         .merge(crate::health_router())
         .merge(crate::ui::assets_router())
         .layer(axum::middleware::from_fn(setup_mode_redirect))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    /// `POST /setup/config` montato senza il marcatore [`SetupMode`] (cioè
+    /// fuori dal router del wizard): 403, il servizio non si ferma e MongoDB
+    /// non viene toccato (qui non è raggiungibile: senza il controllo la
+    /// risposta sarebbe un errore interno).
+    #[tokio::test]
+    async fn config_step_without_the_setup_marker_is_forbidden() {
+        let mongo = yggdrasil_db::MongoContext::connect(
+            "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=300",
+        )
+        .await
+        .unwrap();
+        let state = AppState {
+            mongo: std::sync::Arc::new(mongo),
+            key: axum_extra::extract::cookie::Key::generate(),
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+            asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+            asterisk_config_dir: std::env::temp_dir(),
+        };
+        let shutdown = state.shutdown.clone();
+        let router = Router::new()
+            .route("/setup/config", axum::routing::post(config_step))
+            .with_state(state);
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/setup/config")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!shutdown.is_cancelled());
+    }
 }
