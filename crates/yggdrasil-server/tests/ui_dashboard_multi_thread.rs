@@ -29,6 +29,9 @@ use yggdrasil_db::{MongoContext, TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 use yggdrasil_server::ui;
 
+/// Tempo massimo per ciascuna risposta, intestazioni e corpo.
+const RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_dashboard_page_is_complete_on_a_multi_thread_runtime() {
     let mongo = common::start().await;
@@ -116,31 +119,45 @@ async fn the_dashboard_page_is_complete_on_a_multi_thread_runtime() {
         let router = shared.clone();
         let cookie = cookie.clone();
         tasks.push(tokio::spawn(async move {
-            let response = router
-                .oneshot(
-                    axum::http::Request::builder()
-                        .uri("/acme/")
-                        .header(header::COOKIE, cookie)
-                        .body(axum::body::Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            let status = response.status();
-            let body = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
-                .await
-                .map(|bytes| String::from_utf8_lossy(&bytes).to_string());
-            (status, body)
+            // Ogni risposta (intestazioni e corpo) entro RESPONSE_TIMEOUT: una
+            // risposta bloccata conta come incompleta, invece di appendere la
+            // CI. `None` = scaduta.
+            tokio::time::timeout(RESPONSE_TIMEOUT, async move {
+                let response = router
+                    .oneshot(
+                        axum::http::Request::builder()
+                            .uri("/acme/")
+                            .header(header::COOKIE, cookie)
+                            .body(axum::body::Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+                    .await
+                    .map(|bytes| String::from_utf8_lossy(&bytes).to_string());
+                (status, body)
+            })
+            .await
+            .ok()
         }));
     }
     let mut incomplete = 0;
     for task in tasks {
-        let (status, body) = task.await.unwrap();
-        assert_eq!(status, StatusCode::OK);
-        match body {
-            Ok(body) if body.contains("In esecuzione") => {}
-            _ => incomplete += 1,
+        match task.await.unwrap() {
+            Some((status, Ok(body))) if body.contains("In esecuzione") => {
+                assert_eq!(status, StatusCode::OK);
+            }
+            Some((status, _)) => {
+                assert_eq!(status, StatusCode::OK);
+                incomplete += 1;
+            }
+            None => incomplete += 1,
         }
     }
-    assert_eq!(incomplete, 0, "risposte interrotte o senza lo stato su 40");
+    assert_eq!(
+        incomplete, 0,
+        "risposte interrotte, scadute o senza lo stato su 40"
+    );
 }
