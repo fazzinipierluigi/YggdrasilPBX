@@ -22,6 +22,7 @@ use axum_extra::extract::cookie::SignedCookieJar;
 use leptos::prelude::{Owner, RenderHtml, ServerFnError, use_context};
 use mongodb::bson::doc;
 use yggdrasil_acl::{Level, Module, PermissionDeclaration, RequiredPermission, check_permission};
+use yggdrasil_auth::platform_admin::{PLATFORM_ADMINS_COLLECTION, PlatformAdmin};
 use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, validate_session};
 use yggdrasil_auth::user::{USERS_COLLECTION, User};
 use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
@@ -35,6 +36,9 @@ pub enum UiAccess {
     PlatformSession,
     /// Utente del tenant del percorso con almeno questo permesso.
     Tenant(RequiredPermission),
+    /// Utente autenticato del tenant, qualunque permesso abbia: solo per
+    /// chiudere la propria sessione (logout), che non espone dati.
+    TenantSession,
 }
 
 /// Pagina della UI: percorso nel formato di axum (quello di
@@ -51,8 +55,9 @@ pub struct UiPage {
 ///
 /// - `PlatformSession`: la guardia verifica la sessione prima della funzione
 ///   (401 senza sessione); la funzione chiama comunque [`require_platform`].
-/// - `Tenant(..)`: il tenant è un argomento della funzione, non un segmento
-///   del percorso, quindi la funzione stessa chiama [`require_tenant`].
+/// - `Tenant(..)` e `TenantSession`: il tenant è un argomento della funzione,
+///   non un segmento del percorso, quindi la funzione stessa chiama
+///   [`require_tenant`] o [`require_tenant_session`].
 ///
 /// `probe_body` è un corpo `application/x-www-form-urlencoded` con argomenti
 /// validi nella forma (tenant `acme` per le voci `Tenant`): la sonda di
@@ -100,9 +105,34 @@ pub const UI_PAGES: &[UiPage] = &[
     },
 ];
 
-/// Nessuna server function ancora: login, logout, stato e wizard aggiungono
-/// qui la propria voce.
-pub const UI_SERVER_FNS: &[UiServerFn] = &[];
+/// Server function della UI (`yggdrasil_ui::server`). Login: pubblico. Logout:
+/// la sessione che chiude (del tenant indicato o della piattaforma).
+pub const UI_SERVER_FNS: &[UiServerFn] = &[
+    UiServerFn {
+        path: "/api/tenant_login",
+        access: UiAccess::Public,
+        operation: "ui.tenant_session_create",
+        probe_body: "tenant=acme&username=sonda&password=sonda",
+    },
+    UiServerFn {
+        path: "/api/tenant_logout",
+        access: UiAccess::TenantSession,
+        operation: "ui.tenant_session_delete",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/platform_login",
+        access: UiAccess::Public,
+        operation: "ui.platform_session_create",
+        probe_body: "username=sonda&password=sonda",
+    },
+    UiServerFn {
+        path: "/api/platform_logout",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform_session_delete",
+        probe_body: "",
+    },
+];
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Stato, level: Level::Lettura, operation: "ui.tenant_dashboard", route: "GET /{tenant}/" }
@@ -167,6 +197,29 @@ pub async fn authorize_tenant(
     jar: &SignedCookieJar,
     required: RequiredPermission,
 ) -> Result<TenantUser, UiAuthError> {
+    let (user, principal) = authenticate_tenant(state, tenant, jar).await?;
+    check_permission(&principal.roles, principal.elevated, required)
+        .map_err(|_| UiAuthError::Forbidden)?;
+    Ok(user)
+}
+
+/// Come [`authorize_tenant`] senza il controllo del permesso: utente
+/// autenticato di quel tenant (accesso `TenantSession`).
+pub async fn authenticate_tenant_session(
+    state: &AppState,
+    tenant: &str,
+    jar: &SignedCookieJar,
+) -> Result<TenantUser, UiAuthError> {
+    authenticate_tenant(state, tenant, jar)
+        .await
+        .map(|(user, _)| user)
+}
+
+async fn authenticate_tenant(
+    state: &AppState,
+    tenant: &str,
+    jar: &SignedCookieJar,
+) -> Result<(TenantUser, crate::auth::TenantPrincipal), UiAuthError> {
     let Ok(slug) = TenantSlug::parse(tenant) else {
         return Err(UiAuthError::Unauthenticated);
     };
@@ -193,13 +246,14 @@ pub async fn authorize_tenant(
     else {
         return Err(UiAuthError::Unauthenticated);
     };
-    check_permission(&principal.roles, principal.elevated, required)
-        .map_err(|_| UiAuthError::Forbidden)?;
-    Ok(TenantUser {
-        user_id: user.user_id,
-        username: user.username,
-        tenant: slug,
-    })
+    Ok((
+        TenantUser {
+            user_id: user.user_id,
+            username: user.username,
+            tenant: slug,
+        },
+        principal,
+    ))
 }
 
 /// Sessione di piattaforma valida → id dell'amministratore. Usata anche dal
@@ -239,6 +293,15 @@ pub async fn require_tenant(
         .map_err(server_fn_rejection)
 }
 
+/// Come [`require_tenant`] senza permesso: utente autenticato del tenant
+/// (accesso `TenantSession`).
+pub async fn require_tenant_session(tenant: &str) -> Result<TenantUser, ServerFnError> {
+    let (state, jar) = server_fn_request().await?;
+    authenticate_tenant_session(&state, tenant, &jar)
+        .await
+        .map_err(server_fn_rejection)
+}
+
 /// Come [`require_tenant`], per le server function di piattaforma.
 pub async fn require_platform() -> Result<PlatformAdminId, ServerFnError> {
     let (state, jar) = server_fn_request().await?;
@@ -247,7 +310,9 @@ pub async fn require_platform() -> Result<PlatformAdminId, ServerFnError> {
         .map_err(server_fn_rejection)
 }
 
-async fn server_fn_request() -> Result<(AppState, SignedCookieJar), ServerFnError> {
+/// Stato dell'app (contesto di Leptos) e cookie firmati della richiesta di
+/// una server function.
+pub(crate) async fn server_fn_request() -> Result<(AppState, SignedCookieJar), ServerFnError> {
     let Some(state) = use_context::<AppState>() else {
         tracing::error!("AppState assente dal contesto della server function");
         return Err(server_fn_rejection(UiAuthError::Internal));
@@ -262,15 +327,74 @@ fn server_fn_rejection(error: UiAuthError) -> ServerFnError {
     let (status, message) = match error {
         UiAuthError::Unauthenticated => (StatusCode::UNAUTHORIZED, "Sessione assente o scaduta"),
         UiAuthError::Forbidden => (StatusCode::FORBIDDEN, "Accesso negato"),
-        UiAuthError::Internal => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Servizio non disponibile, riprovare",
-        ),
+        UiAuthError::Internal => (StatusCode::SERVICE_UNAVAILABLE, SERVICE_UNAVAILABLE),
     };
-    if let Some(options) = use_context::<leptos_axum::ResponseOptions>() {
+    server_fn_failure(status, message)
+}
+
+/// Messaggio di ogni errore interno verso il browser, senza dettagli.
+pub const SERVICE_UNAVAILABLE: &str = yggdrasil_ui::server::SERVICE_UNAVAILABLE;
+
+/// La richiesta della server function è il POST di un form HTML senza
+/// JavaScript (accetta `text/html`), non una chiamata del client WASM.
+pub(crate) fn plain_form_post() -> bool {
+    use_context::<axum::http::request::Parts>().is_some_and(|parts| accepts_html(&parts.headers))
+}
+
+fn accepts_html(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("text/html"))
+}
+
+/// Errore di una server function con il suo stato HTTP e un messaggio in
+/// italiano. Per il POST di un form senza JavaScript lo stato resta quello
+/// del redirect che server_fn prepara verso la pagina del form (con
+/// l'errore nell'URL): un 401 al suo posto mostrerebbe una pagina vuota.
+pub(crate) fn server_fn_failure(status: StatusCode, message: &str) -> ServerFnError {
+    if !plain_form_post()
+        && let Some(options) = use_context::<leptos_axum::ResponseOptions>()
+    {
         options.set_status(status);
     }
     ServerFnError::ServerError(message.to_string())
+}
+
+/// Aggiunge alla risposta della server function i `Set-Cookie` di `jar`
+/// (cookie aggiunti o rimossi, firmati con la chiave di `AppState`).
+pub(crate) fn set_response_cookies(jar: SignedCookieJar) {
+    let Some(options) = use_context::<leptos_axum::ResponseOptions>() else {
+        tracing::error!("ResponseOptions assente dal contesto della server function");
+        return;
+    };
+    let response = jar.into_response();
+    for value in response.headers().get_all(header::SET_COOKIE) {
+        options.append_header(header::SET_COOKIE, value.clone());
+    }
+}
+
+/// Redirect dopo una server function riuscita: 303 verso `path` per un form
+/// senza JavaScript; per il client `Location` più l'header di server_fn
+/// (`serverfnredirect`), con cui il client naviga verso `path`.
+pub(crate) fn redirect_after(path: &str) {
+    let Some(options) = use_context::<leptos_axum::ResponseOptions>() else {
+        tracing::error!("ResponseOptions assente dal contesto della server function");
+        return;
+    };
+    let Ok(location) = axum::http::HeaderValue::from_str(path) else {
+        tracing::error!("percorso di redirect non valido: {path}");
+        return;
+    };
+    options.insert_header(header::LOCATION, location);
+    if plain_form_post() {
+        options.set_status(StatusCode::SEE_OTHER);
+    } else {
+        options.insert_header(
+            axum::http::HeaderName::from_static(leptos::server_fn::redirect::REDIRECT_HEADER),
+            axum::http::HeaderValue::from_static(""),
+        );
+    }
 }
 
 /// Ramo della guardia per una server function dichiarata: con accesso
@@ -289,7 +413,7 @@ pub async fn server_fn_access(
                 Err(StatusCode::UNAUTHORIZED)
             }
         },
-        UiAccess::Public | UiAccess::Tenant(_) => Ok(None),
+        UiAccess::Public | UiAccess::Tenant(_) | UiAccess::TenantSession => Ok(None),
     }
 }
 
@@ -339,6 +463,11 @@ pub async fn ui_guard(
                 }
                 next.run(request).await
             }
+            // Form senza JavaScript (per esempio "Esci" con la sessione
+            // scaduta): al login, non una pagina 401 vuota.
+            Err(StatusCode::UNAUTHORIZED) if accepts_html(request.headers()) => {
+                Redirect::to("/platform/login").into_response()
+            }
             Err(status) => status.into_response(),
         };
     };
@@ -363,20 +492,41 @@ pub async fn ui_guard(
 
     match page.access {
         UiAccess::Public => next.run(request).await,
-        UiAccess::PlatformSession => match authorize_platform(&state, &jar).await {
-            Ok(admin) => {
-                request.extensions_mut().insert(admin);
-                next.run(request).await
+        UiAccess::PlatformSession => {
+            let admin = match authorize_platform(&state, &jar).await {
+                Ok(admin) => admin,
+                Err(error) => return rejection(error, "/platform/login"),
+            };
+            let name = match platform_admin_name(&state, &admin).await {
+                Ok(name) => name,
+                Err(error) => return rejection(error, "/platform/login"),
+            };
+            request.extensions_mut().insert(admin);
+            if let Some(name) = name {
+                request
+                    .extensions_mut()
+                    .insert(yggdrasil_ui::server::CurrentUser { name });
             }
-            Err(error) => rejection(error, "/platform/login"),
-        },
-        UiAccess::Tenant(required) => {
+            next.run(request).await
+        }
+        UiAccess::Tenant(_) | UiAccess::TenantSession => {
             let Some(slug) = tenant else {
                 tracing::error!("pagina del tenant senza segmento {{tenant}}: {path}");
                 return forbidden_response();
             };
-            match authorize_tenant(&state, slug.as_str(), &jar, required).await {
+            let outcome = match page.access {
+                UiAccess::Tenant(required) => {
+                    authorize_tenant(&state, slug.as_str(), &jar, required).await
+                }
+                _ => authenticate_tenant_session(&state, slug.as_str(), &jar).await,
+            };
+            match outcome {
                 Ok(user) => {
+                    request
+                        .extensions_mut()
+                        .insert(yggdrasil_ui::server::CurrentUser {
+                            name: user.username.clone(),
+                        });
                     request.extensions_mut().insert(user);
                     next.run(request).await
                 }
@@ -384,6 +534,25 @@ pub async fn ui_guard(
             }
         }
     }
+}
+
+/// Nome utente dell'amministratore della sessione di piattaforma, per la
+/// barra superiore. `None` se il documento non c'è più: come il middleware
+/// [`crate::platform_auth::authenticate_platform_admin`], la guardia non
+/// verifica che l'amministratore esista ancora, quindi la pagina si apre
+/// senza nome.
+async fn platform_admin_name(
+    state: &AppState,
+    admin: &PlatformAdminId,
+) -> Result<Option<String>, UiAuthError> {
+    let found = state
+        .mongo
+        .control()
+        .collection::<PlatformAdmin>(PLATFORM_ADMINS_COLLECTION)
+        .find_one(doc! { "_id": &admin.0 })
+        .await
+        .map_err(internal)?;
+    Ok(found.map(|admin| admin.username))
 }
 
 /// Slug del segmento `{tenant}` della rotta, se c'è. `Err` (→ 404) se il

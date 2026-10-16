@@ -14,8 +14,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use leptos::config::{Env, LeptosOptions};
-use leptos::prelude::provide_context;
+use leptos::prelude::{provide_context, use_context};
 use leptos_axum::{LeptosRoutes, generate_route_list};
+use yggdrasil_ui::server::{BackendFuture, SessionBackend};
 
 /// Nome dei file del sito (`/pkg/yggdrasil.wasm`, `.js`, `.css`).
 pub const OUTPUT_NAME: &str = "yggdrasil";
@@ -67,7 +68,7 @@ pub fn router(state: AppState) -> Router {
         .leptos_routes_with_context(
             &options,
             routes,
-            move || provide_context(context_state.clone()),
+            move || provide_request_context(&context_state),
             move || yggdrasil_ui::shell(shell_options.clone()),
         )
         .with_state(options)
@@ -83,6 +84,49 @@ pub fn router(state: AppState) -> Router {
         .merge(assets_router())
         // Percorso sconosciuto: documento statico temato, mai `App`.
         .fallback(|| async { crate::ui_auth::not_found_response() })
+}
+
+/// Contesto di Leptos per ogni pagina e server function: lo stato dell'app,
+/// il backend delle server function di sessione e, per le pagine che la
+/// guardia ha autorizzato, l'utente corrente (dalle estensioni della
+/// richiesta, che `leptos_axum` mette nel contesto come `Parts` prima di
+/// questa funzione).
+fn provide_request_context(state: &AppState) {
+    provide_context(state.clone());
+    provide_context(SESSION_BACKEND);
+    let user = use_context::<axum::http::request::Parts>().and_then(|parts| {
+        parts
+            .extensions
+            .get::<yggdrasil_ui::server::CurrentUser>()
+            .cloned()
+    });
+    if let Some(user) = user {
+        provide_context(user);
+    }
+}
+
+/// Implementazione delle server function di sessione di `yggdrasil_ui`.
+pub const SESSION_BACKEND: SessionBackend = SessionBackend {
+    tenant_login: tenant_login_backend,
+    tenant_logout: tenant_logout_backend,
+    platform_login: platform_login_backend,
+    platform_logout: platform_logout_backend,
+};
+
+fn tenant_login_backend(tenant: String, username: String, password: String) -> BackendFuture {
+    Box::pin(crate::login::ui_tenant_login(tenant, username, password))
+}
+
+fn tenant_logout_backend(tenant: String) -> BackendFuture {
+    Box::pin(crate::login::ui_tenant_logout(tenant))
+}
+
+fn platform_login_backend(username: String, password: String) -> BackendFuture {
+    Box::pin(crate::platform_auth::ui_platform_login(username, password))
+}
+
+fn platform_logout_backend() -> BackendFuture {
+    Box::pin(crate::platform_auth::ui_platform_logout())
 }
 
 async fn pkg_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {

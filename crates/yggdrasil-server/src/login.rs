@@ -7,11 +7,13 @@ use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use serde::Deserialize;
 use std::time::Duration;
-use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session, delete_session};
+use yggdrasil_auth::session::{
+    Session, TENANT_SESSIONS_COLLECTION, create_session, delete_session,
+};
 use yggdrasil_auth::user::find_user_by_username;
 use yggdrasil_auth::{DUMMY_PASSWORD_HASH, verify_password};
 
-const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Deserialize)]
 pub struct TenantLoginForm {
@@ -19,55 +21,90 @@ pub struct TenantLoginForm {
     pub password: String,
 }
 
+/// Esito negativo di [`create_tenant_session`] e
+/// [`crate::platform_auth::create_platform_session`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginError {
+    /// Utente inesistente o password sbagliata (non distinti, nessuna
+    /// enumerazione degli utenti).
+    InvalidCredentials,
+    /// Errore interno (MongoDB, hash): il dettaglio è già nel log.
+    Internal,
+}
+
+/// Cookie di sessione (tenant o piattaforma) con gli attributi di sempre:
+/// `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`. Usato dagli handler
+/// POST e dalle server function della UI.
+pub fn session_cookie(name: &'static str, token: String) -> Cookie<'static> {
+    // secure sempre attivo: nessuna modalità DirectHttp in produzione dovrebbe servire login reali.
+    Cookie::build((name, token))
+        .http_only(true)
+        .secure(true)
+        .same_site(axum_extra::extract::cookie::SameSite::Strict)
+        .path("/")
+        .build()
+}
+
+/// Verifica `username`/`password` nella collezione `users` di `db` (il
+/// database del tenant) e, se valide, crea la sessione del tenant.
+///
+/// Con un utente inesistente esegue comunque una verifica fittizia della
+/// password, per non rivelare con i tempi di risposta quali utenti esistono.
+pub async fn create_tenant_session(
+    db: &mongodb::Database,
+    username: &str,
+    password: &str,
+) -> Result<Session, LoginError> {
+    let Some(user) = find_user_by_username(db, username)
+        .await
+        .map_err(internal)?
+    else {
+        // User not found: perform dummy password verification to avoid timing-based
+        // enumeration attacks. The Argon2 computation takes ~30-50ms, matching the
+        // cost when a real user is found but password is wrong.
+        dummy_password_verification(password)?;
+        return Err(LoginError::InvalidCredentials);
+    };
+
+    let valid = verify_password(password, &user.password_hash).map_err(internal)?;
+    if !valid {
+        return Err(LoginError::InvalidCredentials);
+    }
+
+    create_session(db, TENANT_SESSIONS_COLLECTION, &user.user_id, SESSION_TTL)
+        .await
+        .map_err(internal)
+}
+
+/// Verifica della password contro `DUMMY_PASSWORD_HASH`, con lo stesso costo
+/// di una verifica reale; l'esito non conta.
+pub(crate) fn dummy_password_verification(password: &str) -> Result<(), LoginError> {
+    let _ = verify_password(password, DUMMY_PASSWORD_HASH).map_err(internal)?;
+    Ok(())
+}
+
+pub(crate) fn internal(error: impl std::fmt::Display) -> LoginError {
+    tracing::error!("errore interno: {error}");
+    LoginError::Internal
+}
+
+/// Stato HTTP degli handler POST esistenti (comportamento invariato).
+pub(crate) fn status_of(error: LoginError) -> StatusCode {
+    match error {
+        LoginError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+        LoginError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 pub async fn tenant_login(
     Extension(tenant_ctx): Extension<TenantContext>,
     jar: SignedCookieJar,
     Form(form): Form<TenantLoginForm>,
 ) -> Result<Response, StatusCode> {
-    let Some(user) = find_user_by_username(&tenant_ctx.db, &form.username)
+    let session = create_tenant_session(&tenant_ctx.db, &form.username, &form.password)
         .await
-        .map_err(|error| {
-            tracing::error!("errore interno: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?
-    else {
-        // User not found: perform dummy password verification to avoid timing-based
-        // enumeration attacks. The Argon2 computation takes ~30-50ms, matching the
-        // cost when a real user is found but password is wrong.
-        let _ = verify_password(&form.password, DUMMY_PASSWORD_HASH).map_err(|error| {
-            tracing::error!("errore interno: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-        return Err(StatusCode::UNAUTHORIZED);
-    };
-
-    let valid = verify_password(&form.password, &user.password_hash).map_err(|error| {
-        tracing::error!("errore interno: {error}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    if !valid {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-
-    let session = create_session(
-        &tenant_ctx.db,
-        TENANT_SESSIONS_COLLECTION,
-        &user.user_id,
-        SESSION_TTL,
-    )
-    .await
-    .map_err(|error| {
-        tracing::error!("errore interno: {error}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    // secure sempre attivo: nessuna modalità DirectHttp in produzione dovrebbe servire login reali.
-    let jar = jar.add(
-        Cookie::build((SESSION_COOKIE_NAME, session.token))
-            .http_only(true)
-            .secure(true)
-            .same_site(axum_extra::extract::cookie::SameSite::Strict)
-            .path("/"),
-    );
+        .map_err(status_of)?;
+    let jar = jar.add(session_cookie(SESSION_COOKIE_NAME, session.token));
     Ok((jar, StatusCode::OK).into_response())
 }
 
@@ -85,4 +122,88 @@ pub async fn tenant_logout(
     }
     let jar = jar.remove(Cookie::build(SESSION_COOKIE_NAME).path("/"));
     Ok((jar, StatusCode::OK).into_response())
+}
+
+/// Messaggio di credenziali non valide (utente inesistente o password
+/// sbagliata: stesso testo, nessuna enumerazione).
+pub const INVALID_CREDENTIALS: &str = "Nome utente o password non validi";
+
+/// Errore di login per la UI: 401 con [`INVALID_CREDENTIALS`] o 503 con il
+/// messaggio generico; il dettaglio di un errore interno è già nel log.
+pub(crate) fn login_failure(error: LoginError) -> leptos::prelude::ServerFnError {
+    match error {
+        LoginError::InvalidCredentials => {
+            crate::ui_auth::server_fn_failure(StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS)
+        }
+        LoginError::Internal => crate::ui_auth::server_fn_failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            crate::ui_auth::SERVICE_UNAVAILABLE,
+        ),
+    }
+}
+
+/// Database del tenant `tenant` se esiste ed è attivo (come
+/// [`crate::resolve_tenant`]); `None` per uno slug non valido, un tenant
+/// inesistente o non attivo.
+async fn active_tenant(
+    state: &crate::AppState,
+    tenant: &str,
+) -> Result<Option<(yggdrasil_db::TenantSlug, mongodb::Database)>, LoginError> {
+    let Ok(slug) = yggdrasil_db::TenantSlug::parse(tenant) else {
+        return Ok(None);
+    };
+    match yggdrasil_db::get_tenant(&state.mongo, &slug).await {
+        Ok(Some(document)) if document.status == yggdrasil_db::TenantStatus::Active => {
+            let db = state.mongo.tenant(&slug);
+            Ok(Some((slug, db)))
+        }
+        Ok(_) => Ok(None),
+        Err(error) => Err(internal(error)),
+    }
+}
+
+/// Server function `tenant_login` della UI: [`create_tenant_session`] nel
+/// database del tenant, cookie `ygg_session` firmato con la chiave di
+/// `AppState` e redirect alla dashboard `/{tenant}/`.
+///
+/// Un tenant inesistente o non attivo risponde come un utente inesistente
+/// (stessa verifica fittizia della password, stesso messaggio).
+pub async fn ui_tenant_login(
+    tenant: String,
+    username: String,
+    password: String,
+) -> Result<(), leptos::prelude::ServerFnError> {
+    let (state, jar) = crate::ui_auth::server_fn_request().await?;
+    let session = match active_tenant(&state, &tenant).await {
+        Ok(Some((slug, db))) => create_tenant_session(&db, &username, &password)
+            .await
+            .map(|session| (slug, session)),
+        Ok(None) => dummy_password_verification(&password).and(Err(LoginError::InvalidCredentials)),
+        Err(error) => Err(error),
+    };
+    let (slug, session) = session.map_err(login_failure)?;
+    crate::ui_auth::set_response_cookies(
+        jar.add(session_cookie(SESSION_COOKIE_NAME, session.token)),
+    );
+    crate::ui_auth::redirect_after(&format!("/{}/", slug.as_str()));
+    Ok(())
+}
+
+/// Server function `tenant_logout` della UI: richiede una sessione di quel
+/// tenant, la cancella, rimuove il cookie e rimanda al login del tenant.
+pub async fn ui_tenant_logout(tenant: String) -> Result<(), leptos::prelude::ServerFnError> {
+    let user = crate::ui_auth::require_tenant_session(&tenant).await?;
+    let (state, jar) = crate::ui_auth::server_fn_request().await?;
+    if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
+        delete_session(
+            &state.mongo.tenant(&user.tenant),
+            TENANT_SESSIONS_COLLECTION,
+            cookie.value(),
+        )
+        .await
+        .map_err(|error| login_failure(internal(error)))?;
+    }
+    crate::ui_auth::set_response_cookies(jar.remove(Cookie::build(SESSION_COOKIE_NAME).path("/")));
+    crate::ui_auth::redirect_after(&format!("/{}/login", user.tenant.as_str()));
+    Ok(())
 }

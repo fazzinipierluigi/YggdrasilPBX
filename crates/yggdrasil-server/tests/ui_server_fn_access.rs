@@ -1,8 +1,10 @@
 //! Ogni server function dichiarata in `UI_SERVER_FNS` con un accesso non
 //! pubblico rifiuta davvero chi non ha diritto: chiamata senza cookie → 401
-//! o 403; per le `Tenant(..)`, chiamata di un utente autenticato senza il
-//! permesso → 403. In entrambi i casi il corpo è solo un breve messaggio
-//! d'errore, mai dati.
+//! o 403; per le `Tenant(..)`, chiamata di un utente autenticato con il
+//! livello SUBITO INFERIORE a quello dichiarato sullo stesso modulo (per
+//! esempio `Stato: Elenco` per una voce `Stato: Lettura`) → 403, così anche
+//! un controllo a un livello troppo basso viene scoperto. In ogni caso il
+//! corpo è solo un breve messaggio d'errore, mai dati.
 //!
 //! La sonda ([`probe`]) chiama ogni voce con il suo `probe_body`. Che fallisca
 //! per costruzione su una server function senza controllo lo provano le
@@ -18,7 +20,7 @@ use axum::response::IntoResponse;
 use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use leptos::prelude::{ServerFnError, provide_context};
 use tower::ServiceExt;
-use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
+use yggdrasil_acl::{GrantEntry, Level, Module, RequiredPermission, Role, assign_roles};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 use yggdrasil_server::ui_auth::{
@@ -40,6 +42,21 @@ pub async fn sonda_tenant_controllata(tenant: String) -> Result<String, ServerFn
 #[leptos::server(prefix = "/api", endpoint = "sonda_tenant_senza_controllo")]
 pub async fn sonda_tenant_senza_controllo(tenant: String) -> Result<String, ServerFnError> {
     let _ = tenant;
+    Ok(SECRET.to_string())
+}
+
+/// Controlla un livello più basso di quello dichiarato (`Elenco` invece di
+/// `Lettura`): la sonda deve accorgersene.
+#[leptos::server(prefix = "/api", endpoint = "sonda_tenant_livello_basso")]
+pub async fn sonda_tenant_livello_basso(tenant: String) -> Result<String, ServerFnError> {
+    require_tenant(
+        &tenant,
+        RequiredPermission {
+            module: Module::Stato,
+            level: Level::Elenco,
+        },
+    )
+    .await?;
     Ok(SECRET.to_string())
 }
 
@@ -66,6 +83,12 @@ const TENANT_UNCHECKED: UiServerFn = UiServerFn {
     operation: "test.sonda_tenant_senza_controllo",
     probe_body: "tenant=acme",
 };
+const TENANT_LOW_LEVEL: UiServerFn = UiServerFn {
+    path: "/api/sonda_tenant_livello_basso",
+    access: UiAccess::Tenant(STATO_LETTURA),
+    operation: "test.sonda_tenant_livello_basso",
+    probe_body: "tenant=acme",
+};
 const PLATFORM_CHECKED: UiServerFn = UiServerFn {
     path: "/api/sonda_piattaforma_controllata",
     access: UiAccess::PlatformSession,
@@ -84,6 +107,74 @@ struct Fixture {
     state: AppState,
     /// Cookie di un utente del tenant `acme` senza alcun permesso su `Stato`.
     unprivileged: String,
+    /// Contatore per i nomi degli utenti creati dalla sonda.
+    next_user: std::sync::atomic::AtomicUsize,
+}
+
+/// Livello subito inferiore a `level`; `None` per `Nessuno`.
+fn level_below(level: Level) -> Option<Level> {
+    match level {
+        Level::Scrittura => Some(Level::Lettura),
+        Level::Lettura => Some(Level::Elenco),
+        Level::Elenco => Some(Level::Nessuno),
+        Level::Nessuno => None,
+    }
+}
+
+/// `nome=valore` del cookie di sessione firmato con la chiave dello stato.
+fn signed_cookie_pair(state: &AppState, token: String) -> String {
+    let response = SignedCookieJar::new(state.key.clone())
+        .add(Cookie::new(
+            yggdrasil_server::auth::SESSION_COOKIE_NAME,
+            token,
+        ))
+        .into_response();
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+/// Cookie di un nuovo utente di `acme` con un solo ruolo, che ha la sola
+/// grant `module: level`.
+async fn cookie_with_grant(fixture: &Fixture, module: Module, level: Level) -> String {
+    let index = fixture
+        .next_user
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let slug = TenantSlug::parse(PROBE_TENANT).unwrap();
+    let db = fixture.state.mongo.tenant(&slug);
+    let role = format!("sonda-{index}");
+    db.collection::<Role>("roles")
+        .insert_one(Role {
+            slug: role.clone(),
+            name: role.clone(),
+            priority: 10,
+            is_system: false,
+            grants: vec![GrantEntry { module, level }],
+        })
+        .await
+        .unwrap();
+    let user = yggdrasil_auth::user::create_user(&db, &role, &role, None, "password123")
+        .await
+        .unwrap();
+    assign_roles(&fixture.state.mongo, &slug, &user.user_id, vec![role])
+        .await
+        .unwrap();
+    let session = yggdrasil_auth::session::create_session(
+        &db,
+        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
+        &user.user_id,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    signed_cookie_pair(&fixture.state, session.token)
 }
 
 async fn fixture() -> Fixture {
@@ -145,26 +236,12 @@ async fn fixture() -> Fixture {
     )
     .await
     .unwrap();
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(
-            yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
-        ))
-        .into_response();
-    let unprivileged = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
+    let unprivileged = signed_cookie_pair(&state, session.token);
     Fixture {
         _mongo: mongo,
         state,
         unprivileged,
+        next_user: std::sync::atomic::AtomicUsize::new(0),
     }
 }
 
@@ -198,30 +275,36 @@ async fn probe(
     router: impl Fn(AppState) -> Router,
     functions: &[UiServerFn],
 ) -> Vec<String> {
+    const REJECTED: &[StatusCode] = &[StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN];
     let mut violations = Vec::new();
     for function in functions {
-        let attempts: Vec<(&str, Option<&str>, &[StatusCode])> = match function.access {
+        let attempts: Vec<(String, Option<String>, &[StatusCode])> = match function.access {
             UiAccess::Public => continue,
-            UiAccess::PlatformSession => vec![(
-                "senza cookie",
-                None,
-                &[StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN],
-            )],
-            UiAccess::Tenant(_) => vec![
-                (
-                    "senza cookie",
-                    None,
-                    &[StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN],
-                ),
-                (
-                    "utente senza permesso",
-                    Some(fixture.unprivileged.as_str()),
-                    &[StatusCode::FORBIDDEN],
-                ),
-            ],
+            UiAccess::PlatformSession | UiAccess::TenantSession => {
+                vec![("senza cookie".to_string(), None, REJECTED)]
+            }
+            UiAccess::Tenant(required) => {
+                let Some(below) = level_below(required.level) else {
+                    violations.push(format!(
+                        "{}: livello Nessuno dichiarato, usare TenantSession",
+                        function.path
+                    ));
+                    continue;
+                };
+                let cookie = cookie_with_grant(fixture, required.module, below).await;
+                vec![
+                    ("senza cookie".to_string(), None, REJECTED),
+                    (
+                        format!("utente con {:?}: {below:?}", required.module),
+                        Some(cookie),
+                        &[StatusCode::FORBIDDEN],
+                    ),
+                ]
+            }
         };
         for (case, cookie, allowed) in attempts {
-            let (status, body) = call(router(fixture.state.clone()), function, cookie).await;
+            let (status, body) =
+                call(router(fixture.state.clone()), function, cookie.as_deref()).await;
             // Il corpo ammesso è un breve messaggio d'errore: nessun dato
             // (il segreto delle sonde, o qualunque risposta lunga).
             if !allowed.contains(&status) || body.contains(SECRET) || body.len() > 200 {
@@ -262,6 +345,18 @@ async fn the_probe_accepts_server_fns_that_check_access() {
     assert!(violations.is_empty(), "{violations:#?}");
 }
 
+/// Ruling della sonda: l'utente "senza permesso" ha il livello subito
+/// inferiore a quello dichiarato, quindi una funzione che controlla un
+/// livello troppo basso (`Elenco` per una voce `Lettura`) risponde 200 a
+/// quell'utente e la sonda lo riporta. Senza cookie risponde comunque 401.
+#[tokio::test]
+async fn the_probe_fails_on_server_fns_checking_a_lower_level() {
+    let fixture = fixture().await;
+    let violations = probe(&fixture, unguarded, &[TENANT_LOW_LEVEL]).await;
+    assert_eq!(violations.len(), 1, "{violations:#?}");
+    assert!(violations[0].contains("Elenco"), "{violations:#?}");
+}
+
 #[tokio::test]
 async fn the_probe_fails_on_server_fns_without_a_check() {
     let fixture = fixture().await;
@@ -274,8 +369,9 @@ async fn the_probe_fails_on_server_fns_without_a_check() {
 /// La guardia verifica la sessione di piattaforma prima della funzione
 /// (`server_fn_access`, il ramo della guardia per le server function
 /// dichiarate): anche una server function di piattaforma che dimentica il
-/// controllo risponde 401 senza sessione. `UI_SERVER_FNS` oggi è vuota, quindi
-/// il ramo si prova direttamente con la voce fittizia.
+/// controllo risponde 401 senza sessione. Il ramo si prova direttamente con
+/// la voce fittizia senza controllo (la sonda generica lo esercita anche
+/// con `platform_logout`, che però controlla da sé).
 #[tokio::test]
 async fn the_guard_enforces_the_platform_session_on_server_fns() {
     let fixture = fixture().await;

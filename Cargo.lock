@@ -5747,6 +5747,7 @@ dependencies = [
  "leptos_meta",
  "leptos_router",
  "leptos_ui",
+ "strum",
  "tw_merge",
  "wasm-bindgen",
  "yggdrasil-ui",

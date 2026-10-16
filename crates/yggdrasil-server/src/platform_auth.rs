@@ -1,3 +1,4 @@
+use crate::login::{self, LoginError};
 use crate::tenant::AppState;
 use axum::Form;
 use axum::extract::{Request, State};
@@ -8,8 +9,10 @@ use axum_extra::extract::cookie::{Cookie, CookieJar, SignedCookieJar};
 use serde::Deserialize;
 use std::time::Duration;
 use yggdrasil_auth::platform_admin::find_platform_admin_by_username;
-use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, create_session, delete_session};
-use yggdrasil_auth::{DUMMY_PASSWORD_HASH, verify_password};
+use yggdrasil_auth::session::{
+    PLATFORM_SESSIONS_COLLECTION, Session, create_session, delete_session,
+};
+use yggdrasil_auth::verify_password;
 
 pub const PLATFORM_SESSION_COOKIE_NAME: &str = "ygg_platform_session";
 const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -53,55 +56,54 @@ pub struct PlatformLoginForm {
     pub password: String,
 }
 
-pub async fn platform_login(
-    State(state): State<AppState>,
-    jar: SignedCookieJar,
-    Form(form): Form<PlatformLoginForm>,
-) -> Result<Response, StatusCode> {
-    let Some(admin) = find_platform_admin_by_username(&state.mongo.control(), &form.username)
+/// Verifica `username`/`password` nella collezione `platform_admins` di
+/// `control` (il database di controllo) e, se valide, crea la sessione di
+/// piattaforma. Con un amministratore inesistente esegue comunque la
+/// verifica fittizia della password, come
+/// [`crate::login::create_tenant_session`].
+pub async fn create_platform_session(
+    control: &mongodb::Database,
+    username: &str,
+    password: &str,
+) -> Result<Session, LoginError> {
+    let Some(admin) = find_platform_admin_by_username(control, username)
         .await
-        .map_err(|error| {
-            tracing::error!("errore interno: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?
+        .map_err(login::internal)?
     else {
         // Admin not found: perform dummy password verification to avoid timing-based
         // enumeration attacks. The Argon2 computation takes ~30-50ms, matching the
         // cost when a real admin is found but password is wrong.
-        let _ = verify_password(&form.password, DUMMY_PASSWORD_HASH).map_err(|error| {
-            tracing::error!("errore interno: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-        return Err(StatusCode::UNAUTHORIZED);
+        login::dummy_password_verification(password)?;
+        return Err(LoginError::InvalidCredentials);
     };
 
-    let valid = verify_password(&form.password, &admin.password_hash).map_err(|error| {
-        tracing::error!("errore interno: {error}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    let valid = verify_password(password, &admin.password_hash).map_err(login::internal)?;
     if !valid {
-        return Err(StatusCode::UNAUTHORIZED);
+        return Err(LoginError::InvalidCredentials);
     }
 
-    let session = create_session(
-        &state.mongo.control(),
+    create_session(
+        control,
         PLATFORM_SESSIONS_COLLECTION,
         &admin.admin_id,
         SESSION_TTL,
     )
     .await
-    .map_err(|error| {
-        tracing::error!("errore interno: {error}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    // secure sempre attivo: nessuna modalità DirectHttp in produzione dovrebbe servire login reali.
-    let jar = jar.add(
-        Cookie::build((PLATFORM_SESSION_COOKIE_NAME, session.token))
-            .http_only(true)
-            .secure(true)
-            .same_site(axum_extra::extract::cookie::SameSite::Strict)
-            .path("/"),
-    );
+    .map_err(login::internal)
+}
+
+pub async fn platform_login(
+    State(state): State<AppState>,
+    jar: SignedCookieJar,
+    Form(form): Form<PlatformLoginForm>,
+) -> Result<Response, StatusCode> {
+    let session = create_platform_session(&state.mongo.control(), &form.username, &form.password)
+        .await
+        .map_err(login::status_of)?;
+    let jar = jar.add(login::session_cookie(
+        PLATFORM_SESSION_COOKIE_NAME,
+        session.token,
+    ));
     Ok((jar, StatusCode::OK).into_response())
 }
 
@@ -123,4 +125,45 @@ pub async fn platform_logout(
     }
     let jar = jar.remove(Cookie::build(PLATFORM_SESSION_COOKIE_NAME).path("/"));
     Ok((jar, StatusCode::OK).into_response())
+}
+
+/// Server function `platform_login` della UI: [`create_platform_session`],
+/// cookie `ygg_platform_session` firmato con la chiave di `AppState` e
+/// redirect a `/platform/`.
+pub async fn ui_platform_login(
+    username: String,
+    password: String,
+) -> Result<(), leptos::prelude::ServerFnError> {
+    let (state, jar) = crate::ui_auth::server_fn_request().await?;
+    let session = create_platform_session(&state.mongo.control(), &username, &password)
+        .await
+        .map_err(login::login_failure)?;
+    crate::ui_auth::set_response_cookies(jar.add(login::session_cookie(
+        PLATFORM_SESSION_COOKIE_NAME,
+        session.token,
+    )));
+    crate::ui_auth::redirect_after("/platform/");
+    Ok(())
+}
+
+/// Server function `platform_logout` della UI: richiede la sessione di
+/// piattaforma (la verifica anche la guardia), la cancella, rimuove il
+/// cookie e rimanda a `/platform/login`.
+pub async fn ui_platform_logout() -> Result<(), leptos::prelude::ServerFnError> {
+    crate::ui_auth::require_platform().await?;
+    let (state, jar) = crate::ui_auth::server_fn_request().await?;
+    if let Some(cookie) = jar.get(PLATFORM_SESSION_COOKIE_NAME) {
+        delete_session(
+            &state.mongo.control(),
+            PLATFORM_SESSIONS_COLLECTION,
+            cookie.value(),
+        )
+        .await
+        .map_err(|error| login::login_failure(login::internal(error)))?;
+    }
+    crate::ui_auth::set_response_cookies(
+        jar.remove(Cookie::build(PLATFORM_SESSION_COOKIE_NAME).path("/")),
+    );
+    crate::ui_auth::redirect_after("/platform/login");
+    Ok(())
 }

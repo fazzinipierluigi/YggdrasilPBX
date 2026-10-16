@@ -1,0 +1,67 @@
+//! Server function della UI e dati che il server passa alle pagine.
+//!
+//! Le server function stanno qui, nel crate della UI, perché il client
+//! (WASM) deve conoscerle per chiamarle. La logica lato server (sessioni,
+//! cookie firmati, MongoDB) sta invece in `yggdrasil-server`, che dipende da
+//! questo crate: le funzioni la raggiungono tramite [`SessionBackend`], che il
+//! server mette nel contesto di Leptos per ogni richiesta.
+//!
+//! Ogni server function ha una voce in
+//! `yggdrasil_server::ui_auth::UI_SERVER_FNS` con il suo accesso dichiarato.
+
+pub mod session;
+
+pub use session::{PlatformLogin, PlatformLogout, TenantLogin, TenantLogout};
+
+/// Utente della pagina corrente (nome utente del tenant o
+/// dell'amministratore della piattaforma). Il server lo mette nel contesto
+/// dopo l'autorizzazione della guardia; la barra superiore lo mostra.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentUser {
+    pub name: String,
+}
+
+#[cfg(feature = "ssr")]
+pub use backend::{BackendFuture, SessionBackend};
+
+#[cfg(feature = "ssr")]
+mod backend {
+    use leptos::prelude::{ServerFnError, use_context};
+    use std::future::Future;
+    use std::pin::Pin;
+
+    /// Esito di un'operazione del backend.
+    pub type BackendFuture = Pin<Box<dyn Future<Output = Result<(), ServerFnError>> + Send>>;
+
+    /// Implementazione lato server delle server function di sessione,
+    /// fornita da `yggdrasil-server` nel contesto di Leptos. Ogni funzione
+    /// imposta da sé cookie, stato HTTP e redirect della risposta.
+    #[derive(Clone, Copy)]
+    pub struct SessionBackend {
+        pub tenant_login: fn(String, String, String) -> BackendFuture,
+        pub tenant_logout: fn(String) -> BackendFuture,
+        pub platform_login: fn(String, String) -> BackendFuture,
+        pub platform_logout: fn() -> BackendFuture,
+    }
+
+    /// Backend dal contesto; se manca (configurazione sbagliata del server)
+    /// un errore generico, senza dettagli.
+    pub(crate) fn session_backend() -> Result<SessionBackend, ServerFnError> {
+        use_context::<SessionBackend>().ok_or_else(|| {
+            leptos::logging::error!("SessionBackend assente dal contesto della server function");
+            ServerFnError::ServerError(super::SERVICE_UNAVAILABLE.to_string())
+        })
+    }
+}
+
+/// Messaggio per ogni errore interno, senza dettagli.
+pub const SERVICE_UNAVAILABLE: &str = "Servizio non disponibile, riprovare";
+
+/// Messaggio da mostrare per l'errore di una server function: il testo
+/// in italiano preparato dal server, oppure quello generico.
+pub fn error_message(error: &leptos::prelude::ServerFnError) -> String {
+    match error {
+        leptos::prelude::ServerFnError::ServerError(message) => message.clone(),
+        _ => SERVICE_UNAVAILABLE.to_string(),
+    }
+}

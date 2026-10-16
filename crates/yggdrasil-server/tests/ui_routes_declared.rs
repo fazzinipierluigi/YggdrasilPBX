@@ -65,7 +65,7 @@ fn every_axum_page_is_declared() {
 #[test]
 fn every_protected_server_fn_has_a_probe_body_shape() {
     for function in UI_SERVER_FNS {
-        if let UiAccess::Tenant(_) = function.access {
+        if let UiAccess::Tenant(_) | UiAccess::TenantSession = function.access {
             assert!(
                 function.probe_body.contains("tenant=acme"),
                 "{}: il corpo di prova deve usare il tenant acme",
@@ -130,4 +130,27 @@ fn dashboard_requires_stato_lettura() {
     };
     assert_eq!(required.module, yggdrasil_acl::Module::Stato);
     assert_eq!(required.level, yggdrasil_acl::Level::Lettura);
+}
+
+/// Accesso dichiarato delle server function di sessione: login pubblici,
+/// logout con la sessione che chiudono.
+#[test]
+fn session_server_fns_declare_their_access() {
+    let access = |path: &str| {
+        UI_SERVER_FNS
+            .iter()
+            .find(|function| function.path == path)
+            .unwrap_or_else(|| panic!("{path} non dichiarata"))
+            .access
+    };
+    assert!(matches!(access("/api/tenant_login"), UiAccess::Public));
+    assert!(matches!(access("/api/platform_login"), UiAccess::Public));
+    assert!(matches!(
+        access("/api/tenant_logout"),
+        UiAccess::TenantSession
+    ));
+    assert!(matches!(
+        access("/api/platform_logout"),
+        UiAccess::PlatformSession
+    ));
 }

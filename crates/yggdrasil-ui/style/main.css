@@ -23,6 +23,20 @@
   --destructive: oklch(0.704 0.191 22.216);
 }
 
+/* Token della sidebar di rust-ui (componente `sidenav`), che style/theme.css
+ * non definisce: derivati dai token del tema, nessun colore nuovo. Valgono
+ * anche con `.dark`, che sta sullo stesso elemento (<html>). */
+:root {
+  --sidenav-width: 16rem;
+  --sidenav-width-icon: 3rem;
+  --sidenav: var(--card);
+  --sidenav-foreground: var(--card-foreground);
+  --sidenav-accent: var(--accent);
+  --sidenav-accent-foreground: var(--accent-foreground);
+  --sidenav-border: var(--border);
+  --sidenav-ring: var(--ring);
+}
+
 @font-face {
   font-family: "Inter";
   font-style: normal;
@@ -59,6 +73,12 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-sidenav: var(--sidenav);
+  --color-sidenav-foreground: var(--sidenav-foreground);
+  --color-sidenav-accent: var(--sidenav-accent);
+  --color-sidenav-accent-foreground: var(--sidenav-accent-foreground);
+  --color-sidenav-border: var(--sidenav-border);
+  --color-sidenav-ring: var(--sidenav-ring);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
