@@ -309,7 +309,7 @@ async fn call(
     function: &UiServerFn,
     cookie: Option<&str>,
     caller: Caller,
-) -> (StatusCode, String) {
+) -> (StatusCode, Option<String>, String) {
     let mut request = axum::http::Request::builder()
         .method("POST")
         .uri(function.path)
@@ -329,10 +329,14 @@ async fn call(
         .await
         .unwrap();
     let status = response.status();
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .map(|value| value.to_str().unwrap().to_string());
     let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
         .await
         .unwrap();
-    (status, String::from_utf8_lossy(&body).to_string())
+    (status, location, String::from_utf8_lossy(&body).to_string())
 }
 
 /// Violazioni dell'accesso dichiarato per ciascuna voce non pubblica di
@@ -379,7 +383,7 @@ async fn probe(
         };
         for (case, cookie, allowed) in attempts {
             for caller in [Caller::Client, Caller::Form] {
-                let (status, body) = call(
+                let (status, location, body) = call(
                     router(fixture.state.clone()),
                     function,
                     cookie.as_deref(),
@@ -387,16 +391,21 @@ async fn probe(
                 )
                 .await;
                 // Dal client: 401/403. Da un form senza JavaScript: un
-                // redirect (al login, con l'errore nell'URL). In entrambi i
-                // casi il corpo è al più un breve messaggio d'errore: nessun
-                // dato (il segreto delle sonde, o qualunque risposta lunga).
+                // redirect con l'errore nell'URL (`__err`); un redirect senza
+                // errore è quello di una chiamata riuscita (per esempio il
+                // logout rimanda comunque al login). In entrambi i casi il
+                // corpo è al più un breve messaggio d'errore: nessun dato (il
+                // segreto delle sonde, o qualunque risposta lunga).
                 let status_ok = match caller {
                     Caller::Client => allowed.contains(&status),
-                    Caller::Form => status.is_redirection(),
+                    Caller::Form => {
+                        status.is_redirection()
+                            && location.as_deref().is_some_and(|l| l.contains("__err="))
+                    }
                 };
                 if !status_ok || body.contains(SECRET) || body.len() > 200 {
                     violations.push(format!(
-                        "{} {case} ({caller:?}): {status} {body}",
+                        "{} {case} ({caller:?}): {status} {location:?} {body}",
                         function.path
                     ));
                 }

@@ -333,6 +333,16 @@ impl LoginPage<'_> {
             LoginPage::Platform => "/platform/login".to_string(),
         }
     }
+
+    /// Server function del form di quella pagina: l'errore nell'URL porta
+    /// questo percorso (`__path`), perché la pagina lo mostra solo se è il
+    /// suo (`ServerAction` confronta il percorso).
+    fn form_function(self) -> &'static str {
+        match self {
+            LoginPage::Tenant(_) => "/api/tenant_login",
+            LoginPage::Platform => "/api/platform_login",
+        }
+    }
 }
 
 /// Stato dell'app (contesto di Leptos) e cookie firmati della richiesta di
@@ -462,22 +472,7 @@ pub(crate) fn server_fn_failure(
         options.set_status(status);
         return error;
     }
-    let function = parts
-        .as_ref()
-        .map(|parts| parts.uri.path().to_string())
-        .unwrap_or_default();
-    let base = format!("http://localhost{}", login.path());
-    let location = leptos::server_fn::error::ServerFnUrlError::new(function, error.clone())
-        .to_url(&base)
-        .ok()
-        .and_then(|url| {
-            let location = match url.query() {
-                Some(query) => format!("{}?{query}", url.path()),
-                None => url.path().to_string(),
-            };
-            axum::http::HeaderValue::from_str(&location).ok()
-        });
-    match location {
+    match error_location(message, login) {
         Some(location) => {
             options.insert_header(header::LOCATION, location);
             options.set_status(StatusCode::SEE_OTHER);
@@ -488,6 +483,21 @@ pub(crate) fn server_fn_failure(
         }
     }
     error
+}
+
+/// `Location` della pagina `login` con l'errore `message` nell'URL
+/// (`__path`, `__err`), nel formato che `ServerAction` legge nell'SSR.
+fn error_location(message: &str, login: LoginPage<'_>) -> Option<axum::http::HeaderValue> {
+    let error: ServerFnError = ServerFnError::ServerError(message.to_string());
+    let base = format!("http://localhost{}", login.path());
+    let url = leptos::server_fn::error::ServerFnUrlError::new(login.form_function(), error)
+        .to_url(&base)
+        .ok()?;
+    let location = match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_string(),
+    };
+    axum::http::HeaderValue::from_str(&location).ok()
 }
 
 /// Aggiunge alla risposta della server function i `Set-Cookie` di `jar`
@@ -597,9 +607,14 @@ pub async fn ui_guard(
                 next.run(request).await
             }
             // Form senza JavaScript (per esempio "Esci" con la sessione
-            // scaduta): al login, non una pagina 401 vuota.
+            // scaduta): al login con l'errore, non una pagina 401 vuota.
             Err(StatusCode::UNAUTHORIZED) if accepts_html(request.headers()) => {
-                Redirect::to("/platform/login").into_response()
+                match error_location(SESSION_MISSING, LoginPage::Platform) {
+                    Some(location) => {
+                        (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response()
+                    }
+                    None => Redirect::to("/platform/login").into_response(),
+                }
             }
             Err(status) => status.into_response(),
         };

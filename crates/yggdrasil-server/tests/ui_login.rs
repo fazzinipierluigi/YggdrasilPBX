@@ -559,7 +559,15 @@ async fn platform_logout_form_without_session_goes_to_the_login() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
-    assert_eq!(reply.location(), Some("/platform/login"));
+    let location = reply.location().unwrap().to_string();
+    assert!(location.starts_with("/platform/login?"), "{location}");
+    assert!(location.contains("__err="), "{location}");
+    let page = get(&state, &location, None).await;
+    assert!(
+        page.body.contains("Sessione assente o scaduta"),
+        "{}",
+        page.body
+    );
     let reply = client_call(&state, "/api/platform_logout", "", None).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
