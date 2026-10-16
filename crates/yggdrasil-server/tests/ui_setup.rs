@@ -545,3 +545,27 @@ async fn cross_site_wizard_server_fn_calls_are_rejected() {
     }
     assert!(state.shutdown.is_cancelled());
 }
+
+/// Anche senza `setup_mode_redirect` (solo `wizard_router`), la guardia del
+/// wizard rimanda a `/setup` le altre pagine e server function che Leptos
+/// monta insieme a `/setup`: in modalità setup si raggiunge solo il wizard.
+#[tokio::test]
+async fn the_wizard_guard_alone_keeps_out_the_other_ui_routes() {
+    let fixture = fixture().await;
+    let router = yggdrasil_server::setup::wizard_router(fixture.state.clone());
+    for path in ["/api/tenant_login", "/api/platform_login"] {
+        let reply = call(
+            router.clone(),
+            path,
+            "tenant=acme&username=a&password=b",
+            Caller::Client,
+            &[],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT, "{path}");
+        assert_eq!(reply.location.as_deref(), Some("/setup"), "{path}");
+        assert!(!reply.set_cookie, "{path}");
+    }
+    let reply = call(router, "/setup", "", Caller::Form, &[]).await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+}
