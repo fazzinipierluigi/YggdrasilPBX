@@ -63,6 +63,16 @@ pub async fn sonda_tenant_livello_basso(tenant: String) -> Result<String, Server
     Ok(SECRET.to_string())
 }
 
+/// Controlla il tenant sbagliato (quello del cookie, qui `beta`, invece di
+/// quello dell'argomento): la sonda deve accorgersene con il cookie di un
+/// altro tenant.
+#[leptos::server(prefix = "/api", endpoint = "sonda_tenant_sbagliato")]
+pub async fn sonda_tenant_sbagliato(tenant: String) -> Result<String, ServerFnError> {
+    let _ = tenant;
+    require_tenant(OTHER_TENANT, STATO_LETTURA).await?;
+    Ok(SECRET.to_string())
+}
+
 #[leptos::server(prefix = "/api", endpoint = "sonda_piattaforma_controllata")]
 pub async fn sonda_piattaforma_controllata() -> Result<String, ServerFnError> {
     require_platform().await?;
@@ -114,6 +124,12 @@ const TENANT_LOW_LEVEL: UiServerFn = UiServerFn {
     path: "/api/sonda_tenant_livello_basso",
     access: UiAccess::Tenant(STATO_LETTURA),
     operation: "test.sonda_tenant_livello_basso",
+    probe_body: "tenant=acme",
+};
+const TENANT_WRONG_TENANT: UiServerFn = UiServerFn {
+    path: "/api/sonda_tenant_sbagliato",
+    access: UiAccess::Tenant(STATO_LETTURA),
+    operation: "test.sonda_tenant_sbagliato",
     probe_body: "tenant=acme",
 };
 const PLATFORM_CHECKED: UiServerFn = UiServerFn {
@@ -195,10 +211,20 @@ fn signed_named_cookie_pair(state: &AppState, name: &'static str, token: String)
 /// Cookie di un nuovo utente di `acme` con un solo ruolo, che ha la sola
 /// grant `module: level`.
 async fn cookie_with_grant(fixture: &Fixture, module: Module, level: Level) -> String {
+    cookie_with_grant_in(fixture, PROBE_TENANT, module, level).await
+}
+
+/// Come [`cookie_with_grant`], per un utente del tenant `tenant`.
+async fn cookie_with_grant_in(
+    fixture: &Fixture,
+    tenant: &str,
+    module: Module,
+    level: Level,
+) -> String {
     let index = fixture
         .next_user
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let slug = TenantSlug::parse(PROBE_TENANT).unwrap();
+    let slug = TenantSlug::parse(tenant).unwrap();
     let db = fixture.state.mongo.tenant(&slug);
     let role = format!("sonda-{index}");
     db.collection::<Role>("roles")
@@ -450,8 +476,21 @@ async fn probe(
                     continue;
                 };
                 let cookie = cookie_with_grant(fixture, required.module, below).await;
+                // Utente di un ALTRO tenant con il permesso pieno sullo
+                // stesso modulo: la sua sessione non vale per `acme`.
+                let foreign =
+                    cookie_with_grant_in(fixture, OTHER_TENANT, required.module, Level::Scrittura)
+                        .await;
                 vec![
                     ("senza cookie".to_string(), None, REJECTED),
+                    (
+                        format!(
+                            "utente di un altro tenant con {:?}: Scrittura",
+                            required.module
+                        ),
+                        Some(foreign),
+                        REJECTED,
+                    ),
                     (
                         format!("utente con {:?}: {below:?}", required.module),
                         Some(cookie),
@@ -585,17 +624,32 @@ async fn the_probe_fails_on_server_fns_checking_a_lower_level() {
     assert!(violations[0].contains("Elenco"), "{violations:#?}");
 }
 
+/// Una funzione che controlla il permesso su un tenant diverso da quello
+/// dell'argomento risponde all'utente di quel tenant con permesso pieno: la
+/// sonda lo vede (dal client e dal form). Qui conta solo quel caso: la stessa
+/// funzione dà anche 401 invece di 403 all'utente di `acme` con `Elenco`.
+#[tokio::test]
+async fn the_probe_fails_on_server_fns_checking_another_tenant() {
+    let fixture = fixture().await;
+    let violations = probe(&fixture, unguarded, &[TENANT_WRONG_TENANT]).await;
+    let foreign: Vec<_> = violations
+        .iter()
+        .filter(|v| v.contains("utente di un altro tenant"))
+        .collect();
+    assert_eq!(foreign.len(), 2, "{violations:#?}");
+}
+
 #[tokio::test]
 async fn the_probe_fails_on_server_fns_without_a_check() {
     let fixture = fixture().await;
-    // Senza cookie e con l'utente di livello inferiore, ciascuno dal client e
-    // dal form senza JavaScript: il form riceve un redirect ma il corpo porta
+    // Senza cookie, con l'utente di un altro tenant e con l'utente di livello
+    // inferiore, ciascuno dal client e dal form senza JavaScript: il form riceve un redirect ma il corpo porta
     // il dato, e la sonda lo vede.
     let violations = probe(&fixture, unguarded, &[TENANT_UNCHECKED]).await;
-    assert_eq!(violations.len(), 4, "{violations:#?}");
+    assert_eq!(violations.len(), 6, "{violations:#?}");
     assert_eq!(
         violations.iter().filter(|v| v.contains("(Form)")).count(),
-        2,
+        3,
         "{violations:#?}"
     );
     // Senza cookie, con il cookie di un utente del tenant e con la sessione
