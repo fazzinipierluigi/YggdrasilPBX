@@ -23,8 +23,11 @@ use leptos::prelude::*;
 use leptos::server_fn::error::ServerFnUrlError;
 use leptos_router::hooks::use_query_map;
 
-/// Riempie il campo password con una stringa casuale (nel browser).
-const RANDOM_PASSWORD_SCRIPT: &str = "var f=document.querySelector('input[name=\"password\"]');f.value=Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2);";
+/// Riempie il campo password con 20 caratteri alfanumerici casuali, dal
+/// generatore crittografico del browser (`crypto.getRandomValues`). Senza
+/// bias: un byte vale solo se è sotto 248 (= 4 × 62, multiplo dell'alfabeto),
+/// gli altri si scartano (rejection sampling), quindi `b % 62` è uniforme.
+const RANDOM_PASSWORD_SCRIPT: &str = "var f=document.querySelector('input[name=\"password\"]');var a='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789',p='',b=new Uint8Array(32);while(p.length<20){crypto.getRandomValues(b);for(var i=0;i<b.length&&p.length<20;i++){if(b[i]<248){p+=a.charAt(b[i]%62);}}}f.value=p;";
 /// Mostra o nasconde il contenuto del campo password.
 const TOGGLE_PASSWORD_SCRIPT: &str = "var f=document.querySelector('input[name=\"password\"]');f.type=(f.type==='password')?'text':'password';";
 

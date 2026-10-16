@@ -470,6 +470,10 @@ fn setup_page_shows_the_form_of_the_current_step() {
     let html = render_setup("/setup", Some(SetupStep::PlatformAdmin));
     assert!(html.contains("Passo 1 di 3"), "{html}");
     assert!(html.contains("Genera password casuale"), "{html}");
+    // Password generata con il generatore crittografico del browser, mai
+    // con `Math.random()` (non crittografico).
+    assert!(html.contains("crypto.getRandomValues"), "{html}");
+    assert!(!html.contains("Math.random"), "{html}");
 }
 
 /// Messaggio finale del passo 3 dall'URL (`esito`) dopo un form senza
