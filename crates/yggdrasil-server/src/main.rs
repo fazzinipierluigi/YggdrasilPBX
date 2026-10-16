@@ -423,6 +423,33 @@ mod tests {
         }
     }
 
+    /// In modalità normale i POST storici dei passi del wizard non esistono:
+    /// 404, senza toccare MongoDB né fermare il servizio.
+    #[tokio::test]
+    async fn wizard_step_posts_are_not_found_in_normal_mode() {
+        let state = state_without_mongo().await;
+        let shutdown = state.shutdown.clone();
+        let app = placeholder_app(state);
+        for uri in ["/setup/platform-admin", "/setup/tenant", "/setup/config"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .body(axum::body::Body::from(
+                            "display_name=a&username=a&password=password123",
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+        assert!(!shutdown.is_cancelled());
+    }
+
     #[tokio::test]
     async fn setup_app_serves_ui_assets_but_not_ui_pages() {
         let app = setup_app(state_without_mongo().await, None);
