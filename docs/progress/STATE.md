@@ -1,11 +1,11 @@
 # STATE
 
-Aggiornato: 2026-10-16 (Fase 0 completata sul branch `feat/phase0-ui` con la fix-wave finale; merge in `develop` in attesa di conferma)
+Aggiornato: 2026-10-16 (Fase 0 chiusa: merge di `feat/phase0-ui` in `develop` eseguito)
 
 ## Fase corrente
-Fase 0 — Fondamenta: completata sul branch `feat/phase0-ui` (UI web, review finale e fix-wave
-finale fatte il 2026-10-16), merge in `develop` in attesa di conferma dell'utente. Prossima:
-Fase 1 (MVP telefonico).
+Fase 1 — MVP telefonico (chiamate base end-to-end, TUI): da iniziare con il brainstorming.
+Fase 0 — Fondamenta: chiusa il 2026-10-16, merge fast-forward di `feat/phase0-ui` in `develop`
+eseguito dopo conferma dell'utente (HEAD `06b0254`, nessun push).
 Storico: Scaffolding iniziale completato (workspace Cargo, docs/progress,
 CI scaffold, git con branch master/develop).
 
@@ -529,12 +529,13 @@ CI scaffold, git con branch master/develop).
   e test invariati).
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 0 completata sul branch `feat/phase0-ui` (worktree `.claude/worktrees/phase0-ui`), merge in
-`develop` in attesa di conferma: otto task, review finale dell'intero branch e fix-wave finale
-(2026-10-16) fatti. Merge in `develop` NON eseguito. Prossimi passi, in ordine: (1) conferma
-dell'utente e merge fast-forward locale in `develop`, nessun push; (2) Fase 1 (MVP telefonico).
+Fase 0 chiusa: merge fast-forward di `feat/phase0-ui` in `develop` eseguito il 2026-10-16 dopo
+conferma dell'utente (HEAD `06b0254`, nessun push); worktree e branch rimossi. Verifiche del
+controllore prima del merge: build-release.sh verde, matrice ridotta 4/4 verde (debian-12 e
+alpine-3.22, explicit e rendered), suite 488 passati. Prossimo passo: Fase 1 (MVP telefonico,
+chiamate base end-to-end, più la TUI), a partire dal brainstorming.
 
-Da confermare dall'utente (decisione T8-M5): la verifica end-to-end di una chiamata (kickoff §8,
+Confermato dall'utente il 2026-10-16 insieme al merge (decisione T8-M5): la verifica end-to-end di una chiamata (kickoff §8,
 registrazione SIP su un Asterisk reale) è rinviata alla Fase 1, che è l'MVP telefonico; l'uscita
 di Fase 0 del kickoff §15 (bootstrap con Asterisk, UI temata, 403 senza permesso) è provata dal
 test di installazione.

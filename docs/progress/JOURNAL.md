@@ -1807,3 +1807,15 @@ debian-12 e alpine-3.22); proxy inverso reale davanti alla UI. Minori delle revi
 marcati per la fix-wave restano per la fix-wave finale del branch; gli altri sono a backlog
 per la Fase 11 (STATE, "PROSSIMA AZIONE CONCRETA"). Merge in `develop` NON eseguito: dopo la
 review finale e la conferma dell'utente, nessun push.
+
+Fix-wave finale e merge (2026-10-16): la review finale dell'intero branch (nessun Critical o
+Important) ha smistato i minori fra fix-wave (16 voci, fra cui sessione di piattaforma valida
+solo con amministratore esistente, migrazioni ACL a ogni tenant all'avvio, Host ammessi in
+modalità setup contro il DNS rebinding, `crypto.getRandomValues` nel wizard, build del sito con
+il repository in sola lettura) e backlog di Fase 11. La re-review ha trovato che senza header
+`Host` (HTTP/2, `:authority`) la guardia del setup lasciava passare la richiesta: corretto con
+il fallback sull'authority dell'URI (`06b0254`). Verifiche prima del merge: `build-release.sh`
+verde, matrice ridotta 4/4 verde (debian-12 378/387, alpine-3.22 379/388), suite 488 passati,
+fmt e clippy 0. L'utente ha confermato il merge e il rinvio alla Fase 1 della verifica
+end-to-end di una chiamata: merge fast-forward locale in `develop` eseguito, HEAD `06b0254`,
+nessun push; worktree e branch rimossi. Fase 0 chiusa; prossima la Fase 1.
