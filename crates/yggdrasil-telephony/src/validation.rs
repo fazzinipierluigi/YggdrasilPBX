@@ -40,6 +40,80 @@ pub(crate) fn validate_config_value(value: &str) -> Result<(), TelephonyError> {
     Ok(())
 }
 
+/// Pattern di una rotta in uscita, scritto come `exten => {pattern},...` in
+/// `extensions.conf`: un numero esatto (`0-9 * # +`) oppure `_` seguito da
+/// cifre e dai metacaratteri di Asterisk `X Z N . ! [ ] -`. 1-40 caratteri.
+/// Nessun altro carattere: virgole, punti e virgola, newline e spazi
+/// spezzerebbero la riga.
+pub(crate) fn validate_pattern(value: &str) -> Result<(), TelephonyError> {
+    let length = value.chars().count();
+    let valid = (1..=40).contains(&length)
+        && match value.strip_prefix('_') {
+            Some(rest) => {
+                !rest.is_empty()
+                    && rest
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || "XZN.![]-".contains(c))
+            }
+            None => value
+                .chars()
+                .all(|c| c.is_ascii_digit() || "*#+".contains(c)),
+        };
+    if valid {
+        Ok(())
+    } else {
+        Err(TelephonyError::InvalidValue(format!(
+            "pattern '{}': un numero (cifre, '*', '#', '+') oppure '_' seguito da cifre e 'X Z N . ! [ ] -', 1-40 caratteri",
+            value.escape_debug()
+        )))
+    }
+}
+
+/// Cifre aggiunte in testa al numero composto: `0-9 + * #`, 0-20 caratteri.
+pub(crate) fn validate_prepend(value: &str) -> Result<(), TelephonyError> {
+    if value.chars().count() <= 20
+        && value
+            .chars()
+            .all(|c| c.is_ascii_digit() || "+*#".contains(c))
+    {
+        Ok(())
+    } else {
+        Err(TelephonyError::InvalidValue(format!(
+            "prefisso '{}': solo cifre, '+', '*' e '#', al massimo 20 caratteri",
+            value.escape_debug()
+        )))
+    }
+}
+
+/// DID di una rotta in entrata: `any` oppure `+?[0-9]{1,20}`.
+pub(crate) fn validate_did(value: &str) -> Result<(), TelephonyError> {
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    if value == "any"
+        || ((1..=20).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit()))
+    {
+        Ok(())
+    } else {
+        Err(TelephonyError::InvalidValue(format!(
+            "DID '{}': 'any' oppure un numero di 1-20 cifre, con '+' facoltativo in testa",
+            value.escape_debug()
+        )))
+    }
+}
+
+/// Numero presentato (CallerID): solo cifre e `+`, 1-20 caratteri.
+pub(crate) fn validate_caller_id(value: &str) -> Result<(), TelephonyError> {
+    if (1..=20).contains(&value.chars().count())
+        && value.chars().all(|c| c.is_ascii_digit() || c == '+')
+    {
+        Ok(())
+    } else {
+        Err(TelephonyError::InvalidValue(format!(
+            "CallerID '{}': solo cifre e '+', 1-20 caratteri",
+            value.escape_debug()
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +165,80 @@ mod tests {
     #[test]
     fn validate_config_value_rejects_empty() {
         assert!(validate_config_value("").is_err());
+    }
+
+    #[test]
+    fn validate_pattern_accepts_numbers_and_asterisk_patterns() {
+        for value in [
+            "112",
+            "*72",
+            "+39#",
+            "_0X.",
+            "_00X.",
+            "_[1-9]XXX",
+            "_NXXNXXXXXX",
+            "_0!",
+        ] {
+            assert!(validate_pattern(value).is_ok(), "{value}");
+        }
+    }
+
+    #[test]
+    fn validate_pattern_rejects_invalid_values() {
+        let too_long = format!("_{}", "X".repeat(40));
+        for value in [
+            "",
+            "_",
+            "_0X.\n[evil]",
+            "_0x.",
+            "0X",
+            "_0X,1",
+            "_0X;",
+            "_0 X",
+            "12a",
+            too_long.as_str(),
+        ] {
+            assert!(
+                matches!(
+                    validate_pattern(value),
+                    Err(TelephonyError::InvalidValue(_))
+                ),
+                "{value}"
+            );
+        }
+        assert!(validate_pattern(&format!("_{}", "X".repeat(39))).is_ok());
+    }
+
+    #[test]
+    fn validate_prepend_limits_charset_and_length() {
+        assert!(validate_prepend("").is_ok());
+        assert!(validate_prepend("+39").is_ok());
+        assert!(validate_prepend("*#0").is_ok());
+        assert!(validate_prepend(&"1".repeat(20)).is_ok());
+        assert!(validate_prepend(&"1".repeat(21)).is_err());
+        assert!(validate_prepend("1;x").is_err());
+        assert!(validate_prepend("1\n").is_err());
+    }
+
+    #[test]
+    fn validate_did_accepts_any_or_number() {
+        assert!(validate_did("any").is_ok());
+        assert!(validate_did("0612345678").is_ok());
+        assert!(validate_did("+390612345678").is_ok());
+        assert!(validate_did(&"1".repeat(20)).is_ok());
+        for value in ["", "+", "ANY", "1,2", "++1", "1+2", "12 3", "1\n"] {
+            assert!(validate_did(value).is_err(), "{value}");
+        }
+        assert!(validate_did(&"1".repeat(21)).is_err());
+    }
+
+    #[test]
+    fn validate_caller_id_accepts_digits_and_plus() {
+        assert!(validate_caller_id("+390612345").is_ok());
+        assert!(validate_caller_id(&"1".repeat(20)).is_ok());
+        assert!(validate_caller_id("").is_err());
+        assert!(validate_caller_id(&"1".repeat(21)).is_err());
+        assert!(validate_caller_id("12;x").is_err());
+        assert!(validate_caller_id("\"x\" <1>").is_err());
     }
 }

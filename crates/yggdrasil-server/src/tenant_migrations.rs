@@ -1,10 +1,21 @@
 //! Migrazioni dei database dei tenant all'avvio in modalità normale.
 
 use mongodb::bson::{Bson, doc};
-use yggdrasil_db::{DbError, MongoContext, TenantDocument, TenantSlug, apply_pending};
+use yggdrasil_db::{
+    DbError, MigrationSet, MongoContext, TenantDocument, TenantSlug, apply_pending,
+};
 
-/// Applica le migrazioni dei tenant del binario (oggi il seed ACL,
-/// [`yggdrasil_acl::SEED_MIGRATIONS`]) a OGNI tenant registrato, qualunque
+/// Migrazioni del database di ogni tenant, nell'ordine di applicazione: il
+/// seed ACL ([`yggdrasil_acl::SEED_MIGRATIONS`]) e la telefonia
+/// ([`yggdrasil_telephony::TELEPHONY_MIGRATIONS`]). Le usano sia il
+/// provisioning del wizard sia [`migrate_tenants`].
+pub(crate) const TENANT_MIGRATIONS: [&MigrationSet; 2] = [
+    &yggdrasil_acl::SEED_MIGRATIONS,
+    &yggdrasil_telephony::TELEPHONY_MIGRATIONS,
+];
+
+/// Applica le migrazioni dei tenant del binario ([`TENANT_MIGRATIONS`]) a
+/// OGNI tenant registrato, qualunque
 /// sia il suo stato (attivo, sospeso, provisioning interrotto): un tenant
 /// creato da un binario precedente riceve i passi nuovi (per esempio la
 /// grant di `Stato` della versione 2) senza passare dal provisioning.
@@ -23,12 +34,16 @@ pub async fn migrate_tenants(mongo: &MongoContext) -> Result<usize, DbError> {
             return Err(DbError::InvalidSlug(value.to_string()));
         };
         let slug = TenantSlug::parse(raw)?;
-        let applied = apply_pending(&mongo.tenant(&slug), &yggdrasil_acl::SEED_MIGRATIONS).await?;
-        if !applied.is_empty() {
-            tracing::info!(
-                "tenant {}: migrazioni ACL applicate {applied:?}",
-                slug.as_str()
-            );
+        let db = mongo.tenant(&slug);
+        for set in TENANT_MIGRATIONS {
+            let applied = apply_pending(&db, set).await?;
+            if !applied.is_empty() {
+                tracing::info!(
+                    "tenant {}: migrazioni {} applicate {applied:?}",
+                    slug.as_str(),
+                    set.owner
+                );
+            }
         }
     }
     Ok(slugs.len())

@@ -1,8 +1,15 @@
 mod common;
 
-use yggdrasil_db::TenantSlug;
+use mongodb::bson::{DateTime, doc};
+use yggdrasil_db::{TenantSlug, apply_pending};
+use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
+use yggdrasil_telephony::route::{
+    Destination, DestinationKind, create_inbound_route, create_outbound_route,
+    delete_outbound_route,
+};
 use yggdrasil_telephony::trunk::{
-    create_trunk, delete_trunk, find_trunk, list_trunks, update_trunk,
+    TRUNKS_COLLECTION, TrunkAuthMode, TrunkOptions, create_trunk, create_trunk_with_options,
+    delete_trunk, find_trunk, list_trunks, update_trunk, update_trunk_with_options,
 };
 
 #[tokio::test]
@@ -130,4 +137,150 @@ async fn create_with_injected_host_fails_and_writes_nothing() {
     ));
     assert!(find_trunk(&db, "provider1").await.unwrap().is_none());
     assert!(list_trunks(&db).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn ip_trunk_needs_no_credentials() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+
+    let options = TrunkOptions {
+        auth_mode: TrunkAuthMode::Ip,
+        caller_id: Some("+390612345".to_string()),
+    };
+    create_trunk_with_options(
+        &db,
+        "prov",
+        "Provider",
+        "203.0.113.5",
+        5060,
+        "",
+        "",
+        &options,
+    )
+    .await
+    .unwrap();
+
+    let found = find_trunk(&db, "prov").await.unwrap().unwrap();
+    assert_eq!(found.auth_mode, TrunkAuthMode::Ip);
+    assert_eq!(found.caller_id.as_deref(), Some("+390612345"));
+    assert_eq!(found.username, "");
+    assert_eq!(found.password, "");
+
+    // Con `registration` le credenziali restano obbligatorie.
+    let registration = TrunkOptions {
+        auth_mode: TrunkAuthMode::Registration,
+        caller_id: None,
+    };
+    let missing = create_trunk_with_options(
+        &db,
+        "prov2",
+        "Provider",
+        "sip.provider.test",
+        5060,
+        "",
+        "",
+        &registration,
+    )
+    .await;
+    assert!(matches!(
+        missing,
+        Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(_))
+    ));
+
+    // Il CallerID del trunk passa dal validatore.
+    let bad_cid = TrunkOptions {
+        auth_mode: TrunkAuthMode::Ip,
+        caller_id: Some("12;x".to_string()),
+    };
+    let rejected =
+        create_trunk_with_options(&db, "prov3", "P", "203.0.113.6", 5060, "", "", &bad_cid).await;
+    assert!(matches!(
+        rejected,
+        Err(yggdrasil_telephony::TelephonyError::InvalidValue(_))
+    ));
+
+    // Il passaggio a `registration` richiede le credenziali; poi le conserva.
+    assert!(
+        update_trunk_with_options(
+            &db,
+            "prov",
+            "Provider",
+            "sip.provider.test",
+            5060,
+            "u",
+            "p",
+            &registration,
+        )
+        .await
+        .unwrap()
+    );
+    let found = find_trunk(&db, "prov").await.unwrap().unwrap();
+    assert_eq!(found.auth_mode, TrunkAuthMode::Registration);
+    assert_eq!(found.caller_id, None);
+    assert_eq!(found.username, "u");
+}
+
+#[tokio::test]
+async fn trunk_used_by_route_cannot_be_deleted() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
+    create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+
+    create_outbound_route(&db, "uscita", 10, "_0X.", 1, "", "prov", None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        delete_trunk(&db, "prov").await,
+        Err(yggdrasil_telephony::TelephonyError::Conflict(_))
+    ));
+
+    delete_outbound_route(&db, "uscita").await.unwrap();
+    yggdrasil_telephony::extension::create_extension(&db, "100", "Reception", "acme")
+        .await
+        .unwrap();
+    create_inbound_route(
+        &db,
+        "ingresso",
+        "prov",
+        "any",
+        &Destination {
+            kind: DestinationKind::Extension,
+            number: "100".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        delete_trunk(&db, "prov").await,
+        Err(yggdrasil_telephony::TelephonyError::Conflict(_))
+    ));
+    assert!(find_trunk(&db, "prov").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn legacy_trunk_without_auth_mode_reads_as_registration() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+
+    db.collection::<mongodb::bson::Document>(TRUNKS_COLLECTION)
+        .insert_one(doc! {
+            "_id": "vecchio",
+            "display_name": "Vecchio",
+            "host": "sip.provider.test",
+            "port": 5060,
+            "username": "u",
+            "password": "p",
+            "created_at": DateTime::now(),
+        })
+        .await
+        .unwrap();
+
+    let found = find_trunk(&db, "vecchio").await.unwrap().unwrap();
+    assert_eq!(found.auth_mode, TrunkAuthMode::Registration);
+    assert_eq!(found.caller_id, None);
+    assert_eq!(list_trunks(&db).await.unwrap().len(), 1);
 }

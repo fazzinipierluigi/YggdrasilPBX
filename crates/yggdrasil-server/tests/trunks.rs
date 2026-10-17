@@ -459,3 +459,46 @@ async fn delete_unknown_trunk_returns_404_and_does_not_regenerate_config() {
     let after = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
     assert_eq!(before, after);
 }
+
+#[tokio::test]
+async fn delete_trunk_used_by_route_returns_409_and_keeps_it() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        asterisk_config_dir: tmp.path().to_path_buf(),
+    };
+    setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    yggdrasil_telephony::trunk::create_trunk(&tenant_db, "prov", "P", "sip.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    yggdrasil_telephony::route::create_outbound_route(
+        &tenant_db, "uscita", 10, "_0X.", 1, "", "prov", None,
+    )
+    .await
+    .unwrap();
+    let router = test_router(state);
+
+    let delete = axum::http::Request::builder()
+        .method("DELETE")
+        .uri("/acme/trunks/prov")
+        .header(axum::http::header::COOKIE, cookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(delete).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(
+        yggdrasil_telephony::trunk::find_trunk(&tenant_db, "prov")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(!tmp.path().join("pjsip.conf").exists());
+}

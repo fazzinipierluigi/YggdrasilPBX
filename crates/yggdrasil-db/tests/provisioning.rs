@@ -23,7 +23,7 @@ async fn fresh_tenant_ends_up_active() {
         slug.clone(),
         "Acme Corp",
         &EMPTY_SET,
-        &EMPTY_SET,
+        &[&EMPTY_SET],
     )
     .await
     .unwrap();
@@ -38,10 +38,10 @@ async fn calling_twice_is_a_noop_on_second_call() {
     let mongo = common::start().await;
     let slug = TenantSlug::parse("beta").unwrap();
 
-    provision_tenant(&mongo.ctx, slug.clone(), "Beta", &EMPTY_SET, &EMPTY_SET)
+    provision_tenant(&mongo.ctx, slug.clone(), "Beta", &EMPTY_SET, &[&EMPTY_SET])
         .await
         .unwrap();
-    provision_tenant(&mongo.ctx, slug.clone(), "Beta", &EMPTY_SET, &EMPTY_SET)
+    provision_tenant(&mongo.ctx, slug.clone(), "Beta", &EMPTY_SET, &[&EMPTY_SET])
         .await
         .unwrap();
 
@@ -75,7 +75,7 @@ async fn resumes_from_interrupted_provisioning() {
         .await
         .unwrap();
 
-    provision_tenant(&mongo.ctx, slug.clone(), "Gamma", &EMPTY_SET, &EMPTY_SET)
+    provision_tenant(&mongo.ctx, slug.clone(), "Gamma", &EMPTY_SET, &[&EMPTY_SET])
         .await
         .unwrap();
 
@@ -101,7 +101,8 @@ async fn suspended_tenant_is_not_reactivated() {
         .await
         .unwrap();
 
-    let result = provision_tenant(&mongo.ctx, slug.clone(), "Delta", &EMPTY_SET, &EMPTY_SET).await;
+    let result =
+        provision_tenant(&mongo.ctx, slug.clone(), "Delta", &EMPTY_SET, &[&EMPTY_SET]).await;
 
     assert!(matches!(result, Err(DbError::TenantNotActive(s)) if s == slug.as_str()));
 
@@ -147,8 +148,20 @@ async fn concurrent_provisioning_of_same_tenant_runs_migrations_once() {
     let slug = TenantSlug::parse("delta").unwrap();
 
     let (first, second) = tokio::join!(
-        provision_tenant(&mongo.ctx, slug.clone(), "Delta", &EMPTY_SET, &COUNTING_SET),
-        provision_tenant(&mongo.ctx, slug.clone(), "Delta", &EMPTY_SET, &COUNTING_SET),
+        provision_tenant(
+            &mongo.ctx,
+            slug.clone(),
+            "Delta",
+            &EMPTY_SET,
+            &[&COUNTING_SET]
+        ),
+        provision_tenant(
+            &mongo.ctx,
+            slug.clone(),
+            "Delta",
+            &EMPTY_SET,
+            &[&COUNTING_SET]
+        ),
     );
 
     assert!(first.is_ok(), "prima chiamata: {first:?}");

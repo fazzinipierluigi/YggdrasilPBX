@@ -16,6 +16,21 @@ pub enum TelephonyError {
 
     #[error("identificatore non valido: {0}")]
     InvalidIdentifier(String),
+
+    /// Valore di un campo (pattern, prefisso, DID, CallerID, cifre da
+    /// togliere) fuori dal formato ammesso.
+    #[error("valore non valido: {0}")]
+    InvalidValue(String),
+
+    /// Un'entità riferita (trunk di una rotta, destinazione di una rotta in
+    /// entrata) non esiste.
+    #[error("non trovato: {0}")]
+    NotFound(String),
+
+    /// L'operazione violerebbe un riferimento: per esempio la cancellazione
+    /// di un trunk usato da una rotta.
+    #[error("operazione in conflitto: {0}")]
+    Conflict(String),
 }
 
 #[cfg(test)]

@@ -139,3 +139,50 @@ async fn create_fails_when_number_is_used_by_an_extension() {
     ));
     assert!(find_queue(&db, "600").await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn destination_of_inbound_route_cannot_be_deleted() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    yggdrasil_db::apply_pending(&db, &yggdrasil_telephony::TELEPHONY_MIGRATIONS)
+        .await
+        .unwrap();
+    yggdrasil_telephony::trunk::create_trunk(&db, "prov", "P", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    yggdrasil_telephony::queue::create_queue(
+        &db,
+        "600",
+        "Vendite",
+        yggdrasil_telephony::queue::QueueStrategy::RingAll,
+        vec![],
+    )
+    .await
+    .unwrap();
+    yggdrasil_telephony::route::create_inbound_route(
+        &db,
+        "ingresso",
+        "prov",
+        "0612345678",
+        &yggdrasil_telephony::route::Destination {
+            kind: yggdrasil_telephony::route::DestinationKind::Queue,
+            number: "600".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        yggdrasil_telephony::queue::delete_queue(&db, "600").await,
+        Err(yggdrasil_telephony::TelephonyError::Conflict(_))
+    ));
+
+    yggdrasil_telephony::route::delete_inbound_route(&db, "ingresso")
+        .await
+        .unwrap();
+    assert!(
+        yggdrasil_telephony::queue::delete_queue(&db, "600")
+            .await
+            .unwrap()
+    );
+}

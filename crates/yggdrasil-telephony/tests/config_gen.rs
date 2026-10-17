@@ -17,7 +17,7 @@ async fn make_active_tenant(mongo: &yggdrasil_db::MongoContext, slug: &str, disp
         TenantSlug::parse(slug).unwrap(),
         display_name,
         &EMPTY_SET,
-        &EMPTY_SET,
+        &[&EMPTY_SET],
     )
     .await
     .unwrap();

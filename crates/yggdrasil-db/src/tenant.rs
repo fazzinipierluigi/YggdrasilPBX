@@ -57,7 +57,9 @@ pub async fn default_tenant(ctx: &MongoContext) -> Result<Option<TenantDocument>
 static PROVISION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Effettua il provisioning (idempotente) di un tenant nel database di controllo,
-/// applicando le migrazioni di controllo e di tenant fornite.
+/// applicando le migrazioni di controllo e di tenant fornite. Le migrazioni di
+/// tenant sono più insiemi (uno per crate di dominio, per esempio ACL e
+/// telefonia), applicati nell'ordine dato.
 ///
 /// Casi supportati, tutti idempotenti rispetto a chiamate ripetute con lo stesso `slug`:
 /// - **assente**: il tenant non esiste ancora → viene creato con status `Provisioning`,
@@ -85,7 +87,7 @@ pub async fn provision_tenant(
     slug: TenantSlug,
     display_name: &str,
     control_migrations: &MigrationSet,
-    tenant_migrations: &MigrationSet,
+    tenant_migrations: &[&MigrationSet],
 ) -> Result<(), DbError> {
     let _guard = PROVISION_LOCK.lock().await;
     let coll = ctx.control().collection::<TenantDocument>("tenants");
@@ -111,7 +113,10 @@ pub async fn provision_tenant(
     }
 
     apply_pending(&ctx.control(), control_migrations).await?;
-    apply_pending(&ctx.tenant(&slug), tenant_migrations).await?;
+    let tenant_db = ctx.tenant(&slug);
+    for set in tenant_migrations {
+        apply_pending(&tenant_db, set).await?;
+    }
 
     coll.update_one(
         doc! { "_id": slug.as_str() },

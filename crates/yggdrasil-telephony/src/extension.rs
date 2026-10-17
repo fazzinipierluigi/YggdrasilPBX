@@ -1,5 +1,5 @@
 use crate::error::TelephonyError;
-use crate::validation::validate_identifier;
+use crate::validation::{validate_caller_id, validate_identifier};
 use base64::Engine;
 use futures::stream::TryStreamExt;
 use mongodb::Database;
@@ -17,6 +17,10 @@ pub struct Extension {
     pub display_name: String,
     pub sip_username: String,
     pub sip_password: String,
+    /// Numero presentato sulle chiamate in uscita; assente → quello della
+    /// rotta o del trunk. Assente nei documenti creati prima della Fase 1.
+    #[serde(default)]
+    pub outbound_caller_id: Option<String>,
     pub created_at: DateTime,
 }
 
@@ -44,6 +48,7 @@ pub async fn create_extension(
         display_name: display_name.to_string(),
         sip_username: format!("{tenant_slug}-{number}"),
         sip_password: generate_sip_password(),
+        outbound_caller_id: None,
         created_at: DateTime::now(),
     };
     db.collection::<Extension>(EXTENSIONS_COLLECTION)
@@ -96,7 +101,36 @@ pub async fn update_extension(
     Ok(result.matched_count > 0)
 }
 
+/// Imposta (o toglie, con `None`) il numero presentato in uscita
+/// dall'interno. `false` se l'interno non esiste.
+pub async fn set_outbound_caller_id(
+    db: &Database,
+    number: &str,
+    caller_id: Option<&str>,
+) -> Result<bool, TelephonyError> {
+    if let Some(caller_id) = caller_id {
+        validate_caller_id(caller_id)?;
+    }
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": number },
+            doc! { "$set": { "outbound_caller_id": caller_id } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
+/// Cancella l'interno. `Conflict` se è la destinazione di una rotta in
+/// entrata: il dialplan generato punterebbe a un interno inesistente.
 pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, TelephonyError> {
+    if crate::route::destination_in_use(db, crate::route::DestinationKind::Extension, number)
+        .await?
+    {
+        return Err(TelephonyError::Conflict(format!(
+            "l'interno '{number}' è la destinazione di una rotta in entrata"
+        )));
+    }
     let result = db
         .collection::<Extension>(EXTENSIONS_COLLECTION)
         .delete_one(doc! { "_id": number })

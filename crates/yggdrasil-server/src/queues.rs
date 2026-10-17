@@ -209,10 +209,7 @@ async fn delete_handler(
 ) -> Result<Response, StatusCode> {
     let deleted = delete_queue(&tenant_ctx.db, &number)
         .await
-        .map_err(|error| {
-            tracing::error!("errore interno: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
+        .map_err(crate::trunks::delete_error_status)?;
     if !deleted {
         return Err(StatusCode::NOT_FOUND);
     }

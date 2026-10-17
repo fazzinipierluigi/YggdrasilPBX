@@ -143,3 +143,89 @@ async fn create_fails_when_number_is_used_by_a_queue() {
     ));
     assert!(find_extension(&db, "600").await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn destination_of_inbound_route_cannot_be_deleted() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    yggdrasil_db::apply_pending(&db, &yggdrasil_telephony::TELEPHONY_MIGRATIONS)
+        .await
+        .unwrap();
+    yggdrasil_telephony::trunk::create_trunk(&db, "prov", "P", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    yggdrasil_telephony::extension::create_extension(&db, "100", "Reception", "acme")
+        .await
+        .unwrap();
+    yggdrasil_telephony::route::create_inbound_route(
+        &db,
+        "ingresso",
+        "prov",
+        "0612345678",
+        &yggdrasil_telephony::route::Destination {
+            kind: yggdrasil_telephony::route::DestinationKind::Extension,
+            number: "100".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        yggdrasil_telephony::extension::delete_extension(&db, "100").await,
+        Err(yggdrasil_telephony::TelephonyError::Conflict(_))
+    ));
+
+    yggdrasil_telephony::route::delete_inbound_route(&db, "ingresso")
+        .await
+        .unwrap();
+    assert!(
+        yggdrasil_telephony::extension::delete_extension(&db, "100")
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn outbound_caller_id_is_validated_and_stored() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Reception", "acme")
+        .await
+        .unwrap();
+    assert_eq!(
+        find_extension(&db, "100")
+            .await
+            .unwrap()
+            .unwrap()
+            .outbound_caller_id,
+        None
+    );
+
+    assert!(
+        yggdrasil_telephony::extension::set_outbound_caller_id(&db, "100", Some("+390612345"))
+            .await
+            .unwrap()
+    );
+    let found = find_extension(&db, "100").await.unwrap().unwrap();
+    assert_eq!(found.outbound_caller_id.as_deref(), Some("+390612345"));
+
+    let rejected =
+        yggdrasil_telephony::extension::set_outbound_caller_id(&db, "100", Some("1\n[x]")).await;
+    assert!(matches!(
+        rejected,
+        Err(yggdrasil_telephony::TelephonyError::InvalidValue(_))
+    ));
+
+    assert!(
+        yggdrasil_telephony::extension::set_outbound_caller_id(&db, "100", None)
+            .await
+            .unwrap()
+    );
+    let found = find_extension(&db, "100").await.unwrap().unwrap();
+    assert_eq!(found.outbound_caller_id, None);
+    assert!(
+        !yggdrasil_telephony::extension::set_outbound_caller_id(&db, "999", None)
+            .await
+            .unwrap()
+    );
+}

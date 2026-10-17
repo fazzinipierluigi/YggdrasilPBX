@@ -130,7 +130,14 @@ pub async fn update_queue(
     Ok(result.matched_count > 0)
 }
 
+/// Cancella la coda. `Conflict` se è la destinazione di una rotta in
+/// entrata (vedi `delete_extension`).
 pub async fn delete_queue(db: &Database, number: &str) -> Result<bool, TelephonyError> {
+    if crate::route::destination_in_use(db, crate::route::DestinationKind::Queue, number).await? {
+        return Err(TelephonyError::Conflict(format!(
+            "la coda '{number}' è la destinazione di una rotta in entrata"
+        )));
+    }
     let result = db
         .collection::<Queue>(QUEUES_COLLECTION)
         .delete_one(doc! { "_id": number })

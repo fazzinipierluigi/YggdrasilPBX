@@ -56,6 +56,22 @@ impl From<yggdrasil_telephony::trunk::Trunk> for TrunkView {
     }
 }
 
+/// Codice HTTP di un errore di cancellazione: un riferimento ancora in uso
+/// (rotta che usa l'entità) è un 409, il resto un 500 con i dettagli solo
+/// nel log.
+pub(crate) fn delete_error_status(error: yggdrasil_telephony::TelephonyError) -> StatusCode {
+    match error {
+        yggdrasil_telephony::TelephonyError::Conflict(message) => {
+            tracing::info!("cancellazione rifiutata: {message}");
+            StatusCode::CONFLICT
+        }
+        error => {
+            tracing::error!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    }
+}
+
 async fn regenerate_and_reload(state: &AppState) -> Result<(), StatusCode> {
     if let Err(error) =
         yggdrasil_telephony::config_gen::generate_config(&state.mongo, &state.asterisk_config_dir)
@@ -208,10 +224,9 @@ async fn delete_handler(
     Extension(tenant_ctx): Extension<TenantContext>,
     Path(NamePath { name }): Path<NamePath>,
 ) -> Result<Response, StatusCode> {
-    let deleted = delete_trunk(&tenant_ctx.db, &name).await.map_err(|error| {
-        tracing::error!("errore interno: {error}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    let deleted = delete_trunk(&tenant_ctx.db, &name)
+        .await
+        .map_err(delete_error_status)?;
     if !deleted {
         return Err(StatusCode::NOT_FOUND);
     }

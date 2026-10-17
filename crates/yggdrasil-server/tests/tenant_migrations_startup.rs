@@ -47,7 +47,7 @@ async fn startup_migrates_every_tenant_to_the_current_acl_seed() {
             TenantSlug::parse(tenant).unwrap(),
             tenant,
             &empty,
-            &seed_v1(),
+            &[&seed_v1()],
         )
         .await
         .unwrap();
@@ -85,6 +85,67 @@ async fn startup_migrates_every_tenant_to_the_current_acl_seed() {
     // Idempotente: un secondo avvio non cambia nulla e non fallisce.
     yggdrasil_server::migrate_tenants(ctx).await.unwrap();
     assert_eq!(stato_level(ctx, "acme").await, Some(Level::Lettura));
+}
+
+/// Un tenant creato da un binario senza le migrazioni di telefonia (trunk
+/// senza `auth_mode`, nessun indice delle rotte) le riceve all'avvio.
+#[tokio::test]
+async fn startup_applies_telephony_migrations_to_legacy_tenants() {
+    let mongo = common::start().await;
+    let ctx = &mongo.ctx;
+    let empty = MigrationSet {
+        owner: "nessuna",
+        steps: &[],
+    };
+    let slug = TenantSlug::parse("acme").unwrap();
+    yggdrasil_db::provision_tenant(ctx, slug.clone(), "acme", &empty, &[&SEED_MIGRATIONS])
+        .await
+        .unwrap();
+    let db = ctx.tenant(&slug);
+    db.collection::<mongodb::bson::Document>("trunks")
+        .insert_one(doc! {
+            "_id": "vecchio",
+            "display_name": "Vecchio",
+            "host": "sip.provider.test",
+            "port": 5060,
+            "username": "u",
+            "password": "p",
+            "created_at": mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+
+    for _ in 0..2 {
+        // Il secondo giro è idempotente: nessun errore, stesso stato.
+        yggdrasil_server::migrate_tenants(ctx).await.unwrap();
+
+        let trunk = db
+            .collection::<mongodb::bson::Document>("trunks")
+            .find_one(doc! { "_id": "vecchio" })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(trunk.get_str("auth_mode").unwrap(), "registration");
+
+        let outbound = db
+            .collection::<mongodb::bson::Document>("outbound_routes")
+            .list_index_names()
+            .await
+            .unwrap();
+        assert!(
+            outbound.iter().any(|name| name == "priority_1"),
+            "{outbound:?}"
+        );
+        let inbound = db
+            .collection::<mongodb::bson::Document>("inbound_routes")
+            .list_index_names()
+            .await
+            .unwrap();
+        assert!(
+            inbound.iter().any(|name| name == "trunk_1_did_1"),
+            "{inbound:?}"
+        );
+    }
 }
 
 /// MongoDB che non risponde: errore (il chiamante ferma l'avvio), non panic.

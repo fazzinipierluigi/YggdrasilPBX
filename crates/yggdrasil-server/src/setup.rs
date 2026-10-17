@@ -377,7 +377,7 @@ pub async fn create_tenant_step(state: &AppState, form: &TenantStepForm) -> Resu
         slug.clone(),
         &form.tenant_name,
         &EMPTY_CONTROL_MIGRATIONS,
-        &yggdrasil_acl::SEED_MIGRATIONS,
+        &crate::tenant_migrations::TENANT_MIGRATIONS,
     )
     .await
     .map_err(step_internal)?;
