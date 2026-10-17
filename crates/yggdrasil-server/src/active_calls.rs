@@ -6,7 +6,10 @@
 //!   ciascuno con il suo tenant (`null` se non riconoscibile).
 //!
 //! Il tenant di un canale si ricava a ogni richiesta con
-//! [`yggdrasil_ari::tenant_of`] e l'elenco aggiornato dei tenant attivi.
+//! [`yggdrasil_ari::tenant_of`] e l'elenco aggiornato di TUTTI i tenant
+//! registrati, qualunque stato: con i soli attivi, un canale di un tenant
+//! sospeso `acme-two` verrebbe attribuito ad `acme` (prefisso più lungo fra
+//! gli slug noti).
 //! Risposta `{"available": bool, "calls": [...]}`: con ARI non raggiungibile
 //! `available` è `false` e `calls` vuoto (non disponibile, non "nessuna
 //! chiamata"). Vedi `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`.
@@ -60,14 +63,13 @@ fn snapshot(state: &AppState) -> ActiveCalls {
     state.active_calls.borrow().clone()
 }
 
-async fn active_slugs(state: &AppState) -> Result<Vec<String>, StatusCode> {
-    let tenants = yggdrasil_db::list_active_tenants(&state.mongo)
+async fn known_slugs(state: &AppState) -> Result<Vec<String>, StatusCode> {
+    yggdrasil_db::list_tenant_slugs(&state.mongo)
         .await
         .map_err(|error| {
             tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    Ok(tenants.into_iter().map(|tenant| tenant.slug).collect())
+        })
 }
 
 async fn tenant_calls(
@@ -78,7 +80,7 @@ async fn tenant_calls(
     let ActiveCalls::Known(calls) = snapshot(&state) else {
         return Ok(Json(CallsResponse::unavailable()));
     };
-    let slugs = active_slugs(&state).await?;
+    let slugs = known_slugs(&state).await?;
     let own = calls
         .into_iter()
         .filter(|call| tenant_of(&call.name, &slugs).as_deref() == Some(tenant_ctx.slug.as_str()))
@@ -92,7 +94,7 @@ async fn platform_calls(
     let ActiveCalls::Known(calls) = snapshot(&state) else {
         return Ok(Json(CallsResponse::unavailable()));
     };
-    let slugs = active_slugs(&state).await?;
+    let slugs = known_slugs(&state).await?;
     let views = calls
         .into_iter()
         .map(|call| PlatformCallView {

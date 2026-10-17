@@ -4,6 +4,7 @@ use mongodb::bson::DateTime;
 use std::time::{Duration, SystemTime};
 use yggdrasil_db::{
     TenantDocument, TenantSlug, TenantStatus, default_tenant, get_tenant, list_active_tenants,
+    list_tenant_slugs,
 };
 
 #[tokio::test]
@@ -131,4 +132,28 @@ async fn default_tenant_ignores_non_active_tenants() {
     let result = default_tenant(&mongo.ctx).await.unwrap().unwrap();
 
     assert_eq!(result.slug, "active-tenant");
+}
+
+#[tokio::test]
+async fn list_tenant_slugs_includes_every_status_in_order() {
+    let mongo = common::start().await;
+    let coll = mongo.ctx.control().collection::<TenantDocument>("tenants");
+    for (slug, status) in [
+        ("sospeso", TenantStatus::Suspended),
+        ("attivo", TenantStatus::Active),
+        ("nuovo", TenantStatus::Provisioning),
+    ] {
+        coll.insert_one(TenantDocument {
+            slug: slug.to_string(),
+            display_name: slug.to_string(),
+            status,
+            created_at: DateTime::now(),
+        })
+        .await
+        .unwrap();
+    }
+
+    let slugs = list_tenant_slugs(&mongo.ctx).await.unwrap();
+
+    assert_eq!(slugs, vec!["attivo", "nuovo", "sospeso"]);
 }

@@ -31,6 +31,10 @@ async fn state(mongo: &common::TestMongo, calls: ActiveCalls) -> AppState {
 }
 
 async fn insert_tenant(state: &AppState, tenant: &str) {
+    insert_tenant_with_status(state, tenant, TenantStatus::Active).await;
+}
+
+async fn insert_tenant_with_status(state: &AppState, tenant: &str, status: TenantStatus) {
     state
         .mongo
         .control()
@@ -38,7 +42,7 @@ async fn insert_tenant(state: &AppState, tenant: &str) {
         .insert_one(TenantDocument {
             slug: tenant.to_string(),
             display_name: tenant.to_string(),
-            status: TenantStatus::Active,
+            status,
             created_at: mongodb::bson::DateTime::now(),
         })
         .await
@@ -287,6 +291,83 @@ async fn platform_view_requires_a_platform_session() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = get(&router, "/platform/calls/active", Some(&tenant_cookie)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// Un tenant non attivo (sospeso) con chiamate ancora in corso: i suoi
+/// canali `PJSIP/acme-two-…` non vanno attribuiti ad `acme`, il cui slug ne è
+/// prefisso; la piattaforma li etichetta `acme-two`.
+#[tokio::test]
+async fn suspended_tenant_channels_are_not_attributed_to_a_prefix_tenant() {
+    let mongo = common::start().await;
+    let state = state(&mongo, mixed_calls()).await;
+    insert_tenant(&state, "acme").await;
+    insert_tenant_with_status(&state, "acme-two", TenantStatus::Suspended).await;
+    insert_tenant(&state, "beta").await;
+    insert_user(
+        &state,
+        "acme",
+        "user-1",
+        grant(Module::ActiveCalls, Level::Elenco),
+    )
+    .await;
+    let tenant = tenant_cookie(&state, "acme", "user-1").await;
+    let platform = platform_cookie(&state).await;
+    let router = yggdrasil_server::active_calls::router(state);
+
+    let (status, body) = get(&router, "/acme/calls/active", Some(&tenant)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), vec!["1.1"]);
+
+    let (status, body) = get(&router, "/platform/calls/active", Some(&platform)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["calls"][1]["channel_id"], "1.2");
+    assert_eq!(body["calls"][1]["tenant"], "acme-two");
+}
+
+/// Il tenant il cui slug ha un altro slug come prefisso vede solo i propri
+/// canali.
+#[tokio::test]
+async fn tenant_with_a_prefixed_slug_sees_only_its_own_channels() {
+    let mongo = common::start().await;
+    let state = state(&mongo, mixed_calls()).await;
+    setup_tenants(&state).await;
+    insert_user(
+        &state,
+        "acme-two",
+        "user-2",
+        grant(Module::ActiveCalls, Level::Elenco),
+    )
+    .await;
+    let cookie = tenant_cookie(&state, "acme-two", "user-2").await;
+    let router = yggdrasil_server::active_calls::router(state);
+
+    let (status, body) = get(&router, "/acme-two/calls/active", Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), vec!["1.2"]);
+}
+
+/// La sessione di `acme` non apre le chiamate di `beta`.
+#[tokio::test]
+async fn session_of_another_tenant_is_rejected() {
+    let mongo = common::start().await;
+    let state = state(&mongo, mixed_calls()).await;
+    setup_tenants(&state).await;
+    insert_user(
+        &state,
+        "acme",
+        "user-1",
+        grant(Module::ActiveCalls, Level::Elenco),
+    )
+    .await;
+    let cookie = tenant_cookie(&state, "acme", "user-1").await;
+    let router = yggdrasil_server::active_calls::router(state);
+
+    let (status, body) = get(&router, "/beta/calls/active", Some(&cookie)).await;
+    assert!(
+        status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+        "{status} {body}"
+    );
+    assert!(body.get("calls").is_none(), "{body}");
 }
 
 /// ARI non raggiungibile: "non disponibile", non una lista vuota.

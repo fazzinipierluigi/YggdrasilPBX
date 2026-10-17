@@ -43,6 +43,29 @@ pub async fn list_active_tenants(ctx: &MongoContext) -> Result<Vec<TenantDocumen
     Ok(result)
 }
 
+/// Slug di TUTTI i tenant registrati, qualunque `status`, in ordine di slug.
+/// Serve ad attribuire risorse condivise (per esempio i canali di Asterisk)
+/// al tenant giusto anche quando il proprietario non è attivo: con i soli
+/// tenant attivi, un canale di `acme-two` sospeso finirebbe ad `acme`.
+pub async fn list_tenant_slugs(ctx: &MongoContext) -> Result<Vec<String>, DbError> {
+    #[derive(Deserialize)]
+    struct SlugOnly {
+        #[serde(rename = "_id")]
+        slug: String,
+    }
+    let coll = ctx.control().collection::<SlugOnly>("tenants");
+    let mut cursor = coll
+        .find(doc! {})
+        .projection(doc! { "_id": 1 })
+        .sort(doc! { "_id": 1 })
+        .await?;
+    let mut result = Vec::new();
+    while let Some(doc) = cursor.try_next().await? {
+        result.push(doc.slug);
+    }
+    Ok(result)
+}
+
 pub async fn default_tenant(ctx: &MongoContext) -> Result<Option<TenantDocument>, DbError> {
     let coll = ctx.control().collection::<TenantDocument>("tenants");
     Ok(coll
