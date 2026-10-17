@@ -43,6 +43,45 @@ pub struct BuildInfo {
     pub user: String,
 }
 
+/// Canale di Asterisk (modello `Channel` di `rest-api/channels.json`), come
+/// lo restituisce `GET /ari/channels` e come compare negli eventi `Channel*`.
+/// Si leggono solo i campi usati.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AriChannel {
+    pub id: String,
+    /// Nome del canale, per esempio `PJSIP/acme-100-00000001`.
+    pub name: String,
+    /// Stato del canale (`Down`, `Ring`, `Ringing`, `Up`, ...).
+    pub state: String,
+    #[serde(default)]
+    pub caller: CallerId,
+    #[serde(default)]
+    pub connected: CallerId,
+    #[serde(default)]
+    pub dialplan: Option<DialplanCep>,
+    /// Istante di creazione, nel formato di Asterisk
+    /// (`2026-10-17T10:00:00.000+0200`).
+    #[serde(default)]
+    pub creationtime: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CallerId {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub number: String,
+}
+
+/// Posizione del canale nel dialplan (modello `DialplanCEP`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct DialplanCep {
+    pub context: String,
+    pub exten: String,
+    pub priority: i64,
+}
+
+#[derive(Clone)]
 pub struct AriClient {
     base_url: String,
     username: String,
@@ -79,6 +118,35 @@ impl AriClient {
             reqwest::StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
             other => Err(AriError::UnexpectedStatus(other.as_u16())),
         }
+    }
+
+    /// Elenco dei canali attivi (`GET /ari/channels`).
+    pub async fn channels(&self) -> Result<Vec<AriChannel>, AriError> {
+        let url = format!("{}/channels", self.base_url);
+        let response = self
+            .http
+            .get(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await?;
+
+        match response.status() {
+            reqwest::StatusCode::OK => Ok(response.json::<Vec<AriChannel>>().await?),
+            reqwest::StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
+            other => Err(AriError::UnexpectedStatus(other.as_u16())),
+        }
+    }
+
+    /// Valore dell'header `Authorization` (basic) per la connessione
+    /// WebSocket degli eventi, che non passa da `reqwest`.
+    pub(crate) fn basic_auth_header(&self) -> String {
+        use base64::Engine;
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD
+                .encode(format!("{}:{}", self.username, self.password))
+        )
     }
 
     /// Ricarica un modulo di Asterisk (`PUT /ari/asterisk/modules/{module}`),

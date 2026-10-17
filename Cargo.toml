@@ -66,6 +66,9 @@ tracing-subscriber = "0.3.23"
 base64 = "0.23.1"
 serde_json = "1.0.151"
 inventory = "0.3.24"
+# Client WebSocket degli eventi ARI: stessa versione già nel Cargo.lock tramite
+# axum (`cargo tree -i tokio-tungstenite`), solo `ws://` in loopback (nessun TLS).
+tokio-tungstenite = "0.29.0"
 # UI web (Leptos 0.8): `cargo info leptos@0.8`, `cargo info leptos_router@0.8`,
 # `cargo info leptos_meta@0.8`, `cargo info leptos_axum@0.8`.
 leptos = "0.8.22"

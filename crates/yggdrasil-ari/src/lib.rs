@@ -1,14 +1,25 @@
-//! Client REST minimo verso Asterisk ARI per [`yggdrasil-asterisk-supervisor`]:
-//! - `GET /ari/asterisk/info` ([`AriClient::ping`]), health check;
+//! Client minimo verso Asterisk ARI:
+//! - `GET /ari/asterisk/info` ([`AriClient::ping`]), health check del
+//!   supervisor;
 //! - `PUT /ari/asterisk/modules/{module}` ([`AriClient::reload_module`]),
-//!   reload della configurazione senza riavviare Asterisk.
+//!   reload della configurazione senza riavviare Asterisk;
+//! - `GET /ari/channels` ([`AriClient::channels`]) e il WebSocket degli eventi
+//!   ([`run_events`]), per le chiamate attive ([`ActiveCalls`]) pubblicate su
+//!   un canale `tokio::sync::watch`.
 //!
-//! Un client ARI completo (WebSocket, eventi, channels, bridges) è fuori
-//! scope qui — arriverà come progetto a sé quando servirà per instradamento
-//! dinamico e attuatori (Fase 5). Vedi `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`.
+//! Un client ARI completo (bridges, controllo delle chiamate) è fuori scope
+//! qui — arriverà quando servirà per instradamento dinamico e attuatori
+//! (Fase 5). Vedi `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`
+//! e `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`.
 
+mod calls;
 mod client;
 mod error;
+mod events;
 
-pub use client::{AriClient, AsteriskInfo, BuildInfo, SystemInfo};
+pub use calls::{ActiveCall, ActiveCalls, tenant_of};
+pub use client::{
+    AriChannel, AriClient, AsteriskInfo, BuildInfo, CallerId, DialplanCep, SystemInfo,
+};
 pub use error::AriError;
+pub use events::run_events;
