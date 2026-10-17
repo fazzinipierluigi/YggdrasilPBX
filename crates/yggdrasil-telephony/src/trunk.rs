@@ -1,5 +1,7 @@
 use crate::error::TelephonyError;
-use crate::validation::{validate_caller_id, validate_config_value, validate_identifier};
+use crate::validation::{
+    validate_caller_id, validate_config_value, validate_host, validate_identifier,
+};
 use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
@@ -68,7 +70,7 @@ fn checked_credentials(
     password: &str,
     options: &TrunkOptions,
 ) -> Result<(String, String), TelephonyError> {
-    validate_config_value(host)?;
+    validate_host(host)?;
     if let Some(caller_id) = &options.caller_id {
         validate_caller_id(caller_id)?;
     }
@@ -172,7 +174,7 @@ pub async fn update_trunk(
     username: &str,
     password: &str,
 ) -> Result<bool, TelephonyError> {
-    validate_config_value(host)?;
+    validate_host(host)?;
     validate_config_value(username)?;
     validate_config_value(password)?;
     let result = db

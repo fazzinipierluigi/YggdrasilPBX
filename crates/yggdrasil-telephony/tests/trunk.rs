@@ -284,3 +284,82 @@ async fn legacy_trunk_without_auth_mode_reads_as_registration() {
     assert_eq!(found.caller_id, None);
     assert_eq!(list_trunks(&db).await.unwrap().len(), 1);
 }
+
+/// L'host finisce in `match =` della sezione `identify`: una rete, un
+/// elenco o un carattere estraneo farebbero riconoscere come trunk di un
+/// tenant chiamate di chiunque. Solo un hostname o un singolo IP.
+#[tokio::test]
+async fn host_must_be_a_hostname_or_a_single_ip() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    let ip = TrunkOptions {
+        auth_mode: TrunkAuthMode::Ip,
+        caller_id: None,
+    };
+    let invalid = [
+        "0.0.0.0/0",
+        "1.2.3.4,0.0.0.0/0",
+        "10.0.0.0/8",
+        "1.2.3.4 5.6.7.8",
+        "sip.provider.test/24",
+        "-bad.example",
+        "a..b",
+        "host_name",
+    ];
+    for host in invalid {
+        let created = create_trunk(&db, "prov", "P", host, 5060, "u", "p").await;
+        assert!(
+            matches!(
+                created,
+                Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(_))
+            ),
+            "create_trunk {host}: {created:?}"
+        );
+        let created = create_trunk_with_options(&db, "prov", "P", host, 5060, "", "", &ip).await;
+        assert!(
+            matches!(
+                created,
+                Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(_))
+            ),
+            "create_trunk_with_options {host}: {created:?}"
+        );
+    }
+    assert!(list_trunks(&db).await.unwrap().is_empty());
+
+    for (index, host) in [
+        "203.0.113.5",
+        "sip.provider.example",
+        "host-vecchio",
+        "2001:db8::1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        create_trunk_with_options(&db, &format!("ok{index}"), "P", host, 5060, "", "", &ip)
+            .await
+            .unwrap();
+    }
+
+    for host in invalid {
+        let updated = update_trunk(&db, "ok0", "P", host, 5060, "u", "p").await;
+        assert!(
+            matches!(
+                updated,
+                Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(_))
+            ),
+            "update_trunk {host}: {updated:?}"
+        );
+        let updated = update_trunk_with_options(&db, "ok0", "P", host, 5060, "", "", &ip).await;
+        assert!(
+            matches!(
+                updated,
+                Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(_))
+            ),
+            "update_trunk_with_options {host}: {updated:?}"
+        );
+    }
+    assert_eq!(
+        find_trunk(&db, "ok0").await.unwrap().unwrap().host,
+        "203.0.113.5"
+    );
+}

@@ -40,6 +40,31 @@ pub(crate) fn validate_config_value(value: &str) -> Result<(), TelephonyError> {
     Ok(())
 }
 
+/// Host di un trunk: un hostname (etichette di lettere ASCII, cifre e `-`,
+/// separate da punti) oppure un singolo indirizzo IP. Finisce in
+/// `match = {host}` della sezione `identify`, che accetterebbe anche reti
+/// (`0.0.0.0/0`) ed elenchi separati da virgole: con quelli il trunk di un
+/// tenant riconoscerebbe come proprie le chiamate di chiunque. Restituisce
+/// `InvalidIdentifier` come `validate_config_value`, che applica per primo.
+pub(crate) fn validate_host(value: &str) -> Result<(), TelephonyError> {
+    validate_config_value(value)?;
+    let is_hostname = value.len() <= 253
+        && value.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+    if is_hostname || value.parse::<std::net::IpAddr>().is_ok() {
+        Ok(())
+    } else {
+        Err(TelephonyError::InvalidIdentifier(format!(
+            "host '{}': un nome (lettere, cifre, '-' e '.') oppure un singolo indirizzo IP, senza reti né elenchi",
+            value.escape_debug()
+        )))
+    }
+}
+
 /// Pattern di una rotta in uscita, scritto come `exten => {pattern},...` in
 /// `extensions.conf`: un numero esatto (`0-9 * # +`) oppure `_` seguito da
 /// cifre e dai metacaratteri di Asterisk `X Z N . ! [ ] -`. 1-40 caratteri.
@@ -165,6 +190,47 @@ mod tests {
     #[test]
     fn validate_config_value_rejects_empty() {
         assert!(validate_config_value("").is_err());
+    }
+
+    #[test]
+    fn validate_host_accepts_hostnames_and_single_ips() {
+        for value in [
+            "sip.provider.test",
+            "host-vecchio",
+            "203.0.113.5",
+            "2001:db8::1",
+            "localhost",
+        ] {
+            assert!(validate_host(value).is_ok(), "{value}");
+        }
+    }
+
+    #[test]
+    fn validate_host_rejects_networks_lists_and_garbage() {
+        let long_label = format!("{}.example", "a".repeat(64));
+        for value in [
+            "",
+            "0.0.0.0/0",
+            "10.0.0.0/8",
+            "1.2.3.4,0.0.0.0/0",
+            "1.2.3.4 5.6.7.8",
+            "1.2.3.4\n[x]",
+            "-bad.example",
+            "bad-.example",
+            "a..b",
+            "example.",
+            "host_name",
+            "[::1]",
+            long_label.as_str(),
+        ] {
+            assert!(
+                matches!(
+                    validate_host(value),
+                    Err(TelephonyError::InvalidIdentifier(_))
+                ),
+                "{value}"
+            );
+        }
     }
 
     #[test]
