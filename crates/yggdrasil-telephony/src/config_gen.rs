@@ -143,6 +143,11 @@ fn extension_callerid(extension: &Extension) -> String {
 /// provider, su reti che fra loro non si raggiungono. Il CallerID in uscita
 /// dell'interno, se c'è, diventa la variabile di canale `YGG_OUT_CID` letta
 /// dai context delle rotte in uscita.
+///
+/// NAT dei telefoni: `rtp_symmetric` (l'RTP torna all'indirizzo da cui
+/// arriva), `force_rport` (le risposte SIP alla porta sorgente) e
+/// `rewrite_contact` (il Contact registrato diventa l'indirizzo visto da
+/// Asterisk, non quello privato del telefono).
 fn pjsip_extension(slug: &str, extension: &Extension) -> String {
     let qualified = format!("{slug}-{}", extension.number);
     let mut set_var = String::new();
@@ -164,6 +169,9 @@ fn pjsip_extension(slug: &str, extension: &Extension) -> String {
          disallow = all\n\
          allow = alaw,ulaw\n\
          direct_media = no\n\
+         rtp_symmetric = yes\n\
+         force_rport = yes\n\
+         rewrite_contact = yes\n\
          identify_by = username\n\
          {callerid}\
          {set_var}\

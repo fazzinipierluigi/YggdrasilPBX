@@ -1591,3 +1591,25 @@ async fn slugs_with_dashes_never_share_generated_names() {
         "{dialplan}"
     );
 }
+
+/// Fix I4 (review finale): i telefoni stanno spesso dietro un NAT. Senza
+/// `rtp_symmetric`, `force_rport` e `rewrite_contact` Asterisk risponde e
+/// manda l'RTP all'indirizzo privato dichiarato nel Contact e nell'SDP.
+#[tokio::test]
+async fn extension_endpoints_handle_nat() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+
+    let (pjsip, _) = generate(&mongo).await;
+
+    let endpoint = typed_section(&pjsip, "acme-100", "endpoint").unwrap();
+    for option in [
+        "rtp_symmetric = yes\n",
+        "force_rport = yes\n",
+        "rewrite_contact = yes\n",
+    ] {
+        assert!(endpoint.contains(option), "{option}{endpoint}");
+    }
+}
