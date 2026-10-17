@@ -159,7 +159,8 @@ PJSIP e jansson inclusi, abilita i moduli richiesti (`chan_pjsip`, `res_pjsip`,
 `res_ari_endpoints`, `res_ari_applications`, `res_ari_events`, `res_http_websocket`,
 `res_stasis`, `app_dial`, `app_queue`, `pbx_config`, e per le chiamate della Fase 1
 `res_pjsip_endpoint_identifier_ip`, `res_pjsip_outbound_authenticator_digest`, `codec_alaw`,
-`codec_ulaw`, `func_logic`, `func_callerid`: la build fallisce se uno manca), imposta
+`codec_ulaw`, `func_logic`, `func_callerid`, `func_strings` (`FILTER`), `app_verbose` (`Log`):
+la build fallisce se uno manca), imposta
 l'rpath di ciò che Asterisk costruisce, copia in `lib/` il loader e la chiusura delle librerie
 (`ldd` file per file, ripetuto finché non compaiono librerie nuove: un `ldd` fallito o una
 dipendenza non risolta fermano la build con il nome del file), aggiunge i plugin aperti con
