@@ -8,25 +8,32 @@
 //! `generate_config_isolates_same_extension_number_across_tenants`).
 //! Un numero usato sia da un interno sia da una coda produce un solo `exten`,
 //! quello dell'interno, e un `warn` nel log.
-//! Per le chiamate (Fase 1) si aggiungono `[global]` con identificazione per
-//! IP, il trasporto TCP, i codec `alaw,ulaw`, le sezioni `identify` dei
-//! trunk, un context `tenant-{slug}-out-{priorità}` per rotta in uscita e un
-//! context `from-trunk-{slug}-{trunk}` per trunk. Le rotte orfane (trunk o
-//! destinazione cancellati nel frattempo) sono saltate con un `warn`.
+//! Per le chiamate (Fase 1) si aggiungono:
+//! - `[global]` con l'ordine di identificazione `line,username,ip`;
+//! - il trasporto TCP e i codec `alaw,ulaw`;
+//! - `line` sulle registrazioni dei trunk e `identify` solo per i trunk per
+//!   IP con un host che nessun altro trunk della piattaforma usa;
+//! - un context `tenant-{slug}-out-{priorità}` per rotta in uscita e un
+//!   context `from-trunk-{slug}-{trunk}` per trunk.
+//!
+//! I valori letti da MongoDB passano di nuovo dai validatori: trunk con host
+//! non valido, rotte orfane (trunk o destinazione cancellati nel frattempo)
+//! o con valori non validi sono saltati con un `warn`, i CallerID non validi
+//! ignorati.
 //! I tre file sono sostituiti in modo atomico (temporaneo + rename) e la generazione è serializzata nel processo; non c'è rollback tra i file.
 
 use crate::error::TelephonyError;
 use crate::extension::{Extension, list_extensions};
-use crate::queue::list_queues;
+use crate::queue::{Queue, list_queues};
 use crate::route::{
     DestinationKind, InboundRoute, OutboundRoute, list_inbound_routes, list_outbound_routes,
 };
 use crate::trunk::{Trunk, TrunkAuthMode, list_trunks};
 use crate::validation::{
-    validate_caller_id, validate_config_value, validate_did, validate_identifier, validate_pattern,
-    validate_prepend,
+    validate_caller_id, validate_config_value, validate_did, validate_host, validate_identifier,
+    validate_pattern, validate_prepend,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use yggdrasil_db::{MongoContext, TenantSlug};
 
@@ -85,14 +92,20 @@ fn write_atomic(path: &Path, contents: &str, mode: Option<u32>) -> std::io::Resu
 /// scrittura contiene sempre i dati più recenti.
 static GENERATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Inizio di `pjsip.conf`: identificazione per indirizzo IP prima che per
-/// username (i trunk `ip` non si autenticano) e trasporti UDP e TCP. Nessun
-/// endpoint `anonymous`: una richiesta non identificata riceve 401/403 e
-/// non entra in nessun context.
+/// Inizio di `pjsip.conf`. Ordine di identificazione delle richieste in
+/// entrata:
+/// - `line`: chiamate da un provider su cui ci si registra, riconosciute dal
+///   parametro `line` del Contact registrato (uno per registrazione, quindi
+///   distinto anche se più tenant usano lo stesso provider);
+/// - `username`: telefoni degli interni (`identify_by = username`);
+/// - `ip`: trunk per IP (`identify_by = ip` e una sezione `identify`).
+///
+/// Nessun endpoint `anonymous`: una richiesta non identificata riceve
+/// 401/403 e non entra in nessun context. Trasporti UDP e TCP.
 fn pjsip_header() -> String {
     "[global]\n\
      type = global\n\
-     endpoint_identifier_order = ip,username\n\n\
+     endpoint_identifier_order = line,username,ip\n\n\
      [transport-udp]\n\
      type = transport\n\
      protocol = udp\n\
@@ -127,7 +140,8 @@ fn pjsip_extension(slug: &str, extension: &Extension) -> String {
             set_var = format!("set_var = YGG_OUT_CID={caller_id}\n");
         } else {
             tracing::warn!(
-                "tenant {slug}: CallerID in uscita non valido per l'interno {}; ignorato",
+                "tenant {slug}: CallerID in uscita '{}' dell'interno {} non valido; ignorato",
+                caller_id.escape_debug(),
                 extension.number
             );
         }
@@ -138,6 +152,7 @@ fn pjsip_extension(slug: &str, extension: &Extension) -> String {
          context = tenant-{slug}\n\
          disallow = all\n\
          allow = alaw,ulaw\n\
+         identify_by = username\n\
          {callerid}\
          {set_var}\
          auth = {qualified}\n\
@@ -156,23 +171,49 @@ fn pjsip_extension(slug: &str, extension: &Extension) -> String {
     )
 }
 
-/// Sezioni di un trunk. Con `Registration`: registration e auth come in
-/// Fase 0, e l'endpoint si autentica anche sulle chiamate in uscita. Con
-/// `Ip`: nessuna registration né auth. In entrambi i casi una sezione
-/// `identify` riconosce le chiamate in entrata dall'host del provider.
-fn pjsip_trunk(slug: &str, trunk: &Trunk) -> String {
+/// Host come compare in un URI SIP: un IPv6 va fra parentesi quadre.
+fn uri_host(host: &str) -> String {
+    if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
+}
+
+/// Chiave con cui confrontare gli host dei trunk: i nomi DNS non
+/// distinguono maiuscole e minuscole.
+fn host_key(host: &str) -> String {
+    host.to_ascii_lowercase()
+}
+
+/// Sezioni di un trunk.
+/// - `Registration`: registration e auth come in Fase 0, con `line = yes`
+///   ed `endpoint`, così le chiamate in entrata sono riconosciute dalla
+///   registrazione e non dall'host (che più tenant possono condividere).
+///   L'endpoint si autentica anche sulle chiamate in uscita e presenta
+///   l'utente del provider nel From.
+/// - `Ip`: nessuna registration né auth; una sezione `identify` con
+///   `match = {host}` solo se `identify` è vero, cioè se nessun altro trunk
+///   della piattaforma ha lo stesso host.
+///
+/// In entrambi i casi `identify_by = ip`: un From che porta il nome
+/// dell'endpoint del trunk non lo identifica via username.
+fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
     let qualified = format!("{slug}-{}", trunk.name);
     let host = &trunk.host;
+    let uri_host = uri_host(host);
     let port = trunk.port;
     let mut out = String::new();
-    let mut outbound_auth = String::new();
+    let mut endpoint_extra = String::new();
     if trunk.auth_mode == TrunkAuthMode::Registration {
         out.push_str(&format!(
             "[{qualified}]\n\
              type = registration\n\
              outbound_auth = {qualified}\n\
-             server_uri = sip:{host}:{port}\n\
-             client_uri = sip:{username}@{host}:{port}\n\n\
+             server_uri = sip:{uri_host}:{port}\n\
+             client_uri = sip:{username}@{uri_host}:{port}\n\
+             line = yes\n\
+             endpoint = {qualified}\n\n\
              [{qualified}]\n\
              type = auth\n\
              auth_type = userpass\n\
@@ -181,41 +222,59 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk) -> String {
             username = trunk.username,
             password = trunk.password,
         ));
-        outbound_auth = format!("outbound_auth = {qualified}\n");
+        endpoint_extra = format!(
+            "outbound_auth = {qualified}\n\
+             from_user = {username}\n\
+             from_domain = {host}\n\
+             send_pai = yes\n\
+             trust_id_outbound = yes\n",
+            username = trunk.username,
+        );
     }
     out.push_str(&format!(
         "[{qualified}]\n\
          type = aor\n\
-         contact = sip:{host}:{port}\n\n\
+         contact = sip:{uri_host}:{port}\n\n\
          [{qualified}]\n\
          type = endpoint\n\
          context = from-trunk-{slug}-{name}\n\
          disallow = all\n\
          allow = alaw,ulaw\n\
-         {outbound_auth}\
-         aors = {qualified}\n\n\
-         [{qualified}]\n\
-         type = identify\n\
-         endpoint = {qualified}\n\
-         match = {host}\n\n",
+         identify_by = ip\n\
+         {endpoint_extra}\
+         aors = {qualified}\n\n",
         name = trunk.name,
     ));
+    if identify {
+        out.push_str(&format!(
+            "[{qualified}]\n\
+             type = identify\n\
+             endpoint = {qualified}\n\
+             match = {host}\n\n"
+        ));
+    }
     out
 }
 
 /// CallerID di ripiego di una rotta in uscita, se quello dell'interno manca:
 /// quello della rotta, poi quello del trunk, altrimenti il numero del
-/// chiamante invariato.
+/// chiamante invariato. Un CallerID non valido è ignorato con un `warn` che
+/// dice da dove viene.
 fn caller_id_fallback(slug: &str, route: &OutboundRoute, trunk: &Trunk) -> String {
-    for candidate in [&route.caller_id, &trunk.caller_id].into_iter().flatten() {
-        if validate_caller_id(candidate).is_ok() {
-            return candidate.clone();
+    let candidates = [
+        ("della rotta", &route.name, &route.caller_id),
+        ("del trunk", &trunk.name, &trunk.caller_id),
+    ];
+    for (source, name, caller_id) in candidates {
+        let Some(caller_id) = caller_id else {
+            continue;
+        };
+        if validate_caller_id(caller_id).is_ok() {
+            return caller_id.clone();
         }
         tracing::warn!(
-            "tenant {slug}: CallerID '{}' non valido (rotta {} o trunk {}); ignorato",
-            candidate.escape_debug(),
-            route.name,
-            trunk.name
+            "tenant {slug}: CallerID '{}' {source} {name} non valido; ignorato",
+            caller_id.escape_debug()
         );
     }
     "${CALLERID(num)}".to_string()
@@ -226,7 +285,7 @@ fn caller_id_fallback(slug: &str, route: &OutboundRoute, trunk: &Trunk) -> Strin
 fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -> Option<String> {
     let Some(trunk) = trunks.iter().find(|trunk| trunk.name == route.trunk) else {
         tracing::warn!(
-            "tenant {slug}: la rotta in uscita {} usa il trunk inesistente {}; saltata",
+            "tenant {slug}: la rotta in uscita {} usa il trunk {}, inesistente o non valido; saltata",
             route.name,
             route.trunk
         );
@@ -253,9 +312,16 @@ fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -
     ))
 }
 
-/// Context `from-trunk-{slug}-{trunk}`: i DID esatti, poi `any`, poi il
-/// ramo che registra e rifiuta i DID senza rotta. Le rotte con destinazione
-/// inesistente o valori non validi sono saltate con un `warn`.
+/// Context `from-trunk-{slug}-{trunk}`, in quest'ordine:
+/// - i DID esatti;
+/// - `any` come `_[+0-9].` e, se c'è, anche `s`: con la registrazione il
+///   provider può chiamare la Request-URI senza numero;
+/// - `h` vuoto, perché il ramo finale lo prenderebbe a ogni riaggancio;
+/// - il ramo finale, che prende qualunque altra cosa (`s` senza `any`, DID
+///   di un carattere o con `*` e `#`), la registra e chiude.
+///
+/// Le rotte con destinazione inesistente o valori non validi sono saltate
+/// con un `warn`.
 fn inbound_trunk_context(
     slug: &str,
     trunk: &Trunk,
@@ -293,7 +359,10 @@ fn inbound_trunk_context(
             continue;
         }
         if route.did == "any" {
-            any.push_str(&format!("exten => _[+0-9].,1,{target}\n"));
+            any.push_str(&format!(
+                "exten => _[+0-9].,1,{target}\n\
+                 exten => s,1,{target}\n"
+            ));
         } else {
             exact.push_str(&format!("exten => {},1,{target}\n", route.did));
         }
@@ -302,10 +371,47 @@ fn inbound_trunk_context(
         "[from-trunk-{slug}-{name}]\n\
          {exact}\
          {any}\
-         exten => _[+0-9a-zA-Z].,1,Log(NOTICE,tenant {slug}: DID ${{EXTEN}} senza rotta sul trunk {name})\n\
+         exten => h,1,NoOp()\n\
+         exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant {slug}: DID ${{EXTEN}} senza rotta sul trunk {name})\n\
          same => n,Hangup(1)\n\n",
         name = trunk.name,
     )
+}
+
+/// Dati di un tenant letti da MongoDB. I trunk con host non valido sono già
+/// esclusi (con un `warn`): le rotte che li usano diventano orfane.
+struct TenantData {
+    slug: TenantSlug,
+    extensions: Vec<Extension>,
+    trunks: Vec<Trunk>,
+    queues: Vec<Queue>,
+    outbound_routes: Vec<OutboundRoute>,
+    inbound_routes: Vec<InboundRoute>,
+}
+
+async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantData, TelephonyError> {
+    let db = mongo.tenant(&slug);
+    let mut trunks = list_trunks(&db).await?;
+    trunks.retain(|trunk| {
+        let valid = validate_host(&trunk.host).is_ok();
+        if !valid {
+            tracing::warn!(
+                "tenant {}: il trunk {} ha un host non valido ('{}'); saltato",
+                slug.as_str(),
+                trunk.name,
+                trunk.host.escape_debug()
+            );
+        }
+        valid
+    });
+    Ok(TenantData {
+        extensions: list_extensions(&db).await?,
+        trunks,
+        queues: list_queues(&db).await?,
+        outbound_routes: list_outbound_routes(&db).await?,
+        inbound_routes: list_inbound_routes(&db).await?,
+        slug,
+    })
 }
 
 pub async fn generate_config(
@@ -313,37 +419,48 @@ pub async fn generate_config(
     config_dir: &Path,
 ) -> Result<(), TelephonyError> {
     let _guard = GENERATE_LOCK.lock().await;
-    let tenants = yggdrasil_db::list_active_tenants(mongo).await?;
+    let mut tenants = Vec::new();
+    for tenant in yggdrasil_db::list_active_tenants(mongo).await? {
+        tenants.push(load_tenant(mongo, TenantSlug::parse(&tenant.slug)?).await?);
+    }
+
+    // Host dei trunk per IP su tutta la piattaforma. Due `identify` con lo
+    // stesso `match` farebbero vincere sempre il primo trunk, anche di un
+    // altro tenant: per un host ripetuto non se ne scrive nessuna.
+    let mut ip_hosts: HashMap<String, usize> = HashMap::new();
+    for tenant in &tenants {
+        for trunk in &tenant.trunks {
+            if trunk.auth_mode == TrunkAuthMode::Ip {
+                *ip_hosts.entry(host_key(&trunk.host)).or_default() += 1;
+            }
+        }
+    }
 
     let mut pjsip = pjsip_header();
     let mut dialplan = String::new();
     let mut queues_conf = String::new();
 
     for tenant in &tenants {
-        let slug = TenantSlug::parse(&tenant.slug)?;
-        let slug_str = slug.as_str();
-        let db = mongo.tenant(&slug);
+        let slug_str = tenant.slug.as_str();
 
-        let extensions = list_extensions(&db).await?;
-        let trunks = list_trunks(&db).await?;
-        let queues = list_queues(&db).await?;
-        let outbound_routes = list_outbound_routes(&db).await?;
-        let inbound_routes = list_inbound_routes(&db).await?;
-
-        let extension_numbers: HashSet<&str> = extensions
+        let extension_numbers: HashSet<&str> = tenant
+            .extensions
             .iter()
             .map(|extension| extension.number.as_str())
             .collect();
-        let queue_numbers: HashSet<&str> =
-            queues.iter().map(|queue| queue.number.as_str()).collect();
+        let queue_numbers: HashSet<&str> = tenant
+            .queues
+            .iter()
+            .map(|queue| queue.number.as_str())
+            .collect();
 
         // `[tenant-{slug}]`: un `include` per rotta in ordine di priorità
         // (`list_outbound_routes` è ordinata), poi interni e code. Gli altri
         // context del tenant seguono in `tenant_contexts`.
         let mut tenant_context = format!("[tenant-{slug_str}]\n");
         let mut tenant_contexts = String::new();
-        for route in &outbound_routes {
-            if let Some(context) = outbound_route_context(slug_str, route, &trunks) {
+        for route in &tenant.outbound_routes {
+            if let Some(context) = outbound_route_context(slug_str, route, &tenant.trunks) {
                 tenant_context.push_str(&format!(
                     "include => tenant-{slug_str}-out-{}\n",
                     route.priority
@@ -352,7 +469,7 @@ pub async fn generate_config(
             }
         }
 
-        for extension in &extensions {
+        for extension in &tenant.extensions {
             pjsip.push_str(&pjsip_extension(slug_str, extension));
             tenant_context.push_str(&format!(
                 "exten => {number},1,Dial(PJSIP/{slug_str}-{number})\n",
@@ -360,18 +477,29 @@ pub async fn generate_config(
             ));
         }
 
-        for trunk in &trunks {
-            pjsip.push_str(&pjsip_trunk(slug_str, trunk));
+        for trunk in &tenant.trunks {
+            let mut identify = false;
+            if trunk.auth_mode == TrunkAuthMode::Ip {
+                identify = ip_hosts.get(&host_key(&trunk.host)) == Some(&1);
+                if !identify {
+                    tracing::warn!(
+                        "tenant {slug_str}: l'host {} del trunk {} è usato da più trunk per IP; nessuna identify, le chiamate in entrata da quell'host non sono riconosciute",
+                        trunk.host,
+                        trunk.name
+                    );
+                }
+            }
+            pjsip.push_str(&pjsip_trunk(slug_str, trunk, identify));
             tenant_contexts.push_str(&inbound_trunk_context(
                 slug_str,
                 trunk,
-                &inbound_routes,
+                &tenant.inbound_routes,
                 &extension_numbers,
                 &queue_numbers,
             ));
         }
 
-        for queue in &queues {
+        for queue in &tenant.queues {
             let qualified = format!("{slug_str}-{}", queue.number);
             let mut members = String::new();
             for member in &queue.members {

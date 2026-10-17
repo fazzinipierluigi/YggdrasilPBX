@@ -535,7 +535,7 @@ async fn pjsip_has_global_identifier_order_and_tcp_transport() {
     let (pjsip, _) = generate(&mongo).await;
 
     let global = typed_section(&pjsip, "global", "global").expect("sezione [global]");
-    assert!(global.contains("endpoint_identifier_order = ip,username\n"));
+    assert!(global.contains("endpoint_identifier_order = line,username,ip\n"));
     let udp = typed_section(&pjsip, "transport-udp", "transport").expect("[transport-udp]");
     assert!(udp.contains("protocol = udp\n"));
     assert!(udp.contains("bind = 0.0.0.0:5060\n"));
@@ -590,6 +590,7 @@ async fn extension_endpoint_has_callerid_from_name_and_number() {
 
     let first = typed_section(&pjsip, "acme-100", "endpoint").unwrap();
     assert!(first.contains("context = tenant-acme\n"));
+    assert!(first.contains("identify_by = username\n"), "{first}");
     assert!(
         first.contains("callerid = \"Reception\" <100>\n"),
         "{first}"
@@ -770,6 +771,18 @@ async fn ip_trunk_has_identify_and_no_registration() {
     )
     .await
     .unwrap();
+    create_trunk_with_options(
+        &db,
+        "v6",
+        "IPv6",
+        "2001:db8::1",
+        5060,
+        "",
+        "",
+        &ip_trunk(None),
+    )
+    .await
+    .unwrap();
 
     let (pjsip, _) = generate(&mongo).await;
 
@@ -788,6 +801,11 @@ async fn ip_trunk_has_identify_and_no_registration() {
         "{endpoint}"
     );
     assert!(endpoint.contains("aors = acme-prov\n"), "{endpoint}");
+    assert!(endpoint.contains("identify_by = ip\n"), "{endpoint}");
+    let v6 = typed_section(&pjsip, "acme-v6", "aor").unwrap();
+    assert!(v6.contains("contact = sip:[2001:db8::1]:5060\n"), "{v6}");
+    let v6 = typed_section(&pjsip, "acme-v6", "identify").unwrap();
+    assert!(v6.contains("match = 2001:db8::1\n"), "{v6}");
     let aor = typed_section(&pjsip, "acme-named", "aor").unwrap();
     assert!(
         aor.contains("contact = sip:sip.provider.example:5070\n"),
@@ -795,8 +813,12 @@ async fn ip_trunk_has_identify_and_no_registration() {
     );
 }
 
+/// Fix C2: più tenant possono registrarsi sullo stesso provider. Una
+/// `identify` per host farebbe vincere il primo tenant su tutte le chiamate
+/// in entrata; con `line = yes` Asterisk riconosce l'endpoint dal parametro
+/// `line` del Contact registrato, diverso per ogni registrazione.
 #[tokio::test]
-async fn registration_trunk_also_has_identify() {
+async fn registration_trunk_identifies_by_line_not_by_ip() {
     let mongo = common::start().await;
     make_active_tenant(&mongo.ctx, "acme", "Acme").await;
     let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
@@ -817,23 +839,106 @@ async fn registration_trunk_also_has_identify() {
     let registration = typed_section(&pjsip, "acme-prov", "registration").expect("registration");
     assert!(registration.contains("outbound_auth = acme-prov\n"));
     assert!(registration.contains("client_uri = sip:u1@sip.provider.test:5060\n"));
+    assert!(registration.contains("line = yes\n"), "{registration}");
+    assert!(
+        registration.contains("endpoint = acme-prov\n"),
+        "{registration}"
+    );
     let auth = typed_section(&pjsip, "acme-prov", "auth").expect("auth");
     assert!(auth.contains("username = u1\n") && auth.contains("password = s1\n"));
-    let identify = typed_section(&pjsip, "acme-prov", "identify").expect("identify");
     assert!(
-        identify.contains("match = sip.provider.test\n"),
-        "{identify}"
+        !pjsip.contains("type = identify"),
+        "nessuna identify per un trunk con registrazione:\n{pjsip}"
     );
-    assert!(identify.contains("endpoint = acme-prov\n"), "{identify}");
     let endpoint = typed_section(&pjsip, "acme-prov", "endpoint").unwrap();
-    assert!(
-        endpoint.contains("context = from-trunk-acme-prov\n"),
-        "{endpoint}"
-    );
-    assert!(
-        endpoint.contains("outbound_auth = acme-prov\n"),
-        "{endpoint}"
-    );
+    for line in [
+        "context = from-trunk-acme-prov\n",
+        "outbound_auth = acme-prov\n",
+        "identify_by = ip\n",
+        "from_user = u1\n",
+        "from_domain = sip.provider.test\n",
+        "send_pai = yes\n",
+        "trust_id_outbound = yes\n",
+    ] {
+        assert!(endpoint.contains(line), "{line}{endpoint}");
+    }
+}
+
+/// Fix C2: lo stesso provider in due tenant (o due volte nello stesso). Con
+/// registrazione: nessuna identify, una `line` per registrazione. Per IP:
+/// nessuna identify per l'host ripetuto, perché il primo trunk prenderebbe
+/// le chiamate di tutti; resta quella degli host unici.
+#[tokio::test]
+async fn shared_provider_host_never_gets_an_identify() {
+    let mongo = common::start().await;
+    for slug in ["acme", "beta"] {
+        make_active_tenant(&mongo.ctx, slug, slug).await;
+        let db = mongo.ctx.tenant(&TenantSlug::parse(slug).unwrap());
+        create_trunk(
+            &db,
+            "reg",
+            "Registrazione",
+            "sip.provider.test",
+            5060,
+            "u",
+            "p",
+        )
+        .await
+        .unwrap();
+        create_trunk_with_options(
+            &db,
+            "ip",
+            "Per IP",
+            "203.0.113.5",
+            5060,
+            "",
+            "",
+            &ip_trunk(None),
+        )
+        .await
+        .unwrap();
+    }
+    let acme = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    // Stesso host scritto con maiuscole diverse: per il DNS è lo stesso.
+    for (name, host) in [("dup1", "sip.dup.example"), ("dup2", "SIP.Dup.Example")] {
+        create_trunk_with_options(&acme, name, "Doppio", host, 5060, "", "", &ip_trunk(None))
+            .await
+            .unwrap();
+    }
+    create_trunk_with_options(
+        &acme,
+        "unico",
+        "Unico",
+        "198.51.100.9",
+        5060,
+        "",
+        "",
+        &ip_trunk(None),
+    )
+    .await
+    .unwrap();
+
+    let (pjsip, _) = generate(&mongo).await;
+
+    for slug in ["acme", "beta"] {
+        let registration = typed_section(&pjsip, &format!("{slug}-reg"), "registration").unwrap();
+        assert!(registration.contains("line = yes\n"), "{registration}");
+        assert!(
+            registration.contains(&format!("endpoint = {slug}-reg\n")),
+            "{registration}"
+        );
+    }
+    let identifies: Vec<(String, String)> = sections(&pjsip)
+        .into_iter()
+        .filter(|(_, body)| body.contains("type = identify\n"))
+        .collect();
+    assert_eq!(identifies.len(), 1, "{identifies:?}");
+    assert_eq!(identifies[0].0, "acme-unico");
+    assert!(identifies[0].1.contains("match = 198.51.100.9\n"));
+    // Gli endpoint restano: le chiamate in uscita funzionano comunque.
+    for name in ["acme-ip", "beta-ip", "acme-dup1", "acme-dup2"] {
+        assert!(typed_section(&pjsip, name, "endpoint").is_some(), "{name}");
+    }
 }
 
 #[tokio::test]
@@ -882,14 +987,18 @@ async fn inbound_routes_generate_from_trunk_context() {
     let any = inbound
         .find("exten => _[+0-9].,1,Queue(acme-600)\n")
         .expect("ramo any");
+    let s = inbound
+        .find("exten => s,1,Queue(acme-600)\n")
+        .expect("Request-URI senza numero (registrazione) verso la rotta any");
     let unrouted = inbound
-        .find("exten => _[+0-9a-zA-Z].,1,Log(NOTICE,")
+        .find("exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,")
         .expect("ramo per DID senza rotta");
     let hangup = inbound.find("same => n,Hangup(1)\n").expect("Hangup(1)");
     assert!(
-        exact < any && any < unrouted && unrouted < hangup,
+        exact < any && any < s && s < unrouted && unrouted < hangup,
         "{inbound}"
     );
+    assert!(inbound.contains("exten => h,1,NoOp()\n"), "{inbound}");
 }
 
 #[tokio::test]
@@ -1039,4 +1148,168 @@ async fn orphan_routes_are_skipped_without_failing() {
     assert!(!inbound.contains("exten => 222,"), "{inbound}");
     assert!(!inbound.contains("exten => 333,"), "{inbound}");
     assert!(!dialplan.contains("exten => 444,"), "{dialplan}");
+}
+
+/// Fix I1: con la registrazione la Request-URI può essere `s`; un DID può
+/// avere un solo carattere o contenere `*` e `#`. Senza rotta `any` tutti
+/// finiscono nel ramo che registra e chiude, non in un 404 muto. `h` ha un
+/// `exten` proprio: il ramo finale lo prenderebbe a ogni riaggancio.
+#[tokio::test]
+async fn unrouted_s_and_short_dids_reach_the_catch_all() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_inbound_route(
+        &db,
+        "ufficio",
+        "prov",
+        "0612345678",
+        &to(DestinationKind::Extension, "100"),
+    )
+    .await
+    .unwrap();
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let inbound = context(&dialplan, "from-trunk-acme-prov");
+    assert_eq!(
+        inbound,
+        "exten => 0612345678,1,Dial(PJSIP/acme-100)\n\
+         exten => h,1,NoOp()\n\
+         exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant acme: DID ${EXTEN} senza rotta sul trunk prov)\n\
+         same => n,Hangup(1)\n\n"
+    );
+}
+
+/// Fix I2: documenti scritti direttamente in MongoDB (dati vecchi, import,
+/// errori) non passano dai validatori della creazione. La generazione li
+/// valida di nuovo: rotte e trunk non validi saltati, CallerID ignorati,
+/// nessuna riga o sezione iniettata.
+#[tokio::test]
+async fn raw_documents_with_invalid_values_never_reach_the_config() {
+    use mongodb::bson::{DateTime, Document, doc};
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    let now = DateTime::now();
+    let trunk = |name: &str, host: &str, caller_id: &str| {
+        doc! {
+            "_id": name, "display_name": "x", "host": host, "port": 5060,
+            "username": "", "password": "", "auth_mode": "ip",
+            "caller_id": caller_id, "created_at": now,
+        }
+    };
+    db.collection::<Document>("trunks")
+        .insert_many([
+            trunk("evilhost", "1.2.3.4\n[x]", "+391"),
+            trunk("net", "0.0.0.0/0", "+391"),
+            trunk("list", "1.2.3.4,0.0.0.0/0", "+391"),
+            trunk("badcid", "203.0.113.7", "1\n[x]"),
+        ])
+        .await
+        .unwrap();
+    db.collection::<Document>("extensions")
+        .update_one(
+            doc! { "_id": "100" },
+            doc! { "$set": { "outbound_caller_id": "1\nset_var=X" } },
+        )
+        .await
+        .unwrap();
+    let route =
+        |name: &str, priority: i64, pattern: &str, prepend: &str, trunk: &str, cid: &str| {
+            doc! {
+                "_id": name, "priority": priority, "pattern": pattern, "strip": 0,
+                "prepend": prepend, "trunk": trunk, "caller_id": cid, "created_at": now,
+            }
+        };
+    db.collection::<Document>("outbound_routes")
+        .insert_many([
+            route("badpattern", 10, "_0X.,1,Hangup\n[x]", "", "prov", "+392"),
+            route("badprepend", 20, "_1X.", "1)\n", "prov", "+392"),
+            route("badroutecid", 30, "_2X.", "", "prov", "1\n[x]"),
+            route("badtrunkcid", 40, "_3X.", "", "badcid", "1;x"),
+            route("viahost", 50, "_4X.", "", "evilhost", "+392"),
+        ])
+        .await
+        .unwrap();
+    db.collection::<Document>("inbound_routes")
+        .insert_many([
+            doc! {
+                "_id": "baddid", "trunk": "prov", "did": "1\n[evil]",
+                "destination": { "kind": "extension", "number": "100" }, "created_at": now,
+            },
+            doc! {
+                "_id": "baddest", "trunk": "prov", "did": "555",
+                "destination": { "kind": "extension", "number": "100)\n[evil]" },
+                "created_at": now,
+            },
+        ])
+        .await
+        .unwrap();
+
+    let (pjsip, dialplan) = generate(&mongo).await;
+
+    // Trunk con host non valido saltati del tutto; quello con CallerID non
+    // valido resta.
+    for (name, _) in sections(&pjsip) {
+        assert!(
+            [
+                "global",
+                "transport-udp",
+                "transport-tcp",
+                "acme-100",
+                "acme-prov",
+                "acme-badcid"
+            ]
+            .contains(&name.as_str()),
+            "sezione inattesa [{name}] in pjsip.conf:\n{pjsip}"
+        );
+    }
+    assert!(
+        !pjsip.contains("0.0.0.0/0") && !pjsip.contains("1.2.3.4"),
+        "{pjsip}"
+    );
+    let endpoint = typed_section(&pjsip, "acme-100", "endpoint").unwrap();
+    assert!(!endpoint.contains("set_var"), "{endpoint}");
+    assert!(!pjsip.contains("set_var=X"), "{pjsip}");
+
+    // Rotte non valide saltate; CallerID non valido ignorato (ripiego al
+    // numero del chiamante, perché anche il trunk non ne ha uno valido).
+    let dialplan_sections: Vec<String> = sections(&dialplan)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        dialplan_sections,
+        [
+            "tenant-acme",
+            "tenant-acme-out-30",
+            "tenant-acme-out-40",
+            "from-trunk-acme-prov",
+            "from-trunk-acme-badcid",
+        ],
+        "{dialplan}"
+    );
+    let fallback = "?${YGG_OUT_CID}:${CALLERID(num)})})\n";
+    assert!(
+        context(&dialplan, "tenant-acme-out-30").contains(fallback),
+        "{dialplan}"
+    );
+    assert!(
+        context(&dialplan, "tenant-acme-out-40").contains(fallback),
+        "{dialplan}"
+    );
+    let inbound = context(&dialplan, "from-trunk-acme-prov");
+    assert!(!inbound.contains("Dial("), "{inbound}");
+    for injected in ["[x]", "[evil]", "Hangup\n", "PJSIP/1)", "set_var=X"] {
+        assert!(!dialplan.contains(injected), "{injected}:\n{dialplan}");
+    }
 }
