@@ -180,10 +180,14 @@ fn uri_host(host: &str) -> String {
     }
 }
 
-/// Chiave con cui confrontare gli host dei trunk: i nomi DNS non
-/// distinguono maiuscole e minuscole.
+/// Chiave con cui confrontare gli host dei trunk: un IP nella sua forma
+/// canonica (`2001:db8:0::1` e `2001:db8::1` sono lo stesso indirizzo), un
+/// nome in minuscolo (i nomi DNS non distinguono maiuscole e minuscole).
 fn host_key(host: &str) -> String {
-    host.to_ascii_lowercase()
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.to_string(),
+        Err(_) => host.to_ascii_lowercase(),
+    }
 }
 
 /// Sezioni di un trunk.
@@ -225,7 +229,7 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
         endpoint_extra = format!(
             "outbound_auth = {qualified}\n\
              from_user = {username}\n\
-             from_domain = {host}\n\
+             from_domain = {uri_host}\n\
              send_pai = yes\n\
              trust_id_outbound = yes\n",
             username = trunk.username,
@@ -424,15 +428,16 @@ pub async fn generate_config(
         tenants.push(load_tenant(mongo, TenantSlug::parse(&tenant.slug)?).await?);
     }
 
-    // Host dei trunk per IP su tutta la piattaforma. Due `identify` con lo
+    // Host di tutti i trunk della piattaforma. Due `identify` con lo
     // stesso `match` farebbero vincere sempre il primo trunk, anche di un
     // altro tenant: per un host ripetuto non se ne scrive nessuna.
-    let mut ip_hosts: HashMap<String, usize> = HashMap::new();
+    // Si contano i trunk di ogni modalità: anche un trunk con registrazione
+    // sullo stesso host esclude la identify, altrimenti le INVITE del suo
+    // provider senza `;line=` finirebbero al trunk per IP.
+    let mut trunk_hosts: HashMap<String, usize> = HashMap::new();
     for tenant in &tenants {
         for trunk in &tenant.trunks {
-            if trunk.auth_mode == TrunkAuthMode::Ip {
-                *ip_hosts.entry(host_key(&trunk.host)).or_default() += 1;
-            }
+            *trunk_hosts.entry(host_key(&trunk.host)).or_default() += 1;
         }
     }
 
@@ -480,10 +485,10 @@ pub async fn generate_config(
         for trunk in &tenant.trunks {
             let mut identify = false;
             if trunk.auth_mode == TrunkAuthMode::Ip {
-                identify = ip_hosts.get(&host_key(&trunk.host)) == Some(&1);
+                identify = trunk_hosts.get(&host_key(&trunk.host)) == Some(&1);
                 if !identify {
                     tracing::warn!(
-                        "tenant {slug_str}: l'host {} del trunk {} è usato da più trunk per IP; nessuna identify, le chiamate in entrata da quell'host non sono riconosciute",
+                        "tenant {slug_str}: l'host {} del trunk {} è usato anche da altri trunk; nessuna identify, le chiamate in entrata da quell'host non sono riconosciute",
                         trunk.host,
                         trunk.name
                     );

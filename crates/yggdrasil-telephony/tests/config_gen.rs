@@ -1313,3 +1313,87 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
         assert!(!dialplan.contains(injected), "{injected}:\n{dialplan}");
     }
 }
+
+/// Fix round 2: un trunk per IP che condivide l'host con un trunk con
+/// registrazione (anche di un altro tenant) non riceve la identify: le
+/// INVITE del provider senza `;line=` finirebbero al trunk per IP. Gli IP
+/// si confrontano in forma canonica (`2001:db8:0::1` = `2001:db8::1`).
+#[tokio::test]
+async fn ip_trunk_sharing_host_with_any_other_trunk_gets_no_identify() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    make_active_tenant(&mongo.ctx, "beta", "Beta").await;
+    let acme = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    let beta = mongo.ctx.tenant(&TenantSlug::parse("beta").unwrap());
+    create_trunk(&acme, "reg", "R", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_trunk_with_options(
+        &beta,
+        "ip",
+        "I",
+        "SIP.Provider.Test",
+        5060,
+        "",
+        "",
+        &ip_trunk(None),
+    )
+    .await
+    .unwrap();
+    create_trunk_with_options(
+        &acme,
+        "v6a",
+        "V6",
+        "2001:db8::1",
+        5060,
+        "",
+        "",
+        &ip_trunk(None),
+    )
+    .await
+    .unwrap();
+    create_trunk_with_options(
+        &beta,
+        "v6b",
+        "V6",
+        "2001:db8:0::1",
+        5060,
+        "",
+        "",
+        &ip_trunk(None),
+    )
+    .await
+    .unwrap();
+
+    let (pjsip, _) = generate(&mongo).await;
+
+    assert!(!pjsip.contains("type = identify"), "{pjsip}");
+    for name in ["acme-reg", "beta-ip", "acme-v6a", "beta-v6b"] {
+        assert!(typed_section(&pjsip, name, "endpoint").is_some(), "{name}");
+    }
+}
+
+/// Fix round 2: `from_domain` è la parte host di un URI SIP; un IPv6 va fra
+/// parentesi quadre come in `server_uri` e `contact`.
+#[tokio::test]
+async fn registration_trunk_with_ipv6_host_brackets_from_domain() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(&db, "v6", "V6", "2001:db8::5", 5060, "u", "p")
+        .await
+        .unwrap();
+
+    let (pjsip, _) = generate(&mongo).await;
+
+    let endpoint = typed_section(&pjsip, "acme-v6", "endpoint").unwrap();
+    assert!(
+        endpoint.contains("from_domain = [2001:db8::5]\n"),
+        "{endpoint}"
+    );
+    let registration = typed_section(&pjsip, "acme-v6", "registration").unwrap();
+    assert!(
+        registration.contains("server_uri = sip:[2001:db8::5]:5060\n"),
+        "{registration}"
+    );
+}
