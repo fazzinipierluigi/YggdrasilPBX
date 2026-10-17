@@ -472,6 +472,76 @@ async fn put_distinguishes_unknown_route_from_missing_trunk() {
     assert!(!reload_notified(&state).await);
 }
 
+/// Fix-wave T3-M7: la modifica di una rotta in entrata esistente controlla
+/// i riferimenti (422) come la creazione; un `(trunk, DID)` già usato da
+/// un'altra rotta è 409 sia in creazione sia in modifica.
+#[tokio::test]
+async fn inbound_route_references_and_duplicate_did_over_http() {
+    use yggdrasil_telephony::route::{Destination, DestinationKind, create_inbound_route};
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path()).await;
+    setup_tenant(&state, "acme", "user-1", all_write()).await;
+    let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(&db, "prov").await;
+    yggdrasil_telephony::extension::create_extension(&db, "100", "Mario", "acme")
+        .await
+        .unwrap();
+    let to_100 = Destination {
+        kind: DestinationKind::Extension,
+        number: "100".to_string(),
+    };
+    for (name, did) in [("i1", "0212345678"), ("i2", "0299999999")] {
+        create_inbound_route(&db, name, "prov", did, &to_100)
+            .await
+            .unwrap();
+    }
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    for body in [
+        "trunk=fantasma&did=0212345678&destination_kind=extension&destination_number=100",
+        "trunk=prov&did=0212345678&destination_kind=extension&destination_number=999",
+        "trunk=prov&did=0212345678&destination_kind=queue&destination_number=100",
+    ] {
+        let (status, _) = send(
+            &router,
+            "PUT",
+            "/acme/inbound-routes/i1",
+            Some(&cookie),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+
+    let (status, _) = send(
+        &router,
+        "POST",
+        "/acme/inbound-routes",
+        Some(&cookie),
+        Some("name=i3&trunk=prov&did=0212345678&destination_kind=extension&destination_number=100"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/inbound-routes/i2",
+        Some(&cookie),
+        Some("trunk=prov&did=0212345678&destination_kind=extension&destination_number=100"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Nulla è cambiato e nulla è stato rigenerato.
+    let (_, one) = send(&router, "GET", "/acme/inbound-routes/i2", Some(&cookie), None).await;
+    assert_eq!(one["did"], "0299999999");
+    let (_, list) = send(&router, "GET", "/acme/inbound-routes", Some(&cookie), None).await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert!(!reload_notified(&state).await);
+}
+
 #[tokio::test]
 async fn duplicate_priority_and_used_trunk_return_409() {
     let tmp = tempfile::tempdir().unwrap();
