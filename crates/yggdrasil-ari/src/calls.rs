@@ -53,21 +53,21 @@ impl ActiveCall {
     }
 }
 
-/// Tenant di un canale `PJSIP/{slug}-{resto}`: lo slug noto più lungo che,
-/// seguito da `-`, è prefisso del nome senza `PJSIP/`. Il più lungo perché
-/// gli slug possono contenere `-` (`a` e `a-b`). `None` per gli altri canali
-/// (non PJSIP o di endpoint senza tenant), visibili solo alla piattaforma.
+/// Tenant di un canale `PJSIP/{slug}-{identificatore}-{id del canale}`.
+/// L'endpoint è la parte fra `PJSIP/` e l'ultimo `-`; lo slug è la parte
+/// dell'endpoint prima del suo ultimo `-`, perché gli identificatori di
+/// interni e trunk non contengono trattini mentre gli slug sì. Lo slug va
+/// accettato solo se è uno di quelli noti. Non il prefisso più lungo: con i
+/// tenant `acme` e `acme-100` il canale `PJSIP/acme-100-00000001` è
+/// dell'interno 100 di `acme`. `None` per gli altri canali (non PJSIP o di
+/// endpoint senza tenant), visibili solo alla piattaforma.
 pub fn tenant_of(channel_name: &str, known_tenants: &[String]) -> Option<String> {
     let rest = channel_name.strip_prefix("PJSIP/")?;
+    let (endpoint, _channel_id) = rest.rsplit_once('-')?;
+    let (slug, _identifier) = endpoint.rsplit_once('-')?;
     known_tenants
         .iter()
-        .filter(|slug| {
-            !slug.is_empty()
-                && rest
-                    .strip_prefix(slug.as_str())
-                    .is_some_and(|after| after.starts_with('-'))
-        })
-        .max_by_key(|slug| slug.len())
+        .find(|known| known.as_str() == slug)
         .cloned()
 }
 
@@ -170,10 +170,38 @@ mod tests {
     }
 
     #[test]
-    fn tenant_of_picks_longest_known_slug() {
+    fn tenant_of_with_slugs_that_contain_dashes() {
         let known = slugs(&["a", "a-b"]);
         assert_eq!(tenant_of("PJSIP/a-b-100-0001", &known), Some("a-b".into()));
         assert_eq!(tenant_of("PJSIP/a-100-0001", &known), Some("a".into()));
+    }
+
+    /// Fix I1 (review finale): il prefisso più lungo sbagliava quando uno
+    /// slug coincide con `{altro slug}-{identificatore}`. Lo slug è ciò che
+    /// precede l'ultimo `-` dell'endpoint (gli identificatori non hanno
+    /// trattini).
+    #[test]
+    fn tenant_of_uses_the_endpoint_not_the_longest_prefix() {
+        // Interno 100 di acme accanto al tenant `acme-100`.
+        let known = slugs(&["acme", "acme-100"]);
+        assert_eq!(
+            tenant_of("PJSIP/acme-100-00000001", &known),
+            Some("acme".into())
+        );
+        assert_eq!(
+            tenant_of("PJSIP/acme-100-100-00000002", &known),
+            Some("acme-100".into())
+        );
+        // Trunk `two` di acme accanto al tenant `acme-two`.
+        let known = slugs(&["acme", "acme-two"]);
+        assert_eq!(
+            tenant_of("PJSIP/acme-two-00000003", &known),
+            Some("acme".into())
+        );
+        assert_eq!(
+            tenant_of("PJSIP/acme-two-100-00000004", &known),
+            Some("acme-two".into())
+        );
     }
 
     #[test]

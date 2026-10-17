@@ -7,9 +7,10 @@
 //!
 //! Il tenant di un canale si ricava a ogni richiesta con
 //! [`yggdrasil_ari::tenant_of`] e l'elenco aggiornato di TUTTI i tenant
-//! registrati, qualunque stato: con i soli attivi, un canale di un tenant
-//! sospeso `acme-two` verrebbe attribuito ad `acme` (prefisso più lungo fra
-//! gli slug noti).
+//! registrati, qualunque stato (un tenant sospeso può avere ancora chiamate
+//! in corso, che la piattaforma deve vedere con il loro tenant). Lo slug è
+//! la parte dell'endpoint prima dell'ultimo `-`, accettata solo se uguale a
+//! uno slug noto (vedi `tenant_of`).
 //! Risposta `{"available": bool, "calls": [...]}`: con ARI non raggiungibile
 //! `available` è `false` e `calls` vuoto (non disponibile, non "nessuna
 //! chiamata"). Vedi `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`.

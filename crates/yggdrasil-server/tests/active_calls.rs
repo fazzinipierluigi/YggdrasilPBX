@@ -346,6 +346,56 @@ async fn tenant_with_a_prefixed_slug_sees_only_its_own_channels() {
     assert_eq!(ids(&body), vec!["1.2"]);
 }
 
+/// Fix I1 (review finale): l'interno 100 e il trunk `two` di `acme`
+/// accanto ai tenant `acme-100` e `acme-two`. Ogni canale va al tenant
+/// dell'endpoint, non a quello con lo slug più lungo.
+#[tokio::test]
+async fn channels_are_attributed_by_endpoint_not_by_longest_slug() {
+    let mongo = common::start().await;
+    let calls = ActiveCalls::Known(vec![
+        call("2.1", "PJSIP/acme-100-00000001"),
+        call("2.2", "PJSIP/acme-two-00000002"),
+        call("2.3", "PJSIP/acme-two-100-00000003"),
+        call("2.4", "PJSIP/acme-100-100-00000004"),
+    ]);
+    let state = state(&mongo, calls).await;
+    for tenant in ["acme", "acme-100", "acme-two"] {
+        insert_tenant(&state, tenant).await;
+    }
+    insert_user(
+        &state,
+        "acme",
+        "user-1",
+        grant(Module::ActiveCalls, Level::Elenco),
+    )
+    .await;
+    let tenant = tenant_cookie(&state, "acme", "user-1").await;
+    let platform = platform_cookie(&state).await;
+    let router = yggdrasil_server::active_calls::router(state);
+
+    let (status, body) = get(&router, "/acme/calls/active", Some(&tenant)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), vec!["2.1", "2.2"]);
+
+    let (status, body) = get(&router, "/platform/calls/active", Some(&platform)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let tenants: Vec<serde_json::Value> = body["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["tenant"].clone())
+        .collect();
+    assert_eq!(
+        tenants,
+        vec![
+            serde_json::json!("acme"),
+            serde_json::json!("acme"),
+            serde_json::json!("acme-two"),
+            serde_json::json!("acme-100"),
+        ]
+    );
+}
+
 /// La sessione di `acme` non apre le chiamate di `beta`.
 #[tokio::test]
 async fn session_of_another_tenant_is_rejected() {
