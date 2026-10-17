@@ -13,8 +13,16 @@
 //! - il trasporto TCP e i codec `alaw,ulaw`;
 //! - `line` sulle registrazioni dei trunk e `identify` solo per i trunk per
 //!   IP con un host che nessun altro trunk della piattaforma usa;
-//! - un context `tenant-{slug}-out-{priorità}` per rotta in uscita e un
+//! - un context `tenant-{slug}-out_{priorità}` per rotta in uscita e un
 //!   context `from-trunk-{slug}-{trunk}` per trunk.
+//!
+//! Nomi generati e collisioni fra tenant: lo slug può contenere `-` ma non
+//! `_`; gli identificatori (interni, trunk, code) possono contenere `_` ma
+//! non `-`. Quindi `{slug}-{id}` e `from-trunk-{slug}-{trunk}` si
+//! scompongono in modo univoco all'ultimo `-`, e `tenant-{slug}-out_{n}`
+//! (l'unico nome con `_` fuori dall'identificatore) non coincide mai con
+//! `tenant-{altro slug}`: con `-out-{n}` lo slug `acme-out-1` prendeva il
+//! context della rotta 1 di `acme`.
 //!
 //! I valori letti da MongoDB passano di nuovo dai validatori: trunk con host
 //! non valido, rotte orfane (trunk o destinazione cancellati nel frattempo)
@@ -290,7 +298,7 @@ fn caller_id_fallback(slug: &str, route: &OutboundRoute, trunk: &Trunk) -> Strin
     "${FILTER(0123456789+,${CALLERID(num)})}".to_string()
 }
 
-/// Context `tenant-{slug}-out-{priorità}` di una rotta in uscita, oppure
+/// Context `tenant-{slug}-out_{priorità}` di una rotta in uscita, oppure
 /// `None` (con un `warn`) se la rotta è orfana o ha valori non validi.
 ///
 /// Il numero composto è un dato del chiamante: nell'argomento di `Dial`
@@ -316,7 +324,7 @@ fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -
     }
     let fallback = caller_id_fallback(slug, route, trunk);
     Some(format!(
-        "[tenant-{slug}-out-{priority}]\n\
+        "[tenant-{slug}-out_{priority}]\n\
          exten => {pattern},1,Set(CALLERID(num)=${{IF($[\"${{YGG_OUT_CID}}\"!=\"\"]?${{YGG_OUT_CID}}:{fallback})}})\n\
          same => n,Dial(PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{trunk})\n\
          same => n,Hangup()\n\n",
@@ -480,7 +488,7 @@ pub async fn generate_config(
         for route in &tenant.outbound_routes {
             if let Some(context) = outbound_route_context(slug_str, route, &tenant.trunks) {
                 tenant_context.push_str(&format!(
-                    "include => tenant-{slug_str}-out-{}\n",
+                    "include => tenant-{slug_str}-out_{}\n",
                     route.priority
                 ));
                 tenant_contexts.push_str(&context);

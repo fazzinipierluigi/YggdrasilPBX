@@ -191,10 +191,10 @@ async fn outbound_route_crud_regenerates_config_and_notifies_reload() {
     assert!(pjsip.contains("[acme-prov]"), "{pjsip}");
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert!(
-        dialplan.contains("include => tenant-acme-out-10"),
+        dialplan.contains("include => tenant-acme-out_10"),
         "{dialplan}"
     );
-    assert!(dialplan.contains("[tenant-acme-out-10]"), "{dialplan}");
+    assert!(dialplan.contains("[tenant-acme-out_10]"), "{dialplan}");
 
     let (status, list) = send(&router, "GET", "/acme/outbound-routes", Some(&cookie), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -236,7 +236,7 @@ async fn outbound_route_crud_regenerates_config_and_notifies_reload() {
     assert_eq!(one["prepend"], "");
     assert_eq!(one["caller_id"], serde_json::Value::Null);
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
-    assert!(dialplan.contains("[tenant-acme-out-20]"), "{dialplan}");
+    assert!(dialplan.contains("[tenant-acme-out_20]"), "{dialplan}");
 
     let (status, _) = send(
         &router,
@@ -249,7 +249,7 @@ async fn outbound_route_crud_regenerates_config_and_notifies_reload() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(reload_notified(&state).await);
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
-    assert!(!dialplan.contains("tenant-acme-out-20"), "{dialplan}");
+    assert!(!dialplan.contains("tenant-acme-out_20"), "{dialplan}");
     let (status, _) = send(
         &router,
         "GET",

@@ -619,14 +619,14 @@ async fn outbound_routes_are_included_in_priority_order() {
 
     let tenant = context(&dialplan, "tenant-acme");
     let first = tenant
-        .find("include => tenant-acme-out-10\n")
+        .find("include => tenant-acme-out_10\n")
         .expect("include della rotta 10");
     let second = tenant
-        .find("include => tenant-acme-out-20\n")
+        .find("include => tenant-acme-out_20\n")
         .expect("include della rotta 20");
     assert!(first < second, "{tenant}");
-    assert!(context(&dialplan, "tenant-acme-out-10").contains("exten => _00X.,1,"));
-    assert!(context(&dialplan, "tenant-acme-out-20").contains("exten => _0X.,1,"));
+    assert!(context(&dialplan, "tenant-acme-out_10").contains("exten => _00X.,1,"));
+    assert!(context(&dialplan, "tenant-acme-out_20").contains("exten => _0X.,1,"));
 }
 
 #[tokio::test]
@@ -643,7 +643,7 @@ async fn outbound_dial_applies_strip_and_prepend() {
 
     let (_, dialplan) = generate(&mongo).await;
 
-    let route = context(&dialplan, "tenant-acme-out-10");
+    let route = context(&dialplan, "tenant-acme-out_10");
     let set = route
         .find("exten => _0X.,1,Set(CALLERID(num)=")
         .expect("Set del CallerID come priorità 1");
@@ -721,21 +721,21 @@ async fn caller_id_precedence() {
     assert!(!without_own.contains("YGG_OUT_CID"), "{without_own}");
     // 2. In assenza, quello della rotta.
     assert!(
-        context(&dialplan, "tenant-acme-out-10").contains(
+        context(&dialplan, "tenant-acme-out_10").contains(
             "exten => _00X.,1,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:+390600000002)})\n"
         ),
         "{dialplan}"
     );
     // 3. Poi quello del trunk.
     assert!(
-        context(&dialplan, "tenant-acme-out-20").contains(
+        context(&dialplan, "tenant-acme-out_20").contains(
             "exten => _0X.,1,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:+390600000001)})\n"
         ),
         "{dialplan}"
     );
     // Nessuno dei tre: resta il numero del chiamante.
     assert!(
-        context(&dialplan, "tenant-acme-out-30").contains(
+        context(&dialplan, "tenant-acme-out_30").contains(
             "exten => _1X.,1,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:${FILTER(0123456789+,${CALLERID(num)})})})\n"
         ),
         "{dialplan}"
@@ -1037,7 +1037,7 @@ async fn tenants_never_include_each_other() {
         };
         for line in body.lines().filter(|line| line.starts_with("include")) {
             assert!(
-                line.starts_with(&format!("include => tenant-{own}-out-")),
+                line.starts_with(&format!("include => tenant-{own}-out_")),
                 "[{name}]: {line}"
             );
         }
@@ -1135,10 +1135,10 @@ async fn orphan_routes_are_skipped_without_failing() {
 
     let tenant = context(&dialplan, "tenant-acme");
     assert!(
-        tenant.contains("include => tenant-acme-out-10\n"),
+        tenant.contains("include => tenant-acme-out_10\n"),
         "{tenant}"
     );
-    assert!(!dialplan.contains("tenant-acme-out-20"), "{dialplan}");
+    assert!(!dialplan.contains("tenant-acme-out_20"), "{dialplan}");
     assert!(!dialplan.contains("gone"), "{dialplan}");
     let inbound = context(&dialplan, "from-trunk-acme-prov");
     assert!(
@@ -1291,8 +1291,8 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
         dialplan_sections,
         [
             "tenant-acme",
-            "tenant-acme-out-30",
-            "tenant-acme-out-40",
+            "tenant-acme-out_30",
+            "tenant-acme-out_40",
             "from-trunk-acme-prov",
             "from-trunk-acme-badcid",
         ],
@@ -1300,11 +1300,11 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
     );
     let fallback = "?${YGG_OUT_CID}:${FILTER(0123456789+,${CALLERID(num)})})})\n";
     assert!(
-        context(&dialplan, "tenant-acme-out-30").contains(fallback),
+        context(&dialplan, "tenant-acme-out_30").contains(fallback),
         "{dialplan}"
     );
     assert!(
-        context(&dialplan, "tenant-acme-out-40").contains(fallback),
+        context(&dialplan, "tenant-acme-out_40").contains(fallback),
         "{dialplan}"
     );
     let inbound = context(&dialplan, "from-trunk-acme-prov");
@@ -1489,4 +1489,91 @@ async fn caller_data_in_application_arguments_is_always_filtered() {
     rest = rest.replace("Set(CALLERID(num)=", "Set(");
     assert!(!rest.contains("${EXTEN"), "{rest}");
     assert!(!rest.contains("CALLERID("), "{rest}");
+}
+
+/// Fix I2 (review finale): gli slug possono contenere `-`, quindi il
+/// context `tenant-acme-out-1` della rotta 1 di acme coincideva con il
+/// context `tenant-acme-out-1` del tenant `acme-out-1`. Il separatore della
+/// priorità è `_`, che uno slug non può contenere. Nessun nome generato
+/// (context, sezione PJSIP dello stesso tipo, coda) è condiviso da due
+/// tenant e nessun context include quello di un altro tenant.
+#[tokio::test]
+async fn slugs_with_dashes_never_share_generated_names() {
+    let mongo = common::start().await;
+    for slug in ["acme", "acme-out-1"] {
+        make_active_tenant(&mongo.ctx, slug, slug).await;
+        let db = mongo.ctx.tenant(&TenantSlug::parse(slug).unwrap());
+        create_extension(&db, "100", "Uno", slug).await.unwrap();
+        create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+            .await
+            .unwrap();
+        create_queue(&db, "200", "Coda", QueueStrategy::RingAll, vec!["100".to_string()])
+            .await
+            .unwrap();
+        create_outbound_route(&db, "uscita", 1, "_0X.", 0, "", "prov", None)
+            .await
+            .unwrap();
+        create_inbound_route(
+            &db,
+            "tutto",
+            "prov",
+            "any",
+            &to(DestinationKind::Extension, "100"),
+        )
+        .await
+        .unwrap();
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
+
+    let contexts: Vec<String> = sections(&dialplan).into_iter().map(|(n, _)| n).collect();
+    let unique: std::collections::HashSet<&String> = contexts.iter().collect();
+    assert_eq!(unique.len(), contexts.len(), "context doppi:\n{dialplan}");
+    let mut typed: Vec<(String, String)> = sections(&pjsip)
+        .into_iter()
+        .map(|(name, body)| {
+            let kind = body
+                .lines()
+                .find_map(|line| line.strip_prefix("type = "))
+                .unwrap_or_default()
+                .to_string();
+            (name, kind)
+        })
+        .collect();
+    let total = typed.len();
+    typed.sort();
+    typed.dedup();
+    assert_eq!(typed.len(), total, "sezioni doppie:\n{pjsip}");
+    let queue_names: Vec<String> = sections(&queues).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(queue_names, ["acme-200", "acme-out-1-200"], "{queues}");
+
+    let acme = context(&dialplan, "tenant-acme");
+    assert!(acme.contains("include => tenant-acme-out_1\n"), "{acme}");
+    assert!(acme.contains("exten => 100,1,Dial(PJSIP/acme-100)\n"), "{acme}");
+    let other = context(&dialplan, "tenant-acme-out-1");
+    assert!(other.contains("include => tenant-acme-out-1-out_1\n"), "{other}");
+    assert!(
+        other.contains("exten => 100,1,Dial(PJSIP/acme-out-1-100)\n"),
+        "{other}"
+    );
+    for (name, body) in [("tenant-acme", &acme), ("tenant-acme-out-1", &other)] {
+        let includes: Vec<&str> = body
+            .lines()
+            .filter(|line| line.starts_with("include"))
+            .collect();
+        let expected = format!("include => {name}-out_1");
+        assert_eq!(includes, [expected.as_str()], "[{name}]");
+    }
+    assert!(
+        context(&dialplan, "tenant-acme-out_1").contains("@acme-prov)\n"),
+        "{dialplan}"
+    );
+    assert!(
+        context(&dialplan, "tenant-acme-out-1-out_1").contains("@acme-out-1-prov)\n"),
+        "{dialplan}"
+    );
 }
