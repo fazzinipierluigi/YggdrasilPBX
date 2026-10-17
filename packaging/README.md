@@ -428,6 +428,44 @@ sezione `[asterisk]` di un sistema già configurato non ha effetto. La sezione �
 sono tutti obbligatori, chiavi sconosciute sono rifiutate e ogni chiave pubblica è validata
 con la stessa funzione del supervisor, con errore all'avvio.
 
+## Telefonia: porte, trunk, reload
+
+Porte da aprire verso telefoni e provider:
+
+- SIP 5060, sia UDP sia TCP: Asterisk ascolta su `0.0.0.0:5060` con entrambi i trasporti
+  (verificato con `ss` dal test di installazione, anche dopo un reload);
+- RTP: nessun `rtp.conf` è generato, quindi vale l'intervallo predefinito di Asterisk, UDP
+  5000-31000. Il media passa sempre da Asterisk (`direct_media = no` su interni e trunk):
+  telefoni e provider non devono raggiungersi fra loro.
+
+ARI (`127.0.0.1:8088`) e la UI (`127.0.0.1:8080`) restano locali.
+
+Trunk (API `/{tenant}/trunks`, campo `auth_mode`):
+
+- `registration` (il default): Asterisk si registra presso il provider con username e
+  password. Le chiamate in entrata sono riconosciute dal parametro `line` del Contact
+  registrato, non dall'indirizzo del provider: più tenant possono usare lo stesso provider.
+- `ip`: niente registrazione né credenziali; il provider è riconosciuto dall'indirizzo da cui
+  arrivano le sue richieste (sezione `identify` con `match = host`). L'host è un nome DNS o un
+  solo indirizzo IP (niente reti, niente elenchi). Un host già usato da un altro trunk della
+  piattaforma, di qualunque tenant, è rifiutato con 409 se uno dei due trunk è `ip`. Se due
+  trunk condividono comunque un host (dati precedenti, nome DNS e IP dello stesso server),
+  nessuno dei trunk `ip` su quell'host riceve la `identify`: le chiamate in entrata da
+  quell'host non sono riconosciute da nessun trunk e vengono rifiutate (un `warn` nel log lo
+  dice). Un nome DNS e l'indirizzo a cui risolve non sono riconosciuti come lo stesso host.
+
+Una richiesta che non viene da un interno autenticato né da un trunk riconosciuto riceve 401
+o 403 e non entra nel dialplan.
+
+Reload: dopo ogni modifica di interni, trunk, code e rotte `yggdrasil` rigenera
+`pjsip.conf`, `extensions.conf` e `queues.conf` e ricarica via ARI
+`res_pjsip.so`, `pbx_config.so` e `app_queue.so`, in quest'ordine (al massimo 10 s
+ciascuno); le chiamate in corso restano in piedi e il PID di Asterisk non cambia. Solo se un
+reload fallisce o ARI non risponde `yggdrasil` riavvia Asterisk (e le chiamate cadono). La
+dashboard di piattaforma mostra i reload (`reloads`, `last_reload`) accanto ai riavvii
+(`restarts`). I trasporti (porte, protocolli) non si ricaricano a caldo: cambiarli
+richiederebbe un riavvio, ma oggi non sono configurabili.
+
 ## La unit (systemd)
 
 `After=network-online.target` (con `Wants=`); fino al pezzo 3 c'era anche `mongod.service`,
@@ -564,8 +602,10 @@ con `--cgroupns=host` e `/sys/fs/cgroup` in lettura e scrittura; OpenRC con
 `--cgroupns=private`, perché OpenRC crea il cgroup del servizio direttamente sotto
 `/sys/fs/cgroup`, e con il namespace dell'host lo creerebbe nella radice dei cgroup
 dell'host). È l'unico container privilegiato, con nome univoco, rimosso a fine script, su
-errore e su INT/TERM insieme al container di MongoDB, alla rete Docker e all'immagine di test;
-ogni comando `docker` ha un `timeout`. Non viene toccato l'host.
+errore e su INT/TERM insieme al container di MongoDB, ai due container SIPp (non
+privilegiati), alla rete Docker e alle immagini di test (quella del sistema e quella di SIPp,
+che si ricostruisce a ogni esecuzione); ogni comando `docker` ha un `timeout`. Non viene
+toccato l'host.
 
 Variabili facoltative: `YGGDRASIL_INSTALL_TEST_MODE` (sotto); `YGGDRASIL_RELEASE_VERSION`
 (quale tarball); `YGGDRASIL_ARTIFACTS_DIR`, una directory da cui prendere tarball, strumento e
@@ -773,6 +813,41 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     password di `mrossi`; lo scrive `mongosh` nel container di MongoDB, su richiesta del test,
     come le letture di `platform_config`): login senza `Origin` né `Sec-Fetch-Site` 303, poi
     `GET /acme/` 403 con la pagina "Accesso negato" e senza lo stato di Asterisk;
+16c. chiamate reali con SIPp (pacchetto Debian `sip-tester` 1:3.6.1-1+b2, immagine di
+    `packaging/test/sipp/Dockerfile` costruita e rimossa dal test) contro l'Asterisk
+    installato. Due container SIPp sulla rete del test: `prov` (provider finto del trunk per
+    IP) e `tel` (telefoni); il test nel container li comanda attraverso `/relay`
+    (`packaging/test/sipp/run.sh`, scenari XML nella stessa directory). Prima: i moduli
+    `res_pjsip_endpoint_identifier_ip`, `codec_alaw`, `codec_ulaw` e
+    `res_pjsip_outbound_registration` sono nel tarball e in esecuzione; il tenant `beta` è
+    creato in MongoDB (via `mongosh`, come l'utente senza Stato) e il servizio riavviato per
+    le migrazioni; UDP e TCP 5060 in ascolto, del processo di Asterisk. Poi, con le API REST
+    (form, sessione `ygg_session`): in `acme` gli interni 100 (CallerID in uscita
+    `0612345600`) e 101, il trunk `prov` (`auth_mode=ip`, host = IP del container `prov`), la
+    rotta in uscita `_0X.` (strip 1, prepend `39`), la rotta in entrata DID `0612345678` →
+    100; in `beta` l'interno 100. Dopo i CRUD: reload via ARI riuscito, PID di Asterisk e
+    `restarts` invariati, UDP e TCP 5060 ancora in ascolto. Verifiche:
+    1. REGISTER di 100 e 101 con le credenziali restituite dalla creazione → 200;
+    2. 100 chiama 101: durante la chiamata `GET /acme/calls/active` ha 2 canali
+       (`available: true`), `GET /platform/calls/active` 2 canali del tenant `acme`,
+       `GET /beta/calls/active` nessuno; dopo il BYE 0;
+    3. durante una chiamata di 20 s `PUT /acme/extensions/101`: reload via ARI riuscito, la
+       chiamata finisce con il BYE dello scenario, PID di Asterisk e `restarts` invariati;
+    4. 100 chiama `0123456`: il provider riceve `INVITE sip:39123456@…` con il From
+       `0612345600`;
+    5. il provider chiama `0612345678` (senza autenticazione, riconosciuto per IP): risponde
+       100;
+    6. `beta-100` chiama `101`: risposta di rifiuto (404), l'UAS di `acme` 101 non riceve
+       nessun INVITE;
+    7. INVITE senza credenziali dal container dei telefoni (From di `acme-100` e From
+       sconosciuto) → 401 o 403;
+    8. trunk `reg` con registrazione verso un registrar SIPp (container `tel`, porta 5080) e
+       rotta in entrata `any` → 101: Asterisk si registra, il provider chiama il Contact
+       registrato (con `;line=`), senza autenticazione, e 101 risponde.
+
+    Alla fine nessun canale rimasto (API del tenant, della piattaforma e `GET /ari/channels`)
+    e PID di Asterisk invariato. Solo segnalazione SIP su UDP: niente RTP (SIPp non manda
+    media), niente chiamate su TCP, niente NAT;
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
@@ -1223,8 +1298,10 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
   tarball, non con gli aggiornamenti del sistema.
 - Il tarball di Asterisk pesa circa 133 MB contro il timeout di download di 300 s
   dell'updater (circa 0,45 MB/s di banda minima); `astcachedir` non impostato.
-- Il test copre zero interni, zero code e zero trunk: un `pjsip.conf` con entità reali non è
-  stato provato contro un Asterisk reale, e nessuna chiamata SIP end-to-end.
+- Il test end-to-end (sezione 16c) prova la segnalazione SIP su UDP fra container della
+  stessa rete Docker: non l'audio (nessun RTP), non le chiamate su TCP (solo la porta in
+  ascolto), non telefoni o provider dietro NAT, non le code. Il provider con registrazione è
+  un registrar SIPp senza challenge.
 - Con MongoDB non raggiungibile il servizio riprova all'infinito: con systemd il ciclo è di
   circa 32 s e il limite di avvii di default (5 in 10 s) non scatta; con OpenRC
   `respawn_max=0`. Per gli altri errori di avvio, con systemd quel limite vale e ferma la

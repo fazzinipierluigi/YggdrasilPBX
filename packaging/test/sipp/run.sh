@@ -1,0 +1,130 @@
+#!/bin/sh
+# Eseguito DENTRO un container SIPp del test di installazione (immagine di
+# packaging/test/sipp/Dockerfile), con `docker exec`, da install-test.sh su
+# richiesta del test nel container del sistema (canale /relay/sipp). Gli
+# scenari sono in /sipp, i file di lavoro in /work.
+#   run.sh run <secondi> <argomenti di sipp…>
+#       esegue sipp in primo piano (al massimo <secondi>) e ne restituisce il
+#       codice d'uscita (0: tutte le chiamate riuscite).
+#   run.sh start <nome> <argomenti di sipp…>
+#       avvia sipp in background (per esempio un UAS che aspetta una chiamata).
+#   run.sh wait <nome> <secondi>
+#       aspetta la fine di un sipp avviato con start; codice d'uscita di sipp,
+#       124 se non finisce entro <secondi> (e allora viene fermato).
+#   run.sh stop <nome>
+#       ferma un sipp avviato con start (codice 0).
+#   run.sh count <nome> <testo>
+#       stampa quante righe dei messaggi ricevuti e inviati da quel sipp
+#       contengono <testo> (per esempio "INVITE sip:").
+# Ogni sipp scrive i messaggi in /work/<nome>.msg e gli errori in
+# /work/<nome>.err; su un esito diverso da 0 run e wait ne stampano la coda.
+set -eu
+
+work=/work
+command=${1:-}
+[ $# -gt 0 ] && shift
+
+valid_name() {
+    case "$1" in
+    '' | *[!A-Za-z0-9-]*) echo "nome non valido: $1" >&2; exit 2 ;;
+    esac
+}
+
+report() {
+    name=$1
+    status=$2
+    echo "sipp $name: codice $status"
+    if [ "$status" -ne 0 ]; then
+        for file in "$work/$name.err" "$work/$name.out"; do
+            if [ -s "$file" ]; then
+                echo "--- coda di $file"
+                tail -n 40 "$file"
+            fi
+        done
+        if [ -s "$work/$name.msg" ]; then
+            echo "--- messaggi SIP (coda)"
+            tail -n 80 "$work/$name.msg"
+        fi
+    fi
+}
+
+case "$command" in
+run)
+    seconds=$1
+    shift
+    name="run-$$"
+    status=0
+    timeout -k 5 "$seconds" sipp "$@" -nostdin \
+        -trace_msg -message_file "$work/$name.msg" \
+        -trace_err -error_file "$work/$name.err" \
+        >"$work/$name.out" 2>&1 </dev/null || status=$?
+    report "$name" "$status"
+    exit "$status"
+    ;;
+start)
+    name=$1
+    shift
+    valid_name "$name"
+    rm -f "$work/$name".*
+    (
+        sipp "$@" -nostdin \
+            -trace_msg -message_file "$work/$name.msg" \
+            -trace_err -error_file "$work/$name.err" \
+            >"$work/$name.out" 2>&1 </dev/null &
+        echo "$!" >"$work/$name.pid"
+        status=0
+        wait "$!" || status=$?
+        echo "$status" >"$work/$name.exit.tmp"
+        mv "$work/$name.exit.tmp" "$work/$name.exit"
+    ) </dev/null >/dev/null 2>&1 &
+    # Il PID è scritto dal sottoprocesso: lo si aspetta prima di rispondere,
+    # così stop e wait lo trovano sempre.
+    i=0
+    while [ ! -s "$work/$name.pid" ] && [ "$i" -lt 50 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    [ -s "$work/$name.pid" ]
+    echo "sipp $name avviato (PID $(cat "$work/$name.pid"))"
+    ;;
+wait)
+    name=$1
+    valid_name "$name"
+    deadline=$(($(date +%s) + $2))
+    while [ ! -f "$work/$name.exit" ] && [ "$(date +%s)" -lt "$deadline" ]; do
+        sleep 0.2
+    done
+    if [ ! -f "$work/$name.exit" ]; then
+        kill "$(cat "$work/$name.pid")" 2>/dev/null || true
+        report "$name" 124
+        exit 124
+    fi
+    status=$(cat "$work/$name.exit")
+    report "$name" "$status"
+    exit "$status"
+    ;;
+stop)
+    name=$1
+    valid_name "$name"
+    kill "$(cat "$work/$name.pid")" 2>/dev/null || true
+    i=0
+    while [ ! -f "$work/$name.exit" ] && [ "$i" -lt 50 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    echo "sipp $name fermato"
+    ;;
+count)
+    name=$1
+    valid_name "$name"
+    if [ -f "$work/$name.msg" ]; then
+        grep -c -F -e "$2" -- "$work/$name.msg" 2>/dev/null || true
+    else
+        echo 0
+    fi
+    ;;
+*)
+    echo "uso: run.sh run|start|wait|stop|count …" >&2
+    exit 2
+    ;;
+esac

@@ -29,9 +29,14 @@
 #   NON viene rimossa a fine script: un'esecuzione successiva per lo stesso
 #   sistema la ritrova e non reinstalla i pacchetti dalla rete. La rimuove chi
 #   l'ha chiesta (lo fa install-test-matrix.sh).
+# Chiamate end-to-end (sezione 16c del test nel container): due container
+# SIPp (immagine di packaging/test/sipp/Dockerfile, costruita e rimossa da
+# questo script) sulla rete del test, "prov" (il provider finto del trunk per
+# IP) e "tel" (i telefoni degli interni). Il test nel container li comanda
+# attraverso /relay (vedi relay_loop).
 # Richiede Docker (container --privileged, solo quello con l'init), rete (i
-# pacchetti dell'immagine di test) e una CPU con AVX (MongoDB). Non tocca
-# l'host: container, rete e immagine di test vengono rimossi a fine script.
+# pacchetti delle immagini di test) e una CPU con AVX (MongoDB). Non tocca
+# l'host: container, rete e immagini di test vengono rimossi a fine script.
 set -euo pipefail
 # Classi di caratteri ([A-Za-z], [0-9]) uguali per tutti: con una lingua come
 # it_IT.UTF-8 un intervallo accetterebbe anche lettere accentate.
@@ -169,7 +174,8 @@ if [ ! -f "$asterisk_tarball" ]; then
     echo "artefatto mancante: $asterisk_tarball ($asterisk_hint)" >&2
     missing=1
 fi
-for f in "$here/install.sh" "$here/render-install.sh" "$here/test/in-container-test.sh" "$dockerfile"; do
+for f in "$here/install.sh" "$here/render-install.sh" "$here/test/in-container-test.sh" "$dockerfile" \
+    "$here/test/sipp/Dockerfile" "$here/test/sipp/run.sh"; do
     if [ ! -f "$f" ]; then
         echo "file mancante: $f" >&2
         missing=1
@@ -221,6 +227,11 @@ relay_pid=""
 name="yggdrasil-install-test-$$-$(date +%s)"
 mongo_name="yggdrasil-test-mongo-$$"
 network="yggdrasil-test-$$"
+# Container e immagine SIPp: sempre rimossi a fine script (l'immagine si
+# costruisce in poche decine di secondi).
+sipp_prov_name="yggdrasil-test-sipp-prov-$$"
+sipp_tel_name="yggdrasil-test-sipp-tel-$$"
+sipp_image="yggdrasil-install-test-sipp-$$:latest"
 keep_image="${YGGDRASIL_INSTALL_TEST_KEEP_IMAGE:-0}"
 case "$keep_image" in
 0) test_image="yggdrasil-install-test-$$:$system_id" ;;
@@ -234,8 +245,9 @@ esac
 # shellcheck disable=SC2329
 remove_docker_objects() {
     # -v: anche i volumi anonimi (i dati di MongoDB).
-    timeout -k 10 60 docker rm -f -v "$name" "$mongo_name" >/dev/null 2>&1 || true
+    timeout -k 10 60 docker rm -f -v "$name" "$mongo_name" "$sipp_prov_name" "$sipp_tel_name" >/dev/null 2>&1 || true
     timeout -k 10 60 docker network rm "$network" >/dev/null 2>&1 || true
+    timeout -k 10 60 docker image rm "$sipp_image" >/dev/null 2>&1 || true
     if [ "$keep_image" != "1" ]; then
         timeout -k 10 60 docker image rm "$test_image" >/dev/null 2>&1 || true
     fi
@@ -343,8 +355,30 @@ echo "==> immagine di test"
 run timeout -k 10 900 docker build --force-rm -t "$test_image" \
     --build-arg BASE="$system_image" -f "$dockerfile" "$here/test"
 
+echo "==> immagine SIPp ($sipp_image)"
+run timeout -k 10 600 docker build --force-rm -t "$sipp_image" \
+    --build-arg BASE="$DEBIAN_IMAGE" -f "$here/test/sipp/Dockerfile" "$here/test/sipp"
+
 echo "==> rete Docker: $network"
 run timeout -k 10 60 docker network create "$network" >/dev/null
+
+# container_ip <nome>: l'indirizzo del container sulla rete del test.
+container_ip() {
+    timeout -k 5 30 docker inspect -f "{{(index .NetworkSettings.Networks \"$network\").IPAddress}}" "$1"
+}
+echo "==> container SIPp: $sipp_prov_name (provider), $sipp_tel_name (telefoni)"
+# Non privilegiati; scenari e run.sh in sola lettura.
+for sipp_name in "$sipp_prov_name" "$sipp_tel_name"; do
+    run timeout -k 10 120 docker run -d --name "$sipp_name" --network "$network" \
+        -v "$here/test/sipp:/sipp:ro" --tmpfs /work "$sipp_image" >/dev/null
+done
+sipp_prov_ip=$(container_ip "$sipp_prov_name")
+sipp_tel_ip=$(container_ip "$sipp_tel_name")
+if ! [[ "$sipp_prov_ip" =~ ^[0-9.]+$ ]] || ! [[ "$sipp_tel_ip" =~ ^[0-9.]+$ ]]; then
+    echo "indirizzi dei container SIPp non validi: '$sipp_prov_ip' '$sipp_tel_ip'" >&2
+    exit 1
+fi
+echo "==> SIPp: provider $sipp_prov_ip, telefoni $sipp_tel_ip"
 
 echo "==> container MongoDB ($mongo_image), con autenticazione: $mongo_name"
 # Non privilegiato. Raggiungibile dagli altri container della rete con il
@@ -426,6 +460,51 @@ db.role_assignments.insertOne({_id: id, role_slugs: ["senza-stato"]});
 const saved = db.roles.findOne({_id: "senza-stato"});
 print("utente-senza-stato-creato grant-stato=" + saved.grants.filter(g => g.module === "Stato").length);
 '
+# Tenant "beta" per la prova di isolamento delle chiamate (sezione 16c del
+# test nel container, che crea /relay/crea-tenant-beta e legge
+# /relay/esito-tenant-beta): il documento del tenant, attivo, e nel suo
+# database l'utente "mrossi" con lo stesso hash di password di mrossi di acme
+# e il ruolo tenant-admin. Ruoli e collezioni della telefonia li crea
+# yggdrasil al riavvio successivo (migrate_tenants), come per ogni tenant.
+# shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
+beta_tenant_js='
+const conn = new Mongo(process.env.MONGODB_URI);
+const admin = conn.getDB("tenant_acme").users.findOne({username: "mrossi"});
+if (!admin) { print("mrossi mancante"); quit(1); }
+conn.getDB("yggdrasil_control").tenants.insertOne({_id: "beta", display_name: "Beta",
+    status: "active", created_at: new Date()});
+const db = conn.getDB("tenant_beta");
+const id = require("crypto").randomUUID();
+db.users.insertOne({_id: id, display_name: "Admin Beta", username: "mrossi", email: null,
+    password_hash: admin.password_hash, created_at: new Date()});
+db.role_assignments.insertOne({_id: id, role_slugs: ["tenant-admin"]});
+print("tenant-beta-creato");
+'
+# Comandi SIPp chiesti dal test nel container: /relay/sipp-richiesta ha un
+# argomento per riga, il primo è il container ("prov" o "tel"), gli altri
+# vanno a /sipp/run.sh in quel container. Risposta in /relay/sipp-risposta:
+# il codice d'uscita sulla prima riga, poi l'output.
+# shellcheck disable=SC2329
+sipp_relay() {
+    local -a args
+    local container status output
+    mapfile -t args <"$work/relay/sipp-richiesta"
+    case "${args[0]:-}" in
+    prov) container="$sipp_prov_name" ;;
+    tel) container="$sipp_tel_name" ;;
+    *) container="" ;;
+    esac
+    status=0
+    if [ -z "$container" ]; then
+        output="container SIPp sconosciuto: '${args[0]:-}'"
+        status=2
+    else
+        output=$(timeout -k 5 180 docker exec "$container" /sipp/run.sh "${args[@]:1}" 2>&1) || status=$?
+    fi
+    printf '%s\n%s\n' "$status" "$output" >"$work/relay/sipp-risposta.parziale"
+    mv -f "$work/relay/sipp-risposta.parziale" "$work/relay/sipp-risposta"
+    rm -f "$work/relay/sipp-richiesta"
+}
 # Eseguita in background: shellcheck non vede la chiamata.
 # shellcheck disable=SC2329
 relay_loop() {
@@ -445,7 +524,17 @@ relay_loop() {
             mv -f "$work/relay/esito-utente-senza-stato.parziale" "$work/relay/esito-utente-senza-stato"
             rm -f "$work/relay/crea-utente-senza-stato"
         fi
-        sleep 0.5
+        if [ -e "$work/relay/crea-tenant-beta" ]; then
+            answer=$(MONGODB_URI="$mongodb_uri" timeout -k 5 60 docker exec -e MONGODB_URI \
+                "$mongo_name" mongosh --quiet --nodb --eval "$beta_tenant_js" 2>/dev/null) || answer="errore di mongosh"
+            printf '%s\n' "$answer" >"$work/relay/esito-tenant-beta.parziale"
+            mv -f "$work/relay/esito-tenant-beta.parziale" "$work/relay/esito-tenant-beta"
+            rm -f "$work/relay/crea-tenant-beta"
+        fi
+        if [ -e "$work/relay/sipp-richiesta" ]; then
+            sipp_relay
+        fi
+        sleep 0.2
     done
 }
 relay_loop &
@@ -495,6 +584,12 @@ systemd:running | systemd:degraded | openrc:default) echo "==> $system_init avvi
     ;;
 esac
 
+pbx_ip=$(container_ip "$name")
+if ! [[ "$pbx_ip" =~ ^[0-9.]+$ ]]; then
+    echo "indirizzo del container di test non valido: '$pbx_ip'" >&2
+    exit 1
+fi
+
 status=0
 MONGODB_URI="$mongodb_uri" MONGO_APP_PASSWORD="$mongo_app_password" \
     MONGO_APP_PASSWORD_ENCODED="$mongo_app_password_encoded" \
@@ -507,6 +602,7 @@ MONGODB_URI="$mongodb_uri" MONGO_APP_PASSWORD="$mongo_app_password" \
     -e ASTERISK_VERSION="$ASTERISK_VERSION" \
     -e YGGDRASIL_VERSION="$version" \
     -e INSTALL_TEST_MODE="$mode" \
+    -e PBX_IP="$pbx_ip" -e SIPP_PROVIDER_IP="$sipp_prov_ip" -e SIPP_PHONE_IP="$sipp_tel_ip" \
     "$name" bash /artifacts/in-container-test.sh || status=$?
 
 if [ "$status" -ne 0 ]; then

@@ -1,9 +1,13 @@
 # STATE
 
-Aggiornato: 2026-10-16 (Fase 0 chiusa: merge di `feat/phase0-ui` in `develop` eseguito)
+Aggiornato: 2026-10-17 (Fase 1, pezzo 1 completato sul branch `feat/phase1-calls`; merge NON
+eseguito)
 
 ## Fase corrente
-Fase 1 — MVP telefonico (chiamate base end-to-end, TUI): da iniziare con il brainstorming.
+Fase 1 — MVP telefonico, in tre pezzi (spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`):
+pezzo 1 (chiamate end-to-end) completato sul branch `feat/phase1-calls` il 2026-10-17, merge in
+`develop` in attesa di review finale e conferma dell'utente; pezzo 2 (pagine UI di interni,
+trunk e rotte) e pezzo 3 (TUI) da fare.
 Fase 0 — Fondamenta: chiusa il 2026-10-16, merge fast-forward di `feat/phase0-ui` in `develop`
 eseguito dopo conferma dell'utente (HEAD `06b0254`, nessun push).
 Storico: Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -528,7 +532,22 @@ CI scaffold, git con branch master/develop).
   puliti; `build-site.sh` verde; test di installazione non rieseguito (script di installazione
   e test invariati).
 
+- **Fase 1, pezzo 1: chiamate end-to-end** (branch `feat/phase1-calls`, base `60c866e`; piano
+  `docs/superpowers/plans/2026-10-17-phase1-calls.md`): sette task con
+  subagent-driven-development (dettaglio in JOURNAL, 2026-10-17). Rotte in uscita e in entrata
+  (modello, migrazioni, API REST, modulo RBAC `Routes`), trunk `ip` accanto a `registration`,
+  CallerID in uscita; configurazione con identificazione `line,username,ip`, UDP e TCP,
+  `alaw,ulaw`, `direct_media = no`; reload via ARI senza riavvio; chiamate attive da eventi ARI
+  (`/{tenant}/calls/active`, `/platform/calls/active`, modulo `ActiveCalls`). Test di
+  installazione con chiamate reali SIPp (sezione 16c, 86 verifiche): matrice ridotta 4 su 4
+  verde. Scostamenti dalla spec nella sua ultima sezione.
+
 ## PROSSIMA AZIONE CONCRETA
+Fase 1, pezzo 1 completato sul branch `feat/phase1-calls` (2026-10-17): review finale del
+branch, poi merge in `develop` solo dopo conferma dell'utente (merge NON eseguito). Poi pezzo 2
+(pagine UI) e pezzo 3 (TUI), ciascuno dal brainstorming.
+
+Storico (Fase 0):
 Fase 0 chiusa: merge fast-forward di `feat/phase0-ui` in `develop` eseguito il 2026-10-16 dopo
 conferma dell'utente (HEAD `06b0254`, nessun push); worktree e branch rimossi. Verifiche del
 controllore prima del merge: build-release.sh verde, matrice ridotta 4/4 verde (debian-12 e

@@ -1819,3 +1819,39 @@ verde, matrice ridotta 4/4 verde (debian-12 378/387, alpine-3.22 379/388), suite
 fmt e clippy 0. L'utente ha confermato il merge e il rinvio alla Fase 1 della verifica
 end-to-end di una chiamata: merge fast-forward locale in `develop` eseguito, HEAD `06b0254`,
 nessun push; worktree e branch rimossi. Fase 0 chiusa; prossima la Fase 1.
+
+## 2026-10-17 — Fase 1, pezzo 1: chiamate base end-to-end (merge NON eseguito)
+
+Spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`, piano
+`docs/superpowers/plans/2026-10-17-phase1-calls.md`; branch `feat/phase1-calls`, base `60c866e`;
+sette task con subagent-driven-development, ognuno con review (ledger
+`.superpowers/sdd/2026-10-17-phase1-calls/progress.md`).
+
+- Task 1 (`27c1523`): rotte in uscita e in entrata, trunk `ip`, CallerID in uscita, migrazioni.
+- Task 2 (`de28060`, fix `7429a9f`, `e42d934`, `522b4aa`): `pjsip.conf` e dialplan per rotte e
+  trunk; host dei trunk validati (niente reti in `match`); trunk con registrazione
+  riconosciuti via `line`, `identify` solo per host non condivisi; `s` come `any`, ramo finale
+  che prende tutto.
+- Task 3 (`116d4a7`): API REST delle rotte, campi nuovi di trunk e interni, 409 su host
+  condiviso, moduli RBAC `Routes` e `ActiveCalls`.
+- Task 4 (`8a051c2`, fix `9a53d62`): reload via ARI senza riavvio, timeout di 10 s, ripiego sul
+  riavvio solo se il reload fallisce.
+- Task 5-6 (`046f536`, `a03b629`, fix `e01f9db`): eventi ARI su WebSocket e chiamate attive per
+  tenant e piattaforma; attribuzione dei canali su tutti i tenant registrati.
+- Task 7: test di installazione con chiamate reali (sezione 16c) contro l'Asterisk installato,
+  SIPp `sip-tester` 1:3.6.1-1+b2 in due container sulla rete del test, comandati attraverso
+  `/relay`; documenti. Trovato con SIPp: con il `direct_media` di default Asterisk mandava una
+  re-INVITE a ciascun lato di ogni chiamata collegata; ora `direct_media = no` su interni e
+  trunk. Provato anche il riconoscimento via `line` di un trunk con registrazione (registrar
+  SIPp). I moduli necessari erano già nel tarball di Asterisk: aggiunti a `REQUIRED_MODULES`
+  senza ricostruire.
+
+Matrice ridotta (86 verifiche nella sezione 16c in ogni esecuzione, tutte verdi):
+
+| Sistema | explicit | rendered |
+|---|---|---|
+| debian-12 | 464 | 473 |
+| alpine-3.22 | 465 | 474 |
+
+Merge in `develop` NON eseguito: in attesa della review finale del branch e della conferma
+dell'utente.

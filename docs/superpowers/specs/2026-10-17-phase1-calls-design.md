@@ -1,7 +1,11 @@
 # Chiamate base end-to-end (Fase 1, pezzo 1) — design
 
 Data: 2026-10-17. Stato: approvato in conversazione dall'utente (divisione della Fase 1 in tre
-pezzi; scenari "interni + trunk"; percorso deciso dal dialplan generato).
+pezzi; scenari "interni + trunk"; percorso deciso dal dialplan generato). Implementato il
+2026-10-17 sul branch `feat/phase1-calls` (sette task, piano
+`docs/superpowers/plans/2026-10-17-phase1-calls.md`), con il test end-to-end SIPp verde sulla
+matrice ridotta; merge in `develop` in attesa. Gli scostamenti decisi in esecuzione sono
+nell'ultima sezione e prevalgono sul testo sopra.
 
 ## Obiettivo
 
@@ -178,3 +182,68 @@ La Fase 1 ha tre pezzi:
 - Comportamento di `module reload` di `res_pjsip` sui trasporti: i trasporti non si
   ricaricano a caldo; una modifica dei trasporti (non prevista in questo pezzo) richiederebbe
   il riavvio.
+
+## Scostamenti decisi in esecuzione
+
+Decisioni prese durante l'esecuzione (righe `Ruling:` del ledger
+`.superpowers/sdd/2026-10-17-phase1-calls/progress.md` e Task 7). Prevalgono sul testo sopra.
+
+- **Percorsi e formato delle API.** Le chiamate attive sono `GET /{tenant}/calls/active` e
+  `GET /platform/calls/active` (senza `/api`, come le altre API REST), con risposta
+  `{"available": bool, "calls": [...]}`, una voce per canale; la vista di piattaforma aggiunge
+  `tenant` a ogni voce. Il CRUD delle rotte usa il corpo form urlencoded come interni e trunk
+  (destinazione appiattita in `destination_kind` e `destination_number`); `DELETE` delle rotte
+  risponde 204.
+- **Esposizione HTTP dei campi nuovi** (Task 3): `auth_mode` e `caller_id` dei trunk,
+  `outbound_caller_id` degli interni, in creazione e modifica; la modifica di un trunk `ip` non
+  chiede credenziali; un `PUT` senza `auth_mode`/`caller_id` li lascia invariati. Il Task 3
+  distingue anche la rotta inesistente (404) dal trunk mancante (422) nella modifica delle
+  rotte in uscita.
+- **Rotte orfane**: la generazione salta con un `warn` una rotta il cui trunk o la cui
+  destinazione non esistono più (cancellazioni concorrenti), invece di fallire.
+- **Host dei trunk**: un nome DNS valido o un solo indirizzo IP (`IpAddr`), controllato in
+  creazione e modifica (400) e di nuovo in generazione (trunk saltato con un `warn`): niente
+  reti (`0.0.0.0/0`) né elenchi in `match`, che aprirebbero un trunk a chiunque.
+- **Identificazione delle richieste** (corregge "`endpoint_identifier_order = ip,username`" e
+  "una `identify` in entrambi i casi"): ordine `line,username,ip`; gli interni hanno
+  `identify_by = username`, i trunk `identify_by = ip` (un From con il nome del trunk non lo
+  identifica). I trunk `registration` non hanno `identify` per IP: la sezione `registration`
+  ha `line = yes` ed `endpoint`, e le chiamate in entrata sono riconosciute dal parametro
+  `line` del Contact registrato (più tenant possono usare lo stesso provider). Un trunk `ip`
+  ha la `identify` solo se il suo host non è usato da nessun altro trunk della piattaforma, di
+  qualunque modalità (chiusura in sicurezza: con un host condiviso le chiamate in entrata da
+  quell'host non sono riconosciute da nessun trunk). La creazione o modifica di un trunk con
+  un host già usato da un altro trunk della piattaforma risponde 409 se uno dei due è `ip`.
+- **Trunk con registrazione in uscita**: l'endpoint ha `outbound_auth` (senza, le chiamate in
+  uscita verso un provider che chiede l'autenticazione fallirebbero), `from_user`,
+  `from_domain` (IPv6 fra parentesi quadre), `send_pai = yes` e `trust_id_outbound = yes`.
+- **Context dei trunk**: `s` è trattato come `any` (un provider con registrazione chiama il
+  Contact, che non ha numero); il ramo finale è `_[+0-9a-zA-Z*#]!` con `Log(NOTICE)` e
+  `Hangup(1)` (il pattern della spec non prendeva `s`, i DID di un carattere, `*` e `#`); un
+  `exten => h` vuoto evita che il ramo finale scatti a ogni riaggancio. Il DID letto
+  dall'header `To` è rinviato (Fase 2 se serve). Nota dal test: Asterisk cerca ogni priorità
+  per corrispondenza, quindi dopo un `Dial` finito la priorità 2 è quella del ramo finale
+  (`Hangup(1)`), senza effetti.
+- **Media sempre su Asterisk** (Task 7): `direct_media = no` su interni e trunk. Con il default
+  di Asterisk (`yes`) ogni chiamata collegata riceveva una re-INVITE per lato per far passare
+  l'RTP direttamente fra telefoni e provider, che su reti diverse (tenant ospitati, NAT) non si
+  raggiungono; visto con SIPp contro Asterisk 22.11.
+- **Reload**: timeout dedicato di 10 s per ciascuna chiamata di reload via ARI (il reload è
+  sincrono e può risolvere i nomi delle `identify`); un crash di Asterisk durante il reload è
+  trattato come un crash (riavvio con backoff), non come reload fallito; i reload frequenti non
+  rimandano gli health check.
+- **Chiamate attive**: `run_events` non riceve l'elenco dei tenant e `ActiveCall` non ha il
+  campo `tenant`; il tenant di un canale si ricava a ogni richiesta dagli slug di **tutti** i
+  tenant registrati, qualunque stato (con i soli tenant attivi un canale di `acme-two` sospeso
+  sarebbe finito ad `acme`). `ws_url` è senza query: `run_events` aggiunge `app` e
+  `subscribeAll`.
+- **Test end-to-end** (Task 7): il tenant `beta` è creato in MongoDB dal test (non esiste
+  un'API di creazione dei tenant) e il servizio riavviato per le migrazioni; il riconoscimento
+  via `line` di un trunk con registrazione è provato con un registrar SIPp (senza challenge).
+  Solo segnalazione SIP su UDP: niente RTP, niente chiamate su TCP (solo la porta in
+  ascolto), niente NAT. I moduli usati dalla configurazione generata
+  (`res_pjsip_endpoint_identifier_ip`, `res_pjsip_outbound_registration`,
+  `res_pjsip_outbound_authenticator_digest`, `codec_alaw`, `codec_ulaw`, `func_logic`,
+  `func_callerid`) erano già nel tarball autonomo (133346287 byte, moduli abilitati di default
+  da `menuselect`): quelli che mancavano sono stati aggiunti a `REQUIRED_MODULES`, così una
+  build futura fallisce se spariscono, senza ricostruire il tarball.

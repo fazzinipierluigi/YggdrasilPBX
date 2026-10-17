@@ -33,7 +33,7 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 | Fase | Contenuto (kickoff §15) | Stato |
 |---|---|---|
 | 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Chiusa** il 2026-10-16 (UI web, merge di `feat/phase0-ui` in `develop`). La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 (confermato dall'utente) |
-| 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | Da fare |
+| 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) completato il 2026-10-17 sul branch `feat/phase1-calls`, merge in attesa; pezzi 2 (pagine UI) e 3 (TUI) da fare |
 | 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | Da fare; esistono solo CRUD API di interni, trunk, code |
 | 3 | Provisioning e rubriche | Da fare |
 | 4 | API/WebSocket/Web CTI | Da fare |
@@ -67,3 +67,17 @@ installazione con la UI verde su debian-12 e alpine-3.22. Uscita di Fase 0: boot
 Asterisk e UI temata provati dal test di installazione, 403 senza permesso provato; la
 chiamata end-to-end è verificata nella Fase 1. Scostamenti dalla spec:
 `docs/superpowers/specs/2026-10-16-phase0-ui-design.md`, ultima sezione.
+
+## Fase 1, pezzo 1: chiamate end-to-end (branch `feat/phase1-calls`, merge in attesa)
+
+Spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`, piano
+`docs/superpowers/plans/2026-10-17-phase1-calls.md`. Rotte in uscita e in entrata (modello,
+migrazioni, API REST), trunk per IP accanto a quelli con registrazione, configurazione
+generata con context per rotta e per trunk, identificazione `line,username,ip`, trasporti
+UDP e TCP, codec `alaw,ulaw`, media sempre su Asterisk; reload via ARI senza riavvio (riavvio
+solo se il reload fallisce); chiamate attive da eventi ARI su WebSocket, per tenant e per la
+piattaforma. Il test di installazione prova chiamate reali con SIPp contro l'Asterisk
+installato (registrazione, interno↔interno, uscita con strip e prepend, entrata da DID, trunk
+con registrazione riconosciuto via `line`, isolamento fra tenant, rifiuto senza
+autenticazione, modifica durante una chiamata senza riavvio). Scostamenti dalla spec nella
+sua ultima sezione.

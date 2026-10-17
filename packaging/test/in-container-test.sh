@@ -9,7 +9,10 @@
 # (explicit, il default, oppure rendered). Gli artefatti sono in /artifacts
 # (sola lettura); in modalità rendered c'è anche
 # /artifacts/install-rendered.sh, l'install.sh generato con i default.
-# /relay è il canale verso MongoDB (vedi mongo_platform_config).
+# /relay è il canale verso MongoDB (vedi mongo_platform_config) e verso i
+# container SIPp (vedi sipp_relay): PBX_IP è l'indirizzo di questo container
+# sulla rete del test, SIPP_PROVIDER_IP e SIPP_PHONE_IP quelli dei container
+# SIPp del provider finto e dei telefoni.
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # Gli script passati a `sh -c` tra apici singoli usano $1 e $2 della shell che
@@ -186,6 +189,47 @@ mongo_create_no_stato_user() {
     return 1
 }
 
+# Chiede a install-test.sh (sull'host) di creare in MongoDB il tenant "beta"
+# (attivo) con l'utente "mrossi" (stessa password di quello di acme, ruolo
+# tenant-admin). L'esito, una riga, finisce in $beta_file.
+beta_file=/root/tenant-beta.txt
+mongo_create_beta_tenant() {
+    local deadline=$((SECONDS + 90))
+    rm -f /relay/esito-tenant-beta
+    : >/relay/crea-tenant-beta
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if [ -f /relay/esito-tenant-beta ] && [ ! -e /relay/crea-tenant-beta ]; then
+            cat /relay/esito-tenant-beta >"$beta_file"
+            rm -f /relay/esito-tenant-beta
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
+# sipp_relay <prov|tel> <argomenti di run.sh…>: install-test.sh esegue
+# /sipp/run.sh con quegli argomenti nel container SIPp indicato (provider
+# finto o telefoni) e restituisce il codice d'uscita; l'output (indentato)
+# finisce nel log del test. Vedi packaging/test/sipp/run.sh.
+sipp_relay() {
+    local deadline=$((SECONDS + 200)) status
+    rm -f /relay/sipp-risposta
+    printf '%s\n' "$@" >/relay/sipp-richiesta.parziale
+    mv -f /relay/sipp-richiesta.parziale /relay/sipp-richiesta
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if [ -f /relay/sipp-risposta ] && [ ! -e /relay/sipp-richiesta ]; then
+            status=$(head -n 1 /relay/sipp-risposta)
+            tail -n +2 /relay/sipp-risposta | sed 's/^/   | /'
+            rm -f /relay/sipp-risposta
+            return "$status"
+        fi
+        sleep 0.2
+    done
+    echo "   nessuna risposta dal canale SIPp entro 200 s"
+    return 1
+}
+
 # "utente:password" di ARI da platform_config, senza stamparli.
 read_ari_credentials() {
     mongo_platform_config 2>/dev/null || return 0
@@ -244,6 +288,9 @@ fi
 : "${MONGODB_URI:?variabile mancante}"
 : "${MONGO_APP_PASSWORD:?variabile mancante}"
 : "${MONGO_APP_PASSWORD_ENCODED:?variabile mancante}"
+: "${PBX_IP:?variabile mancante}"
+: "${SIPP_PROVIDER_IP:?variabile mancante}"
+: "${SIPP_PHONE_IP:?variabile mancante}"
 # L'URI resta in una variabile di shell non esportata: lo ricevono solo le
 # esecuzioni di install.sh che lo devono avere, dall'ambiente.
 mongodb_uri="$MONGODB_URI"
@@ -1640,6 +1687,269 @@ ui_status=$(ui_request dashboard-senza-stato -H "Cookie: $no_stato_cookie" "$ui_
 check "GET /$tenant_slug/ con l'utente senza Stato -> 403 (stato $ui_status)" test "$ui_status" = "403"
 check "la risposta 403 è la pagina 'Accesso negato'" grep -qF 'Accesso negato' /root/ui-dashboard-senza-stato.body
 check "la risposta 403 non mostra lo stato di Asterisk" not grep -qF 'In esecuzione' /root/ui-dashboard-senza-stato.body
+
+echo "== 16c. chiamate end-to-end con SIPp: interni, trunk per IP e con registrazione, rotte, reload senza riavvio, isolamento"
+# Dati creati con le API REST (form urlencoded, sessione ygg_session):
+#   acme: interni 100 (CallerID in uscita 0612345600) e 101, trunk "prov" per
+#         IP verso il provider finto, rotta in uscita _0X. (strip 1, prepend
+#         39), rotta in entrata DID 0612345678 -> 100;
+#   beta: interno 100.
+# I telefoni (container "tel") registrano il Contact sulle porte 5071 (100) e
+# 5072 (101), dove poi risponde un UAS di SIPp; il provider finto (container
+# "prov") ascolta sulla 5060. Asterisk è $PBX_IP:5060.
+pbx="$PBX_IP:5060"
+
+# sip_ports_of <PID>: UDP e TCP 5060 in ascolto, entrambi del processo <PID>.
+sip_ports_of() {
+    ss -lunp >/root/ss-udp.txt 2>&1 || true
+    ss -ltnp >/root/ss-tcp.txt 2>&1 || true
+    grep -Eq ":5060[[:space:]].*users:\(\(\"[^\"]+\",pid=$1," /root/ss-udp.txt &&
+        grep -Eq ":5060[[:space:]].*users:\(\(\"[^\"]+\",pid=$1," /root/ss-tcp.txt
+}
+# json_get <file> <espressione Python su d>: valore dal JSON del file, o nulla.
+json_get() {
+    python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2" 2>/dev/null || true
+}
+# api <nome> <metodo> <percorso> <cookie> [dati form]: stampa il codice HTTP;
+# corpo e intestazioni come ui_request.
+api() {
+    local name="$1" method="$2" path="$3" cookie="$4"
+    shift 4
+    if [ $# -gt 0 ]; then
+        ui_request "$name" -X "$method" -H "Cookie: $cookie" \
+            -H 'Content-Type: application/x-www-form-urlencoded' --data "$1" "$ui_base$path"
+    else
+        ui_request "$name" -X "$method" -H "Cookie: $cookie" "$ui_base$path"
+    fi
+}
+# Stato di Asterisk della dashboard di piattaforma, in /root/ui-stato-piattaforma.body.
+platform_status() {
+    ui_request stato-piattaforma -X POST -H "Cookie: $platform_cookie" \
+        -H 'Content-Type: application/x-www-form-urlencoded' --data '' \
+        "$ui_base/api/platform_system_status" >/dev/null
+}
+status_field() {
+    platform_status
+    json_get /root/ui-stato-piattaforma.body "$1"
+}
+# Reload riuscito finito non prima del secondo Unix $1.
+reload_ok_since() {
+    [ "$(status_field 'd["asterisk"]["last_reload"]["ok"] and d["asterisk"]["last_reload"]["at_unix"] >= '"$1")" = "True" ]
+}
+reloads_above() {
+    local reloads
+    reloads=$(status_field 'd["asterisk"]["reloads"]')
+    [ -n "$reloads" ] && [ "$reloads" -gt "$1" ]
+}
+# calls_count <percorso> <cookie>: canali delle chiamate attive, oppure
+# "non-disponibile" (available: false) o nulla (errore).
+calls_count() {
+    api chiamate GET "$1" "$2" >/dev/null
+    json_get /root/ui-chiamate.body 'len(d["calls"]) if d["available"] else "non-disponibile"'
+}
+calls_count_is() {
+    [ "$(calls_count "$1" "$2")" = "$3" ]
+}
+ari_endpoint_exists() {
+    [ "$(ari_curl -o /dev/null -w '%{http_code}' "$ari_url/endpoints/PJSIP/$1" || true)" = "200" ]
+}
+ari_channel_count() {
+    ari_curl "$ari_url/channels" | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))' 2>/dev/null || true
+}
+
+for module in res_pjsip_endpoint_identifier_ip codec_alaw codec_ulaw res_pjsip_outbound_registration; do
+    check "$module.so è nel tarball installato" test -f "$asterisk_dir/modules/$module.so"
+    check "modulo $module.so in stato Running" module_is_running "$module.so"
+done
+
+check "tenant beta creato in MongoDB (con l'utente mrossi, ruolo tenant-admin)" mongo_create_beta_tenant
+check "esito della creazione: $(cat "$beta_file" 2>/dev/null)" grep -qx 'tenant-beta-creato' "$beta_file"
+# Le migrazioni dei tenant (ruoli, collezioni della telefonia) si applicano
+# all'avvio: si riavvia il servizio, come dopo un aggiornamento.
+old_main_pid=$(svc_pid)
+old_asterisk_pid=$(asterisk_pid)
+check "riavvio del servizio ($init_system) per le migrazioni del tenant beta" svc_restart
+check "nuovo processo principale e /healthz a 200 entro 60 s" wait_for 60 restarted_and_healthy "$old_main_pid"
+main_pid=$(svc_pid)
+check "nuovo Asterisk in esecuzione entro 120 s (precedente: $old_asterisk_pid)" \
+    wait_for 120 new_asterisk_running "$old_asterisk_pid"
+check "GET /ari/asterisk/info -> 200 entro 60 s" wait_for 60 ari_info_is_200
+ast_pid=$(asterisk_pid)
+check "dopo l'installazione: UDP e TCP 5060 in ascolto, del processo asterisk (PID $ast_pid)" \
+    sip_ports_of "$ast_pid"
+
+ui_status=$(ui_request login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=root&password=password123' "$ui_base/platform/login")
+check "login di piattaforma (POST /platform/login) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+platform_cookie=$(header_values login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
+check "il login di piattaforma imposta il cookie ygg_platform_session" test -n "$platform_cookie"
+ui_status=$(ui_request login-beta -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=mrossi&password=password123' "$ui_base/beta/login")
+check "login nel tenant beta (POST /beta/login) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+beta_cookie=$(session_cookie login-beta)
+check "il login nel tenant beta imposta il cookie ygg_session" test -n "$beta_cookie"
+acme_cookie="$admin_cookie"
+check "chiamate attive di acme disponibili (client degli eventi ARI collegato) e 0 entro 60 s" \
+    wait_for 60 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 0
+restarts_before=$(status_field 'd["asterisk"]["restarts"]')
+check "la dashboard di piattaforma riporta i riavvii di Asterisk (restarts: ${restarts_before:-nessuno})" \
+    test -n "$restarts_before"
+
+# Creazione dei dati. Ogni CRUD rigenera la configurazione e chiede il reload.
+ui_status=$(api interno-100 POST "/$tenant_slug/extensions" "$acme_cookie" \
+    'number=100&display_name=Reception&outbound_caller_id=0612345600')
+check "POST /$tenant_slug/extensions 100 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+user_100=$(json_get /root/ui-interno-100.body 'd["sip_username"]')
+password_100=$(json_get /root/ui-interno-100.body 'd["sip_password"]')
+check "la creazione di 100 restituisce l'utente SIP $user_100" test "$user_100" = "$tenant_slug-100"
+check "la creazione di 100 restituisce la password SIP" test -n "$password_100"
+ui_status=$(api interno-101 POST "/$tenant_slug/extensions" "$acme_cookie" 'number=101&display_name=Ufficio')
+check "POST /$tenant_slug/extensions 101 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+user_101=$(json_get /root/ui-interno-101.body 'd["sip_username"]')
+password_101=$(json_get /root/ui-interno-101.body 'd["sip_password"]')
+check "la creazione di 101 restituisce l'utente SIP $user_101" test "$user_101" = "$tenant_slug-101"
+check "la creazione di 101 restituisce la password SIP" test -n "$password_101"
+ui_status=$(api trunk-prov POST "/$tenant_slug/trunks" "$acme_cookie" \
+    "name=prov&display_name=Provider&host=$SIPP_PROVIDER_IP&port=5060&auth_mode=ip")
+check "POST /$tenant_slug/trunks prov (auth_mode=ip, host $SIPP_PROVIDER_IP) -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201"
+ui_status=$(api rotta-uscita POST "/$tenant_slug/outbound-routes" "$acme_cookie" \
+    'name=nazionali&priority=1&pattern=_0X.&strip=1&prepend=39&trunk=prov')
+check "POST /$tenant_slug/outbound-routes _0X. strip 1 prepend 39 -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201"
+ui_status=$(api rotta-entrata POST "/$tenant_slug/inbound-routes" "$acme_cookie" \
+    'name=reception&trunk=prov&did=0612345678&destination_kind=extension&destination_number=100')
+check "POST /$tenant_slug/inbound-routes DID 0612345678 -> 100 -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201"
+crud_time=$(date +%s)
+ui_status=$(api beta-100 POST /beta/extensions "$beta_cookie" 'number=100&display_name=Beta')
+check "POST /beta/extensions 100 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+user_beta=$(json_get /root/ui-beta-100.body 'd["sip_username"]')
+password_beta=$(json_get /root/ui-beta-100.body 'd["sip_password"]')
+check "la creazione di beta 100 restituisce l'utente SIP $user_beta" test "$user_beta" = "beta-100"
+check "la creazione di beta 100 restituisce la password SIP" test -n "$password_beta"
+check "l'endpoint beta-100 è caricato in Asterisk entro 30 s (reload via ARI)" \
+    wait_for 30 ari_endpoint_exists beta-100
+check "ultimo reload via ARI riuscito e successivo ai CRUD, entro 30 s" wait_for 30 reload_ok_since "$crud_time"
+check "pjsip.conf: identify del trunk prov con match = $SIPP_PROVIDER_IP" \
+    grep -qxF "match = $SIPP_PROVIDER_IP" /etc/yggdrasil/asterisk/pjsip.conf
+check "dopo i reload il PID di asterisk è invariato ($ast_pid)" test "$(asterisk_pid)" = "$ast_pid"
+check "dopo i reload restarts è invariato ($restarts_before)" \
+    test "$(status_field 'd["asterisk"]["restarts"]')" = "$restarts_before"
+check "dopo i reload UDP e TCP 5060 sono ancora in ascolto, del processo asterisk (PID $ast_pid)" \
+    sip_ports_of "$ast_pid"
+
+echo "-- 1. registrazione di 100 e 101"
+check "REGISTER di $user_100 (Contact sulla porta 5071) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_100" -au "$user_100" -ap "$password_100" \
+    -key contact_port 5071 -m 1 "$pbx"
+check "REGISTER di $user_101 (Contact sulla porta 5072) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_101" -au "$user_101" -ap "$password_101" \
+    -key contact_port 5072 -m 1 "$pbx"
+
+echo "-- 2. 100 chiama 101: la chiamata compare fra le chiamate attive e poi sparisce"
+check "UAS di 101 in ascolto" sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 5072 -m 1
+check "100 chiama 101 (10 s)" sipp_relay tel start chiamata-1 -sf /sipp/call-auth.xml -s 101 \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 10000 -m 1 "$pbx"
+check "GET /$tenant_slug/calls/active: 2 canali (available: true) entro 8 s" \
+    wait_for 8 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 2
+api chiamate-piattaforma GET /platform/calls/active "$platform_cookie" >/dev/null
+platform_tenants=$(json_get /root/ui-chiamate-piattaforma.body '" ".join(sorted(str(c["tenant"]) for c in d["calls"]))')
+check "GET /platform/calls/active: 2 canali, entrambi del tenant acme ($platform_tenants)" \
+    test "$platform_tenants" = "acme acme"
+check "GET /beta/calls/active: 0 canali" calls_count_is /beta/calls/active "$beta_cookie" 0
+check "la chiamata finisce con il BYE dello scenario (SIPp di 100: codice 0)" \
+    sipp_relay tel wait chiamata-1 40
+check "101 ha risposto e ha ricevuto il BYE (SIPp di 101: codice 0)" sipp_relay tel wait uas-101 15
+check "dopo il BYE: 0 canali in /$tenant_slug/calls/active entro 10 s" \
+    wait_for 10 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 0
+
+echo "-- 3. modifica CRUD durante una chiamata di 20 s: reload, non riavvio"
+reloads_before=$(status_field 'd["asterisk"]["reloads"]')
+check "UAS di 101 in ascolto" sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 5072 -m 1
+check "100 chiama 101 (20 s)" sipp_relay tel start chiamata-2 -sf /sipp/call-auth.xml -s 101 \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 20000 -m 1 "$pbx"
+check "chiamata in corso: 2 canali entro 8 s" \
+    wait_for 8 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 2
+ui_status=$(api modifica-101 PUT "/$tenant_slug/extensions/101" "$acme_cookie" 'display_name=Ufficio+vendite')
+check "PUT /$tenant_slug/extensions/101 durante la chiamata -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload via ARI eseguito durante la chiamata entro 15 s (reloads oltre $reloads_before)" \
+    wait_for 15 reloads_above "$reloads_before"
+check "il reload è riuscito" test "$(status_field 'd["asterisk"]["last_reload"]["ok"]')" = "True"
+check "durante la chiamata, dopo il reload: ancora 2 canali" \
+    calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 2
+check "la chiamata finisce con il BYE previsto dopo 20 s (SIPp di 100: codice 0)" \
+    sipp_relay tel wait chiamata-2 60
+check "101 ha ricevuto il BYE (SIPp di 101: codice 0)" sipp_relay tel wait uas-101 15
+check "PID di asterisk invariato ($ast_pid)" test "$(asterisk_pid)" = "$ast_pid"
+check "restarts della dashboard di piattaforma invariato ($restarts_before)" \
+    test "$(status_field 'd["asterisk"]["restarts"]')" = "$restarts_before"
+check "dopo il reload UDP e TCP 5060 in ascolto, del processo asterisk (PID $ast_pid)" \
+    sip_ports_of "$ast_pid"
+check "dopo il BYE: 0 canali entro 10 s" \
+    wait_for 10 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 0
+
+echo "-- 4. 100 chiama 0123456: il provider riceve 39123456 con il CallerID 0612345600"
+check "provider finto in ascolto (verifica Request-URI e From)" \
+    sipp_relay prov start provider -sf /sipp/uas-provider.xml -p 5060 -m 1
+check "100 chiama 0123456 (SIPp di 100: codice 0)" sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 0123456 \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 2000 -m 1 "$pbx"
+check "il provider ha ricevuto INVITE sip:39123456@… dal CallerID 0612345600 (SIPp del provider: codice 0)" \
+    sipp_relay prov wait provider 15
+
+echo "-- 5. il provider chiama il DID 0612345678: risponde 100"
+check "UAS di 100 in ascolto" sipp_relay tel start uas-100 -sf /sipp/uas.xml -p 5071 -m 1
+check "il provider chiama 0612345678 senza autenticazione (trunk per IP; SIPp del provider: codice 0)" \
+    sipp_relay prov run 40 -sf /sipp/call-noauth.xml -s 0612345678 -d 2000 -m 1 "$pbx"
+check "100 ha risposto (SIPp di 100: codice 0)" sipp_relay tel wait uas-100 15
+
+echo "-- 6. beta-100 chiama 101: nessun interno di acme squilla"
+check "UAS di acme 101 in ascolto" sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 5072 -m 1
+check "beta-100 chiama 101: risposta di rifiuto, nessun 200 (SIPp: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-rejected.xml -s 101 \
+    -key caller "$user_beta" -au "$user_beta" -ap "$password_beta" -m 1 "$pbx"
+sleep 2
+invites_101=$(sipp_relay tel count uas-101 'INVITE sip:' | sed -n 's/^   | //p' | tail -n 1)
+check "101 di acme non ha ricevuto nessun INVITE (ricevuti: ${invites_101:-?})" test "$invites_101" = "0"
+check "UAS di 101 fermato" sipp_relay tel stop uas-101
+
+echo "-- 7. INVITE senza autenticazione da un indirizzo che non è di un trunk ($SIPP_PHONE_IP)"
+check "INVITE a 101 con il From di $user_100, senza credenziali -> 401 o 403" \
+    sipp_relay tel run 30 -sf /sipp/invite-noauth.xml -s 101 -key caller "$user_100" -m 1 "$pbx"
+check "INVITE a 0123456 con un From sconosciuto, senza credenziali -> 401 o 403" \
+    sipp_relay tel run 30 -sf /sipp/invite-noauth.xml -s 0123456 -key caller intruso -m 1 "$pbx"
+
+echo "-- 8. trunk con registrazione: il provider chiama il Contact registrato (parametro line)"
+# Il provider finto è il container dei telefoni sulla porta 5080: il suo
+# indirizzo non è l'host di nessun altro trunk, e un trunk con registrazione
+# non ha identify per IP: Asterisk lo deve riconoscere dal parametro line.
+check "UAS di 101 in ascolto" sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 5072 -m 1
+check "registrar finto in ascolto su $SIPP_PHONE_IP:5080" \
+    sipp_relay tel start registrar -sf /sipp/registrar.xml -p 5080 -m 1 -d 3000
+ui_status=$(api trunk-reg POST "/$tenant_slug/trunks" "$acme_cookie" \
+    "name=reg&display_name=Registrato&host=$SIPP_PHONE_IP&port=5080&auth_mode=registration&username=u1&password=s1")
+check "POST /$tenant_slug/trunks reg (auth_mode=registration, host $SIPP_PHONE_IP:5080) -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201"
+ui_status=$(api rotta-entrata-reg POST "/$tenant_slug/inbound-routes" "$acme_cookie" \
+    'name=registrato&trunk=reg&did=any&destination_kind=extension&destination_number=101')
+check "POST /$tenant_slug/inbound-routes trunk reg, DID any -> 101 -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201"
+check "Asterisk si registra, il provider chiama il Contact con line e 101 risponde (SIPp del provider: codice 0)" \
+    sipp_relay tel wait registrar 60
+check "101 ha risposto e ha ricevuto il BYE (SIPp di 101: codice 0)" sipp_relay tel wait uas-101 15
+check "PID di asterisk invariato ($ast_pid)" test "$(asterisk_pid)" = "$ast_pid"
+
+check "nessun canale rimasto: 0 in /$tenant_slug/calls/active" \
+    wait_for 10 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 0
+check "nessun canale rimasto: 0 in /platform/calls/active" \
+    calls_count_is /platform/calls/active "$platform_cookie" 0
+check "nessun canale rimasto in Asterisk (GET /ari/channels)" test "$(ari_channel_count)" = "0"
+check "a fine sezione il PID di asterisk è ancora $ast_pid" test "$(asterisk_pid)" = "$ast_pid"
+check "a fine sezione restarts è ancora $restarts_before" \
+    test "$(status_field 'd["asterisk"]["restarts"]')" = "$restarts_before"
+# Le sezioni successive confrontano con questi PID (il servizio è stato
+# riavviato qui sopra).
+pid_before="$ast_pid"
 
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione
