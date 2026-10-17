@@ -129,7 +129,10 @@ fn extension_callerid(extension: &Extension) -> String {
     }
 }
 
-/// Sezioni endpoint, auth e aor di un interno. Il CallerID in uscita
+/// Sezioni endpoint, auth e aor di un interno. `direct_media = no` (anche
+/// sui trunk): l'RTP passa sempre da Asterisk, che altrimenti con una
+/// re-INVITE a ciascun lato lo farebbe scorrere direttamente fra telefoni e
+/// provider, su reti che fra loro non si raggiungono. Il CallerID in uscita
 /// dell'interno, se c'è, diventa la variabile di canale `YGG_OUT_CID` letta
 /// dai context delle rotte in uscita.
 fn pjsip_extension(slug: &str, extension: &Extension) -> String {
@@ -152,6 +155,7 @@ fn pjsip_extension(slug: &str, extension: &Extension) -> String {
          context = tenant-{slug}\n\
          disallow = all\n\
          allow = alaw,ulaw\n\
+         direct_media = no\n\
          identify_by = username\n\
          {callerid}\
          {set_var}\
@@ -244,6 +248,7 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
          context = from-trunk-{slug}-{name}\n\
          disallow = all\n\
          allow = alaw,ulaw\n\
+         direct_media = no\n\
          identify_by = ip\n\
          {endpoint_extra}\
          aors = {qualified}\n\n",

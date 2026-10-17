@@ -1397,3 +1397,35 @@ async fn registration_trunk_with_ipv6_host_brackets_from_domain() {
         "{registration}"
     );
 }
+
+/// Il media resta su Asterisk per ogni endpoint (interni e trunk di entrambe
+/// le modalità): con `direct_media` (default di Asterisk `yes`) Asterisk
+/// manderebbe una re-INVITE a ciascun lato di ogni chiamata collegata per
+/// far passare l'RTP direttamente fra telefoni e provider, che su reti
+/// diverse (tenant ospitati, NAT) non si raggiungono. Visto con SIPp contro
+/// Asterisk 22.11 nel test end-to-end (Task 7).
+#[tokio::test]
+async fn every_endpoint_keeps_media_through_asterisk() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Reception", "acme")
+        .await
+        .unwrap();
+    create_trunk(&db, "reg", "R", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_trunk_with_options(&db, "ip", "I", "203.0.113.5", 5060, "", "", &ip_trunk(None))
+        .await
+        .unwrap();
+
+    let (pjsip, _) = generate(&mongo).await;
+
+    for name in ["acme-100", "acme-reg", "acme-ip"] {
+        let endpoint = typed_section(&pjsip, name, "endpoint").expect("endpoint");
+        assert!(
+            endpoint.contains("direct_media = no\n"),
+            "{name}:\n{endpoint}"
+        );
+    }
+}
