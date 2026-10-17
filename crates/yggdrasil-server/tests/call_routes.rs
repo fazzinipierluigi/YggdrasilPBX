@@ -805,7 +805,8 @@ async fn trunk_host_is_unique_on_the_platform_when_one_trunk_is_ip() {
         .await,
         StatusCode::CREATED
     );
-    // Un trunk ip su quell'host (nome in maiuscolo): 409.
+    // Un trunk ip su quell'host: un nome non è ammesso per un trunk ip
+    // (fix-wave I3), 400 prima di qualunque controllo dei conflitti.
     assert_eq!(
         post(
             beta.clone(),
@@ -813,8 +814,28 @@ async fn trunk_host_is_unique_on_the_platform_when_one_trunk_is_ip() {
             "name=ip3&display_name=B&host=Sip.Provider.Test&port=5060&auth_mode=ip"
         )
         .await,
-        StatusCode::CONFLICT
+        StatusCode::BAD_REQUEST
     );
+    // Fix-wave T3-M2: nome o host non validi rispondono 400 anche se l'host
+    // è in conflitto, senza scandire i trunk della piattaforma.
+    assert_eq!(
+        post(
+            acme.clone(),
+            "acme",
+            "name=nome-non-valido&display_name=A&host=2001:db8::1&port=5060&auth_mode=ip"
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/trunks/ip1",
+        Some(&acme),
+        Some("display_name=A&host=sip.provider.test&port=5060"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // Modifica verso un host in conflitto: 409; il trunk resta com'era.
     let (status, _) = send(

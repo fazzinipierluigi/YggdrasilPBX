@@ -18,7 +18,7 @@ use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPe
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::trunk::{
     TrunkAuthMode, TrunkOptions, create_trunk_with_options, delete_trunk, ensure_host_available,
-    find_trunk, list_trunks, update_trunk_with_options,
+    find_trunk, list_trunks, update_trunk_with_options, validate_trunk,
 };
 
 inventory::submit! {
@@ -205,6 +205,8 @@ async fn create_handler(
         caller_id: non_empty(form.caller_id),
     };
     let (username, password) = credentials(options.auth_mode, form.username, form.password)?;
+    validate_trunk(&form.name, &form.host, &username, &password, &options)
+        .map_err(trunk_error_response)?;
     ensure_host_available(
         &state.mongo,
         &tenant_ctx.slug,
@@ -267,6 +269,8 @@ async fn update_handler(
         },
     };
     let (username, password) = credentials(options.auth_mode, form.username, form.password)?;
+    validate_trunk(&name, &form.host, &username, &password, &options)
+        .map_err(trunk_error_response)?;
     ensure_host_available(
         &state.mongo,
         &tenant_ctx.slug,

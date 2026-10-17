@@ -104,6 +104,21 @@ fn checked_credentials(
     }
 }
 
+/// Valida nome e campi di un trunk come `create_trunk_with_options` e
+/// `update_trunk_with_options`, senza scrivere. Gli handler HTTP la usano
+/// prima di `ensure_host_available`: un input non valido risponde 400/422
+/// senza scandire i trunk della piattaforma.
+pub fn validate_trunk(
+    name: &str,
+    host: &str,
+    username: &str,
+    password: &str,
+    options: &TrunkOptions,
+) -> Result<(), TelephonyError> {
+    validate_identifier(name)?;
+    checked_credentials(host, username, password, options).map(|_| ())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn create_trunk(
     db: &Database,
