@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
-<!-- Chiamata autenticata da un interno che NON deve arrivare a destinazione:
-     come chiamata-autenticata.xml, ma dopo la challenge si aspetta una
-     risposta finale di rifiuto (404, 403, 480 o 486), mai un 200 (che
-     farebbe fallire lo scenario come messaggio inatteso). -->
+<!-- Chiamata autenticata da un interno verso un numero che nel context del
+     suo tenant non esiste: come call-auth.xml, ma dopo la challenge si
+     aspetta solo 404 (nessun exten nel context). Qualunque altra risposta
+     finale (un 200, un 403, un 480 o un 486 di un interno di un altro
+     tenant) fa fallire lo scenario. -->
 <scenario name="chiamata-rifiutata">
   <send retrans="500">
     <![CDATA[
@@ -70,11 +71,7 @@
     ]]>
   </send>
   <recv response="100" optional="true"/>
-  <recv response="404" optional="true" next="ack"/>
-  <recv response="403" optional="true" next="ack"/>
-  <recv response="480" optional="true" next="ack"/>
-  <recv response="486" next="ack"/>
-  <label id="ack"/>
+  <recv response="404"/>
   <send>
     <![CDATA[
 

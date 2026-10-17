@@ -1688,16 +1688,25 @@ check "GET /$tenant_slug/ con l'utente senza Stato -> 403 (stato $ui_status)" te
 check "la risposta 403 è la pagina 'Accesso negato'" grep -qF 'Accesso negato' /root/ui-dashboard-senza-stato.body
 check "la risposta 403 non mostra lo stato di Asterisk" not grep -qF 'In esecuzione' /root/ui-dashboard-senza-stato.body
 
-echo "== 16c. chiamate end-to-end con SIPp: interni, trunk per IP e con registrazione, rotte, reload senza riavvio, isolamento"
+echo "== 16c. chiamate end-to-end con SIPp: interni, trunk per IP e con registrazione, rotte, reload senza riavvio, isolamento, frode"
 # Dati creati con le API REST (form urlencoded, sessione ygg_session):
 #   acme: interni 100 (CallerID in uscita 0612345600) e 101, trunk "prov" per
 #         IP verso il provider finto, rotta in uscita _0X. (strip 1, prepend
 #         39), rotta in entrata DID 0612345678 -> 100;
 #   beta: interno 100.
-# I telefoni (container "tel") registrano il Contact sulle porte 5071 (100) e
-# 5072 (101), dove poi risponde un UAS di SIPp; il provider finto (container
-# "prov") ascolta sulla 5060. Asterisk è $PBX_IP:5060.
+# I telefoni (container "tel") registrano il Contact sulle porte 5071 (100),
+# 5072 (101) e 5073 (beta-100), dove poi risponde un UAS di SIPp; il
+# REGISTER parte dalla stessa porta (-p), perché gli interni hanno
+# rewrite_contact = yes e Asterisk registra l'indirizzo da cui arriva. Il
+# provider finto (container "prov") ascolta sulla 5060. Asterisk è
+# $PBX_IP:5060.
+# sipp_count <prov|tel> <nome> <testo>: righe dei messaggi del sipp <nome>
+# che contengono <testo>; un messaggio d'errore (non un numero) se il file
+# dei messaggi manca.
 pbx="$PBX_IP:5060"
+sipp_count() {
+    sipp_relay "$1" count "$2" "$3" | sed -n 's/^   | //p' | tail -n 1
+}
 
 # sip_ports_of <PID>: UDP e TCP 5060 in ascolto, entrambi del processo <PID>.
 sip_ports_of() {
@@ -1842,10 +1851,10 @@ check "dopo i reload UDP e TCP 5060 sono ancora in ascolto, del processo asteris
 echo "-- 1. registrazione di 100 e 101"
 check "REGISTER di $user_100 (Contact sulla porta 5071) -> 200" \
     sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_100" -au "$user_100" -ap "$password_100" \
-    -key contact_port 5071 -m 1 "$pbx"
+    -key contact_port 5071 -p 5071 -m 1 "$pbx"
 check "REGISTER di $user_101 (Contact sulla porta 5072) -> 200" \
     sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_101" -au "$user_101" -ap "$password_101" \
-    -key contact_port 5072 -m 1 "$pbx"
+    -key contact_port 5072 -p 5072 -m 1 "$pbx"
 
 echo "-- 2. 100 chiama 101: la chiamata compare fra le chiamate attive e poi sparisce"
 check "UAS di 101 in ascolto" sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 5072 -m 1
@@ -1861,6 +1870,10 @@ check "GET /beta/calls/active: 0 canali" calls_count_is /beta/calls/active "$bet
 check "la chiamata finisce con il BYE dello scenario (SIPp di 100: codice 0)" \
     sipp_relay tel wait chiamata-1 40
 check "101 ha risposto e ha ricevuto il BYE (SIPp di 101: codice 0)" sipp_relay tel wait uas-101 15
+# Prova positiva del conteggio usato per gli "0 INVITE" più avanti.
+invites_101=$(sipp_count tel uas-101 'INVITE sip:')
+check "il conteggio dei messaggi vede l'INVITE ricevuto da 101 (ricevuti: ${invites_101:-?})" \
+    test "$invites_101" -gt 0
 check "dopo il BYE: 0 canali in /$tenant_slug/calls/active entro 10 s" \
     wait_for 10 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 0
 
@@ -1905,11 +1918,11 @@ check "100 ha risposto (SIPp di 100: codice 0)" sipp_relay tel wait uas-100 15
 
 echo "-- 6. beta-100 chiama 101: nessun interno di acme squilla"
 check "UAS di acme 101 in ascolto" sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 5072 -m 1
-check "beta-100 chiama 101: risposta di rifiuto, nessun 200 (SIPp: codice 0)" \
+check "beta-100 chiama 101: 404, il context di beta non ha 101 (SIPp: codice 0)" \
     sipp_relay tel run 40 -sf /sipp/call-rejected.xml -s 101 \
     -key caller "$user_beta" -au "$user_beta" -ap "$password_beta" -m 1 "$pbx"
 sleep 2
-invites_101=$(sipp_relay tel count uas-101 'INVITE sip:' | sed -n 's/^   | //p' | tail -n 1)
+invites_101=$(sipp_count tel uas-101 'INVITE sip:')
 check "101 di acme non ha ricevuto nessun INVITE (ricevuti: ${invites_101:-?})" test "$invites_101" = "0"
 check "UAS di 101 fermato" sipp_relay tel stop uas-101
 
@@ -1919,7 +1932,56 @@ check "INVITE a 101 con il From di $user_100, senza credenziali -> 401 o 403" \
 check "INVITE a 0123456 con un From sconosciuto, senza credenziali -> 401 o 403" \
     sipp_relay tel run 30 -sf /sipp/invite-noauth.xml -s 0123456 -key caller intruso -m 1 "$pbx"
 
-echo "-- 8. trunk con registrazione: il provider chiama il Contact registrato (parametro line)"
+echo "-- 8. il provider (trunk per IP, senza autenticazione) chiama un numero esterno e un interno senza DID"
+# Il trunk per IP non autentica: il provider (o chi ne falsifica l'IP) non
+# deve poter uscire da un trunk né raggiungere un interno senza una rotta
+# in entrata. Il chiamante usa la porta 5062: il provider è riconosciuto
+# solo dall'IP, e sulla 5060 ascolta un UAS che non deve ricevere nulla.
+check "UAS del provider in ascolto sulla 5060 (non deve ricevere INVITE)" \
+    sipp_relay prov start uas-prov -sf /sipp/uas.xml -p 5060 -m 1
+check "UAS di 100 in ascolto" sipp_relay tel start uas-100 -sf /sipp/uas.xml -p 5071 -m 1
+check "il provider chiama 0123456 (numero esterno): 404 dal ramo finale (SIPp: codice 0)" \
+    sipp_relay prov run 30 -sf /sipp/call-noauth-rejected.xml -s 0123456 -p 5062 -m 1 "$pbx"
+check "il provider chiama 100 (interno senza DID): 404 dal ramo finale (SIPp: codice 0)" \
+    sipp_relay prov run 30 -sf /sipp/call-noauth-rejected.xml -s 100 -p 5062 -m 1 "$pbx"
+sleep 2
+invites_prov=$(sipp_count prov uas-prov 'INVITE sip:')
+check "il provider non ha ricevuto nessun INVITE da Asterisk (ricevuti: ${invites_prov:-?})" \
+    test "$invites_prov" = "0"
+invites_100=$(sipp_count tel uas-100 'INVITE sip:')
+check "100 non ha ricevuto nessun INVITE (ricevuti: ${invites_100:-?})" test "$invites_100" = "0"
+check "UAS del provider fermato" sipp_relay prov stop uas-prov
+check "UAS di 100 fermato" sipp_relay tel stop uas-100
+
+echo "-- 9. 100 compone 01&PJSIP/beta-100&PJSIP/x: esce solo dal trunk di acme, beta-100 non squilla"
+# Senza filtro il numero composto entrava nell'argomento di Dial e '&'
+# aggiungeva destinazioni: con la rotta _0X. (strip 1, prepend 39) Asterisk
+# avrebbe chiamato anche PJSIP/beta-100. FILTER tiene solo cifre, '*', '#'
+# e '+': restano "01100", che con strip 1 e prepend 39 diventa 391100. Il
+# provider deve ricevere solo INVITE sip:391100@… e beta-100 nessun INVITE.
+# Beta non ha trunk: l'unico trunk raggiungibile è quello di acme.
+check "REGISTER di $user_beta (Contact sulla porta 5073) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_beta" -au "$user_beta" -ap "$password_beta" \
+    -key contact_port 5073 -p 5073 -m 1 "$pbx"
+check "UAS di beta-100 in ascolto" sipp_relay tel start uas-beta -sf /sipp/uas.xml -p 5073 -m 1
+check "provider finto in ascolto (risponde a qualunque numero)" \
+    sipp_relay prov start uas-prov -sf /sipp/uas.xml -p 5060 -m 1
+check "100 compone 01&PJSIP/beta-100&PJSIP/x: risponde il provider (SIPp di 100: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s '01&PJSIP/beta-100&PJSIP/x' \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 2000 -m 1 "$pbx"
+check "il provider ha risposto e ha ricevuto il BYE (SIPp del provider: codice 0)" \
+    sipp_relay prov wait uas-prov 15
+invites_391=$(sipp_count prov uas-prov 'INVITE sip:391100@')
+check "il provider ha ricevuto INVITE sip:391100@… (ricevuti: ${invites_391:-?})" test "$invites_391" -gt 0
+invites_prov=$(sipp_count prov uas-prov 'INVITE sip:')
+check "il provider non ha ricevuto INVITE per altri numeri (tutti: ${invites_prov:-?})" \
+    test "$invites_prov" = "$invites_391"
+sleep 2
+invites_beta=$(sipp_count tel uas-beta 'INVITE sip:')
+check "beta-100 non ha ricevuto nessun INVITE (ricevuti: ${invites_beta:-?})" test "$invites_beta" = "0"
+check "UAS di beta-100 fermato" sipp_relay tel stop uas-beta
+
+echo "-- 10. trunk con registrazione: il provider chiama il Contact registrato (parametro line)"
 # Il provider finto è il container dei telefoni sulla porta 5080: il suo
 # indirizzo non è l'host di nessun altro trunk, e un trunk con registrazione
 # non ha identify per IP: Asterisk lo deve riconoscere dal parametro line.

@@ -15,7 +15,9 @@
 #       ferma un sipp avviato con start (codice 0).
 #   run.sh count <nome> <testo>
 #       stampa quante righe dei messaggi ricevuti e inviati da quel sipp
-#       contengono <testo> (per esempio "INVITE sip:").
+#       contengono <testo> (per esempio "INVITE sip:"); fallisce (codice 1)
+#       se il file dei messaggi manca: uno 0 deve venire da un sipp che ha
+#       davvero tracciato i messaggi, non da un file assente.
 # Ogni sipp scrive i messaggi in /work/<nome>.msg e gli errori in
 # /work/<nome>.err; su un esito diverso da 0 run e wait ne stampano la coda.
 set -eu
@@ -117,11 +119,12 @@ stop)
 count)
     name=$1
     valid_name "$name"
-    if [ -f "$work/$name.msg" ]; then
-        grep -c -F -e "$2" -- "$work/$name.msg" 2>/dev/null || true
-    else
-        echo 0
+    if [ ! -f "$work/$name.msg" ]; then
+        echo "file dei messaggi assente: $work/$name.msg" >&2
+        exit 1
     fi
+    # grep -c stampa 0 ed esce con 1 se non trova nulla.
+    grep -c -F -e "$2" -- "$work/$name.msg" || true
     ;;
 *)
     echo "uso: run.sh run|start|wait|stop|count …" >&2
