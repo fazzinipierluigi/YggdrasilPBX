@@ -26,6 +26,7 @@ async fn non_setup_route_is_redirected_to_setup() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
@@ -55,6 +56,7 @@ async fn setup_lookalike_prefix_is_redirected_not_passed_through() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
@@ -84,6 +86,7 @@ async fn setup_route_itself_is_not_redirected() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
@@ -106,6 +109,7 @@ async fn healthz_is_served_in_setup_mode_without_redirect() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);
@@ -128,6 +132,7 @@ async fn healthz_lookalike_is_still_redirected_in_setup_mode() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     let router = test_router(state);

@@ -1,0 +1,131 @@
+//! API delle chiamate attive osservate via ARI (`AppState.active_calls`,
+//! pubblicato da [`yggdrasil_ari::run_events`]):
+//! - `GET /{tenant}/calls/active`: permesso `ActiveCalls: Elenco`, solo i
+//!   canali del tenant;
+//! - `GET /platform/calls/active`: sessione di piattaforma, tutti i canali,
+//!   ciascuno con il suo tenant (`null` se non riconoscibile).
+//!
+//! Il tenant di un canale si ricava a ogni richiesta con
+//! [`yggdrasil_ari::tenant_of`] e l'elenco aggiornato dei tenant attivi.
+//! Risposta `{"available": bool, "calls": [...]}`: con ARI non raggiungibile
+//! `available` è `false` e `calls` vuoto (non disponibile, non "nessuna
+//! chiamata"). Vedi `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`.
+
+use crate::tenant::{AppState, TenantContext};
+use axum::extract::{Extension, State};
+use axum::http::StatusCode;
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::Serialize;
+use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
+use yggdrasil_ari::{ActiveCall, ActiveCalls, tenant_of};
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::ActiveCalls, level: Level::Elenco, operation: "active_calls.list", route: "GET /{tenant}/calls/active" }
+}
+
+#[derive(Debug, Serialize)]
+struct CallsResponse<T> {
+    available: bool,
+    calls: Vec<T>,
+}
+
+impl<T> CallsResponse<T> {
+    fn unavailable() -> Self {
+        Self {
+            available: false,
+            calls: Vec::new(),
+        }
+    }
+
+    fn known(calls: Vec<T>) -> Self {
+        Self {
+            available: true,
+            calls,
+        }
+    }
+}
+
+/// Elemento della vista di piattaforma: il canale più il suo tenant.
+#[derive(Debug, Serialize)]
+struct PlatformCallView {
+    #[serde(flatten)]
+    call: ActiveCall,
+    tenant: Option<String>,
+}
+
+/// Copia dello stato corrente: il riferimento del `watch` non attraversa
+/// gli `await`.
+fn snapshot(state: &AppState) -> ActiveCalls {
+    state.active_calls.borrow().clone()
+}
+
+async fn active_slugs(state: &AppState) -> Result<Vec<String>, StatusCode> {
+    let tenants = yggdrasil_db::list_active_tenants(&state.mongo)
+        .await
+        .map_err(|error| {
+            tracing::error!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    Ok(tenants.into_iter().map(|tenant| tenant.slug).collect())
+}
+
+async fn tenant_calls(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+) -> Result<Json<CallsResponse<ActiveCall>>, StatusCode> {
+    let ActiveCalls::Known(calls) = snapshot(&state) else {
+        return Ok(Json(CallsResponse::unavailable()));
+    };
+    let slugs = active_slugs(&state).await?;
+    let own = calls
+        .into_iter()
+        .filter(|call| tenant_of(&call.name, &slugs).as_deref() == Some(tenant_ctx.slug.as_str()))
+        .collect();
+    Ok(Json(CallsResponse::known(own)))
+}
+
+async fn platform_calls(
+    State(state): State<AppState>,
+) -> Result<Json<CallsResponse<PlatformCallView>>, StatusCode> {
+    let ActiveCalls::Known(calls) = snapshot(&state) else {
+        return Ok(Json(CallsResponse::unavailable()));
+    };
+    let slugs = active_slugs(&state).await?;
+    let views = calls
+        .into_iter()
+        .map(|call| PlatformCallView {
+            tenant: tenant_of(&call.name, &slugs),
+            call,
+        })
+        .collect();
+    Ok(Json(CallsResponse::known(views)))
+}
+
+pub fn router(state: AppState) -> Router {
+    let tenant_routes = Router::new()
+        .route("/calls/active", get(tenant_calls))
+        .route_layer(axum::Extension(RequiredPermission {
+            module: Module::ActiveCalls,
+            level: Level::Elenco,
+        }));
+    let tenant_routes = crate::mount_with_tenant_prefix(tenant_routes)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::authenticate_tenant_user,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::resolve_tenant,
+        ));
+
+    let platform_routes = Router::new()
+        .route("/platform/calls/active", get(platform_calls))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::platform_auth::authenticate_platform_admin,
+        ));
+
+    tenant_routes.merge(platform_routes).with_state(state)
+}

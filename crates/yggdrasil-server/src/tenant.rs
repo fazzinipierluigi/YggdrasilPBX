@@ -70,6 +70,9 @@ pub struct AppState {
     /// Stato del supervisore di Asterisk, pubblicato dal supervisore stesso.
     pub asterisk_status:
         tokio::sync::watch::Receiver<yggdrasil_asterisk_supervisor::AsteriskStatus>,
+    /// Chiamate attive osservate via ARI, pubblicate da
+    /// `yggdrasil_ari::run_events` (`Unavailable` finché ARI non risponde).
+    pub active_calls: tokio::sync::watch::Receiver<yggdrasil_ari::ActiveCalls>,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

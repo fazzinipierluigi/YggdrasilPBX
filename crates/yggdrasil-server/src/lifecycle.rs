@@ -1,8 +1,12 @@
 //! Orchestrazione condivisa server HTTP/TLS + supervisore Asterisk: avvia
 //! entrambi i sottosistemi sotto un unico `CancellationToken` tramite
 //! `tokio::try_join!`, così che il fallimento fatale di uno fermi anche
-//! l'altro. Vedi
-//! `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-wiring-design.md`.
+//! l'altro. Accanto a loro, con lo stesso token, gira il client degli eventi
+//! ARI ([`yggdrasil_ari::run_events`]) che pubblica le chiamate attive: non
+//! fallisce mai (i suoi errori sono solo log e riconnessioni con backoff),
+//! quindi non ferma il servizio. Vedi
+//! `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-wiring-design.md` e
+//! `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`.
 
 use crate::config::Config;
 use crate::run;
@@ -11,6 +15,12 @@ use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 use yggdrasil_asterisk_supervisor::SupervisorConfig;
 
+/// Nome dell'applicazione Stasis con cui il client degli eventi si iscrive.
+const ARI_APP: &str = "yggdrasil";
+
+// Un parametro per sottosistema/canale, come per le funzioni di dominio di
+// `yggdrasil-telephony`: raggrupparli in una struct non aggiunge chiarezza.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_with_asterisk(
     http_config: Config,
     app: Router,
@@ -19,6 +29,7 @@ pub async fn run_with_asterisk(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     asterisk_reload: std::sync::Arc<tokio::sync::Notify>,
     asterisk_status: tokio::sync::watch::Sender<yggdrasil_asterisk_supervisor::AsteriskStatus>,
+    active_calls: tokio::sync::watch::Sender<yggdrasil_ari::ActiveCalls>,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
     let cancel_for_task = cancel.clone();
@@ -38,6 +49,28 @@ pub async fn run_with_asterisk(
         .map_err(|error| format!("errore server HTTP: {error}"))
     };
 
+    // Credenziali e porta ARI di `platform_config`, le stesse del supervisor
+    // (che scrive `ari.conf` e `http.conf`); copiate prima che
+    // `asterisk_config` venga mosso. Non finiscono nei log.
+    let ari_client = yggdrasil_ari::AriClient::new(
+        format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
+        asterisk_config.ari_username.clone(),
+        asterisk_config.ari_password.clone(),
+    );
+    let events_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
+    let events_cancel = cancel.clone();
+    let events_fut = async move {
+        yggdrasil_ari::run_events(
+            ari_client,
+            events_url,
+            ARI_APP.to_string(),
+            active_calls,
+            async move { events_cancel.cancelled().await },
+        )
+        .await;
+        Ok::<(), String>(())
+    };
+
     let asterisk_cancel = cancel.clone();
     let asterisk_fut = async move {
         yggdrasil_asterisk_supervisor::run(
@@ -51,6 +84,6 @@ pub async fn run_with_asterisk(
         .map_err(|error| format!("errore supervisore Asterisk: {error}"))
     };
 
-    tokio::try_join!(http_fut, asterisk_fut)?;
+    tokio::try_join!(http_fut, asterisk_fut, events_fut)?;
     Ok(())
 }

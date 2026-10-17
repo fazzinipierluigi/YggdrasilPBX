@@ -31,6 +31,7 @@
 //! contenuto opaco — altri pezzi di lavoro applicativi arrivano dopo (vedi la
 //! sezione "Fuori scope" della spec).
 
+pub mod active_calls;
 pub mod auth;
 pub mod call_routes;
 mod config;

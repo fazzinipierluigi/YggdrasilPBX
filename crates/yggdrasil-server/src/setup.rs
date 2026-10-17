@@ -783,6 +783,7 @@ mod tests {
             shutdown: tokio_util::sync::CancellationToken::new(),
             asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
             asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+            active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
             asterisk_config_dir: std::env::temp_dir(),
         };
         let shutdown = state.shutdown.clone();

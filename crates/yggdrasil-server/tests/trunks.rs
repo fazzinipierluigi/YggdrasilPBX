@@ -89,6 +89,7 @@ async fn list_with_elenco_permission_returns_200() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Elenco).await;
@@ -114,6 +115,7 @@ async fn list_without_sufficient_permission_returns_403() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Nessuno).await;
@@ -140,6 +142,7 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: tmp.path().to_path_buf(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
@@ -175,6 +178,7 @@ async fn create_with_duplicate_name_returns_409() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: tmp.path().to_path_buf(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
@@ -222,6 +226,7 @@ async fn get_unknown_name_returns_404() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: std::env::temp_dir(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Lettura).await;
@@ -248,6 +253,7 @@ async fn delete_with_scrittura_permission_removes_trunk() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: tmp.path().to_path_buf(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
@@ -289,6 +295,7 @@ async fn put_valid_trunk_updates_and_regenerates_config() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: tmp.path().to_path_buf(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
@@ -364,6 +371,7 @@ async fn put_unknown_trunk_returns_404_and_does_not_regenerate_config() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: tmp.path().to_path_buf(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
@@ -420,6 +428,7 @@ async fn delete_unknown_trunk_returns_404_and_does_not_regenerate_config() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: tmp.path().to_path_buf(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
@@ -470,6 +479,7 @@ async fn delete_trunk_used_by_route_returns_409_and_keeps_it() {
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         asterisk_config_dir: tmp.path().to_path_buf(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;

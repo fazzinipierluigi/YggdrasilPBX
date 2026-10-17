@@ -83,6 +83,7 @@ async fn asterisk_startup_failure_also_stops_the_http_server() {
             },
             std::sync::Arc::new(tokio::sync::Notify::new()),
             yggdrasil_asterisk_supervisor::status_channel().0,
+            tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).0,
         ),
     )
     .await
@@ -133,6 +134,7 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
         },
         std::sync::Arc::new(tokio::sync::Notify::new()),
         status_tx,
+        tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).0,
     ));
 
     // Prima dello shutdown, entrambi i sottosistemi devono essere operativi.

@@ -41,7 +41,8 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
             axum::routing::post(yggdrasil_server::platform_auth::platform_logout),
         );
 
-    // `extensions::router`/`trunks::router`/`queues::router`/`call_routes::router` chiamano
+    // `extensions::router`/`trunks::router`/`queues::router`/`call_routes::router`/
+    // `active_calls::router` chiamano
     // ciascuno `.with_state(state)` internamente e ritornano quindi
     // `Router<()>` già risolto. `tenant_routes`/`platform_routes` sono
     // invece ancora `Router<AppState>` a questo punto: per poterli
@@ -62,6 +63,7 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::trunks::router(state.clone()))
         .merge(yggdrasil_server::queues::router(state.clone()))
         .merge(yggdrasil_server::call_routes::router(state.clone()))
+        .merge(yggdrasil_server::active_calls::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state))
 }
 
@@ -192,6 +194,10 @@ async fn main() {
     // gira: il ricevitore resta allo stato iniziale (`Starting`) e il mittente
     // viene lasciato cadere.
     let (asterisk_status_tx, asterisk_status_rx) = yggdrasil_asterisk_supervisor::status_channel();
+    // Chiamate attive (eventi ARI): stessa logica, in setup mode restano
+    // `Unavailable` perché il mittente viene lasciato cadere.
+    let (active_calls_tx, active_calls_rx) =
+        tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable);
 
     if !platform_bootstrapped {
         let release = config.asterisk_release.clone();
@@ -201,6 +207,7 @@ async fn main() {
             shutdown: shutdown_token.clone(),
             asterisk_reload: asterisk_reload.clone(),
             asterisk_status: asterisk_status_rx.clone(),
+            active_calls: active_calls_rx.clone(),
             // Placeholder legittimo: in setup mode nessuna rotta di dominio
             // Extensions/Trunks/Queues è raggiungibile, il valore non verrà
             // mai letto.
@@ -260,6 +267,7 @@ async fn main() {
         shutdown: shutdown_token.clone(),
         asterisk_reload: asterisk_reload.clone(),
         asterisk_status: asterisk_status_rx,
+        active_calls: active_calls_rx,
         asterisk_config_dir: asterisk_config.config_dir.clone(),
     };
 
@@ -285,6 +293,7 @@ async fn main() {
         shutdown_signal,
         asterisk_reload,
         asterisk_status_tx,
+        active_calls_tx,
     )
     .await
     {
@@ -312,6 +321,7 @@ mod tests {
             shutdown: tokio_util::sync::CancellationToken::new(),
             asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
             asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+            active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
             asterisk_config_dir: std::env::temp_dir(),
         }
     }
