@@ -535,7 +535,14 @@ async fn inbound_route_references_and_duplicate_did_over_http() {
     assert_eq!(status, StatusCode::CONFLICT);
 
     // Nulla è cambiato e nulla è stato rigenerato.
-    let (_, one) = send(&router, "GET", "/acme/inbound-routes/i2", Some(&cookie), None).await;
+    let (_, one) = send(
+        &router,
+        "GET",
+        "/acme/inbound-routes/i2",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(one["did"], "0299999999");
     let (_, list) = send(&router, "GET", "/acme/inbound-routes", Some(&cookie), None).await;
     assert_eq!(list.as_array().unwrap().len(), 2);

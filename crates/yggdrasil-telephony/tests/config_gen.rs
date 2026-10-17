@@ -1635,7 +1635,10 @@ async fn every_endpoint_has_rtp_timeouts() {
 
     for name in ["acme-100", "acme-reg", "acme-ip"] {
         let endpoint = typed_section(&pjsip, name, "endpoint").expect("endpoint");
-        assert!(endpoint.contains("rtp_timeout = 120\n"), "{name}:\n{endpoint}");
+        assert!(
+            endpoint.contains("rtp_timeout = 120\n"),
+            "{name}:\n{endpoint}"
+        );
         assert!(
             endpoint.contains("rtp_timeout_hold = 600\n"),
             "{name}:\n{endpoint}"
