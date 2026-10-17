@@ -38,8 +38,8 @@ use crate::route::{
 };
 use crate::trunk::{Trunk, TrunkAuthMode, list_trunks};
 use crate::validation::{
-    validate_caller_id, validate_config_value, validate_did, validate_host, validate_identifier,
-    validate_pattern, validate_prepend,
+    validate_caller_id, validate_config_value, validate_did, validate_identifier, validate_pattern,
+    validate_prepend,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -403,8 +403,9 @@ fn inbound_trunk_context(
     )
 }
 
-/// Dati di un tenant letti da MongoDB. I trunk con host non valido sono già
-/// esclusi (con un `warn`): le rotte che li usano diventano orfane.
+/// Dati di un tenant letti da MongoDB. I trunk con host non valido (anche
+/// un nome per un trunk `ip`) sono già esclusi (con un `warn`): le rotte che
+/// li usano diventano orfane.
 struct TenantData {
     slug: TenantSlug,
     extensions: Vec<Extension>,
@@ -418,7 +419,7 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
     let db = mongo.tenant(&slug);
     let mut trunks = list_trunks(&db).await?;
     trunks.retain(|trunk| {
-        let valid = validate_host(&trunk.host).is_ok();
+        let valid = crate::trunk::validate_trunk_host(&trunk.host, trunk.auth_mode).is_ok();
         if !valid {
             tracing::warn!(
                 "tenant {}: il trunk {} ha un host non valido ('{}'); saltato",

@@ -761,9 +761,9 @@ async fn ip_trunk_has_identify_and_no_registration() {
     .unwrap();
     create_trunk_with_options(
         &db,
-        "named",
-        "Per nome",
-        "sip.provider.example",
+        "other",
+        "Altro IP",
+        "198.51.100.7",
         5070,
         "",
         "",
@@ -789,9 +789,9 @@ async fn ip_trunk_has_identify_and_no_registration() {
     let identify = typed_section(&pjsip, "acme-prov", "identify").expect("identify");
     assert!(identify.contains("match = 203.0.113.5\n"), "{identify}");
     assert!(identify.contains("endpoint = acme-prov\n"), "{identify}");
-    let named = typed_section(&pjsip, "acme-named", "identify").expect("identify");
-    assert!(named.contains("match = sip.provider.example\n"), "{named}");
-    assert!(named.contains("endpoint = acme-named\n"), "{named}");
+    let other = typed_section(&pjsip, "acme-other", "identify").expect("identify");
+    assert!(other.contains("match = 198.51.100.7\n"), "{other}");
+    assert!(other.contains("endpoint = acme-other\n"), "{other}");
     assert!(!pjsip.contains("type = registration"), "{pjsip}");
     assert!(!pjsip.contains("type = auth"), "{pjsip}");
     assert!(!pjsip.contains("outbound_auth"), "{pjsip}");
@@ -806,11 +806,8 @@ async fn ip_trunk_has_identify_and_no_registration() {
     assert!(v6.contains("contact = sip:[2001:db8::1]:5060\n"), "{v6}");
     let v6 = typed_section(&pjsip, "acme-v6", "identify").unwrap();
     assert!(v6.contains("match = 2001:db8::1\n"), "{v6}");
-    let aor = typed_section(&pjsip, "acme-named", "aor").unwrap();
-    assert!(
-        aor.contains("contact = sip:sip.provider.example:5070\n"),
-        "{aor}"
-    );
+    let aor = typed_section(&pjsip, "acme-other", "aor").unwrap();
+    assert!(aor.contains("contact = sip:198.51.100.7:5070\n"), "{aor}");
 }
 
 /// Fix C2: più tenant possono registrarsi sullo stesso provider. Una
@@ -899,8 +896,9 @@ async fn shared_provider_host_never_gets_an_identify() {
         .unwrap();
     }
     let acme = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
-    // Stesso host scritto con maiuscole diverse: per il DNS è lo stesso.
-    for (name, host) in [("dup1", "sip.dup.example"), ("dup2", "SIP.Dup.Example")] {
+    // Stesso IP scritto in due forme (un trunk ip accetta solo un IP,
+    // fix-wave I3): è lo stesso host.
+    for (name, host) in [("dup1", "2001:db8::20"), ("dup2", "2001:DB8:0::20")] {
         create_trunk_with_options(&acme, name, "Doppio", host, 5060, "", "", &ip_trunk(None))
             .await
             .unwrap();
@@ -1213,6 +1211,8 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
             trunk("net", "0.0.0.0/0", "+391"),
             trunk("list", "1.2.3.4,0.0.0.0/0", "+391"),
             trunk("badcid", "203.0.113.7", "1\n[x]"),
+            // Fix-wave I3: un trunk ip con un nome invece di un IP.
+            trunk("byname", "sip.other.test", "+391"),
         ])
         .await
         .unwrap();
@@ -1274,7 +1274,9 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
         );
     }
     assert!(
-        !pjsip.contains("0.0.0.0/0") && !pjsip.contains("1.2.3.4"),
+        !pjsip.contains("0.0.0.0/0")
+            && !pjsip.contains("1.2.3.4")
+            && !pjsip.contains("sip.other.test"),
         "{pjsip}"
     );
     let endpoint = typed_section(&pjsip, "acme-100", "endpoint").unwrap();
@@ -1325,14 +1327,14 @@ async fn ip_trunk_sharing_host_with_any_other_trunk_gets_no_identify() {
     make_active_tenant(&mongo.ctx, "beta", "Beta").await;
     let acme = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
     let beta = mongo.ctx.tenant(&TenantSlug::parse("beta").unwrap());
-    create_trunk(&acme, "reg", "R", "sip.provider.test", 5060, "u", "p")
+    create_trunk(&acme, "reg", "R", "203.0.113.20", 5060, "u", "p")
         .await
         .unwrap();
     create_trunk_with_options(
         &beta,
         "ip",
         "I",
-        "SIP.Provider.Test",
+        "203.0.113.20",
         5060,
         "",
         "",
@@ -1507,9 +1509,15 @@ async fn slugs_with_dashes_never_share_generated_names() {
         create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
             .await
             .unwrap();
-        create_queue(&db, "200", "Coda", QueueStrategy::RingAll, vec!["100".to_string()])
-            .await
-            .unwrap();
+        create_queue(
+            &db,
+            "200",
+            "Coda",
+            QueueStrategy::RingAll,
+            vec!["100".to_string()],
+        )
+        .await
+        .unwrap();
         create_outbound_route(&db, "uscita", 1, "_0X.", 0, "", "prov", None)
             .await
             .unwrap();
@@ -1553,9 +1561,15 @@ async fn slugs_with_dashes_never_share_generated_names() {
 
     let acme = context(&dialplan, "tenant-acme");
     assert!(acme.contains("include => tenant-acme-out_1\n"), "{acme}");
-    assert!(acme.contains("exten => 100,1,Dial(PJSIP/acme-100)\n"), "{acme}");
+    assert!(
+        acme.contains("exten => 100,1,Dial(PJSIP/acme-100)\n"),
+        "{acme}"
+    );
     let other = context(&dialplan, "tenant-acme-out-1");
-    assert!(other.contains("include => tenant-acme-out-1-out_1\n"), "{other}");
+    assert!(
+        other.contains("include => tenant-acme-out-1-out_1\n"),
+        "{other}"
+    );
     assert!(
         other.contains("exten => 100,1,Dial(PJSIP/acme-out-1-100)\n"),
         "{other}"

@@ -326,16 +326,17 @@ async fn host_must_be_a_hostname_or_a_single_ip() {
     }
     assert!(list_trunks(&db).await.unwrap().is_empty());
 
-    for (index, host) in [
-        "203.0.113.5",
-        "sip.provider.example",
-        "host-vecchio",
-        "2001:db8::1",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    // Un nome è ammesso solo con registrazione (fix-wave I3).
+    for (index, host) in ["203.0.113.5", "2001:db8::1"].into_iter().enumerate() {
         create_trunk_with_options(&db, &format!("ok{index}"), "P", host, 5060, "", "", &ip)
+            .await
+            .unwrap();
+    }
+    for (index, host) in ["sip.provider.example", "host-vecchio"]
+        .into_iter()
+        .enumerate()
+    {
+        create_trunk(&db, &format!("name{index}"), "P", host, 5060, "u", "p")
             .await
             .unwrap();
     }
@@ -360,6 +361,60 @@ async fn host_must_be_a_hostname_or_a_single_ip() {
     }
     assert_eq!(
         find_trunk(&db, "ok0").await.unwrap().unwrap().host,
+        "203.0.113.5"
+    );
+}
+
+/// Fix I3 (review finale): un trunk `ip` è riconosciuto dall'indirizzo da
+/// cui arrivano le richieste. Con un nome DNS il controllo degli host
+/// condivisi (`ensure_host_available`, confronto testuale) si aggira con
+/// due nomi che risolvono allo stesso IP. Solo un IP letterale; i trunk con
+/// registrazione accettano ancora un nome.
+#[tokio::test]
+async fn ip_trunk_host_must_be_a_literal_ip() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    let ip = TrunkOptions {
+        auth_mode: TrunkAuthMode::Ip,
+        caller_id: None,
+    };
+    for host in ["sip.provider.test", "localhost", "host-vecchio"] {
+        let created = create_trunk_with_options(&db, "prov", "P", host, 5060, "", "", &ip).await;
+        assert!(
+            matches!(
+                created,
+                Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(_))
+            ),
+            "{host}: {created:?}"
+        );
+    }
+    assert!(list_trunks(&db).await.unwrap().is_empty());
+
+    create_trunk(&db, "reg", "R", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_trunk_with_options(&db, "ip", "I", "203.0.113.5", 5060, "", "", &ip)
+        .await
+        .unwrap();
+    // Un trunk ip non passa a un nome; uno con registrazione non diventa ip
+    // restando su un nome.
+    for name in ["ip", "reg"] {
+        let updated =
+            update_trunk_with_options(&db, name, "P", "sip.other.test", 5060, "", "", &ip).await;
+        assert!(
+            matches!(
+                updated,
+                Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(_))
+            ),
+            "{name}: {updated:?}"
+        );
+    }
+    assert_eq!(
+        find_trunk(&db, "reg").await.unwrap().unwrap().auth_mode,
+        TrunkAuthMode::Registration
+    );
+    assert_eq!(
+        find_trunk(&db, "ip").await.unwrap().unwrap().host,
         "203.0.113.5"
     );
 }

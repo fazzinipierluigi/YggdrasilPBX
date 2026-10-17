@@ -62,6 +62,26 @@ pub struct TrunkOptions {
     pub caller_id: Option<String>,
 }
 
+/// Host di un trunk secondo la modalità: un nome o un IP singolo
+/// (`validate_host`); con `Ip` solo un IP letterale. Un trunk `ip` è
+/// riconosciuto dall'indirizzo da cui arrivano le richieste: con un nome il
+/// controllo degli host condivisi (`ensure_host_available`, testuale) si
+/// aggirerebbe con due nomi che risolvono allo stesso IP. Usato anche dalla
+/// generazione per i documenti scritti direttamente in MongoDB.
+pub(crate) fn validate_trunk_host(
+    host: &str,
+    auth_mode: TrunkAuthMode,
+) -> Result<(), TelephonyError> {
+    validate_host(host)?;
+    if auth_mode == TrunkAuthMode::Ip && host.parse::<std::net::IpAddr>().is_err() {
+        return Err(TelephonyError::InvalidIdentifier(format!(
+            "host '{}': un trunk autenticato per IP richiede un indirizzo IP, non un nome",
+            host.escape_debug()
+        )));
+    }
+    Ok(())
+}
+
 /// Valida i campi scritti in `pjsip.conf` e restituisce le credenziali da
 /// memorizzare: con `Ip` stringhe vuote, qualunque cosa sia stata passata.
 fn checked_credentials(
@@ -70,7 +90,7 @@ fn checked_credentials(
     password: &str,
     options: &TrunkOptions,
 ) -> Result<(String, String), TelephonyError> {
-    validate_host(host)?;
+    validate_trunk_host(host, options.auth_mode)?;
     if let Some(caller_id) = &options.caller_id {
         validate_caller_id(caller_id)?;
     }
