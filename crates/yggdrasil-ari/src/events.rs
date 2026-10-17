@@ -177,7 +177,7 @@ fn apply(calls: &mut BTreeMap<String, ActiveCall>, text: &str) -> bool {
         return false;
     };
     match event.kind.as_str() {
-        "ChannelCreated" | "ChannelStateChange" | "ChannelConnectedLine" => {
+        "ChannelCreated" | "ChannelStateChange" | "ChannelConnectedLine" | "ChannelCallerId" => {
             let call = ActiveCall::from_channel(&channel);
             if calls.get(&call.channel_id) == Some(&call) {
                 return false;
@@ -200,4 +200,36 @@ fn publish(tx: &watch::Sender<ActiveCalls>, calls: &BTreeMap<String, ActiveCall>
             .then_with(|| a.channel_id.cmp(&b.channel_id))
     });
     tx.send_replace(ActiveCalls::Known(list));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(kind: &str, caller: &str) -> String {
+        serde_json::json!({
+            "type": kind,
+            "channel": {
+                "id": "1.1",
+                "name": "PJSIP/acme-100-00000001",
+                "state": "Up",
+                "caller": { "name": "", "number": caller },
+                "connected": { "name": "", "number": "101" },
+                "creationtime": "2026-10-17T10:00:00.000+0200"
+            }
+        })
+        .to_string()
+    }
+
+    /// Fix-wave T5-M2: un cambio del CallerID (`ChannelCallerId`) aggiorna
+    /// la voce del canale come gli altri eventi `Channel*` di upsert.
+    #[test]
+    fn caller_id_change_updates_the_channel() {
+        let mut calls = BTreeMap::new();
+        assert!(apply(&mut calls, &event("ChannelCreated", "100")));
+        assert!(apply(&mut calls, &event("ChannelCallerId", "0612345678")));
+        assert_eq!(calls["1.1"].caller, "0612345678");
+        // Lo stesso evento ripetuto non cambia lo stato.
+        assert!(!apply(&mut calls, &event("ChannelCallerId", "0612345678")));
+    }
 }
