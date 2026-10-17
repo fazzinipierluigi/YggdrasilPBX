@@ -2,9 +2,14 @@ mod common;
 
 use yggdrasil_db::{MigrationSet, TenantSlug, provision_tenant};
 use yggdrasil_telephony::config_gen::generate_config;
-use yggdrasil_telephony::extension::create_extension;
+use yggdrasil_telephony::extension::{create_extension, set_outbound_caller_id};
 use yggdrasil_telephony::queue::{QueueStrategy, create_queue};
-use yggdrasil_telephony::trunk::create_trunk;
+use yggdrasil_telephony::route::{
+    Destination, DestinationKind, create_inbound_route, create_outbound_route,
+};
+use yggdrasil_telephony::trunk::{
+    TrunkAuthMode, TrunkOptions, create_trunk, create_trunk_with_options,
+};
 
 const EMPTY_SET: MigrationSet = MigrationSet {
     owner: "config-gen-test",
@@ -450,4 +455,588 @@ async fn leftover_temporary_with_wide_permissions_does_not_widen_the_final_file(
         );
     }
     assert_eq!(temporary_leftovers(tmp.path()), Vec::<String>::new());
+}
+
+// --- Fase 1, pezzo 1: configurazione per chiamate reali ---
+
+/// Sezioni `[nome]` di un file di configurazione Asterisk, nell'ordine in cui
+/// compaiono, ciascuna con il testo che segue fino alla sezione successiva.
+fn sections(text: &str) -> Vec<(String, String)> {
+    let mut result: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            result.push((name.to_string(), String::new()));
+        } else if let Some((_, body)) = result.last_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    result
+}
+
+/// Corpo dell'unica sezione `[name]` che contiene `type = {kind}`.
+fn typed_section(text: &str, name: &str, kind: &str) -> Option<String> {
+    let marker = format!("type = {kind}\n");
+    let found: Vec<String> = sections(text)
+        .into_iter()
+        .filter(|(section, body)| section == name && body.contains(&marker))
+        .map(|(_, body)| body)
+        .collect();
+    assert!(found.len() <= 1, "più sezioni [{name}] di tipo {kind}");
+    found.into_iter().next()
+}
+
+/// Corpo del context dialplan `[name]` (deve esistere ed essere unico).
+fn context(dialplan: &str, name: &str) -> String {
+    let found: Vec<String> = sections(dialplan)
+        .into_iter()
+        .filter(|(section, _)| section == name)
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "context [{name}] assente o doppio:\n{dialplan}"
+    );
+    found.into_iter().next().unwrap()
+}
+
+/// Genera la configurazione e restituisce `(pjsip.conf, extensions.conf)`.
+async fn generate(mongo: &common::TestMongo) -> (String, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    (
+        std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap(),
+        std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap(),
+    )
+}
+
+fn ip_trunk(caller_id: Option<&str>) -> TrunkOptions {
+    TrunkOptions {
+        auth_mode: TrunkAuthMode::Ip,
+        caller_id: caller_id.map(str::to_string),
+    }
+}
+
+fn to(kind: DestinationKind, number: &str) -> Destination {
+    Destination {
+        kind,
+        number: number.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn pjsip_has_global_identifier_order_and_tcp_transport() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+
+    let (pjsip, _) = generate(&mongo).await;
+
+    let global = typed_section(&pjsip, "global", "global").expect("sezione [global]");
+    assert!(global.contains("endpoint_identifier_order = ip,username\n"));
+    let udp = typed_section(&pjsip, "transport-udp", "transport").expect("[transport-udp]");
+    assert!(udp.contains("protocol = udp\n"));
+    assert!(udp.contains("bind = 0.0.0.0:5060\n"));
+    let tcp = typed_section(&pjsip, "transport-tcp", "transport").expect("[transport-tcp]");
+    assert!(tcp.contains("protocol = tcp\n"));
+    assert!(tcp.contains("bind = 0.0.0.0:5060\n"));
+    assert!(
+        typed_section(&pjsip, "anonymous", "endpoint").is_none(),
+        "nessun endpoint anonimo:\n{pjsip}"
+    );
+}
+
+#[tokio::test]
+async fn extensions_allow_alaw_then_ulaw() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_extension(&db, "101", "Due", "acme").await.unwrap();
+    create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+
+    let (pjsip, _) = generate(&mongo).await;
+
+    let endpoints: Vec<(String, String)> = sections(&pjsip)
+        .into_iter()
+        .filter(|(_, body)| body.contains("type = endpoint\n"))
+        .collect();
+    assert_eq!(endpoints.len(), 3, "{pjsip}");
+    for (name, body) in endpoints {
+        assert!(body.contains("disallow = all\n"), "[{name}]\n{body}");
+        assert!(body.contains("allow = alaw,ulaw\n"), "[{name}]\n{body}");
+    }
+}
+
+#[tokio::test]
+async fn extension_endpoint_has_callerid_from_name_and_number() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Reception", "acme")
+        .await
+        .unwrap();
+    // Il nome è testo libero: con caratteri che spezzerebbero la riga resta
+    // solo il numero.
+    create_extension(&db, "101", "Evil\"\n[x]", "acme")
+        .await
+        .unwrap();
+
+    let (pjsip, _) = generate(&mongo).await;
+
+    let first = typed_section(&pjsip, "acme-100", "endpoint").unwrap();
+    assert!(first.contains("context = tenant-acme\n"));
+    assert!(
+        first.contains("callerid = \"Reception\" <100>\n"),
+        "{first}"
+    );
+    let second = typed_section(&pjsip, "acme-101", "endpoint").unwrap();
+    assert!(second.contains("callerid = <101>\n"), "{second}");
+    assert!(!pjsip.contains("[x]"), "{pjsip}");
+}
+
+#[tokio::test]
+async fn outbound_routes_are_included_in_priority_order() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_outbound_route(&db, "nazionali", 20, "_0X.", 0, "", "prov", None)
+        .await
+        .unwrap();
+    create_outbound_route(&db, "internaz", 10, "_00X.", 0, "", "prov", None)
+        .await
+        .unwrap();
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let tenant = context(&dialplan, "tenant-acme");
+    let first = tenant
+        .find("include => tenant-acme-out-10\n")
+        .expect("include della rotta 10");
+    let second = tenant
+        .find("include => tenant-acme-out-20\n")
+        .expect("include della rotta 20");
+    assert!(first < second, "{tenant}");
+    assert!(context(&dialplan, "tenant-acme-out-10").contains("exten => _00X.,1,"));
+    assert!(context(&dialplan, "tenant-acme-out-20").contains("exten => _0X.,1,"));
+}
+
+#[tokio::test]
+async fn outbound_dial_applies_strip_and_prepend() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_outbound_route(&db, "nazionali", 10, "_0X.", 1, "+39", "prov", None)
+        .await
+        .unwrap();
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let route = context(&dialplan, "tenant-acme-out-10");
+    let set = route
+        .find("exten => _0X.,1,Set(CALLERID(num)=")
+        .expect("Set del CallerID come priorità 1");
+    let dial = route
+        .find("same => n,Dial(PJSIP/+39${EXTEN:1}@acme-prov)\n")
+        .expect("Dial con strip e prepend");
+    let hangup = route.find("same => n,Hangup()\n").expect("Hangup finale");
+    assert!(set < dial && dial < hangup, "{route}");
+}
+
+#[tokio::test]
+async fn caller_id_precedence() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk_with_options(
+        &db,
+        "prov",
+        "Provider",
+        "203.0.113.5",
+        5060,
+        "",
+        "",
+        &ip_trunk(Some("+390600000001")),
+    )
+    .await
+    .unwrap();
+    create_trunk_with_options(
+        &db,
+        "prov2",
+        "Senza CallerID",
+        "203.0.113.6",
+        5060,
+        "",
+        "",
+        &ip_trunk(None),
+    )
+    .await
+    .unwrap();
+    create_outbound_route(
+        &db,
+        "conrotta",
+        10,
+        "_00X.",
+        0,
+        "",
+        "prov",
+        Some("+390600000002"),
+    )
+    .await
+    .unwrap();
+    create_outbound_route(&db, "contrunk", 20, "_0X.", 0, "", "prov", None)
+        .await
+        .unwrap();
+    create_outbound_route(&db, "senza", 30, "_1X.", 0, "", "prov2", None)
+        .await
+        .unwrap();
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_extension(&db, "101", "Due", "acme").await.unwrap();
+    assert!(
+        set_outbound_caller_id(&db, "100", Some("+390600000003"))
+            .await
+            .unwrap()
+    );
+
+    let (pjsip, dialplan) = generate(&mongo).await;
+
+    // 1. CallerID dell'interno: variabile di canale impostata dall'endpoint.
+    let with_own = typed_section(&pjsip, "acme-100", "endpoint").unwrap();
+    assert!(
+        with_own.contains("set_var = YGG_OUT_CID=+390600000003\n"),
+        "{with_own}"
+    );
+    let without_own = typed_section(&pjsip, "acme-101", "endpoint").unwrap();
+    assert!(!without_own.contains("YGG_OUT_CID"), "{without_own}");
+    // 2. In assenza, quello della rotta.
+    assert!(
+        context(&dialplan, "tenant-acme-out-10").contains(
+            "exten => _00X.,1,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:+390600000002)})\n"
+        ),
+        "{dialplan}"
+    );
+    // 3. Poi quello del trunk.
+    assert!(
+        context(&dialplan, "tenant-acme-out-20").contains(
+            "exten => _0X.,1,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:+390600000001)})\n"
+        ),
+        "{dialplan}"
+    );
+    // Nessuno dei tre: resta il numero del chiamante.
+    assert!(
+        context(&dialplan, "tenant-acme-out-30").contains(
+            "exten => _1X.,1,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:${CALLERID(num)})})\n"
+        ),
+        "{dialplan}"
+    );
+}
+
+#[tokio::test]
+async fn ip_trunk_has_identify_and_no_registration() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk_with_options(
+        &db,
+        "prov",
+        "Provider",
+        "203.0.113.5",
+        5060,
+        "",
+        "",
+        &ip_trunk(None),
+    )
+    .await
+    .unwrap();
+    create_trunk_with_options(
+        &db,
+        "named",
+        "Per nome",
+        "sip.provider.example",
+        5070,
+        "",
+        "",
+        &ip_trunk(None),
+    )
+    .await
+    .unwrap();
+
+    let (pjsip, _) = generate(&mongo).await;
+
+    let identify = typed_section(&pjsip, "acme-prov", "identify").expect("identify");
+    assert!(identify.contains("match = 203.0.113.5\n"), "{identify}");
+    assert!(identify.contains("endpoint = acme-prov\n"), "{identify}");
+    let named = typed_section(&pjsip, "acme-named", "identify").expect("identify");
+    assert!(named.contains("match = sip.provider.example\n"), "{named}");
+    assert!(named.contains("endpoint = acme-named\n"), "{named}");
+    assert!(!pjsip.contains("type = registration"), "{pjsip}");
+    assert!(!pjsip.contains("type = auth"), "{pjsip}");
+    assert!(!pjsip.contains("outbound_auth"), "{pjsip}");
+    let endpoint = typed_section(&pjsip, "acme-prov", "endpoint").unwrap();
+    assert!(
+        endpoint.contains("context = from-trunk-acme-prov\n"),
+        "{endpoint}"
+    );
+    assert!(endpoint.contains("aors = acme-prov\n"), "{endpoint}");
+    let aor = typed_section(&pjsip, "acme-named", "aor").unwrap();
+    assert!(
+        aor.contains("contact = sip:sip.provider.example:5070\n"),
+        "{aor}"
+    );
+}
+
+#[tokio::test]
+async fn registration_trunk_also_has_identify() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(
+        &db,
+        "prov",
+        "Provider",
+        "sip.provider.test",
+        5060,
+        "u1",
+        "s1",
+    )
+    .await
+    .unwrap();
+
+    let (pjsip, _) = generate(&mongo).await;
+
+    let registration = typed_section(&pjsip, "acme-prov", "registration").expect("registration");
+    assert!(registration.contains("outbound_auth = acme-prov\n"));
+    assert!(registration.contains("client_uri = sip:u1@sip.provider.test:5060\n"));
+    let auth = typed_section(&pjsip, "acme-prov", "auth").expect("auth");
+    assert!(auth.contains("username = u1\n") && auth.contains("password = s1\n"));
+    let identify = typed_section(&pjsip, "acme-prov", "identify").expect("identify");
+    assert!(
+        identify.contains("match = sip.provider.test\n"),
+        "{identify}"
+    );
+    assert!(identify.contains("endpoint = acme-prov\n"), "{identify}");
+    let endpoint = typed_section(&pjsip, "acme-prov", "endpoint").unwrap();
+    assert!(
+        endpoint.contains("context = from-trunk-acme-prov\n"),
+        "{endpoint}"
+    );
+    assert!(
+        endpoint.contains("outbound_auth = acme-prov\n"),
+        "{endpoint}"
+    );
+}
+
+#[tokio::test]
+async fn inbound_routes_generate_from_trunk_context() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_queue(
+        &db,
+        "600",
+        "Supporto",
+        QueueStrategy::RingAll,
+        vec!["100".to_string()],
+    )
+    .await
+    .unwrap();
+    create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_inbound_route(
+        &db,
+        "tutto",
+        "prov",
+        "any",
+        &to(DestinationKind::Queue, "600"),
+    )
+    .await
+    .unwrap();
+    create_inbound_route(
+        &db,
+        "ufficio",
+        "prov",
+        "0612345678",
+        &to(DestinationKind::Extension, "100"),
+    )
+    .await
+    .unwrap();
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let inbound = context(&dialplan, "from-trunk-acme-prov");
+    let exact = inbound
+        .find("exten => 0612345678,1,Dial(PJSIP/acme-100)\n")
+        .expect("DID esatto");
+    let any = inbound
+        .find("exten => _[+0-9].,1,Queue(acme-600)\n")
+        .expect("ramo any");
+    let unrouted = inbound
+        .find("exten => _[+0-9a-zA-Z].,1,Log(NOTICE,")
+        .expect("ramo per DID senza rotta");
+    let hangup = inbound.find("same => n,Hangup(1)\n").expect("Hangup(1)");
+    assert!(
+        exact < any && any < unrouted && unrouted < hangup,
+        "{inbound}"
+    );
+}
+
+#[tokio::test]
+async fn tenants_never_include_each_other() {
+    let mongo = common::start().await;
+    for slug in ["acme", "beta"] {
+        make_active_tenant(&mongo.ctx, slug, slug).await;
+        let db = mongo.ctx.tenant(&TenantSlug::parse(slug).unwrap());
+        create_extension(&db, "100", "Uno", slug).await.unwrap();
+        create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+            .await
+            .unwrap();
+        create_outbound_route(&db, "nazionali", 10, "_0X.", 0, "", "prov", None)
+            .await
+            .unwrap();
+        create_inbound_route(
+            &db,
+            "tutto",
+            "prov",
+            "any",
+            &to(DestinationKind::Extension, "100"),
+        )
+        .await
+        .unwrap();
+    }
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let mut checked = 0;
+    for (name, body) in sections(&dialplan) {
+        let (own, other) = if name.starts_with("tenant-acme") || name.starts_with("from-trunk-acme")
+        {
+            ("acme", "beta")
+        } else {
+            ("beta", "acme")
+        };
+        for line in body.lines().filter(|line| line.starts_with("include")) {
+            assert!(
+                line.starts_with(&format!("include => tenant-{own}-out-")),
+                "[{name}]: {line}"
+            );
+        }
+        assert!(
+            !body.contains(&format!("tenant-{other}")),
+            "[{name}]\n{body}"
+        );
+        assert!(
+            !body.contains(&format!("PJSIP/{other}-")),
+            "[{name}]\n{body}"
+        );
+        assert!(!body.contains(&format!("@{other}-")), "[{name}]\n{body}");
+        checked += 1;
+    }
+    assert_eq!(checked, 6, "{dialplan}");
+}
+
+/// Controllo dei riferimenti e scrittura non sono atomici (vedi
+/// `route.rs`): una rotta può puntare a un trunk o a una destinazione
+/// cancellati nel frattempo. La generazione salta la rotta e non fallisce.
+#[tokio::test]
+async fn orphan_routes_are_skipped_without_failing() {
+    use mongodb::bson::doc;
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_extension(&db, "101", "Due", "acme").await.unwrap();
+    create_queue(&db, "600", "Coda", QueueStrategy::RingAll, vec![])
+        .await
+        .unwrap();
+    create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_trunk(&db, "gone", "Sparito", "sip.gone.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_outbound_route(&db, "buona", 10, "_0X.", 0, "", "prov", None)
+        .await
+        .unwrap();
+    create_outbound_route(&db, "orfana", 20, "_00X.", 0, "", "gone", None)
+        .await
+        .unwrap();
+    create_inbound_route(
+        &db,
+        "buona",
+        "prov",
+        "111",
+        &to(DestinationKind::Extension, "100"),
+    )
+    .await
+    .unwrap();
+    create_inbound_route(
+        &db,
+        "senzaint",
+        "prov",
+        "222",
+        &to(DestinationKind::Extension, "101"),
+    )
+    .await
+    .unwrap();
+    create_inbound_route(
+        &db,
+        "senzacoda",
+        "prov",
+        "333",
+        &to(DestinationKind::Queue, "600"),
+    )
+    .await
+    .unwrap();
+    create_inbound_route(
+        &db,
+        "senzatrunk",
+        "gone",
+        "444",
+        &to(DestinationKind::Extension, "100"),
+    )
+    .await
+    .unwrap();
+    // Cancellazioni dirette, come se fossero avvenute in concorrenza.
+    db.collection::<mongodb::bson::Document>("trunks")
+        .delete_one(doc! { "_id": "gone" })
+        .await
+        .unwrap();
+    db.collection::<mongodb::bson::Document>("extensions")
+        .delete_one(doc! { "_id": "101" })
+        .await
+        .unwrap();
+    db.collection::<mongodb::bson::Document>("queues")
+        .delete_one(doc! { "_id": "600" })
+        .await
+        .unwrap();
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let tenant = context(&dialplan, "tenant-acme");
+    assert!(
+        tenant.contains("include => tenant-acme-out-10\n"),
+        "{tenant}"
+    );
+    assert!(!dialplan.contains("tenant-acme-out-20"), "{dialplan}");
+    assert!(!dialplan.contains("gone"), "{dialplan}");
+    let inbound = context(&dialplan, "from-trunk-acme-prov");
+    assert!(
+        inbound.contains("exten => 111,1,Dial(PJSIP/acme-100)\n"),
+        "{inbound}"
+    );
+    assert!(!inbound.contains("exten => 222,"), "{inbound}");
+    assert!(!inbound.contains("exten => 333,"), "{inbound}");
+    assert!(!dialplan.contains("exten => 444,"), "{dialplan}");
 }
