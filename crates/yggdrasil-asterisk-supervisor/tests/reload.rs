@@ -300,19 +300,25 @@ async fn frequent_reloads_do_not_starve_the_health_check() {
     running.stop().await;
 }
 
-/// Uno shutdown subito dopo una notifica non attende la fine del reload
-/// oltre la finestra di accorpamento.
+/// Uno shutdown durante la finestra di accorpamento (500 ms, arriva 100 ms
+/// dopo la notifica) non la attende: soglia di 300 ms, che un'attesa del
+/// resto della finestra (400 ms) supererebbe sempre (fix-wave T4-M-b; con
+/// 1 s e lo shutdown insieme alla notifica non lo distingueva).
 #[tokio::test]
 async fn shutdown_right_after_a_reload_notification_stops_promptly() {
     let running = start(false).await;
 
     running.reload.notify_one();
+    // Dentro la finestra: senza questa attesa lo shutdown può arrivare
+    // insieme alla notifica e `select!` scegliere subito il suo ramo, e il
+    // test non proverebbe nulla sulla finestra.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     let started = std::time::Instant::now();
     running.stop().await;
 
     assert!(
-        started.elapsed() < Duration::from_millis(1000),
-        "run() deve terminare entro 500 ms più un margine (impiegati {:?})",
+        started.elapsed() < Duration::from_millis(300),
+        "run() deve terminare senza attendere la finestra di 500 ms (impiegati {:?})",
         started.elapsed()
     );
 }
