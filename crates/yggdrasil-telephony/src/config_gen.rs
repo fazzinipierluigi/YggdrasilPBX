@@ -183,7 +183,7 @@ fn uri_host(host: &str) -> String {
 /// Chiave con cui confrontare gli host dei trunk: un IP nella sua forma
 /// canonica (`2001:db8:0::1` e `2001:db8::1` sono lo stesso indirizzo), un
 /// nome in minuscolo (i nomi DNS non distinguono maiuscole e minuscole).
-fn host_key(host: &str) -> String {
+pub(crate) fn host_key(host: &str) -> String {
     match host.parse::<std::net::IpAddr>() {
         Ok(ip) => ip.to_string(),
         Err(_) => host.to_ascii_lowercase(),

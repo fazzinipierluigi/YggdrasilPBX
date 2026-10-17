@@ -18,6 +18,9 @@ pub const RESERVED_TENANT_SLUGS: &[&str] = &[
     "extensions",
     "trunks",
     "queues",
+    "calls",
+    "outbound-routes",
+    "inbound-routes",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -121,6 +124,9 @@ mod tests {
             "extensions",
             "trunks",
             "queues",
+            "calls",
+            "outbound-routes",
+            "inbound-routes",
         ] {
             let err = TenantSlug::parse(raw).unwrap_err();
             assert_eq!(
@@ -147,6 +153,9 @@ mod tests {
                 "extensions",
                 "trunks",
                 "queues",
+                "calls",
+                "outbound-routes",
+                "inbound-routes",
             ]
         );
     }

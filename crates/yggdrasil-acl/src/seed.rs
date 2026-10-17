@@ -170,6 +170,54 @@ fn revoke_stato_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbErro
     })
 }
 
+/// Grant dei moduli di Fase 1 (`Routes`, `ActiveCalls`) per ciascun ruolo
+/// built-in, aggiunte dalla versione 3 del seed. Come per `STATO_GRANTS`,
+/// `privacy-admin` ha `Nessuno` esplicito (separazione dei compiti).
+const CALLS_GRANTS: [(&str, Module, Level); 4] = [
+    ("tenant-admin", Module::Routes, Level::Scrittura),
+    ("tenant-admin", Module::ActiveCalls, Level::Lettura),
+    ("privacy-admin", Module::Routes, Level::Nessuno),
+    ("privacy-admin", Module::ActiveCalls, Level::Nessuno),
+];
+
+/// Moduli introdotti dalla versione 3, come sono salvati su MongoDB.
+const CALLS_MODULES: [&str; 2] = ["Routes", "ActiveCalls"];
+
+/// Aggiunge le grant di `Routes` e `ActiveCalls` ai ruoli built-in che non
+/// ne hanno una per quel modulo; una grant già presente resta com'è
+/// (idempotente, come la versione 2).
+fn grant_calls_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, module, level) in CALLS_GRANTS {
+            let module_name = mongodb::bson::to_bson(&module)
+                .map_err(|error| DbError::Connection(error.into()))?;
+            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
+                .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie le grant di `Routes` e `ActiveCalls` da TUTTI i ruoli del tenant
+/// (stesso motivo di `revoke_stato_from_all_roles`).
+fn revoke_calls_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Role>("roles")
+            .update_many(
+                mongodb::bson::doc! { "grants.module": { "$in": CALLS_MODULES.to_vec() } },
+                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": CALLS_MODULES.to_vec() } } } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -184,6 +232,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "modulo Stato: Lettura a tenant-admin, Nessuno a privacy-admin",
             up: grant_stato_to_builtin_roles,
             down: revoke_stato_from_all_roles,
+        },
+        MigrationStep {
+            version: 3,
+            description: "moduli Routes e ActiveCalls: Scrittura e Lettura a tenant-admin, Nessuno a privacy-admin",
+            up: grant_calls_to_builtin_roles,
+            down: revoke_calls_from_all_roles,
         },
     ],
 };

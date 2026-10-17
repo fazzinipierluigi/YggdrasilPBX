@@ -62,9 +62,15 @@ async fn seeding_twice_is_idempotent() {
 /// Solo la versione 1 del seed: lo stato di un tenant creato prima del
 /// modulo `Stato`.
 fn seed_v1_only() -> yggdrasil_db::MigrationSet {
+    seed_up_to(1)
+}
+
+/// Le versioni del seed fino a `version` compresa: lo stato di un binario
+/// precedente.
+fn seed_up_to(version: usize) -> yggdrasil_db::MigrationSet {
     yggdrasil_db::MigrationSet {
         owner: SEED_MIGRATIONS.owner,
-        steps: &SEED_MIGRATIONS.steps[..1],
+        steps: &SEED_MIGRATIONS.steps[..version],
     }
 }
 
@@ -90,7 +96,7 @@ async fn fresh_seed_grants_stato_lettura_to_tenant_admin_only() {
     let db = mongo.ctx.tenant(&TenantSlug::parse("gamma").unwrap());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![1, 2]);
+    assert_eq!(applied, vec![1, 2, 3]);
 
     let tenant_admin = role(&db, "tenant-admin").await;
     assert_eq!(stato_grants(&tenant_admin), vec![Level::Lettura]);
@@ -110,7 +116,7 @@ async fn upgrade_from_v1_adds_stato_and_down_removes_it() {
     assert!(stato_grants(&before).is_empty());
     assert_eq!(before.level_for(Module::Stato), Level::Nessuno);
 
-    let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    let applied = apply_pending(&db, &seed_up_to(2)).await.unwrap();
     assert_eq!(applied, vec![2]);
     let tenant_admin = role(&db, "tenant-admin").await;
     assert_eq!(stato_grants(&tenant_admin), vec![Level::Lettura]);
@@ -146,7 +152,7 @@ async fn upgrade_from_v1_adds_stato_and_down_removes_it() {
     assert!(raw.is_none(), "{raw:?}");
 
     // Di nuovo su: la versione 2 si riapplica.
-    let reapplied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    let reapplied = apply_pending(&db, &seed_up_to(2)).await.unwrap();
     assert_eq!(reapplied, vec![2]);
     assert_eq!(
         stato_grants(&role(&db, "tenant-admin").await),
@@ -229,5 +235,104 @@ async fn stato_step_down_removes_the_grant_from_custom_roles_too() {
             module: Module::Extensions,
             level: Level::Elenco,
         }]
+    );
+}
+
+fn level_entries(role: &yggdrasil_acl::Role, module: Module) -> Vec<Level> {
+    role.grants
+        .iter()
+        .filter(|grant| grant.module == module)
+        .map(|grant| grant.level)
+        .collect()
+}
+
+/// Versione 3: `Routes` e `ActiveCalls`. Da un tenant alla versione 2 l'up
+/// aggiunge le grant ai ruoli built-in, il down le toglie da ogni ruolo.
+#[tokio::test]
+async fn v3_grants_routes_and_active_calls_and_down_removes_them() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("theta").unwrap());
+
+    apply_pending(&db, &seed_up_to(2)).await.unwrap();
+    let before = role(&db, "tenant-admin").await;
+    assert_eq!(before.level_for(Module::Routes), Level::Nessuno);
+    assert_eq!(before.level_for(Module::ActiveCalls), Level::Nessuno);
+
+    let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    assert_eq!(applied, vec![3]);
+    let tenant_admin = role(&db, "tenant-admin").await;
+    assert_eq!(
+        level_entries(&tenant_admin, Module::Routes),
+        vec![Level::Scrittura]
+    );
+    assert_eq!(
+        level_entries(&tenant_admin, Module::ActiveCalls),
+        vec![Level::Lettura]
+    );
+    let privacy_admin = role(&db, "privacy-admin").await;
+    assert_eq!(
+        level_entries(&privacy_admin, Module::Routes),
+        vec![Level::Nessuno]
+    );
+    assert_eq!(
+        level_entries(&privacy_admin, Module::ActiveCalls),
+        vec![Level::Nessuno]
+    );
+
+    // Idempotente: un secondo up non duplica.
+    (SEED_MIGRATIONS.steps[2].up)(&db).await.unwrap();
+    assert_eq!(
+        level_entries(&role(&db, "tenant-admin").await, Module::Routes),
+        vec![Level::Scrittura]
+    );
+
+    // Un ruolo personalizzato con le grant nuove: il down le toglie anche lì.
+    db.collection::<yggdrasil_acl::Role>("roles")
+        .insert_one(yggdrasil_acl::Role {
+            slug: "centralinista".to_string(),
+            name: "Centralinista".to_string(),
+            priority: 10,
+            is_system: false,
+            grants: vec![
+                yggdrasil_acl::GrantEntry {
+                    module: Module::Extensions,
+                    level: Level::Elenco,
+                },
+                yggdrasil_acl::GrantEntry {
+                    module: Module::ActiveCalls,
+                    level: Level::Lettura,
+                },
+                yggdrasil_acl::GrantEntry {
+                    module: Module::Routes,
+                    level: Level::Elenco,
+                },
+            ],
+        })
+        .await
+        .unwrap();
+
+    yggdrasil_db::rollback_to(&db, &SEED_MIGRATIONS, 2)
+        .await
+        .unwrap();
+    for module in ["Routes", "ActiveCalls"] {
+        let raw = db
+            .collection::<mongodb::bson::Document>("roles")
+            .find_one(mongodb::bson::doc! { "grants.module": module })
+            .await
+            .unwrap();
+        assert!(raw.is_none(), "{module}: {raw:?}");
+    }
+    assert_eq!(role(&db, "tenant-admin").await.grants, before.grants);
+    assert_eq!(
+        role(&db, "centralinista").await.grants,
+        vec![yggdrasil_acl::GrantEntry {
+            module: Module::Extensions,
+            level: Level::Elenco,
+        }]
+    );
+    // `Stato` (versione 2) resta.
+    assert_eq!(
+        stato_grants(&role(&db, "tenant-admin").await),
+        vec![Level::Lettura]
     );
 }

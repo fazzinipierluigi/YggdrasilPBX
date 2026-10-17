@@ -1,0 +1,921 @@
+//! API delle rotte in uscita e in entrata (`call_routes::router`) e campi di
+//! Fase 1 di trunk e interni esposti via HTTP. Stesso stile di
+//! `tests/trunks.rs`: router reali con sessione e ruolo di prova.
+
+mod common;
+
+use axum::Router;
+use axum::http::StatusCode;
+use tower::ServiceExt;
+use yggdrasil_acl::{GrantEntry, Level, Module, PermissionDeclaration, Role, assign_roles};
+use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_server::AppState;
+
+const FORM: &str = "application/x-www-form-urlencoded";
+
+async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppState {
+    AppState {
+        mongo: std::sync::Arc::new(
+            yggdrasil_db::MongoContext::connect(&mongo.uri)
+                .await
+                .unwrap(),
+        ),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        asterisk_config_dir: config_dir.to_path_buf(),
+    }
+}
+
+/// Tenant attivo con le migrazioni di telefonia (indici unici delle rotte)
+/// e un utente con le grant indicate.
+async fn setup_tenant(state: &AppState, tenant: &str, user_id: &str, grants: Vec<GrantEntry>) {
+    state
+        .mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: tenant.to_string(),
+            display_name: tenant.to_string(),
+            status: TenantStatus::Active,
+            created_at: mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let slug = TenantSlug::parse(tenant).unwrap();
+    let db = state.mongo.tenant(&slug);
+    yggdrasil_db::apply_pending(&db, &yggdrasil_telephony::TELEPHONY_MIGRATIONS)
+        .await
+        .unwrap();
+    db.collection::<Role>("roles")
+        .insert_one(Role {
+            slug: "test-role".to_string(),
+            name: "Test Role".to_string(),
+            priority: 10,
+            is_system: false,
+            grants,
+        })
+        .await
+        .unwrap();
+    assign_roles(&state.mongo, &slug, user_id, vec!["test-role".to_string()])
+        .await
+        .unwrap();
+}
+
+fn all_write() -> Vec<GrantEntry> {
+    [
+        Module::Routes,
+        Module::Trunks,
+        Module::Extensions,
+        Module::Queues,
+    ]
+    .into_iter()
+    .map(|module| GrantEntry {
+        module,
+        level: Level::Scrittura,
+    })
+    .collect()
+}
+
+async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> String {
+    let slug = TenantSlug::parse(tenant).unwrap();
+    let session = yggdrasil_auth::session::create_session(
+        &state.mongo.tenant(&slug),
+        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
+        user_id,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
+        axum_extra::extract::cookie::Cookie::new(
+            yggdrasil_server::auth::SESSION_COOKIE_NAME,
+            session.token,
+        ),
+    );
+    use axum::response::IntoResponse;
+    jar.into_response()
+        .headers()
+        .get(axum::http::header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+fn app(state: AppState) -> Router {
+    Router::new()
+        .merge(yggdrasil_server::call_routes::router(state.clone()))
+        .merge(yggdrasil_server::trunks::router(state.clone()))
+        .merge(yggdrasil_server::extensions::router(state))
+}
+
+async fn send(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    cookie: Option<&str>,
+    body: Option<&str>,
+) -> (StatusCode, serde_json::Value) {
+    let mut request = axum::http::Request::builder().method(method).uri(uri);
+    if let Some(cookie) = cookie {
+        request = request.header(axum::http::header::COOKIE, cookie);
+    }
+    let request = match body {
+        Some(body) => request
+            .header(axum::http::header::CONTENT_TYPE, FORM)
+            .body(axum::body::Body::from(body.to_string())),
+        None => request.body(axum::body::Body::empty()),
+    }
+    .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+async fn create_trunk(db: &mongodb::Database, name: &str) {
+    yggdrasil_telephony::trunk::create_trunk(db, name, "P", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+}
+
+/// Vero se il reload è stato notificato (il permesso di `notify_one` resta
+/// in attesa del prossimo `notified`).
+async fn reload_notified(state: &AppState) -> bool {
+    tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        state.asterisk_reload.notified(),
+    )
+    .await
+    .is_ok()
+}
+
+#[tokio::test]
+async fn outbound_route_crud_regenerates_config_and_notifies_reload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path()).await;
+    setup_tenant(&state, "acme", "user-1", all_write()).await;
+    let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(&db, "prov").await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    let (status, created) = send(
+        &router,
+        "POST",
+        "/acme/outbound-routes",
+        Some(&cookie),
+        Some("name=nazionali&priority=10&pattern=_0X.&strip=1&prepend=0039&trunk=prov&caller_id=021234"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["name"], "nazionali");
+    assert_eq!(created["priority"], 10);
+    assert_eq!(created["pattern"], "_0X.");
+    assert_eq!(created["strip"], 1);
+    assert_eq!(created["prepend"], "0039");
+    assert_eq!(created["trunk"], "prov");
+    assert_eq!(created["caller_id"], "021234");
+    assert!(reload_notified(&state).await);
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    assert!(pjsip.contains("[acme-prov]"), "{pjsip}");
+    let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    assert!(
+        dialplan.contains("include => tenant-acme-out-10"),
+        "{dialplan}"
+    );
+    assert!(dialplan.contains("[tenant-acme-out-10]"), "{dialplan}");
+
+    let (status, list) = send(&router, "GET", "/acme/outbound-routes", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["name"], "nazionali");
+
+    let (status, one) = send(
+        &router,
+        "GET",
+        "/acme/outbound-routes/nazionali",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(one["pattern"], "_0X.");
+
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/outbound-routes/nazionali",
+        Some(&cookie),
+        Some("priority=20&pattern=_00X.&strip=2&prepend=&trunk=prov"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(reload_notified(&state).await);
+    let (_, one) = send(
+        &router,
+        "GET",
+        "/acme/outbound-routes/nazionali",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(one["priority"], 20);
+    assert_eq!(one["pattern"], "_00X.");
+    assert_eq!(one["strip"], 2);
+    assert_eq!(one["prepend"], "");
+    assert_eq!(one["caller_id"], serde_json::Value::Null);
+    let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    assert!(dialplan.contains("[tenant-acme-out-20]"), "{dialplan}");
+
+    let (status, _) = send(
+        &router,
+        "DELETE",
+        "/acme/outbound-routes/nazionali",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(reload_notified(&state).await);
+    let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    assert!(!dialplan.contains("tenant-acme-out-20"), "{dialplan}");
+    let (status, _) = send(
+        &router,
+        "GET",
+        "/acme/outbound-routes/nazionali",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send(
+        &router,
+        "DELETE",
+        "/acme/outbound-routes/nazionali",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn inbound_route_crud_regenerates_config_and_notifies_reload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path()).await;
+    setup_tenant(&state, "acme", "user-1", all_write()).await;
+    let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(&db, "prov").await;
+    yggdrasil_telephony::extension::create_extension(&db, "100", "Mario", "acme")
+        .await
+        .unwrap();
+    yggdrasil_telephony::queue::create_queue(
+        &db,
+        "500",
+        "Supporto",
+        yggdrasil_telephony::queue::QueueStrategy::RingAll,
+        vec!["100".to_string()],
+    )
+    .await
+    .unwrap();
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    let (status, created) = send(
+        &router,
+        "POST",
+        "/acme/inbound-routes",
+        Some(&cookie),
+        Some("name=centralino&trunk=prov&did=0212345678&destination_kind=extension&destination_number=100"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["name"], "centralino");
+    assert_eq!(created["trunk"], "prov");
+    assert_eq!(created["did"], "0212345678");
+    assert_eq!(created["destination"]["kind"], "extension");
+    assert_eq!(created["destination"]["number"], "100");
+    assert!(reload_notified(&state).await);
+    let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    assert!(dialplan.contains("[from-trunk-acme-prov]"), "{dialplan}");
+    assert!(dialplan.contains("0212345678"), "{dialplan}");
+
+    let (status, list) = send(&router, "GET", "/acme/inbound-routes", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/inbound-routes/centralino",
+        Some(&cookie),
+        Some("trunk=prov&did=any&destination_kind=queue&destination_number=500"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(reload_notified(&state).await);
+    let (status, one) = send(
+        &router,
+        "GET",
+        "/acme/inbound-routes/centralino",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(one["did"], "any");
+    assert_eq!(one["destination"]["kind"], "queue");
+    assert_eq!(one["destination"]["number"], "500");
+
+    // La coda è usata dalla rotta: non si cancella.
+    assert!(
+        yggdrasil_telephony::queue::delete_queue(&db, "500")
+            .await
+            .is_err()
+    );
+
+    let (status, _) = send(
+        &router,
+        "DELETE",
+        "/acme/inbound-routes/centralino",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(reload_notified(&state).await);
+    let (status, _) = send(
+        &router,
+        "GET",
+        "/acme/inbound-routes/centralino",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn invalid_values_and_missing_references_return_422_without_regenerating() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path()).await;
+    setup_tenant(&state, "acme", "user-1", all_write()).await;
+    let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(&db, "prov").await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    for body in [
+        // Pattern con caratteri non ammessi (iniezione nel dialplan).
+        "name=r1&priority=10&pattern=_0X.,Hangup()&trunk=prov",
+        // Trunk inesistente.
+        "name=r1&priority=10&pattern=_0X.&trunk=fantasma",
+        // Prefisso non valido.
+        "name=r1&priority=10&pattern=_0X.&prepend=12a&trunk=prov",
+        // Troppe cifre da togliere.
+        "name=r1&priority=10&pattern=_0X.&strip=21&trunk=prov",
+        // Nome non valido.
+        "name=r-1&priority=10&pattern=_0X.&trunk=prov",
+    ] {
+        let (status, _) = send(
+            &router,
+            "POST",
+            "/acme/outbound-routes",
+            Some(&cookie),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    for body in [
+        "name=i1&trunk=fantasma&did=any&destination_kind=extension&destination_number=100",
+        "name=i1&trunk=prov&did=any&destination_kind=extension&destination_number=100",
+        "name=i1&trunk=prov&did=abc&destination_kind=queue&destination_number=500",
+    ] {
+        let (status, _) = send(
+            &router,
+            "POST",
+            "/acme/inbound-routes",
+            Some(&cookie),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    assert!(!tmp.path().join("extensions.conf").exists());
+    assert!(!reload_notified(&state).await);
+}
+
+#[tokio::test]
+async fn put_distinguishes_unknown_route_from_missing_trunk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path()).await;
+    setup_tenant(&state, "acme", "user-1", all_write()).await;
+    let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(&db, "prov").await;
+    yggdrasil_telephony::route::create_outbound_route(&db, "r1", 10, "_0X.", 0, "", "prov", None)
+        .await
+        .unwrap();
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/outbound-routes/fantasma",
+        Some(&cookie),
+        Some("priority=10&pattern=_0X.&trunk=prov"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/outbound-routes/fantasma",
+        Some(&cookie),
+        Some("priority=10&pattern=_0X.&trunk=fantasma"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/outbound-routes/r1",
+        Some(&cookie),
+        Some("priority=10&pattern=_0X.&trunk=fantasma"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/inbound-routes/fantasma",
+        Some(&cookie),
+        Some("trunk=prov&did=any&destination_kind=extension&destination_number=100"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!reload_notified(&state).await);
+}
+
+#[tokio::test]
+async fn duplicate_priority_and_used_trunk_return_409() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path()).await;
+    setup_tenant(&state, "acme", "user-1", all_write()).await;
+    let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(&db, "prov").await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    let (status, _) = send(
+        &router,
+        "POST",
+        "/acme/outbound-routes",
+        Some(&cookie),
+        Some("name=r1&priority=10&pattern=_0X.&trunk=prov"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    // Stessa priorità, altro nome.
+    let (status, _) = send(
+        &router,
+        "POST",
+        "/acme/outbound-routes",
+        Some(&cookie),
+        Some("name=r2&priority=10&pattern=_3X.&trunk=prov"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // Stesso nome.
+    let (status, _) = send(
+        &router,
+        "POST",
+        "/acme/outbound-routes",
+        Some(&cookie),
+        Some("name=r1&priority=11&pattern=_3X.&trunk=prov"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // Priorità di un'altra rotta in modifica.
+    let (status, _) = send(
+        &router,
+        "POST",
+        "/acme/outbound-routes",
+        Some(&cookie),
+        Some("name=r3&priority=30&pattern=_3X.&trunk=prov"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/outbound-routes/r3",
+        Some(&cookie),
+        Some("priority=10&pattern=_3X.&trunk=prov"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Il trunk usato dalla rotta non si cancella.
+    let (status, _) = send(&router, "DELETE", "/acme/trunks/prov", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        yggdrasil_telephony::trunk::find_trunk(&db, "prov")
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn elenco_lists_but_cannot_write_and_no_session_is_401() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path()).await;
+    setup_tenant(
+        &state,
+        "acme",
+        "user-1",
+        vec![GrantEntry {
+            module: Module::Routes,
+            level: Level::Elenco,
+        }],
+    )
+    .await;
+    let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(&db, "prov").await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    for uri in ["/acme/outbound-routes", "/acme/inbound-routes"] {
+        let (status, _) = send(&router, "GET", uri, Some(&cookie), None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        let (status, _) = send(&router, "GET", uri, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    let (status, _) = send(
+        &router,
+        "GET",
+        "/acme/outbound-routes/r1",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(
+        &router,
+        "POST",
+        "/acme/outbound-routes",
+        Some(&cookie),
+        Some("name=r1&priority=10&pattern=_0X.&trunk=prov"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(
+        &router,
+        "POST",
+        "/acme/inbound-routes",
+        Some(&cookie),
+        Some("name=i1&trunk=prov&did=any&destination_kind=extension&destination_number=100"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(
+        &router,
+        "POST",
+        "/acme/outbound-routes",
+        None,
+        Some("name=r1&priority=10&pattern=_0X.&trunk=prov"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(
+        yggdrasil_telephony::route::list_outbound_routes(&db)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Ogni route REST delle rotte ha la sua `PermissionDeclaration` con il
+/// livello della mappatura CRUD (nessuna route nuda).
+#[test]
+fn every_route_endpoint_declares_its_permission() {
+    for (route, level) in [
+        ("GET /{tenant}/outbound-routes", Level::Elenco),
+        ("GET /{tenant}/outbound-routes/{name}", Level::Lettura),
+        ("POST /{tenant}/outbound-routes", Level::Scrittura),
+        ("PUT /{tenant}/outbound-routes/{name}", Level::Scrittura),
+        ("DELETE /{tenant}/outbound-routes/{name}", Level::Scrittura),
+        ("GET /{tenant}/inbound-routes", Level::Elenco),
+        ("GET /{tenant}/inbound-routes/{name}", Level::Lettura),
+        ("POST /{tenant}/inbound-routes", Level::Scrittura),
+        ("PUT /{tenant}/inbound-routes/{name}", Level::Scrittura),
+        ("DELETE /{tenant}/inbound-routes/{name}", Level::Scrittura),
+    ] {
+        let declaration = inventory::iter::<PermissionDeclaration>()
+            .find(|declaration| declaration.route == route)
+            .unwrap_or_else(|| panic!("nessuna PermissionDeclaration per {route}"));
+        assert_eq!(declaration.module, Module::Routes, "{route}");
+        assert_eq!(declaration.level, level, "{route}");
+    }
+}
+
+#[tokio::test]
+async fn ip_trunk_is_created_and_updated_without_credentials() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path()).await;
+    setup_tenant(&state, "acme", "user-1", all_write()).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    let (status, created) = send(
+        &router,
+        "POST",
+        "/acme/trunks",
+        Some(&cookie),
+        Some(
+            "name=ipprov&display_name=IP&host=192.0.2.10&port=5060&auth_mode=ip&caller_id=0298765",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["auth_mode"], "ip");
+    assert_eq!(created["caller_id"], "0298765");
+    assert_eq!(created["username"], "");
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    assert!(pjsip.contains("match = 192.0.2.10"), "{pjsip}");
+
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/trunks/ipprov",
+        Some(&cookie),
+        Some("display_name=IP2&host=192.0.2.11&port=5070"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, one) = send(&router, "GET", "/acme/trunks/ipprov", Some(&cookie), None).await;
+    // Campi di Fase 1 assenti nel PUT: restano quelli memorizzati.
+    assert_eq!(one["auth_mode"], "ip");
+    assert_eq!(one["caller_id"], "0298765");
+    assert_eq!(one["host"], "192.0.2.11");
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    assert!(pjsip.contains("match = 192.0.2.11"), "{pjsip}");
+
+    // CallerID vuoto: tolto.
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/trunks/ipprov",
+        Some(&cookie),
+        Some("display_name=IP2&host=192.0.2.11&port=5070&caller_id="),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, one) = send(&router, "GET", "/acme/trunks/ipprov", Some(&cookie), None).await;
+    assert_eq!(one["caller_id"], serde_json::Value::Null);
+
+    // CallerID non valido: 422.
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/trunks/ipprov",
+        Some(&cookie),
+        Some("display_name=IP2&host=192.0.2.11&port=5070&caller_id=abc"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Registrazione senza credenziali: rifiutata come prima.
+    let (status, _) = send(
+        &router,
+        "POST",
+        "/acme/trunks",
+        Some(&cookie),
+        Some("name=reg&display_name=R&host=sip.reg.test&port=5060"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Passaggio da ip a registrazione con le credenziali.
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/trunks/ipprov",
+        Some(&cookie),
+        Some("display_name=IP2&host=192.0.2.11&port=5070&auth_mode=registration&username=u&password=p"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, one) = send(&router, "GET", "/acme/trunks/ipprov", Some(&cookie), None).await;
+    assert_eq!(one["auth_mode"], "registration");
+    assert_eq!(one["username"], "u");
+}
+
+#[tokio::test]
+async fn trunk_host_is_unique_on_the_platform_when_one_trunk_is_ip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path()).await;
+    setup_tenant(&state, "acme", "user-1", all_write()).await;
+    setup_tenant(&state, "beta", "user-2", all_write()).await;
+    let acme = login_session_cookie(&state, "acme", "user-1").await;
+    let beta = login_session_cookie(&state, "beta", "user-2").await;
+    let router = app(state.clone());
+
+    let post = |cookie: String, tenant: &'static str, body: &'static str| {
+        let router = router.clone();
+        async move {
+            send(
+                &router,
+                "POST",
+                &format!("/{tenant}/trunks"),
+                Some(&cookie),
+                Some(body),
+            )
+            .await
+            .0
+        }
+    };
+
+    assert_eq!(
+        post(
+            acme.clone(),
+            "acme",
+            "name=ip1&display_name=A&host=2001:db8::1&port=5060&auth_mode=ip"
+        )
+        .await,
+        StatusCode::CREATED
+    );
+    // Stesso IP in un'altra forma, altro tenant, con registrazione: 409.
+    assert_eq!(
+        post(
+            beta.clone(),
+            "beta",
+            "name=reg1&display_name=B&host=2001:db8:0::1&port=5060&username=u&password=p"
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+    // Stesso tenant, altro trunk ip: 409.
+    assert_eq!(
+        post(
+            acme.clone(),
+            "acme",
+            "name=ip2&display_name=A&host=2001:DB8::1&port=5060&auth_mode=ip"
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+
+    // Due trunk con registrazione sullo stesso provider: ammessi.
+    assert_eq!(
+        post(
+            acme.clone(),
+            "acme",
+            "name=reg1&display_name=A&host=sip.provider.test&port=5060&username=u&password=p"
+        )
+        .await,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        post(
+            beta.clone(),
+            "beta",
+            "name=reg1&display_name=B&host=SIP.Provider.test&port=5060&username=u2&password=p2"
+        )
+        .await,
+        StatusCode::CREATED
+    );
+    // Un trunk ip su quell'host (nome in maiuscolo): 409.
+    assert_eq!(
+        post(
+            beta.clone(),
+            "beta",
+            "name=ip3&display_name=B&host=Sip.Provider.Test&port=5060&auth_mode=ip"
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+
+    // Modifica verso un host in conflitto: 409; il trunk resta com'era.
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/beta/trunks/reg1",
+        Some(&beta),
+        Some("display_name=B&host=2001:db8::1&port=5060&username=u2&password=p2"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, one) = send(&router, "GET", "/beta/trunks/reg1", Some(&beta), None).await;
+    assert_eq!(one["host"], "SIP.Provider.test");
+    // Il trunk ip può essere modificato restando sul proprio host.
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/trunks/ip1",
+        Some(&acme),
+        Some("display_name=A2&host=2001:db8::1&port=5060"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn extension_outbound_caller_id_is_exposed_and_editable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path()).await;
+    setup_tenant(&state, "acme", "user-1", all_write()).await;
+    let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    let (status, created) = send(
+        &router,
+        "POST",
+        "/acme/extensions",
+        Some(&cookie),
+        Some("number=100&display_name=Mario&outbound_caller_id=%2B39021234"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["outbound_caller_id"], "+39021234");
+    let (_, one) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    assert_eq!(one["outbound_caller_id"], "+39021234");
+
+    // Assente nel PUT: invariato.
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100",
+        Some(&cookie),
+        Some("display_name=Mario+Rossi"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, one) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    assert_eq!(one["outbound_caller_id"], "+39021234");
+    assert_eq!(one["display_name"], "Mario Rossi");
+
+    // Non valido: 422 e nulla cambia.
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100",
+        Some(&cookie),
+        Some("display_name=Altro&outbound_caller_id=12a"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, one) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    assert_eq!(one["display_name"], "Mario Rossi");
+
+    // Vuoto: tolto.
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100",
+        Some(&cookie),
+        Some("display_name=Mario+Rossi&outbound_caller_id="),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, one) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    assert_eq!(one["outbound_caller_id"], serde_json::Value::Null);
+
+    // Creazione con CallerID non valido: 422, nessun interno creato.
+    let (status, _) = send(
+        &router,
+        "POST",
+        "/acme/extensions",
+        Some(&cookie),
+        Some("number=101&display_name=Luigi&outbound_caller_id=12a"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        yggdrasil_telephony::extension::find_extension(&db, "101")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

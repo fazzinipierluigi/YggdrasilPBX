@@ -6,7 +6,7 @@ use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
 use serde::{Deserialize, Serialize};
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{MongoContext, TenantDocument, TenantSlug, is_duplicate_key_error};
 
 pub const TRUNKS_COLLECTION: &str = "trunks";
 
@@ -239,4 +239,46 @@ pub async fn delete_trunk(db: &Database, name: &str) -> Result<bool, TelephonyEr
         .delete_one(doc! { "_id": name })
         .await?;
     Ok(result.deleted_count > 0)
+}
+
+/// Verifica che `host` possa essere usato dal trunk `name` del tenant
+/// `tenant`: `Conflict` se un altro trunk della piattaforma (di qualunque
+/// tenant, attivo o sospeso) ha lo stesso host e uno dei due è `Ip`. Gli
+/// host si confrontano come nella generazione (`config_gen::host_key`: IP
+/// in forma canonica, nomi in minuscolo); per un host condiviso la
+/// generazione non scriverebbe la `identify` e il trunk per IP non
+/// riconoscerebbe le chiamate in entrata. Due trunk con registrazione sullo
+/// stesso provider restano ammessi.
+///
+/// Controllo e scrittura non sono atomici: due richieste concorrenti
+/// possono ancora creare due trunk sullo stesso host (la generazione lo
+/// gestisce comunque, senza `identify`).
+pub async fn ensure_host_available(
+    mongo: &MongoContext,
+    tenant: &TenantSlug,
+    name: &str,
+    host: &str,
+    auth_mode: TrunkAuthMode,
+) -> Result<(), TelephonyError> {
+    let key = crate::config_gen::host_key(host);
+    let mut tenants = mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .find(doc! {})
+        .await?;
+    while let Some(document) = tenants.try_next().await? {
+        let slug = TenantSlug::parse(&document.slug)?;
+        for other in list_trunks(&mongo.tenant(&slug)).await? {
+            if slug == *tenant && other.name == name {
+                continue;
+            }
+            let either_ip = auth_mode == TrunkAuthMode::Ip || other.auth_mode == TrunkAuthMode::Ip;
+            if either_ip && crate::config_gen::host_key(&other.host) == key {
+                return Err(TelephonyError::Conflict(format!(
+                    "l'host '{host}' è già usato da un altro trunk e uno dei due è autenticato per IP"
+                )));
+            }
+        }
+    }
+    Ok(())
 }

@@ -32,6 +32,7 @@
 //! sezione "Fuori scope" della spec).
 
 pub mod auth;
+pub mod call_routes;
 mod config;
 pub mod extensions;
 mod health;

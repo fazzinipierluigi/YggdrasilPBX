@@ -36,7 +36,22 @@ pub async fn create_extension(
     display_name: &str,
     tenant_slug: &str,
 ) -> Result<Extension, TelephonyError> {
+    create_extension_with_caller_id(db, number, display_name, tenant_slug, None).await
+}
+
+/// Come `create_extension`, con il numero presentato in uscita. Il CallerID
+/// è validato prima di scrivere: se non è valido l'interno non è creato.
+pub async fn create_extension_with_caller_id(
+    db: &Database,
+    number: &str,
+    display_name: &str,
+    tenant_slug: &str,
+    outbound_caller_id: Option<&str>,
+) -> Result<Extension, TelephonyError> {
     validate_identifier(number)?;
+    if let Some(caller_id) = outbound_caller_id {
+        validate_caller_id(caller_id)?;
+    }
     // Interni e code condividono il context dialplan `tenant-{slug}`: lo
     // stesso numero in entrambe produrrebbe due `exten` e Asterisk terrebbe
     // solo il primo, in silenzio.
@@ -48,7 +63,7 @@ pub async fn create_extension(
         display_name: display_name.to_string(),
         sip_username: format!("{tenant_slug}-{number}"),
         sip_password: generate_sip_password(),
-        outbound_caller_id: None,
+        outbound_caller_id: outbound_caller_id.map(str::to_string),
         created_at: DateTime::now(),
     };
     db.collection::<Extension>(EXTENSIONS_COLLECTION)

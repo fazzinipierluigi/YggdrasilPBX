@@ -15,8 +15,10 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
+use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::{
-    create_extension, delete_extension, find_extension, list_extensions, update_extension,
+    create_extension_with_caller_id, delete_extension, find_extension, list_extensions,
+    set_outbound_caller_id, update_extension,
 };
 
 inventory::submit! {
@@ -40,6 +42,7 @@ struct ExtensionView {
     number: String,
     display_name: String,
     sip_username: String,
+    outbound_caller_id: Option<String>,
 }
 
 impl From<yggdrasil_telephony::extension::Extension> for ExtensionView {
@@ -48,6 +51,7 @@ impl From<yggdrasil_telephony::extension::Extension> for ExtensionView {
             number: extension.number,
             display_name: extension.display_name,
             sip_username: extension.sip_username,
+            outbound_caller_id: extension.outbound_caller_id,
         }
     }
 }
@@ -62,6 +66,7 @@ struct CreatedExtensionView {
     display_name: String,
     sip_username: String,
     sip_password: String,
+    outbound_caller_id: Option<String>,
 }
 
 impl From<yggdrasil_telephony::extension::Extension> for CreatedExtensionView {
@@ -71,6 +76,7 @@ impl From<yggdrasil_telephony::extension::Extension> for CreatedExtensionView {
             display_name: extension.display_name,
             sip_username: extension.sip_username,
             sip_password: extension.sip_password,
+            outbound_caller_id: extension.outbound_caller_id,
         }
     }
 }
@@ -131,6 +137,8 @@ async fn get_handler(
 struct CreateExtensionForm {
     number: String,
     display_name: String,
+    /// Facoltativo; vuoto equivale ad assente.
+    outbound_caller_id: Option<String>,
 }
 
 // `Response` (`axum::http::Response<axum::body::Body>`) è un tipo grande
@@ -146,11 +154,14 @@ async fn create_handler(
     Extension(tenant_ctx): Extension<TenantContext>,
     Form(form): Form<CreateExtensionForm>,
 ) -> Result<Response, Response> {
-    let extension = match create_extension(
+    let extension = match create_extension_with_caller_id(
         &tenant_ctx.db,
         &form.number,
         &form.display_name,
         tenant_ctx.slug.as_str(),
+        form.outbound_caller_id
+            .as_deref()
+            .filter(|value| !value.is_empty()),
     )
     .await
     {
@@ -158,8 +169,11 @@ async fn create_handler(
         Err(yggdrasil_telephony::TelephonyError::AlreadyExists) => {
             return Err(StatusCode::CONFLICT.into_response());
         }
-        Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(message)) => {
+        Err(TelephonyError::InvalidIdentifier(message)) => {
             return Err((StatusCode::BAD_REQUEST, message).into_response());
+        }
+        Err(TelephonyError::InvalidValue(message)) => {
+            return Err((StatusCode::UNPROCESSABLE_ENTITY, message).into_response());
         }
         Err(error) => {
             tracing::error!("errore interno: {error}");
@@ -183,6 +197,8 @@ async fn create_handler(
 #[derive(Debug, Deserialize)]
 struct UpdateExtensionForm {
     display_name: String,
+    /// Assente: invariato; vuoto: tolto; altrimenti sostituito.
+    outbound_caller_id: Option<String>,
 }
 
 #[allow(clippy::result_large_err)]
@@ -193,6 +209,22 @@ async fn update_handler(
     Path(NumberPath { number }): Path<NumberPath>,
     Form(form): Form<UpdateExtensionForm>,
 ) -> Result<Response, Response> {
+    // Il CallerID si scrive per primo: se non è valido (422) o l'interno
+    // non esiste (404) il nome resta com'era.
+    if let Some(caller_id) = &form.outbound_caller_id {
+        let caller_id = Some(caller_id.as_str()).filter(|value| !value.is_empty());
+        match set_outbound_caller_id(&tenant_ctx.db, &number, caller_id).await {
+            Ok(true) => {}
+            Ok(false) => return Err(StatusCode::NOT_FOUND.into_response()),
+            Err(TelephonyError::InvalidValue(message)) => {
+                return Err((StatusCode::UNPROCESSABLE_ENTITY, message).into_response());
+            }
+            Err(error) => {
+                tracing::error!("errore interno: {error}");
+                return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
+        }
+    }
     let updated = update_extension(&tenant_ctx.db, &number, &form.display_name)
         .await
         .map_err(|error| {

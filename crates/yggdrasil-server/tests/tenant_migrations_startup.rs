@@ -1,5 +1,5 @@
 //! All'avvio in modalità normale le migrazioni ACL dei tenant
-//! (`yggdrasil_acl::SEED_MIGRATIONS`, oggi fino alla versione 2 con il modulo
+//! (`yggdrasil_acl::SEED_MIGRATIONS`, oggi fino alla versione 3; la 2 aggiunge il modulo
 //! `Stato`) si applicano a OGNI tenant esistente, attivo o sospeso: un tenant
 //! creato da un binario precedente (ruoli della versione 1) riceve la grant
 //! `Stato: Lettura` su `tenant-admin` senza passare dal provisioning.

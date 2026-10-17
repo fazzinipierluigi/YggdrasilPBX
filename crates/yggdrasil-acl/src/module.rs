@@ -10,6 +10,10 @@ pub enum Module {
     PersonalData,
     /// Stato del sistema (dashboard della UI: Asterisk, MongoDB).
     Stato,
+    /// Rotte in uscita e in entrata del tenant.
+    Routes,
+    /// Chiamate attive del tenant (osservazione via ARI).
+    ActiveCalls,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -83,6 +87,8 @@ mod tests {
             (Module::CallRecordings, "CallRecordings"),
             (Module::PersonalData, "PersonalData"),
             (Module::Stato, "Stato"),
+            (Module::Routes, "Routes"),
+            (Module::ActiveCalls, "ActiveCalls"),
         ] {
             let value = mongodb::bson::to_bson(&module).unwrap();
             assert_eq!(value, mongodb::bson::Bson::String(name.to_string()));

@@ -41,7 +41,7 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
             axum::routing::post(yggdrasil_server::platform_auth::platform_logout),
         );
 
-    // `extensions::router`/`trunks::router`/`queues::router` chiamano
+    // `extensions::router`/`trunks::router`/`queues::router`/`call_routes::router` chiamano
     // ciascuno `.with_state(state)` internamente e ritornano quindi
     // `Router<()>` già risolto. `tenant_routes`/`platform_routes` sono
     // invece ancora `Router<AppState>` a questo punto: per poterli
@@ -61,6 +61,7 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::extensions::router(state.clone()))
         .merge(yggdrasil_server::trunks::router(state.clone()))
         .merge(yggdrasil_server::queues::router(state.clone()))
+        .merge(yggdrasil_server::call_routes::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state))
 }
 

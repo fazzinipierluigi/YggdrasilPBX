@@ -15,8 +15,10 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
+use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::trunk::{
-    create_trunk, delete_trunk, find_trunk, list_trunks, update_trunk,
+    TrunkAuthMode, TrunkOptions, create_trunk_with_options, delete_trunk, ensure_host_available,
+    find_trunk, list_trunks, update_trunk_with_options,
 };
 
 inventory::submit! {
@@ -42,6 +44,8 @@ struct TrunkView {
     host: String,
     port: u16,
     username: String,
+    auth_mode: TrunkAuthMode,
+    caller_id: Option<String>,
 }
 
 impl From<yggdrasil_telephony::trunk::Trunk> for TrunkView {
@@ -52,6 +56,8 @@ impl From<yggdrasil_telephony::trunk::Trunk> for TrunkView {
             host: trunk.host,
             port: trunk.port,
             username: trunk.username,
+            auth_mode: trunk.auth_mode,
+            caller_id: trunk.caller_id,
         }
     }
 }
@@ -72,7 +78,7 @@ pub(crate) fn delete_error_status(error: yggdrasil_telephony::TelephonyError) ->
     }
 }
 
-async fn regenerate_and_reload(state: &AppState) -> Result<(), StatusCode> {
+pub(crate) async fn regenerate_and_reload(state: &AppState) -> Result<(), StatusCode> {
     if let Err(error) =
         yggdrasil_telephony::config_gen::generate_config(&state.mongo, &state.asterisk_config_dir)
             .await
@@ -124,14 +130,65 @@ async fn get_handler(
     Ok(Json(TrunkView::from(trunk)).into_response())
 }
 
+// Campi di Fase 1 facoltativi: senza `auth_mode` il trunk è con
+// registrazione come in Fase 0, e allora `username` e `password` sono
+// obbligatori (422 se mancano, come quando erano campi obbligatori del
+// form); con `auth_mode=ip` non servono e sono ignorati. `caller_id` vuoto
+// equivale ad assente.
 #[derive(Debug, Deserialize)]
 struct TrunkForm {
     name: String,
     display_name: String,
     host: String,
     port: u16,
-    username: String,
-    password: String,
+    username: Option<String>,
+    password: Option<String>,
+    auth_mode: Option<TrunkAuthMode>,
+    caller_id: Option<String>,
+}
+
+/// Credenziali da passare al dominio: con registrazione devono esserci
+/// entrambe (altrimenti 422), con `Ip` non contano.
+#[allow(clippy::result_large_err)]
+fn credentials(
+    auth_mode: TrunkAuthMode,
+    username: Option<String>,
+    password: Option<String>,
+) -> Result<(String, String), Response> {
+    match (auth_mode, username, password) {
+        (TrunkAuthMode::Ip, _, _) => Ok((String::new(), String::new())),
+        (TrunkAuthMode::Registration, Some(username), Some(password)) => Ok((username, password)),
+        (TrunkAuthMode::Registration, _, _) => Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "username e password sono obbligatori per un trunk con registrazione",
+        )
+            .into_response()),
+    }
+}
+
+/// `None` per un campo facoltativo vuoto.
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.is_empty())
+}
+
+/// Risposta per un errore di dominio di creazione o modifica di un trunk.
+/// `InvalidIdentifier` resta 400 come in Fase 0; i valori di Fase 1
+/// (`InvalidValue`, il CallerID) sono 422; un host già usato è 409.
+fn trunk_error_response(error: TelephonyError) -> Response {
+    match error {
+        TelephonyError::AlreadyExists => StatusCode::CONFLICT.into_response(),
+        TelephonyError::Conflict(message) => (StatusCode::CONFLICT, message).into_response(),
+        TelephonyError::InvalidIdentifier(message) => {
+            (StatusCode::BAD_REQUEST, message).into_response()
+        }
+        TelephonyError::InvalidValue(message) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
+        }
+        error => {
+            tracing::error!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 // Vedi nota analoga in `extensions.rs`: `Response` come variante `Err` fa
@@ -143,42 +200,51 @@ async fn create_handler(
     Extension(tenant_ctx): Extension<TenantContext>,
     Form(form): Form<TrunkForm>,
 ) -> Result<Response, Response> {
-    let trunk = match create_trunk(
+    let options = TrunkOptions {
+        auth_mode: form.auth_mode.unwrap_or_default(),
+        caller_id: non_empty(form.caller_id),
+    };
+    let (username, password) = credentials(options.auth_mode, form.username, form.password)?;
+    ensure_host_available(
+        &state.mongo,
+        &tenant_ctx.slug,
+        &form.name,
+        &form.host,
+        options.auth_mode,
+    )
+    .await
+    .map_err(trunk_error_response)?;
+    let trunk = create_trunk_with_options(
         &tenant_ctx.db,
         &form.name,
         &form.display_name,
         &form.host,
         form.port,
-        &form.username,
-        &form.password,
+        &username,
+        &password,
+        &options,
     )
     .await
-    {
-        Ok(trunk) => trunk,
-        Err(yggdrasil_telephony::TelephonyError::AlreadyExists) => {
-            return Err(StatusCode::CONFLICT.into_response());
-        }
-        Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(message)) => {
-            return Err((StatusCode::BAD_REQUEST, message).into_response());
-        }
-        Err(error) => {
-            tracing::error!("errore interno: {error}");
-            return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
-        }
-    };
+    .map_err(trunk_error_response)?;
     regenerate_and_reload(&state)
         .await
         .map_err(|status| status.into_response())?;
     Ok((StatusCode::CREATED, Json(TrunkView::from(trunk))).into_response())
 }
 
+// PUT: `auth_mode` e `caller_id` assenti lasciano i valori memorizzati
+// (un client di Fase 0 non li conosce e non deve cancellarli); `caller_id`
+// vuoto toglie il CallerID. Credenziali come in `TrunkForm`, secondo la
+// modalità risultante.
 #[derive(Debug, Deserialize)]
 struct UpdateTrunkForm {
     display_name: String,
     host: String,
     port: u16,
-    username: String,
-    password: String,
+    username: Option<String>,
+    password: Option<String>,
+    auth_mode: Option<TrunkAuthMode>,
+    caller_id: Option<String>,
 }
 
 #[allow(clippy::result_large_err)]
@@ -189,26 +255,39 @@ async fn update_handler(
     Path(NamePath { name }): Path<NamePath>,
     Form(form): Form<UpdateTrunkForm>,
 ) -> Result<Response, Response> {
-    let updated = match update_trunk(
+    let current = find_trunk(&tenant_ctx.db, &name)
+        .await
+        .map_err(trunk_error_response)?
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    let options = TrunkOptions {
+        auth_mode: form.auth_mode.unwrap_or(current.auth_mode),
+        caller_id: match form.caller_id {
+            Some(caller_id) => non_empty(Some(caller_id)),
+            None => current.caller_id,
+        },
+    };
+    let (username, password) = credentials(options.auth_mode, form.username, form.password)?;
+    ensure_host_available(
+        &state.mongo,
+        &tenant_ctx.slug,
+        &name,
+        &form.host,
+        options.auth_mode,
+    )
+    .await
+    .map_err(trunk_error_response)?;
+    let updated = update_trunk_with_options(
         &tenant_ctx.db,
         &name,
         &form.display_name,
         &form.host,
         form.port,
-        &form.username,
-        &form.password,
+        &username,
+        &password,
+        &options,
     )
     .await
-    {
-        Ok(updated) => updated,
-        Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(message)) => {
-            return Err((StatusCode::BAD_REQUEST, message).into_response());
-        }
-        Err(error) => {
-            tracing::error!("errore interno: {error}");
-            return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
-        }
-    };
+    .map_err(trunk_error_response)?;
     if !updated {
         return Err(StatusCode::NOT_FOUND.into_response());
     }
