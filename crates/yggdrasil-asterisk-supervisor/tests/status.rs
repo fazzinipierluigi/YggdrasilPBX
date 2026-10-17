@@ -65,6 +65,8 @@ fn initial_status_is_starting() {
     assert_eq!(status.restarts, 0);
     assert_eq!(status.last_restart_unix, None);
     assert_eq!(status.last_health_ok, None);
+    assert_eq!(status.reloads, 0);
+    assert_eq!(status.last_reload, None);
 }
 
 #[tokio::test]
@@ -134,12 +136,14 @@ async fn status_follows_start_crash_and_shutdown() {
     .await;
 }
 
+/// Un reload via ARI fallito ripiega sul riavvio, che conta come tale.
 #[tokio::test]
-async fn reload_counts_as_a_restart() {
+async fn failed_reload_counts_as_a_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let config = test_config(tmp.path().to_path_buf());
     std::fs::create_dir_all(&config.config_dir).unwrap();
     yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
+    std::fs::write(config.config_dir.join(".fake_asterisk_reload_fails"), "").unwrap();
 
     let (status_tx, mut status_rx) = status_channel();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();

@@ -14,7 +14,8 @@ pub enum AsteriskState {
     Starting,
     /// Processo vivo e health check ARI superato.
     Running,
-    /// Processo terminato (crash o reload), in attesa di essere rilanciato.
+    /// Processo terminato (crash, health check fallito o reload via ARI
+    /// fallito), in attesa di essere rilanciato.
     Restarting,
     /// Supervisore terminato.
     Stopped,
@@ -25,10 +26,28 @@ pub enum AsteriskState {
 pub struct AsteriskStatus {
     pub state: AsteriskState,
     pub restarts: u32,
-    /// Secondi Unix dell'ultimo riavvio (crash o reload), `None` se mai riavviato.
+    /// Secondi Unix dell'ultimo riavvio (crash, health check o reload via ARI
+    /// fallito), `None` se mai riavviato.
     pub last_restart_unix: Option<i64>,
     /// Esito dell'ultimo health check ARI, `None` prima del primo.
     pub last_health_ok: Option<bool>,
+    /// Reload della configurazione via ARI tentati (uno per raffica di
+    /// notifiche), riusciti o no.
+    #[serde(default)]
+    pub reloads: u32,
+    /// Ora ed esito dell'ultimo reload via ARI, `None` se mai tentato. Un
+    /// esito negativo è seguito da un riavvio (contato in `restarts`).
+    #[serde(default)]
+    pub last_reload: Option<ReloadOutcome>,
+}
+
+/// Esito di un reload della configurazione via ARI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReloadOutcome {
+    /// Secondi Unix della fine del reload.
+    pub at_unix: i64,
+    /// `true` se tutti i moduli sono stati ricaricati.
+    pub ok: bool,
 }
 
 impl AsteriskStatus {
@@ -39,6 +58,8 @@ impl AsteriskStatus {
             restarts: 0,
             last_restart_unix: None,
             last_health_ok: None,
+            reloads: 0,
+            last_reload: None,
         }
     }
 }

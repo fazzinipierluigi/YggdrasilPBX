@@ -19,7 +19,7 @@ use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use std::sync::Arc;
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
-use yggdrasil_asterisk_supervisor::{AsteriskState, AsteriskStatus, status_channel};
+use yggdrasil_asterisk_supervisor::{AsteriskState, AsteriskStatus, ReloadOutcome, status_channel};
 use yggdrasil_auth::session::{
     PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLLECTION, create_session,
 };
@@ -227,6 +227,11 @@ fn running() -> AsteriskStatus {
         restarts: 3,
         last_restart_unix: Some(1_792_159_380),
         last_health_ok: Some(true),
+        reloads: 5,
+        last_reload: Some(ReloadOutcome {
+            at_unix: 1_792_159_400,
+            ok: true,
+        }),
     }
 }
 
@@ -293,7 +298,9 @@ async fn system_status_returns_the_published_status_and_mongo_ok() {
                 "state": "Running",
                 "restarts": 3,
                 "last_restart_unix": 1_792_159_380_i64,
-                "last_health_ok": true
+                "last_health_ok": true,
+                "reloads": 5,
+                "last_reload": { "at_unix": 1_792_159_400_i64, "ok": true }
             },
             "mongo_ok": true
         })
@@ -305,6 +312,8 @@ async fn system_status_returns_the_published_status_and_mongo_ok() {
         restarts: 4,
         last_restart_unix: Some(1_792_159_999),
         last_health_ok: Some(true),
+        reloads: 0,
+        last_reload: None,
     });
     let reply = status_call(
         ui::router(fixture.state.clone()),
@@ -416,6 +425,8 @@ async fn the_dashboard_pages_show_asterisk_and_mongo() {
         restarts: 4,
         last_restart_unix: Some(1_792_159_380),
         last_health_ok: Some(true),
+        reloads: 0,
+        last_reload: None,
     });
     let reply = page(ui::router(fixture.state.clone()), "/acme/", &fixture.reader).await;
     assert!(reply.body.contains("In riavvio"), "{}", reply.body);
@@ -463,6 +474,11 @@ async fn every_supervisor_state_is_returned_with_its_own_name() {
             restarts: 7,
             last_restart_unix: Some(42),
             last_health_ok: Some(false),
+            reloads: 1,
+            last_reload: Some(ReloadOutcome {
+                at_unix: 43,
+                ok: false,
+            }),
         });
         for (body, cookie) in [("tenant=acme", &fixture.reader), ("", &fixture.platform)] {
             let reply =
@@ -474,7 +490,9 @@ async fn every_supervisor_state_is_returned_with_its_own_name() {
                     "state": name,
                     "restarts": 7,
                     "last_restart_unix": 42,
-                    "last_health_ok": false
+                    "last_health_ok": false,
+                    "reloads": 1,
+                    "last_reload": { "at_unix": 43, "ok": false }
                 }),
                 "{name} {body:?}"
             );

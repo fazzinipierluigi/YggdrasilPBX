@@ -187,8 +187,9 @@ async fn run_restarts_the_process_after_a_crash() {
     );
 }
 
+/// Un reload via ARI fallito ripiega sul riavvio, immediato e senza backoff.
 #[tokio::test]
-async fn reload_signal_restarts_immediately_without_backoff() {
+async fn failed_reload_restarts_immediately_without_backoff() {
     let tmp = tempfile::tempdir().unwrap();
     let port = free_port();
     let mut config = test_config(tmp.path().to_path_buf(), port);
@@ -201,6 +202,8 @@ async fn reload_signal_restarts_immediately_without_backoff() {
     config.health_check_interval = Duration::from_secs(10);
     yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
     let config_dir = config.config_dir.clone();
+    // Il fake risponde 500 ai reload via ARI: il supervisor ripiega sul riavvio.
+    std::fs::write(config_dir.join(".fake_asterisk_reload_fails"), "").unwrap();
 
     let (_shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let reload = std::sync::Arc::new(tokio::sync::Notify::new());

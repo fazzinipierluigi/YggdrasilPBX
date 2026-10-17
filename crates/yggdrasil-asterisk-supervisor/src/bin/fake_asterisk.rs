@@ -18,13 +18,18 @@
 //!   file resterebbe valido a ogni riavvio e il test andrebbe in crash-loop.
 //! - `.fake_asterisk_starts`: il fake aggiunge una riga a ogni avvio. I test
 //!   la usano per dimostrare che un riavvio reale è avvenuto.
+//! - `.fake_asterisk_reloads`: il fake aggiunge una riga con il nome del
+//!   modulo per ogni `PUT /ari/asterisk/modules/{module}` autenticato
+//!   ricevuto, riuscito o no.
+//! - `.fake_asterisk_reload_fails` (opzionale): se presente, i reload
+//!   rispondono 500 invece di 204.
 
 use axum::{
     Router,
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::get,
+    routing::{get, put},
 };
 use base64::Engine;
 use std::path::PathBuf;
@@ -80,15 +85,50 @@ fn ari_credentials(contents: &str) -> Option<(String, String)> {
 
 struct Creds {
     expected_auth_header: String,
+    config_dir: PathBuf,
+}
+
+fn authorized(headers: &HeaderMap, creds: &Creds) -> bool {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        == creds.expected_auth_header
+}
+
+/// `PUT /ari/asterisk/modules/{module}`: registra il modulo e risponde 204,
+/// o 500 se esiste `.fake_asterisk_reload_fails`.
+async fn reload_module(
+    headers: HeaderMap,
+    Path(module): Path<String>,
+    State(creds): State<Arc<Creds>>,
+) -> StatusCode {
+    if !authorized(&headers, &creds) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(creds.config_dir.join(".fake_asterisk_reloads"))
+        {
+            let _ = writeln!(file, "{module}");
+        }
+    }
+    if creds
+        .config_dir
+        .join(".fake_asterisk_reload_fails")
+        .exists()
+    {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        StatusCode::NO_CONTENT
+    }
 }
 
 async fn info(headers: HeaderMap, State(creds): State<Arc<Creds>>) -> impl IntoResponse {
-    let provided = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-
-    if provided != creds.expected_auth_header {
+    if !authorized(&headers, &creds) {
         return (StatusCode::UNAUTHORIZED, "").into_response();
     }
 
@@ -167,9 +207,11 @@ async fn main() {
 
     let state = Arc::new(Creds {
         expected_auth_header,
+        config_dir,
     });
     let app = Router::new()
         .route("/ari/asterisk/info", get(info))
+        .route("/ari/asterisk/modules/{module}", put(reload_module))
         .with_state(state);
 
     let listener = TcpListener::bind(("127.0.0.1", port))

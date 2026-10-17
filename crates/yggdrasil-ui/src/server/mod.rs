@@ -19,7 +19,8 @@ pub use setup::{
     SetupCreateTenant, SetupOutcome, SetupSaveConfig, SetupStep,
 };
 pub use status::{
-    AsteriskState, AsteriskStatus, SystemStatus, platform_system_status, tenant_system_status,
+    AsteriskState, AsteriskStatus, ReloadOutcome, SystemStatus, platform_system_status,
+    tenant_system_status,
 };
 
 /// Utente della pagina corrente (nome utente del tenant o

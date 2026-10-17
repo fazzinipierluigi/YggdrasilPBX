@@ -17,6 +17,7 @@ serde_json = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["stream"] }
 mongodb = { workspace = true }
 serde = { workspace = true }
+tracing = { workspace = true }
 
 [features]
 test-fixtures = ["dep:axum", "dep:serde_json"]

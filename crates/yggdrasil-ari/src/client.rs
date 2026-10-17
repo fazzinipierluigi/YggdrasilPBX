@@ -72,4 +72,25 @@ impl AriClient {
             other => Err(AriError::UnexpectedStatus(other.as_u16())),
         }
     }
+
+    /// Ricarica un modulo di Asterisk (`PUT /ari/asterisk/modules/{module}`),
+    /// per esempio `res_pjsip.so`, senza toccare le chiamate in corso.
+    /// Asterisk risponde 204 a reload riuscito; 404 se il modulo non è
+    /// caricato, 409 se il reload non è riuscito.
+    pub async fn reload_module(&self, module: &str) -> Result<(), AriError> {
+        let url = format!("{}/asterisk/modules/{module}", self.base_url);
+        let response = self
+            .http
+            .put(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await?;
+
+        match response.status() {
+            reqwest::StatusCode::NO_CONTENT => Ok(()),
+            reqwest::StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
+            other => Err(AriError::UnexpectedStatus(other.as_u16())),
+        }
+    }
 }

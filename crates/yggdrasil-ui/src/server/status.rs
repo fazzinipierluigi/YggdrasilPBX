@@ -1,7 +1,7 @@
 //! Stato di Asterisk e di MongoDB per la dashboard.
 //!
 //! I tipi qui sotto rispecchiano quelli di `yggdrasil-asterisk-supervisor`
-//! (`AsteriskState`, `AsteriskStatus`): quel crate dipende da tokio, reqwest e
+//! (`AsteriskState`, `AsteriskStatus`, `ReloadOutcome`): quel crate dipende da tokio, reqwest e
 //! dal driver di MongoDB e non si compila per il browser, mentre la risposta
 //! della server function deve essere nota anche al client WASM. Il server
 //! converte l'uno nell'altro (`yggdrasil_server::ui_status`).
@@ -30,6 +30,21 @@ pub struct AsteriskStatus {
     /// riavvio conserva il valore del processo precedente: va mostrato solo
     /// con lo stato `Running`.
     pub last_health_ok: Option<bool>,
+    /// Reload della configurazione via ARI tentati.
+    #[serde(default)]
+    pub reloads: u32,
+    /// Ora ed esito dell'ultimo reload via ARI, `None` se mai tentato.
+    #[serde(default)]
+    pub last_reload: Option<ReloadOutcome>,
+}
+
+/// Esito di un reload della configurazione via ARI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReloadOutcome {
+    /// Secondi Unix della fine del reload.
+    pub at_unix: i64,
+    /// `true` se tutti i moduli sono stati ricaricati.
+    pub ok: bool,
 }
 
 /// Risposta di [`tenant_system_status`] e [`platform_system_status`].

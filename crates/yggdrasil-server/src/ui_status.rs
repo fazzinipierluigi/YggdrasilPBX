@@ -15,7 +15,7 @@ use std::time::Duration;
 use yggdrasil_asterisk_supervisor as supervisor;
 use yggdrasil_db::MongoContext;
 use yggdrasil_ui::server::{
-    AsteriskState, AsteriskStatus, SERVICE_UNAVAILABLE, StatusFuture, SystemStatus,
+    AsteriskState, AsteriskStatus, ReloadOutcome, SERVICE_UNAVAILABLE, StatusFuture, SystemStatus,
 };
 
 /// Attesa massima della risposta di MongoDB al `ping`. La dashboard si
@@ -81,5 +81,10 @@ fn convert(status: &supervisor::AsteriskStatus) -> AsteriskStatus {
         restarts: status.restarts,
         last_restart_unix: status.last_restart_unix,
         last_health_ok: status.last_health_ok,
+        reloads: status.reloads,
+        last_reload: status.last_reload.as_ref().map(|outcome| ReloadOutcome {
+            at_unix: outcome.at_unix,
+            ok: outcome.ok,
+        }),
     }
 }

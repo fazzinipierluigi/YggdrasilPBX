@@ -296,6 +296,8 @@ fn status(
             restarts: if restart.is_some() { 2 } else { 0 },
             last_restart_unix: restart,
             last_health_ok: health,
+            reloads: 0,
+            last_reload: None,
         },
         mongo_ok,
     }

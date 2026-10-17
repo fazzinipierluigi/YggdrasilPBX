@@ -5605,6 +5605,7 @@ dependencies = [
  "testcontainers-modules",
  "thiserror 2.0.20",
  "tokio",
+ "tracing",
  "yggdrasil-ari",
  "yggdrasil-asterisk-supervisor",
  "yggdrasil-db",

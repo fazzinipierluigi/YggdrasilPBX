@@ -163,3 +163,76 @@ async fn ping_times_out_when_server_accepts_but_never_responds() {
 
     assert!(matches!(result, Err(AriError::Http(ref e)) if e.is_timeout()));
 }
+
+/// Server di prova per `PUT /ari/asterisk/modules/{module}`: risponde sempre
+/// con `status` e registra metodo e percorso di ogni richiesta ricevuta.
+async fn start_modules_server(status: StatusCode) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen_by_handler = seen.clone();
+    let app = Router::new().route(
+        "/ari/asterisk/modules/{module}",
+        axum::routing::any(
+            move |method: axum::http::Method,
+                  axum::extract::Path(module): axum::extract::Path<String>| {
+                let seen = seen_by_handler.clone();
+                async move {
+                    seen.lock().unwrap().push(format!("{method} {module}"));
+                    status
+                }
+            },
+        ),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}/ari"), seen)
+}
+
+#[tokio::test]
+async fn reload_module_sends_put_and_succeeds_on_204() {
+    let (base_url, seen) = start_modules_server(StatusCode::NO_CONTENT).await;
+    let client = AriClient::new(base_url, "ari-user", "ari-pass");
+
+    let result = client.reload_module("res_pjsip.so").await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(*seen.lock().unwrap(), vec!["PUT res_pjsip.so".to_string()]);
+}
+
+#[tokio::test]
+async fn reload_module_fails_with_unauthorized_on_401() {
+    let (base_url, _seen) = start_modules_server(StatusCode::UNAUTHORIZED).await;
+    let client = AriClient::new(base_url, "ari-user", "ari-pass");
+
+    let result = client.reload_module("pbx_config.so").await;
+
+    assert!(matches!(result, Err(AriError::Unauthorized)), "{result:?}");
+}
+
+#[tokio::test]
+async fn reload_module_fails_with_unexpected_status_on_404() {
+    let (base_url, _seen) = start_modules_server(StatusCode::NOT_FOUND).await;
+    let client = AriClient::new(base_url, "ari-user", "ari-pass");
+
+    let result = client.reload_module("app_queue.so").await;
+
+    assert!(
+        matches!(result, Err(AriError::UnexpectedStatus(404))),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn reload_module_fails_with_unexpected_status_on_500() {
+    let (base_url, _seen) = start_modules_server(StatusCode::INTERNAL_SERVER_ERROR).await;
+    let client = AriClient::new(base_url, "ari-user", "ari-pass");
+
+    let result = client.reload_module("app_queue.so").await;
+
+    assert!(
+        matches!(result, Err(AriError::UnexpectedStatus(500))),
+        "{result:?}"
+    );
+}

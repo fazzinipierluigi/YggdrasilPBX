@@ -3,11 +3,21 @@ use crate::{
     config::next_delay,
     error::SupervisorError,
     install::ensure_installed,
-    status::{AsteriskState, AsteriskStatus},
+    status::{AsteriskState, AsteriskStatus, ReloadOutcome},
 };
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tokio::process::{Child, Command};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
+use yggdrasil_ari::{AriClient, AriError};
+
+/// Moduli ricaricati via ARI dopo una rigenerazione della configurazione, in
+/// quest'ordine: endpoint e trunk, dialplan, code.
+const RELOAD_MODULES: [&str; 3] = ["res_pjsip.so", "pbx_config.so", "app_queue.so"];
+
+/// Finestra, dalla prima notifica, in cui le notifiche ravvicinate (per
+/// esempio una raffica di modifiche CRUD) si accorpano in un solo reload.
+const RELOAD_COALESCE_WINDOW: Duration = Duration::from_millis(500);
 
 /// Secondi Unix correnti; 0 se l'orologio è precedente all'epoca.
 fn unix_now() -> i64 {
@@ -32,6 +42,28 @@ fn publish_restart(status: &watch::Sender<AsteriskStatus>) {
     });
 }
 
+/// Consuma le notifiche di reload arrivate entro [`RELOAD_COALESCE_WINDOW`]:
+/// la raffica produce un solo reload. Una notifica successiva alla finestra
+/// resta in sospeso nel `Notify` e produce un nuovo reload.
+async fn coalesce_reload_notifications(reload: &Notify) {
+    let deadline = tokio::time::Instant::now() + RELOAD_COALESCE_WINDOW;
+    while tokio::time::timeout_at(deadline, reload.notified())
+        .await
+        .is_ok()
+    {}
+}
+
+/// Ricarica i [`RELOAD_MODULES`] in ordine; si ferma al primo errore e
+/// riporta il modulo che è fallito.
+async fn reload_modules(ari: &AriClient) -> Result<(), (&'static str, AriError)> {
+    for module in RELOAD_MODULES {
+        ari.reload_module(module)
+            .await
+            .map_err(|error| (module, error))?;
+    }
+    Ok(())
+}
+
 fn spawn_asterisk(binary: &Path, config: &SupervisorConfig) -> Result<Child, SupervisorError> {
     let child = Command::new(binary)
         .arg("-C")
@@ -45,11 +77,17 @@ fn spawn_asterisk(binary: &Path, config: &SupervisorConfig) -> Result<Child, Sup
 /// Esegue il ciclo di vita completo: assicura l'installazione, avvia il
 /// processo e lo supervisiona (health check + restart con backoff) finché
 /// `shutdown` non si completa. Ascolta anche `reload`: quando notificato
-/// (dopo una modifica CRUD Extensions/Trunks/Queues), forza un riavvio
-/// immediato del processo, senza applicare il backoff (riservato ai crash
-/// reali) — vedi la distinzione `should_backoff` più sotto.
-/// Un reload notificato durante il backoff lo interrompe: il processo riparte
-/// subito, una sola volta.
+/// (dopo una modifica CRUD della configurazione), accorpa le notifiche
+/// arrivate entro 500 ms e ricarica via ARI `res_pjsip.so`, `pbx_config.so`
+/// e `app_queue.so`, senza riavviare il processo (le chiamate in corso
+/// restano in piedi). Se un reload fallisce (o ARI non risponde) registra un
+/// `warn` e ripiega sul riavvio immediato del processo, senza applicare il
+/// backoff (riservato ai crash reali) — vedi la distinzione `should_backoff`
+/// più sotto. Un reload notificato durante il backoff lo interrompe: il
+/// processo, già terminato, riparte subito, una sola volta.
+///
+/// Ogni reload tentato incrementa `reloads` e registra `last_reload` (ora ed
+/// esito) nello stato pubblicato.
 ///
 /// `binary_override`: se `Some(path)`, salta del tutto `ensure_installed`
 /// (e quindi qualunque download) e lancia direttamente `path` — usato dai
@@ -128,7 +166,7 @@ async fn run_supervised(
     loop {
         let mut child = spawn_asterisk(&binary, &config)?;
         publish(status, |current| current.state = AsteriskState::Starting);
-        let ari = yggdrasil_ari::AriClient::new(
+        let ari = AriClient::new(
             format!("http://127.0.0.1:{}/ari", config.ari_port),
             config.ari_username.clone(),
             config.ari_password.clone(),
@@ -144,9 +182,10 @@ async fn run_supervised(
         // "il processo va riavviato" (sempre vero se si esce dal loop interno
         // senza `return`), ora distingue ESPLICITAMENTE se il riavvio deve
         // anche attendere il backoff (`true`, crash reale o health-check
-        // fallito) oppure no (`false`, reload volontario). In entrambi i casi
-        // il loop esterno riparte comunque (nessun `return` fuori dal ramo
-        // shutdown) — solo l'attesa del backoff è condizionale.
+        // fallito) oppure no (`false`, reload via ARI fallito). In entrambi i
+        // casi il loop esterno riparte comunque (nessun `return` fuori dal
+        // ramo shutdown) — solo l'attesa del backoff è condizionale. Un reload
+        // via ARI riuscito non esce dal loop interno: il processo resta vivo.
         let should_backoff = loop {
             tokio::select! {
                 _ = &mut shutdown => {
@@ -155,13 +194,37 @@ async fn run_supervised(
                     return Ok(());
                 }
                 _ = reload.notified() => {
-                    // Reload volontario (modifica CRUD Extensions/Trunks/Queues):
-                    // riavvio immediato, `should_backoff = false` — NON deve
-                    // attendere il backoff, che resta riservato ai crash reali.
-                    let _ = child.start_kill();
-                    let _ = child.wait().await;
-                    publish_restart(status);
-                    break false;
+                    // Reload della configurazione rigenerata: via ARI, senza
+                    // riavvio. Lo shutdown resta ascoltato durante la finestra
+                    // di accorpamento e le richieste ARI.
+                    let outcome = tokio::select! {
+                        _ = &mut shutdown => {
+                            let _ = child.start_kill();
+                            let _ = child.wait().await;
+                            return Ok(());
+                        }
+                        outcome = async {
+                            coalesce_reload_notifications(&reload).await;
+                            reload_modules(&ari).await
+                        } => outcome,
+                    };
+                    let ok = outcome.is_ok();
+                    publish(status, |current| {
+                        current.reloads = current.reloads.saturating_add(1);
+                        current.last_reload = Some(ReloadOutcome { at_unix: unix_now(), ok });
+                    });
+                    if let Err((module, error)) = outcome {
+                        // Ripiego: riavvio immediato, `should_backoff = false`
+                        // — NON deve attendere il backoff, che resta
+                        // riservato ai crash reali.
+                        tracing::warn!(
+                            "reload via ARI di {module} fallito ({error}): riavvio di Asterisk, le chiamate in corso cadono"
+                        );
+                        let _ = child.start_kill();
+                        let _ = child.wait().await;
+                        publish_restart(status);
+                        break false;
+                    }
                 }
                 _ = tokio::time::sleep(config.health_check_interval) => {
                     if child.try_wait()?.is_some() {
