@@ -648,7 +648,7 @@ async fn outbound_dial_applies_strip_and_prepend() {
         .find("exten => _0X.,1,Set(CALLERID(num)=")
         .expect("Set del CallerID come priorità 1");
     let dial = route
-        .find("same => n,Dial(PJSIP/+39${EXTEN:1}@acme-prov)\n")
+        .find("same => n,Dial(PJSIP/+39${FILTER(0123456789*#+,${EXTEN:1})}@acme-prov)\n")
         .expect("Dial con strip e prepend");
     let hangup = route.find("same => n,Hangup()\n").expect("Hangup finale");
     assert!(set < dial && dial < hangup, "{route}");
@@ -736,7 +736,7 @@ async fn caller_id_precedence() {
     // Nessuno dei tre: resta il numero del chiamante.
     assert!(
         context(&dialplan, "tenant-acme-out-30").contains(
-            "exten => _1X.,1,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:${CALLERID(num)})})\n"
+            "exten => _1X.,1,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:${FILTER(0123456789+,${CALLERID(num)})})})\n"
         ),
         "{dialplan}"
     );
@@ -1180,7 +1180,7 @@ async fn unrouted_s_and_short_dids_reach_the_catch_all() {
         inbound,
         "exten => 0612345678,1,Dial(PJSIP/acme-100)\n\
          exten => h,1,NoOp()\n\
-         exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant acme: DID ${EXTEN} senza rotta sul trunk prov)\n\
+         exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant acme: DID ${FILTER(0-9a-zA-Z+*#,${EXTEN})} senza rotta sul trunk prov)\n\
          same => n,Hangup(1)\n\n"
     );
 }
@@ -1298,7 +1298,7 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
         ],
         "{dialplan}"
     );
-    let fallback = "?${YGG_OUT_CID}:${CALLERID(num)})})\n";
+    let fallback = "?${YGG_OUT_CID}:${FILTER(0123456789+,${CALLERID(num)})})})\n";
     assert!(
         context(&dialplan, "tenant-acme-out-30").contains(fallback),
         "{dialplan}"
@@ -1428,4 +1428,65 @@ async fn every_endpoint_keeps_media_through_asterisk() {
             "{name}:\n{endpoint}"
         );
     }
+}
+
+/// Fix C1 (review finale): il numero composto da un interno entrava così
+/// com'era nell'argomento di `Dial`. Con un pattern `_0X.` l'interno 100 di
+/// acme che compone `01&PJSIP/beta-100&PJSIP/x` faceva squillare un interno
+/// di beta (o usciva da un trunk di un altro tenant): `&` separa le
+/// destinazioni di `Dial`. Ogni `${EXTEN}` e ogni dato del chiamante dentro
+/// l'argomento di un'applicazione passa da `FILTER` con i soli caratteri
+/// ammessi.
+#[tokio::test]
+async fn caller_data_in_application_arguments_is_always_filtered() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_outbound_route(&db, "tutto", 10, "_0X.", 0, "", "prov", None)
+        .await
+        .unwrap();
+    create_outbound_route(&db, "strip", 20, "_9X.", 1, "+39", "prov", None)
+        .await
+        .unwrap();
+    create_inbound_route(
+        &db,
+        "ufficio",
+        "prov",
+        "0612345678",
+        &to(DestinationKind::Extension, "100"),
+    )
+    .await
+    .unwrap();
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    assert!(
+        dialplan.contains("same => n,Dial(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-prov)\n"),
+        "{dialplan}"
+    );
+    assert!(
+        dialplan
+            .contains("same => n,Dial(PJSIP/+39${FILTER(0123456789*#+,${EXTEN:1})}@acme-prov)\n"),
+        "{dialplan}"
+    );
+    // Nessun `${EXTEN` o `${CALLERID(` fuori da un `FILTER`: tolti i
+    // `FILTER(...,${EXTEN...})` e `FILTER(...,${CALLERID(num)})` non ne
+    // resta nessuno.
+    let mut rest = dialplan.clone();
+    for filtered in [
+        "${FILTER(0123456789*#+,${EXTEN:0})}",
+        "${FILTER(0123456789*#+,${EXTEN:1})}",
+        "${FILTER(0123456789+,${CALLERID(num)})}",
+        "${FILTER(0-9a-zA-Z+*#,${EXTEN})}",
+    ] {
+        rest = rest.replace(filtered, "");
+    }
+    // `CALLERID(num)=` come destinazione di `Set` non è un dato letto.
+    rest = rest.replace("Set(CALLERID(num)=", "Set(");
+    assert!(!rest.contains("${EXTEN"), "{rest}");
+    assert!(!rest.contains("CALLERID("), "{rest}");
 }

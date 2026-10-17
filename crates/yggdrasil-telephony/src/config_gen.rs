@@ -267,8 +267,9 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
 
 /// CallerID di ripiego di una rotta in uscita, se quello dell'interno manca:
 /// quello della rotta, poi quello del trunk, altrimenti il numero del
-/// chiamante invariato. Un CallerID non valido è ignorato con un `warn` che
-/// dice da dove viene.
+/// chiamante ridotto a cifre e `+` (è un dato del chiamante dentro
+/// l'argomento di `Set`, vedi `outbound_route_context`). Un CallerID non
+/// valido è ignorato con un `warn` che dice da dove viene.
 fn caller_id_fallback(slug: &str, route: &OutboundRoute, trunk: &Trunk) -> String {
     let candidates = [
         ("della rotta", &route.name, &route.caller_id),
@@ -286,11 +287,17 @@ fn caller_id_fallback(slug: &str, route: &OutboundRoute, trunk: &Trunk) -> Strin
             caller_id.escape_debug()
         );
     }
-    "${CALLERID(num)}".to_string()
+    "${FILTER(0123456789+,${CALLERID(num)})}".to_string()
 }
 
 /// Context `tenant-{slug}-out-{priorità}` di una rotta in uscita, oppure
 /// `None` (con un `warn`) se la rotta è orfana o ha valori non validi.
+///
+/// Il numero composto è un dato del chiamante: nell'argomento di `Dial`
+/// passa da `FILTER` con le sole cifre, `*`, `#` e `+`. Senza, con un
+/// pattern come `_0X.` un interno che compone `01&PJSIP/altro-100` farebbe
+/// squillare anche un endpoint di un altro tenant (`&` separa le
+/// destinazioni di `Dial`).
 fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -> Option<String> {
     let Some(trunk) = trunks.iter().find(|trunk| trunk.name == route.trunk) else {
         tracing::warn!(
@@ -311,7 +318,7 @@ fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -
     Some(format!(
         "[tenant-{slug}-out-{priority}]\n\
          exten => {pattern},1,Set(CALLERID(num)=${{IF($[\"${{YGG_OUT_CID}}\"!=\"\"]?${{YGG_OUT_CID}}:{fallback})}})\n\
-         same => n,Dial(PJSIP/{prepend}${{EXTEN:{strip}}}@{slug}-{trunk})\n\
+         same => n,Dial(PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{trunk})\n\
          same => n,Hangup()\n\n",
         priority = route.priority,
         pattern = route.pattern,
@@ -327,7 +334,8 @@ fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -
 ///   provider può chiamare la Request-URI senza numero;
 /// - `h` vuoto, perché il ramo finale lo prenderebbe a ogni riaggancio;
 /// - il ramo finale, che prende qualunque altra cosa (`s` senza `any`, DID
-///   di un carattere o con `*` e `#`), la registra e chiude.
+///   di un carattere o con `*` e `#`), la registra e chiude. Il DID (`!`
+///   prende qualunque carattere) arriva nel messaggio solo filtrato.
 ///
 /// Le rotte con destinazione inesistente o valori non validi sono saltate
 /// con un `warn`.
@@ -381,7 +389,7 @@ fn inbound_trunk_context(
          {exact}\
          {any}\
          exten => h,1,NoOp()\n\
-         exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant {slug}: DID ${{EXTEN}} senza rotta sul trunk {name})\n\
+         exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant {slug}: DID ${{FILTER(0-9a-zA-Z+*#,${{EXTEN}})}} senza rotta sul trunk {name})\n\
          same => n,Hangup(1)\n\n",
         name = trunk.name,
     )
