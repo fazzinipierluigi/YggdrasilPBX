@@ -236,3 +236,27 @@ async fn reload_module_fails_with_unexpected_status_on_500() {
         "{result:?}"
     );
 }
+
+/// Il reload di `res_pjsip.so` è sincrono e può durare più dei 2 s di
+/// `ping` (molti endpoint, identify su hostname da risolvere): un reload
+/// che risponde dopo 3 s deve riuscire, non scadere.
+#[tokio::test]
+async fn reload_module_waits_longer_than_the_ping_timeout() {
+    let app = Router::new().route(
+        "/ari/asterisk/modules/{module}",
+        axum::routing::put(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            StatusCode::NO_CONTENT
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let client = AriClient::new(format!("http://{addr}/ari"), "ari-user", "ari-pass");
+
+    let result = client.reload_module("res_pjsip.so").await;
+
+    assert!(result.is_ok(), "{result:?}");
+}

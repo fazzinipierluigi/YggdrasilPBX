@@ -15,6 +15,11 @@ use yggdrasil_ari::{AriClient, AriError};
 /// quest'ordine: endpoint e trunk, dialplan, code.
 const RELOAD_MODULES: [&str; 3] = ["res_pjsip.so", "pbx_config.so", "app_queue.so"];
 
+/// Attesa massima, dopo un reload fallito, perché un processo che sta
+/// terminando da solo risulti terminato: la connessione ARI si chiude un
+/// istante prima che lo stato d'uscita sia disponibile.
+const EXIT_GRACE: Duration = Duration::from_millis(200);
+
 /// Finestra, dalla prima notifica, in cui le notifiche ravvicinate (per
 /// esempio una raffica di modifiche CRUD) si accorpano in un solo reload.
 const RELOAD_COALESCE_WINDOW: Duration = Duration::from_millis(500);
@@ -54,7 +59,9 @@ async fn coalesce_reload_notifications(reload: &Notify) {
 }
 
 /// Ricarica i [`RELOAD_MODULES`] in ordine; si ferma al primo errore e
-/// riporta il modulo che è fallito.
+/// riporta il modulo che è fallito. Nessun nuovo tentativo: anche un 409 di
+/// Asterisk (reload già in corso o modulo che non lo supporta) è un errore e
+/// porta al ripiego sul riavvio.
 async fn reload_modules(ari: &AriClient) -> Result<(), (&'static str, AriError)> {
     for module in RELOAD_MODULES {
         ari.reload_module(module)
@@ -178,6 +185,17 @@ async fn run_supervised(
         // contro il nuovo processo appena riavviato).
         let mut consecutive_failures = 0u32;
 
+        // Scadenza persistente dell'health check, per processo: un `sleep`
+        // ricreato a ogni giro del `select!` ripartirebbe da zero dopo ogni
+        // reload, e reload più frequenti dell'intervallo rimanderebbero
+        // all'infinito health check e rilevamento dei crash. Il primo tick
+        // arriva dopo un intervallo, come prima.
+        let mut health_check = tokio::time::interval_at(
+            tokio::time::Instant::now() + config.health_check_interval,
+            config.health_check_interval,
+        );
+        health_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
         // `should_backoff` (rinominata da `should_restart`): prima significava
         // "il processo va riavviato" (sempre vero se si esce dal loop interno
         // senza `return`), ora distingue ESPLICITAMENTE se il riavvio deve
@@ -213,6 +231,21 @@ async fn run_supervised(
                         current.reloads = current.reloads.saturating_add(1);
                         current.last_reload = Some(ReloadOutcome { at_unix: unix_now(), ok });
                     });
+                    if outcome.is_err() {
+                        // Il processo è terminato durante la finestra o le
+                        // richieste ARI: è un crash vero, con il backoff.
+                        let exited = match child.try_wait()? {
+                            Some(_) => true,
+                            None => tokio::time::timeout(EXIT_GRACE, child.wait())
+                                .await
+                                .is_ok(),
+                        };
+                        if exited {
+                            tracing::warn!("Asterisk è terminato durante il reload della configurazione");
+                            publish_restart(status);
+                            break true;
+                        }
+                    }
                     if let Err((module, error)) = outcome {
                         // Ripiego: riavvio immediato, `should_backoff = false`
                         // — NON deve attendere il backoff, che resta
@@ -226,7 +259,7 @@ async fn run_supervised(
                         break false;
                     }
                 }
-                _ = tokio::time::sleep(config.health_check_interval) => {
+                _ = health_check.tick() => {
                     if child.try_wait()?.is_some() {
                         publish_restart(status);
                         break true;

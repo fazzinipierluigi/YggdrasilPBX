@@ -23,6 +23,9 @@
 //!   ricevuto, riuscito o no.
 //! - `.fake_asterisk_reload_fails` (opzionale): se presente, i reload
 //!   rispondono 500 invece di 204.
+//! - `.fake_asterisk_reload_crashes` (opzionale): se presente, ogni
+//!   reload ricevuto fa terminare il processo con `exit(1)` senza rispondere,
+//!   per simulare un crash durante il reload.
 
 use axum::{
     Router,
@@ -115,6 +118,13 @@ async fn reload_module(
         {
             let _ = writeln!(file, "{module}");
         }
+    }
+    if creds
+        .config_dir
+        .join(".fake_asterisk_reload_crashes")
+        .exists()
+    {
+        std::process::exit(1);
     }
     if creds
         .config_dir

@@ -78,6 +78,7 @@ async fn wait_status(
 
 struct Running {
     config_dir: std::path::PathBuf,
+    ari_port: u16,
     reload: Arc<Notify>,
     status: watch::Receiver<AsteriskStatus>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
@@ -88,16 +89,29 @@ struct Running {
 /// Avvia il supervisor sul fake e attende il primo health check superato.
 /// `reload_fails`: crea il marker che fa rispondere 500 ai reload.
 async fn start(reload_fails: bool) -> Running {
+    let mut running = spawn(reload_fails, |_| {}).await;
+    wait_status(&mut running.status, "Running", |s| {
+        s.state == AsteriskState::Running
+    })
+    .await;
+    running
+}
+
+/// Avvia il supervisor sul fake senza attendere nulla; `adjust` modifica la
+/// configurazione di prova.
+async fn spawn(reload_fails: bool, adjust: impl FnOnce(&mut SupervisorConfig)) -> Running {
     let tmp = tempfile::tempdir().unwrap();
-    let config = test_config(tmp.path().to_path_buf());
+    let mut config = test_config(tmp.path().to_path_buf());
+    adjust(&mut config);
     std::fs::create_dir_all(&config.config_dir).unwrap();
     yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
     let config_dir = config.config_dir.clone();
+    let ari_port = config.ari_port;
     if reload_fails {
         std::fs::write(config_dir.join(".fake_asterisk_reload_fails"), "").unwrap();
     }
 
-    let (status_tx, mut status) = status_channel();
+    let (status_tx, status) = status_channel();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let reload = Arc::new(Notify::new());
     let reload_for_run = reload.clone();
@@ -114,13 +128,10 @@ async fn start(reload_fails: bool) -> Running {
         )
         .await
     });
-    wait_status(&mut status, "Running", |s| {
-        s.state == AsteriskState::Running
-    })
-    .await;
 
     Running {
         config_dir,
+        ari_port,
         reload,
         status,
         shutdown: Some(shutdown_tx),
@@ -216,4 +227,92 @@ async fn failed_reload_falls_back_to_restart() {
     assert_eq!(after.reloads, 1);
     assert!(after.last_restart_unix.is_some());
     running.stop().await;
+}
+
+/// Un crash del processo durante il reload è un crash vero: riavvio con il
+/// backoff (qui 30 s), non il riavvio immediato del ripiego.
+#[tokio::test]
+async fn crash_during_reload_restarts_with_backoff() {
+    let mut running = start(false).await;
+    std::fs::write(running.config_dir.join(".fake_asterisk_reload_crashes"), "").unwrap();
+
+    running.reload.notify_one();
+    let after = wait_status(&mut running.status, "riavvio dopo il crash", |s| {
+        s.restarts == 1
+    })
+    .await;
+    // Il ripiego immediato rilancerebbe il processo in pochi millisecondi;
+    // con il backoff di 30 s il secondo avvio non arriva.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    assert_eq!(after.state, AsteriskState::Restarting);
+    assert_eq!(lines(&running.config_dir, ".fake_asterisk_starts").len(), 1);
+    running.stop().await;
+}
+
+/// Reload riusciti più frequenti dell'intervallo dell'health check non lo
+/// rimandano all'infinito: il primo health check (che porta a `Running`)
+/// avviene comunque.
+#[tokio::test]
+async fn frequent_reloads_do_not_starve_the_health_check() {
+    let mut running = spawn(false, |config| {
+        config.health_check_interval = Duration::from_millis(1500);
+    })
+    .await;
+    // Il fake deve essere in ascolto prima dei reload, altrimenti
+    // fallirebbero e il supervisor ripiegherebbe sul riavvio.
+    let ari = yggdrasil_ari::AriClient::new(
+        format!("http://127.0.0.1:{}/ari", running.ari_port),
+        "yggdrasil",
+        "changeme",
+    );
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while ari.ping().await.is_err() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Una notifica ogni 200 ms per 5 s: ogni reload dura almeno la finestra
+    // di accorpamento (500 ms), molto meno dell'intervallo di 1,5 s.
+    let reload = running.reload.clone();
+    let spam = tokio::spawn(async move {
+        for _ in 0..25 {
+            reload.notify_one();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    let reached = tokio::time::timeout(
+        Duration::from_secs(4),
+        running
+            .status
+            .wait_for(|s| s.state == AsteriskState::Running),
+    )
+    .await
+    .is_ok_and(|seen| seen.is_ok());
+    let _ = spam.await;
+
+    assert!(
+        reached,
+        "l'health check deve avvenire anche durante reload continui"
+    );
+    let now = running.status.borrow().clone();
+    assert!(now.reloads >= 2, "reload: {}", now.reloads);
+    assert_eq!(now.restarts, 0);
+    running.stop().await;
+}
+
+/// Uno shutdown subito dopo una notifica non attende la fine del reload
+/// oltre la finestra di accorpamento.
+#[tokio::test]
+async fn shutdown_right_after_a_reload_notification_stops_promptly() {
+    let running = start(false).await;
+
+    running.reload.notify_one();
+    let started = std::time::Instant::now();
+    running.stop().await;
+
+    assert!(
+        started.elapsed() < Duration::from_millis(1000),
+        "run() deve terminare entro 500 ms più un margine (impiegati {:?})",
+        started.elapsed()
+    );
 }

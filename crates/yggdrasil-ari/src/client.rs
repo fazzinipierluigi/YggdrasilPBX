@@ -7,6 +7,14 @@ use crate::error::AriError;
 /// Asterisk bloccato trattiene il chiamante (l'health check del supervisor).
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Timeout di un reload di modulo ([`AriClient::reload_module`]). Asterisk
+/// risponde solo a reload finito, e il reload di `res_pjsip.so` può durare
+/// secondi (molti endpoint, `identify` su hostname da risolvere via DNS).
+/// Scaduto il timeout il supervisor ripiega sul riavvio e le chiamate
+/// cadono, anche se il reload stava riuscendo: 10 s lasciano margine a un
+/// reload lento e limitano l'attesa con un Asterisk bloccato.
+const RELOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Risposta di `GET /ari/asterisk/info`, nella forma di un Asterisk reale
 /// (modello `AsteriskInfo` di `rest-api/asterisk.json`). Si leggono solo i
 /// campi usati: gli altri (`config`, `status`) vengono ignorati.
@@ -83,7 +91,7 @@ impl AriClient {
             .http
             .put(&url)
             .basic_auth(&self.username, Some(&self.password))
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(RELOAD_TIMEOUT)
             .send()
             .await?;
 
