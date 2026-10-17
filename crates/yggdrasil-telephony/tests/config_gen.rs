@@ -1613,3 +1613,32 @@ async fn extension_endpoints_handle_nat() {
         assert!(endpoint.contains(option), "{option}{endpoint}");
     }
 }
+
+/// rtp_timeout (review finale): se un telefono o il provider spariscono
+/// senza BYE il canale resterebbe aperto per sempre (e con lui la chiamata
+/// attiva e il trunk occupato). Asterisk chiude il canale dopo 120 s senza
+/// RTP, 600 s se la chiamata è in attesa.
+#[tokio::test]
+async fn every_endpoint_has_rtp_timeouts() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_trunk(&db, "reg", "R", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_trunk_with_options(&db, "ip", "I", "203.0.113.5", 5060, "", "", &ip_trunk(None))
+        .await
+        .unwrap();
+
+    let (pjsip, _) = generate(&mongo).await;
+
+    for name in ["acme-100", "acme-reg", "acme-ip"] {
+        let endpoint = typed_section(&pjsip, name, "endpoint").expect("endpoint");
+        assert!(endpoint.contains("rtp_timeout = 120\n"), "{name}:\n{endpoint}");
+        assert!(
+            endpoint.contains("rtp_timeout_hold = 600\n"),
+            "{name}:\n{endpoint}"
+        );
+    }
+}

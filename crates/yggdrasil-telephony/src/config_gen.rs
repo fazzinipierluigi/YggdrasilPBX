@@ -148,6 +148,10 @@ fn extension_callerid(extension: &Extension) -> String {
 /// arriva), `force_rport` (le risposte SIP alla porta sorgente) e
 /// `rewrite_contact` (il Contact registrato diventa l'indirizzo visto da
 /// Asterisk, non quello privato del telefono).
+///
+/// `rtp_timeout = 120` e `rtp_timeout_hold = 600` (anche sui trunk): un
+/// telefono o un provider spariti senza BYE non lasciano il canale aperto
+/// per sempre.
 fn pjsip_extension(slug: &str, extension: &Extension) -> String {
     let qualified = format!("{slug}-{}", extension.number);
     let mut set_var = String::new();
@@ -169,6 +173,8 @@ fn pjsip_extension(slug: &str, extension: &Extension) -> String {
          disallow = all\n\
          allow = alaw,ulaw\n\
          direct_media = no\n\
+         rtp_timeout = 120\n\
+         rtp_timeout_hold = 600\n\
          rtp_symmetric = yes\n\
          force_rport = yes\n\
          rewrite_contact = yes\n\
@@ -265,6 +271,8 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
          disallow = all\n\
          allow = alaw,ulaw\n\
          direct_media = no\n\
+         rtp_timeout = 120\n\
+         rtp_timeout_hold = 600\n\
          identify_by = ip\n\
          {endpoint_extra}\
          aors = {qualified}\n\n",
