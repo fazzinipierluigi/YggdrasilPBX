@@ -79,13 +79,13 @@ La Fase 1 ha tre pezzi:
     `registration` le sezioni di oggi; con `ip` nessuna `registration` né `auth` in uscita.
     In entrambi i casi una sezione `type = identify` con `match = {host}`.
 - `extensions.conf`, per ogni tenant:
-  - `[tenant-{slug}]`: gli interni e le code di oggi, più `include => tenant-{slug}-out-{n}`
+  - `[tenant-{slug}]`: gli interni e le code di oggi, più `include => tenant-{slug}-out_{n}`
     per ogni rotta in uscita **in ordine di priorità** (un context per rotta: Asterisk
     ordinerebbe i pattern di un solo context per specificità, non per priorità).
-  - `[tenant-{slug}-out-{n}]`: `exten => {pattern},1,Set(CALLERID(num)=...)` (CallerID
+  - `[tenant-{slug}-out_{n}]`: `exten => {pattern},1,Set(CALLERID(num)=...)` (CallerID
     dell'interno, poi della rotta, poi del trunk),
-    `Dial(PJSIP/{prepend}${EXTEN:{strip}}@{slug}-{trunk})` (prepend prima delle cifre
-    rimaste), poi `Hangup()`.
+    `Dial(PJSIP/{prepend}${FILTER(0123456789*#+,${EXTEN:{strip}})}@{slug}-{trunk})`
+    (prepend prima delle cifre rimaste), poi `Hangup()`.
   - `[from-trunk-{slug}-{trunk}]`: un `exten` per DID esatto e `_X.`/`_[+0-9].` per `any`,
     verso `Dial(PJSIP/{slug}-{numero})` o `Queue({slug}-{numero})`; DID senza rotta:
     `exten => _[+0-9a-zA-Z].,1,Log(NOTICE,...)` e `Hangup(1)`.
@@ -247,3 +247,41 @@ Decisioni prese durante l'esecuzione (righe `Ruling:` del ledger
   `func_callerid`) erano già nel tarball autonomo (133346287 byte, moduli abilitati di default
   da `menuselect`): quelli che mancavano sono stati aggiunti a `REQUIRED_MODULES`, così una
   build futura fallisce se spariscono, senza ricostruire il tarball.
+- **Fix-wave finale** (review finale del branch):
+  - **C1, dati del chiamante filtrati nel dialplan.** Il numero composto entrava così com'era
+    nell'argomento di `Dial`: con un pattern `_0X.` l'interno 100 di acme che componeva
+    `01&PJSIP/beta-100&PJSIP/x` faceva squillare un interno di beta (`&` separa le
+    destinazioni di `Dial`) o usciva dal trunk di un altro tenant. Ora
+    `Dial(PJSIP/{prepend}${FILTER(0123456789*#+,${EXTEN:{strip}})}@{slug}-{trunk})`; il
+    CallerID di ripiego è `${FILTER(0123456789+,${CALLERID(num)})}` e il DID nel `Log` del ramo
+    finale `${FILTER(0-9a-zA-Z+*#,${EXTEN})}`. Sono gli unici dati del chiamante negli
+    argomenti di applicazioni del dialplan generato (DID, pattern, prefissi e numeri delle
+    destinazioni sono validati). `func_strings` (`FILTER`) e `app_verbose` (`Log`) sono fra i
+    moduli richiesti dalla build di Asterisk.
+  - **I1, tenant di un canale.** Non lo slug noto più lungo: l'endpoint è la parte del nome
+    fra `PJSIP/` e l'ultimo `-`, lo slug è la parte dell'endpoint prima del suo ultimo `-`
+    (gli identificatori non hanno trattini), accettata solo se uguale a uno slug noto. Con i
+    tenant `acme` e `acme-100`, `PJSIP/acme-100-00000001` è dell'interno 100 di `acme`.
+  - **I2, nomi dei context.** `tenant-{slug}-out_{n}` invece di `tenant-{slug}-out-{n}`: con
+    `-out-` il context della rotta 1 di `acme` coincideva con il context del tenant
+    `acme-out-1`. Ragionamento sui nomi generati: uno slug ha `-` ma non `_`, un
+    identificatore ha `_` ma non `-`. `{slug}-{id}` (sezioni PJSIP, code) e
+    `from-trunk-{slug}-{trunk}` si scompongono in modo univoco all'ultimo `-`;
+    `tenant-{slug}-out_{n}` è l'unico nome con `_` fuori dall'identificatore e non coincide
+    con `tenant-{altro slug}`; i prefissi `tenant-` e `from-trunk-` non si sovrappongono. Le
+    sezioni fisse `global`, `transport-udp` e `transport-tcp` hanno tipi (`global`,
+    `transport`) che nessuna sezione di tenant usa; Asterisk distingue gli oggetti PJSIP per
+    tipo, quindi un trunk `udp` del tenant `transport` produce `[transport-udp]` di tipo
+    `aor`/`endpoint` senza collisione.
+  - **I3, host dei trunk `ip`.** Solo un indirizzo IP letterale (`IpAddr`): con un nome DNS il
+    controllo degli host condivisi si aggirava con due nomi che risolvono allo stesso IP.
+    Creazione e modifica rispondono 400; la generazione salta con un `warn` un trunk `ip` con
+    un nome. I trunk `registration` accettano ancora un nome. Nome e host sono validati prima
+    del controllo degli host della piattaforma (un input non valido è 400, non 409).
+  - **I4, NAT degli interni.** `rtp_symmetric = yes`, `force_rport = yes`,
+    `rewrite_contact = yes` sugli endpoint degli interni. Nel test di installazione il
+    REGISTER di SIPp parte quindi dalla porta del Contact (Asterisk registra l'indirizzo da
+    cui arriva).
+  - **rtp_timeout.** `rtp_timeout = 120` e `rtp_timeout_hold = 600` su interni e trunk: un
+    telefono o un provider spariti senza BYE non lasciano il canale aperto.
+  - **Eventi ARI.** Anche `ChannelCallerId` aggiorna la voce del canale.

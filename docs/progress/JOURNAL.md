@@ -1855,3 +1855,26 @@ Matrice ridotta (86 verifiche nella sezione 16c in ogni esecuzione, tutte verdi)
 
 Merge in `develop` NON eseguito: in attesa della review finale del branch e della conferma
 dell'utente.
+
+Review finale e fix-wave finale (2026-10-17, `5431912`..`22a9878`, più i documenti): C1
+critico, il numero composto entrava nell'argomento di `Dial` e con `&` un interno faceva
+squillare endpoint di altri tenant; ora `FILTER(0123456789*#+,...)` (anche sul CallerID di
+ripiego e sul DID del `Log`), `func_strings` e `app_verbose` fra i moduli richiesti. I1 tenant
+di un canale dall'endpoint (`rsplit_once('-')`) e non dal prefisso più lungo; I2 context
+`tenant-{slug}-out_{n}` (con `-out-` lo slug `acme-out-1` prendeva il context della rotta 1 di
+`acme`); I3 trunk `ip` solo con un IP letterale; I4 opzioni NAT sugli interni; `rtp_timeout`
+120/600; validazione dei trunk prima del controllo degli host; `ChannelCallerId`; test HTTP
+delle rotte in entrata, shutdown nella finestra di reload a 300 ms, 401 esatto. Nel test di
+installazione: 404 esatto, conteggio degli INVITE provato positivo, negativi di frode via
+trunk `ip` (numero esterno e interno senza DID: 404 dal ramo finale, nessun INVITE) e di C1
+(provato con Asterisk reale: il provider riceve `sip:391100@`, beta-100 nessun INVITE). Con
+`rewrite_contact` il REGISTER di SIPp parte dalla porta del Contact. Suite 583 passati, 0
+falliti.
+
+| Sistema | explicit | rendered |
+|---|---|---|
+| debian-12 | 482 | 491 |
+| alpine-3.22 | 484 | 493 |
+
+(104 verifiche nella sezione 16c in ogni esecuzione.) Merge NON eseguito: in attesa della
+conferma dell'utente.

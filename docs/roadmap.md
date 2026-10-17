@@ -80,4 +80,5 @@ piattaforma. Il test di installazione prova chiamate reali con SIPp contro l'Ast
 installato (registrazione, interno↔interno, uscita con strip e prepend, entrata da DID, trunk
 con registrazione riconosciuto via `line`, isolamento fra tenant, rifiuto senza
 autenticazione, modifica durante una chiamata senza riavvio). Scostamenti dalla spec nella
-sua ultima sezione.
+sua ultima sezione. Review finale e fix-wave finale fatte il 2026-10-17; merge in attesa
+della conferma dell'utente.

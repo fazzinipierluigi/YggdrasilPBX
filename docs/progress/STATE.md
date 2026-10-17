@@ -1,12 +1,12 @@
 # STATE
 
-Aggiornato: 2026-10-17 (Fase 1, pezzo 1 completato sul branch `feat/phase1-calls`; merge NON
-eseguito)
+Aggiornato: 2026-10-17 (Fase 1, pezzo 1 completato sul branch `feat/phase1-calls`, review
+finale e fix-wave finale fatte; merge NON eseguito)
 
 ## Fase corrente
 Fase 1 — MVP telefonico, in tre pezzi (spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`):
-pezzo 1 (chiamate end-to-end) completato sul branch `feat/phase1-calls` il 2026-10-17, merge in
-`develop` in attesa di review finale e conferma dell'utente; pezzo 2 (pagine UI di interni,
+pezzo 1 (chiamate end-to-end) completato sul branch `feat/phase1-calls` il 2026-10-17, review
+finale e fix-wave finale fatte, merge in `develop` in attesa della conferma dell'utente; pezzo 2 (pagine UI di interni,
 trunk e rotte) e pezzo 3 (TUI) da fare.
 Fase 0 — Fondamenta: chiusa il 2026-10-16, merge fast-forward di `feat/phase0-ui` in `develop`
 eseguito dopo conferma dell'utente (HEAD `06b0254`, nessun push).
@@ -543,9 +543,45 @@ CI scaffold, git con branch master/develop).
   verde. Scostamenti dalla spec nella sua ultima sezione.
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 1, pezzo 1 completato sul branch `feat/phase1-calls` (2026-10-17): review finale del
-branch, poi merge in `develop` solo dopo conferma dell'utente (merge NON eseguito). Poi pezzo 2
-(pagine UI) e pezzo 3 (TUI), ciascuno dal brainstorming.
+Fase 1, pezzo 1 completato sul branch `feat/phase1-calls` (2026-10-17), review finale e
+fix-wave finale fatte: merge in `develop` solo dopo conferma dell'utente (merge NON eseguito).
+Poi pezzo 2 (pagine UI) e pezzo 3 (TUI), ciascuno dal brainstorming.
+
+Decisione aperta per l'utente: i trunk `ip` (riconosciuti dal solo indirizzo, senza
+autenticazione) oggi li crea qualunque tenant con il permesso `Trunks: Scrittura`, e chi crea
+per primo un trunk `ip` su un IP se lo prende (409 agli altri). Alternativa: trunk `ip` creati
+o approvati solo dalla piattaforma.
+
+Fix-wave finale del pezzo 1 (fatta, 2026-10-17): C1 (numero composto e CallerID filtrati con
+`FILTER` negli argomenti del dialplan: con `&` un interno chiamava endpoint di altri tenant),
+I1 (tenant di un canale dall'endpoint, non dal prefisso più lungo), I2 (context
+`tenant-{slug}-out_{n}`), I3 (trunk `ip` solo con un IP letterale), I4 (`rtp_symmetric`,
+`force_rport`, `rewrite_contact` sugli interni), `rtp_timeout` 120/600 su interni e trunk,
+T3-M2 (validazione prima del controllo degli host), T3-M7, T4-M-b, T5-M2
+(`ChannelCallerId`), codice esatto 401 nel test di T6, T7-M1/M2/M3 (404 esatto, conteggio
+degli INVITE provato positivo e fallito se il file manca, negativi di frode via trunk `ip` e
+di C1 con SIPp). Dettagli: `.superpowers/sdd/2026-10-17-phase1-calls/final-fixwave-report.md`.
+
+Backlog per la Fase 11 (minori della Fase 1, pezzo 1, non presi dalla fix-wave): M1 pattern
+`_.` e `_!` delle rotte in uscita prendono anche `h`, `i`, `t`; M2 il 409 sull'host di un
+trunk `ip` rivela a un tenant che un altro tenant usa quell'host (oracolo); M3 slug legacy che
+oggi sono riservati bloccano l'avvio; T2-M-a hostname e IP a cui risolve non riconosciuti come
+stesso host; T2-M-b IPv6 con zone id confrontato in minuscolo; T2-M-c trunk `ip` su un host
+condiviso senza chiamate in entrata (documentare in README/UI); T3-M3 PUT di un trunk bloccato
+da un conflitto preesistente anche senza cambiare host; T3-M4 scansione di tutti i trunk con le
+password (proiettare) e slug legacy riservato → 500; T3-M5 CallerID e nome dell'interno in due
+update separati; T3-M6 helper `non_empty` duplicato; inventario REST che verifica le
+dichiarazioni e non il `route_layer`; T4-M-a `EXIT_GRACE` non coperta da test; T4-M-c test
+degli health check sensibile ai tempi; T4-M-d reload bloccato che trattiene il supervisor fino
+a 30 s; T5-M3 `since_unix` di ripiego instabile; T5-M4 niente `Unavailable` allo shutdown;
+T5-M5 canali `Local/`; T5-M6 test mancanti degli eventi (backoff, JSON malformato, shutdown nel
+backoff, evento prima dell'istantanea); T6-M3 warn rumorosi all'avvio degli eventi; lettura di
+tutta la collezione `tenants` per richiesta; T7-M4 `run.sh stop` sempre 0; T7-M5 pausa fissa
+di 8 s nel registrar; T7-M6 password SIP in chiaro nel file del relay e negli argomenti di
+`docker exec`; T7-M7 pin di `sip-tester` su un mirror vivo; `sip_ports_of` non verifica
+`0.0.0.0`; nel test di installazione niente RTP, niente chiamata su TCP, niente NAT reale;
+`update_trunk` (API di Fase 0, usata solo dai test) può dare un nome a un trunk `ip`
+esistente (la generazione lo salta).
 
 Storico (Fase 0):
 Fase 0 chiusa: merge fast-forward di `feat/phase0-ui` in `develop` eseguito il 2026-10-16 dopo
