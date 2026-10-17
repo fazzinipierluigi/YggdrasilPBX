@@ -412,11 +412,11 @@ async fn session_of_another_tenant_is_rejected() {
     let cookie = tenant_cookie(&state, "acme", "user-1").await;
     let router = yggdrasil_server::active_calls::router(state);
 
+    // Le sessioni stanno nel database del tenant: quella di acme non
+    // esiste in beta, quindi nessuna sessione (401), non un permesso
+    // mancante (403).
     let (status, body) = get(&router, "/beta/calls/active", Some(&cookie)).await;
-    assert!(
-        status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
-        "{status} {body}"
-    );
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.get("calls").is_none(), "{body}");
 }
 
