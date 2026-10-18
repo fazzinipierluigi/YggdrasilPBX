@@ -21,11 +21,15 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
 use leptos::prelude::{Owner, RenderHtml, ServerFnError, use_context};
 use mongodb::bson::doc;
-use yggdrasil_acl::{Level, Module, PermissionDeclaration, RequiredPermission, check_permission};
+use yggdrasil_acl::{
+    Level, Module, PermissionDeclaration, RequiredPermission, Role, check_permission,
+    effective_level,
+};
 use yggdrasil_auth::platform_admin::{PLATFORM_ADMINS_COLLECTION, PlatformAdmin};
 use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, validate_session};
 use yggdrasil_auth::user::{USERS_COLLECTION, User};
 use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
+use yggdrasil_ui::server::AccessLevel;
 
 /// Chi può aprire una pagina (o chiamare una server function).
 #[derive(Debug, Clone, Copy)]
@@ -112,6 +116,146 @@ pub const UI_PAGES: &[UiPage] = &[
         path: "/setup",
         access: UiAccess::SetupMode,
         operation: "ui.setup_wizard",
+    }, // Pagine di gestione: elenco `Elenco`, creazione `Scrittura`, dettaglio
+    // `Lettura` (la modifica dal dettaglio la controlla la server function,
+    // con `Scrittura`).
+    UiPage {
+        path: "/{tenant}/admin/extensions",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Extensions,
+            level: Level::Elenco,
+        }),
+        operation: "ui.extensions_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/extensions/new",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Extensions,
+            level: Level::Scrittura,
+        }),
+        operation: "ui.extension_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/extensions/{number}",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Extensions,
+            level: Level::Lettura,
+        }),
+        operation: "ui.extension_detail",
+    },
+    UiPage {
+        path: "/{tenant}/admin/queues",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Queues,
+            level: Level::Elenco,
+        }),
+        operation: "ui.queues_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/queues/new",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Queues,
+            level: Level::Scrittura,
+        }),
+        operation: "ui.queue_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/queues/{number}",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Queues,
+            level: Level::Lettura,
+        }),
+        operation: "ui.queue_detail",
+    },
+    UiPage {
+        path: "/{tenant}/admin/trunks",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Trunks,
+            level: Level::Elenco,
+        }),
+        operation: "ui.trunks_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/trunks/new",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Trunks,
+            level: Level::Scrittura,
+        }),
+        operation: "ui.trunk_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/trunks/{name}",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Trunks,
+            level: Level::Lettura,
+        }),
+        operation: "ui.trunk_detail",
+    },
+    UiPage {
+        path: "/{tenant}/admin/outbound-routes",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Routes,
+            level: Level::Elenco,
+        }),
+        operation: "ui.outbound_routes_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/outbound-routes/new",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Routes,
+            level: Level::Scrittura,
+        }),
+        operation: "ui.outbound_route_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/outbound-routes/{name}",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Routes,
+            level: Level::Lettura,
+        }),
+        operation: "ui.outbound_route_detail",
+    },
+    UiPage {
+        path: "/{tenant}/admin/inbound-routes",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Routes,
+            level: Level::Elenco,
+        }),
+        operation: "ui.inbound_routes_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/inbound-routes/new",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Routes,
+            level: Level::Scrittura,
+        }),
+        operation: "ui.inbound_route_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/inbound-routes/{name}",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::Routes,
+            level: Level::Lettura,
+        }),
+        operation: "ui.inbound_route_detail",
+    },
+    UiPage {
+        path: "/{tenant}/admin/calls",
+        access: UiAccess::Tenant(RequiredPermission {
+            module: Module::ActiveCalls,
+            level: Level::Elenco,
+        }),
+        operation: "ui.active_calls",
+    },
+    UiPage {
+        path: "/platform/admin/trunks",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform_trunks",
+    },
+    UiPage {
+        path: "/platform/admin/calls",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform_active_calls",
     },
 ];
 
@@ -184,6 +328,70 @@ inventory::submit! {
     PermissionDeclaration { module: Module::Stato, level: Level::Lettura, operation: "ui.tenant_system_status", route: "POST /api/tenant_system_status" }
 }
 
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Elenco, operation: "ui.extensions_list", route: "GET /{tenant}/admin/extensions" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.extension_new", route: "GET /{tenant}/admin/extensions/new" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Lettura, operation: "ui.extension_detail", route: "GET /{tenant}/admin/extensions/{number}" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Elenco, operation: "ui.queues_list", route: "GET /{tenant}/admin/queues" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "ui.queue_new", route: "GET /{tenant}/admin/queues/new" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Lettura, operation: "ui.queue_detail", route: "GET /{tenant}/admin/queues/{number}" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Elenco, operation: "ui.trunks_list", route: "GET /{tenant}/admin/trunks" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.trunk_new", route: "GET /{tenant}/admin/trunks/new" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Lettura, operation: "ui.trunk_detail", route: "GET /{tenant}/admin/trunks/{name}" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.outbound_routes_list", route: "GET /{tenant}/admin/outbound-routes" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.outbound_route_new", route: "GET /{tenant}/admin/outbound-routes/new" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Lettura, operation: "ui.outbound_route_detail", route: "GET /{tenant}/admin/outbound-routes/{name}" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.inbound_routes_list", route: "GET /{tenant}/admin/inbound-routes" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.inbound_route_new", route: "GET /{tenant}/admin/inbound-routes/new" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Lettura, operation: "ui.inbound_route_detail", route: "GET /{tenant}/admin/inbound-routes/{name}" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::ActiveCalls, level: Level::Elenco, operation: "ui.active_calls", route: "GET /{tenant}/admin/calls" }
+}
+
 /// Percorsi di `paths` (le pagine dell'app) senza una voce in [`UI_PAGES`].
 pub fn undeclared_pages(paths: &[String]) -> Vec<String> {
     paths
@@ -247,6 +455,50 @@ pub async fn authorize_tenant(
     check_permission(&principal.roles, principal.elevated, required)
         .map_err(|_| UiAuthError::Forbidden)?;
     Ok(user)
+}
+
+/// Come [`authorize_tenant`] (senza controllo se `required` è `None`), con
+/// i livelli dei moduli dell'utente per la navigazione della pagina
+/// ([`ui_permissions`]).
+async fn authorize_tenant_page(
+    state: &AppState,
+    tenant: &str,
+    jar: &SignedCookieJar,
+    required: Option<RequiredPermission>,
+) -> Result<(TenantUser, yggdrasil_ui::server::Permissions), UiAuthError> {
+    let (user, principal) = authenticate_tenant(state, tenant, jar).await?;
+    if let Some(required) = required {
+        check_permission(&principal.roles, principal.elevated, required)
+            .map_err(|_| UiAuthError::Forbidden)?;
+    }
+    Ok((user, ui_permissions(&principal.roles, principal.elevated)))
+}
+
+/// Livelli dei moduli della UI con la stessa valutazione di
+/// [`check_permission`]: con il breakglass attivo `Scrittura` ovunque,
+/// altrimenti il massimo dei ruoli effettivi.
+pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::Permissions {
+    let level = |module| {
+        let level = if elevated {
+            Level::Scrittura
+        } else {
+            effective_level(roles, module)
+        };
+        match level {
+            Level::Nessuno => AccessLevel::Nessuno,
+            Level::Elenco => AccessLevel::Elenco,
+            Level::Lettura => AccessLevel::Lettura,
+            Level::Scrittura => AccessLevel::Scrittura,
+        }
+    };
+    yggdrasil_ui::server::Permissions {
+        stato: level(Module::Stato),
+        extensions: level(Module::Extensions),
+        queues: level(Module::Queues),
+        trunks: level(Module::Trunks),
+        routes: level(Module::Routes),
+        active_calls: level(Module::ActiveCalls),
+    }
 }
 
 /// Come [`authorize_tenant`] senza il controllo del permesso: utente
@@ -746,19 +998,19 @@ pub async fn ui_guard(
                 tracing::error!("pagina del tenant senza segmento {{tenant}}: {path}");
                 return forbidden_response();
             };
-            let outcome = match page.access {
-                UiAccess::Tenant(required) => {
-                    authorize_tenant(&state, slug.as_str(), &jar, required).await
-                }
-                _ => authenticate_tenant_session(&state, slug.as_str(), &jar).await,
+            let required = match page.access {
+                UiAccess::Tenant(required) => Some(required),
+                _ => None,
             };
+            let outcome = authorize_tenant_page(&state, slug.as_str(), &jar, required).await;
             match outcome {
-                Ok(user) => {
+                Ok((user, permissions)) => {
                     request
                         .extensions_mut()
                         .insert(yggdrasil_ui::server::CurrentUser {
                             name: user.username.clone(),
                         });
+                    request.extensions_mut().insert(permissions);
                     request.extensions_mut().insert(user);
                     next.run(request).await
                 }

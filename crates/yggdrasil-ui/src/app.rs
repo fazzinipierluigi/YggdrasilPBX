@@ -1,9 +1,20 @@
 //! Componente radice e documento HTML completo servito dall'SSR.
 
 use crate::layout::HeadCommon;
+use crate::pages::calls::{PlatformCallsPage, TenantCallsPage};
 use crate::pages::errors::NotFound;
+use crate::pages::extensions::{ExtensionDetailPage, ExtensionNewPage, ExtensionsPage};
+use crate::pages::inbound_routes::{
+    InboundRouteDetailPage, InboundRouteNewPage, InboundRoutesPage,
+};
 use crate::pages::login::{PlatformLoginPage, TenantLoginPage};
+use crate::pages::outbound_routes::{
+    OutboundRouteDetailPage, OutboundRouteNewPage, OutboundRoutesPage,
+};
+use crate::pages::platform_trunks::PlatformTrunksPage;
+use crate::pages::queues::{QueueDetailPage, QueueNewPage, QueuesPage};
 use crate::pages::setup::SetupPage;
+use crate::pages::trunks::{TrunkDetailPage, TrunkNewPage, TrunksPage};
 use crate::pages::{PlatformDashboard, TenantDashboard};
 use leptos::prelude::*;
 use leptos_meta::{MetaTags, Title, provide_meta_context};
@@ -43,6 +54,11 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
 /// precedono quelle con `:tenant`, così `/platform/` non è letto come un
 /// tenant (lo slug `platform` è comunque riservato). `/setup` è il wizard di
 /// primo avvio, servito solo in modalità setup.
+///
+/// Pagine di gestione sotto `/{t}/admin/...` e `/platform/admin/...`
+/// (`admin` non è uno slug ammesso come secondo segmento di nessuna API
+/// REST). `new` precede `:number`/`:name`: la prima rotta che corrisponde
+/// vince, quindi un elemento chiamato `new` non ha la pagina di dettaglio.
 #[component]
 pub fn App() -> impl IntoView {
     provide_meta_context();
@@ -54,8 +70,32 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/setup") view=SetupPage />
                 <Route path=path!("/platform/login") view=PlatformLoginPage />
                 <Route path=path!("/platform/") view=PlatformDashboard />
+                <Route path=path!("/platform/admin/trunks") view=PlatformTrunksPage />
+                <Route path=path!("/platform/admin/calls") view=PlatformCallsPage />
                 <Route path=path!("/:tenant/login") view=TenantLoginPage />
                 <Route path=path!("/:tenant/") view=TenantDashboard />
+                <Route path=path!("/:tenant/admin/extensions") view=ExtensionsPage />
+                <Route path=path!("/:tenant/admin/extensions/new") view=ExtensionNewPage />
+                <Route path=path!("/:tenant/admin/extensions/:number") view=ExtensionDetailPage />
+                <Route path=path!("/:tenant/admin/queues") view=QueuesPage />
+                <Route path=path!("/:tenant/admin/queues/new") view=QueueNewPage />
+                <Route path=path!("/:tenant/admin/queues/:number") view=QueueDetailPage />
+                <Route path=path!("/:tenant/admin/trunks") view=TrunksPage />
+                <Route path=path!("/:tenant/admin/trunks/new") view=TrunkNewPage />
+                <Route path=path!("/:tenant/admin/trunks/:name") view=TrunkDetailPage />
+                <Route path=path!("/:tenant/admin/outbound-routes") view=OutboundRoutesPage />
+                <Route path=path!("/:tenant/admin/outbound-routes/new") view=OutboundRouteNewPage />
+                <Route
+                    path=path!("/:tenant/admin/outbound-routes/:name")
+                    view=OutboundRouteDetailPage
+                />
+                <Route path=path!("/:tenant/admin/inbound-routes") view=InboundRoutesPage />
+                <Route path=path!("/:tenant/admin/inbound-routes/new") view=InboundRouteNewPage />
+                <Route
+                    path=path!("/:tenant/admin/inbound-routes/:name")
+                    view=InboundRouteDetailPage
+                />
+                <Route path=path!("/:tenant/admin/calls") view=TenantCallsPage />
             </Routes>
         </Router>
     }

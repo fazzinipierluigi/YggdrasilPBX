@@ -9,10 +9,12 @@
 //! Ogni server function ha una voce in
 //! `yggdrasil_server::ui_auth::UI_SERVER_FNS` con il suo accesso dichiarato.
 
+pub mod manage;
 pub mod session;
 pub mod setup;
 pub mod status;
 
+pub use manage::*;
 pub use session::{PlatformLogin, PlatformLogout, TenantLogin, TenantLogout};
 pub use setup::{
     NewPlatformAdmin, NewTenant, SETUP_DONE_MANUAL, SETUP_DONE_RESTART, SetupCreatePlatformAdmin,
@@ -146,16 +148,16 @@ pub const KNOWN_ERROR_MESSAGES: &[&str] = &[
 
 /// Messaggio da mostrare per l'errore di una server function.
 ///
-/// Solo i messaggi di [`KNOWN_ERROR_MESSAGES`]; qualunque altro testo diventa
+/// Solo i messaggi di [`KNOWN_ERROR_MESSAGES`] e quelli delle pagine di
+/// gestione ([`MANAGE_MESSAGES`], con parametri ammessi: vedi
+/// [`is_manage_message`]); qualunque altro testo diventa
 /// il messaggio generico. L'errore di un form senza JavaScript arriva
 /// nell'URL (`__path`, `__err`), quindi chiunque può costruire un link che lo
 /// contiene: senza questo filtro la pagina mostrerebbe, con l'aspetto di un
 /// avviso ufficiale, un testo scelto da altri.
 pub fn error_message(error: &leptos::prelude::ServerFnError) -> String {
     match error {
-        leptos::prelude::ServerFnError::ServerError(message)
-            if KNOWN_ERROR_MESSAGES.contains(&message.as_str()) =>
-        {
+        leptos::prelude::ServerFnError::ServerError(message) if is_manage_message(message) => {
             message.clone()
         }
         _ => SERVICE_UNAVAILABLE.to_string(),

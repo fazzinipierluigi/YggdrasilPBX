@@ -57,8 +57,10 @@ async fn route_skeleton_renders_each_page() {
         let html = render_at(url);
         assert!(html.contains(text), "{url}: {html}");
     }
-    // `/platform/` non è letta come dashboard di un tenant `platform`.
-    assert!(!render_at("/platform/").contains(">Dashboard<"));
+    // `/platform/` non è letta come dashboard di un tenant `platform`: la
+    // voce "Dashboard" ora c'è anche nella navigazione della piattaforma, il
+    // segno della pagina del tenant è il suo logout.
+    assert!(!render_at("/platform/").contains("tenant_logout"));
 }
 
 #[test]
@@ -187,6 +189,10 @@ fn render_as(url: &str, user: &str) -> String {
         provide_context(pending_status_backend());
         provide_context(leptos_router::location::RequestUrl::new(&url));
         provide_context(yggdrasil_ui::server::CurrentUser { name: user });
+        // Permessi messi dalla guardia: con tutti, ogni voce del tenant.
+        provide_context(yggdrasil_ui::server::Permissions::all(
+            yggdrasil_ui::server::AccessLevel::Scrittura,
+        ));
         yggdrasil_ui::shell(options).to_html()
     })
 }

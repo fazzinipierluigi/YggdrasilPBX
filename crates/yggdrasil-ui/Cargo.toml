@@ -25,6 +25,8 @@ icons.workspace = true
 leptos_ui.workspace = true
 strum.workspace = true
 serde.workspace = true
+web-sys.workspace = true
+js-sys.workspace = true
 
 [dev-dependencies]
 # I test di rendering (tests/ssr.rs) richiedono la feature `ssr`, attiva anche

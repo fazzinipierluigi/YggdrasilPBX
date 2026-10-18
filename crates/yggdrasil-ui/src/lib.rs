@@ -22,11 +22,15 @@ pub use pages::errors::{forbidden_document, not_found_document, unavailable_docu
 /// client: così la pagina di destinazione passa dalla guardia del server.
 /// L'hook si registra una sola volta e il primo vince, quindi deve precedere
 /// il `Router`, che altrimenti registrerebbe il proprio.
+///
+/// Registra anche `window.ScrollLock`, che gli script dei componenti rust-ui
+/// `dialog` e `select` chiamano all'apertura e alla chiusura.
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn hydrate() {
     let _ = leptos::server_fn::redirect::set_redirect_hook(|location: &str| {
         let _ = leptos::prelude::window().location().set_href(location);
     });
+    components::hooks::use_scroll_lock::init();
     leptos::mount::hydrate_body(App);
 }

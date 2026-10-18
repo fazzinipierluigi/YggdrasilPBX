@@ -1,0 +1,325 @@
+//! Backend delle server function delle pagine di gestione
+//! (`yggdrasil_ui::server::ManageBackend`) e traduzione degli esiti dello
+//! strato di servizio ([`crate::services::ServiceError`]) negli errori
+//! mostrati dalla UI ([`ManageError`]).
+//!
+//! Verso il browser vanno solo i messaggi dell'elenco chiuso
+//! (`yggdrasil_ui::server::MANAGE_MESSAGES`): il messaggio del dominio di
+//! `Invalid`/`Malformed` può contenere il valore inserito (per la password
+//! di un trunk, la password) e non esce mai, né verso il browser né nel log.
+//! Parametri solo identificatori e numeri già validati (nomi delle rotte,
+//! `tenant/trunk`, il massimo di caratteri del motivo).
+
+use crate::services::ServiceError;
+use crate::services::platform_trunks::MAX_REASON_CHARS;
+use axum::http::StatusCode;
+use leptos::prelude::use_context;
+use yggdrasil_acl::RequiredPermission;
+use yggdrasil_ui::server::{self as ui, ManageBackend, ManageError};
+
+/// Implementazione delle server function di gestione di `yggdrasil_ui`.
+/// Le operazioni si aggiungono con le pagine che le usano.
+pub const MANAGE_BACKEND: ManageBackend = ManageBackend {};
+
+/// Entità dell'operazione: sceglie il messaggio dei duplicati, delle
+/// cancellazioni bloccate e dello stato di approvazione.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entity {
+    Extension,
+    Queue,
+    Trunk,
+    OutboundRoute,
+    InboundRoute,
+    /// Trunk `ip` visto dalla piattaforma (approvazione, rifiuto, revoca).
+    PlatformTrunk,
+}
+
+/// Stato HTTP e [`ManageError`] di un esito dello strato di servizio.
+pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageError) {
+    let status = error.status();
+    let error = match error {
+        ServiceError::Invalid { field, .. } | ServiceError::Malformed { field, .. } => {
+            // Il messaggio del dominio può contenere il valore: solo il campo
+            // nel log.
+            tracing::info!("valore non valido nel campo {field}");
+            invalid(field, entity)
+        }
+        ServiceError::NotFound => ManageError::general(ui::NOT_FOUND),
+        ServiceError::ReferenceMissing { field, .. } => match field {
+            "trunk" => ManageError::at(field, ui::MISSING_TRUNK),
+            "destination_number" => ManageError::at(field, ui::MISSING_DESTINATION),
+            _ => ManageError::at(field, ui::INVALID_VALUE),
+        },
+        ServiceError::Duplicate { field } => ManageError::at(field, duplicate(field, entity)),
+        ServiceError::InUse { by } => {
+            let template = match entity {
+                Entity::Extension => ui::IN_USE_BY_EXTENSION,
+                Entity::Queue => ui::IN_USE_BY_QUEUE,
+                Entity::Trunk | Entity::PlatformTrunk => ui::IN_USE_BY_TRUNK,
+                Entity::OutboundRoute | Entity::InboundRoute => ui::IN_USE,
+            };
+            let names: Vec<&str> = by.iter().map(String::as_str).collect();
+            ManageError::with_params(None, template, &names)
+        }
+        ServiceError::HostUnavailable { .. } => ManageError::at("host", ui::HOST_UNAVAILABLE),
+        // I trunk che occupano l'host (anche di altri tenant) solo verso la
+        // piattaforma.
+        ServiceError::HostHeld { by } if entity == Entity::PlatformTrunk => {
+            let holders: Vec<String> = by
+                .iter()
+                .map(|holder| format!("{}/{}", holder.tenant, holder.name))
+                .collect();
+            let holders: Vec<&str> = holders.iter().map(String::as_str).collect();
+            ManageError::with_params(Some("host"), ui::HOST_HELD, &holders)
+        }
+        ServiceError::HostHeld { .. } => ManageError::at("host", ui::HOST_UNAVAILABLE),
+        ServiceError::Modified => ManageError::general(ui::MODIFIED),
+        ServiceError::Internal => ManageError::general(ui::SERVICE_UNAVAILABLE),
+    };
+    (status, error)
+}
+
+/// [`manage_error`] con lo stato HTTP impostato sulla risposta della server
+/// function.
+pub fn fail(error: ServiceError, entity: Entity) -> ManageError {
+    let (status, error) = manage_error(error, entity);
+    match use_context::<leptos_axum::ResponseOptions>() {
+        Some(options) => options.set_status(status),
+        None => tracing::error!("ResponseOptions assente dal contesto della server function"),
+    }
+    error
+}
+
+/// [`crate::ui_auth::require_tenant`] per le server function di gestione.
+pub async fn require_tenant(
+    tenant: &str,
+    required: RequiredPermission,
+) -> Result<crate::ui_auth::TenantUser, ManageError> {
+    crate::ui_auth::require_tenant(tenant, required)
+        .await
+        .map_err(ManageError::from)
+}
+
+/// [`crate::ui_auth::require_platform`] per le server function di gestione.
+pub async fn require_platform() -> Result<crate::platform_auth::PlatformAdminId, ManageError> {
+    crate::ui_auth::require_platform()
+        .await
+        .map_err(ManageError::from)
+}
+
+fn invalid(field: &'static str, entity: Entity) -> ManageError {
+    let message = match field {
+        "number" => ui::INVALID_NUMBER,
+        "name" => ui::INVALID_NAME,
+        "outbound_caller_id" | "caller_id" => ui::INVALID_CALLER_ID,
+        "pattern" => ui::INVALID_PATTERN,
+        "strip" => ui::INVALID_STRIP,
+        "prepend" => ui::INVALID_PREPEND,
+        "did" => ui::INVALID_DID,
+        "destination_number" => ui::INVALID_DESTINATION,
+        "host" => ui::INVALID_HOST,
+        "username" => ui::INVALID_USERNAME,
+        "password" => ui::INVALID_PASSWORD,
+        "members" => ui::INVALID_MEMBERS,
+        "reason" => {
+            return ManageError::with_params(
+                Some(field),
+                ui::REASON_TOO_LONG,
+                &[&MAX_REASON_CHARS.to_string()],
+            );
+        }
+        "approval" if entity == Entity::PlatformTrunk => ui::APPROVAL_STATE,
+        "approval" => ui::APPROVAL_NOT_REJECTED,
+        _ => ui::INVALID_VALUE,
+    };
+    ManageError::at(field, message)
+}
+
+fn duplicate(field: &str, entity: Entity) -> &'static str {
+    match (field, entity) {
+        ("number", Entity::Extension) => ui::DUPLICATE_EXTENSION,
+        ("number", Entity::Queue) => ui::DUPLICATE_QUEUE,
+        ("name", Entity::Trunk | Entity::PlatformTrunk) => ui::DUPLICATE_TRUNK,
+        ("name", Entity::OutboundRoute | Entity::InboundRoute) => ui::DUPLICATE_ROUTE,
+        ("priority", _) => ui::DUPLICATE_PRIORITY,
+        ("did", _) => ui::DUPLICATE_DID,
+        _ => ui::DUPLICATE_VALUE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yggdrasil_telephony::trunk::{HostHolder, TrunkAuthMode};
+
+    fn error(error: ServiceError, entity: Entity) -> ManageError {
+        manage_error(error, entity).1
+    }
+
+    /// Ogni errore prodotto è già nell'elenco chiuso: la UI lo mostra così
+    /// com'è.
+    fn assert_sanitized(error: &ManageError) {
+        assert_eq!(&error.sanitized(), error, "{error:?}");
+    }
+
+    /// Il messaggio del dominio della password di un trunk contiene la
+    /// password: non arriva mai al browser.
+    #[test]
+    fn the_domain_message_never_reaches_the_browser() {
+        let secret = "segreta=1";
+        let domain = format!("'{secret}': non può contenere newline, '[', ']', ';' o '='");
+        for service in [
+            ServiceError::Malformed {
+                field: "password",
+                message: domain.clone(),
+            },
+            ServiceError::Invalid {
+                field: "password",
+                message: domain.clone(),
+            },
+        ] {
+            let (status, error) = manage_error(service, Entity::Trunk);
+            assert!(status.is_client_error(), "{status}");
+            assert!(!error.message.contains(secret), "{error:?}");
+            assert_eq!(error, ManageError::at("password", ui::INVALID_PASSWORD));
+            assert_sanitized(&error);
+        }
+    }
+
+    #[test]
+    fn every_field_has_its_fixed_message() {
+        for (field, message) in [
+            ("number", ui::INVALID_NUMBER),
+            ("name", ui::INVALID_NAME),
+            ("outbound_caller_id", ui::INVALID_CALLER_ID),
+            ("caller_id", ui::INVALID_CALLER_ID),
+            ("pattern", ui::INVALID_PATTERN),
+            ("strip", ui::INVALID_STRIP),
+            ("prepend", ui::INVALID_PREPEND),
+            ("did", ui::INVALID_DID),
+            ("destination_number", ui::INVALID_DESTINATION),
+            ("host", ui::INVALID_HOST),
+            ("username", ui::INVALID_USERNAME),
+            ("password", ui::INVALID_PASSWORD),
+            ("members", ui::INVALID_MEMBERS),
+            ("approval", ui::APPROVAL_NOT_REJECTED),
+        ] {
+            let produced = error(
+                ServiceError::Invalid {
+                    field,
+                    message: "valore 'x y'".to_string(),
+                },
+                Entity::Trunk,
+            );
+            assert_eq!(produced, ManageError::at(field, message), "{field}");
+            assert_sanitized(&produced);
+        }
+        let reason = error(
+            ServiceError::Invalid {
+                field: "reason",
+                message: "troppo lungo".to_string(),
+            },
+            Entity::PlatformTrunk,
+        );
+        assert_eq!(reason.message, "Il motivo supera i 500 caratteri");
+        assert_sanitized(&reason);
+        let approval = error(
+            ServiceError::Invalid {
+                field: "approval",
+                message: "il trunk non è approvato".to_string(),
+            },
+            Entity::PlatformTrunk,
+        );
+        assert_eq!(approval.message, ui::APPROVAL_STATE);
+    }
+
+    #[test]
+    fn duplicates_name_the_entity() {
+        for (field, entity, message) in [
+            ("number", Entity::Extension, ui::DUPLICATE_EXTENSION),
+            ("number", Entity::Queue, ui::DUPLICATE_QUEUE),
+            ("name", Entity::Trunk, ui::DUPLICATE_TRUNK),
+            ("name", Entity::OutboundRoute, ui::DUPLICATE_ROUTE),
+            ("name", Entity::InboundRoute, ui::DUPLICATE_ROUTE),
+            ("priority", Entity::OutboundRoute, ui::DUPLICATE_PRIORITY),
+            ("did", Entity::InboundRoute, ui::DUPLICATE_DID),
+        ] {
+            let (status, produced) = manage_error(ServiceError::Duplicate { field }, entity);
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(produced, ManageError::at(field, message));
+            assert_sanitized(&produced);
+        }
+    }
+
+    #[test]
+    fn blocked_deletion_lists_the_routes() {
+        let by = vec!["uscita_mobile".to_string(), "entrata_sede".to_string()];
+        let produced = error(ServiceError::InUse { by }, Entity::Trunk);
+        assert_eq!(
+            produced.message,
+            "Il trunk è usato dalle rotte: uscita_mobile, entrata_sede"
+        );
+        assert_sanitized(&produced);
+        let produced = error(
+            ServiceError::InUse {
+                by: vec!["r1".to_string()],
+            },
+            Entity::Extension,
+        );
+        assert_eq!(produced.message, "L'interno è usato dalle rotte: r1");
+    }
+
+    #[test]
+    fn other_tenants_holding_the_host_are_named_only_to_the_platform() {
+        let by = vec![HostHolder {
+            tenant: "beta".to_string(),
+            name: "sede".to_string(),
+            auth_mode: TrunkAuthMode::Ip,
+        }];
+        let platform = error(
+            ServiceError::HostHeld { by: by.clone() },
+            Entity::PlatformTrunk,
+        );
+        assert_eq!(platform.message, "L'host è già usato dai trunk: beta/sede");
+        assert_sanitized(&platform);
+        let tenant = error(ServiceError::HostHeld { by }, Entity::Trunk);
+        assert_eq!(tenant, ManageError::at("host", ui::HOST_UNAVAILABLE));
+        let tenant = error(
+            ServiceError::HostUnavailable {
+                message: "host '10.0.0.1' già usato".to_string(),
+            },
+            Entity::Trunk,
+        );
+        assert_eq!(tenant, ManageError::at("host", ui::HOST_UNAVAILABLE));
+    }
+
+    #[test]
+    fn references_and_generic_outcomes() {
+        for (service, expected) in [
+            (
+                ServiceError::ReferenceMissing {
+                    field: "trunk",
+                    message: "trunk 'x' inesistente".to_string(),
+                },
+                ManageError::at("trunk", ui::MISSING_TRUNK),
+            ),
+            (
+                ServiceError::ReferenceMissing {
+                    field: "destination_number",
+                    message: "interno '1' inesistente".to_string(),
+                },
+                ManageError::at("destination_number", ui::MISSING_DESTINATION),
+            ),
+            (ServiceError::NotFound, ManageError::general(ui::NOT_FOUND)),
+            (ServiceError::Modified, ManageError::general(ui::MODIFIED)),
+            (
+                ServiceError::Internal,
+                ManageError::general(ui::SERVICE_UNAVAILABLE),
+            ),
+        ] {
+            let produced = error(service, Entity::OutboundRoute);
+            assert_eq!(produced, expected);
+            assert_sanitized(&produced);
+        }
+    }
+}

@@ -84,6 +84,11 @@ leptos_ui = "0.3.22"
 # Richiesto dai componenti rust-ui `input` e `sidenav` (`cargo_dependencies` del
 # registro): `cargo search strum`, `cargo info strum@0.28.0`.
 strum = { version = "0.28.0", features = ["derive"] }
+# Richiesti dai hook rust-ui `use_scroll_lock` e `use_can_scroll_vertical`
+# (dipendenze di `dialog` e `select`): stesse versioni già nel Cargo.lock
+# tramite leptos (`cargo tree -i web-sys`, `cargo tree -i js-sys`).
+web-sys = { version = "0.3.106", features = ["CssStyleDeclaration", "Document", "Element", "Event", "EventTarget", "HtmlElement", "Node", "NodeList", "Window"] }
+js-sys = "0.3.106"
 # Asset della UI incorporati nel binario: `cargo search rust-embed`,
 # `cargo info rust-embed@8.13.0`.
 rust-embed = "8.13.0"

@@ -5747,6 +5747,7 @@ version = "0.1.0"
 dependencies = [
  "any_spawner",
  "icons",
+ "js-sys",
  "leptos",
  "leptos_axum",
  "leptos_meta",
@@ -5757,6 +5758,7 @@ dependencies = [
  "tokio",
  "tw_merge",
  "wasm-bindgen",
+ "web-sys",
  "yggdrasil-ui",
 ]
 

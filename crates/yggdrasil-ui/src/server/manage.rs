@@ -1,0 +1,374 @@
+//! Tipi condivisi delle pagine di gestione (interni, code, trunk, rotte,
+//! chiamate attive, trunk IP della piattaforma): permessi dell'utente per la
+//! navigazione, errore dei moduli con il campo responsabile e backend delle
+//! server function.
+//!
+//! Come per le altre server function, la logica sta in `yggdrasil-server`
+//! (strato di servizio `services`, lo stesso delle API REST), raggiunta
+//! tramite [`ManageBackend`] nel contesto di Leptos.
+
+use leptos::prelude::ServerFnError;
+use leptos::server_fn::codec::JsonEncoding;
+use leptos::server_fn::error::{FromServerFnError, ServerFnErrorErr};
+use serde::{Deserialize, Serialize};
+
+use super::{KNOWN_ERROR_MESSAGES, SERVICE_UNAVAILABLE};
+
+/// Livello di permesso di un modulo, come `yggdrasil_acl::Level` (che non
+/// si compila per il browser): il server converte l'uno nell'altro.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+pub enum AccessLevel {
+    #[default]
+    Nessuno,
+    Elenco,
+    Lettura,
+    Scrittura,
+}
+
+/// Livelli dei moduli dell'utente del tenant della pagina corrente,
+/// calcolati dalla guardia del server (ruoli effettivi e breakglass, la
+/// stessa valutazione dei permessi) e messi nel contesto di Leptos. La UI li
+/// usa solo per mostrare o nascondere voci e pulsanti: ogni pagina e ogni
+/// server function controllano comunque il permesso sul server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Permissions {
+    /// Stato del sistema (dashboard).
+    pub stato: AccessLevel,
+    pub extensions: AccessLevel,
+    pub queues: AccessLevel,
+    pub trunks: AccessLevel,
+    /// Rotte in uscita e in entrata.
+    pub routes: AccessLevel,
+    pub active_calls: AccessLevel,
+}
+
+impl Permissions {
+    /// Lo stesso livello su ogni modulo.
+    pub const fn all(level: AccessLevel) -> Self {
+        Self {
+            stato: level,
+            extensions: level,
+            queues: level,
+            trunks: level,
+            routes: level,
+            active_calls: level,
+        }
+    }
+}
+
+/// Permessi della pagina corrente ([`Permissions`] dal contesto, messi dal
+/// server dopo la guardia). Calcolati sul server e serializzati nella pagina
+/// per l'idratazione; senza (pagine della piattaforma) nessun permesso.
+pub fn current_permissions() -> Permissions {
+    leptos::prelude::SharedValue::new(|| {
+        leptos::prelude::use_context::<Permissions>().unwrap_or_default()
+    })
+    .into_inner()
+}
+
+// --- Errori ---------------------------------------------------------------
+
+/// Errore di una server function di gestione: il messaggio da mostrare e,
+/// se l'errore riguarda un campo del modulo, il suo nome (per mostrarlo
+/// accanto al campo).
+///
+/// Verso il browser vanno solo messaggi di [`MANAGE_MESSAGES`] o di
+/// [`KNOWN_ERROR_MESSAGES`], con parametri che sono identificatori o numeri
+/// già validati, e campi di [`MANAGE_FIELDS`]; [`ManageError::sanitized`]
+/// riduce qualunque altro errore (anche uno costruito nell'URL di un form
+/// senza JavaScript) al messaggio generico.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManageError {
+    pub field: Option<String>,
+    pub message: String,
+}
+
+impl ManageError {
+    /// Errore senza campo.
+    pub fn general(message: &str) -> Self {
+        Self {
+            field: None,
+            message: message.to_string(),
+        }
+    }
+
+    /// Errore del campo `field`.
+    pub fn at(field: &str, message: &str) -> Self {
+        Self {
+            field: Some(field.to_string()),
+            message: message.to_string(),
+        }
+    }
+
+    /// Messaggio da un modello di [`MANAGE_MESSAGES`] con un segnaposto `{}`,
+    /// sostituito dai parametri separati da `, `. Se il modello non è
+    /// nell'elenco, se manca un parametro o se uno non è un identificatore o
+    /// un numero (vedi [`is_safe_parameter`]): il messaggio generico.
+    pub fn with_params(field: Option<&str>, template: &str, params: &[&str]) -> Self {
+        let valid = MANAGE_MESSAGES.contains(&template)
+            && template.matches("{}").count() == 1
+            && !params.is_empty()
+            && params.len() <= MAX_PARAMETERS
+            && params.iter().all(|param| is_safe_parameter(param));
+        if !valid {
+            return Self::general(SERVICE_UNAVAILABLE);
+        }
+        Self {
+            field: field.map(str::to_string),
+            message: template.replacen("{}", &params.join(", "), 1),
+        }
+    }
+
+    /// L'errore se il messaggio è nell'elenco chiuso (campo tolto se non è
+    /// in [`MANAGE_FIELDS`]); altrimenti il messaggio generico senza campo.
+    pub fn sanitized(&self) -> Self {
+        if !is_manage_message(&self.message) {
+            return Self::general(SERVICE_UNAVAILABLE);
+        }
+        Self {
+            field: self
+                .field
+                .clone()
+                .filter(|field| MANAGE_FIELDS.contains(&field.as_str())),
+            message: self.message.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for ManageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl FromServerFnError for ManageError {
+    type Encoder = JsonEncoding;
+
+    /// Errori del trasporto o degli argomenti: il messaggio generico;
+    /// l'errore di un'altra server function (per esempio "Accesso negato"
+    /// dal controllo d'accesso) solo se il messaggio è noto.
+    fn from_server_fn_error(value: ServerFnErrorErr) -> Self {
+        match value {
+            ServerFnErrorErr::ServerError(message) => Self::general(&message).sanitized(),
+            _ => Self::general(SERVICE_UNAVAILABLE),
+        }
+    }
+}
+
+impl From<ServerFnError> for ManageError {
+    fn from(error: ServerFnError) -> Self {
+        match error {
+            ServerFnError::ServerError(message) => Self::general(&message).sanitized(),
+            _ => Self::general(SERVICE_UNAVAILABLE),
+        }
+    }
+}
+
+/// Parametri al più in un messaggio.
+const MAX_PARAMETERS: usize = 64;
+/// Lunghezza massima di un parametro (identificatori: 64, slug e nomi
+/// composti `tenant/trunk`: meno di 128).
+const MAX_PARAMETER_LEN: usize = 128;
+
+/// Parametro ammesso in un messaggio: identificatore, numero o slug (lettere
+/// ASCII, cifre, `_ - . + /`), non vuoto. Mai spazi: un testo libero non può
+/// passare per un parametro.
+pub fn is_safe_parameter(param: &str) -> bool {
+    !param.is_empty()
+        && param.len() <= MAX_PARAMETER_LEN
+        && param
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-.+/".contains(c))
+}
+
+/// `message` è uno dei messaggi d'errore che la UI mostra: uno di
+/// [`KNOWN_ERROR_MESSAGES`], uno di [`MANAGE_MESSAGES`] senza segnaposto,
+/// oppure un modello con il segnaposto sostituito da parametri ammessi
+/// ([`is_safe_parameter`]) separati da `, `.
+pub fn is_manage_message(message: &str) -> bool {
+    KNOWN_ERROR_MESSAGES.contains(&message)
+        || MANAGE_MESSAGES
+            .iter()
+            .any(|template| matches_template(template, message))
+}
+
+fn matches_template(template: &str, message: &str) -> bool {
+    let Some((prefix, suffix)) = template.split_once("{}") else {
+        return template == message;
+    };
+    let Some(params) = message
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    let params: Vec<&str> = params.split(", ").collect();
+    params.len() <= MAX_PARAMETERS && params.iter().all(|param| is_safe_parameter(param))
+}
+
+// --- Messaggi -------------------------------------------------------------
+//
+// Un messaggio per ogni rifiuto del dominio, mai il testo del dominio: quello
+// può contenere il valore inserito (per la password di un trunk, la
+// password). `{}`: parametri ammessi da `is_safe_parameter`.
+
+/// L'elemento della pagina non esiste (più).
+pub const NOT_FOUND: &str =
+    "L'elemento non esiste: potrebbe essere stato eliminato. Ricaricare la pagina";
+/// L'elemento è cambiato fra la lettura e la scrittura.
+pub const MODIFIED: &str =
+    "L'elemento è stato modificato nel frattempo: ricaricare la pagina e riprovare";
+/// Valore non valido di un campo senza un messaggio dedicato.
+pub const INVALID_VALUE: &str = "Valore non valido";
+
+pub const INVALID_NUMBER: &str =
+    "Numero non valido: solo lettere, cifre e _, al massimo 64 caratteri";
+pub const INVALID_NAME: &str = "Nome non valido: solo lettere, cifre e _, al massimo 64 caratteri";
+pub const INVALID_CALLER_ID: &str =
+    "Numero presentato non valido: solo cifre e +, da 1 a 20 caratteri";
+pub const INVALID_PATTERN: &str = "Pattern non valido: un numero (cifre, *, # e +) oppure _ seguito da cifre e X Z N . ! [ ] -, da 1 a 40 caratteri";
+pub const INVALID_STRIP: &str = "Cifre da togliere non valide: al massimo 20";
+pub const INVALID_PREPEND: &str =
+    "Prefisso non valido: solo cifre, +, * e #, al massimo 20 caratteri";
+pub const INVALID_DID: &str =
+    "Numero chiamato (DID) non valido: da 1 a 20 cifre con + facoltativo, oppure qualsiasi numero";
+pub const INVALID_DESTINATION: &str = "Destinazione non valida";
+pub const INVALID_HOST: &str = "Host non valido: un nome (lettere, cifre, - e .) oppure un singolo indirizzo IP; un trunk autenticato per IP richiede un indirizzo IP";
+pub const INVALID_USERNAME: &str = "Nome utente obbligatorio per un trunk con registrazione; non può contenere a capo, [, ], ; o =";
+pub const INVALID_PASSWORD: &str =
+    "Password obbligatoria per un trunk con registrazione; non può contenere a capo, [, ], ; o =";
+pub const INVALID_MEMBERS: &str =
+    "Membri non validi: ogni membro è il numero di un interno (lettere, cifre e _)";
+/// Motivo del rifiuto di un trunk troppo lungo (`{}`: il massimo).
+pub const REASON_TOO_LONG: &str = "Il motivo supera i {} caratteri";
+/// Il tenant chiede di nuovo l'approvazione di un trunk che non è rifiutato.
+pub const APPROVAL_NOT_REJECTED: &str =
+    "Solo un trunk per IP rifiutato può chiedere di nuovo l'approvazione";
+/// La piattaforma agisce su un trunk che non è nello stato richiesto.
+pub const APPROVAL_STATE: &str =
+    "Il trunk non è nello stato richiesto da questa operazione: ricaricare la pagina";
+
+pub const DUPLICATE_EXTENSION: &str = "Il numero è già usato da un interno";
+pub const DUPLICATE_QUEUE: &str = "Il numero è già usato da una coda";
+pub const DUPLICATE_TRUNK: &str = "Esiste già un trunk con questo nome";
+pub const DUPLICATE_ROUTE: &str = "Esiste già una rotta con questo nome";
+pub const DUPLICATE_PRIORITY: &str = "Esiste già una rotta in uscita con questa priorità";
+pub const DUPLICATE_DID: &str =
+    "Questo numero chiamato ha già una rotta in entrata sullo stesso trunk";
+/// Valore già usato di un campo senza un messaggio dedicato.
+pub const DUPLICATE_VALUE: &str = "Valore già usato";
+
+pub const MISSING_TRUNK: &str = "Il trunk scelto non esiste";
+pub const MISSING_DESTINATION: &str = "La destinazione scelta non esiste";
+
+/// Cancellazione bloccata (`{}`: i nomi delle rotte).
+pub const IN_USE_BY_EXTENSION: &str = "L'interno è usato dalle rotte: {}";
+pub const IN_USE_BY_QUEUE: &str = "La coda è usata dalle rotte: {}";
+pub const IN_USE_BY_TRUNK: &str = "Il trunk è usato dalle rotte: {}";
+pub const IN_USE: &str = "È usato dalle rotte: {}";
+
+/// Host del trunk occupato (verso il tenant: non nomina altri tenant).
+pub const HOST_UNAVAILABLE: &str = "L'host è già usato da un altro trunk";
+/// Solo verso la piattaforma (`{}`: `tenant/trunk` che occupano l'host).
+pub const HOST_HELD: &str = "L'host è già usato dai trunk: {}";
+
+/// Elenco chiuso dei messaggi delle pagine di gestione (oltre a
+/// [`KNOWN_ERROR_MESSAGES`]).
+pub const MANAGE_MESSAGES: &[&str] = &[
+    NOT_FOUND,
+    MODIFIED,
+    INVALID_VALUE,
+    INVALID_NUMBER,
+    INVALID_NAME,
+    INVALID_CALLER_ID,
+    INVALID_PATTERN,
+    INVALID_STRIP,
+    INVALID_PREPEND,
+    INVALID_DID,
+    INVALID_DESTINATION,
+    INVALID_HOST,
+    INVALID_USERNAME,
+    INVALID_PASSWORD,
+    INVALID_MEMBERS,
+    REASON_TOO_LONG,
+    APPROVAL_NOT_REJECTED,
+    APPROVAL_STATE,
+    DUPLICATE_EXTENSION,
+    DUPLICATE_QUEUE,
+    DUPLICATE_TRUNK,
+    DUPLICATE_ROUTE,
+    DUPLICATE_PRIORITY,
+    DUPLICATE_DID,
+    DUPLICATE_VALUE,
+    MISSING_TRUNK,
+    MISSING_DESTINATION,
+    IN_USE_BY_EXTENSION,
+    IN_USE_BY_QUEUE,
+    IN_USE_BY_TRUNK,
+    IN_USE,
+    HOST_UNAVAILABLE,
+    HOST_HELD,
+];
+
+/// Campi dei moduli di gestione (gli stessi nomi dei form REST e di
+/// `ServiceError` di `yggdrasil-server`).
+pub const MANAGE_FIELDS: &[&str] = &[
+    "number",
+    "display_name",
+    "outbound_caller_id",
+    "strategy",
+    "members",
+    "name",
+    "host",
+    "port",
+    "auth_mode",
+    "username",
+    "password",
+    "caller_id",
+    "pattern",
+    "strip",
+    "prepend",
+    "priority",
+    "trunk",
+    "did",
+    "destination_type",
+    "destination_number",
+    "reason",
+    "approval",
+];
+
+// --- Backend --------------------------------------------------------------
+
+#[cfg(feature = "ssr")]
+pub use backend::{ManageBackend, ManageFuture, manage_backend};
+
+#[cfg(feature = "ssr")]
+mod backend {
+    use super::{ManageError, SERVICE_UNAVAILABLE};
+    use std::future::Future;
+    use std::pin::Pin;
+
+    /// Esito di un'operazione di [`ManageBackend`].
+    pub type ManageFuture<T> = Pin<Box<dyn Future<Output = Result<T, ManageError>> + Send>>;
+
+    /// Implementazione lato server delle server function delle pagine di
+    /// gestione, fornita da `yggdrasil-server` nel contesto di Leptos: una
+    /// funzione per operazione, ognuna con il proprio controllo d'accesso
+    /// (`require_tenant` con il permesso dichiarato in `UI_SERVER_FNS`, o la
+    /// sessione di piattaforma) e lo strato di servizio delle API REST.
+    ///
+    /// Le operazioni si aggiungono con le pagine che le usano.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct ManageBackend {}
+
+    /// Backend dal contesto; se manca (configurazione sbagliata del server)
+    /// il messaggio generico, senza dettagli.
+    pub fn manage_backend() -> Result<ManageBackend, ManageError> {
+        leptos::prelude::use_context::<ManageBackend>().ok_or_else(|| {
+            leptos::logging::error!("ManageBackend assente dal contesto della server function");
+            ManageError::general(SERVICE_UNAVAILABLE)
+        })
+    }
+}

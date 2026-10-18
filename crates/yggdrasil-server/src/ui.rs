@@ -116,14 +116,16 @@ fn build_router(state: AppState, status_mongo: Option<crate::ui_status::StatusMo
 }
 
 /// Contesto di Leptos per ogni pagina e server function: lo stato dell'app,
-/// il backend delle server function di sessione e, per le pagine che la
-/// guardia ha autorizzato, l'utente corrente (dalle estensioni della
+/// i backend delle server function (sessione, stato, wizard, gestione) e,
+/// per le pagine che la guardia ha autorizzato, l'utente corrente e i suoi
+/// permessi (dalle estensioni della
 /// richiesta, che `leptos_axum` mette nel contesto come `Parts` prima di
 /// questa funzione).
 fn provide_request_context(state: &AppState, status_mongo: Option<crate::ui_status::StatusMongo>) {
     provide_context(state.clone());
     provide_context(SESSION_BACKEND);
     provide_context(STATUS_BACKEND);
+    provide_context(crate::ui_manage::MANAGE_BACKEND);
     // Il wizard di setup rifiuta da sé fuori dalla modalità setup (manca
     // `setup::SetupMode` nel contesto); la guardia lo rifiuta già prima.
     provide_context(crate::setup::SETUP_BACKEND);
@@ -138,6 +140,17 @@ fn provide_request_context(state: &AppState, status_mongo: Option<crate::ui_stat
     });
     if let Some(user) = user {
         provide_context(user);
+    }
+    // Livelli dei moduli dell'utente del tenant, calcolati dalla guardia per
+    // la navigazione (solo pagine del tenant autorizzate).
+    let permissions = use_context::<axum::http::request::Parts>().and_then(|parts| {
+        parts
+            .extensions
+            .get::<yggdrasil_ui::server::Permissions>()
+            .copied()
+    });
+    if let Some(permissions) = permissions {
+        provide_context(permissions);
     }
 }
 

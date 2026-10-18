@@ -1,48 +1,97 @@
 //! Pagine della UI. Ogni percorso ha una voce in
 //! `yggdrasil_server::ui_auth::UI_PAGES` con il suo accesso.
 
+pub mod calls;
 pub mod dashboard;
 pub mod errors;
+pub mod extensions;
+pub mod inbound_routes;
 pub mod login;
+pub mod outbound_routes;
+pub mod platform_trunks;
+pub mod queues;
 pub mod setup;
+pub mod trunks;
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::layout::AppShell;
+use crate::layout::{AppShell, platform_nav, tenant_nav};
 use crate::pages::dashboard::SystemStatusPanel;
-use crate::server::{PlatformLogout, TenantLogout};
+use crate::server::{PlatformLogout, TenantLogout, current_permissions};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 
+/// Segmento `name` del percorso della pagina corrente (vuoto se manca).
+pub fn path_param(name: &str) -> String {
+    use_params_map()
+        .read_untracked()
+        .get(name)
+        .unwrap_or_default()
+}
+
+/// Guscio delle pagine del tenant del percorso: navigazione filtrata per i
+/// permessi dell'utente (dal contesto, messi dalla guardia) e "Esci".
+#[component]
+pub fn TenantShell(children: Children) -> impl IntoView {
+    let tenant = path_param("tenant");
+    let nav = tenant_nav(&tenant, &current_permissions());
+    let logout = view! { <TenantLogoutForm tenant=tenant /> }.into_any();
+    view! {
+        <AppShell nav=nav logout=logout>
+            {children()}
+        </AppShell>
+    }
+}
+
+/// Guscio delle pagine della piattaforma.
+#[component]
+pub fn PlatformShell(children: Children) -> impl IntoView {
+    let logout = view! { <PlatformLogoutForm /> }.into_any();
+    view! {
+        <AppShell nav=platform_nav() logout=logout>
+            {children()}
+        </AppShell>
+    }
+}
+
+/// Intestazione di una pagina: titolo e, a destra, le azioni.
+#[component]
+pub fn PageHeader(
+    #[prop(into)] title: String,
+    #[prop(optional)] actions: Option<AnyView>,
+) -> impl IntoView {
+    view! {
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <h1 class="text-2xl font-semibold">{title}</h1>
+            {actions}
+        </div>
+    }
+}
+
 /// Dashboard del tenant (richiede `Stato: Lettura`).
 #[component]
 pub fn TenantDashboard() -> impl IntoView {
-    let tenant = use_params_map()
-        .read_untracked()
-        .get("tenant")
-        .unwrap_or_default();
-    let logout = view! { <TenantLogoutForm tenant=tenant.clone() /> }.into_any();
+    let tenant = path_param("tenant");
     view! {
-        <AppShell home=format!("/{tenant}/") nav_label="Dashboard" logout=logout>
+        <TenantShell>
             <div class="flex flex-col gap-6">
                 <h1 class="text-2xl font-semibold">"Dashboard"</h1>
                 <SystemStatusPanel tenant=Some(tenant) />
             </div>
-        </AppShell>
+        </TenantShell>
     }
 }
 
 /// Dashboard della piattaforma (richiede la sessione di piattaforma).
 #[component]
 pub fn PlatformDashboard() -> impl IntoView {
-    let logout = view! { <PlatformLogoutForm /> }.into_any();
     view! {
-        <AppShell home="/platform/" nav_label="Piattaforma" logout=logout>
+        <PlatformShell>
             <div class="flex flex-col gap-6">
                 <h1 class="text-2xl font-semibold">"Piattaforma"</h1>
                 <SystemStatusPanel tenant=None />
             </div>
-        </AppShell>
+        </PlatformShell>
     }
 }
 

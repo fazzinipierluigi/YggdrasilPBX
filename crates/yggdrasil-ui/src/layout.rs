@@ -5,7 +5,7 @@ use crate::components::ui::sidenav::{
     Sidenav, SidenavCollapsible, SidenavContent, SidenavGroup, SidenavGroupContent, SidenavHeader,
     SidenavInset, SidenavLink, SidenavMenu, SidenavMenuItem,
 };
-use crate::server::CurrentUser;
+use crate::server::{AccessLevel, CurrentUser, Permissions};
 use crate::theme_toggle::{ThemeScript, ThemeToggle};
 use leptos::prelude::*;
 
@@ -36,20 +36,146 @@ fn current_user_name() -> Option<String> {
     SharedValue::new(|| use_context::<CurrentUser>().map(|user| user.name)).into_inner()
 }
 
-/// Layout delle pagine autenticate: sidebar con la voce `nav_label` verso
-/// `home`, barra superiore con nome utente, interruttore del tema e il form
-/// di logout `logout`, contenuto della pagina.
+/// Voce della navigazione: destinazione, testo e se è la pagina corrente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavItem {
+    pub href: String,
+    pub label: &'static str,
+    pub active: bool,
+}
+
+impl NavItem {
+    fn new(href: String, label: &'static str) -> Self {
+        Self {
+            href,
+            label,
+            active: false,
+        }
+    }
+}
+
+/// Voci del tenant `tenant` che l'utente può aprire: ognuna richiede lo
+/// stesso permesso della sua pagina in `UI_PAGES` (la dashboard
+/// `Stato: Lettura`, gli elenchi `Elenco` sul loro modulo), così nessuna voce
+/// porta a una pagina "Accesso negato".
+pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
+    let entries: [(&str, &'static str, AccessLevel, AccessLevel); 7] = [
+        ("", "Dashboard", permissions.stato, AccessLevel::Lettura),
+        (
+            "admin/extensions",
+            "Interni",
+            permissions.extensions,
+            AccessLevel::Elenco,
+        ),
+        (
+            "admin/queues",
+            "Code",
+            permissions.queues,
+            AccessLevel::Elenco,
+        ),
+        (
+            "admin/trunks",
+            "Trunk",
+            permissions.trunks,
+            AccessLevel::Elenco,
+        ),
+        (
+            "admin/outbound-routes",
+            "Rotte in uscita",
+            permissions.routes,
+            AccessLevel::Elenco,
+        ),
+        (
+            "admin/inbound-routes",
+            "Rotte in entrata",
+            permissions.routes,
+            AccessLevel::Elenco,
+        ),
+        (
+            "admin/calls",
+            "Chiamate attive",
+            permissions.active_calls,
+            AccessLevel::Elenco,
+        ),
+    ];
+    entries
+        .into_iter()
+        .filter(|(_, _, level, required)| level >= required)
+        .map(|(path, label, _, _)| NavItem::new(format!("/{tenant}/{path}"), label))
+        .collect()
+}
+
+/// Voci della piattaforma (la sessione di piattaforma le apre tutte).
+pub fn platform_nav() -> Vec<NavItem> {
+    vec![
+        NavItem::new("/platform/".to_string(), "Dashboard"),
+        NavItem::new("/platform/admin/trunks".to_string(), "Trunk IP"),
+        NavItem::new("/platform/admin/calls".to_string(), "Chiamate attive"),
+    ]
+}
+
+/// Segna come attiva la voce della pagina `path`: lo stesso percorso o una
+/// pagina sotto di esso (`/acme/admin/extensions/new` per "Interni"). La
+/// stessa regola di `SidenavLink`; la dashboard (`/acme/`) è attiva solo sul
+/// suo percorso.
+pub fn mark_active(items: Vec<NavItem>, path: &str) -> Vec<NavItem> {
+    items
+        .into_iter()
+        .map(|item| {
+            let active = path == item.href || path.starts_with(&format!("{}/", item.href));
+            NavItem { active, ..item }
+        })
+        .collect()
+}
+
+/// Layout delle pagine autenticate: sidebar con le voci `nav`, barra
+/// superiore con il menu per schermi stretti (le stesse voci), nome utente,
+/// interruttore del tema e il form di logout `logout`, contenuto della
+/// pagina.
 ///
 /// I collegamenti sono `rel="external"`: la navigazione ricarica la pagina
 /// dal server, così ogni pagina protetta passa sempre dalla guardia.
+///
+/// Il menu per schermi stretti è un `<details>`: si apre senza JavaScript e
+/// senza `SidenavTrigger` (vietato, vedi `clippy.toml`).
 #[component]
-pub fn AppShell(
-    #[prop(into)] home: String,
-    nav_label: &'static str,
-    logout: AnyView,
-    children: Children,
-) -> impl IntoView {
+pub fn AppShell(nav: Vec<NavItem>, logout: AnyView, children: Children) -> impl IntoView {
     let user = current_user_name();
+    let path = leptos_router::hooks::use_location()
+        .pathname
+        .get_untracked();
+    let nav = mark_active(nav, &path);
+    let sidebar = nav
+        .clone()
+        .into_iter()
+        .map(|item| {
+            view! {
+                <SidenavMenuItem>
+                    <SidenavLink href=item.href attr:rel="external">
+                        {item.label}
+                    </SidenavLink>
+                </SidenavMenuItem>
+            }
+        })
+        .collect_view();
+    let mobile = nav
+        .into_iter()
+        .map(|item| {
+            view! {
+                <li>
+                    <a
+                        data-name="MobileNavLink"
+                        href=item.href
+                        rel="external"
+                        aria-current=if item.active { "page" } else { "false" }
+                        class="flex h-9 items-center rounded-md px-3 text-sm hover:bg-accent hover:text-accent-foreground aria-[current=page]:bg-accent aria-[current=page]:font-semibold aria-[current=page]:text-accent-foreground"
+                    >
+                        {item.label}
+                    </a>
+                </li>
+            }
+        })
+        .collect_view();
     view! {
         // Non `SidenavWrapper`: registra un ascoltatore di tastiera su
         // `window` anche durante l'SSR, dove wasm-bindgen non è implementato
@@ -62,19 +188,27 @@ pub fn AppShell(
                 <SidenavContent>
                     <SidenavGroup>
                         <SidenavGroupContent>
-                            <SidenavMenu>
-                                <SidenavMenuItem>
-                                    <SidenavLink href=home attr:rel="external">
-                                        {nav_label}
-                                    </SidenavLink>
-                                </SidenavMenuItem>
-                            </SidenavMenu>
+                            <SidenavMenu>{sidebar}</SidenavMenu>
                         </SidenavGroupContent>
                     </SidenavGroup>
                 </SidenavContent>
             </Sidenav>
             <SidenavInset>
-                <header class="flex h-14 items-center gap-2 border-b px-4">
+                <header class="relative flex h-14 items-center gap-2 border-b px-4">
+                    <details data-name="MobileNav" class="group md:hidden">
+                        <summary
+                            aria-label="Apri il menu"
+                            class="flex h-9 cursor-pointer list-none items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-accent [&::-webkit-details-marker]:hidden"
+                        >
+                            "Menu"
+                        </summary>
+                        <nav
+                            aria-label="Navigazione"
+                            class="absolute left-2 right-2 top-14 z-50 rounded-md border bg-background p-2 shadow-lg"
+                        >
+                            <ul class="flex flex-col gap-1">{mobile}</ul>
+                        </nav>
+                    </details>
                     <span class="text-sm font-semibold text-primary md:hidden">{PRODUCT_NAME}</span>
                     <div class="ml-auto flex items-center gap-2">
                         {user
@@ -89,7 +223,7 @@ pub fn AppShell(
                         {logout}
                     </div>
                 </header>
-                <main class="flex-1 p-6">{children()}</main>
+                <main class="flex-1 p-4 md:p-6">{children()}</main>
             </SidenavInset>
         </div>
     }

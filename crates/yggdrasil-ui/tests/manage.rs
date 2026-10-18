@@ -1,0 +1,445 @@
+//! Fondamenta delle pagine di gestione: navigazione filtrata per permesso
+//! (sidebar e menu su schermi stretti), pagine dichiarate con il loro titolo,
+//! errori dei moduli solo dall'elenco chiuso.
+
+use leptos::prelude::*;
+use yggdrasil_ui::layout::{NavItem, mark_active, platform_nav, tenant_nav};
+use yggdrasil_ui::server::{AccessLevel, CurrentUser, ManageError, Permissions};
+
+fn pending_status_backend() -> yggdrasil_ui::server::StatusBackend {
+    yggdrasil_ui::server::StatusBackend {
+        tenant_system_status: |_| Box::pin(std::future::pending()),
+        platform_system_status: || Box::pin(std::future::pending()),
+    }
+}
+
+/// Pagina `url` renderizzata come la serve il server dopo la guardia:
+/// utente corrente e, per le pagine del tenant, i suoi permessi nel contesto.
+fn render(url: &str, permissions: Option<Permissions>) -> String {
+    let _ = any_spawner::Executor::init_tokio();
+    let options = leptos::config::LeptosOptions::builder()
+        .output_name("yggdrasil")
+        .build();
+    let url = url.to_string();
+    Owner::new().with(move || {
+        provide_context(pending_status_backend());
+        provide_context(leptos_router::location::RequestUrl::new(&url));
+        provide_context(CurrentUser {
+            name: "mrossi".to_string(),
+        });
+        if let Some(permissions) = permissions {
+            provide_context(permissions);
+        }
+        yggdrasil_ui::shell(options).to_html()
+    })
+}
+
+fn admin() -> Permissions {
+    Permissions::all(AccessLevel::Scrittura)
+}
+
+/// Le voci della sidebar (`data-name="SidenavLink"`), con `href` e testo.
+fn sidebar_links(html: &str) -> Vec<(String, String)> {
+    links_after(html, "data-name=\"SidenavLink\"")
+}
+
+/// Le voci del menu per schermi stretti (`data-name="MobileNavLink"`).
+fn mobile_links(html: &str) -> Vec<(String, String)> {
+    links_after(html, "data-name=\"MobileNavLink\"")
+}
+
+fn links_after(html: &str, marker: &str) -> Vec<(String, String)> {
+    let mut links = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find(marker) {
+        // Inizio del tag `<a` che contiene il marcatore.
+        let tag_start = rest[..start].rfind("<a").expect("<a");
+        let tag = &rest[tag_start..];
+        let href_start = tag.find("href=\"").expect("href") + 6;
+        let href_end = href_start + tag[href_start..].find('"').unwrap();
+        let text_start = tag.find('>').unwrap() + 1;
+        let text_end = tag.find("</a>").unwrap();
+        let text = strip_tags(&tag[text_start..text_end]);
+        links.push((tag[href_start..href_end].to_string(), text));
+        rest = &rest[start + marker.len()..];
+    }
+    links
+}
+
+fn strip_tags(fragment: &str) -> String {
+    let mut text = String::new();
+    let mut inside = false;
+    for c in fragment.chars() {
+        match c {
+            '<' => inside = true,
+            '>' => inside = false,
+            c if !inside => text.push(c),
+            _ => {}
+        }
+    }
+    text.trim().to_string()
+}
+
+fn owned(links: &[(&str, &str)]) -> Vec<(String, String)> {
+    links
+        .iter()
+        .map(|(href, text)| (href.to_string(), text.to_string()))
+        .collect()
+}
+
+const ADMIN_NAV: &[(&str, &str)] = &[
+    ("/acme/", "Dashboard"),
+    ("/acme/admin/extensions", "Interni"),
+    ("/acme/admin/queues", "Code"),
+    ("/acme/admin/trunks", "Trunk"),
+    ("/acme/admin/outbound-routes", "Rotte in uscita"),
+    ("/acme/admin/inbound-routes", "Rotte in entrata"),
+    ("/acme/admin/calls", "Chiamate attive"),
+];
+
+#[tokio::test]
+async fn admin_sees_every_tenant_entry_in_sidebar_and_mobile_menu() {
+    let html = render("/acme/admin/extensions", Some(admin()));
+    assert_eq!(sidebar_links(&html), owned(ADMIN_NAV), "{html}");
+    assert_eq!(mobile_links(&html), owned(ADMIN_NAV), "{html}");
+    // Navigazione completa (`rel="external"`): ogni pagina passa dalla
+    // guardia del server.
+    assert!(
+        html.matches("rel=\"external\"").count() >= 2 * ADMIN_NAV.len(),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn entries_are_filtered_by_the_permissions_of_the_user() {
+    let permissions = Permissions {
+        extensions: AccessLevel::Elenco,
+        queues: AccessLevel::Scrittura,
+        ..Permissions::default()
+    };
+    let html = render("/acme/admin/queues", Some(permissions));
+    let expected = owned(&[
+        ("/acme/admin/extensions", "Interni"),
+        ("/acme/admin/queues", "Code"),
+    ]);
+    assert_eq!(sidebar_links(&html), expected, "{html}");
+    assert_eq!(mobile_links(&html), expected, "{html}");
+    for absent in ["Dashboard", "Trunk", "Rotte in uscita", "Chiamate attive"] {
+        assert!(!html.contains(&format!(">{absent}<")), "{absent}: {html}");
+    }
+}
+
+/// La dashboard richiede `Stato: Lettura`: con `Stato: Elenco` la voce non
+/// compare (porterebbe a una pagina 403).
+#[test]
+fn dashboard_entry_requires_stato_lettura() {
+    let elenco = Permissions {
+        stato: AccessLevel::Elenco,
+        ..Permissions::default()
+    };
+    assert!(tenant_nav("acme", &elenco).is_empty());
+    let lettura = Permissions {
+        stato: AccessLevel::Lettura,
+        ..Permissions::default()
+    };
+    assert_eq!(
+        tenant_nav("acme", &lettura),
+        vec![NavItem {
+            href: "/acme/".to_string(),
+            label: "Dashboard",
+            active: false,
+        }]
+    );
+}
+
+#[test]
+fn every_module_maps_to_its_entries() {
+    for (permissions, labels) in [
+        (
+            Permissions {
+                trunks: AccessLevel::Elenco,
+                ..Permissions::default()
+            },
+            vec!["Trunk"],
+        ),
+        (
+            Permissions {
+                routes: AccessLevel::Lettura,
+                ..Permissions::default()
+            },
+            vec!["Rotte in uscita", "Rotte in entrata"],
+        ),
+        (
+            Permissions {
+                active_calls: AccessLevel::Elenco,
+                ..Permissions::default()
+            },
+            vec!["Chiamate attive"],
+        ),
+        (Permissions::default(), vec![]),
+    ] {
+        let nav: Vec<&str> = tenant_nav("acme", &permissions)
+            .iter()
+            .map(|item| item.label)
+            .collect();
+        assert_eq!(nav, labels, "{permissions:?}");
+    }
+}
+
+#[test]
+fn current_entry_is_marked_active() {
+    let nav = mark_active(tenant_nav("acme", &admin()), "/acme/admin/extensions/new");
+    let active: Vec<&str> = nav
+        .iter()
+        .filter(|item| item.active)
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(active, vec!["Interni"]);
+    // La dashboard è attiva solo sul suo percorso, non su ogni pagina del
+    // tenant.
+    let nav = mark_active(tenant_nav("acme", &admin()), "/acme/");
+    let active: Vec<&str> = nav
+        .iter()
+        .filter(|item| item.active)
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(active, vec!["Dashboard"]);
+    // `/acme/admin/extensionsx` non è sotto `/acme/admin/extensions`.
+    let nav = mark_active(tenant_nav("acme", &admin()), "/acme/admin/extensionsx");
+    assert!(nav.iter().all(|item| !item.active));
+}
+
+#[tokio::test]
+async fn mobile_menu_marks_the_current_page() {
+    let html = render("/acme/admin/trunks/new", Some(admin()));
+    let menu_start = html.find("data-name=\"MobileNav\"").expect("menu");
+    let menu = &html[menu_start..];
+    let trunk = menu.find(">Trunk<").unwrap();
+    let tag = &menu[menu[..trunk].rfind("<a").unwrap()..trunk];
+    assert!(tag.contains("aria-current=\"page\""), "{tag}");
+    // Menu apribile senza JavaScript, nascosto sugli schermi larghi.
+    assert!(html.contains("<details"), "{html}");
+    assert!(html.contains("<summary"), "{html}");
+    assert!(html.contains("md:hidden"), "{html}");
+}
+
+#[tokio::test]
+async fn platform_shell_has_the_platform_entries() {
+    let expected = owned(&[
+        ("/platform/", "Dashboard"),
+        ("/platform/admin/trunks", "Trunk IP"),
+        ("/platform/admin/calls", "Chiamate attive"),
+    ]);
+    for url in [
+        "/platform/",
+        "/platform/admin/trunks",
+        "/platform/admin/calls",
+    ] {
+        let html = render(url, None);
+        assert_eq!(sidebar_links(&html), expected, "{url}: {html}");
+        assert_eq!(mobile_links(&html), expected, "{url}: {html}");
+        assert!(html.contains("action=\"/api/platform_logout\""), "{url}");
+        assert!(!html.contains("/acme/"), "{url}");
+    }
+    assert_eq!(
+        platform_nav()
+            .iter()
+            .map(|item| item.label)
+            .collect::<Vec<_>>(),
+        vec!["Dashboard", "Trunk IP", "Chiamate attive"]
+    );
+}
+
+/// Senza permessi nel contesto (mai dopo la guardia) nessuna voce: chiuso
+/// per difetto.
+#[tokio::test]
+async fn no_permissions_in_context_means_no_entries() {
+    let html = render("/acme/admin/extensions", None);
+    assert!(sidebar_links(&html).is_empty(), "{html}");
+}
+
+#[tokio::test]
+async fn every_management_page_renders_its_title_in_the_shell() {
+    for (url, title) in [
+        ("/acme/admin/extensions", "Interni"),
+        ("/acme/admin/extensions/new", "Nuovo interno"),
+        ("/acme/admin/extensions/100", "Interno 100"),
+        ("/acme/admin/queues", "Code"),
+        ("/acme/admin/queues/new", "Nuova coda"),
+        ("/acme/admin/queues/500", "Coda 500"),
+        ("/acme/admin/trunks", "Trunk"),
+        ("/acme/admin/trunks/new", "Nuovo trunk"),
+        ("/acme/admin/trunks/sede", "Trunk sede"),
+        ("/acme/admin/outbound-routes", "Rotte in uscita"),
+        ("/acme/admin/outbound-routes/new", "Nuova rotta in uscita"),
+        (
+            "/acme/admin/outbound-routes/mobile",
+            "Rotta in uscita mobile",
+        ),
+        ("/acme/admin/inbound-routes", "Rotte in entrata"),
+        ("/acme/admin/inbound-routes/new", "Nuova rotta in entrata"),
+        ("/acme/admin/inbound-routes/sede", "Rotta in entrata sede"),
+        ("/acme/admin/calls", "Chiamate attive"),
+        ("/platform/admin/trunks", "Trunk IP"),
+        ("/platform/admin/calls", "Chiamate attive"),
+    ] {
+        let html = render(url, Some(admin()));
+        assert!(html.contains(&format!(">{title}</h1>")), "{url}: {html}");
+        assert!(html.contains("data-name=\"Sidenav\""), "{url}");
+        assert!(html.contains("data-name=\"CurrentUser\""), "{url}");
+        assert!(!html.contains("Pagina non trovata"), "{url}");
+        assert!(
+            !html.contains("http://") && !html.contains("https://"),
+            "risorsa esterna in {url}"
+        );
+    }
+}
+
+/// `/platform/admin/...` non è letto come pagina di un tenant `platform`.
+#[tokio::test]
+async fn platform_pages_are_not_tenant_pages() {
+    let html = render("/platform/admin/trunks", Some(admin()));
+    assert!(!html.contains("tenant_logout"), "{html}");
+    assert!(!html.contains("/platform/admin/extensions"), "{html}");
+}
+
+// --- Errori dei moduli ----------------------------------------------------
+
+use yggdrasil_ui::server::{
+    ACCESS_DENIED, HOST_HELD, IN_USE_BY_TRUNK, INVALID_PASSWORD, MANAGE_MESSAGES, REASON_TOO_LONG,
+    SERVICE_UNAVAILABLE, error_message, is_manage_message,
+};
+
+#[test]
+fn known_messages_and_fields_pass_unchanged() {
+    let error = ManageError::at("password", INVALID_PASSWORD);
+    assert_eq!(error.sanitized(), error);
+    let error = ManageError::general(ACCESS_DENIED);
+    assert_eq!(error.sanitized(), error);
+    for message in MANAGE_MESSAGES {
+        if !message.contains("{}") {
+            assert!(is_manage_message(message), "{message}");
+        }
+    }
+}
+
+#[test]
+fn parameters_are_only_identifiers_and_numbers() {
+    let error = ManageError::with_params(None, IN_USE_BY_TRUNK, &["uscita_mobile", "entrata_sede"]);
+    assert_eq!(
+        error.message,
+        "Il trunk è usato dalle rotte: uscita_mobile, entrata_sede"
+    );
+    assert_eq!(error.sanitized(), error);
+    let error = ManageError::with_params(Some("reason"), REASON_TOO_LONG, &["500"]);
+    assert_eq!(error.message, "Il motivo supera i 500 caratteri");
+    assert_eq!(error.field.as_deref(), Some("reason"));
+    let error = ManageError::with_params(None, HOST_HELD, &["acme/sede", "beta/uscita"]);
+    assert_eq!(
+        error.message,
+        "L'host è già usato dai trunk: acme/sede, beta/uscita"
+    );
+    // Un parametro che non è un identificatore non entra mai nel messaggio.
+    let error = ManageError::with_params(None, IN_USE_BY_TRUNK, &["chiama il 555 0100"]);
+    assert_eq!(error, ManageError::general(SERVICE_UNAVAILABLE));
+    let error = ManageError::with_params(None, IN_USE_BY_TRUNK, &[]);
+    assert_eq!(error, ManageError::general(SERVICE_UNAVAILABLE));
+    // Un modello sconosciuto nemmeno.
+    let error = ManageError::with_params(None, "Testo libero {}", &["x"]);
+    assert_eq!(error, ManageError::general(SERVICE_UNAVAILABLE));
+}
+
+/// Errori arrivati dal client o dall'URL (`__err`) di un form senza
+/// JavaScript: testo, parametri o campo fuori elenco diventano il messaggio
+/// generico, senza campo.
+#[test]
+fn forged_errors_become_the_generic_message() {
+    for (field, message) in [
+        (None, "Account sospeso: chiama subito il 555 0100"),
+        (
+            None,
+            "Il trunk è usato dalle rotte: chiama subito il 555 0100",
+        ),
+        (None, "Il trunk è usato dalle rotte: "),
+        (
+            Some("password"),
+            "password 'segreta1': non può contenere '='",
+        ),
+    ] {
+        let forged = ManageError {
+            field: field.map(str::to_string),
+            message: message.to_string(),
+        };
+        assert_eq!(
+            forged.sanitized(),
+            ManageError::general(SERVICE_UNAVAILABLE),
+            "{message}"
+        );
+    }
+    // Campo sconosciuto: il messaggio (noto) resta, il campo no.
+    let forged = ManageError {
+        field: Some("<script>".to_string()),
+        message: INVALID_PASSWORD.to_string(),
+    };
+    assert_eq!(forged.sanitized(), ManageError::general(INVALID_PASSWORD));
+}
+
+#[test]
+fn manage_error_travels_as_a_server_function_error() {
+    use leptos::server_fn::error::{FromServerFnError, ServerFnErrorErr};
+    let error = ManageError::at("number", "Il numero è già usato da un interno");
+    let decoded = ManageError::de(error.ser());
+    assert_eq!(decoded, error);
+    // Gli errori di trasporto e quelli di altre server function diventano il
+    // messaggio generico; i messaggi noti di sessione restano.
+    assert_eq!(
+        ManageError::from_server_fn_error(ServerFnErrorErr::Request("rete".into())),
+        ManageError::general(SERVICE_UNAVAILABLE)
+    );
+    assert_eq!(
+        ManageError::from_server_fn_error(ServerFnErrorErr::ServerError(ACCESS_DENIED.into())),
+        ManageError::general(ACCESS_DENIED)
+    );
+    assert_eq!(
+        ManageError::from(ServerFnError::ServerError("dettaglio interno".into())),
+        ManageError::general(SERVICE_UNAVAILABLE)
+    );
+}
+
+#[test]
+fn error_message_accepts_management_messages() {
+    let error = |message: &str| ServerFnError::ServerError(message.to_string());
+    assert_eq!(error_message(&error(INVALID_PASSWORD)), INVALID_PASSWORD);
+    assert_eq!(
+        error_message(&error("Il trunk è usato dalle rotte: uscita")),
+        "Il trunk è usato dalle rotte: uscita"
+    );
+    assert_eq!(
+        error_message(&error("Il trunk è usato dalle rotte: 555 0100")),
+        SERVICE_UNAVAILABLE
+    );
+}
+
+/// Ogni modello ha al più un segnaposto: il controllo dei messaggi ricevuti
+/// si basa su questo.
+#[test]
+fn templates_have_at_most_one_placeholder() {
+    for message in MANAGE_MESSAGES {
+        assert!(message.matches("{}").count() <= 1, "{message}");
+    }
+}
+
+/// Una server function di gestione restituisce `ManageError` (codifica JSON
+/// dell'errore, `FromServerFnError`): si compila e l'errore resta quello.
+#[leptos::server(prefix = "/api", endpoint = "prova_errore_di_gestione")]
+pub async fn prova_errore_di_gestione(campo: String) -> Result<(), ManageError> {
+    Err(ManageError::at(&campo, INVALID_PASSWORD))
+}
+
+#[tokio::test]
+async fn a_server_function_can_return_a_manage_error() {
+    let error = prova_errore_di_gestione("password".to_string())
+        .await
+        .unwrap_err();
+    assert_eq!(error, ManageError::at("password", INVALID_PASSWORD));
+}
