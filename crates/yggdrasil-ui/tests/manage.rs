@@ -256,6 +256,31 @@ async fn platform_shell_has_the_platform_entries() {
 async fn no_permissions_in_context_means_no_entries() {
     let html = render("/acme/admin/extensions", None);
     assert!(sidebar_links(&html).is_empty(), "{html}");
+    assert!(mobile_links(&html).is_empty(), "{html}");
+    // Senza voci nemmeno il menu per schermi stretti.
+    assert!(!html.contains("data-name=\"MobileNav\""), "{html}");
+}
+
+/// Il menu per schermi stretti è un `<details>`: lo stato aperto/chiuso lo
+/// espone già l'elemento, nessuna etichetta che lo nasconda.
+#[tokio::test]
+async fn mobile_menu_has_no_label_hiding_its_state() {
+    let html = render("/acme/admin/extensions", Some(admin()));
+    assert!(!html.contains("Apri il menu"), "{html}");
+}
+
+/// Stub di `window.ScrollLock` nell'`<head>`, prima di qualunque script dei
+/// componenti: un clic su un dialogo prima dell'idratazione non lancia
+/// un'eccezione. `init()` di `use_scroll_lock` lo sostituisce (lo stub non
+/// ha `isLocked` reale: è segnato con `__stub`).
+#[tokio::test]
+async fn head_defines_a_scroll_lock_stub() {
+    let html = render("/acme/admin/extensions", Some(admin()));
+    let head = &html[..html.find("</head>").unwrap()];
+    assert!(head.contains("window.ScrollLock"), "{head}");
+    assert!(head.contains("__stub"), "{head}");
+    assert!(head.contains("lock:"), "{head}");
+    assert!(head.contains("unlock:"), "{head}");
 }
 
 #[tokio::test]
@@ -382,6 +407,37 @@ fn forged_errors_become_the_generic_message() {
         message: INVALID_PASSWORD.to_string(),
     };
     assert_eq!(forged.sanitized(), ManageError::general(INVALID_PASSWORD));
+}
+
+/// L'elenco chiuso è strutturale: qualunque `ManageError` viene codificato
+/// verso il client (e decodificato dal client) già filtrato, anche se
+/// costruito con un testo arbitrario.
+#[test]
+fn arbitrary_errors_are_filtered_when_encoded_and_decoded() {
+    use leptos::server_fn::error::FromServerFnError;
+    let leaked = ManageError::at("password", "password 'segreta1': non può contenere '='");
+    let encoded = leaked.ser();
+    assert!(
+        !String::from_utf8_lossy(&encoded).contains("segreta1"),
+        "{encoded:?}"
+    );
+    assert_eq!(
+        ManageError::de(encoded),
+        ManageError::general(SERVICE_UNAVAILABLE)
+    );
+    let unknown_field = ManageError::at("<script>", INVALID_PASSWORD);
+    assert_eq!(
+        ManageError::de(unknown_field.ser()),
+        ManageError::general(INVALID_PASSWORD)
+    );
+    // Decodifica di un corpo forgiato (non passato da `ser`).
+    let forged = leptos::server_fn::Bytes::from_static(
+        br#"{"field":"password","message":"Account sospeso: chiama il 555 0100"}"#,
+    );
+    assert_eq!(
+        ManageError::de(forged),
+        ManageError::general(SERVICE_UNAVAILABLE)
+    );
 }
 
 #[test]

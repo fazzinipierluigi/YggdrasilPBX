@@ -10,6 +10,7 @@
 use leptos::prelude::ServerFnError;
 use leptos::server_fn::codec::JsonEncoding;
 use leptos::server_fn::error::{FromServerFnError, ServerFnErrorErr};
+use leptos::server_fn::{Bytes, Decodes, Encodes};
 use serde::{Deserialize, Serialize};
 
 use super::{KNOWN_ERROR_MESSAGES, SERVICE_UNAVAILABLE};
@@ -155,6 +156,28 @@ impl FromServerFnError for ManageError {
             _ => Self::general(SERVICE_UNAVAILABLE),
         }
     }
+
+    /// Codifica verso il client sempre filtrata ([`ManageError::sanitized`]):
+    /// l'elenco chiuso vale anche per un errore costruito con un testo
+    /// qualunque, non solo per convenzione.
+    fn ser(&self) -> Bytes {
+        Self::Encoder::encode(&self.sanitized()).unwrap_or_else(|_| generic_bytes())
+    }
+
+    /// Decodifica nel client, filtrata come la codifica (un corpo che non è
+    /// passato da [`Self::ser`] non mostra testo scelto da altri).
+    fn de(data: Bytes) -> Self {
+        Self::Encoder::decode(data)
+            .map(|error: Self| error.sanitized())
+            .unwrap_or_else(|_| Self::general(SERVICE_UNAVAILABLE))
+    }
+}
+
+/// Codifica del messaggio generico, scritta a mano: non può fallire.
+fn generic_bytes() -> Bytes {
+    Bytes::from(format!(
+        "{{\"field\":null,\"message\":\"{SERVICE_UNAVAILABLE}\"}}"
+    ))
 }
 
 impl From<ServerFnError> for ManageError {

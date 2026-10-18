@@ -116,7 +116,8 @@ pub const UI_PAGES: &[UiPage] = &[
         path: "/setup",
         access: UiAccess::SetupMode,
         operation: "ui.setup_wizard",
-    }, // Pagine di gestione: elenco `Elenco`, creazione `Scrittura`, dettaglio
+    },
+    // Pagine di gestione: elenco `Elenco`, creazione `Scrittura`, dettaglio
     // `Lettura` (la modifica dal dettaglio la controlla la server function,
     // con `Scrittura`).
     UiPage {
@@ -1107,4 +1108,73 @@ fn document_response(status: StatusCode, html: String) -> Response {
         html,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yggdrasil_acl::GrantEntry;
+
+    fn role(grants: &[(Module, Level)]) -> Role {
+        Role {
+            slug: "ruolo".to_string(),
+            name: "ruolo".to_string(),
+            priority: 10,
+            is_system: false,
+            grants: grants
+                .iter()
+                .map(|(module, level)| GrantEntry {
+                    module: *module,
+                    level: *level,
+                })
+                .collect(),
+        }
+    }
+
+    /// Breakglass attivo: `Scrittura` su ogni modulo, anche senza ruoli.
+    #[test]
+    fn breakglass_grants_scrittura_everywhere() {
+        let permissions = ui_permissions(&[], true);
+        assert_eq!(
+            permissions,
+            yggdrasil_ui::server::Permissions::all(AccessLevel::Scrittura)
+        );
+        let permissions = ui_permissions(&[role(&[(Module::Stato, Level::Elenco)])], true);
+        assert_eq!(
+            permissions,
+            yggdrasil_ui::server::Permissions::all(AccessLevel::Scrittura)
+        );
+    }
+
+    /// Ruoli misti: per ogni modulo il livello più alto fra i ruoli; i moduli
+    /// senza grant restano `Nessuno`.
+    #[test]
+    fn mixed_roles_take_the_highest_level_per_module() {
+        let roles = [
+            role(&[
+                (Module::Extensions, Level::Elenco),
+                (Module::Routes, Level::Scrittura),
+            ]),
+            role(&[
+                (Module::Extensions, Level::Lettura),
+                (Module::Queues, Level::Elenco),
+                (Module::Routes, Level::Nessuno),
+            ]),
+        ];
+        assert_eq!(
+            ui_permissions(&roles, false),
+            yggdrasil_ui::server::Permissions {
+                stato: AccessLevel::Nessuno,
+                extensions: AccessLevel::Lettura,
+                queues: AccessLevel::Elenco,
+                trunks: AccessLevel::Nessuno,
+                routes: AccessLevel::Scrittura,
+                active_calls: AccessLevel::Nessuno,
+            }
+        );
+        assert_eq!(
+            ui_permissions(&[], false),
+            yggdrasil_ui::server::Permissions::default()
+        );
+    }
 }

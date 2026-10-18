@@ -26,8 +26,21 @@ pub fn HeadCommon() -> impl IntoView {
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link id="leptos" rel="stylesheet" href="/pkg/yggdrasil.css" />
         <ThemeScript />
+        <ScrollLockStub />
     }
 }
+
+/// Stub di `window.ScrollLock` (gli script inline dei componenti rust-ui
+/// `dialog` e `select` lo chiamano): senza, un clic prima dell'idratazione
+/// lancerebbe un'eccezione e il dialogo non si aprirebbe. Segnato con
+/// `__stub`: `hydrate()` lo toglie prima di registrare quello vero
+/// (`use_scroll_lock::init`, che non sostituisce un valore già presente).
+#[component]
+fn ScrollLockStub() -> impl IntoView {
+    view! { <script inner_html=SCROLL_LOCK_STUB></script> }
+}
+
+const SCROLL_LOCK_STUB: &str = "if(!window.ScrollLock){window.ScrollLock={__stub:true,lock:function(){},unlock:function(){},isLocked:function(){return false;}};}";
 
 /// Nome dell'utente della richiesta ([`CurrentUser`], messo nel contesto dal
 /// server dopo la guardia). Calcolato sul server e serializzato nella pagina
@@ -145,6 +158,8 @@ pub fn AppShell(nav: Vec<NavItem>, logout: AnyView, children: Children) -> impl 
         .pathname
         .get_untracked();
     let nav = mark_active(nav, &path);
+    // Senza voci (nessun permesso) niente menu per schermi stretti.
+    let nav_is_empty = nav.is_empty();
     let sidebar = nav
         .clone()
         .into_iter()
@@ -195,20 +210,22 @@ pub fn AppShell(nav: Vec<NavItem>, logout: AnyView, children: Children) -> impl 
             </Sidenav>
             <SidenavInset>
                 <header class="relative flex h-14 items-center gap-2 border-b px-4">
-                    <details data-name="MobileNav" class="group md:hidden">
-                        <summary
-                            aria-label="Apri il menu"
-                            class="flex h-9 cursor-pointer list-none items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-accent [&::-webkit-details-marker]:hidden"
-                        >
-                            "Menu"
-                        </summary>
-                        <nav
-                            aria-label="Navigazione"
-                            class="absolute left-2 right-2 top-14 z-50 rounded-md border bg-background p-2 shadow-lg"
-                        >
-                            <ul class="flex flex-col gap-1">{mobile}</ul>
-                        </nav>
-                    </details>
+                    {(!nav_is_empty)
+                        .then(|| {
+                            view! {
+                                <details data-name="MobileNav" class="group md:hidden">
+                                    <summary class="flex h-9 cursor-pointer list-none items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-accent [&::-webkit-details-marker]:hidden">
+                                        "Menu"
+                                    </summary>
+                                    <nav
+                                        aria-label="Navigazione"
+                                        class="absolute left-2 right-2 top-14 z-50 rounded-md border bg-background p-2 shadow-lg"
+                                    >
+                                        <ul class="flex flex-col gap-1">{mobile}</ul>
+                                    </nav>
+                                </details>
+                            }
+                        })}
                     <span class="text-sm font-semibold text-primary md:hidden">{PRODUCT_NAME}</span>
                     <div class="ml-auto flex items-center gap-2">
                         {user
