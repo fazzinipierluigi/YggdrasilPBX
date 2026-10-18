@@ -91,6 +91,16 @@ async fn ensure_trunk_exists(db: &Database, trunk: &str) -> Result<(), Telephony
     Ok(())
 }
 
+/// Cifre da togliere in testa al numero composto: al massimo 20.
+pub fn validate_strip(strip: u8) -> Result<(), TelephonyError> {
+    if strip > MAX_STRIP {
+        return Err(TelephonyError::InvalidValue(format!(
+            "cifre da togliere {strip}: al massimo {MAX_STRIP}"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_outbound(
     pattern: &str,
     strip: u8,
@@ -98,11 +108,7 @@ fn validate_outbound(
     caller_id: Option<&str>,
 ) -> Result<(), TelephonyError> {
     validate_pattern(pattern)?;
-    if strip > MAX_STRIP {
-        return Err(TelephonyError::InvalidValue(format!(
-            "cifre da togliere {strip}: al massimo {MAX_STRIP}"
-        )));
-    }
+    validate_strip(strip)?;
     validate_prepend(prepend)?;
     if let Some(caller_id) = caller_id {
         validate_caller_id(caller_id)?;
@@ -230,6 +236,88 @@ pub async fn update_outbound_route(
     Ok(result.matched_count > 0)
 }
 
+/// Verso dello spostamento di una rotta in uscita nell'ordine di
+/// valutazione: `Up` verso le priorità più basse (valutata prima), `Down`
+/// verso le più alte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveDirection {
+    Up,
+    Down,
+}
+
+/// Scambia la priorità della rotta `name` con quella della rotta adiacente
+/// nel verso indicato. Già in cima (o in fondo) → nessuna modifica.
+/// `NotFound` se la rotta non esiste.
+///
+/// L'indice unico su `priority` impedisce lo scambio diretto: la rotta passa
+/// prima per una priorità temporanea libera, poi la vicina prende la sua
+/// priorità e infine lei quella della vicina (tre aggiornamenti, nessuna
+/// violazione dell'indice). Se il secondo aggiornamento fallisce la rotta
+/// torna alla sua priorità. Come per gli altri controlli di questo modulo
+/// le scritture non sono atomiche: uno spostamento concorrente può fallire
+/// con `AlreadyExists` o `NotFound`, mai lasciare due rotte con la stessa
+/// priorità.
+pub async fn move_outbound_route(
+    db: &Database,
+    name: &str,
+    direction: MoveDirection,
+) -> Result<(), TelephonyError> {
+    let routes = list_outbound_routes(db).await?;
+    let not_found = || TelephonyError::NotFound(format!("la rotta '{name}' non esiste"));
+    let index = routes
+        .iter()
+        .position(|route| route.name == name)
+        .ok_or_else(not_found)?;
+    let neighbour_index = match direction {
+        MoveDirection::Up => index.checked_sub(1),
+        MoveDirection::Down => index.checked_add(1),
+    };
+    let (Some(route), Some(neighbour)) = (
+        routes.get(index),
+        neighbour_index.and_then(|neighbour| routes.get(neighbour)),
+    ) else {
+        return Ok(());
+    };
+    let used: std::collections::HashSet<u32> = routes.iter().map(|route| route.priority).collect();
+    let temporary = (0..=u32::MAX)
+        .find(|priority| !used.contains(priority))
+        .ok_or_else(|| TelephonyError::Conflict("nessuna priorità libera".to_string()))?;
+
+    set_outbound_priority(db, &route.name, temporary).await?;
+    if let Err(error) = set_outbound_priority(db, &neighbour.name, route.priority).await {
+        if let Err(restore) = set_outbound_priority(db, &route.name, route.priority).await {
+            tracing::error!(
+                "rotta '{}' rimasta sulla priorità temporanea {temporary}: {restore}",
+                route.name
+            );
+        }
+        return Err(error);
+    }
+    set_outbound_priority(db, &route.name, neighbour.priority).await
+}
+
+async fn set_outbound_priority(
+    db: &Database,
+    name: &str,
+    priority: u32,
+) -> Result<(), TelephonyError> {
+    let result = db
+        .collection::<OutboundRoute>(OUTBOUND_ROUTES_COLLECTION)
+        .update_one(
+            doc! { "_id": name },
+            doc! { "$set": { "priority": i64::from(priority) } },
+        )
+        .await
+        .map_err(map_duplicate)?;
+    if result.matched_count == 0 {
+        return Err(TelephonyError::NotFound(format!(
+            "la rotta '{name}' non esiste"
+        )));
+    }
+    Ok(())
+}
+
 pub async fn delete_outbound_route(db: &Database, name: &str) -> Result<bool, TelephonyError> {
     let result = db
         .collection::<OutboundRoute>(OUTBOUND_ROUTES_COLLECTION)
@@ -354,4 +442,49 @@ pub(crate) async fn destination_in_use(
         .limit(1)
         .await?;
     Ok(count > 0)
+}
+
+/// Nomi (ordinati, senza ripetizioni) delle rotte in uscita e in entrata
+/// che usano il trunk: sono quelle che ne bloccano la cancellazione.
+pub async fn routes_using_trunk(db: &Database, trunk: &str) -> Result<Vec<String>, TelephonyError> {
+    let mut names = Vec::new();
+    let mut outbound = db
+        .collection::<OutboundRoute>(OUTBOUND_ROUTES_COLLECTION)
+        .find(doc! { "trunk": trunk })
+        .await?;
+    while let Some(route) = outbound.try_next().await? {
+        names.push(route.name);
+    }
+    let mut inbound = db
+        .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
+        .find(doc! { "trunk": trunk })
+        .await?;
+    while let Some(route) = inbound.try_next().await? {
+        names.push(route.name);
+    }
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// Nomi (ordinati) delle rotte in entrata che hanno come destinazione
+/// l'interno o la coda: sono quelle che ne bloccano la cancellazione.
+pub async fn routes_with_destination(
+    db: &Database,
+    kind: DestinationKind,
+    number: &str,
+) -> Result<Vec<String>, TelephonyError> {
+    let mut cursor = db
+        .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
+        .find(doc! {
+            "destination.kind": kind.as_storage_str(),
+            "destination.number": number,
+        })
+        .sort(doc! { "_id": 1 })
+        .await?;
+    let mut names = Vec::new();
+    while let Some(route) = cursor.try_next().await? {
+        names.push(route.name);
+    }
+    Ok(names)
 }

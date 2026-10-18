@@ -45,6 +45,7 @@ mod proxy;
 pub mod queues;
 mod redirect;
 mod serve;
+pub mod services;
 pub mod setup;
 mod shutdown;
 mod tenant;

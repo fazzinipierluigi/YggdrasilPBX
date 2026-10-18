@@ -68,10 +68,7 @@ pub struct TrunkOptions {
 /// controllo degli host condivisi (`ensure_host_available`, testuale) si
 /// aggirerebbe con due nomi che risolvono allo stesso IP. Usato anche dalla
 /// generazione per i documenti scritti direttamente in MongoDB.
-pub(crate) fn validate_trunk_host(
-    host: &str,
-    auth_mode: TrunkAuthMode,
-) -> Result<(), TelephonyError> {
+pub fn validate_trunk_host(host: &str, auth_mode: TrunkAuthMode) -> Result<(), TelephonyError> {
     validate_host(host)?;
     if auth_mode == TrunkAuthMode::Ip && host.parse::<std::net::IpAddr>().is_err() {
         return Err(TelephonyError::InvalidIdentifier(format!(

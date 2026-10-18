@@ -1,0 +1,397 @@
+//! Rotte in uscita e in entrata: elenco, lettura, creazione, modifica,
+//! cancellazione e riordino delle rotte in uscita. Per le rotte ogni valore
+//! non valido è 422 (`Invalid`), anche un identificatore, come nelle API di
+//! Fase 1.
+
+use super::{ServiceError, non_empty, regenerate_and_reload};
+use crate::tenant::{AppState, TenantContext};
+use serde::Serialize;
+use yggdrasil_telephony::TelephonyError;
+use yggdrasil_telephony::route::{
+    self as domain, Destination, InboundRoute, MoveDirection, OutboundRoute, validate_strip,
+};
+use yggdrasil_telephony::validation::{
+    validate_caller_id, validate_did, validate_identifier, validate_pattern, validate_prepend,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OutboundRouteInfo {
+    pub name: String,
+    pub priority: u32,
+    pub pattern: String,
+    pub strip: u8,
+    pub prepend: String,
+    pub trunk: String,
+    pub caller_id: Option<String>,
+}
+
+impl From<OutboundRoute> for OutboundRouteInfo {
+    fn from(route: OutboundRoute) -> Self {
+        Self {
+            name: route.name,
+            priority: route.priority,
+            pattern: route.pattern,
+            strip: route.strip,
+            prepend: route.prepend,
+            trunk: route.trunk,
+            caller_id: route.caller_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InboundRouteInfo {
+    pub name: String,
+    pub trunk: String,
+    pub did: String,
+    pub destination: Destination,
+}
+
+impl From<InboundRoute> for InboundRouteInfo {
+    fn from(route: InboundRoute) -> Self {
+        Self {
+            name: route.name,
+            trunk: route.trunk,
+            did: route.did,
+            destination: route.destination,
+        }
+    }
+}
+
+/// Nuova rotta in uscita; `caller_id` vuoto equivale ad assente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewOutboundRoute {
+    pub name: String,
+    pub priority: u32,
+    pub pattern: String,
+    pub strip: u8,
+    pub prepend: String,
+    pub trunk: String,
+    pub caller_id: Option<String>,
+}
+
+/// Modifica di una rotta in uscita (il nome non cambia); `caller_id` vuoto
+/// o assente toglie il CallerID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundRouteChanges {
+    pub priority: u32,
+    pub pattern: String,
+    pub strip: u8,
+    pub prepend: String,
+    pub trunk: String,
+    pub caller_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewInboundRoute {
+    pub name: String,
+    pub trunk: String,
+    /// Numero esatto oppure `any`.
+    pub did: String,
+    pub destination: Destination,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundRouteChanges {
+    pub trunk: String,
+    pub did: String,
+    pub destination: Destination,
+}
+
+/// Valore non valido del campo `field` (422).
+fn at(field: &'static str) -> impl Fn(TelephonyError) -> ServiceError {
+    move |error| ServiceError::from_validation(error, field, false)
+}
+
+/// Campi di una rotta in uscita nello stesso ordine del dominio.
+fn check_outbound(
+    pattern: &str,
+    strip: u8,
+    prepend: &str,
+    caller_id: Option<&str>,
+) -> Result<(), ServiceError> {
+    validate_pattern(pattern).map_err(at("pattern"))?;
+    validate_strip(strip).map_err(at("strip"))?;
+    validate_prepend(prepend).map_err(at("prepend"))?;
+    if let Some(caller_id) = caller_id {
+        validate_caller_id(caller_id).map_err(at("caller_id"))?;
+    }
+    Ok(())
+}
+
+/// Campi di una rotta in entrata nello stesso ordine del dominio.
+fn check_inbound(did: &str, destination: &Destination) -> Result<(), ServiceError> {
+    validate_did(did).map_err(at("did"))?;
+    validate_identifier(&destination.number).map_err(at("destination_number"))?;
+    Ok(())
+}
+
+/// Errore di scrittura del dominio dopo i controlli di formato, escluso il
+/// duplicato (vedi [`duplicate`]). Un riferimento mancante è del trunk se
+/// il trunk non esiste, altrimenti della destinazione.
+async fn write_error(tenant: &TenantContext, error: TelephonyError, trunk: &str) -> ServiceError {
+    match error {
+        TelephonyError::NotFound(message) => {
+            let field = match yggdrasil_telephony::trunk::find_trunk(&tenant.db, trunk).await {
+                Ok(Some(_)) => "destination_number",
+                Ok(None) => "trunk",
+                Err(error) => return ServiceError::internal(error),
+            };
+            ServiceError::ReferenceMissing { field, message }
+        }
+        error => ServiceError::from_validation(error, "name", false),
+    }
+}
+
+/// Duplicato in creazione: del nome se una rotta con quel nome esiste già,
+/// altrimenti di `unique` (la priorità o il DID sul trunk).
+fn duplicate(name_taken: bool, unique: &'static str) -> ServiceError {
+    ServiceError::Duplicate {
+        field: if name_taken { "name" } else { unique },
+    }
+}
+
+// --- Rotte in uscita ---
+
+/// In ordine di priorità crescente (ordine di valutazione).
+pub async fn list_outbound_routes(
+    _state: &AppState,
+    tenant: &TenantContext,
+) -> Result<Vec<OutboundRouteInfo>, ServiceError> {
+    let routes = domain::list_outbound_routes(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?;
+    Ok(routes.into_iter().map(OutboundRouteInfo::from).collect())
+}
+
+pub async fn get_outbound_route(
+    _state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+) -> Result<OutboundRouteInfo, ServiceError> {
+    domain::find_outbound_route(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .map(OutboundRouteInfo::from)
+        .ok_or(ServiceError::NotFound)
+}
+
+pub async fn create_outbound_route(
+    state: &AppState,
+    tenant: &TenantContext,
+    input: NewOutboundRoute,
+) -> Result<OutboundRouteInfo, ServiceError> {
+    let caller_id = non_empty(input.caller_id);
+    validate_identifier(&input.name).map_err(at("name"))?;
+    check_outbound(
+        &input.pattern,
+        input.strip,
+        &input.prepend,
+        caller_id.as_deref(),
+    )?;
+    let result = domain::create_outbound_route(
+        &tenant.db,
+        &input.name,
+        input.priority,
+        &input.pattern,
+        input.strip,
+        &input.prepend,
+        &input.trunk,
+        caller_id.as_deref(),
+    )
+    .await;
+    let route = match result {
+        Ok(route) => route,
+        Err(TelephonyError::AlreadyExists) => {
+            return Err(duplicate(
+                outbound_exists(tenant, &input.name).await?,
+                "priority",
+            ));
+        }
+        Err(error) => return Err(write_error(tenant, error, &input.trunk).await),
+    };
+    regenerate_and_reload(state).await?;
+    Ok(OutboundRouteInfo::from(route))
+}
+
+pub async fn update_outbound_route(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    changes: OutboundRouteChanges,
+) -> Result<(), ServiceError> {
+    // Il dominio restituisce `NotFound` anche per il trunk mancante:
+    // l'esistenza della rotta si controlla prima, così una rotta
+    // inesistente è `NotFound` e un riferimento mancante `ReferenceMissing`.
+    if !outbound_exists(tenant, name).await? {
+        return Err(ServiceError::NotFound);
+    }
+    let caller_id = non_empty(changes.caller_id);
+    check_outbound(
+        &changes.pattern,
+        changes.strip,
+        &changes.prepend,
+        caller_id.as_deref(),
+    )?;
+    let result = domain::update_outbound_route(
+        &tenant.db,
+        name,
+        changes.priority,
+        &changes.pattern,
+        changes.strip,
+        &changes.prepend,
+        &changes.trunk,
+        caller_id.as_deref(),
+    )
+    .await;
+    let updated = match result {
+        Ok(updated) => updated,
+        Err(TelephonyError::AlreadyExists) => return Err(duplicate(false, "priority")),
+        Err(error) => return Err(write_error(tenant, error, &changes.trunk).await),
+    };
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+pub async fn delete_outbound_route(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+) -> Result<(), ServiceError> {
+    let deleted = domain::delete_outbound_route(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?;
+    if !deleted {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// Sposta la rotta di un posto nell'ordine di valutazione scambiando la
+/// priorità con la vicina; già in cima o in fondo non cambia nulla.
+pub async fn move_outbound_route(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    direction: MoveDirection,
+) -> Result<(), ServiceError> {
+    domain::move_outbound_route(&tenant.db, name, direction)
+        .await
+        .map_err(|error| match error {
+            TelephonyError::NotFound(_) => ServiceError::NotFound,
+            error => ServiceError::internal(error),
+        })?;
+    regenerate_and_reload(state).await
+}
+
+async fn outbound_exists(tenant: &TenantContext, name: &str) -> Result<bool, ServiceError> {
+    Ok(domain::find_outbound_route(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .is_some())
+}
+
+// --- Rotte in entrata ---
+
+/// Ordinate per trunk e DID.
+pub async fn list_inbound_routes(
+    _state: &AppState,
+    tenant: &TenantContext,
+) -> Result<Vec<InboundRouteInfo>, ServiceError> {
+    let routes = domain::list_inbound_routes(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?;
+    Ok(routes.into_iter().map(InboundRouteInfo::from).collect())
+}
+
+pub async fn get_inbound_route(
+    _state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+) -> Result<InboundRouteInfo, ServiceError> {
+    domain::find_inbound_route(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .map(InboundRouteInfo::from)
+        .ok_or(ServiceError::NotFound)
+}
+
+pub async fn create_inbound_route(
+    state: &AppState,
+    tenant: &TenantContext,
+    input: NewInboundRoute,
+) -> Result<InboundRouteInfo, ServiceError> {
+    validate_identifier(&input.name).map_err(at("name"))?;
+    check_inbound(&input.did, &input.destination)?;
+    let result = domain::create_inbound_route(
+        &tenant.db,
+        &input.name,
+        &input.trunk,
+        &input.did,
+        &input.destination,
+    )
+    .await;
+    let route = match result {
+        Ok(route) => route,
+        Err(TelephonyError::AlreadyExists) => {
+            return Err(duplicate(inbound_exists(tenant, &input.name).await?, "did"));
+        }
+        Err(error) => return Err(write_error(tenant, error, &input.trunk).await),
+    };
+    regenerate_and_reload(state).await?;
+    Ok(InboundRouteInfo::from(route))
+}
+
+pub async fn update_inbound_route(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    changes: InboundRouteChanges,
+) -> Result<(), ServiceError> {
+    // Come per le rotte in uscita: `NotFound` per la rotta,
+    // `ReferenceMissing` per i riferimenti.
+    if !inbound_exists(tenant, name).await? {
+        return Err(ServiceError::NotFound);
+    }
+    check_inbound(&changes.did, &changes.destination)?;
+    let result = domain::update_inbound_route(
+        &tenant.db,
+        name,
+        &changes.trunk,
+        &changes.did,
+        &changes.destination,
+    )
+    .await;
+    let updated = match result {
+        Ok(updated) => updated,
+        Err(TelephonyError::AlreadyExists) => return Err(duplicate(false, "did")),
+        Err(error) => return Err(write_error(tenant, error, &changes.trunk).await),
+    };
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+pub async fn delete_inbound_route(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+) -> Result<(), ServiceError> {
+    let deleted = domain::delete_inbound_route(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?;
+    if !deleted {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+async fn inbound_exists(tenant: &TenantContext, name: &str) -> Result<bool, ServiceError> {
+    Ok(domain::find_inbound_route(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .is_some())
+}

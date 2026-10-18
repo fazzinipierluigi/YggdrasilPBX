@@ -1,0 +1,109 @@
+//! Esiti di errore dello strato di servizio, con il codice HTTP che le API
+//! REST restituivano già prima che esistesse (vedi [`ServiceError::status`]).
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use yggdrasil_telephony::TelephonyError;
+
+/// Errore di un'operazione dello strato di servizio.
+///
+/// `field` è il nome del campo del modulo (lo stesso del form REST) a cui
+/// l'errore si riferisce; `message` è il messaggio del dominio, restituito
+/// come corpo dalle API REST e mai mostrato così com'è dalla UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceError {
+    /// Valore non ammesso (422).
+    Invalid {
+        field: &'static str,
+        message: String,
+    },
+    /// Identificatore o valore di configurazione non valido di interni, code
+    /// e trunk: 400, come in Fase 0 (per le rotte lo stesso caso è
+    /// `Invalid`, 422).
+    Malformed {
+        field: &'static str,
+        message: String,
+    },
+    /// L'entità dell'operazione non esiste (404).
+    NotFound,
+    /// Un'entità riferita (trunk, interno o coda di una rotta) non esiste
+    /// (422).
+    ReferenceMissing {
+        field: &'static str,
+        message: String,
+    },
+    /// Identificatore, priorità o `(trunk, DID)` già usati (409).
+    Duplicate { field: &'static str },
+    /// Cancellazione bloccata dalle rotte elencate (409).
+    InUse { by: Vec<String> },
+    /// Host del trunk già usato da un altro trunk della piattaforma con uno
+    /// dei due autenticato per IP (409). Il messaggio non nomina altri
+    /// tenant.
+    HostUnavailable { message: String },
+    /// Errore interno, dettagli solo nel log (500).
+    Internal,
+}
+
+impl ServiceError {
+    /// Codice HTTP restituito dalle API REST per questo esito.
+    pub fn status(&self) -> StatusCode {
+        match self {
+            ServiceError::Invalid { .. } | ServiceError::ReferenceMissing { .. } => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            ServiceError::Malformed { .. } => StatusCode::BAD_REQUEST,
+            ServiceError::NotFound => StatusCode::NOT_FOUND,
+            ServiceError::Duplicate { .. }
+            | ServiceError::InUse { .. }
+            | ServiceError::HostUnavailable { .. } => StatusCode::CONFLICT,
+            ServiceError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    /// Errore interno: il dettaglio va nel log, mai al chiamante.
+    pub(crate) fn internal(error: impl std::fmt::Display) -> Self {
+        tracing::error!("errore interno: {error}");
+        ServiceError::Internal
+    }
+
+    /// Errore di formato del dominio attribuito a `field`: `InvalidIdentifier`
+    /// diventa `malformed` (400 per le entità di Fase 0, 422 per le rotte),
+    /// `InvalidValue` sempre `Invalid`; il resto è interno.
+    pub(crate) fn from_validation(
+        error: TelephonyError,
+        field: &'static str,
+        identifier_is_malformed: bool,
+    ) -> Self {
+        match error {
+            TelephonyError::InvalidIdentifier(message) if identifier_is_malformed => {
+                ServiceError::Malformed { field, message }
+            }
+            TelephonyError::InvalidIdentifier(message) | TelephonyError::InvalidValue(message) => {
+                ServiceError::Invalid { field, message }
+            }
+            error => ServiceError::internal(error),
+        }
+    }
+}
+
+/// Risposta REST: lo stesso codice e lo stesso corpo di prima dello strato
+/// di servizio (il messaggio del dominio per valori non validi, riferimenti
+/// mancanti e host non disponibile; corpo vuoto per il resto).
+impl IntoResponse for ServiceError {
+    fn into_response(self) -> Response {
+        let status = self.status();
+        match self {
+            ServiceError::Invalid { message, .. }
+            | ServiceError::Malformed { message, .. }
+            | ServiceError::ReferenceMissing { message, .. }
+            | ServiceError::HostUnavailable { message } => (status, message).into_response(),
+            ServiceError::InUse { by } => {
+                tracing::info!("cancellazione rifiutata: in uso da {}", by.join(", "));
+                status.into_response()
+            }
+            ServiceError::NotFound | ServiceError::Duplicate { .. } | ServiceError::Internal => {
+                status.into_response()
+            }
+        }
+    }
+}

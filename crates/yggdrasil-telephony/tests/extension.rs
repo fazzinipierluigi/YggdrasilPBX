@@ -229,3 +229,48 @@ async fn outbound_caller_id_is_validated_and_stored() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn regenerate_sip_password_changes_only_the_password() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    let created = yggdrasil_telephony::extension::create_extension_with_caller_id(
+        &db,
+        "100",
+        "Reception",
+        "acme",
+        Some("+390612345"),
+    )
+    .await
+    .unwrap();
+
+    let regenerated = yggdrasil_telephony::extension::regenerate_sip_password(&db, "100")
+        .await
+        .unwrap();
+
+    assert_ne!(regenerated.sip_password, created.sip_password);
+    assert!(regenerated.sip_password.len() >= 32);
+    assert_eq!(regenerated.sip_username, "acme-100");
+    assert_eq!(regenerated.display_name, "Reception");
+    assert_eq!(
+        regenerated.outbound_caller_id.as_deref(),
+        Some("+390612345")
+    );
+    let found = find_extension(&db, "100").await.unwrap().unwrap();
+    assert_eq!(found.sip_password, regenerated.sip_password);
+    assert_eq!(found.sip_username, created.sip_username);
+}
+
+#[tokio::test]
+async fn regenerate_sip_password_of_missing_extension_is_not_found() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+
+    let result = yggdrasil_telephony::extension::regenerate_sip_password(&db, "999").await;
+
+    assert!(matches!(
+        result,
+        Err(yggdrasil_telephony::TelephonyError::NotFound(_))
+    ));
+    assert!(list_extensions(&db).await.unwrap().is_empty());
+}

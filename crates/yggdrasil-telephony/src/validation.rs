@@ -6,7 +6,7 @@ use crate::error::TelephonyError;
 /// quello che garantisce che `{slug}-{id}` sia sempre decomponibile in modo
 /// univoco anche se `TenantSlug` ammette il trattino (altrimenti tenant
 /// "acme" + id "corp-100" collide con tenant "acme-corp" + id "100").
-pub(crate) fn validate_identifier(value: &str) -> Result<(), TelephonyError> {
+pub fn validate_identifier(value: &str) -> Result<(), TelephonyError> {
     if value.is_empty() || value.len() > 64 {
         return Err(TelephonyError::InvalidIdentifier(format!(
             "'{value}': deve essere non vuoto e lungo al massimo 64 caratteri"
@@ -26,7 +26,7 @@ pub(crate) fn validate_identifier(value: &str) -> Result<(), TelephonyError> {
 /// dominio con punti, password puo' avere simboli) ma deve escludere i
 /// caratteri che permetterebbero di terminare la riga/sezione corrente e
 /// iniettarne una nuova.
-pub(crate) fn validate_config_value(value: &str) -> Result<(), TelephonyError> {
+pub fn validate_config_value(value: &str) -> Result<(), TelephonyError> {
     if value.is_empty() {
         return Err(TelephonyError::InvalidIdentifier(
             "il valore non può essere vuoto".to_string(),
@@ -46,7 +46,7 @@ pub(crate) fn validate_config_value(value: &str) -> Result<(), TelephonyError> {
 /// (`0.0.0.0/0`) ed elenchi separati da virgole: con quelli il trunk di un
 /// tenant riconoscerebbe come proprie le chiamate di chiunque. Restituisce
 /// `InvalidIdentifier` come `validate_config_value`, che applica per primo.
-pub(crate) fn validate_host(value: &str) -> Result<(), TelephonyError> {
+pub fn validate_host(value: &str) -> Result<(), TelephonyError> {
     validate_config_value(value)?;
     let is_hostname = value.len() <= 253
         && value.split('.').all(|label| {
@@ -70,7 +70,7 @@ pub(crate) fn validate_host(value: &str) -> Result<(), TelephonyError> {
 /// cifre e dai metacaratteri di Asterisk `X Z N . ! [ ] -`. 1-40 caratteri.
 /// Nessun altro carattere: virgole, punti e virgola, newline e spazi
 /// spezzerebbero la riga.
-pub(crate) fn validate_pattern(value: &str) -> Result<(), TelephonyError> {
+pub fn validate_pattern(value: &str) -> Result<(), TelephonyError> {
     let length = value.chars().count();
     let valid = (1..=40).contains(&length)
         && match value.strip_prefix('_') {
@@ -95,7 +95,7 @@ pub(crate) fn validate_pattern(value: &str) -> Result<(), TelephonyError> {
 }
 
 /// Cifre aggiunte in testa al numero composto: `0-9 + * #`, 0-20 caratteri.
-pub(crate) fn validate_prepend(value: &str) -> Result<(), TelephonyError> {
+pub fn validate_prepend(value: &str) -> Result<(), TelephonyError> {
     if value.chars().count() <= 20
         && value
             .chars()
@@ -111,7 +111,7 @@ pub(crate) fn validate_prepend(value: &str) -> Result<(), TelephonyError> {
 }
 
 /// DID di una rotta in entrata: `any` oppure `+?[0-9]{1,20}`.
-pub(crate) fn validate_did(value: &str) -> Result<(), TelephonyError> {
+pub fn validate_did(value: &str) -> Result<(), TelephonyError> {
     let digits = value.strip_prefix('+').unwrap_or(value);
     if value == "any"
         || ((1..=20).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit()))
@@ -126,7 +126,7 @@ pub(crate) fn validate_did(value: &str) -> Result<(), TelephonyError> {
 }
 
 /// Numero presentato (CallerID): solo cifre e `+`, 1-20 caratteri.
-pub(crate) fn validate_caller_id(value: &str) -> Result<(), TelephonyError> {
+pub fn validate_caller_id(value: &str) -> Result<(), TelephonyError> {
     if (1..=20).contains(&value.chars().count())
         && value.chars().all(|c| c.is_ascii_digit() || c == '+')
     {

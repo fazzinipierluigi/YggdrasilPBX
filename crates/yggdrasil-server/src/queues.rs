@@ -8,17 +8,17 @@
 //! `yggdrasil_telephony::config_gen::generate_config` e
 //! `AppState::asterisk_reload`).
 
+use crate::services::ServiceError;
+use crate::services::queues::{self as service, NewQueue, QueueChanges};
 use crate::tenant::{AppState, TenantContext};
 use axum::extract::{Extension, Form, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
-use yggdrasil_telephony::queue::{
-    QueueStrategy, create_queue, delete_queue, find_queue, list_queues, update_queue,
-};
+use yggdrasil_telephony::queue::QueueStrategy;
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Queues, level: Level::Elenco, operation: "queues.list", route: "GET /{tenant}/queues" }
@@ -44,47 +44,16 @@ fn parse_members(raw: &str) -> Vec<String> {
         .collect()
 }
 
-#[derive(Debug, Serialize)]
-struct QueueView {
-    number: String,
-    display_name: String,
-    strategy: QueueStrategy,
-    members: Vec<String>,
-}
-
-impl From<yggdrasil_telephony::queue::Queue> for QueueView {
-    fn from(queue: yggdrasil_telephony::queue::Queue) -> Self {
-        Self {
-            number: queue.number,
-            display_name: queue.display_name,
-            strategy: queue.strategy,
-            members: queue.members,
-        }
-    }
-}
-
-async fn regenerate_and_reload(state: &AppState) -> Result<(), StatusCode> {
-    if let Err(error) =
-        yggdrasil_telephony::config_gen::generate_config(&state.mongo, &state.asterisk_config_dir)
-            .await
-    {
-        tracing::error!("errore rigenerazione configurazione telefonia: {error}");
-        return Err(StatusCode::INTERNAL_SERVER_ERROR);
-    }
-    state.asterisk_reload.notify_one();
-    Ok(())
-}
+// Gli handler sono adattatori sottili su `services::queues` (vedi la nota
+// in `extensions.rs`).
 
 async fn list_handler(
     _auth: Authorized,
+    State(state): State<AppState>,
     Extension(tenant_ctx): Extension<TenantContext>,
-) -> Result<Response, StatusCode> {
-    let queues = list_queues(&tenant_ctx.db).await.map_err(|error| {
-        tracing::error!("errore interno: {error}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    let views: Vec<QueueView> = queues.into_iter().map(QueueView::from).collect();
-    Ok(Json(views).into_response())
+) -> Result<Response, ServiceError> {
+    let queues = service::list_queues(&state, &tenant_ctx).await?;
+    Ok(Json(queues).into_response())
 }
 
 // Nota: non si può estrarre `Path<String>` qui — la rotta è montata sotto
@@ -102,17 +71,12 @@ struct NumberPath {
 
 async fn get_handler(
     _auth: Authorized,
+    State(state): State<AppState>,
     Extension(tenant_ctx): Extension<TenantContext>,
     Path(NumberPath { number }): Path<NumberPath>,
-) -> Result<Response, StatusCode> {
-    let queue = find_queue(&tenant_ctx.db, &number)
-        .await
-        .map_err(|error| {
-            tracing::error!("errore interno: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(QueueView::from(queue)).into_response())
+) -> Result<Response, ServiceError> {
+    let queue = service::get_queue(&state, &tenant_ctx, &number).await?;
+    Ok(Json(queue).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,40 +87,20 @@ struct QueueForm {
     members: String,
 }
 
-// Vedi nota analoga in `extensions.rs`: `Response` come variante `Err` fa
-// scattare `clippy::result_large_err`, soppresso deliberatamente.
-#[allow(clippy::result_large_err)]
 async fn create_handler(
     _auth: Authorized,
     State(state): State<AppState>,
     Extension(tenant_ctx): Extension<TenantContext>,
     Form(form): Form<QueueForm>,
-) -> Result<Response, Response> {
-    let queue = match create_queue(
-        &tenant_ctx.db,
-        &form.number,
-        &form.display_name,
-        form.strategy,
-        parse_members(&form.members),
-    )
-    .await
-    {
-        Ok(queue) => queue,
-        Err(yggdrasil_telephony::TelephonyError::AlreadyExists) => {
-            return Err(StatusCode::CONFLICT.into_response());
-        }
-        Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(message)) => {
-            return Err((StatusCode::BAD_REQUEST, message).into_response());
-        }
-        Err(error) => {
-            tracing::error!("errore interno: {error}");
-            return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
-        }
+) -> Result<Response, ServiceError> {
+    let input = NewQueue {
+        number: form.number,
+        display_name: form.display_name,
+        strategy: form.strategy,
+        members: parse_members(&form.members),
     };
-    regenerate_and_reload(&state)
-        .await
-        .map_err(|status| status.into_response())?;
-    Ok((StatusCode::CREATED, Json(QueueView::from(queue))).into_response())
+    let queue = service::create_queue(&state, &tenant_ctx, input).await?;
+    Ok((StatusCode::CREATED, Json(queue)).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,38 +110,19 @@ struct UpdateQueueForm {
     members: String,
 }
 
-#[allow(clippy::result_large_err)]
 async fn update_handler(
     _auth: Authorized,
     State(state): State<AppState>,
     Extension(tenant_ctx): Extension<TenantContext>,
     Path(NumberPath { number }): Path<NumberPath>,
     Form(form): Form<UpdateQueueForm>,
-) -> Result<Response, Response> {
-    let updated = match update_queue(
-        &tenant_ctx.db,
-        &number,
-        &form.display_name,
-        form.strategy,
-        parse_members(&form.members),
-    )
-    .await
-    {
-        Ok(updated) => updated,
-        Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(message)) => {
-            return Err((StatusCode::BAD_REQUEST, message).into_response());
-        }
-        Err(error) => {
-            tracing::error!("errore interno: {error}");
-            return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
-        }
+) -> Result<Response, ServiceError> {
+    let changes = QueueChanges {
+        display_name: form.display_name,
+        strategy: form.strategy,
+        members: parse_members(&form.members),
     };
-    if !updated {
-        return Err(StatusCode::NOT_FOUND.into_response());
-    }
-    regenerate_and_reload(&state)
-        .await
-        .map_err(|status| status.into_response())?;
+    service::update_queue(&state, &tenant_ctx, &number, changes).await?;
     Ok(StatusCode::OK.into_response())
 }
 
@@ -206,14 +131,8 @@ async fn delete_handler(
     State(state): State<AppState>,
     Extension(tenant_ctx): Extension<TenantContext>,
     Path(NumberPath { number }): Path<NumberPath>,
-) -> Result<Response, StatusCode> {
-    let deleted = delete_queue(&tenant_ctx.db, &number)
-        .await
-        .map_err(crate::trunks::delete_error_status)?;
-    if !deleted {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    regenerate_and_reload(&state).await?;
+) -> Result<Response, ServiceError> {
+    service::delete_queue(&state, &tenant_ctx, &number).await?;
     Ok(StatusCode::OK.into_response())
 }
 

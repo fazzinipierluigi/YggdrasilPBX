@@ -1,0 +1,253 @@
+//! Trunk: elenco, lettura, creazione, modifica e cancellazione, con il
+//! controllo dell'host condiviso sulla piattaforma.
+
+use super::{ServiceError, non_empty, regenerate_and_reload};
+use crate::tenant::{AppState, TenantContext};
+use serde::Serialize;
+use yggdrasil_telephony::TelephonyError;
+use yggdrasil_telephony::route::routes_using_trunk;
+use yggdrasil_telephony::trunk::{
+    self as domain, Trunk, TrunkAuthMode, TrunkOptions, ensure_host_available, validate_trunk_host,
+};
+use yggdrasil_telephony::validation::{
+    validate_caller_id, validate_config_value, validate_identifier,
+};
+
+/// Trunk come appare in elenco e in dettaglio: mai la password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TrunkInfo {
+    pub name: String,
+    pub display_name: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub auth_mode: TrunkAuthMode,
+    pub caller_id: Option<String>,
+}
+
+impl From<Trunk> for TrunkInfo {
+    fn from(trunk: Trunk) -> Self {
+        Self {
+            name: trunk.name,
+            display_name: trunk.display_name,
+            host: trunk.host,
+            port: trunk.port,
+            username: trunk.username,
+            auth_mode: trunk.auth_mode,
+            caller_id: trunk.caller_id,
+        }
+    }
+}
+
+/// Nuovo trunk. Senza `auth_mode` è con registrazione come in Fase 0, e
+/// allora `username` e `password` sono obbligatori; con `Ip` sono ignorati.
+/// `caller_id` vuoto equivale ad assente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewTrunk {
+    pub name: String,
+    pub display_name: String,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub auth_mode: Option<TrunkAuthMode>,
+    pub caller_id: Option<String>,
+}
+
+/// Modifica di un trunk: `auth_mode` e `caller_id` assenti lasciano i valori
+/// memorizzati, `caller_id` vuoto toglie il CallerID; credenziali come in
+/// [`NewTrunk`], secondo la modalità risultante.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrunkChanges {
+    pub display_name: String,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub auth_mode: Option<TrunkAuthMode>,
+    pub caller_id: Option<String>,
+}
+
+/// Credenziali da passare al dominio: con registrazione devono esserci
+/// entrambe (422), con `Ip` non contano.
+fn credentials(
+    auth_mode: TrunkAuthMode,
+    username: Option<String>,
+    password: Option<String>,
+) -> Result<(String, String), ServiceError> {
+    let missing = |field| ServiceError::Invalid {
+        field,
+        message: "username e password sono obbligatori per un trunk con registrazione".to_string(),
+    };
+    match (auth_mode, username, password) {
+        (TrunkAuthMode::Ip, _, _) => Ok((String::new(), String::new())),
+        (TrunkAuthMode::Registration, Some(username), Some(password)) => Ok((username, password)),
+        (TrunkAuthMode::Registration, None, _) => Err(missing("username")),
+        (TrunkAuthMode::Registration, Some(_), None) => Err(missing("password")),
+    }
+}
+
+/// Errore di formato del campo `field` (400 come in Fase 0).
+fn at(field: &'static str) -> impl Fn(TelephonyError) -> ServiceError {
+    move |error| ServiceError::from_validation(error, field, true)
+}
+
+/// Valida i campi nello stesso ordine di `trunk::validate_trunk`, con il
+/// campo responsabile: nome, host, CallerID, username, password.
+fn check_fields(
+    name: &str,
+    host: &str,
+    username: &str,
+    password: &str,
+    options: &TrunkOptions,
+) -> Result<(), ServiceError> {
+    validate_identifier(name).map_err(at("name"))?;
+    validate_trunk_host(host, options.auth_mode).map_err(at("host"))?;
+    if let Some(caller_id) = &options.caller_id {
+        validate_caller_id(caller_id).map_err(at("caller_id"))?;
+    }
+    if options.auth_mode == TrunkAuthMode::Registration {
+        validate_config_value(username).map_err(at("username"))?;
+        validate_config_value(password).map_err(at("password"))?;
+    }
+    Ok(())
+}
+
+/// `HostUnavailable` se l'host è già usato da un altro trunk della
+/// piattaforma e uno dei due è autenticato per IP.
+async fn check_host(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    host: &str,
+    auth_mode: TrunkAuthMode,
+) -> Result<(), ServiceError> {
+    ensure_host_available(&state.mongo, &tenant.slug, name, host, auth_mode)
+        .await
+        .map_err(|error| match error {
+            TelephonyError::Conflict(message) => ServiceError::HostUnavailable { message },
+            error => ServiceError::internal(error),
+        })
+}
+
+/// Errore di scrittura del dominio dopo i controlli: `AlreadyExists` è il
+/// nome già usato; un valore non valido qui non dovrebbe arrivare (i campi
+/// sono già validati) e resta attribuito al nome.
+fn write_error(error: TelephonyError) -> ServiceError {
+    match error {
+        TelephonyError::AlreadyExists => ServiceError::Duplicate { field: "name" },
+        error => ServiceError::from_validation(error, "name", true),
+    }
+}
+
+pub async fn list_trunks(
+    _state: &AppState,
+    tenant: &TenantContext,
+) -> Result<Vec<TrunkInfo>, ServiceError> {
+    let trunks = domain::list_trunks(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?;
+    Ok(trunks.into_iter().map(TrunkInfo::from).collect())
+}
+
+pub async fn get_trunk(
+    _state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+) -> Result<TrunkInfo, ServiceError> {
+    domain::find_trunk(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .map(TrunkInfo::from)
+        .ok_or(ServiceError::NotFound)
+}
+
+pub async fn create_trunk(
+    state: &AppState,
+    tenant: &TenantContext,
+    input: NewTrunk,
+) -> Result<TrunkInfo, ServiceError> {
+    let options = TrunkOptions {
+        auth_mode: input.auth_mode.unwrap_or_default(),
+        caller_id: non_empty(input.caller_id),
+    };
+    let (username, password) = credentials(options.auth_mode, input.username, input.password)?;
+    // Un input non valido risponde senza scandire i trunk della piattaforma.
+    check_fields(&input.name, &input.host, &username, &password, &options)?;
+    check_host(state, tenant, &input.name, &input.host, options.auth_mode).await?;
+    let trunk = domain::create_trunk_with_options(
+        &tenant.db,
+        &input.name,
+        &input.display_name,
+        &input.host,
+        input.port,
+        &username,
+        &password,
+        &options,
+    )
+    .await
+    .map_err(write_error)?;
+    regenerate_and_reload(state).await?;
+    Ok(TrunkInfo::from(trunk))
+}
+
+pub async fn update_trunk(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    changes: TrunkChanges,
+) -> Result<(), ServiceError> {
+    let current = domain::find_trunk(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let options = TrunkOptions {
+        auth_mode: changes.auth_mode.unwrap_or(current.auth_mode),
+        caller_id: match changes.caller_id {
+            Some(caller_id) => non_empty(Some(caller_id)),
+            None => current.caller_id,
+        },
+    };
+    let (username, password) = credentials(options.auth_mode, changes.username, changes.password)?;
+    check_fields(name, &changes.host, &username, &password, &options)?;
+    check_host(state, tenant, name, &changes.host, options.auth_mode).await?;
+    let updated = domain::update_trunk_with_options(
+        &tenant.db,
+        name,
+        &changes.display_name,
+        &changes.host,
+        changes.port,
+        &username,
+        &password,
+        &options,
+    )
+    .await
+    .map_err(write_error)?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// `InUse` con i nomi delle rotte (in uscita e in entrata) che usano il
+/// trunk.
+pub async fn delete_trunk(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+) -> Result<(), ServiceError> {
+    let deleted = match domain::delete_trunk(&tenant.db, name).await {
+        Ok(deleted) => deleted,
+        Err(TelephonyError::Conflict(_)) => {
+            return Err(match routes_using_trunk(&tenant.db, name).await {
+                Ok(by) => ServiceError::InUse { by },
+                Err(error) => ServiceError::internal(error),
+            });
+        }
+        Err(error) => return Err(ServiceError::internal(error)),
+    };
+    if !deleted {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}

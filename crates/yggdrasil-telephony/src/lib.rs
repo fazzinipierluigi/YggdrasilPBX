@@ -12,7 +12,7 @@ mod migrations;
 pub mod queue;
 pub mod route;
 pub mod trunk;
-mod validation;
+pub mod validation;
 
 pub use error::TelephonyError;
 pub use migrations::TELEPHONY_MIGRATIONS;

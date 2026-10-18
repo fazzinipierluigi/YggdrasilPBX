@@ -4,6 +4,7 @@ use base64::Engine;
 use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
+use mongodb::options::ReturnDocument;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use yggdrasil_db::is_duplicate_key_error;
@@ -151,4 +152,22 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
         .delete_one(doc! { "_id": number })
         .await?;
     Ok(result.deleted_count > 0)
+}
+
+/// Sostituisce la password SIP dell'interno con una nuova, generata come in
+/// creazione; username, nome e CallerID restano invariati. Restituisce
+/// l'interno aggiornato (con la nuova password, da mostrare una sola volta).
+/// `NotFound` se l'interno non esiste.
+pub async fn regenerate_sip_password(
+    db: &Database,
+    number: &str,
+) -> Result<Extension, TelephonyError> {
+    db.collection::<Extension>(EXTENSIONS_COLLECTION)
+        .find_one_and_update(
+            doc! { "_id": number },
+            doc! { "$set": { "sip_password": generate_sip_password() } },
+        )
+        .return_document(ReturnDocument::After)
+        .await?
+        .ok_or_else(|| TelephonyError::NotFound(format!("l'interno '{number}' non esiste")))
 }

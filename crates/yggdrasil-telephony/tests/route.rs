@@ -7,9 +7,10 @@ use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::create_extension;
 use yggdrasil_telephony::queue::{QueueStrategy, create_queue};
 use yggdrasil_telephony::route::{
-    Destination, DestinationKind, create_inbound_route, create_outbound_route,
+    Destination, DestinationKind, MoveDirection, create_inbound_route, create_outbound_route,
     delete_inbound_route, delete_outbound_route, find_inbound_route, find_outbound_route,
-    list_inbound_routes, list_outbound_routes, update_inbound_route, update_outbound_route,
+    list_inbound_routes, list_outbound_routes, move_outbound_route, routes_using_trunk,
+    routes_with_destination, update_inbound_route, update_outbound_route,
 };
 use yggdrasil_telephony::trunk::create_trunk;
 
@@ -288,4 +289,157 @@ async fn telephony_migration_down_removes_indexes_and_auth_mode() {
         .unwrap();
     // Riapplicata, la migrazione fallisce sui duplicati invece di perderli.
     assert!(apply_pending(&db, &TELEPHONY_MIGRATIONS).await.is_err());
+}
+
+async fn priorities(db: &Database) -> Vec<(String, u32)> {
+    list_outbound_routes(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|route| (route.name, route.priority))
+        .collect()
+}
+
+fn pairs(expected: &[(&str, u32)]) -> Vec<(String, u32)> {
+    expected
+        .iter()
+        .map(|(name, priority)| (name.to_string(), *priority))
+        .collect()
+}
+
+#[tokio::test]
+async fn move_outbound_route_swaps_priorities_with_the_neighbour() {
+    let mongo = common::start().await;
+    let db = tenant_db(&mongo).await;
+    // Priorità non contigue e una rotta sulla priorità 0: la priorità
+    // temporanea deve essere libera, non un valore fisso.
+    for (name, priority) in [("a", 0), ("b", 1), ("c", 7), ("d", 30)] {
+        create_outbound_route(&db, name, priority, "_0X.", 0, "", "prov", None)
+            .await
+            .unwrap();
+    }
+
+    move_outbound_route(&db, "c", MoveDirection::Up)
+        .await
+        .unwrap();
+    assert_eq!(
+        priorities(&db).await,
+        pairs(&[("a", 0), ("c", 1), ("b", 7), ("d", 30)])
+    );
+
+    move_outbound_route(&db, "c", MoveDirection::Down)
+        .await
+        .unwrap();
+    assert_eq!(
+        priorities(&db).await,
+        pairs(&[("a", 0), ("b", 1), ("c", 7), ("d", 30)])
+    );
+    move_outbound_route(&db, "b", MoveDirection::Down)
+        .await
+        .unwrap();
+    move_outbound_route(&db, "b", MoveDirection::Down)
+        .await
+        .unwrap();
+    assert_eq!(
+        priorities(&db).await,
+        pairs(&[("a", 0), ("c", 1), ("d", 7), ("b", 30)])
+    );
+
+    // Agli estremi non cambia nulla.
+    move_outbound_route(&db, "a", MoveDirection::Up)
+        .await
+        .unwrap();
+    move_outbound_route(&db, "b", MoveDirection::Down)
+        .await
+        .unwrap();
+    assert_eq!(
+        priorities(&db).await,
+        pairs(&[("a", 0), ("c", 1), ("d", 7), ("b", 30)])
+    );
+
+    let missing = move_outbound_route(&db, "assente", MoveDirection::Up).await;
+    assert!(matches!(missing, Err(TelephonyError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn move_outbound_route_with_a_single_route_is_a_no_op() {
+    let mongo = common::start().await;
+    let db = tenant_db(&mongo).await;
+    create_outbound_route(&db, "sola", 10, "_0X.", 0, "", "prov", None)
+        .await
+        .unwrap();
+
+    move_outbound_route(&db, "sola", MoveDirection::Up)
+        .await
+        .unwrap();
+    move_outbound_route(&db, "sola", MoveDirection::Down)
+        .await
+        .unwrap();
+
+    assert_eq!(priorities(&db).await, pairs(&[("sola", 10)]));
+}
+
+#[tokio::test]
+async fn references_list_the_names_of_the_blocking_routes() {
+    let mongo = common::start().await;
+    let db = tenant_db(&mongo).await;
+    create_trunk(&db, "altro", "Altro", "sip.altro.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_extension(&db, "100", "Reception", "acme")
+        .await
+        .unwrap();
+    create_queue(&db, "600", "Vendite", QueueStrategy::RingAll, vec![])
+        .await
+        .unwrap();
+    create_outbound_route(&db, "uscita_mobile", 10, "_3X.", 0, "", "prov", None)
+        .await
+        .unwrap();
+    create_outbound_route(&db, "uscita_altro", 20, "_0X.", 0, "", "altro", None)
+        .await
+        .unwrap();
+    create_inbound_route(&db, "entrata_sede", "prov", "any", &to_extension("100"))
+        .await
+        .unwrap();
+    create_inbound_route(
+        &db,
+        "entrata_ufficio",
+        "altro",
+        "0612",
+        &to_extension("100"),
+    )
+    .await
+    .unwrap();
+    let to_queue = Destination {
+        kind: DestinationKind::Queue,
+        number: "600".to_string(),
+    };
+    create_inbound_route(&db, "entrata_vendite", "altro", "0613", &to_queue)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        routes_using_trunk(&db, "prov").await.unwrap(),
+        ["entrata_sede", "uscita_mobile"]
+    );
+    assert_eq!(
+        routes_with_destination(&db, DestinationKind::Extension, "100")
+            .await
+            .unwrap(),
+        ["entrata_sede", "entrata_ufficio"]
+    );
+    assert_eq!(
+        routes_with_destination(&db, DestinationKind::Queue, "600")
+            .await
+            .unwrap(),
+        ["entrata_vendite"]
+    );
+    // Il tipo conta: nessuna coda 100.
+    assert!(
+        routes_with_destination(&db, DestinationKind::Queue, "100")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(routes_using_trunk(&db, "nessuno").await.unwrap().is_empty());
 }
