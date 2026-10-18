@@ -98,6 +98,7 @@ async fn request_without_cookie_is_rejected() {
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
         asterisk_config_dir: std::env::temp_dir(),
     };
     insert_active_tenant(&state, "acme").await;
@@ -129,6 +130,7 @@ async fn request_with_valid_session_cookie_is_authorized() {
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
         asterisk_config_dir: std::env::temp_dir(),
     };
     insert_active_tenant(&state, "acme").await;
@@ -170,6 +172,7 @@ async fn request_with_tampered_cookie_is_rejected() {
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
         asterisk_config_dir: std::env::temp_dir(),
     };
     insert_active_tenant(&state, "acme").await;
@@ -201,6 +204,7 @@ async fn request_with_expired_session_is_rejected() {
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
         asterisk_config_dir: std::env::temp_dir(),
     };
     insert_active_tenant(&state, "acme").await;
@@ -240,6 +244,7 @@ async fn request_with_active_global_breakglass_grant_reports_elevated() {
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
         asterisk_config_dir: std::env::temp_dir(),
     };
     insert_active_tenant(&state, "acme").await;
@@ -296,6 +301,7 @@ async fn request_without_any_breakglass_grant_reports_not_elevated() {
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
         asterisk_config_dir: std::env::temp_dir(),
     };
     insert_active_tenant(&state, "acme").await;
@@ -336,6 +342,7 @@ async fn tenant_scoped_breakglass_grant_does_not_elevate_in_a_different_tenant()
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
         asterisk_config_dir: std::env::temp_dir(),
     };
     insert_active_tenant(&state, "acme").await;
@@ -393,6 +400,7 @@ async fn expired_breakglass_grant_does_not_elevate() {
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
         asterisk_config_dir: std::env::temp_dir(),
     };
     insert_active_tenant(&state, "acme").await;

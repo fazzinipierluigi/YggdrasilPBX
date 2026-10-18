@@ -30,6 +30,7 @@ async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppSt
         asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
         asterisk_config_dir: config_dir.to_path_buf(),
     }
 }

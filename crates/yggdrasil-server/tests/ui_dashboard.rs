@@ -104,6 +104,7 @@ async fn fixture() -> Fixture {
         asterisk_reload: Arc::new(tokio::sync::Notify::new()),
         asterisk_status: receiver,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
         asterisk_config_dir: std::env::temp_dir(),
     };
     state

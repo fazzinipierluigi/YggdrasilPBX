@@ -81,6 +81,19 @@ pub struct DialplanCep {
     pub priority: i64,
 }
 
+/// Endpoint PJSIP (modello `Endpoint` di `rest-api/endpoints.json`), come lo
+/// restituisce `GET /ari/endpoints/PJSIP`. Si leggono solo i campi usati.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AriEndpoint {
+    pub technology: String,
+    /// Nome dell'endpoint, per esempio `acme-100`.
+    pub resource: String,
+    /// `online`, `offline` o `unknown`; assente o `null` se Asterisk non lo
+    /// riporta.
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct AriClient {
     base_url: String,
@@ -133,6 +146,25 @@ impl AriClient {
 
         match response.status() {
             reqwest::StatusCode::OK => Ok(response.json::<Vec<AriChannel>>().await?),
+            reqwest::StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
+            other => Err(AriError::UnexpectedStatus(other.as_u16())),
+        }
+    }
+
+    /// Endpoint PJSIP con il loro stato di registrazione
+    /// (`GET /ari/endpoints/PJSIP`).
+    pub async fn endpoints(&self) -> Result<Vec<AriEndpoint>, AriError> {
+        let url = format!("{}/endpoints/PJSIP", self.base_url);
+        let response = self
+            .http
+            .get(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await?;
+
+        match response.status() {
+            reqwest::StatusCode::OK => Ok(response.json::<Vec<AriEndpoint>>().await?),
             reqwest::StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
             other => Err(AriError::UnexpectedStatus(other.as_u16())),
         }

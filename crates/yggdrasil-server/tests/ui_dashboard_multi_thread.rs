@@ -44,6 +44,7 @@ async fn the_dashboard_page_is_complete_on_a_multi_thread_runtime() {
         asterisk_reload: Arc::new(tokio::sync::Notify::new()),
         asterisk_status: receiver,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
         asterisk_config_dir: std::env::temp_dir(),
     };
     state

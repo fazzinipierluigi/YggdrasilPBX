@@ -260,3 +260,93 @@ async fn reload_module_waits_longer_than_the_ping_timeout() {
 
     assert!(result.is_ok(), "{result:?}");
 }
+
+/// `GET /ari/endpoints/PJSIP` nella forma di un Asterisk reale (modello
+/// `Endpoint` di `rest-api/endpoints.json`): i campi non letti si ignorano.
+#[tokio::test]
+async fn endpoints_reads_technology_resource_and_state() {
+    let app = Router::new().route(
+        "/ari/endpoints/PJSIP",
+        axum::routing::get(|headers: HeaderMap| async move {
+            let provided = headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            if provided != basic_auth_header("ari-user", "ari-pass") {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            axum::Json(serde_json::json!([
+                {"technology": "PJSIP", "resource": "acme-100", "state": "online",
+                 "channel_ids": ["1700000000.1"]},
+                {"technology": "PJSIP", "resource": "acme-101", "state": "offline",
+                 "channel_ids": []},
+                {"technology": "PJSIP", "resource": "acme-trunk1", "state": "unknown",
+                 "channel_ids": []}
+            ]))
+            .into_response()
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = AriClient::new(format!("http://{addr}/ari"), "ari-user", "ari-pass");
+    let endpoints = client.endpoints().await.unwrap();
+    assert_eq!(endpoints.len(), 3);
+    assert_eq!(endpoints[0].technology, "PJSIP");
+    assert_eq!(endpoints[0].resource, "acme-100");
+    assert_eq!(endpoints[0].state.as_deref(), Some("online"));
+    assert_eq!(endpoints[2].state.as_deref(), Some("unknown"));
+
+    let wrong = AriClient::new(format!("http://{addr}/ari"), "ari-user", "sbagliata");
+    assert!(matches!(
+        wrong.endpoints().await,
+        Err(AriError::Unauthorized)
+    ));
+}
+
+/// Un endpoint senza `state` (null) non rompe la lettura dell'elenco.
+#[tokio::test]
+async fn endpoints_accepts_a_missing_state() {
+    let app = Router::new().route(
+        "/ari/endpoints/PJSIP",
+        axum::routing::get(|| async {
+            axum::Json(serde_json::json!([
+                {"technology": "PJSIP", "resource": "acme-100", "state": null,
+                 "channel_ids": []}
+            ]))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let client = AriClient::new(format!("http://{addr}/ari"), "u", "p");
+    let endpoints = client.endpoints().await.unwrap();
+    assert_eq!(endpoints[0].state, None);
+}
+
+/// Una risposta che supera i 2 s di timeout è un errore, non un'attesa.
+#[tokio::test]
+async fn endpoints_times_out_after_two_seconds() {
+    let app = Router::new().route(
+        "/ari/endpoints/PJSIP",
+        axum::routing::get(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            axum::Json(serde_json::json!([]))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let client = AriClient::new(format!("http://{addr}/ari"), "u", "p");
+    let started = std::time::Instant::now();
+    assert!(client.endpoints().await.is_err());
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+}

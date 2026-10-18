@@ -64,11 +64,26 @@ impl ActiveCall {
 pub fn tenant_of(channel_name: &str, known_tenants: &[String]) -> Option<String> {
     let rest = channel_name.strip_prefix("PJSIP/")?;
     let (endpoint, _channel_id) = rest.rsplit_once('-')?;
-    let (slug, _identifier) = endpoint.rsplit_once('-')?;
+    let (slug, _identifier) = split_endpoint(endpoint)?;
     known_tenants
         .iter()
         .find(|known| known.as_str() == slug)
         .cloned()
+}
+
+/// Nome di endpoint `{slug}-{identificatore}` diviso all'ultimo `-`.
+fn split_endpoint(endpoint: &str) -> Option<(&str, &str)> {
+    endpoint.rsplit_once('-')
+}
+
+/// Identificatore (interno o trunk) di un endpoint `{slug}-{identificatore}`
+/// (`resource` di ARI) se è del tenant `tenant`: stessa regola di
+/// [`tenant_of`], con lo slug uguale esattamente a `tenant`. `None` per gli
+/// endpoint di altri tenant (anche con uno slug che inizia come `tenant`) o
+/// senza trattino.
+pub fn endpoint_identifier<'a>(endpoint: &'a str, tenant: &str) -> Option<&'a str> {
+    let (slug, identifier) = split_endpoint(endpoint)?;
+    (slug == tenant).then_some(identifier)
 }
 
 /// `PJSIP/acme-100-00000001` → `acme-100`.

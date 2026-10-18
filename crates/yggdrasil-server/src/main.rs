@@ -208,6 +208,7 @@ async fn main() {
             asterisk_reload: asterisk_reload.clone(),
             asterisk_status: asterisk_status_rx.clone(),
             active_calls: active_calls_rx.clone(),
+            ari: None,
             // Placeholder legittimo: in setup mode nessuna rotta di dominio
             // Extensions/Trunks/Queues è raggiungibile, il valore non verrà
             // mai letto.
@@ -268,6 +269,13 @@ async fn main() {
         asterisk_reload: asterisk_reload.clone(),
         asterisk_status: asterisk_status_rx,
         active_calls: active_calls_rx,
+        // Stesse credenziali e porta di `run_events` (lifecycle.rs); non
+        // finiscono nei log.
+        ari: Some(yggdrasil_ari::AriClient::new(
+            format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
+            asterisk_config.ari_username.clone(),
+            asterisk_config.ari_password.clone(),
+        )),
         asterisk_config_dir: asterisk_config.config_dir.clone(),
     };
 
@@ -322,6 +330,7 @@ mod tests {
             asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
             asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
             active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+            ari: None,
             asterisk_config_dir: std::env::temp_dir(),
         }
     }

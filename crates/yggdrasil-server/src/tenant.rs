@@ -73,6 +73,10 @@ pub struct AppState {
     /// Chiamate attive osservate via ARI, pubblicate da
     /// `yggdrasil_ari::run_events` (`Unavailable` finché ARI non risponde).
     pub active_calls: tokio::sync::watch::Receiver<yggdrasil_ari::ActiveCalls>,
+    /// Client ARI per le letture puntuali (stato di registrazione degli
+    /// endpoint). `None` in modalità setup, quando Asterisk non gira, e nei
+    /// test senza ARI: le letture si comportano come ARI non raggiungibile.
+    pub ari: Option<yggdrasil_ari::AriClient>,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

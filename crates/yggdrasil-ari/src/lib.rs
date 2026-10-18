@@ -3,6 +3,8 @@
 //!   supervisor;
 //! - `PUT /ari/asterisk/modules/{module}` ([`AriClient::reload_module`]),
 //!   reload della configurazione senza riavviare Asterisk;
+//! - `GET /ari/endpoints/PJSIP` ([`AriClient::endpoints`]), stato di
+//!   registrazione degli endpoint;
 //! - `GET /ari/channels` ([`AriClient::channels`]) e il WebSocket degli eventi
 //!   ([`run_events`]), per le chiamate attive ([`ActiveCalls`]) pubblicate su
 //!   un canale `tokio::sync::watch`.
@@ -17,9 +19,9 @@ mod client;
 mod error;
 mod events;
 
-pub use calls::{ActiveCall, ActiveCalls, tenant_of};
+pub use calls::{ActiveCall, ActiveCalls, endpoint_identifier, tenant_of};
 pub use client::{
-    AriChannel, AriClient, AsteriskInfo, BuildInfo, CallerId, DialplanCep, SystemInfo,
+    AriChannel, AriClient, AriEndpoint, AsteriskInfo, BuildInfo, CallerId, DialplanCep, SystemInfo,
 };
 pub use error::AriError;
 pub use events::run_events;
