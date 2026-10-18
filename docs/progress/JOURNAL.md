@@ -1878,3 +1878,9 @@ falliti.
 
 (104 verifiche nella sezione 16c in ogni esecuzione.) Merge NON eseguito: in attesa della
 conferma dell'utente.
+
+Merge (2026-10-18): l'utente ha confermato il merge del pezzo 1 della Fase 1: fast-forward
+locale di `feat/phase1-calls` in `develop`, HEAD `8284150`, nessun push; worktree e branch
+rimossi. Verifiche del controllore prima del merge: suite 583 passati 0 falliti, fmt e clippy
+verdi. Decisione dell'utente sui trunk `ip`: creati o approvati solo dalla piattaforma, nel
+pezzo 2 della Fase 1.

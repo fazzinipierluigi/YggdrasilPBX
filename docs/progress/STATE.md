@@ -1,13 +1,13 @@
 # STATE
 
-Aggiornato: 2026-10-17 (Fase 1, pezzo 1 completato sul branch `feat/phase1-calls`, review
-finale e fix-wave finale fatte; merge NON eseguito)
+Aggiornato: 2026-10-18 (Fase 1, pezzo 1 chiuso: merge di `feat/phase1-calls` in `develop`
+eseguito)
 
 ## Fase corrente
 Fase 1 — MVP telefonico, in tre pezzi (spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`):
-pezzo 1 (chiamate end-to-end) completato sul branch `feat/phase1-calls` il 2026-10-17, review
-finale e fix-wave finale fatte, merge in `develop` in attesa della conferma dell'utente; pezzo 2 (pagine UI di interni,
-trunk e rotte) e pezzo 3 (TUI) da fare.
+pezzo 1 (chiamate end-to-end) chiuso: merge fast-forward di `feat/phase1-calls` in `develop`
+eseguito il 2026-10-18 dopo conferma dell'utente (HEAD `8284150`, nessun push); pezzo 2 (pagine
+UI di interni, trunk e rotte, più i trunk `ip` gestiti dalla piattaforma) e pezzo 3 (TUI) da fare.
 Fase 0 — Fondamenta: chiusa il 2026-10-16, merge fast-forward di `feat/phase0-ui` in `develop`
 eseguito dopo conferma dell'utente (HEAD `06b0254`, nessun push).
 Storico: Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -543,14 +543,15 @@ CI scaffold, git con branch master/develop).
   verde. Scostamenti dalla spec nella sua ultima sezione.
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 1, pezzo 1 completato sul branch `feat/phase1-calls` (2026-10-17), review finale e
-fix-wave finale fatte: merge in `develop` solo dopo conferma dell'utente (merge NON eseguito).
-Poi pezzo 2 (pagine UI) e pezzo 3 (TUI), ciascuno dal brainstorming.
+Fase 1, pezzo 1 chiuso: merge fast-forward di `feat/phase1-calls` in `develop` eseguito il
+2026-10-18 (HEAD `8284150`, nessun push); worktree e branch rimossi. Verifiche del controllore
+prima del merge: suite 583 passati, fmt e clippy verdi; matrice ridotta 4/4 verde dal fix-wave.
+Prossimo passo: pezzo 2 (pagine UI di interni, trunk e rotte), dal brainstorming.
 
-Decisione aperta per l'utente: i trunk `ip` (riconosciuti dal solo indirizzo, senza
-autenticazione) oggi li crea qualunque tenant con il permesso `Trunks: Scrittura`, e chi crea
-per primo un trunk `ip` su un IP se lo prende (409 agli altri). Alternativa: trunk `ip` creati
-o approvati solo dalla piattaforma.
+Decisione dell'utente (2026-10-18): i trunk `ip` (riconosciuti dal solo indirizzo, senza
+autenticazione) vanno creati o approvati solo dalla piattaforma; si fa nel pezzo 2 della Fase 1.
+Oggi li crea qualunque tenant con `Trunks: Scrittura` e chi crea per primo un trunk `ip` su un IP
+se lo prende (409 agli altri).
 
 Fix-wave finale del pezzo 1 (fatta, 2026-10-17): C1 (numero composto e CallerID filtrati con
 `FILTER` negli argomenti del dialplan: con `&` un interno chiamava endpoint di altri tenant),
