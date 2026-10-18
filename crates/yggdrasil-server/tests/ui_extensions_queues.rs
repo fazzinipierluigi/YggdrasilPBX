@@ -1,0 +1,1013 @@
+//! Pagine e server function di interni e code (Fase 1, pezzo 2, Task 5):
+//! elenchi con soli i dati del tenant, stato di registrazione e chiamate da
+//! ARI (o "non disponibile"), credenziali SIP solo nelle risposte di
+//! creazione e rigenerazione, errori accanto al campo, conferma di
+//! eliminazione con le rotte che la bloccano, controlli di modifica solo con
+//! `Scrittura`, multi-selezione dei membri delle code.
+
+mod common;
+
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
+use tokio::net::TcpListener;
+use tower::ServiceExt;
+use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
+use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
+use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_server::auth::SESSION_COOKIE_NAME;
+use yggdrasil_server::services::extensions::{NewExtension, create_extension};
+use yggdrasil_server::services::routes::{NewInboundRoute, create_inbound_route};
+use yggdrasil_server::services::trunks::{NewTrunk, create_trunk};
+use yggdrasil_server::{AppState, TenantContext, ui};
+use yggdrasil_telephony::route::{Destination, DestinationKind};
+use yggdrasil_ui::server as ui_server;
+
+struct Fixture {
+    _mongo: common::TestMongo,
+    _config: tempdir::Dir,
+    state: AppState,
+    /// Tiene aperto il canale delle chiamate attive.
+    _calls: tokio::sync::watch::Sender<yggdrasil_ari::ActiveCalls>,
+}
+
+/// Cartella temporanea della configurazione generata, rimossa alla fine.
+mod tempdir {
+    pub struct Dir(pub std::path::PathBuf);
+
+    impl Dir {
+        pub fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "yggdrasil-ui-t5-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+async fn fixture_with(
+    ari: Option<yggdrasil_ari::AriClient>,
+    calls: yggdrasil_ari::ActiveCalls,
+) -> Fixture {
+    let mongo = common::start().await;
+    let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
+        .await
+        .unwrap();
+    let config = tempdir::Dir::new();
+    let (calls_tx, calls_rx) = tokio::sync::watch::channel(calls);
+    let state = AppState {
+        mongo: std::sync::Arc::new(ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: calls_rx,
+        ari,
+        asterisk_config_dir: config.0.clone(),
+    };
+    for slug in ["acme", "beta"] {
+        add_tenant(&state, slug).await;
+    }
+    Fixture {
+        _mongo: mongo,
+        _config: config,
+        state,
+        _calls: calls_tx,
+    }
+}
+
+async fn fixture() -> Fixture {
+    fixture_with(None, yggdrasil_ari::ActiveCalls::Unavailable).await
+}
+
+async fn add_tenant(state: &AppState, slug: &str) {
+    state
+        .mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: slug.to_string(),
+            display_name: slug.to_string(),
+            status: TenantStatus::Active,
+            created_at: mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let db = state.mongo.tenant(&TenantSlug::parse(slug).unwrap());
+    yggdrasil_db::apply_pending(&db, &yggdrasil_telephony::TELEPHONY_MIGRATIONS)
+        .await
+        .unwrap();
+}
+
+fn tenant(state: &AppState, slug: &str) -> TenantContext {
+    let slug = TenantSlug::parse(slug).unwrap();
+    let db = state.mongo.tenant(&slug);
+    TenantContext { slug, db }
+}
+
+/// Utente di `acme` con un ruolo che ha solo le grant indicate; il cookie
+/// della sua sessione.
+async fn user_with(state: &AppState, username: &str, grants: Vec<(Module, Level)>) -> String {
+    let slug = TenantSlug::parse("acme").unwrap();
+    let db = state.mongo.tenant(&slug);
+    let role = format!("ruolo-{username}");
+    db.collection::<Role>("roles")
+        .insert_one(Role {
+            slug: role.clone(),
+            name: role.clone(),
+            priority: 10,
+            is_system: false,
+            grants: grants
+                .into_iter()
+                .map(|(module, level)| GrantEntry { module, level })
+                .collect(),
+        })
+        .await
+        .unwrap();
+    let user = yggdrasil_auth::user::create_user(&db, username, username, None, "password123")
+        .await
+        .unwrap();
+    assign_roles(&state.mongo, &slug, &user.user_id, vec![role])
+        .await
+        .unwrap();
+    let session = create_session(
+        &db,
+        TENANT_SESSIONS_COLLECTION,
+        &user.user_id,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    let response = SignedCookieJar::new(state.key.clone())
+        .add(Cookie::new(SESSION_COOKIE_NAME, session.token))
+        .into_response();
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+struct Reply {
+    status: StatusCode,
+    location: Option<String>,
+    body: String,
+}
+
+impl Reply {
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.body).unwrap_or_else(|error| panic!("{error}: {}", self.body))
+    }
+}
+
+async fn send(router: &axum::Router, request: axum::http::Request<axum::body::Body>) -> Reply {
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .map(|value| value.to_str().unwrap().to_string());
+    let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    Reply {
+        status,
+        location,
+        body: String::from_utf8(bytes.to_vec()).unwrap(),
+    }
+}
+
+async fn page(router: &axum::Router, uri: &str, cookie: &str) -> Reply {
+    send(
+        router,
+        axum::http::Request::builder()
+            .uri(uri)
+            .header(header::COOKIE, cookie)
+            .header(header::HOST, "pbx.example.it")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+}
+
+/// Chiamata di una server function come la fa il client WASM.
+async fn call(router: &axum::Router, function: &str, body: &str, cookie: &str) -> Reply {
+    send(
+        router,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/{function}"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, cookie)
+            .header(header::HOST, "pbx.example.it:8443")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+}
+
+fn extension(number: &str, name: &str) -> NewExtension {
+    NewExtension {
+        number: number.to_string(),
+        display_name: name.to_string(),
+        outbound_caller_id: None,
+    }
+}
+
+async fn add_extension(state: &AppState, slug: &str, number: &str, name: &str) -> String {
+    create_extension(state, &tenant(state, slug), extension(number, name))
+        .await
+        .unwrap()
+        .sip_password
+}
+
+/// Trunk `sede` e una rotta in entrata `name` verso `destination`.
+async fn add_inbound_route(state: &AppState, name: &str, did: &str, destination: Destination) {
+    let context = tenant(state, "acme");
+    if yggdrasil_server::services::trunks::get_trunk(state, &context, "sede")
+        .await
+        .is_err()
+    {
+        create_trunk(
+            state,
+            &context,
+            NewTrunk {
+                name: "sede".to_string(),
+                display_name: "Sede".to_string(),
+                host: "sip.example.it".to_string(),
+                port: 5060,
+                username: Some("utente".to_string()),
+                password: Some("segreto".to_string()),
+                auth_mode: None,
+                caller_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    create_inbound_route(
+        state,
+        &context,
+        NewInboundRoute {
+            name: name.to_string(),
+            trunk: "sede".to_string(),
+            did: did.to_string(),
+            destination,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn error_of(reply: &Reply) -> (Option<String>, String) {
+    let value = reply.json();
+    (
+        value["field"].as_str().map(str::to_string),
+        value["message"].as_str().unwrap_or_default().to_string(),
+    )
+}
+
+/// Le pagine di gestione arrivano complete dal server (modalità `Async`):
+/// nessun frammento in `<template>` da sostituire nel client, dove gli id e
+/// gli script dei dialoghi non funzionerebbero.
+fn assert_rendered_in_place(html: &str) {
+    assert!(!html.contains("<template"), "{html}");
+}
+
+#[tokio::test]
+async fn extension_list_shows_only_the_tenant_and_marks_unavailable_states() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    add_extension(state, "acme", "100", "Reception").await;
+    add_extension(state, "acme", "101", "Magazzino").await;
+    add_extension(state, "beta", "200", "Segreteria Beta").await;
+    let router = ui::router(state.clone());
+
+    let reader = user_with(state, "lettore", vec![(Module::Extensions, Level::Elenco)]).await;
+    let reply = page(&router, "/acme/admin/extensions", &reader).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = &reply.body;
+    assert_rendered_in_place(html);
+    for expected in [
+        "data-number=\"100\"",
+        "Reception",
+        "data-number=\"101\"",
+        "Magazzino",
+        "href=\"/acme/admin/extensions/100\"",
+        "2 interni",
+        // ARI assente: lo stato non si legge, la pagina risponde comunque.
+        "Stato di registrazione non disponibile",
+        "Non disponibile",
+        "Cerca per numero, nome o CallerID",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    for absent in ["Segreteria Beta", "data-number=\"200\""] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+    // Senza `Scrittura` niente "Nuovo interno"; senza permesso sulle
+    // chiamate attive niente colonna delle chiamate.
+    assert!(
+        !html.contains("href=\"/acme/admin/extensions/new\""),
+        "{html}"
+    );
+    assert!(!html.contains("Chiamate in corso"), "{html}");
+
+    // La ricerca dell'URL (anche senza JavaScript) filtra sul server.
+    let reply = page(&router, "/acme/admin/extensions?q=magaz", &reader).await;
+    assert!(reply.body.contains("data-number=\"101\""), "{}", reply.body);
+    assert!(
+        !reply.body.contains("data-number=\"100\""),
+        "{}",
+        reply.body
+    );
+    assert!(reply.body.contains("1 di 2 interni"), "{}", reply.body);
+
+    let reply = call(&router, "extensions_list", "tenant=acme", &reader).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let value = reply.json();
+    let numbers: Vec<&str> = value["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["number"].as_str().unwrap())
+        .collect();
+    assert_eq!(numbers, ["100", "101"]);
+    assert_eq!(value["registration_available"], false);
+    assert_eq!(value["calls"], "Hidden");
+    assert!(!reply.body.contains("sip_password"), "{}", reply.body);
+
+    // Isolamento: il cookie di acme non apre i dati di beta.
+    let reply = call(&router, "extensions_list", "tenant=beta", &reader).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);
+    assert!(!reply.body.contains("Segreteria"), "{}", reply.body);
+    let reply = call(&router, "extension_get", "tenant=acme&number=200", &reader).await;
+    // `Elenco` non basta per il dettaglio.
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+
+    let writer = user_with(
+        state,
+        "scrittore",
+        vec![
+            (Module::Extensions, Level::Scrittura),
+            (Module::ActiveCalls, Level::Elenco),
+        ],
+    )
+    .await;
+    let reply = page(&router, "/acme/admin/extensions", &writer).await;
+    let html = &reply.body;
+    assert!(
+        html.contains("href=\"/acme/admin/extensions/new\""),
+        "{html}"
+    );
+    assert!(html.contains("Chiamate in corso non disponibili"), "{html}");
+    // Un interno di beta con lo stesso numero non esiste per acme.
+    let reply = call(&router, "extension_get", "tenant=acme&number=200", &writer).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json(), serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn empty_list_explains_and_offers_the_first_extension() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    let router = ui::router(state.clone());
+    let writer = user_with(
+        state,
+        "scrittore",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let reply = page(&router, "/acme/admin/extensions", &writer).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.contains("Nessun interno"), "{}", reply.body);
+    assert!(
+        reply.body.contains("Crea il primo interno"),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply
+            .body
+            .matches("href=\"/acme/admin/extensions/new\"")
+            .count()
+            >= 2,
+        "{}",
+        reply.body
+    );
+
+    let queues = user_with(state, "code", vec![(Module::Queues, Level::Elenco)]).await;
+    let reply = page(&router, "/acme/admin/queues", &queues).await;
+    assert!(reply.body.contains("Nessuna coda"), "{}", reply.body);
+    assert!(
+        reply.body.contains("Chiedi a un amministratore"),
+        "{}",
+        reply.body
+    );
+}
+
+async fn fake_ari(body: serde_json::Value) -> String {
+    let app = axum::Router::new().route(
+        "/ari/endpoints/PJSIP",
+        axum::routing::get(move || {
+            let body = body.clone();
+            async move { axum::Json(body) }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}/ari")
+}
+
+fn endpoint(resource: &str, state: &str) -> serde_json::Value {
+    serde_json::json!({
+        "technology": "PJSIP", "resource": resource, "state": state, "channel_ids": []
+    })
+}
+
+fn active_call(name: &str, endpoint: &str) -> yggdrasil_ari::ActiveCall {
+    yggdrasil_ari::ActiveCall {
+        channel_id: format!("id-{name}"),
+        name: name.to_string(),
+        endpoint: endpoint.to_string(),
+        caller: "100".to_string(),
+        connected: "0212345678".to_string(),
+        state: "Up".to_string(),
+        since_unix: 1_760_000_000,
+    }
+}
+
+#[tokio::test]
+async fn registration_and_calls_come_from_asterisk_for_the_tenant_only() {
+    let url = fake_ari(serde_json::json!([
+        endpoint("acme-100", "online"),
+        endpoint("acme-101", "offline"),
+        endpoint("beta-102", "online"),
+        endpoint("acme-sud-102", "online"),
+    ]))
+    .await;
+    let calls = yggdrasil_ari::ActiveCalls::Known(vec![
+        active_call("PJSIP/acme-100-00000001", "acme-100"),
+        active_call("PJSIP/beta-101-00000002", "beta-101"),
+        active_call("PJSIP/acme-sud-102-00000003", "acme-sud-102"),
+    ]);
+    let fixture = fixture_with(Some(yggdrasil_ari::AriClient::new(url, "u", "p")), calls).await;
+    let state = &fixture.state;
+    for (number, name) in [
+        ("100", "Reception"),
+        ("101", "Magazzino"),
+        ("102", "Ufficio"),
+    ] {
+        add_extension(state, "acme", number, name).await;
+    }
+    let router = ui::router(state.clone());
+    let user = user_with(
+        state,
+        "centralino",
+        vec![
+            (Module::Extensions, Level::Lettura),
+            (Module::ActiveCalls, Level::Elenco),
+        ],
+    )
+    .await;
+
+    let reply = call(&router, "extensions_list", "tenant=acme", &user).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let value = reply.json();
+    assert_eq!(value["registration_available"], true);
+    assert_eq!(value["calls"], "Known");
+    let rows = value["rows"].as_array().unwrap();
+    let state_of = |number: &str| {
+        let row = rows.iter().find(|row| row["number"] == number).unwrap();
+        (
+            row["registration"].as_str().unwrap().to_string(),
+            row["active_calls"].as_u64(),
+        )
+    };
+    assert_eq!(state_of("100"), ("Registered".to_string(), Some(1)));
+    assert_eq!(state_of("101"), ("NotRegistered".to_string(), Some(0)));
+    // `beta-102` e `acme-sud-102` sono di altri tenant.
+    assert_eq!(state_of("102"), ("Unknown".to_string(), Some(0)));
+
+    let reply = page(&router, "/acme/admin/extensions", &user).await;
+    let html = &reply.body;
+    assert!(html.contains("1 registrati su 3"), "{html}");
+    assert!(html.contains(">Registrato<"), "{html}");
+    assert!(html.contains(">Non registrato<"), "{html}");
+    assert!(html.contains("Chiamate in corso"), "{html}");
+
+    let reply = page(&router, "/acme/admin/extensions/100", &user).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.contains(">Registrato<"), "{}", reply.body);
+    assert!(
+        reply.body.contains("data-name=\"ActiveCalls\">1<"),
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn sip_password_appears_only_in_create_and_regenerate_responses() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    let router = ui::router(state.clone());
+    let writer = user_with(
+        state,
+        "scrittore",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+
+    // La pagina di creazione non contiene credenziali e il pulsante è
+    // disabilitato fino all'idratazione.
+    let reply = page(&router, "/acme/admin/extensions/new", &writer).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.contains("name=\"number\""), "{}", reply.body);
+    assert!(
+        reply.body.contains("verrà mostrata una sola volta"),
+        "{}",
+        reply.body
+    );
+    assert!(
+        !reply.body.contains("data-name=\"SipCredentials\""),
+        "{}",
+        reply.body
+    );
+
+    let reply = call(
+        &router,
+        "extension_create",
+        "tenant=acme&number=100&display_name=Reception&outbound_caller_id=%2B390212345678",
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let created = reply.json();
+    let password = created["sip_password"].as_str().unwrap().to_string();
+    assert!(password.len() >= 16, "{password}");
+    assert_eq!(created["sip_username"], "acme-100");
+    assert_eq!(created["sip_server"], "pbx.example.it");
+    assert_eq!(created["sip_port"], 5060);
+
+    let regenerated = call(
+        &router,
+        "extension_regenerate_password",
+        "tenant=acme&number=100",
+        &writer,
+    )
+    .await;
+    assert_eq!(regenerated.status, StatusCode::OK, "{}", regenerated.body);
+    let new_password = regenerated.json()["sip_password"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(new_password, password);
+
+    for (label, reply) in [
+        (
+            "elenco",
+            page(&router, "/acme/admin/extensions", &writer).await,
+        ),
+        (
+            "dettaglio",
+            page(&router, "/acme/admin/extensions/100", &writer).await,
+        ),
+        (
+            "nuovo",
+            page(&router, "/acme/admin/extensions/new", &writer).await,
+        ),
+        (
+            "dati elenco",
+            call(&router, "extensions_list", "tenant=acme", &writer).await,
+        ),
+        (
+            "dati dettaglio",
+            call(&router, "extension_get", "tenant=acme&number=100", &writer).await,
+        ),
+    ] {
+        assert_eq!(reply.status, StatusCode::OK, "{label}: {}", reply.body);
+        for secret in [&password, &new_password] {
+            assert!(
+                !reply.body.contains(secret.as_str()),
+                "{label}: {}",
+                reply.body
+            );
+        }
+        assert!(
+            !reply.body.contains("sip_password"),
+            "{label}: {}",
+            reply.body
+        );
+    }
+    // Il dettaglio dice che la password non si rilegge e offre la
+    // rigenerazione con conferma.
+    let reply = page(&router, "/acme/admin/extensions/100", &writer).await;
+    let html = &reply.body;
+    assert_rendered_in_place(html);
+    for expected in [
+        "Non visualizzabile",
+        "Rigenera password SIP",
+        "Rigenerare la password SIP dell'interno 100?",
+        "acme-100",
+        "pbx.example.it",
+        "value=\"Reception\"",
+        "value=\"+390212345678\"",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+}
+
+#[tokio::test]
+async fn form_errors_name_the_field_with_fixed_messages() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    add_extension(state, "acme", "100", "Reception").await;
+    let router = ui::router(state.clone());
+    let writer = user_with(
+        state,
+        "scrittore",
+        vec![
+            (Module::Extensions, Level::Scrittura),
+            (Module::Queues, Level::Scrittura),
+        ],
+    )
+    .await;
+
+    for (function, body, status, field, message) in [
+        (
+            "extension_create",
+            "tenant=acme&number=100&display_name=Doppio&outbound_caller_id=",
+            StatusCode::CONFLICT,
+            "number",
+            ui_server::DUPLICATE_EXTENSION,
+        ),
+        (
+            "extension_create",
+            "tenant=acme&number=1+0&display_name=Spazio&outbound_caller_id=",
+            StatusCode::BAD_REQUEST,
+            "number",
+            ui_server::INVALID_NUMBER,
+        ),
+        (
+            "extension_create",
+            "tenant=acme&number=101&display_name=X&outbound_caller_id=abc",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "outbound_caller_id",
+            ui_server::INVALID_CALLER_ID,
+        ),
+        (
+            "extension_update",
+            "tenant=acme&number=100&display_name=X&outbound_caller_id=abc",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "outbound_caller_id",
+            ui_server::INVALID_CALLER_ID,
+        ),
+        (
+            "queue_create",
+            "tenant=acme&number=100&display_name=Coda&strategy=ring_all&members=",
+            StatusCode::CONFLICT,
+            "number",
+            ui_server::DUPLICATE_QUEUE,
+        ),
+        (
+            "queue_create",
+            "tenant=acme&number=500&display_name=Coda&strategy=a_turno&members=",
+            StatusCode::BAD_REQUEST,
+            "strategy",
+            ui_server::INVALID_STRATEGY,
+        ),
+        (
+            "queue_create",
+            "tenant=acme&number=500&display_name=Coda&strategy=ring_all&members=100%2C1+0",
+            StatusCode::BAD_REQUEST,
+            "members",
+            ui_server::INVALID_MEMBERS,
+        ),
+    ] {
+        let reply = call(&router, function, body, &writer).await;
+        assert_eq!(reply.status, status, "{function} {body}: {}", reply.body);
+        assert_eq!(
+            error_of(&reply),
+            (Some(field.to_string()), message.to_string()),
+            "{function} {body}"
+        );
+        // Mai il valore inserito nel messaggio.
+        assert!(!reply.body.contains("abc"), "{}", reply.body);
+    }
+
+    let reply = call(
+        &router,
+        "extension_update",
+        "tenant=acme&number=999&display_name=X&outbound_caller_id=",
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    assert_eq!(error_of(&reply), (None, ui_server::NOT_FOUND.to_string()));
+}
+
+#[tokio::test]
+async fn deletion_confirms_and_lists_the_blocking_routes() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    add_extension(state, "acme", "100", "Reception").await;
+    add_extension(state, "acme", "101", "Magazzino").await;
+    add_inbound_route(
+        state,
+        "entrata_sede",
+        "any",
+        Destination {
+            kind: DestinationKind::Extension,
+            number: "100".to_string(),
+        },
+    )
+    .await;
+    let router = ui::router(state.clone());
+    let writer = user_with(
+        state,
+        "scrittore",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+
+    let reply = page(&router, "/acme/admin/extensions/100", &writer).await;
+    let html = &reply.body;
+    assert_rendered_in_place(html);
+    assert!(html.contains("data-name=\"DeleteBlockers\""), "{html}");
+    assert!(
+        html.contains("href=\"/acme/admin/inbound-routes/entrata_sede\""),
+        "{html}"
+    );
+    assert!(html.contains("Non puoi eliminare l'interno"), "{html}");
+
+    let reply = call(
+        &router,
+        "extension_blockers",
+        "tenant=acme&number=100",
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.json(), serde_json::json!(["entrata_sede"]));
+    let reply = call(
+        &router,
+        "extension_delete",
+        "tenant=acme&number=100",
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(
+        error_of(&reply),
+        (
+            None,
+            "L'interno è usato dalle rotte: entrata_sede".to_string()
+        )
+    );
+
+    // Senza blocchi: conferma, poi l'elenco con l'avviso.
+    let reply = page(&router, "/acme/admin/extensions/101", &writer).await;
+    assert!(
+        !reply.body.contains("data-name=\"DeleteBlockers\""),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("Eliminare l'interno 101?"),
+        "{}",
+        reply.body
+    );
+    let reply = call(
+        &router,
+        "extension_delete",
+        "tenant=acme&number=101",
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/acme/admin/extensions?eliminato=101")
+    );
+    let reply = page(&router, "/acme/admin/extensions?eliminato=101", &writer).await;
+    assert!(
+        reply.body.contains("Interno 101 eliminato."),
+        "{}",
+        reply.body
+    );
+    assert!(
+        !reply.body.contains("data-number=\"101\""),
+        "{}",
+        reply.body
+    );
+    // Un parametro che non è un identificatore non diventa un avviso.
+    let reply = page(
+        &router,
+        "/acme/admin/extensions?eliminato=Chiama%20il%20555",
+        &writer,
+    )
+    .await;
+    assert!(!reply.body.contains("555"), "{}", reply.body);
+
+    let reply = page(&router, "/acme/admin/extensions/101", &writer).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.contains("Interno inesistente"), "{}", reply.body);
+}
+
+#[tokio::test]
+async fn readers_see_details_without_edit_controls() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    add_extension(state, "acme", "100", "Reception").await;
+    let router = ui::router(state.clone());
+    let reader = user_with(state, "lettore", vec![(Module::Extensions, Level::Lettura)]).await;
+
+    let reply = page(&router, "/acme/admin/extensions/100", &reader).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let html = &reply.body;
+    for expected in [
+        "Reception",
+        "acme-100",
+        "Non visualizzabile",
+        "5060 (UDP o TCP)",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    for absent in [
+        "Rigenera password SIP",
+        "Elimina interno",
+        "name=\"display_name\"",
+        "Salva modifiche",
+        "data-name=\"__Dialog\"",
+    ] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+    // Le operazioni di modifica rifiutano comunque.
+    for (function, body) in [
+        ("extension_blockers", "tenant=acme&number=100"),
+        ("extension_delete", "tenant=acme&number=100"),
+        ("extension_regenerate_password", "tenant=acme&number=100"),
+        (
+            "extension_update",
+            "tenant=acme&number=100&display_name=X&outbound_caller_id=",
+        ),
+    ] {
+        let reply = call(&router, function, body, &reader).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{function}");
+    }
+}
+
+#[tokio::test]
+async fn queue_pages_pick_members_and_describe_strategies() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    add_extension(state, "acme", "100", "Reception").await;
+    add_extension(state, "acme", "101", "Magazzino").await;
+    add_extension(state, "beta", "300", "Beta Uno").await;
+    let router = ui::router(state.clone());
+    let writer = user_with(state, "scrittore", vec![(Module::Queues, Level::Scrittura)]).await;
+    let reader = user_with(state, "lettore", vec![(Module::Queues, Level::Lettura)]).await;
+
+    // Gli interni da scegliere sono solo quelli del tenant.
+    let reply = call(&router, "queue_member_options", "tenant=acme", &writer).await;
+    assert_eq!(
+        reply.json(),
+        serde_json::json!([
+            {"number": "100", "display_name": "Reception"},
+            {"number": "101", "display_name": "Magazzino"},
+        ])
+    );
+    let reply = page(&router, "/acme/admin/queues/new", &writer).await;
+    let html = &reply.body;
+    assert_rendered_in_place(html);
+    for expected in [
+        "data-name=\"MembersPicker\"",
+        "id=\"member-100\"",
+        "id=\"member-101\"",
+        "<select",
+        "value=\"ring_all\" selected",
+        "value=\"least_recent\"",
+        "Tutti i membri squillano insieme",
+        "Confronta le strategie",
+        "Cerca fra gli interni",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert!(!html.contains("Beta Uno"), "{html}");
+
+    // Membri ripetuti contano una volta.
+    let reply = call(
+        &router,
+        "queue_create",
+        "tenant=acme&number=500&display_name=Assistenza&strategy=ring_all&members=100%2C101%2C100",
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/acme/admin/queues/500?creata=1")
+    );
+    let reply = call(&router, "queue_get", "tenant=acme&number=500", &reader).await;
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({
+            "number": "500",
+            "display_name": "Assistenza",
+            "strategy": "RingAll",
+            "members": [
+                {"number": "100", "display_name": "Reception"},
+                {"number": "101", "display_name": "Magazzino"},
+            ],
+        })
+    );
+
+    let reply = page(&router, "/acme/admin/queues", &reader).await;
+    let html = &reply.body;
+    for expected in [
+        "data-number=\"500\"",
+        "Assistenza",
+        "Squillano tutti",
+        "2 interni: 100, 101",
+        "1 coda",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert!(!html.contains("href=\"/acme/admin/queues/new\""), "{html}");
+
+    let reply = page(&router, "/acme/admin/queues/500?creata=1", &writer).await;
+    let html = &reply.body;
+    assert!(html.contains("Coda creata."), "{html}");
+    assert!(
+        html.contains("name=\"members\" value=\"100,101\""),
+        "{html}"
+    );
+    assert!(html.contains("value=\"Assistenza\""), "{html}");
+    assert!(html.contains("Elimina coda"), "{html}");
+
+    // Un membro che non è (più) un interno resta visibile come tale.
+    let reply = call(
+        &router,
+        "queue_update",
+        "tenant=acme&number=500&display_name=Assistenza&strategy=least_recent&members=101%2C999",
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let reply = page(&router, "/acme/admin/queues/500", &reader).await;
+    let html = &reply.body;
+    for expected in ["Il meno recente", "Magazzino", "999", "interno inesistente"] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    for absent in ["Elimina coda", "name=\"members\"", "Salva modifiche"] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+
+    add_inbound_route(
+        state,
+        "entrata_coda",
+        "0212345678",
+        Destination {
+            kind: DestinationKind::Queue,
+            number: "500".to_string(),
+        },
+    )
+    .await;
+    let reply = call(&router, "queue_delete", "tenant=acme&number=500", &writer).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(
+        error_of(&reply),
+        (
+            None,
+            "La coda è usata dalle rotte: entrata_coda".to_string()
+        )
+    );
+    let reply = page(&router, "/acme/admin/queues/500", &writer).await;
+    assert!(reply.body.contains("entrata_coda"), "{}", reply.body);
+
+    // Isolamento.
+    let reply = call(&router, "queues_list", "tenant=beta", &writer).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);
+    let reply = call(&router, "queue_member_options", "tenant=beta", &writer).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);
+    assert!(!reply.body.contains("Beta Uno"), "{}", reply.body);
+}

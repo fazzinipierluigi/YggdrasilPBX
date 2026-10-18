@@ -18,6 +18,7 @@ use crate::pages::trunks::{TrunkDetailPage, TrunkNewPage, TrunksPage};
 use crate::pages::{PlatformDashboard, TenantDashboard};
 use leptos::prelude::*;
 use leptos_meta::{MetaTags, Title, provide_meta_context};
+use leptos_router::SsrMode;
 use leptos_router::components::{Route, Router, Routes};
 use leptos_router::path;
 
@@ -59,6 +60,12 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
 /// (`admin` non è uno slug ammesso come secondo segmento di nessuna API
 /// REST). `new` precede `:number`/`:name`: la prima rotta che corrisponde
 /// vince, quindi un elemento chiamato `new` non ha la pagina di dettaglio.
+///
+/// Le pagine di gestione si renderizzano in modalità `Async`: il server
+/// aspetta i dati e manda l'HTML completo, senza frammenti sostituiti dal
+/// client. Dialoghi e moduli stanno così nell'albero renderizzato dal
+/// server, l'unico in cui gli id e gli script dei dialoghi del registro
+/// rust-ui funzionano.
 #[component]
 pub fn App() -> impl IntoView {
     provide_meta_context();
@@ -74,12 +81,12 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/platform/admin/calls") view=PlatformCallsPage />
                 <Route path=path!("/:tenant/login") view=TenantLoginPage />
                 <Route path=path!("/:tenant/") view=TenantDashboard />
-                <Route path=path!("/:tenant/admin/extensions") view=ExtensionsPage />
-                <Route path=path!("/:tenant/admin/extensions/new") view=ExtensionNewPage />
-                <Route path=path!("/:tenant/admin/extensions/:number") view=ExtensionDetailPage />
-                <Route path=path!("/:tenant/admin/queues") view=QueuesPage />
-                <Route path=path!("/:tenant/admin/queues/new") view=QueueNewPage />
-                <Route path=path!("/:tenant/admin/queues/:number") view=QueueDetailPage />
+                <Route path=path!("/:tenant/admin/extensions") view=ExtensionsPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/extensions/new") view=ExtensionNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/extensions/:number") view=ExtensionDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/queues") view=QueuesPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/queues/new") view=QueueNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/queues/:number") view=QueueDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/trunks") view=TrunksPage />
                 <Route path=path!("/:tenant/admin/trunks/new") view=TrunkNewPage />
                 <Route path=path!("/:tenant/admin/trunks/:name") view=TrunkDetailPage />

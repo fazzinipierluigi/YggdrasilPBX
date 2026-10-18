@@ -121,6 +121,18 @@ pub async fn update_queue(
     regenerate_and_reload(state).await
 }
 
+/// Nomi delle rotte in entrata che hanno la coda come destinazione (e ne
+/// bloccano la cancellazione), per la conferma della UI.
+pub async fn queue_references(
+    _state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+) -> Result<Vec<String>, ServiceError> {
+    routes_with_destination(&tenant.db, DestinationKind::Queue, number)
+        .await
+        .map_err(ServiceError::internal)
+}
+
 /// `InUse` con i nomi delle rotte in entrata che hanno la coda come
 /// destinazione.
 pub async fn delete_queue(

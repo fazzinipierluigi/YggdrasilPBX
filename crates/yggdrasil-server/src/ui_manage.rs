@@ -12,14 +12,31 @@
 
 use crate::services::ServiceError;
 use crate::services::platform_trunks::MAX_REASON_CHARS;
-use axum::http::StatusCode;
+use crate::tenant::{AppState, TenantContext};
+use axum::http::{StatusCode, header};
+use axum_extra::extract::cookie::SignedCookieJar;
 use leptos::prelude::use_context;
 use yggdrasil_acl::RequiredPermission;
 use yggdrasil_ui::server::{self as ui, ManageBackend, ManageError};
 
 /// Implementazione delle server function di gestione di `yggdrasil_ui`.
 /// Le operazioni si aggiungono con le pagine che le usano.
-pub const MANAGE_BACKEND: ManageBackend = ManageBackend {};
+pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
+    extensions_list: crate::ui_extensions::extensions_list,
+    extension_get: crate::ui_extensions::extension_get,
+    extension_blockers: crate::ui_extensions::extension_blockers,
+    extension_create: crate::ui_extensions::extension_create,
+    extension_update: crate::ui_extensions::extension_update,
+    extension_delete: crate::ui_extensions::extension_delete,
+    extension_regenerate_password: crate::ui_extensions::extension_regenerate_password,
+    queues_list: crate::ui_queues::queues_list,
+    queue_get: crate::ui_queues::queue_get,
+    queue_blockers: crate::ui_queues::queue_blockers,
+    queue_member_options: crate::ui_queues::queue_member_options,
+    queue_create: crate::ui_queues::queue_create,
+    queue_update: crate::ui_queues::queue_update,
+    queue_delete: crate::ui_queues::queue_delete,
+};
 
 /// Entità dell'operazione: sceglie il messaggio dei duplicati, delle
 /// cancellazioni bloccate e dello stato di approvazione.
@@ -80,14 +97,98 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
 }
 
 /// [`manage_error`] con lo stato HTTP impostato sulla risposta della server
-/// function.
+/// function. Chiamata durante il rendering di una pagina (i dati che la
+/// pagina carica sul server) non tocca lo stato: la pagina risponde e
+/// mostra l'errore al suo posto.
 pub fn fail(error: ServiceError, entity: Entity) -> ManageError {
     let (status, error) = manage_error(error, entity);
+    if !serving_server_fn() {
+        return error;
+    }
     match use_context::<leptos_axum::ResponseOptions>() {
         Some(options) => options.set_status(status),
         None => tracing::error!("ResponseOptions assente dal contesto della server function"),
     }
     error
+}
+
+/// La richiesta in corso è la chiamata di una server function (`/api/…`),
+/// non il rendering di una pagina.
+fn serving_server_fn() -> bool {
+    use_context::<axum::http::request::Parts>()
+        .is_some_and(|parts| parts.uri.path().starts_with("/api/"))
+}
+
+/// Controllo d'accesso di una server function del tenant (`required` su
+/// `tenant`, l'argomento della funzione: la sessione deve essere di quel
+/// tenant) e il suo contesto: lo stato dell'app e il database di quel
+/// tenant, l'unico che la funzione tocca.
+pub async fn tenant_call(
+    tenant: &str,
+    required: RequiredPermission,
+) -> Result<(AppState, TenantContext), ManageError> {
+    let user = require_tenant(tenant, required).await?;
+    let state = app_state()?;
+    let db = state.mongo.tenant(&user.tenant);
+    Ok((
+        state,
+        TenantContext {
+            slug: user.tenant,
+            db,
+        },
+    ))
+}
+
+/// Lo stato dell'app dal contesto di Leptos.
+pub fn app_state() -> Result<AppState, ManageError> {
+    use_context::<AppState>().ok_or_else(|| {
+        tracing::error!("AppState assente dal contesto della server function");
+        ManageError::general(ui::SERVICE_UNAVAILABLE)
+    })
+}
+
+/// L'utente della richiesta ha anche `required` su `tenant`: un controllo
+/// senza effetti sulla risposta (stato, redirect), per mostrare o no una
+/// parte dei dati (per esempio le chiamate in corso nella pagina degli
+/// interni). Ogni errore è "no".
+pub async fn also_allowed(state: &AppState, tenant: &str, required: RequiredPermission) -> bool {
+    let Ok(jar) = leptos_axum::extract_with_state::<SignedCookieJar, AppState>(state).await else {
+        return false;
+    };
+    crate::ui_auth::authorize_tenant(state, tenant, &jar, required)
+        .await
+        .is_ok()
+}
+
+/// Host con cui il browser ha raggiunto il server (intestazione `Host`
+/// senza porta), da proporre come server SIP ai telefoni; `None` se manca o
+/// non è un nome o un indirizzo valido.
+pub fn request_host() -> Option<String> {
+    let parts = use_context::<axum::http::request::Parts>()?;
+    let host = parts.headers.get(header::HOST)?.to_str().ok()?;
+    host_without_port(host)
+}
+
+/// `host[:porta]` o `[ipv6][:porta]` → l'host, se valido.
+pub fn host_without_port(value: &str) -> Option<String> {
+    let host = if let Some(rest) = value.strip_prefix('[') {
+        let (address, _) = rest.split_once(']')?;
+        address
+    } else {
+        match value.rsplit_once(':') {
+            Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+            Some(_) => return None,
+            None => value,
+        }
+    };
+    yggdrasil_telephony::validation::validate_host(host).ok()?;
+    Some(host.to_string())
+}
+
+/// Dopo una server function riuscita, porta il browser a `path` (vedi
+/// [`crate::ui_auth::redirect_after`]).
+pub fn redirect_to(path: &str) {
+    crate::ui_auth::redirect_after(path);
 }
 
 /// [`crate::ui_auth::require_tenant`] per le server function di gestione.

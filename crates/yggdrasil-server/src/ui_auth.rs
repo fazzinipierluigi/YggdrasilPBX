@@ -319,6 +319,92 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.setup_config_save",
         probe_body: "",
     },
+    // Pagine degli interni e delle code: elenco `Elenco`, dettaglio
+    // `Lettura`, modifiche (e dati che servono solo a modificare) `Scrittura`.
+    UiServerFn {
+        path: "/api/extensions_list",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_ELENCO),
+        operation: "ui.manage.extensions_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/extension_get",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
+        operation: "ui.manage.extension_get",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/extension_blockers",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_blockers",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/extension_create",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_create",
+        probe_body: "tenant=acme&number=100&display_name=Sonda&outbound_caller_id=",
+    },
+    UiServerFn {
+        path: "/api/extension_update",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_update",
+        probe_body: "tenant=acme&number=100&display_name=Sonda&outbound_caller_id=",
+    },
+    UiServerFn {
+        path: "/api/extension_delete",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_delete",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/extension_regenerate_password",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_regenerate_password",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/queues_list",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_ELENCO),
+        operation: "ui.manage.queues_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/queue_get",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_LETTURA),
+        operation: "ui.manage.queue_get",
+        probe_body: "tenant=acme&number=500",
+    },
+    UiServerFn {
+        path: "/api/queue_blockers",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+        operation: "ui.manage.queue_blockers",
+        probe_body: "tenant=acme&number=500",
+    },
+    UiServerFn {
+        path: "/api/queue_member_options",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+        operation: "ui.manage.queue_member_options",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/queue_create",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+        operation: "ui.manage.queue_create",
+        probe_body: "tenant=acme&number=500&display_name=Sonda&strategy=ring_all&members=100",
+    },
+    UiServerFn {
+        path: "/api/queue_update",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+        operation: "ui.manage.queue_update",
+        probe_body: "tenant=acme&number=500&display_name=Sonda&strategy=ring_all&members=100",
+    },
+    UiServerFn {
+        path: "/api/queue_delete",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+        operation: "ui.manage.queue_delete",
+        probe_body: "tenant=acme&number=500",
+    },
 ];
 
 inventory::submit! {
@@ -391,6 +477,62 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::ActiveCalls, level: Level::Elenco, operation: "ui.active_calls", route: "GET /{tenant}/admin/calls" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Elenco, operation: "ui.manage.extensions_list", route: "POST /api/extensions_list" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Lettura, operation: "ui.manage.extension_get", route: "POST /api/extension_get" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_blockers", route: "POST /api/extension_blockers" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_create", route: "POST /api/extension_create" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_update", route: "POST /api/extension_update" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_delete", route: "POST /api/extension_delete" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_regenerate_password", route: "POST /api/extension_regenerate_password" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Elenco, operation: "ui.manage.queues_list", route: "POST /api/queues_list" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Lettura, operation: "ui.manage.queue_get", route: "POST /api/queue_get" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "ui.manage.queue_blockers", route: "POST /api/queue_blockers" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "ui.manage.queue_member_options", route: "POST /api/queue_member_options" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "ui.manage.queue_create", route: "POST /api/queue_create" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "ui.manage.queue_update", route: "POST /api/queue_update" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "ui.manage.queue_delete", route: "POST /api/queue_delete" }
 }
 
 /// Percorsi di `paths` (le pagine dell'app) senza una voce in [`UI_PAGES`].

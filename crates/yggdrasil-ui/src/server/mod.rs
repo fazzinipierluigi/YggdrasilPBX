@@ -9,12 +9,16 @@
 //! Ogni server function ha una voce in
 //! `yggdrasil_server::ui_auth::UI_SERVER_FNS` con il suo accesso dichiarato.
 
+pub mod extensions;
 pub mod manage;
+pub mod queues;
 pub mod session;
 pub mod setup;
 pub mod status;
 
+pub use extensions::*;
 pub use manage::*;
+pub use queues::*;
 pub use session::{PlatformLogin, PlatformLogout, TenantLogin, TenantLogout};
 pub use setup::{
     NewPlatformAdmin, NewTenant, SETUP_DONE_MANUAL, SETUP_DONE_RESTART, SetupCreatePlatformAdmin,

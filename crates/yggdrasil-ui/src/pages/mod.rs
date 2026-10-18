@@ -7,6 +7,7 @@ pub mod errors;
 pub mod extensions;
 pub mod inbound_routes;
 pub mod login;
+pub mod manage;
 pub mod outbound_routes;
 pub mod platform_trunks;
 pub mod queues;
@@ -58,7 +59,7 @@ pub fn PlatformShell(children: Children) -> impl IntoView {
 #[component]
 pub fn PageHeader(
     #[prop(into)] title: String,
-    #[prop(optional)] actions: Option<AnyView>,
+    #[prop(optional_no_strip)] actions: Option<AnyView>,
 ) -> impl IntoView {
     view! {
         <div class="flex flex-wrap items-center justify-between gap-3">

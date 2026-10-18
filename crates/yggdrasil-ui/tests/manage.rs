@@ -443,7 +443,7 @@ fn arbitrary_errors_are_filtered_when_encoded_and_decoded() {
 #[test]
 fn manage_error_travels_as_a_server_function_error() {
     use leptos::server_fn::error::{FromServerFnError, ServerFnErrorErr};
-    let error = ManageError::at("number", "Il numero è già usato da un interno");
+    let error = ManageError::at("number", yggdrasil_ui::server::DUPLICATE_EXTENSION);
     let decoded = ManageError::de(error.ser());
     assert_eq!(decoded, error);
     // Gli errori di trasporto e quelli di altre server function diventano il

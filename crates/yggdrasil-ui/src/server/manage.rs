@@ -264,6 +264,7 @@ pub const INVALID_PASSWORD: &str =
     "Password obbligatoria per un trunk con registrazione; non può contenere a capo, [, ], ; o =";
 pub const INVALID_MEMBERS: &str =
     "Membri non validi: ogni membro è il numero di un interno (lettere, cifre e _)";
+pub const INVALID_STRATEGY: &str = "Strategia non valida: sceglierne una dell'elenco";
 /// Motivo del rifiuto di un trunk troppo lungo (`{}`: il massimo).
 pub const REASON_TOO_LONG: &str = "Il motivo supera i {} caratteri";
 /// Il tenant chiede di nuovo l'approvazione di un trunk che non è rifiutato.
@@ -273,8 +274,10 @@ pub const APPROVAL_NOT_REJECTED: &str =
 pub const APPROVAL_STATE: &str =
     "Il trunk non è nello stato richiesto da questa operazione: ricaricare la pagina";
 
-pub const DUPLICATE_EXTENSION: &str = "Il numero è già usato da un interno";
-pub const DUPLICATE_QUEUE: &str = "Il numero è già usato da una coda";
+/// Interni e code condividono la numerazione: il numero può essere preso
+/// dall'una o dall'altra.
+pub const DUPLICATE_EXTENSION: &str = "Il numero è già usato da un altro interno o da una coda";
+pub const DUPLICATE_QUEUE: &str = "Il numero è già usato da un'altra coda o da un interno";
 pub const DUPLICATE_TRUNK: &str = "Esiste già un trunk con questo nome";
 pub const DUPLICATE_ROUTE: &str = "Esiste già una rotta con questo nome";
 pub const DUPLICATE_PRIORITY: &str = "Esiste già una rotta in uscita con questa priorità";
@@ -315,6 +318,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     INVALID_USERNAME,
     INVALID_PASSWORD,
     INVALID_MEMBERS,
+    INVALID_STRATEGY,
     REASON_TOO_LONG,
     APPROVAL_NOT_REJECTED,
     APPROVAL_STATE,
@@ -370,6 +374,10 @@ pub use backend::{ManageBackend, ManageFuture, manage_backend};
 #[cfg(feature = "ssr")]
 mod backend {
     use super::{ManageError, SERVICE_UNAVAILABLE};
+    use crate::server::extensions::{
+        ExtensionDetail, ExtensionInput, ExtensionList, SipCredentials,
+    };
+    use crate::server::queues::{MemberOption, QueueDetail, QueueInput, QueueRow};
     use std::future::Future;
     use std::pin::Pin;
 
@@ -381,10 +389,26 @@ mod backend {
     /// funzione per operazione, ognuna con il proprio controllo d'accesso
     /// (`require_tenant` con il permesso dichiarato in `UI_SERVER_FNS`, o la
     /// sessione di piattaforma) e lo strato di servizio delle API REST.
+    /// Il primo argomento di ogni funzione del tenant è il tenant.
     ///
     /// Le operazioni si aggiungono con le pagine che le usano.
-    #[derive(Debug, Clone, Copy, Default)]
-    pub struct ManageBackend {}
+    #[derive(Debug, Clone, Copy)]
+    pub struct ManageBackend {
+        pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
+        pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
+        pub extension_blockers: fn(String, String) -> ManageFuture<Vec<String>>,
+        pub extension_create: fn(String, ExtensionInput) -> ManageFuture<SipCredentials>,
+        pub extension_update: fn(String, ExtensionInput) -> ManageFuture<()>,
+        pub extension_delete: fn(String, String) -> ManageFuture<()>,
+        pub extension_regenerate_password: fn(String, String) -> ManageFuture<SipCredentials>,
+        pub queues_list: fn(String) -> ManageFuture<Vec<QueueRow>>,
+        pub queue_get: fn(String, String) -> ManageFuture<Option<QueueDetail>>,
+        pub queue_blockers: fn(String, String) -> ManageFuture<Vec<String>>,
+        pub queue_member_options: fn(String) -> ManageFuture<Vec<MemberOption>>,
+        pub queue_create: fn(String, QueueInput) -> ManageFuture<()>,
+        pub queue_update: fn(String, QueueInput) -> ManageFuture<()>,
+        pub queue_delete: fn(String, String) -> ManageFuture<()>,
+    }
 
     /// Backend dal contesto; se manca (configurazione sbagliata del server)
     /// il messaggio generico, senza dettagli.

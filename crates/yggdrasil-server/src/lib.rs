@@ -54,7 +54,9 @@ mod tls;
 pub mod trunks;
 pub mod ui;
 pub mod ui_auth;
+pub mod ui_extensions;
 pub mod ui_manage;
+pub mod ui_queues;
 pub mod ui_status;
 
 pub use config::{AsteriskRelease, Config, LoggingConfig, Mode, ServerConfigError, load_config};

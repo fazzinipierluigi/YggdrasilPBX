@@ -173,6 +173,18 @@ pub async fn delete_extension(
     regenerate_and_reload(state).await
 }
 
+/// Nomi delle rotte in entrata che hanno l'interno come destinazione (e ne
+/// bloccano la cancellazione), per la conferma della UI.
+pub async fn extension_references(
+    _state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+) -> Result<Vec<String>, ServiceError> {
+    routes_with_destination(&tenant.db, DestinationKind::Extension, number)
+        .await
+        .map_err(ServiceError::internal)
+}
+
 /// Nuova password SIP per l'interno; username, nome e CallerID invariati.
 /// La configurazione è rigenerata: il telefono va riconfigurato.
 pub async fn regenerate_sip_password(

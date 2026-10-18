@@ -558,6 +558,7 @@ fn unguarded(state: AppState) -> Router {
                     provide_context(yggdrasil_server::ui::SESSION_BACKEND);
                     provide_context(yggdrasil_server::ui::STATUS_BACKEND);
                     provide_context(yggdrasil_server::setup::SETUP_BACKEND);
+                    provide_context(yggdrasil_server::ui_manage::MANAGE_BACKEND);
                 },
                 request,
             )

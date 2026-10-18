@@ -1,0 +1,186 @@
+//! Backend delle server function delle pagine delle code
+//! (`yggdrasil_ui::server::queues`): controllo d'accesso sul tenant
+//! dell'argomento, poi lo strato di servizio delle API REST
+//! ([`crate::services::queues`]).
+
+use crate::services::ServiceError;
+use crate::services::extensions as extension_service;
+use crate::services::queues::{self as service, NewQueue, QueueChanges};
+use crate::ui_manage::{Entity, fail, redirect_to, tenant_call};
+use yggdrasil_acl::{Level, Module, RequiredPermission};
+use yggdrasil_telephony::queue::QueueStrategy;
+use yggdrasil_ui::server::{
+    INVALID_STRATEGY, ManageError, ManageFuture, MemberOption, QueueDetail, QueueInput,
+    QueueMember, QueueRow, Strategy, parse_members,
+};
+
+pub const QUEUES_ELENCO: RequiredPermission = RequiredPermission {
+    module: Module::Queues,
+    level: Level::Elenco,
+};
+pub const QUEUES_LETTURA: RequiredPermission = RequiredPermission {
+    module: Module::Queues,
+    level: Level::Lettura,
+};
+pub const QUEUES_SCRITTURA: RequiredPermission = RequiredPermission {
+    module: Module::Queues,
+    level: Level::Scrittura,
+};
+
+fn to_ui(strategy: QueueStrategy) -> Strategy {
+    match strategy {
+        QueueStrategy::RingAll => Strategy::RingAll,
+        QueueStrategy::LeastRecent => Strategy::LeastRecent,
+        QueueStrategy::Random => Strategy::Random,
+    }
+}
+
+/// Strategia dal valore del modulo; un valore sconosciuto è un errore del
+/// campo `strategy` (400, come un valore non valido delle API REST).
+fn from_form(value: &str) -> Result<QueueStrategy, ManageError> {
+    match Strategy::from_value(value) {
+        Some(Strategy::RingAll) => Ok(QueueStrategy::RingAll),
+        Some(Strategy::LeastRecent) => Ok(QueueStrategy::LeastRecent),
+        Some(Strategy::Random) => Ok(QueueStrategy::Random),
+        None => {
+            if let Some(options) = leptos::prelude::use_context::<leptos_axum::ResponseOptions>() {
+                options.set_status(axum::http::StatusCode::BAD_REQUEST);
+            }
+            Err(ManageError::at("strategy", INVALID_STRATEGY))
+        }
+    }
+}
+
+pub fn queues_list(tenant: String) -> ManageFuture<Vec<QueueRow>> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, QUEUES_ELENCO).await?;
+        let queues = service::list_queues(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::Queue))?;
+        Ok(queues
+            .into_iter()
+            .map(|queue| QueueRow {
+                number: queue.number,
+                display_name: queue.display_name,
+                strategy: to_ui(queue.strategy),
+                members: queue.members,
+            })
+            .collect())
+    })
+}
+
+pub fn queue_get(tenant: String, number: String) -> ManageFuture<Option<QueueDetail>> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, QUEUES_LETTURA).await?;
+        let queue = match service::get_queue(&state, &context, &number).await {
+            Ok(queue) => queue,
+            Err(ServiceError::NotFound) => return Ok(None),
+            Err(error) => return Err(fail(error, Entity::Queue)),
+        };
+        // Solo i nomi degli interni membri della coda.
+        let extensions = extension_service::list_extensions(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::Queue))?;
+        let members = queue
+            .members
+            .into_iter()
+            .map(|member| QueueMember {
+                display_name: extensions
+                    .iter()
+                    .find(|extension| extension.number == member)
+                    .map(|extension| extension.display_name.clone()),
+                number: member,
+            })
+            .collect();
+        Ok(Some(QueueDetail {
+            number: queue.number,
+            display_name: queue.display_name,
+            strategy: to_ui(queue.strategy),
+            members,
+        }))
+    })
+}
+
+pub fn queue_blockers(tenant: String, number: String) -> ManageFuture<Vec<String>> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
+        service::queue_references(&state, &context, &number)
+            .await
+            .map_err(|error| fail(error, Entity::Queue))
+    })
+}
+
+pub fn queue_member_options(tenant: String) -> ManageFuture<Vec<MemberOption>> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
+        let extensions = extension_service::list_extensions(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::Queue))?;
+        Ok(extensions
+            .into_iter()
+            .map(|extension| MemberOption {
+                number: extension.number,
+                display_name: extension.display_name,
+            })
+            .collect())
+    })
+}
+
+pub fn queue_create(tenant: String, input: QueueInput) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
+        let strategy = from_form(&input.strategy)?;
+        let created = service::create_queue(
+            &state,
+            &context,
+            NewQueue {
+                number: input.number,
+                display_name: input.display_name,
+                strategy,
+                members: parse_members(&input.members),
+            },
+        )
+        .await
+        .map_err(|error| fail(error, Entity::Queue))?;
+        // Numero validato dal dominio: sicuro nell'URL.
+        redirect_to(&format!(
+            "/{}/admin/queues/{}?creata=1",
+            context.slug.as_str(),
+            created.number
+        ));
+        Ok(())
+    })
+}
+
+pub fn queue_update(tenant: String, input: QueueInput) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
+        let strategy = from_form(&input.strategy)?;
+        service::update_queue(
+            &state,
+            &context,
+            &input.number,
+            QueueChanges {
+                display_name: input.display_name,
+                strategy,
+                members: parse_members(&input.members),
+            },
+        )
+        .await
+        .map_err(|error| fail(error, Entity::Queue))
+    })
+}
+
+pub fn queue_delete(tenant: String, number: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
+        service::delete_queue(&state, &context, &number)
+            .await
+            .map_err(|error| fail(error, Entity::Queue))?;
+        redirect_to(&format!(
+            "/{}/admin/queues?eliminata={number}",
+            context.slug.as_str()
+        ));
+        Ok(())
+    })
+}

@@ -1,6 +1,10 @@
 //! UI web di Yggdrasil PBX (Leptos: SSR nel binario `yggdrasil`, idratazione
 //! nel browser con il WASM costruito da cargo-leptos).
 
+// I tipi delle viste delle pagine di gestione (idratazione asincrona dei
+// `Suspense`) superano la profondità predefinita del compilatore.
+#![recursion_limit = "256"]
+
 pub mod app;
 /// Componenti rust-ui copiati dal registro (`ui add`): sorgente generato, non
 /// modificato a mano né formattato, così resta uguale byte per byte a quello

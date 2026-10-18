@@ -55,7 +55,7 @@ pub fn SystemStatusPanel(tenant: Option<String>) -> impl IntoView {
         Some(Err(error)) if is_session_error(&error) => stopped.set(true),
         _ => {}
     });
-    refresh_periodically(refresh, stopped);
+    refresh_every(refresh, stopped, Duration::from_secs(REFRESH_SECONDS));
     view! {
         <Transition fallback=|| {
             view! { <p class="text-sm text-muted-foreground">"Caricamento dello stato…"</p> }
@@ -99,16 +99,16 @@ pub fn is_session_error(error: &ServerFnError) -> bool {
     )
 }
 
-/// Incrementa `refresh` ogni [`REFRESH_SECONDS`] secondi, solo nel browser,
-/// e ferma l'intervallo quando `stopped` diventa vero o il componente viene
-/// smontato.
+/// Incrementa `refresh` ogni `period`, solo nel browser, e ferma
+/// l'intervallo quando `stopped` diventa vero o il componente viene
+/// smontato. Lo usano anche le pagine di gestione.
 ///
 /// Sul server non fa nulla: lì non c'è intervallo da avviare (gli effetti non
 /// girano durante l'SSR), e `on_cleanup` verrebbe eseguito dal thread che
 /// chiude la risposta in streaming, spesso diverso da quello che ha creato il
 /// valore `LocalStorage`: leggerlo da lì è un panic che interrompe la
 /// risposta prima del frammento con lo stato.
-fn refresh_periodically(refresh: RwSignal<u32>, stopped: RwSignal<bool>) {
+pub(crate) fn refresh_every(refresh: RwSignal<u32>, stopped: RwSignal<bool>, period: Duration) {
     if !cfg!(target_arch = "wasm32") {
         return;
     }
@@ -125,7 +125,7 @@ fn refresh_periodically(refresh: RwSignal<u32>, stopped: RwSignal<bool>) {
         } else if handle.get_value().is_none()
             && let Ok(started) = set_interval_with_handle(
                 move || refresh.update(|count| *count = count.wrapping_add(1)),
-                Duration::from_secs(REFRESH_SECONDS),
+                period,
             )
         {
             handle.set_value(Some(started));
