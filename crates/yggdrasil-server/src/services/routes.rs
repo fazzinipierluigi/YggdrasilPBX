@@ -103,7 +103,9 @@ fn at(field: &'static str) -> impl Fn(TelephonyError) -> ServiceError {
     move |error| ServiceError::from_validation(error, field, false)
 }
 
-/// Campi di una rotta in uscita nello stesso ordine del dominio.
+/// Campi di una rotta in uscita nello stesso ordine del dominio
+/// (`validate_outbound` in `yggdrasil-telephony/src/route.rs`, dopo il nome):
+/// va cambiato in entrambi.
 fn check_outbound(
     pattern: &str,
     strip: u8,
@@ -119,7 +121,9 @@ fn check_outbound(
     Ok(())
 }
 
-/// Campi di una rotta in entrata nello stesso ordine del dominio.
+/// Campi di una rotta in entrata nello stesso ordine del dominio
+/// (`check_inbound` in `yggdrasil-telephony/src/route.rs`, dopo il nome): va
+/// cambiato in entrambi.
 fn check_inbound(did: &str, destination: &Destination) -> Result<(), ServiceError> {
     validate_did(did).map_err(at("did"))?;
     validate_identifier(&destination.number).map_err(at("destination_number"))?;

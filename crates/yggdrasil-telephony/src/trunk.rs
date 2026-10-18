@@ -81,6 +81,10 @@ pub fn validate_trunk_host(host: &str, auth_mode: TrunkAuthMode) -> Result<(), T
 
 /// Valida i campi scritti in `pjsip.conf` e restituisce le credenziali da
 /// memorizzare: con `Ip` stringhe vuote, qualunque cosa sia stata passata.
+///
+/// L'ordine dei controlli (host, CallerID, username, password, dopo il nome)
+/// è ripetuto in `yggdrasil-server/src/services/trunks.rs` (`check_fields`)
+/// per attribuire l'errore al campo: va cambiato in entrambi.
 fn checked_credentials(
     host: &str,
     username: &str,
@@ -99,21 +103,6 @@ fn checked_credentials(
         }
         TrunkAuthMode::Ip => Ok((String::new(), String::new())),
     }
-}
-
-/// Valida nome e campi di un trunk come `create_trunk_with_options` e
-/// `update_trunk_with_options`, senza scrivere. Gli handler HTTP la usano
-/// prima di `ensure_host_available`: un input non valido risponde 400/422
-/// senza scandire i trunk della piattaforma.
-pub fn validate_trunk(
-    name: &str,
-    host: &str,
-    username: &str,
-    password: &str,
-    options: &TrunkOptions,
-) -> Result<(), TelephonyError> {
-    validate_identifier(name)?;
-    checked_credentials(host, username, password, options).map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]

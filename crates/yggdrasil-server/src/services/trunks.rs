@@ -1,7 +1,7 @@
 //! Trunk: elenco, lettura, creazione, modifica e cancellazione, con il
 //! controllo dell'host condiviso sulla piattaforma.
 
-use super::{ServiceError, non_empty, regenerate_and_reload};
+use super::{ServiceError, delete_unless_in_use, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
@@ -92,8 +92,9 @@ fn at(field: &'static str) -> impl Fn(TelephonyError) -> ServiceError {
     move |error| ServiceError::from_validation(error, field, true)
 }
 
-/// Valida i campi nello stesso ordine di `trunk::validate_trunk`, con il
-/// campo responsabile: nome, host, CallerID, username, password.
+/// Valida i campi nello stesso ordine del dominio (nome, poi
+/// `checked_credentials` in `yggdrasil-telephony/src/trunk.rs`: host,
+/// CallerID, username, password), con il campo responsabile.
 fn check_fields(
     name: &str,
     host: &str,
@@ -236,16 +237,11 @@ pub async fn delete_trunk(
     tenant: &TenantContext,
     name: &str,
 ) -> Result<(), ServiceError> {
-    let deleted = match domain::delete_trunk(&tenant.db, name).await {
-        Ok(deleted) => deleted,
-        Err(TelephonyError::Conflict(_)) => {
-            return Err(match routes_using_trunk(&tenant.db, name).await {
-                Ok(by) => ServiceError::InUse { by },
-                Err(error) => ServiceError::internal(error),
-            });
-        }
-        Err(error) => return Err(ServiceError::internal(error)),
-    };
+    let deleted = delete_unless_in_use(
+        || domain::delete_trunk(&tenant.db, name),
+        || routes_using_trunk(&tenant.db, name),
+    )
+    .await?;
     if !deleted {
         return Err(ServiceError::NotFound);
     }

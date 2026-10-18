@@ -68,6 +68,13 @@ async fn tenant(state: &AppState, slug: &str) -> TenantContext {
     TenantContext { slug, db }
 }
 
+/// Consuma un'eventuale notifica di reload rimasta in sospeso (il permesso
+/// di `notify_one`), così la prossima `reload_notified` prova solo
+/// l'operazione che segue.
+async fn forget_reload(state: &AppState) {
+    reload_notified(state).await;
+}
+
 /// Vero se il reload è stato notificato dopo l'ultima attesa.
 async fn reload_notified(state: &AppState) -> bool {
     tokio::time::timeout(
@@ -200,6 +207,7 @@ async fn extensions_service_outcomes() {
     let acme = tenant(&state, "acme").await;
 
     // Valido: credenziali SIP nella risposta, configurazione rigenerata.
+    forget_reload(&state).await;
     let created = create_extension(
         &state,
         &acme,
@@ -311,6 +319,7 @@ async fn extensions_service_outcomes() {
             ..
         }
     ));
+    forget_reload(&state).await;
     update_extension(
         &state,
         &acme,
@@ -322,6 +331,8 @@ async fn extensions_service_outcomes() {
     )
     .await
     .unwrap();
+    assert!(reload_notified(&state).await, "reload dopo la modifica");
+    assert!(read(tmp.path(), "pjsip.conf").contains("+390612345"));
     let info = get_extension(&state, &acme, "100").await.unwrap();
     assert_eq!(info.display_name, "Reception");
     assert_eq!(info.outbound_caller_id.as_deref(), Some("+390612345"));
@@ -353,7 +364,14 @@ async fn extensions_service_outcomes() {
     create_extension(&state, &acme, new_extension("102"))
         .await
         .unwrap();
+    assert!(read(tmp.path(), "pjsip.conf").contains("[acme-102]"));
+    forget_reload(&state).await;
     delete_extension(&state, &acme, "102").await.unwrap();
+    assert!(
+        reload_notified(&state).await,
+        "reload dopo la cancellazione"
+    );
+    assert!(!read(tmp.path(), "pjsip.conf").contains("[acme-102]"));
     assert!(matches!(
         get_extension(&state, &acme, "102").await,
         Err(ServiceError::NotFound)
@@ -372,6 +390,7 @@ async fn regenerate_sip_password_changes_password_and_config() {
     assert!(reload_notified(&state).await);
     assert!(read(tmp.path(), "pjsip.conf").contains(&created.sip_password));
 
+    forget_reload(&state).await;
     let regenerated = regenerate_sip_password(&state, &acme, "100").await.unwrap();
 
     assert_ne!(regenerated.sip_password, created.sip_password);
@@ -406,6 +425,7 @@ async fn queues_service_outcomes() {
         members: names(members),
     };
 
+    forget_reload(&state).await;
     let created = create_queue(&state, &acme, queue("600", &["100"]))
         .await
         .unwrap();
@@ -465,9 +485,11 @@ async fn queues_service_outcomes() {
         .await
         .unwrap_err();
     assert!(matches!(error, ServiceError::NotFound));
+    forget_reload(&state).await;
     update_queue(&state, &acme, "600", changes(&[]))
         .await
         .unwrap();
+    assert!(reload_notified(&state).await, "reload dopo la modifica");
     let listed = list_queues(&state, &acme).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].strategy, QueueStrategy::Random);
@@ -503,6 +525,7 @@ async fn trunks_service_outcomes() {
     let acme = tenant(&state, "acme").await;
     let other = tenant(&state, "other").await;
 
+    forget_reload(&state).await;
     let created = create_trunk(&state, &acme, registration_trunk("prov", "sip.prov.test"))
         .await
         .unwrap();
@@ -687,6 +710,7 @@ async fn routes_service_outcomes() {
         .unwrap();
     assert!(reload_notified(&state).await);
 
+    forget_reload(&state).await;
     let created = create_outbound_route(&state, &acme, outbound("nazionali", 10, "prov"))
         .await
         .unwrap();
@@ -937,6 +961,7 @@ async fn move_outbound_route_reorders_and_regenerates() {
             .collect::<Vec<_>>()
     };
 
+    forget_reload(&state).await;
     move_outbound_route(&state, &acme, "terzo", MoveDirection::Up)
         .await
         .unwrap();

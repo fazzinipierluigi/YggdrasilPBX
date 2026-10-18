@@ -20,6 +20,7 @@ pub mod trunks;
 pub use error::ServiceError;
 
 use crate::tenant::AppState;
+use yggdrasil_telephony::TelephonyError;
 
 /// Rigenera la configurazione di Asterisk per tutti i tenant e notifica il
 /// reload. Un errore resta nel log: verso il chiamante è `Internal`.
@@ -38,4 +39,94 @@ pub(crate) async fn regenerate_and_reload(state: &AppState) -> Result<(), Servic
 /// `None` per un campo facoltativo vuoto.
 pub(crate) fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.is_empty())
+}
+
+/// Cancellazione che il dominio può rifiutare con `Conflict` perché l'entità
+/// è usata da rotte: in quel caso `InUse` con i nomi letti da `references`.
+/// Se le rotte sono sparite fra il rifiuto e la lettura (`by` vuoto) la
+/// cancellazione si riprova una volta; un secondo rifiuto senza nomi è
+/// `Internal`. `Ok(false)`: l'entità non esiste.
+pub(crate) async fn delete_unless_in_use<Delete, Deleting, References, Reading>(
+    delete: Delete,
+    references: References,
+) -> Result<bool, ServiceError>
+where
+    Delete: Fn() -> Deleting,
+    Deleting: Future<Output = Result<bool, TelephonyError>>,
+    References: Fn() -> Reading,
+    Reading: Future<Output = Result<Vec<String>, TelephonyError>>,
+{
+    for _ in 0..2 {
+        match delete().await {
+            Ok(deleted) => return Ok(deleted),
+            Err(TelephonyError::Conflict(_)) => {
+                let by = references().await.map_err(ServiceError::internal)?;
+                if !by.is_empty() {
+                    return Err(ServiceError::InUse { by });
+                }
+            }
+            Err(error) => return Err(ServiceError::internal(error)),
+        }
+    }
+    Err(ServiceError::internal(
+        "cancellazione rifiutata due volte senza rotte che la bloccano",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn conflict() -> TelephonyError {
+        TelephonyError::Conflict("in uso".to_string())
+    }
+
+    #[tokio::test]
+    async fn delete_in_use_lists_the_blocking_routes() {
+        let result = delete_unless_in_use(
+            || async { Err(conflict()) },
+            || async { Ok(vec!["entrata".to_string()]) },
+        )
+        .await;
+        assert_eq!(
+            result,
+            Err(ServiceError::InUse {
+                by: vec!["entrata".to_string()]
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_retries_once_when_the_references_vanished() {
+        let attempts = AtomicUsize::new(0);
+        let result = delete_unless_in_use(
+            || async {
+                if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err(conflict())
+                } else {
+                    Ok(true)
+                }
+            },
+            || async { Ok(vec![]) },
+        )
+        .await;
+        assert_eq!(result, Ok(true));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn delete_refused_twice_without_references_is_internal() {
+        let attempts = AtomicUsize::new(0);
+        let result = delete_unless_in_use(
+            || async {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                Err(conflict())
+            },
+            || async { Ok(vec![]) },
+        )
+        .await;
+        assert_eq!(result, Err(ServiceError::Internal));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
 }

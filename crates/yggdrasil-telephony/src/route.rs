@@ -101,6 +101,10 @@ pub fn validate_strip(strip: u8) -> Result<(), TelephonyError> {
     Ok(())
 }
 
+/// L'ordine dei controlli (pattern, cifre da togliere, prefisso, CallerID,
+/// dopo il nome) è ripetuto in `yggdrasil-server/src/services/routes.rs`
+/// (`check_outbound`) per attribuire l'errore al campo: va cambiato in
+/// entrambi.
 fn validate_outbound(
     pattern: &str,
     strip: u8,
@@ -118,6 +122,10 @@ fn validate_outbound(
 
 /// Valida i campi di una rotta in entrata e verifica che trunk e
 /// destinazione esistano.
+///
+/// L'ordine dei controlli di formato (DID, numero di destinazione, dopo il
+/// nome) è ripetuto in `yggdrasil-server/src/services/routes.rs`
+/// (`check_inbound`): va cambiato in entrambi.
 async fn check_inbound(
     db: &Database,
     trunk: &str,
@@ -251,13 +259,18 @@ pub enum MoveDirection {
 /// `NotFound` se la rotta non esiste.
 ///
 /// L'indice unico su `priority` impedisce lo scambio diretto: la rotta passa
-/// prima per una priorità temporanea libera, poi la vicina prende la sua
-/// priorità e infine lei quella della vicina (tre aggiornamenti, nessuna
-/// violazione dell'indice). Se il secondo aggiornamento fallisce la rotta
-/// torna alla sua priorità. Come per gli altri controlli di questo modulo
-/// le scritture non sono atomiche: uno spostamento concorrente può fallire
-/// con `AlreadyExists` o `NotFound`, mai lasciare due rotte con la stessa
-/// priorità.
+/// prima per una priorità temporanea libera (dopo la più alta usata), poi
+/// la vicina prende la sua priorità e infine lei quella della vicina (tre
+/// aggiornamenti, nessuna violazione dell'indice). Se il secondo o il terzo
+/// aggiornamento fallisce, le due rotte tornano alle loro priorità e
+/// l'errore va al chiamante.
+///
+/// Come per gli altri controlli di questo modulo le scritture non sono
+/// atomiche: con scritture concorrenti (una rotta creata sulla priorità
+/// appena liberata, una cancellata nel frattempo) il ripristino può non
+/// riuscire. Allora l'ordine NON è più quello di prima: la rotta resta sulla
+/// priorità temporanea, valutata dopo tutte le altre, e il caso finisce nel
+/// log come errore. Due rotte con la stessa priorità non ci sono mai.
 pub async fn move_outbound_route(
     db: &Database,
     name: &str,
@@ -279,22 +292,73 @@ pub async fn move_outbound_route(
     ) else {
         return Ok(());
     };
-    let used: std::collections::HashSet<u32> = routes.iter().map(|route| route.priority).collect();
-    let temporary = (0..=u32::MAX)
-        .find(|priority| !used.contains(priority))
+    let used: Vec<u32> = routes.iter().map(|route| route.priority).collect();
+    let temporary = temporary_priority(&used)
         .ok_or_else(|| TelephonyError::Conflict("nessuna priorità libera".to_string()))?;
 
-    set_outbound_priority(db, &route.name, temporary).await?;
-    if let Err(error) = set_outbound_priority(db, &neighbour.name, route.priority).await {
-        if let Err(restore) = set_outbound_priority(db, &route.name, route.priority).await {
+    swap_outbound_priorities(
+        db,
+        (&route.name, route.priority),
+        (&neighbour.name, neighbour.priority),
+        temporary,
+        std::future::ready(()),
+    )
+    .await
+}
+
+/// Priorità temporanea per lo scambio: dopo la più alta usata, così una
+/// rotta rimasta lì per un errore è valutata per ultima e non prende le
+/// chiamate delle altre; solo se la più alta è `u32::MAX`, la più piccola
+/// libera.
+fn temporary_priority(used: &[u32]) -> Option<u32> {
+    match used.iter().max() {
+        None => Some(0),
+        Some(&max) => max.checked_add(1).or_else(|| {
+            let used: std::collections::HashSet<u32> = used.iter().copied().collect();
+            (0..=u32::MAX).find(|priority| !used.contains(priority))
+        }),
+    }
+}
+
+/// Scambio delle priorità di `route` e `neighbour` (nome, priorità attuale)
+/// passando per `temporary`, libera. `between` è atteso prima dell'ultima
+/// scrittura: in produzione non fa nulla, nei test simula una scrittura
+/// concorrente.
+async fn swap_outbound_priorities(
+    db: &Database,
+    route: (&str, u32),
+    neighbour: (&str, u32),
+    temporary: u32,
+    between: impl std::future::Future<Output = ()>,
+) -> Result<(), TelephonyError> {
+    let (route_name, route_priority) = route;
+    let (neighbour_name, neighbour_priority) = neighbour;
+    set_outbound_priority(db, route_name, temporary).await?;
+    if let Err(error) = set_outbound_priority(db, neighbour_name, route_priority).await {
+        if let Err(restore) = set_outbound_priority(db, route_name, route_priority).await {
             tracing::error!(
-                "rotta '{}' rimasta sulla priorità temporanea {temporary}: {restore}",
-                route.name
+                "rotta '{route_name}' rimasta sulla priorità temporanea {temporary}: {restore}"
             );
         }
         return Err(error);
     }
-    set_outbound_priority(db, &route.name, neighbour.priority).await
+    between.await;
+    if let Err(error) = set_outbound_priority(db, route_name, neighbour_priority).await {
+        // La vicina torna sulla sua priorità (liberando quella della rotta),
+        // poi la rotta sulla sua.
+        let restored = match set_outbound_priority(db, neighbour_name, neighbour_priority).await {
+            Ok(()) => set_outbound_priority(db, route_name, route_priority).await,
+            Err(restore) => Err(restore),
+        };
+        if let Err(restore) = restored {
+            tracing::error!(
+                "riordino di '{route_name}' e '{neighbour_name}' non ripristinato \
+                 ('{route_name}' sulla priorità temporanea {temporary}): {restore}"
+            );
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 async fn set_outbound_priority(
@@ -487,4 +551,108 @@ pub async fn routes_with_destination(
         names.push(route.name);
     }
     Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use testcontainers_modules::mongo::Mongo;
+    use testcontainers_modules::testcontainers::runners::AsyncRunner;
+
+    #[test]
+    fn temporary_priority_follows_the_highest_used() {
+        assert_eq!(temporary_priority(&[]), Some(0));
+        assert_eq!(temporary_priority(&[0, 1, 7, 30]), Some(31));
+        assert_eq!(temporary_priority(&[u32::MAX, 0, 1]), Some(2));
+    }
+
+    async fn swap_fixture() -> (
+        testcontainers_modules::testcontainers::ContainerAsync<Mongo>,
+        Database,
+    ) {
+        let container = Mongo::default().start().await.unwrap();
+        let host = container.get_host().await.unwrap();
+        let port = container.get_host_port_ipv4(27017).await.unwrap();
+        let mongo = yggdrasil_db::MongoContext::connect(&format!("mongodb://{host}:{port}/"))
+            .await
+            .unwrap();
+        let db = mongo.tenant(&yggdrasil_db::TenantSlug::parse("acme").unwrap());
+        yggdrasil_db::apply_pending(&db, &crate::TELEPHONY_MIGRATIONS)
+            .await
+            .unwrap();
+        crate::trunk::create_trunk(&db, "prov", "Provider", "sip.prov.test", 5060, "u", "p")
+            .await
+            .unwrap();
+        for (name, priority) in [("a", 10), ("b", 20), ("c", 30)] {
+            create_outbound_route(&db, name, priority, "_0X.", 0, "", "prov", None)
+                .await
+                .unwrap();
+        }
+        (container, db)
+    }
+
+    async fn priorities(db: &Database) -> Vec<(String, u32)> {
+        list_outbound_routes(db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|route| (route.name, route.priority))
+            .collect()
+    }
+
+    /// L'ultima scrittura fallisce perché la priorità di destinazione è
+    /// stata occupata da un'altra rotta dopo la lettura: il ripristino della
+    /// vicina non può riuscire, l'errore torna al chiamante.
+    #[tokio::test]
+    async fn failed_last_swap_write_on_occupied_priority_returns_the_error() {
+        let (_container, db) = swap_fixture().await;
+
+        // Fra la seconda e la terza scrittura un'altra richiesta crea una
+        // rotta sulla priorità 20, appena liberata da `b`.
+        let concurrent = async {
+            create_outbound_route(&db, "d", 20, "_0X.", 0, "", "prov", None)
+                .await
+                .unwrap();
+        };
+        let result = swap_outbound_priorities(&db, ("a", 10), ("b", 20), 31, concurrent).await;
+
+        assert!(
+            matches!(result, Err(TelephonyError::AlreadyExists)),
+            "{result:?}"
+        );
+        let priorities = priorities(&db).await;
+        // `d` tiene la 20: `b` non può tornarci e `a` non può tornare sulla
+        // 10 (ora di `b`). `a` resta sulla temporanea, dopo tutte le altre
+        // (mai prima: non deve prendere le chiamate di altre rotte).
+        assert_eq!(
+            priorities,
+            [
+                ("b".to_string(), 10),
+                ("d".to_string(), 20),
+                ("c".to_string(), 30),
+                ("a".to_string(), 31)
+            ]
+        );
+    }
+
+    /// L'ultima scrittura fallisce perché la rotta è stata cancellata nel
+    /// frattempo: la vicina torna sulla sua priorità.
+    #[tokio::test]
+    async fn failed_last_swap_write_restores_the_neighbour() {
+        let (_container, db) = swap_fixture().await;
+
+        let concurrent = async {
+            assert!(delete_outbound_route(&db, "a").await.unwrap());
+        };
+        let result = swap_outbound_priorities(&db, ("a", 10), ("b", 20), 31, concurrent).await;
+
+        assert!(
+            matches!(result, Err(TelephonyError::NotFound(_))),
+            "{result:?}"
+        );
+        assert_eq!(
+            priorities(&db).await,
+            [("b".to_string(), 20), ("c".to_string(), 30)]
+        );
+    }
 }

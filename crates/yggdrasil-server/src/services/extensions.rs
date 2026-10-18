@@ -1,7 +1,7 @@
 //! Interni: elenco, lettura, creazione, modifica, cancellazione e
 //! rigenerazione della password SIP.
 
-use super::{ServiceError, non_empty, regenerate_and_reload};
+use super::{ServiceError, delete_unless_in_use, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
@@ -29,14 +29,27 @@ impl From<Extension> for ExtensionInfo {
 }
 
 /// Interno appena creato o con la password appena rigenerata: è l'unica
-/// occasione in cui la password SIP esce dal server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// occasione in cui la password SIP esce dal server. `Debug` la oscura, così
+/// non finisce nei log per sbaglio.
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct CreatedExtension {
     pub number: String,
     pub display_name: String,
     pub sip_username: String,
     pub sip_password: String,
     pub outbound_caller_id: Option<String>,
+}
+
+impl std::fmt::Debug for CreatedExtension {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedExtension")
+            .field("number", &self.number)
+            .field("display_name", &self.display_name)
+            .field("sip_username", &self.sip_username)
+            .field("sip_password", &"<oscurata>")
+            .field("outbound_caller_id", &self.outbound_caller_id)
+            .finish()
+    }
 }
 
 impl From<Extension> for CreatedExtension {
@@ -149,13 +162,11 @@ pub async fn delete_extension(
     tenant: &TenantContext,
     number: &str,
 ) -> Result<(), ServiceError> {
-    let deleted = match domain::delete_extension(&tenant.db, number).await {
-        Ok(deleted) => deleted,
-        Err(TelephonyError::Conflict(_)) => {
-            return Err(in_use(tenant, DestinationKind::Extension, number).await);
-        }
-        Err(error) => return Err(ServiceError::internal(error)),
-    };
+    let deleted = delete_unless_in_use(
+        || domain::delete_extension(&tenant.db, number),
+        || routes_with_destination(&tenant.db, DestinationKind::Extension, number),
+    )
+    .await?;
     if !deleted {
         return Err(ServiceError::NotFound);
     }
@@ -179,15 +190,21 @@ pub async fn regenerate_sip_password(
     Ok(CreatedExtension::from(extension))
 }
 
-/// `InUse` per una destinazione bloccata da rotte in entrata (interno o
-/// coda).
-pub(crate) async fn in_use(
-    tenant: &TenantContext,
-    kind: DestinationKind,
-    number: &str,
-) -> ServiceError {
-    match routes_with_destination(&tenant.db, kind, number).await {
-        Ok(by) => ServiceError::InUse { by },
-        Err(error) => ServiceError::internal(error),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn created_extension_debug_hides_the_password() {
+        let created = CreatedExtension {
+            number: "100".to_string(),
+            display_name: "Reception".to_string(),
+            sip_username: "acme-100".to_string(),
+            sip_password: "segreto-sip".to_string(),
+            outbound_caller_id: None,
+        };
+        let debug = format!("{created:?}");
+        assert!(!debug.contains("segreto-sip"), "{debug}");
+        assert!(debug.contains("acme-100"), "{debug}");
     }
 }

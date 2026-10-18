@@ -1,11 +1,11 @@
 //! Code: elenco, lettura, creazione, modifica e cancellazione.
 
-use super::{ServiceError, regenerate_and_reload};
+use super::{ServiceError, delete_unless_in_use, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::queue::{self as domain, Queue, QueueStrategy};
-use yggdrasil_telephony::route::DestinationKind;
+use yggdrasil_telephony::route::{DestinationKind, routes_with_destination};
 use yggdrasil_telephony::validation::validate_identifier;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -128,13 +128,11 @@ pub async fn delete_queue(
     tenant: &TenantContext,
     number: &str,
 ) -> Result<(), ServiceError> {
-    let deleted = match domain::delete_queue(&tenant.db, number).await {
-        Ok(deleted) => deleted,
-        Err(TelephonyError::Conflict(_)) => {
-            return Err(super::extensions::in_use(tenant, DestinationKind::Queue, number).await);
-        }
-        Err(error) => return Err(ServiceError::internal(error)),
-    };
+    let deleted = delete_unless_in_use(
+        || domain::delete_queue(&tenant.db, number),
+        || routes_with_destination(&tenant.db, DestinationKind::Queue, number),
+    )
+    .await?;
     if !deleted {
         return Err(ServiceError::NotFound);
     }
