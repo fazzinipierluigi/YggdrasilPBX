@@ -4,7 +4,7 @@ use crate::validation::{
 };
 use futures::stream::TryStreamExt;
 use mongodb::Database;
-use mongodb::bson::{DateTime, doc};
+use mongodb::bson::{DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
 use yggdrasil_db::{MongoContext, TenantDocument, TenantSlug, is_duplicate_key_error};
 
@@ -33,6 +33,31 @@ impl TrunkAuthMode {
     }
 }
 
+/// Stato dell'approvazione di un trunk `ip` da parte della piattaforma: un
+/// trunk riconosciuto dall'indirizzo prende le chiamate di quell'host, e
+/// l'host lo sceglie il tenant. Solo i trunk `Approved` entrano nella
+/// configurazione generata (`config_gen`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrunkApproval {
+    /// Creato o con host, porta o modo cambiati: in attesa della piattaforma.
+    Pending,
+    Approved,
+    /// Rifiutato o revocato dalla piattaforma, con un motivo facoltativo.
+    Rejected,
+}
+
+impl TrunkApproval {
+    /// Valore memorizzato su MongoDB, identico a quello di serde.
+    pub fn as_storage_str(self) -> &'static str {
+        match self {
+            TrunkApproval::Pending => "pending",
+            TrunkApproval::Approved => "approved",
+            TrunkApproval::Rejected => "rejected",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Trunk {
     #[serde(rename = "_id")]
@@ -51,6 +76,14 @@ pub struct Trunk {
     /// Numero presentato di default sulle chiamate in uscita dal trunk.
     #[serde(default)]
     pub caller_id: Option<String>,
+    /// Approvazione della piattaforma: `Some` per i trunk `Ip`, `None` (campo
+    /// assente) per quelli con registrazione. Un trunk `ip` senza il campo
+    /// (scritto prima della migrazione v2) non è approvato.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<TrunkApproval>,
+    /// Motivo del rifiuto, se la piattaforma l'ha dato.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejection_reason: Option<String>,
     pub created_at: DateTime,
 }
 
@@ -151,6 +184,8 @@ pub async fn create_trunk_with_options(
         password,
         auth_mode: options.auth_mode,
         caller_id: options.caller_id.clone(),
+        approval: (options.auth_mode == TrunkAuthMode::Ip).then_some(TrunkApproval::Pending),
+        rejection_reason: None,
         created_at: DateTime::now(),
     };
     db.collection::<Trunk>(TRUNKS_COLLECTION)
@@ -198,20 +233,56 @@ pub async fn update_trunk(
     validate_host(host)?;
     validate_config_value(username)?;
     validate_config_value(password)?;
+    let Some(current) = find_trunk(db, name).await? else {
+        return Ok(false);
+    };
+    let set = doc! {
+        "display_name": display_name,
+        "host": host,
+        "port": port as i32,
+        "username": username,
+        "password": password,
+    };
+    let update = update_with_approval(set, &current, host, port, current.auth_mode);
     let result = db
         .collection::<Trunk>(TRUNKS_COLLECTION)
-        .update_one(
-            doc! { "_id": name },
-            doc! { "$set": {
-                "display_name": display_name,
-                "host": host,
-                "port": port as i32,
-                "username": username,
-                "password": password,
-            } },
-        )
+        .update_one(doc! { "_id": name }, update)
         .await?;
     Ok(result.matched_count > 0)
+}
+
+/// Documento di modifica di `current` con i campi `set`, verso `host`,
+/// `port` e `auth_mode`, con i cambi dell'approvazione:
+/// - verso registrazione: approvazione e motivo tolti;
+/// - un trunk `ip` con host, porta o modo cambiati (o senza approvazione):
+///   di nuovo in attesa, motivo tolto, perché la piattaforma ha approvato
+///   un altro indirizzo;
+/// - altrimenti (solo nome, CallerID, credenziali): invariata.
+fn update_with_approval(
+    mut set: Document,
+    current: &Trunk,
+    host: &str,
+    port: u16,
+    auth_mode: TrunkAuthMode,
+) -> Document {
+    match auth_mode {
+        TrunkAuthMode::Registration => doc! {
+            "$set": set,
+            "$unset": { "approval": "", "rejection_reason": "" },
+        },
+        TrunkAuthMode::Ip => {
+            let changed = current.auth_mode != TrunkAuthMode::Ip
+                || current.host != host
+                || current.port != port
+                || current.approval.is_none();
+            if changed {
+                set.insert("approval", TrunkApproval::Pending.as_storage_str());
+                doc! { "$set": set, "$unset": { "rejection_reason": "" } }
+            } else {
+                doc! { "$set": set }
+            }
+        }
+    }
 }
 
 /// Come `update_trunk`, sostituendo anche modalità di autenticazione e
@@ -228,19 +299,76 @@ pub async fn update_trunk_with_options(
     options: &TrunkOptions,
 ) -> Result<bool, TelephonyError> {
     let (username, password) = checked_credentials(host, username, password, options)?;
+    let Some(current) = find_trunk(db, name).await? else {
+        return Ok(false);
+    };
+    let set = doc! {
+        "display_name": display_name,
+        "host": host,
+        "port": port as i32,
+        "username": username,
+        "password": password,
+        "auth_mode": options.auth_mode.as_storage_str(),
+        "caller_id": options.caller_id.as_deref(),
+    };
+    let update = update_with_approval(set, &current, host, port, options.auth_mode);
+    let result = db
+        .collection::<Trunk>(TRUNKS_COLLECTION)
+        .update_one(doc! { "_id": name }, update)
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
+/// Approva il trunk `ip` `name` se ha ancora `host` e `port`, quelli su cui
+/// la piattaforma ha controllato l'unicità dell'host; toglie il motivo di un
+/// rifiuto precedente. `false` se il trunk non esiste, non è `ip` o è
+/// cambiato nel frattempo.
+pub async fn approve_trunk(
+    db: &Database,
+    name: &str,
+    host: &str,
+    port: u16,
+) -> Result<bool, TelephonyError> {
     let result = db
         .collection::<Trunk>(TRUNKS_COLLECTION)
         .update_one(
-            doc! { "_id": name },
-            doc! { "$set": {
-                "display_name": display_name,
+            doc! {
+                "_id": name,
+                "auth_mode": TrunkAuthMode::Ip.as_storage_str(),
                 "host": host,
                 "port": port as i32,
-                "username": username,
-                "password": password,
-                "auth_mode": options.auth_mode.as_storage_str(),
-                "caller_id": options.caller_id.as_deref(),
-            } },
+            },
+            doc! {
+                "$set": { "approval": TrunkApproval::Approved.as_storage_str() },
+                "$unset": { "rejection_reason": "" },
+            },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
+/// Rifiuta (o revoca) il trunk `ip` `name`, con un motivo facoltativo.
+/// `false` se il trunk non esiste o non è `ip`.
+pub async fn reject_trunk(
+    db: &Database,
+    name: &str,
+    reason: Option<&str>,
+) -> Result<bool, TelephonyError> {
+    let update = match reason {
+        Some(reason) => doc! { "$set": {
+            "approval": TrunkApproval::Rejected.as_storage_str(),
+            "rejection_reason": reason,
+        } },
+        None => doc! {
+            "$set": { "approval": TrunkApproval::Rejected.as_storage_str() },
+            "$unset": { "rejection_reason": "" },
+        },
+    };
+    let result = db
+        .collection::<Trunk>(TRUNKS_COLLECTION)
+        .update_one(
+            doc! { "_id": name, "auth_mode": TrunkAuthMode::Ip.as_storage_str() },
+            update,
         )
         .await?;
     Ok(result.matched_count > 0)
@@ -270,6 +398,10 @@ pub async fn delete_trunk(db: &Database, name: &str) -> Result<bool, TelephonyEr
 /// generazione non scriverebbe la `identify` e il trunk per IP non
 /// riconoscerebbe le chiamate in entrata. Due trunk con registrazione sullo
 /// stesso provider restano ammessi.
+///
+/// Contano i trunk in ogni stato di approvazione (anche in attesa o
+/// rifiutati). Il messaggio di `Conflict` arriva al tenant: non nomina il
+/// tenant né il trunk che usano l'host.
 ///
 /// Controllo e scrittura non sono atomici: due richieste concorrenti
 /// possono ancora creare due trunk sullo stesso host (la generazione lo

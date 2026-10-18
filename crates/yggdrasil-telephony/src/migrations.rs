@@ -72,12 +72,47 @@ fn routes_and_trunk_auth_mode_down(db: &Database) -> BoxFuture<'_, Result<(), Db
     })
 }
 
+/// I trunk `ip` esistenti prima dell'approvazione della piattaforma restano
+/// in configurazione: diventano approvati. Quelli che hanno già il campo
+/// (in attesa o rifiutati) non cambiano.
+fn ip_trunk_approval_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(TRUNKS_COLLECTION)
+            .update_many(
+                doc! { "auth_mode": "ip", "approval": { "$exists": false } },
+                doc! { "$set": { "approval": "approved" } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+fn ip_trunk_approval_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(TRUNKS_COLLECTION)
+            .update_many(
+                doc! {},
+                doc! { "$unset": { "approval": "", "rejection_reason": "" } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
-    steps: &[MigrationStep {
-        version: 1,
-        description: "indici unici delle rotte (priorità; trunk e DID), auth_mode sui trunk",
-        up: routes_and_trunk_auth_mode_up,
-        down: routes_and_trunk_auth_mode_down,
-    }],
+    steps: &[
+        MigrationStep {
+            version: 1,
+            description: "indici unici delle rotte (priorità; trunk e DID), auth_mode sui trunk",
+            up: routes_and_trunk_auth_mode_up,
+            down: routes_and_trunk_auth_mode_down,
+        },
+        MigrationStep {
+            version: 2,
+            description: "approvazione della piattaforma sui trunk ip (gli esistenti approvati)",
+            up: ip_trunk_approval_up,
+            down: ip_trunk_approval_down,
+        },
+    ],
 };

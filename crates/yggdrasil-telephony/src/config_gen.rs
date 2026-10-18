@@ -24,6 +24,8 @@
 //! `tenant-{altro slug}`: con `-out-{n}` lo slug `acme-out-1` prendeva il
 //! context della rotta 1 di `acme`.
 //!
+//! Solo i trunk `ip` approvati dalla piattaforma (`TrunkApproval::Approved`)
+//! sono generati; quelli in attesa o rifiutati sono saltati con un `warn`.
 //! I valori letti da MongoDB passano di nuovo dai validatori: trunk con host
 //! non valido, rotte orfane (trunk o destinazione cancellati nel frattempo)
 //! o con valori non validi sono saltati con un `warn`, i CallerID non validi
@@ -36,7 +38,7 @@ use crate::queue::{Queue, list_queues};
 use crate::route::{
     DestinationKind, InboundRoute, OutboundRoute, list_inbound_routes, list_outbound_routes,
 };
-use crate::trunk::{Trunk, TrunkAuthMode, list_trunks};
+use crate::trunk::{Trunk, TrunkApproval, TrunkAuthMode, list_trunks};
 use crate::validation::{
     validate_caller_id, validate_config_value, validate_did, validate_identifier, validate_pattern,
     validate_prepend,
@@ -325,7 +327,7 @@ fn caller_id_fallback(slug: &str, route: &OutboundRoute, trunk: &Trunk) -> Strin
 fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -> Option<String> {
     let Some(trunk) = trunks.iter().find(|trunk| trunk.name == route.trunk) else {
         tracing::warn!(
-            "tenant {slug}: la rotta in uscita {} usa il trunk {}, inesistente o non valido; saltata",
+            "tenant {slug}: la rotta in uscita {} usa il trunk {}, inesistente, non valido o non approvato; saltata",
             route.name,
             route.trunk
         );
@@ -419,9 +421,10 @@ fn inbound_trunk_context(
     )
 }
 
-/// Dati di un tenant letti da MongoDB. I trunk con host non valido (anche
-/// un nome per un trunk `ip`) sono già esclusi (con un `warn`): le rotte che
-/// li usano diventano orfane.
+/// Dati di un tenant letti da MongoDB. I trunk `ip` non approvati dalla
+/// piattaforma e quelli con host non valido (anche un nome per un trunk
+/// `ip`) sono già esclusi (con un `warn`): le rotte che li usano diventano
+/// orfane, e i trunk esclusi non contano fra gli host condivisi.
 struct TenantData {
     slug: TenantSlug,
     extensions: Vec<Extension>,
@@ -435,6 +438,14 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
     let db = mongo.tenant(&slug);
     let mut trunks = list_trunks(&db).await?;
     trunks.retain(|trunk| {
+        if trunk.auth_mode == TrunkAuthMode::Ip && trunk.approval != Some(TrunkApproval::Approved) {
+            tracing::warn!(
+                "tenant {}: il trunk per IP {} non è approvato dalla piattaforma; saltato",
+                slug.as_str(),
+                trunk.name
+            );
+            return false;
+        }
         let valid = crate::trunk::validate_trunk_host(&trunk.host, trunk.auth_mode).is_ok();
         if !valid {
             tracing::warn!(

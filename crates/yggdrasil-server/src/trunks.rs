@@ -39,6 +39,11 @@ inventory::submit! {
 // in `extensions.rs`): credenziali obbligatorie con registrazione, ordine
 // dei controlli (formato prima dell'host condiviso) e codici sono dello
 // strato di servizio.
+//
+// `approval` e `rejection_reason` dei trunk `ip` compaiono in lettura
+// (`TrunkInfo`) ma non sono campi dei form: li decide la piattaforma
+// (`services::platform_trunks`), e un trunk `ip` creato o con host, porta o
+// modo cambiati torna in attesa.
 
 async fn list_handler(
     _auth: Authorized,

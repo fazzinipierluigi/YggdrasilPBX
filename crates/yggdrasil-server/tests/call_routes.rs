@@ -737,8 +737,29 @@ async fn ip_trunk_is_created_and_updated_without_credentials() {
     assert_eq!(created["auth_mode"], "ip");
     assert_eq!(created["caller_id"], "0298765");
     assert_eq!(created["username"], "");
+    // Un trunk ip nasce in attesa dell'approvazione della piattaforma e non
+    // entra nella configurazione finché non è approvato.
+    assert_eq!(created["approval"], "pending");
+    assert_eq!(created["rejection_reason"], serde_json::Value::Null);
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    assert!(!pjsip.contains("match = 192.0.2.10"), "{pjsip}");
+    yggdrasil_server::services::platform_trunks::approve(&state, "acme", "ipprov")
+        .await
+        .unwrap();
     let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
     assert!(pjsip.contains("match = 192.0.2.10"), "{pjsip}");
+    // L'approvazione non è scrivibile dal tenant.
+    let (status, created) = send(
+        &router,
+        "POST",
+        "/acme/trunks",
+        Some(&cookie),
+        Some("name=ipself&display_name=IP&host=192.0.2.30&port=5060&auth_mode=ip&approval=approved&rejection_reason=x"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["approval"], "pending");
+    assert_eq!(created["rejection_reason"], serde_json::Value::Null);
 
     let (status, _) = send(
         &router,
@@ -754,6 +775,15 @@ async fn ip_trunk_is_created_and_updated_without_credentials() {
     assert_eq!(one["auth_mode"], "ip");
     assert_eq!(one["caller_id"], "0298765");
     assert_eq!(one["host"], "192.0.2.11");
+    // Host e porta cambiati: di nuovo in attesa, fino all'approvazione.
+    assert_eq!(one["approval"], "pending");
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    assert!(!pjsip.contains("match = 192.0.2.1"), "{pjsip}");
+    yggdrasil_server::services::platform_trunks::approve(&state, "acme", "ipprov")
+        .await
+        .unwrap();
+    let (_, one) = send(&router, "GET", "/acme/trunks/ipprov", Some(&cookie), None).await;
+    assert_eq!(one["approval"], "approved");
     let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
     assert!(pjsip.contains("match = 192.0.2.11"), "{pjsip}");
 
@@ -805,6 +835,7 @@ async fn ip_trunk_is_created_and_updated_without_credentials() {
     let (_, one) = send(&router, "GET", "/acme/trunks/ipprov", Some(&cookie), None).await;
     assert_eq!(one["auth_mode"], "registration");
     assert_eq!(one["username"], "u");
+    assert_eq!(one["approval"], serde_json::Value::Null);
 }
 
 #[tokio::test]

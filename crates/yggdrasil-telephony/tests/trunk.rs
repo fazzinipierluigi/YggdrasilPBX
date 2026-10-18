@@ -8,8 +8,9 @@ use yggdrasil_telephony::route::{
     delete_outbound_route,
 };
 use yggdrasil_telephony::trunk::{
-    TRUNKS_COLLECTION, TrunkAuthMode, TrunkOptions, create_trunk, create_trunk_with_options,
-    delete_trunk, find_trunk, list_trunks, update_trunk, update_trunk_with_options,
+    TRUNKS_COLLECTION, TrunkApproval, TrunkAuthMode, TrunkOptions, approve_trunk, create_trunk,
+    create_trunk_with_options, delete_trunk, find_trunk, list_trunks, reject_trunk, update_trunk,
+    update_trunk_with_options,
 };
 
 #[tokio::test]
@@ -417,4 +418,278 @@ async fn ip_trunk_host_must_be_a_literal_ip() {
         find_trunk(&db, "ip").await.unwrap().unwrap().host,
         "203.0.113.5"
     );
+}
+
+fn ip_options() -> TrunkOptions {
+    TrunkOptions {
+        auth_mode: TrunkAuthMode::Ip,
+        caller_id: None,
+    }
+}
+
+fn registration_options() -> TrunkOptions {
+    TrunkOptions {
+        auth_mode: TrunkAuthMode::Registration,
+        caller_id: None,
+    }
+}
+
+async fn approval(db: &mongodb::Database, name: &str) -> (Option<TrunkApproval>, Option<String>) {
+    let trunk = find_trunk(db, name).await.unwrap().unwrap();
+    (trunk.approval, trunk.rejection_reason)
+}
+
+/// Un trunk `ip` nasce in attesa dell'approvazione della piattaforma; un
+/// trunk con registrazione non ha approvazione (nemmeno il campo).
+#[tokio::test]
+async fn ip_trunk_is_created_pending_and_registration_has_no_approval() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+
+    let created =
+        create_trunk_with_options(&db, "ip", "I", "203.0.113.5", 5060, "", "", &ip_options())
+            .await
+            .unwrap();
+    assert_eq!(created.approval, Some(TrunkApproval::Pending));
+    assert_eq!(
+        approval(&db, "ip").await,
+        (Some(TrunkApproval::Pending), None)
+    );
+
+    create_trunk(&db, "reg", "R", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    assert_eq!(approval(&db, "reg").await, (None, None));
+    let raw = db
+        .collection::<mongodb::bson::Document>(TRUNKS_COLLECTION)
+        .find_one(doc! { "_id": "reg" })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!raw.contains_key("approval"), "{raw:?}");
+    assert!(!raw.contains_key("rejection_reason"), "{raw:?}");
+}
+
+/// Host, porta o modo cambiati riportano un trunk `ip` in attesa (e tolgono
+/// il motivo di un rifiuto); gli altri campi non toccano l'approvazione; il
+/// passaggio a registrazione la toglie.
+#[tokio::test]
+async fn changing_host_port_or_mode_of_an_ip_trunk_resets_approval() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk_with_options(&db, "ip", "I", "203.0.113.5", 5060, "", "", &ip_options())
+        .await
+        .unwrap();
+    assert!(approve_trunk(&db, "ip", "203.0.113.5", 5060).await.unwrap());
+    assert_eq!(
+        approval(&db, "ip").await,
+        (Some(TrunkApproval::Approved), None)
+    );
+
+    // Nome visualizzato e CallerID: resta approvato.
+    let with_cid = TrunkOptions {
+        caller_id: Some("+390612345".to_string()),
+        ..ip_options()
+    };
+    update_trunk_with_options(&db, "ip", "Altro", "203.0.113.5", 5060, "", "", &with_cid)
+        .await
+        .unwrap();
+    assert_eq!(approval(&db, "ip").await.0, Some(TrunkApproval::Approved));
+
+    // Host: in attesa.
+    update_trunk_with_options(
+        &db,
+        "ip",
+        "Altro",
+        "203.0.113.6",
+        5060,
+        "",
+        "",
+        &ip_options(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(approval(&db, "ip").await.0, Some(TrunkApproval::Pending));
+
+    // Porta: in attesa.
+    assert!(approve_trunk(&db, "ip", "203.0.113.6", 5060).await.unwrap());
+    update_trunk_with_options(
+        &db,
+        "ip",
+        "Altro",
+        "203.0.113.6",
+        5070,
+        "",
+        "",
+        &ip_options(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(approval(&db, "ip").await.0, Some(TrunkApproval::Pending));
+
+    // `update_trunk` (senza i campi di Fase 1) segue la stessa regola.
+    assert!(approve_trunk(&db, "ip", "203.0.113.6", 5070).await.unwrap());
+    update_trunk(&db, "ip", "Altro", "203.0.113.7", 5070, "u", "p")
+        .await
+        .unwrap();
+    assert_eq!(approval(&db, "ip").await.0, Some(TrunkApproval::Pending));
+
+    // Rifiutato con motivo, poi host cambiato: in attesa, motivo tolto.
+    assert!(
+        reject_trunk(&db, "ip", Some("host non nostro"))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        approval(&db, "ip").await,
+        (
+            Some(TrunkApproval::Rejected),
+            Some("host non nostro".to_string())
+        )
+    );
+    update_trunk_with_options(
+        &db,
+        "ip",
+        "Altro",
+        "203.0.113.8",
+        5070,
+        "",
+        "",
+        &ip_options(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        approval(&db, "ip").await,
+        (Some(TrunkApproval::Pending), None)
+    );
+
+    // Passaggio a registrazione: nessuna approvazione; ritorno a ip: in attesa.
+    update_trunk_with_options(
+        &db,
+        "ip",
+        "Altro",
+        "sip.provider.test",
+        5070,
+        "u",
+        "p",
+        &registration_options(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(approval(&db, "ip").await, (None, None));
+    update_trunk_with_options(
+        &db,
+        "ip",
+        "Altro",
+        "203.0.113.8",
+        5070,
+        "",
+        "",
+        &ip_options(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(approval(&db, "ip").await.0, Some(TrunkApproval::Pending));
+}
+
+/// L'approvazione vale per l'host e la porta controllati: se il trunk è
+/// cambiato nel frattempo non si applica. Approvazione e rifiuto non toccano
+/// i trunk con registrazione.
+#[tokio::test]
+async fn approval_applies_only_to_the_checked_ip_trunk() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk_with_options(&db, "ip", "I", "203.0.113.5", 5060, "", "", &ip_options())
+        .await
+        .unwrap();
+    create_trunk(&db, "reg", "R", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+
+    assert!(!approve_trunk(&db, "ip", "203.0.113.9", 5060).await.unwrap());
+    assert!(!approve_trunk(&db, "ip", "203.0.113.5", 5061).await.unwrap());
+    assert_eq!(approval(&db, "ip").await.0, Some(TrunkApproval::Pending));
+    assert!(
+        !approve_trunk(&db, "reg", "sip.provider.test", 5060)
+            .await
+            .unwrap()
+    );
+    assert!(!reject_trunk(&db, "reg", None).await.unwrap());
+    assert!(!reject_trunk(&db, "assente", None).await.unwrap());
+    assert_eq!(approval(&db, "reg").await, (None, None));
+
+    // L'approvazione toglie il motivo di un rifiuto precedente.
+    assert!(reject_trunk(&db, "ip", Some("no")).await.unwrap());
+    assert!(approve_trunk(&db, "ip", "203.0.113.5", 5060).await.unwrap());
+    assert_eq!(
+        approval(&db, "ip").await,
+        (Some(TrunkApproval::Approved), None)
+    );
+}
+
+/// Migrazione v2: i trunk `ip` esistenti (senza approvazione) diventano
+/// approvati, quelli già in attesa restano tali, i trunk con registrazione
+/// non ricevono il campo; `down` toglie approvazione e motivo.
+#[tokio::test]
+async fn telephony_migration_v2_approves_existing_ip_trunks() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
+    yggdrasil_db::rollback_to(&db, &TELEPHONY_MIGRATIONS, 1)
+        .await
+        .unwrap();
+    let trunks = db.collection::<mongodb::bson::Document>(TRUNKS_COLLECTION);
+    let now = DateTime::now();
+    trunks
+        .insert_many([
+            doc! {
+                "_id": "vecchio_ip", "display_name": "V", "host": "203.0.113.5", "port": 5060,
+                "username": "", "password": "", "auth_mode": "ip", "created_at": now,
+            },
+            doc! {
+                "_id": "reg", "display_name": "R", "host": "sip.provider.test", "port": 5060,
+                "username": "u", "password": "p", "auth_mode": "registration", "created_at": now,
+            },
+        ])
+        .await
+        .unwrap();
+    create_trunk_with_options(
+        &db,
+        "nuovo_ip",
+        "N",
+        "203.0.113.6",
+        5060,
+        "",
+        "",
+        &ip_options(),
+    )
+    .await
+    .unwrap();
+    assert!(reject_trunk(&db, "nuovo_ip", Some("no")).await.unwrap());
+
+    apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
+    assert_eq!(
+        approval(&db, "vecchio_ip").await,
+        (Some(TrunkApproval::Approved), None)
+    );
+    assert_eq!(
+        approval(&db, "nuovo_ip").await,
+        (Some(TrunkApproval::Rejected), Some("no".to_string()))
+    );
+    assert_eq!(approval(&db, "reg").await, (None, None));
+
+    yggdrasil_db::rollback_to(&db, &TELEPHONY_MIGRATIONS, 1)
+        .await
+        .unwrap();
+    for name in ["vecchio_ip", "nuovo_ip", "reg"] {
+        let raw = trunks
+            .find_one(doc! { "_id": name })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!raw.contains_key("approval"), "{raw:?}");
+        assert!(!raw.contains_key("rejection_reason"), "{raw:?}");
+        assert!(raw.contains_key("auth_mode"), "{raw:?}");
+    }
 }

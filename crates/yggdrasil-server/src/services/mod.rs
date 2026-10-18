@@ -13,6 +13,7 @@
 
 mod error;
 pub mod extensions;
+pub mod platform_trunks;
 pub mod queues;
 pub mod routes;
 pub mod trunks;

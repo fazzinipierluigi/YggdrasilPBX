@@ -4,16 +4,21 @@
 use super::{ServiceError, delete_unless_in_use, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
+use yggdrasil_db::TenantSlug;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::route::routes_using_trunk;
 use yggdrasil_telephony::trunk::{
-    self as domain, Trunk, TrunkAuthMode, TrunkOptions, ensure_host_available, validate_trunk_host,
+    self as domain, Trunk, TrunkApproval, TrunkAuthMode, TrunkOptions, ensure_host_available,
+    validate_trunk_host,
 };
 use yggdrasil_telephony::validation::{
     validate_caller_id, validate_config_value, validate_identifier,
 };
 
 /// Trunk come appare in elenco e in dettaglio: mai la password.
+/// `approval` e `rejection_reason` sono della piattaforma (vedi
+/// `services::platform_trunks`): in sola lettura per il tenant, `None` per i
+/// trunk con registrazione.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TrunkInfo {
     pub name: String,
@@ -23,6 +28,8 @@ pub struct TrunkInfo {
     pub username: String,
     pub auth_mode: TrunkAuthMode,
     pub caller_id: Option<String>,
+    pub approval: Option<TrunkApproval>,
+    pub rejection_reason: Option<String>,
 }
 
 impl From<Trunk> for TrunkInfo {
@@ -35,6 +42,8 @@ impl From<Trunk> for TrunkInfo {
             username: trunk.username,
             auth_mode: trunk.auth_mode,
             caller_id: trunk.caller_id,
+            approval: trunk.approval,
+            rejection_reason: trunk.rejection_reason,
         }
     }
 }
@@ -115,15 +124,17 @@ fn check_fields(
 }
 
 /// `HostUnavailable` se l'host è già usato da un altro trunk della
-/// piattaforma e uno dei due è autenticato per IP.
-async fn check_host(
+/// piattaforma e uno dei due è autenticato per IP. Il messaggio non nomina
+/// né il tenant né il trunk che usano l'host. Usato anche
+/// all'approvazione (`services::platform_trunks`).
+pub(crate) async fn check_host(
     state: &AppState,
-    tenant: &TenantContext,
+    tenant: &TenantSlug,
     name: &str,
     host: &str,
     auth_mode: TrunkAuthMode,
 ) -> Result<(), ServiceError> {
-    ensure_host_available(&state.mongo, &tenant.slug, name, host, auth_mode)
+    ensure_host_available(&state.mongo, tenant, name, host, auth_mode)
         .await
         .map_err(|error| match error {
             TelephonyError::Conflict(message) => ServiceError::HostUnavailable { message },
@@ -175,7 +186,14 @@ pub async fn create_trunk(
     let (username, password) = credentials(options.auth_mode, input.username, input.password)?;
     // Un input non valido risponde senza scandire i trunk della piattaforma.
     check_fields(&input.name, &input.host, &username, &password, &options)?;
-    check_host(state, tenant, &input.name, &input.host, options.auth_mode).await?;
+    check_host(
+        state,
+        &tenant.slug,
+        &input.name,
+        &input.host,
+        options.auth_mode,
+    )
+    .await?;
     let trunk = domain::create_trunk_with_options(
         &tenant.db,
         &input.name,
@@ -211,7 +229,7 @@ pub async fn update_trunk(
     };
     let (username, password) = credentials(options.auth_mode, changes.username, changes.password)?;
     check_fields(name, &changes.host, &username, &password, &options)?;
-    check_host(state, tenant, name, &changes.host, options.auth_mode).await?;
+    check_host(state, &tenant.slug, name, &changes.host, options.auth_mode).await?;
     let updated = domain::update_trunk_with_options(
         &tenant.db,
         name,

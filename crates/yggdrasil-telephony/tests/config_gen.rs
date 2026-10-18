@@ -8,7 +8,8 @@ use yggdrasil_telephony::route::{
     Destination, DestinationKind, create_inbound_route, create_outbound_route,
 };
 use yggdrasil_telephony::trunk::{
-    TrunkAuthMode, TrunkOptions, create_trunk, create_trunk_with_options,
+    Trunk, TrunkAuthMode, TrunkOptions, approve_trunk, create_trunk, create_trunk_with_options,
+    reject_trunk,
 };
 
 const EMPTY_SET: MigrationSet = MigrationSet {
@@ -511,6 +512,36 @@ async fn generate(mongo: &common::TestMongo) -> (String, String) {
     )
 }
 
+/// Crea il trunk e, se è `ip`, lo approva come farebbe la piattaforma: solo
+/// i trunk `ip` approvati entrano nella configurazione.
+#[allow(clippy::too_many_arguments)]
+async fn create_approved_trunk(
+    db: &mongodb::Database,
+    name: &str,
+    display_name: &str,
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    options: &TrunkOptions,
+) -> Result<Trunk, yggdrasil_telephony::TelephonyError> {
+    let trunk = create_trunk_with_options(
+        db,
+        name,
+        display_name,
+        host,
+        port,
+        username,
+        password,
+        options,
+    )
+    .await?;
+    if options.auth_mode == TrunkAuthMode::Ip {
+        assert!(approve_trunk(db, name, host, port).await?);
+    }
+    Ok(trunk)
+}
+
 fn ip_trunk(caller_id: Option<&str>) -> TrunkOptions {
     TrunkOptions {
         auth_mode: TrunkAuthMode::Ip,
@@ -659,7 +690,7 @@ async fn caller_id_precedence() {
     let mongo = common::start().await;
     make_active_tenant(&mongo.ctx, "acme", "Acme").await;
     let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
-    create_trunk_with_options(
+    create_approved_trunk(
         &db,
         "prov",
         "Provider",
@@ -671,7 +702,7 @@ async fn caller_id_precedence() {
     )
     .await
     .unwrap();
-    create_trunk_with_options(
+    create_approved_trunk(
         &db,
         "prov2",
         "Senza CallerID",
@@ -747,7 +778,7 @@ async fn ip_trunk_has_identify_and_no_registration() {
     let mongo = common::start().await;
     make_active_tenant(&mongo.ctx, "acme", "Acme").await;
     let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
-    create_trunk_with_options(
+    create_approved_trunk(
         &db,
         "prov",
         "Provider",
@@ -759,7 +790,7 @@ async fn ip_trunk_has_identify_and_no_registration() {
     )
     .await
     .unwrap();
-    create_trunk_with_options(
+    create_approved_trunk(
         &db,
         "other",
         "Altro IP",
@@ -771,7 +802,7 @@ async fn ip_trunk_has_identify_and_no_registration() {
     )
     .await
     .unwrap();
-    create_trunk_with_options(
+    create_approved_trunk(
         &db,
         "v6",
         "IPv6",
@@ -882,7 +913,7 @@ async fn shared_provider_host_never_gets_an_identify() {
         )
         .await
         .unwrap();
-        create_trunk_with_options(
+        create_approved_trunk(
             &db,
             "ip",
             "Per IP",
@@ -899,11 +930,11 @@ async fn shared_provider_host_never_gets_an_identify() {
     // Stesso IP scritto in due forme (un trunk ip accetta solo un IP,
     // fix-wave I3): è lo stesso host.
     for (name, host) in [("dup1", "2001:db8::20"), ("dup2", "2001:DB8:0::20")] {
-        create_trunk_with_options(&acme, name, "Doppio", host, 5060, "", "", &ip_trunk(None))
+        create_approved_trunk(&acme, name, "Doppio", host, 5060, "", "", &ip_trunk(None))
             .await
             .unwrap();
     }
-    create_trunk_with_options(
+    create_approved_trunk(
         &acme,
         "unico",
         "Unico",
@@ -1201,7 +1232,7 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
     let trunk = |name: &str, host: &str, caller_id: &str| {
         doc! {
             "_id": name, "display_name": "x", "host": host, "port": 5060,
-            "username": "", "password": "", "auth_mode": "ip",
+            "username": "", "password": "", "auth_mode": "ip", "approval": "approved",
             "caller_id": caller_id, "created_at": now,
         }
     };
@@ -1330,7 +1361,7 @@ async fn ip_trunk_sharing_host_with_any_other_trunk_gets_no_identify() {
     create_trunk(&acme, "reg", "R", "203.0.113.20", 5060, "u", "p")
         .await
         .unwrap();
-    create_trunk_with_options(
+    create_approved_trunk(
         &beta,
         "ip",
         "I",
@@ -1342,7 +1373,7 @@ async fn ip_trunk_sharing_host_with_any_other_trunk_gets_no_identify() {
     )
     .await
     .unwrap();
-    create_trunk_with_options(
+    create_approved_trunk(
         &acme,
         "v6a",
         "V6",
@@ -1354,7 +1385,7 @@ async fn ip_trunk_sharing_host_with_any_other_trunk_gets_no_identify() {
     )
     .await
     .unwrap();
-    create_trunk_with_options(
+    create_approved_trunk(
         &beta,
         "v6b",
         "V6",
@@ -1417,7 +1448,7 @@ async fn every_endpoint_keeps_media_through_asterisk() {
     create_trunk(&db, "reg", "R", "sip.provider.test", 5060, "u", "p")
         .await
         .unwrap();
-    create_trunk_with_options(&db, "ip", "I", "203.0.113.5", 5060, "", "", &ip_trunk(None))
+    create_approved_trunk(&db, "ip", "I", "203.0.113.5", 5060, "", "", &ip_trunk(None))
         .await
         .unwrap();
 
@@ -1627,7 +1658,7 @@ async fn every_endpoint_has_rtp_timeouts() {
     create_trunk(&db, "reg", "R", "sip.provider.test", 5060, "u", "p")
         .await
         .unwrap();
-    create_trunk_with_options(&db, "ip", "I", "203.0.113.5", 5060, "", "", &ip_trunk(None))
+    create_approved_trunk(&db, "ip", "I", "203.0.113.5", 5060, "", "", &ip_trunk(None))
         .await
         .unwrap();
 
@@ -1644,4 +1675,100 @@ async fn every_endpoint_has_rtp_timeouts() {
             "{name}:\n{endpoint}"
         );
     }
+}
+
+/// Solo i trunk `ip` approvati entrano nella configurazione: in attesa e
+/// rifiutati non hanno endpoint, identify né context, e le rotte che li
+/// usano sono saltate. Un trunk in attesa sullo stesso host di uno
+/// approvato (di un altro tenant) non gli toglie la identify.
+#[tokio::test]
+async fn only_approved_ip_trunks_are_generated() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    make_active_tenant(&mongo.ctx, "beta", "Beta").await;
+    let acme = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    let beta = mongo.ctx.tenant(&TenantSlug::parse("beta").unwrap());
+    create_extension(&acme, "100", "Uno", "acme").await.unwrap();
+    for (name, host) in [
+        ("attesa", "203.0.113.5"),
+        ("rifiutato", "203.0.113.6"),
+        ("approvato", "203.0.113.7"),
+    ] {
+        create_trunk_with_options(&acme, name, "T", host, 5060, "", "", &ip_trunk(None))
+            .await
+            .unwrap();
+    }
+    assert!(reject_trunk(&acme, "rifiutato", Some("no")).await.unwrap());
+    assert!(
+        approve_trunk(&acme, "approvato", "203.0.113.7", 5060)
+            .await
+            .unwrap()
+    );
+    create_trunk_with_options(
+        &beta,
+        "gemello",
+        "T",
+        "203.0.113.7",
+        5060,
+        "",
+        "",
+        &ip_trunk(None),
+    )
+    .await
+    .unwrap();
+    for (priority, trunk) in [(10, "attesa"), (20, "rifiutato"), (30, "approvato")] {
+        create_outbound_route(
+            &acme,
+            &format!("via_{trunk}"),
+            priority,
+            &format!("_{}X.", priority / 10),
+            0,
+            "",
+            trunk,
+            None,
+        )
+        .await
+        .unwrap();
+        create_inbound_route(
+            &acme,
+            &format!("da_{trunk}"),
+            trunk,
+            "any",
+            &to(DestinationKind::Extension, "100"),
+        )
+        .await
+        .unwrap();
+    }
+
+    let (pjsip, dialplan) = generate(&mongo).await;
+
+    for (slug, name) in [
+        ("acme", "attesa"),
+        ("acme", "rifiutato"),
+        ("beta", "gemello"),
+    ] {
+        assert!(
+            !pjsip.contains(&format!("[{slug}-{name}]")),
+            "{slug}-{name}:\n{pjsip}"
+        );
+        assert!(
+            !dialplan.contains(&format!("from-trunk-{slug}-{name}")),
+            "{slug}-{name}:\n{dialplan}"
+        );
+    }
+    assert!(!dialplan.contains("tenant-acme-out_10"), "{dialplan}");
+    assert!(!dialplan.contains("tenant-acme-out_20"), "{dialplan}");
+    assert!(typed_section(&pjsip, "acme-approvato", "endpoint").is_some());
+    let identify = typed_section(&pjsip, "acme-approvato", "identify").expect("identify");
+    assert!(identify.contains("match = 203.0.113.7\n"), "{identify}");
+    assert!(
+        dialplan.contains("[from-trunk-acme-approvato]"),
+        "{dialplan}"
+    );
+    let tenant = context(&dialplan, "tenant-acme");
+    assert!(
+        tenant.contains("include => tenant-acme-out_30\n"),
+        "{tenant}"
+    );
+    assert!(!tenant.contains("out_10"), "{tenant}");
 }
