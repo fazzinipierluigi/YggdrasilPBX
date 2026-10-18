@@ -9,8 +9,9 @@ use yggdrasil_telephony::route::{
 };
 use yggdrasil_telephony::trunk::{
     TRUNKS_COLLECTION, TrunkApproval, TrunkAuthMode, TrunkOptions, approve_trunk, create_trunk,
-    create_trunk_with_options, delete_trunk, find_trunk, list_trunks, reject_trunk, update_trunk,
-    update_trunk_with_options,
+    create_trunk_with_options, delete_trunk, find_trunk, list_trunks, reject_trunk,
+    request_trunk_approval, update_trunk, update_trunk_with_options,
+    update_trunk_with_options_from,
 };
 
 #[tokio::test]
@@ -692,4 +693,102 @@ async fn telephony_migration_v2_approves_existing_ip_trunks() {
         assert!(!raw.contains_key("rejection_reason"), "{raw:?}");
         assert!(raw.contains_key("auth_mode"), "{raw:?}");
     }
+}
+
+/// Fix round 1, M1: la modifica vale solo se host, porta e modo sono ancora
+/// quelli letti. Due modifiche in sequenza a partire dalla stessa lettura
+/// simulano la corsa: la seconda è `Modified` e non tocca il trunk (che
+/// altrimenti, con l'host della prima appena approvato, resterebbe
+/// approvato con un host mai controllato).
+#[tokio::test]
+async fn update_from_a_stale_read_is_refused_as_modified() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk_with_options(&db, "ip", "I", "203.0.113.5", 5060, "", "", &ip_options())
+        .await
+        .unwrap();
+    let stale = find_trunk(&db, "ip").await.unwrap().unwrap();
+
+    update_trunk_with_options_from(&db, &stale, "I", "203.0.113.6", 5060, "", "", &ip_options())
+        .await
+        .unwrap();
+    assert!(approve_trunk(&db, "ip", "203.0.113.6", 5060).await.unwrap());
+
+    let result = update_trunk_with_options_from(
+        &db,
+        &stale,
+        "Rinominato",
+        "203.0.113.5",
+        5060,
+        "",
+        "",
+        &ip_options(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(yggdrasil_telephony::TelephonyError::Modified)),
+        "{result:?}"
+    );
+    let found = find_trunk(&db, "ip").await.unwrap().unwrap();
+    assert_eq!(found.host, "203.0.113.6");
+    assert_eq!(found.display_name, "I");
+    assert_eq!(found.approval, Some(TrunkApproval::Approved));
+
+    // Una lettura aggiornata funziona; un trunk sparito è `Modified`.
+    let fresh = find_trunk(&db, "ip").await.unwrap().unwrap();
+    update_trunk_with_options_from(
+        &db,
+        &fresh,
+        "Nuovo",
+        "203.0.113.6",
+        5060,
+        "",
+        "",
+        &ip_options(),
+    )
+    .await
+    .unwrap();
+    delete_trunk(&db, "ip").await.unwrap();
+    let result = update_trunk_with_options_from(
+        &db,
+        &fresh,
+        "X",
+        "203.0.113.6",
+        5060,
+        "",
+        "",
+        &ip_options(),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(yggdrasil_telephony::TelephonyError::Modified)
+    ));
+}
+
+/// Fix round 1, M3: solo un trunk `ip` rifiutato torna in attesa su
+/// richiesta del tenant, con il motivo tolto.
+#[tokio::test]
+async fn request_trunk_approval_only_from_rejected() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk_with_options(&db, "ip", "I", "203.0.113.5", 5060, "", "", &ip_options())
+        .await
+        .unwrap();
+    create_trunk(&db, "reg", "R", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+
+    assert!(!request_trunk_approval(&db, "ip").await.unwrap());
+    assert!(approve_trunk(&db, "ip", "203.0.113.5", 5060).await.unwrap());
+    assert!(!request_trunk_approval(&db, "ip").await.unwrap());
+    assert_eq!(approval(&db, "ip").await.0, Some(TrunkApproval::Approved));
+    assert!(reject_trunk(&db, "ip", Some("no")).await.unwrap());
+    assert!(request_trunk_approval(&db, "ip").await.unwrap());
+    assert_eq!(
+        approval(&db, "ip").await,
+        (Some(TrunkApproval::Pending), None)
+    );
+    assert!(!request_trunk_approval(&db, "reg").await.unwrap());
+    assert!(!request_trunk_approval(&db, "assente").await.unwrap());
 }

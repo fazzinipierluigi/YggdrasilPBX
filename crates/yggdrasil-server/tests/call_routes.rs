@@ -873,6 +873,11 @@ async fn trunk_host_is_unique_on_the_platform_when_one_trunk_is_ip() {
         .await,
         StatusCode::CREATED
     );
+    // Fra tenant conta solo un trunk ip approvato (fix round 1 del task 2):
+    // la piattaforma approva ip1 prima del controllo che segue.
+    yggdrasil_server::services::platform_trunks::approve(&state, "acme", "ip1")
+        .await
+        .unwrap();
     // Stesso IP in un'altra forma, altro tenant, con registrazione: 409.
     assert_eq!(
         post(

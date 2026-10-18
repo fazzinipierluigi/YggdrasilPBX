@@ -192,6 +192,8 @@ fn status_reproduces_the_rest_codes() {
             },
             StatusCode::CONFLICT,
         ),
+        (ServiceError::HostHeld { by: vec![] }, StatusCode::CONFLICT),
+        (ServiceError::Modified, StatusCode::CONFLICT),
         (ServiceError::Internal, StatusCode::INTERNAL_SERVER_ERROR),
     ];
     for (error, status) in cases {
@@ -617,11 +619,17 @@ async fn trunks_service_outcomes() {
         .unwrap_err();
     assert!(matches!(error, ServiceError::Duplicate { field: "name" }));
 
-    // Host non disponibile: trunk ip sullo stesso host di un altro tenant.
+    // Host non disponibile: trunk con registrazione sull'host di un trunk ip
+    // approvato di un altro tenant (fix round 1 del task 2: fra tenant un
+    // trunk ip in attesa non occupa l'host, e un trunk ip non è controllato
+    // contro gli altri tenant fino all'approvazione).
     create_trunk(&state, &other, ip_trunk("gw", "192.0.2.10"))
         .await
         .unwrap();
-    let error = create_trunk(&state, &acme, ip_trunk("gw", "192.0.2.10"))
+    yggdrasil_server::services::platform_trunks::approve(&state, "other", "gw")
+        .await
+        .unwrap();
+    let error = create_trunk(&state, &acme, registration_trunk("gw", "192.0.2.10"))
         .await
         .unwrap_err();
     assert!(
@@ -652,17 +660,9 @@ async fn trunks_service_outcomes() {
         error,
         ServiceError::Malformed { field: "host", .. }
     ));
-    let error = update_trunk(
-        &state,
-        &acme,
-        "prov",
-        TrunkChanges {
-            auth_mode: Some(TrunkAuthMode::Ip),
-            ..changes("192.0.2.10")
-        },
-    )
-    .await
-    .unwrap_err();
+    let error = update_trunk(&state, &acme, "prov", changes("192.0.2.10"))
+        .await
+        .unwrap_err();
     assert!(matches!(error, ServiceError::HostUnavailable { .. }));
     update_trunk(&state, &acme, "prov", changes("sip.nuovo.test"))
         .await

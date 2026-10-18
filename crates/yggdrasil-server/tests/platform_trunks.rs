@@ -13,12 +13,10 @@ use yggdrasil_server::services::platform_trunks::{
     PlatformIpTrunk, approve, list_ip_trunks, reject, revoke,
 };
 use yggdrasil_server::services::trunks::{
-    NewTrunk, TrunkChanges, create_trunk, get_trunk, update_trunk,
+    NewTrunk, TrunkChanges, create_trunk, get_trunk, request_approval, update_trunk,
 };
 use yggdrasil_server::{AppState, TenantContext};
-use yggdrasil_telephony::trunk::{
-    TrunkApproval, TrunkAuthMode, TrunkOptions, create_trunk_with_options,
-};
+use yggdrasil_telephony::trunk::{HostHolder, TrunkApproval, TrunkAuthMode};
 
 async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppState {
     AppState {
@@ -269,67 +267,255 @@ async fn reject_with_reason_and_not_found_cases() {
     );
 }
 
-/// All'approvazione l'host deve essere libero sulla piattaforma: un altro
-/// trunk (qui scritto direttamente nel database di un altro tenant, come
-/// farebbero due creazioni concorrenti) sullo stesso host dà 409 e il
-/// trunk resta in attesa. Né questo messaggio né quello della creazione
-/// verso il tenant nominano l'altro tenant o il suo trunk.
+fn registration_trunk(name: &str, host: &str) -> NewTrunk {
+    NewTrunk {
+        username: Some("u".to_string()),
+        password: Some("p".to_string()),
+        auth_mode: None,
+        ..ip_trunk(name, host)
+    }
+}
+
+fn holder(tenant: &str, name: &str, auth_mode: TrunkAuthMode) -> HostHolder {
+    HostHolder {
+        tenant: tenant.to_string(),
+        name: name.to_string(),
+        auth_mode,
+    }
+}
+
+/// Fix round 1, I1: un trunk `ip` in attesa o rifiutato di un tenant non
+/// occupa l'host per gli altri. Prima di questo fix (task 2) un trunk `ip`
+/// di `beta` sullo stesso host, in qualunque stato, rendeva 409 sia la
+/// creazione di `acme` sia la sua approvazione.
 #[tokio::test]
-async fn approval_conflict_and_message_without_other_tenants() {
+async fn pending_or_rejected_trunks_of_other_tenants_do_not_hold_the_host() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = state(&mongo, tmp.path()).await;
     let acme = tenant(&state, "acme").await;
     let beta = tenant(&state, "beta").await;
-
-    create_trunk(&state, &acme, ip_trunk("gw", "2001:db8::1"))
+    create_trunk(&state, &beta, ip_trunk("rifiutato", "2001:db8::1"))
         .await
         .unwrap();
-    create_trunk_with_options(
-        &beta.db,
-        "segreto_beta",
-        "B",
-        "2001:db8:0::1",
-        5060,
-        "",
-        "",
-        &TrunkOptions {
-            auth_mode: TrunkAuthMode::Ip,
-            caller_id: None,
-        },
-    )
-    .await
-    .unwrap();
+    reject(&state, "beta", "rifiutato", Some("no".to_string()))
+        .await
+        .unwrap();
+    create_trunk(&state, &beta, ip_trunk("attesa", "192.0.2.10"))
+        .await
+        .unwrap();
 
-    let error = approve(&state, "acme", "gw").await.unwrap_err();
-    assert!(
-        matches!(error, ServiceError::HostUnavailable { .. }),
-        "{error:?}"
+    // Stesso IP in un'altra forma: è lo stesso host.
+    create_trunk(&state, &acme, ip_trunk("gw", "2001:db8:0::1"))
+        .await
+        .unwrap();
+    create_trunk(&state, &acme, ip_trunk("gw2", "192.0.2.10"))
+        .await
+        .unwrap();
+    approve(&state, "acme", "gw").await.unwrap();
+    approve(&state, "acme", "gw2").await.unwrap();
+    for name in ["gw", "gw2"] {
+        assert_eq!(
+            get_trunk(&state, &acme, name).await.unwrap().approval,
+            Some(TrunkApproval::Approved)
+        );
+        assert!(pjsip(tmp.path()).contains(&format!("[acme-{name}]")));
+    }
+
+    // Ora l'host è di acme: beta lo trova occupato all'approvazione, con il
+    // trunk che lo occupa (solo verso la piattaforma).
+    let error = approve(&state, "beta", "attesa").await.unwrap_err();
+    assert_eq!(
+        error,
+        ServiceError::HostHeld {
+            by: vec![holder("acme", "gw2", TrunkAuthMode::Ip)]
+        }
     );
     assert_eq!(error.status(), StatusCode::CONFLICT);
+    // Un trunk ip di un tenant non è controllato contro gli altri tenant in
+    // creazione, nemmeno contro un trunk approvato: nasce in attesa e il
+    // conflitto emerge all'approvazione.
+    // (Un terzo tenant: in beta l'host è già del suo trunk rifiutato.)
+    let gamma = tenant(&state, "gamma").await;
+    create_trunk(&state, &gamma, ip_trunk("tardi", "2001:db8::1"))
+        .await
+        .unwrap();
+    let error = approve(&state, "gamma", "tardi").await.unwrap_err();
+    assert_eq!(
+        error,
+        ServiceError::HostHeld {
+            by: vec![holder("acme", "gw", TrunkAuthMode::Ip)]
+        }
+    );
+}
+
+/// Un trunk con registrazione di `beta` creato mentre il trunk `ip` di
+/// `acme` è in attesa è ammesso; l'approvazione di `acme` risponde 409 con
+/// il trunk di `beta`, e il trunk resta in attesa.
+#[tokio::test]
+async fn registration_created_while_ip_is_pending_blocks_the_approval() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = state(&mongo, tmp.path()).await;
+    let acme = tenant(&state, "acme").await;
+    let beta = tenant(&state, "beta").await;
+    create_trunk(&state, &acme, ip_trunk("gw", "192.0.2.10"))
+        .await
+        .unwrap();
+    create_trunk(&state, &beta, registration_trunk("reg", "192.0.2.10"))
+        .await
+        .unwrap();
+
+    let error = approve(&state, "acme", "gw").await.unwrap_err();
+    assert_eq!(
+        error,
+        ServiceError::HostHeld {
+            by: vec![holder("beta", "reg", TrunkAuthMode::Registration)]
+        }
+    );
     assert_eq!(
         get_trunk(&state, &acme, "gw").await.unwrap().approval,
         Some(TrunkApproval::Pending)
     );
+    assert!(!pjsip(tmp.path()).contains("[acme-gw]"));
+}
 
-    // Verso il tenant (creazione e modifica): nessun nome dell'altro tenant.
-    let messages = [
-        create_trunk(&state, &acme, ip_trunk("gw2", "2001:db8::1"))
+/// Verso il tenant: un trunk con registrazione sull'host di un trunk `ip`
+/// approvato di un altro tenant è 409 in creazione e in modifica, con un
+/// messaggio che non nomina l'altro tenant né il suo trunk. Nello stesso
+/// tenant il controllo resta su ogni trunk, anche in attesa.
+#[tokio::test]
+async fn tenant_conflicts_and_message_without_other_tenants() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = state(&mongo, tmp.path()).await;
+    let acme = tenant(&state, "acme").await;
+    let beta = tenant(&state, "beta").await;
+    create_trunk(&state, &acme, ip_trunk("segreto_acme", "2001:db8::1"))
+        .await
+        .unwrap();
+    approve(&state, "acme", "segreto_acme").await.unwrap();
+    create_trunk(&state, &beta, registration_trunk("reg", "sip.beta.test"))
+        .await
+        .unwrap();
+
+    let errors = [
+        create_trunk(&state, &beta, registration_trunk("reg2", "2001:db8:0::1"))
             .await
             .unwrap_err(),
-        update_trunk(&state, &acme, "gw", changes("2001:db8::1", 5070))
-            .await
-            .unwrap_err(),
+        update_trunk(
+            &state,
+            &beta,
+            "reg",
+            TrunkChanges {
+                username: Some("u".to_string()),
+                password: Some("p".to_string()),
+                ..changes("2001:db8::1", 5060)
+            },
+        )
+        .await
+        .unwrap_err(),
     ];
-    for error in messages {
+    for error in errors {
         let ServiceError::HostUnavailable { message } = &error else {
             panic!("{error:?}");
         };
+        assert_eq!(error.status(), StatusCode::CONFLICT);
         assert!(
-            !message.contains("beta") && !message.contains("segreto_beta"),
+            !message.contains("acme") && !message.contains("segreto_acme"),
             "{message}"
         );
     }
+
+    // Nello stesso tenant: anche un trunk in attesa occupa l'host.
+    create_trunk(&state, &beta, ip_trunk("attesa", "192.0.2.50"))
+        .await
+        .unwrap();
+    let error = create_trunk(&state, &beta, ip_trunk("doppio", "192.0.2.50"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ServiceError::HostUnavailable { .. }),
+        "{error:?}"
+    );
+}
+
+/// Il tenant chiede di nuovo l'approvazione di un trunk rifiutato: torna in
+/// attesa senza motivo. Solo da rifiutato e solo per un trunk `ip`.
+#[tokio::test]
+async fn tenant_requests_approval_again_after_a_rejection() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = state(&mongo, tmp.path()).await;
+    let acme = tenant(&state, "acme").await;
+    create_trunk(&state, &acme, ip_trunk("gw", "192.0.2.10"))
+        .await
+        .unwrap();
+    create_trunk(
+        &state,
+        &acme,
+        registration_trunk("reg", "sip.provider.test"),
+    )
+    .await
+    .unwrap();
+
+    // In attesa: non è rifiutato.
+    let error = request_approval(&state, &acme, "gw").await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ServiceError::Invalid {
+                field: "approval",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    reject(&state, "acme", "gw", Some("no".to_string()))
+        .await
+        .unwrap();
+    request_approval(&state, &acme, "gw").await.unwrap();
+    let info = get_trunk(&state, &acme, "gw").await.unwrap();
+    assert_eq!(info.approval, Some(TrunkApproval::Pending));
+    assert_eq!(info.rejection_reason, None);
+
+    let error = request_approval(&state, &acme, "reg").await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ServiceError::Invalid {
+                field: "approval",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    let error = request_approval(&state, &acme, "assente")
+        .await
+        .unwrap_err();
+    assert_eq!(error, ServiceError::NotFound);
+}
+
+/// `created_at` dell'elenco della piattaforma è in secondi Unix.
+#[tokio::test]
+async fn platform_list_created_at_is_in_unix_seconds() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = state(&mongo, tmp.path()).await;
+    let acme = tenant(&state, "acme").await;
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    create_trunk(&state, &acme, ip_trunk("gw", "192.0.2.10"))
+        .await
+        .unwrap();
+    let list = list_ip_trunks(&state).await.unwrap();
+    let created_at = find(&list, "acme", "gw").created_at;
+    assert!(
+        (before - 1..=before + 60).contains(&created_at),
+        "{created_at} vs {before}"
+    );
 }
 
 /// Lo stesso nome di trunk in due tenant: approvare quello di `acme` non

@@ -110,7 +110,9 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
         },
         MigrationStep {
             version: 2,
-            description: "approvazione della piattaforma sui trunk ip (gli esistenti approvati)",
+            // `down` toglie il campo a tutti i trunk `ip`: un `up` successivo
+            // rende approvati anche quelli che erano in attesa o rifiutati.
+            description: "approvazione della piattaforma sui trunk ip (gli esistenti, senza il campo, approvati; down e poi up approva anche quelli in attesa o rifiutati)",
             up: ip_trunk_approval_up,
             down: ip_trunk_approval_down,
         },

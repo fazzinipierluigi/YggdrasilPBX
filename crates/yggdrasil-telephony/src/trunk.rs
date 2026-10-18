@@ -6,7 +6,7 @@ use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
-use yggdrasil_db::{MongoContext, TenantDocument, TenantSlug, is_duplicate_key_error};
+use yggdrasil_db::{MongoContext, TenantSlug, is_duplicate_key_error};
 
 pub const TRUNKS_COLLECTION: &str = "trunks";
 
@@ -243,12 +243,45 @@ pub async fn update_trunk(
         "username": username,
         "password": password,
     };
-    let update = update_with_approval(set, &current, host, port, current.auth_mode);
+    let auth_mode = current.auth_mode;
+    write_update(db, &current, set, host, port, auth_mode).await?;
+    Ok(true)
+}
+
+/// Scrive la modifica di `current` (letto prima) con i cambi
+/// dell'approvazione. La scrittura vale solo se host, porta e modo sono
+/// ancora quelli letti: altrimenti l'approvazione calcolata qui sarebbe
+/// sbagliata (per esempio un host cambiato da un'altra richiesta e appena
+/// approvato resterebbe approvato con i valori di questa) ed è
+/// `TelephonyError::Modified`, come se il trunk fosse sparito nel frattempo.
+async fn write_update(
+    db: &Database,
+    current: &Trunk,
+    set: Document,
+    host: &str,
+    port: u16,
+    auth_mode: TrunkAuthMode,
+) -> Result<(), TelephonyError> {
+    let stored_mode = match current.auth_mode {
+        // Un documento anteriore alla migrazione v1 non ha il campo.
+        TrunkAuthMode::Registration => doc! { "$in": ["registration", null] },
+        TrunkAuthMode::Ip => doc! { "$eq": "ip" },
+    };
+    let filter = doc! {
+        "_id": &current.name,
+        "host": &current.host,
+        "port": current.port as i32,
+        "auth_mode": stored_mode,
+    };
+    let update = update_with_approval(set, current, host, port, auth_mode);
     let result = db
         .collection::<Trunk>(TRUNKS_COLLECTION)
-        .update_one(doc! { "_id": name }, update)
+        .update_one(filter, update)
         .await?;
-    Ok(result.matched_count > 0)
+    if result.matched_count == 0 {
+        return Err(TelephonyError::Modified);
+    }
+    Ok(())
 }
 
 /// Documento di modifica di `current` con i campi `set`, verso `host`,
@@ -298,10 +331,40 @@ pub async fn update_trunk_with_options(
     password: &str,
     options: &TrunkOptions,
 ) -> Result<bool, TelephonyError> {
-    let (username, password) = checked_credentials(host, username, password, options)?;
     let Some(current) = find_trunk(db, name).await? else {
+        // Prima la validazione, come se il trunk esistesse.
+        checked_credentials(host, username, password, options)?;
         return Ok(false);
     };
+    update_trunk_with_options_from(
+        db,
+        &current,
+        display_name,
+        host,
+        port,
+        username,
+        password,
+        options,
+    )
+    .await?;
+    Ok(true)
+}
+
+/// Come `update_trunk_with_options`, a partire da `current` già letto:
+/// `TelephonyError::Modified` se nel frattempo host, porta o modo del trunk
+/// sono cambiati o il trunk è sparito. Esposta per provare questa corsa.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_trunk_with_options_from(
+    db: &Database,
+    current: &Trunk,
+    display_name: &str,
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    options: &TrunkOptions,
+) -> Result<(), TelephonyError> {
+    let (username, password) = checked_credentials(host, username, password, options)?;
     let set = doc! {
         "display_name": display_name,
         "host": host,
@@ -311,12 +374,7 @@ pub async fn update_trunk_with_options(
         "auth_mode": options.auth_mode.as_storage_str(),
         "caller_id": options.caller_id.as_deref(),
     };
-    let update = update_with_approval(set, &current, host, port, options.auth_mode);
-    let result = db
-        .collection::<Trunk>(TRUNKS_COLLECTION)
-        .update_one(doc! { "_id": name }, update)
-        .await?;
-    Ok(result.matched_count > 0)
+    write_update(db, current, set, host, port, options.auth_mode).await
 }
 
 /// Approva il trunk `ip` `name` se ha ancora `host` e `port`, quelli su cui
@@ -374,6 +432,27 @@ pub async fn reject_trunk(
     Ok(result.matched_count > 0)
 }
 
+/// Richiesta del tenant di riesaminare un trunk `ip` rifiutato: torna in
+/// attesa, motivo tolto. `false` se il trunk non esiste, non è `ip` o non è
+/// rifiutato.
+pub async fn request_trunk_approval(db: &Database, name: &str) -> Result<bool, TelephonyError> {
+    let result = db
+        .collection::<Trunk>(TRUNKS_COLLECTION)
+        .update_one(
+            doc! {
+                "_id": name,
+                "auth_mode": TrunkAuthMode::Ip.as_storage_str(),
+                "approval": TrunkApproval::Rejected.as_storage_str(),
+            },
+            doc! {
+                "$set": { "approval": TrunkApproval::Pending.as_storage_str() },
+                "$unset": { "rejection_reason": "" },
+            },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
 /// Cancella il trunk. `Conflict` se una rotta (in uscita o in entrata) lo
 /// usa: la configurazione generata la farebbe puntare a un endpoint
 /// inesistente.
@@ -390,21 +469,50 @@ pub async fn delete_trunk(db: &Database, name: &str) -> Result<bool, TelephonyEr
     Ok(result.deleted_count > 0)
 }
 
-/// Verifica che `host` possa essere usato dal trunk `name` del tenant
-/// `tenant`: `Conflict` se un altro trunk della piattaforma (di qualunque
-/// tenant, attivo o sospeso) ha lo stesso host e uno dei due è `Ip`. Gli
-/// host si confrontano come nella generazione (`config_gen::host_key`: IP
-/// in forma canonica, nomi in minuscolo); per un host condiviso la
-/// generazione non scriverebbe la `identify` e il trunk per IP non
-/// riconoscerebbe le chiamate in entrata. Due trunk con registrazione sullo
-/// stesso provider restano ammessi.
+/// Chi controlla l'host di un trunk (vedi [`ensure_host_available`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostScope {
+    /// Creazione o modifica da parte del tenant.
+    TenantWrite,
+    /// Approvazione di un trunk `ip` da parte della piattaforma.
+    Approval,
+}
+
+/// Trunk che occupa l'host chiesto. Solo per la piattaforma: verso il
+/// tenant non va mostrato (non deve sapere chi usa un host).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HostHolder {
+    pub tenant: String,
+    pub name: String,
+    pub auth_mode: TrunkAuthMode,
+}
+
+/// Messaggio di host occupato verso il tenant: non nomina né il tenant né
+/// il trunk che usano l'host.
+pub fn host_unavailable_message(host: &str) -> String {
+    format!("l'host '{host}' è già usato da un altro trunk e uno dei due è autenticato per IP")
+}
+
+/// Trunk che impediscono al trunk `name` del tenant `tenant` (modo
+/// `auth_mode`) di usare `host`; vuoto se l'host è libero. Gli host si
+/// confrontano come nella generazione (`config_gen::host_key`: IP in forma
+/// canonica, nomi in minuscolo) e c'è conflitto solo se uno dei due trunk è
+/// `ip`: due trunk con registrazione sullo stesso provider restano ammessi.
 ///
-/// Contano i trunk in ogni stato di approvazione (anche in attesa o
-/// rifiutati). Il messaggio di `Conflict` arriva al tenant: non nomina il
-/// tenant né il trunk che usano l'host.
+/// Un trunk è *vivo* se entra nella configurazione: `ip` approvato o con
+/// registrazione (di tenant in qualunque stato). Secondo `scope`:
+/// - `TenantWrite`, nello stesso tenant: ogni altro trunk, in qualunque
+///   stato (come prima dell'approvazione);
+/// - `TenantWrite`, fra tenant, modo `ip`: nessun controllo, il trunk nasce
+///   in attesa e il conflitto emerge all'approvazione (così un trunk in
+///   attesa o rifiutato di un tenant non blocca l'host agli altri);
+/// - `TenantWrite`, fra tenant, modo registrazione: solo i trunk `ip`
+///   approvati;
+/// - `Approval`: ogni trunk vivo di qualunque tenant, escluso il trunk
+///   stesso; in attesa e rifiutati ignorati.
 ///
 /// Controllo e scrittura non sono atomici: due richieste concorrenti
-/// possono ancora creare due trunk sullo stesso host (la generazione lo
+/// possono ancora creare due trunk vivi sullo stesso host (la generazione lo
 /// gestisce comunque, senza `identify`).
 pub async fn ensure_host_available(
     mongo: &MongoContext,
@@ -412,26 +520,40 @@ pub async fn ensure_host_available(
     name: &str,
     host: &str,
     auth_mode: TrunkAuthMode,
-) -> Result<(), TelephonyError> {
+    scope: HostScope,
+) -> Result<Vec<HostHolder>, TelephonyError> {
     let key = crate::config_gen::host_key(host);
-    let mut tenants = mongo
-        .control()
-        .collection::<TenantDocument>("tenants")
-        .find(doc! {})
-        .await?;
-    while let Some(document) = tenants.try_next().await? {
-        let slug = TenantSlug::parse(&document.slug)?;
+    let mut holders = Vec::new();
+    for slug in yggdrasil_db::list_tenant_slugs(mongo).await? {
+        let slug = TenantSlug::parse(&slug)?;
+        let same_tenant = slug == *tenant;
+        if scope == HostScope::TenantWrite && !same_tenant && auth_mode == TrunkAuthMode::Ip {
+            continue;
+        }
         for other in list_trunks(&mongo.tenant(&slug)).await? {
-            if slug == *tenant && other.name == name {
+            if same_tenant && other.name == name {
                 continue;
             }
             let either_ip = auth_mode == TrunkAuthMode::Ip || other.auth_mode == TrunkAuthMode::Ip;
-            if either_ip && crate::config_gen::host_key(&other.host) == key {
-                return Err(TelephonyError::Conflict(format!(
-                    "l'host '{host}' è già usato da un altro trunk e uno dei due è autenticato per IP"
-                )));
+            if !either_ip || crate::config_gen::host_key(&other.host) != key {
+                continue;
+            }
+            let approved_ip = other.auth_mode == TrunkAuthMode::Ip
+                && other.approval == Some(TrunkApproval::Approved);
+            let live = other.auth_mode == TrunkAuthMode::Registration || approved_ip;
+            let counts = match scope {
+                HostScope::TenantWrite if same_tenant => true,
+                HostScope::TenantWrite => approved_ip,
+                HostScope::Approval => live,
+            };
+            if counts {
+                holders.push(HostHolder {
+                    tenant: slug.as_str().to_string(),
+                    name: other.name,
+                    auth_mode: other.auth_mode,
+                });
             }
         }
     }
-    Ok(())
+    Ok(holders)
 }

@@ -31,6 +31,11 @@ pub enum TelephonyError {
     /// di un trunk usato da una rotta.
     #[error("operazione in conflitto: {0}")]
     Conflict(String),
+
+    /// L'entità è cambiata (o è sparita) fra la lettura e la scrittura:
+    /// la modifica non è stata applicata, va riletta.
+    #[error("modificato nel frattempo da un'altra operazione")]
+    Modified,
 }
 
 #[cfg(test)]

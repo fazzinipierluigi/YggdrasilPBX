@@ -8,8 +8,8 @@ use yggdrasil_db::TenantSlug;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::route::routes_using_trunk;
 use yggdrasil_telephony::trunk::{
-    self as domain, Trunk, TrunkApproval, TrunkAuthMode, TrunkOptions, ensure_host_available,
-    validate_trunk_host,
+    self as domain, HostScope, Trunk, TrunkApproval, TrunkAuthMode, TrunkOptions,
+    ensure_host_available, host_unavailable_message, validate_trunk_host,
 };
 use yggdrasil_telephony::validation::{
     validate_caller_id, validate_config_value, validate_identifier,
@@ -123,23 +123,40 @@ fn check_fields(
     Ok(())
 }
 
-/// `HostUnavailable` se l'host è già usato da un altro trunk della
-/// piattaforma e uno dei due è autenticato per IP. Il messaggio non nomina
-/// né il tenant né il trunk che usano l'host. Usato anche
+/// Trunk che occupano `host` per il trunk `name` del tenant `tenant`,
+/// secondo `scope` (vedi `ensure_host_available`). Usato anche
 /// all'approvazione (`services::platform_trunks`).
-pub(crate) async fn check_host(
+pub(crate) async fn host_holders(
+    state: &AppState,
+    tenant: &TenantSlug,
+    name: &str,
+    host: &str,
+    auth_mode: TrunkAuthMode,
+    scope: HostScope,
+) -> Result<Vec<domain::HostHolder>, ServiceError> {
+    ensure_host_available(&state.mongo, tenant, name, host, auth_mode, scope)
+        .await
+        .map_err(ServiceError::internal)
+}
+
+/// `HostUnavailable` se l'host è occupato per una scrittura del tenant. Il
+/// messaggio non nomina né il tenant né il trunk che usano l'host.
+async fn check_host(
     state: &AppState,
     tenant: &TenantSlug,
     name: &str,
     host: &str,
     auth_mode: TrunkAuthMode,
 ) -> Result<(), ServiceError> {
-    ensure_host_available(&state.mongo, tenant, name, host, auth_mode)
-        .await
-        .map_err(|error| match error {
-            TelephonyError::Conflict(message) => ServiceError::HostUnavailable { message },
-            error => ServiceError::internal(error),
+    let holders =
+        host_holders(state, tenant, name, host, auth_mode, HostScope::TenantWrite).await?;
+    if holders.is_empty() {
+        Ok(())
+    } else {
+        Err(ServiceError::HostUnavailable {
+            message: host_unavailable_message(host),
         })
+    }
 }
 
 /// Errore di scrittura del dominio dopo i controlli: `AlreadyExists` è il
@@ -148,6 +165,7 @@ pub(crate) async fn check_host(
 fn write_error(error: TelephonyError) -> ServiceError {
     match error {
         TelephonyError::AlreadyExists => ServiceError::Duplicate { field: "name" },
+        TelephonyError::Modified => ServiceError::Modified,
         error => ServiceError::from_validation(error, "name", true),
     }
 }
@@ -224,15 +242,17 @@ pub async fn update_trunk(
         auth_mode: changes.auth_mode.unwrap_or(current.auth_mode),
         caller_id: match changes.caller_id {
             Some(caller_id) => non_empty(Some(caller_id)),
-            None => current.caller_id,
+            None => current.caller_id.clone(),
         },
     };
     let (username, password) = credentials(options.auth_mode, changes.username, changes.password)?;
     check_fields(name, &changes.host, &username, &password, &options)?;
     check_host(state, &tenant.slug, name, &changes.host, options.auth_mode).await?;
-    let updated = domain::update_trunk_with_options(
+    // Scrittura condizionata al trunk letto sopra: se host, porta o modo
+    // sono cambiati nel frattempo (o il trunk è sparito), `Modified`.
+    domain::update_trunk_with_options_from(
         &tenant.db,
-        name,
+        &current,
         &changes.display_name,
         &changes.host,
         changes.port,
@@ -242,8 +262,30 @@ pub async fn update_trunk(
     )
     .await
     .map_err(write_error)?;
-    if !updated {
-        return Err(ServiceError::NotFound);
+    regenerate_and_reload(state).await
+}
+
+/// Il tenant chiede di nuovo l'approvazione di un trunk `ip` rifiutato:
+/// torna in attesa, motivo tolto. `NotFound` se il trunk non esiste,
+/// `Invalid` sul campo `approval` se non è un trunk `ip` rifiutato.
+pub async fn request_approval(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+) -> Result<(), ServiceError> {
+    let requested = domain::request_trunk_approval(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?;
+    if !requested {
+        domain::find_trunk(&tenant.db, name)
+            .await
+            .map_err(ServiceError::internal)?
+            .ok_or(ServiceError::NotFound)?;
+        return Err(ServiceError::Invalid {
+            field: "approval",
+            message: "solo un trunk per IP rifiutato può chiedere di nuovo l'approvazione"
+                .to_string(),
+        });
     }
     regenerate_and_reload(state).await
 }

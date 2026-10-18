@@ -9,14 +9,14 @@
 //! (`PlatformSession`): qui il tenant è un parametro, non quello della
 //! richiesta. Ogni cambio rigenera la configurazione e notifica il reload.
 
-use super::trunks::check_host;
+use super::trunks::host_holders;
 use super::{ServiceError, non_empty, regenerate_and_reload};
 use crate::tenant::AppState;
-use mongodb::bson::DateTime;
 use serde::Serialize;
 use yggdrasil_db::TenantSlug;
 use yggdrasil_telephony::trunk::{
-    Trunk, TrunkApproval, TrunkAuthMode, approve_trunk, find_trunk, list_trunks, reject_trunk,
+    HostScope, Trunk, TrunkApproval, TrunkAuthMode, approve_trunk, find_trunk, list_trunks,
+    reject_trunk,
 };
 
 /// Lunghezza massima (in caratteri) del motivo di un rifiuto.
@@ -34,7 +34,8 @@ pub struct PlatformIpTrunk {
     pub approval: TrunkApproval,
     /// Motivo del rifiuto, se dato.
     pub reason: Option<String>,
-    pub created_at: DateTime,
+    /// Creazione, in secondi Unix.
+    pub created_at: i64,
 }
 
 /// Tutti i trunk `ip` della piattaforma (tenant attivi e sospesi), ordinati
@@ -61,7 +62,7 @@ pub async fn list_ip_trunks(state: &AppState) -> Result<Vec<PlatformIpTrunk>, Se
                     port: trunk.port,
                     approval: trunk.approval.unwrap_or(TrunkApproval::Pending),
                     reason: trunk.rejection_reason,
-                    created_at: trunk.created_at,
+                    created_at: trunk.created_at.timestamp_millis().div_euclid(1000),
                 }),
         );
     }
@@ -85,18 +86,31 @@ async fn ip_trunk(
     Ok((slug, trunk))
 }
 
-/// Approva il trunk: 409 `HostUnavailable` se un altro trunk della
-/// piattaforma usa lo stesso host. L'approvazione vale per l'host e la porta
-/// controllati: se il tenant li ha cambiati nel frattempo il trunk resta in
-/// attesa e la risposta è `NotFound` (l'elenco va riletto).
+/// Approva il trunk: 409 `HostHeld`, con i trunk che lo occupano, se un
+/// altro trunk vivo della piattaforma (`ip` approvato o con registrazione,
+/// di qualunque tenant) usa lo stesso host; quelli in attesa o rifiutati non
+/// contano. L'approvazione vale per l'host e la porta controllati: se il
+/// tenant li ha cambiati nel frattempo (o ha cancellato il trunk) il trunk
+/// resta com'è e la risposta è `Modified` (l'elenco va riletto).
 pub async fn approve(state: &AppState, tenant: &str, name: &str) -> Result<(), ServiceError> {
     let (slug, trunk) = ip_trunk(state, tenant, name).await?;
-    check_host(state, &slug, name, &trunk.host, TrunkAuthMode::Ip).await?;
+    let by = host_holders(
+        state,
+        &slug,
+        name,
+        &trunk.host,
+        TrunkAuthMode::Ip,
+        HostScope::Approval,
+    )
+    .await?;
+    if !by.is_empty() {
+        return Err(ServiceError::HostHeld { by });
+    }
     let approved = approve_trunk(&state.mongo.tenant(&slug), name, &trunk.host, trunk.port)
         .await
         .map_err(ServiceError::internal)?;
     if !approved {
-        return Err(ServiceError::NotFound);
+        return Err(ServiceError::Modified);
     }
     regenerate_and_reload(state).await
 }

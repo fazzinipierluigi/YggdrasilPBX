@@ -4,6 +4,7 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use yggdrasil_telephony::TelephonyError;
+use yggdrasil_telephony::trunk::HostHolder;
 
 /// Errore di un'operazione dello strato di servizio.
 ///
@@ -40,6 +41,12 @@ pub enum ServiceError {
     /// dei due autenticato per IP (409). Il messaggio non nomina altri
     /// tenant.
     HostUnavailable { message: String },
+    /// Solo verso la piattaforma: all'approvazione di un trunk `ip` l'host è
+    /// occupato dai trunk elencati, di qualunque tenant (409).
+    HostHeld { by: Vec<HostHolder> },
+    /// L'entità è cambiata (o è sparita) fra la lettura e la scrittura: la
+    /// modifica non è applicata, va ricaricata (409).
+    Modified,
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -55,7 +62,9 @@ impl ServiceError {
             ServiceError::NotFound => StatusCode::NOT_FOUND,
             ServiceError::Duplicate { .. }
             | ServiceError::InUse { .. }
-            | ServiceError::HostUnavailable { .. } => StatusCode::CONFLICT,
+            | ServiceError::HostUnavailable { .. }
+            | ServiceError::HostHeld { .. }
+            | ServiceError::Modified => StatusCode::CONFLICT,
             ServiceError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -101,9 +110,11 @@ impl IntoResponse for ServiceError {
                 tracing::info!("cancellazione rifiutata: in uso da {}", by.join(", "));
                 status.into_response()
             }
-            ServiceError::NotFound | ServiceError::Duplicate { .. } | ServiceError::Internal => {
-                status.into_response()
-            }
+            ServiceError::NotFound
+            | ServiceError::Duplicate { .. }
+            | ServiceError::HostHeld { .. }
+            | ServiceError::Modified
+            | ServiceError::Internal => status.into_response(),
         }
     }
 }
