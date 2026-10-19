@@ -12,7 +12,7 @@ use yggdrasil_telephony::trunk::{
     ensure_host_available, host_unavailable_message, validate_trunk_host,
 };
 use yggdrasil_telephony::validation::{
-    validate_caller_id, validate_config_value, validate_identifier,
+    validate_caller_id, validate_config_value, validate_identifier, validate_name,
 };
 
 /// Trunk come appare in elenco e in dettaglio: mai la password.
@@ -202,6 +202,10 @@ pub async fn create_trunk(
         caller_id: non_empty(input.caller_id),
     };
     let (username, password) = credentials(options.auth_mode, input.username, input.password)?;
+    // `new` è riservato (pagina di creazione della UI): solo in creazione,
+    // il nome non cambia. Prima degli altri campi, come il nome in
+    // `check_fields`.
+    validate_name(&input.name).map_err(at("name"))?;
     // Un input non valido risponde senza scandire i trunk della piattaforma.
     check_fields(&input.name, &input.host, &username, &password, &options)?;
     check_host(

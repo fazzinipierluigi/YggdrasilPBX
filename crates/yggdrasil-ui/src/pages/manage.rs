@@ -360,8 +360,10 @@ pub fn EmptyState(
 #[component]
 pub fn SearchBox(
     search: RwSignal<String>,
-    /// Ordine corrente: senza JavaScript la ricerca lo conserva.
-    sort: RwSignal<Sort>,
+    /// Ordine corrente: senza JavaScript la ricerca lo conserva. Assente
+    /// negli elenchi con un ordine fisso (rotte in uscita).
+    #[prop(optional)]
+    sort: Option<RwSignal<Sort>>,
     placeholder: &'static str,
 ) -> impl IntoView {
     view! {
@@ -383,12 +385,17 @@ pub fn SearchBox(
                 bind_value=search
                 attr:value=search.get_untracked()
             />
-            <input
-                type="hidden"
-                name="ordine"
-                value=sort.get_untracked().query_value()
-                prop:value=move || sort.get().query_value()
-            />
+            {sort
+                .map(|sort| {
+                    view! {
+                        <input
+                            type="hidden"
+                            name="ordine"
+                            value=sort.get_untracked().query_value()
+                            prop:value=move || sort.get().query_value()
+                        />
+                    }
+                })}
         </form>
     }
     .into_any()
@@ -500,11 +507,25 @@ pub fn TextField(
     label: &'static str,
     #[prop(into, optional)] value: String,
     #[prop(optional)] hint: Option<&'static str>,
-    #[prop(optional)] required: bool,
+    /// Obbligatorio (anche reattivo: per esempio solo in un modo del
+    /// modulo); senza, l'etichetta dice "(facoltativo)".
+    #[prop(into, optional)]
+    required: MaybeProp<bool>,
     #[prop(optional)] pattern: Option<&'static str>,
     #[prop(optional)] maxlength: Option<u16>,
     #[prop(optional)] placeholder: Option<&'static str>,
     #[prop(optional)] autofocus: bool,
+    /// Tipo del campo (testo se assente).
+    #[prop(optional)]
+    input_type: InputType,
+    /// Segnale aggiornato a ogni modifica del campo (anteprime nel client).
+    #[prop(optional)]
+    bind: Option<RwSignal<String>>,
+    /// `autocomplete` del campo; `off` se assente.
+    #[prop(optional)]
+    autocomplete: Option<&'static str>,
+    #[prop(optional)] min: Option<&'static str>,
+    #[prop(optional)] max: Option<&'static str>,
     #[prop(into)] error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
     let id = format!("field-{name}");
@@ -530,17 +551,27 @@ pub fn TextField(
         <div class="flex flex-col gap-2">
             <Label html_for=id.clone()>
                 {label}
-                {(!required)
-                    .then(|| {
-                        view! { <span class="font-normal text-muted-foreground">"(facoltativo)"</span> }
-                    })}
+                {move || {
+                    (!required.get().unwrap_or(false))
+                        .then(|| {
+                            view! { <span class="font-normal text-muted-foreground">"(facoltativo)"</span> }
+                        })
+                }}
             </Label>
             <Input
                 id=id
                 name=name
-                required=required
+                r#type=input_type
+                attr:required=move || required.get().unwrap_or(false)
                 autofocus=autofocus
-                autocomplete="off"
+                autocomplete=autocomplete.unwrap_or("off")
+                attr:min=min
+                attr:max=max
+                on:input=move |event| {
+                    if let Some(bind) = bind {
+                        bind.set(event_target_value(&event));
+                    }
+                }
                 attr:value=value
                 attr:pattern=pattern
                 attr:maxlength=maxlength
@@ -618,6 +649,13 @@ pub fn DeleteCard(
     question: String,
     /// Rotte in entrata che bloccano l'eliminazione.
     blockers: Vec<String>,
+    /// Rotte in uscita che bloccano l'eliminazione (per un trunk).
+    #[prop(optional)]
+    outbound_blockers: Vec<String>,
+    /// Spiegazione del blocco al posto di quella predefinita (destinazione
+    /// di rotte in entrata).
+    #[prop(optional_no_strip)]
+    blocked_description: Option<String>,
     /// Con `Routes: Lettura` i nomi delle rotte sono collegamenti.
     link_routes: bool,
     /// Avviso che non blocca (per esempio le code di cui l'interno è
@@ -637,29 +675,47 @@ pub fn DeleteCard(
     #[prop(into)]
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
-    let blocked = !blockers.is_empty();
+    let blocked = !blockers.is_empty() || !outbound_blockers.is_empty();
+    // Con rotte dei due versi ogni nome dice di quale verso è.
+    let both_kinds = !outbound_blockers.is_empty();
     let error_tenant = tenant.clone();
-    let routes = blockers
-        .into_iter()
-        .map(|route| {
-            if !link_routes {
-                return view! { <li class="font-mono">{route}</li> }.into_any();
-            }
-            let href = format!("/{tenant}/admin/inbound-routes/{route}");
-            view! {
+    let route_item = move |route: String, section: &'static str, kind: &'static str| {
+        let kind = both_kinds.then(|| {
+            view! { <span class="text-muted-foreground">{format!(" ({kind})")}</span> }
+        });
+        if !link_routes {
+            return view! {
                 <li>
-                    <a class="font-mono underline underline-offset-4" href=href rel="external">
-                        {route}
-                    </a>
+                    <span class="font-mono">{route}</span>
+                    {kind}
                 </li>
             }
-            .into_any()
-        })
+            .into_any();
+        }
+        let href = format!("/{tenant}/admin/{section}/{route}");
+        view! {
+            <li>
+                <a class="font-mono underline underline-offset-4" href=href rel="external">
+                    {route}
+                </a>
+                {kind}
+            </li>
+        }
+        .into_any()
+    };
+    let routes = outbound_blockers
+        .into_iter()
+        .map(|route| route_item(route, "outbound-routes", "in uscita"))
+        .chain(
+            blockers
+                .into_iter()
+                .map(|route| route_item(route, "inbound-routes", "in entrata")),
+        )
         .collect_view();
     let dialog_description = if blocked {
-        format!(
+        blocked_description.unwrap_or_else(|| format!(
             "Non puoi eliminare {subject} finché è la destinazione di queste rotte in entrata: cambia prima la loro destinazione o eliminale."
-        )
+        ))
     } else {
         "L'operazione non si può annullare.".to_string()
     };

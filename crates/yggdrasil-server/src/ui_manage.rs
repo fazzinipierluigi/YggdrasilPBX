@@ -36,6 +36,26 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     queue_create: crate::ui_queues::queue_create,
     queue_update: crate::ui_queues::queue_update,
     queue_delete: crate::ui_queues::queue_delete,
+    trunks_list: crate::ui_trunks::trunks_list,
+    trunk_get: crate::ui_trunks::trunk_get,
+    trunk_blockers: crate::ui_trunks::trunk_blockers,
+    trunk_create: crate::ui_trunks::trunk_create,
+    trunk_update: crate::ui_trunks::trunk_update,
+    trunk_delete: crate::ui_trunks::trunk_delete,
+    trunk_request_approval: crate::ui_trunks::trunk_request_approval,
+    outbound_routes_list: crate::ui_routes::outbound_routes_list,
+    outbound_route_get: crate::ui_routes::outbound_route_get,
+    outbound_route_options: crate::ui_routes::outbound_route_options,
+    outbound_route_create: crate::ui_routes::outbound_route_create,
+    outbound_route_update: crate::ui_routes::outbound_route_update,
+    outbound_route_delete: crate::ui_routes::outbound_route_delete,
+    outbound_route_move: crate::ui_routes::outbound_route_move,
+    inbound_routes_list: crate::ui_routes::inbound_routes_list,
+    inbound_route_get: crate::ui_routes::inbound_route_get,
+    inbound_route_options: crate::ui_routes::inbound_route_options,
+    inbound_route_create: crate::ui_routes::inbound_route_create,
+    inbound_route_update: crate::ui_routes::inbound_route_update,
+    inbound_route_delete: crate::ui_routes::inbound_route_delete,
 };
 
 /// Entità dell'operazione: sceglie il messaggio dei duplicati, delle
@@ -110,6 +130,19 @@ pub fn fail(error: ServiceError, entity: Entity) -> ManageError {
         None => tracing::error!("ResponseOptions assente dal contesto della server function"),
     }
     error
+}
+
+/// Errore di un campo del modulo che il backend rifiuta prima dello strato
+/// di servizio (per esempio una porta che non è un numero): 400, come un
+/// valore malformato delle API REST, solo nelle chiamate `/api/…`.
+pub fn rejected_field(field: &str, message: &str) -> ManageError {
+    if serving_server_fn() {
+        match use_context::<leptos_axum::ResponseOptions>() {
+            Some(options) => options.set_status(StatusCode::BAD_REQUEST),
+            None => tracing::error!("ResponseOptions assente dal contesto della server function"),
+        }
+    }
+    ManageError::at(field, message)
 }
 
 /// La richiesta in corso è la chiamata di una server function (`/api/…`),

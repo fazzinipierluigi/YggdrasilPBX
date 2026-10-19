@@ -405,6 +405,128 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.manage.queue_delete",
         probe_body: "tenant=acme&number=500",
     },
+    // Pagine di trunk e rotte: elenco `Elenco`, dettaglio `Lettura`,
+    // modifiche (e dati che servono solo a modificare) `Scrittura`.
+    UiServerFn {
+        path: "/api/trunks_list",
+        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_ELENCO),
+        operation: "ui.manage.trunks_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/trunk_get",
+        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_LETTURA),
+        operation: "ui.manage.trunk_get",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/trunk_blockers",
+        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+        operation: "ui.manage.trunk_blockers",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/trunk_create",
+        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+        operation: "ui.manage.trunk_create",
+        probe_body: "tenant=acme&name=sonda&display_name=Sonda&host=sip.example.it&port=5060&auth_mode=registration&username=sonda&password=sonda&caller_id=",
+    },
+    UiServerFn {
+        path: "/api/trunk_update",
+        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+        operation: "ui.manage.trunk_update",
+        probe_body: "tenant=acme&name=sonda&display_name=Sonda&host=sip.example.it&port=5060&auth_mode=registration&username=sonda&password=&caller_id=",
+    },
+    UiServerFn {
+        path: "/api/trunk_delete",
+        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+        operation: "ui.manage.trunk_delete",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/trunk_request_approval",
+        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+        operation: "ui.manage.trunk_request_approval",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/outbound_routes_list",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.manage.outbound_routes_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/outbound_route_get",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_LETTURA),
+        operation: "ui.manage.outbound_route_get",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/outbound_route_options",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.outbound_route_options",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/outbound_route_create",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.outbound_route_create",
+        probe_body: "tenant=acme&name=sonda&priority=10&pattern=_0X.&strip=0&prepend=&trunk=sonda&caller_id=",
+    },
+    UiServerFn {
+        path: "/api/outbound_route_update",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.outbound_route_update",
+        probe_body: "tenant=acme&name=sonda&priority=10&pattern=_0X.&strip=0&prepend=&trunk=sonda&caller_id=",
+    },
+    UiServerFn {
+        path: "/api/outbound_route_delete",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.outbound_route_delete",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/outbound_route_move",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.outbound_route_move",
+        probe_body: "tenant=acme&name=sonda&direction=up",
+    },
+    UiServerFn {
+        path: "/api/inbound_routes_list",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.manage.inbound_routes_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/inbound_route_get",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_LETTURA),
+        operation: "ui.manage.inbound_route_get",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/inbound_route_options",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.inbound_route_options",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/inbound_route_create",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.inbound_route_create",
+        probe_body: "tenant=acme&name=sonda&trunk=sonda&did=any&destination_type=extension&destination_number=100",
+    },
+    UiServerFn {
+        path: "/api/inbound_route_update",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.inbound_route_update",
+        probe_body: "tenant=acme&name=sonda&trunk=sonda&did=any&destination_type=extension&destination_number=100",
+    },
+    UiServerFn {
+        path: "/api/inbound_route_delete",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.inbound_route_delete",
+        probe_body: "tenant=acme&name=sonda",
+    },
 ];
 
 inventory::submit! {
@@ -533,6 +655,86 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "ui.manage.queue_delete", route: "POST /api/queue_delete" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Elenco, operation: "ui.manage.trunks_list", route: "POST /api/trunks_list" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Lettura, operation: "ui.manage.trunk_get", route: "POST /api/trunk_get" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_blockers", route: "POST /api/trunk_blockers" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_create", route: "POST /api/trunk_create" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_update", route: "POST /api/trunk_update" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_delete", route: "POST /api/trunk_delete" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_request_approval", route: "POST /api/trunk_request_approval" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.outbound_routes_list", route: "POST /api/outbound_routes_list" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Lettura, operation: "ui.manage.outbound_route_get", route: "POST /api/outbound_route_get" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_route_options", route: "POST /api/outbound_route_options" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_route_create", route: "POST /api/outbound_route_create" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_route_update", route: "POST /api/outbound_route_update" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_route_delete", route: "POST /api/outbound_route_delete" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_route_move", route: "POST /api/outbound_route_move" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.inbound_routes_list", route: "POST /api/inbound_routes_list" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Lettura, operation: "ui.manage.inbound_route_get", route: "POST /api/inbound_route_get" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.inbound_route_options", route: "POST /api/inbound_route_options" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.inbound_route_create", route: "POST /api/inbound_route_create" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.inbound_route_update", route: "POST /api/inbound_route_update" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.inbound_route_delete", route: "POST /api/inbound_route_delete" }
 }
 
 /// Percorsi di `paths` (le pagine dell'app) senza una voce in [`UI_PAGES`].

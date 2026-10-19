@@ -57,7 +57,9 @@ pub mod ui_auth;
 pub mod ui_extensions;
 pub mod ui_manage;
 pub mod ui_queues;
+pub mod ui_routes;
 pub mod ui_status;
+pub mod ui_trunks;
 
 pub use config::{AsteriskRelease, Config, LoggingConfig, Mode, ServerConfigError, load_config};
 pub use health::{HEALTH_PATH, health_router};

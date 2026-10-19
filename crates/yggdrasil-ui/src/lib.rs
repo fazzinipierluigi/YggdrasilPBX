@@ -13,6 +13,7 @@ pub mod app;
 pub mod components;
 pub mod layout;
 pub mod pages;
+pub mod route_preview;
 pub mod server;
 pub mod theme_toggle;
 

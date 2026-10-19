@@ -248,7 +248,10 @@ pub const INVALID_VALUE: &str = "Valore non valido";
 
 pub const INVALID_NUMBER: &str =
     "Numero non valido: solo lettere, cifre e _, al massimo 64 caratteri";
-pub const INVALID_NAME: &str = "Nome non valido: solo lettere, cifre e _, al massimo 64 caratteri";
+/// Nome di un trunk o di una rotta: `new` è il percorso della pagina di
+/// creazione (`/{t}/admin/trunks/new`), quindi è riservato.
+pub const INVALID_NAME: &str =
+    "Nome non valido: solo lettere, cifre e _, al massimo 64 caratteri, e diverso da new";
 pub const INVALID_CALLER_ID: &str =
     "Numero presentato non valido: solo cifre e +, da 1 a 20 caratteri";
 pub const INVALID_PATTERN: &str = "Pattern non valido: un numero (cifre, *, # e +) oppure _ seguito da cifre e X Z N . ! [ ] -, da 1 a 40 caratteri";
@@ -265,6 +268,14 @@ pub const INVALID_PASSWORD: &str =
 pub const INVALID_MEMBERS: &str =
     "Membri non validi: ogni membro è il numero di un interno (lettere, cifre e _)";
 pub const INVALID_STRATEGY: &str = "Strategia non valida: sceglierne una dell'elenco";
+pub const INVALID_PORT: &str = "Porta non valida: un numero intero da 1 a 65535";
+pub const INVALID_AUTH_MODE: &str =
+    "Modo di autenticazione non valido: con registrazione oppure per indirizzo IP";
+pub const INVALID_PRIORITY: &str =
+    "Priorità non valida: un numero intero da 0 a 4294967295 (più bassa = provata prima)";
+pub const INVALID_DESTINATION_TYPE: &str = "Tipo di destinazione non valido: interno oppure coda";
+/// Spostamento di una rotta in uscita con un verso sconosciuto.
+pub const INVALID_DIRECTION: &str = "Spostamento non valido: su oppure giù";
 /// Motivo del rifiuto di un trunk troppo lungo (`{}`: il massimo).
 pub const REASON_TOO_LONG: &str = "Il motivo supera i {} caratteri";
 /// Il tenant chiede di nuovo l'approvazione di un trunk che non è rifiutato.
@@ -319,6 +330,11 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     INVALID_PASSWORD,
     INVALID_MEMBERS,
     INVALID_STRATEGY,
+    INVALID_PORT,
+    INVALID_AUTH_MODE,
+    INVALID_PRIORITY,
+    INVALID_DESTINATION_TYPE,
+    INVALID_DIRECTION,
     REASON_TOO_LONG,
     APPROVAL_NOT_REJECTED,
     APPROVAL_STATE,
@@ -364,6 +380,7 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "destination_number",
     "reason",
     "approval",
+    "direction",
 ];
 
 // --- Backend --------------------------------------------------------------
@@ -378,6 +395,11 @@ mod backend {
         ExtensionDetail, ExtensionInput, ExtensionList, ExtensionUsage, SipCredentials,
     };
     use crate::server::queues::{MemberOption, QueueDetail, QueueInput, QueueRow};
+    use crate::server::routes::{
+        InboundFormOptions, InboundRouteInput, InboundRouteList, InboundRouteRow,
+        OutboundFormOptions, OutboundRouteDetail, OutboundRouteInput, OutboundRouteList,
+    };
+    use crate::server::trunks::{TrunkDetail, TrunkInput, TrunkList, TrunkUsage};
     use std::future::Future;
     use std::pin::Pin;
 
@@ -408,6 +430,26 @@ mod backend {
         pub queue_create: fn(String, QueueInput) -> ManageFuture<()>,
         pub queue_update: fn(String, QueueInput) -> ManageFuture<()>,
         pub queue_delete: fn(String, String) -> ManageFuture<()>,
+        pub trunks_list: fn(String) -> ManageFuture<TrunkList>,
+        pub trunk_get: fn(String, String) -> ManageFuture<Option<TrunkDetail>>,
+        pub trunk_blockers: fn(String, String) -> ManageFuture<TrunkUsage>,
+        pub trunk_create: fn(String, TrunkInput) -> ManageFuture<()>,
+        pub trunk_update: fn(String, TrunkInput) -> ManageFuture<()>,
+        pub trunk_delete: fn(String, String) -> ManageFuture<()>,
+        pub trunk_request_approval: fn(String, String) -> ManageFuture<()>,
+        pub outbound_routes_list: fn(String) -> ManageFuture<OutboundRouteList>,
+        pub outbound_route_get: fn(String, String) -> ManageFuture<Option<OutboundRouteDetail>>,
+        pub outbound_route_options: fn(String) -> ManageFuture<OutboundFormOptions>,
+        pub outbound_route_create: fn(String, OutboundRouteInput) -> ManageFuture<()>,
+        pub outbound_route_update: fn(String, OutboundRouteInput) -> ManageFuture<()>,
+        pub outbound_route_delete: fn(String, String) -> ManageFuture<()>,
+        pub outbound_route_move: fn(String, String, String) -> ManageFuture<()>,
+        pub inbound_routes_list: fn(String) -> ManageFuture<InboundRouteList>,
+        pub inbound_route_get: fn(String, String) -> ManageFuture<Option<InboundRouteRow>>,
+        pub inbound_route_options: fn(String) -> ManageFuture<InboundFormOptions>,
+        pub inbound_route_create: fn(String, InboundRouteInput) -> ManageFuture<()>,
+        pub inbound_route_update: fn(String, InboundRouteInput) -> ManageFuture<()>,
+        pub inbound_route_delete: fn(String, String) -> ManageFuture<()>,
     }
 
     /// Backend dal contesto; se manca (configurazione sbagliata del server)

@@ -1,0 +1,473 @@
+//! Backend delle server function delle pagine delle rotte
+//! (`yggdrasil_ui::server::routes`): controllo d'accesso sul tenant
+//! dell'argomento, poi lo strato di servizio delle API REST
+//! ([`crate::services::routes`]).
+//!
+//! I dati di altri moduli arrivano solo a chi ha `Elenco` su quel modulo
+//! ([`also_allowed`]): stato dei trunk e trunk da scegliere (`Trunks`),
+//! interni (`Extensions`) e code (`Queues`) come destinazioni.
+
+use crate::services::extensions as extension_service;
+use crate::services::queues as queue_service;
+use crate::services::routes::{
+    self as service, InboundRouteChanges, InboundRouteInfo, NewInboundRoute, NewOutboundRoute,
+    OutboundRouteChanges, OutboundRouteInfo,
+};
+use crate::services::trunks as trunk_service;
+use crate::tenant::{AppState, TenantContext};
+use crate::ui_extensions::EXTENSIONS_ELENCO;
+use crate::ui_manage::{Entity, also_allowed, fail, redirect_to, rejected_field, tenant_call};
+use crate::ui_queues::QUEUES_ELENCO;
+use crate::ui_trunks::TRUNKS_ELENCO;
+use std::collections::HashMap;
+use yggdrasil_acl::{Level, Module, RequiredPermission};
+use yggdrasil_telephony::route::{Destination, DestinationKind, MoveDirection};
+use yggdrasil_telephony::trunk::{TrunkApproval, TrunkAuthMode};
+use yggdrasil_ui::server::{
+    DestinationOption, DestinationType, INVALID_DESTINATION_TYPE, INVALID_DIRECTION,
+    INVALID_PRIORITY, INVALID_STRIP, InboundFormOptions, InboundRouteInput, InboundRouteList,
+    InboundRouteRow, MOVE_DOWN, MOVE_UP, ManageError, ManageFuture, OutboundFormOptions,
+    OutboundRouteDetail, OutboundRouteInput, OutboundRouteList, OutboundRouteRow, RouteTrunkState,
+    TrunkOption,
+};
+
+pub const ROUTES_ELENCO: RequiredPermission = RequiredPermission {
+    module: Module::Routes,
+    level: Level::Elenco,
+};
+pub const ROUTES_LETTURA: RequiredPermission = RequiredPermission {
+    module: Module::Routes,
+    level: Level::Lettura,
+};
+pub const ROUTES_SCRITTURA: RequiredPermission = RequiredPermission {
+    module: Module::Routes,
+    level: Level::Scrittura,
+};
+
+/// Distanza fra la priorità proposta per una nuova rotta e l'ultima: lascia
+/// spazio per inserirne altre in mezzo scrivendo la priorità a mano.
+const PRIORITY_STEP: u32 = 10;
+
+/// Trunk del tenant come li vede una rotta: stato (instrada o no) e
+/// descrizione, per nome.
+async fn trunks_of(
+    state: &AppState,
+    context: &TenantContext,
+) -> Result<HashMap<String, TrunkOption>, ManageError> {
+    let trunks = trunk_service::list_trunks(state, context)
+        .await
+        .map_err(|error| fail(error, Entity::Trunk))?;
+    Ok(trunks
+        .into_iter()
+        .map(|trunk| {
+            let state = match (trunk.auth_mode, trunk.approval) {
+                (TrunkAuthMode::Registration, _)
+                | (TrunkAuthMode::Ip, Some(TrunkApproval::Approved)) => RouteTrunkState::Active,
+                (TrunkAuthMode::Ip, Some(TrunkApproval::Rejected)) => RouteTrunkState::Rejected,
+                (TrunkAuthMode::Ip, Some(TrunkApproval::Pending) | None) => {
+                    RouteTrunkState::Pending
+                }
+            };
+            (
+                trunk.name.clone(),
+                TrunkOption {
+                    name: trunk.name,
+                    display_name: trunk.display_name,
+                    state,
+                },
+            )
+        })
+        .collect())
+}
+
+/// Trunk visibili all'utente (`Trunks: Elenco`), altrimenti `None`.
+async fn visible_trunks(
+    state: &AppState,
+    context: &TenantContext,
+) -> Result<Option<HashMap<String, TrunkOption>>, ManageError> {
+    if also_allowed(state, context.slug.as_str(), TRUNKS_ELENCO).await {
+        Ok(Some(trunks_of(state, context).await?))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Stato del trunk `name` (inesistente se manca), se visibile.
+fn trunk_state(
+    trunks: Option<&HashMap<String, TrunkOption>>,
+    name: &str,
+) -> Option<RouteTrunkState> {
+    trunks.map(|trunks| {
+        trunks
+            .get(name)
+            .map(|trunk| trunk.state)
+            .unwrap_or(RouteTrunkState::Missing)
+    })
+}
+
+/// Trunk da scegliere, ordinati per nome.
+fn trunk_options(trunks: HashMap<String, TrunkOption>) -> Vec<TrunkOption> {
+    let mut options: Vec<TrunkOption> = trunks.into_values().collect();
+    options.sort_by(|a, b| a.name.cmp(&b.name));
+    options
+}
+
+fn outbound_row(
+    route: OutboundRouteInfo,
+    trunks: Option<&HashMap<String, TrunkOption>>,
+) -> OutboundRouteRow {
+    OutboundRouteRow {
+        trunk_state: trunk_state(trunks, &route.trunk),
+        name: route.name,
+        priority: route.priority,
+        pattern: route.pattern,
+        strip: route.strip,
+        prepend: route.prepend,
+        trunk: route.trunk,
+        caller_id: route.caller_id,
+    }
+}
+
+fn kind_to_ui(kind: DestinationKind) -> DestinationType {
+    match kind {
+        DestinationKind::Extension => DestinationType::Extension,
+        DestinationKind::Queue => DestinationType::Queue,
+    }
+}
+
+fn inbound_row(
+    route: InboundRouteInfo,
+    trunks: Option<&HashMap<String, TrunkOption>>,
+) -> InboundRouteRow {
+    InboundRouteRow {
+        trunk_state: trunk_state(trunks, &route.trunk),
+        name: route.name,
+        trunk: route.trunk,
+        did: route.did,
+        destination_type: kind_to_ui(route.destination.kind),
+        destination_number: route.destination.number,
+    }
+}
+
+/// Priorità dal testo del modulo.
+fn priority_from_form(value: &str) -> Result<u32, ManageError> {
+    value
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| rejected_field("priority", INVALID_PRIORITY))
+}
+
+/// Cifre da togliere dal testo del modulo (il limite di 20 lo controlla il
+/// dominio).
+fn strip_from_form(value: &str) -> Result<u8, ManageError> {
+    value
+        .trim()
+        .parse::<u8>()
+        .map_err(|_| rejected_field("strip", INVALID_STRIP))
+}
+
+fn destination_from_form(kind: &str, number: String) -> Result<Destination, ManageError> {
+    let kind = match DestinationType::from_value(kind) {
+        Some(DestinationType::Extension) => DestinationKind::Extension,
+        Some(DestinationType::Queue) => DestinationKind::Queue,
+        None => {
+            return Err(rejected_field("destination_type", INVALID_DESTINATION_TYPE));
+        }
+    };
+    Ok(Destination {
+        kind,
+        number: number.trim().to_string(),
+    })
+}
+
+// --- Rotte in uscita -------------------------------------------------------
+
+pub fn outbound_routes_list(tenant: String) -> ManageFuture<OutboundRouteList> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_ELENCO).await?;
+        let routes = service::list_outbound_routes(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::OutboundRoute))?;
+        let trunks = visible_trunks(&state, &context).await?;
+        Ok(OutboundRouteList {
+            trunks_visible: trunks.is_some(),
+            rows: routes
+                .into_iter()
+                .map(|route| outbound_row(route, trunks.as_ref()))
+                .collect(),
+        })
+    })
+}
+
+pub fn outbound_route_get(
+    tenant: String,
+    name: String,
+) -> ManageFuture<Option<OutboundRouteDetail>> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_LETTURA).await?;
+        // L'elenco intero dà anche la posizione nell'ordine di valutazione.
+        let routes = service::list_outbound_routes(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::OutboundRoute))?;
+        let total = routes.len();
+        let Some((index, route)) = routes
+            .into_iter()
+            .enumerate()
+            .find(|(_, route)| route.name == name)
+        else {
+            return Ok(None);
+        };
+        let trunks = visible_trunks(&state, &context).await?;
+        Ok(Some(OutboundRouteDetail {
+            route: outbound_row(route, trunks.as_ref()),
+            position: index + 1,
+            total,
+        }))
+    })
+}
+
+pub fn outbound_route_options(tenant: String) -> ManageFuture<OutboundFormOptions> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let routes = service::list_outbound_routes(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::OutboundRoute))?;
+        let next_priority = match routes.iter().map(|route| route.priority).max() {
+            Some(max) => max.checked_add(PRIORITY_STEP).unwrap_or(max),
+            None => PRIORITY_STEP,
+        };
+        let trunks = visible_trunks(&state, &context).await?;
+        Ok(OutboundFormOptions {
+            trunks: trunks.map(trunk_options),
+            next_priority,
+        })
+    })
+}
+
+pub fn outbound_route_create(tenant: String, input: OutboundRouteInput) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let priority = priority_from_form(&input.priority)?;
+        let strip = strip_from_form(&input.strip)?;
+        let created = service::create_outbound_route(
+            &state,
+            &context,
+            NewOutboundRoute {
+                name: input.name,
+                priority,
+                pattern: input.pattern.trim().to_string(),
+                strip,
+                prepend: input.prepend.trim().to_string(),
+                trunk: input.trunk,
+                caller_id: Some(input.caller_id.trim().to_string()),
+            },
+        )
+        .await
+        .map_err(|error| fail(error, Entity::OutboundRoute))?;
+        redirect_to(&format!(
+            "/{}/admin/outbound-routes/{}?creata=1",
+            context.slug.as_str(),
+            created.name
+        ));
+        Ok(())
+    })
+}
+
+pub fn outbound_route_update(tenant: String, input: OutboundRouteInput) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let priority = priority_from_form(&input.priority)?;
+        let strip = strip_from_form(&input.strip)?;
+        service::update_outbound_route(
+            &state,
+            &context,
+            &input.name,
+            OutboundRouteChanges {
+                priority,
+                pattern: input.pattern.trim().to_string(),
+                strip,
+                prepend: input.prepend.trim().to_string(),
+                trunk: input.trunk,
+                caller_id: Some(input.caller_id.trim().to_string()),
+            },
+        )
+        .await
+        .map_err(|error| fail(error, Entity::OutboundRoute))?;
+        // La rotta esiste con questo nome (appena modificata).
+        redirect_to(&format!(
+            "/{}/admin/outbound-routes/{}?salvata=1",
+            context.slug.as_str(),
+            input.name
+        ));
+        Ok(())
+    })
+}
+
+pub fn outbound_route_delete(tenant: String, name: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        service::delete_outbound_route(&state, &context, &name)
+            .await
+            .map_err(|error| fail(error, Entity::OutboundRoute))?;
+        redirect_to(&format!(
+            "/{}/admin/outbound-routes?eliminata={name}",
+            context.slug.as_str()
+        ));
+        Ok(())
+    })
+}
+
+pub fn outbound_route_move(tenant: String, name: String, direction: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let direction = match direction.as_str() {
+            MOVE_UP => MoveDirection::Up,
+            MOVE_DOWN => MoveDirection::Down,
+            _ => return Err(rejected_field("direction", INVALID_DIRECTION)),
+        };
+        service::move_outbound_route(&state, &context, &name, direction)
+            .await
+            .map_err(|error| fail(error, Entity::OutboundRoute))
+    })
+}
+
+// --- Rotte in entrata ------------------------------------------------------
+
+pub fn inbound_routes_list(tenant: String) -> ManageFuture<InboundRouteList> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_ELENCO).await?;
+        let routes = service::list_inbound_routes(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::InboundRoute))?;
+        let trunks = visible_trunks(&state, &context).await?;
+        Ok(InboundRouteList {
+            trunks_visible: trunks.is_some(),
+            rows: routes
+                .into_iter()
+                .map(|route| inbound_row(route, trunks.as_ref()))
+                .collect(),
+        })
+    })
+}
+
+pub fn inbound_route_get(tenant: String, name: String) -> ManageFuture<Option<InboundRouteRow>> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_LETTURA).await?;
+        let route = match service::get_inbound_route(&state, &context, &name).await {
+            Ok(route) => route,
+            Err(crate::services::ServiceError::NotFound) => return Ok(None),
+            Err(error) => return Err(fail(error, Entity::InboundRoute)),
+        };
+        let trunks = visible_trunks(&state, &context).await?;
+        Ok(Some(inbound_row(route, trunks.as_ref())))
+    })
+}
+
+pub fn inbound_route_options(tenant: String) -> ManageFuture<InboundFormOptions> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let slug = context.slug.as_str().to_string();
+        let trunks = visible_trunks(&state, &context).await?.map(trunk_options);
+        let extensions = if also_allowed(&state, &slug, EXTENSIONS_ELENCO).await {
+            let extensions = extension_service::list_extensions(&state, &context)
+                .await
+                .map_err(|error| fail(error, Entity::InboundRoute))?;
+            Some(
+                extensions
+                    .into_iter()
+                    .map(|extension| DestinationOption {
+                        number: extension.number,
+                        display_name: extension.display_name,
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        let queues = if also_allowed(&state, &slug, QUEUES_ELENCO).await {
+            let queues = queue_service::list_queues(&state, &context)
+                .await
+                .map_err(|error| fail(error, Entity::InboundRoute))?;
+            Some(
+                queues
+                    .into_iter()
+                    .map(|queue| DestinationOption {
+                        number: queue.number,
+                        display_name: queue.display_name,
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        Ok(InboundFormOptions {
+            trunks,
+            extensions,
+            queues,
+        })
+    })
+}
+
+pub fn inbound_route_create(tenant: String, input: InboundRouteInput) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let destination = destination_from_form(&input.destination_type, input.destination_number)?;
+        let created = service::create_inbound_route(
+            &state,
+            &context,
+            NewInboundRoute {
+                name: input.name,
+                trunk: input.trunk,
+                did: input.did.trim().to_string(),
+                destination,
+            },
+        )
+        .await
+        .map_err(|error| fail(error, Entity::InboundRoute))?;
+        redirect_to(&format!(
+            "/{}/admin/inbound-routes/{}?creata=1",
+            context.slug.as_str(),
+            created.name
+        ));
+        Ok(())
+    })
+}
+
+pub fn inbound_route_update(tenant: String, input: InboundRouteInput) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let destination = destination_from_form(&input.destination_type, input.destination_number)?;
+        service::update_inbound_route(
+            &state,
+            &context,
+            &input.name,
+            InboundRouteChanges {
+                trunk: input.trunk,
+                did: input.did.trim().to_string(),
+                destination,
+            },
+        )
+        .await
+        .map_err(|error| fail(error, Entity::InboundRoute))?;
+        redirect_to(&format!(
+            "/{}/admin/inbound-routes/{}?salvata=1",
+            context.slug.as_str(),
+            input.name
+        ));
+        Ok(())
+    })
+}
+
+pub fn inbound_route_delete(tenant: String, name: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        service::delete_inbound_route(&state, &context, &name)
+            .await
+            .map_err(|error| fail(error, Entity::InboundRoute))?;
+        redirect_to(&format!(
+            "/{}/admin/inbound-routes?eliminata={name}",
+            context.slug.as_str()
+        ));
+        Ok(())
+    })
+}

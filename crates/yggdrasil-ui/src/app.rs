@@ -59,7 +59,8 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
 /// Pagine di gestione sotto `/{t}/admin/...` e `/platform/admin/...`
 /// (`admin` non è uno slug ammesso come secondo segmento di nessuna API
 /// REST). `new` precede `:number`/`:name`: la prima rotta che corrisponde
-/// vince, quindi un elemento chiamato `new` non ha la pagina di dettaglio.
+/// vince, quindi un elemento chiamato `new` non avrebbe la pagina di
+/// dettaglio (per trunk e rotte il dominio rifiuta il nome `new`).
 ///
 /// Le pagine di gestione si renderizzano in modalità `Async`: il server
 /// aspetta i dati e manda l'HTML completo, senza frammenti sostituiti dal
@@ -87,20 +88,38 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/queues") view=QueuesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues/new") view=QueueNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues/:number") view=QueueDetailPage ssr=SsrMode::Async />
-                <Route path=path!("/:tenant/admin/trunks") view=TrunksPage />
-                <Route path=path!("/:tenant/admin/trunks/new") view=TrunkNewPage />
-                <Route path=path!("/:tenant/admin/trunks/:name") view=TrunkDetailPage />
-                <Route path=path!("/:tenant/admin/outbound-routes") view=OutboundRoutesPage />
-                <Route path=path!("/:tenant/admin/outbound-routes/new") view=OutboundRouteNewPage />
+                <Route path=path!("/:tenant/admin/trunks") view=TrunksPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/trunks/new") view=TrunkNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/trunks/:name") view=TrunkDetailPage ssr=SsrMode::Async />
+                <Route
+                    path=path!("/:tenant/admin/outbound-routes")
+                    view=OutboundRoutesPage
+                    ssr=SsrMode::Async
+                />
+                <Route
+                    path=path!("/:tenant/admin/outbound-routes/new")
+                    view=OutboundRouteNewPage
+                    ssr=SsrMode::Async
+                />
                 <Route
                     path=path!("/:tenant/admin/outbound-routes/:name")
                     view=OutboundRouteDetailPage
+                    ssr=SsrMode::Async
                 />
-                <Route path=path!("/:tenant/admin/inbound-routes") view=InboundRoutesPage />
-                <Route path=path!("/:tenant/admin/inbound-routes/new") view=InboundRouteNewPage />
+                <Route
+                    path=path!("/:tenant/admin/inbound-routes")
+                    view=InboundRoutesPage
+                    ssr=SsrMode::Async
+                />
+                <Route
+                    path=path!("/:tenant/admin/inbound-routes/new")
+                    view=InboundRouteNewPage
+                    ssr=SsrMode::Async
+                />
                 <Route
                     path=path!("/:tenant/admin/inbound-routes/:name")
                     view=InboundRouteDetailPage
+                    ssr=SsrMode::Async
                 />
                 <Route path=path!("/:tenant/admin/calls") view=TenantCallsPage />
             </Routes>

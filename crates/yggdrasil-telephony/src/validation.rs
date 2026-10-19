@@ -20,6 +20,24 @@ pub fn validate_identifier(value: &str) -> Result<(), TelephonyError> {
     Ok(())
 }
 
+/// Nome riservato: nella UI `/{t}/admin/trunks/new` (e lo stesso per le
+/// rotte) è la pagina di creazione, quindi un trunk o una rotta con questo
+/// nome non avrebbe la pagina di dettaglio.
+pub const RESERVED_NAME: &str = "new";
+
+/// Nome di un trunk o di una rotta: un identificatore
+/// ([`validate_identifier`]) diverso da [`RESERVED_NAME`]. Vale in creazione
+/// (il nome non si può cambiare).
+pub fn validate_name(value: &str) -> Result<(), TelephonyError> {
+    validate_identifier(value)?;
+    if value == RESERVED_NAME {
+        return Err(TelephonyError::InvalidIdentifier(format!(
+            "'{RESERVED_NAME}' è riservato: scegliere un altro nome"
+        )));
+    }
+    Ok(())
+}
+
 /// Valore di configurazione libero (host/username/password di un trunk) che
 /// finisce comunque, senza escaping, dentro una riga `chiave = valore` di
 /// `pjsip.conf`. Non richiede un charset ristretto (host puo' essere un
@@ -142,6 +160,22 @@ pub fn validate_caller_id(value: &str) -> Result<(), TelephonyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_name_reserves_new() {
+        assert!(matches!(
+            validate_name("new"),
+            Err(TelephonyError::InvalidIdentifier(_))
+        ));
+        assert!(matches!(
+            validate_name("corp-100"),
+            Err(TelephonyError::InvalidIdentifier(_))
+        ));
+        // Solo `new` esatto: le pagine distinguono maiuscole e minuscole.
+        for name in ["New", "news", "nuovo", "new_1"] {
+            assert!(validate_name(name).is_ok(), "{name}");
+        }
+    }
 
     #[test]
     fn validate_identifier_rejects_hyphen() {

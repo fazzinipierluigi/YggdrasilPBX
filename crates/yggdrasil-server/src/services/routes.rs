@@ -11,7 +11,8 @@ use yggdrasil_telephony::route::{
     self as domain, Destination, InboundRoute, MoveDirection, OutboundRoute, validate_strip,
 };
 use yggdrasil_telephony::validation::{
-    validate_caller_id, validate_did, validate_identifier, validate_pattern, validate_prepend,
+    validate_caller_id, validate_did, validate_identifier, validate_name, validate_pattern,
+    validate_prepend,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -186,7 +187,7 @@ pub async fn create_outbound_route(
     input: NewOutboundRoute,
 ) -> Result<OutboundRouteInfo, ServiceError> {
     let caller_id = non_empty(input.caller_id);
-    validate_identifier(&input.name).map_err(at("name"))?;
+    validate_name(&input.name).map_err(at("name"))?;
     check_outbound(
         &input.pattern,
         input.strip,
@@ -327,7 +328,7 @@ pub async fn create_inbound_route(
     tenant: &TenantContext,
     input: NewInboundRoute,
 ) -> Result<InboundRouteInfo, ServiceError> {
-    validate_identifier(&input.name).map_err(at("name"))?;
+    validate_name(&input.name).map_err(at("name"))?;
     check_inbound(&input.did, &input.destination)?;
     let result = domain::create_inbound_route(
         &tenant.db,

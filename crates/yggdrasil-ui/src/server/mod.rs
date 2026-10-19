@@ -12,13 +12,16 @@
 pub mod extensions;
 pub mod manage;
 pub mod queues;
+pub mod routes;
 pub mod session;
 pub mod setup;
 pub mod status;
+pub mod trunks;
 
 pub use extensions::*;
 pub use manage::*;
 pub use queues::*;
+pub use routes::*;
 pub use session::{PlatformLogin, PlatformLogout, TenantLogin, TenantLogout};
 pub use setup::{
     NewPlatformAdmin, NewTenant, SETUP_DONE_MANUAL, SETUP_DONE_RESTART, SetupCreatePlatformAdmin,
@@ -28,6 +31,7 @@ pub use status::{
     AsteriskState, AsteriskStatus, ReloadOutcome, SystemStatus, platform_system_status,
     tenant_system_status,
 };
+pub use trunks::*;
 
 /// Utente della pagina corrente (nome utente del tenant o
 /// dell'amministratore della piattaforma). Il server lo mette nel contesto

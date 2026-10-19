@@ -10,7 +10,8 @@
 
 use crate::error::TelephonyError;
 use crate::validation::{
-    validate_caller_id, validate_did, validate_identifier, validate_pattern, validate_prepend,
+    validate_caller_id, validate_did, validate_identifier, validate_name, validate_pattern,
+    validate_prepend,
 };
 use futures::stream::TryStreamExt;
 use mongodb::Database;
@@ -167,7 +168,7 @@ pub async fn create_outbound_route(
     trunk: &str,
     caller_id: Option<&str>,
 ) -> Result<OutboundRoute, TelephonyError> {
-    validate_identifier(name)?;
+    validate_name(name)?;
     validate_outbound(pattern, strip, prepend, caller_id)?;
     ensure_trunk_exists(db, trunk).await?;
     let route = OutboundRoute {
@@ -397,7 +398,7 @@ pub async fn create_inbound_route(
     did: &str,
     destination: &Destination,
 ) -> Result<InboundRoute, TelephonyError> {
-    validate_identifier(name)?;
+    validate_name(name)?;
     check_inbound(db, trunk, did, destination).await?;
     let route = InboundRoute {
         name: name.to_string(),
