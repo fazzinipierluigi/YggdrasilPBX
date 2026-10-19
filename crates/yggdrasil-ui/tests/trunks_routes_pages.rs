@@ -4,12 +4,12 @@
 //! sull'elenco delle rotte (rotte con trunk non attivo saltate), ricerca
 //! negli elenchi, password del trunk oscurata in `Debug`.
 
-use yggdrasil_ui::pages::inbound_routes::{did_label, visible_inbound_routes};
+use yggdrasil_ui::pages::inbound_routes::{destination_value, did_label, visible_inbound_routes};
 use yggdrasil_ui::pages::manage::Sort;
 use yggdrasil_ui::pages::outbound_routes::{dialed_number, test_number, visible_outbound_routes};
 use yggdrasil_ui::pages::trunks::visible_trunks;
 use yggdrasil_ui::route_preview::{
-    describe_pattern, pattern_matches, route_preview, transformation_label,
+    describe_pattern, parse_strip, pattern_matches, route_preview, transformation_label,
 };
 use yggdrasil_ui::server::{
     DestinationType, INVALID_NAME, InboundRouteRow, OutboundRouteRow, RegistrationState,
@@ -61,6 +61,8 @@ const CASES: &[(&str, u8, &str, &str, Option<&str>)] = &[
     // Prima `${EXTEN:strip}`, poi `FILTER`: si tolgono i primi caratteri del
     // numero composto, anche quelli che `FILTER` scarterebbe.
     ("_0.", 2, "", "0&12", Some("12")),
+    // Non resta nessuna cifra: la pagina lo dice (la chiamata fallirebbe).
+    ("_X.", 2, "", "12", Some("")),
 ];
 
 #[test]
@@ -120,11 +122,29 @@ fn patterns_are_described() {
     assert_eq!(
         describe_pattern("_[2-5]Z!").as_deref(),
         Some(
-            "Una cifra fra 2-5, poi una cifra da 1 a 9, poi qualsiasi seguito (anche nessun carattere)."
+            "Una cifra fra 2, 3, 4 e 5, poi una cifra da 1 a 9, poi qualsiasi seguito (anche nessun carattere)."
         )
+    );
+    assert_eq!(
+        describe_pattern("_[13-5]XX").as_deref(),
+        Some("Una cifra fra 1, 3, 4 e 5, poi 2 cifre da 0 a 9.")
+    );
+    assert_eq!(
+        describe_pattern("_[7]X").as_deref(),
+        Some("La cifra 7, poi una cifra da 0 a 9.")
     );
     assert_eq!(describe_pattern("_[2-5"), None);
     assert_eq!(describe_pattern(""), None);
+}
+
+#[test]
+fn strip_is_accepted_only_from_0_to_20() {
+    assert_eq!(parse_strip("0"), Some(0));
+    assert_eq!(parse_strip(" 20 "), Some(20));
+    assert_eq!(parse_strip("21"), None);
+    assert_eq!(parse_strip("255"), None);
+    assert_eq!(parse_strip("-1"), None);
+    assert_eq!(parse_strip("due"), None);
 }
 
 #[test]
@@ -182,7 +202,7 @@ fn testing_a_number_finds_the_first_route_that_routes() {
             Some(RouteTrunkState::Active),
         ),
     ];
-    let result = test_number(&routes, "112");
+    let result = test_number(&routes, &[], &[], "112");
     assert_eq!(
         result.route,
         Some(("emergenze".to_string(), "112".to_string()))
@@ -190,7 +210,7 @@ fn testing_a_number_finds_the_first_route_that_routes() {
     assert!(result.skipped.is_empty());
     // La rotta del cellulare lo prenderebbe ma il trunk è in attesa di
     // approvazione: non instrada, passa la successiva.
-    let result = test_number(&routes, "3331234567");
+    let result = test_number(&routes, &[], &[], "3331234567");
     assert_eq!(result.skipped, ["mobile"]);
     assert_eq!(
         result.route,
@@ -199,12 +219,29 @@ fn testing_a_number_finds_the_first_route_that_routes() {
     // Stato del trunk non visibile: la rotta si considera.
     let routes = vec![outbound("tutto", 10, "_X.", 0, "", None)];
     assert_eq!(
-        test_number(&routes, "55").route,
+        test_number(&routes, &[], &[], "55").route,
         Some(("tutto".to_string(), "55".to_string()))
     );
     // `.` vuole almeno un altro carattere; `X` solo una cifra.
-    assert_eq!(test_number(&routes, "5").route, None);
-    assert_eq!(test_number(&routes, "*5").route, None);
+    assert_eq!(test_number(&routes, &[], &[], "5").route, None);
+    assert_eq!(test_number(&routes, &[], &[], "*5").route, None);
+    // Interni e code del tenant hanno la precedenza sulle rotte.
+    let extensions = vec!["100".to_string()];
+    let queues = vec!["500".to_string()];
+    let result = test_number(&routes, &extensions, &queues, "100");
+    assert_eq!(
+        result.local,
+        Some((DestinationType::Extension, "100".to_string()))
+    );
+    assert_eq!(result.route, None);
+    let result = test_number(&routes, &extensions, &queues, "500");
+    assert_eq!(
+        result.local,
+        Some((DestinationType::Queue, "500".to_string()))
+    );
+    let result = test_number(&routes, &extensions, &queues, "55");
+    assert_eq!(result.local, None);
+    assert!(result.route.is_some());
 }
 
 #[test]
@@ -355,6 +392,24 @@ fn inbound_routes_show_any_number_and_destinations() {
     assert_eq!(names("interno"), ["diretto"]);
     assert_eq!(names("0212"), ["diretto"]);
     assert_eq!(names(""), ["centralino", "diretto"]);
+}
+
+/// Il numero di destinazione inviato è quello del tipo scelto: cambiare
+/// tipo e tornare indietro non perde la scelta fatta.
+#[test]
+fn the_destination_sent_is_the_one_of_the_chosen_type() {
+    assert_eq!(
+        destination_value(DestinationType::Extension, "102", "500"),
+        "102"
+    );
+    assert_eq!(
+        destination_value(DestinationType::Queue, "102", "500"),
+        "500"
+    );
+    assert_eq!(
+        destination_value(DestinationType::Queue, "102", " 501 "),
+        "501"
+    );
 }
 
 #[test]

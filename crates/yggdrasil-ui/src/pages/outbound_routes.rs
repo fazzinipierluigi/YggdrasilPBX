@@ -19,12 +19,14 @@ use crate::pages::manage::{
     matches_search, notice_identifier, shown_label, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
-use crate::route_preview::{describe_pattern, route_preview, transformation_label};
+use crate::route_preview::{
+    MAX_STRIP, describe_pattern, parse_strip, route_preview, transformation_label,
+};
 use crate::server::{
-    AccessLevel, MOVE_DOWN, MOVE_UP, ManageError, OutboundFormOptions, OutboundRouteCreate,
-    OutboundRouteDelete, OutboundRouteDetail, OutboundRouteList, OutboundRouteMove,
-    OutboundRouteRow, OutboundRouteUpdate, RouteTrunkState, TrunkOption, current_permissions,
-    outbound_route_get, outbound_route_options, outbound_routes_list,
+    AccessLevel, DestinationType, MOVE_DOWN, MOVE_UP, ManageError, OutboundFormOptions,
+    OutboundRouteCreate, OutboundRouteDelete, OutboundRouteDetail, OutboundRouteList,
+    OutboundRouteMove, OutboundRouteRow, OutboundRouteUpdate, RouteTrunkState, TrunkOption,
+    current_permissions, outbound_route_get, outbound_route_options, outbound_routes_list,
 };
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -61,6 +63,9 @@ pub fn dialed_number(input: &str) -> String {
 /// Esito della prova di un numero sull'elenco delle rotte.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NumberTest {
+    /// Il numero è un interno o una coda del tenant: non passa dalle rotte
+    /// (nel dialplan gli `exten` del context precedono gli `include`).
+    pub local: Option<(DestinationType, String)>,
     /// La rotta che instrada il numero e il numero che esce sul trunk.
     pub route: Option<(String, String)>,
     /// Rotte che prenderebbero il numero ma sono saltate: il loro trunk non
@@ -68,12 +73,26 @@ pub struct NumberTest {
     pub skipped: Vec<String>,
 }
 
-/// Prova `number` sulle rotte (nell'ordine di valutazione): la prima che
-/// lo prende e il cui trunk è attivo (o di stato non visibile) instrada.
-/// Le rotte con il trunk in attesa, rifiutato o inesistente non sono nel
-/// dialplan: sono saltate.
-pub fn test_number(routes: &[OutboundRouteRow], number: &str) -> NumberTest {
+/// Prova `number`: se è un interno o una coda del tenant (numeri noti solo
+/// a chi li vede) non passa dalle rotte; altrimenti la prima rotta
+/// (nell'ordine di valutazione) che lo prende e il cui trunk è attivo (o di
+/// stato non noto) instrada. Le rotte con il trunk in attesa, rifiutato o
+/// inesistente non sono nel dialplan: sono saltate.
+pub fn test_number(
+    routes: &[OutboundRouteRow],
+    extensions: &[String],
+    queues: &[String],
+    number: &str,
+) -> NumberTest {
     let mut result = NumberTest::default();
+    if extensions.iter().any(|extension| extension == number) {
+        result.local = Some((DestinationType::Extension, number.to_string()));
+        return result;
+    }
+    if queues.iter().any(|queue| queue == number) {
+        result.local = Some((DestinationType::Queue, number.to_string()));
+        return result;
+    }
     for route in routes {
         let Some(out) = route_preview(&route.pattern, route.strip, &route.prepend, number) else {
             continue;
@@ -228,6 +247,7 @@ fn OutboundTable(
     let hydrated = use_hydrated();
     let pending = moves.pending();
     let link_trunks = current_permissions().trunks >= AccessLevel::Lettura;
+    let locals = StoredValue::new((list.extension_numbers, list.queue_numbers));
     let rows = StoredValue::new(list.rows);
     let visible = move || rows.with_value(|rows| visible_outbound_routes(rows, &search.get()));
     let shown = move || shown_label(visible().len(), total, "rotta", "rotte");
@@ -356,7 +376,7 @@ fn OutboundTable(
                     <TableBody>{body}</TableBody>
                 </Table>
             </TableWrapper>
-            <NumberTester rows=rows />
+            <NumberTester rows=rows locals=locals />
         </div>
     }
     .into_any()
@@ -423,7 +443,11 @@ fn MoveButtons(
 
 /// "Prova un numero": quale rotta lo prende e che numero esce sul trunk.
 #[component]
-fn NumberTester(rows: StoredValue<Vec<OutboundRouteRow>>) -> impl IntoView {
+fn NumberTester(
+    rows: StoredValue<Vec<OutboundRouteRow>>,
+    /// Numeri di interni e code visibili all'utente.
+    locals: StoredValue<(Vec<String>, Vec<String>)>,
+) -> impl IntoView {
     let number = RwSignal::new(String::new());
     let result = move || {
         let dialed = dialed_number(&number.get());
@@ -435,7 +459,23 @@ fn NumberTester(rows: StoredValue<Vec<OutboundRouteRow>>) -> impl IntoView {
             }
             .into_any();
         }
-        let test = rows.with_value(|rows| test_number(rows, &dialed));
+        let test = rows.with_value(|rows| {
+            locals.with_value(|(extensions, queues)| test_number(rows, extensions, queues, &dialed))
+        });
+        if let Some((kind, number)) = test.local {
+            let what = match kind {
+                DestinationType::Extension => "l'interno",
+                DestinationType::Queue => "la coda",
+            };
+            return view! {
+                <p class="text-sm" data-name="NumberTestResult">
+                    {format!(
+                        "È {what} {number} del centralino: non passa dalle rotte e la chiamata resta interna.",
+                    )}
+                </p>
+            }
+            .into_any();
+        }
         let skipped = (!test.skipped.is_empty()).then(|| {
             view! {
                 <p class="text-sm text-amber-700 dark:text-amber-400">
@@ -454,6 +494,16 @@ fn NumberTester(rows: StoredValue<Vec<OutboundRouteRow>>) -> impl IntoView {
                         .map(|row| row.trunk.clone())
                         .unwrap_or_default()
                 });
+                if out.is_empty() {
+                    return view! {
+                        <p class="text-sm text-destructive" data-name="NumberTestResult">
+                            "La prende la rotta "
+                            <span class="font-mono font-medium">{name}</span>
+                            ", ma non resta nessuna cifra da mandare sul trunk: la chiamata fallirebbe."
+                        </p>
+                    }
+                    .into_any();
+                }
                 view! {
                     <p class="text-sm" data-name="NumberTestResult">
                         "La prende la rotta "
@@ -587,13 +637,23 @@ pub fn RoutePreview(
             }
             .into_any();
         }
-        let Ok(strip) = strip.get().trim().parse::<u8>() else {
+        let Some(strip) = parse_strip(&strip.get()) else {
             return view! {
-                <p class="text-sm text-destructive">"Le cifre da togliere non sono un numero da 0 a 20."</p>
+                <p class="text-sm text-destructive">
+                    {format!("Le cifre da togliere devono essere un numero da 0 a {MAX_STRIP}.")}
+                </p>
             }
             .into_any();
         };
         match route_preview(&pattern.get(), strip, &prepend.get(), &dialed) {
+            Some(out) if out.is_empty() => view! {
+                <p class="text-sm text-destructive" data-name="PreviewResult">
+                    "La rotta prende "
+                    <span class="font-mono">{dialed}</span>
+                    ", ma non resta nessuna cifra da mandare sul trunk: la chiamata fallirebbe. Togli meno cifre o aggiungi un prefisso."
+                </p>
+            }
+            .into_any(),
             Some(out) => view! {
                 <p class="text-sm" data-name="PreviewResult">
                     "La rotta prende "
@@ -659,6 +719,19 @@ pub fn TrunkField(
         .into_any();
     };
     let message = move || field_error(error.get(), "trunk");
+    // In modifica il trunk attuale resta scelto anche se non esiste più:
+    // un'opzione lo segnala invece di cambiarlo in silenzio.
+    let mut trunks = trunks;
+    if !initial.is_empty() && !trunks.iter().any(|trunk| trunk.name == initial) {
+        trunks.insert(
+            0,
+            TrunkOption {
+                name: initial.clone(),
+                display_name: String::new(),
+                state: RouteTrunkState::Missing,
+            },
+        );
+    }
     if trunks.is_empty() {
         let href = format!("/{tenant}/admin/trunks/new");
         return view! {
@@ -802,13 +875,15 @@ fn OutboundFields(
             .map(|text| format!("Prende: {text}"))
             .unwrap_or_else(|| "Pattern incompleto: controlla le parentesi quadre.".to_string())
     };
-    let transformation = move || match strip.get().trim().parse::<u8>() {
-        Ok(strip) => format!(
+    let transformation = move || match parse_strip(&strip.get()) {
+        Some(strip) => format!(
             "Trasformazione: {}.",
             transformation_label(strip, &prepend.get())
         ),
-        Err(_) => {
-            "Trasformazione: le cifre da togliere devono essere un numero da 0 a 20.".to_string()
+        None => {
+            format!(
+                "Trasformazione: le cifre da togliere devono essere un numero da 0 a {MAX_STRIP}."
+            )
         }
     };
     view! {

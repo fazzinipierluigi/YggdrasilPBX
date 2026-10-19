@@ -85,6 +85,15 @@ pub fn visible_inbound_routes(
     visible
 }
 
+/// Numero di destinazione inviato: quello scelto per il tipo `kind` (ogni
+/// tipo ha il suo campo), senza spazi attorno.
+pub fn destination_value(kind: DestinationType, extension: &str, queue: &str) -> String {
+    match kind {
+        DestinationType::Extension => extension.trim().to_string(),
+        DestinationType::Queue => queue.trim().to_string(),
+    }
+}
+
 /// Elenco (`Routes: Elenco`).
 #[component]
 pub fn InboundRoutesPage() -> impl IntoView {
@@ -367,24 +376,59 @@ fn DestinationField(
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
     let kind = RwSignal::new(initial_type);
+    // Un elenco per tipo; in modifica il numero attuale c'è sempre fra le
+    // scelte del suo tipo (segnato se non esiste più), così il campo
+    // mostra ciò che si salva.
+    let with_current = |choice: DestinationType, options: Option<Vec<DestinationOption>>| {
+        options.map(|mut options| {
+            if choice == initial_type
+                && !initial_number.is_empty()
+                && !options.iter().any(|option| option.number == initial_number)
+            {
+                options.insert(
+                    0,
+                    DestinationOption {
+                        number: initial_number.clone(),
+                        display_name: "non esiste".to_string(),
+                    },
+                );
+            }
+            options
+        })
+    };
+    let extensions = with_current(DestinationType::Extension, extensions);
+    let queues = with_current(DestinationType::Queue, queues);
+    // Numero iniziale di ogni tipo: quello attuale per il suo tipo,
+    // altrimenti il primo dell'elenco (vuoto senza elenco).
+    let initial_of = |choice: DestinationType, options: &Option<Vec<DestinationOption>>| {
+        if choice == initial_type && !initial_number.is_empty() {
+            return initial_number.clone();
+        }
+        options
+            .as_ref()
+            .and_then(|options| options.first().map(|option| option.number.clone()))
+            .unwrap_or_default()
+    };
+    // Un segnale per tipo: cambiare tipo e tornare indietro non perde la
+    // scelta, e il campo nascosto segue sempre il tipo scelto.
+    let extension_number = RwSignal::new(initial_of(DestinationType::Extension, &extensions));
+    let queue_number = RwSignal::new(initial_of(DestinationType::Queue, &queues));
+    let signal_of = move |choice: DestinationType| match choice {
+        DestinationType::Extension => extension_number,
+        DestinationType::Queue => queue_number,
+    };
+    let sent = move || destination_value(kind.get(), &extension_number.get(), &queue_number.get());
+    let initial_sent = destination_value(
+        initial_type,
+        &extension_number.get_untracked(),
+        &queue_number.get_untracked(),
+    );
     let extensions = StoredValue::new(extensions);
     let queues = StoredValue::new(queues);
     let options_of = move |kind: DestinationType| match kind {
         DestinationType::Extension => extensions.get_value(),
         DestinationType::Queue => queues.get_value(),
     };
-    // Numero iniziale: quello attuale, altrimenti il primo dell'elenco.
-    let first_of = move |kind: DestinationType| {
-        options_of(kind)
-            .and_then(|options| options.first().map(|option| option.number.clone()))
-            .unwrap_or_default()
-    };
-    let initial_number = if initial_number.is_empty() {
-        first_of(initial_type)
-    } else {
-        initial_number
-    };
-    let number = RwSignal::new(initial_number.clone());
     let type_message = move || field_error(error.get(), "destination_type");
     let number_message = move || field_error(error.get(), "destination_number");
     let type_options = DestinationType::ALL
@@ -400,11 +444,8 @@ fn DestinationField(
     let choosers = DestinationType::ALL
         .into_iter()
         .map(|choice| {
-            let initial = if choice == initial_type {
-                initial_number.clone()
-            } else {
-                String::new()
-            };
+            let number = signal_of(choice);
+            let initial = number.get_untracked();
             let chooser = match options_of(choice) {
                 Some(options) if options.is_empty() => {
                     let (what, section) = match choice {
@@ -473,7 +514,7 @@ fn DestinationField(
     view! {
         <fieldset class="flex flex-col gap-2">
             <legend class="mb-2 text-sm font-medium">"Destinazione"</legend>
-            <input type="hidden" name="destination_number" value=initial_number prop:value=move || number.get() />
+            <input type="hidden" name="destination_number" value=initial_sent prop:value=sent />
             <div class="grid gap-3 sm:grid-cols-[12rem_1fr]">
                 <select
                     id="field-destination_type"
@@ -483,7 +524,6 @@ fn DestinationField(
                     on:change=move |event| {
                         if let Some(choice) = DestinationType::from_value(&event_target_value(&event)) {
                             kind.set(choice);
-                            number.set(first_of(choice));
                         }
                     }
                 >

@@ -16,6 +16,33 @@
 /// Caratteri che `FILTER` lascia passare verso il trunk.
 pub const DIAL_FILTER: &str = "0123456789*#+";
 
+/// Massimo di cifre da togliere, come il dominio (`validate_strip`).
+pub const MAX_STRIP: u8 = 20;
+
+/// Cifre da togliere dal testo del campo: un intero da 0 a [`MAX_STRIP`],
+/// altrimenti `None` (l'anteprima non calcola con un valore che il server
+/// rifiuterebbe).
+pub fn parse_strip(text: &str) -> Option<u8> {
+    text.trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|strip| *strip <= MAX_STRIP)
+}
+
+/// Caratteri di un insieme `[…]`, ordinati e senza ripetizioni, scritti
+/// per esteso: "1, 3, 4 e 5".
+fn set_words(ranges: &[(char, char)]) -> String {
+    let mut chars: Vec<char> = ranges.iter().flat_map(|(low, high)| *low..=*high).collect();
+    chars.sort_unstable();
+    chars.dedup();
+    let words: Vec<String> = chars.iter().map(char::to_string).collect();
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} e {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
+}
+
 /// Elemento di un pattern di Asterisk (dopo `_`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
@@ -23,8 +50,8 @@ enum Token {
     Literal(char),
     /// `X` (0-9), `Z` (1-9), `N` (2-9): il carattere più basso ammesso.
     Digit(char),
-    /// `[…]`: cifre singole e intervalli `a-b`; il testo fra parentesi.
-    Set(Vec<(char, char)>, String),
+    /// `[…]`: cifre singole e intervalli `a-b`.
+    Set(Vec<(char, char)>),
     /// `.`: uno o più caratteri qualsiasi (il resto del pattern non conta).
     OneOrMore,
     /// `!`: zero o più caratteri qualsiasi (il resto non conta).
@@ -36,7 +63,7 @@ impl Token {
         match self {
             Token::Literal(literal) => *literal == c,
             Token::Digit(lowest) => c.is_ascii_digit() && c >= *lowest && c <= '9',
-            Token::Set(ranges, _) => ranges.iter().any(|(low, high)| c >= *low && c <= *high),
+            Token::Set(ranges) => ranges.iter().any(|(low, high)| c >= *low && c <= *high),
             Token::OneOrMore | Token::ZeroOrMore => true,
         }
     }
@@ -80,7 +107,7 @@ fn tokens(pattern: &str) -> Option<Vec<Token>> {
                 if !closed || ranges.is_empty() {
                     return None;
                 }
-                Token::Set(ranges, text)
+                Token::Set(ranges)
             }
             c => Token::Literal(c),
         };
@@ -201,8 +228,16 @@ pub fn describe_pattern(pattern: &str) -> Option<String> {
             }
             Token::Digit(lowest) if count == 1 => format!("una cifra da {lowest} a 9"),
             Token::Digit(lowest) => format!("{count} cifre da {lowest} a 9"),
-            Token::Set(_, text) if count == 1 => format!("una cifra fra {text}"),
-            Token::Set(_, text) => format!("{count} cifre fra {text}"),
+            Token::Set(ranges) if set_words(ranges).chars().count() == 1 => {
+                let digit = set_words(ranges);
+                if count == 1 {
+                    format!("la cifra {digit}")
+                } else {
+                    format!("{count} volte la cifra {digit}")
+                }
+            }
+            Token::Set(ranges) if count == 1 => format!("una cifra fra {}", set_words(ranges)),
+            Token::Set(ranges) => format!("{count} cifre fra {}", set_words(ranges)),
             Token::OneOrMore => "uno o più caratteri qualsiasi".to_string(),
             Token::ZeroOrMore => "qualsiasi seguito (anche nessun carattere)".to_string(),
         };

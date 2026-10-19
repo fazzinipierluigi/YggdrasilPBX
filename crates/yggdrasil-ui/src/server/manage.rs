@@ -274,6 +274,9 @@ pub const INVALID_AUTH_MODE: &str =
 pub const INVALID_PRIORITY: &str =
     "Priorità non valida: un numero intero da 0 a 4294967295 (più bassa = provata prima)";
 pub const INVALID_DESTINATION_TYPE: &str = "Tipo di destinazione non valido: interno oppure coda";
+/// Il riordino delle rotte in uscita non è riuscito perché l'elenco è
+/// cambiato nel frattempo.
+pub const LIST_CHANGED: &str = "L'elenco è cambiato nel frattempo: ricaricare la pagina";
 /// Spostamento di una rotta in uscita con un verso sconosciuto.
 pub const INVALID_DIRECTION: &str = "Spostamento non valido: su oppure giù";
 /// Motivo del rifiuto di un trunk troppo lungo (`{}`: il massimo).
@@ -335,6 +338,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     INVALID_PRIORITY,
     INVALID_DESTINATION_TYPE,
     INVALID_DIRECTION,
+    LIST_CHANGED,
     REASON_TOO_LONG,
     APPROVAL_NOT_REJECTED,
     APPROVAL_STATE,

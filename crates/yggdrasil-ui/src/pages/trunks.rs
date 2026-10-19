@@ -404,7 +404,7 @@ fn TrunkFields(
         <div
             data-name="IpApprovalInfo"
             class="rounded-md border border-amber-500/50 px-4 py-3 text-sm text-amber-800 dark:text-amber-300"
-            class:hidden=registration
+            class:hidden=move || registration() || approved_ip
         >
             <p class="font-medium">"Serve l'approvazione della piattaforma"</p>
             <p class="mt-1">{IP_APPROVAL_EXPLANATION}</p>
@@ -432,10 +432,14 @@ fn TrunkFields(
                 error=error
             />
         </div>
+        // Trunk per IP già approvato: al posto della spiegazione generale un
+        // solo avviso, coerente con lo stato (solo nel modo per IP).
         {approved_ip
             .then(|| {
                 view! {
-                    <InfoNotice message="Il trunk è approvato: cambiare host, porta o modo di autenticazione lo riporta in attesa di approvazione, e intanto non riceve né invia chiamate." />
+                    <div data-name="ApprovedIpNotice" class:hidden=registration>
+                        <InfoNotice message="Il trunk è approvato: cambiare host, porta o modo di autenticazione lo riporta in attesa di approvazione, e intanto non riceve né invia chiamate." />
+                    </div>
                 }
             })}
         <fieldset class="flex flex-col gap-5 rounded-md border p-4" class:hidden=move || !registration()>

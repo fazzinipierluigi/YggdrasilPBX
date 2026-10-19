@@ -4,9 +4,13 @@
 //! ([`crate::services::routes`]).
 //!
 //! I dati di altri moduli arrivano solo a chi ha `Elenco` su quel modulo
-//! ([`also_allowed`]): stato dei trunk e trunk da scegliere (`Trunks`),
-//! interni (`Extensions`) e code (`Queues`) come destinazioni.
+//! ([`also_allowed`]): trunk da scegliere (`Trunks`), interni
+//! (`Extensions`) e code (`Queues`) come destinazioni o come numeri che
+//! hanno la precedenza sulle rotte. Lo stato del trunk di una rotta (se la
+//! rotta instrada) arriva invece a chiunque veda la rotta: riguarda la rotta
+//! del proprio tenant e non dice altro del trunk.
 
+use crate::services::ServiceError;
 use crate::services::extensions as extension_service;
 use crate::services::queues as queue_service;
 use crate::services::routes::{
@@ -26,9 +30,9 @@ use yggdrasil_telephony::trunk::{TrunkApproval, TrunkAuthMode};
 use yggdrasil_ui::server::{
     DestinationOption, DestinationType, INVALID_DESTINATION_TYPE, INVALID_DIRECTION,
     INVALID_PRIORITY, INVALID_STRIP, InboundFormOptions, InboundRouteInput, InboundRouteList,
-    InboundRouteRow, MOVE_DOWN, MOVE_UP, ManageError, ManageFuture, OutboundFormOptions,
-    OutboundRouteDetail, OutboundRouteInput, OutboundRouteList, OutboundRouteRow, RouteTrunkState,
-    TrunkOption,
+    InboundRouteRow, LIST_CHANGED, MOVE_DOWN, MOVE_UP, ManageError, ManageFuture,
+    OutboundFormOptions, OutboundRouteDetail, OutboundRouteInput, OutboundRouteList,
+    OutboundRouteRow, RouteTrunkState, TrunkOption,
 };
 
 pub const ROUTES_ELENCO: RequiredPermission = RequiredPermission {
@@ -92,17 +96,61 @@ async fn visible_trunks(
     }
 }
 
-/// Stato del trunk `name` (inesistente se manca), se visibile.
-fn trunk_state(
-    trunks: Option<&HashMap<String, TrunkOption>>,
-    name: &str,
-) -> Option<RouteTrunkState> {
-    trunks.map(|trunks| {
+/// Stato del trunk `name` (inesistente se manca). Arriva a chiunque veda la
+/// rotta: dice solo se la rotta instrada, nessun altro dato del trunk.
+fn trunk_state(trunks: &HashMap<String, TrunkOption>, name: &str) -> Option<RouteTrunkState> {
+    Some(
         trunks
             .get(name)
             .map(|trunk| trunk.state)
-            .unwrap_or(RouteTrunkState::Missing)
-    })
+            .unwrap_or(RouteTrunkState::Missing),
+    )
+}
+
+/// Priorità proposta per una nuova rotta: [`PRIORITY_STEP`] dopo l'ultima,
+/// o subito dopo se non c'è spazio; se l'ultima è `u32::MAX`, la prima
+/// libera (come la priorità temporanea del riordino).
+fn next_priority(used: &[u32]) -> u32 {
+    let Some(&max) = used.iter().max() else {
+        return PRIORITY_STEP;
+    };
+    if let Some(next) = max.checked_add(PRIORITY_STEP).or(max.checked_add(1)) {
+        return next;
+    }
+    let used: std::collections::HashSet<u32> = used.iter().copied().collect();
+    (0..=u32::MAX)
+        .find(|priority| !used.contains(priority))
+        .unwrap_or(max)
+}
+
+/// Numeri di interni e code del tenant (hanno la precedenza sulle rotte),
+/// ognuno solo con `Elenco` sul suo modulo.
+async fn local_numbers(
+    state: &AppState,
+    context: &TenantContext,
+) -> Result<(Vec<String>, Vec<String>), ManageError> {
+    let slug = context.slug.as_str();
+    let extensions = if also_allowed(state, slug, EXTENSIONS_ELENCO).await {
+        extension_service::list_extensions(state, context)
+            .await
+            .map_err(|error| fail(error, Entity::OutboundRoute))?
+            .into_iter()
+            .map(|extension| extension.number)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let queues = if also_allowed(state, slug, QUEUES_ELENCO).await {
+        queue_service::list_queues(state, context)
+            .await
+            .map_err(|error| fail(error, Entity::OutboundRoute))?
+            .into_iter()
+            .map(|queue| queue.number)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok((extensions, queues))
 }
 
 /// Trunk da scegliere, ordinati per nome.
@@ -114,7 +162,7 @@ fn trunk_options(trunks: HashMap<String, TrunkOption>) -> Vec<TrunkOption> {
 
 fn outbound_row(
     route: OutboundRouteInfo,
-    trunks: Option<&HashMap<String, TrunkOption>>,
+    trunks: &HashMap<String, TrunkOption>,
 ) -> OutboundRouteRow {
     OutboundRouteRow {
         trunk_state: trunk_state(trunks, &route.trunk),
@@ -135,10 +183,7 @@ fn kind_to_ui(kind: DestinationKind) -> DestinationType {
     }
 }
 
-fn inbound_row(
-    route: InboundRouteInfo,
-    trunks: Option<&HashMap<String, TrunkOption>>,
-) -> InboundRouteRow {
+fn inbound_row(route: InboundRouteInfo, trunks: &HashMap<String, TrunkOption>) -> InboundRouteRow {
     InboundRouteRow {
         trunk_state: trunk_state(trunks, &route.trunk),
         name: route.name,
@@ -188,13 +233,17 @@ pub fn outbound_routes_list(tenant: String) -> ManageFuture<OutboundRouteList> {
         let routes = service::list_outbound_routes(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::OutboundRoute))?;
-        let trunks = visible_trunks(&state, &context).await?;
+        let trunks = trunks_of(&state, &context).await?;
+        let trunks_visible = also_allowed(&state, context.slug.as_str(), TRUNKS_ELENCO).await;
+        let (extension_numbers, queue_numbers) = local_numbers(&state, &context).await?;
         Ok(OutboundRouteList {
-            trunks_visible: trunks.is_some(),
+            trunks_visible,
             rows: routes
                 .into_iter()
-                .map(|route| outbound_row(route, trunks.as_ref()))
+                .map(|route| outbound_row(route, &trunks))
                 .collect(),
+            extension_numbers,
+            queue_numbers,
         })
     })
 }
@@ -217,9 +266,9 @@ pub fn outbound_route_get(
         else {
             return Ok(None);
         };
-        let trunks = visible_trunks(&state, &context).await?;
+        let trunks = trunks_of(&state, &context).await?;
         Ok(Some(OutboundRouteDetail {
-            route: outbound_row(route, trunks.as_ref()),
+            route: outbound_row(route, &trunks),
             position: index + 1,
             total,
         }))
@@ -232,10 +281,8 @@ pub fn outbound_route_options(tenant: String) -> ManageFuture<OutboundFormOption
         let routes = service::list_outbound_routes(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::OutboundRoute))?;
-        let next_priority = match routes.iter().map(|route| route.priority).max() {
-            Some(max) => max.checked_add(PRIORITY_STEP).unwrap_or(max),
-            None => PRIORITY_STEP,
-        };
+        let used: Vec<u32> = routes.iter().map(|route| route.priority).collect();
+        let next_priority = next_priority(&used);
         let trunks = visible_trunks(&state, &context).await?;
         Ok(OutboundFormOptions {
             trunks: trunks.map(trunk_options),
@@ -327,7 +374,17 @@ pub fn outbound_route_move(tenant: String, name: String, direction: String) -> M
         };
         service::move_outbound_route(&state, &context, &name, direction)
             .await
-            .map_err(|error| fail(error, Entity::OutboundRoute))
+            .map_err(|error| {
+                // L'elenco è cambiato nel frattempo: un messaggio che dice
+                // di ricaricare l'elenco (lo stato resta 409).
+                let modified = error == ServiceError::Modified;
+                let error = fail(error, Entity::OutboundRoute);
+                if modified {
+                    ManageError::general(LIST_CHANGED)
+                } else {
+                    error
+                }
+            })
     })
 }
 
@@ -339,12 +396,13 @@ pub fn inbound_routes_list(tenant: String) -> ManageFuture<InboundRouteList> {
         let routes = service::list_inbound_routes(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::InboundRoute))?;
-        let trunks = visible_trunks(&state, &context).await?;
+        let trunks = trunks_of(&state, &context).await?;
+        let trunks_visible = also_allowed(&state, context.slug.as_str(), TRUNKS_ELENCO).await;
         Ok(InboundRouteList {
-            trunks_visible: trunks.is_some(),
+            trunks_visible,
             rows: routes
                 .into_iter()
-                .map(|route| inbound_row(route, trunks.as_ref()))
+                .map(|route| inbound_row(route, &trunks))
                 .collect(),
         })
     })
@@ -355,11 +413,11 @@ pub fn inbound_route_get(tenant: String, name: String) -> ManageFuture<Option<In
         let (state, context) = tenant_call(&tenant, ROUTES_LETTURA).await?;
         let route = match service::get_inbound_route(&state, &context, &name).await {
             Ok(route) => route,
-            Err(crate::services::ServiceError::NotFound) => return Ok(None),
+            Err(ServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(fail(error, Entity::InboundRoute)),
         };
-        let trunks = visible_trunks(&state, &context).await?;
-        Ok(Some(inbound_row(route, trunks.as_ref())))
+        let trunks = trunks_of(&state, &context).await?;
+        Ok(Some(inbound_row(route, &trunks)))
     })
 }
 
@@ -470,4 +528,19 @@ pub fn inbound_route_delete(tenant: String, name: String) -> ManageFuture<()> {
         ));
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_proposed_priority_follows_the_last_or_takes_the_first_free() {
+        assert_eq!(next_priority(&[]), PRIORITY_STEP);
+        assert_eq!(next_priority(&[10, 30, 20]), 40);
+        // Oltre il massimo: subito dopo l'ultima, se c'è spazio.
+        assert_eq!(next_priority(&[u32::MAX - 3]), u32::MAX - 2);
+        // L'ultima è `u32::MAX`: la prima libera, mai una già usata.
+        assert_eq!(next_priority(&[0, 1, u32::MAX]), 2);
+    }
 }

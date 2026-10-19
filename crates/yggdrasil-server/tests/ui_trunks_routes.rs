@@ -803,6 +803,59 @@ async fn routes_on_unapproved_trunks_are_saved_warned_and_not_routed() {
     );
     assert!(html.contains("Qualsiasi numero"), "{html}");
 
+    // Lo stato del trunk riguarda il proprio tenant: l'avviso c'è anche
+    // senza permesso sui trunk (solo lo stato, non le opzioni del select).
+    let routes_only = user_with(state, "rotte", vec![(Module::Routes, Level::Scrittura)]).await;
+    let reply = page(&router, "/acme/admin/outbound-routes", &routes_only).await;
+    assert!(
+        reply.body.contains("data-route=\"mobile\""),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains(
+            "Il trunk operatore è in attesa di approvazione: la rotta non instrada chiamate."
+        ),
+        "{}",
+        reply.body
+    );
+    let reply = page(&router, "/acme/admin/inbound-routes/diretto", &routes_only).await;
+    assert!(
+        reply.body.contains("data-name=\"TrunkWarning\""),
+        "{}",
+        reply.body
+    );
+    let reply = call(&router, "outbound_routes_list", "tenant=acme", &routes_only).await;
+    let value = reply.json();
+    assert_eq!(value["trunks_visible"], false);
+    assert_eq!(value["rows"][1]["trunk_state"], "Pending");
+    // Numeri di interni e code (precedenza nella prova di un numero) solo
+    // con il permesso sul modulo.
+    assert_eq!(value["extension_numbers"], serde_json::json!([]));
+    let with_extensions = user_with(
+        state,
+        "rotte_interni",
+        vec![
+            (Module::Routes, Level::Elenco),
+            (Module::Extensions, Level::Elenco),
+        ],
+    )
+    .await;
+    let reply = call(
+        &router,
+        "outbound_routes_list",
+        "tenant=acme",
+        &with_extensions,
+    )
+    .await;
+    assert_eq!(
+        reply.json()["extension_numbers"],
+        serde_json::json!(["100"])
+    );
+    assert_eq!(reply.json()["queue_numbers"], serde_json::json!([]));
+    let reply = call(&router, "inbound_routes_list", "tenant=acme", &routes_only).await;
+    assert_eq!(reply.json()["rows"][0]["trunk_state"], "Pending");
+
     // Approvato dalla piattaforma: l'avviso sparisce e la rotta instrada.
     platform_trunks::approve(state, "acme", "operatore")
         .await
@@ -815,26 +868,12 @@ async fn routes_on_unapproved_trunks_are_saved_warned_and_not_routed() {
     );
     assert!(dialplan(&fixture).contains("tenant-acme-out_20"));
 
-    // Senza permesso sui trunk lo stato del trunk non si vede.
+    // Revocato: rifiutato, anche per chi ha solo le rotte.
     platform_trunks::revoke(state, "acme", "operatore")
         .await
         .unwrap();
-    let routes_only = user_with(state, "rotte", vec![(Module::Routes, Level::Scrittura)]).await;
-    let reply = page(&router, "/acme/admin/outbound-routes", &routes_only).await;
-    assert!(
-        reply.body.contains("data-route=\"mobile\""),
-        "{}",
-        reply.body
-    );
-    assert!(
-        !reply.body.contains("data-name=\"TrunkWarning\""),
-        "{}",
-        reply.body
-    );
     let reply = call(&router, "outbound_routes_list", "tenant=acme", &routes_only).await;
-    let value = reply.json();
-    assert_eq!(value["trunks_visible"], false);
-    assert_eq!(value["rows"][0]["trunk_state"], serde_json::Value::Null);
+    assert_eq!(reply.json()["rows"][1]["trunk_state"], "Rejected");
     let reply = call(&router, "outbound_routes_list", "tenant=acme", &writer).await;
     let value = reply.json();
     assert_eq!(value["trunks_visible"], true);
@@ -960,6 +999,41 @@ async fn outbound_routes_reorder_and_offer_trunks_with_permission() {
         assert!(html.contains(expected), "{expected}: {html}");
     }
     assert!(!html.contains("trunk_beta"), "{html}");
+
+    // Rotta il cui trunk non esiste più (dati scritti fuori dal dominio): in
+    // modifica il trunk attuale resta scelto, segnato "(non esiste)".
+    tenant(state, "acme")
+        .db
+        .collection::<yggdrasil_telephony::route::OutboundRoute>("outbound_routes")
+        .insert_one(yggdrasil_telephony::route::OutboundRoute {
+            name: "orfana".to_string(),
+            priority: 1000,
+            pattern: "_9X.".to_string(),
+            strip: 0,
+            prepend: String::new(),
+            trunk: "fantasma".to_string(),
+            caller_id: None,
+            created_at: mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let reply = page(&router, "/acme/admin/outbound-routes/orfana", &writer).await;
+    let html = &reply.body;
+    assert!(
+        html.contains("<option value=\"fantasma\" selected"),
+        "{html}"
+    );
+    assert!(html.contains("fantasma (non esiste)"), "{html}");
+    assert!(
+        html.contains("Il trunk fantasma non esiste: la rotta non instrada chiamate."),
+        "{html}"
+    );
+    tenant(state, "acme")
+        .db
+        .collection::<mongodb::bson::Document>("outbound_routes")
+        .delete_one(mongodb::bson::doc! { "_id": "orfana" })
+        .await
+        .unwrap();
 
     let routes_only = user_with(state, "rotte", vec![(Module::Routes, Level::Scrittura)]).await;
     let reply = call(

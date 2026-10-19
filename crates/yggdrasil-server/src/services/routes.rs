@@ -284,11 +284,20 @@ pub async fn move_outbound_route(
 ) -> Result<(), ServiceError> {
     domain::move_outbound_route(&tenant.db, name, direction)
         .await
-        .map_err(|error| match error {
-            TelephonyError::NotFound(_) => ServiceError::NotFound,
-            error => ServiceError::internal(error),
-        })?;
+        .map_err(move_error)?;
     regenerate_and_reload(state).await
+}
+
+/// Esito di un riordino fallito: la rotta sparita è `NotFound`; nessuna
+/// priorità libera (`Conflict`) o una priorità presa nel frattempo da
+/// un'altra scrittura (`AlreadyExists`) vogliono dire che l'elenco è
+/// cambiato, da rileggere (`Modified`, 409); il resto è interno.
+fn move_error(error: TelephonyError) -> ServiceError {
+    match error {
+        TelephonyError::NotFound(_) => ServiceError::NotFound,
+        TelephonyError::Conflict(_) | TelephonyError::AlreadyExists => ServiceError::Modified,
+        error => ServiceError::internal(error),
+    }
 }
 
 async fn outbound_exists(tenant: &TenantContext, name: &str) -> Result<bool, ServiceError> {
@@ -399,4 +408,30 @@ async fn inbound_exists(tenant: &TenantContext, name: &str) -> Result<bool, Serv
         .await
         .map_err(ServiceError::internal)?
         .is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un riordino in conflitto (nessuna priorità libera, o una priorità
+    /// presa nel frattempo) è un conflitto da ricaricare, non un errore
+    /// interno.
+    #[test]
+    fn a_conflicting_move_asks_to_reload() {
+        assert_eq!(
+            move_error(TelephonyError::Conflict(
+                "nessuna priorità libera".to_string()
+            )),
+            ServiceError::Modified
+        );
+        assert_eq!(
+            move_error(TelephonyError::AlreadyExists),
+            ServiceError::Modified
+        );
+        assert_eq!(
+            move_error(TelephonyError::NotFound("x".to_string())),
+            ServiceError::NotFound
+        );
+    }
 }

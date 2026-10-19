@@ -3,9 +3,11 @@
 //!
 //! Il tenant è un argomento e il backend (`yggdrasil_server::ui_routes`)
 //! controlla il permesso su quel tenant prima di leggere qualunque dato. I
-//! dati di altri moduli (stato dei trunk, elenchi di trunk, interni e code
-//! da scegliere) arrivano solo a chi ha almeno `Elenco` su quel modulo:
-//! altrimenti `None`, e la pagina chiede di scrivere il valore.
+//! dati di altri moduli (elenchi di trunk, interni e code da scegliere,
+//! numeri di interni e code) arrivano solo a chi ha almeno `Elenco` su quel
+//! modulo: altrimenti vuoti o `None`, e la pagina chiede di scrivere il
+//! valore. Lo stato del trunk di una rotta (se la rotta instrada) arriva
+//! sempre: riguarda la rotta stessa, nel proprio tenant.
 
 use super::manage::ManageError;
 use leptos::prelude::*;
@@ -31,7 +33,7 @@ impl RouteTrunkState {
             RouteTrunkState::Active => "attivo",
             RouteTrunkState::Pending => "in attesa di approvazione",
             RouteTrunkState::Rejected => "rifiutato",
-            RouteTrunkState::Missing => "inesistente",
+            RouteTrunkState::Missing => "non esiste",
         }
     }
 
@@ -85,7 +87,8 @@ pub struct OutboundRouteRow {
     pub prepend: String,
     pub trunk: String,
     pub caller_id: Option<String>,
-    /// Stato del trunk: solo a chi vede i trunk (`Trunks: Elenco`).
+    /// Stato del trunk (riguarda la rotta: sempre presente nelle risposte
+    /// del server; `None` solo per righe costruite altrove).
     pub trunk_state: Option<RouteTrunkState>,
 }
 
@@ -94,8 +97,13 @@ pub struct OutboundRouteRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboundRouteList {
     pub rows: Vec<OutboundRouteRow>,
-    /// L'utente vede lo stato dei trunk.
+    /// L'utente vede i trunk (`Trunks: Elenco`): collegamenti e scelta.
     pub trunks_visible: bool,
+    /// Numeri degli interni del tenant, che hanno la precedenza sulle
+    /// rotte: solo a chi vede gli interni (`Extensions: Elenco`).
+    pub extension_numbers: Vec<String>,
+    /// Numeri delle code: solo a chi vede le code (`Queues: Elenco`).
+    pub queue_numbers: Vec<String>,
 }
 
 /// Risposta di [`outbound_route_get`]: la rotta e la sua posizione
@@ -289,7 +297,7 @@ pub struct InboundRouteRow {
     pub did: String,
     pub destination_type: DestinationType,
     pub destination_number: String,
-    /// Stato del trunk: solo a chi vede i trunk.
+    /// Stato del trunk (sempre presente nelle risposte del server).
     pub trunk_state: Option<RouteTrunkState>,
 }
 
