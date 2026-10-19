@@ -182,6 +182,10 @@ pub fn host_without_port(value: &str) -> Option<String> {
         }
     };
     yggdrasil_telephony::validation::validate_host(host).ok()?;
+    // Un indirizzo IPv6 va fra parentesi quadre in un URI SIP.
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Some(format!("[{host}]"));
+    }
     Some(host.to_string())
 }
 
@@ -251,6 +255,23 @@ fn duplicate(field: &str, entity: Entity) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sip_server_is_the_request_host_without_port() {
+        assert_eq!(
+            host_without_port("pbx.example.it:8443").as_deref(),
+            Some("pbx.example.it")
+        );
+        assert_eq!(host_without_port("10.0.0.1").as_deref(), Some("10.0.0.1"));
+        // IPv6 fra parentesi quadre, come va scritto in un URI SIP.
+        assert_eq!(
+            host_without_port("[fd00::1]:8443").as_deref(),
+            Some("[fd00::1]")
+        );
+        assert_eq!(host_without_port("[fd00::1]").as_deref(), Some("[fd00::1]"));
+        assert_eq!(host_without_port("pbx;x=1"), None);
+        assert_eq!(host_without_port("a:b"), None);
+    }
     use yggdrasil_telephony::trunk::{HostHolder, TrunkAuthMode};
 
     fn error(error: ServiceError, entity: Entity) -> ManageError {

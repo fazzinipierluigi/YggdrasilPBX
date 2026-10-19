@@ -16,14 +16,15 @@ use crate::components::ui::table::{
 use crate::pages::manage::{
     BackLink, CopyButton, CredentialsPanel, DeleteCard, DetailItem, EmptyState, ErrorAlert,
     InfoNotice, Loading, NoScriptNotice, ReadOnlyField, RegistrationBadge, SearchBox, Sort,
-    SortColumn, SortHeader, SuccessNotice, TextField, general_error, matches_search,
-    notice_identifier, polled, shown_label, use_hydrated,
+    SortColumn, SortHeader, SuccessNotice, TextField, aria_sort, clear_search_href, general_error,
+    matches_search, notice_identifier, polled, shown_label, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
     AccessLevel, CallsAvailability, ExtensionCreate, ExtensionDelete, ExtensionDetail,
-    ExtensionList, ExtensionRegeneratePassword, ExtensionRow, ExtensionUpdate, ManageError,
-    RegistrationState, current_permissions, extension_blockers, extension_get, extensions_list,
+    ExtensionList, ExtensionRegeneratePassword, ExtensionRow, ExtensionUpdate, ExtensionUsage,
+    ManageError, RegistrationState, current_permissions, extension_blockers, extension_get,
+    extensions_list,
 };
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -60,6 +61,16 @@ pub fn visible_extensions(rows: &[ExtensionRow], query: &str, sort: Sort) -> Vec
     visible
 }
 
+/// "1 registrato su 3", "2 registrati su 3".
+pub fn registered_label(registered: usize, total: usize) -> String {
+    let word = if registered == 1 {
+        "registrato"
+    } else {
+        "registrati"
+    };
+    format!("{registered} {word} su {total}")
+}
+
 /// Elenco (`Extensions: Elenco`).
 #[component]
 pub fn ExtensionsPage() -> impl IntoView {
@@ -91,7 +102,7 @@ pub fn ExtensionsPage() -> impl IntoView {
                     "Gli interni sono i telefoni del centralino: ognuno ha un numero breve e le credenziali SIP con cui il telefono si registra."
                 </p>
                 {deleted.map(|number| view! { <SuccessNotice message=format!("Interno {number} eliminato.") /> })}
-                <SearchBox search=search placeholder="Cerca per numero, nome o CallerID" />
+                <SearchBox search=search sort=sort placeholder="Cerca per numero, nome o CallerID" />
                 <Transition fallback=Loading>
                     {move || {
                         let tenant = table_tenant.clone();
@@ -178,7 +189,7 @@ fn ExtensionTable(
         .filter(|row| row.registration == RegistrationState::Registered)
         .count();
     let registration_note = if list.registration_available {
-        format!("{registered} registrati su {total}")
+        registered_label(registered, total)
     } else {
         "Stato di registrazione non disponibile: Asterisk non risponde. Riprova tra poco."
             .to_string()
@@ -198,7 +209,7 @@ fn ExtensionTable(
                         <div class="flex flex-col items-start gap-2 text-sm text-muted-foreground">
                             <span>{format!("Nessun interno corrisponde a «{}».", query.trim())}</span>
                             <a
-                                href="?"
+                                href=clear_search_href(sort.get())
                                 class="font-medium text-foreground underline underline-offset-4"
                                 on:click=move |event| {
                                     event.prevent_default();
@@ -258,10 +269,10 @@ fn ExtensionTable(
                 <Table>
                     <TableHeader>
                         <TableRow>
-                            <TableHead>
+                            <TableHead attr:aria-sort=aria_sort(sort, SortColumn::Number)>
                                 <SortHeader label="Numero" column=SortColumn::Number sort=sort search=search />
                             </TableHead>
-                            <TableHead>
+                            <TableHead attr:aria-sort=aria_sort(sort, SortColumn::Name)>
                                 <SortHeader label="Nome" column=SortColumn::Name sort=sort search=search />
                             </TableHead>
                             <TableHead>"CallerID in uscita"</TableHead>
@@ -480,17 +491,21 @@ pub fn ExtensionDetailPage() -> impl IntoView {
 #[component]
 fn ExtensionDetailView(
     detail: ExtensionDetail,
-    blockers: Option<Result<Vec<String>, ManageError>>,
+    blockers: Option<Result<ExtensionUsage, ManageError>>,
     tenant: String,
     can_write: bool,
     status: crate::pages::manage::Polled<Option<ExtensionDetail>>,
 ) -> impl IntoView {
-    let subtitle = (!detail.display_name.is_empty()).then(|| detail.display_name.clone());
+    // Il nome sotto il titolo segue l'ultimo salvataggio.
+    let name = RwSignal::new(detail.display_name.clone());
     view! {
-        {subtitle.map(|name| view! { <p class="-mt-4 text-muted-foreground">{name}</p> })}
+        {move || {
+            let name = name.get();
+            (!name.is_empty()).then(|| view! { <p class="-mt-4 text-muted-foreground" data-name="Subtitle">{name}</p> })
+        }}
         <StatusCard status=status initial=detail.clone() />
         {if can_write {
-            view! { <ExtensionEditCard detail=detail.clone() tenant=tenant.clone() /> }.into_any()
+            view! { <ExtensionEditCard detail=detail.clone() tenant=tenant.clone() name=name /> }.into_any()
         } else {
             view! { <ExtensionReadCard detail=detail.clone() /> }.into_any()
         }}
@@ -582,10 +597,28 @@ fn ExtensionReadCard(detail: ExtensionDetail) -> impl IntoView {
 
 /// Modulo di modifica di nome e CallerID.
 #[component]
-fn ExtensionEditCard(detail: ExtensionDetail, tenant: String) -> impl IntoView {
+fn ExtensionEditCard(
+    detail: ExtensionDetail,
+    tenant: String,
+    name: RwSignal<String>,
+) -> impl IntoView {
     let update = ServerAction::<ExtensionUpdate>::new();
     let hydrated = use_hydrated();
     let pending = update.pending();
+    // Nome inviato, applicato al sottotitolo quando il salvataggio riesce.
+    let sent: StoredValue<Option<String>> = StoredValue::new(None);
+    Effect::new(move |_| {
+        if let Some(input) = update.input().get() {
+            sent.set_value(Some(input.display_name));
+        }
+    });
+    Effect::new(move |_| {
+        if matches!(update.value().get(), Some(Ok(())))
+            && let Some(saved) = sent.get_value()
+        {
+            name.set(saved);
+        }
+    });
     let error = Signal::derive(move || update.value().get().and_then(Result::err));
     let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
     let alert_tenant = tenant.clone();
@@ -737,7 +770,7 @@ fn RegeneratePassword(number: String, tenant: String) -> impl IntoView {
 fn ExtensionDeleteCard(
     number: String,
     tenant: String,
-    blockers: Option<Result<Vec<String>, ManageError>>,
+    blockers: Option<Result<ExtensionUsage, ManageError>>,
 ) -> impl IntoView {
     let delete = ServerAction::<ExtensionDelete>::new();
     let hydrated = use_hydrated();
@@ -746,6 +779,13 @@ fn ExtensionDeleteCard(
     // Rotte non lette: il dialogo chiede conferma e il server rifiuta
     // comunque l'eliminazione bloccata, con l'elenco.
     let blockers = blockers.and_then(Result::ok).unwrap_or_default();
+    let warning = (!blockers.queues.is_empty()).then(|| {
+        format!(
+            "È membro delle code: {}. Nelle code resterà come interno inesistente finché non lo togli.",
+            blockers.queues.join(", ")
+        )
+    });
+    let link_routes = current_permissions().routes >= AccessLevel::Lettura;
     let confirm = {
         let (tenant, number) = (tenant.clone(), number.clone());
         move || {
@@ -770,7 +810,9 @@ fn ExtensionDeleteCard(
             title="Elimina interno"
             description="Eliminare l'interno cancella le sue credenziali: il telefono non potrà più registrarsi né chiamare."
             question=format!("Eliminare l'interno {number}?")
-            blockers=blockers
+            blockers=blockers.routes
+            link_routes=link_routes
+            warning=warning
             tenant=tenant
             subject="l'interno"
             confirm=confirm

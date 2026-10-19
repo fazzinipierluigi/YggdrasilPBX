@@ -74,7 +74,8 @@ pub struct QueueRow {
 }
 
 /// Membro di una coda nel dettaglio: il numero e il nome dell'interno,
-/// `None` se l'interno non esiste (più).
+/// `None` se l'interno non esiste (più) o se i nomi non sono visibili
+/// ([`QueueDetail::names_visible`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueMember {
     pub number: String,
@@ -88,6 +89,10 @@ pub struct QueueDetail {
     pub display_name: String,
     pub strategy: Strategy,
     pub members: Vec<QueueMember>,
+    /// L'utente vede gli interni (`Extensions: Elenco`): i nomi dei membri
+    /// sono letti e `None` vuol dire "interno inesistente". Altrimenti
+    /// nessun nome.
+    pub names_visible: bool,
 }
 
 /// Interno che si può scegliere come membro.

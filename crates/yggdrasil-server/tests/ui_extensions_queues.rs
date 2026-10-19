@@ -284,6 +284,15 @@ fn error_of(reply: &Reply) -> (Option<String>, String) {
     )
 }
 
+/// Un `<th …>` con `aria-sort="{value}"` (sull'intestazione, non sul link).
+fn regex_like_th(html: &str, value: &str) -> bool {
+    html.split("<th").skip(1).any(|tag| {
+        tag.split('>')
+            .next()
+            .is_some_and(|attributes| attributes.contains(&format!("aria-sort=\"{value}\"")))
+    })
+}
+
 /// Le pagine di gestione arrivano complete dal server (modalità `Async`):
 /// nessun frammento in `<template>` da sostituire nel client, dove gli id e
 /// gli script dei dialoghi non funzionerebbero.
@@ -339,6 +348,22 @@ async fn extension_list_shows_only_the_tenant_and_marks_unavailable_states() {
         reply.body
     );
     assert!(reply.body.contains("1 di 2 interni"), "{}", reply.body);
+    // Senza JavaScript la ricerca e "Cancella la ricerca" conservano
+    // l'ordine; `aria-sort` sta sull'intestazione di colonna.
+    let reply = page(
+        &router,
+        "/acme/admin/extensions?q=zzz&ordine=nome-desc",
+        &reader,
+    )
+    .await;
+    let html = &reply.body;
+    assert!(
+        html.contains("name=\"ordine\" value=\"nome-desc\""),
+        "{html}"
+    );
+    assert!(html.contains("href=\"?ordine=nome-desc\""), "{html}");
+    let header = regex_like_th(html, "descending");
+    assert!(header, "{html}");
 
     let reply = call(&router, "extensions_list", "tenant=acme", &reader).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
@@ -511,7 +536,7 @@ async fn registration_and_calls_come_from_asterisk_for_the_tenant_only() {
 
     let reply = page(&router, "/acme/admin/extensions", &user).await;
     let html = &reply.body;
-    assert!(html.contains("1 registrati su 3"), "{html}");
+    assert!(html.contains("1 registrato su 3"), "{html}");
     assert!(html.contains(">Registrato<"), "{html}");
     assert!(html.contains(">Non registrato<"), "{html}");
     assert!(html.contains("Chiamate in corso"), "{html}");
@@ -742,11 +767,27 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
         },
     )
     .await;
+    // 101 è membro di una coda: l'eliminazione non è bloccata ma avvisa.
+    yggdrasil_server::services::queues::create_queue(
+        state,
+        &tenant(state, "acme"),
+        yggdrasil_server::services::queues::NewQueue {
+            number: "500".to_string(),
+            display_name: "Assistenza".to_string(),
+            strategy: yggdrasil_telephony::queue::QueueStrategy::RingAll,
+            members: vec!["101".to_string()],
+        },
+    )
+    .await
+    .unwrap();
     let router = ui::router(state.clone());
     let writer = user_with(
         state,
         "scrittore",
-        vec![(Module::Extensions, Level::Scrittura)],
+        vec![
+            (Module::Extensions, Level::Scrittura),
+            (Module::Routes, Level::Lettura),
+        ],
     )
     .await;
 
@@ -759,6 +800,24 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
         "{html}"
     );
     assert!(html.contains("Non puoi eliminare l'interno"), "{html}");
+    assert!(!html.contains("È membro delle code"), "{html}");
+
+    // Senza `Routes: Lettura` il nome della rotta resta, il collegamento no.
+    let no_routes = user_with(
+        state,
+        "senza_rotte",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let reply = page(&router, "/acme/admin/extensions/100", &no_routes).await;
+    assert!(reply.body.contains("entrata_sede"), "{}", reply.body);
+    assert!(
+        !reply
+            .body
+            .contains("href=\"/acme/admin/inbound-routes/entrata_sede\""),
+        "{}",
+        reply.body
+    );
 
     let reply = call(
         &router,
@@ -767,7 +826,10 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
         &writer,
     )
     .await;
-    assert_eq!(reply.json(), serde_json::json!(["entrata_sede"]));
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({"routes": ["entrata_sede"], "queues": []})
+    );
     let reply = call(
         &router,
         "extension_delete",
@@ -795,6 +857,22 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
         reply.body.contains("Eliminare l'interno 101?"),
         "{}",
         reply.body
+    );
+    assert!(
+        reply.body.contains("È membro delle code: 500"),
+        "{}",
+        reply.body
+    );
+    let reply = call(
+        &router,
+        "extension_blockers",
+        "tenant=acme&number=101",
+        &writer,
+    )
+    .await;
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({"routes": [], "queues": ["500"]})
     );
     let reply = call(
         &router,
@@ -886,6 +964,16 @@ async fn queue_pages_pick_members_and_describe_strategies() {
     let router = ui::router(state.clone());
     let writer = user_with(state, "scrittore", vec![(Module::Queues, Level::Scrittura)]).await;
     let reader = user_with(state, "lettore", vec![(Module::Queues, Level::Lettura)]).await;
+    // Chi vede anche gli interni ne vede i nomi fra i membri.
+    let named_reader = user_with(
+        state,
+        "lettore_nomi",
+        vec![
+            (Module::Queues, Level::Lettura),
+            (Module::Extensions, Level::Elenco),
+        ],
+    )
+    .await;
 
     // Gli interni da scegliere sono solo quelli del tenant.
     let reply = call(&router, "queue_member_options", "tenant=acme", &writer).await;
@@ -927,7 +1015,13 @@ async fn queue_pages_pick_members_and_describe_strategies() {
         reply.location.as_deref(),
         Some("/acme/admin/queues/500?creata=1")
     );
-    let reply = call(&router, "queue_get", "tenant=acme&number=500", &reader).await;
+    let reply = call(
+        &router,
+        "queue_get",
+        "tenant=acme&number=500",
+        &named_reader,
+    )
+    .await;
     assert_eq!(
         reply.json(),
         serde_json::json!({
@@ -938,8 +1032,25 @@ async fn queue_pages_pick_members_and_describe_strategies() {
                 {"number": "100", "display_name": "Reception"},
                 {"number": "101", "display_name": "Magazzino"},
             ],
+            "names_visible": true,
         })
     );
+    // Senza permesso sugli interni: niente nomi.
+    let reply = call(&router, "queue_get", "tenant=acme&number=500", &reader).await;
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({
+            "number": "500",
+            "display_name": "Assistenza",
+            "strategy": "RingAll",
+            "members": [
+                {"number": "100", "display_name": null},
+                {"number": "101", "display_name": null},
+            ],
+            "names_visible": false,
+        })
+    );
+    assert!(!reply.body.contains("Reception"), "{}", reply.body);
 
     let reply = page(&router, "/acme/admin/queues", &reader).await;
     let html = &reply.body;
@@ -963,6 +1074,10 @@ async fn queue_pages_pick_members_and_describe_strategies() {
     );
     assert!(html.contains("value=\"Assistenza\""), "{html}");
     assert!(html.contains("Elimina coda"), "{html}");
+    assert!(
+        html.contains("Chi compone il numero della coda non raggiungerà più nessuno; gli interni membri restano."),
+        "{html}"
+    );
 
     // Un membro che non è (più) un interno resta visibile come tale.
     let reply = call(
@@ -973,12 +1088,25 @@ async fn queue_pages_pick_members_and_describe_strategies() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    let reply = page(&router, "/acme/admin/queues/500", &reader).await;
+    let reply = page(&router, "/acme/admin/queues/500", &named_reader).await;
     let html = &reply.body;
     for expected in ["Il meno recente", "Magazzino", "999", "interno inesistente"] {
         assert!(html.contains(expected), "{expected}: {html}");
     }
-    for absent in ["Elimina coda", "name=\"members\"", "Salva modifiche"] {
+    for absent in [
+        "Elimina coda",
+        "name=\"members\"",
+        "Salva modifiche",
+        "nome non visibile",
+    ] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+    let reply = page(&router, "/acme/admin/queues/500", &reader).await;
+    let html = &reply.body;
+    for expected in ["101", "999", "nome non visibile"] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    for absent in ["Magazzino", "interno inesistente"] {
         assert!(!html.contains(absent), "{absent}: {html}");
     }
 
@@ -1010,4 +1138,67 @@ async fn queue_pages_pick_members_and_describe_strategies() {
     let reply = call(&router, "queue_member_options", "tenant=beta", &writer).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);
     assert!(!reply.body.contains("Beta Uno"), "{}", reply.body);
+}
+
+/// MongoDB che non risponde (qui: un documento illeggibile) durante il
+/// rendering: la pagina risponde 200 con l'intestazione e l'avviso al posto
+/// dei dati; la stessa lettura come server function ha lo stato d'errore.
+#[tokio::test]
+async fn database_errors_while_rendering_keep_the_page() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    add_extension(state, "acme", "100", "Reception").await;
+    yggdrasil_server::services::queues::create_queue(
+        state,
+        &tenant(state, "acme"),
+        yggdrasil_server::services::queues::NewQueue {
+            number: "500".to_string(),
+            display_name: "Assistenza".to_string(),
+            strategy: yggdrasil_telephony::queue::QueueStrategy::RingAll,
+            members: vec!["100".to_string()],
+        },
+    )
+    .await
+    .unwrap();
+    let router = ui::router(state.clone());
+    let user = user_with(
+        state,
+        "utente",
+        vec![
+            (Module::Extensions, Level::Elenco),
+            (Module::Queues, Level::Lettura),
+        ],
+    )
+    .await;
+    tenant(state, "acme")
+        .db
+        .collection::<mongodb::bson::Document>("extensions")
+        .insert_one(mongodb::bson::doc! { "_id": "rotto", "display_name": 42 })
+        .await
+        .unwrap();
+
+    for (uri, title) in [
+        ("/acme/admin/extensions", ">Interni</h1>"),
+        ("/acme/admin/queues/500", ">Coda 500</h1>"),
+    ] {
+        let reply = page(&router, uri, &user).await;
+        assert_eq!(reply.status, StatusCode::OK, "{uri}: {}", reply.body);
+        assert!(reply.body.contains(title), "{uri}: {}", reply.body);
+        assert!(
+            reply.body.contains(ui_server::SERVICE_UNAVAILABLE),
+            "{uri}: {}",
+            reply.body
+        );
+    }
+    let reply = call(&router, "extensions_list", "tenant=acme", &user).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        reply.body
+    );
+    assert_eq!(
+        error_of(&reply),
+        (None, ui_server::SERVICE_UNAVAILABLE.to_string())
+    );
 }

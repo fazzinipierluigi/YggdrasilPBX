@@ -16,8 +16,8 @@ use crate::ui_manage::{Entity, also_allowed, fail, redirect_to, request_host, te
 use std::collections::HashMap;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_ui::server::{
-    CallsAvailability, ExtensionDetail, ExtensionInput, ExtensionList, ExtensionRow, ManageFuture,
-    RegistrationState, SIP_PORT, SipCredentials,
+    CallsAvailability, ExtensionDetail, ExtensionInput, ExtensionList, ExtensionRow,
+    ExtensionUsage, ManageFuture, RegistrationState, SIP_PORT, SipCredentials,
 };
 
 pub const EXTENSIONS_ELENCO: RequiredPermission = RequiredPermission {
@@ -157,12 +157,16 @@ pub fn extension_get(tenant: String, number: String) -> ManageFuture<Option<Exte
     })
 }
 
-pub fn extension_blockers(tenant: String, number: String) -> ManageFuture<Vec<String>> {
+pub fn extension_blockers(tenant: String, number: String) -> ManageFuture<ExtensionUsage> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
-        service::extension_references(&state, &context, &number)
+        let routes = service::extension_references(&state, &context, &number)
             .await
-            .map_err(|error| fail(error, Entity::Extension))
+            .map_err(|error| fail(error, Entity::Extension))?;
+        let queues = crate::services::queues::queues_with_member(&state, &context, &number)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?;
+        Ok(ExtensionUsage { routes, queues })
     })
 }
 

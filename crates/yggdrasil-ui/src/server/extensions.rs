@@ -119,6 +119,15 @@ impl std::fmt::Debug for SipCredentials {
     }
 }
 
+/// Ciò che riguarda l'eliminazione di un interno (risposta di
+/// [`extension_blockers`]): le rotte in entrata che la bloccano e le code
+/// di cui è membro (che non la bloccano).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionUsage {
+    pub routes: Vec<String>,
+    pub queues: Vec<String>,
+}
+
 /// Dati del modulo di un interno (creazione e modifica). CallerID vuoto:
 /// nessuno.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,14 +154,14 @@ pub async fn extension_get(
     (super::manage::manage_backend()?.extension_get)(tenant, number).await
 }
 
-/// Nomi delle rotte in entrata che hanno l'interno come destinazione (e ne
-/// bloccano l'eliminazione). Accesso dichiarato: `Extensions: Scrittura`
-/// (serve solo alla conferma di eliminazione).
+/// Rotte in entrata che hanno l'interno come destinazione (e ne bloccano
+/// l'eliminazione) e code di cui è membro. Accesso dichiarato:
+/// `Extensions: Scrittura` (serve solo alla conferma di eliminazione).
 #[server(prefix = "/api", endpoint = "extension_blockers")]
 pub async fn extension_blockers(
     tenant: String,
     number: String,
-) -> Result<Vec<String>, ManageError> {
+) -> Result<ExtensionUsage, ManageError> {
     (super::manage::manage_backend()?.extension_blockers)(tenant, number).await
 }
 

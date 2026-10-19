@@ -133,6 +133,21 @@ pub async fn queue_references(
         .map_err(ServiceError::internal)
 }
 
+/// Numeri delle code di cui l'interno `member` è membro (avviso, non
+/// blocco, dell'eliminazione dell'interno).
+pub async fn queues_with_member(
+    state: &AppState,
+    tenant: &TenantContext,
+    member: &str,
+) -> Result<Vec<String>, ServiceError> {
+    Ok(list_queues(state, tenant)
+        .await?
+        .into_iter()
+        .filter(|queue| queue.members.iter().any(|known| known == member))
+        .map(|queue| queue.number)
+        .collect())
+}
+
 /// `InUse` con i nomi delle rotte in entrata che hanno la coda come
 /// destinazione.
 pub async fn delete_queue(

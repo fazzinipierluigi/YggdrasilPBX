@@ -4,7 +4,7 @@
 
 use leptos::prelude::*;
 use std::cmp::Ordering;
-use yggdrasil_ui::pages::extensions::visible_extensions;
+use yggdrasil_ui::pages::extensions::{registered_label, visible_extensions};
 use yggdrasil_ui::pages::manage::{
     CredentialsPanel, Sort, SortColumn, compare_numbers, count_label, encode_query, field_error,
     general_error, matches_search, notice_identifier, shown_label,
@@ -254,4 +254,11 @@ fn credentials_panel_warns_and_offers_copy() {
     ] {
         assert!(html.contains(expected), "{expected}: {html}");
     }
+}
+
+#[test]
+fn registered_count_agrees_in_number() {
+    assert_eq!(registered_label(0, 3), "0 registrati su 3");
+    assert_eq!(registered_label(1, 3), "1 registrato su 3");
+    assert_eq!(registered_label(2, 3), "2 registrati su 3");
 }

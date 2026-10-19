@@ -6,7 +6,8 @@
 use crate::services::ServiceError;
 use crate::services::extensions as extension_service;
 use crate::services::queues::{self as service, NewQueue, QueueChanges};
-use crate::ui_manage::{Entity, fail, redirect_to, tenant_call};
+use crate::ui_extensions::EXTENSIONS_ELENCO;
+use crate::ui_manage::{Entity, also_allowed, fail, redirect_to, tenant_call};
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::queue::QueueStrategy;
 use yggdrasil_ui::server::{
@@ -77,10 +78,15 @@ pub fn queue_get(tenant: String, number: String) -> ManageFuture<Option<QueueDet
             Err(ServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(fail(error, Entity::Queue)),
         };
-        // Solo i nomi degli interni membri della coda.
-        let extensions = extension_service::list_extensions(&state, &context)
-            .await
-            .map_err(|error| fail(error, Entity::Queue))?;
+        // I nomi degli interni membri solo a chi vede gli interni.
+        let names_visible = also_allowed(&state, context.slug.as_str(), EXTENSIONS_ELENCO).await;
+        let extensions = if names_visible {
+            extension_service::list_extensions(&state, &context)
+                .await
+                .map_err(|error| fail(error, Entity::Queue))?
+        } else {
+            Vec::new()
+        };
         let members = queue
             .members
             .into_iter()
@@ -97,6 +103,7 @@ pub fn queue_get(tenant: String, number: String) -> ManageFuture<Option<QueueDet
             display_name: queue.display_name,
             strategy: to_ui(queue.strategy),
             members,
+            names_visible,
         }))
     })
 }

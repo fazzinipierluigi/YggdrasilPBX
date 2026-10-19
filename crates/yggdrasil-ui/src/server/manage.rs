@@ -375,7 +375,7 @@ pub use backend::{ManageBackend, ManageFuture, manage_backend};
 mod backend {
     use super::{ManageError, SERVICE_UNAVAILABLE};
     use crate::server::extensions::{
-        ExtensionDetail, ExtensionInput, ExtensionList, SipCredentials,
+        ExtensionDetail, ExtensionInput, ExtensionList, ExtensionUsage, SipCredentials,
     };
     use crate::server::queues::{MemberOption, QueueDetail, QueueInput, QueueRow};
     use std::future::Future;
@@ -396,7 +396,7 @@ mod backend {
     pub struct ManageBackend {
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
-        pub extension_blockers: fn(String, String) -> ManageFuture<Vec<String>>,
+        pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,
         pub extension_create: fn(String, ExtensionInput) -> ManageFuture<SipCredentials>,
         pub extension_update: fn(String, ExtensionInput) -> ManageFuture<()>,
         pub extension_delete: fn(String, String) -> ManageFuture<()>,

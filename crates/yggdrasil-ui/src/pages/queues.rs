@@ -13,8 +13,8 @@ use crate::components::ui::table::{
 use crate::pages::manage::{
     BackLink, DeleteCard, DetailItem, EmptyState, ErrorAlert, Loading, NATIVE_CHECKBOX_CLASS,
     NATIVE_SELECT_CLASS, NoScriptNotice, ReadOnlyField, SearchBox, Sort, SortColumn, SortHeader,
-    SuccessNotice, TextField, compare_numbers, count_label, field_error, general_error,
-    matches_search, notice_identifier, polled, shown_label, use_hydrated,
+    SuccessNotice, TextField, aria_sort, clear_search_href, compare_numbers, count_label,
+    field_error, general_error, matches_search, notice_identifier, shown_label, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
@@ -88,9 +88,11 @@ pub fn QueuesPage() -> impl IntoView {
     let search = RwSignal::new(query.get("q").unwrap_or_default());
     let sort = RwSignal::new(Sort::from_query(query.get("ordine").as_deref()));
     let deleted = notice_identifier(query.get("eliminata"));
+    // Le code cambiano solo per mano degli utenti: nessun aggiornamento
+    // periodico.
     let data = {
         let tenant = tenant.clone();
-        polled(move || queues_list(tenant.clone()))
+        Resource::new(|| (), move |_| queues_list(tenant.clone()))
     };
     let new_href = format!("/{tenant}/admin/queues/new");
     let actions = can_write.then(|| {
@@ -110,12 +112,12 @@ pub fn QueuesPage() -> impl IntoView {
                     "Una coda distribuisce le chiamate fra più interni secondo una strategia, per esempio facendoli squillare tutti insieme."
                 </p>
                 {deleted.map(|number| view! { <SuccessNotice message=format!("Coda {number} eliminata.") /> })}
-                <SearchBox search=search placeholder="Cerca per numero, nome, strategia o membro" />
+                <SearchBox search=search sort=sort placeholder="Cerca per numero, nome, strategia o membro" />
                 <Transition fallback=Loading>
                     {move || {
                         let tenant = table_tenant.clone();
                         let new_href = new_href.clone();
-                        data.resource
+                        data
                             .get()
                             .map(|outcome| match outcome {
                                 Ok(rows) => {
@@ -131,28 +133,7 @@ pub fn QueuesPage() -> impl IntoView {
                                     }
                                         .into_any()
                                 }
-                                Err(error) => {
-                                    let previous = data.last_valid.get();
-                                    view! {
-                                        <div class="flex flex-col gap-4">
-                                            <ErrorAlert error=error tenant=tenant.clone() />
-                                            {previous
-                                                .map(|rows| {
-                                                    view! {
-                                                        <QueueTable
-                                                            rows=rows
-                                                            search=search
-                                                            sort=sort
-                                                            tenant=tenant
-                                                            new_href=new_href
-                                                            can_write=can_write
-                                                        />
-                                                    }
-                                                })}
-                                        </div>
-                                    }
-                                        .into_any()
-                                }
+                                Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
                             })
                     }}
                 </Transition>
@@ -203,7 +184,7 @@ fn QueueTable(
                         <div class="flex flex-col items-start gap-2 text-sm text-muted-foreground">
                             <span>{format!("Nessuna coda corrisponde a «{}».", query.trim())}</span>
                             <a
-                                href="?"
+                                href=clear_search_href(sort.get())
                                 class="font-medium text-foreground underline underline-offset-4"
                                 on:click=move |event| {
                                     event.prevent_default();
@@ -250,10 +231,10 @@ fn QueueTable(
                 <Table>
                     <TableHeader>
                         <TableRow>
-                            <TableHead>
+                            <TableHead attr:aria-sort=aria_sort(sort, SortColumn::Number)>
                                 <SortHeader label="Numero" column=SortColumn::Number sort=sort search=search />
                             </TableHead>
-                            <TableHead>
+                            <TableHead attr:aria-sort=aria_sort(sort, SortColumn::Name)>
                                 <SortHeader label="Nome" column=SortColumn::Name sort=sort search=search />
                             </TableHead>
                             <TableHead>"Strategia"</TableHead>
@@ -786,6 +767,7 @@ fn QueueDetailView(
 /// Coda in sola lettura.
 #[component]
 fn QueueReadCard(detail: QueueDetail, tenant: String) -> impl IntoView {
+    let names_visible = detail.names_visible;
     let mut members = detail.members.clone();
     members.sort_by(|a, b| compare_numbers(&a.number, &b.number));
     let members_view = if members.is_empty() {
@@ -795,10 +777,22 @@ fn QueueReadCard(detail: QueueDetail, tenant: String) -> impl IntoView {
             .into_iter()
             .map(|member| {
                 let href = format!("/{tenant}/admin/extensions/{}", member.number);
-                let name = match member.display_name {
-                    Some(name) => view! { <span class="text-muted-foreground">{name}</span> }.into_any(),
-                    None => view! { <span class="text-destructive">"interno inesistente"</span> }.into_any(),
+                let name = match (names_visible, member.display_name) {
+                    (true, Some(name)) => view! { <span class="text-muted-foreground">{name}</span> }.into_any(),
+                    (true, None) => view! { <span class="text-destructive">"interno inesistente"</span> }.into_any(),
+                    (false, _) => view! { <span class="text-muted-foreground italic">"nome non visibile"</span> }.into_any(),
                 };
+                // Senza permesso sugli interni il collegamento porterebbe a
+                // "Accesso negato".
+                if !names_visible {
+                    return view! {
+                        <li class="flex gap-2">
+                            <span class="font-mono">{member.number}</span>
+                            {name}
+                        </li>
+                    }
+                    .into_any();
+                }
                 view! {
                     <li class="flex gap-2">
                         <a class="font-mono underline-offset-4 hover:underline" href=href rel="external">
@@ -807,6 +801,7 @@ fn QueueReadCard(detail: QueueDetail, tenant: String) -> impl IntoView {
                         {name}
                     </li>
                 }
+                .into_any()
             })
             .collect_view();
         view! { <ul class="flex flex-col gap-1" data-name="QueueMembers">{items}</ul> }.into_any()
@@ -893,6 +888,7 @@ fn QueueDeleteCard(
     let pending = delete.pending();
     let error = Signal::derive(move || delete.value().get().and_then(Result::err));
     let blockers = blockers.and_then(Result::ok).unwrap_or_default();
+    let link_routes = current_permissions().routes >= AccessLevel::Lettura;
     let confirm = {
         let (tenant, number) = (tenant.clone(), number.clone());
         move || {
@@ -915,9 +911,10 @@ fn QueueDeleteCard(
     view! {
         <DeleteCard
             title="Elimina coda"
-            description="Le chiamate in arrivo alla coda non avranno più destinazione: i membri restano come interni."
+            description="Chi compone il numero della coda non raggiungerà più nessuno; gli interni membri restano."
             question=format!("Eliminare la coda {number}?")
             blockers=blockers
+            link_routes=link_routes
             tenant=tenant
             subject="la coda"
             confirm=confirm

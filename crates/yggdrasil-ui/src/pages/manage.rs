@@ -358,7 +358,12 @@ pub fn EmptyState(
 /// Casella di ricerca di un elenco: con JavaScript filtra mentre si scrive,
 /// senza ricarica la pagina con `?q=` (il server filtra allo stesso modo).
 #[component]
-pub fn SearchBox(search: RwSignal<String>, placeholder: &'static str) -> impl IntoView {
+pub fn SearchBox(
+    search: RwSignal<String>,
+    /// Ordine corrente: senza JavaScript la ricerca lo conserva.
+    sort: RwSignal<Sort>,
+    placeholder: &'static str,
+) -> impl IntoView {
     view! {
         <form
             method="get"
@@ -377,6 +382,12 @@ pub fn SearchBox(search: RwSignal<String>, placeholder: &'static str) -> impl In
                 autocomplete="off"
                 bind_value=search
                 attr:value=search.get_untracked()
+            />
+            <input
+                type="hidden"
+                name="ordine"
+                value=sort.get_untracked().query_value()
+                prop:value=move || sort.get().query_value()
             />
         </form>
     }
@@ -414,18 +425,9 @@ pub fn SortHeader(
             (false, _) => "",
         }
     };
-    let aria_sort = move || {
-        let current = sort.get();
-        match (current.column == column, current.descending) {
-            (true, false) => "ascending",
-            (true, true) => "descending",
-            (false, _) => "none",
-        }
-    };
     view! {
         <a
             href=href
-            aria-sort=aria_sort
             class="inline-flex items-center gap-1 hover:text-foreground"
             on:click=move |event| {
                 event.prevent_default();
@@ -437,6 +439,24 @@ pub fn SortHeader(
         </a>
     }
     .into_any()
+}
+
+/// Valore di `aria-sort` per l'intestazione (`<th>`) della colonna `column`.
+pub fn aria_sort(sort: RwSignal<Sort>, column: SortColumn) -> impl Fn() -> &'static str + Copy {
+    move || {
+        let current = sort.get();
+        match (current.column == column, current.descending) {
+            (true, false) => "ascending",
+            (true, true) => "descending",
+            (false, _) => "none",
+        }
+    }
+}
+
+/// `href` di "Cancella la ricerca": l'elenco senza ricerca, nello stesso
+/// ordine.
+pub fn clear_search_href(sort: Sort) -> String {
+    format!("?ordine={}", sort.query_value())
 }
 
 /// Codifica di un valore per la query dell'URL (caratteri non alfanumerici
@@ -598,6 +618,12 @@ pub fn DeleteCard(
     question: String,
     /// Rotte in entrata che bloccano l'eliminazione.
     blockers: Vec<String>,
+    /// Con `Routes: Lettura` i nomi delle rotte sono collegamenti.
+    link_routes: bool,
+    /// Avviso che non blocca (per esempio le code di cui l'interno è
+    /// membro), mostrato nel dialogo.
+    #[prop(optional_no_strip)]
+    warning: Option<String>,
     /// Tenant, per i collegamenti alle rotte.
     #[prop(into)]
     tenant: String,
@@ -616,6 +642,9 @@ pub fn DeleteCard(
     let routes = blockers
         .into_iter()
         .map(|route| {
+            if !link_routes {
+                return view! { <li class="font-mono">{route}</li> }.into_any();
+            }
             let href = format!("/{tenant}/admin/inbound-routes/{route}");
             view! {
                 <li>
@@ -624,6 +653,7 @@ pub fn DeleteCard(
                     </a>
                 </li>
             }
+            .into_any()
         })
         .collect_view();
     let dialog_description = if blocked {
@@ -654,6 +684,15 @@ pub fn DeleteCard(
                                     <AlertDialogTitle>{question}</AlertDialogTitle>
                                     <AlertDialogDescription>{dialog_description}</AlertDialogDescription>
                                 </AlertDialogHeader>
+                                {warning
+                                    .filter(|_| !blocked)
+                                    .map(|warning| {
+                                        view! {
+                                            <p data-name="DeleteWarning" class="text-sm text-amber-700 dark:text-amber-400">
+                                                {warning}
+                                            </p>
+                                        }
+                                    })}
                                 {blocked
                                     .then(|| {
                                         view! {
