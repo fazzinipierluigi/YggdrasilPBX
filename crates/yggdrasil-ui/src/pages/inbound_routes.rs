@@ -376,24 +376,40 @@ fn DestinationField(
 ) -> impl IntoView {
     let kind = RwSignal::new(initial_type);
     // Un elenco per tipo; in modifica il numero attuale c'è sempre fra le
-    // scelte del suo tipo (segnato se non esiste più), così il campo
-    // mostra ciò che si salva.
+    // scelte del suo tipo (segnato "(non esiste)" se non esiste più, come il
+    // trunk mancante di una rotta in uscita), così il campo mostra ciò che
+    // si salva.
+    let initial_options = match initial_type {
+        DestinationType::Extension => &extensions,
+        DestinationType::Queue => &queues,
+    };
+    let initial_missing = !initial_number.is_empty()
+        && initial_options
+            .as_ref()
+            .is_some_and(|options| !options.iter().any(|option| option.number == initial_number));
     let with_current = |choice: DestinationType, options: Option<Vec<DestinationOption>>| {
         options.map(|mut options| {
-            if choice == initial_type
-                && !initial_number.is_empty()
-                && !options.iter().any(|option| option.number == initial_number)
-            {
+            if choice == initial_type && initial_missing {
                 options.insert(
                     0,
                     DestinationOption {
                         number: initial_number.clone(),
-                        display_name: "non esiste".to_string(),
+                        display_name: String::new(),
                     },
                 );
             }
             options
         })
+    };
+    let missing_label = {
+        let initial_number = initial_number.clone();
+        move |choice: DestinationType, option: &DestinationOption| {
+            if initial_missing && choice == initial_type && option.number == initial_number {
+                format!("{} (non esiste)", option.number)
+            } else {
+                option.label()
+            }
+        }
     };
     let extensions = with_current(DestinationType::Extension, extensions);
     let queues = with_current(DestinationType::Queue, queues);
@@ -470,7 +486,7 @@ fn DestinationField(
                         .map(|option| {
                             view! {
                                 <option value=option.number.clone() selected=option.number == initial>
-                                    {option.label()}
+                                    {missing_label(choice, option)}
                                 </option>
                             }
                         })

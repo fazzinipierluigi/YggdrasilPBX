@@ -1654,3 +1654,48 @@ fn the_trunk_password_is_hidden_in_debug_of_the_service_inputs() {
     assert!(!debug.contains(SECRET), "{debug}");
     assert!(debug.contains("utente"), "{debug}");
 }
+
+/// Rotta in entrata la cui destinazione non esiste più (dati scritti fuori
+/// dal dominio): in modifica il numero attuale resta scelto, segnato
+/// "(non esiste)" come il trunk mancante di una rotta in uscita.
+#[tokio::test]
+async fn a_missing_destination_is_marked_like_a_missing_trunk() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    add_trunk(state, "acme", registration_trunk("sede", "sip.example.it")).await;
+    add_extension(state, "100", "Reception").await;
+    tenant(state, "acme")
+        .db
+        .collection::<yggdrasil_telephony::route::InboundRoute>(
+            yggdrasil_telephony::route::INBOUND_ROUTES_COLLECTION,
+        )
+        .insert_one(yggdrasil_telephony::route::InboundRoute {
+            name: "orfana".to_string(),
+            trunk: "sede".to_string(),
+            did: "0212".to_string(),
+            destination: Destination {
+                kind: DestinationKind::Extension,
+                number: "102".to_string(),
+            },
+            created_at: mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let router = ui::router(state.clone());
+    let writer = user_with(
+        state,
+        "scrittore",
+        vec![
+            (Module::Routes, Level::Scrittura),
+            (Module::Extensions, Level::Elenco),
+        ],
+    )
+    .await;
+    let reply = page(&router, "/acme/admin/inbound-routes/orfana", &writer).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = &reply.body;
+    assert!(html.contains("<option value=\"102\" selected"), "{html}");
+    assert!(html.contains("102 (non esiste)"), "{html}");
+    assert!(!html.contains("102 · non esiste"), "{html}");
+    assert!(html.contains("100 · Reception"), "{html}");
+}
