@@ -1,13 +1,16 @@
 # STATE
 
-Aggiornato: 2026-10-18 (Fase 1, pezzo 1 chiuso: merge di `feat/phase1-calls` in `develop`
-eseguito)
+Aggiornato: 2026-10-24 (Fase 1, pezzo 2 completato sul branch `feat/phase1-ui-pages`: merge
+in `develop` NON eseguito)
 
 ## Fase corrente
 Fase 1 — MVP telefonico, in tre pezzi (spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`):
 pezzo 1 (chiamate end-to-end) chiuso: merge fast-forward di `feat/phase1-calls` in `develop`
 eseguito il 2026-10-18 dopo conferma dell'utente (HEAD `8284150`, nessun push); pezzo 2 (pagine
-UI di interni, trunk e rotte, più i trunk `ip` gestiti dalla piattaforma) e pezzo 3 (TUI) da fare.
+UI di gestione, più i trunk `ip` approvati dalla piattaforma; spec
+`docs/superpowers/specs/2026-10-18-phase1-ui-pages-design.md`) completato sul branch
+`feat/phase1-ui-pages` il 2026-10-24, merge NON eseguito (fix-wave finale e conferma
+dell'utente in attesa); pezzo 3 (TUI) da fare.
 Fase 0 — Fondamenta: chiusa il 2026-10-16, merge fast-forward di `feat/phase0-ui` in `develop`
 eseguito dopo conferma dell'utente (HEAD `06b0254`, nessun push).
 Storico: Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -542,7 +545,25 @@ CI scaffold, git con branch master/develop).
   installazione con chiamate reali SIPp (sezione 16c, 86 verifiche): matrice ridotta 4 su 4
   verde. Scostamenti dalla spec nella sua ultima sezione.
 
+- **Fase 1, pezzo 2: pagine di gestione e trunk IP dalla piattaforma** (branch
+  `feat/phase1-ui-pages`, base `5977e7b`; piano
+  `docs/superpowers/plans/2026-10-18-phase1-ui-pages.md`): otto task con
+  subagent-driven-development (dettaglio in JOURNAL, 2026-10-24). Strato di servizio condiviso
+  fra REST e server function; pagine `/{tenant}/admin/{extensions,queues,trunks,
+  outbound-routes,inbound-routes}` (elenco, `/new`, dettaglio), `/{tenant}/admin/calls`,
+  dashboard con conteggi; `/platform/admin/trunks` (approva, rifiuta, revoca) e
+  `/platform/admin/calls`. Trunk `ip` in attesa finché la piattaforma non li approva (non
+  instradano). Suite 724 passati, 0 falliti; test di installazione (16c con l'approvazione,
+  16d nuova) verde su debian-12 e alpine-3.22, explicit e rendered. Merge NON eseguito.
+
 ## PROSSIMA AZIONE CONCRETA
+Fase 1, pezzo 2 completato sul branch `feat/phase1-ui-pages` (2026-10-24, ultimo commit del
+Task 8): merge in `develop` NON eseguito. Prossimi passi: review finale del branch e fix-wave
+finale (minori rinviati dei task 1-7, elencati nel ledger
+`.superpowers/sdd/2026-10-18-phase1-ui-pages/progress.md` e in JOURNAL del 2026-10-24), poi
+merge su conferma dell'utente; poi il pezzo 3 (TUI).
+
+Storico (pezzo 1):
 Fase 1, pezzo 1 chiuso: merge fast-forward di `feat/phase1-calls` in `develop` eseguito il
 2026-10-18 (HEAD `8284150`, nessun push); worktree e branch rimossi. Verifiche del controllore
 prima del merge: suite 583 passati, fmt e clippy verdi; matrice ridotta 4/4 verde dal fix-wave.

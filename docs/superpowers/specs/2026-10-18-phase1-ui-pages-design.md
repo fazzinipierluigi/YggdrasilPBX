@@ -3,7 +3,12 @@
 Data: 2026-10-18. Stato: richiesto dall'utente senza mockup né revisione ("creale senza
 revisione, nel modo più completo ed esaustivo possibile, senza dimenticare l'aspetto user
 friendly; se non vanno le modificheremo a posteriori"). Le scelte di dettaglio sono del
-progettista e sono marcate "(scelta)".
+progettista e sono marcate "(scelta)". Implementata dal 2026-10-18 al 2026-10-24 sul branch
+`feat/phase1-ui-pages` (otto task, piano `docs/superpowers/plans/2026-10-18-phase1-ui-pages.md`):
+suite 724 passati, 0 falliti; test di installazione con l'approvazione del trunk `ip` e le
+pagine nuove verde sulla matrice ridotta (debian-12 e alpine-3.22, explicit e rendered). Merge
+in `develop` in attesa (fix-wave finale e conferma dell'utente). Gli scostamenti decisi in
+esecuzione sono nell'ultima sezione e prevalgono sul testo sopra.
 
 ## Obiettivo
 
@@ -155,3 +160,97 @@ blocca l'eliminazione (riferimenti da rotte).
   risposte REST esistenti restano identiche.
 - Componenti rust-ui mancanti nel registro per Leptos: in quel caso componenti minimi scritti a
   mano, dichiarati nel report.
+
+## Scostamenti decisi in esecuzione
+
+Decisioni prese durante l'esecuzione del piano (righe `Ruling:` del ledger
+`.superpowers/sdd/2026-10-18-phase1-ui-pages/progress.md`, task 1-7, più il Task 8).
+Prevalgono sul testo sopra. Le voci minori rinviate ("minor (deferred)" del ledger) restano
+aperte per la fix-wave finale del branch.
+
+Strato di servizio ed errori:
+
+- **`ServiceError` più ricco** (Task 1): varianti `Malformed{field,message}` (400),
+  `ReferenceMissing{field,message}` e `HostUnavailable{message}`, poi `HostHeld{by}` (409, solo
+  verso la piattaforma) e `Modified` (409, "trunk modificato, ricaricare"). Servono a non
+  cambiare codici e corpi delle API REST esistenti.
+- **Riordino delle rotte in uscita** in tre scritture non atomiche con ripristino; la priorità
+  temporanea è `max+1` (la rotta bloccata a metà è valutata per ultima, non per prima), con
+  ripiego sulla più piccola libera solo se `u32::MAX` è occupato.
+- **Messaggio d'errore della password** che contiene il valore: la UI non lo mostra né lo
+  registra; l'elenco chiuso dei messaggi è imposto in serializzazione (`ser()` di
+  `ManageError` sanitizza ogni messaggio fuori elenco), non solo per convenzione.
+
+Trunk IP approvati dalla piattaforma (correggono "resta in creazione come oggi" e "409 se un
+altro trunk della piattaforma usa lo stesso host"):
+
+- **Contano solo i trunk vivi** (`ip` approvati e `registration`). In creazione e modifica dal
+  tenant: stesso tenant come oggi (ogni altro trunk, in qualunque stato); fra tenant, per un
+  trunk `ip` nessun controllo (il conflitto si vede all'approvazione, il che chiude l'oracolo
+  M2); per un trunk `registration` conflitto solo con i trunk `ip` approvati. All'approvazione:
+  conflitto con ogni trunk vivo di qualunque tenant, escluso il trunk stesso; i trunk in
+  attesa o rifiutati non contano. Un tenant può quindi creare un trunk `ip` in attesa su un
+  host già occupato: verrà bloccato all'approvazione. La generazione non cambia.
+- **Conflitto all'approvazione con tenant e nome** dei trunk che occupano l'host, solo verso
+  la piattaforma (`HostHeld`); verso il tenant il messaggio resta quello di prima, senza nomi.
+- **Modifica condizionata a ciò che è stato letto** (host, porta, modo): una modifica da una
+  lettura vecchia risponde `Modified` invece di approvare un host non controllato; lo stesso
+  per l'approvazione di un trunk cambiato o sparito dopo la lettura.
+- **"Richiedi di nuovo l'approvazione"**: un trunk rifiutato torna in attesa, solo su azione
+  del tenant (nella pagina del trunk; nessuna API REST nuova).
+- **`created_at` in secondi Unix** nel tipo della piattaforma.
+- **Migrazione**: `down` seguito da `up` rende approvati anche i trunk in attesa o rifiutati
+  (documentato nello step).
+- **Rifiuto e revoca con motivo facoltativo** (al massimo 500 caratteri); la revoca porta il
+  trunk a `rejected` con il motivo. Le azioni della piattaforma portano host e porta mostrati
+  dalla pagina (`*_as_seen`): se il tenant li ha cambiati, l'esito è "Il trunk è stato
+  modificato dal tenant, ricaricare la pagina".
+- **Nessuna pagina di dettaglio** per i trunk IP della piattaforma (la spec dice "e
+  dettaglio"): ogni riga mostra già descrizione, host e porta, data, motivo e trunk in
+  conflitto, e il piano non dichiarava un percorso di dettaglio.
+- **Avviso "rotta con trunk non approvato"** mostrato a chi vede la rotta anche senza
+  `Trunks: Elenco`: riguarda il proprio tenant e chi gestisce le rotte deve sapere che la rotta
+  non instrada; si mostra solo lo stato, nessun dettaglio del trunk. Lo stesso vale per "Prova
+  un numero".
+
+Pagine:
+
+- **Form con controlli nativi**: `<select>` e `<input type=checkbox>` nativi (o campi nascosti)
+  dove serve l'invio, perché `select` e `checkbox` del registro rust-ui non sono controlli di
+  form.
+- **Dialoghi e select solo nell'albero renderizzato dal server**: nessun dialogo creato solo
+  dal client (gli id di `use_random` differiscono fra SSR e client e il dialogo non si
+  aprirebbe). Per questo le pagine di gestione usano `SsrMode::Async` (i dialoghi devono stare
+  nell'HTML del server).
+- **Modifiche solo con JavaScript** (avviso `noscript`): senza JavaScript la password SIP
+  generata non sarebbe mostrabile; ricerca e ordinamento funzionano anche senza (`?q=`).
+- **Nome `new` rifiutato** come identificatore di trunk e rotte (collide con `/new`): le API
+  REST rispondono 400/422 a un trunk o una rotta di nome `new`. Per interni e code (numeri)
+  resta alla fix-wave finale.
+- **Porta 0 rifiutata dalla UI** e ricarica con redirect dopo il salvataggio di trunk e rotte.
+- **Anteprima della rotta** (`route_preview`) nell'ordine reale del dialplan generato (strip,
+  poi `FILTER`), non in quello del piano: il dialplan generato è l'autorità.
+- **"Server SIP" proposto dall'host della richiesta**: dietro un proxy inverso che riscrive
+  `Host` il valore mostrato può essere quello interno; la correzione è rinviata alla Fase 11
+  (il pannello lo avvisa già). Gli altri minori di usabilità delle review sono stati corretti
+  nei fix round.
+- **Blocchi dell'eliminazione e permessi degli altri moduli**: `extension_blockers` (numeri
+  delle code) e `trunk_blockers` (nomi delle rotte) li mostrano anche senza il permesso su
+  quei moduli; la correzione (filtrare come `queue_get`) è rinviata alla fix-wave finale.
+- **Dimensione del WASM** misurata e rinviata alla Fase 11 (ottimizzazione di profilo,
+  `wasm-opt`, suddivisione): la spec chiede solo di misurarla. Il primo caricamento scarica
+  circa 3,2 MB non compressi.
+
+Test di installazione (Task 8):
+
+- **Approvazione con la server function della pagina**, non con un'API REST di piattaforma
+  (non ne è stata creata nessuna): `POST /api/platform_trunk_approve` con la sessione di
+  piattaforma, `Origin` uguale all'host e host e porta come li mostra la pagina. Prima
+  dell'approvazione il test verifica che il provider non sia riconosciuto (INVITE senza
+  credenziali al DID → 401 o 403, nessun INVITE all'interno), oltre all'assenza di `match` e
+  dell'endpoint.
+- **Utente senza il modulo**: un ruolo `solo-stato` (le sole grant del modulo `Stato`) creato
+  in MongoDB come il ruolo `senza-stato` della Fase 0, perché `senzastato` ha tutti i moduli
+  di gestione.
+- **Dimensioni misurate** (build del 2026-10-24): binario di release 72537744 byte (38945608
+  il 2026-10-16), tarball 22160285, WASM 3243408 (1143782 con `gzip -9`), JS 28257, CSS 56562.

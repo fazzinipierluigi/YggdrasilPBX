@@ -54,8 +54,9 @@ Artefatti in `packaging/dist/` (git-ignored):
   gzip). Contiene cinque file: `VERSION`, `yggdrasil` (binario), `yggdrasil.service`,
   `yggdrasil.openrc` e `yggdrasil-openrc-launcher.sh`, con proprietario 0/0, ordine dei file e
   mtime fissi (`SOURCE_DATE_EPOCH`, altrimenti la data dell'ultimo commit) e gzip senza nome e
-  data. Pesa circa 13,8 MB (13821261 byte nella build del 2026-10-16, con la UI web), il
-  binario circa 38,9 MB (38945608 byte; 27,7 MB prima della UI, che incorpora sito e font);
+  data. Pesa circa 22,2 MB (22160285 byte nella build del 2026-10-24, con le pagine di
+  gestione; 13,8 MB il 2026-10-16 con la sola UI di Fase 0), il binario circa 72,5 MB
+  (72537744 byte; 38,9 MB il 2026-10-16, 27,7 MB prima della UI, che incorpora sito e font);
 - `yggdrasil-sign-linux-x86_64` e `yggdrasil-sign-linux-x86_64.sha256`: lo strumento che
   `install.sh` usa per verificare la firma, con il suo SHA-256;
 - `tools/`: `yggdrasil-sign`, `yggdrasil-asterisk-config` e `yggdrasil-ari-ping`, statici, che
@@ -88,7 +89,14 @@ La UI web (Leptos, SSR con idratazione) è servita dal binario `yggdrasil` stess
 costruito (`target/site/pkg/yggdrasil.{wasm,js,css}` e i font Inter in `target/site/fonts/`)
 è incorporato a compilazione (`rust-embed`) e servito su `/pkg/` e `/fonts/`. Nessun file
 della UI viene installato a parte e nessuna risorsa viene da CDN. Pagine: `/{tenant}/login`,
-`/{tenant}/` (dashboard), `/platform/login`, `/platform/` e il wizard `/setup`.
+`/{tenant}/` (dashboard con lo stato e i conteggi), `/platform/login`, `/platform/` e il wizard
+`/setup`; le pagine di gestione del tenant `/{tenant}/admin/{extensions,queues,trunks,
+outbound-routes,inbound-routes}` (elenco, `/new` e dettaglio `/{id}`) e
+`/{tenant}/admin/calls` (chiamate attive), ognuna con il permesso del suo modulo (elenco
+`Elenco`, dettaglio `Lettura`, modifiche `Scrittura`: senza il permesso 403 "Accesso negato");
+per la piattaforma `/platform/admin/trunks` (approvazione dei trunk per IP) e
+`/platform/admin/calls`. Le pagine di gestione sono renderizzate per intero dal server; le
+modifiche (dialoghi, salvataggi) richiedono JavaScript.
 
 Il sito si costruisce **solo in container**, con `packaging/ui/build-site.sh` (immagine
 `yggdrasil-ui-build:<toolchain>-leptos-<versione>` da `packaging/ui/Dockerfile`, versioni
@@ -108,10 +116,13 @@ cargo test --workspace -- --test-threads=1
 font) `build-site.sh` va rilanciato, altrimenti binario e test girano sugli asset della build
 precedente. `build-release.sh` e la CI lo ricostruiscono sempre.
 
-Dimensioni (build del 2026-10-16): WASM 936502 byte, JS 25344, CSS 37872 (minificato da
-lightningcss: il colore primario del tema `oklch(0.508 0.118 165.612)` compare come
-`oklch(50.8% .118 165.612)`), font 740216 byte in tutto; il binario di release cresce di circa
-11 MB rispetto a prima della UI (vedi "Build di release").
+Dimensioni (build del 2026-10-24, con le pagine di gestione): WASM 3243408 byte (1143782 con
+`gzip -9`), JS 28257, CSS 56562 (minificato da lightningcss: il colore primario del tema
+`oklch(0.508 0.118 165.612)` compare come `oklch(50.8% .118 165.612)`), font 744596 byte in
+tutto. Con la sola UI di Fase 0 (2026-10-16) erano WASM 936502, JS 25344, CSS 37872, font
+740216, e il binario di release cresceva di circa 11 MB rispetto a prima della UI; con le
+pagine di gestione il binario è passato da 38,9 a 72,5 MB (vedi "Build di release"). La
+riduzione (profilo, `wasm-opt`, suddivisione del WASM) è rinviata alla Fase 11.
 
 Tempi: in locale `build-release.sh` intero, con le immagini e le cache già presenti, ha
 richiesto 76 s la prima volta (sito circa 10 s, binario musl 25 s, il resto firma e tarball)
@@ -446,13 +457,43 @@ Trunk (API `/{tenant}/trunks`, campo `auth_mode`):
   password. Le chiamate in entrata sono riconosciute dal parametro `line` del Contact
   registrato, non dall'indirizzo del provider: più tenant possono usare lo stesso provider.
 - `ip`: niente registrazione né credenziali; il provider è riconosciuto dall'indirizzo da cui
-  arrivano le sue richieste (sezione `identify` con `match = host`). L'host è un nome DNS o un
-  solo indirizzo IP (niente reti, niente elenchi). Un host già usato da un altro trunk della
-  piattaforma, di qualunque tenant, è rifiutato con 409 se uno dei due trunk è `ip`. Se due
-  trunk condividono comunque un host (dati precedenti, nome DNS e IP dello stesso server),
-  nessuno dei trunk `ip` su quell'host riceve la `identify`: le chiamate in entrata da
-  quell'host non sono riconosciute da nessun trunk e vengono rifiutate (un `warn` nel log lo
-  dice). Un nome DNS e l'indirizzo a cui risolve non sono riconosciuti come lo stesso host.
+  arrivano le sue richieste (sezione `identify` con `match = host`). L'host è un solo
+  indirizzo IP (niente reti, niente elenchi, niente nomi DNS). Un trunk `ip` **funziona solo
+  dopo l'approvazione della piattaforma** (vedi sotto). Se due trunk condividono comunque un
+  host (dati precedenti), nessuno dei trunk `ip` su quell'host riceve la `identify`: le
+  chiamate in entrata da quell'host non sono riconosciute da nessun trunk e vengono rifiutate
+  (un `warn` nel log lo dice).
+
+Approvazione dei trunk per IP. Un trunk `ip` accetta senza password tutto ciò che arriva dal
+suo indirizzo: un tenant non deve poter prendere da solo l'indirizzo di un provider. Per
+questo:
+
+- **Cosa vede il tenant.** Il trunk `ip` nasce "in attesa di approvazione" (`approval:
+  "pending"` nella lettura REST, avviso nelle pagine `/{tenant}/admin/trunks`). Finché non è
+  approvato **non instrada**: non ha endpoint né `identify` in `pjsip.conf`, le chiamate in
+  entrata dal suo indirizzo ricevono 401 o 403 come quelle di uno sconosciuto, e le rotte che
+  lo usano si salvano ma sono saltate dalla generazione (la pagina della rotta lo dice). Se la
+  piattaforma rifiuta, il tenant legge lo stato `rejected` e il motivo (se dato) nella pagina
+  del trunk e può chiedere di nuovo l'approvazione. Cambiare host, porta o modo di
+  autenticazione di un trunk approvato lo riporta in attesa; cambiare nome o CallerID no. Il
+  campo `approval` di un form REST è ignorato: il tenant non si approva da solo.
+- **Cosa fa la piattaforma.** La pagina `/platform/admin/trunks` (sessione di piattaforma)
+  elenca le richieste in attesa, i trunk approvati e quelli rifiutati di tutti i tenant, con
+  host, porta, data e i trunk che occupano già lo stesso host. Le azioni sono Approva,
+  Rifiuta (motivo facoltativo, al massimo 500 caratteri) e Revoca (un trunk approvato torna
+  rifiutato). Ogni azione porta host e porta che la pagina ha mostrato: se il tenant li ha
+  cambiati nel frattempo non si applica ("ricaricare la pagina"). L'approvazione è rifiutata
+  se l'host è già usato da un trunk attivo (un altro trunk `ip` approvato o un trunk con
+  registrazione), e la pagina dice quale. Dopo ogni azione la configurazione è rigenerata e
+  ricaricata via ARI.
+- **Unicità dell'host** (sempre solo se uno dei due trunk è `ip`). Il tenant riceve 409 se
+  crea o modifica un trunk sull'host di un altro suo trunk, in qualunque stato, oppure un
+  trunk con registrazione sull'host di un trunk `ip` approvato di un altro tenant. Fra tenant
+  diversi un trunk `ip` si crea anche su un host già usato: il conflitto lo vede la
+  piattaforma all'approvazione, dove contano i trunk attivi (`ip` approvati e
+  `registration`). Il messaggio verso il tenant non nomina altri tenant né trunk.
+- **Aggiornamento.** I trunk `ip` creati prima di questa versione diventano approvati con la
+  migrazione: continuano a funzionare come prima.
 
 Una richiesta che non viene da un interno autenticato né da un trunk riconosciuto riceve 401
 o 403 e non entra nel dialplan.
@@ -702,6 +743,11 @@ esecuzione `explicit` su debian-12 è fallita nella sezione 20 (sonda dei descri
 scarico, verde. Gli altri dodici sistemi non sono stati provati con la UI (matrice completa
 rinviata alla Fase 11).
 
+Con le pagine di gestione e l'approvazione dei trunk per IP (2026-10-24, branch
+`feat/phase1-ui-pages`, sezione 16c con 121 verifiche, 17 in più del pezzo 1, e sezione 16d
+con 82), solo debian-12 e alpine-3.22 in entrambe le modalità, tutte verdi: debian-12 581 /
+590, alpine-3.22 582 / 591.
+
 Perché i numeri differiscono: su OpenRC le verifiche dell'hardening di systemd non girano, al
 loro posto quelle di ciò che OpenRC garantisce; alcune verifiche esistono solo su un init
 (per esempio `NRestarts=0` su systemd, il lanciatore su OpenRC); Arch ha una verifica in più
@@ -826,8 +872,21 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     `0612345600`) e 101, il trunk `prov` (`auth_mode=ip`, host = IP del container `prov`), la
     rotta in uscita `_0X.` (strip 1, prepend `39`), la rotta in entrata DID `0612345678` →
     100; in `beta` l'interno 100. Dopo i CRUD: reload via ARI riuscito, PID di Asterisk e
-    `restarts` invariati, UDP e TCP 5060 ancora in ascolto. Verifiche:
+    `restarts` invariati, UDP e TCP 5060 ancora in ascolto; il trunk `prov` è in attesa
+    (`approval: "pending"`), senza `match` in `pjsip.conf` e senza endpoint `acme-prov` in
+    ARI. Verifiche:
     1. REGISTER di 100 e 101 con le credenziali restituite dalla creazione → 200;
+    1b. trunk in attesa: il provider chiama il DID `0612345678` senza credenziali e riceve 401
+       o 403 (qualunque altra risposta finale fa fallire lo scenario), 100 registrato non
+       riceve nessun INVITE; `/platform/admin/trunks` mostra la richiesta con la conferma
+       "Approvare il trunk prov di acme?" e senza "Revoca approvazione". Poi la piattaforma
+       approva con la server function della pagina (`POST /api/platform_trunk_approve`,
+       sessione di piattaforma, `Origin` uguale all'host, tenant, nome, host e porta mostrati)
+       → 200; `approval: "approved"`, reload riuscito, `match` in `pjsip.conf`, endpoint
+       `acme-prov` in ARI, la pagina offre "Revoca approvazione". Le verifiche successive che
+       usano `prov` (uscita, entrata dal DID, negativi di frode, `&` nel numero composto)
+       passano con il trunk approvato come nel pezzo 1. Mutazione eseguita a mano: con il trunk
+       approvato prima della prova "non riconosciuto" il test fallisce su quella prova;
     2. 100 chiama 101: durante la chiamata `GET /acme/calls/active` ha 2 canali
        (`available: true`), `GET /platform/calls/active` 2 canali del tenant `acme`,
        `GET /beta/calls/active` nessuno; dopo il BYE 0;
@@ -848,6 +907,22 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     Alla fine nessun canale rimasto (API del tenant, della piattaforma e `GET /ari/channels`)
     e PID di Asterisk invariato. Solo segnalazione SIP su UDP: niente RTP (SIPp non manda
     media), niente chiamate su TCP, niente NAT;
+16d. pagine di gestione: un utente `solostato` con il solo modulo `Stato` (ruolo
+    `solo-stato`, creato in MongoDB via `mongosh` come `senzastato`) entra e vede la dashboard
+    (200) senza i collegamenti alla gestione. Per ognuna di `/acme/admin/{extensions,queues,
+    trunks,outbound-routes,inbound-routes}`, delle loro pagine `/new`, dei dettagli
+    `extensions/100`, `trunks/prov`, `outbound-routes/nazionali`, `inbound-routes/reception` e
+    di `/acme/admin/calls`: con `mrossi` 200 con il titolo nell'`<h1>` e il foglio di stile
+    del tema, con `solostato` 403 "Accesso negato" senza il titolo. L'elenco degli interni
+    mostra i nomi creati in 16c, il dettaglio di `prov` dice che è approvato.
+    `/platform/admin/trunks` e `/platform/admin/calls`: 200 con tema e navigazione della
+    piattaforma con la sessione di piattaforma, 303 verso `/platform/login` con quella di un
+    tenant. Creazione con la server function della pagina "Nuovo interno"
+    (`POST /api/extension_create`, form urlencoded): 403 con `Origin: https://evil.example`,
+    403 per `solostato`, e dopo i due rifiuti l'interno 102 non esiste; con `mrossi` e
+    `Origin` uguale all'host 200 con utente SIP `acme-102` e password, riletto con
+    `GET /acme/extensions/102` (nome uguale) e nella pagina del dettaglio, endpoint
+    `acme-102` caricato in ARI;
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

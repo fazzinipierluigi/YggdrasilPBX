@@ -1884,3 +1884,72 @@ locale di `feat/phase1-calls` in `develop`, HEAD `8284150`, nessun push; worktre
 rimossi. Verifiche del controllore prima del merge: suite 583 passati 0 falliti, fmt e clippy
 verdi. Decisione dell'utente sui trunk `ip`: creati o approvati solo dalla piattaforma, nel
 pezzo 2 della Fase 1.
+
+## 2026-10-24 — Fase 1, pezzo 2: pagine di gestione e trunk IP dalla piattaforma (merge NON eseguito)
+
+Spec `docs/superpowers/specs/2026-10-18-phase1-ui-pages-design.md`, piano
+`docs/superpowers/plans/2026-10-18-phase1-ui-pages.md`; branch `feat/phase1-ui-pages`, base
+`5977e7b`; otto task con subagent-driven-development, ognuno con review (ledger
+`.superpowers/sdd/2026-10-18-phase1-ui-pages/progress.md`). Spec e piano senza revisione per
+scelta dell'utente ("nel modo più completo ed esaustivo possibile, user friendly").
+
+- Task 1 (`20ce238`, fix `25cbc33`): strato di servizio condiviso fra API REST e server
+  function, rigenerazione della password SIP, riordino delle rotte in uscita (priorità
+  temporanea `max+1` con ripristino).
+- Task 2 (`31ab306`, fix `c5aec14`): trunk `ip` in attesa, approvati, rifiutati; solo gli
+  approvati generati; host occupato solo dai trunk vivi; conflitto d'approvazione con i trunk
+  che lo occupano (solo verso la piattaforma); modifica condizionata alla lettura; nuova
+  richiesta d'approvazione; migrazione che approva i trunk `ip` esistenti.
+- Task 3 (`b764f88`): stato di registrazione degli endpoint da ARI.
+- Task 4 (`1ecfbc8`, fix `e29e757`): fondamenta della UI di gestione (componenti rust-ui,
+  navigazione per permesso, elenco chiuso dei messaggi imposto in serializzazione, backend).
+- Task 5 (`8776e1f`, fix `aded0f6`): pagine di interni e code.
+- Task 6 (`885d3ab`, fix `43d7d86`): pagine di trunk e rotte (anteprima, prova di un numero,
+  riordino).
+- Task 7 (`29d5407`..`108f0df`): chiamate attive del tenant e della piattaforma, dashboard con
+  i conteggi, pagina "Trunk IP" della piattaforma (approva, rifiuta, revoca con motivo).
+- Task 8 (`5f3a5e3` e i documenti): nel test di installazione il trunk `prov` nasce in attesa;
+  prima dell'approvazione niente `match` né endpoint, e il provider che chiama il DID senza
+  credenziali riceve 401 o 403 (mutazione: con il trunk approvato prima, il test fallisce su
+  quella prova); la piattaforma approva con `POST /api/platform_trunk_approve`; poi le chiamate
+  del pezzo 1 passano come prima. Nuova sezione 16d: 15 pagine del tenant 200 con titolo e tema
+  per l'amministratore e 403 per un utente con il solo modulo `Stato` (ruolo `solo-stato`
+  creato in MongoDB), pagine di piattaforma, `extension_create` via `/api` (403 da un'altra
+  origine e senza modulo, 200 con la stessa origine, riletto via REST e pagina).
+
+Suite 724 passati, 0 falliti (log del controllore `logs/ctrl-t7-suite.log`; il Task 8 non
+cambia codice Rust). Build di release verde; dimensioni: binario 72537744 byte (38945608 il
+2026-10-16), tarball 22160285, WASM 3243408 (1143782 con `gzip -9`), JS 28257, CSS 56562
+(ottimizzazione rinviata alla Fase 11). Matrice ridotta (sezione 16c 121 verifiche, 17 in più
+del pezzo 1; sezione 16d 82), tutte verdi:
+
+| Sistema | explicit | rendered |
+|---|---|---|
+| debian-12 | 581 | 590 |
+| alpine-3.22 | 582 | 591 |
+
+Minori ancora aperti, per la fix-wave finale del branch (dal ledger): reload non verificato
+su `delete_queue`, `update_trunk`, `delete_trunk`; `error!` fuorviante se la rotta è cancellata
+in concorrenza durante il ripristino del riordino; nessun test che `move_outbound_route` usi la
+temporanea `max+1`; PUT di un trunk cancellato in corsa → 409 `Modified` invece di 404;
+`request_approval` rigenera inutilmente; approvazione non atomica rispetto a una creazione
+concorrente con registrazione; M4 del Task 2 senza test di servizio dedicato; unit test di
+`endpoint_identifier`; client ARI costruito due volte; nessun test lato server con ARI lento o
+JSON malformato; test del timeout ARI da circa 2 s; `/` e `.` ammessi nei parametri dei
+messaggi; `expect_context` e `aria-label` inglese nei componenti copiati; `extension_blockers`
+e `trunk_blockers` che rivelano numeri di code e nomi di rotte senza il permesso del modulo;
+errore sulle code che azzera anche i blocchi delle rotte nel dialogo; `queue_get` che fallisce
+intera se `list_extensions` fallisce; nome di test `regex_like_th` e import fuori posto; IPv6
+fra parentesi nel campo "Server SIP"; sottotitolo aggiornato non provato nel browser; commento
+impreciso "stato 409" e `LIST_CHANGED` senza test d'integrazione; "102 · non esiste"
+incoerente con "(non esiste)"; ramo `None` di `test_number` non più raggiungibile; `Debug` delle
+struct `#[server]` con la password del trunk; nome `new` per interni e code; `reject_as_seen` e
+`revoke_as_seen` non atomici; test stretti mancanti del Task 7 (401 esatto, `TRUNK_MODIFIED` su
+rifiuto e revoca, `tenant_dashboard_counts` di `beta`, durata "1:1"); costo O(N×T) di
+`approval_conflicts` e `list_ip_trunks` ogni 5 s (backlog Fase 11); `fail(error,
+Entity::Extension)` per la lettura degli slug in `ui_calls.rs`; tabella delle chiamate ricreata
+ogni 2 s. In più dal Task 8: la crescita del binario (da 38,9 a 72,5 MB) e del WASM, da
+ridurre nella Fase 11.
+
+Merge in `develop` NON eseguito: in attesa della review finale del branch, della fix-wave
+finale e della conferma dell'utente.
