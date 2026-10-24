@@ -78,8 +78,8 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/setup") view=SetupPage />
                 <Route path=path!("/platform/login") view=PlatformLoginPage />
                 <Route path=path!("/platform/") view=PlatformDashboard />
-                <Route path=path!("/platform/admin/trunks") view=PlatformTrunksPage />
-                <Route path=path!("/platform/admin/calls") view=PlatformCallsPage />
+                <Route path=path!("/platform/admin/trunks") view=PlatformTrunksPage ssr=SsrMode::Async />
+                <Route path=path!("/platform/admin/calls") view=PlatformCallsPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/login") view=TenantLoginPage />
                 <Route path=path!("/:tenant/") view=TenantDashboard />
                 <Route path=path!("/:tenant/admin/extensions") view=ExtensionsPage ssr=SsrMode::Async />
@@ -121,7 +121,7 @@ pub fn App() -> impl IntoView {
                     view=InboundRouteDetailPage
                     ssr=SsrMode::Async
                 />
-                <Route path=path!("/:tenant/admin/calls") view=TenantCallsPage />
+                <Route path=path!("/:tenant/admin/calls") view=TenantCallsPage ssr=SsrMode::Async />
             </Routes>
         </Router>
     }

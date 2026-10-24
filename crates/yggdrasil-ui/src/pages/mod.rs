@@ -16,7 +16,7 @@ pub mod trunks;
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::layout::{AppShell, platform_nav, tenant_nav};
-use crate::pages::dashboard::SystemStatusPanel;
+use crate::pages::dashboard::{PlatformCountsPanel, SystemStatusPanel, TenantCountsPanel};
 use crate::server::{PlatformLogout, TenantLogout, current_permissions};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -77,6 +77,8 @@ pub fn TenantDashboard() -> impl IntoView {
         <TenantShell>
             <div class="flex flex-col gap-6">
                 <h1 class="text-2xl font-semibold">"Dashboard"</h1>
+                <TenantCountsPanel tenant=tenant.clone() />
+                <h2 class="text-lg font-semibold">"Stato del sistema"</h2>
                 <SystemStatusPanel tenant=Some(tenant) />
             </div>
         </TenantShell>
@@ -90,6 +92,8 @@ pub fn PlatformDashboard() -> impl IntoView {
         <PlatformShell>
             <div class="flex flex-col gap-6">
                 <h1 class="text-2xl font-semibold">"Piattaforma"</h1>
+                <PlatformCountsPanel />
+                <h2 class="text-lg font-semibold">"Stato del sistema"</h2>
                 <SystemStatusPanel tenant=None />
             </div>
         </PlatformShell>

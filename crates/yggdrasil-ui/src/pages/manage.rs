@@ -233,6 +233,18 @@ where
     T: Clone + Send + Sync + Serialize + DeserializeOwned + 'static,
     Fut: Future<Output = Result<T, ManageError>> + Send + 'static,
 {
+    polled_every(fetch, Duration::from_secs(POLL_SECONDS))
+}
+
+/// Come [`polled`], con un intervallo diverso (le chiamate attive ogni 2 s).
+pub fn polled_every<T, Fut>(
+    fetch: impl Fn() -> Fut + Send + Sync + 'static,
+    period: Duration,
+) -> Polled<T>
+where
+    T: Clone + Send + Sync + Serialize + DeserializeOwned + 'static,
+    Fut: Future<Output = Result<T, ManageError>> + Send + 'static,
+{
     let refresh = RwSignal::new(0u32);
     let stopped = RwSignal::new(false);
     let last_valid: RwSignal<Option<T>> = RwSignal::new(None);
@@ -242,7 +254,7 @@ where
         Some(Err(error)) if is_session_error(&error) => stopped.set(true),
         _ => {}
     });
-    refresh_every(refresh, stopped, Duration::from_secs(POLL_SECONDS));
+    refresh_every(refresh, stopped, period);
     Polled {
         resource,
         last_valid,

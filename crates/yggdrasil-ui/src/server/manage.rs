@@ -284,6 +284,9 @@ pub const REASON_TOO_LONG: &str = "Il motivo supera i {} caratteri";
 /// Il tenant chiede di nuovo l'approvazione di un trunk che non è rifiutato.
 pub const APPROVAL_NOT_REJECTED: &str =
     "Solo un trunk per IP rifiutato può chiedere di nuovo l'approvazione";
+/// La piattaforma agisce su un trunk che il tenant ha cambiato (host, porta
+/// o modo) o eliminato dopo che la pagina l'ha mostrato.
+pub const TRUNK_MODIFIED: &str = "Il trunk è stato modificato dal tenant, ricaricare la pagina";
 /// La piattaforma agisce su un trunk che non è nello stato richiesto.
 pub const APPROVAL_STATE: &str =
     "Il trunk non è nello stato richiesto da questa operazione: ricaricare la pagina";
@@ -342,6 +345,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     REASON_TOO_LONG,
     APPROVAL_NOT_REJECTED,
     APPROVAL_STATE,
+    TRUNK_MODIFIED,
     DUPLICATE_EXTENSION,
     DUPLICATE_QUEUE,
     DUPLICATE_TRUNK,
@@ -395,6 +399,9 @@ pub use backend::{ManageBackend, ManageFuture, manage_backend};
 #[cfg(feature = "ssr")]
 mod backend {
     use super::{ManageError, SERVICE_UNAVAILABLE};
+    use crate::server::calls::CallsSnapshot;
+    use crate::server::dashboard::{PlatformCounts, TenantCounts};
+    use crate::server::platform_trunks::{PlatformTrunkRow, PlatformTrunkTarget};
     use crate::server::extensions::{
         ExtensionDetail, ExtensionInput, ExtensionList, ExtensionUsage, SipCredentials,
     };
@@ -454,6 +461,14 @@ mod backend {
         pub inbound_route_create: fn(String, InboundRouteInput) -> ManageFuture<()>,
         pub inbound_route_update: fn(String, InboundRouteInput) -> ManageFuture<()>,
         pub inbound_route_delete: fn(String, String) -> ManageFuture<()>,
+        pub active_calls_list: fn(String) -> ManageFuture<CallsSnapshot>,
+        pub platform_active_calls: fn() -> ManageFuture<CallsSnapshot>,
+        pub tenant_dashboard_counts: fn(String) -> ManageFuture<TenantCounts>,
+        pub platform_dashboard_counts: fn() -> ManageFuture<PlatformCounts>,
+        pub platform_ip_trunks: fn() -> ManageFuture<Vec<PlatformTrunkRow>>,
+        pub platform_trunk_approve: fn(PlatformTrunkTarget) -> ManageFuture<()>,
+        pub platform_trunk_reject: fn(PlatformTrunkTarget, String) -> ManageFuture<()>,
+        pub platform_trunk_revoke: fn(PlatformTrunkTarget, String) -> ManageFuture<()>,
     }
 
     /// Backend dal contesto; se manca (configurazione sbagliata del server)

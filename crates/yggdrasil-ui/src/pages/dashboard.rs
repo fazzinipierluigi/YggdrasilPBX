@@ -1,4 +1,5 @@
-//! Dashboard: stato di Asterisk e di MongoDB.
+//! Dashboard: riquadri con i conteggi che portano alle pagine (solo quelli
+//! che l'utente può aprire), stato di Asterisk e di MongoDB.
 //!
 //! [`SystemStatusPanel`] carica `system_status` in SSR (`Resource`) e lo
 //! aggiorna ogni [`REFRESH_SECONDS`] secondi dal client. L'intervallo si
@@ -8,9 +9,12 @@
 
 use crate::components::ui::alert::{Alert, AlertDescription};
 use crate::components::ui::card::{Card, CardContent, CardHeader, CardTitle};
+use crate::pages::extensions::registered_label;
+use crate::pages::manage::{ErrorAlert, Loading, polled};
 use crate::server::{
-    ACCESS_DENIED, AsteriskState, SESSION_MISSING, SystemStatus, error_message,
-    platform_system_status, tenant_system_status,
+    ACCESS_DENIED, AsteriskState, Counted, PlatformCounts, SESSION_MISSING, SystemStatus,
+    TenantCounts, error_message, platform_dashboard_counts, platform_system_status,
+    tenant_dashboard_counts, tenant_system_status,
 };
 use leptos::prelude::*;
 use std::time::Duration;
@@ -266,4 +270,222 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let year = year_of_era + era * 400 + i64::from(month <= 2);
     (year, month, day)
+}
+
+// --- Conteggi (Fase 1, pezzo 2) ---------------------------------------------
+
+/// Riquadri dei conteggi del tenant `tenant`, caricati con la pagina e
+/// aggiornati come lo stato; un errore (non di sessione) compare sopra gli
+/// ultimi conteggi validi.
+#[component]
+pub fn TenantCountsPanel(#[prop(into)] tenant: String) -> impl IntoView {
+    let data = {
+        let tenant = tenant.clone();
+        polled(move || tenant_dashboard_counts(tenant.clone()))
+    };
+    view! {
+        <Transition fallback=Loading>
+            {move || {
+                let tenant = tenant.clone();
+                data.resource
+                    .get()
+                    .map(|outcome| match outcome {
+                        Ok(counts) => view! { <TenantTiles counts=counts tenant=tenant /> }.into_any(),
+                        Err(error) => {
+                            let previous = (!crate::pages::manage::is_session_error(&error))
+                                .then(|| data.last_valid.get())
+                                .flatten();
+                            view! {
+                                <div class="flex flex-col gap-4">
+                                    <ErrorAlert error=error tenant=tenant.clone() />
+                                    {previous.map(|counts| view! { <TenantTiles counts=counts tenant=tenant /> })}
+                                </div>
+                            }
+                                .into_any()
+                        }
+                    })
+            }}
+        </Transition>
+    }
+    .into_any()
+}
+
+/// Riquadri dei conteggi della piattaforma.
+#[component]
+pub fn PlatformCountsPanel() -> impl IntoView {
+    let data = polled(platform_dashboard_counts);
+    view! {
+        <Transition fallback=Loading>
+            {move || {
+                data.resource
+                    .get()
+                    .map(|outcome| match outcome {
+                        Ok(counts) => view! { <PlatformTiles counts=counts /> }.into_any(),
+                        Err(error) => {
+                            let previous = (!crate::pages::manage::is_session_error(&error))
+                                .then(|| data.last_valid.get())
+                                .flatten();
+                            view! {
+                                <div class="flex flex-col gap-4">
+                                    <ErrorAlert error=error tenant="platform" />
+                                    {previous.map(|counts| view! { <PlatformTiles counts=counts /> })}
+                                </div>
+                            }
+                                .into_any()
+                        }
+                    })
+            }}
+        </Transition>
+    }
+    .into_any()
+}
+
+/// "1 rifiutato", "2 approvati": participio con l'accordo.
+fn agreed(count: u32, stem: &str) -> String {
+    let ending = if count == 1 { "o" } else { "i" };
+    format!("{count} {stem}{ending}")
+}
+
+/// Riquadri del tenant: solo quelli presenti (permesso `Elenco` sul
+/// modulo), ognuno porta alla sua pagina.
+#[component]
+pub fn TenantTiles(counts: TenantCounts, #[prop(into)] tenant: String) -> impl IntoView {
+    let href = |section: &str| format!("/{tenant}/admin/{section}");
+    let extensions = counts.extensions.map(|counted| {
+        let (value, detail) = match counted {
+            Counted::Known(counts) => (
+                Some(counts.total.to_string()),
+                Some(match counts.registered {
+                    Some(registered) => registered_label(registered as usize, counts.total as usize),
+                    None => "Registrazione non disponibile: Asterisk non risponde".to_string(),
+                }),
+            ),
+            Counted::Unavailable => (None, None),
+        };
+        view! { <CountTile href=href("extensions") title="Interni" value=value detail=detail /> }
+    });
+    let queues = counts.queues.map(|counted| {
+        let value = known(counted).map(|count| count.to_string());
+        view! { <CountTile href=href("queues") title="Code" value=value detail=None /> }
+    });
+    let trunks = counts.trunks.map(|counted| {
+        let (value, detail) = match counted {
+            Counted::Known(counts) => {
+                let mut parts = Vec::new();
+                if counts.pending > 0 {
+                    parts.push(format!("{} in attesa di approvazione", counts.pending));
+                }
+                if counts.rejected > 0 {
+                    parts.push(agreed(counts.rejected, "rifiutat"));
+                }
+                (
+                    Some(counts.total.to_string()),
+                    (!parts.is_empty()).then(|| parts.join(", ")),
+                )
+            }
+            Counted::Unavailable => (None, None),
+        };
+        view! { <CountTile href=href("trunks") title="Trunk" value=value detail=detail /> }
+    });
+    let routes = counts.routes.map(|counted| {
+        let (value, detail) = match counted {
+            Counted::Known(counts) => (
+                Some((counts.outbound + counts.inbound).to_string()),
+                Some(format!(
+                    "{} in uscita, {} in entrata",
+                    counts.outbound, counts.inbound
+                )),
+            ),
+            Counted::Unavailable => (None, None),
+        };
+        view! { <CountTile href=href("outbound-routes") title="Rotte" value=value detail=detail /> }
+    });
+    let calls = counts.calls.map(|counted| {
+        let value = known(counted).map(|count| count.to_string());
+        let detail = value
+            .is_some()
+            .then(|| "Canali attivi: una chiamata fra due parti ne usa due".to_string());
+        view! { <CountTile href=href("calls") title="Chiamate in corso" value=value detail=detail /> }
+    });
+    view! {
+        <div data-name="DashboardTiles" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {extensions}
+            {queues}
+            {trunks}
+            {routes}
+            {calls}
+        </div>
+    }
+    .into_any()
+}
+
+/// Riquadri della piattaforma: richieste di trunk IP e chiamate in corso.
+#[component]
+pub fn PlatformTiles(counts: PlatformCounts) -> impl IntoView {
+    let (value, detail) = match counts.ip_trunks {
+        Counted::Known(trunks) => (
+            Some(trunks.pending.to_string()),
+            Some(format!(
+                "In attesa di approvazione; {}, {}",
+                agreed(trunks.approved, "approvat"),
+                agreed(trunks.rejected, "rifiutat")
+            )),
+        ),
+        Counted::Unavailable => (None, None),
+    };
+    let calls = known(counts.calls).map(|count| count.to_string());
+    let calls_detail = calls
+        .is_some()
+        .then(|| "Canali attivi di tutti i tenant".to_string());
+    view! {
+        <div data-name="DashboardTiles" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <CountTile href="/platform/admin/trunks".to_string() title="Richieste di trunk IP" value=value detail=detail />
+            <CountTile href="/platform/admin/calls".to_string() title="Chiamate in corso" value=calls detail=calls_detail />
+        </div>
+    }
+    .into_any()
+}
+
+fn known<T>(counted: Counted<T>) -> Option<T> {
+    match counted {
+        Counted::Known(value) => Some(value),
+        Counted::Unavailable => None,
+    }
+}
+
+/// Riquadro con il conteggio (`None`: "Non disponibile") che porta alla
+/// pagina `href`.
+#[component]
+fn CountTile(
+    href: String,
+    title: &'static str,
+    value: Option<String>,
+    detail: Option<String>,
+) -> impl IntoView {
+    let value = match value {
+        Some(value) => view! { <span class="text-3xl font-semibold tabular-nums">{value}</span> }.into_any(),
+        None => view! { <span class="text-base font-medium text-muted-foreground">"Non disponibile"</span> }
+            .into_any(),
+    };
+    view! {
+        <a
+            href=href
+            rel="external"
+            data-name="CountTile"
+            class="block rounded-xl outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+            <Card class="h-full">
+                <CardHeader>
+                    <CardTitle>{title}</CardTitle>
+                </CardHeader>
+                <CardContent>
+                    <div class="flex flex-col gap-1">
+                        {value}
+                        {detail.map(|detail| view! { <span class="text-sm text-muted-foreground">{detail}</span> })}
+                    </div>
+                </CardContent>
+            </Card>
+        </a>
+    }
+    .into_any()
 }
