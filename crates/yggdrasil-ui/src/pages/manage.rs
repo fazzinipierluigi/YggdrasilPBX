@@ -29,6 +29,22 @@ use std::cmp::Ordering;
 use std::future::Future;
 use std::time::Duration;
 
+/// Nome o numero di una riga di un elenco: collegamento al dettaglio solo
+/// se `link` (con `Lettura` sul modulo; con solo `Elenco` il dettaglio
+/// risponderebbe "Accesso negato"), altrimenti testo semplice.
+pub fn detail_link(link: bool, href: String, text: String) -> AnyView {
+    if link {
+        view! {
+            <a class="underline-offset-4 hover:underline" href=href rel="external">
+                {text}
+            </a>
+        }
+        .into_any()
+    } else {
+        view! { <span>{text}</span> }.into_any()
+    }
+}
+
 /// Ogni quanti secondi gli elenchi e gli stati si aggiornano dal client.
 pub const POLL_SECONDS: u64 = 5;
 

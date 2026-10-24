@@ -16,8 +16,8 @@ use crate::components::ui::table::{
 use crate::pages::manage::{
     BackLink, CopyButton, CredentialsPanel, DeleteCard, DetailItem, EmptyState, ErrorAlert,
     InfoNotice, Loading, NoScriptNotice, ReadOnlyField, RegistrationBadge, SearchBox, Sort,
-    SortColumn, SortHeader, SuccessNotice, TextField, aria_sort, clear_search_href, general_error,
-    matches_search, notice_identifier, polled, shown_label, use_hydrated,
+    SortColumn, SortHeader, SuccessNotice, TextField, aria_sort, clear_search_href, detail_link,
+    general_error, matches_search, notice_identifier, polled, shown_label, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
@@ -195,6 +195,7 @@ fn ExtensionTable(
             .to_string()
     };
     let calls_unavailable = list.calls == CallsAvailability::Unavailable;
+    let can_read = current_permissions().extensions >= AccessLevel::Lettura;
     let rows = StoredValue::new(list.rows);
     let visible =
         move || rows.with_value(|rows| visible_extensions(rows, &search.get(), sort.get()));
@@ -237,9 +238,7 @@ fn ExtensionTable(
                 view! {
                     <TableRow attr:data-number=number_attr>
                         <TableCell class="font-mono font-medium">
-                            <a class="underline-offset-4 hover:underline" href=href rel="external">
-                                {row.number.clone()}
-                            </a>
+                            {detail_link(can_read, href, row.number.clone())}
                         </TableCell>
                         <TableCell>{row.display_name.clone()}</TableCell>
                         <TableCell class="font-mono">

@@ -14,8 +14,8 @@ use crate::components::ui::table::{
 use crate::pages::manage::{
     BackLink, DeleteCard, DetailItem, EmptyState, ErrorAlert, Loading, NATIVE_CHECKBOX_CLASS,
     NATIVE_SELECT_CLASS, NoScriptNotice, ReadOnlyField, SearchBox, Sort, SortColumn, SortHeader,
-    SuccessNotice, TextField, aria_sort, clear_search_href, field_error, general_error,
-    matches_search, notice_identifier, shown_label, use_hydrated,
+    SuccessNotice, TextField, aria_sort, clear_search_href, detail_link, field_error,
+    general_error, matches_search, notice_identifier, shown_label, use_hydrated,
 };
 use crate::pages::outbound_routes::{TrunkField, TrunkWarning};
 use crate::pages::{PageHeader, TenantShell, path_param};
@@ -185,6 +185,7 @@ fn InboundTable(
     }
     let permissions = current_permissions();
     let link_trunks = permissions.trunks >= AccessLevel::Lettura;
+    let can_read = permissions.routes >= AccessLevel::Lettura;
     let rows = StoredValue::new(list.rows);
     let visible =
         move || rows.with_value(|rows| visible_inbound_routes(rows, &search.get(), sort.get()));
@@ -246,9 +247,7 @@ fn InboundTable(
                 view! {
                     <TableRow attr:data-route=route_attr>
                         <TableCell class="font-mono font-medium">
-                            <a class="underline-offset-4 hover:underline" href=href rel="external">
-                                {row.name.clone()}
-                            </a>
+                            {detail_link(can_read, href, row.name.clone())}
                         </TableCell>
                         <TableCell>
                             <div class="flex flex-col gap-1">

@@ -377,7 +377,6 @@ async fn trunk_pages_show_the_state_and_never_the_password() {
         "data-trunk=\"sede\"",
         "data-trunk=\"operatore\"",
         "data-trunk=\"scartato\"",
-        "href=\"/acme/admin/trunks/sede\"",
         "3 trunk",
         "sip.example.it:5060",
         "Con registrazione",
@@ -391,7 +390,13 @@ async fn trunk_pages_show_the_state_and_never_the_password() {
     ] {
         assert!(html.contains(expected), "{expected}: {html}");
     }
-    for absent in ["trunk_beta", SECRET, "href=\"/acme/admin/trunks/new\""] {
+    // Con solo `Elenco` il nome non porta al dettaglio ("Accesso negato").
+    for absent in [
+        "trunk_beta",
+        SECRET,
+        "href=\"/acme/admin/trunks/new\"",
+        "href=\"/acme/admin/trunks/sede\"",
+    ] {
         assert!(!html.contains(absent), "{absent}: {html}");
     }
 
@@ -1410,6 +1415,70 @@ async fn trunk_deletion_lists_the_routes_of_both_directions() {
         "{}",
         reply.body
     );
+}
+
+/// Negli elenchi di trunk e rotte il nome porta al dettaglio solo con
+/// `Lettura` sul modulo: con `Elenco` il dettaglio risponderebbe "Accesso
+/// negato".
+#[tokio::test]
+async fn lists_link_to_details_only_with_read_permission() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    add_trunk(state, "acme", registration_trunk("sede", "sip.example.it")).await;
+    add_extension(state, "100", "Reception").await;
+    add_outbound(state, "uscita_sede", 10, "_0X.", "sede").await;
+    create_inbound_route(
+        state,
+        &tenant(state, "acme"),
+        NewInboundRoute {
+            name: "entrata_sede".to_string(),
+            trunk: "sede".to_string(),
+            did: "any".to_string(),
+            destination: Destination {
+                kind: DestinationKind::Extension,
+                number: "100".to_string(),
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let router = ui::router(state.clone());
+    let lister = user_with(
+        state,
+        "elenco",
+        vec![
+            (Module::Trunks, Level::Elenco),
+            (Module::Routes, Level::Elenco),
+        ],
+    )
+    .await;
+    let reader = user_with(
+        state,
+        "lettura",
+        vec![
+            (Module::Trunks, Level::Lettura),
+            (Module::Routes, Level::Lettura),
+        ],
+    )
+    .await;
+    for (uri, link) in [
+        ("/acme/admin/trunks", "href=\"/acme/admin/trunks/sede\""),
+        (
+            "/acme/admin/outbound-routes",
+            "href=\"/acme/admin/outbound-routes/uscita_sede\"",
+        ),
+        (
+            "/acme/admin/inbound-routes",
+            "href=\"/acme/admin/inbound-routes/entrata_sede\"",
+        ),
+    ] {
+        let reply = page(&router, uri, &lister).await;
+        assert_eq!(reply.status, StatusCode::OK, "{uri}: {}", reply.body);
+        assert!(!reply.body.contains(link), "{uri}: {}", reply.body);
+        let reply = page(&router, uri, &reader).await;
+        assert_eq!(reply.status, StatusCode::OK, "{uri}: {}", reply.body);
+        assert!(reply.body.contains(link), "{uri}: {}", reply.body);
+    }
 }
 
 #[tokio::test]

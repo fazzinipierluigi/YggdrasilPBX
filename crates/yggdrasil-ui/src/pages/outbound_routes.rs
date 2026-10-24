@@ -15,8 +15,8 @@ use crate::components::ui::table::{
 };
 use crate::pages::manage::{
     BackLink, DeleteCard, DetailItem, EmptyState, ErrorAlert, Loading, NATIVE_SELECT_CLASS,
-    NoScriptNotice, ReadOnlyField, SearchBox, SuccessNotice, TextField, field_error, general_error,
-    matches_search, notice_identifier, shown_label, use_hydrated,
+    NoScriptNotice, ReadOnlyField, SearchBox, SuccessNotice, TextField, detail_link, field_error,
+    general_error, matches_search, notice_identifier, shown_label, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::route_preview::{
@@ -247,6 +247,7 @@ fn OutboundTable(
     let hydrated = use_hydrated();
     let pending = moves.pending();
     let link_trunks = current_permissions().trunks >= AccessLevel::Lettura;
+    let can_read = current_permissions().routes >= AccessLevel::Lettura;
     let locals = StoredValue::new((list.extension_numbers, list.queue_numbers));
     let rows = StoredValue::new(list.rows);
     let visible = move || rows.with_value(|rows| visible_outbound_routes(rows, &search.get()));
@@ -321,9 +322,7 @@ fn OutboundTable(
                             <span title=format!("Priorità {}", row.priority)>{position}</span>
                         </TableCell>
                         <TableCell class="font-mono font-medium">
-                            <a class="underline-offset-4 hover:underline" href=href rel="external">
-                                {row.name.clone()}
-                            </a>
+                            {detail_link(can_read, href, row.name.clone())}
                         </TableCell>
                         <TableCell>
                             <code class="font-mono" title=description>{row.pattern.clone()}</code>

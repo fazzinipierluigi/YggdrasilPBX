@@ -16,8 +16,9 @@ use crate::components::ui::table::{
 use crate::pages::manage::{
     BackLink, DeleteCard, DetailItem, EmptyState, ErrorAlert, InfoNotice, Loading,
     NATIVE_CHECKBOX_CLASS, NoScriptNotice, ReadOnlyField, RegistrationBadge, SearchBox, Sort,
-    SortColumn, SortHeader, SuccessNotice, TextField, aria_sort, clear_search_href, field_error,
-    general_error, matches_search, notice_identifier, polled, shown_label, use_hydrated,
+    SortColumn, SortHeader, SuccessNotice, TextField, aria_sort, clear_search_href, detail_link,
+    field_error, general_error, matches_search, notice_identifier, polled, shown_label,
+    use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
@@ -239,6 +240,7 @@ fn TrunkTable(
         .iter()
         .any(|row| row.auth_mode == TrunkMode::Registration);
     let registration_unavailable = has_registration && !list.registration_available;
+    let can_read = current_permissions().trunks >= AccessLevel::Lettura;
     let rows = StoredValue::new(list.rows);
     let visible = move || rows.with_value(|rows| visible_trunks(rows, &search.get(), sort.get()));
     let shown = move || shown_label(visible().len(), total, "trunk", "trunk");
@@ -275,9 +277,7 @@ fn TrunkTable(
                 view! {
                     <TableRow attr:data-trunk=name_attr>
                         <TableCell class="font-mono font-medium">
-                            <a class="underline-offset-4 hover:underline" href=href rel="external">
-                                {row.name.clone()}
-                            </a>
+                            {detail_link(can_read, href, row.name.clone())}
                         </TableCell>
                         <TableCell>{row.display_name.clone()}</TableCell>
                         <TableCell class="font-mono">{format!("{}:{}", row.host, row.port)}</TableCell>

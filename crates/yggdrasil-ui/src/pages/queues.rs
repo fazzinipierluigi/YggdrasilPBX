@@ -14,7 +14,8 @@ use crate::pages::manage::{
     BackLink, DeleteCard, DetailItem, EmptyState, ErrorAlert, Loading, NATIVE_CHECKBOX_CLASS,
     NATIVE_SELECT_CLASS, NoScriptNotice, ReadOnlyField, SearchBox, Sort, SortColumn, SortHeader,
     SuccessNotice, TextField, aria_sort, clear_search_href, compare_numbers, count_label,
-    field_error, general_error, matches_search, notice_identifier, shown_label, use_hydrated,
+    detail_link, field_error, general_error, matches_search, notice_identifier, shown_label,
+    use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
@@ -171,6 +172,7 @@ fn QueueTable(
         return view! { <EmptyState title="Nessuna coda" description=description action=action /> }
             .into_any();
     }
+    let can_read = current_permissions().queues >= AccessLevel::Lettura;
     let rows = StoredValue::new(rows);
     let visible = move || rows.with_value(|rows| visible_queues(rows, &search.get(), sort.get()));
     let shown = move || shown_label(visible().len(), total, "coda", "code");
@@ -207,9 +209,7 @@ fn QueueTable(
                 view! {
                     <TableRow attr:data-number=number_attr>
                         <TableCell class="font-mono font-medium">
-                            <a class="underline-offset-4 hover:underline" href=href rel="external">
-                                {row.number.clone()}
-                            </a>
+                            {detail_link(can_read, href, row.number.clone())}
                         </TableCell>
                         <TableCell>{row.display_name.clone()}</TableCell>
                         <TableCell>
@@ -768,6 +768,9 @@ fn QueueDetailView(
 #[component]
 fn QueueReadCard(detail: QueueDetail, tenant: String) -> impl IntoView {
     let names_visible = detail.names_visible;
+    // Il nome si vede con `Extensions: Elenco`; il dettaglio dell'interno
+    // richiede `Lettura` (altrimenti "Accesso negato").
+    let link_members = current_permissions().extensions >= AccessLevel::Lettura;
     let mut members = detail.members.clone();
     members.sort_by(|a, b| compare_numbers(&a.number, &b.number));
     let members_view = if members.is_empty() {
@@ -782,9 +785,9 @@ fn QueueReadCard(detail: QueueDetail, tenant: String) -> impl IntoView {
                     (true, None) => view! { <span class="text-destructive">"interno inesistente"</span> }.into_any(),
                     (false, _) => view! { <span class="text-muted-foreground italic">"nome non visibile"</span> }.into_any(),
                 };
-                // Senza permesso sugli interni il collegamento porterebbe a
+                // Senza `Extensions: Lettura` il collegamento porterebbe a
                 // "Accesso negato".
-                if !names_visible {
+                if !link_members {
                     return view! {
                         <li class="flex gap-2">
                             <span class="font-mono">{member.number}</span>

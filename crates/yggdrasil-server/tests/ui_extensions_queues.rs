@@ -319,7 +319,6 @@ async fn extension_list_shows_only_the_tenant_and_marks_unavailable_states() {
         "Reception",
         "data-number=\"101\"",
         "Magazzino",
-        "href=\"/acme/admin/extensions/100\"",
         "2 interni",
         // ARI assente: lo stato non si legge, la pagina risponde comunque.
         "Stato di registrazione non disponibile",
@@ -328,7 +327,13 @@ async fn extension_list_shows_only_the_tenant_and_marks_unavailable_states() {
     ] {
         assert!(html.contains(expected), "{expected}: {html}");
     }
-    for absent in ["Segreteria Beta", "data-number=\"200\""] {
+    // Con solo `Elenco` il dettaglio risponderebbe "Accesso negato": il
+    // numero non è un collegamento.
+    for absent in [
+        "Segreteria Beta",
+        "data-number=\"200\"",
+        "href=\"/acme/admin/extensions/100\"",
+    ] {
         assert!(!html.contains(absent), "{absent}: {html}");
     }
     // Senza `Scrittura` niente "Nuovo interno"; senza permesso sulle
@@ -909,6 +914,82 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
     let reply = page(&router, "/acme/admin/extensions/101", &writer).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert!(reply.body.contains("Interno inesistente"), "{}", reply.body);
+}
+
+/// Negli elenchi (e fra i membri di una coda) il numero porta al dettaglio
+/// solo con `Lettura` sul modulo: con `Elenco` il dettaglio risponderebbe
+/// "Accesso negato".
+#[tokio::test]
+async fn lists_link_to_details_only_with_read_permission() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    add_extension(state, "acme", "100", "Reception").await;
+    yggdrasil_server::services::queues::create_queue(
+        state,
+        &tenant(state, "acme"),
+        yggdrasil_server::services::queues::NewQueue {
+            number: "500".to_string(),
+            display_name: "Assistenza".to_string(),
+            strategy: yggdrasil_telephony::queue::QueueStrategy::RingAll,
+            members: vec!["100".to_string()],
+        },
+    )
+    .await
+    .unwrap();
+    let router = ui::router(state.clone());
+    let lister = user_with(
+        state,
+        "elenco",
+        vec![
+            (Module::Extensions, Level::Elenco),
+            (Module::Queues, Level::Elenco),
+        ],
+    )
+    .await;
+    let reader = user_with(
+        state,
+        "lettura",
+        vec![
+            (Module::Extensions, Level::Lettura),
+            (Module::Queues, Level::Lettura),
+        ],
+    )
+    .await;
+    // Membri con i nomi (`Extensions: Elenco`) ma senza il dettaglio degli
+    // interni.
+    let queue_reader = user_with(
+        state,
+        "coda_elenco_interni",
+        vec![
+            (Module::Queues, Level::Lettura),
+            (Module::Extensions, Level::Elenco),
+        ],
+    )
+    .await;
+
+    for (uri, link) in [
+        (
+            "/acme/admin/extensions",
+            "href=\"/acme/admin/extensions/100\"",
+        ),
+        ("/acme/admin/queues", "href=\"/acme/admin/queues/500\""),
+    ] {
+        let reply = page(&router, uri, &lister).await;
+        assert_eq!(reply.status, StatusCode::OK, "{uri}: {}", reply.body);
+        assert!(!reply.body.contains(link), "{uri}: {}", reply.body);
+        let reply = page(&router, uri, &reader).await;
+        assert!(reply.body.contains(link), "{uri}: {}", reply.body);
+    }
+
+    let member_link = "href=\"/acme/admin/extensions/100\"";
+    let reply = page(&router, "/acme/admin/queues/500", &queue_reader).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    // Il nome resta visibile, il collegamento no.
+    assert!(reply.body.contains("Reception"), "{}", reply.body);
+    assert!(!reply.body.contains(member_link), "{}", reply.body);
+    let reply = page(&router, "/acme/admin/queues/500", &reader).await;
+    assert!(reply.body.contains("Reception"), "{}", reply.body);
+    assert!(reply.body.contains(member_link), "{}", reply.body);
 }
 
 #[tokio::test]
