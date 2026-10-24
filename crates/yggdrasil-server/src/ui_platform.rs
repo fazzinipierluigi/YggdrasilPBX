@@ -3,9 +3,13 @@
 //! lo strato di servizio [`crate::services::platform_trunks`].
 //!
 //! Le operazioni passano host e porta mostrati dalla pagina (`*_as_seen`):
-//! un trunk che il tenant ha cambiato nel frattempo non viene toccato e la
-//! pagina dice "Il trunk è stato modificato dal tenant". I trunk che
-//! occupano l'host (tenant e nome) sono mostrati solo qui.
+//! un trunk che il tenant ha cambiato nel frattempo di regola non viene
+//! toccato e la pagina dice "Il trunk è stato modificato dal tenant". Solo
+//! l'approvazione è condizionata nel database (host, porta e modo nel
+//! filtro dell'aggiornamento); un rifiuto o una revoca in corsa con una
+//! modifica del tenant lo lascia rifiutato, che è la direzione sicura (il
+//! tenant chiede di nuovo l'approvazione). I trunk che occupano l'host
+//! (tenant e nome) sono mostrati solo qui.
 
 use crate::services::ServiceError;
 use crate::services::platform_trunks::{self as service, PlatformIpTrunk, Seen};

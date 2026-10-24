@@ -204,7 +204,9 @@ altro trunk della piattaforma usa lo stesso host"):
 - **Rifiuto e revoca con motivo facoltativo** (al massimo 500 caratteri); la revoca porta il
   trunk a `rejected` con il motivo. Le azioni della piattaforma portano host e porta mostrati
   dalla pagina (`*_as_seen`): se il tenant li ha cambiati, l'esito è "Il trunk è stato
-  modificato dal tenant, ricaricare la pagina".
+  modificato dal tenant, ricaricare la pagina" e di regola il trunk non viene toccato. Solo
+  l'approvazione è condizionata nel database; un rifiuto o una revoca in corsa con una modifica
+  del tenant lo lascia rifiutato (direzione sicura: il tenant chiede di nuovo l'approvazione).
 - **Nessuna pagina di dettaglio** per i trunk IP della piattaforma (la spec dice "e
   dettaglio"): ogni riga mostra già descrizione, host e porta, data, motivo e trunk in
   conflitto, e il piano non dichiarava un percorso di dettaglio.
