@@ -189,6 +189,26 @@ mongo_create_no_stato_user() {
     return 1
 }
 
+# Chiede a install-test.sh (sull'host) di creare in MongoDB, nel tenant
+# "acme", il ruolo "solo-stato" (le sole grant di tenant-admin del modulo
+# Stato) e l'utente "solostato" con solo quel ruolo (stesso hash di password
+# di mrossi). L'esito, una riga, finisce in $solo_stato_file.
+solo_stato_file=/root/utente-solo-stato.txt
+mongo_create_solo_stato_user() {
+    local deadline=$((SECONDS + 90))
+    rm -f /relay/esito-utente-solo-stato
+    : >/relay/crea-utente-solo-stato
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if [ -f /relay/esito-utente-solo-stato ] && [ ! -e /relay/crea-utente-solo-stato ]; then
+            cat /relay/esito-utente-solo-stato >"$solo_stato_file"
+            rm -f /relay/esito-utente-solo-stato
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
 # Chiede a install-test.sh (sull'host) di creare in MongoDB il tenant "beta"
 # (attivo) con l'utente "mrossi" (stessa password di quello di acme, ruolo
 # tenant-admin). L'esito, una riga, finisce in $beta_file.
@@ -1691,8 +1711,10 @@ check "la risposta 403 non mostra lo stato di Asterisk" not grep -qF 'In esecuzi
 echo "== 16c. chiamate end-to-end con SIPp: interni, trunk per IP e con registrazione, rotte, reload senza riavvio, isolamento, frode"
 # Dati creati con le API REST (form urlencoded, sessione ygg_session):
 #   acme: interni 100 (CallerID in uscita 0612345600) e 101, trunk "prov" per
-#         IP verso il provider finto, rotta in uscita _0X. (strip 1, prepend
-#         39), rotta in entrata DID 0612345678 -> 100;
+#         IP verso il provider finto (nasce in attesa: lo approva la
+#         piattaforma, passo 1b, prima delle chiamate che lo usano), rotta in
+#         uscita _0X. (strip 1, prepend 39), rotta in entrata DID
+#         0612345678 -> 100;
 #   beta: interno 100.
 # I telefoni (container "tel") registrano il Contact sulle porte 5071 (100),
 # 5072 (101) e 5073 (beta-100), dove poi risponde un UAS di SIPp; il
@@ -1714,6 +1736,15 @@ sip_ports_of() {
     ss -ltnp >/root/ss-tcp.txt 2>&1 || true
     grep -Eq ":5060[[:space:]].*users:\(\(\"[^\"]+\",pid=$1," /root/ss-udp.txt &&
         grep -Eq ":5060[[:space:]].*users:\(\(\"[^\"]+\",pid=$1," /root/ss-tcp.txt
+}
+# body_has <nome> <testo>…: il corpo /root/ui-<nome>.body contiene tutti i
+# testi.
+body_has() {
+    local name="$1" text
+    shift
+    for text in "$@"; do
+        grep -qF -- "$text" "/root/ui-$name.body" || return 1
+    done
 }
 # json_get <file> <espressione Python su d>: valore dal JSON del file, o nulla.
 json_get() {
@@ -1840,8 +1871,16 @@ check "la creazione di beta 100 restituisce la password SIP" test -n "$password_
 check "l'endpoint beta-100 è caricato in Asterisk entro 30 s (reload via ARI)" \
     wait_for 30 ari_endpoint_exists beta-100
 check "ultimo reload via ARI riuscito e successivo ai CRUD, entro 30 s" wait_for 30 reload_ok_since "$crud_time"
-check "pjsip.conf: identify del trunk prov con match = $SIPP_PROVIDER_IP" \
-    grep -qxF "match = $SIPP_PROVIDER_IP" /etc/yggdrasil/asterisk/pjsip.conf
+# Il trunk per IP nasce in attesa dell'approvazione della piattaforma: finché
+# non è approvato non è nella configurazione (né endpoint né identify).
+api trunk-prov-letto GET "/$tenant_slug/trunks/prov" "$acme_cookie" >/dev/null
+prov_approval=$(json_get /root/ui-trunk-prov-letto.body 'd["approval"]')
+check "GET /$tenant_slug/trunks/prov: approval = pending (approval: ${prov_approval:-?})" \
+    test "$prov_approval" = "pending"
+check "prima dell'approvazione pjsip.conf non ha l'identify del trunk prov (match = $SIPP_PROVIDER_IP)" \
+    not grep -qxF "match = $SIPP_PROVIDER_IP" /etc/yggdrasil/asterisk/pjsip.conf
+check "prima dell'approvazione l'endpoint $tenant_slug-prov non è caricato in Asterisk" \
+    not ari_endpoint_exists "$tenant_slug-prov"
 check "dopo i reload il PID di asterisk è invariato ($ast_pid)" test "$(asterisk_pid)" = "$ast_pid"
 check "dopo i reload restarts è invariato ($restarts_before)" \
     test "$(status_field 'd["asterisk"]["restarts"]')" = "$restarts_before"
@@ -1855,6 +1894,49 @@ check "REGISTER di $user_100 (Contact sulla porta 5071) -> 200" \
 check "REGISTER di $user_101 (Contact sulla porta 5072) -> 200" \
     sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_101" -au "$user_101" -ap "$password_101" \
     -key contact_port 5072 -p 5072 -m 1 "$pbx"
+
+echo "-- 1b. trunk prov in attesa: il provider non è riconosciuto; la piattaforma lo approva"
+# Con il trunk in attesa il provider è un indirizzo qualunque: un INVITE
+# senza credenziali al DID deve avere 401 o 403 (lo scenario fallisce con
+# qualunque altra risposta finale, per esempio la risposta di 100 se la
+# chiamata entrasse dal trunk) e 100, registrato, non deve ricevere nulla.
+check "UAS di 100 in ascolto (non deve ricevere INVITE)" sipp_relay tel start uas-100 -sf /sipp/uas.xml -p 5071 -m 1
+check "trunk in attesa: il provider chiama il DID 0612345678 senza credenziali -> 401 o 403 (SIPp: codice 0)" \
+    sipp_relay prov run 30 -sf /sipp/invite-noauth.xml -s 0612345678 -key caller provider -m 1 "$pbx"
+sleep 2
+invites_100=$(sipp_count tel uas-100 'INVITE sip:')
+check "trunk in attesa: 100 non ha ricevuto nessun INVITE (ricevuti: ${invites_100:-?})" test "$invites_100" = "0"
+check "UAS di 100 fermato" sipp_relay tel stop uas-100
+# La pagina della piattaforma elenca la richiesta con "Approva".
+ui_status=$(ui_request piattaforma-trunk-attesa -H "Cookie: $platform_cookie" "$ui_base/platform/admin/trunks")
+check "GET /platform/admin/trunks (sessione di piattaforma) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la pagina dei trunk IP della piattaforma mostra $SIPP_PROVIDER_IP e la conferma 'Approvare il trunk prov di $tenant_slug?'" \
+    body_has piattaforma-trunk-attesa "$SIPP_PROVIDER_IP" "Approvare il trunk prov di $tenant_slug?"
+check "prima dell'approvazione la pagina non offre 'Revoca approvazione'" \
+    not body_has piattaforma-trunk-attesa 'Revoca approvazione'
+# Approvazione come dal form della pagina: server function di piattaforma
+# con host e porta che la pagina ha mostrato, stessa origine.
+approval_time=$(date +%s)
+ui_status=$(ui_request approva-prov -X POST -H "Cookie: $platform_cookie" \
+    -H 'Content-Type: application/x-www-form-urlencoded' -H "Origin: $ui_base" -H 'Sec-Fetch-Site: same-origin' \
+    --data "tenant=$tenant_slug&name=prov&host=$SIPP_PROVIDER_IP&port=5060" "$ui_base/api/platform_trunk_approve")
+check "POST /api/platform_trunk_approve $tenant_slug/prov (sessione di piattaforma, stessa origine) -> 200 (stato $ui_status)" \
+    test "$ui_status" = "200"
+api trunk-prov-approvato GET "/$tenant_slug/trunks/prov" "$acme_cookie" >/dev/null
+prov_approval=$(json_get /root/ui-trunk-prov-approvato.body 'd["approval"]')
+check "GET /$tenant_slug/trunks/prov: approval = approved (approval: ${prov_approval:-?})" \
+    test "$prov_approval" = "approved"
+check "ultimo reload via ARI riuscito e successivo all'approvazione, entro 30 s" \
+    wait_for 30 reload_ok_since "$approval_time"
+check "pjsip.conf: identify del trunk prov con match = $SIPP_PROVIDER_IP" \
+    grep -qxF "match = $SIPP_PROVIDER_IP" /etc/yggdrasil/asterisk/pjsip.conf
+check "l'endpoint $tenant_slug-prov è caricato in Asterisk entro 30 s" \
+    wait_for 30 ari_endpoint_exists "$tenant_slug-prov"
+ui_status=$(ui_request piattaforma-trunk-approvato -H "Cookie: $platform_cookie" "$ui_base/platform/admin/trunks")
+check "GET /platform/admin/trunks dopo l'approvazione -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "dopo l'approvazione la pagina offre 'Revoca approvazione' e non chiede più 'Approvare il trunk prov di $tenant_slug?'" \
+    test "$(body_has piattaforma-trunk-approvato 'Revoca approvazione' && echo revoca) $(body_has piattaforma-trunk-approvato "Approvare il trunk prov di $tenant_slug?" && echo approva)" = "revoca "
+check "dopo l'approvazione il PID di asterisk è invariato ($ast_pid)" test "$(asterisk_pid)" = "$ast_pid"
 
 echo "-- 2. 100 chiama 101: la chiamata compare fra le chiamate attive e poi sparisce"
 check "UAS di 101 in ascolto" sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 5072 -m 1
@@ -2012,6 +2094,101 @@ check "a fine sezione restarts è ancora $restarts_before" \
 # Le sezioni successive confrontano con questi PID (il servizio è stato
 # riavviato qui sopra).
 pid_before="$ast_pid"
+
+echo "== 16d. pagine di gestione: 200 con il tema per l'amministratore, 403 senza il modulo, creazione con una server function"
+# Le pagine sono renderizzate dal server (anche il contenuto, con i dati
+# creati nella sezione 16c): titolo nell'<h1> e foglio di stile del tema.
+# L'utente "solostato" ha solo il modulo Stato: vede la dashboard, non le
+# pagine di gestione.
+check "utente con il solo modulo Stato creato in MongoDB (ruolo solo-stato)" mongo_create_solo_stato_user
+check "esito della creazione: $(cat "$solo_stato_file" 2>/dev/null)" \
+    grep -qx 'utente-solo-stato-creato moduli=Stato' "$solo_stato_file"
+ui_status=$(ui_request login-solo-stato "${login_form[@]}" \
+    --data "tenant=$tenant_slug&username=solostato&password=password123" "$ui_base/api/tenant_login")
+check "login dell'utente solostato -> 303 (stato $ui_status)" test "$ui_status" = "303"
+solo_stato_cookie=$(session_cookie login-solo-stato)
+check "il login dell'utente solostato imposta il cookie ygg_session" test -n "$solo_stato_cookie"
+ui_status=$(ui_request dashboard-solo-stato -H "Cookie: $solo_stato_cookie" "$ui_base/$tenant_slug/")
+check "GET /$tenant_slug/ con l'utente solostato -> 200 (ha il modulo Stato; stato $ui_status)" \
+    test "$ui_status" = "200"
+check "la dashboard dell'utente solostato non collega le pagine di gestione" \
+    not body_has dashboard-solo-stato "href=\"/$tenant_slug/admin/extensions\""
+# page_case <percorso> <titolo>: 200 con titolo e tema per mrossi, 403
+# "Accesso negato" senza titolo per solostato.
+page_case() {
+    local path="$1" title="$2" name status
+    name="pagina-${path//\//-}"
+    status=$(ui_request "$name" -H "Cookie: $acme_cookie" "$ui_base$path")
+    check "GET $path (amministratore) -> 200 (stato $status)" test "$status" = "200"
+    check "GET $path (amministratore): titolo '$title' e foglio di stile del tema" \
+        body_has "$name" ">$title</h1>" '/pkg/yggdrasil.css'
+    status=$(ui_request "$name-negata" -H "Cookie: $solo_stato_cookie" "$ui_base$path")
+    check "GET $path (solostato, senza il modulo) -> 403 (stato $status)" test "$status" = "403"
+    check "GET $path (solostato): 'Accesso negato', senza il titolo '$title'" \
+        test "$(body_has "$name-negata" 'Accesso negato' && echo negato) $(body_has "$name-negata" ">$title</h1>" && echo titolo)" = "negato "
+}
+page_case "/$tenant_slug/admin/extensions" "Interni"
+page_case "/$tenant_slug/admin/extensions/new" "Nuovo interno"
+page_case "/$tenant_slug/admin/extensions/100" "Interno 100"
+page_case "/$tenant_slug/admin/queues" "Code"
+page_case "/$tenant_slug/admin/queues/new" "Nuova coda"
+page_case "/$tenant_slug/admin/trunks" "Trunk"
+page_case "/$tenant_slug/admin/trunks/new" "Nuovo trunk"
+page_case "/$tenant_slug/admin/trunks/prov" "Trunk prov"
+page_case "/$tenant_slug/admin/outbound-routes" "Rotte in uscita"
+page_case "/$tenant_slug/admin/outbound-routes/new" "Nuova rotta in uscita"
+page_case "/$tenant_slug/admin/outbound-routes/nazionali" "Rotta in uscita nazionali"
+page_case "/$tenant_slug/admin/inbound-routes" "Rotte in entrata"
+page_case "/$tenant_slug/admin/inbound-routes/new" "Nuova rotta in entrata"
+page_case "/$tenant_slug/admin/inbound-routes/reception" "Rotta in entrata reception"
+page_case "/$tenant_slug/admin/calls" "Chiamate attive"
+check "l'elenco degli interni mostra 100 Reception e 101 Ufficio vendite" \
+    body_has "pagina--$tenant_slug-admin-extensions" 'Reception' 'Ufficio vendite'
+check "il dettaglio del trunk prov dice che è approvato" \
+    body_has "pagina--$tenant_slug-admin-trunks-prov" 'Il trunk è approvato'
+for path in /platform/admin/trunks /platform/admin/calls; do
+    name="pagina-${path//\//-}"
+    ui_status=$(ui_request "$name" -H "Cookie: $platform_cookie" "$ui_base$path")
+    check "GET $path (sessione di piattaforma) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+    check "GET $path: foglio di stile del tema e navigazione della piattaforma" \
+        body_has "$name" '/pkg/yggdrasil.css' 'href="/platform/admin/trunks"' 'href="/platform/admin/calls"'
+    ui_status=$(ui_request "$name-tenant" -H "Cookie: $acme_cookie" "$ui_base$path")
+    check "GET $path con la sessione di un tenant -> 303 verso /platform/login (stato $ui_status, $(header_values "$name-tenant" location))" \
+        test "$ui_status $(header_values "$name-tenant" location)" = "303 /platform/login"
+done
+
+# Creazione di un interno con la server function della pagina "Nuovo
+# interno" (come il client WASM: POST form urlencoded, stessa origine).
+# fn_call <nome> <cookie> <origine> <funzione> <dati>: stampa il codice HTTP.
+fn_call() {
+    ui_request "$1" -X POST -H "Cookie: $2" -H 'Content-Type: application/x-www-form-urlencoded' \
+        -H "Origin: $3" --data "$5" "$ui_base/api/$4"
+}
+ui_status=$(fn_call crea-102-cross "$acme_cookie" https://evil.example extension_create \
+    "tenant=$tenant_slug&number=102&display_name=Magazzino&outbound_caller_id=")
+check "POST /api/extension_create con Origin: https://evil.example -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(fn_call crea-102-negata "$solo_stato_cookie" "$ui_base" extension_create \
+    "tenant=$tenant_slug&number=102&display_name=Magazzino&outbound_caller_id=")
+check "POST /api/extension_create dell'utente solostato (senza il modulo) -> 403 (stato $ui_status)" \
+    test "$ui_status" = "403"
+ui_status=$(api interno-102-assente GET "/$tenant_slug/extensions/102" "$acme_cookie")
+check "dopo i due rifiuti l'interno 102 non esiste (GET /$tenant_slug/extensions/102 -> 404, stato $ui_status)" \
+    test "$ui_status" = "404"
+ui_status=$(fn_call crea-102 "$acme_cookie" "$ui_base" extension_create \
+    "tenant=$tenant_slug&number=102&display_name=Magazzino&outbound_caller_id=")
+check "POST /api/extension_create 102 (amministratore, stessa origine) -> 200 (stato $ui_status)" \
+    test "$ui_status" = "200"
+check "la server function restituisce l'utente SIP $tenant_slug-102 e una password" \
+    test "$(json_get /root/ui-crea-102.body 'd["sip_username"]') $(json_get /root/ui-crea-102.body 'len(d["sip_password"]) > 0')" \
+    = "$tenant_slug-102 True"
+ui_status=$(api interno-102 GET "/$tenant_slug/extensions/102" "$acme_cookie")
+check "riletto con GET /$tenant_slug/extensions/102 -> 200, nome Magazzino (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-interno-102.body 'd["display_name"]')" = "200 Magazzino"
+ui_status=$(ui_request pagina-102 -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/extensions/102")
+check "la pagina /$tenant_slug/admin/extensions/102 -> 200 con 'Interno 102' e Magazzino (stato $ui_status)" \
+    test "$ui_status $(body_has pagina-102 '>Interno 102</h1>' Magazzino && echo trovato)" = "200 trovato"
+check "l'endpoint $tenant_slug-102 è caricato in Asterisk entro 30 s (reload dopo la server function)" \
+    wait_for 30 ari_endpoint_exists "$tenant_slug-102"
 
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione
