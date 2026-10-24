@@ -50,8 +50,8 @@ impl From<Trunk> for TrunkInfo {
 
 /// Nuovo trunk. Senza `auth_mode` è con registrazione come in Fase 0, e
 /// allora `username` e `password` sono obbligatori; con `Ip` sono ignorati.
-/// `caller_id` vuoto equivale ad assente.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `caller_id` vuoto equivale ad assente. `Debug` oscura la password.
+#[derive(Clone, PartialEq, Eq)]
 pub struct NewTrunk {
     pub name: String,
     pub display_name: String,
@@ -65,8 +65,9 @@ pub struct NewTrunk {
 
 /// Modifica di un trunk: `auth_mode` e `caller_id` assenti lasciano i valori
 /// memorizzati, `caller_id` vuoto toglie il CallerID; credenziali come in
-/// [`NewTrunk`], secondo la modalità risultante.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// [`NewTrunk`], secondo la modalità risultante. `Debug` oscura la
+/// password.
+#[derive(Clone, PartialEq, Eq)]
 pub struct TrunkChanges {
     pub display_name: String,
     pub host: String,
@@ -75,6 +76,43 @@ pub struct TrunkChanges {
     pub password: Option<String>,
     pub auth_mode: Option<TrunkAuthMode>,
     pub caller_id: Option<String>,
+}
+
+/// Al posto della password in `Debug`: dice solo se c'è.
+pub(crate) fn hidden_password(password: &Option<String>) -> &'static str {
+    match password {
+        Some(_) => "<oscurata>",
+        None => "<assente>",
+    }
+}
+
+impl std::fmt::Debug for NewTrunk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewTrunk")
+            .field("name", &self.name)
+            .field("display_name", &self.display_name)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &hidden_password(&self.password))
+            .field("auth_mode", &self.auth_mode)
+            .field("caller_id", &self.caller_id)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for TrunkChanges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrunkChanges")
+            .field("display_name", &self.display_name)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &hidden_password(&self.password))
+            .field("auth_mode", &self.auth_mode)
+            .field("caller_id", &self.caller_id)
+            .finish()
+    }
 }
 
 /// Credenziali da passare al dominio: con registrazione devono esserci

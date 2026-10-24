@@ -182,6 +182,25 @@ impl std::fmt::Debug for TrunkInput {
     }
 }
 
+/// Password di un trunk come argomento delle server function: le struct
+/// generate da `#[server]` derivano sempre `Debug`, questo campo lo oscura.
+/// Nel modulo e in JSON è una stringa (`transparent`).
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TrunkPassword(pub String);
+
+impl From<String> for TrunkPassword {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Debug for TrunkPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("\"<oscurata>\"")
+    }
+}
+
 /// Elenco dei trunk del tenant con il loro stato. Accesso dichiarato:
 /// `Trunks: Elenco`.
 #[server(prefix = "/api", endpoint = "trunks_list")]
@@ -215,7 +234,7 @@ pub async fn trunk_create(
     port: String,
     auth_mode: String,
     username: String,
-    password: String,
+    password: TrunkPassword,
     caller_id: String,
 ) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.trunk_create)(
@@ -227,7 +246,7 @@ pub async fn trunk_create(
             port,
             auth_mode,
             username,
-            password,
+            password: password.0,
             caller_id,
         },
     )
@@ -247,7 +266,7 @@ pub async fn trunk_update(
     port: String,
     auth_mode: String,
     username: String,
-    password: String,
+    password: TrunkPassword,
     caller_id: String,
 ) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.trunk_update)(
@@ -259,7 +278,7 @@ pub async fn trunk_update(
             port,
             auth_mode,
             username,
-            password,
+            password: password.0,
             caller_id,
         },
     )

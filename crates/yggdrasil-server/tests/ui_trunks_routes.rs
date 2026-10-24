@@ -1633,3 +1633,24 @@ async fn the_name_new_is_reserved_for_trunks_and_routes() {
         "{result:?}"
     );
 }
+
+/// `NewTrunk` e `TrunkChanges` (strato di servizio) oscurano la password in
+/// `Debug`, come `TrunkInput` della UI.
+#[test]
+fn the_trunk_password_is_hidden_in_debug_of_the_service_inputs() {
+    let debug = format!("{:?}", registration_trunk("sede", "sip.example.it"));
+    assert!(!debug.contains(SECRET), "{debug}");
+    assert!(debug.contains("utente"), "{debug}");
+    let changes = yggdrasil_server::services::trunks::TrunkChanges {
+        display_name: "Sede".to_string(),
+        host: "sip.example.it".to_string(),
+        port: 5060,
+        username: Some("utente".to_string()),
+        password: Some(SECRET.to_string()),
+        auth_mode: None,
+        caller_id: None,
+    };
+    let debug = format!("{changes:?}");
+    assert!(!debug.contains(SECRET), "{debug}");
+    assert!(debug.contains("utente"), "{debug}");
+}

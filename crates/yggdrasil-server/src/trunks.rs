@@ -82,7 +82,8 @@ async fn get_handler(
 // obbligatori (422 se mancano, come quando erano campi obbligatori del
 // form); con `auth_mode=ip` non servono e sono ignorati. `caller_id` vuoto
 // equivale ad assente.
-#[derive(Debug, Deserialize)]
+/// Modulo REST di un trunk. `Debug` oscura la password.
+#[derive(Deserialize)]
 struct TrunkForm {
     name: String,
     display_name: String,
@@ -92,6 +93,24 @@ struct TrunkForm {
     password: Option<String>,
     auth_mode: Option<TrunkAuthMode>,
     caller_id: Option<String>,
+}
+
+impl std::fmt::Debug for TrunkForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrunkForm")
+            .field("name", &self.name)
+            .field("display_name", &self.display_name)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field(
+                "password",
+                &crate::services::trunks::hidden_password(&self.password),
+            )
+            .field("auth_mode", &self.auth_mode)
+            .field("caller_id", &self.caller_id)
+            .finish()
+    }
 }
 
 async fn create_handler(
@@ -117,8 +136,8 @@ async fn create_handler(
 // PUT: `auth_mode` e `caller_id` assenti lasciano i valori memorizzati
 // (un client di Fase 0 non li conosce e non deve cancellarli); `caller_id`
 // vuoto toglie il CallerID. Credenziali come in `TrunkForm`, secondo la
-// modalità risultante.
-#[derive(Debug, Deserialize)]
+// modalità risultante. `Debug` oscura la password.
+#[derive(Deserialize)]
 struct UpdateTrunkForm {
     display_name: String,
     host: String,
@@ -127,6 +146,23 @@ struct UpdateTrunkForm {
     password: Option<String>,
     auth_mode: Option<TrunkAuthMode>,
     caller_id: Option<String>,
+}
+
+impl std::fmt::Debug for UpdateTrunkForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateTrunkForm")
+            .field("display_name", &self.display_name)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field(
+                "password",
+                &crate::services::trunks::hidden_password(&self.password),
+            )
+            .field("auth_mode", &self.auth_mode)
+            .field("caller_id", &self.caller_id)
+            .finish()
+    }
 }
 
 async fn update_handler(
@@ -194,4 +230,38 @@ pub fn router(state: AppState) -> Router {
             crate::resolve_tenant,
         ))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_password_of_the_rest_form_is_hidden_in_debug() {
+        let form = TrunkForm {
+            name: "sede".to_string(),
+            display_name: "Sede".to_string(),
+            host: "sip.example.it".to_string(),
+            port: 5060,
+            username: Some("utente".to_string()),
+            password: Some("SegretoTrunk42".to_string()),
+            auth_mode: None,
+            caller_id: None,
+        };
+        let debug = format!("{form:?}");
+        assert!(!debug.contains("SegretoTrunk42"), "{debug}");
+        assert!(debug.contains("utente"), "{debug}");
+        let form = UpdateTrunkForm {
+            display_name: "Sede".to_string(),
+            host: "sip.example.it".to_string(),
+            port: 5060,
+            username: Some("utente".to_string()),
+            password: Some("SegretoTrunk42".to_string()),
+            auth_mode: None,
+            caller_id: None,
+        };
+        let debug = format!("{form:?}");
+        assert!(!debug.contains("SegretoTrunk42"), "{debug}");
+        assert!(debug.contains("utente"), "{debug}");
+    }
 }

@@ -416,3 +416,38 @@ fn the_destination_sent_is_the_one_of_the_chosen_type() {
 fn the_name_message_mentions_the_reserved_name() {
     assert!(INVALID_NAME.contains("new"), "{INVALID_NAME}");
 }
+
+/// Le struct generate da `#[server]` derivano sempre `Debug`: il campo
+/// della password lo oscura (un log della richiesta non la mostra).
+#[test]
+fn the_trunk_password_is_hidden_in_debug_of_the_server_functions() {
+    use yggdrasil_ui::server::{TrunkCreate, TrunkUpdate};
+    let create = TrunkCreate {
+        tenant: "acme".to_string(),
+        name: "sede".to_string(),
+        display_name: "Sede".to_string(),
+        host: "sip.example.it".to_string(),
+        port: "5060".to_string(),
+        auth_mode: "registration".to_string(),
+        username: "utente".to_string(),
+        password: "SegretoTrunk42".to_string().into(),
+        caller_id: String::new(),
+    };
+    let debug = format!("{create:?}");
+    assert!(!debug.contains("SegretoTrunk42"), "{debug}");
+    assert!(debug.contains("utente"), "{debug}");
+    let update = TrunkUpdate {
+        tenant: "acme".to_string(),
+        name: "sede".to_string(),
+        display_name: "Sede".to_string(),
+        host: "sip.example.it".to_string(),
+        port: "5060".to_string(),
+        auth_mode: "registration".to_string(),
+        username: "utente".to_string(),
+        password: "SegretoTrunk42".to_string().into(),
+        caller_id: String::new(),
+    };
+    let debug = format!("{update:?}");
+    assert!(!debug.contains("SegretoTrunk42"), "{debug}");
+    assert!(debug.contains("utente"), "{debug}");
+}
