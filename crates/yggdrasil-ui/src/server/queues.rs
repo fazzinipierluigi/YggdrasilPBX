@@ -148,10 +148,19 @@ pub async fn queue_get(tenant: String, number: String) -> Result<Option<QueueDet
     (super::manage::manage_backend()?.queue_get)(tenant, number).await
 }
 
+/// Rotte in entrata che hanno la coda come destinazione (risposta di
+/// [`queue_blockers`]): i nomi solo a chi ha `Routes: Elenco`; agli altri
+/// quante sono (`hidden_routes`, con l'elenco vuoto).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueUsage {
+    pub routes: Vec<String>,
+    pub hidden_routes: u32,
+}
+
 /// Rotte in entrata che hanno la coda come destinazione. Accesso
 /// dichiarato: `Queues: Scrittura`.
 #[server(prefix = "/api", endpoint = "queue_blockers")]
-pub async fn queue_blockers(tenant: String, number: String) -> Result<Vec<String>, ManageError> {
+pub async fn queue_blockers(tenant: String, number: String) -> Result<QueueUsage, ManageError> {
     (super::manage::manage_backend()?.queue_blockers)(tenant, number).await
 }
 

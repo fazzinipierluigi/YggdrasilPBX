@@ -116,16 +116,19 @@ pub struct TrunkList {
     pub registration_available: bool,
 }
 
-/// Rotte che usano un trunk, per verso.
+/// Rotte che usano un trunk, per verso. I nomi solo a chi ha
+/// `Routes: Elenco`; agli altri quante sono (`hidden_routes`, con gli
+/// elenchi vuoti).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrunkUsage {
     pub outbound: Vec<String>,
     pub inbound: Vec<String>,
+    pub hidden_routes: u32,
 }
 
 impl TrunkUsage {
     pub fn is_empty(&self) -> bool {
-        self.outbound.is_empty() && self.inbound.is_empty()
+        self.outbound.is_empty() && self.inbound.is_empty() && self.hidden_routes == 0
     }
 }
 

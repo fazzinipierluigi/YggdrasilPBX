@@ -1005,6 +1005,7 @@ fn TrunkDeleteCard(
             question=format!("Eliminare il trunk {name}?")
             blockers=usage.inbound
             outbound_blockers=usage.outbound
+            hidden_blockers=usage.hidden_routes
             blocked_description=Some(
                 "Non puoi eliminare il trunk finché lo usano queste rotte: assegna loro un altro trunk o eliminale."
                     .to_string(),

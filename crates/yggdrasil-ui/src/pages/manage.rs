@@ -680,6 +680,10 @@ pub fn DeleteCard(
     /// Rotte in uscita che bloccano l'eliminazione (per un trunk).
     #[prop(optional)]
     outbound_blockers: Vec<String>,
+    /// Rotte che bloccano l'eliminazione ma che l'utente non vede (senza
+    /// `Routes: Elenco`): solo quante sono.
+    #[prop(optional)]
+    hidden_blockers: u32,
     /// Spiegazione del blocco al posto di quella predefinita (destinazione
     /// di rotte in entrata).
     #[prop(optional_no_strip)]
@@ -703,7 +707,7 @@ pub fn DeleteCard(
     #[prop(into)]
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
-    let blocked = !blockers.is_empty() || !outbound_blockers.is_empty();
+    let blocked = !blockers.is_empty() || !outbound_blockers.is_empty() || hidden_blockers > 0;
     // Con rotte dei due versi ogni nome dice di quale verso è.
     let both_kinds = !outbound_blockers.is_empty();
     let error_tenant = tenant.clone();
@@ -740,6 +744,16 @@ pub fn DeleteCard(
                 .map(|route| route_item(route, "inbound-routes", "in entrata")),
         )
         .collect_view();
+    let hidden = (hidden_blockers > 0).then(|| {
+        view! {
+            <li>
+                {hidden_routes_label(hidden_blockers)}
+                <span class="text-muted-foreground">
+                    ": chiedi a chi gestisce le rotte"
+                </span>
+            </li>
+        }
+    });
     let dialog_description = if blocked {
         blocked_description.unwrap_or_else(|| format!(
             "Non puoi eliminare {subject} finché è la destinazione di queste rotte in entrata: cambia prima la loro destinazione o eliminale."
@@ -782,6 +796,7 @@ pub fn DeleteCard(
                                         view! {
                                             <ul data-name="DeleteBlockers" class="flex list-disc flex-col gap-1 pl-6 text-sm">
                                                 {routes}
+                                                {hidden}
                                             </ul>
                                         }
                                     })}
@@ -797,6 +812,15 @@ pub fn DeleteCard(
         </Card>
     }
     .into_any()
+}
+
+/// "1 rotta che non puoi vedere", "2 rotte che non puoi vedere".
+pub fn hidden_routes_label(count: u32) -> String {
+    if count == 1 {
+        "1 rotta che non puoi vedere".to_string()
+    } else {
+        format!("{count} rotte che non puoi vedere")
+    }
 }
 
 /// Script del pulsante "Copia": copia il testo dell'elemento indicato da

@@ -7,12 +7,15 @@ use crate::services::ServiceError;
 use crate::services::extensions as extension_service;
 use crate::services::queues::{self as service, NewQueue, QueueChanges};
 use crate::ui_extensions::EXTENSIONS_ELENCO;
-use crate::ui_manage::{Entity, also_allowed, fail, redirect_to, tenant_call};
+use crate::ui_manage::{
+    Entity, also_allowed, fail, fail_delete, names_or_count, redirect_to, tenant_call,
+};
+use crate::ui_routes::ROUTES_ELENCO;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::queue::QueueStrategy;
 use yggdrasil_ui::server::{
     INVALID_STRATEGY, ManageError, ManageFuture, MemberOption, QueueDetail, QueueInput,
-    QueueMember, QueueRow, Strategy, parse_members,
+    QueueMember, QueueRow, QueueUsage, Strategy, parse_members,
 };
 
 pub const QUEUES_ELENCO: RequiredPermission = RequiredPermission {
@@ -108,12 +111,19 @@ pub fn queue_get(tenant: String, number: String) -> ManageFuture<Option<QueueDet
     })
 }
 
-pub fn queue_blockers(tenant: String, number: String) -> ManageFuture<Vec<String>> {
+pub fn queue_blockers(tenant: String, number: String) -> ManageFuture<QueueUsage> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
-        service::queue_references(&state, &context, &number)
+        let routes = service::queue_references(&state, &context, &number)
             .await
-            .map_err(|error| fail(error, Entity::Queue))
+            .map_err(|error| fail(error, Entity::Queue))?;
+        // I nomi delle rotte solo a chi vede le rotte.
+        let visible = also_allowed(&state, context.slug.as_str(), ROUTES_ELENCO).await;
+        let (routes, hidden_routes) = names_or_count(routes, visible);
+        Ok(QueueUsage {
+            routes,
+            hidden_routes,
+        })
     })
 }
 
@@ -181,9 +191,9 @@ pub fn queue_update(tenant: String, input: QueueInput) -> ManageFuture<()> {
 pub fn queue_delete(tenant: String, number: String) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
-        service::delete_queue(&state, &context, &number)
-            .await
-            .map_err(|error| fail(error, Entity::Queue))?;
+        if let Err(error) = service::delete_queue(&state, &context, &number).await {
+            return Err(fail_delete(&state, context.slug.as_str(), error, Entity::Queue).await);
+        }
         redirect_to(&format!(
             "/{}/admin/queues?eliminata={number}",
             context.slug.as_str()

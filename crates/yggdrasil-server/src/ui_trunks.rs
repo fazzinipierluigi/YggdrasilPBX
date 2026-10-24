@@ -13,7 +13,10 @@ use crate::services::registration::{self, Registration, RegistrationStates};
 use crate::services::routes as route_service;
 use crate::services::trunks::{self as service, NewTrunk, TrunkChanges, TrunkInfo};
 use crate::tenant::{AppState, TenantContext};
-use crate::ui_manage::{Entity, also_allowed, fail, redirect_to, rejected_field, tenant_call};
+use crate::ui_manage::{
+    Entity, also_allowed, fail, fail_delete, names_or_count, redirect_to, rejected_field,
+    tenant_call,
+};
 use crate::ui_routes::ROUTES_ELENCO;
 use std::collections::HashMap;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
@@ -125,7 +128,11 @@ async fn usage(
         .collect();
     outbound.sort();
     inbound.sort();
-    Ok(TrunkUsage { outbound, inbound })
+    Ok(TrunkUsage {
+        outbound,
+        inbound,
+        hidden_routes: 0,
+    })
 }
 
 pub fn trunks_list(tenant: String) -> ManageFuture<TrunkList> {
@@ -206,9 +213,21 @@ pub fn trunk_get(tenant: String, name: String) -> ManageFuture<Option<TrunkDetai
 pub fn trunk_blockers(tenant: String, name: String) -> ManageFuture<TrunkUsage> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
-        usage(&state, &context, &name)
+        let usage = usage(&state, &context, &name)
             .await
-            .map_err(|error| fail(error, Entity::Trunk))
+            .map_err(|error| fail(error, Entity::Trunk))?;
+        // I nomi delle rotte solo a chi vede le rotte.
+        if also_allowed(&state, context.slug.as_str(), ROUTES_ELENCO).await {
+            return Ok(usage);
+        }
+        let mut routes = usage.outbound;
+        routes.extend(usage.inbound);
+        let (_, hidden_routes) = names_or_count(routes, false);
+        Ok(TrunkUsage {
+            outbound: Vec::new(),
+            inbound: Vec::new(),
+            hidden_routes,
+        })
     })
 }
 
@@ -287,9 +306,9 @@ pub fn trunk_update(tenant: String, input: TrunkInput) -> ManageFuture<()> {
 pub fn trunk_delete(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
-        service::delete_trunk(&state, &context, &name)
-            .await
-            .map_err(|error| fail(error, Entity::Trunk))?;
+        if let Err(error) = service::delete_trunk(&state, &context, &name).await {
+            return Err(fail_delete(&state, context.slug.as_str(), error, Entity::Trunk).await);
+        }
         redirect_to(&format!(
             "/{}/admin/trunks?eliminato={name}",
             context.slug.as_str()

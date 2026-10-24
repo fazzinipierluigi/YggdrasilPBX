@@ -313,6 +313,16 @@ pub const IN_USE_BY_EXTENSION: &str = "L'interno è usato dalle rotte: {}";
 pub const IN_USE_BY_QUEUE: &str = "La coda è usata dalle rotte: {}";
 pub const IN_USE_BY_TRUNK: &str = "Il trunk è usato dalle rotte: {}";
 pub const IN_USE: &str = "È usato dalle rotte: {}";
+/// Cancellazione bloccata vista da chi non ha `Routes: Elenco`: quante
+/// rotte, non quali (`{}`: il numero, sempre almeno 2; con una sola rotta il
+/// messaggio `_ONE`).
+pub const IN_USE_BY_EXTENSION_HIDDEN: &str = "L'interno è usato da {} rotte che non puoi vedere";
+pub const IN_USE_BY_EXTENSION_HIDDEN_ONE: &str =
+    "L'interno è usato da una rotta che non puoi vedere";
+pub const IN_USE_BY_QUEUE_HIDDEN: &str = "La coda è usata da {} rotte che non puoi vedere";
+pub const IN_USE_BY_QUEUE_HIDDEN_ONE: &str = "La coda è usata da una rotta che non puoi vedere";
+pub const IN_USE_BY_TRUNK_HIDDEN: &str = "Il trunk è usato da {} rotte che non puoi vedere";
+pub const IN_USE_BY_TRUNK_HIDDEN_ONE: &str = "Il trunk è usato da una rotta che non puoi vedere";
 
 /// Host del trunk occupato (verso il tenant: non nomina altri tenant).
 pub const HOST_UNAVAILABLE: &str = "L'host è già usato da un altro trunk";
@@ -361,6 +371,12 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     IN_USE_BY_QUEUE,
     IN_USE_BY_TRUNK,
     IN_USE,
+    IN_USE_BY_EXTENSION_HIDDEN,
+    IN_USE_BY_EXTENSION_HIDDEN_ONE,
+    IN_USE_BY_QUEUE_HIDDEN,
+    IN_USE_BY_QUEUE_HIDDEN_ONE,
+    IN_USE_BY_TRUNK_HIDDEN,
+    IN_USE_BY_TRUNK_HIDDEN_ONE,
     HOST_UNAVAILABLE,
     HOST_HELD,
 ];
@@ -407,7 +423,7 @@ mod backend {
         ExtensionDetail, ExtensionInput, ExtensionList, ExtensionUsage, SipCredentials,
     };
     use crate::server::platform_trunks::{PlatformTrunkRow, PlatformTrunkTarget};
-    use crate::server::queues::{MemberOption, QueueDetail, QueueInput, QueueRow};
+    use crate::server::queues::{MemberOption, QueueDetail, QueueInput, QueueRow, QueueUsage};
     use crate::server::routes::{
         InboundFormOptions, InboundRouteInput, InboundRouteList, InboundRouteRow,
         OutboundFormOptions, OutboundRouteDetail, OutboundRouteInput, OutboundRouteList,
@@ -438,7 +454,7 @@ mod backend {
         pub extension_regenerate_password: fn(String, String) -> ManageFuture<SipCredentials>,
         pub queues_list: fn(String) -> ManageFuture<Vec<QueueRow>>,
         pub queue_get: fn(String, String) -> ManageFuture<Option<QueueDetail>>,
-        pub queue_blockers: fn(String, String) -> ManageFuture<Vec<String>>,
+        pub queue_blockers: fn(String, String) -> ManageFuture<QueueUsage>,
         pub queue_member_options: fn(String) -> ManageFuture<Vec<MemberOption>>,
         pub queue_create: fn(String, QueueInput) -> ManageFuture<()>,
         pub queue_update: fn(String, QueueInput) -> ManageFuture<()>,

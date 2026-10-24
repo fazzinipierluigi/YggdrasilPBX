@@ -121,11 +121,15 @@ impl std::fmt::Debug for SipCredentials {
 
 /// Ciò che riguarda l'eliminazione di un interno (risposta di
 /// [`extension_blockers`]): le rotte in entrata che la bloccano e le code
-/// di cui è membro (che non la bloccano).
+/// di cui è membro (che non la bloccano). I nomi delle rotte solo a chi ha
+/// `Routes: Elenco`, i numeri delle code solo a chi ha `Queues: Elenco`;
+/// agli altri quante sono (`hidden_*`, con l'elenco vuoto).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtensionUsage {
     pub routes: Vec<String>,
     pub queues: Vec<String>,
+    pub hidden_routes: u32,
+    pub hidden_queues: u32,
 }
 
 /// Dati del modulo di un interno (creazione e modifica). CallerID vuoto:

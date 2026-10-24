@@ -135,6 +135,12 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
 /// mostra l'errore al suo posto.
 pub fn fail(error: ServiceError, entity: Entity) -> ManageError {
     let (status, error) = manage_error(error, entity);
+    with_status(status, error)
+}
+
+/// `error` con lo stato HTTP `status` sulla risposta, solo nelle chiamate
+/// `/api/…` (vedi [`fail`]).
+fn with_status(status: StatusCode, error: ManageError) -> ManageError {
     if !serving_server_fn() {
         return error;
     }
@@ -143,6 +149,50 @@ pub fn fail(error: ServiceError, entity: Entity) -> ManageError {
         None => tracing::error!("ResponseOptions assente dal contesto della server function"),
     }
     error
+}
+
+/// [`fail`] per l'eliminazione di un interno, una coda o un trunk: se la
+/// bloccano delle rotte (`InUse`) e l'utente non ha `Routes: Elenco`, il
+/// messaggio dice quante sono, non quali (come [`names_or_count`] nei
+/// blocchi mostrati prima della conferma).
+pub async fn fail_delete(
+    state: &AppState,
+    tenant: &str,
+    error: ServiceError,
+    entity: Entity,
+) -> ManageError {
+    let ServiceError::InUse { by } = &error else {
+        return fail(error, entity);
+    };
+    let (one, many) = match entity {
+        Entity::Extension => (
+            ui::IN_USE_BY_EXTENSION_HIDDEN_ONE,
+            ui::IN_USE_BY_EXTENSION_HIDDEN,
+        ),
+        Entity::Queue => (ui::IN_USE_BY_QUEUE_HIDDEN_ONE, ui::IN_USE_BY_QUEUE_HIDDEN),
+        Entity::Trunk => (ui::IN_USE_BY_TRUNK_HIDDEN_ONE, ui::IN_USE_BY_TRUNK_HIDDEN),
+        _ => return fail(error, entity),
+    };
+    if also_allowed(state, tenant, crate::ui_routes::ROUTES_ELENCO).await {
+        return fail(error, entity);
+    }
+    let count = by.len();
+    let hidden = if count == 1 {
+        ManageError::general(one)
+    } else {
+        ManageError::with_params(None, many, &[&count.to_string()])
+    };
+    with_status(error.status(), hidden)
+}
+
+/// I nomi (o numeri) di `names` se l'utente vede il modulo (`visible`),
+/// altrimenti nessun nome e quanti sono.
+pub fn names_or_count(names: Vec<String>, visible: bool) -> (Vec<String>, u32) {
+    if visible {
+        (names, 0)
+    } else {
+        (Vec::new(), u32::try_from(names.len()).unwrap_or(u32::MAX))
+    }
 }
 
 /// Errore di un campo del modulo che il backend rifiuta prima dello strato

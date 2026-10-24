@@ -778,12 +778,24 @@ fn ExtensionDeleteCard(
     // Rotte non lette: il dialogo chiede conferma e il server rifiuta
     // comunque l'eliminazione bloccata, con l'elenco.
     let blockers = blockers.and_then(Result::ok).unwrap_or_default();
-    let warning = (!blockers.queues.is_empty()).then(|| {
-        format!(
+    // Le code si nominano solo a chi le vede (`Queues: Elenco`).
+    let warning = if !blockers.queues.is_empty() {
+        Some(format!(
             "È membro delle code: {}. Nelle code resterà come interno inesistente finché non lo togli.",
             blockers.queues.join(", ")
-        )
-    });
+        ))
+    } else if blockers.hidden_queues > 0 {
+        let queues = if blockers.hidden_queues == 1 {
+            "una coda che non puoi vedere".to_string()
+        } else {
+            format!("{} code che non puoi vedere", blockers.hidden_queues)
+        };
+        Some(format!(
+            "È membro di {queues}. Nelle code resterà come interno inesistente finché non lo togli."
+        ))
+    } else {
+        None
+    };
     let link_routes = current_permissions().routes >= AccessLevel::Lettura;
     let confirm = {
         let (tenant, number) = (tenant.clone(), number.clone());
@@ -810,6 +822,7 @@ fn ExtensionDeleteCard(
             description="Eliminare l'interno cancella le sue credenziali: il telefono non potrà più registrarsi né chiamare."
             question=format!("Eliminare l'interno {number}?")
             blockers=blockers.routes
+            hidden_blockers=blockers.hidden_routes
             link_routes=link_routes
             warning=warning
             tenant=tenant

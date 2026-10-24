@@ -792,7 +792,16 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
         vec![
             (Module::Extensions, Level::Scrittura),
             (Module::Routes, Level::Lettura),
+            (Module::Queues, Level::Elenco),
         ],
+    )
+    .await;
+    // Senza `Routes` né `Queues`: i blocchi e il messaggio dicono quante
+    // rotte e code, non quali.
+    let no_modules = user_with(
+        state,
+        "senza_moduli",
+        vec![(Module::Extensions, Level::Scrittura)],
     )
     .await;
 
@@ -807,11 +816,15 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
     assert!(html.contains("Non puoi eliminare l'interno"), "{html}");
     assert!(!html.contains("È membro delle code"), "{html}");
 
-    // Senza `Routes: Lettura` il nome della rotta resta, il collegamento no.
+    // Con `Routes: Elenco` (senza `Lettura`) il nome della rotta resta, il
+    // collegamento no.
     let no_routes = user_with(
         state,
         "senza_rotte",
-        vec![(Module::Extensions, Level::Scrittura)],
+        vec![
+            (Module::Extensions, Level::Scrittura),
+            (Module::Routes, Level::Elenco),
+        ],
     )
     .await;
     let reply = page(&router, "/acme/admin/extensions/100", &no_routes).await;
@@ -823,6 +836,44 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
         "{}",
         reply.body
     );
+    let reply = page(&router, "/acme/admin/extensions/100", &no_modules).await;
+    assert!(
+        reply.body.contains("data-name=\"DeleteBlockers\""),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("1 rotta che non puoi vedere"),
+        "{}",
+        reply.body
+    );
+    assert!(!reply.body.contains("entrata_sede"), "{}", reply.body);
+    let reply = call(
+        &router,
+        "extension_blockers",
+        "tenant=acme&number=100",
+        &no_modules,
+    )
+    .await;
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({"routes": [], "queues": [], "hidden_routes": 1, "hidden_queues": 0})
+    );
+    let reply = call(
+        &router,
+        "extension_delete",
+        "tenant=acme&number=100",
+        &no_modules,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(
+        error_of(&reply),
+        (
+            None,
+            "L'interno è usato da una rotta che non puoi vedere".to_string()
+        )
+    );
 
     let reply = call(
         &router,
@@ -833,7 +884,7 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
     .await;
     assert_eq!(
         reply.json(),
-        serde_json::json!({"routes": ["entrata_sede"], "queues": []})
+        serde_json::json!({"routes": ["entrata_sede"], "queues": [], "hidden_routes": 0, "hidden_queues": 0})
     );
     let reply = call(
         &router,
@@ -877,7 +928,31 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
     .await;
     assert_eq!(
         reply.json(),
-        serde_json::json!({"routes": [], "queues": ["500"]})
+        serde_json::json!({"routes": [], "queues": ["500"], "hidden_routes": 0, "hidden_queues": 0})
+    );
+    let reply = call(
+        &router,
+        "extension_blockers",
+        "tenant=acme&number=101",
+        &no_modules,
+    )
+    .await;
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({"routes": [], "queues": [], "hidden_routes": 0, "hidden_queues": 1})
+    );
+    let reply = page(&router, "/acme/admin/extensions/101", &no_modules).await;
+    assert!(
+        reply
+            .body
+            .contains("È membro di una coda che non puoi vedere"),
+        "{}",
+        reply.body
+    );
+    assert!(
+        !reply.body.contains("È membro delle code: 500"),
+        "{}",
+        reply.body
     );
     let reply = call(
         &router,
@@ -1201,7 +1276,23 @@ async fn queue_pages_pick_members_and_describe_strategies() {
         },
     )
     .await;
-    let reply = call(&router, "queue_delete", "tenant=acme&number=500", &writer).await;
+    // Con `Routes: Elenco` i nomi delle rotte che bloccano; senza, quante.
+    let route_writer = user_with(
+        state,
+        "scrittore_rotte",
+        vec![
+            (Module::Queues, Level::Scrittura),
+            (Module::Routes, Level::Elenco),
+        ],
+    )
+    .await;
+    let reply = call(
+        &router,
+        "queue_delete",
+        "tenant=acme&number=500",
+        &route_writer,
+    )
+    .await;
     assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
     assert_eq!(
         error_of(&reply),
@@ -1210,8 +1301,40 @@ async fn queue_pages_pick_members_and_describe_strategies() {
             "La coda è usata dalle rotte: entrata_coda".to_string()
         )
     );
-    let reply = page(&router, "/acme/admin/queues/500", &writer).await;
+    let reply = call(
+        &router,
+        "queue_blockers",
+        "tenant=acme&number=500",
+        &route_writer,
+    )
+    .await;
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({"routes": ["entrata_coda"], "hidden_routes": 0})
+    );
+    let reply = page(&router, "/acme/admin/queues/500", &route_writer).await;
     assert!(reply.body.contains("entrata_coda"), "{}", reply.body);
+    let reply = call(&router, "queue_delete", "tenant=acme&number=500", &writer).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(
+        error_of(&reply),
+        (
+            None,
+            "La coda è usata da una rotta che non puoi vedere".to_string()
+        )
+    );
+    let reply = call(&router, "queue_blockers", "tenant=acme&number=500", &writer).await;
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({"routes": [], "hidden_routes": 1})
+    );
+    let reply = page(&router, "/acme/admin/queues/500", &writer).await;
+    assert!(!reply.body.contains("entrata_coda"), "{}", reply.body);
+    assert!(
+        reply.body.contains("1 rotta che non puoi vedere"),
+        "{}",
+        reply.body
+    );
 
     // Isolamento.
     let reply = call(&router, "queues_list", "tenant=beta", &writer).await;

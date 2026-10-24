@@ -12,7 +12,11 @@ use crate::services::extensions::{
 };
 use crate::services::registration::{self, Registration, RegistrationStates};
 use crate::tenant::AppState;
-use crate::ui_manage::{Entity, also_allowed, fail, redirect_to, request_host, tenant_call};
+use crate::ui_manage::{
+    Entity, also_allowed, fail, fail_delete, names_or_count, redirect_to, request_host, tenant_call,
+};
+use crate::ui_queues::QUEUES_ELENCO;
+use crate::ui_routes::ROUTES_ELENCO;
 use std::collections::HashMap;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_ui::server::{
@@ -166,7 +170,18 @@ pub fn extension_blockers(tenant: String, number: String) -> ManageFuture<Extens
         let queues = crate::services::queues::queues_with_member(&state, &context, &number)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
-        Ok(ExtensionUsage { routes, queues })
+        // Nomi delle rotte e numeri delle code solo a chi vede il modulo.
+        let slug = context.slug.as_str();
+        let (routes, hidden_routes) =
+            names_or_count(routes, also_allowed(&state, slug, ROUTES_ELENCO).await);
+        let (queues, hidden_queues) =
+            names_or_count(queues, also_allowed(&state, slug, QUEUES_ELENCO).await);
+        Ok(ExtensionUsage {
+            routes,
+            queues,
+            hidden_routes,
+            hidden_queues,
+        })
     })
 }
 
@@ -209,9 +224,9 @@ pub fn extension_update(tenant: String, input: ExtensionInput) -> ManageFuture<(
 pub fn extension_delete(tenant: String, number: String) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
-        service::delete_extension(&state, &context, &number)
-            .await
-            .map_err(|error| fail(error, Entity::Extension))?;
+        if let Err(error) = service::delete_extension(&state, &context, &number).await {
+            return Err(fail_delete(&state, context.slug.as_str(), error, Entity::Extension).await);
+        }
         // Il numero esisteva: è un identificatore valido, sicuro nell'URL.
         redirect_to(&format!(
             "/{}/admin/extensions?eliminato={number}",

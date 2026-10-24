@@ -1399,11 +1399,15 @@ async fn trunk_deletion_lists_the_routes_of_both_directions() {
         reply.body
     );
 
-    // Chi scrive senza `Routes: Lettura` vede i nomi, senza collegamento.
+    // Chi scrive con `Routes: Elenco` (senza `Lettura`) vede i nomi, senza
+    // collegamento.
     let no_routes = user_with(
         state,
         "senza_rotte",
-        vec![(Module::Trunks, Level::Scrittura)],
+        vec![
+            (Module::Trunks, Level::Scrittura),
+            (Module::Routes, Level::Elenco),
+        ],
     )
     .await;
     let reply = page(&router, "/acme/admin/trunks/sede", &no_routes).await;
@@ -1414,6 +1418,41 @@ async fn trunk_deletion_lists_the_routes_of_both_directions() {
             .contains("href=\"/acme/admin/outbound-routes/uscita_sede\""),
         "{}",
         reply.body
+    );
+
+    // Senza `Routes`: quante rotte bloccano, non quali (blocchi e messaggio).
+    let no_module = user_with(
+        state,
+        "senza_modulo_rotte",
+        vec![(Module::Trunks, Level::Scrittura)],
+    )
+    .await;
+    let reply = page(&router, "/acme/admin/trunks/sede", &no_module).await;
+    let html = &reply.body;
+    assert!(html.contains("data-name=\"DeleteBlockers\""), "{html}");
+    assert!(html.contains("2 rotte che non puoi vedere"), "{html}");
+    for absent in ["uscita_sede", "entrata_sede"] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+    let reply = call(
+        &router,
+        "trunk_blockers",
+        "tenant=acme&name=sede",
+        &no_module,
+    )
+    .await;
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({"outbound": [], "inbound": [], "hidden_routes": 2})
+    );
+    let reply = call(&router, "trunk_delete", "tenant=acme&name=sede", &no_module).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(
+        error_of(&reply),
+        (
+            None,
+            "Il trunk è usato da 2 rotte che non puoi vedere".to_string()
+        )
     );
 }
 

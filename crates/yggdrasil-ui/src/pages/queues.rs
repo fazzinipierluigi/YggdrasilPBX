@@ -20,8 +20,8 @@ use crate::pages::manage::{
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
     AccessLevel, ManageError, MemberOption, QueueCreate, QueueDelete, QueueDetail, QueueRow,
-    QueueUpdate, Strategy, current_permissions, join_members, queue_blockers, queue_get,
-    queue_member_options, queues_list,
+    QueueUpdate, QueueUsage, Strategy, current_permissions, join_members, queue_blockers,
+    queue_get, queue_member_options, queues_list,
 };
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -734,7 +734,7 @@ pub fn QueueDetailPage() -> impl IntoView {
 #[component]
 fn QueueDetailView(
     detail: QueueDetail,
-    blockers: Option<Result<Vec<String>, ManageError>>,
+    blockers: Option<Result<QueueUsage, ManageError>>,
     /// Interni per il modulo: `Some` solo con `Scrittura`.
     options: Option<Result<Vec<MemberOption>, ManageError>>,
     tenant: String,
@@ -884,7 +884,7 @@ fn QueueEditCard(detail: QueueDetail, options: Vec<MemberOption>, tenant: String
 fn QueueDeleteCard(
     number: String,
     tenant: String,
-    blockers: Option<Result<Vec<String>, ManageError>>,
+    blockers: Option<Result<QueueUsage, ManageError>>,
 ) -> impl IntoView {
     let delete = ServerAction::<QueueDelete>::new();
     let hydrated = use_hydrated();
@@ -916,7 +916,8 @@ fn QueueDeleteCard(
             title="Elimina coda"
             description="Chi compone il numero della coda non raggiungerà più nessuno; gli interni membri restano."
             question=format!("Eliminare la coda {number}?")
-            blockers=blockers
+            blockers=blockers.routes
+            hidden_blockers=blockers.hidden_routes
             link_routes=link_routes
             tenant=tenant
             subject="la coda"
