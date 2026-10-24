@@ -747,7 +747,7 @@ fn TrunkStateCard(detail: TrunkDetail, tenant: String, can_write: bool) -> impl 
                 Some(reason) => view! {
                     <p>
                         <span class="font-medium">"Motivo: "</span>
-                        <span data-name="RejectionReason">{reason}</span>
+                        <span data-name="RejectionReason" class="whitespace-pre-line">{reason}</span>
                     </p>
                 }
                 .into_any(),

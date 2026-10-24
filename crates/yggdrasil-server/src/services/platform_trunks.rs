@@ -27,6 +27,7 @@ pub const MAX_REASON_CHARS: usize = 500;
 pub struct PlatformIpTrunk {
     pub tenant: String,
     pub name: String,
+    pub display_name: String,
     pub host: String,
     pub port: u16,
     /// Un trunk `ip` senza il campo (scritto prima della migrazione v2 di
@@ -58,6 +59,7 @@ pub async fn list_ip_trunks(state: &AppState) -> Result<Vec<PlatformIpTrunk>, Se
                 .map(|trunk| PlatformIpTrunk {
                     tenant: slug.clone(),
                     name: trunk.name,
+                    display_name: trunk.display_name,
                     host: trunk.host,
                     port: trunk.port,
                     approval: trunk.approval.unwrap_or(TrunkApproval::Pending),
@@ -93,7 +95,48 @@ async fn ip_trunk(
 /// tenant li ha cambiati nel frattempo (o ha cancellato il trunk) il trunk
 /// resta com'è e la risposta è `Modified` (l'elenco va riletto).
 pub async fn approve(state: &AppState, tenant: &str, name: &str) -> Result<(), ServiceError> {
+    approve_checked(state, tenant, name, None).await
+}
+
+/// Host e porta di un trunk come li ha mostrati la pagina della
+/// piattaforma: un'operazione su un trunk che il tenant ha cambiato dopo la
+/// lettura è `Modified`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen<'a> {
+    pub host: &'a str,
+    pub port: u16,
+}
+
+/// `Modified` se il trunk non ha più l'host e la porta visti.
+fn check_seen(trunk: &Trunk, seen: Option<Seen<'_>>) -> Result<(), ServiceError> {
+    match seen {
+        Some(seen) if trunk.host != seen.host || trunk.port != seen.port => {
+            Err(ServiceError::Modified)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Come [`approve`], solo se il trunk ha ancora l'host e la porta `seen`
+/// (altrimenti `Modified`, senza approvare). L'approvazione stessa è
+/// condizionata a quell'host e a quella porta.
+pub async fn approve_as_seen(
+    state: &AppState,
+    tenant: &str,
+    name: &str,
+    seen: Seen<'_>,
+) -> Result<(), ServiceError> {
+    approve_checked(state, tenant, name, Some(seen)).await
+}
+
+async fn approve_checked(
+    state: &AppState,
+    tenant: &str,
+    name: &str,
+    seen: Option<Seen<'_>>,
+) -> Result<(), ServiceError> {
     let (slug, trunk) = ip_trunk(state, tenant, name).await?;
+    check_seen(&trunk, seen)?;
     let by = host_holders(
         state,
         &slug,
@@ -124,6 +167,28 @@ pub async fn reject(
     name: &str,
     reason: Option<String>,
 ) -> Result<(), ServiceError> {
+    let reason = valid_reason(reason)?;
+    let (slug, _) = ip_trunk(state, tenant, name).await?;
+    set_rejected(state, &slug, name, reason.as_deref()).await
+}
+
+/// Come [`reject`], solo se il trunk ha ancora l'host e la porta `seen`.
+pub async fn reject_as_seen(
+    state: &AppState,
+    tenant: &str,
+    name: &str,
+    seen: Seen<'_>,
+    reason: Option<String>,
+) -> Result<(), ServiceError> {
+    let reason = valid_reason(reason)?;
+    let (slug, trunk) = ip_trunk(state, tenant, name).await?;
+    check_seen(&trunk, Some(seen))?;
+    set_rejected(state, &slug, name, reason.as_deref()).await
+}
+
+/// Motivo senza spazi ai bordi; vuoto equivale ad assente, oltre
+/// [`MAX_REASON_CHARS`] caratteri è `Invalid` sul campo `reason`.
+fn valid_reason(reason: Option<String>) -> Result<Option<String>, ServiceError> {
     let reason = non_empty(reason.map(|reason| reason.trim().to_string()));
     if let Some(reason) = &reason
         && reason.chars().count() > MAX_REASON_CHARS
@@ -133,8 +198,7 @@ pub async fn reject(
             message: format!("il motivo supera i {MAX_REASON_CHARS} caratteri"),
         });
     }
-    let (slug, _) = ip_trunk(state, tenant, name).await?;
-    set_rejected(state, &slug, name, reason.as_deref()).await
+    Ok(reason)
 }
 
 /// Revoca l'approvazione: il trunk torna rifiutato (senza motivo) ed esce
@@ -149,6 +213,49 @@ pub async fn revoke(state: &AppState, tenant: &str, name: &str) -> Result<(), Se
         });
     }
     set_rejected(state, &slug, name, None).await
+}
+
+/// Come [`revoke`], solo se il trunk ha ancora l'host e la porta `seen`, e
+/// con un motivo facoltativo per il tenant (come [`reject`]).
+pub async fn revoke_as_seen(
+    state: &AppState,
+    tenant: &str,
+    name: &str,
+    seen: Seen<'_>,
+    reason: Option<String>,
+) -> Result<(), ServiceError> {
+    let reason = valid_reason(reason)?;
+    let (slug, trunk) = ip_trunk(state, tenant, name).await?;
+    check_seen(&trunk, Some(seen))?;
+    if trunk.approval != Some(TrunkApproval::Approved) {
+        return Err(ServiceError::Invalid {
+            field: "approval",
+            message: "il trunk non è approvato".to_string(),
+        });
+    }
+    set_rejected(state, &slug, name, reason.as_deref()).await
+}
+
+/// Trunk vivi (`ip` approvati o con registrazione, di qualunque tenant) che
+/// occupano l'host del trunk `ip` `name` di `tenant` e ne impedirebbero
+/// l'approvazione: lo stesso controllo di [`approve`]. Solo per la
+/// piattaforma.
+pub async fn approval_conflicts(
+    state: &AppState,
+    tenant: &str,
+    name: &str,
+    host: &str,
+) -> Result<Vec<yggdrasil_telephony::trunk::HostHolder>, ServiceError> {
+    let slug = TenantSlug::parse(tenant).map_err(|_| ServiceError::NotFound)?;
+    host_holders(
+        state,
+        &slug,
+        name,
+        host,
+        TrunkAuthMode::Ip,
+        HostScope::Approval,
+    )
+    .await
 }
 
 async fn set_rejected(

@@ -73,6 +73,31 @@ async fn known_slugs(state: &AppState) -> Result<Vec<String>, StatusCode> {
         })
 }
 
+/// Canali del tenant `tenant`: quelli il cui tenant, secondo
+/// [`tenant_of`] sugli slug di tutti i tenant `slugs`, è esattamente
+/// `tenant`. La stessa regola per le API REST e per la UI.
+pub fn calls_of_tenant(calls: Vec<ActiveCall>, slugs: &[String], tenant: &str) -> Vec<ActiveCall> {
+    calls
+        .into_iter()
+        .filter(|call| tenant_of(&call.name, slugs).as_deref() == Some(tenant))
+        .collect()
+}
+
+/// Ogni canale con il suo tenant ([`tenant_of`] sugli slug di tutti i
+/// tenant `slugs`; `None` se non riconoscibile), per la piattaforma.
+pub fn calls_with_tenants(
+    calls: Vec<ActiveCall>,
+    slugs: &[String],
+) -> Vec<(ActiveCall, Option<String>)> {
+    calls
+        .into_iter()
+        .map(|call| {
+            let tenant = tenant_of(&call.name, slugs);
+            (call, tenant)
+        })
+        .collect()
+}
+
 async fn tenant_calls(
     _auth: Authorized,
     State(state): State<AppState>,
@@ -82,10 +107,7 @@ async fn tenant_calls(
         return Ok(Json(CallsResponse::unavailable()));
     };
     let slugs = known_slugs(&state).await?;
-    let own = calls
-        .into_iter()
-        .filter(|call| tenant_of(&call.name, &slugs).as_deref() == Some(tenant_ctx.slug.as_str()))
-        .collect();
+    let own = calls_of_tenant(calls, &slugs, tenant_ctx.slug.as_str());
     Ok(Json(CallsResponse::known(own)))
 }
 
@@ -96,12 +118,9 @@ async fn platform_calls(
         return Ok(Json(CallsResponse::unavailable()));
     };
     let slugs = known_slugs(&state).await?;
-    let views = calls
+    let views = calls_with_tenants(calls, &slugs)
         .into_iter()
-        .map(|call| PlatformCallView {
-            tenant: tenant_of(&call.name, &slugs),
-            call,
-        })
+        .map(|(call, tenant)| PlatformCallView { call, tenant })
         .collect();
     Ok(Json(CallsResponse::known(views)))
 }

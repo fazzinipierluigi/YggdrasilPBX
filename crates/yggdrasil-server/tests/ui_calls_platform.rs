@@ -693,7 +693,11 @@ async fn the_platform_approves_rejects_and_revokes_ip_trunks() {
         &platform,
     )
     .await;
-    assert!(reply.status.is_success() || reply.status.is_redirection(), "{}", reply.body);
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/platform/admin/trunks?esito=approvato&tenant=acme&trunk=operatore")
+    );
     let trunk = yggdrasil_server::services::trunks::get_trunk(state, &tenant(state, "acme"), "operatore")
         .await
         .unwrap();
@@ -749,7 +753,11 @@ async fn the_platform_approves_rejects_and_revokes_ip_trunks() {
         &platform,
     )
     .await;
-    assert!(reply.status.is_success() || reply.status.is_redirection(), "{}", reply.body);
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/platform/admin/trunks?esito=rifiutato&tenant=acme&trunk=secondo")
+    );
     let writer = user_with(state, "scrittore", vec![(Module::Trunks, Level::Lettura)]).await;
     let reply = page(&router, "/acme/admin/trunks/secondo", &writer).await;
     assert!(
@@ -778,7 +786,11 @@ async fn the_platform_approves_rejects_and_revokes_ip_trunks() {
         &platform,
     )
     .await;
-    assert!(reply.status.is_success() || reply.status.is_redirection(), "{}", reply.body);
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/platform/admin/trunks?esito=revocato&tenant=acme&trunk=operatore")
+    );
     let trunk = yggdrasil_server::services::trunks::get_trunk(state, &tenant(state, "acme"), "operatore")
         .await
         .unwrap();

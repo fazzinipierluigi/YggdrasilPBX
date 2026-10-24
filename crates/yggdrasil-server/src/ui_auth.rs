@@ -527,7 +527,67 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.manage.inbound_route_delete",
         probe_body: "tenant=acme&name=sonda",
     },
+    // Chiamate attive e dashboard: i canali del tenant con `ActiveCalls:
+    // Elenco`; i conteggi con `Stato: Lettura` come la dashboard (ogni
+    // riquadro solo con `Elenco` sul suo modulo).
+    UiServerFn {
+        path: "/api/active_calls_list",
+        access: UiAccess::Tenant(crate::ui_calls::ACTIVE_CALLS_ELENCO),
+        operation: "ui.manage.active_calls_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/tenant_dashboard_counts",
+        access: UiAccess::Tenant(STATO_LETTURA),
+        operation: "ui.tenant_dashboard_counts",
+        probe_body: "tenant=acme",
+    },
+    // Piattaforma: chiamate di tutti i tenant, conteggi, trunk IP.
+    UiServerFn {
+        path: "/api/platform_active_calls",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.active_calls",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/platform_dashboard_counts",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.dashboard_counts",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/platform_ip_trunks",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.ip_trunks",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/platform_trunk_approve",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.trunk_approve",
+        probe_body: "tenant=acme&name=sonda&host=203.0.113.1&port=5060",
+    },
+    UiServerFn {
+        path: "/api/platform_trunk_reject",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.trunk_reject",
+        probe_body: "tenant=acme&name=sonda&host=203.0.113.1&port=5060&reason=",
+    },
+    UiServerFn {
+        path: "/api/platform_trunk_revoke",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.trunk_revoke",
+        probe_body: "tenant=acme&name=sonda&host=203.0.113.1&port=5060&reason=",
+    },
 ];
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::ActiveCalls, level: Level::Elenco, operation: "ui.manage.active_calls_list", route: "POST /api/active_calls_list" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Stato, level: Level::Lettura, operation: "ui.tenant_dashboard_counts", route: "POST /api/tenant_dashboard_counts" }
+}
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Stato, level: Level::Lettura, operation: "ui.tenant_dashboard", route: "GET /{tenant}/" }
@@ -952,6 +1012,20 @@ pub async fn require_tenant(
     let login = LoginPage::Tenant(tenant);
     let (state, jar) = server_fn_request(login).await?;
     authorize_tenant(&state, tenant, &jar, required)
+        .await
+        .map_err(|error| server_fn_rejection(error, login))
+}
+
+/// Come [`require_tenant`], con i livelli dei moduli dell'utente
+/// ([`ui_permissions`]): per le server function che mostrano parti di altri
+/// moduli solo a chi li può aprire (i riquadri della dashboard).
+pub async fn require_tenant_with_permissions(
+    tenant: &str,
+    required: RequiredPermission,
+) -> Result<(TenantUser, yggdrasil_ui::server::Permissions), ServerFnError> {
+    let login = LoginPage::Tenant(tenant);
+    let (state, jar) = server_fn_request(login).await?;
+    authorize_tenant_page(&state, tenant, &jar, Some(required))
         .await
         .map_err(|error| server_fn_rejection(error, login))
 }

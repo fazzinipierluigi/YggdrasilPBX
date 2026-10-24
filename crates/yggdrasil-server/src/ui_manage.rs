@@ -56,6 +56,14 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     inbound_route_create: crate::ui_routes::inbound_route_create,
     inbound_route_update: crate::ui_routes::inbound_route_update,
     inbound_route_delete: crate::ui_routes::inbound_route_delete,
+    active_calls_list: crate::ui_calls::active_calls_list,
+    platform_active_calls: crate::ui_calls::platform_active_calls,
+    tenant_dashboard_counts: crate::ui_dashboard::tenant_dashboard_counts,
+    platform_dashboard_counts: crate::ui_dashboard::platform_dashboard_counts,
+    platform_ip_trunks: crate::ui_platform::platform_ip_trunks,
+    platform_trunk_approve: crate::ui_platform::platform_trunk_approve,
+    platform_trunk_reject: crate::ui_platform::platform_trunk_reject,
+    platform_trunk_revoke: crate::ui_platform::platform_trunk_revoke,
 };
 
 /// Entità dell'operazione: sceglie il messaggio dei duplicati, delle
@@ -110,6 +118,11 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
             ManageError::with_params(Some("host"), ui::HOST_HELD, &holders)
         }
         ServiceError::HostHeld { .. } => ManageError::at("host", ui::HOST_UNAVAILABLE),
+        // Verso la piattaforma: il trunk è cambiato per mano del tenant dopo
+        // che la pagina l'ha mostrato.
+        ServiceError::Modified if entity == Entity::PlatformTrunk => {
+            ManageError::general(ui::TRUNK_MODIFIED)
+        }
         ServiceError::Modified => ManageError::general(ui::MODIFIED),
         ServiceError::Internal => ManageError::general(ui::SERVICE_UNAVAILABLE),
     };
