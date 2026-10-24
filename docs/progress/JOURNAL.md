@@ -1928,7 +1928,8 @@ del pezzo 1; sezione 16d 82), tutte verdi:
 | debian-12 | 581 | 590 |
 | alpine-3.22 | 582 | 591 |
 
-Minori ancora aperti, per la fix-wave finale del branch (dal ledger): reload non verificato
+Minori ancora aperti dopo la fix-wave finale (dal ledger; quelli chiusi dalla fix-wave sono
+nel paragrafo seguente): reload non verificato
 su `delete_queue`, `update_trunk`, `delete_trunk`; `error!` fuorviante se la rotta è cancellata
 in concorrenza durante il ripristino del riordino; nessun test che `move_outbound_route` usi la
 temporanea `max+1`; PUT di un trunk cancellato in corsa → 409 `Modified` invece di 404;
@@ -1936,20 +1937,36 @@ temporanea `max+1`; PUT di un trunk cancellato in corsa → 409 `Modified` invec
 concorrente con registrazione; M4 del Task 2 senza test di servizio dedicato; unit test di
 `endpoint_identifier`; client ARI costruito due volte; nessun test lato server con ARI lento o
 JSON malformato; test del timeout ARI da circa 2 s; `/` e `.` ammessi nei parametri dei
-messaggi; `expect_context` e `aria-label` inglese nei componenti copiati; `extension_blockers`
-e `trunk_blockers` che rivelano numeri di code e nomi di rotte senza il permesso del modulo;
-errore sulle code che azzera anche i blocchi delle rotte nel dialogo; `queue_get` che fallisce
-intera se `list_extensions` fallisce; nome di test `regex_like_th` e import fuori posto; IPv6
-fra parentesi nel campo "Server SIP"; sottotitolo aggiornato non provato nel browser; commento
-impreciso "stato 409" e `LIST_CHANGED` senza test d'integrazione; "102 · non esiste"
-incoerente con "(non esiste)"; ramo `None` di `test_number` non più raggiungibile; `Debug` delle
-struct `#[server]` con la password del trunk; nome `new` per interni e code; `reject_as_seen` e
-`revoke_as_seen` non atomici; test stretti mancanti del Task 7 (401 esatto, `TRUNK_MODIFIED` su
+messaggi; `expect_context` e `aria-label` inglese nei componenti copiati; errore sulle code che
+azzera anche i blocchi delle rotte nel dialogo; `queue_get` che fallisce intera se
+`list_extensions` fallisce; nome di test `regex_like_th` e import fuori posto; IPv6 fra
+parentesi nel campo "Server SIP"; sottotitolo aggiornato non provato nel browser; commento
+impreciso "stato 409" e `LIST_CHANGED` senza test d'integrazione; ramo `None` di `test_number`
+non più raggiungibile; test stretti mancanti del Task 7 (401 esatto, `TRUNK_MODIFIED` su
 rifiuto e revoca, `tenant_dashboard_counts` di `beta`, durata "1:1"); costo O(N×T) di
 `approval_conflicts` e `list_ip_trunks` ogni 5 s (backlog Fase 11); `fail(error,
 Entity::Extension)` per la lettura degli slug in `ui_calls.rs`; tabella delle chiamate ricreata
-ogni 2 s. In più dal Task 8: la crescita del binario (da 38,9 a 72,5 MB) e del WASM, da
-ridurre nella Fase 11.
+ogni 2 s; dal Task 8: porta non verificata nella pagina prima dell'approvazione, assenza di
+`href` nella dashboard di `solostato` senza controllo positivo, `reload_ok_since` al secondo,
+stderr di `mongosh` scartato nel relay; la crescita del binario (da 38,9 a 72,5 MB) e del WASM,
+da ridurre nella Fase 11 (profilo di release, `strip`, LTO, `wasm-opt`). Login e setup hanno
+ancora la password in chiaro nel `Debug` generato da `#[server]` (non riguarda i trunk; fuori
+dai rilievi).
 
-Merge in `develop` NON eseguito: in attesa della review finale del branch, della fix-wave
-finale e della conferma dell'utente.
+Fix-wave finale (2026-10-24, base `182d5c9`; rilievi della review finale in
+`.superpowers/sdd/2026-10-18-phase1-ui-pages/final-fix-findings.md`, report
+`final-fix-report.md`): I1 negli elenchi di interni, code, trunk e rotte il numero o il nome
+porta al dettaglio solo con `Lettura` sul modulo, e il membro di una coda all'interno solo con
+`Extensions: Lettura`; F1 numero `new` riservato anche per interni e code (REST 400); F2
+blocchi dell'eliminazione e messaggio `InUse` con i nomi solo a chi vede il modulo (`Routes`,
+`Queues: Elenco`), agli altri il conteggio; F3 password del trunk oscurata in `Debug` in
+`NewTrunk`, `TrunkChanges`, moduli REST e server function; F4 documentazione di rifiuto e
+revoca non condizionati nel database (direzione sicura); F5 "102 (non esiste)"; documenti
+(REST, scostamenti, numerazione del README). Rieseguiti shellcheck sugli script del branch e
+le misure: WASM 3256692 (1148761 con `gzip -9`), font 740216. Suite 733 passati, 0
+falliti (`logs/ffw-suite.log`); fmt e clippy puliti. Test di installazione non rieseguito: la
+matrice ridotta del Task 8 vale per il codice di `182d5c9` (la fix-wave non tocca ciò che il
+test esercita: interni e code di nome `new`, blocchi dell'eliminazione, collegamenti degli
+elenchi per chi ha solo `Elenco`).
+
+Merge in `develop` NON eseguito: in attesa della conferma dell'utente.

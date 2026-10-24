@@ -900,7 +900,12 @@ differenze dell'init isolate nelle funzioni `svc_*`):
        nessun INVITE;
     7. INVITE senza credenziali dal container dei telefoni (From di `acme-100` e From
        sconosciuto) → 401 o 403;
-    8. trunk `reg` con registrazione verso un registrar SIPp (container `tel`, porta 5080) e
+    8. il provider (trunk per IP, senza autenticazione, dalla porta 5062) chiama un numero
+       esterno e l'interno 100, che non ha un DID: 404 dal ramo finale, il provider in
+       ascolto sulla 5060 e 100 non ricevono nessun INVITE;
+    9. 100 compone `01&PJSIP/beta-100&PJSIP/x`: `FILTER` lascia `01100`, il provider riceve
+       solo `INVITE sip:391100@…` e risponde, `beta-100` non riceve nessun INVITE;
+    10. trunk `reg` con registrazione verso un registrar SIPp (container `tel`, porta 5080) e
        rotta in entrata `any` → 101: Asterisk si registra, il provider chiama il Contact
        registrato (con `;line=`), senza autenticazione, e 101 risponde.
 

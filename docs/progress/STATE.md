@@ -549,19 +549,24 @@ CI scaffold, git con branch master/develop).
   `feat/phase1-ui-pages`, base `5977e7b`; piano
   `docs/superpowers/plans/2026-10-18-phase1-ui-pages.md`): otto task con
   subagent-driven-development (dettaglio in JOURNAL, 2026-10-24). Strato di servizio condiviso
-  fra REST e server function; pagine `/{tenant}/admin/{extensions,queues,trunks,
+  fra REST e server function (risposte REST invariate salvo i campi d'approvazione `approval`/`rejection_reason` in
+  lettura, il nome riservato `new` (ora anche per interni e code) e il 409 `Modified` su un PUT
+  in corsa); pagine `/{tenant}/admin/{extensions,queues,trunks,
   outbound-routes,inbound-routes}` (elenco, `/new`, dettaglio), `/{tenant}/admin/calls`,
   dashboard con conteggi; `/platform/admin/trunks` (approva, rifiuta, revoca) e
   `/platform/admin/calls`. Trunk `ip` in attesa finché la piattaforma non li approva (non
-  instradano). Suite 724 passati, 0 falliti; test di installazione (16c con l'approvazione,
-  16d nuova) verde su debian-12 e alpine-3.22, explicit e rendered. Merge NON eseguito.
+  instradano). Review finale e fix-wave finale fatte (2026-10-24: collegamenti al dettaglio solo
+  con `Lettura`, `new` riservato anche per interni e code, blocchi dell'eliminazione e
+  messaggio `InUse` filtrati per permesso, password del trunk oscurata in `Debug`). Suite
+  733 passati, 0 falliti; fmt e clippy puliti; test di installazione (16c con
+  l'approvazione, 16d nuova) verde su debian-12 e alpine-3.22, explicit e rendered, sul codice
+  di `182d5c9` (non rieseguito dopo la fix-wave). Merge NON eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 1, pezzo 2 completato sul branch `feat/phase1-ui-pages` (2026-10-24, ultimo commit del
-Task 8): merge in `develop` NON eseguito. Prossimi passi: review finale del branch e fix-wave
-finale (minori rinviati dei task 1-7, elencati nel ledger
-`.superpowers/sdd/2026-10-18-phase1-ui-pages/progress.md` e in JOURNAL del 2026-10-24), poi
-merge su conferma dell'utente; poi il pezzo 3 (TUI).
+Fase 1, pezzo 2 completato sul branch `feat/phase1-ui-pages` (2026-10-24), con review finale
+e fix-wave finale fatte: merge in `develop` NON eseguito. Prossimi passi: merge su conferma
+dell'utente; poi il pezzo 3 (TUI). Minori ancora aperti (non presi dalla fix-wave) in JOURNAL
+del 2026-10-24 e nel ledger `.superpowers/sdd/2026-10-18-phase1-ui-pages/progress.md`.
 
 Storico (pezzo 1):
 Fase 1, pezzo 1 chiuso: merge fast-forward di `feat/phase1-calls` in `develop` eseguito il

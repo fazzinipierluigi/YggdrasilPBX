@@ -164,9 +164,9 @@ blocca l'eliminazione (riferimenti da rotte).
 ## Scostamenti decisi in esecuzione
 
 Decisioni prese durante l'esecuzione del piano (righe `Ruling:` del ledger
-`.superpowers/sdd/2026-10-18-phase1-ui-pages/progress.md`, task 1-7, più il Task 8).
-Prevalgono sul testo sopra. Le voci minori rinviate ("minor (deferred)" del ledger) restano
-aperte per la fix-wave finale del branch.
+`.superpowers/sdd/2026-10-18-phase1-ui-pages/progress.md`, task 1-8, più le correzioni della
+fix-wave finale). Prevalgono sul testo sopra. Le voci minori rinviate ("minor (deferred)" del
+ledger) non prese dalla fix-wave finale restano aperte (elenco in `docs/progress/JOURNAL.md`).
 
 Strato di servizio ed errori:
 
@@ -227,8 +227,10 @@ Pagine:
 - **Modifiche solo con JavaScript** (avviso `noscript`): senza JavaScript la password SIP
   generata non sarebbe mostrabile; ricerca e ordinamento funzionano anche senza (`?q=`).
 - **Nome `new` rifiutato** come identificatore di trunk e rotte (collide con `/new`): le API
-  REST rispondono 400/422 a un trunk o una rotta di nome `new`. Per interni e code (numeri)
-  resta alla fix-wave finale.
+  REST rispondono 400/422 a un trunk o una rotta di nome `new`. Dalla fix-wave finale anche
+  come numero di interni e code (dominio e strato di servizio, stesso validatore
+  `validate_name`): le API REST rispondono 400, come a un numero non valido; messaggio e
+  suggerimento del campo lo dicono.
 - **Porta 0 rifiutata dalla UI** e ricarica con redirect dopo il salvataggio di trunk e rotte.
 - **Anteprima della rotta** (`route_preview`) nell'ordine reale del dialplan generato (strip,
   poi `FILTER`), non in quello del piano: il dialplan generato è l'autorità.
@@ -236,9 +238,22 @@ Pagine:
   `Host` il valore mostrato può essere quello interno; la correzione è rinviata alla Fase 11
   (il pannello lo avvisa già). Gli altri minori di usabilità delle review sono stati corretti
   nei fix round.
-- **Blocchi dell'eliminazione e permessi degli altri moduli**: `extension_blockers` (numeri
-  delle code) e `trunk_blockers` (nomi delle rotte) li mostrano anche senza il permesso su
-  quei moduli; la correzione (filtrare come `queue_get`) è rinviata alla fix-wave finale.
+- **Blocchi dell'eliminazione e permessi degli altri moduli** (fix-wave finale): i nomi delle
+  rotte (in `extension_blockers`, `queue_blockers`, `trunk_blockers`) solo con
+  `Routes: Elenco`, i numeri delle code (in `extension_blockers`) solo con `Queues: Elenco`;
+  agli altri il conteggio ("2 rotte che non puoi vedere"). Lo stesso per il messaggio
+  dell'eliminazione rifiutata (`InUse`): "Il trunk è usato da 2 rotte che non puoi vedere".
+  Le API REST non cambiano (409 con corpo vuoto).
+- **Collegamenti al dettaglio solo con `Lettura`** (fix-wave finale): negli elenchi di
+  interni, code, trunk e rotte il numero o il nome è un collegamento solo con `Lettura` sul
+  modulo (con solo `Elenco` il dettaglio risponderebbe "Accesso negato"); lo stesso per il
+  membro di una coda, che porta all'interno solo con `Extensions: Lettura` (il nome resta con
+  `Elenco`).
+- **Password del trunk oscurata in `Debug`** (fix-wave finale) anche in `NewTrunk`,
+  `TrunkChanges`, nei moduli REST e negli argomenti di `trunk_create`/`trunk_update` (tipo
+  `TrunkPassword`, stringa nel modulo).
+- **Destinazione mancante** di una rotta in entrata segnata "102 (non esiste)", come il trunk
+  mancante di una rotta in uscita (fix-wave finale).
 - **Dimensione del WASM** misurata e rinviata alla Fase 11 (ottimizzazione di profilo,
   `wasm-opt`, suddivisione): la spec chiede solo di misurarla. Il primo caricamento scarica
   circa 3,2 MB non compressi.
@@ -256,3 +271,13 @@ Test di installazione (Task 8):
   di gestione.
 - **Dimensioni misurate** (build del 2026-10-24): binario di release 72537744 byte (38945608
   il 2026-10-16), tarball 22160285, WASM 3243408 (1143782 con `gzip -9`), JS 28257, CSS 56562.
+  Dopo la fix-wave finale: WASM 3256692 (1148761 con `gzip -9`), font 740216 (due `.woff2`).
+- **Dimensione del binario** quasi raddoppiata (SSR di Leptos e pagine): misurata e rinviata
+  alla Fase 11 insieme al WASM (profilo di release, `strip`, LTO); la spec chiede solo di
+  misurarla.
+- **Due commit** (test e documenti) al posto del messaggio unico del piano per il Task 8: il
+  contratto chiede commit man mano, il contenuto è lo stesso.
+- **Matrice ridotta del Task 8** (debian-12 e alpine-3.22, explicit e rendered) eseguita sul
+  codice di `182d5c9`; la fix-wave finale non l'ha rieseguita (cambiano solo pagine, server
+  function e validazione di `new`; il test di installazione non crea interni o code di nome
+  `new` né usa i blocchi dell'eliminazione).

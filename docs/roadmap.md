@@ -87,13 +87,17 @@ della conferma dell'utente.
 
 Spec `docs/superpowers/specs/2026-10-18-phase1-ui-pages-design.md`, piano
 `docs/superpowers/plans/2026-10-18-phase1-ui-pages.md`. Strato di servizio condiviso fra API
-REST e server function (risposte REST invariate). Pagine del tenant per interni, code, trunk,
+REST e server function (risposte REST invariate salvo i campi d'approvazione `approval`/`rejection_reason` in
+lettura, il nome riservato `new` (ora anche per interni e code) e il 409 `Modified` su un PUT
+in corsa). Pagine del tenant per interni, code, trunk,
 rotte in uscita e in entrata (elenco, creazione, dettaglio, modifica, eliminazione, password SIP
 rigenerata, riordino delle rotte, anteprima e prova di un numero), chiamate attive e dashboard
 con i conteggi; stato di registrazione degli endpoint da ARI. Trunk `ip` creati in attesa e
 approvati, rifiutati o revocati dalla piattaforma (`/platform/admin/trunks`): finché non sono
 approvati non instradano. Test di installazione: approvazione dalla piattaforma prima delle
 chiamate SIPp (provider non riconosciuto prima), pagine 200 con il tema e 403 senza il modulo,
-creazione con una server function; matrice ridotta verde. Suite 724 passati. Scostamenti dalla
-spec nella sua ultima sezione. Merge in `develop` in attesa della fix-wave finale e della
-conferma dell'utente.
+creazione con una server function; matrice ridotta verde (sul codice di `182d5c9`). Review
+finale e fix-wave finale fatte il 2026-10-24 (collegamenti al dettaglio solo con `Lettura`,
+`new` riservato anche per interni e code, blocchi dell'eliminazione filtrati per permesso).
+Suite 733 passati. Scostamenti dalla spec nella sua ultima sezione. Merge in `develop`
+in attesa della conferma dell'utente.
