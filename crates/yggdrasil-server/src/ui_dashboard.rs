@@ -17,8 +17,8 @@ use crate::ui_calls::{all_slugs, known_calls};
 use crate::ui_manage::{app_state, require_platform};
 use yggdrasil_telephony::trunk::{TrunkApproval, TrunkAuthMode};
 use yggdrasil_ui::server::{
-    AccessLevel, Counted, ExtensionCounts, ManageError, ManageFuture, PlatformCounts, PlatformTrunkCounts,
-    RouteCounts, TenantCounts, TrunkCounts,
+    AccessLevel, Counted, ExtensionCounts, ManageError, ManageFuture, PlatformCounts,
+    PlatformTrunkCounts, RouteCounts, TenantCounts, TrunkCounts,
 };
 
 fn count(len: usize) -> u32 {
@@ -168,7 +168,11 @@ pub fn platform_dashboard_counts() -> ManageFuture<PlatformCounts> {
                 .await
                 .map(|list| {
                     let with = |approval: TrunkApproval| {
-                        count(list.iter().filter(|trunk| trunk.approval == approval).count())
+                        count(
+                            list.iter()
+                                .filter(|trunk| trunk.approval == approval)
+                                .count(),
+                        )
                     };
                     PlatformTrunkCounts {
                         pending: with(TrunkApproval::Pending),

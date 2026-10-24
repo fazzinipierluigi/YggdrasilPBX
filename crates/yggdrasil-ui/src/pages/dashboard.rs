@@ -356,7 +356,9 @@ pub fn TenantTiles(counts: TenantCounts, #[prop(into)] tenant: String) -> impl I
             Counted::Known(counts) => (
                 Some(counts.total.to_string()),
                 Some(match counts.registered {
-                    Some(registered) => registered_label(registered as usize, counts.total as usize),
+                    Some(registered) => {
+                        registered_label(registered as usize, counts.total as usize)
+                    }
                     None => "Registrazione non disponibile: Asterisk non risponde".to_string(),
                 }),
             ),

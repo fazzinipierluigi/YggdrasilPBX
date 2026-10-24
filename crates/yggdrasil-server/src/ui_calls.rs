@@ -25,7 +25,9 @@ pub const ACTIVE_CALLS_ELENCO: RequiredPermission = RequiredPermission {
 pub fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 /// I canali noti, oppure `None` con ARI non raggiungibile. Copia: il

@@ -401,10 +401,10 @@ mod backend {
     use super::{ManageError, SERVICE_UNAVAILABLE};
     use crate::server::calls::CallsSnapshot;
     use crate::server::dashboard::{PlatformCounts, TenantCounts};
-    use crate::server::platform_trunks::{PlatformTrunkRow, PlatformTrunkTarget};
     use crate::server::extensions::{
         ExtensionDetail, ExtensionInput, ExtensionList, ExtensionUsage, SipCredentials,
     };
+    use crate::server::platform_trunks::{PlatformTrunkRow, PlatformTrunkTarget};
     use crate::server::queues::{MemberOption, QueueDetail, QueueInput, QueueRow};
     use crate::server::routes::{
         InboundFormOptions, InboundRouteInput, InboundRouteList, InboundRouteRow,

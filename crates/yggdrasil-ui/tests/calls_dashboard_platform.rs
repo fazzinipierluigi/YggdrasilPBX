@@ -14,9 +14,9 @@ use yggdrasil_ui::pages::calls::{
 use yggdrasil_ui::pages::dashboard::{PlatformTiles, TenantTiles};
 use yggdrasil_ui::pages::platform_trunks::{platform_notice, visible_platform_trunks};
 use yggdrasil_ui::server::{
-    CallRow, CallsSnapshot, Counted, EndpointKind, ExtensionCounts, IpApproval, MODIFIED,
-    MANAGE_MESSAGES, PlatformCounts, PlatformTrunkCounts, PlatformTrunkRow, RouteCounts,
-    TRUNK_MODIFIED, TenantCounts, TrunkCounts, is_manage_message,
+    CallRow, CallsSnapshot, Counted, EndpointKind, ExtensionCounts, IpApproval, MANAGE_MESSAGES,
+    MODIFIED, PlatformCounts, PlatformTrunkCounts, PlatformTrunkRow, RouteCounts, TRUNK_MODIFIED,
+    TenantCounts, TrunkCounts, is_manage_message,
 };
 
 #[test]
@@ -91,7 +91,10 @@ fn endpoints_say_what_they_are() {
         endpoint_label(&row("Local/x", "x", EndpointKind::Other, 0)),
         "x"
     );
-    assert_eq!(endpoint_label(&row("Local/x", "", EndpointKind::Other, 0)), "—");
+    assert_eq!(
+        endpoint_label(&row("Local/x", "", EndpointKind::Other, 0)),
+        "—"
+    );
 }
 
 #[test]
@@ -169,10 +172,20 @@ fn unavailable_calls_are_not_an_empty_list() {
 #[test]
 fn the_calls_table_shows_state_duration_and_the_tenant_only_to_the_platform() {
     let calls = vec![
-        row("PJSIP/acme-100-00000001", "100", EndpointKind::Extension, 1_000),
+        row(
+            "PJSIP/acme-100-00000001",
+            "100",
+            EndpointKind::Extension,
+            1_000,
+        ),
         CallRow {
             state: "Ringing".to_string(),
-            ..row("PJSIP/acme-sede-00000002", "sede", EndpointKind::Trunk, 1_050)
+            ..row(
+                "PJSIP/acme-sede-00000002",
+                "sede",
+                EndpointKind::Trunk,
+                1_050,
+            )
         },
     ];
     let snapshot = CallsSnapshot {
@@ -253,7 +266,8 @@ fn all_tenant_counts() -> TenantCounts {
 
 #[test]
 fn tenant_tiles_lead_to_the_pages() {
-    let html = render(|| view! { <TenantTiles counts=all_tenant_counts() tenant="acme" /> }.into_any());
+    let html =
+        render(|| view! { <TenantTiles counts=all_tenant_counts() tenant="acme" /> }.into_any());
     for expected in [
         "href=\"/acme/admin/extensions\"",
         "Interni",
@@ -287,7 +301,10 @@ fn tenant_tiles_appear_only_with_the_permission_and_say_unavailable() {
     assert!(html.contains("href=\"/acme/admin/extensions\""), "{html}");
     assert!(html.contains("Registrazione non disponibile"), "{html}");
     assert!(!html.contains("href=\"/acme/admin/queues\""), "{html}");
-    assert!(!html.contains("href=\"/acme/admin/outbound-routes\""), "{html}");
+    assert!(
+        !html.contains("href=\"/acme/admin/outbound-routes\""),
+        "{html}"
+    );
     assert!(html.contains("href=\"/acme/admin/trunks\""), "{html}");
     assert!(html.contains("href=\"/acme/admin/calls\""), "{html}");
     assert_eq!(html.matches("Non disponibile").count(), 2, "{html}");
@@ -375,15 +392,21 @@ fn platform_notices_come_only_from_valid_parameters() {
     };
     assert_eq!(
         notice("approvato", "acme-sud", "sede").as_deref(),
-        Some("Trunk sede di acme-sud approvato: è nella configurazione e accetta le chiamate dal suo host.")
+        Some(
+            "Trunk sede di acme-sud approvato: è nella configurazione e accetta le chiamate dal suo host."
+        )
     );
     assert_eq!(
         notice("rifiutato", "acme", "sede").as_deref(),
-        Some("Trunk sede di acme rifiutato: il tenant vedrà il rifiuto (e il motivo, se indicato) nella pagina del trunk.")
+        Some(
+            "Trunk sede di acme rifiutato: il tenant vedrà il rifiuto (e il motivo, se indicato) nella pagina del trunk."
+        )
     );
     assert_eq!(
         notice("revocato", "acme", "sede").as_deref(),
-        Some("Approvazione del trunk sede di acme revocata: il trunk è uscito dalla configurazione.")
+        Some(
+            "Approvazione del trunk sede di acme revocata: il trunk è uscito dalla configurazione."
+        )
     );
     // Testo libero nei parametri: nessun avviso.
     assert_eq!(notice("approvato", "acme sud", "sede"), None);

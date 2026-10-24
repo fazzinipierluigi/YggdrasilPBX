@@ -274,7 +274,10 @@ pub fn CallsView(
     let calls = StoredValue::new(snapshot.calls);
     let visible = move || calls.with_value(|calls| visible_calls(calls, &search.get()));
     let shown = move || shown_label(visible().len(), total, "canale attivo", "canali attivi");
-    let talking = format!("{} in conversazione", count_label(talking, "canale", "canali"));
+    let talking = format!(
+        "{} in conversazione",
+        count_label(talking, "canale", "canali")
+    );
     let columns = if platform { "7" } else { "6" };
     let body = move || {
         let visible = visible();

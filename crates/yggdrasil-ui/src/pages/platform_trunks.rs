@@ -176,21 +176,23 @@ fn PlatformTrunkSections(rows: Vec<PlatformTrunkRow>, search: RwSignal<String>) 
     ];
     sections
         .into_iter()
-        .map(|(approval, title, description, empty_title, empty_description, words)| {
-            let section: Vec<PlatformTrunkRow> = visible_platform_trunks(&rows, "", approval);
-            view! {
-                <TrunkSection
-                    approval=approval
-                    title=title
-                    description=description
-                    empty_title=empty_title
-                    empty_description=empty_description
-                    words=words
-                    rows=section
-                    search=search
-                />
-            }
-        })
+        .map(
+            |(approval, title, description, empty_title, empty_description, words)| {
+                let section: Vec<PlatformTrunkRow> = visible_platform_trunks(&rows, "", approval);
+                view! {
+                    <TrunkSection
+                        approval=approval
+                        title=title
+                        description=description
+                        empty_title=empty_title
+                        empty_description=empty_description
+                        words=words
+                        rows=section
+                        search=search
+                    />
+                }
+            },
+        )
         .collect_view()
         .into_any()
 }
@@ -278,7 +280,8 @@ fn PlatformTrunkTableRow(row: PlatformTrunkRow, search: RwSignal<String>) -> imp
     let reason = (row.approval == IpApproval::Rejected).then(|| {
         let text = match row.reason.clone() {
             Some(reason) => view! { <span class="whitespace-pre-line">{reason}</span> }.into_any(),
-            None => view! { <span class="text-muted-foreground">"Nessun motivo indicato"</span> }.into_any(),
+            None => view! { <span class="text-muted-foreground">"Nessun motivo indicato"</span> }
+                .into_any(),
         };
         view! { <TableCell class="max-w-xs text-sm">{text}</TableCell> }
     });
@@ -382,17 +385,19 @@ fn ApproveDialog(row: PlatformTrunkRow) -> impl IntoView {
     // Costruito dentro il dialogo (`use_dialog_trigger_id`).
     let form = {
         let row = row.clone();
-        move || view! {
-            <ActionForm action=approve>
-                <TargetFields row=row />
-                <Button
-                    attr:r#type="submit"
-                    attr:data-dialog-close=use_dialog_trigger_id()
-                    attr:disabled=move || !hydrated.get() || pending.get()
-                >
-                    "Approva trunk"
-                </Button>
-            </ActionForm>
+        move || {
+            view! {
+                <ActionForm action=approve>
+                    <TargetFields row=row />
+                    <Button
+                        attr:r#type="submit"
+                        attr:data-dialog-close=use_dialog_trigger_id()
+                        attr:disabled=move || !hydrated.get() || pending.get()
+                    >
+                        "Approva trunk"
+                    </Button>
+                </ActionForm>
+            }
         }
     };
     view! {
@@ -503,7 +508,10 @@ fn RevokeDialog(row: PlatformTrunkRow) -> impl IntoView {
     let hydrated = use_hydrated();
     let pending = revoke.pending();
     let error = move || revoke.value().get().and_then(Result::err);
-    let question = format!("Revocare l'approvazione del trunk {} di {}?", row.name, row.tenant);
+    let question = format!(
+        "Revocare l'approvazione del trunk {} di {}?",
+        row.name, row.tenant
+    );
     let field_id = format!("reason-revoke-{}-{}", row.tenant, row.name);
     view! {
         <AlertDialog>

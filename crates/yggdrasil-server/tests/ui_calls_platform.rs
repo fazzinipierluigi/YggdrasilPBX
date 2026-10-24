@@ -362,7 +362,11 @@ fn channels(reply: &Reply) -> Vec<String> {
 fn the_new_server_functions_are_declared_with_their_access() {
     let tenant = [
         ("/api/active_calls_list", Module::ActiveCalls, Level::Elenco),
-        ("/api/tenant_dashboard_counts", Module::Stato, Level::Lettura),
+        (
+            "/api/tenant_dashboard_counts",
+            Module::Stato,
+            Level::Lettura,
+        ),
     ];
     for (path, module, level) in tenant {
         let function = UI_SERVER_FNS
@@ -402,7 +406,12 @@ async fn the_tenant_sees_only_its_own_channels() {
     add_extension(state, "acme", "100").await;
     add_trunk(state, "acme", registration_trunk("sede")).await;
     let router = ui::router(state.clone());
-    let viewer = user_with(state, "centralino", vec![(Module::ActiveCalls, Level::Elenco)]).await;
+    let viewer = user_with(
+        state,
+        "centralino",
+        vec![(Module::ActiveCalls, Level::Elenco)],
+    )
+    .await;
 
     let reply = call(&router, "active_calls_list", "tenant=acme", &viewer).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
@@ -474,7 +483,11 @@ async fn the_tenant_sees_only_its_own_channels() {
         .calls
         .send_replace(yggdrasil_ari::ActiveCalls::Known(Vec::new()));
     let reply = page(&router, "/acme/admin/calls", &viewer).await;
-    assert!(reply.body.contains("Nessuna chiamata in corso"), "{}", reply.body);
+    assert!(
+        reply.body.contains("Nessuna chiamata in corso"),
+        "{}",
+        reply.body
+    );
 
     // Senza il permesso: niente dati.
     let other = user_with(state, "altro", vec![(Module::Extensions, Level::Scrittura)]).await;
@@ -524,7 +537,12 @@ async fn the_platform_sees_every_channel_with_its_tenant() {
     }
 
     // Un utente di un tenant non è la piattaforma.
-    let viewer = user_with(state, "centralino", vec![(Module::ActiveCalls, Level::Elenco)]).await;
+    let viewer = user_with(
+        state,
+        "centralino",
+        vec![(Module::ActiveCalls, Level::Elenco)],
+    )
+    .await;
     let reply = call(&router, "platform_active_calls", "", &viewer).await;
     assert!(reply.status.is_client_error(), "{}", reply.status);
     assert!(!reply.body.contains("beta-200"), "{}", reply.body);
@@ -544,7 +562,13 @@ async fn the_dashboard_counts_only_the_modules_the_user_can_open() {
     let router = ui::router(state.clone());
 
     let status_only = user_with(state, "stato", vec![(Module::Stato, Level::Lettura)]).await;
-    let reply = call(&router, "tenant_dashboard_counts", "tenant=acme", &status_only).await;
+    let reply = call(
+        &router,
+        "tenant_dashboard_counts",
+        "tenant=acme",
+        &status_only,
+    )
+    .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let counts = reply.json();
     for tile in ["extensions", "queues", "trunks", "routes", "calls"] {
@@ -567,12 +591,18 @@ async fn the_dashboard_counts_only_the_modules_the_user_can_open() {
     let counts = reply.json();
     assert_eq!(counts["extensions"]["Known"]["total"], 3, "{counts}");
     // ARI assente: la registrazione non si sa.
-    assert!(counts["extensions"]["Known"]["registered"].is_null(), "{counts}");
+    assert!(
+        counts["extensions"]["Known"]["registered"].is_null(),
+        "{counts}"
+    );
     assert_eq!(counts["trunks"]["Known"]["total"], 2, "{counts}");
     assert_eq!(counts["trunks"]["Known"]["pending"], 1, "{counts}");
     // Solo i canali di acme (non acme-sud).
     assert_eq!(counts["calls"]["Known"], 2, "{counts}");
-    assert!(counts["queues"].is_null() && counts["routes"].is_null(), "{counts}");
+    assert!(
+        counts["queues"].is_null() && counts["routes"].is_null(),
+        "{counts}"
+    );
 
     let reply = page(&router, "/acme/", &wide).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
@@ -585,7 +615,11 @@ async fn the_dashboard_counts_only_the_modules_the_user_can_open() {
     ] {
         assert!(reply.body.contains(expected), "{expected}: {}", reply.body);
     }
-    assert!(!reply.body.contains("href=\"/acme/admin/queues\""), "{}", reply.body);
+    assert!(
+        !reply.body.contains("href=\"/acme/admin/queues\""),
+        "{}",
+        reply.body
+    );
 
     // MongoDB che non legge gli interni e ARI giù: "non disponibile" nei
     // riquadri, la dashboard risponde.
@@ -611,7 +645,13 @@ async fn the_dashboard_counts_only_the_modules_the_user_can_open() {
 
     // Senza `Stato: Lettura` nessun conteggio.
     let no_status = user_with(state, "senza", vec![(Module::Extensions, Level::Scrittura)]).await;
-    let reply = call(&router, "tenant_dashboard_counts", "tenant=acme", &no_status).await;
+    let reply = call(
+        &router,
+        "tenant_dashboard_counts",
+        "tenant=acme",
+        &no_status,
+    )
+    .await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
 }
 
@@ -698,9 +738,10 @@ async fn the_platform_approves_rejects_and_revokes_ip_trunks() {
         reply.location.as_deref(),
         Some("/platform/admin/trunks?esito=approvato&tenant=acme&trunk=operatore")
     );
-    let trunk = yggdrasil_server::services::trunks::get_trunk(state, &tenant(state, "acme"), "operatore")
-        .await
-        .unwrap();
+    let trunk =
+        yggdrasil_server::services::trunks::get_trunk(state, &tenant(state, "acme"), "operatore")
+            .await
+            .unwrap();
     assert_eq!(
         trunk.approval,
         Some(yggdrasil_telephony::trunk::TrunkApproval::Approved)
@@ -738,7 +779,12 @@ async fn the_platform_approves_rejects_and_revokes_ip_trunks() {
         &platform,
     )
     .await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", reply.body);
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
     assert_eq!(
         error_of(&reply),
         (
@@ -766,7 +812,11 @@ async fn the_platform_approves_rejects_and_revokes_ip_trunks() {
         reply.body
     );
     let reply = page(&router, "/platform/admin/trunks", &platform).await;
-    assert!(reply.body.contains("Indirizzo non del provider"), "{}", reply.body);
+    assert!(
+        reply.body.contains("Indirizzo non del provider"),
+        "{}",
+        reply.body
+    );
     assert!(reply.body.contains("Rifiutati"), "{}", reply.body);
 
     // Revoca: solo di un trunk approvato.
@@ -777,7 +827,12 @@ async fn the_platform_approves_rejects_and_revokes_ip_trunks() {
         &platform,
     )
     .await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", reply.body);
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
     assert_eq!(error_of(&reply).1, ui_server::APPROVAL_STATE);
     let reply = call(
         &router,
@@ -791,9 +846,10 @@ async fn the_platform_approves_rejects_and_revokes_ip_trunks() {
         reply.location.as_deref(),
         Some("/platform/admin/trunks?esito=revocato&tenant=acme&trunk=operatore")
     );
-    let trunk = yggdrasil_server::services::trunks::get_trunk(state, &tenant(state, "acme"), "operatore")
-        .await
-        .unwrap();
+    let trunk =
+        yggdrasil_server::services::trunks::get_trunk(state, &tenant(state, "acme"), "operatore")
+            .await
+            .unwrap();
     assert_eq!(
         trunk.approval,
         Some(yggdrasil_telephony::trunk::TrunkApproval::Rejected)

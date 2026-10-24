@@ -118,9 +118,15 @@ pub fn platform_trunk_reject(target: PlatformTrunkTarget, reason: String) -> Man
             host: &target.host,
             port,
         };
-        service::reject_as_seen(&state, &target.tenant, &target.name, seen, reason_of(reason))
-            .await
-            .map_err(|error| fail(error, Entity::PlatformTrunk))?;
+        service::reject_as_seen(
+            &state,
+            &target.tenant,
+            &target.name,
+            seen,
+            reason_of(reason),
+        )
+        .await
+        .map_err(|error| fail(error, Entity::PlatformTrunk))?;
         back_to_list("rifiutato", &target);
         Ok(())
     })
@@ -135,9 +141,15 @@ pub fn platform_trunk_revoke(target: PlatformTrunkTarget, reason: String) -> Man
             host: &target.host,
             port,
         };
-        service::revoke_as_seen(&state, &target.tenant, &target.name, seen, reason_of(reason))
-            .await
-            .map_err(|error| fail(error, Entity::PlatformTrunk))?;
+        service::revoke_as_seen(
+            &state,
+            &target.tenant,
+            &target.name,
+            seen,
+            reason_of(reason),
+        )
+        .await
+        .map_err(|error| fail(error, Entity::PlatformTrunk))?;
         back_to_list("revocato", &target);
         Ok(())
     })
