@@ -667,3 +667,52 @@ async fn create_with_number_of_existing_queue_returns_409_without_config_regen()
         "un 409 non deve rigenerare la configurazione"
     );
 }
+
+/// `new` è riservato: `/{t}/admin/extensions/new` è la pagina di creazione della
+/// UI. Stesso codice di un numero non valido (400), come il nome `new` dei
+/// trunk.
+#[tokio::test]
+async fn create_with_reserved_number_new_returns_400_and_does_not_touch_config() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
+        asterisk_config_dir: tmp.path().to_path_buf(),
+    };
+    setup_tenant_with_user_role(
+        &state,
+        "acme",
+        "user-1",
+        Module::Extensions,
+        Level::Scrittura,
+    )
+    .await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state);
+
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/extensions")
+        .header(axum::http::header::COOKIE, cookie)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from("number=new&display_name=Nuovo"))
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let message = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(message.contains("riservato"), "{message}");
+    assert!(!tmp.path().join("pjsip.conf").exists());
+}

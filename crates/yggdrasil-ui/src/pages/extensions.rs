@@ -34,7 +34,7 @@ use leptos_router::hooks::use_query_map;
 /// cima da quelli accanto ai campi).
 const FIELDS: &[&str] = &["number", "display_name", "outbound_caller_id"];
 
-const NUMBER_HINT: &str = "Il numero breve da comporre per chiamarlo, per esempio 100: lettere, cifre e _, al massimo 64 caratteri. Non si potrà cambiare.";
+const NUMBER_HINT: &str = "Il numero breve da comporre per chiamarlo, per esempio 100: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
 const NAME_HINT: &str =
     "Il nome mostrato sugli altri telefoni quando questo interno chiama, per esempio Reception.";
 const CALLER_ID_HINT: &str = "Il numero presentato a chi riceve le chiamate esterne di questo interno, per esempio +390212345678 (cifre e +, al massimo 20). Se vuoto vale quello della rotta in uscita o del trunk.";

@@ -1,5 +1,5 @@
 use crate::error::TelephonyError;
-use crate::validation::{validate_caller_id, validate_identifier};
+use crate::validation::{validate_caller_id, validate_name};
 use base64::Engine;
 use futures::stream::TryStreamExt;
 use mongodb::Database;
@@ -49,7 +49,8 @@ pub async fn create_extension_with_caller_id(
     tenant_slug: &str,
     outbound_caller_id: Option<&str>,
 ) -> Result<Extension, TelephonyError> {
-    validate_identifier(number)?;
+    // `new` è riservato (pagina di creazione della UI), come per i trunk.
+    validate_name(number)?;
     if let Some(caller_id) = outbound_caller_id {
         validate_caller_id(caller_id)?;
     }

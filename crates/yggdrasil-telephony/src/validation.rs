@@ -20,14 +20,16 @@ pub fn validate_identifier(value: &str) -> Result<(), TelephonyError> {
     Ok(())
 }
 
-/// Nome riservato: nella UI `/{t}/admin/trunks/new` (e lo stesso per le
-/// rotte) è la pagina di creazione, quindi un trunk o una rotta con questo
-/// nome non avrebbe la pagina di dettaglio.
+/// Nome riservato: nella UI `/{t}/admin/trunks/new` (e lo stesso per rotte,
+/// interni e code) è la pagina di creazione, quindi un trunk, una rotta, un
+/// interno o una coda con questo nome (o numero) non avrebbe la pagina di
+/// dettaglio.
 pub const RESERVED_NAME: &str = "new";
 
-/// Nome di un trunk o di una rotta: un identificatore
-/// ([`validate_identifier`]) diverso da [`RESERVED_NAME`]. Vale in creazione
-/// (il nome non si può cambiare).
+/// Nome di un trunk o di una rotta, numero di un interno o di una coda: un
+/// identificatore ([`validate_identifier`]) diverso da [`RESERVED_NAME`].
+/// Vale in creazione (nome e numero non si possono cambiare); i membri di una
+/// coda restano [`validate_identifier`].
 pub fn validate_name(value: &str) -> Result<(), TelephonyError> {
     validate_identifier(value)?;
     if value == RESERVED_NAME {

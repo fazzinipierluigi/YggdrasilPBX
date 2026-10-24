@@ -246,8 +246,10 @@ pub const MODIFIED: &str =
 /// Valore non valido di un campo senza un messaggio dedicato.
 pub const INVALID_VALUE: &str = "Valore non valido";
 
+/// Numero di un interno o di una coda: `new` è il percorso della pagina di
+/// creazione (`/{t}/admin/extensions/new`), quindi è riservato.
 pub const INVALID_NUMBER: &str =
-    "Numero non valido: solo lettere, cifre e _, al massimo 64 caratteri";
+    "Numero non valido: solo lettere, cifre e _, al massimo 64 caratteri, e diverso da new";
 /// Nome di un trunk o di una rotta: `new` è il percorso della pagina di
 /// creazione (`/{t}/admin/trunks/new`), quindi è riservato.
 pub const INVALID_NAME: &str =

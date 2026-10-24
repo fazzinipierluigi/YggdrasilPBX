@@ -6,7 +6,7 @@ use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::queue::{self as domain, Queue, QueueStrategy};
 use yggdrasil_telephony::route::{DestinationKind, routes_with_destination};
-use yggdrasil_telephony::validation::validate_identifier;
+use yggdrasil_telephony::validation::{validate_identifier, validate_name};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QueueInfo {
@@ -79,8 +79,9 @@ pub async fn create_queue(
     tenant: &TenantContext,
     input: NewQueue,
 ) -> Result<QueueInfo, ServiceError> {
-    // Stesso ordine del dominio: prima il numero, poi i membri.
-    validate_identifier(&input.number)
+    // Stesso ordine del dominio: prima il numero (`new` riservato), poi i
+    // membri.
+    validate_name(&input.number)
         .map_err(|error| ServiceError::from_validation(error, "number", true))?;
     check_members(&input.members)?;
     let queue = domain::create_queue(

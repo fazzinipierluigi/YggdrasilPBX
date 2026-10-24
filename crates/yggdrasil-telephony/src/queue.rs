@@ -1,5 +1,5 @@
 use crate::error::TelephonyError;
-use crate::validation::validate_identifier;
+use crate::validation::{validate_identifier, validate_name};
 use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
@@ -56,7 +56,8 @@ pub async fn create_queue(
     strategy: QueueStrategy,
     members: Vec<String>,
 ) -> Result<Queue, TelephonyError> {
-    validate_identifier(number)?;
+    // `new` è riservato (pagina di creazione della UI), come per i trunk.
+    validate_name(number)?;
     for member in &members {
         validate_identifier(member)?;
     }

@@ -30,7 +30,7 @@ use leptos_router::hooks::use_query_map;
 /// Campi del modulo di una coda.
 const FIELDS: &[&str] = &["number", "display_name", "strategy", "members"];
 
-const NUMBER_HINT: &str = "Il numero da comporre (o da usare come destinazione di una rotta in entrata) per raggiungere la coda, per esempio 500: lettere, cifre e _, al massimo 64 caratteri. Non si potrà cambiare.";
+const NUMBER_HINT: &str = "Il numero da comporre (o da usare come destinazione di una rotta in entrata) per raggiungere la coda, per esempio 500: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
 const NAME_HINT: &str = "Un nome per riconoscerla, per esempio Assistenza.";
 
 /// Membri mostrati per esteso in una riga dell'elenco; oltre, "…".

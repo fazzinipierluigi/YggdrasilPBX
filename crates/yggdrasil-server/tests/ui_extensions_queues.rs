@@ -1283,3 +1283,121 @@ async fn database_errors_while_rendering_keep_the_page() {
         (None, ui_server::SERVICE_UNAVAILABLE.to_string())
     );
 }
+
+/// `new` è riservato anche per interni e code (come per trunk e rotte):
+/// `/{t}/admin/extensions/new` e `/{t}/admin/queues/new` sono le pagine di
+/// creazione, un interno o una coda di numero `new` non avrebbe il
+/// dettaglio.
+#[tokio::test]
+async fn the_number_new_is_reserved_for_extensions_and_queues() {
+    use yggdrasil_server::services::ServiceError;
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    let context = tenant(state, "acme");
+    let result = create_extension(state, &context, extension("new", "Nuovo")).await;
+    assert!(
+        matches!(
+            result,
+            Err(ServiceError::Malformed {
+                field: "number",
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    let result = yggdrasil_server::services::queues::create_queue(
+        state,
+        &context,
+        yggdrasil_server::services::queues::NewQueue {
+            number: "new".to_string(),
+            display_name: "Nuova".to_string(),
+            strategy: yggdrasil_telephony::queue::QueueStrategy::RingAll,
+            members: Vec::new(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            result,
+            Err(ServiceError::Malformed {
+                field: "number",
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    // Il dominio lo rifiuta anche senza lo strato di servizio.
+    let result = yggdrasil_telephony::extension::create_extension_with_caller_id(
+        &context.db,
+        "new",
+        "Nuovo",
+        "acme",
+        None,
+    )
+    .await;
+    assert!(
+        matches!(
+            result,
+            Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(_))
+        ),
+        "{result:?}"
+    );
+    let result = yggdrasil_telephony::queue::create_queue(
+        &context.db,
+        "new",
+        "Nuova",
+        yggdrasil_telephony::queue::QueueStrategy::RingAll,
+        Vec::new(),
+    )
+    .await;
+    assert!(
+        matches!(
+            result,
+            Err(yggdrasil_telephony::TelephonyError::InvalidIdentifier(_))
+        ),
+        "{result:?}"
+    );
+    // Solo `new` esatto.
+    create_extension(state, &context, extension("news", "Notizie"))
+        .await
+        .unwrap();
+
+    // Dalla UI: errore accanto al campo, con il motivo nel messaggio.
+    let router = ui::router(state.clone());
+    let writer = user_with(
+        state,
+        "scrittore",
+        vec![
+            (Module::Extensions, Level::Scrittura),
+            (Module::Queues, Level::Scrittura),
+        ],
+    )
+    .await;
+    for (function, body) in [
+        (
+            "extension_create",
+            "tenant=acme&number=new&display_name=Nuovo&outbound_caller_id=",
+        ),
+        (
+            "queue_create",
+            "tenant=acme&number=new&display_name=Nuova&strategy=ring_all&members=",
+        ),
+    ] {
+        let reply = call(&router, function, body, &writer).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{function}: {}",
+            reply.body
+        );
+        assert_eq!(
+            error_of(&reply),
+            (
+                Some("number".to_string()),
+                ui_server::INVALID_NUMBER.to_string()
+            ),
+            "{function}"
+        );
+        assert!(ui_server::INVALID_NUMBER.contains("diverso da new"));
+    }
+}
