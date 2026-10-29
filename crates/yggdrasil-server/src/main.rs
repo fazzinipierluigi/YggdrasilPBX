@@ -70,6 +70,24 @@ fn parse_tui_args(args: &[String]) -> Result<(PathBuf, yggdrasil_tui::CliMode), 
     Ok((config, mode))
 }
 
+/// Codice d'uscita e messaggio di `yggdrasil tui` quando `config.toml` non si
+/// legge. Senza permesso (`/etc/yggdrasil` è `0750 root:yggdrasil`) vale come
+/// il socket non accessibile: codice 3 e invito a usare `sudo`.
+fn tui_config_failure(
+    path: &std::path::Path,
+    error: &yggdrasil_server::ServerConfigError,
+) -> (u8, String) {
+    if let yggdrasil_server::ServerConfigError::Io { source, .. } = error
+        && source.kind() == std::io::ErrorKind::PermissionDenied
+    {
+        return (3, yggdrasil_tui::ui::app::DENIED_TEXT.to_string());
+    }
+    (
+        1,
+        format!("Errore di configurazione ({}): {error}", path.display()),
+    )
+}
+
 /// `yggdrasil tui`: legge solo `config.toml`, non apre log né database.
 async fn tui_main(args: &[String]) -> ExitCode {
     let (config_path, mode) = match parse_tui_args(args) {
@@ -85,11 +103,9 @@ async fn tui_main(args: &[String]) -> ExitCode {
     let config = match load_config(&config_path) {
         Ok(config) => config,
         Err(error) => {
-            eprintln!(
-                "Errore di configurazione ({}): {error}",
-                config_path.display()
-            );
-            return ExitCode::from(1);
+            let (code, message) = tui_config_failure(&config_path, &error);
+            eprintln!("{message}");
+            return ExitCode::from(code);
         }
     };
     let openrc_logs = ["openrc.out.log", "openrc.err.log"]
@@ -456,7 +472,7 @@ async fn service_main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_tui_args, placeholder_app, redact_mongo_uri};
+    use super::{parse_tui_args, placeholder_app, redact_mongo_uri, tui_config_failure};
     use axum::http::StatusCode;
     use std::path::PathBuf;
     use tower::ServiceExt;
@@ -701,5 +717,35 @@ mod tests {
         ] {
             assert!(tui(args).is_err(), "{args:?}");
         }
+    }
+
+    /// Utente senza permesso di leggere `config.toml` (`/etc/yggdrasil` è
+    /// `0750 root:yggdrasil`): stesso codice e stesso invito a `sudo` del
+    /// socket non accessibile, non un errore di configurazione.
+    #[test]
+    fn tui_unreadable_config_asks_for_sudo_with_code_3() {
+        let error = yggdrasil_server::ServerConfigError::Io {
+            path: PathBuf::from("/etc/yggdrasil/config.toml"),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        };
+        let (code, message) =
+            tui_config_failure(std::path::Path::new("/etc/yggdrasil/config.toml"), &error);
+        assert_eq!(code, 3);
+        assert_eq!(message, yggdrasil_tui::ui::app::DENIED_TEXT);
+    }
+
+    #[test]
+    fn tui_other_config_errors_keep_code_1() {
+        let error = yggdrasil_server::ServerConfigError::Io {
+            path: PathBuf::from("/etc/yggdrasil/config.toml"),
+            source: std::io::Error::from(std::io::ErrorKind::NotFound),
+        };
+        let (code, message) =
+            tui_config_failure(std::path::Path::new("/etc/yggdrasil/config.toml"), &error);
+        assert_eq!(code, 1);
+        assert!(
+            message.starts_with("Errore di configurazione (/etc/yggdrasil/config.toml): "),
+            "{message}"
+        );
     }
 }
