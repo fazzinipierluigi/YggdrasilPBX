@@ -68,6 +68,7 @@ fn test_config(
             max_delay: std::time::Duration::from_secs(30),
             multiplier: 2.0,
         },
+        log_file: None,
     }
 }
 

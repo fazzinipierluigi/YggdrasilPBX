@@ -16,6 +16,8 @@ pub enum AsteriskState {
     Starting,
     Running,
     Restarting,
+    /// Fermato dall'operatore (TUI): il servizio continua a girare.
+    StoppedByOperator,
     Stopped,
 }
 

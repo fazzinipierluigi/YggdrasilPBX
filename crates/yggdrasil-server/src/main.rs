@@ -194,12 +194,18 @@ async fn main() {
     // gira: il ricevitore resta allo stato iniziale (`Starting`) e il mittente
     // viene lasciato cadere.
     let (asterisk_status_tx, asterisk_status_rx) = yggdrasil_asterisk_supervisor::status_channel();
+    // Comando dell'operatore su Asterisk: in setup mode il ricevitore viene
+    // lasciato cadere (nessun supervisore da comandare).
+    let (asterisk_control_tx, asterisk_control_rx) =
+        yggdrasil_asterisk_supervisor::control_channel();
     // Chiamate attive (eventi ARI): stessa logica, in setup mode restano
     // `Unavailable` perché il mittente viene lasciato cadere.
     let (active_calls_tx, active_calls_rx) =
         tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable);
 
     if !platform_bootstrapped {
+        // Nessun supervisore in setup mode: il ricevitore cade subito.
+        drop(asterisk_control_rx);
         let release = config.asterisk_release.clone();
         let state = yggdrasil_server::AppState {
             mongo: std::sync::Arc::new(mongo),
@@ -213,6 +219,7 @@ async fn main() {
             // Extensions/Trunks/Queues è raggiungibile, il valore non verrà
             // mai letto.
             asterisk_config_dir: std::path::PathBuf::new(),
+            asterisk_control: asterisk_control_tx.clone(),
         };
 
         let setup_router = yggdrasil_server::setup::setup_app(state, release.clone());
@@ -255,7 +262,10 @@ async fn main() {
     }
 
     let asterisk_config = match load_asterisk_config(&mongo.control()).await {
-        Ok(config) => config,
+        Ok(mut supervisor_config) => {
+            supervisor_config.log_file = Some(yggdrasil_server::asterisk_log_path(&config.logging));
+            supervisor_config
+        }
         Err(error) => {
             tracing::error!("errore di configurazione Asterisk: {error}");
             std::process::exit(1);
@@ -277,6 +287,7 @@ async fn main() {
             asterisk_config.ari_password.clone(),
         )),
         asterisk_config_dir: asterisk_config.config_dir.clone(),
+        asterisk_control: asterisk_control_tx,
     };
 
     if let Err(error) = yggdrasil_asterisk_supervisor::generate_minimal_config(&asterisk_config) {
@@ -302,6 +313,7 @@ async fn main() {
         asterisk_reload,
         asterisk_status_tx,
         active_calls_tx,
+        asterisk_control_rx,
     )
     .await
     {
@@ -332,6 +344,7 @@ mod tests {
             active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
             ari: None,
             asterisk_config_dir: std::env::temp_dir(),
+            asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         }
     }
 

@@ -17,6 +17,9 @@ pub enum AsteriskState {
     /// Processo terminato (crash, health check fallito o reload via ARI
     /// fallito), in attesa di essere rilanciato.
     Restarting,
+    /// Processo fermato su comando dell'operatore: il servizio continua e
+    /// Asterisk resta fermo finché l'operatore non lo riavvia.
+    StoppedByOperator,
     /// Supervisore terminato.
     Stopped,
 }

@@ -48,6 +48,7 @@ fn test_config(data_dir: std::path::PathBuf, ari_port: u16) -> SupervisorConfig 
             max_delay: Duration::from_secs(2),
             multiplier: 2.0,
         },
+        log_file: None,
     }
 }
 
@@ -112,6 +113,7 @@ async fn run_starts_the_process_and_stops_on_shutdown() {
             },
             std::sync::Arc::new(tokio::sync::Notify::new()),
             yggdrasil_asterisk_supervisor::status_channel().0,
+            yggdrasil_asterisk_supervisor::control_channel().1,
         )
         .await
     });
@@ -154,6 +156,7 @@ async fn run_restarts_the_process_after_a_crash() {
             },
             std::sync::Arc::new(tokio::sync::Notify::new()),
             yggdrasil_asterisk_supervisor::status_channel().0,
+            yggdrasil_asterisk_supervisor::control_channel().1,
         )
         .await
     });
@@ -219,6 +222,7 @@ async fn failed_reload_restarts_immediately_without_backoff() {
             },
             reload_for_run,
             yggdrasil_asterisk_supervisor::status_channel().0,
+            yggdrasil_asterisk_supervisor::control_channel().1,
         )
         .await
     });
@@ -271,6 +275,7 @@ async fn shutdown_interrupts_restart_backoff() {
         shutdown,
         reload,
         yggdrasil_asterisk_supervisor::status_channel().0,
+        yggdrasil_asterisk_supervisor::control_channel().1,
     )
     .await;
 
@@ -317,6 +322,7 @@ async fn reload_during_backoff_restarts_once_without_waiting() {
             },
             reload_for_run,
             yggdrasil_asterisk_supervisor::status_channel().0,
+            yggdrasil_asterisk_supervisor::control_channel().1,
         )
         .await
     });
@@ -393,6 +399,7 @@ async fn shutdown_interrupts_asterisk_installation() {
             shutdown,
             reload,
             yggdrasil_asterisk_supervisor::status_channel().0,
+            yggdrasil_asterisk_supervisor::control_channel().1,
         ),
     )
     .await

@@ -18,6 +18,7 @@ fn test_config(config_dir: std::path::PathBuf) -> SupervisorConfig {
             max_delay: std::time::Duration::from_secs(30),
             multiplier: 2.0,
         },
+        log_file: None,
     }
 }
 
@@ -238,4 +239,30 @@ fn data_directory_points_into_the_installed_version() {
         "atteso `{expected}` in asterisk.conf (documentazione XML e rest-api di ARI \
          vivono nel tarball, non nella directory di lavoro):\n{content}"
     );
+}
+
+#[test]
+fn logger_conf_points_at_the_configured_log_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = test_config(tmp.path().join("etc"));
+    config.log_file = Some(std::path::PathBuf::from("/var/log/yggdrasil/asterisk.log"));
+
+    generate_minimal_config(&config).unwrap();
+
+    let logger = std::fs::read_to_string(config.config_dir.join("logger.conf")).unwrap();
+    assert!(logger.contains("[logfiles]"), "{logger}");
+    assert!(
+        logger.contains("/var/log/yggdrasil/asterisk.log => notice,warning,error,verbose"),
+        "{logger}"
+    );
+}
+
+#[test]
+fn no_logger_conf_without_a_log_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = test_config(tmp.path().join("etc"));
+
+    generate_minimal_config(&config).unwrap();
+
+    assert!(!config.config_dir.join("logger.conf").exists());
 }

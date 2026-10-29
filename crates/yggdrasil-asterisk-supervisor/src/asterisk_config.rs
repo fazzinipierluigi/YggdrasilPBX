@@ -99,5 +99,20 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
         std::fs::Permissions::from_mode(0o600),
     )?;
 
+    if let Some(log_file) = &config.log_file {
+        std::fs::write(
+            config.config_dir.join("logger.conf"),
+            format!(
+                "; Generato da yggdrasil-asterisk-supervisor — il log di Asterisk va in\n\
+                 ; un file unico, che il supervisore tiene entro due da 10 MiB.\n\
+                 [general]\n\
+                 \n\
+                 [logfiles]\n\
+                 {} => notice,warning,error,verbose\n",
+                log_file.display()
+            ),
+        )?;
+    }
+
     Ok(())
 }

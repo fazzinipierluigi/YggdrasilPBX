@@ -38,6 +38,7 @@ fn test_config(data_dir: std::path::PathBuf) -> SupervisorConfig {
             max_delay: Duration::from_secs(2),
             multiplier: 2.0,
         },
+        log_file: None,
     }
 }
 
@@ -100,6 +101,7 @@ async fn status_follows_start_crash_and_shutdown() {
             },
             std::sync::Arc::new(tokio::sync::Notify::new()),
             status_tx,
+            yggdrasil_asterisk_supervisor::control_channel().1,
         )
         .await
     });
@@ -159,6 +161,7 @@ async fn failed_reload_counts_as_a_restart() {
             },
             reload_for_run,
             status_tx,
+            yggdrasil_asterisk_supervisor::control_channel().1,
         )
         .await
     });
@@ -204,6 +207,7 @@ async fn shutdown_during_installation_ends_stopped() {
             },
             std::sync::Arc::new(tokio::sync::Notify::new()),
             status_tx,
+            yggdrasil_asterisk_supervisor::control_channel().1,
         )
         .await
     });

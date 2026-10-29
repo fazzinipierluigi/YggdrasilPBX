@@ -56,6 +56,7 @@ async fn resolves_tenant_from_path_segment() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state);
 
@@ -89,6 +90,7 @@ async fn resolves_default_tenant_when_path_segment_absent() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state);
 
@@ -113,6 +115,7 @@ async fn unknown_tenant_slug_returns_404() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state);
 
@@ -142,6 +145,7 @@ async fn suspended_tenant_returns_403() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state);
 
@@ -171,6 +175,7 @@ async fn provisioning_tenant_returns_403() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state);
 
@@ -191,6 +196,7 @@ async fn no_active_tenants_at_all_returns_503_on_root_request() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state);
 
@@ -220,6 +226,7 @@ async fn same_routes_respond_both_prefixed_and_at_root() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let routes = Router::new().route("/whoami", get(echo_tenant_slug));
     let router = mount_with_tenant_prefix(routes)

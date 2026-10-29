@@ -67,6 +67,11 @@ pub struct AppState {
     pub shutdown: tokio_util::sync::CancellationToken,
     pub asterisk_reload: std::sync::Arc<tokio::sync::Notify>,
     pub asterisk_config_dir: std::path::PathBuf,
+    /// Comando dell'operatore sul processo Asterisk (avvio/arresto). In
+    /// modalità setup il ricevitore è lasciato cadere: i comandi non hanno
+    /// effetto.
+    pub asterisk_control:
+        tokio::sync::watch::Sender<yggdrasil_asterisk_supervisor::AsteriskDesired>,
     /// Stato del supervisore di Asterisk, pubblicato dal supervisore stesso.
     pub asterisk_status:
         tokio::sync::watch::Receiver<yggdrasil_asterisk_supervisor::AsteriskStatus>,

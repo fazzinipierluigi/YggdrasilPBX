@@ -340,6 +340,7 @@ fn dashboard_shows_the_label_of_every_asterisk_state() {
         (AsteriskState::Starting, ">In avvio<"),
         (AsteriskState::Running, ">In esecuzione<"),
         (AsteriskState::Restarting, ">In riavvio<"),
+        (AsteriskState::StoppedByOperator, ">fermato dall'operatore<"),
         (AsteriskState::Stopped, ">Fermo<"),
     ] {
         let html = render_status(status(state.clone(), None, None, true));
@@ -363,6 +364,7 @@ fn dashboard_hides_the_health_check_unless_asterisk_is_running() {
             AsteriskState::Installing,
             AsteriskState::Starting,
             AsteriskState::Restarting,
+            AsteriskState::StoppedByOperator,
             AsteriskState::Stopped,
         ] {
             let html = render_status(status(state.clone(), health, Some(RESTART_AT), true));

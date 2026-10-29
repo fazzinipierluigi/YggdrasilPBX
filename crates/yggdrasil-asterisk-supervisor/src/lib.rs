@@ -16,14 +16,17 @@
 
 mod asterisk_config;
 mod config;
+mod control;
 mod error;
 mod install;
+mod log_file;
 mod platform_config;
 mod status;
 mod supervisor;
 
 pub use asterisk_config::generate_minimal_config;
 pub use config::{BackoffConfig, SupervisorConfig, next_delay};
+pub use control::{AsteriskDesired, control_channel};
 pub use error::SupervisorError;
 pub use install::ensure_installed;
 pub use platform_config::{load_config, validate_public_key};

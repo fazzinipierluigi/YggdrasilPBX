@@ -26,6 +26,10 @@ pub struct SupervisorConfig {
     pub health_check_interval: Duration,
     pub max_consecutive_health_check_failures: u32,
     pub restart_backoff: BackoffConfig,
+    /// File di log di Asterisk (percorso assoluto). Con `Some`,
+    /// `generate_minimal_config` scrive `logger.conf` e il supervisore tiene
+    /// il file entro due da 10 MiB. `None`: log di Asterisk di default.
+    pub log_file: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for SupervisorConfig {
@@ -45,6 +49,7 @@ impl std::fmt::Debug for SupervisorConfig {
                 &self.max_consecutive_health_check_failures,
             )
             .field("restart_backoff", &self.restart_backoff)
+            .field("log_file", &self.log_file)
             .finish()
     }
 }
@@ -75,6 +80,7 @@ mod tests {
             health_check_interval: Duration::from_secs(5),
             max_consecutive_health_check_failures: 3,
             restart_backoff: backoff(),
+            log_file: None,
         }
     }
 

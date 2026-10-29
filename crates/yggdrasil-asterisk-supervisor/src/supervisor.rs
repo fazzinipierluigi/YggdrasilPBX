@@ -1,8 +1,10 @@
 use crate::{
     config::SupervisorConfig,
     config::next_delay,
+    control::AsteriskDesired,
     error::SupervisorError,
     install::ensure_installed,
+    log_file::{LOG_MAX_BYTES, rotate_if_oversized},
     status::{AsteriskState, AsteriskStatus, ReloadOutcome},
 };
 use std::path::{Path, PathBuf};
@@ -71,6 +73,80 @@ async fn reload_modules(ari: &AriClient) -> Result<(), (&'static str, AriError)>
     Ok(())
 }
 
+/// Come si esce dal ciclo di supervisione di un processo.
+enum Exit {
+    /// Crash o health check fallito: riavvio dopo il backoff.
+    Backoff,
+    /// Reload fallito: riavvio immediato.
+    Immediate,
+    /// Arresto su comando dell'operatore.
+    Operator,
+}
+
+/// Attende un cambiamento del comando dell'operatore e ne ritorna il valore.
+/// Se il mittente è stato lasciato cadere non ci saranno altri comandi: il
+/// futuro resta in attesa per sempre e il supervisore segue l'ultimo valore.
+async fn desired_changed(
+    control: &mut watch::Receiver<AsteriskDesired>,
+    closed: &mut bool,
+) -> AsteriskDesired {
+    if !*closed {
+        if control.changed().await.is_ok() {
+            return *control.borrow_and_update();
+        }
+        *closed = true;
+    }
+    std::future::pending().await
+}
+
+/// Con Asterisk fermo dall'operatore: consuma le notifiche di reload (la
+/// configurazione rigenerata verrà letta all'avvio) finché arriva `Running`.
+/// Ritorna `false` se `shutdown` si è completato prima.
+async fn wait_for_start(
+    control: &mut watch::Receiver<AsteriskDesired>,
+    closed: &mut bool,
+    reload: &Notify,
+    shutdown: &mut (impl std::future::Future<Output = ()> + Unpin),
+) -> bool {
+    loop {
+        tokio::select! {
+            _ = &mut *shutdown => return false,
+            desired = desired_changed(control, closed) => {
+                if desired == AsteriskDesired::Running {
+                    return true;
+                }
+            }
+            _ = reload.notified() => {
+                tracing::info!("configurazione rigenerata: Asterisk la caricherà all'avvio");
+            }
+        }
+    }
+}
+
+/// Prima di avviare Asterisk: se il log supera il limite lo ruota. Nessun
+/// processo da far riaprire.
+async fn rotate_log_before_start(log_file: Option<&Path>) {
+    let Some(path) = log_file else { return };
+    if let Err(error) = rotate_if_oversized(path, LOG_MAX_BYTES).await {
+        tracing::warn!("rotazione del log di Asterisk non riuscita: {error}");
+    }
+}
+
+/// Con Asterisk in esecuzione: se il log supera il limite lo ruota e fa
+/// riaprire i file di log ad Asterisk ricaricando `logger` via ARI.
+async fn rotate_log_while_running(log_file: Option<&Path>, ari: &AriClient) {
+    let Some(path) = log_file else { return };
+    match rotate_if_oversized(path, LOG_MAX_BYTES).await {
+        Ok(true) => {
+            if let Err(error) = ari.reload_module("logger").await {
+                tracing::warn!("Asterisk non ha riaperto il log dopo la rotazione: {error}");
+            }
+        }
+        Ok(false) => {}
+        Err(error) => tracing::warn!("rotazione del log di Asterisk non riuscita: {error}"),
+    }
+}
+
 fn spawn_asterisk(binary: &Path, config: &SupervisorConfig) -> Result<Child, SupervisorError> {
     let child = Command::new(binary)
         .arg("-C")
@@ -104,14 +180,26 @@ fn spawn_asterisk(binary: &Path, config: &SupervisorConfig) -> Result<Child, Sup
 /// `status`: a ogni transizione pubblica un [`AsteriskStatus`] (Installing,
 /// Starting, Running, Restarting) e, all'uscita da `run` per qualunque
 /// motivo, Stopped. Nessun errore se nessuno è in ascolto.
+///
+/// `control`: comando dell'operatore. `Stopped` uccide il processo (anche
+/// durante il backoff) e pubblica `StoppedByOperator`: nessun rilancio, e le
+/// notifiche di reload si consumano senza effetto. `Running` riavvia subito,
+/// senza backoff. Durante l'installazione il comando vale a installazione
+/// finita. Se il mittente viene lasciato cadere vale l'ultimo valore.
+///
+/// Se `config.log_file` è impostato, il log di Asterisk viene tenuto entro
+/// due file da 10 MiB: controllo prima di ogni avvio e a ogni health check;
+/// oltre il limite il file diventa `<nome>.1` e Asterisk riapre il log con un
+/// reload del modulo `logger` via ARI.
 pub async fn run(
     config: SupervisorConfig,
     binary_override: Option<PathBuf>,
     shutdown: impl std::future::Future<Output = ()>,
     reload: std::sync::Arc<tokio::sync::Notify>,
     status: watch::Sender<AsteriskStatus>,
+    control: watch::Receiver<AsteriskDesired>,
 ) -> Result<(), SupervisorError> {
-    let result = run_supervised(config, binary_override, shutdown, reload, &status).await;
+    let result = run_supervised(config, binary_override, shutdown, reload, &status, control).await;
     publish(&status, |current| current.state = AsteriskState::Stopped);
     result
 }
@@ -122,6 +210,7 @@ async fn run_supervised(
     shutdown: impl std::future::Future<Output = ()>,
     reload: std::sync::Arc<tokio::sync::Notify>,
     status: &watch::Sender<AsteriskStatus>,
+    mut control: watch::Receiver<AsteriskDesired>,
 ) -> Result<(), SupervisorError> {
     // NOTA DI CORREZIONE rispetto al brief: la firma dichiarata nel brief
     // vincola `shutdown` con `+ Unpin`. Il test previsto dallo Step 1 (invariato
@@ -169,8 +258,23 @@ async fn run_supervised(
     // viene mai resettato automaticamente dopo un periodo di stabilità,
     // comportamento non richiesto dal piano e non testato.
     let mut backoff = config.restart_backoff.initial_delay;
+    let mut control_closed = false;
 
     loop {
+        if *control.borrow_and_update() == AsteriskDesired::Stopped {
+            publish(status, |current| {
+                current.state = AsteriskState::StoppedByOperator;
+                current.last_health_ok = None;
+            });
+            if !wait_for_start(&mut control, &mut control_closed, &reload, &mut shutdown).await {
+                return Ok(());
+            }
+            // Riparte da un backoff nuovo: l'avvio è voluto dall'operatore.
+            backoff = config.restart_backoff.initial_delay;
+            continue;
+        }
+
+        rotate_log_before_start(config.log_file.as_deref()).await;
         let mut child = spawn_asterisk(&binary, &config)?;
         publish(status, |current| current.state = AsteriskState::Starting);
         let ari = AriClient::new(
@@ -204,12 +308,19 @@ async fn run_supervised(
         // casi il loop esterno riparte comunque (nessun `return` fuori dal
         // ramo shutdown) — solo l'attesa del backoff è condizionale. Un reload
         // via ARI riuscito non esce dal loop interno: il processo resta vivo.
-        let should_backoff = loop {
+        let exit = loop {
             tokio::select! {
                 _ = &mut shutdown => {
                     let _ = child.start_kill();
                     let _ = child.wait().await;
                     return Ok(());
+                }
+                desired = desired_changed(&mut control, &mut control_closed) => {
+                    if desired == AsteriskDesired::Stopped {
+                        let _ = child.start_kill();
+                        let _ = child.wait().await;
+                        break Exit::Operator;
+                    }
                 }
                 _ = reload.notified() => {
                     // Reload della configurazione rigenerata: via ARI, senza
@@ -243,7 +354,7 @@ async fn run_supervised(
                         if exited {
                             tracing::warn!("Asterisk è terminato durante il reload della configurazione");
                             publish_restart(status);
-                            break true;
+                            break Exit::Backoff;
                         }
                     }
                     if let Err((module, error)) = outcome {
@@ -256,14 +367,15 @@ async fn run_supervised(
                         let _ = child.start_kill();
                         let _ = child.wait().await;
                         publish_restart(status);
-                        break false;
+                        break Exit::Immediate;
                     }
                 }
                 _ = health_check.tick() => {
                     if child.try_wait()?.is_some() {
                         publish_restart(status);
-                        break true;
+                        break Exit::Backoff;
                     }
+                    rotate_log_while_running(config.log_file.as_deref(), &ari).await;
                     match ari.ping().await {
                         Ok(_) => {
                             consecutive_failures = 0;
@@ -279,7 +391,7 @@ async fn run_supervised(
                                 let _ = child.start_kill();
                                 let _ = child.wait().await;
                                 publish_restart(status);
-                                break true;
+                                break Exit::Backoff;
                             }
                         }
                     }
@@ -287,24 +399,47 @@ async fn run_supervised(
             }
         };
 
-        if should_backoff {
-            tokio::select! {
-                _ = &mut shutdown => {
-                    // Il processo è già terminato (crash o health-check): nessun kill da fare.
-                    return Ok(());
-                }
-                _ = reload.notified() => {
-                    // Reload volontario durante il backoff: la configurazione
-                    // è appena stata rigenerata, quindi si riparte subito.
-                    // Il permesso del `Notify` viene consumato qui: senza
-                    // questo ramo resterebbe in sospeso e farebbe riavviare
-                    // una seconda volta il processo appena rilanciato.
-                }
-                _ = tokio::time::sleep(backoff) => {}
+        match exit {
+            Exit::Immediate => {}
+            Exit::Operator => {
+                backoff = config.restart_backoff.initial_delay;
             }
-            // L'escalation resta anche se il backoff è stato interrotto: il
-            // crash è avvenuto.
-            backoff = next_delay(backoff, &config.restart_backoff);
+            Exit::Backoff => {
+                let deadline = tokio::time::Instant::now() + backoff;
+                let mut stopped_by_operator = false;
+                loop {
+                    tokio::select! {
+                        _ = &mut shutdown => {
+                            // Il processo è già terminato (crash o health-check): nessun kill da fare.
+                            return Ok(());
+                        }
+                        _ = reload.notified() => {
+                            // Reload volontario durante il backoff: la configurazione
+                            // è appena stata rigenerata, quindi si riparte subito.
+                            // Il permesso del `Notify` viene consumato qui: senza
+                            // questo ramo resterebbe in sospeso e farebbe riavviare
+                            // una seconda volta il processo appena rilanciato.
+                            break;
+                        }
+                        desired = desired_changed(&mut control, &mut control_closed) => {
+                            if desired == AsteriskDesired::Stopped {
+                                stopped_by_operator = true;
+                                break;
+                            }
+                        }
+                        _ = tokio::time::sleep_until(deadline) => break,
+                    }
+                }
+                if stopped_by_operator {
+                    // Niente processo da uccidere: l'inizio del giro pubblica
+                    // `StoppedByOperator` e attende il comando di avvio.
+                    backoff = config.restart_backoff.initial_delay;
+                } else {
+                    // L'escalation resta anche se il backoff è stato
+                    // interrotto: il crash è avvenuto.
+                    backoff = next_delay(backoff, &config.restart_backoff);
+                }
+            }
         }
     }
 }

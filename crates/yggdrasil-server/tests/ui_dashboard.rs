@@ -106,6 +106,7 @@ async fn fixture() -> Fixture {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     state
         .mongo
@@ -469,6 +470,7 @@ async fn every_supervisor_state_is_returned_with_its_own_name() {
         (AsteriskState::Starting, "Starting"),
         (AsteriskState::Running, "Running"),
         (AsteriskState::Restarting, "Restarting"),
+        (AsteriskState::StoppedByOperator, "StoppedByOperator"),
         (AsteriskState::Stopped, "Stopped"),
     ] {
         fixture.status.send_replace(AsteriskStatus {

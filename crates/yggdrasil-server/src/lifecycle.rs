@@ -30,6 +30,7 @@ pub async fn run_with_asterisk(
     asterisk_reload: std::sync::Arc<tokio::sync::Notify>,
     asterisk_status: tokio::sync::watch::Sender<yggdrasil_asterisk_supervisor::AsteriskStatus>,
     active_calls: tokio::sync::watch::Sender<yggdrasil_ari::ActiveCalls>,
+    asterisk_control: tokio::sync::watch::Receiver<yggdrasil_asterisk_supervisor::AsteriskDesired>,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
     let cancel_for_task = cancel.clone();
@@ -79,6 +80,7 @@ pub async fn run_with_asterisk(
             async move { asterisk_cancel.cancelled().await },
             asterisk_reload,
             asterisk_status,
+            asterisk_control,
         )
         .await
         .map_err(|error| format!("errore supervisore Asterisk: {error}"))

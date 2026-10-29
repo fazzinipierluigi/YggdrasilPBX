@@ -83,6 +83,20 @@ pub struct LoggingConfig {
     pub level: LevelFilter,
 }
 
+/// Nome del file di log di Asterisk, accanto al log del servizio.
+const ASTERISK_LOG_FILE: &str = "asterisk.log";
+
+/// Percorso del log di Asterisk: `asterisk.log` nella directory di
+/// `logging.path`. Dipende dal solo `config.toml`.
+pub fn asterisk_log_path(logging: &LoggingConfig) -> PathBuf {
+    logging
+        .path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+        .join(ASTERISK_LOG_FILE)
+}
+
 /// Copre sia gli errori di configurazione (lettura file, parsing, validazione
 /// incrociata) sia gli errori di avvio del server (bind di una porta) — vedi
 /// Task 6, che riusa questo stesso tipo per gli errori di bind.
@@ -197,4 +211,21 @@ pub fn load_config(path: &Path) -> Result<Config, ServerConfigError> {
         },
         asterisk_release: raw.asterisk,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asterisk_log_sits_next_to_the_service_log() {
+        let logging = LoggingConfig {
+            path: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
+            level: LevelFilter::INFO,
+        };
+        assert_eq!(
+            asterisk_log_path(&logging),
+            PathBuf::from("/var/log/yggdrasil/asterisk.log")
+        );
+    }
 }

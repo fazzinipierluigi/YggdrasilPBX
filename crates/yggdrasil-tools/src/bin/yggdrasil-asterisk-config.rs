@@ -58,6 +58,7 @@ fn main() -> ExitCode {
             max_delay: Duration::from_secs(30),
             multiplier: 2.0,
         },
+        log_file: None,
     };
 
     match generate_minimal_config(&config) {

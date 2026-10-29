@@ -49,6 +49,7 @@ fn test_config(data_dir: std::path::PathBuf) -> SupervisorConfig {
             max_delay: Duration::from_secs(30),
             multiplier: 2.0,
         },
+        log_file: None,
     }
 }
 
@@ -125,6 +126,7 @@ async fn spawn(reload_fails: bool, adjust: impl FnOnce(&mut SupervisorConfig)) -
             },
             reload_for_run,
             status_tx,
+            yggdrasil_asterisk_supervisor::control_channel().1,
         )
         .await
     });

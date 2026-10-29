@@ -76,6 +76,7 @@ fn convert(status: &supervisor::AsteriskStatus) -> AsteriskStatus {
             supervisor::AsteriskState::Starting => AsteriskState::Starting,
             supervisor::AsteriskState::Running => AsteriskState::Running,
             supervisor::AsteriskState::Restarting => AsteriskState::Restarting,
+            supervisor::AsteriskState::StoppedByOperator => AsteriskState::StoppedByOperator,
             supervisor::AsteriskState::Stopped => AsteriskState::Stopped,
         },
         restarts: status.restarts,

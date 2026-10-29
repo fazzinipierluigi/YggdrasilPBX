@@ -108,6 +108,7 @@ pub async fn load_config(db: &mongodb::Database) -> Result<SupervisorConfig, Sup
             max_delay: Duration::from_secs(raw.restart_backoff.max_delay_secs),
             multiplier: raw.restart_backoff.multiplier,
         },
+        log_file: None,
     })
 }
 

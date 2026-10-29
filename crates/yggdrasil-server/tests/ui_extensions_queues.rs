@@ -76,6 +76,7 @@ async fn fixture_with(
         active_calls: calls_rx,
         ari,
         asterisk_config_dir: config.0.clone(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     for slug in ["acme", "beta"] {
         add_tenant(&state, slug).await;

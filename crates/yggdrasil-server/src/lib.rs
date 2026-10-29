@@ -64,7 +64,9 @@ pub mod ui_routes;
 pub mod ui_status;
 pub mod ui_trunks;
 
-pub use config::{AsteriskRelease, Config, LoggingConfig, Mode, ServerConfigError, load_config};
+pub use config::{
+    AsteriskRelease, Config, LoggingConfig, Mode, ServerConfigError, asterisk_log_path, load_config,
+};
 pub use health::{HEALTH_PATH, health_router};
 pub use lifecycle::run_with_asterisk;
 pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};
