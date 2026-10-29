@@ -42,16 +42,17 @@ const FIELDS: &[&str] = &[
     "caller_id",
 ];
 
-const NAME_HINT: &str = "Identifica il trunk nelle rotte, per esempio provider_principale: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
-const DISPLAY_NAME_HINT: &str = "Un nome per riconoscerlo, per esempio Provider principale.";
-const HOST_HINT: &str = "Il server SIP del provider: un nome come sip.provider.it oppure un indirizzo IP. Per un trunk per indirizzo IP serve l'indirizzo IP da cui il provider chiama, per esempio 203.0.113.10.";
-const PORT_HINT: &str = "La porta SIP del provider: di solito 5060.";
-const USERNAME_HINT: &str = "Il nome utente che il provider ti ha dato per la registrazione.";
-const PASSWORD_NEW_HINT: &str =
+pub const NAME_HINT: &str = "Identifica il trunk nelle rotte, per esempio provider_principale: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
+pub const DISPLAY_NAME_HINT: &str = "Un nome per riconoscerlo, per esempio Provider principale.";
+pub const HOST_HINT: &str = "Il server SIP del provider: un nome come sip.provider.it oppure un indirizzo IP. Per un trunk per indirizzo IP serve l'indirizzo IP da cui il provider chiama, per esempio 203.0.113.10.";
+pub const PORT_HINT: &str = "La porta SIP del provider: di solito 5060.";
+pub const USERNAME_HINT: &str = "Il nome utente che il provider ti ha dato per la registrazione.";
+pub const PASSWORD_NEW_HINT: &str =
     "La password che il provider ti ha dato. Dopo il salvataggio non verrà più mostrata.";
-const PASSWORD_SET_HINT: &str = "Password impostata: non viene mai mostrata. Lascia il campo vuoto per mantenerla, oppure scrivine una nuova per sostituirla.";
-const PASSWORD_UNSET_HINT: &str = "Nessuna password salvata: scrivila per usare la registrazione.";
-const CALLER_ID_HINT: &str = "Il numero presentato a chi riceve le chiamate uscite da questo trunk, se il provider lo consente, per esempio +390212345678 (cifre e +, al massimo 20). Una rotta o un interno possono indicarne un altro.";
+pub const PASSWORD_SET_HINT: &str = "Password impostata: non viene mai mostrata. Lascia il campo vuoto per mantenerla, oppure scrivine una nuova per sostituirla.";
+pub const PASSWORD_UNSET_HINT: &str =
+    "Nessuna password salvata: scrivila per usare la registrazione.";
+pub const CALLER_ID_HINT: &str = "Il numero presentato a chi riceve le chiamate uscite da questo trunk, se il provider lo consente, per esempio +390212345678 (cifre e +, al massimo 20). Una rotta o un interno possono indicarne un altro.";
 
 /// Perché un trunk per indirizzo IP va approvato e cosa succede intanto.
 pub const IP_APPROVAL_EXPLANATION: &str = "Un trunk per indirizzo IP accetta le chiamate che arrivano da quell'indirizzo, senza password: per questo la piattaforma deve approvare il trunk prima che funzioni. Finché è in attesa il trunk non riceve né invia chiamate, e le rotte che lo usano si possono salvare ma non instradano. Se cambi host, porta o modo di autenticazione di un trunk approvato, torna in attesa di approvazione.";
@@ -186,7 +187,7 @@ pub fn TrunksPage() -> impl IntoView {
 }
 
 /// Avviso sui trunk per IP in attesa o rifiutati dell'elenco.
-fn waiting_notice(count: usize, state: TrunkStatus) -> Option<String> {
+pub fn waiting_notice(count: usize, state: TrunkStatus) -> Option<String> {
     let text = match (count, state) {
         (0, _) => return None,
         (1, TrunkStatus::Pending) => "1 trunk per indirizzo IP è in attesa di approvazione della piattaforma: finché non è approvato non riceve né invia chiamate.".to_string(),
@@ -966,6 +967,12 @@ fn TrunkEditCard(detail: TrunkDetail, tenant: String) -> impl IntoView {
     .into_any()
 }
 
+/// Conseguenze dell'eliminazione di un trunk.
+pub const DELETE_DESCRIPTION: &str = "Il centralino smetterà di usare questo provider. Si può eliminare solo un trunk che nessuna rotta usa.";
+
+/// Spiegazione dell'eliminazione bloccata di un trunk.
+pub const BLOCKED_DESCRIPTION: &str = "Non puoi eliminare il trunk finché lo usano queste rotte: assegna loro un altro trunk o eliminale.";
+
 /// Eliminazione con conferma ed elenco delle rotte che la bloccano.
 #[component]
 fn TrunkDeleteCard(
@@ -1001,15 +1008,12 @@ fn TrunkDeleteCard(
     view! {
         <DeleteCard
             title="Elimina trunk"
-            description="Il centralino smetterà di usare questo provider. Si può eliminare solo un trunk che nessuna rotta usa."
+            description=DELETE_DESCRIPTION
             question=format!("Eliminare il trunk {name}?")
             blockers=usage.inbound
             outbound_blockers=usage.outbound
             hidden_blockers=usage.hidden_routes
-            blocked_description=Some(
-                "Non puoi eliminare il trunk finché lo usano queste rotte: assegna loro un altro trunk o eliminale."
-                    .to_string(),
-            )
+            blocked_description=Some(BLOCKED_DESCRIPTION.to_string())
             link_routes=link_routes
             tenant=tenant
             subject="il trunk"

@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use yggdrasil_ui::server::{
     CallsSnapshot, MAX_REASON_CHARS, PlatformTrunkTarget, REASON_TOO_LONG, SERVICE_UNAVAILABLE,
-    SESSION_MISSING,
+    SESSION_MISSING, SipCredentials,
 };
 
 use crate::client::{CONNECTION_LOST, ClientError};
@@ -29,8 +29,10 @@ use crate::ui::confirm::{Confirm, ConfirmEvent, Then};
 use crate::ui::form::{Form, FormEvent};
 use crate::ui::layout::{self, KeyHint};
 use crate::ui::login::Login;
+use crate::ui::manage::{Fetch, Save};
 use crate::ui::service_down::{DownReason, ServiceDown, SetupScreen};
 use crate::ui::status;
+use crate::ui::{extensions, inbound_routes, outbound_routes, queues, trunks};
 
 pub use crate::ui::poll::Poll;
 pub use crate::ui::shell::{Content, Ctx, Focus, Main, Section, SystemPanel};
@@ -129,6 +131,11 @@ pub enum Purpose {
     PlatformTrunks,
     /// Invio del modulo aperto.
     Submit,
+    /// Risposta di una sezione di gestione (con la sezione: una risposta
+    /// arrivata dopo averla lasciata si scarta).
+    Manage(Section, Fetch),
+    /// Credenziali SIP da mostrare una volta (rigenerazione della password).
+    Credentials,
 }
 
 /// Esito della connessione, senza il client (lo tiene il ciclo).
@@ -183,6 +190,11 @@ impl Notice {
 pub enum Submit {
     RejectTrunk(PlatformTrunkTarget),
     RevokeTrunk(PlatformTrunkTarget),
+    Extension(Save),
+    Queue(Save),
+    Trunk(Save),
+    OutboundRoute(Save),
+    InboundRoute(Save),
 }
 
 impl Submit {
@@ -199,13 +211,38 @@ impl Submit {
                 target: target.clone(),
                 reason: reason_value(form)?,
             }),
+            Self::Extension(save) => extensions::op(save, form),
+            Self::Queue(save) => queues::op(save, form),
+            Self::Trunk(save) => trunks::op(save, form),
+            Self::OutboundRoute(save) => outbound_routes::op(save, form),
+            Self::InboundRoute(save) => inbound_routes::op(save, form),
         }
     }
 
-    fn done(&self) -> String {
+    /// Avviso dopo l'invio riuscito.
+    fn done(&self, form: &Form) -> String {
         match self {
             Self::RejectTrunk(target) => crate::ui::platform_trunks::outcome("rifiutato", target),
             Self::RevokeTrunk(target) => crate::ui::platform_trunks::outcome("revocato", target),
+            Self::Extension(save) => extensions::done(save, form),
+            Self::Queue(save) => queues::done(save, form),
+            Self::Trunk(save) => trunks::done(save, form),
+            Self::OutboundRoute(save) => outbound_routes::done(save, form),
+            Self::InboundRoute(save) => inbound_routes::done(save, form),
+        }
+    }
+
+    /// La risposta sono credenziali SIP da mostrare una volta.
+    fn returns_credentials(&self) -> bool {
+        matches!(self, Self::Extension(Save::Create))
+    }
+
+    /// Righe calcolate dai valori del modulo, sotto i campi (anteprima del
+    /// numero di una rotta in uscita).
+    pub fn preview(&self, form: &Form) -> Vec<String> {
+        match self {
+            Self::OutboundRoute(_) => outbound_routes::preview(form),
+            _ => Vec::new(),
         }
     }
 }
@@ -240,6 +277,9 @@ pub enum Overlay {
     Help,
     Confirm(Confirm),
     Form(FormOverlay),
+    /// Credenziali SIP appena create o rigenerate: chiusa la finestra, la
+    /// TUI non le ha più.
+    Credentials(SipCredentials),
 }
 
 /// Effetti di un tasto o di una risposta in una sezione.
@@ -248,6 +288,9 @@ pub struct Effects {
     pub actions: Vec<Action>,
     pub overlay: Option<Overlay>,
     pub notice: Option<Notice>,
+    /// Chiamata senza conferma con l'avviso dopo la risposta riuscita
+    /// (riordino delle rotte, nuova approvazione di un trunk).
+    pub command: Option<(Op, String)>,
 }
 
 impl Effects {
@@ -268,6 +311,13 @@ impl Effects {
     pub fn notice(notice: Notice) -> Self {
         Self {
             notice: Some(notice),
+            ..Self::default()
+        }
+    }
+
+    pub fn command(op: Op, done: impl Into<String>) -> Self {
+        Self {
+            command: Some((op, done.into())),
             ..Self::default()
         }
     }
@@ -419,7 +469,22 @@ impl App {
         if let Some(notice) = effects.notice {
             self.notice = Some(notice);
         }
-        effects.actions
+        let mut actions = effects.actions;
+        if let Some((op, done)) = effects.command {
+            actions.push(self.command(op, done));
+        }
+        actions
+    }
+
+    /// Chiamata di un comando, legata al suo avviso.
+    fn command(&mut self, op: Op, done: String) -> Action {
+        let id = self.next_command;
+        self.next_command = self.next_command.wrapping_add(1);
+        self.commands.insert(id, done);
+        Action::Call {
+            purpose: Purpose::Command(id),
+            op,
+        }
     }
 
     // --- Ingressi dal ciclo --------------------------------------------
@@ -516,16 +581,25 @@ impl App {
                 main.on_system_status(result, timed_out);
                 Effects::default()
             }
-            Purpose::DashboardCounts | Purpose::Calls | Purpose::PlatformTrunks => {
+            Purpose::DashboardCounts
+            | Purpose::Calls
+            | Purpose::PlatformTrunks
+            | Purpose::Manage(..) => {
                 let ctx = Ctx {
                     identity: &main.identity,
                     now,
                     can_stop_service: main.can_stop_service,
                     system: &main.system,
                 };
-                main.content.on_reply(purpose, result, &ctx);
-                Effects::default()
+                main.content.on_reply(purpose, result, &ctx)
             }
+            Purpose::Credentials => match result.and_then(decode::<SipCredentials>) {
+                Ok(credentials) => {
+                    main.refresh();
+                    Effects::overlay(Overlay::Credentials(credentials))
+                }
+                Err(error) => Effects::notice(Notice::error(error.message)),
+            },
             Purpose::StopCount => {
                 if let Content::Status(view) = &mut main.content {
                     view.stop_count_done();
@@ -560,11 +634,21 @@ impl App {
                     return Vec::new();
                 };
                 match result {
-                    Ok(_) => {
-                        let done = overlay.submit.done();
+                    Ok(value) => {
+                        let done = overlay.submit.done(&overlay.form);
+                        let credentials = overlay.submit.returns_credentials();
                         self.overlays.remove(index);
                         main.refresh();
-                        Effects::notice(Notice::ok(done))
+                        let mut effects = Effects::notice(Notice::ok(done));
+                        if credentials {
+                            match decode::<SipCredentials>(value) {
+                                Ok(credentials) => {
+                                    effects.overlay = Some(Overlay::Credentials(credentials));
+                                }
+                                Err(error) => effects.notice = Some(Notice::error(error.message)),
+                            }
+                        }
+                        effects
                     }
                     Err(error) => {
                         overlay.busy = false;
@@ -711,7 +795,9 @@ impl App {
                             };
                             return Vec::new();
                         }
-                        KeyCode::Esc if main.focus == Focus::Content => {
+                        KeyCode::Esc
+                            if main.focus == Focus::Content && !main.content.handles_esc() =>
+                        {
                             main.focus = Focus::Menu;
                             return Vec::new();
                         }
@@ -778,21 +864,23 @@ impl App {
                 ConfirmEvent::Yes(then) => {
                     self.overlays.pop();
                     match then {
-                        Then::Call { op, done } => {
-                            let id = self.next_command;
-                            self.next_command = self.next_command.wrapping_add(1);
-                            self.commands.insert(id, done);
-                            vec![Action::Call {
-                                purpose: Purpose::Command(id),
-                                op: *op,
-                            }]
-                        }
+                        Then::Call { op, done } => vec![self.command(*op, done)],
+                        Then::Credentials(op) => vec![Action::Call {
+                            purpose: Purpose::Credentials,
+                            op: *op,
+                        }],
                         Then::Service(action) => vec![Action::Service(action)],
                         Then::Quit => self.quit(),
                         Then::Nothing => Vec::new(),
                     }
                 }
             },
+            Overlay::Credentials(_) => {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                    self.overlays.pop();
+                }
+                Vec::new()
+            }
             Overlay::Form(overlay) => {
                 if overlay.busy {
                     return Vec::new();
@@ -855,6 +943,9 @@ impl App {
                 Overlay::Help => layout::render_help(frame, &self.help()),
                 Overlay::Confirm(confirm) => confirm.render(frame),
                 Overlay::Form(overlay) => layout::render_form_overlay(frame, overlay),
+                Overlay::Credentials(credentials) => {
+                    extensions::render_credentials(frame, credentials);
+                }
             }
         }
     }

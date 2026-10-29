@@ -18,6 +18,9 @@ pub enum Then {
         op: Box<Op>,
         done: String,
     },
+    /// Chiamata che risponde con credenziali SIP da mostrare una volta
+    /// (rigenerazione della password).
+    Credentials(Box<Op>),
     Service(ServiceAction),
     Quit,
     /// Solo un avviso: l'azione non si può fare (per esempio un trunk con

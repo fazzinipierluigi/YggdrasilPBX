@@ -755,11 +755,9 @@ pub fn DeleteCard(
         }
     });
     let dialog_description = if blocked {
-        blocked_description.unwrap_or_else(|| format!(
-            "Non puoi eliminare {subject} finché è la destinazione di queste rotte in entrata: cambia prima la loro destinazione o eliminale."
-        ))
+        blocked_description.unwrap_or_else(|| default_blocked_description(subject))
     } else {
-        "L'operazione non si può annullare.".to_string()
+        DELETE_IRREVERSIBLE.to_string()
     };
     view! {
         <Card class="border-destructive/40">
@@ -812,6 +810,17 @@ pub fn DeleteCard(
         </Card>
     }
     .into_any()
+}
+
+/// Avviso della conferma di un'eliminazione senza blocchi.
+pub const DELETE_IRREVERSIBLE: &str = "L'operazione non si può annullare.";
+
+/// Spiegazione predefinita di un'eliminazione bloccata (`subject`:
+/// "l'interno", "la coda").
+pub fn default_blocked_description(subject: &str) -> String {
+    format!(
+        "Non puoi eliminare {subject} finché è la destinazione di queste rotte in entrata: cambia prima la loro destinazione o eliminale."
+    )
 }
 
 /// "1 rotta che non puoi vedere", "2 rotte che non puoi vedere".

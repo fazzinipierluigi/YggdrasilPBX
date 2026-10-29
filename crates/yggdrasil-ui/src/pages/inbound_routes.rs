@@ -38,8 +38,8 @@ const FIELDS: &[&str] = &[
     "destination_number",
 ];
 
-const NAME_HINT: &str = "Un nome per riconoscerla, per esempio numero_principale: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
-const DID_HINT: &str = "Il numero che il provider ti ha assegnato e che le persone compongono per raggiungerti, scritto come lo invia il provider: per esempio +390212345678 oppure 0212345678 (da 1 a 20 cifre, + facoltativo).";
+pub const NAME_HINT: &str = "Un nome per riconoscerla, per esempio numero_principale: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
+pub const DID_HINT: &str = "Il numero che il provider ti ha assegnato e che le persone compongono per raggiungerti, scritto come lo invia il provider: per esempio +390212345678 oppure 0212345678 (da 1 a 20 cifre, + facoltativo).";
 
 /// Numero chiamato come si legge in pagina.
 pub fn did_label(did: &str) -> String {
@@ -93,6 +93,34 @@ pub fn destination_value(kind: DestinationType, extension: &str, queue: &str) ->
         DestinationType::Queue => queue.trim().to_string(),
     }
 }
+
+/// Scelte di un tipo di destinazione nel modulo, `(numero, etichetta)`;
+/// `None` senza elenco (l'utente non vede il modulo). Il numero attuale
+/// `current` (in modifica, per il suo tipo; vuoto altrimenti) c'è sempre,
+/// segnato "(non esiste)" se non esiste più, come il trunk mancante di una
+/// rotta in uscita.
+pub fn destination_choices(
+    options: Option<Vec<DestinationOption>>,
+    current: &str,
+) -> Option<Vec<(String, String)>> {
+    let options = options?;
+    let missing = !current.is_empty() && !options.iter().any(|option| option.number == current);
+    let mut choices: Vec<(String, String)> = options
+        .iter()
+        .map(|option| (option.number.clone(), option.label()))
+        .collect();
+    if missing {
+        choices.insert(0, (current.to_string(), format!("{current} (non esiste)")));
+    }
+    Some(choices)
+}
+
+/// "Prende tutte le chiamate…": spiegazione di "qualsiasi numero".
+pub const ANY_DID_HINT: &str =
+    "Prende tutte le chiamate del trunk che non hanno una rotta per il loro numero preciso.";
+
+/// Conseguenze dell'eliminazione di una rotta in entrata.
+pub const DELETE_DESCRIPTION: &str = "Le chiamate verso questo numero non arriveranno più alla destinazione: se nessun'altra rotta le prende, verranno chiuse.";
 
 /// Elenco (`Routes: Elenco`).
 #[component]
@@ -334,7 +362,7 @@ fn DidField(initial: String, error: Signal<Option<ManageError>>) -> impl IntoVie
                 <span>
                     <span class="font-medium">"Qualsiasi numero"</span>
                     <span class="block text-xs text-muted-foreground">
-                        "Prende tutte le chiamate del trunk che non hanno una rotta per il loro numero preciso."
+                        {ANY_DID_HINT}
                     </span>
                 </span>
             </label>
@@ -376,52 +404,26 @@ fn DestinationField(
 ) -> impl IntoView {
     let kind = RwSignal::new(initial_type);
     // Un elenco per tipo; in modifica il numero attuale c'è sempre fra le
-    // scelte del suo tipo (segnato "(non esiste)" se non esiste più, come il
-    // trunk mancante di una rotta in uscita), così il campo mostra ciò che
-    // si salva.
-    let initial_options = match initial_type {
-        DestinationType::Extension => &extensions,
-        DestinationType::Queue => &queues,
-    };
-    let initial_missing = !initial_number.is_empty()
-        && initial_options
-            .as_ref()
-            .is_some_and(|options| !options.iter().any(|option| option.number == initial_number));
-    let with_current = |choice: DestinationType, options: Option<Vec<DestinationOption>>| {
-        options.map(|mut options| {
-            if choice == initial_type && initial_missing {
-                options.insert(
-                    0,
-                    DestinationOption {
-                        number: initial_number.clone(),
-                        display_name: String::new(),
-                    },
-                );
-            }
-            options
-        })
-    };
-    let missing_label = {
-        let initial_number = initial_number.clone();
-        move |choice: DestinationType, option: &DestinationOption| {
-            if initial_missing && choice == initial_type && option.number == initial_number {
-                format!("{} (non esiste)", option.number)
-            } else {
-                option.label()
-            }
+    // scelte del suo tipo (vedi `destination_choices`), così il campo mostra
+    // ciò che si salva.
+    let current_of = |choice: DestinationType| {
+        if choice == initial_type {
+            initial_number.clone()
+        } else {
+            String::new()
         }
     };
-    let extensions = with_current(DestinationType::Extension, extensions);
-    let queues = with_current(DestinationType::Queue, queues);
+    let extensions = destination_choices(extensions, &current_of(DestinationType::Extension));
+    let queues = destination_choices(queues, &current_of(DestinationType::Queue));
     // Numero iniziale di ogni tipo: quello attuale per il suo tipo,
     // altrimenti il primo dell'elenco (vuoto senza elenco).
-    let initial_of = |choice: DestinationType, options: &Option<Vec<DestinationOption>>| {
+    let initial_of = |choice: DestinationType, options: &Option<Vec<(String, String)>>| {
         if choice == initial_type && !initial_number.is_empty() {
             return initial_number.clone();
         }
         options
             .as_ref()
-            .and_then(|options| options.first().map(|option| option.number.clone()))
+            .and_then(|options| options.first().map(|(number, _)| number.clone()))
             .unwrap_or_default()
     };
     // Un segnale per tipo: cambiare tipo e tornare indietro non perde la
@@ -483,10 +485,10 @@ fn DestinationField(
                     let id = format!("field-destination-{}", choice.value());
                     let items = options
                         .iter()
-                        .map(|option| {
+                        .map(|(number, label)| {
                             view! {
-                                <option value=option.number.clone() selected=option.number == initial>
-                                    {missing_label(choice, option)}
+                                <option value=number.clone() selected=*number == initial>
+                                    {label.clone()}
                                 </option>
                             }
                         })
@@ -904,7 +906,7 @@ fn InboundDeleteCard(name: String, tenant: String) -> impl IntoView {
     view! {
         <DeleteCard
             title="Elimina rotta"
-            description="Le chiamate verso questo numero non arriveranno più alla destinazione: se nessun'altra rotta le prende, verranno chiuse."
+            description=DELETE_DESCRIPTION
             question=format!("Eliminare la rotta {name}?")
             blockers=Vec::new()
             link_routes=false

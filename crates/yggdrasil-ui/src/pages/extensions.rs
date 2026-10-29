@@ -34,10 +34,10 @@ use leptos_router::hooks::use_query_map;
 /// cima da quelli accanto ai campi).
 const FIELDS: &[&str] = &["number", "display_name", "outbound_caller_id"];
 
-const NUMBER_HINT: &str = "Il numero breve da comporre per chiamarlo, per esempio 100: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
-const NAME_HINT: &str =
+pub const NUMBER_HINT: &str = "Il numero breve da comporre per chiamarlo, per esempio 100: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
+pub const NAME_HINT: &str =
     "Il nome mostrato sugli altri telefoni quando questo interno chiama, per esempio Reception.";
-const CALLER_ID_HINT: &str = "Il numero presentato a chi riceve le chiamate esterne di questo interno, per esempio +390212345678 (cifre e +, al massimo 20). Se vuoto vale quello della rotta in uscita o del trunk.";
+pub const CALLER_ID_HINT: &str = "Il numero presentato a chi riceve le chiamate esterne di questo interno, per esempio +390212345678 (cifre e +, al massimo 20). Se vuoto vale quello della rotta in uscita o del trunk.";
 
 /// Righe da mostrare: quelle che corrispondono alla ricerca (numero, nome,
 /// CallerID), nell'ordine scelto.
@@ -735,9 +735,7 @@ fn RegeneratePassword(number: String, tenant: String) -> impl IntoView {
                     <AlertDialogBody>
                         <AlertDialogHeader>
                             <AlertDialogTitle>{question}</AlertDialogTitle>
-                            <AlertDialogDescription>
-                                "Il telefono configurato con la password attuale smetterà di registrarsi finché non inserisci quella nuova. La nuova password verrà mostrata una sola volta."
-                            </AlertDialogDescription>
+                            <AlertDialogDescription>{REGENERATE_DESCRIPTION}</AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
                             <AlertDialogClose>"Annulla"</AlertDialogClose>
@@ -764,22 +762,17 @@ fn RegeneratePassword(number: String, tenant: String) -> impl IntoView {
     .into_any()
 }
 
-/// Eliminazione con conferma ed elenco delle rotte che la bloccano.
-#[component]
-fn ExtensionDeleteCard(
-    number: String,
-    tenant: String,
-    blockers: Option<Result<ExtensionUsage, ManageError>>,
-) -> impl IntoView {
-    let delete = ServerAction::<ExtensionDelete>::new();
-    let hydrated = use_hydrated();
-    let pending = delete.pending();
-    let error = Signal::derive(move || delete.value().get().and_then(Result::err));
-    // Rotte non lette: il dialogo chiede conferma e il server rifiuta
-    // comunque l'eliminazione bloccata, con l'elenco.
-    let blockers = blockers.and_then(Result::ok).unwrap_or_default();
-    // Le code si nominano solo a chi le vede (`Queues: Elenco`).
-    let warning = if !blockers.queues.is_empty() {
+/// Conseguenze dell'eliminazione di un interno.
+pub const DELETE_DESCRIPTION: &str = "Eliminare l'interno cancella le sue credenziali: il telefono non potrà più registrarsi né chiamare.";
+
+/// Conseguenze della rigenerazione della password SIP.
+pub const REGENERATE_DESCRIPTION: &str = "Il telefono configurato con la password attuale smetterà di registrarsi finché non inserisci quella nuova. La nuova password verrà mostrata una sola volta.";
+
+/// Avviso (che non blocca) della conferma d'eliminazione: le code di cui
+/// l'interno è membro. Le code si nominano solo a chi le vede
+/// (`Queues: Elenco`), agli altri quante sono.
+pub fn delete_warning(blockers: &ExtensionUsage) -> Option<String> {
+    if !blockers.queues.is_empty() {
         Some(format!(
             "È membro delle code: {}. Nelle code resterà come interno inesistente finché non lo togli.",
             blockers.queues.join(", ")
@@ -795,7 +788,24 @@ fn ExtensionDeleteCard(
         ))
     } else {
         None
-    };
+    }
+}
+
+/// Eliminazione con conferma ed elenco delle rotte che la bloccano.
+#[component]
+fn ExtensionDeleteCard(
+    number: String,
+    tenant: String,
+    blockers: Option<Result<ExtensionUsage, ManageError>>,
+) -> impl IntoView {
+    let delete = ServerAction::<ExtensionDelete>::new();
+    let hydrated = use_hydrated();
+    let pending = delete.pending();
+    let error = Signal::derive(move || delete.value().get().and_then(Result::err));
+    // Rotte non lette: il dialogo chiede conferma e il server rifiuta
+    // comunque l'eliminazione bloccata, con l'elenco.
+    let blockers = blockers.and_then(Result::ok).unwrap_or_default();
+    let warning = delete_warning(&blockers);
     let link_routes = current_permissions().routes >= AccessLevel::Lettura;
     let confirm = {
         let (tenant, number) = (tenant.clone(), number.clone());
@@ -819,7 +829,7 @@ fn ExtensionDeleteCard(
     view! {
         <DeleteCard
             title="Elimina interno"
-            description="Eliminare l'interno cancella le sue credenziali: il telefono non potrà più registrarsi né chiamare."
+            description=DELETE_DESCRIPTION
             question=format!("Eliminare l'interno {number}?")
             blockers=blockers.routes
             hidden_blockers=blockers.hidden_routes

@@ -8,6 +8,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use yggdrasil_ui::pages::manage::matches_search;
+
 use crate::protocol::ManageError;
 use crate::ui::layout::{error_style, muted_style, wrapped};
 
@@ -36,7 +38,12 @@ pub struct Field {
     pub chosen: Vec<String>,
     /// Massimo di caratteri accettati (`None`: nessun limite).
     pub max_chars: Option<usize>,
-    /// Opzione evidenziata di un campo `Multi`.
+    /// Suggerimento mostrato sotto i campi quando il campo ha il fuoco.
+    pub hint: Option<String>,
+    /// Suggerimento per opzione di un campo `Select` (chiave, testo), al
+    /// posto di `hint` per l'opzione scelta.
+    pub option_hints: Vec<(String, String)>,
+    /// Opzione evidenziata di un campo `Multi` (fra quelle filtrate).
     cursor: usize,
 }
 
@@ -61,6 +68,8 @@ impl Field {
             error: None,
             chosen: Vec::new(),
             max_chars: None,
+            hint: None,
+            option_hints: Vec::new(),
             cursor: 0,
         }
     }
@@ -81,6 +90,8 @@ impl Field {
         field
     }
 
+    /// Campo a scelta multipla; il valore è il filtro delle opzioni (si
+    /// scrive per cercare).
     pub fn multi(name: &'static str, label: &str, options: Vec<(String, String)>) -> Self {
         Self::new(name, label, FieldKind::Multi(options))
     }
@@ -100,12 +111,46 @@ impl Field {
         self
     }
 
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn option_hints(mut self, hints: Vec<(String, String)>) -> Self {
+        self.option_hints = hints;
+        self
+    }
+
+    /// Suggerimento da mostrare con il fuoco sul campo.
+    pub fn current_hint(&self) -> Option<&str> {
+        self.option_hints
+            .iter()
+            .find(|(key, _)| *key == self.value)
+            .map(|(_, hint)| hint.as_str())
+            .or(self.hint.as_deref())
+    }
+
+    /// Opzioni di un campo `Multi` che corrispondono al filtro.
+    fn filtered(&self) -> Vec<(String, String)> {
+        match &self.kind {
+            FieldKind::Multi(options) => options
+                .iter()
+                .filter(|(key, label)| matches_search(&self.value, &[key, label]))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn accepts_text(&self) -> bool {
-        matches!(self.kind, FieldKind::Text | FieldKind::Password)
+        matches!(
+            self.kind,
+            FieldKind::Text | FieldKind::Password | FieldKind::Multi(_)
+        )
     }
 
     /// Valore come appare a video.
-    fn shown(&self) -> String {
+    pub(crate) fn shown(&self) -> String {
         match &self.kind {
             FieldKind::Text => self.value.clone(),
             FieldKind::Password => "•".repeat(self.value.chars().count()),
@@ -120,20 +165,44 @@ impl Field {
                 if options.is_empty() {
                     return "nessuna opzione".to_string();
                 }
-                options
+                let filtered = self.filtered();
+                let mut out = format!("{} scelti", self.chosen.len());
+                if !self.value.is_empty() {
+                    out.push_str(&format!(", filtro «{}»", self.value));
+                }
+                if filtered.is_empty() {
+                    out.push_str(": nessuna opzione corrisponde");
+                    return out;
+                }
+                // Una finestra attorno all'opzione evidenziata.
+                let cursor = self.cursor.min(filtered.len() - 1);
+                let start = cursor.saturating_sub(MULTI_WINDOW / 2);
+                let start = start.min(filtered.len().saturating_sub(MULTI_WINDOW));
+                let window: Vec<String> = filtered
                     .iter()
                     .enumerate()
+                    .skip(start)
+                    .take(MULTI_WINDOW)
                     .map(|(index, (key, label))| {
                         let mark = if self.chosen.contains(key) { "x" } else { " " };
-                        let pointer = if index == self.cursor { "›" } else { " " };
+                        let pointer = if index == cursor { "›" } else { " " };
                         format!("{pointer}[{mark}] {label}")
                     })
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                    .collect();
+                let before = if start > 0 { "… " } else { "" };
+                let after = if start + MULTI_WINDOW < filtered.len() {
+                    " …"
+                } else {
+                    ""
+                };
+                format!("{out}: {before}{}{after}", window.join(" "))
             }
         }
     }
 }
+
+/// Opzioni di un campo `Multi` mostrate insieme.
+const MULTI_WINDOW: usize = 6;
 
 /// Esito di un tasto nel modulo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +284,11 @@ impl Form {
         }
     }
 
+    /// Suggerimento del campo con il fuoco.
+    pub fn focused_hint(&self) -> Option<&str> {
+        self.fields.get(self.focus).and_then(Field::current_hint)
+    }
+
     /// Il campo con il fuoco riceve testo: lì `q` è una lettera.
     pub fn editing_text(&self) -> bool {
         self.fields.get(self.focus).is_some_and(Field::accepts_text)
@@ -282,7 +356,7 @@ impl Form {
             let pointer = if focused { "› " } else { "  " };
             let label = format!("{pointer}{:<label_width$}  ", field.label);
             let mut value = field.shown();
-            if focused && field.accepts_text() {
+            if focused && matches!(field.kind, FieldKind::Text | FieldKind::Password) {
                 value.push('▏');
             }
             let value_style = if focused {
@@ -309,6 +383,10 @@ impl Form {
                     error_style(),
                 ));
             }
+        }
+        if let Some(hint) = self.focused_hint() {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(hint.to_string(), muted_style()));
         }
         frame.render_widget(wrapped(lines), area);
     }
@@ -353,22 +431,32 @@ fn edit_field(field: &mut Field, key: KeyEvent) -> bool {
                 None => false,
             }
         }
-        FieldKind::Multi(options) => {
-            let len = options.len();
-            if len == 0 {
-                return false;
-            }
+        FieldKind::Multi(_) => {
+            let filtered = field.filtered();
+            let len = filtered.len();
             match key.code {
-                KeyCode::Right => {
-                    field.cursor = (field.cursor + 1) % len;
+                // Il filtro non è un valore del modulo: non lo segna come
+                // modificato.
+                KeyCode::Char(c) if c != ' ' && !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    field.value.push(c);
+                    field.cursor = 0;
                     false
                 }
-                KeyCode::Left => {
-                    field.cursor = (field.cursor + len - 1) % len;
+                KeyCode::Backspace => {
+                    field.value.pop();
+                    field.cursor = 0;
+                    false
+                }
+                KeyCode::Right if len > 0 => {
+                    field.cursor = (field.cursor.min(len - 1) + 1) % len;
+                    false
+                }
+                KeyCode::Left if len > 0 => {
+                    field.cursor = (field.cursor.min(len - 1) + len - 1) % len;
                     false
                 }
                 KeyCode::Char(' ') => {
-                    let Some((key, _)) = options.get(field.cursor) else {
+                    let Some((key, _)) = filtered.get(field.cursor) else {
                         return false;
                     };
                     let key = key.clone();

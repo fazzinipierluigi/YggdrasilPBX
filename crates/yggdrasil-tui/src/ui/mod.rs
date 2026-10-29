@@ -11,19 +11,26 @@ pub mod app;
 pub mod calls;
 pub mod cdr;
 pub mod confirm;
+pub mod extensions;
 pub mod form;
+pub mod inbound_routes;
 pub mod layout;
 pub mod login;
 pub mod logs;
+pub mod manage;
+pub mod outbound_routes;
 pub mod platform_trunks;
 pub mod poll;
+pub mod queues;
 pub mod service_down;
 pub mod shell;
 pub mod status;
+pub mod trunks;
 
-pub use app::{Action, App, ConnectOutcome, Env, Purpose, Section};
+pub use app::{Action, App, ConnectOutcome, Env, Overlay, Purpose, Section, Submit};
 pub use form::{Field, FieldKind, Form, FormEvent};
 pub use layout::TOO_SMALL;
+pub use manage::{Fetch, Save};
 
 use std::io;
 use std::path::PathBuf;

@@ -43,13 +43,13 @@ const FIELDS: &[&str] = &[
     "caller_id",
 ];
 
-const NAME_HINT: &str = "Un nome per riconoscerla, per esempio cellulari: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
-const PATTERN_HINT: &str = "I numeri composti dagli interni che questa rotta prende: un numero esatto (per esempio 112) oppure _ seguito da cifre e simboli (per esempio _0X. per i numeri che iniziano con 0). Al massimo 40 caratteri.";
-const STRIP_HINT: &str =
+pub const NAME_HINT: &str = "Un nome per riconoscerla, per esempio cellulari: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
+pub const PATTERN_HINT: &str = "I numeri composti dagli interni che questa rotta prende: un numero esatto (per esempio 112) oppure _ seguito da cifre e simboli (per esempio _0X. per i numeri che iniziano con 0). Al massimo 40 caratteri.";
+pub const STRIP_HINT: &str =
     "Quante cifre togliere all'inizio del numero composto prima di mandarlo al trunk (da 0 a 20).";
-const PREPEND_HINT: &str = "Cifre da aggiungere all'inizio, dopo aver tolto quelle indicate sopra, per esempio +39 (cifre, +, * e #, al massimo 20).";
-const PRIORITY_HINT: &str = "Le rotte si provano dalla priorità più bassa alla più alta: vince la prima il cui pattern prende il numero. Nell'elenco puoi anche riordinarle con le frecce.";
-const CALLER_ID_HINT: &str = "Il numero presentato a chi riceve le chiamate di questa rotta, per esempio +390212345678 (cifre e +, al massimo 20). Vale se l'interno non ne ha uno suo; se vuoto vale quello del trunk.";
+pub const PREPEND_HINT: &str = "Cifre da aggiungere all'inizio, dopo aver tolto quelle indicate sopra, per esempio +39 (cifre, +, * e #, al massimo 20).";
+pub const PRIORITY_HINT: &str = "Le rotte si provano dalla priorità più bassa alla più alta: vince la prima il cui pattern prende il numero. Nell'elenco puoi anche riordinarle con le frecce.";
+pub const CALLER_ID_HINT: &str = "Il numero presentato a chi riceve le chiamate di questa rotta, per esempio +390212345678 (cifre e +, al massimo 20). Vale se l'interno non ne ha uno suo; se vuoto vale quello del trunk.";
 
 /// Numero di prova come lo comporrebbe un telefono: senza spazi e senza
 /// i separatori che si scrivono per leggibilità (`- . / ( )`).
@@ -617,6 +617,38 @@ pub fn PatternHelp() -> impl IntoView {
     .into_any()
 }
 
+/// Esito dell'anteprima di una rotta su un numero di prova.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewOutcome {
+    /// Nessun numero di prova.
+    NoNumber,
+    /// Le cifre da togliere non sono un numero da 0 a [`MAX_STRIP`].
+    InvalidStrip,
+    /// Il pattern prende il numero (composto) ma non resta nessuna cifra.
+    NothingLeft(String),
+    /// Il pattern prende il numero: numero composto e numero sul trunk.
+    Out(String, String),
+    /// Il pattern non prende il numero composto.
+    NoMatch(String),
+}
+
+/// Anteprima dai testi dei campi del modulo e dal numero di prova (come lo
+/// scrive l'utente: [`dialed_number`] toglie spazi e separatori).
+pub fn preview_outcome(pattern: &str, strip: &str, prepend: &str, number: &str) -> PreviewOutcome {
+    let dialed = dialed_number(number);
+    if dialed.is_empty() {
+        return PreviewOutcome::NoNumber;
+    }
+    let Some(strip) = parse_strip(strip) else {
+        return PreviewOutcome::InvalidStrip;
+    };
+    match route_preview(pattern, strip, prepend, &dialed) {
+        Some(out) if out.is_empty() => PreviewOutcome::NothingLeft(dialed),
+        Some(out) => PreviewOutcome::Out(dialed, out),
+        None => PreviewOutcome::NoMatch(dialed),
+    }
+}
+
 /// Anteprima: dato un numero di prova, se il pattern lo prende e quale
 /// numero esce sul trunk (stessa regola del dialplan).
 #[component]
@@ -627,25 +659,20 @@ pub fn RoutePreview(
 ) -> impl IntoView {
     let number = RwSignal::new(String::new());
     let result = move || {
-        let dialed = dialed_number(&number.get());
-        if dialed.is_empty() {
-            return view! {
+        match preview_outcome(&pattern.get(), &strip.get(), &prepend.get(), &number.get()) {
+            PreviewOutcome::NoNumber => view! {
                 <p class="text-sm text-muted-foreground">
                     "Scrivi un numero di prova per vedere se la rotta lo prende e che numero esce sul trunk."
                 </p>
             }
-            .into_any();
-        }
-        let Some(strip) = parse_strip(&strip.get()) else {
-            return view! {
+            .into_any(),
+            PreviewOutcome::InvalidStrip => view! {
                 <p class="text-sm text-destructive">
                     {format!("Le cifre da togliere devono essere un numero da 0 a {MAX_STRIP}.")}
                 </p>
             }
-            .into_any();
-        };
-        match route_preview(&pattern.get(), strip, &prepend.get(), &dialed) {
-            Some(out) if out.is_empty() => view! {
+            .into_any(),
+            PreviewOutcome::NothingLeft(dialed) => view! {
                 <p class="text-sm text-destructive" data-name="PreviewResult">
                     "La rotta prende "
                     <span class="font-mono">{dialed}</span>
@@ -653,7 +680,7 @@ pub fn RoutePreview(
                 </p>
             }
             .into_any(),
-            Some(out) => view! {
+            PreviewOutcome::Out(dialed, out) => view! {
                 <p class="text-sm" data-name="PreviewResult">
                     "La rotta prende "
                     <span class="font-mono">{dialed}</span>
@@ -663,7 +690,7 @@ pub fn RoutePreview(
                 </p>
             }
             .into_any(),
-            None => view! {
+            PreviewOutcome::NoMatch(dialed) => view! {
                 <p class="text-sm text-muted-foreground" data-name="PreviewResult">
                     "Il pattern non prende "
                     <span class="font-mono">{dialed}</span>
@@ -689,6 +716,34 @@ pub fn RoutePreview(
         </div>
     }
     .into_any()
+}
+
+/// Trunk da proporre nel modulo e scelta iniziale. In modifica il trunk
+/// attuale (`initial`) resta scelto anche se non esiste più: un'opzione lo
+/// segnala invece di cambiarlo in silenzio. Senza trunk attuale la scelta è
+/// il primo trunk attivo, altrimenti il primo.
+pub fn trunk_choices(mut trunks: Vec<TrunkOption>, initial: &str) -> (Vec<TrunkOption>, String) {
+    if !initial.is_empty() && !trunks.iter().any(|trunk| trunk.name == initial) {
+        trunks.insert(
+            0,
+            TrunkOption {
+                name: initial.to_string(),
+                display_name: String::new(),
+                state: RouteTrunkState::Missing,
+            },
+        );
+    }
+    let chosen = if trunks.iter().any(|trunk| trunk.name == initial) {
+        initial.to_string()
+    } else {
+        trunks
+            .iter()
+            .find(|trunk| trunk.state == RouteTrunkState::Active)
+            .or(trunks.first())
+            .map(|trunk| trunk.name.clone())
+            .unwrap_or_default()
+    };
+    (trunks, chosen)
 }
 
 /// Trunk della rotta: `<select>` nativo con lo stato di ciascuno e l'avviso
@@ -718,19 +773,7 @@ pub fn TrunkField(
         .into_any();
     };
     let message = move || field_error(error.get(), "trunk");
-    // In modifica il trunk attuale resta scelto anche se non esiste più:
-    // un'opzione lo segnala invece di cambiarlo in silenzio.
-    let mut trunks = trunks;
-    if !initial.is_empty() && !trunks.iter().any(|trunk| trunk.name == initial) {
-        trunks.insert(
-            0,
-            TrunkOption {
-                name: initial.clone(),
-                display_name: String::new(),
-                state: RouteTrunkState::Missing,
-            },
-        );
-    }
+    let (trunks, initial) = trunk_choices(trunks, &initial);
     if trunks.is_empty() {
         let href = format!("/{tenant}/admin/trunks/new");
         return view! {
@@ -749,17 +792,6 @@ pub fn TrunkField(
         }
         .into_any();
     }
-    // Scelta iniziale: quella attuale, altrimenti il primo trunk attivo.
-    let initial = if trunks.iter().any(|trunk| trunk.name == initial) {
-        initial
-    } else {
-        trunks
-            .iter()
-            .find(|trunk| trunk.state == RouteTrunkState::Active)
-            .or(trunks.first())
-            .map(|trunk| trunk.name.clone())
-            .unwrap_or_default()
-    };
     let selected = RwSignal::new(initial.clone());
     let trunks = StoredValue::new(trunks);
     let options = trunks.with_value(|trunks| {
@@ -1239,6 +1271,9 @@ fn OutboundEditCard(
     .into_any()
 }
 
+/// Conseguenze dell'eliminazione di una rotta in uscita.
+pub const DELETE_DESCRIPTION: &str = "I numeri presi da questa rotta passeranno alle rotte successive; se nessuna li prende, le chiamate non usciranno.";
+
 /// Eliminazione con conferma (una rotta non è mai bloccata).
 #[component]
 fn OutboundDeleteCard(name: String, tenant: String) -> impl IntoView {
@@ -1268,7 +1303,7 @@ fn OutboundDeleteCard(name: String, tenant: String) -> impl IntoView {
     view! {
         <DeleteCard
             title="Elimina rotta"
-            description="I numeri presi da questa rotta passeranno alle rotte successive; se nessuna li prende, le chiamate non usciranno."
+            description=DELETE_DESCRIPTION
             question=format!("Eliminare la rotta {name}?")
             blockers=Vec::new()
             link_routes=false

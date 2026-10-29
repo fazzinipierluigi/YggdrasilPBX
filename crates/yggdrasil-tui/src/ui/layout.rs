@@ -281,7 +281,7 @@ pub fn render_main(frame: &mut Frame, main: &Main, now: Instant, notice: Option<
         title_style = title_style.add_modifier(Modifier::UNDERLINED);
     }
     frame.render_widget(
-        Paragraph::new(Line::styled(main.open.label(), title_style)),
+        Paragraph::new(Line::styled(main.open.title(), title_style)),
         title_area,
     );
     let ctx = Ctx {
@@ -317,31 +317,54 @@ pub fn render_main(frame: &mut Frame, main: &Main, now: Instant, notice: Option<
     render_key_line(frame, keys_b, &section_keys, &[]);
 }
 
-/// Modulo in una finestra: spiegazione, campi, tasti.
+/// Righe di `text` a capo in una finestra larga 66 colonne utili (stima).
+fn text_rows(text: &str) -> usize {
+    text.chars().count() / 66 + 1
+}
+
+/// Modulo in una finestra: spiegazione, campi (con il suggerimento del
+/// campo scelto), anteprima, tasti.
 pub fn render_form_overlay(frame: &mut Frame, overlay: &FormOverlay) {
-    let intro_rows: usize = overlay
-        .intro
-        .iter()
-        .map(|l| l.chars().count() / 66 + 1)
-        .sum();
+    let intro_rows: usize = overlay.intro.iter().map(|l| text_rows(l)).sum();
     let field_rows: usize = overlay
         .form
         .fields()
         .iter()
         .map(|f| {
-            let value = f.value.chars().count() + f.label.chars().count() + 12;
+            let value = f.shown().chars().count() + f.label.chars().count() + 12;
             value / 66 + 1 + usize::from(f.error.is_some())
         })
         .sum::<usize>()
         + if overlay.form.error().is_some() { 2 } else { 0 };
-    let rows = intro_rows + field_rows + 6;
+    // Spazio per il suggerimento più lungo: il fuoco si sposta.
+    let hint_rows = overlay
+        .form
+        .fields()
+        .iter()
+        .flat_map(|f| {
+            f.hint
+                .iter()
+                .chain(f.option_hints.iter().map(|(_, hint)| hint))
+                .map(|hint| text_rows(hint) + 1)
+        })
+        .max()
+        .unwrap_or(0);
+    let preview = overlay.submit.preview(&overlay.form);
+    let preview_rows: usize = preview.iter().map(|l| text_rows(l)).sum();
+    let rows = intro_rows + field_rows + hint_rows + preview_rows + 4;
     let height = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2);
     let area = centered(frame.area(), 72, height);
     let inner = popup(frame, area, &overlay.form.title);
-    let intro_height = u16::try_from(intro_rows + 1).unwrap_or(u16::MAX);
-    let [intro, fields, keys] = Layout::vertical([
+    let intro_height = if intro_rows == 0 {
+        0
+    } else {
+        u16::try_from(intro_rows + 1).unwrap_or(u16::MAX)
+    };
+    let preview_height = u16::try_from(preview_rows).unwrap_or(u16::MAX);
+    let [intro, fields, preview_area, keys] = Layout::vertical([
         Constraint::Length(intro_height),
         Constraint::Fill(1),
+        Constraint::Length(preview_height),
         Constraint::Length(1),
     ])
     .areas(inner);
@@ -352,6 +375,8 @@ pub fn render_form_overlay(frame: &mut Frame, overlay: &FormOverlay) {
         .collect();
     frame.render_widget(wrapped(intro_lines), intro);
     overlay.form.render(frame, fields);
+    let preview_lines: Vec<Line> = preview.into_iter().map(Line::raw).collect();
+    frame.render_widget(wrapped(preview_lines), preview_area);
     if overlay.busy {
         frame.render_widget(Paragraph::new("Invio in corso…"), keys);
     } else {

@@ -30,8 +30,8 @@ use leptos_router::hooks::use_query_map;
 /// Campi del modulo di una coda.
 const FIELDS: &[&str] = &["number", "display_name", "strategy", "members"];
 
-const NUMBER_HINT: &str = "Il numero da comporre (o da usare come destinazione di una rotta in entrata) per raggiungere la coda, per esempio 500: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
-const NAME_HINT: &str = "Un nome per riconoscerla, per esempio Assistenza.";
+pub const NUMBER_HINT: &str = "Il numero da comporre (o da usare come destinazione di una rotta in entrata) per raggiungere la coda, per esempio 500: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
+pub const NAME_HINT: &str = "Un nome per riconoscerla, per esempio Assistenza.";
 
 /// Membri mostrati per esteso in una riga dell'elenco; oltre, "…".
 const MEMBERS_PREVIEW: usize = 5;
@@ -879,6 +879,10 @@ fn QueueEditCard(detail: QueueDetail, options: Vec<MemberOption>, tenant: String
     .into_any()
 }
 
+/// Conseguenze dell'eliminazione di una coda.
+pub const DELETE_DESCRIPTION: &str =
+    "Chi compone il numero della coda non raggiungerà più nessuno; gli interni membri restano.";
+
 /// Eliminazione con conferma ed elenco delle rotte che la bloccano.
 #[component]
 fn QueueDeleteCard(
@@ -914,7 +918,7 @@ fn QueueDeleteCard(
     view! {
         <DeleteCard
             title="Elimina coda"
-            description="Chi compone il numero della coda non raggiungerà più nessuno; gli interni membri restano."
+            description=DELETE_DESCRIPTION
             question=format!("Eliminare la coda {number}?")
             blockers=blockers.routes
             hidden_blockers=blockers.hidden_routes

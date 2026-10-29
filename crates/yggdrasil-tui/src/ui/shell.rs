@@ -21,6 +21,7 @@ use crate::ui::calls::CallsView;
 use crate::ui::cdr;
 use crate::ui::layout::KeyHint;
 use crate::ui::logs::LogView;
+use crate::ui::manage::ManageView;
 use crate::ui::platform_trunks::TrunksView;
 use crate::ui::poll::Poll;
 use crate::ui::status::{self, StatusView};
@@ -29,6 +30,11 @@ use crate::ui::status::{self, StatusView};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Status,
+    Extensions,
+    Queues,
+    Trunks,
+    OutboundRoutes,
+    InboundRoutes,
     Calls,
     PlatformTrunks,
     LogAsterisk,
@@ -40,6 +46,11 @@ impl Section {
     pub fn label(self) -> &'static str {
         match self {
             Self::Status => "Stato",
+            Self::Extensions => "Interni",
+            Self::Queues => "Code",
+            Self::Trunks => "Trunk",
+            Self::OutboundRoutes => "Rotte uscita",
+            Self::InboundRoutes => "Rotte entrata",
             Self::Calls => "Chiamate",
             Self::PlatformTrunks => "Trunk IP",
             Self::LogAsterisk => "Log Asterisk",
@@ -47,13 +58,29 @@ impl Section {
             Self::Cdr => "CDR",
         }
     }
+
+    /// Titolo sopra il contenuto (il menu è stretto: lì le voci lunghe
+    /// sono abbreviate).
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::OutboundRoutes => "Rotte in uscita",
+            Self::InboundRoutes => "Rotte in entrata",
+            other => other.label(),
+        }
+    }
 }
 
 /// Voci del tenant in ordine, con il percorso della pagina web che
-/// corrisponde (la regola dei permessi è quella di `tenant_nav`). Il task 6
-/// aggiunge interni, code, trunk e rotte.
-const TENANT_SECTIONS: &[(&str, Section)] =
-    &[("", Section::Status), ("admin/calls", Section::Calls)];
+/// corrisponde (la regola dei permessi è quella di `tenant_nav`).
+const TENANT_SECTIONS: &[(&str, Section)] = &[
+    ("", Section::Status),
+    ("admin/extensions", Section::Extensions),
+    ("admin/queues", Section::Queues),
+    ("admin/trunks", Section::Trunks),
+    ("admin/outbound-routes", Section::OutboundRoutes),
+    ("admin/inbound-routes", Section::InboundRoutes),
+    ("admin/calls", Section::Calls),
+];
 
 pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
     match identity {
@@ -116,11 +143,16 @@ pub enum Content {
     Calls(CallsView),
     Log(LogKind, LogView),
     PlatformTrunks(TrunksView),
+    /// Interni, code, trunk e rotte del tenant.
+    Manage(Box<ManageView>),
     Cdr,
 }
 
 impl Content {
     pub(crate) fn open(section: Section) -> (Self, Vec<Action>) {
+        if let Some(view) = ManageView::open(section) {
+            return (Self::Manage(Box::new(view)), Vec::new());
+        }
         match section {
             Section::Status => (Self::Status(StatusView::new()), Vec::new()),
             Section::Calls => (Self::Calls(CallsView::new()), Vec::new()),
@@ -133,7 +165,13 @@ impl Content {
                 Self::Log(LogKind::Yggdrasil, LogView::default()),
                 vec![Action::Subscribe(LogKind::Yggdrasil)],
             ),
-            Section::Cdr => (Self::Cdr, Vec::new()),
+            // Le sezioni di gestione sono aperte sopra.
+            Section::Cdr
+            | Section::Extensions
+            | Section::Queues
+            | Section::Trunks
+            | Section::OutboundRoutes
+            | Section::InboundRoutes => (Self::Cdr, Vec::new()),
         }
     }
 
@@ -150,6 +188,7 @@ impl Content {
             Self::Status(view) => view.tick(ctx),
             Self::Calls(view) => view.tick(ctx),
             Self::PlatformTrunks(view) => view.tick(ctx),
+            Self::Manage(view) => view.tick(ctx),
             Self::Log(..) | Self::Cdr => Vec::new(),
         }
     }
@@ -159,6 +198,7 @@ impl Content {
             Self::Status(view) => view.refresh(),
             Self::Calls(view) => view.refresh(),
             Self::PlatformTrunks(view) => view.refresh(),
+            Self::Manage(view) => view.refresh(),
             Self::Log(..) | Self::Cdr => {}
         }
     }
@@ -167,6 +207,16 @@ impl Content {
     pub fn captures_input(&self) -> bool {
         match self {
             Self::Log(_, view) => view.editing(),
+            Self::Manage(view) => view.captures_input(),
+            _ => false,
+        }
+    }
+
+    /// `Esc` serve al contenuto (chiude un dettaglio o una ricerca) invece
+    /// di tornare al menu.
+    pub fn handles_esc(&self) -> bool {
+        match self {
+            Self::Manage(view) => view.handles_esc(),
             _ => false,
         }
     }
@@ -176,6 +226,7 @@ impl Content {
             Self::Status(view) => view.handle_key(key, ctx),
             Self::Calls(view) => view.handle_key(key),
             Self::PlatformTrunks(view) => view.handle_key(key),
+            Self::Manage(view) => view.handle_key(key, ctx),
             Self::Log(_, view) => {
                 view.handle_key(key);
                 Effects::default()
@@ -189,14 +240,18 @@ impl Content {
         purpose: Purpose,
         result: Result<Value, ManageError>,
         ctx: &Ctx,
-    ) {
+    ) -> Effects {
         match (self, purpose) {
             (Self::Status(view), Purpose::DashboardCounts) => view.on_counts(result, ctx),
             (Self::Calls(view), Purpose::Calls) => view.on_reply(result, ctx.now),
             (Self::PlatformTrunks(view), Purpose::PlatformTrunks) => view.on_reply(result),
+            (Self::Manage(view), Purpose::Manage(section, fetch)) if view.section() == section => {
+                return view.on_reply(fetch, result);
+            }
             // Risposta di una sezione già lasciata.
             _ => {}
         }
+        Effects::default()
     }
 
     pub fn keys(&self, ctx: &Ctx) -> Vec<KeyHint> {
@@ -204,6 +259,7 @@ impl Content {
             Self::Status(_) => status::keys(ctx),
             Self::Calls(view) => view.keys(),
             Self::PlatformTrunks(view) => view.keys(),
+            Self::Manage(view) => view.keys(ctx),
             Self::Log(_, view) => view.keys(),
             Self::Cdr => Vec::new(),
         }
@@ -214,6 +270,7 @@ impl Content {
             Self::Status(view) => view.render(frame, area, ctx),
             Self::Calls(view) => view.render(frame, area, ctx),
             Self::PlatformTrunks(view) => view.render(frame, area),
+            Self::Manage(view) => view.render(frame, area, ctx),
             Self::Log(_, view) => view.render(frame, area),
             Self::Cdr => cdr::render(frame, area),
         }
