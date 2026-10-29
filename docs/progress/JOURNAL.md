@@ -2014,7 +2014,7 @@ task con subagent-driven-development, ognuno con review (ledger
 
 Suite 892 passati, 0 falliti (`logs/t7-suite.log`); fmt, clippy e shellcheck 0.11.0 puliti.
 Build di release verde; dimensioni: binario 76086896 byte (72537744 dopo il pezzo 2), tarball
-23389361, WASM 3259018. Matrice ridotta (sezione 16e con 26 verifiche, più 2 in 17 e 5 in 18):
+23389361, WASM 3259018. Matrice ridotta (sezione 16e con 27 verifiche, più 2 in 17 e 5 in 18):
 
 | Sistema | explicit | rendered |
 |---|---|---|

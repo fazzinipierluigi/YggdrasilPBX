@@ -817,7 +817,7 @@ Con le pagine di gestione e l'approvazione dei trunk per IP (2026-10-24, branch
 con 82), solo debian-12 e alpine-3.22 in entrambe le modalità, tutte verdi: debian-12 581 /
 590, alpine-3.22 582 / 591.
 
-Con la TUI (2026-10-29, branch `feat/phase1-tui`, sezione 16e con 26 verifiche, 2 in più in 17
+Con la TUI (2026-10-29, branch `feat/phase1-tui`, sezione 16e con 27 verifiche, 2 in più in 17
 e 5 in 18), solo debian-12 e alpine-3.22 in entrambe le modalità, tutte verdi: debian-12 615 /
 624, alpine-3.22 616 / 625.
 

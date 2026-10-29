@@ -279,7 +279,7 @@ servizio uscendo).
 
 Misure (build di release del 2026-10-29): binario `yggdrasil` 76086896 byte (72537744 dopo il
 pezzo 2: la TUI aggiunge circa 3,5 MB), tarball 23389361 byte, WASM della UI 3259018 byte. Test
-di installazione, sezione 16e nuova (26 verifiche) più 2 verifiche in 17 e 5 in 18: debian-12
+di installazione, sezione 16e nuova (27 verifiche) più 2 verifiche in 17 e 5 in 18: debian-12
 615 / 624 e alpine-3.22 616 / 625 (explicit / rendered), tutte verdi. L'interfaccia a schermo
 è provata solo con il backend di prova di `ratatui`; la rotazione di `asterisk.log` solo con i
 test unitari.
