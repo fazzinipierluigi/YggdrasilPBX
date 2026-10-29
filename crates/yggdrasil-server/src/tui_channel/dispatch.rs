@@ -23,40 +23,15 @@ use yggdrasil_asterisk_supervisor::AsteriskDesired;
 use yggdrasil_tui::{ManageError, Op};
 use yggdrasil_ui::server::{ACCESS_DENIED, SERVICE_UNAVAILABLE};
 
-/// Nome dell'operazione nel protocollo (`extension_create`…): per il log e
-/// per il percorso della richiesta sintetica. Mai gli argomenti.
-pub(super) fn op_name(op: &Op) -> String {
-    serde_json::to_value(op)
-        .ok()
-        .and_then(|value| value.get("op").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_else(|| "op".to_string())
-}
-
-/// Operazione della piattaforma (le altre sono del tenant della sessione).
-fn platform_op(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::PlatformSystemStatus
-            | Op::AsteriskStart
-            | Op::AsteriskStop
-            | Op::PlatformActiveCalls
-            | Op::PlatformDashboardCounts
-            | Op::PlatformIpTrunks
-            | Op::PlatformTrunkApprove { .. }
-            | Op::PlatformTrunkReject { .. }
-            | Op::PlatformTrunkRevoke { .. }
-    )
-}
-
 /// Esegue `op` per la sessione `auth`. Un'operazione della piattaforma con
 /// una sessione di tenant, o viceversa, è `ACCESS_DENIED` senza chiamare
 /// nulla; il resto dei controlli lo fanno le funzioni della web.
 pub(super) async fn call(state: &AppState, auth: &Auth, op: Op) -> Result<Value, ManageError> {
     let tenant = auth.tenant().map(str::to_string);
-    if platform_op(&op) == tenant.is_some() {
+    if op.is_platform() == tenant.is_some() {
         return Err(ManageError::general(ACCESS_DENIED));
     }
-    let parts = synthetic_parts(&op_name(&op), auth.cookie())?;
+    let parts = synthetic_parts(op.name(), auth.cookie())?;
     let owner = Owner::new();
     let future = owner.with(|| {
         provide_context(state.clone());
@@ -168,28 +143,5 @@ async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::PlatformTrunkRevoke { target, reason } => {
             json((m.platform_trunk_revoke)(target, reason).await)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn op_names_are_the_wire_names() {
-        assert_eq!(op_name(&Op::ExtensionsList), "extensions_list");
-        assert_eq!(
-            op_name(&Op::ExtensionGet { number: "1".into() }),
-            "extension_get"
-        );
-        assert_eq!(op_name(&Op::AsteriskStop), "asterisk_stop");
-    }
-
-    #[test]
-    fn platform_ops_are_classified() {
-        assert!(platform_op(&Op::AsteriskStart));
-        assert!(platform_op(&Op::PlatformIpTrunks));
-        assert!(!platform_op(&Op::TenantSystemStatus));
-        assert!(!platform_op(&Op::ExtensionsList));
     }
 }

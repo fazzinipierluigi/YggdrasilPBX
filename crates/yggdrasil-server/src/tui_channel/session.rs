@@ -246,7 +246,7 @@ impl Connection {
                 Ok(())
             }
             ClientMsg::Call { id, op } => {
-                let name = dispatch::op_name(&op);
+                let name = op.name();
                 let result = match &self.auth {
                     None => Err(ManageError::general(SESSION_MISSING)),
                     Some(auth) => dispatch::call(&self.shared.state, auth, op).await,

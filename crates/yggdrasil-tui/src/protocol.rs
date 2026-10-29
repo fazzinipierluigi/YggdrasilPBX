@@ -233,6 +233,115 @@ pub enum Op {
     },
 }
 
+impl Op {
+    /// Nome dell'operazione nel protocollo (il campo `op`, per esempio
+    /// `extension_create`): per il log e per i percorsi. Senza
+    /// serializzare gli argomenti (la password di un trunk, per esempio).
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::TenantSystemStatus => "tenant_system_status",
+            Self::PlatformSystemStatus => "platform_system_status",
+            Self::AsteriskStart => "asterisk_start",
+            Self::AsteriskStop => "asterisk_stop",
+            Self::ExtensionsList => "extensions_list",
+            Self::ExtensionGet { .. } => "extension_get",
+            Self::ExtensionBlockers { .. } => "extension_blockers",
+            Self::ExtensionCreate { .. } => "extension_create",
+            Self::ExtensionUpdate { .. } => "extension_update",
+            Self::ExtensionDelete { .. } => "extension_delete",
+            Self::ExtensionRegeneratePassword { .. } => "extension_regenerate_password",
+            Self::QueuesList => "queues_list",
+            Self::QueueGet { .. } => "queue_get",
+            Self::QueueBlockers { .. } => "queue_blockers",
+            Self::QueueMemberOptions => "queue_member_options",
+            Self::QueueCreate { .. } => "queue_create",
+            Self::QueueUpdate { .. } => "queue_update",
+            Self::QueueDelete { .. } => "queue_delete",
+            Self::TrunksList => "trunks_list",
+            Self::TrunkGet { .. } => "trunk_get",
+            Self::TrunkBlockers { .. } => "trunk_blockers",
+            Self::TrunkCreate { .. } => "trunk_create",
+            Self::TrunkUpdate { .. } => "trunk_update",
+            Self::TrunkDelete { .. } => "trunk_delete",
+            Self::TrunkRequestApproval { .. } => "trunk_request_approval",
+            Self::OutboundRoutesList => "outbound_routes_list",
+            Self::OutboundRouteGet { .. } => "outbound_route_get",
+            Self::OutboundRouteOptions => "outbound_route_options",
+            Self::OutboundRouteCreate { .. } => "outbound_route_create",
+            Self::OutboundRouteUpdate { .. } => "outbound_route_update",
+            Self::OutboundRouteDelete { .. } => "outbound_route_delete",
+            Self::OutboundRouteMove { .. } => "outbound_route_move",
+            Self::InboundRoutesList => "inbound_routes_list",
+            Self::InboundRouteGet { .. } => "inbound_route_get",
+            Self::InboundRouteOptions => "inbound_route_options",
+            Self::InboundRouteCreate { .. } => "inbound_route_create",
+            Self::InboundRouteUpdate { .. } => "inbound_route_update",
+            Self::InboundRouteDelete { .. } => "inbound_route_delete",
+            Self::ActiveCallsList => "active_calls_list",
+            Self::PlatformActiveCalls => "platform_active_calls",
+            Self::TenantDashboardCounts => "tenant_dashboard_counts",
+            Self::PlatformDashboardCounts => "platform_dashboard_counts",
+            Self::PlatformIpTrunks => "platform_ip_trunks",
+            Self::PlatformTrunkApprove { .. } => "platform_trunk_approve",
+            Self::PlatformTrunkReject { .. } => "platform_trunk_reject",
+            Self::PlatformTrunkRevoke { .. } => "platform_trunk_revoke",
+        }
+    }
+
+    /// Operazione della piattaforma (le altre sono del tenant della
+    /// sessione). Esaustiva: una variante nuova va classificata qui.
+    pub fn is_platform(&self) -> bool {
+        match self {
+            Self::PlatformSystemStatus
+            | Self::AsteriskStart
+            | Self::AsteriskStop
+            | Self::PlatformActiveCalls
+            | Self::PlatformDashboardCounts
+            | Self::PlatformIpTrunks
+            | Self::PlatformTrunkApprove { .. }
+            | Self::PlatformTrunkReject { .. }
+            | Self::PlatformTrunkRevoke { .. } => true,
+            Self::TenantSystemStatus
+            | Self::ExtensionsList
+            | Self::ExtensionGet { .. }
+            | Self::ExtensionBlockers { .. }
+            | Self::ExtensionCreate { .. }
+            | Self::ExtensionUpdate { .. }
+            | Self::ExtensionDelete { .. }
+            | Self::ExtensionRegeneratePassword { .. }
+            | Self::QueuesList
+            | Self::QueueGet { .. }
+            | Self::QueueBlockers { .. }
+            | Self::QueueMemberOptions
+            | Self::QueueCreate { .. }
+            | Self::QueueUpdate { .. }
+            | Self::QueueDelete { .. }
+            | Self::TrunksList
+            | Self::TrunkGet { .. }
+            | Self::TrunkBlockers { .. }
+            | Self::TrunkCreate { .. }
+            | Self::TrunkUpdate { .. }
+            | Self::TrunkDelete { .. }
+            | Self::TrunkRequestApproval { .. }
+            | Self::OutboundRoutesList
+            | Self::OutboundRouteGet { .. }
+            | Self::OutboundRouteOptions
+            | Self::OutboundRouteCreate { .. }
+            | Self::OutboundRouteUpdate { .. }
+            | Self::OutboundRouteDelete { .. }
+            | Self::OutboundRouteMove { .. }
+            | Self::InboundRoutesList
+            | Self::InboundRouteGet { .. }
+            | Self::InboundRouteOptions
+            | Self::InboundRouteCreate { .. }
+            | Self::InboundRouteUpdate { .. }
+            | Self::InboundRouteDelete { .. }
+            | Self::ActiveCallsList
+            | Self::TenantDashboardCounts => false,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMsg {
     Hello {
@@ -510,6 +619,126 @@ mod tests {
         assert_eq!(v, serde_json::json!({"op": "extension_get", "number": "1"}));
         let v = serde_json::to_value(Op::AsteriskStop).unwrap();
         assert_eq!(v, serde_json::json!({"op": "asterisk_stop"}));
+    }
+
+    fn s() -> String {
+        String::new()
+    }
+
+    /// Una `Op` per variante (con `password` del trunk valorizzata).
+    fn all_ops() -> Vec<Op> {
+        let queue = || QueueInput {
+            number: s(),
+            display_name: s(),
+            strategy: s(),
+            members: s(),
+        };
+        let trunk = || TrunkInput {
+            name: s(),
+            display_name: s(),
+            host: s(),
+            port: s(),
+            auth_mode: s(),
+            username: s(),
+            password: "segretissimo".into(),
+            caller_id: s(),
+        };
+        let outbound = || OutboundRouteInput {
+            name: s(),
+            priority: s(),
+            pattern: s(),
+            strip: s(),
+            prepend: s(),
+            trunk: s(),
+            caller_id: s(),
+        };
+        let inbound = || InboundRouteInput {
+            name: s(),
+            trunk: s(),
+            did: s(),
+            destination_type: s(),
+            destination_number: s(),
+        };
+        vec![
+            Op::TenantSystemStatus,
+            Op::PlatformSystemStatus,
+            Op::AsteriskStart,
+            Op::AsteriskStop,
+            Op::ExtensionsList,
+            Op::ExtensionGet { number: s() },
+            Op::ExtensionBlockers { number: s() },
+            Op::ExtensionCreate { input: ext() },
+            Op::ExtensionUpdate { input: ext() },
+            Op::ExtensionDelete { number: s() },
+            Op::ExtensionRegeneratePassword { number: s() },
+            Op::QueuesList,
+            Op::QueueGet { number: s() },
+            Op::QueueBlockers { number: s() },
+            Op::QueueMemberOptions,
+            Op::QueueCreate { input: queue() },
+            Op::QueueUpdate { input: queue() },
+            Op::QueueDelete { number: s() },
+            Op::TrunksList,
+            Op::TrunkGet { name: s() },
+            Op::TrunkBlockers { name: s() },
+            Op::TrunkCreate { input: trunk() },
+            Op::TrunkUpdate { input: trunk() },
+            Op::TrunkDelete { name: s() },
+            Op::TrunkRequestApproval { name: s() },
+            Op::OutboundRoutesList,
+            Op::OutboundRouteGet { name: s() },
+            Op::OutboundRouteOptions,
+            Op::OutboundRouteCreate { input: outbound() },
+            Op::OutboundRouteUpdate { input: outbound() },
+            Op::OutboundRouteDelete { name: s() },
+            Op::OutboundRouteMove {
+                name: s(),
+                direction: s(),
+            },
+            Op::InboundRoutesList,
+            Op::InboundRouteGet { name: s() },
+            Op::InboundRouteOptions,
+            Op::InboundRouteCreate { input: inbound() },
+            Op::InboundRouteUpdate { input: inbound() },
+            Op::InboundRouteDelete { name: s() },
+            Op::ActiveCallsList,
+            Op::PlatformActiveCalls,
+            Op::TenantDashboardCounts,
+            Op::PlatformDashboardCounts,
+            Op::PlatformIpTrunks,
+            Op::PlatformTrunkApprove { target: target() },
+            Op::PlatformTrunkReject {
+                target: target(),
+                reason: s(),
+            },
+            Op::PlatformTrunkRevoke {
+                target: target(),
+                reason: s(),
+            },
+        ]
+    }
+
+    #[test]
+    fn op_name_is_the_wire_tag_for_every_variant() {
+        let ops = all_ops();
+        assert_eq!(ops.len(), 46);
+        let mut names = std::collections::HashSet::new();
+        for op in ops {
+            let wire = serde_json::to_value(&op).unwrap();
+            assert_eq!(Some(op.name()), wire["op"].as_str(), "{op:?}");
+            assert!(names.insert(op.name()), "nome ripetuto: {}", op.name());
+        }
+    }
+
+    /// Piattaforma: le operazioni `platform_*` e l'avvio/arresto di
+    /// Asterisk; tutte le altre sono del tenant.
+    #[test]
+    fn platform_ops_are_classified_for_every_variant() {
+        for op in all_ops() {
+            let name = op.name();
+            let expected = name.starts_with("platform_") || name.starts_with("asterisk_");
+            assert_eq!(op.is_platform(), expected, "{name}");
+        }
     }
 
     #[test]
