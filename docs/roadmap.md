@@ -68,7 +68,7 @@ Asterisk e UI temata provati dal test di installazione, 403 senza permesso prova
 chiamata end-to-end è verificata nella Fase 1. Scostamenti dalla spec:
 `docs/superpowers/specs/2026-10-16-phase0-ui-design.md`, ultima sezione.
 
-## Fase 1, pezzo 1: chiamate end-to-end (branch `feat/phase1-calls`, merge in attesa)
+## Fase 1, pezzo 1: chiamate end-to-end (branch `feat/phase1-calls`, merge in `develop` il 2026-10-18)
 
 Spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`, piano
 `docs/superpowers/plans/2026-10-17-phase1-calls.md`. Rotte in uscita e in entrata (modello,
@@ -80,10 +80,10 @@ piattaforma. Il test di installazione prova chiamate reali con SIPp contro l'Ast
 installato (registrazione, interno↔interno, uscita con strip e prepend, entrata da DID, trunk
 con registrazione riconosciuto via `line`, isolamento fra tenant, rifiuto senza
 autenticazione, modifica durante una chiamata senza riavvio). Scostamenti dalla spec nella
-sua ultima sezione. Review finale e fix-wave finale fatte il 2026-10-17; merge in attesa
-della conferma dell'utente.
+sua ultima sezione. Review finale e fix-wave finale fatte il 2026-10-17; merge fast-forward in
+`develop` eseguito il 2026-10-18.
 
-## Fase 1, pezzo 2: pagine di gestione e trunk IP dalla piattaforma (branch `feat/phase1-ui-pages`, merge in attesa)
+## Fase 1, pezzo 2: pagine di gestione e trunk IP dalla piattaforma (branch `feat/phase1-ui-pages`, merge in `develop` il 2026-10-29)
 
 Spec `docs/superpowers/specs/2026-10-18-phase1-ui-pages-design.md`, piano
 `docs/superpowers/plans/2026-10-18-phase1-ui-pages.md`. Strato di servizio condiviso fra API
