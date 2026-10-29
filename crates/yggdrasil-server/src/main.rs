@@ -203,6 +203,12 @@ async fn main() {
     let (active_calls_tx, active_calls_rx) =
         tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable);
 
+    // File di log mostrati dalla TUI: dal solo `config.toml`.
+    let tui_logs = yggdrasil_tui::LogPaths {
+        yggdrasil: config.logging.path.clone(),
+        asterisk: yggdrasil_server::asterisk_log_path(&config.logging),
+    };
+
     if !platform_bootstrapped {
         // Nessun supervisore in setup mode: il ricevitore cade subito.
         drop(asterisk_control_rx);
@@ -222,6 +228,17 @@ async fn main() {
             asterisk_control: asterisk_control_tx.clone(),
         };
 
+        // Canale locale della TUI: in setup mode dice `Setup` e rifiuta il
+        // login; si ferma con lo stesso token (anche a setup completato).
+        let tui_token = shutdown_token.clone();
+        let tui_channel = tokio::spawn(yggdrasil_server::tui_channel::serve_local_channel(
+            config.tui_socket.clone(),
+            state.clone(),
+            yggdrasil_tui::ServiceMode::Setup,
+            tui_logs,
+            async move { tui_token.cancelled().await },
+        ));
+
         let setup_router = yggdrasil_server::setup::setup_app(state, release.clone());
 
         let signal_token = shutdown_token.clone();
@@ -229,8 +246,16 @@ async fn main() {
             shutdown_signal.await;
             signal_token.cancel();
         });
+        let channel_token = shutdown_token.clone();
         let shutdown = async move { shutdown_token.cancelled().await };
-        if let Err(error) = yggdrasil_server::run(config, setup_router, shutdown).await {
+        let served = yggdrasil_server::run(config, setup_router, shutdown).await;
+        // Ferma il canale (anche se il server HTTP è fallito) e aspetta che
+        // rimuova il socket.
+        channel_token.cancel();
+        if let Err(error) = tui_channel.await {
+            tracing::error!("canale locale della TUI terminato in modo anomalo: {error}");
+        }
+        if let Err(error) = served {
             tracing::error!("errore del servizio (setup mode): {error}");
             std::process::exit(1);
         }
@@ -304,6 +329,12 @@ async fn main() {
         std::process::exit(1);
     }
 
+    let local_channel = yggdrasil_server::tui_channel::LocalChannel {
+        path: config.tui_socket.clone(),
+        state: state.clone(),
+        logs: tui_logs,
+    };
+
     if let Err(error) = run_with_asterisk(
         config,
         placeholder_app(state),
@@ -314,6 +345,7 @@ async fn main() {
         asterisk_status_tx,
         active_calls_tx,
         asterisk_control_rx,
+        Some(local_channel),
     )
     .await
     {

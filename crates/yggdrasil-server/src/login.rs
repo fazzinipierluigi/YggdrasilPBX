@@ -159,7 +159,7 @@ pub(crate) fn login_failure(
 /// Database del tenant `tenant` se esiste ed è attivo (come
 /// [`crate::resolve_tenant`]); `None` per uno slug non valido, un tenant
 /// inesistente o non attivo.
-async fn active_tenant(
+pub(crate) async fn active_tenant(
     state: &crate::AppState,
     tenant: &str,
 ) -> Result<Option<(yggdrasil_db::TenantSlug, mongodb::Database)>, LoginError> {

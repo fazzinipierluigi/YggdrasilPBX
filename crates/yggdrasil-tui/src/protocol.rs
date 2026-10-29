@@ -30,8 +30,11 @@ pub struct LogPaths {
 pub enum FrameError {
     #[error("messaggio oltre il limite di {MAX_FRAME} byte")]
     TooLong,
-    #[error("messaggio malformato: {0}")]
-    Malformed(String),
+    /// JSON non valido o non conforme al protocollo. Nessun dettaglio di
+    /// serde: il testo del suo errore può riportare i valori ricevuti (per
+    /// esempio una password).
+    #[error("messaggio malformato")]
+    Malformed,
     #[error("errore di I/O: {0}")]
     Io(#[from] io::Error),
 }
@@ -73,7 +76,7 @@ where
     }
     serde_json::from_slice(&buf)
         .map(Some)
-        .map_err(|e| FrameError::Malformed(e.to_string()))
+        .map_err(|_| FrameError::Malformed)
 }
 
 /// Scrive un messaggio seguito da `\n` e svuota il buffer.
@@ -82,7 +85,7 @@ where
     W: AsyncWrite + Unpin,
     T: Serialize,
 {
-    let mut data = serde_json::to_vec(msg).map_err(|e| FrameError::Malformed(e.to_string()))?;
+    let mut data = serde_json::to_vec(msg).map_err(|_| FrameError::Malformed)?;
     if data.len() > MAX_FRAME {
         return Err(FrameError::TooLong);
     }
@@ -282,7 +285,7 @@ impl fmt::Debug for ClientMsg {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMsg {
     Hello {
         version: u32,
@@ -306,6 +309,45 @@ pub enum ServerMsg {
     Bye {
         message: String,
     },
+}
+
+/// Senza il contenuto di `Reply.result` (può contenere una password SIP) né
+/// le righe dei log: solo quante sono.
+impl fmt::Debug for ServerMsg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Hello { version, mode } => f
+                .debug_struct("Hello")
+                .field("version", version)
+                .field("mode", mode)
+                .finish(),
+            Self::LoginOk { identity } => f
+                .debug_struct("LoginOk")
+                .field("identity", identity)
+                .finish(),
+            Self::LoginFailed { message } => f
+                .debug_struct("LoginFailed")
+                .field("message", message)
+                .finish(),
+            Self::Reply { id, result } => {
+                let result: Result<&str, &ManageError> = match result {
+                    Ok(_) => Ok("<value>"),
+                    Err(error) => Err(error),
+                };
+                f.debug_struct("Reply")
+                    .field("id", id)
+                    .field("result", &result)
+                    .finish()
+            }
+            Self::LogLines { kind, lines, reset } => f
+                .debug_struct("LogLines")
+                .field("kind", kind)
+                .field("lines", &lines.len())
+                .field("reset", reset)
+                .finish(),
+            Self::Bye { message } => f.debug_struct("Bye").field("message", message).finish(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -498,6 +540,38 @@ mod tests {
         assert!(!format!("{c:?}").contains("segretissimo"));
     }
 
+    #[test]
+    fn debug_hides_reply_values() {
+        let m = ServerMsg::Reply {
+            id: 3,
+            result: Ok(serde_json::json!({"sip_password": "segretissimo"})),
+        };
+        let s = format!("{m:?}");
+        assert!(!s.contains("segretissimo"), "{s}");
+        assert!(s.contains("<value>"), "{s}");
+        let e = ServerMsg::Reply {
+            id: 4,
+            result: Err(ManageError::general("Accesso negato")),
+        };
+        assert!(format!("{e:?}").contains("Accesso negato"));
+        let l = ServerMsg::LogLines {
+            kind: LogKind::Asterisk,
+            lines: vec!["password=segretissimo".into()],
+            reset: false,
+        };
+        assert!(!format!("{l:?}").contains("segretissimo"));
+    }
+
+    #[tokio::test]
+    async fn malformed_error_does_not_echo_input() {
+        // serde riporterebbe la stringa ricevuta al posto del numero
+        let wire = b"{\"Hello\":{\"version\":\"segretissimo\"}}\n";
+        let mut r = BufReader::new(&wire[..]);
+        let err = read_frame::<_, ClientMsg>(&mut r).await.unwrap_err();
+        assert!(!err.to_string().contains("segretissimo"), "{err}");
+        assert!(!format!("{err:?}").contains("segretissimo"), "{err:?}");
+    }
+
     #[tokio::test]
     async fn too_long_frame_is_rejected() {
         let mut wire = vec![b'a'; MAX_FRAME + 1];
@@ -531,7 +605,7 @@ mod tests {
         wire.push(b'\n');
         let mut r = BufReader::new(wire.as_slice());
         let err = read_frame::<_, ClientMsg>(&mut r).await.unwrap_err();
-        assert!(matches!(err, FrameError::Malformed(_)), "{err:?}");
+        assert!(matches!(err, FrameError::Malformed), "{err:?}");
     }
 
     #[tokio::test]
@@ -548,7 +622,7 @@ mod tests {
                 // ultima riga senza newline ma valida
                 assert_eq!(res.unwrap(), Some(ClientMsg::Logout));
             } else {
-                assert!(matches!(res, Err(FrameError::Malformed(_))), "{res:?}");
+                assert!(matches!(res, Err(FrameError::Malformed)), "{res:?}");
             }
         }
     }

@@ -147,6 +147,10 @@ pub const TENANT_EXISTS: &str = "esiste già un tenant con questo slug";
 /// Wizard di setup: il passo non è più quello corrente.
 pub const STEP_COMPLETED: &str = "questo step del wizard è già stato completato";
 
+/// Console locale (TUI): il servizio è in modalità setup, il login si fa
+/// dopo aver completato il wizard dalla UI web.
+pub const SETUP_REQUIRED: &str = "Setup da completare dalla UI web (/setup)";
+
 /// Gli unici messaggi d'errore che la UI mostra così come arrivano.
 pub const KNOWN_ERROR_MESSAGES: &[&str] = &[
     SERVICE_UNAVAILABLE,
@@ -158,6 +162,7 @@ pub const KNOWN_ERROR_MESSAGES: &[&str] = &[
     INVALID_TENANT_SLUG,
     TENANT_EXISTS,
     STEP_COMPLETED,
+    SETUP_REQUIRED,
 ];
 
 /// Messaggio da mostrare per l'errore di una server function.

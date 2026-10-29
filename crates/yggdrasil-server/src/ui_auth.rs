@@ -959,6 +959,26 @@ async fn authenticate_tenant(
     ))
 }
 
+/// Utente e livelli dei moduli ([`ui_permissions`], gli stessi ruoli
+/// effettivi della guardia) della sessione del tenant nel cookie di `jar`:
+/// l'identità mostrata dal canale locale della TUI dopo il login.
+pub async fn tenant_identity(
+    state: &AppState,
+    tenant: &str,
+    jar: &SignedCookieJar,
+) -> Result<(TenantUser, yggdrasil_ui::server::Permissions), UiAuthError> {
+    authorize_tenant_page(state, tenant, jar, None).await
+}
+
+/// Amministratore e nome utente della sessione di piattaforma nel cookie di
+/// `jar` (come [`authorize_platform`]).
+pub async fn platform_identity(
+    state: &AppState,
+    jar: &SignedCookieJar,
+) -> Result<(PlatformAdminId, String), UiAuthError> {
+    authenticate_platform(state, jar).await
+}
+
 /// Sessione di piattaforma valida di un amministratore che esiste ancora →
 /// id dell'amministratore. Una sessione rimasta dopo la cancellazione
 /// dell'amministratore vale come nessuna sessione (`Unauthenticated`).

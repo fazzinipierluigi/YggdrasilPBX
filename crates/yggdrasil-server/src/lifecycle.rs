@@ -4,7 +4,9 @@
 //! l'altro. Accanto a loro, con lo stesso token, gira il client degli eventi
 //! ARI ([`yggdrasil_ari::run_events`]) che pubblica le chiamate attive: non
 //! fallisce mai (i suoi errori sono solo log e riconnessioni con backoff),
-//! quindi non ferma il servizio. Vedi
+//! quindi non ferma il servizio. Con lo stesso token gira anche il canale
+//! locale della TUI ([`crate::tui_channel`]), che non ferma mai il servizio:
+//! se non può creare il socket lo segnala nel log e il resto continua. Vedi
 //! `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-wiring-design.md` e
 //! `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`.
 
@@ -31,6 +33,7 @@ pub async fn run_with_asterisk(
     asterisk_status: tokio::sync::watch::Sender<yggdrasil_asterisk_supervisor::AsteriskStatus>,
     active_calls: tokio::sync::watch::Sender<yggdrasil_ari::ActiveCalls>,
     asterisk_control: tokio::sync::watch::Receiver<yggdrasil_asterisk_supervisor::AsteriskDesired>,
+    local_channel: Option<crate::tui_channel::LocalChannel>,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
     let cancel_for_task = cancel.clone();
@@ -86,6 +89,21 @@ pub async fn run_with_asterisk(
         .map_err(|error| format!("errore supervisore Asterisk: {error}"))
     };
 
-    tokio::try_join!(http_fut, asterisk_fut, events_fut)?;
+    let tui_cancel = cancel.clone();
+    let tui_fut = async move {
+        if let Some(channel) = local_channel {
+            crate::tui_channel::serve_local_channel(
+                channel.path,
+                channel.state,
+                yggdrasil_tui::ServiceMode::Normal,
+                channel.logs,
+                async move { tui_cancel.cancelled().await },
+            )
+            .await;
+        }
+        Ok::<(), String>(())
+    };
+
+    tokio::try_join!(http_fut, asterisk_fut, events_fut, tui_fut)?;
     Ok(())
 }

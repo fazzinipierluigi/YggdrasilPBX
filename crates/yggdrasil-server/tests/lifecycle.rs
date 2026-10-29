@@ -37,6 +37,7 @@ fn test_http_config(port: u16) -> Config {
             level: LevelFilter::INFO,
         },
         asterisk_release: None,
+        tui_socket: PathBuf::from("/nonexistent/tui.sock"),
     }
 }
 
@@ -86,6 +87,7 @@ async fn asterisk_startup_failure_also_stops_the_http_server() {
             yggdrasil_asterisk_supervisor::status_channel().0,
             tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).0,
             yggdrasil_asterisk_supervisor::control_channel().1,
+            None,
         ),
     )
     .await
@@ -138,6 +140,7 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
         status_tx,
         tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).0,
         yggdrasil_asterisk_supervisor::control_channel().1,
+        None,
     ));
 
     // Prima dello shutdown, entrambi i sottosistemi devono essere operativi.

@@ -5674,6 +5674,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rust-embed",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
@@ -5694,6 +5695,7 @@ dependencies = [
  "yggdrasil-db",
  "yggdrasil-server",
  "yggdrasil-telephony",
+ "yggdrasil-tui",
  "yggdrasil-ui",
 ]
 

@@ -56,11 +56,23 @@ pub struct AsteriskRelease {
     pub public_keys: Vec<String>,
 }
 
+/// Sezione opzionale `[tui]`: canale locale della console di
+/// amministrazione.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TuiSection {
+    socket: Option<PathBuf>,
+}
+
+/// Socket del canale locale della TUI se `[tui] socket` manca.
+pub const DEFAULT_TUI_SOCKET: &str = "/run/yggdrasil/tui.sock";
+
 #[derive(Debug, Clone, Deserialize)]
 struct RawConfig {
     server: ServerSection,
     logging: LoggingSection,
     asterisk: Option<AsteriskRelease>,
+    tui: Option<TuiSection>,
 }
 
 /// Configurazione validata del layer HTTP/TLS. `tenant_routing = "domain"`
@@ -74,6 +86,9 @@ pub struct Config {
     pub domain: Option<String>,
     pub logging: LoggingConfig,
     pub asterisk_release: Option<AsteriskRelease>,
+    /// Socket Unix del canale locale della TUI (`[tui] socket`, predefinito
+    /// [`DEFAULT_TUI_SOCKET`]).
+    pub tui_socket: PathBuf,
 }
 
 /// Configurazione validata del layer di logging — vedi `crate::logging`.
@@ -220,6 +235,10 @@ pub fn load_config(path: &Path) -> Result<Config, ServerConfigError> {
             level: log_level,
         },
         asterisk_release: raw.asterisk,
+        tui_socket: raw
+            .tui
+            .and_then(|tui| tui.socket)
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_TUI_SOCKET)),
     })
 }
 

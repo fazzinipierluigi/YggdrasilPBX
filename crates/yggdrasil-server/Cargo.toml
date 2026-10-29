@@ -23,10 +23,11 @@ yggdrasil-db = { workspace = true }
 yggdrasil-ari = { workspace = true }
 yggdrasil-asterisk-supervisor = { workspace = true }
 yggdrasil-telephony = { workspace = true }
+yggdrasil-tui = { workspace = true }
 axum = { workspace = true }
 axum-server = { workspace = true, features = ["tls-rustls"] }
 rustls = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "io-util"] }
 tokio-util = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
@@ -43,6 +44,9 @@ tracing-subscriber = { workspace = true }
 yggdrasil-ui = { workspace = true, features = ["ssr"] }
 leptos = { workspace = true, features = ["ssr"] }
 leptos_axum = { workspace = true }
+# Euid del servizio per il controllo delle credenziali del peer del canale
+# locale della TUI; stessa versione già nel Cargo.lock (`cargo tree -i rustix`).
+rustix = { version = "1.1.5", features = ["process"] }
 # `interpolate-folder-path`: percorso del sito relativo al crate;
 # `debug-embed`: anche le build di debug e i test usano gli asset incorporati;
 # `include-exclude`: esclusione dei file non serviti; `deterministic-timestamps`:

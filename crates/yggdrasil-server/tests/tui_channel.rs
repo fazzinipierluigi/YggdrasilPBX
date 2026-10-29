@@ -1,0 +1,1049 @@
+//! Canale locale della TUI (Fase 1, pezzo 3, Task 3): socket Unix nel
+//! servizio, login con le stesse sessioni della web, chiamate alle stesse
+//! funzioni dei backend della web nel contesto sintetico, avvio e arresto
+//! di Asterisk e log solo per la piattaforma.
+
+mod common;
+
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
+use yggdrasil_asterisk_supervisor::AsteriskDesired;
+use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLLECTION};
+use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_server::services::extensions::{NewExtension, create_extension};
+use yggdrasil_server::tui_channel::serve_local_channel;
+use yggdrasil_server::{AppState, TenantContext};
+use yggdrasil_tui::{
+    ClientMsg, Identity, LogKind, LogPaths, ManageError, Op, PROTOCOL_VERSION, ServerMsg,
+    ServiceMode, read_frame, write_frame,
+};
+use yggdrasil_ui::server::{self as ui, AccessLevel, ExtensionInput};
+
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+// --- Client di prova -------------------------------------------------------
+
+struct Client {
+    reader: BufReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
+    next_id: u64,
+}
+
+impl Client {
+    async fn raw(path: &Path) -> Self {
+        let stream = UnixStream::connect(path).await.unwrap();
+        let (r, w) = stream.into_split();
+        Self {
+            reader: BufReader::new(r),
+            writer: w,
+            next_id: 0,
+        }
+    }
+
+    /// Connessione con lo scambio di `Hello`; il modo del servizio.
+    async fn connect(path: &Path) -> (Self, ServiceMode) {
+        let mut client = Self::raw(path).await;
+        client
+            .send(&ClientMsg::Hello {
+                version: PROTOCOL_VERSION,
+            })
+            .await;
+        match client.recv().await {
+            ServerMsg::Hello { version, mode } => {
+                assert_eq!(version, PROTOCOL_VERSION);
+                (client, mode)
+            }
+            other => panic!("atteso Hello, ricevuto {other:?}"),
+        }
+    }
+
+    async fn send(&mut self, msg: &ClientMsg) {
+        write_frame(&mut self.writer, msg).await.unwrap();
+    }
+
+    async fn recv(&mut self) -> ServerMsg {
+        tokio::time::timeout(TIMEOUT, read_frame(&mut self.reader))
+            .await
+            .expect("nessuna risposta entro il timeout")
+            .unwrap()
+            .expect("connessione chiusa")
+    }
+
+    /// La connessione viene chiusa dal servizio (fine flusso o errore).
+    async fn expect_closed(&mut self) {
+        let mut buf = [0u8; 64];
+        let res = tokio::time::timeout(TIMEOUT, self.reader.read(&mut buf))
+            .await
+            .expect("connessione non chiusa entro il timeout");
+        assert!(matches!(res, Ok(0) | Err(_)), "{res:?}");
+    }
+
+    async fn login(&mut self, tenant: Option<&str>, username: &str, password: &str) -> ServerMsg {
+        self.send(&ClientMsg::Login {
+            tenant: tenant.map(str::to_string),
+            username: username.to_string(),
+            password: password.to_string(),
+        })
+        .await;
+        self.recv().await
+    }
+
+    async fn call(&mut self, op: Op) -> Result<serde_json::Value, ManageError> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(&ClientMsg::Call { id, op }).await;
+        loop {
+            match self.recv().await {
+                ServerMsg::Reply { id: got, result } if got == id => return result,
+                ServerMsg::LogLines { .. } => continue,
+                other => panic!("attesa Reply {id}, ricevuto {other:?}"),
+            }
+        }
+    }
+}
+
+fn denied() -> Result<serde_json::Value, ManageError> {
+    Err(ManageError::general(ui::ACCESS_DENIED))
+}
+
+fn missing() -> Result<serde_json::Value, ManageError> {
+    Err(ManageError::general(ui::SESSION_MISSING))
+}
+
+// --- Servizio di prova -----------------------------------------------------
+
+struct Service {
+    dir: tempfile::TempDir,
+    socket: PathBuf,
+    logs: LogPaths,
+    state: AppState,
+    stop: tokio_util::sync::CancellationToken,
+    handle: tokio::task::JoinHandle<()>,
+    control: tokio::sync::watch::Receiver<AsteriskDesired>,
+}
+
+impl Service {
+    async fn shutdown(self) -> tempfile::TempDir {
+        self.stop.cancel();
+        tokio::time::timeout(TIMEOUT, self.handle)
+            .await
+            .expect("canale non fermato")
+            .unwrap();
+        self.dir
+    }
+}
+
+fn state_with(
+    mongo: yggdrasil_db::MongoContext,
+    config_dir: PathBuf,
+) -> (AppState, tokio::sync::watch::Receiver<AsteriskDesired>) {
+    let (control_tx, control_rx) = yggdrasil_asterisk_supervisor::control_channel();
+    let state = AppState {
+        mongo: std::sync::Arc::new(mongo),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
+        asterisk_config_dir: config_dir,
+        asterisk_control: control_tx,
+    };
+    (state, control_rx)
+}
+
+/// MongoDB che non risponde: il driver si collega solo alla prima
+/// operazione.
+async fn mongo_unreachable() -> yggdrasil_db::MongoContext {
+    yggdrasil_db::MongoContext::connect("mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=300")
+        .await
+        .unwrap()
+}
+
+async fn wait_for_socket(path: &Path) {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+            && UnixStream::connect(path).await.is_ok()
+        {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "socket non creato: {}",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn start_in(
+    dir: tempfile::TempDir,
+    mongo: yggdrasil_db::MongoContext,
+    mode: ServiceMode,
+) -> Service {
+    let socket = dir.path().join("tui.sock");
+    let logs = LogPaths {
+        yggdrasil: dir.path().join("yggdrasil.log"),
+        asterisk: dir.path().join("asterisk.log"),
+    };
+    let config_dir = dir.path().join("asterisk-etc");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let (state, control) = state_with(mongo, config_dir);
+    let stop = tokio_util::sync::CancellationToken::new();
+    let token = stop.clone();
+    let handle = tokio::spawn(serve_local_channel(
+        socket.clone(),
+        state.clone(),
+        mode,
+        logs.clone(),
+        async move { token.cancelled().await },
+    ));
+    wait_for_socket(&socket).await;
+    Service {
+        dir,
+        socket,
+        logs,
+        state,
+        stop,
+        handle,
+        control,
+    }
+}
+
+async fn start(mongo: yggdrasil_db::MongoContext, mode: ServiceMode) -> Service {
+    start_in(tempfile::tempdir().unwrap(), mongo, mode).await
+}
+
+// --- Dati di prova ---------------------------------------------------------
+
+async fn add_tenant(state: &AppState, slug: &str, status: TenantStatus) {
+    state
+        .mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: slug.to_string(),
+            display_name: slug.to_string(),
+            status,
+            created_at: mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let db = state.mongo.tenant(&TenantSlug::parse(slug).unwrap());
+    yggdrasil_db::apply_pending(&db, &yggdrasil_telephony::TELEPHONY_MIGRATIONS)
+        .await
+        .unwrap();
+}
+
+/// Utente di `tenant` (password `password123`) con un ruolo che ha solo le
+/// grant indicate.
+async fn add_user(state: &AppState, tenant: &str, username: &str, grants: Vec<(Module, Level)>) {
+    let slug = TenantSlug::parse(tenant).unwrap();
+    let db = state.mongo.tenant(&slug);
+    let role = format!("ruolo-{username}");
+    db.collection::<Role>("roles")
+        .insert_one(Role {
+            slug: role.clone(),
+            name: role.clone(),
+            priority: 10,
+            is_system: false,
+            grants: grants
+                .into_iter()
+                .map(|(module, level)| GrantEntry { module, level })
+                .collect(),
+        })
+        .await
+        .unwrap();
+    let user = yggdrasil_auth::user::create_user(&db, username, username, None, "password123")
+        .await
+        .unwrap();
+    assign_roles(&state.mongo, &slug, &user.user_id, vec![role])
+        .await
+        .unwrap();
+}
+
+fn all_write() -> Vec<(Module, Level)> {
+    [
+        Module::Stato,
+        Module::Extensions,
+        Module::Queues,
+        Module::Trunks,
+        Module::Routes,
+        Module::ActiveCalls,
+    ]
+    .into_iter()
+    .map(|m| (m, Level::Scrittura))
+    .collect()
+}
+
+async fn add_extension(state: &AppState, tenant: &str, number: &str) {
+    let slug = TenantSlug::parse(tenant).unwrap();
+    let db = state.mongo.tenant(&slug);
+    create_extension(
+        state,
+        &TenantContext { slug, db },
+        NewExtension {
+            number: number.to_string(),
+            display_name: format!("Interno {number}"),
+            outbound_caller_id: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Servizio con MongoDB vero: tenant `acme` e `beta` attivi, `gamma`
+/// sospeso; `admin` (tutto in scrittura) e `lister` (solo `Extensions:
+/// Elenco`) in `acme`, `bob` in `beta`, `carl` in `gamma`; piattaforma
+/// `root`. Tutte le password: `password123`.
+async fn seeded() -> (common::TestMongo, Service) {
+    let mongo = common::start().await;
+    let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
+        .await
+        .unwrap();
+    let service = start(ctx, ServiceMode::Normal).await;
+    let state = &service.state;
+    add_tenant(state, "acme", TenantStatus::Active).await;
+    add_tenant(state, "beta", TenantStatus::Active).await;
+    add_tenant(state, "gamma", TenantStatus::Suspended).await;
+    add_user(state, "acme", "admin", all_write()).await;
+    add_user(
+        state,
+        "acme",
+        "lister",
+        vec![(Module::Extensions, Level::Elenco)],
+    )
+    .await;
+    add_user(state, "beta", "bob", all_write()).await;
+    add_user(state, "gamma", "carl", all_write()).await;
+    yggdrasil_auth::platform_admin::create_platform_admin(
+        &state.mongo.control(),
+        "Root",
+        "root",
+        None,
+        "password123",
+    )
+    .await
+    .unwrap();
+    (mongo, service)
+}
+
+async fn sessions(state: &AppState, tenant: Option<&str>) -> u64 {
+    let db = match tenant {
+        Some(t) => state.mongo.tenant(&TenantSlug::parse(t).unwrap()),
+        None => state.mongo.control(),
+    };
+    let collection = if tenant.is_some() {
+        TENANT_SESSIONS_COLLECTION
+    } else {
+        PLATFORM_SESSIONS_COLLECTION
+    };
+    db.collection::<mongodb::bson::Document>(collection)
+        .count_documents(mongodb::bson::doc! {})
+        .await
+        .unwrap()
+}
+
+/// Attende che il numero di sessioni diventi `want` (la chiusura della
+/// connessione le cancella in modo asincrono).
+async fn wait_sessions(state: &AppState, tenant: Option<&str>, want: u64) {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let got = sessions(state, tenant).await;
+        if got == want {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "sessioni {tenant:?}: {got}, attese {want}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn rows_numbers(list: &serde_json::Value) -> Vec<String> {
+    list["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["number"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// --- Prova del contesto sintetico -----------------------------------------
+
+/// `ExtensionsList` attraverso il contesto sintetico: stessa funzione della
+/// web, solo gli interni del tenant della sessione.
+#[tokio::test]
+async fn extensions_list_runs_the_web_backend() {
+    let (_mongo, service) = seeded().await;
+    add_extension(&service.state, "acme", "101").await;
+    add_extension(&service.state, "beta", "201").await;
+
+    let (mut client, mode) = Client::connect(&service.socket).await;
+    assert_eq!(mode, ServiceMode::Normal);
+    let login = client.login(Some("acme"), "admin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    let list = client.call(Op::ExtensionsList).await.unwrap();
+    assert_eq!(rows_numbers(&list), vec!["101".to_string()]);
+    service.shutdown().await;
+}
+
+// --- Login -----------------------------------------------------------------
+
+#[tokio::test]
+async fn login_right_and_wrong_platform_and_tenant() {
+    let (_mongo, service) = seeded().await;
+    let (mut client, _) = Client::connect(&service.socket).await;
+
+    // Prima del login: nessuna sessione.
+    assert_eq!(client.call(Op::ExtensionsList).await, missing());
+
+    let invalid = ServerMsg::LoginFailed {
+        message: ui::INVALID_CREDENTIALS.to_string(),
+    };
+    assert_eq!(client.login(None, "root", "sbagliata").await, invalid);
+    assert_eq!(
+        client.login(Some(""), "nessuno", "password123").await,
+        invalid
+    );
+    assert_eq!(
+        client.login(Some("acme"), "admin", "sbagliata").await,
+        invalid
+    );
+    assert_eq!(
+        client
+            .login(Some("inesistente"), "admin", "password123")
+            .await,
+        invalid
+    );
+    // Tenant sospeso: come un utente inesistente.
+    assert_eq!(
+        client.login(Some("gamma"), "carl", "password123").await,
+        invalid
+    );
+    assert_eq!(sessions(&service.state, Some("gamma")).await, 0);
+
+    // Piattaforma: tenant assente o vuoto.
+    assert_eq!(
+        client.login(None, "root", "password123").await,
+        ServerMsg::LoginOk {
+            identity: Identity::Platform {
+                username: "root".to_string()
+            }
+        }
+    );
+    assert_eq!(sessions(&service.state, None).await, 1);
+    assert_eq!(
+        client.login(Some(""), "root", "password123").await,
+        ServerMsg::LoginOk {
+            identity: Identity::Platform {
+                username: "root".to_string()
+            }
+        }
+    );
+    // Il nuovo login sostituisce la sessione precedente.
+    assert_eq!(sessions(&service.state, None).await, 1);
+
+    // Tenant: utente, permessi dagli stessi ruoli effettivi della web.
+    match client.login(Some("acme"), "lister", "password123").await {
+        ServerMsg::LoginOk {
+            identity:
+                Identity::Tenant {
+                    tenant,
+                    username,
+                    permissions,
+                },
+        } => {
+            assert_eq!(tenant, "acme");
+            assert_eq!(username, "lister");
+            assert_eq!(permissions.extensions, AccessLevel::Elenco);
+            assert_eq!(permissions.trunks, AccessLevel::Nessuno);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(sessions(&service.state, None).await, 0);
+    assert_eq!(sessions(&service.state, Some("acme")).await, 1);
+
+    // Logout: sessione cancellata, poi nessuna sessione.
+    client.send(&ClientMsg::Logout).await;
+    wait_sessions(&service.state, Some("acme"), 0).await;
+    assert_eq!(client.call(Op::ExtensionsList).await, missing());
+
+    // Chiusura della connessione: sessione cancellata.
+    let login = client.login(Some("acme"), "admin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    assert_eq!(sessions(&service.state, Some("acme")).await, 1);
+    drop(client);
+    wait_sessions(&service.state, Some("acme"), 0).await;
+    service.shutdown().await;
+}
+
+// --- Isolamento e permessi -------------------------------------------------
+
+#[tokio::test]
+async fn tenant_isolation_and_permissions() {
+    let (_mongo, service) = seeded().await;
+    add_extension(&service.state, "acme", "101").await;
+    add_extension(&service.state, "beta", "201").await;
+
+    // `bob` di beta: le `Op` non portano il tenant, vede e tocca solo beta.
+    let (mut bob, _) = Client::connect(&service.socket).await;
+    let login = bob.login(Some("beta"), "bob", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    let list = bob.call(Op::ExtensionsList).await.unwrap();
+    assert_eq!(rows_numbers(&list), vec!["201".to_string()]);
+    assert_eq!(
+        bob.call(Op::ExtensionGet {
+            number: "101".into()
+        })
+        .await,
+        Ok(serde_json::Value::Null)
+    );
+    assert!(
+        bob.call(Op::ExtensionDelete {
+            number: "101".into()
+        })
+        .await
+        .is_err()
+    );
+    bob.call(Op::ExtensionUpdate {
+        input: ExtensionInput {
+            number: "101".into(),
+            display_name: "Rubato".into(),
+            outbound_caller_id: String::new(),
+        },
+    })
+    .await
+    .unwrap_err();
+
+    // I dati di acme non sono cambiati.
+    let (mut admin, _) = Client::connect(&service.socket).await;
+    let login = admin.login(Some("acme"), "admin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    let detail = admin
+        .call(Op::ExtensionGet {
+            number: "101".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail["display_name"], "Interno 101");
+
+    // Op di piattaforma con una sessione di tenant e viceversa.
+    assert_eq!(admin.call(Op::PlatformIpTrunks).await, denied());
+    assert_eq!(admin.call(Op::PlatformSystemStatus).await, denied());
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    assert_eq!(root.call(Op::ExtensionsList).await, denied());
+    assert_eq!(root.call(Op::TenantSystemStatus).await, denied());
+    root.call(Op::PlatformIpTrunks).await.unwrap();
+    let status = root.call(Op::PlatformSystemStatus).await.unwrap();
+    assert_eq!(status["mongo_ok"], true);
+
+    // Solo `Extensions: Elenco`: elenco sì, dettaglio e creazione no.
+    let (mut lister, _) = Client::connect(&service.socket).await;
+    let login = lister.login(Some("acme"), "lister", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    lister.call(Op::ExtensionsList).await.unwrap();
+    assert_eq!(
+        lister
+            .call(Op::ExtensionGet {
+                number: "101".into()
+            })
+            .await,
+        denied()
+    );
+    assert_eq!(
+        lister
+            .call(Op::ExtensionCreate {
+                input: ExtensionInput {
+                    number: "102".into(),
+                    display_name: "Nuovo".into(),
+                    outbound_caller_id: String::new(),
+                },
+            })
+            .await,
+        denied()
+    );
+    assert_eq!(lister.call(Op::TenantSystemStatus).await, denied());
+    service.shutdown().await;
+}
+
+// --- Creazione come la web -------------------------------------------------
+
+async fn reload_notified(state: &AppState) -> bool {
+    tokio::time::timeout(Duration::from_millis(300), state.asterisk_reload.notified())
+        .await
+        .is_ok()
+}
+
+#[tokio::test]
+async fn extension_create_regenerates_config_and_shows_password_once() {
+    let (_mongo, service) = seeded().await;
+    let (mut admin, _) = Client::connect(&service.socket).await;
+    let login = admin.login(Some("acme"), "admin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    // Eventuale notifica rimasta in sospeso dalla preparazione.
+    reload_notified(&service.state).await;
+
+    let created = admin
+        .call(Op::ExtensionCreate {
+            input: ExtensionInput {
+                number: "105".into(),
+                display_name: "Anna".into(),
+                outbound_caller_id: String::new(),
+            },
+        })
+        .await
+        .unwrap();
+    let password = created["sip_password"].as_str().unwrap().to_string();
+    assert!(password.len() >= 16, "{password}");
+    assert_eq!(created["sip_server"], serde_json::Value::Null);
+    let pjsip =
+        std::fs::read_to_string(service.state.asterisk_config_dir.join("pjsip.conf")).unwrap();
+    assert!(pjsip.contains("[acme-105]"), "{pjsip}");
+    assert!(reload_notified(&service.state).await);
+
+    // Mai nell'elenco né nel dettaglio.
+    let list = admin.call(Op::ExtensionsList).await.unwrap();
+    let detail = admin
+        .call(Op::ExtensionGet {
+            number: "105".into(),
+        })
+        .await
+        .unwrap();
+    for value in [&list, &detail] {
+        let text = value.to_string();
+        assert!(!text.contains(&password), "{text}");
+        assert!(!text.contains("sip_password"), "{text}");
+    }
+
+    // La rigenerazione la mostra di nuovo, diversa.
+    let regenerated = admin
+        .call(Op::ExtensionRegeneratePassword {
+            number: "105".into(),
+        })
+        .await
+        .unwrap();
+    let new_password = regenerated["sip_password"].as_str().unwrap();
+    assert_ne!(new_password, password);
+    service.shutdown().await;
+}
+
+// --- Sessione revocata -----------------------------------------------------
+
+#[tokio::test]
+async fn session_deleted_in_mongo_means_session_missing() {
+    let (_mongo, service) = seeded().await;
+    let (mut admin, _) = Client::connect(&service.socket).await;
+    let login = admin.login(Some("acme"), "admin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    admin.call(Op::ExtensionsList).await.unwrap();
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    root.call(Op::PlatformIpTrunks).await.unwrap();
+
+    let acme = service
+        .state
+        .mongo
+        .tenant(&TenantSlug::parse("acme").unwrap());
+    acme.collection::<mongodb::bson::Document>(TENANT_SESSIONS_COLLECTION)
+        .delete_many(mongodb::bson::doc! {})
+        .await
+        .unwrap();
+    service
+        .state
+        .mongo
+        .control()
+        .collection::<mongodb::bson::Document>(PLATFORM_SESSIONS_COLLECTION)
+        .delete_many(mongodb::bson::doc! {})
+        .await
+        .unwrap();
+
+    assert_eq!(admin.call(Op::ExtensionsList).await, missing());
+    assert_eq!(root.call(Op::PlatformIpTrunks).await, missing());
+    assert_eq!(root.call(Op::AsteriskStop).await, missing());
+    assert_eq!(*service.control.borrow(), AsteriskDesired::Running);
+    service.shutdown().await;
+}
+
+// --- Asterisk e log --------------------------------------------------------
+
+#[tokio::test]
+async fn asterisk_control_only_for_the_platform() {
+    let (_mongo, service) = seeded().await;
+    let (mut admin, _) = Client::connect(&service.socket).await;
+    let login = admin.login(Some("acme"), "admin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    assert_eq!(admin.call(Op::AsteriskStop).await, denied());
+    assert_eq!(*service.control.borrow(), AsteriskDesired::Running);
+
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    root.call(Op::AsteriskStop).await.unwrap();
+    assert_eq!(*service.control.borrow(), AsteriskDesired::Stopped);
+    root.call(Op::AsteriskStart).await.unwrap();
+    assert_eq!(*service.control.borrow(), AsteriskDesired::Running);
+    service.shutdown().await;
+}
+
+/// Come in setup mode: nessun supervisore, il ricevitore del comando è
+/// caduto. L'arresto non risulta comunque un errore.
+#[tokio::test]
+async fn asterisk_control_without_receiver_is_not_a_failure() {
+    let (_mongo, service) = seeded().await;
+    // Il ricevitore della fixture resta vivo: uno stato con un canale il cui
+    // ricevitore è già caduto.
+    let mut state = service.state.clone();
+    state.asterisk_control = yggdrasil_asterisk_supervisor::control_channel().0;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("tui2.sock");
+    let stop = tokio_util::sync::CancellationToken::new();
+    let token = stop.clone();
+    let handle = tokio::spawn(serve_local_channel(
+        socket.clone(),
+        state.clone(),
+        ServiceMode::Normal,
+        service.logs.clone(),
+        async move { token.cancelled().await },
+    ));
+    wait_for_socket(&socket).await;
+    let (mut root, _) = Client::connect(&socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    assert_eq!(
+        root.call(Op::AsteriskStop).await,
+        Ok(serde_json::Value::Null)
+    );
+    assert_eq!(*state.asterisk_control.borrow(), AsteriskDesired::Stopped);
+    stop.cancel();
+    handle.await.unwrap();
+    service.shutdown().await;
+}
+
+async fn next_log_lines(client: &mut Client) -> (LogKind, Vec<String>, bool) {
+    match client.recv().await {
+        ServerMsg::LogLines { kind, lines, reset } => (kind, lines, reset),
+        other => panic!("attese LogLines, ricevuto {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn logs_only_for_the_platform() {
+    let (_mongo, service) = seeded().await;
+    let lines: Vec<String> = (0..600).map(|i| format!("riga {i}")).collect();
+    std::fs::write(&service.logs.yggdrasil, lines.join("\n") + "\n").unwrap();
+
+    // Tenant: nessuna riga; la richiesta successiva riceve la sua risposta.
+    let (mut admin, _) = Client::connect(&service.socket).await;
+    let login = admin.login(Some("acme"), "admin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    admin
+        .send(&ClientMsg::SubscribeLog {
+            kind: LogKind::Yggdrasil,
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    admin
+        .send(&ClientMsg::Call {
+            id: 99,
+            op: Op::ExtensionsList,
+        })
+        .await;
+    match admin.recv().await {
+        ServerMsg::Reply { id: 99, result } => assert!(result.is_ok()),
+        other => panic!("{other:?}"),
+    }
+
+    // Prima del login: nessuna riga.
+    let (mut anon, _) = Client::connect(&service.socket).await;
+    anon.send(&ClientMsg::SubscribeLog {
+        kind: LogKind::Yggdrasil,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(anon.call(Op::ExtensionsList).await, missing());
+
+    // Piattaforma: le ultime 500 righe, poi le nuove.
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    root.send(&ClientMsg::SubscribeLog {
+        kind: LogKind::Yggdrasil,
+    })
+    .await;
+    let (kind, got, reset) = next_log_lines(&mut root).await;
+    assert_eq!(kind, LogKind::Yggdrasil);
+    assert!(reset);
+    assert_eq!(got.len(), 500);
+    assert_eq!(got[0], "riga 100");
+    assert_eq!(got[499], "riga 599");
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&service.logs.yggdrasil)
+            .unwrap();
+        std::io::Write::write_all(&mut file, b"riga nuova\n").unwrap();
+    }
+    let (_, got, reset) = next_log_lines(&mut root).await;
+    assert!(!reset);
+    assert_eq!(got, vec!["riga nuova".to_string()]);
+
+    // Log di Asterisk assente: vuoto con reset, poi il file quando appare.
+    root.send(&ClientMsg::SubscribeLog {
+        kind: LogKind::Asterisk,
+    })
+    .await;
+    let (kind, got, reset) = next_log_lines(&mut root).await;
+    assert_eq!((kind, got.len(), reset), (LogKind::Asterisk, 0, true));
+    std::fs::write(&service.logs.asterisk, "avvio\n").unwrap();
+    let (kind, got, reset) = next_log_lines(&mut root).await;
+    assert_eq!(kind, LogKind::Asterisk);
+    assert!(reset);
+    assert_eq!(got, vec!["avvio".to_string()]);
+
+    // Disiscrizione: nessuna riga in più.
+    root.send(&ClientMsg::UnsubscribeLog {
+        kind: LogKind::Asterisk,
+    })
+    .await;
+    root.send(&ClientMsg::UnsubscribeLog {
+        kind: LogKind::Yggdrasil,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::write(&service.logs.asterisk, "avvio\naltro\n").unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    root.call(Op::PlatformIpTrunks).await.unwrap();
+    service.shutdown().await;
+}
+
+/// Righe lunghe: le 500 iniziali superano un messaggio e arrivano in più
+/// `LogLines`, la prima con `reset`.
+#[tokio::test]
+async fn long_log_lines_are_split_across_frames() {
+    let (_mongo, service) = seeded().await;
+    let line = "x".repeat(4000);
+    let content: String = (0..500).map(|_| format!("{line}\n")).collect();
+    std::fs::write(&service.logs.yggdrasil, content).unwrap();
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    root.send(&ClientMsg::SubscribeLog {
+        kind: LogKind::Yggdrasil,
+    })
+    .await;
+    let (_, first, reset) = next_log_lines(&mut root).await;
+    assert!(reset);
+    let mut total = first.len();
+    while total < 500 {
+        let (_, more, reset) = next_log_lines(&mut root).await;
+        assert!(!reset);
+        total += more.len();
+    }
+    assert_eq!(total, 500);
+    assert!(first.len() < 500);
+    service.shutdown().await;
+}
+
+// --- Protocollo e socket (senza MongoDB) -----------------------------------
+
+#[tokio::test]
+async fn protocol_errors_close_only_that_connection() {
+    let service = start(mongo_unreachable().await, ServiceMode::Normal).await;
+
+    // Versione sbagliata.
+    let mut c = Client::raw(&service.socket).await;
+    c.send(&ClientMsg::Hello { version: 999 }).await;
+    assert!(matches!(c.recv().await, ServerMsg::Bye { .. }));
+    c.expect_closed().await;
+
+    // Primo messaggio diverso da Hello.
+    let mut c = Client::raw(&service.socket).await;
+    c.send(&ClientMsg::Logout).await;
+    assert!(matches!(c.recv().await, ServerMsg::Bye { .. }));
+    c.expect_closed().await;
+
+    // JSON rotto, anche dopo Hello.
+    let mut c = Client::raw(&service.socket).await;
+    c.writer.write_all(b"{rotto\n").await.unwrap();
+    assert!(matches!(c.recv().await, ServerMsg::Bye { .. }));
+    c.expect_closed().await;
+    let (mut c, _) = Client::connect(&service.socket).await;
+    c.writer
+        .write_all(b"{\"Call\":{\"id\":1}}\n")
+        .await
+        .unwrap();
+    assert!(matches!(c.recv().await, ServerMsg::Bye { .. }));
+    c.expect_closed().await;
+
+    // Messaggio oltre 1 MiB.
+    let (mut c, _) = Client::connect(&service.socket).await;
+    let big = vec![b'a'; yggdrasil_tui::MAX_FRAME + 10];
+    // Il servizio può chiudere prima di aver letto tutto: errori di
+    // scrittura ammessi.
+    let _ = c.writer.write_all(&big).await;
+    let _ = c.writer.write_all(b"\n").await;
+    match tokio::time::timeout(TIMEOUT, read_frame::<_, ServerMsg>(&mut c.reader))
+        .await
+        .unwrap()
+    {
+        Ok(Some(ServerMsg::Bye { .. })) | Ok(None) | Err(_) => {}
+        other => panic!("{other:?}"),
+    }
+    c.expect_closed().await;
+
+    // Una connessione nuova funziona.
+    let (mut c, mode) = Client::connect(&service.socket).await;
+    assert_eq!(mode, ServiceMode::Normal);
+    assert_eq!(c.call(Op::ExtensionsList).await, missing());
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn socket_mode_and_removal_at_shutdown() {
+    let service = start(mongo_unreachable().await, ServiceMode::Normal).await;
+    let meta = std::fs::metadata(&service.socket).unwrap();
+    assert!(meta.file_type().is_socket());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o660);
+    let socket = service.socket.clone();
+    let _dir = service.shutdown().await;
+    assert!(!socket.exists(), "socket non rimosso allo shutdown");
+}
+
+#[tokio::test]
+async fn orphan_socket_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("tui.sock");
+    // Socket rimasto da un processo morto: il file c'è, nessuno ascolta.
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    assert!(socket.exists());
+    let service = start_in(dir, mongo_unreachable().await, ServiceMode::Normal).await;
+    let (_c, mode) = Client::connect(&service.socket).await;
+    assert_eq!(mode, ServiceMode::Normal);
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_socket_or_other_file_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _control) = state_with(mongo_unreachable().await, dir.path().to_path_buf());
+    let logs = LogPaths {
+        yggdrasil: dir.path().join("y.log"),
+        asterisk: dir.path().join("a.log"),
+    };
+
+    // Qualcuno risponde già: il canale rinuncia e il socket resta suo.
+    let live = dir.path().join("live.sock");
+    let listener = tokio::net::UnixListener::bind(&live).unwrap();
+    tokio::time::timeout(
+        TIMEOUT,
+        serve_local_channel(
+            live.clone(),
+            state.clone(),
+            ServiceMode::Normal,
+            logs.clone(),
+            std::future::pending(),
+        ),
+    )
+    .await
+    .expect("il canale doveva rinunciare");
+    assert!(live.exists());
+    // Il socket risponde ancora: la prova del canale, poi una connessione
+    // nuova.
+    let accept = tokio::spawn(async move {
+        listener.accept().await.unwrap();
+        listener.accept().await.is_ok()
+    });
+    let _probe = UnixStream::connect(&live).await.unwrap();
+    assert!(
+        tokio::time::timeout(TIMEOUT, accept)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+
+    // Un file normale: il canale rinuncia e non lo tocca.
+    let file = dir.path().join("file.sock");
+    std::fs::write(&file, "dati").unwrap();
+    tokio::time::timeout(
+        TIMEOUT,
+        serve_local_channel(
+            file.clone(),
+            state,
+            ServiceMode::Normal,
+            logs,
+            std::future::pending(),
+        ),
+    )
+    .await
+    .expect("il canale doveva rinunciare");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "dati");
+}
+
+#[tokio::test]
+async fn at_most_16_connections() {
+    let service = start(mongo_unreachable().await, ServiceMode::Normal).await;
+    let mut open = Vec::new();
+    for _ in 0..16 {
+        open.push(Client::connect(&service.socket).await.0);
+    }
+    // La diciassettesima viene chiusa senza risposta.
+    let mut extra = Client::raw(&service.socket).await;
+    let _ = extra
+        .writer
+        .write_all(b"{\"Hello\":{\"version\":1}}\n")
+        .await;
+    extra.expect_closed().await;
+    // Liberato un posto, si entra di nuovo.
+    drop(open.pop());
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let mut c = Client::raw(&service.socket).await;
+        c.send(&ClientMsg::Hello {
+            version: PROTOCOL_VERSION,
+        })
+        .await;
+        if let Ok(Ok(Some(ServerMsg::Hello { .. }))) = tokio::time::timeout(
+            Duration::from_secs(2),
+            read_frame::<_, ServerMsg>(&mut c.reader),
+        )
+        .await
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn setup_mode_says_setup_and_refuses_login() {
+    let service = start(mongo_unreachable().await, ServiceMode::Setup).await;
+    let (mut c, mode) = Client::connect(&service.socket).await;
+    assert_eq!(mode, ServiceMode::Setup);
+    assert_eq!(
+        c.login(None, "root", "password123").await,
+        ServerMsg::LoginFailed {
+            message: ui::SETUP_REQUIRED.to_string()
+        }
+    );
+    assert_eq!(
+        c.login(Some("acme"), "admin", "password123").await,
+        ServerMsg::LoginFailed {
+            message: ui::SETUP_REQUIRED.to_string()
+        }
+    );
+    assert!(ui::KNOWN_ERROR_MESSAGES.contains(&ui::SETUP_REQUIRED));
+    service.shutdown().await;
+}

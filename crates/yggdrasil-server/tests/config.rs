@@ -390,3 +390,29 @@ path = "log/yggdrasil.log"
     assert!(matches!(error, ServerConfigError::RelativeLogPath { .. }));
     assert!(error.to_string().contains("percorso assoluto"), "{error}");
 }
+
+#[test]
+fn tui_socket_defaults_to_run_yggdrasil() {
+    let path = write_temp_config(BASE_CONFIG);
+
+    let config = load_config(&path).unwrap();
+
+    assert_eq!(
+        config.tui_socket,
+        std::path::PathBuf::from("/run/yggdrasil/tui.sock")
+    );
+}
+
+#[test]
+fn tui_socket_from_the_tui_section() {
+    let path = write_temp_config(&format!(
+        "{BASE_CONFIG}\n[tui]\nsocket = \"/tmp/x/tui.sock\"\n"
+    ));
+
+    let config = load_config(&path).unwrap();
+
+    assert_eq!(
+        config.tui_socket,
+        std::path::PathBuf::from("/tmp/x/tui.sock")
+    );
+}

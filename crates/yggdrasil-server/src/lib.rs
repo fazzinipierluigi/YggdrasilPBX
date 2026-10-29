@@ -52,6 +52,7 @@ mod tenant;
 mod tenant_migrations;
 mod tls;
 pub mod trunks;
+pub mod tui_channel;
 pub mod ui;
 pub mod ui_auth;
 pub mod ui_calls;
@@ -65,7 +66,8 @@ pub mod ui_status;
 pub mod ui_trunks;
 
 pub use config::{
-    AsteriskRelease, Config, LoggingConfig, Mode, ServerConfigError, asterisk_log_path, load_config,
+    AsteriskRelease, Config, DEFAULT_TUI_SOCKET, LoggingConfig, Mode, ServerConfigError,
+    asterisk_log_path, load_config,
 };
 pub use health::{HEALTH_PATH, health_router};
 pub use lifecycle::run_with_asterisk;
