@@ -43,7 +43,9 @@ pub const PERIOD: Duration = Duration::from_secs(POLL_SECONDS);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fetch {
     List,
-    Detail,
+    /// Dettaglio, con il numero dell'apertura: la risposta per un dettaglio
+    /// già chiuso (o per un altro elemento) si scarta.
+    Detail(u32),
     /// Blocchi dell'eliminazione, per la conferma.
     Blockers,
     /// Dati del modulo di creazione.
@@ -261,17 +263,25 @@ pub trait Kind: Clone + fmt::Debug {
         None
     }
     fn edit_form(row: &Self::Row, fetched: Option<Value>) -> Result<FormOverlay, ManageError>;
-    /// Tasti propri della sezione sulla riga scelta (solo con `Scrittura`).
-    fn extra_key(_code: KeyCode, _row: &Self::Row, _list: &Self::List) -> Option<Effects> {
+    /// Tasti propri della sezione sulla riga scelta (solo con `Scrittura`);
+    /// `filtered`: è attiva una ricerca (l'elenco a video non è completo).
+    fn extra_key(
+        _code: KeyCode,
+        _row: &Self::Row,
+        _list: &Self::List,
+        _filtered: bool,
+    ) -> Option<Effects> {
         None
     }
-    fn extra_hints(_row: &Self::Row, _list: &Self::List) -> Vec<KeyHint> {
+    fn extra_hints(_row: &Self::Row, _list: &Self::List, _filtered: bool) -> Vec<KeyHint> {
         Vec::new()
     }
 }
 
 #[derive(Debug, Clone)]
 struct Detail<K: Kind> {
+    /// Numero dell'apertura, nelle richieste.
+    id: u32,
     key: String,
     data: Option<K::Detail>,
     error: Option<String>,
@@ -296,6 +306,8 @@ pub struct Manage<K: Kind> {
     /// Dati di un modulo o blocchi chiesti, con la chiave: un tasto alla
     /// volta.
     pending: Option<(Fetch, String)>,
+    /// Numero della prossima apertura di un dettaglio.
+    next_detail: u32,
 }
 
 impl<K: Kind> Default for Manage<K> {
@@ -323,6 +335,7 @@ impl<K: Kind> Manage<K> {
             follow: None,
             detail: None,
             pending: None,
+            next_detail: 0,
         }
     }
 
@@ -363,7 +376,10 @@ impl<K: Kind> Manage<K> {
         if let Some(detail) = &mut self.detail
             && detail.poll.due(ctx.now)
         {
-            actions.push(Self::call(Fetch::Detail, K::detail_op(&detail.key)));
+            actions.push(Self::call(
+                Fetch::Detail(detail.id),
+                K::detail_op(&detail.key),
+            ));
         }
         actions
     }
@@ -455,7 +471,10 @@ impl<K: Kind> Manage<K> {
                     let Some(row) = self.current() else {
                         return Effects::default();
                     };
+                    let id = self.next_detail;
+                    self.next_detail = self.next_detail.wrapping_add(1);
                     self.detail = Some(Detail {
+                        id,
                         key: K::key(&row).to_string(),
                         data: None,
                         error: None,
@@ -493,7 +512,7 @@ impl<K: Kind> Manage<K> {
                 let Some(list) = &self.list else {
                     return Effects::default();
                 };
-                match K::extra_key(code, &row, list) {
+                match K::extra_key(code, &row, list, !self.query.is_empty()) {
                     Some(effects) => {
                         self.follow = Some(row_key);
                         effects
@@ -555,8 +574,9 @@ impl<K: Kind> Manage<K> {
                 }
                 Effects::default()
             }
-            Fetch::Detail => {
-                let Some(detail) = &mut self.detail else {
+            Fetch::Detail(id) => {
+                // Solo la risposta per il dettaglio aperto ora.
+                let Some(detail) = self.detail.as_mut().filter(|detail| detail.id == id) else {
                     return Effects::default();
                 };
                 detail.poll.done();
@@ -627,7 +647,7 @@ impl<K: Kind> Manage<K> {
             keys.push(("e", "modifica"));
             keys.push(("d", "elimina"));
             if let Some(list) = &self.list {
-                keys.extend(K::extra_hints(row, list));
+                keys.extend(K::extra_hints(row, list, !self.query.is_empty()));
             }
         }
         keys

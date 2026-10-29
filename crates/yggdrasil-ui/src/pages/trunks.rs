@@ -306,7 +306,7 @@ fn TrunkTable(
             {registration_unavailable
                 .then(|| {
                     view! {
-                        <InfoNotice message="Stato di registrazione non disponibile: Asterisk non risponde. Riprova tra poco." />
+                        <InfoNotice message=crate::pages::manage::REGISTRATION_UNAVAILABLE />
                     }
                 })}
             <TableWrapper class="max-h-none">

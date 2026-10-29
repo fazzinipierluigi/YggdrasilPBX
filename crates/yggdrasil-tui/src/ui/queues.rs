@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use yggdrasil_ui::pages::manage::Sort;
 use yggdrasil_ui::pages::queues::{
-    DELETE_DESCRIPTION, NAME_HINT, NUMBER_HINT, members_preview, visible_queues,
+    DELETE_DESCRIPTION, MEMBER_MISSING, MemberName, NAME_HINT, NUMBER_HINT, members_preview,
+    sorted_members, visible_queues,
 };
 use yggdrasil_ui::server::{
     AccessLevel, ManageError, MemberOption, Permissions, QueueDetail, QueueInput, QueueRow,
@@ -61,7 +62,7 @@ fn members_field(options: &[MemberOption], chosen: &[String]) -> Field {
         .collect();
     for number in chosen {
         if !options.iter().any(|option| option.number == *number) {
-            choices.push((number.clone(), format!("{number} · interno inesistente")));
+            choices.push((number.clone(), format!("{number} · {MEMBER_MISSING}")));
         }
     }
     Field::multi("members", "Membri", choices)
@@ -144,13 +145,13 @@ impl Kind for Queues {
         if detail.members.is_empty() {
             lines.push(Line::raw("  Nessun membro"));
         }
-        for member in &detail.members {
-            let text = match (&member.display_name, detail.names_visible) {
-                (Some(name), _) if !name.is_empty() => format!("{} · {name}", member.number),
-                (None, true) => format!("{} · interno inesistente", member.number),
-                _ => member.number.clone(),
-            };
-            lines.push(Line::raw(format!("  • {text}")));
+        for member in sorted_members(&detail.members) {
+            let name = MemberName::of(&member, detail.names_visible);
+            lines.push(Line::raw(format!(
+                "  • {} · {}",
+                member.number,
+                name.text()
+            )));
         }
         lines
     }

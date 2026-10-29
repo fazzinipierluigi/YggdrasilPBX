@@ -191,8 +191,7 @@ fn ExtensionTable(
     let registration_note = if list.registration_available {
         registered_label(registered, total)
     } else {
-        "Stato di registrazione non disponibile: Asterisk non risponde. Riprova tra poco."
-            .to_string()
+        crate::pages::manage::REGISTRATION_UNAVAILABLE.to_string()
     };
     let calls_unavailable = list.calls == CallsAvailability::Unavailable;
     let can_read = current_permissions().extensions >= AccessLevel::Lettura;

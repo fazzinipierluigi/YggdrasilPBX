@@ -15,10 +15,11 @@ use yggdrasil_tui::{
 };
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, DUPLICATE_EXTENSION, DestinationOption, DestinationType,
-    ExtensionDetail, ExtensionInput, ExtensionList, ExtensionRow, ExtensionUsage, INVALID_DID,
-    INVALID_MEMBERS, INVALID_PORT, INVALID_PRIORITY, INVALID_STRIP, InboundFormOptions,
-    InboundRouteInput, InboundRouteList, InboundRouteRow, MemberOption, OutboundFormOptions,
-    OutboundRouteInput, OutboundRouteList, OutboundRouteRow, QueueInput, QueueRow, QueueUsage,
+    ExtensionDetail, ExtensionInput, ExtensionList, ExtensionRow, ExtensionUsage,
+    INVALID_CALLER_ID, INVALID_DID, INVALID_HOST, INVALID_MEMBERS, INVALID_PORT, INVALID_PRIORITY,
+    INVALID_STRIP, INVALID_USERNAME, InboundFormOptions, InboundRouteInput, InboundRouteList,
+    InboundRouteRow, MemberOption, OutboundFormOptions, OutboundRouteInput, OutboundRouteList,
+    OutboundRouteRow, QueueDetail, QueueInput, QueueMember, QueueRow, QueueUsage,
     RegistrationState, RouteTrunkState, SipCredentials, Strategy, TrunkDetail, TrunkInput,
     TrunkList, TrunkMode, TrunkOption, TrunkRow, TrunkStatus, TrunkUsage,
 };
@@ -122,6 +123,14 @@ fn submitted(actions: &[Action]) -> Op {
             },
         ] => op.clone(),
         other => panic!("atteso l'invio del modulo, ottenuto {other:?}"),
+    }
+}
+
+/// L'unica azione deve essere una chiamata: purpose e operazione.
+fn only_call(actions: &[Action]) -> (Purpose, Op) {
+    match actions {
+        [Action::Call { purpose, op }] => (*purpose, op.clone()),
+        other => panic!("attesa una chiamata, ottenuto {other:?}"),
     }
 }
 
@@ -341,22 +350,20 @@ fn read_users_open_the_detail_but_cannot_edit() {
     let keys = key_bar(&app);
     assert!(keys.contains("Invio apri"), "{keys}");
     assert!(!keys.contains("n nuovo"), "{keys}");
-    let actions = press(&mut app, KeyCode::Enter);
+    let (purpose, op) = only_call(&press(&mut app, KeyCode::Enter));
+    assert!(matches!(
+        purpose,
+        Purpose::Manage(Section::Extensions, Fetch::Detail(_))
+    ));
     assert_eq!(
-        actions,
-        vec![call(
-            Section::Extensions,
-            Fetch::Detail,
-            Op::ExtensionGet {
-                number: "100".into()
-            }
-        )]
+        op,
+        Op::ExtensionGet {
+            number: "100".into()
+        }
     );
-    reply(
-        &mut app,
-        Section::Extensions,
-        Fetch::Detail,
-        to_json(&Some(ExtensionDetail {
+    app.on_reply(
+        purpose,
+        Ok(to_json(&Some(ExtensionDetail {
             number: "100".into(),
             display_name: "Mario Rossi".into(),
             sip_username: "acme-100".into(),
@@ -366,7 +373,7 @@ fn read_users_open_the_detail_but_cannot_edit() {
             calls: CallsAvailability::Known,
             sip_server: None,
             sip_port: 5060,
-        })),
+        }))),
     );
     let out = screen(&app);
     assert!(out.contains("Interno 100"), "{out}");
@@ -632,9 +639,9 @@ fn deleting_from_the_detail_goes_back_to_the_list() {
     let mut app = writer();
     open(&mut app, "Interni");
     reply(&mut app, Section::Extensions, Fetch::List, ext_list());
-    press(&mut app, KeyCode::Enter);
+    let (purpose, _) = only_call(&press(&mut app, KeyCode::Enter));
     // Il dettaglio non esiste più (eliminato): si torna all'elenco.
-    reply(&mut app, Section::Extensions, Fetch::Detail, json!(null));
+    app.on_reply(purpose, Ok(json!(null)));
     let out = screen(&app);
     assert!(out.contains("Anna Bianchi"), "{out}");
 }
@@ -1229,8 +1236,23 @@ fn inbound_delete_asks_confirmation() {
     );
 }
 
+/// La riga scelta (che inizia con `first`) contiene `last` e non va a
+/// capo: la riga sotto, nell'area del contenuto, è vuota.
+fn assert_row_on_one_line(out: &str, first: &str, last: &str) {
+    let lines: Vec<&str> = out.lines().collect();
+    let index = lines
+        .iter()
+        .position(|line| line.contains(&format!("› {first}")))
+        .unwrap_or_else(|| panic!("riga scelta assente:\n{out}"));
+    assert!(lines[index].contains(last), "{last} non sulla riga:\n{out}");
+    let below: String = lines[index + 1].chars().skip(16).collect();
+    assert!(below.trim().is_empty(), "la riga va a capo:\n{out}");
+}
+
 #[test]
-fn every_section_fits_80_columns_with_long_texts() {
+fn every_section_row_fits_the_content_width_with_long_texts() {
+    let long = |c: char| c.to_string().repeat(64);
+    // Interni.
     let mut app = writer();
     open(&mut app, "Interni");
     reply(
@@ -1239,26 +1261,248 @@ fn every_section_fits_80_columns_with_long_texts() {
         Fetch::List,
         to_json(&ExtensionList {
             rows: vec![ExtensionRow {
-                number: "1234567890123".into(),
-                display_name: "Nome lunghissimo con accenti àèìòù e ancora".into(),
-                outbound_caller_id: Some("+3902123456789012".into()),
-                registration: RegistrationState::Unavailable,
-                active_calls: Some(3),
+                number: long('9'),
+                display_name: "Nome lunghissimo con accenti àèìòù ".repeat(3),
+                outbound_caller_id: Some("+".repeat(20)),
+                registration: RegistrationState::NotRegistered,
+                active_calls: Some(9999),
             }],
             registration_available: false,
             calls: CallsAvailability::Known,
         }),
     );
     let out = screen(&app);
-    assert!(out.contains("Nome lunghis"), "{out}");
-    assert!(out.contains('…'), "{out}");
     assert!(
         out.contains("Stato di registrazione non disponibile"),
         "{out}"
     );
-    for line in out.lines() {
-        assert!(line.chars().count() <= 80, "{line}");
+    assert_row_on_one_line(&out, "99999", "9999 ");
+    // Code.
+    let mut app = writer();
+    open(&mut app, "Code");
+    reply(
+        &mut app,
+        Section::Queues,
+        Fetch::List,
+        to_json(&vec![QueueRow {
+            number: long('5'),
+            display_name: long('à'),
+            strategy: Strategy::LeastRecent,
+            members: (0..7).map(|_| long('1')).collect(),
+        }]),
+    );
+    assert_row_on_one_line(&screen(&app), "55555", "7 interni");
+    // Trunk.
+    let mut app = writer();
+    open(&mut app, "Trunk");
+    reply(
+        &mut app,
+        Section::Trunks,
+        Fetch::List,
+        to_json(&TrunkList {
+            rows: vec![TrunkRow {
+                name: long('t'),
+                display_name: long('d'),
+                host: "h".repeat(253),
+                port: 65535,
+                auth_mode: TrunkMode::Ip,
+                caller_id: None,
+                status: TrunkStatus::Pending,
+            }],
+            registration_available: true,
+        }),
+    );
+    assert_row_on_one_line(&screen(&app), "ttttt", "● In attesa di approvazione");
+    // Rotte in uscita: la trasformazione di 28 caratteri.
+    let mut app = writer();
+    open(&mut app, "Rotte uscita");
+    let mut row = outbound_row(&long('r'), 10, RouteTrunkState::Pending);
+    row.pattern = "_".repeat(40);
+    row.trunk = long('s');
+    row.strip = 2;
+    row.prepend = "+39".into();
+    reply(
+        &mut app,
+        Section::OutboundRoutes,
+        Fetch::List,
+        outbound_list(vec![row]),
+    );
+    assert_row_on_one_line(&screen(&app), "rrrrr", "aggiunge +");
+    // Rotte in entrata.
+    let mut app = writer();
+    open(&mut app, "Rotte entrata");
+    reply(
+        &mut app,
+        Section::InboundRoutes,
+        Fetch::List,
+        to_json(&InboundRouteList {
+            rows: vec![InboundRouteRow {
+                name: long('e'),
+                trunk: long('s'),
+                did: format!("+{}", "1".repeat(20)),
+                destination_type: DestinationType::Queue,
+                destination_number: long('5'),
+                trunk_state: Some(RouteTrunkState::Rejected),
+            }],
+            trunks_visible: true,
+        }),
+    );
+    assert_row_on_one_line(&screen(&app), "eeeee", "Coda 5");
+}
+
+#[test]
+fn late_detail_reply_of_another_item_is_dropped() {
+    let mut app = writer();
+    open(&mut app, "Interni");
+    reply(&mut app, Section::Extensions, Fetch::List, ext_list());
+    let (first, _) = only_call(&press(&mut app, KeyCode::Enter));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Down);
+    let (second, op) = only_call(&press(&mut app, KeyCode::Enter));
+    assert_eq!(
+        op,
+        Op::ExtensionGet {
+            number: "101".into()
+        }
+    );
+    assert_ne!(first, second);
+    let detail = |number: &str, name: &str| {
+        to_json(&Some(ExtensionDetail {
+            number: number.into(),
+            display_name: name.into(),
+            sip_username: format!("acme-{number}"),
+            outbound_caller_id: None,
+            registration: RegistrationState::Registered,
+            active_calls: None,
+            calls: CallsAvailability::Hidden,
+            sip_server: None,
+            sip_port: 5060,
+        }))
+    };
+    // La risposta tardiva per 100 non riempie né chiude il dettaglio di 101.
+    app.on_reply(first, Ok(detail("100", "Mario Rossi")));
+    let out = screen(&app);
+    assert!(out.contains("Interno 101"), "{out}");
+    assert!(!out.contains("acme-100"), "{out}");
+    app.on_reply(first, Ok(json!(null)));
+    assert!(screen(&app).contains("Interno 101"));
+    app.on_reply(second, Ok(detail("101", "Anna Bianchi")));
+    assert!(screen(&app).contains("acme-101"));
+}
+
+#[test]
+fn queue_detail_sorts_members_and_labels_them_like_the_web() {
+    let member = |number: &str, name: Option<&str>| QueueMember {
+        number: number.into(),
+        display_name: name.map(str::to_string),
+    };
+    let detail = |names_visible: bool| {
+        to_json(&Some(QueueDetail {
+            number: "500".into(),
+            display_name: "Assistenza".into(),
+            strategy: Strategy::RingAll,
+            members: vec![
+                member("102", Some("Luca")),
+                member("9", None),
+                member("100", Some("Mario")),
+            ],
+            names_visible,
+        }))
+    };
+    let mut app = tenant(Permissions::all(AccessLevel::Lettura));
+    open(&mut app, "Code");
+    reply(&mut app, Section::Queues, Fetch::List, queue_list());
+    let (purpose, _) = only_call(&press(&mut app, KeyCode::Enter));
+    app.on_reply(purpose, Ok(detail(true)));
+    let out = screen(&app);
+    let at = |text: &str| out.find(text).unwrap_or_else(|| panic!("{text}:\n{out}"));
+    assert!(at("9 · interno inesistente") < at("100 · Mario"));
+    assert!(at("100 · Mario") < at("102 · Luca"));
+    app.on_reply(purpose, Ok(detail(false)));
+    let out = screen(&app);
+    assert!(out.contains("100 · nome non visibile"), "{out}");
+}
+
+#[test]
+fn tall_trunk_form_scrolls_to_the_focused_field() {
+    let mut app = writer();
+    open(&mut app, "Trunk");
+    reply(&mut app, Section::Trunks, Fetch::List, trunk_list());
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('e'));
+    reply(
+        &mut app,
+        Section::Trunks,
+        Fetch::EditForm,
+        to_json(&Some(TrunkDetail {
+            name: "provider".into(),
+            display_name: "Provider".into(),
+            host: "sip.example.com".into(),
+            port: 5060,
+            auth_mode: TrunkMode::Registration,
+            username: "u1".into(),
+            caller_id: None,
+            status: TrunkStatus::Registration(RegistrationState::Registered),
+            rejection_reason: None,
+            password_set: true,
+            used_by: None,
+        })),
+    );
+    // Quattro errori di campo insieme.
+    let Some(Overlay::Form(overlay)) = app.overlays.last_mut() else {
+        panic!("modulo assente");
+    };
+    for (field, message) in [
+        ("host", INVALID_HOST),
+        ("port", INVALID_PORT),
+        ("username", INVALID_USERNAME),
+        ("caller_id", INVALID_CALLER_ID),
+    ] {
+        if let Some(f) = overlay.form.field_mut(field) {
+            f.error = Some(message.to_string());
+        }
     }
+    // Modo per IP: il suggerimento più lungo.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    let out = screen(&app);
+    assert!(out.contains("› Autenticazione"), "{out}");
+    assert!(out.contains("Il provider riconosce"), "{out}");
+    assert!(out.contains("torna in attesa di approvazione."), "{out}");
+    assert!(out.contains("Invio conferma"), "{out}");
+    // Fino all'ultimo campo: campo ed errore visibili.
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Tab);
+    }
+    let out = screen(&app);
+    assert!(out.contains("› CallerID"), "{out}");
+    assert!(out.contains("Numero presentato non valido"), "{out}");
+    assert!(out.contains("Invio conferma"), "{out}");
+}
+
+#[test]
+fn reordering_is_disabled_while_searching() {
+    let mut app = writer();
+    open(&mut app, "Rotte uscita");
+    reply(
+        &mut app,
+        Section::OutboundRoutes,
+        Fetch::List,
+        outbound_list(vec![
+            outbound_row("r1", 10, RouteTrunkState::Active),
+            outbound_row("r2", 20, RouteTrunkState::Active),
+            outbound_row("r3", 30, RouteTrunkState::Active),
+        ]),
+    );
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "r3");
+    press(&mut app, KeyCode::Enter);
+    assert!(!key_bar(&app).contains("K J"), "{}", key_bar(&app));
+    assert!(press(&mut app, KeyCode::Char('K')).is_empty());
+    assert!(press(&mut app, KeyCode::Char('J')).is_empty());
+    // Senza filtro torna.
+    press(&mut app, KeyCode::Esc);
+    assert!(key_bar(&app).contains("K J sposta"));
 }
 
 #[test]

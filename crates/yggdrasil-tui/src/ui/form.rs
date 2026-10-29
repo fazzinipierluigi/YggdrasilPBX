@@ -339,7 +339,11 @@ impl Form {
         FormEvent::None
     }
 
+    /// Campi ed errori; scorre perché il campo con il fuoco e il suo errore
+    /// restino visibili. Il suggerimento del campo lo disegna chi chiama
+    /// ([`Form::focused_hint`]).
     pub fn render(&self, frame: &mut Frame, area: Rect) {
+        let width = usize::from(area.width).max(1);
         let label_width = self
             .fields
             .iter()
@@ -351,8 +355,19 @@ impl Form {
             lines.push(Line::styled(error.clone(), error_style()));
             lines.push(Line::raw(""));
         }
+        // Righe a video (a capo compreso) prima e dopo il campo col fuoco.
+        let rows = |lines: &[Line]| -> usize {
+            lines
+                .iter()
+                .map(|line| wrapped_rows(&line.to_string(), width))
+                .sum()
+        };
+        let mut focus_rows = (0, 0);
         for (index, field) in self.fields.iter().enumerate() {
             let focused = index == self.focus;
+            if focused {
+                focus_rows.0 = rows(&lines);
+            }
             let pointer = if focused { "› " } else { "  " };
             let label = format!("{pointer}{:<label_width$}  ", field.label);
             let mut value = field.shown();
@@ -383,13 +398,41 @@ impl Form {
                     error_style(),
                 ));
             }
+            if focused {
+                focus_rows.1 = rows(&lines);
+            }
         }
-        if let Some(hint) = self.focused_hint() {
-            lines.push(Line::raw(""));
-            lines.push(Line::styled(hint.to_string(), muted_style()));
-        }
-        frame.render_widget(wrapped(lines), area);
+        let height = usize::from(area.height);
+        let offset = focus_rows.1.saturating_sub(height).min(focus_rows.0);
+        let offset = u16::try_from(offset).unwrap_or(u16::MAX);
+        frame.render_widget(wrapped(lines).scroll((offset, 0)), area);
     }
+}
+
+/// Righe di `text` a capo per parole in `width` colonne (come il
+/// `Wrap` di ratatui, per decidere quanto scorrere).
+pub fn wrapped_rows(text: &str, width: usize) -> usize {
+    let width = width.max(1);
+    let mut rows = 1;
+    let mut used = 0;
+    for word in text.split(' ') {
+        let len = word.chars().count();
+        let needed = if used == 0 { len } else { used + 1 + len };
+        if needed <= width {
+            used = needed;
+        } else if len <= width {
+            rows += 1;
+            used = len;
+        } else {
+            // Parola più lunga della riga: a capo e spezzata.
+            if used > 0 {
+                rows += 1;
+            }
+            rows += (len - 1) / width;
+            used = (len - 1) % width + 1;
+        }
+    }
+    rows
 }
 
 /// Applica un tasto di modifica al campo; `true` se il valore è cambiato.
@@ -470,5 +513,19 @@ fn edit_field(field: &mut Field, key: KeyEvent) -> bool {
                 _ => false,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrapped_rows;
+
+    #[test]
+    fn wrapped_rows_counts_word_wrapping() {
+        assert_eq!(wrapped_rows("", 10), 1);
+        assert_eq!(wrapped_rows("abc def", 7), 1);
+        assert_eq!(wrapped_rows("abc defg", 7), 2);
+        assert_eq!(wrapped_rows("àèì òùé", 3), 2);
+        assert_eq!(wrapped_rows("ab cdefghijklmn", 5), 4);
     }
 }

@@ -14,7 +14,7 @@ use yggdrasil_ui::pages::extensions::{
     CALLER_ID_HINT, DELETE_DESCRIPTION, NAME_HINT, NUMBER_HINT, REGENERATE_DESCRIPTION,
     delete_warning, registered_label, visible_extensions,
 };
-use yggdrasil_ui::pages::manage::Sort;
+use yggdrasil_ui::pages::manage::{REGISTRATION_UNAVAILABLE, Sort};
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, ExtensionDetail, ExtensionInput, ExtensionList, ExtensionRow,
     ExtensionUsage, ManageError, Permissions, SipCredentials,
@@ -99,10 +99,7 @@ impl Kind for Extensions {
                 muted_style(),
             ));
         } else {
-            lines.push(Line::styled(
-                "Stato di registrazione non disponibile: Asterisk non risponde. Riprova tra poco.",
-                muted_style(),
-            ));
+            lines.push(Line::styled(REGISTRATION_UNAVAILABLE, muted_style()));
         }
         if list.calls == CallsAvailability::Unavailable {
             lines.push(Line::styled(
@@ -257,7 +254,12 @@ impl Kind for Extensions {
         ))
     }
 
-    fn extra_key(code: KeyCode, row: &ExtensionRow, _list: &ExtensionList) -> Option<Effects> {
+    fn extra_key(
+        code: KeyCode,
+        row: &ExtensionRow,
+        _list: &ExtensionList,
+        _filtered: bool,
+    ) -> Option<Effects> {
         (code == KeyCode::Char('r')).then(|| {
             Effects::overlay(Overlay::Confirm(Confirm::new(
                 format!("Rigenerare la password SIP dell'interno {}?", row.number),
@@ -270,7 +272,7 @@ impl Kind for Extensions {
         })
     }
 
-    fn extra_hints(_row: &ExtensionRow, _list: &ExtensionList) -> Vec<KeyHint> {
+    fn extra_hints(_row: &ExtensionRow, _list: &ExtensionList, _filtered: bool) -> Vec<KeyHint> {
         vec![("r", "nuova password SIP")]
     }
 }

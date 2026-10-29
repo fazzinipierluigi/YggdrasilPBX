@@ -7,7 +7,7 @@ use crossterm::event::KeyCode;
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 
-use yggdrasil_ui::pages::manage::Sort;
+use yggdrasil_ui::pages::manage::{REGISTRATION_UNAVAILABLE, Sort};
 use yggdrasil_ui::pages::trunks::{
     BLOCKED_DESCRIPTION, CALLER_ID_HINT, DELETE_DESCRIPTION, DISPLAY_NAME_HINT, HOST_HINT,
     IP_APPROVAL_EXPLANATION, NAME_HINT, PASSWORD_NEW_HINT, PASSWORD_SET_HINT, PASSWORD_UNSET_HINT,
@@ -162,10 +162,7 @@ impl Kind for Trunks {
                 .iter()
                 .any(|row| row.auth_mode == TrunkMode::Registration)
         {
-            lines.push(Line::styled(
-                "Stato di registrazione non disponibile: Asterisk non risponde. Riprova tra poco.",
-                muted_style(),
-            ));
+            lines.push(Line::styled(REGISTRATION_UNAVAILABLE, muted_style()));
         }
         for state in [TrunkStatus::Pending, TrunkStatus::Rejected] {
             let count = list.rows.iter().filter(|row| row.status == state).count();
@@ -353,7 +350,12 @@ impl Kind for Trunks {
         ))
     }
 
-    fn extra_key(code: KeyCode, row: &TrunkRow, _list: &TrunkList) -> Option<Effects> {
+    fn extra_key(
+        code: KeyCode,
+        row: &TrunkRow,
+        _list: &TrunkList,
+        _filtered: bool,
+    ) -> Option<Effects> {
         (code == KeyCode::Char('a') && row.status == TrunkStatus::Rejected).then(|| {
             Effects::command(
                 Op::TrunkRequestApproval {
@@ -364,7 +366,7 @@ impl Kind for Trunks {
         })
     }
 
-    fn extra_hints(row: &TrunkRow, _list: &TrunkList) -> Vec<KeyHint> {
+    fn extra_hints(row: &TrunkRow, _list: &TrunkList, _filtered: bool) -> Vec<KeyHint> {
         if row.status == TrunkStatus::Rejected {
             vec![("a", "nuova verifica")]
         } else {

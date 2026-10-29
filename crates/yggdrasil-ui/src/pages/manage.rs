@@ -812,6 +812,10 @@ pub fn DeleteCard(
     .into_any()
 }
 
+/// Asterisk non risponde alla lettura degli stati di registrazione.
+pub const REGISTRATION_UNAVAILABLE: &str =
+    "Stato di registrazione non disponibile: Asterisk non risponde. Riprova tra poco.";
+
 /// Avviso della conferma di un'eliminazione senza blocchi.
 pub const DELETE_IRREVERSIBLE: &str = "L'operazione non si può annullare.";
 

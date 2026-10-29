@@ -9,9 +9,9 @@ use serde_json::Value;
 
 use yggdrasil_ui::pages::outbound_routes::{
     CALLER_ID_HINT, DELETE_DESCRIPTION, NAME_HINT, PATTERN_HINT, PREPEND_HINT, PRIORITY_HINT,
-    PreviewOutcome, STRIP_HINT, preview_outcome, trunk_choices, visible_outbound_routes,
+    STRIP_HINT, preview_outcome, trunk_choices, visible_outbound_routes,
 };
-use yggdrasil_ui::route_preview::{MAX_STRIP, describe_pattern, parse_strip, transformation_label};
+use yggdrasil_ui::route_preview::{describe_pattern, parse_strip, transformation_label};
 use yggdrasil_ui::server::{
     AccessLevel, INVALID_PRIORITY, INVALID_STRIP, MOVE_DOWN, MOVE_UP, ManageError,
     OutboundFormOptions, OutboundRouteDetail, OutboundRouteInput, OutboundRouteList,
@@ -160,7 +160,7 @@ impl Kind for OutboundRoutes {
             fit(&row.name, 11),
             fit(&row.pattern, 9),
             fit(&trunk_label(&row.trunk, row.trunk_state), 11),
-            fit(&transformation_label(row.strip, &row.prepend), 28),
+            fit(&transformation_label(row.strip, &row.prepend), 27),
         ))
     }
 
@@ -285,12 +285,17 @@ impl Kind for OutboundRoutes {
         ))
     }
 
-    /// `K` più in alto (provata prima), `J` più in basso.
+    /// `K` più in alto (provata prima), `J` più in basso; non con una
+    /// ricerca attiva (lo spostamento salterebbe righe nascoste).
     fn extra_key(
         code: KeyCode,
         row: &OutboundRouteRow,
         list: &OutboundRouteList,
+        filtered: bool,
     ) -> Option<Effects> {
+        if filtered {
+            return None;
+        }
         let position = list.rows.iter().position(|r| r.name == row.name)?;
         let (direction, word) = match code {
             KeyCode::Char('K') if position > 0 => (MOVE_UP, "più in alto"),
@@ -306,8 +311,16 @@ impl Kind for OutboundRoutes {
         ))
     }
 
-    fn extra_hints(_row: &OutboundRouteRow, _list: &OutboundRouteList) -> Vec<KeyHint> {
-        vec![("K J", "sposta")]
+    fn extra_hints(
+        _row: &OutboundRouteRow,
+        _list: &OutboundRouteList,
+        filtered: bool,
+    ) -> Vec<KeyHint> {
+        if filtered {
+            Vec::new()
+        } else {
+            vec![("K J", "sposta")]
+        }
     }
 }
 
@@ -356,20 +369,6 @@ pub fn preview(form: &Form) -> Vec<String> {
         form.value("prepend"),
         form.value("test_number"),
     );
-    let text = match outcome {
-        PreviewOutcome::NoNumber => "Scrivi un numero di prova per vedere se la rotta lo prende e che numero esce sul trunk.".to_string(),
-        PreviewOutcome::InvalidStrip => {
-            format!("Le cifre da togliere devono essere un numero da 0 a {MAX_STRIP}.")
-        }
-        PreviewOutcome::NothingLeft(dialed) => format!(
-            "La rotta prende {dialed}, ma non resta nessuna cifra da mandare sul trunk: la chiamata fallirebbe. Togli meno cifre o aggiungi un prefisso."
-        ),
-        PreviewOutcome::Out(dialed, out) => {
-            format!("La rotta prende {dialed}: sul trunk esce {out}.")
-        }
-        PreviewOutcome::NoMatch(dialed) => {
-            format!("Il pattern non prende {dialed}: questa rotta lo lascia alle altre.")
-        }
-    };
+    let text = outcome.text();
     vec![format!("Anteprima: {text}")]
 }

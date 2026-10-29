@@ -19,8 +19,8 @@ use crate::pages::manage::{
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
-    AccessLevel, ManageError, MemberOption, QueueCreate, QueueDelete, QueueDetail, QueueRow,
-    QueueUpdate, QueueUsage, Strategy, current_permissions, join_members, queue_blockers,
+    AccessLevel, ManageError, MemberOption, QueueCreate, QueueDelete, QueueDetail, QueueMember,
+    QueueRow, QueueUpdate, QueueUsage, Strategy, current_permissions, join_members, queue_blockers,
     queue_get, queue_member_options, queues_list,
 };
 use leptos::form::ActionForm;
@@ -58,6 +58,47 @@ pub fn visible_queues(rows: &[QueueRow], query: &str, sort: Sort) -> Vec<QueueRo
     visible
         .sort_by(|a, b| sort.compare((&a.number, &a.display_name), (&b.number, &b.display_name)));
     visible
+}
+
+/// Membro che non è (più) un interno del tenant.
+pub const MEMBER_MISSING: &str = "interno inesistente";
+/// Nome di un membro che l'utente non vede (senza `Extensions: Elenco`).
+pub const MEMBER_NAME_HIDDEN: &str = "nome non visibile";
+
+/// Nome di un membro nel dettaglio della coda.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemberName {
+    Name(String),
+    /// L'interno non esiste (più).
+    Missing,
+    /// I nomi non sono visibili all'utente.
+    Hidden,
+}
+
+impl MemberName {
+    pub fn of(member: &QueueMember, names_visible: bool) -> Self {
+        match (names_visible, &member.display_name) {
+            (true, Some(name)) => Self::Name(name.clone()),
+            (true, None) => Self::Missing,
+            (false, _) => Self::Hidden,
+        }
+    }
+
+    /// Testo mostrato.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Name(name) => name,
+            Self::Missing => MEMBER_MISSING,
+            Self::Hidden => MEMBER_NAME_HIDDEN,
+        }
+    }
+}
+
+/// Membri del dettaglio nell'ordine dei numeri ([`compare_numbers`]).
+pub fn sorted_members(members: &[QueueMember]) -> Vec<QueueMember> {
+    let mut members = members.to_vec();
+    members.sort_by(|a, b| compare_numbers(&a.number, &b.number));
+    members
 }
 
 /// Anteprima dei membri in elenco: "3 interni: 100, 101, 102".
@@ -418,7 +459,7 @@ fn MembersPicker(
                 let text = match name {
                     Some(name) if !name.is_empty() => format!("{number} · {name}"),
                     Some(_) => number.clone(),
-                    None => format!("{number} · interno inesistente"),
+                    None => format!("{number} · {MEMBER_MISSING}"),
                 };
                 let remove = number.clone();
                 let class = if missing {
@@ -771,8 +812,7 @@ fn QueueReadCard(detail: QueueDetail, tenant: String) -> impl IntoView {
     // Il nome si vede con `Extensions: Elenco`; il dettaglio dell'interno
     // richiede `Lettura` (altrimenti "Accesso negato").
     let link_members = current_permissions().extensions >= AccessLevel::Lettura;
-    let mut members = detail.members.clone();
-    members.sort_by(|a, b| compare_numbers(&a.number, &b.number));
+    let members = sorted_members(&detail.members);
     let members_view = if members.is_empty() {
         view! { <span class="text-muted-foreground">"Nessun membro"</span> }.into_any()
     } else {
@@ -780,10 +820,10 @@ fn QueueReadCard(detail: QueueDetail, tenant: String) -> impl IntoView {
             .into_iter()
             .map(|member| {
                 let href = format!("/{tenant}/admin/extensions/{}", member.number);
-                let name = match (names_visible, member.display_name) {
-                    (true, Some(name)) => view! { <span class="text-muted-foreground">{name}</span> }.into_any(),
-                    (true, None) => view! { <span class="text-destructive">"interno inesistente"</span> }.into_any(),
-                    (false, _) => view! { <span class="text-muted-foreground italic">"nome non visibile"</span> }.into_any(),
+                let name = match MemberName::of(&member, names_visible) {
+                    MemberName::Name(name) => view! { <span class="text-muted-foreground">{name}</span> }.into_any(),
+                    MemberName::Missing => view! { <span class="text-destructive">{MEMBER_MISSING}</span> }.into_any(),
+                    MemberName::Hidden => view! { <span class="text-muted-foreground italic">{MEMBER_NAME_HIDDEN}</span> }.into_any(),
                 };
                 // Senza `Extensions: Lettura` il collegamento porterebbe a
                 // "Accesso negato".

@@ -632,6 +632,33 @@ pub enum PreviewOutcome {
     NoMatch(String),
 }
 
+/// Testi dell'anteprima (la pagina mette in evidenza i numeri fra i pezzi).
+pub const PREVIEW_NO_NUMBER: &str =
+    "Scrivi un numero di prova per vedere se la rotta lo prende e che numero esce sul trunk.";
+pub const PREVIEW_TAKES: &str = "La rotta prende ";
+pub const PREVIEW_NOTHING_LEFT: &str = ", ma non resta nessuna cifra da mandare sul trunk: la chiamata fallirebbe. Togli meno cifre o aggiungi un prefisso.";
+pub const PREVIEW_OUT: &str = ": sul trunk esce ";
+pub const PREVIEW_NO_MATCH: &str = "Il pattern non prende ";
+pub const PREVIEW_LEFT_TO_OTHERS: &str = ": questa rotta lo lascia alle altre.";
+
+/// Cifre da togliere non valide nell'anteprima.
+pub fn preview_invalid_strip() -> String {
+    format!("Le cifre da togliere devono essere un numero da 0 a {MAX_STRIP}.")
+}
+
+impl PreviewOutcome {
+    /// L'esito in una riga di testo, con gli stessi pezzi della pagina.
+    pub fn text(&self) -> String {
+        match self {
+            Self::NoNumber => PREVIEW_NO_NUMBER.to_string(),
+            Self::InvalidStrip => preview_invalid_strip(),
+            Self::NothingLeft(dialed) => format!("{PREVIEW_TAKES}{dialed}{PREVIEW_NOTHING_LEFT}"),
+            Self::Out(dialed, out) => format!("{PREVIEW_TAKES}{dialed}{PREVIEW_OUT}{out}."),
+            Self::NoMatch(dialed) => format!("{PREVIEW_NO_MATCH}{dialed}{PREVIEW_LEFT_TO_OTHERS}"),
+        }
+    }
+}
+
 /// Anteprima dai testi dei campi del modulo e dal numero di prova (come lo
 /// scrive l'utente: [`dialed_number`] toglie spazi e separatori).
 pub fn preview_outcome(pattern: &str, strip: &str, prepend: &str, number: &str) -> PreviewOutcome {
@@ -658,47 +685,50 @@ pub fn RoutePreview(
     prepend: Signal<String>,
 ) -> impl IntoView {
     let number = RwSignal::new(String::new());
-    let result = move || {
-        match preview_outcome(&pattern.get(), &strip.get(), &prepend.get(), &number.get()) {
-            PreviewOutcome::NoNumber => view! {
-                <p class="text-sm text-muted-foreground">
-                    "Scrivi un numero di prova per vedere se la rotta lo prende e che numero esce sul trunk."
-                </p>
-            }
-            .into_any(),
-            PreviewOutcome::InvalidStrip => view! {
-                <p class="text-sm text-destructive">
-                    {format!("Le cifre da togliere devono essere un numero da 0 a {MAX_STRIP}.")}
-                </p>
-            }
-            .into_any(),
-            PreviewOutcome::NothingLeft(dialed) => view! {
-                <p class="text-sm text-destructive" data-name="PreviewResult">
-                    "La rotta prende "
-                    <span class="font-mono">{dialed}</span>
-                    ", ma non resta nessuna cifra da mandare sul trunk: la chiamata fallirebbe. Togli meno cifre o aggiungi un prefisso."
-                </p>
-            }
-            .into_any(),
-            PreviewOutcome::Out(dialed, out) => view! {
-                <p class="text-sm" data-name="PreviewResult">
-                    "La rotta prende "
-                    <span class="font-mono">{dialed}</span>
-                    ": sul trunk esce "
-                    <span class="font-mono font-medium">{out}</span>
-                    "."
-                </p>
-            }
-            .into_any(),
-            PreviewOutcome::NoMatch(dialed) => view! {
-                <p class="text-sm text-muted-foreground" data-name="PreviewResult">
-                    "Il pattern non prende "
-                    <span class="font-mono">{dialed}</span>
-                    ": questa rotta lo lascia alle altre."
-                </p>
-            }
-            .into_any(),
+    let result = move || match preview_outcome(
+        &pattern.get(),
+        &strip.get(),
+        &prepend.get(),
+        &number.get(),
+    ) {
+        PreviewOutcome::NoNumber => view! {
+            <p class="text-sm text-muted-foreground">
+                {PREVIEW_NO_NUMBER}
+            </p>
         }
+        .into_any(),
+        PreviewOutcome::InvalidStrip => view! {
+            <p class="text-sm text-destructive">
+                {preview_invalid_strip()}
+            </p>
+        }
+        .into_any(),
+        PreviewOutcome::NothingLeft(dialed) => view! {
+            <p class="text-sm text-destructive" data-name="PreviewResult">
+                {PREVIEW_TAKES}
+                <span class="font-mono">{dialed}</span>
+                {PREVIEW_NOTHING_LEFT}
+            </p>
+        }
+        .into_any(),
+        PreviewOutcome::Out(dialed, out) => view! {
+            <p class="text-sm" data-name="PreviewResult">
+                {PREVIEW_TAKES}
+                <span class="font-mono">{dialed}</span>
+                {PREVIEW_OUT}
+                <span class="font-mono font-medium">{out}</span>
+                "."
+            </p>
+        }
+        .into_any(),
+        PreviewOutcome::NoMatch(dialed) => view! {
+            <p class="text-sm text-muted-foreground" data-name="PreviewResult">
+                {PREVIEW_NO_MATCH}
+                <span class="font-mono">{dialed}</span>
+                {PREVIEW_LEFT_TO_OTHERS}
+            </p>
+        }
+        .into_any(),
     };
     view! {
         <div data-name="RoutePreview" class="flex flex-col gap-2 rounded-md border bg-muted/30 p-4">

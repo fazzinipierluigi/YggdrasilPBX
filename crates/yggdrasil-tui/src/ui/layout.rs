@@ -13,6 +13,7 @@ use yggdrasil_ui::pages::dashboard::{asterisk_state_label, mongo_label};
 
 use crate::protocol::Identity;
 use crate::ui::app::{Ctx, Focus, FormOverlay, Main, Notice};
+use crate::ui::form::wrapped_rows;
 
 pub const MIN_WIDTH: u16 = 80;
 pub const MIN_HEIGHT: u16 = 24;
@@ -319,11 +320,12 @@ pub fn render_main(frame: &mut Frame, main: &Main, now: Instant, notice: Option<
 
 /// Righe di `text` a capo in una finestra larga 66 colonne utili (stima).
 fn text_rows(text: &str) -> usize {
-    text.chars().count() / 66 + 1
+    wrapped_rows(text, 66)
 }
 
-/// Modulo in una finestra: spiegazione, campi (con il suggerimento del
-/// campo scelto), anteprima, tasti.
+/// Modulo in una finestra: spiegazione, campi (che scorrono), suggerimento
+/// del campo con il fuoco, anteprima, tasti. Spiegazione, suggerimento e
+/// tasti restano sempre visibili.
 pub fn render_form_overlay(frame: &mut Frame, overlay: &FormOverlay) {
     let intro_rows: usize = overlay.intro.iter().map(|l| text_rows(l)).sum();
     let field_rows: usize = overlay
@@ -331,11 +333,14 @@ pub fn render_form_overlay(frame: &mut Frame, overlay: &FormOverlay) {
         .fields()
         .iter()
         .map(|f| {
-            let value = f.shown().chars().count() + f.label.chars().count() + 12;
-            value / 66 + 1 + usize::from(f.error.is_some())
+            let row = format!("{}  {}  ", f.label, f.shown());
+            text_rows(&row)
+                + f.error
+                    .as_deref()
+                    .map_or(0, |e| text_rows(&format!("   ↳ {e}")))
         })
         .sum::<usize>()
-        + if overlay.form.error().is_some() { 2 } else { 0 };
+        + overlay.form.error().map_or(0, |e| text_rows(e) + 1);
     // Spazio per il suggerimento più lungo: il fuoco si sposta.
     let hint_rows = overlay
         .form
@@ -351,20 +356,21 @@ pub fn render_form_overlay(frame: &mut Frame, overlay: &FormOverlay) {
         .unwrap_or(0);
     let preview = overlay.submit.preview(&overlay.form);
     let preview_rows: usize = preview.iter().map(|l| text_rows(l)).sum();
-    let rows = intro_rows + field_rows + hint_rows + preview_rows + 4;
+    let rows = intro_rows + field_rows + hint_rows + preview_rows + 3;
     let height = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2);
     let area = centered(frame.area(), 72, height);
     let inner = popup(frame, area, &overlay.form.title);
-    let intro_height = if intro_rows == 0 {
-        0
-    } else {
-        u16::try_from(intro_rows + 1).unwrap_or(u16::MAX)
-    };
-    let preview_height = u16::try_from(preview_rows).unwrap_or(u16::MAX);
-    let [intro, fields, preview_area, keys] = Layout::vertical([
-        Constraint::Length(intro_height),
-        Constraint::Fill(1),
-        Constraint::Length(preview_height),
+    let width = usize::from(inner.width);
+    let to_height = |rows: usize| u16::try_from(rows).unwrap_or(u16::MAX);
+    let intro_height = if intro_rows == 0 { 0 } else { intro_rows + 1 };
+    let hint = overlay.form.focused_hint();
+    let hint_height = hint.map_or(0, |h| wrapped_rows(h, width) + 1);
+    let preview_height: usize = preview.iter().map(|l| wrapped_rows(l, width)).sum();
+    let [intro, fields, hint_area, preview_area, keys] = Layout::vertical([
+        Constraint::Length(to_height(intro_height)),
+        Constraint::Min(1),
+        Constraint::Length(to_height(hint_height)),
+        Constraint::Length(to_height(preview_height)),
         Constraint::Length(1),
     ])
     .areas(inner);
@@ -375,6 +381,15 @@ pub fn render_form_overlay(frame: &mut Frame, overlay: &FormOverlay) {
         .collect();
     frame.render_widget(wrapped(intro_lines), intro);
     overlay.form.render(frame, fields);
+    if let Some(hint) = hint {
+        frame.render_widget(
+            wrapped(vec![
+                Line::raw(""),
+                Line::styled(hint.to_string(), muted_style()),
+            ]),
+            hint_area,
+        );
+    }
     let preview_lines: Vec<Line> = preview.into_iter().map(Line::raw).collect();
     frame.render_widget(wrapped(preview_lines), preview_area);
     if overlay.busy {
