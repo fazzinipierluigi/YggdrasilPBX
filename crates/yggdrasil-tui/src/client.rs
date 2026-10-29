@@ -18,6 +18,9 @@ use crate::protocol::{
     ServiceMode, read_frame, write_frame,
 };
 
+/// Messaggio di [`Client::login`] quando la connessione cade.
+pub const CONNECTION_LOST: &str = "Connessione al servizio persa";
+
 /// Attesa massima di ogni chiamata, dell'handshake e di ogni scrittura.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -155,7 +158,7 @@ impl Client {
         username: String,
         password: String,
     ) -> Result<Identity, String> {
-        let lost = || "Connessione al servizio persa".to_string();
+        let lost = || CONNECTION_LOST.to_string();
         let msg = ClientMsg::Login {
             tenant,
             username,

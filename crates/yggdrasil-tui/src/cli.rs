@@ -40,10 +40,6 @@ pub async fn run(options: TuiOptions, mode: CliMode) -> ExitCode {
             )
             .await
         }
-        CliMode::Interactive => {
-            // Le schermate arrivano con il task 5.
-            eprintln!("Interfaccia interattiva non ancora disponibile");
-            ExitCode::from(1)
-        }
+        CliMode::Interactive => crate::ui::run_interactive(options).await,
     }
 }

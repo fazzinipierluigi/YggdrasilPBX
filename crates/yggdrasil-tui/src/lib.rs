@@ -7,6 +7,7 @@ pub mod logtail;
 pub mod offline;
 pub mod protocol;
 pub mod service;
+pub mod ui;
 
 pub use logtail::{LogChunk, LogFollower, tail_lines};
 pub use protocol::*;

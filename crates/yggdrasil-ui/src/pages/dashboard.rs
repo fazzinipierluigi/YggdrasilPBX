@@ -12,9 +12,10 @@ use crate::components::ui::card::{Card, CardContent, CardHeader, CardTitle};
 use crate::pages::extensions::registered_label;
 use crate::pages::manage::{ErrorAlert, Loading, polled};
 use crate::server::{
-    ACCESS_DENIED, AsteriskState, Counted, PlatformCounts, SESSION_MISSING, SystemStatus,
-    TenantCounts, error_message, platform_dashboard_counts, platform_system_status,
-    tenant_dashboard_counts, tenant_system_status,
+    ACCESS_DENIED, AsteriskState, Counted, ExtensionCounts, PlatformCounts, PlatformTrunkCounts,
+    RouteCounts, SESSION_MISSING, SystemStatus, TenantCounts, TrunkCounts, error_message,
+    platform_dashboard_counts, platform_system_status, tenant_dashboard_counts,
+    tenant_system_status,
 };
 use leptos::prelude::*;
 use std::time::Duration;
@@ -138,35 +139,53 @@ pub(crate) fn refresh_every(refresh: RwSignal<u32>, stopped: RwSignal<bool>, per
     on_cleanup(stop);
 }
 
-/// Card di Asterisk e di MongoDB.
-#[component]
-pub fn StatusView(status: SystemStatus) -> impl IntoView {
-    let asterisk = status.asterisk;
-    let running = asterisk.state == AsteriskState::Running;
-    let (state_label, state_ok) = match asterisk.state {
+/// Stato di Asterisk a parole e il colore del suo indicatore (`Some(true)`
+/// verde, `Some(false)` rosso, `None` neutro).
+pub fn asterisk_state_label(state: &AsteriskState) -> (&'static str, Option<bool>) {
+    match state {
         AsteriskState::Installing => ("In installazione", None),
         AsteriskState::Starting => ("In avvio", None),
         AsteriskState::Running => ("In esecuzione", Some(true)),
         AsteriskState::Restarting => ("In riavvio", None),
         AsteriskState::StoppedByOperator => ("Fermato dall'operatore", Some(false)),
         AsteriskState::Stopped => ("Fermo", Some(false)),
-    };
-    // L'esito conservato dal processo precedente non dice nulla su quello
-    // nuovo: si mostra solo con Asterisk in esecuzione.
-    let health_label = match asterisk.last_health_ok {
+    }
+}
+
+/// Esito dell'ultima verifica ARI a parole.
+pub fn health_label(last_health_ok: Option<bool>) -> &'static str {
+    match last_health_ok {
         Some(true) => "Superato",
         Some(false) => "Non superato",
         None => "Non ancora eseguito",
-    };
-    let health = running.then_some(health_label);
-    let last_restart = asterisk
-        .last_restart_unix
-        .map_or_else(|| "Mai riavviato".to_string(), format_restart);
-    let (mongo_label, mongo_ok) = if status.mongo_ok {
-        ("Raggiungibile", true)
+    }
+}
+
+/// Raggiungibilità di MongoDB a parole.
+pub fn mongo_label(mongo_ok: bool) -> &'static str {
+    if mongo_ok {
+        "Raggiungibile"
     } else {
-        ("Non raggiungibile", false)
-    };
+        "Non raggiungibile"
+    }
+}
+
+/// Ultimo riavvio di Asterisk a parole ("Mai riavviato" se nessuno).
+pub fn last_restart_label(last_restart_unix: Option<i64>) -> String {
+    last_restart_unix.map_or_else(|| "Mai riavviato".to_string(), format_restart)
+}
+
+/// Card di Asterisk e di MongoDB.
+#[component]
+pub fn StatusView(status: SystemStatus) -> impl IntoView {
+    let asterisk = status.asterisk;
+    let running = asterisk.state == AsteriskState::Running;
+    let (state_label, state_ok) = asterisk_state_label(&asterisk.state);
+    // L'esito conservato dal processo precedente non dice nulla su quello
+    // nuovo: si mostra solo con Asterisk in esecuzione.
+    let health = running.then_some(health_label(asterisk.last_health_ok));
+    let last_restart = last_restart_label(asterisk.last_restart_unix);
+    let (mongo_label, mongo_ok) = (mongo_label(status.mongo_ok), status.mongo_ok);
     view! {
         <div class="grid gap-4 md:grid-cols-2">
             <Card>
@@ -342,10 +361,53 @@ pub fn PlatformCountsPanel() -> impl IntoView {
 }
 
 /// "1 rifiutato", "2 approvati": participio con l'accordo.
-fn agreed(count: u32, stem: &str) -> String {
+pub fn agreed(count: u32, stem: &str) -> String {
     let ending = if count == 1 { "o" } else { "i" };
     format!("{count} {stem}{ending}")
 }
+
+/// Dettaglio del riquadro degli interni: quanti sono registrati.
+pub fn extensions_detail(counts: &ExtensionCounts) -> String {
+    match counts.registered {
+        Some(registered) => registered_label(registered as usize, counts.total as usize),
+        None => "Registrazione non disponibile: Asterisk non risponde".to_string(),
+    }
+}
+
+/// Dettaglio del riquadro dei trunk: richieste in attesa e rifiuti, se ce
+/// ne sono.
+pub fn trunks_detail(counts: &TrunkCounts) -> Option<String> {
+    let mut parts = Vec::new();
+    if counts.pending > 0 {
+        parts.push(format!("{} in attesa di approvazione", counts.pending));
+    }
+    if counts.rejected > 0 {
+        parts.push(agreed(counts.rejected, "rifiutat"));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// Dettaglio del riquadro delle rotte: quante per verso.
+pub fn routes_detail(counts: &RouteCounts) -> String {
+    format!(
+        "{} in uscita, {} in entrata",
+        counts.outbound, counts.inbound
+    )
+}
+
+/// Dettaglio del riquadro dei trunk IP della piattaforma.
+pub fn platform_trunks_detail(trunks: &PlatformTrunkCounts) -> String {
+    format!(
+        "In attesa di approvazione; {}, {}",
+        agreed(trunks.approved, "approvat"),
+        agreed(trunks.rejected, "rifiutat")
+    )
+}
+
+/// Dettaglio del riquadro delle chiamate del tenant.
+pub const TENANT_CALLS_DETAIL: &str = "Canali attivi: una chiamata fra due parti ne usa due";
+/// Dettaglio del riquadro delle chiamate della piattaforma.
+pub const PLATFORM_CALLS_DETAIL: &str = "Canali attivi di tutti i tenant";
 
 /// Riquadri del tenant: solo quelli presenti (permesso `Elenco` sul
 /// modulo), ognuno porta alla sua pagina.
@@ -356,12 +418,7 @@ pub fn TenantTiles(counts: TenantCounts, #[prop(into)] tenant: String) -> impl I
         let (value, detail) = match counted {
             Counted::Known(counts) => (
                 Some(counts.total.to_string()),
-                Some(match counts.registered {
-                    Some(registered) => {
-                        registered_label(registered as usize, counts.total as usize)
-                    }
-                    None => "Registrazione non disponibile: Asterisk non risponde".to_string(),
-                }),
+                Some(extensions_detail(&counts)),
             ),
             Counted::Unavailable => (None, None),
         };
@@ -373,19 +430,7 @@ pub fn TenantTiles(counts: TenantCounts, #[prop(into)] tenant: String) -> impl I
     });
     let trunks = counts.trunks.map(|counted| {
         let (value, detail) = match counted {
-            Counted::Known(counts) => {
-                let mut parts = Vec::new();
-                if counts.pending > 0 {
-                    parts.push(format!("{} in attesa di approvazione", counts.pending));
-                }
-                if counts.rejected > 0 {
-                    parts.push(agreed(counts.rejected, "rifiutat"));
-                }
-                (
-                    Some(counts.total.to_string()),
-                    (!parts.is_empty()).then(|| parts.join(", ")),
-                )
-            }
+            Counted::Known(counts) => (Some(counts.total.to_string()), trunks_detail(&counts)),
             Counted::Unavailable => (None, None),
         };
         view! { <CountTile href=href("trunks") title="Trunk" value=value detail=detail /> }
@@ -394,10 +439,7 @@ pub fn TenantTiles(counts: TenantCounts, #[prop(into)] tenant: String) -> impl I
         let (value, detail) = match counted {
             Counted::Known(counts) => (
                 Some((counts.outbound + counts.inbound).to_string()),
-                Some(format!(
-                    "{} in uscita, {} in entrata",
-                    counts.outbound, counts.inbound
-                )),
+                Some(routes_detail(&counts)),
             ),
             Counted::Unavailable => (None, None),
         };
@@ -407,7 +449,7 @@ pub fn TenantTiles(counts: TenantCounts, #[prop(into)] tenant: String) -> impl I
         let value = known(counted).map(|count| count.to_string());
         let detail = value
             .is_some()
-            .then(|| "Canali attivi: una chiamata fra due parti ne usa due".to_string());
+            .then(|| TENANT_CALLS_DETAIL.to_string());
         view! { <CountTile href=href("calls") title="Chiamate in corso" value=value detail=detail /> }
     });
     view! {
@@ -428,18 +470,12 @@ pub fn PlatformTiles(counts: PlatformCounts) -> impl IntoView {
     let (value, detail) = match counts.ip_trunks {
         Counted::Known(trunks) => (
             Some(trunks.pending.to_string()),
-            Some(format!(
-                "In attesa di approvazione; {}, {}",
-                agreed(trunks.approved, "approvat"),
-                agreed(trunks.rejected, "rifiutat")
-            )),
+            Some(platform_trunks_detail(&trunks)),
         ),
         Counted::Unavailable => (None, None),
     };
     let calls = known(counts.calls).map(|count| count.to_string());
-    let calls_detail = calls
-        .is_some()
-        .then(|| "Canali attivi di tutti i tenant".to_string());
+    let calls_detail = calls.is_some().then(|| PLATFORM_CALLS_DETAIL.to_string());
     view! {
         <div data-name="DashboardTiles" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <CountTile href="/platform/admin/trunks".to_string() title="Richieste di trunk IP" value=value detail=detail />

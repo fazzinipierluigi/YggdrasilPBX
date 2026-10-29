@@ -364,7 +364,7 @@ pub fn CallsView(
 }
 
 /// Testo o "—" se vuoto.
-fn non_empty(value: &str) -> String {
+pub fn non_empty(value: &str) -> String {
     if value.is_empty() {
         "—".to_string()
     } else {

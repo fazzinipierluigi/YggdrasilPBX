@@ -6,6 +6,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+crossterm = { workspace = true, features = ["event-stream"] }
+futures = { workspace = true }
+ratatui = { workspace = true, features = ["crossterm_0_29"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
