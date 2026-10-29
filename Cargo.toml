@@ -57,6 +57,7 @@ toml = "1"
 tokio-util = "0.7.19"
 rcgen = "0.14.10"
 tempfile = "3.27.0"
+rustix = "1.1.5"
 argon2 = "0.5"
 axum-extra = { version = "0.12", features = ["cookie-signed"] }
 rand = "0.8"

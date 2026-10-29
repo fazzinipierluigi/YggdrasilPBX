@@ -1,5 +1,6 @@
 use axum::Router;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use yggdrasil_asterisk_supervisor::load_config as load_asterisk_config;
@@ -15,6 +16,96 @@ fn config_path_from_args() -> PathBuf {
         }
     }
     PathBuf::from("/etc/yggdrasil/config.toml")
+}
+
+/// Righe di log mostrate da `--logs` quando manca `--lines`.
+const DEFAULT_LOG_LINES: usize = 200;
+
+/// Argomenti di `yggdrasil tui` (dopo la parola `tui`).
+fn parse_tui_args(args: &[String]) -> Result<(PathBuf, yggdrasil_tui::CliMode), String> {
+    use yggdrasil_tui::{CliMode, LogKind};
+    let mut config = PathBuf::from("/etc/yggdrasil/config.toml");
+    let mut raw = false;
+    let mut kind: Option<LogKind> = None;
+    let mut lines: Option<usize> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--config" => {
+                config = PathBuf::from(iter.next().ok_or("--config richiede un percorso")?);
+            }
+            "--raw" => raw = true,
+            "--logs" => {
+                kind = Some(match iter.next().map(String::as_str) {
+                    Some("yggdrasil") => LogKind::Yggdrasil,
+                    Some("asterisk") => LogKind::Asterisk,
+                    _ => return Err("--logs richiede yggdrasil oppure asterisk".to_string()),
+                });
+            }
+            "--lines" => {
+                let value = iter.next().ok_or("--lines richiede un numero")?;
+                lines = Some(
+                    value
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or("--lines richiede un numero intero maggiore di zero")?,
+                );
+            }
+            other => return Err(format!("argomento sconosciuto: {other}")),
+        }
+    }
+    let mode = match (raw, kind, lines) {
+        (true, Some(_), _) => return Err("--raw e --logs non si combinano".to_string()),
+        (true, None, Some(_)) | (false, None, Some(_)) => {
+            return Err("--lines si usa solo con --logs".to_string());
+        }
+        (true, None, None) => CliMode::Raw,
+        (false, Some(kind), lines) => CliMode::Logs {
+            kind,
+            lines: lines.unwrap_or(DEFAULT_LOG_LINES),
+        },
+        (false, None, None) => CliMode::Interactive,
+    };
+    Ok((config, mode))
+}
+
+/// `yggdrasil tui`: legge solo `config.toml`, non apre log né database.
+async fn tui_main(args: &[String]) -> ExitCode {
+    let (config_path, mode) = match parse_tui_args(args) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            eprintln!("{message}");
+            eprintln!(
+                "Uso: yggdrasil tui [--config PERCORSO] [--raw | --logs yggdrasil|asterisk [--lines N]]"
+            );
+            return ExitCode::from(64);
+        }
+    };
+    let config = match load_config(&config_path) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!(
+                "Errore di configurazione ({}): {error}",
+                config_path.display()
+            );
+            return ExitCode::from(1);
+        }
+    };
+    let openrc_logs = ["openrc.out.log", "openrc.err.log"]
+        .iter()
+        .map(|name| PathBuf::from("/var/log/yggdrasil").join(name))
+        .filter(|path| path.exists())
+        .collect();
+    let options = yggdrasil_tui::TuiOptions {
+        socket: config.tui_socket.clone(),
+        logs: yggdrasil_tui::LogPaths {
+            yggdrasil: config.logging.path.clone(),
+            asterisk: yggdrasil_server::asterisk_log_path(&config.logging),
+        },
+        openrc_logs,
+    };
+    yggdrasil_tui::run(options, mode).await
 }
 
 fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
@@ -88,7 +179,16 @@ fn redact_mongo_uri(uri: &str) -> String {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("tui") {
+        return tui_main(&args[1..]).await;
+    }
+    service_main().await;
+    ExitCode::SUCCESS
+}
+
+async fn service_main() {
     let (bootstrap_layer, logging_handle) = yggdrasil_server::logging::build_bootstrap_layer();
     tracing_subscriber::registry().with(bootstrap_layer).init();
 
@@ -356,10 +456,12 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{placeholder_app, redact_mongo_uri};
+    use super::{parse_tui_args, placeholder_app, redact_mongo_uri};
     use axum::http::StatusCode;
+    use std::path::PathBuf;
     use tower::ServiceExt;
     use yggdrasil_server::setup::setup_app;
+    use yggdrasil_tui::{CliMode, LogKind};
 
     /// Stato senza MongoDB raggiungibile: il driver si collega solo alla
     /// prima operazione, e le richieste di questi test non ne fanno.
@@ -543,5 +645,61 @@ mod tests {
             redact_mongo_uri("mongodb://localhost:27017/"),
             "mongodb://localhost:27017/"
         );
+    }
+
+    fn tui(args: &[&str]) -> Result<(PathBuf, CliMode), String> {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+        parse_tui_args(&args)
+    }
+
+    #[test]
+    fn tui_defaults_to_interactive_with_the_default_config() {
+        assert_eq!(
+            tui(&[]),
+            Ok((
+                PathBuf::from("/etc/yggdrasil/config.toml"),
+                CliMode::Interactive
+            ))
+        );
+    }
+
+    #[test]
+    fn tui_accepts_config_raw_and_logs() {
+        assert_eq!(
+            tui(&["--config", "/tmp/c.toml", "--raw"]),
+            Ok((PathBuf::from("/tmp/c.toml"), CliMode::Raw))
+        );
+        assert_eq!(
+            tui(&["--logs", "asterisk", "--lines", "50"]).map(|p| p.1),
+            Ok(CliMode::Logs {
+                kind: LogKind::Asterisk,
+                lines: 50
+            })
+        );
+        assert_eq!(
+            tui(&["--logs", "yggdrasil"]).map(|p| p.1),
+            Ok(CliMode::Logs {
+                kind: LogKind::Yggdrasil,
+                lines: 200
+            })
+        );
+    }
+
+    #[test]
+    fn tui_rejects_bad_arguments() {
+        for args in [
+            &["--raw", "--logs", "yggdrasil"][..],
+            &["--logs"],
+            &["--logs", "altro"],
+            &["--lines", "5"],
+            &["--raw", "--lines", "5"],
+            &["--logs", "yggdrasil", "--lines", "0"],
+            &["--logs", "yggdrasil", "--lines", "x"],
+            &["--lines"],
+            &["--config"],
+            &["--boh"],
+        ] {
+            assert!(tui(args).is_err(), "{args:?}");
+        }
     }
 }

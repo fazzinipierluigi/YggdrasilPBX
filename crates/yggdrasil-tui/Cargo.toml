@@ -9,9 +9,10 @@ publish.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["io-util"] }
+rustix = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["io-util", "io-std", "macros", "net", "rt", "sync", "time"] }
 yggdrasil-ui = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time", "test-util"] }
