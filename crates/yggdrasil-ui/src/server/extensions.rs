@@ -134,7 +134,7 @@ pub struct ExtensionUsage {
 
 /// Dati del modulo di un interno (creazione e modifica). CallerID vuoto:
 /// nessuno.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtensionInput {
     pub number: String,
     pub display_name: String,

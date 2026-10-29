@@ -126,7 +126,7 @@ pub struct OutboundFormOptions {
 
 /// Dati del modulo di una rotta in uscita: `priority` e `strip` sono il
 /// testo dei campi (il server li valida); CallerID vuoto: nessuno.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboundRouteInput {
     pub name: String,
     pub priority: String,
@@ -337,7 +337,7 @@ pub struct InboundFormOptions {
 
 /// Dati del modulo di una rotta in entrata: `did` è un numero oppure
 /// [`ANY_DID`]; `destination_type` il valore di [`DestinationType::value`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundRouteInput {
     pub name: String,
     pub trunk: String,

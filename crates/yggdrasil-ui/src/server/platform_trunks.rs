@@ -50,7 +50,7 @@ pub async fn platform_ip_trunks() -> Result<Vec<PlatformTrunkRow>, ManageError> 
 
 /// Il trunk su cui agisce la piattaforma, con host e porta mostrati dalla
 /// pagina (`port` è il testo del campo nascosto).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformTrunkTarget {
     pub tenant: String,
     pub name: String,

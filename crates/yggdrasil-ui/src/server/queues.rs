@@ -105,7 +105,7 @@ pub struct MemberOption {
 /// Dati del modulo di una coda. `strategy` è il valore di
 /// [`Strategy::value`]; `members` i numeri separati da virgole (vedi
 /// [`parse_members`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueInput {
     pub number: String,
     pub display_name: String,

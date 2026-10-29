@@ -155,7 +155,7 @@ pub struct TrunkDetail {
 /// Dati del modulo di un trunk. `port` è il testo del campo (il server lo
 /// valida); `auth_mode` il valore di [`TrunkMode::value`]; `password` vuota
 /// in modifica lascia quella salvata. `Debug` oscura la password.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrunkInput {
     pub name: String,
     pub display_name: String,

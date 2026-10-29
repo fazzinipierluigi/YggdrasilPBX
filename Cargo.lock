@@ -5740,6 +5740,14 @@ dependencies = [
 [[package]]
 name = "yggdrasil-tui"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "yggdrasil-ui",
+]
 
 [[package]]
 name = "yggdrasil-ui"
