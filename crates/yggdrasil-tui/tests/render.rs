@@ -10,8 +10,8 @@ use ratatui::backend::TestBackend;
 
 use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Field, Form, Purpose, TOO_SMALL};
 use yggdrasil_tui::{
-    ClientError, Identity, InitSystem, LogKind, LogPaths, ManageError, Op, Permissions, ServerMsg,
-    ServiceAction, ServiceMode,
+    ClientError, Identity, InitSystem, LogKind, LogPaths, LoginFailure, ManageError, Op,
+    Permissions, ServerMsg, ServiceAction, ServiceMode,
 };
 use yggdrasil_ui::server::{
     AccessLevel, AsteriskState, AsteriskStatus, CallRow, CallsSnapshot, EndpointKind, IpApproval,
@@ -314,10 +314,55 @@ fn login_masks_the_password_and_shows_the_error() {
         }]
     );
     assert!(!format!("{actions:?}").contains("segreta"));
-    app.on_login(Err("Nome utente o password non validi".into()));
+    app.on_login(Err(LoginFailure::Rejected(
+        "Nome utente o password non validi".into(),
+    )));
     let out = screen(&app);
     assert!(out.contains("Nome utente o password non validi"), "{out}");
     assert!(!out.contains("•••••••"), "password non svuotata:\n{out}");
+}
+
+/// Login senza risposta entro 10 s: la TUI chiude la connessione e si
+/// riconnette, così una risposta tardiva (con un'identità che nessuno
+/// aspetta più) non viene mai letta. Torna al login con il messaggio e i
+/// campi già scritti, password esclusa.
+#[test]
+fn login_timeout_drops_the_connection_and_reconnects() {
+    let mut app = connected(false);
+    type_text(&mut app, "acme");
+    press(&mut app, KeyCode::Tab);
+    type_text(&mut app, "mario");
+    press(&mut app, KeyCode::Tab);
+    type_text(&mut app, "segreta");
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Action::Login { .. }]
+    ));
+    let actions = app.on_login(Err(LoginFailure::Timeout));
+    assert_eq!(actions, vec![Action::Disconnect, Action::Connect]);
+    // Una risposta che arrivasse comunque prima della nuova connessione
+    // non porta dentro.
+    assert!(
+        app.on_login(Ok(Identity::Platform {
+            username: "root".into(),
+        }))
+        .is_empty()
+    );
+    assert!(app.menu_labels().is_empty());
+    app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
+    let out = screen(&app);
+    assert!(
+        out.contains(yggdrasil_ui::server::SERVICE_UNAVAILABLE),
+        "{out}"
+    );
+    assert!(out.contains("acme") && out.contains("mario"), "{out}");
+    assert!(!out.contains("•••"), "password non svuotata:\n{out}");
+    // Il nuovo invio parte sulla nuova connessione.
+    press(&mut app, KeyCode::Char('x'));
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Action::Login { .. }]
+    ));
 }
 
 #[test]

@@ -14,6 +14,6 @@ pub use logtail::{LogChunk, LogFollower, tail_lines};
 pub use protocol::*;
 
 pub use cli::{CliMode, TuiOptions, run};
-pub use client::{Client, ClientError, Connect, connect};
+pub use client::{Client, ClientError, Connect, LoginFailure, connect};
 pub use invocation::{denied_text, shell_quote, sudo_command};
 pub use service::{InitSystem, ServiceAction, detect_init, is_root, run_service, service_command};

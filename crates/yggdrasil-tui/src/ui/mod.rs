@@ -46,7 +46,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{MissedTickBehavior, timeout};
 
 use crate::cli::TuiOptions;
-use crate::client::{Client, ClientError, Connect, connect};
+use crate::client::{Client, ClientError, Connect, LoginFailure, connect};
 use crate::logtail::LogFollower;
 use crate::protocol::{Identity, LogKind, Op, ServerMsg};
 use crate::service::{InitSystem, ServiceAction, detect_init, is_root, run_service};
@@ -111,7 +111,7 @@ enum Request {
 }
 
 enum WorkerOut {
-    Login(Result<Identity, String>),
+    Login(Result<Identity, LoginFailure>),
     Reply(Purpose, Result<Value, ClientError>),
     Lost,
 }

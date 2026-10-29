@@ -21,7 +21,7 @@ use yggdrasil_ui::server::{
     SESSION_MISSING, SipCredentials,
 };
 
-use crate::client::{CONNECTION_LOST, ClientError};
+use crate::client::{ClientError, LoginFailure};
 use crate::logtail::LogChunk;
 use crate::protocol::{Identity, LogKind, LogPaths, ManageError, Op, ServerMsg, ServiceMode};
 use crate::service::{InitSystem, ServiceAction};
@@ -349,6 +349,9 @@ pub struct App {
     /// Avvisi dei comandi confermati in attesa di risposta, per numero.
     commands: HashMap<u32, String>,
     next_command: u32,
+    /// Modulo di login da riproporre dopo la riconnessione per un login
+    /// senza risposta.
+    reconnect_login: Option<Login>,
 }
 
 impl App {
@@ -362,6 +365,7 @@ impl App {
             connecting: false,
             commands: HashMap::new(),
             next_command: 0,
+            reconnect_login: None,
         }
     }
 
@@ -510,8 +514,13 @@ impl App {
             return Vec::new();
         }
         let actions = self.leave();
+        let reconnect_login = self.reconnect_login.take();
         let screen = match outcome {
             ConnectOutcome::Connected(ServiceMode::Normal) => {
+                if let Some(login) = reconnect_login {
+                    self.set_screen(Screen::Login(login));
+                    return actions;
+                }
                 let message = matches!(
                     &self.screen,
                     Screen::Down(ServiceDown {
@@ -534,7 +543,7 @@ impl App {
         actions
     }
 
-    pub fn on_login(&mut self, result: Result<Identity, String>) -> Vec<Action> {
+    pub fn on_login(&mut self, result: Result<Identity, LoginFailure>) -> Vec<Action> {
         let Screen::Login(login) = &mut self.screen else {
             return Vec::new();
         };
@@ -545,8 +554,21 @@ impl App {
                 self.set_screen(Screen::Main(Box::new(main)));
                 actions
             }
-            Err(message) if message == CONNECTION_LOST => self.connection_lost(None),
-            Err(message) => {
+            Err(LoginFailure::Disconnected) => self.connection_lost(None),
+            // Come una connessione persa: si chiude e si riapre, così la
+            // risposta tardiva non viene mai letta. Il modulo resta (senza
+            // password) per la nuova connessione.
+            Err(LoginFailure::Timeout) => {
+                login.fail(SERVICE_UNAVAILABLE.to_string());
+                let login = login.clone();
+                let mut actions = self.leave();
+                self.set_screen(Screen::Connecting);
+                self.reconnect_login = Some(login);
+                self.connecting = true;
+                actions.extend([Action::Disconnect, Action::Connect]);
+                actions
+            }
+            Err(LoginFailure::Rejected(message)) => {
                 login.fail(message);
                 Vec::new()
             }

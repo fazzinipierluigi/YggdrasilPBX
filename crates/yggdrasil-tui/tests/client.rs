@@ -8,8 +8,8 @@ use std::time::Duration;
 use tokio::io::BufReader;
 use tokio::net::{UnixListener, UnixStream};
 use yggdrasil_tui::{
-    Client, ClientError, ClientMsg, Connect, Identity, LogKind, ManageError, Op, PROTOCOL_VERSION,
-    ServerMsg, ServiceMode, connect, read_frame, write_frame,
+    Client, ClientError, ClientMsg, Connect, Identity, LogKind, LoginFailure, ManageError, Op,
+    PROTOCOL_VERSION, ServerMsg, ServiceMode, connect, read_frame, write_frame,
 };
 
 /// Server di prova: per ogni connessione esegue `script`.
@@ -206,7 +206,10 @@ async fn login_success_and_failure() {
     });
     let mut client = connected(&path).await;
     let bad = client.login(None, "x".into(), "p".into()).await;
-    assert_eq!(bad, Err("Credenziali non valide".to_string()));
+    assert_eq!(
+        bad,
+        Err(LoginFailure::Rejected("Credenziali non valide".to_string()))
+    );
     let ok = client.login(None, "admin".into(), "p".into()).await;
     assert_eq!(
         ok,
@@ -358,8 +361,10 @@ async fn after_a_timeout_the_same_client_keeps_working() {
     assert_eq!(next, 2, "la risposta tardiva alla chiamata 1 va scartata");
 }
 
+/// Login senza risposta entro 10 s: `Timeout`, che la TUI tratta come
+/// connessione persa (la risposta tardiva non va mai letta).
 #[tokio::test(start_paused = true)]
-async fn login_timeout_is_service_unavailable() {
+async fn login_timeout_is_reported_as_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let path = fake_server(dir.path(), |stream| async move {
         let (mut r, _w) = greet(stream).await;
@@ -368,10 +373,7 @@ async fn login_timeout_is_service_unavailable() {
     });
     let mut client = connected(&path).await;
     let result = client.login(None, "admin".into(), "pw".into()).await;
-    assert_eq!(
-        result,
-        Err(yggdrasil_ui::server::SERVICE_UNAVAILABLE.to_string())
-    );
+    assert_eq!(result, Err(LoginFailure::Timeout));
 }
 
 #[tokio::test]

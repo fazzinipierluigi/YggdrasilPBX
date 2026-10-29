@@ -20,9 +20,6 @@ use crate::protocol::{
     ServerMsg, ServiceMode, read_frame, write_frame,
 };
 
-/// Messaggio di [`Client::login`] quando la connessione cade.
-pub const CONNECTION_LOST: &str = "Connessione al servizio persa";
-
 /// Attesa massima di ogni chiamata, dell'handshake e di ogni scrittura.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -51,6 +48,19 @@ pub enum ClientError {
     /// Nessuna risposta entro 10 s (per esempio MongoDB che non risponde):
     /// la connessione resta, la risposta tardiva verrà scartata.
     #[error("{}", SERVICE_UNAVAILABLE)]
+    Timeout,
+}
+
+/// Esito negativo di [`Client::login`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginFailure {
+    /// Login rifiutato dal servizio, con il messaggio da mostrare.
+    Rejected(String),
+    /// Connessione persa.
+    Disconnected,
+    /// Nessuna risposta entro 10 s. A differenza di una chiamata, la
+    /// connessione va chiusa: una risposta tardiva porterebbe un'identità
+    /// (o una sessione) che chi ha chiesto non aspetta più.
     Timeout,
 }
 
@@ -163,30 +173,34 @@ impl Client {
         }
     }
 
-    /// Accede con le credenziali; `Err` porta il messaggio da mostrare.
+    /// Accede con le credenziali.
     pub async fn login(
         &mut self,
         tenant: Option<String>,
         username: String,
         password: String,
-    ) -> Result<Identity, String> {
-        let lost = || CONNECTION_LOST.to_string();
+    ) -> Result<Identity, LoginFailure> {
         let msg = ClientMsg::Login {
             tenant,
             username,
             password,
         };
-        self.send(&msg).await.map_err(|_| lost())?;
+        self.send(&msg)
+            .await
+            .map_err(|_| LoginFailure::Disconnected)?;
         let deadline = Instant::now() + CALL_TIMEOUT;
         loop {
             match timeout_at(deadline, self.responses.recv()).await {
                 Ok(Some(ServerMsg::LoginOk { identity })) => return Ok(identity),
-                Ok(Some(ServerMsg::LoginFailed { message })) => return Err(message),
-                Ok(Some(ServerMsg::Bye { message })) => return Err(message),
+                Ok(Some(ServerMsg::LoginFailed { message })) => {
+                    return Err(LoginFailure::Rejected(message));
+                }
+                Ok(Some(ServerMsg::Bye { message })) => {
+                    return Err(LoginFailure::Rejected(message));
+                }
                 Ok(Some(_)) => {}
-                Ok(None) => return Err(lost()),
-                // Servizio lento (MongoDB): la connessione resta.
-                Err(_) => return Err(SERVICE_UNAVAILABLE.to_string()),
+                Ok(None) => return Err(LoginFailure::Disconnected),
+                Err(_) => return Err(LoginFailure::Timeout),
             }
         }
     }
