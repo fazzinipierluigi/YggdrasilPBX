@@ -361,7 +361,7 @@ pub fn PlatformCountsPanel() -> impl IntoView {
 }
 
 /// "1 rifiutato", "2 approvati": participio con l'accordo.
-pub fn agreed(count: u32, stem: &str) -> String {
+fn agreed(count: u32, stem: &str) -> String {
     let ending = if count == 1 { "o" } else { "i" };
     format!("{count} {stem}{ending}")
 }

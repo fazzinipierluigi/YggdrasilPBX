@@ -34,6 +34,9 @@ pub struct StatusView {
     counts: Option<Counts>,
     error: Option<String>,
     poll: Poll,
+    /// Conteggio per la conferma d'arresto già chiesto: `s` non ne chiede
+    /// un altro (né apre una seconda conferma).
+    stop_pending: bool,
 }
 
 impl Default for StatusView {
@@ -48,6 +51,7 @@ impl StatusView {
             counts: None,
             error: None,
             poll: Poll::every(STATUS_PERIOD),
+            stop_pending: false,
         }
     }
 
@@ -64,6 +68,10 @@ impl StatusView {
             purpose: Purpose::DashboardCounts,
             op,
         }]
+    }
+
+    pub fn stop_count_done(&mut self) {
+        self.stop_pending = false;
     }
 
     pub fn refresh(&mut self) {
@@ -97,10 +105,13 @@ impl StatusView {
     pub fn handle_key(&mut self, key: KeyEvent, ctx: &Ctx) -> Effects {
         let platform = ctx.platform();
         match key.code {
-            KeyCode::Char('s') if platform => Effects::actions(vec![Action::Call {
-                purpose: Purpose::StopCount,
-                op: Op::PlatformActiveCalls,
-            }]),
+            KeyCode::Char('s') if platform && !self.stop_pending => {
+                self.stop_pending = true;
+                Effects::actions(vec![Action::Call {
+                    purpose: Purpose::StopCount,
+                    op: Op::PlatformActiveCalls,
+                }])
+            }
             KeyCode::Char('a') if platform => Effects::overlay(Overlay::Confirm(Confirm::new(
                 "Avviare Asterisk?",
                 vec!["Il supervisore avvia Asterisk e le chiamate tornano possibili.".to_string()],

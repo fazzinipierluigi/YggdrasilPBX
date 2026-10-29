@@ -286,7 +286,7 @@ async fn closing_server_is_disconnected() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn silent_server_is_disconnected_after_the_timeout() {
+async fn silent_server_is_a_timeout_after_10_seconds() {
     let dir = tempfile::tempdir().unwrap();
     let path = fake_server(dir.path(), |stream| async move {
         let (mut r, _w) = greet(stream).await;
@@ -296,11 +296,59 @@ async fn silent_server_is_disconnected_after_the_timeout() {
     let mut client = connected(&path).await;
     let started = tokio::time::Instant::now();
     let result: Result<serde_json::Value, ClientError> = client.call(Op::QueuesList).await;
-    assert!(
-        matches!(result, Err(ClientError::Disconnected)),
-        "{result:?}"
-    );
+    assert!(matches!(result, Err(ClientError::Timeout)), "{result:?}");
     assert_eq!(started.elapsed(), Duration::from_secs(10));
+}
+
+/// Un servizio lento (MongoDB che non risponde) non chiude la connessione:
+/// la risposta tardiva si scarta e la chiamata successiva funziona.
+#[tokio::test(start_paused = true)]
+async fn after_a_timeout_the_same_client_keeps_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fake_server(dir.path(), |stream| async move {
+        let (mut r, mut w) = greet(stream).await;
+        // La prima chiamata riceve risposta solo quando arriva la seconda:
+        // dopo il timeout del client, e prima della risposta alla seconda.
+        let mut late: Option<u64> = None;
+        while let Some(ClientMsg::Call { id, .. }) = read_frame(&mut r).await.unwrap() {
+            let Some(first) = late.take() else {
+                late = Some(id);
+                continue;
+            };
+            for rid in [first, id] {
+                write_frame(
+                    &mut w,
+                    &ServerMsg::Reply {
+                        id: rid,
+                        result: Ok(serde_json::json!(rid)),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+        }
+    });
+    let mut client = connected(&path).await;
+    let slow: Result<u64, ClientError> = client.call(Op::QueuesList).await;
+    assert!(matches!(slow, Err(ClientError::Timeout)), "{slow:?}");
+    let next: u64 = client.call(Op::QueuesList).await.unwrap();
+    assert_eq!(next, 2, "la risposta tardiva alla chiamata 1 va scartata");
+}
+
+#[tokio::test(start_paused = true)]
+async fn login_timeout_is_service_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fake_server(dir.path(), |stream| async move {
+        let (mut r, _w) = greet(stream).await;
+        let _: Option<ClientMsg> = read_frame(&mut r).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    });
+    let mut client = connected(&path).await;
+    let result = client.login(None, "admin".into(), "pw".into()).await;
+    assert_eq!(
+        result,
+        Err(yggdrasil_ui::server::SERVICE_UNAVAILABLE.to_string())
+    );
 }
 
 #[tokio::test]

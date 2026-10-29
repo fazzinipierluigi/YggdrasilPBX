@@ -7,6 +7,7 @@
 //! [`Purpose`] delle sue risposte e, per i moduli, le varianti di
 //! [`Submit`].
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
@@ -19,7 +20,8 @@ use serde_json::Value;
 
 use yggdrasil_ui::layout::tenant_nav;
 use yggdrasil_ui::server::{
-    ACCESS_DENIED, AccessLevel, CallsSnapshot, PlatformTrunkTarget, SESSION_MISSING, SystemStatus,
+    ACCESS_DENIED, AccessLevel, CallsSnapshot, MAX_REASON_CHARS, PlatformTrunkTarget,
+    REASON_TOO_LONG, SERVICE_UNAVAILABLE, SESSION_MISSING, SystemStatus,
 };
 
 use crate::client::{CONNECTION_LOST, ClientError};
@@ -125,8 +127,9 @@ pub enum Purpose {
     Calls,
     /// Chiamate attive da mostrare nella conferma d'arresto di Asterisk.
     StopCount,
-    /// Comando confermato (avvio/arresto di Asterisk, approvazione…).
-    Command,
+    /// Comando confermato (avvio/arresto di Asterisk, approvazione…), con
+    /// il numero che lega la risposta al suo avviso.
+    Command(u32),
     PlatformTrunks,
     /// Invio del modulo aperto.
     Submit,
@@ -286,6 +289,15 @@ impl Notice {
             error: true,
         }
     }
+
+    /// Testo a video: l'esito si legge anche senza colori.
+    pub fn shown(&self) -> String {
+        if self.error {
+            format!("Errore: {}", self.text)
+        } else {
+            format!("✓ {}", self.text)
+        }
+    }
 }
 
 /// Invio di un modulo: che operazione costruire e che cosa dire dopo.
@@ -296,17 +308,19 @@ pub enum Submit {
 }
 
 impl Submit {
-    fn op(&self, form: &Form) -> Op {
-        let reason = form.value("reason").trim().to_string();
+    /// Operazione dai valori del modulo; `Err` (mostrato con
+    /// [`Form::apply_error`], senza inviare nulla) se un valore non si può
+    /// leggere.
+    pub fn op(&self, form: &Form) -> Result<Op, ManageError> {
         match self {
-            Self::RejectTrunk(target) => Op::PlatformTrunkReject {
+            Self::RejectTrunk(target) => Ok(Op::PlatformTrunkReject {
                 target: target.clone(),
-                reason,
-            },
-            Self::RevokeTrunk(target) => Op::PlatformTrunkRevoke {
+                reason: reason_value(form)?,
+            }),
+            Self::RevokeTrunk(target) => Ok(Op::PlatformTrunkRevoke {
                 target: target.clone(),
-                reason,
-            },
+                reason: reason_value(form)?,
+            }),
         }
     }
 
@@ -316,6 +330,20 @@ impl Submit {
             Self::RevokeTrunk(target) => crate::ui::platform_trunks::outcome("revocato", target),
         }
     }
+}
+
+/// Motivo di rifiuto o revoca: al massimo `MAX_REASON_CHARS` caratteri.
+fn reason_value(form: &Form) -> Result<String, ManageError> {
+    let reason = form.value("reason").trim().to_string();
+    if reason.chars().count() > MAX_REASON_CHARS {
+        let max = MAX_REASON_CHARS.to_string();
+        return Err(ManageError::with_params(
+            Some("reason"),
+            REASON_TOO_LONG,
+            &[&max],
+        ));
+    }
+    Ok(reason)
 }
 
 /// Modulo in una finestra sopra il contenuto.
@@ -597,7 +625,9 @@ impl Main {
         self.content.refresh();
     }
 
-    fn on_system_status(&mut self, result: Result<Value, ManageError>) {
+    /// Con `timed_out` (il servizio non ha risposto, per esempio MongoDB
+    /// giù) lo stato vecchio non vale più: "Stato non disponibile".
+    fn on_system_status(&mut self, result: Result<Value, ManageError>, timed_out: bool) {
         self.system.poll.done();
         match result.and_then(decode::<SystemStatus>) {
             Ok(status) => {
@@ -605,6 +635,9 @@ impl Main {
                 self.system.error = None;
             }
             Err(error) => {
+                if timed_out {
+                    self.system.status = None;
+                }
                 if error.message == ACCESS_DENIED {
                     self.system.poll.stop();
                     self.system.status = None;
@@ -638,8 +671,9 @@ pub struct App {
     pub notice: Option<Notice>,
     pub now: Instant,
     connecting: bool,
-    /// Avviso dopo la risposta del comando confermato.
-    command_done: Option<String>,
+    /// Avvisi dei comandi confermati in attesa di risposta, per numero.
+    commands: HashMap<u32, String>,
+    next_command: u32,
 }
 
 impl App {
@@ -651,7 +685,8 @@ impl App {
             notice: None,
             now: Instant::now(),
             connecting: false,
-            command_done: None,
+            commands: HashMap::new(),
+            next_command: 0,
         }
     }
 
@@ -684,7 +719,7 @@ impl App {
         self.screen = screen;
         self.overlays.clear();
         self.notice = None;
-        self.command_done = None;
+        self.commands.clear();
     }
 
     /// Azioni per lasciare la schermata corrente (log seguiti).
@@ -833,8 +868,11 @@ impl App {
         purpose: Purpose,
         result: Result<Value, ClientError>,
     ) -> Vec<Action> {
+        let timed_out = matches!(result, Err(ClientError::Timeout));
         let result = match result {
             Err(ClientError::Disconnected) => return self.connection_lost(None),
+            // Nessuna risposta entro 10 s: connessione e sessione restano.
+            Err(ClientError::Timeout) => Err(ManageError::general(SERVICE_UNAVAILABLE)),
             Err(ClientError::Manage(error)) if error.message == SESSION_MISSING => {
                 if !self.logged_in() {
                     return Vec::new();
@@ -850,7 +888,7 @@ impl App {
         };
         let effects = match purpose {
             Purpose::SystemStatus => {
-                main.on_system_status(result);
+                main.on_system_status(result, timed_out);
                 Effects::default()
             }
             Purpose::DashboardCounts | Purpose::Calls | Purpose::PlatformTrunks => {
@@ -863,12 +901,19 @@ impl App {
                 main.content.on_reply(purpose, result, &ctx);
                 Effects::default()
             }
-            Purpose::StopCount => match result.and_then(decode::<CallsSnapshot>) {
-                Ok(snapshot) => Effects::overlay(Overlay::Confirm(status::stop_confirm(&snapshot))),
-                Err(error) => Effects::notice(Notice::error(error.message)),
-            },
-            Purpose::Command => {
-                let done = self.command_done.take();
+            Purpose::StopCount => {
+                if let Content::Status(view) = &mut main.content {
+                    view.stop_count_done();
+                }
+                match result.and_then(decode::<CallsSnapshot>) {
+                    Ok(snapshot) => {
+                        Effects::overlay(Overlay::Confirm(status::stop_confirm(&snapshot)))
+                    }
+                    Err(error) => Effects::notice(Notice::error(error.message)),
+                }
+            }
+            Purpose::Command(id) => {
+                let done = self.commands.remove(&id);
                 match result {
                     Ok(_) => {
                         main.refresh();
@@ -878,13 +923,21 @@ impl App {
                 }
             }
             Purpose::Submit => {
-                let Some(Overlay::Form(overlay)) = self.overlays.last_mut() else {
+                // Il modulo può avere sopra un'altra finestra (conferma d'uscita).
+                let Some(index) = self
+                    .overlays
+                    .iter()
+                    .rposition(|o| matches!(o, Overlay::Form(_)))
+                else {
+                    return Vec::new();
+                };
+                let Some(Overlay::Form(overlay)) = self.overlays.get_mut(index) else {
                     return Vec::new();
                 };
                 match result {
                     Ok(_) => {
                         let done = overlay.submit.done();
-                        self.overlays.pop();
+                        self.overlays.remove(index);
                         main.refresh();
                         Effects::notice(Notice::ok(done))
                     }
@@ -896,7 +949,11 @@ impl App {
                 }
             }
         };
-        self.apply(effects)
+        let actions = self.apply(effects);
+        if timed_out && self.notice.is_none() {
+            self.notice = Some(Notice::error(SERVICE_UNAVAILABLE));
+        }
+        actions
     }
 
     pub fn on_event(&mut self, msg: ServerMsg) -> Vec<Action> {
@@ -1097,9 +1154,11 @@ impl App {
                     self.overlays.pop();
                     match then {
                         Then::Call { op, done } => {
-                            self.command_done = Some(done);
+                            let id = self.next_command;
+                            self.next_command = self.next_command.wrapping_add(1);
+                            self.commands.insert(id, done);
                             vec![Action::Call {
-                                purpose: Purpose::Command,
+                                purpose: Purpose::Command(id),
                                 op: *op,
                             }]
                         }
@@ -1119,14 +1178,20 @@ impl App {
                         self.overlays.pop();
                         Vec::new()
                     }
-                    FormEvent::Submit => {
-                        overlay.form.clear_errors();
-                        overlay.busy = true;
-                        vec![Action::Call {
-                            purpose: Purpose::Submit,
-                            op: overlay.submit.op(&overlay.form),
-                        }]
-                    }
+                    FormEvent::Submit => match overlay.submit.op(&overlay.form) {
+                        Ok(op) => {
+                            overlay.form.clear_errors();
+                            overlay.busy = true;
+                            vec![Action::Call {
+                                purpose: Purpose::Submit,
+                                op,
+                            }]
+                        }
+                        Err(error) => {
+                            overlay.form.apply_error(&error);
+                            Vec::new()
+                        }
+                    },
                 }
             }
         }
@@ -1190,5 +1255,46 @@ impl App {
             _ => sections.push(("Tasti", vec![("q Ctrl+C", "esci")])),
         }
         sections
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::form::Field;
+
+    fn target() -> PlatformTrunkTarget {
+        PlatformTrunkTarget {
+            tenant: "acme".into(),
+            name: "sede".into(),
+            host: "10.0.0.1".into(),
+            port: "5060".into(),
+        }
+    }
+
+    #[test]
+    fn submit_op_rejects_values_it_cannot_send() {
+        let mut form = Form::new("Rifiuto", vec![Field::text("reason", "Motivo")]);
+        if let Some(field) = form.field_mut("reason") {
+            field.value = "x".repeat(MAX_REASON_CHARS + 1);
+        }
+        let error = Submit::RejectTrunk(target())
+            .op(&form)
+            .expect_err("motivo troppo lungo");
+        assert_eq!(error.field.as_deref(), Some("reason"));
+        assert_eq!(error.message, "Il motivo supera i 500 caratteri");
+        form.apply_error(&error);
+        assert!(form.field("reason").is_some_and(|f| f.error.is_some()));
+
+        if let Some(field) = form.field_mut("reason") {
+            field.value = "  ok  ".into();
+        }
+        assert_eq!(
+            Submit::RevokeTrunk(target()).op(&form),
+            Ok(Op::PlatformTrunkRevoke {
+                target: target(),
+                reason: "ok".into(),
+            })
+        );
     }
 }

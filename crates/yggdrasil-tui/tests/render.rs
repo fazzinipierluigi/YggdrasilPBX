@@ -355,11 +355,8 @@ fn stopping_asterisk_asks_confirmation_with_the_active_calls() {
         "{out}"
     );
     assert_eq!(
-        press(&mut app, KeyCode::Enter),
-        vec![Action::Call {
-            purpose: Purpose::Command,
-            op: Op::AsteriskStop,
-        }]
+        command_op(&press(&mut app, KeyCode::Enter)).1,
+        Op::AsteriskStop
     );
     assert!(!screen(&app).contains("Arrestare Asterisk?"));
 }
@@ -671,18 +668,16 @@ fn platform_trunks_approve_and_reject_with_reason() {
     // Approva: conferma, poi il comando.
     press(&mut app, KeyCode::Char('a'));
     assert!(screen(&app).contains("Approvare il trunk sede di acme?"));
+    let (purpose, op) = command_op(&press(&mut app, KeyCode::Enter));
     assert_eq!(
-        press(&mut app, KeyCode::Enter),
-        vec![Action::Call {
-            purpose: Purpose::Command,
-            op: Op::PlatformTrunkApprove {
-                target: trunk_target("sede"),
-            },
-        }]
+        op,
+        Op::PlatformTrunkApprove {
+            target: trunk_target("sede"),
+        }
     );
-    let actions = app.on_reply(Purpose::Command, Ok(serde_json::Value::Null));
+    let actions = app.on_reply(purpose, Ok(serde_json::Value::Null));
     assert!(actions.is_empty());
-    assert!(screen(&app).contains("Trunk sede di acme approvato"));
+    assert!(screen(&app).contains("✓ Trunk sede di acme approvato"));
     let now = app.now;
     assert!(app.on_tick(now).contains(&Action::Call {
         purpose: Purpose::PlatformTrunks,
@@ -691,7 +686,9 @@ fn platform_trunks_approve_and_reject_with_reason() {
 
     // Rifiuta: modulo con il motivo; l'errore resta accanto al campo.
     press(&mut app, KeyCode::Char('r'));
-    assert!(screen(&app).contains("Rifiutare il trunk sede di acme?"));
+    let out = screen(&app);
+    assert!(out.contains("┌ Rifiutare il trunk sede di acme?"), "{out}");
+    assert!(!out.contains("Conferma"), "{out}");
     type_text(&mut app, "non è del provider");
     // `q` nel campo è una lettera; Ctrl+C con modifiche non salvate chiede conferma.
     assert!(press(&mut app, KeyCode::Char('q')).is_empty());
@@ -749,4 +746,104 @@ fn reject_reason_is_capped_at_max_reason_chars() {
         ] => assert_eq!(reason.chars().count(), MAX_REASON_CHARS),
         other => panic!("azioni inattese: {other:?}"),
     }
+}
+
+/// Il comando confermato: `(purpose, op)` dell'unica azione.
+fn command_op(actions: &[Action]) -> (Purpose, Op) {
+    match actions {
+        [
+            Action::Call {
+                purpose: purpose @ Purpose::Command(_),
+                op,
+            },
+        ] => (*purpose, op.clone()),
+        other => panic!("atteso un comando, ottenuto {other:?}"),
+    }
+}
+
+#[test]
+fn timeout_keeps_the_session_and_shows_a_notice() {
+    let mut app = platform();
+    open_section(&mut app, "Chiamate");
+    let actions = app.on_reply(Purpose::Calls, Err(ClientError::Timeout));
+    assert!(!actions.contains(&Action::Disconnect), "{actions:?}");
+    let out = screen(&app);
+    assert!(
+        out.contains("Errore: Servizio non disponibile, riprovare"),
+        "{out}"
+    );
+    assert!(out.contains("Log Asterisk"), "ancora nel guscio:\n{out}");
+    let poll = Action::Call {
+        purpose: Purpose::Calls,
+        op: Op::PlatformActiveCalls,
+    };
+    let now = app.now;
+    assert!(app.on_tick(now + Duration::from_secs(3)).contains(&poll));
+}
+
+#[test]
+fn status_timeout_renders_not_available() {
+    let mut app = platform();
+    app.on_reply(Purpose::SystemStatus, Ok(status(AsteriskState::Running)));
+    assert!(screen(&app).contains("Asterisk ● In esecuzione"));
+    app.on_reply(Purpose::SystemStatus, Err(ClientError::Timeout));
+    let out = screen(&app);
+    assert!(out.contains("Stato non disponibile"), "{out}");
+    assert!(
+        !out.contains("In esecuzione"),
+        "stato vecchio a video:\n{out}"
+    );
+    assert!(out.contains("Log Asterisk"), "{out}");
+}
+
+#[test]
+fn concurrent_commands_keep_their_own_notice() {
+    let mut app = platform();
+    press(&mut app, KeyCode::Char('a'));
+    let (start, _) = command_op(&press(&mut app, KeyCode::Enter));
+    press(&mut app, KeyCode::Char('s'));
+    app.on_reply(Purpose::StopCount, Ok(snapshot(true, Vec::new())));
+    let (stop, _) = command_op(&press(&mut app, KeyCode::Enter));
+    assert_ne!(start, stop);
+    app.on_reply(stop, Ok(serde_json::Value::Null));
+    assert!(screen(&app).contains("✓ Arresto di Asterisk richiesto"));
+    app.on_reply(start, Ok(serde_json::Value::Null));
+    assert!(screen(&app).contains("✓ Avvio di Asterisk richiesto"));
+}
+
+#[test]
+fn stop_key_ignored_while_the_count_is_in_flight() {
+    let mut app = platform();
+    assert_eq!(press(&mut app, KeyCode::Char('s')).len(), 1);
+    assert!(press(&mut app, KeyCode::Char('s')).is_empty());
+    app.on_reply(Purpose::StopCount, Err(ClientError::Timeout));
+    assert_eq!(press(&mut app, KeyCode::Char('s')).len(), 1);
+}
+
+#[test]
+fn submit_reply_reaches_the_form_under_a_quit_confirm() {
+    let mut app = platform();
+    open_section(&mut app, "Trunk IP");
+    app.on_reply(
+        Purpose::PlatformTrunks,
+        Ok(serde_json::to_value(vec![trunk_row("sede", IpApproval::Pending)]).expect("json")),
+    );
+    press(&mut app, KeyCode::Char('r'));
+    type_text(&mut app, "ab");
+    assert_eq!(press(&mut app, KeyCode::Enter).len(), 1);
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(screen(&app).contains("Uscire dalla TUI?"));
+    app.on_reply(
+        Purpose::Submit,
+        Err(ClientError::Manage(ManageError::at(
+            "reason",
+            "Motivo non valido",
+        ))),
+    );
+    press(&mut app, KeyCode::Esc);
+    let out = screen(&app);
+    assert!(out.contains("Motivo non valido"), "{out}");
+    // Il modulo non è più in attesa: si può correggere e reinviare.
+    press(&mut app, KeyCode::Backspace);
+    assert_eq!(press(&mut app, KeyCode::Enter).len(), 1);
 }

@@ -13,6 +13,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout, timeout_at};
 
+use yggdrasil_ui::server::SERVICE_UNAVAILABLE;
+
 use crate::protocol::{
     ClientMsg, FrameError, Identity, LogKind, ManageError, Op, PROTOCOL_VERSION, ServerMsg,
     ServiceMode, read_frame, write_frame,
@@ -41,9 +43,14 @@ pub enum ClientError {
     /// Errore di dominio riportato dal servizio.
     #[error("{}", .0.message)]
     Manage(ManageError),
-    /// Connessione persa, chiusa dal servizio o senza risposta entro 10 s.
+    /// Connessione persa o chiusa dal servizio (anche una scrittura che
+    /// non parte entro 10 s).
     #[error("connessione al servizio persa")]
     Disconnected,
+    /// Nessuna risposta entro 10 s (per esempio MongoDB che non risponde):
+    /// la connessione resta, la risposta tardiva verrà scartata.
+    #[error("{}", SERVICE_UNAVAILABLE)]
+    Timeout,
 }
 
 /// Connessione al canale locale dopo l'handshake. Una chiamata alla volta.
@@ -172,7 +179,9 @@ impl Client {
                 Ok(Some(ServerMsg::LoginFailed { message })) => return Err(message),
                 Ok(Some(ServerMsg::Bye { message })) => return Err(message),
                 Ok(Some(_)) => {}
-                Ok(None) | Err(_) => return Err(lost()),
+                Ok(None) => return Err(lost()),
+                // Servizio lento (MongoDB): la connessione resta.
+                Err(_) => return Err(SERVICE_UNAVAILABLE.to_string()),
             }
         }
     }
@@ -203,9 +212,10 @@ impl Client {
                         Err(error) => Err(ClientError::Manage(error)),
                     };
                 }
-                Ok(Some(ServerMsg::Bye { .. })) | Ok(None) | Err(_) => {
+                Ok(Some(ServerMsg::Bye { .. })) | Ok(None) => {
                     return Err(ClientError::Disconnected);
                 }
+                Err(_) => return Err(ClientError::Timeout),
                 // Risposta tardiva di una chiamata precedente.
                 Ok(Some(_)) => {}
             }

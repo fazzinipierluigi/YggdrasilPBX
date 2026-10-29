@@ -300,7 +300,7 @@ pub fn render_main(frame: &mut Frame, main: &Main, now: Instant, notice: Option<
             ok_style()
         };
         frame.render_widget(
-            Paragraph::new(Line::styled(notice.text.clone(), style)),
+            Paragraph::new(Line::styled(notice.shown(), style)),
             notice_area,
         );
     }
@@ -337,22 +337,14 @@ pub fn render_form_overlay(frame: &mut Frame, overlay: &FormOverlay) {
     let rows = intro_rows + field_rows + 6;
     let height = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2);
     let area = centered(frame.area(), 72, height);
-    let inner = popup(frame, area, "Conferma");
-    let intro_height = u16::try_from(intro_rows + 2).unwrap_or(u16::MAX);
-    let [title, intro, fields, keys] = Layout::vertical([
-        Constraint::Length(2),
+    let inner = popup(frame, area, &overlay.form.title);
+    let intro_height = u16::try_from(intro_rows + 1).unwrap_or(u16::MAX);
+    let [intro, fields, keys] = Layout::vertical([
         Constraint::Length(intro_height),
         Constraint::Fill(1),
         Constraint::Length(1),
     ])
     .areas(inner);
-    frame.render_widget(
-        wrapped(Line::styled(
-            overlay.form.title.clone(),
-            Style::new().add_modifier(Modifier::BOLD),
-        )),
-        title,
-    );
     let intro_lines: Vec<Line> = overlay
         .intro
         .iter()
