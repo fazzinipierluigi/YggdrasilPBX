@@ -11,17 +11,22 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::BufReader;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use yggdrasil_tui::{LogPaths, ServiceMode};
+use yggdrasil_tui::{
+    ClientMsg, LogPaths, PEER_DENIED, ServerMsg, ServiceMode, read_frame, write_frame,
+};
 
 /// Permessi del socket: proprietario e gruppo del servizio.
 const SOCKET_MODE: u32 = 0o660;
 /// Attesa massima, allo shutdown, delle connessioni che chiudono (e
 /// cancellano la loro sessione).
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Attesa massima per rispondere a un peer non ammesso.
+const REFUSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Serve il canale locale su `path` finché `shutdown` non si completa.
 ///
@@ -60,6 +65,7 @@ pub async fn serve_local_channel(
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
                     if !peer_allowed(&stream, euid) {
+                        connections.spawn(refuse(stream));
                         continue;
                     }
                     let Ok(permit) = slots.clone().try_acquire_owned() else {
@@ -145,9 +151,31 @@ async fn bind(path: &Path) -> Result<(UnixListener, SocketGuard), String> {
 }
 
 /// Peer root o con lo stesso utente effettivo del servizio.
+fn uid_allowed(uid: u32, euid: u32) -> bool {
+    uid == 0 || uid == euid
+}
+
+/// Connessione di un peer non ammesso: aspetta il suo `Hello` (così la
+/// chiusura non trova dati non letti, che il client vedrebbe come un
+/// reset), risponde `Bye` con [`PEER_DENIED`] e chiude. Al massimo
+/// [`REFUSE_TIMEOUT`].
+async fn refuse(stream: UnixStream) {
+    let (read, mut write) = stream.into_split();
+    let _ = tokio::time::timeout(REFUSE_TIMEOUT, async move {
+        let mut reader = BufReader::new(read);
+        let _ = read_frame::<_, ClientMsg>(&mut reader).await;
+        let bye = ServerMsg::Bye {
+            message: PEER_DENIED.to_string(),
+        };
+        let _ = write_frame(&mut write, &bye).await;
+    })
+    .await;
+}
+
+/// Peer root o con lo stesso utente effettivo del servizio.
 fn peer_allowed(stream: &UnixStream, euid: u32) -> bool {
     match stream.peer_cred() {
-        Ok(cred) if cred.uid() == 0 || cred.uid() == euid => true,
+        Ok(cred) if uid_allowed(cred.uid(), euid) => true,
         Ok(cred) => {
             tracing::warn!(
                 "canale locale della TUI: connessione dell'utente {} rifiutata",
@@ -159,5 +187,48 @@ fn peer_allowed(stream: &UnixStream, euid: u32) -> bool {
             tracing::warn!("canale locale della TUI: credenziali del peer illeggibili: {error}");
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yggdrasil_tui::PROTOCOL_VERSION;
+
+    #[test]
+    fn only_root_and_the_service_user_are_allowed() {
+        assert!(uid_allowed(0, 990));
+        assert!(uid_allowed(990, 990));
+        assert!(!uid_allowed(1000, 990));
+        // un membro del gruppo del servizio ha un altro UID
+        assert!(!uid_allowed(991, 990));
+    }
+
+    /// Il peer rifiutato riceve, dopo il suo `Hello`, `Bye` con
+    /// [`PEER_DENIED`] e poi la chiusura.
+    #[tokio::test]
+    async fn refused_peer_gets_bye_with_the_reason() {
+        let (server, client) = UnixStream::pair().unwrap();
+        let refusal = tokio::spawn(refuse(server));
+        let (r, mut w) = client.into_split();
+        let mut r = BufReader::new(r);
+        write_frame(
+            &mut w,
+            &ClientMsg::Hello {
+                version: PROTOCOL_VERSION,
+            },
+        )
+        .await
+        .unwrap();
+        let answer: Option<ServerMsg> = read_frame(&mut r).await.unwrap();
+        assert_eq!(
+            answer,
+            Some(ServerMsg::Bye {
+                message: PEER_DENIED.to_string()
+            })
+        );
+        let end: Option<ServerMsg> = read_frame(&mut r).await.unwrap();
+        assert_eq!(end, None);
+        refusal.await.unwrap();
     }
 }

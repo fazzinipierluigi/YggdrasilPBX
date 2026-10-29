@@ -139,6 +139,29 @@ async fn bye_at_handshake_is_incompatible_with_its_message() {
     }
 }
 
+/// Utente rifiutato dal servizio (credenziali del peer: per esempio un
+/// membro del gruppo `yggdrasil` che non è l'utente `yggdrasil`): come un
+/// socket non accessibile, non come un servizio fermo o incompatibile.
+#[tokio::test]
+async fn peer_refused_by_the_service_is_permission_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fake_server(dir.path(), |stream| async move {
+        let (r, mut w) = stream.into_split();
+        let mut r = BufReader::new(r);
+        let _: Option<ClientMsg> = read_frame(&mut r).await.unwrap();
+        write_frame(
+            &mut w,
+            &ServerMsg::Bye {
+                message: yggdrasil_tui::PEER_DENIED.into(),
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let result = connect(&path).await;
+    assert!(matches!(result, Connect::PermissionDenied), "{result:?}");
+}
+
 #[tokio::test]
 async fn setup_mode_is_reported() {
     let dir = tempfile::tempdir().unwrap();

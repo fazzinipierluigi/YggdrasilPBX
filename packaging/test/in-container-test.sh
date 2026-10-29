@@ -2332,6 +2332,28 @@ check "come nobody, con una configurazione leggibile: --raw esce con 3 (permesso
 check "come nobody nessuna riga dal servizio su stdout" test ! -s /root/tui-nobody.out
 rm -rf /tmp/tui-nobody
 
+# Un membro del gruppo yggdrasil che non è l'utente yggdrasil legge
+# config.toml, attraversa /run/yggdrasil e apre il socket (0660), ma il
+# servizio controlla l'UID del peer: risponde Bye "Serve root o l'utente
+# yggdrasil" e --raw esce con 3 e l'invito a sudo, non con "servizio non
+# raggiungibile". L'utente si rimuove subito dopo.
+if has_command groupadd && has_command useradd; then
+    useradd -M -G yggdrasil tuigrp
+else
+    adduser -D -H tuigrp && addgroup tuigrp yggdrasil
+fi
+tui_input gruppo "$platform_login"
+tui_status=$(tui_raw gruppo runuser -u tuigrp -- "$tui_bin" tui --raw)
+check "un membro del gruppo yggdrasil (utente tuigrp) apre il socket ma il servizio lo rifiuta: --raw esce con 3 e suggerisce 'sudo $tui_bin tui --raw' (codice $tui_status)" \
+    test "$tui_status $(grep -cxF "Permesso negato sul socket $tui_socket: serve root o l'utente yggdrasil: sudo $tui_bin tui --raw" /root/tui-gruppo.err)" = "3 1"
+check "per il membro del gruppo nessuna riga dal servizio su stdout" test ! -s /root/tui-gruppo.out
+if has_command userdel; then
+    userdel tuigrp
+else
+    deluser tuigrp
+    delgroup tuigrp 2>/dev/null || true
+fi
+
 check "/var/log/yggdrasil/asterisk.log esiste e non è vuoto (logger.conf con percorso assoluto)" \
     test -s /var/log/yggdrasil/asterisk.log
 tui_input log-asterisk

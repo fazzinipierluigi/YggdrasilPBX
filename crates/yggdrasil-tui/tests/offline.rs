@@ -224,3 +224,39 @@ async fn raw_permission_denied_is_exit_3_and_suggests_the_invocation() {
     );
     assert!(out.is_empty());
 }
+
+/// Il servizio rifiuta l'utente (credenziali del peer) con `Bye`
+/// [`PEER_DENIED`](yggdrasil_tui::PEER_DENIED) dopo l'`Hello`: stesso codice
+/// 3 e stesso invito a `sudo` del socket non accessibile, niente su stdout.
+#[tokio::test]
+async fn raw_peer_refused_by_the_service_is_exit_3() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tui.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (r, mut w) = stream.into_split();
+        let mut r = BufReader::new(r);
+        let _: Option<ClientMsg> = read_frame(&mut r).await.unwrap();
+        write_frame(
+            &mut w,
+            &ServerMsg::Bye {
+                message: yggdrasil_tui::PEER_DENIED.into(),
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run_raw(&path, &b""[..], &mut out, &mut err, SUDO).await;
+    let err = String::from_utf8(err).unwrap();
+    assert_eq!(code, ExitCode::from(3), "{err}");
+    assert_eq!(
+        err.trim_end(),
+        format!(
+            "Permesso negato sul socket {}: serve root o l'utente yggdrasil: {SUDO}",
+            path.display()
+        )
+    );
+    assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
+}

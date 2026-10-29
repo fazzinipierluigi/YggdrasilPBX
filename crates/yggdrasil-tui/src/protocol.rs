@@ -19,6 +19,11 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Lunghezza massima di un messaggio (senza il `\n` finale).
 pub const MAX_FRAME: usize = 1024 * 1024;
 
+/// Messaggio del `Bye` con cui il servizio chiude la connessione di un
+/// utente che non è root né l'utente del servizio (credenziali del peer):
+/// il client lo tratta come un permesso negato sul socket.
+pub const PEER_DENIED: &str = "Serve root o l'utente yggdrasil";
+
 /// Percorsi dei file di log mostrati dalla TUI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogPaths {

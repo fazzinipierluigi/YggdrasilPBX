@@ -13,7 +13,9 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::logtail::tail_lines;
-use crate::protocol::{ClientMsg, LogKind, LogPaths, PROTOCOL_VERSION, write_frame};
+use crate::protocol::{
+    ClientMsg, LogKind, LogPaths, PEER_DENIED, PROTOCOL_VERSION, ServerMsg, write_frame,
+};
 
 /// Silenzio massimo del servizio con risposte ancora attese.
 const RAW_SILENCE: Duration = Duration::from_secs(10);
@@ -88,6 +90,23 @@ where
     });
 }
 
+/// Testo del permesso negato (socket non accessibile o utente rifiutato dal
+/// servizio).
+fn denied_on_socket(socket: &Path, sudo_command: &str) -> String {
+    format!(
+        "Permesso negato sul socket {}: serve root o l'utente yggdrasil: {sudo_command}",
+        socket.display()
+    )
+}
+
+/// La riga è il `Bye` con cui il servizio rifiuta l'utente.
+fn peer_denied(line: &[u8]) -> bool {
+    matches!(
+        serde_json::from_slice::<ServerMsg>(line),
+        Ok(ServerMsg::Bye { message }) if message == PEER_DENIED
+    )
+}
+
 async fn emit<W: AsyncWrite + Unpin>(out: &mut W, line: &[u8]) -> io::Result<()> {
     out.write_all(line).await?;
     out.write_all(b"\n").await?;
@@ -112,11 +131,7 @@ where
     let stream = match UnixStream::connect(socket).await {
         Ok(stream) => stream,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let _ = writeln!(
-                err,
-                "Permesso negato sul socket {}: serve root o l'utente yggdrasil: {sudo_command}",
-                socket.display()
-            );
+            let _ = writeln!(err, "{}", denied_on_socket(socket, sudo_command));
             return ExitCode::from(3);
         }
         Err(_) => {
@@ -151,6 +166,10 @@ where
     }
     while matches!(first.last(), Some(b'\n' | b'\r')) {
         first.pop();
+    }
+    if peer_denied(&first) {
+        let _ = writeln!(err, "{}", denied_on_socket(socket, sudo_command));
+        return ExitCode::from(3);
     }
     if emit(stdout, &first).await.is_err() {
         return ExitCode::from(1);

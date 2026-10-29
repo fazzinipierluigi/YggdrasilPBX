@@ -16,8 +16,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 use yggdrasil_ui::server::SERVICE_UNAVAILABLE;
 
 use crate::protocol::{
-    ClientMsg, FrameError, Identity, LogKind, ManageError, Op, PROTOCOL_VERSION, ServerMsg,
-    ServiceMode, read_frame, write_frame,
+    ClientMsg, FrameError, Identity, LogKind, ManageError, Op, PEER_DENIED, PROTOCOL_VERSION,
+    ServerMsg, ServiceMode, read_frame, write_frame,
 };
 
 /// Messaggio di [`Client::login`] quando la connessione cade.
@@ -32,7 +32,8 @@ pub enum Connect {
     Connected(Client, ServiceMode),
     /// Socket assente o senza nessuno in ascolto.
     ServiceDown,
-    /// Il socket esiste ma l'utente non può aprirlo.
+    /// Il socket esiste ma l'utente non può aprirlo, o il servizio lo ha
+    /// rifiutato (`Bye` con [`PEER_DENIED`]).
     PermissionDenied,
     /// Versione del protocollo diversa o handshake non valido.
     Incompatible(String),
@@ -119,6 +120,10 @@ pub async fn connect(path: &Path) -> Connect {
         Ok(Ok(Some(ServerMsg::Hello { version, .. }))) => Connect::Incompatible(format!(
             "Versione del protocollo del servizio: {version}, attesa: {PROTOCOL_VERSION}"
         )),
+        // Utente rifiutato dal servizio (credenziali del peer).
+        Ok(Ok(Some(ServerMsg::Bye { message }))) if message == PEER_DENIED => {
+            Connect::PermissionDenied
+        }
         Ok(Ok(Some(ServerMsg::Bye { message }))) => Connect::Incompatible(message),
         Ok(Ok(Some(_))) | Ok(Err(FrameError::Malformed | FrameError::TooLong)) => {
             Connect::Incompatible("Risposta del servizio non riconosciuta".to_string())
