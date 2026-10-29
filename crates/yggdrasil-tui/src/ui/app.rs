@@ -407,6 +407,7 @@ impl App {
             Screen::Main(main) => main.content.close(),
             Screen::Down(down) if down.disk.is_some() => vec![Action::StopFollow],
             Screen::Setup(setup) if setup.disk.is_some() => vec![Action::StopFollow],
+            Screen::Login(login) if login.disk.is_some() => vec![Action::StopFollow],
             _ => Vec::new(),
         }
     }
@@ -549,7 +550,9 @@ impl App {
         };
         match result {
             Ok(identity) => {
-                let (mut main, mut actions) = Main::new(identity, &self.env);
+                let mut actions = self.leave();
+                let (mut main, opened) = Main::new(identity, &self.env);
+                actions.extend(opened);
                 actions.extend(main.tick(self.now));
                 self.set_screen(Screen::Main(Box::new(main)));
                 actions
@@ -560,7 +563,8 @@ impl App {
             // password) per la nuova connessione.
             Err(LoginFailure::Timeout) => {
                 login.fail(SERVICE_UNAVAILABLE.to_string());
-                let login = login.clone();
+                let mut login = login.clone();
+                login.disk = None;
                 let mut actions = self.leave();
                 self.set_screen(Screen::Connecting);
                 self.reconnect_login = Some(login);
@@ -747,6 +751,7 @@ impl App {
         let disk = match &mut self.screen {
             Screen::Down(down) => down.disk.as_mut(),
             Screen::Setup(setup) => setup.disk.as_mut(),
+            Screen::Login(login) => login.disk.as_mut(),
             _ => None,
         };
         if let Some(disk) = disk {
@@ -801,7 +806,7 @@ impl App {
                 Some(actions) => actions,
                 None => vec![Action::Quit],
             },
-            Screen::Login(login) => login.handle_key(key),
+            Screen::Login(login) => login.handle_key(key, &env),
             Screen::Main(main) => {
                 if !main.content.captures_input() {
                     match key.code {

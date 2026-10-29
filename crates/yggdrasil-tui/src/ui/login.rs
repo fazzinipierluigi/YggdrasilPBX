@@ -1,20 +1,26 @@
 //! Login: Tenant (vuoto = amministratore della piattaforma), Utente,
-//! Password mascherata.
+//! Password mascherata. Con Ctrl+L i log dal disco (decisione 7: il
+//! servizio risponde ma il login può non essere possibile, per esempio con
+//! MongoDB irraggiungibile).
 
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::text::Line;
 
-use crate::ui::app::Action;
+use crate::ui::app::{Action, Env};
 use crate::ui::form::{Field, Form, FormEvent};
 use crate::ui::layout::{centered, muted_style, popup, render_key_line, wrapped};
+use crate::ui::logs::DiskLogs;
+use crate::ui::service_down::{disk_key, open_disk, render_disk};
 
 #[derive(Debug, Clone)]
 pub struct Login {
     form: Form,
     /// In attesa della risposta.
     busy: bool,
+    /// Log dal disco aperti sopra il modulo.
+    pub disk: Option<DiskLogs>,
 }
 
 impl Login {
@@ -29,7 +35,11 @@ impl Login {
             ],
         );
         form.set_error(message);
-        Self { form, busy: false }
+        Self {
+            form,
+            busy: false,
+            disk: None,
+        }
     }
 
     /// Login rifiutato: messaggio in cima, password svuotata.
@@ -42,7 +52,21 @@ impl Login {
         self.form.focus("password");
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent) -> Vec<Action> {
+    pub fn handle_key(&mut self, key: KeyEvent, env: &Env) -> Vec<Action> {
+        if self.disk.is_some() {
+            if let Some(actions) = disk_key(&mut self.disk, key) {
+                return actions;
+            }
+            return match key.code {
+                KeyCode::Char('q') => vec![Action::Quit],
+                _ => Vec::new(),
+            };
+        }
+        // Tasto non testuale: le lettere vanno nei campi. Anche durante
+        // l'attesa della risposta (MongoDB lento).
+        if key.code == KeyCode::Char('l') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return open_disk(&mut self.disk, env);
+        }
         if self.busy {
             return Vec::new();
         }
@@ -69,6 +93,10 @@ impl Login {
     }
 
     pub fn render(&self, frame: &mut Frame) {
+        if let Some(disk) = &self.disk {
+            render_disk(frame, "Accesso", disk);
+            return;
+        }
         let [body, keys] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
         let area = centered(body, 64, 14);
@@ -93,7 +121,11 @@ impl Login {
         render_key_line(
             frame,
             keys,
-            &[("Invio", "accedi"), ("Tab ↑↓", "campo")],
+            &[
+                ("Invio", "accedi"),
+                ("Tab ↑↓", "campo"),
+                ("Ctrl+L", "log dal disco"),
+            ],
             &[("Ctrl+C", "esci")],
         );
     }

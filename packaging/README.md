@@ -446,13 +446,17 @@ Accesso:
   directory: se manca, la TUI non è disponibile (un errore nel log) e il servizio continua.
   Il servizio accetta solo root e l'utente `yggdrasil` (controllo dell'UID del processo che si
   collega). Un altro utente riceve "Serve root o l'utente yggdrasil: sudo …" (codice 3),
-  anche quando non può leggere `config.toml`. Il comando dopo `sudo` è quello lanciato, con il
+  anche quando non può leggere `config.toml` e anche quando, membro del gruppo `yggdrasil`,
+  apre il socket ma il servizio lo rifiuta. Il comando dopo `sudo` è quello lanciato, con il
   percorso del binario e gli argomenti così come sono stati scritti (quotati per la shell se
   serve): lanciando `/var/lib/yggdrasil/current/yggdrasil tui` il suggerimento è `sudo
   /var/lib/yggdrasil/current/yggdrasil tui`. Lo stesso vale per gli altri inviti a `sudo` della
   TUI (servizio fermo, log non leggibile).
 - Dopo la connessione la TUI chiede Tenant, Utente e Password, gli stessi della UI web: Tenant
-  vuoto è la piattaforma. Il log e l'arresto di Asterisk sono solo della piattaforma.
+  vuoto è la piattaforma. Il log e l'arresto di Asterisk sono solo della piattaforma. Se il
+  login non riesce (per esempio MongoDB irraggiungibile), Ctrl+L dal login apre i log letti
+  dal disco, come a servizio fermo. Un login senza risposta entro 10 s chiude la connessione
+  e la riapre.
 - Avvio e arresto del servizio (`systemctl` oppure `rc-service`) li esegue la TUI solo da root;
   altrimenti mostra il comando da lanciare con `sudo`.
 - A servizio fermo la TUI lo dice, riprova ogni 2 s e mostra i log letti dal disco (se il

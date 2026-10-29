@@ -365,6 +365,93 @@ fn login_timeout_drops_the_connection_and_reconnects() {
     ));
 }
 
+fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
+/// Servizio acceso ma login impossibile (MongoDB irraggiungibile): dal
+/// login si aprono i log dal disco (decisione 7) con un tasto non testuale,
+/// mostrato nella barra dei tasti; Esc torna al modulo.
+#[test]
+fn login_opens_the_disk_logs_with_ctrl_l() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut env = env(true);
+    env.logs.yggdrasil = dir.path().join("yggdrasil.log");
+    let mut app = App::new(env.clone());
+    app.start();
+    app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
+    let out = screen(&app);
+    assert!(out.contains("Ctrl+L log dal disco"), "{out}");
+
+    // Una "l" scritta nel modulo resta testo.
+    type_text(&mut app, "l");
+    assert!(!screen(&app).contains("Log non ancora presente"));
+
+    let actions = app.handle_key(ctrl('l'));
+    assert_eq!(
+        actions,
+        vec![Action::FollowFile(env.logs.yggdrasil.clone())]
+    );
+    app.on_file(Ok(yggdrasil_tui::LogChunk::Lines {
+        lines: vec!["MongoDB irraggiungibile: timeout".into()],
+        reset: true,
+    }));
+    let out = screen(&app);
+    assert!(out.contains("MongoDB irraggiungibile: timeout"), "{out}");
+    assert!(!out.contains("Password"), "{out}");
+    assert_eq!(
+        press(&mut app, KeyCode::Right),
+        vec![Action::FollowFile(env.logs.asterisk.clone())]
+    );
+    assert_eq!(press(&mut app, KeyCode::Esc), vec![Action::StopFollow]);
+    let out = screen(&app);
+    assert!(out.contains("Password"), "{out}");
+    assert!(out.contains("Ctrl+L log dal disco"), "{out}");
+}
+
+/// Log dal disco non leggibili dal login: lo stesso invito a `sudo` della
+/// schermata del servizio fermo.
+#[test]
+fn login_disk_logs_unreadable_suggest_sudo() {
+    let mut app = connected(false);
+    assert!(matches!(
+        app.handle_key(ctrl('l')).as_slice(),
+        [Action::FollowFile(_)]
+    ));
+    app.on_file(Err(std::io::Error::from(
+        std::io::ErrorKind::PermissionDenied,
+    )));
+    let out = flat(&app);
+    assert!(
+        out.contains("Permesso negato: rilanciare con sudo yggdrasil tui"),
+        "{out}"
+    );
+}
+
+/// Login riuscito con i log dal disco aperti: si smette di seguire il file.
+#[test]
+fn login_success_stops_following_the_disk_log() {
+    let mut app = connected(true);
+    type_text(&mut app, "");
+    press(&mut app, KeyCode::Tab);
+    type_text(&mut app, "admin");
+    press(&mut app, KeyCode::Tab);
+    type_text(&mut app, "pw");
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Action::Login { .. }]
+    ));
+    assert!(matches!(
+        app.handle_key(ctrl('l')).as_slice(),
+        [Action::FollowFile(_)]
+    ));
+    let actions = app.on_login(Ok(Identity::Platform {
+        username: "admin".into(),
+    }));
+    assert_eq!(actions.first(), Some(&Action::StopFollow), "{actions:?}");
+    assert!(!app.menu_labels().is_empty());
+}
+
 #[test]
 fn setup_mode_shows_the_setup_message_and_disk_logs_only() {
     let mut app = App::new(env(true));

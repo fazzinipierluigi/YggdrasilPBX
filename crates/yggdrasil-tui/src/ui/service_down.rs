@@ -58,7 +58,7 @@ fn can_start(env: &Env) -> bool {
 }
 
 /// Tasti dei log dal disco aperti; `None` se il tasto non è loro.
-fn disk_key(disk: &mut Option<DiskLogs>, key: KeyEvent) -> Option<Vec<Action>> {
+pub(crate) fn disk_key(disk: &mut Option<DiskLogs>, key: KeyEvent) -> Option<Vec<Action>> {
     let logs = disk.as_mut()?;
     if logs.view.editing() {
         logs.view.handle_key(key);
@@ -80,14 +80,16 @@ fn disk_key(disk: &mut Option<DiskLogs>, key: KeyEvent) -> Option<Vec<Action>> {
     }
 }
 
-fn open_disk(disk: &mut Option<DiskLogs>, env: &Env) -> Vec<Action> {
+/// Apre i log dal disco (stesse regole ovunque: il file se leggibile,
+/// altrimenti l'invito a `sudo` di [`DiskLogs`]).
+pub(crate) fn open_disk(disk: &mut Option<DiskLogs>, env: &Env) -> Vec<Action> {
     let logs = DiskLogs::new(&env.logs, &env.openrc_logs, &env.sudo_command);
     let path = logs.path();
     *disk = Some(logs);
     path.map(Action::FollowFile).into_iter().collect()
 }
 
-fn render_disk(frame: &mut Frame, title: &str, disk: &DiskLogs) {
+pub(crate) fn render_disk(frame: &mut Frame, title: &str, disk: &DiskLogs) {
     let [top, body, keys] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Fill(1),
