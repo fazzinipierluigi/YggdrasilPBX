@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -57,25 +57,20 @@ pub fn run_logs(
     }
 }
 
-/// Id di una riga `{"Call":{"id":N,...}}` (solo per contare le risposte).
-fn call_id(line: &[u8]) -> Option<u64> {
+/// Chiave del messaggio (`{"Chiave":{...}}`) e, se c'e', il suo `id`; serve
+/// solo a contare le risposte attese, le righe passano senza modifiche.
+fn tag_of(line: &[u8]) -> Option<(String, Option<u64>)> {
     let value: serde_json::Value = serde_json::from_slice(line).ok()?;
-    value.get("Call")?.get("id")?.as_u64()
-}
-
-/// Id di una riga `{"Reply":{"id":N,...}}`.
-fn reply_id(line: &[u8]) -> Option<u64> {
-    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
-    value.get("Reply")?.get("id")?.as_u64()
+    let (key, inner) = value.as_object()?.iter().next()?;
+    Some((key.clone(), inner.get("id").and_then(|id| id.as_u64())))
 }
 
 /// Invia a `tx` ogni riga non vuota (senza `\n`) fino a fine flusso.
-fn spawn_lines<R>(reader: R, tx: mpsc::Sender<Vec<u8>>)
+fn spawn_lines<R>(mut reader: R, tx: mpsc::Sender<Vec<u8>>)
 where
-    R: AsyncRead + Unpin + Send + 'static,
+    R: AsyncBufRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        let mut reader = BufReader::new(reader);
         loop {
             let mut line = Vec::new();
             match reader.read_until(b'\n', &mut line).await {
@@ -167,14 +162,16 @@ where
     }
 
     let (stdin_tx, mut stdin_rx) = mpsc::channel(16);
-    spawn_lines(stdin, stdin_tx);
+    spawn_lines(BufReader::new(stdin), stdin_tx);
     let (socket_tx, mut socket_rx) = mpsc::channel(16);
-    spawn_lines(socket_reader.into_inner(), socket_tx);
+    spawn_lines(socket_reader, socket_tx);
 
+    // Risposte attese: id delle `Call` e numero di `Login` senza esito.
     let mut pending: HashSet<u64> = HashSet::new();
+    let mut logins: usize = 0;
     let mut stdin_open = true;
     loop {
-        if !stdin_open && pending.is_empty() {
+        if !stdin_open && pending.is_empty() && logins == 0 {
             return ExitCode::SUCCESS;
         }
         // Il silenzio conta solo quando si attendono le ultime risposte.
@@ -186,8 +183,12 @@ where
         tokio::select! {
             line = stdin_rx.recv(), if stdin_open => match line {
                 Some(line) => {
-                    if let Some(id) = call_id(&line) {
-                        pending.insert(id);
+                    match tag_of(&line) {
+                        Some((tag, Some(id))) if tag == "Call" => {
+                            pending.insert(id);
+                        }
+                        Some((tag, _)) if tag == "Login" => logins += 1,
+                        _ => {}
                     }
                     let sent = write.write_all(&line).await.is_ok()
                         && write.write_all(b"\n").await.is_ok()
@@ -201,8 +202,14 @@ where
             },
             line = timeout(socket_wait, socket_rx.recv()) => match line {
                 Ok(Some(line)) => {
-                    if let Some(id) = reply_id(&line) {
-                        pending.remove(&id);
+                    match tag_of(&line) {
+                        Some((tag, Some(id))) if tag == "Reply" => {
+                            pending.remove(&id);
+                        }
+                        Some((tag, _)) if tag == "LoginOk" || tag == "LoginFailed" => {
+                            logins = logins.saturating_sub(1);
+                        }
+                        _ => {}
                     }
                     if emit(stdout, &line).await.is_err() {
                         return ExitCode::from(1);
@@ -210,7 +217,7 @@ where
                 }
                 Ok(None) => {
                     // Servizio chiuso: se non si attende altro, è una fine regolare.
-                    return if pending.is_empty() {
+                    return if pending.is_empty() && logins == 0 {
                         ExitCode::SUCCESS
                     } else {
                         let _ = writeln!(err, "Il servizio ha chiuso la connessione");

@@ -19,7 +19,7 @@ fn config_path_from_args() -> PathBuf {
 }
 
 /// Righe di log mostrate da `--logs` quando manca `--lines`.
-const DEFAULT_LOG_LINES: usize = 200;
+const DEFAULT_LOG_LINES: usize = 50;
 
 /// Argomenti di `yggdrasil tui` (dopo la parola `tui`).
 fn parse_tui_args(args: &[String]) -> Result<(PathBuf, yggdrasil_tui::CliMode), String> {
@@ -680,7 +680,7 @@ mod tests {
             tui(&["--logs", "yggdrasil"]).map(|p| p.1),
             Ok(CliMode::Logs {
                 kind: LogKind::Yggdrasil,
-                lines: 200
+                lines: 50
             })
         );
     }

@@ -96,7 +96,16 @@ fn echo_server(dir: &std::path::Path) -> std::path::PathBuf {
         .await
         .unwrap();
         while let Ok(Some(msg)) = read_frame::<_, ClientMsg>(&mut r).await {
-            if let ClientMsg::Call { id, .. } = msg {
+            if let ClientMsg::Login { .. } = msg {
+                write_frame(
+                    &mut w,
+                    &ServerMsg::LoginFailed {
+                        message: "Credenziali non valide".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            } else if let ClientMsg::Call { id, .. } = msg {
                 write_frame(
                     &mut w,
                     &ServerMsg::Reply {
@@ -156,4 +165,28 @@ async fn raw_with_empty_stdin_ends_after_the_handshake() {
     let code = run_raw(&path, &b""[..], &mut out, &mut err).await;
     assert_eq!(code, ExitCode::SUCCESS);
     assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 1);
+}
+
+#[tokio::test]
+async fn raw_waits_for_the_login_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = echo_server(dir.path());
+    let login = ClientMsg::Login {
+        tenant: None,
+        username: "x".into(),
+        password: "p".into(),
+    };
+    let input = format!("{}\n", serde_json::to_string(&login).unwrap());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run_raw(
+        &path,
+        std::io::Cursor::new(input.into_bytes()),
+        &mut out,
+        &mut err,
+    )
+    .await;
+    assert_eq!(code, ExitCode::SUCCESS, "{}", String::from_utf8_lossy(&err));
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(text.contains("LoginFailed"), "{text}");
 }
