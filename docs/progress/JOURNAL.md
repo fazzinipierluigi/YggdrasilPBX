@@ -2010,11 +2010,14 @@ task con subagent-driven-development, ognuno con review (ledger
   ricreato dopo il riavvio; in 18 a servizio fermo socket assente, `--raw` con codice 2,
   `--logs yggdrasil` che stampa righe. Correzione trovata dal test: un utente che non può
   leggere `config.toml` riceveva "Errore di configurazione" con codice 1; ora codice 3 e
-  l'invito a usare `sudo` (`064806c`, test unitari rossi prima).
+  l'invito a usare `sudo` (`064806c`, test unitari rossi prima). Giro di correzioni dalla
+  review: ogni invito a `sudo` della TUI ripete il comando lanciato (`argv[0]` e argomenti,
+  quotati per la shell), perché il binario installato non è nel `PATH`; test di installazione
+  rieseguito su debian-12 explicit (615, verde) con i grep sul testo esatto.
 
-Suite 892 passati, 0 falliti (`logs/t7-suite.log`); fmt, clippy e shellcheck 0.11.0 puliti.
-Build di release verde; dimensioni: binario 76086896 byte (72537744 dopo il pezzo 2), tarball
-23389361, WASM 3259018. Matrice ridotta (sezione 16e con 27 verifiche, più 2 in 17 e 5 in 18):
+Suite 902 passati, 0 falliti dopo il giro di correzioni del Task 7 (`logs/t7-fix1-suite.log`; 892 prima); fmt, clippy e shellcheck 0.11.0 puliti.
+Build di release verde; dimensioni: binario 76081352 byte (72537744 dopo il pezzo 2), tarball
+23397402, WASM 3259018. Matrice ridotta (sezione 16e con 27 verifiche, più 2 in 17 e 5 in 18):
 
 | Sistema | explicit | rendered |
 |---|---|---|
@@ -2043,7 +2046,7 @@ focus sul menu; colonna Tenant assente nelle chiamate di piattaforma; riquadro d
 fisso 72×18; dopo una creazione la TUI resta sull'elenco (la web apre il dettaglio);
 destinazione in entrata in una sola select; `wrapped_rows` che ignora gli spazi iniziali o
 doppi; nessun test del modulo con introduzione; membro con nome vuoto mostrato come "N · ".
-Dal Task 7: il binario non è nel `PATH` mentre il messaggio di permesso negato dice `sudo
-yggdrasil tui`.
+Dal Task 7, chiuso nel giro di correzioni: il suggerimento `sudo` ripete il comando lanciato
+(il binario non è nel `PATH`).
 
 Merge in `develop` NON eseguito: manca la review finale whole-branch.

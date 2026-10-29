@@ -2322,11 +2322,13 @@ install -m 0755 "$tui_bin" /tmp/tui-nobody/yggdrasil
 install -m 0644 "$config_file" /tmp/tui-nobody/config.toml
 tui_input nobody "$platform_login"
 tui_status=$(tui_raw nobody runuser -u nobody -- /tmp/tui-nobody/yggdrasil tui --raw)
-check "come nobody, config.toml non leggibile: --raw esce con 3 e chiede sudo (codice $tui_status)" \
-    test "$tui_status $(grep -cF "Serve root o l'utente yggdrasil: sudo yggdrasil tui" /root/tui-nobody.err)" = "3 1"
+# Il comando suggerito ripete quello lanciato, percorso del binario compreso
+# (non è nel PATH).
+check "come nobody, config.toml non leggibile: --raw esce con 3 e suggerisce 'sudo /tmp/tui-nobody/yggdrasil tui --raw' (codice $tui_status)" \
+    test "$tui_status $(grep -cxF "Serve root o l'utente yggdrasil: sudo /tmp/tui-nobody/yggdrasil tui --raw" /root/tui-nobody.err)" = "3 1"
 tui_status=$(tui_raw nobody runuser -u nobody -- /tmp/tui-nobody/yggdrasil tui --config /tmp/tui-nobody/config.toml --raw)
-check "come nobody, con una configurazione leggibile: --raw esce con 3 (permesso negato sul socket, codice $tui_status)" \
-    test "$tui_status $(grep -c 'Permesso negato sul socket' /root/tui-nobody.err)" = "3 1"
+check "come nobody, con una configurazione leggibile: --raw esce con 3 (permesso negato sul socket, con il comando lanciato dopo sudo, codice $tui_status)" \
+    test "$tui_status $(grep -cxF "Permesso negato sul socket $tui_socket: serve root o l'utente yggdrasil: sudo /tmp/tui-nobody/yggdrasil tui --config /tmp/tui-nobody/config.toml --raw" /root/tui-nobody.err)" = "3 1"
 check "come nobody nessuna riga dal servizio su stdout" test ! -s /root/tui-nobody.out
 rm -rf /tmp/tui-nobody
 

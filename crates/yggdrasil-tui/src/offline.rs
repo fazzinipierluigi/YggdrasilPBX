@@ -103,6 +103,7 @@ pub async fn run_raw<R, W>(
     stdin: R,
     stdout: &mut W,
     err: &mut impl Write,
+    sudo_command: &str,
 ) -> ExitCode
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -113,7 +114,7 @@ where
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             let _ = writeln!(
                 err,
-                "Permesso negato sul socket {}: serve root o il gruppo del servizio",
+                "Permesso negato sul socket {}: serve root o l'utente yggdrasil: {sudo_command}",
                 socket.display()
             );
             return ExitCode::from(3);

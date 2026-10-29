@@ -3,6 +3,7 @@
 
 pub mod cli;
 pub mod client;
+pub mod invocation;
 pub mod logtail;
 pub mod offline;
 pub mod protocol;
@@ -14,4 +15,5 @@ pub use protocol::*;
 
 pub use cli::{CliMode, TuiOptions, run};
 pub use client::{Client, ClientError, Connect, connect};
+pub use invocation::{denied_text, shell_quote, sudo_command};
 pub use service::{InitSystem, ServiceAction, detect_init, is_root, run_service, service_command};

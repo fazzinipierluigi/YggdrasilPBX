@@ -10,7 +10,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::logtail::LogChunk;
 use crate::protocol::LogPaths;
@@ -36,7 +36,7 @@ pub struct LogView {
     /// Righe dal fondo (solo in pausa).
     scroll: usize,
     /// "Log non ancora presente" o errore di lettura.
-    notice: Option<String>,
+    pub(crate) notice: Option<String>,
 }
 
 fn push_capped(buffer: &mut VecDeque<String>, lines: Vec<String>) {
@@ -173,7 +173,8 @@ impl LogView {
 
         if let Some(notice) = &self.notice {
             frame.render_widget(
-                Paragraph::new(Line::styled(notice.clone(), muted_style())),
+                Paragraph::new(Line::styled(notice.clone(), muted_style()))
+                    .wrap(Wrap { trim: false }),
                 body,
             );
             return;
@@ -212,12 +213,14 @@ impl LogView {
 #[derive(Debug, Clone)]
 pub struct DiskLogs {
     files: Vec<(String, PathBuf)>,
+    /// Comando da suggerire con `sudo` se un log non è leggibile.
+    sudo_command: String,
     current: usize,
     pub view: LogView,
 }
 
 impl DiskLogs {
-    pub fn new(logs: &LogPaths, openrc_logs: &[PathBuf]) -> Self {
+    pub fn new(logs: &LogPaths, openrc_logs: &[PathBuf], sudo_command: &str) -> Self {
         let mut files = vec![
             ("Yggdrasil".to_string(), logs.yggdrasil.clone()),
             ("Asterisk".to_string(), logs.asterisk.clone()),
@@ -231,6 +234,7 @@ impl DiskLogs {
         }
         Self {
             files,
+            sudo_command: sudo_command.to_string(),
             current: 0,
             view: LogView::default(),
         }
@@ -268,7 +272,7 @@ impl DiskLogs {
             }
             Err(error) => {
                 let message = if error.kind() == io::ErrorKind::PermissionDenied {
-                    "Permesso negato: rilanciare con sudo yggdrasil tui".to_string()
+                    format!("Permesso negato: rilanciare con {}", self.sudo_command)
                 } else {
                     format!("Impossibile leggere il log: {error}")
                 };
@@ -323,5 +327,28 @@ impl LogView {
         self.lines.clear();
         self.held.clear();
         self.held_reset = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::path::PathBuf;
+
+    use super::DiskLogs;
+    use crate::protocol::LogPaths;
+
+    #[test]
+    fn unreadable_disk_log_suggests_the_invocation() {
+        let logs = LogPaths {
+            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
+            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
+        };
+        let mut disk = DiskLogs::new(&logs, &[], "sudo /opt/ygg/yggdrasil tui");
+        disk.on_chunk(Err(io::Error::from(io::ErrorKind::PermissionDenied)));
+        assert_eq!(
+            disk.view.notice.as_deref(),
+            Some("Permesso negato: rilanciare con sudo /opt/ygg/yggdrasil tui")
+        );
     }
 }

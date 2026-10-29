@@ -65,6 +65,7 @@ pub async fn run_interactive(options: TuiOptions) -> ExitCode {
         init: detect_init(),
         logs: options.logs.clone(),
         openrc_logs: options.openrc_logs.clone(),
+        sudo_command: options.sudo_command.clone(),
     };
     let mut terminal = match ratatui::try_init() {
         Ok(terminal) => terminal,

@@ -54,6 +54,8 @@ pub struct Env {
     pub init: Option<InitSystem>,
     pub logs: LogPaths,
     pub openrc_logs: Vec<PathBuf>,
+    /// Comando da suggerire con `sudo`: quello con cui la TUI è stata lanciata.
+    pub sudo_command: String,
 }
 
 /// Operazione che il ciclo esegue.
@@ -334,8 +336,6 @@ pub enum Screen {
     Login(Login),
     Main(Box<Main>),
 }
-
-pub const DENIED_TEXT: &str = "Serve root o l'utente yggdrasil: sudo yggdrasil tui";
 
 #[derive(Debug, Clone)]
 pub struct App {
@@ -926,7 +926,7 @@ impl App {
             Screen::Denied => layout::render_message(
                 frame,
                 "Accesso al servizio negato",
-                &[DENIED_TEXT.to_string()],
+                &[crate::invocation::denied_text(&self.env.sudo_command)],
             ),
             Screen::Incompatible(message) => layout::render_message(
                 frame,

@@ -5,6 +5,8 @@ use std::process::ExitCode;
 use tokio::io::BufReader;
 use tokio::net::UnixListener;
 use yggdrasil_tui::offline::{run_logs, run_raw};
+
+const SUDO: &str = "sudo /var/lib/yggdrasil/current/yggdrasil tui";
 use yggdrasil_tui::{
     ClientMsg, LogKind, LogPaths, Op, PROTOCOL_VERSION, ServerMsg, ServiceMode, read_frame,
     write_frame,
@@ -69,6 +71,7 @@ async fn raw_missing_socket_is_exit_2() {
         &b""[..],
         &mut out,
         &mut err,
+        SUDO,
     )
     .await;
     assert_eq!(code, ExitCode::from(2));
@@ -139,6 +142,7 @@ async fn raw_prints_hello_then_waits_for_every_reply() {
         std::io::Cursor::new(input.into_bytes()),
         &mut out,
         &mut err,
+        SUDO,
     )
     .await;
     assert_eq!(code, ExitCode::SUCCESS, "{}", String::from_utf8_lossy(&err));
@@ -162,7 +166,7 @@ async fn raw_with_empty_stdin_ends_after_the_handshake() {
     let dir = tempfile::tempdir().unwrap();
     let path = echo_server(dir.path());
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = run_raw(&path, &b""[..], &mut out, &mut err).await;
+    let code = run_raw(&path, &b""[..], &mut out, &mut err, SUDO).await;
     assert_eq!(code, ExitCode::SUCCESS);
     assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 1);
 }
@@ -183,10 +187,40 @@ async fn raw_waits_for_the_login_reply() {
         std::io::Cursor::new(input.into_bytes()),
         &mut out,
         &mut err,
+        SUDO,
     )
     .await;
     assert_eq!(code, ExitCode::SUCCESS, "{}", String::from_utf8_lossy(&err));
     let text = String::from_utf8(out).unwrap();
     assert_eq!(text.lines().count(), 2, "{text}");
     assert!(text.contains("LoginFailed"), "{text}");
+}
+
+/// Socket in una directory senza permessi: `connect` dà EACCES (non da root,
+/// che i permessi non li vede).
+#[tokio::test]
+async fn raw_permission_denied_is_exit_3_and_suggests_the_invocation() {
+    use std::os::unix::fs::PermissionsExt;
+    if yggdrasil_tui::is_root() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("chiusa");
+    std::fs::create_dir(&locked).unwrap();
+    let path = locked.join("tui.sock");
+    let _listener = UnixListener::bind(&path).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run_raw(&path, &b""[..], &mut out, &mut err, SUDO).await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(code, ExitCode::from(3));
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.contains("Permesso negato sul socket"), "{err}");
+    assert!(
+        err.contains(
+            "serve root o l'utente yggdrasil: sudo /var/lib/yggdrasil/current/yggdrasil tui"
+        ),
+        "{err}"
+    );
+    assert!(out.is_empty());
 }

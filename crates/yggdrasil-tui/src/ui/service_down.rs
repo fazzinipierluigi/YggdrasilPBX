@@ -81,7 +81,7 @@ fn disk_key(disk: &mut Option<DiskLogs>, key: KeyEvent) -> Option<Vec<Action>> {
 }
 
 fn open_disk(disk: &mut Option<DiskLogs>, env: &Env) -> Vec<Action> {
-    let logs = DiskLogs::new(&env.logs, &env.openrc_logs);
+    let logs = DiskLogs::new(&env.logs, &env.openrc_logs, &env.sudo_command);
     let path = logs.path();
     *disk = Some(logs);
     path.map(Action::FollowFile).into_iter().collect()
@@ -221,7 +221,7 @@ impl ServiceDown {
                         start_command(env)
                     )));
                     lines.push(Line::styled(
-                        "Oppure rilanciare la TUI come root: sudo yggdrasil tui",
+                        format!("Oppure rilanciare la TUI come root: {}", env.sudo_command),
                         muted_style(),
                     ));
                 }

@@ -20,6 +20,8 @@ pub struct TuiOptions {
     pub logs: LogPaths,
     /// Log di OpenRC esistenti (`openrc.out.log`, `openrc.err.log`).
     pub openrc_logs: Vec<PathBuf>,
+    /// Comando da suggerire con `sudo` (vedi [`crate::invocation::sudo_command`]).
+    pub sudo_command: String,
 }
 
 pub async fn run(options: TuiOptions, mode: CliMode) -> ExitCode {
@@ -37,6 +39,7 @@ pub async fn run(options: TuiOptions, mode: CliMode) -> ExitCode {
                 tokio::io::stdin(),
                 &mut tokio::io::stdout(),
                 &mut std::io::stderr().lock(),
+                &options.sudo_command,
             )
             .await
         }

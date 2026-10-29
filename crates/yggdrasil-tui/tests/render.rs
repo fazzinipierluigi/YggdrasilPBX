@@ -27,6 +27,7 @@ fn env(root: bool) -> Env {
             asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
         },
         openrc_logs: Vec::new(),
+        sudo_command: "sudo yggdrasil tui".to_string(),
     }
 }
 
@@ -846,4 +847,46 @@ fn submit_reply_reaches_the_form_under_a_quit_confirm() {
     // Il modulo non è più in attesa: si può correggere e reinviare.
     press(&mut app, KeyCode::Backspace);
     assert_eq!(press(&mut app, KeyCode::Enter).len(), 1);
+}
+
+// --- Comando suggerito con sudo ---------------------------------------------
+
+const INSTALLED: &str =
+    "sudo /var/lib/yggdrasil/current/yggdrasil tui --config /etc/yggdrasil/config.toml";
+
+fn env_installed(root: bool) -> Env {
+    Env {
+        sudo_command: INSTALLED.to_string(),
+        ..env(root)
+    }
+}
+
+/// Lo schermo come una riga sola, spazi e a capo compressi: il comando può
+/// andare a capo fra le parole.
+fn flat(app: &App) -> String {
+    screen(app).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn permission_denied_shows_the_invocation_with_its_full_path() {
+    let mut app = App::new(env_installed(false));
+    app.start();
+    app.on_connect(ConnectOutcome::PermissionDenied);
+    let out = flat(&app);
+    assert!(
+        out.contains(&format!("Serve root o l'utente yggdrasil: {INSTALLED}")),
+        "{out}"
+    );
+}
+
+#[test]
+fn service_down_without_root_suggests_the_invocation_with_its_full_path() {
+    let mut app = App::new(env_installed(false));
+    app.start();
+    app.on_connect(ConnectOutcome::ServiceDown);
+    let out = flat(&app);
+    assert!(
+        out.contains(&format!("Oppure rilanciare la TUI come root: {INSTALLED}")),
+        "{out}"
+    );
 }

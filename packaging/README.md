@@ -445,8 +445,12 @@ Accesso:
   (`RuntimeDirectory=` con systemd, `checkpath` con OpenRC). Il servizio non crea la
   directory: se manca, la TUI non è disponibile (un errore nel log) e il servizio continua.
   Il servizio accetta solo root e l'utente `yggdrasil` (controllo dell'UID del processo che si
-  collega). Un altro utente riceve "Serve root o l'utente yggdrasil: sudo yggdrasil tui"
-  (codice 3), anche quando non può leggere `config.toml`.
+  collega). Un altro utente riceve "Serve root o l'utente yggdrasil: sudo …" (codice 3),
+  anche quando non può leggere `config.toml`. Il comando dopo `sudo` è quello lanciato, con il
+  percorso del binario e gli argomenti così come sono stati scritti (quotati per la shell se
+  serve): lanciando `/var/lib/yggdrasil/current/yggdrasil tui` il suggerimento è `sudo
+  /var/lib/yggdrasil/current/yggdrasil tui`. Lo stesso vale per gli altri inviti a `sudo` della
+  TUI (servizio fermo, log non leggibile).
 - Dopo la connessione la TUI chiede Tenant, Utente e Password, gli stessi della UI web: Tenant
   vuoto è la piattaforma. Il log e l'arresto di Asterisk sono solo della piattaforma.
 - Avvio e arresto del servizio (`systemctl` oppure `rc-service`) li esegue la TUI solo da root;
@@ -1479,8 +1483,7 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
 - Rotazione dei log assente: `yggdrasil.log` (e, su OpenRC, `openrc.out.log` e
   `openrc.err.log`) cresce senza limite. Il servizio riapre `yggdrasil.log` su SIGHUP, ma manca
   la configurazione di logrotate. Backlog.
-- TUI: il binario non è nel `PATH` (`sudo /var/lib/yggdrasil/current/yggdrasil tui`), mentre il
-  messaggio di permesso negato dice `sudo yggdrasil tui`. La rotazione di `asterisk.log` (copia
+- TUI: la rotazione di `asterisk.log` (copia
   e svuotamento a 10 MiB) è provata solo dai test unitari del supervisore, non con l'Asterisk
   reale del test di installazione; le righe scritte fra copia e svuotamento si perdono. Il
   test di installazione usa le modalità non interattive (`--raw`, `--logs`): l'interfaccia a

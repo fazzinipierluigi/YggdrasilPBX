@@ -76,11 +76,12 @@ fn parse_tui_args(args: &[String]) -> Result<(PathBuf, yggdrasil_tui::CliMode), 
 fn tui_config_failure(
     path: &std::path::Path,
     error: &yggdrasil_server::ServerConfigError,
+    sudo_command: &str,
 ) -> (u8, String) {
     if let yggdrasil_server::ServerConfigError::Io { source, .. } = error
         && source.kind() == std::io::ErrorKind::PermissionDenied
     {
-        return (3, yggdrasil_tui::ui::app::DENIED_TEXT.to_string());
+        return (3, yggdrasil_tui::denied_text(sudo_command));
     }
     (
         1,
@@ -100,10 +101,14 @@ async fn tui_main(args: &[String]) -> ExitCode {
             return ExitCode::from(64);
         }
     };
+    // Il comando da suggerire con sudo: quello lanciato, argv[0] compreso
+    // (il binario installato non è nel PATH).
+    let argv: Vec<String> = std::env::args().collect();
+    let sudo_command = yggdrasil_tui::sudo_command(&argv);
     let config = match load_config(&config_path) {
         Ok(config) => config,
         Err(error) => {
-            let (code, message) = tui_config_failure(&config_path, &error);
+            let (code, message) = tui_config_failure(&config_path, &error, &sudo_command);
             eprintln!("{message}");
             return ExitCode::from(code);
         }
@@ -120,6 +125,7 @@ async fn tui_main(args: &[String]) -> ExitCode {
             asterisk: yggdrasil_server::asterisk_log_path(&config.logging),
         },
         openrc_logs,
+        sudo_command,
     };
     yggdrasil_tui::run(options, mode).await
 }
@@ -728,10 +734,16 @@ mod tests {
             path: PathBuf::from("/etc/yggdrasil/config.toml"),
             source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
         };
-        let (code, message) =
-            tui_config_failure(std::path::Path::new("/etc/yggdrasil/config.toml"), &error);
+        let (code, message) = tui_config_failure(
+            std::path::Path::new("/etc/yggdrasil/config.toml"),
+            &error,
+            "sudo /var/lib/yggdrasil/current/yggdrasil tui",
+        );
         assert_eq!(code, 3);
-        assert_eq!(message, yggdrasil_tui::ui::app::DENIED_TEXT);
+        assert_eq!(
+            message,
+            "Serve root o l'utente yggdrasil: sudo /var/lib/yggdrasil/current/yggdrasil tui"
+        );
     }
 
     #[test]
@@ -740,8 +752,11 @@ mod tests {
             path: PathBuf::from("/etc/yggdrasil/config.toml"),
             source: std::io::Error::from(std::io::ErrorKind::NotFound),
         };
-        let (code, message) =
-            tui_config_failure(std::path::Path::new("/etc/yggdrasil/config.toml"), &error);
+        let (code, message) = tui_config_failure(
+            std::path::Path::new("/etc/yggdrasil/config.toml"),
+            &error,
+            "sudo yggdrasil tui",
+        );
         assert_eq!(code, 1);
         assert!(
             message.starts_with("Errore di configurazione (/etc/yggdrasil/config.toml): "),

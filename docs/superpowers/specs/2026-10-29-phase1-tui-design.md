@@ -228,7 +228,8 @@ Decisioni del piano (non nella spec):
   tui --logs yggdrasil|asterisk [--lines N]` (ultime N righe, 50 predefinite, dal disco, senza
   login).
 - "Servizio fermo" vuol dire socket assente o che rifiuta la connessione; un permesso negato dà
-  invece "Serve root o l'utente yggdrasil: sudo yggdrasil tui".
+  invece "Serve root o l'utente yggdrasil: sudo yggdrasil tui". In esecuzione il comando dopo
+  `sudo` è diventato quello lanciato (vedi le correzioni del Task 7 sotto).
 
 Decisioni prese durante l'esecuzione (le righe "Ruling" del ledger):
 
@@ -268,17 +269,26 @@ Decisioni prese durante l'esecuzione (le righe "Ruling" del ledger):
 Correzione del Task 7: `yggdrasil tui` lanciato da un utente che non può leggere `config.toml`
 (`/etc/yggdrasil` è `0750 root:yggdrasil`) usciva con 1 e "Errore di configurazione (…):
 Permission denied", senza dire di usare `sudo` come chiede la spec. Ora esce con 3 e lo stesso
-messaggio del socket non accessibile ("Serve root o l'utente yggdrasil: sudo yggdrasil tui").
+messaggio del socket non accessibile ("Serve root o l'utente yggdrasil: sudo …").
 Il test di installazione lo prova con l'utente `nobody`, insieme al caso di una configurazione
 leggibile, dove a fermarlo è la directory `/run/yggdrasil` (`0750`).
+
+Seconda correzione del Task 7 (dalla review): il binario installato non è nel `PATH`, quindi
+il testo fisso `sudo yggdrasil tui` suggeriva un comando che non funziona. Ogni invito a `sudo`
+della TUI (permesso negato su socket o `config.toml`, `--raw` con codice 3, schermata del
+servizio fermo senza root, log dal disco non leggibile) ripete ora il comando lanciato:
+`argv[0]` così com'è più gli argomenti originali, quotati per la shell quando contengono spazi
+o metacaratteri (per esempio `sudo /var/lib/yggdrasil/current/yggdrasil tui --config X`). Il
+messaggio di `--raw` dice anche "serve root o l'utente yggdrasil" invece di "il gruppo del
+servizio", perché il servizio controlla l'UID e non il gruppo.
 
 Packaging: `RuntimeDirectory=yggdrasil` e `RuntimeDirectoryMode=0750` nella unit systemd;
 `checkpath -d -m 0750 -o yggdrasil:yggdrasil /run/yggdrasil` in `start_pre` dello script OpenRC
 (con OpenRC la directory resta fra uno stop e il successivo avvio; il socket lo rimuove il
 servizio uscendo).
 
-Misure (build di release del 2026-10-29): binario `yggdrasil` 76086896 byte (72537744 dopo il
-pezzo 2: la TUI aggiunge circa 3,5 MB), tarball 23389361 byte, WASM della UI 3259018 byte. Test
+Misure (build di release del 2026-10-29): binario `yggdrasil` 76081352 byte (72537744 dopo il
+pezzo 2: la TUI aggiunge circa 3,5 MB; misura dopo il giro di correzioni del Task 7), tarball 23397402 byte, WASM della UI 3259018 byte. Test
 di installazione, sezione 16e nuova (27 verifiche) più 2 verifiche in 17 e 5 in 18: debian-12
 615 / 624 e alpine-3.22 616 / 625 (explicit / rendered), tutte verdi. L'interfaccia a schermo
 è provata solo con il backend di prova di `ratatui`; la rotazione di `asterisk.log` solo con i

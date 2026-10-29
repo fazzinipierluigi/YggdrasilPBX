@@ -35,6 +35,7 @@ fn env() -> Env {
             asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
         },
         openrc_logs: Vec::new(),
+        sudo_command: "sudo yggdrasil tui".to_string(),
     }
 }
 
