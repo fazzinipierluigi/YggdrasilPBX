@@ -1,7 +1,7 @@
 # STATE
 
-Aggiornato: 2026-10-24 (Fase 1, pezzo 2 completato sul branch `feat/phase1-ui-pages`: merge
-in `develop` NON eseguito)
+Aggiornato: 2026-10-29 (Fase 1, pezzo 2 chiuso: merge fast-forward di `feat/phase1-ui-pages`
+in `develop` eseguito)
 
 ## Fase corrente
 Fase 1 — MVP telefonico, in tre pezzi (spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`):
@@ -9,8 +9,8 @@ pezzo 1 (chiamate end-to-end) chiuso: merge fast-forward di `feat/phase1-calls` 
 eseguito il 2026-10-18 dopo conferma dell'utente (HEAD `8284150`, nessun push); pezzo 2 (pagine
 UI di gestione, più i trunk `ip` approvati dalla piattaforma; spec
 `docs/superpowers/specs/2026-10-18-phase1-ui-pages-design.md`) completato sul branch
-`feat/phase1-ui-pages` il 2026-10-24, merge NON eseguito (fix-wave finale e conferma
-dell'utente in attesa); pezzo 3 (TUI) da fare.
+`feat/phase1-ui-pages` il 2026-10-24 e chiuso con il merge fast-forward in `develop` il
+2026-10-29 (HEAD `4a53ea8`, nessun push); pezzo 3 (TUI) da fare.
 Fase 0 — Fondamenta: chiusa il 2026-10-16, merge fast-forward di `feat/phase0-ui` in `develop`
 eseguito dopo conferma dell'utente (HEAD `06b0254`, nessun push).
 Storico: Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -560,13 +560,15 @@ CI scaffold, git con branch master/develop).
   messaggio `InUse` filtrati per permesso, password del trunk oscurata in `Debug`). Suite
   733 passati, 0 falliti; fmt e clippy puliti; test di installazione (16c con
   l'approvazione, 16d nuova) verde su debian-12 e alpine-3.22, explicit e rendered, sul codice
-  di `182d5c9` (non rieseguito dopo la fix-wave). Merge NON eseguito.
+  di `182d5c9` (non rieseguito dopo la fix-wave). Merge fast-forward in `develop` eseguito il
+  2026-10-29 (HEAD `4a53ea8`).
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 1, pezzo 2 completato sul branch `feat/phase1-ui-pages` (2026-10-24), con review finale
-e fix-wave finale fatte: merge in `develop` NON eseguito. Prossimi passi: merge su conferma
-dell'utente; poi il pezzo 3 (TUI). Minori ancora aperti (non presi dalla fix-wave) in JOURNAL
-del 2026-10-24 e nel ledger `.superpowers/sdd/2026-10-18-phase1-ui-pages/progress.md`.
+Fase 1, pezzo 2 chiuso: merge fast-forward di `feat/phase1-ui-pages` in `develop` eseguito il
+2026-10-29 (HEAD `4a53ea8`, nessun push); worktree e branch rimossi. Prossimo passo: pezzo 3
+(TUI), dal brainstorming. Minori ancora aperti (non presi dalla fix-wave) in JOURNAL del
+2026-10-24; sono backlog della Fase 11. Regola dell'utente: a fine branch merge sempre locale su
+`develop`.
 
 Storico (pezzo 1):
 Fase 1, pezzo 1 chiuso: merge fast-forward di `feat/phase1-calls` in `develop` eseguito il

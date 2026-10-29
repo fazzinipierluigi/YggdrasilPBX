@@ -99,5 +99,5 @@ chiamate SIPp (provider non riconosciuto prima), pagine 200 con il tema e 403 se
 creazione con una server function; matrice ridotta verde (sul codice di `182d5c9`). Review
 finale e fix-wave finale fatte il 2026-10-24 (collegamenti al dettaglio solo con `Lettura`,
 `new` riservato anche per interni e code, blocchi dell'eliminazione filtrati per permesso).
-Suite 733 passati. Scostamenti dalla spec nella sua ultima sezione. Merge in `develop`
-in attesa della conferma dell'utente.
+Suite 733 passati. Scostamenti dalla spec nella sua ultima sezione. Merge fast-forward in
+`develop` eseguito il 2026-10-29 (HEAD `4a53ea8`).

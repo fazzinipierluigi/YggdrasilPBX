@@ -1970,3 +1970,12 @@ test esercita: interni e code di nome `new`, blocchi dell'eliminazione, collegam
 elenchi per chi ha solo `Elenco`).
 
 Merge in `develop` NON eseguito: in attesa della conferma dell'utente.
+
+## 2026-10-29 — Fase 1, pezzo 2: merge in `develop`
+
+Re-review mirata della fix-wave finale: tutti i rilievi chiusi, nessuna rottura nuova. Rimasti
+aperti (Fase 11): la frase "queste rotte in entrata" nel dialogo d'eliminazione anche quando i
+blocchi sono tutti nascosti (`pages/manage.rs`), e la password di login e setup in chiaro nel
+`Debug` generato da `#[server]`. Merge fast-forward di `feat/phase1-ui-pages` in `develop`
+eseguito (HEAD `4a53ea8`, albero identico a quello della suite da 733 passati; nessun push);
+worktree e branch rimossi. Prossimo passo: pezzo 3 (TUI).
