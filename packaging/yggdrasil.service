@@ -26,6 +26,12 @@ PrivateTmp=yes
 # yggdrasil, mai come root. /etc/yggdrasil (config.toml, yggdrasil.env) resta
 # in sola lettura.
 ReadWritePaths=/var/lib/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil
+# Directory del socket del canale locale della TUI (/run/yggdrasil/tui.sock,
+# [tui] socket in config.toml): creata da systemd a ogni avvio, di
+# yggdrasil:yggdrasil 0750, e rimossa allo stop. Il servizio non la crea: con
+# ProtectSystem=strict /run non sarebbe scrivibile.
+RuntimeDirectory=yggdrasil
+RuntimeDirectoryMode=0750
 
 [Install]
 WantedBy=multi-user.target

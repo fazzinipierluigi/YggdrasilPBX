@@ -1979,3 +1979,71 @@ blocchi sono tutti nascosti (`pages/manage.rs`), e la password di login e setup 
 `Debug` generato da `#[server]`. Merge fast-forward di `feat/phase1-ui-pages` in `develop`
 eseguito (HEAD `4a53ea8`, albero identico a quello della suite da 733 passati; nessun push);
 worktree e branch rimossi. Prossimo passo: pezzo 3 (TUI).
+
+## 2026-10-29 — Fase 1, pezzo 3: TUI di amministrazione (merge NON eseguito)
+
+Spec `docs/superpowers/specs/2026-10-29-phase1-tui-design.md`, piano
+`docs/superpowers/plans/2026-10-29-phase1-tui.md`; branch `feat/phase1-tui`, base `bc54901`; sette
+task con subagent-driven-development, ognuno con review (ledger
+`.superpowers/sdd/2026-10-29-phase1-tui/progress.md`).
+
+- Task 1 (`4ce54e0`, fix `751401b`): arresto e avvio di Asterisk su comando dell'operatore
+  (`AsteriskState::StoppedByOperator`, "Fermato dall'operatore" nella dashboard web), log di
+  Asterisk su file (`logger.conf` con percorso assoluto, `<directory di [logging] path>/asterisk.log`,
+  rotazione per copia e svuotamento a 10 MiB in `asterisk.log.1`).
+- Task 2 (`a91489f`): protocollo del canale (righe JSON, al massimo 1 MiB, versione nell'`Hello`)
+  e lettura e inseguimento dei log.
+- Task 3 (`8e50e1b`): canale locale nel servizio, socket Unix `0660` (`[tui] socket`,
+  predefinito `/run/yggdrasil/tui.sock`), solo UID 0 o quello del servizio; riusa le funzioni
+  `ui_*` della web con un contesto sintetico; un errore di bind non ferma il servizio.
+- Task 4 (`8b1b5de`, fix `3d75d1e`): client, gestione del servizio (`systemctl`/`rc-service`),
+  sottocomando `yggdrasil tui` con `--raw` e `--logs`.
+- Task 5 (`8a1cebb`, fix `3739652`): interfaccia ratatui (guscio, login, stato, chiamate, log,
+  trunk IP); il timeout di una chiamata non è più una disconnessione.
+- Task 6 (`4e599cc`, `846a50f`, fix `d6263d5`): gestione di interni, code, trunk e rotte, con i
+  testi condivisi con la web.
+- Task 7 (`064806c` e il commit dei test e dei documenti): `RuntimeDirectory=yggdrasil`
+  (`0750`) nella unit, `checkpath` in `start_pre` di OpenRC; sezione 16e del test di
+  installazione (socket e directory, login di piattaforma e stato, arresto e avvio di Asterisk
+  dalla TUI, login di tenant e creazione di un interno riletto dalla REST, `nobody` respinto
+  con codice 3, `asterisk.log` non vuoto, password di login assente dai log); in 17 socket
+  ricreato dopo il riavvio; in 18 a servizio fermo socket assente, `--raw` con codice 2,
+  `--logs yggdrasil` che stampa righe. Correzione trovata dal test: un utente che non può
+  leggere `config.toml` riceveva "Errore di configurazione" con codice 1; ora codice 3 e
+  l'invito a usare `sudo` (`064806c`, test unitari rossi prima).
+
+Suite 892 passati, 0 falliti (`logs/t7-suite.log`); fmt, clippy e shellcheck 0.11.0 puliti.
+Build di release verde; dimensioni: binario 76086896 byte (72537744 dopo il pezzo 2), tarball
+23389361, WASM 3259018. Matrice ridotta (sezione 16e con 26 verifiche, più 2 in 17 e 5 in 18):
+
+| Sistema | explicit | rendered |
+|---|---|---|
+| debian-12 | 615 | 624 |
+| alpine-3.22 | 616 | 625 |
+
+Tutte verdi al primo tentativo, una esecuzione alla volta (log `logs/t7-<sistema>-<modalità>.log`).
+
+La rotazione di `asterisk.log` non è nel test di installazione (Ruling 11: coperta dai test
+unitari del supervisore). L'interfaccia a schermo è provata solo con il backend di prova di
+`ratatui`.
+
+Minori ancora aperti (dal ledger, backlog della Fase 11): copia e svuotamento del log di
+Asterisk che perde le righe scritte fra le due operazioni e copia di 10 MiB nel ramo
+dell'health check; test del permesso di reload pendente basato su una corsa; `logtail` con
+riga incompleta all'apertura, taglio a 4096 byte a metà carattere, troncamento e ricrescita
+fra due letture non rilevabili; `protocol.rs` grande; canale senza timeout di scrittura, di
+`Hello` e di inattività (16 posti occupabili da client privilegiati), sessioni lasciate in
+MongoDB su chiusura brusca (scadono in 24 h), `[tui] socket` relativo accettato, rifiuti
+silenziosi di `SubscribeLog` e `Logout`, sessione dei log ricontrollata ogni 5 s, finestra di
+permessi fra bind e chmod (innocua: conta l'UID del processo); `call_id`/`reply_id` duplicati
+nel client, timeout del login e `Bye` senza test; login ritentato dopo un timeout che può
+prendere la risposta tardiva del primo tentativo; comando andato in timeout ma eseguito non
+segnalato; SIGTERM e SIGHUP che non ripristinano il terminale; tasti di sezione attivi con il
+focus sul menu; colonna Tenant assente nelle chiamate di piattaforma; riquadro delle credenziali
+fisso 72×18; dopo una creazione la TUI resta sull'elenco (la web apre il dettaglio);
+destinazione in entrata in una sola select; `wrapped_rows` che ignora gli spazi iniziali o
+doppi; nessun test del modulo con introduzione; membro con nome vuoto mostrato come "N · ".
+Dal Task 7: il binario non è nel `PATH` mentre il messaggio di permesso negato dice `sudo
+yggdrasil tui`.
+
+Merge in `develop` NON eseguito: manca la review finale whole-branch.

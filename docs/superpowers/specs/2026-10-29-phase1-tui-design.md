@@ -1,6 +1,6 @@
 # TUI di amministrazione (Fase 1, pezzo 3) — design
 
-Stato: approvato dall'utente il 2026-10-29.
+Stato: approvato dall'utente il 2026-10-29; implementato sul branch `feat/phase1-tui` (merge in `develop` non ancora eseguito). Scostamenti nell'ultima sezione.
 
 ## Intento
 
@@ -201,3 +201,85 @@ pagine di un tenant, la TUI non lo fa nemmeno — il builder verifica e si allin
   strumento di prova che parla il protocollo del socket) fa login, legge lo stato e crea un interno;
   un utente di sistema diverso da `yggdrasil`/root non riesce ad aprire il socket; arresto e avvio
   di Asterisk dal canale funzionano.
+
+## Scostamenti decisi in esecuzione
+
+Piano `docs/superpowers/plans/2026-10-29-phase1-tui.md`, eseguito sul branch `feat/phase1-tui`
+(base `bc54901`) con subagent-driven-development; ledger
+`.superpowers/sdd/2026-10-29-phase1-tui/progress.md`.
+
+Decisioni del piano (non nella spec):
+
+- Il canale riusa le funzioni `ui_*` della web con un contesto sintetico: stato, backend e una
+  richiesta finta con il cookie di sessione firmato e un percorso `/tui/…`, così che nessuna
+  funzione cambi firma e nessuno stato HTTP venga impostato. Nella TUI le credenziali SIP non
+  propongono un server SIP (non c'è un host della richiesta).
+- La piattaforma non ha sezioni del tenant né un selettore del tenant: la web non lascia usare le
+  pagine di un tenant con una sessione di piattaforma, e la TUI fa lo stesso.
+- Il socket si legge da `config.toml`, sezione facoltativa `[tui] socket`, predefinito
+  `/run/yggdrasil/tui.sock`. Il log di Asterisk è `asterisk.log` nella directory di `[logging]
+  path` (nell'installazione `/var/log/yggdrasil/asterisk.log`), con percorso assoluto in
+  `logger.conf`: la TUI lo trova dal solo `config.toml`, senza MongoDB.
+- Il log di Asterisk occupa al massimo due file da 10 MiB (`asterisk.log` e `asterisk.log.1`).
+  Il piano lasciava al builder come farlo riaprire ad Asterisk: la scelta è la rotazione per
+  copia e svuotamento sul posto, che non richiede ad Asterisk di riaprire il file.
+- Due modalità non interattive, per il test di installazione e per gli script: `yggdrasil tui
+  --raw` (righe JSON del protocollo da stdin al socket e ritorno, dopo l'handshake) e `yggdrasil
+  tui --logs yggdrasil|asterisk [--lines N]` (ultime N righe, 50 predefinite, dal disco, senza
+  login).
+- "Servizio fermo" vuol dire socket assente o che rifiuta la connessione; un permesso negato dà
+  invece "Serve root o l'utente yggdrasil: sudo yggdrasil tui".
+
+Decisioni prese durante l'esecuzione (le righe "Ruling" del ledger):
+
+1. Il Task 3 aggiunge un messaggio all'elenco chiuso della UI web: anche lì si ricostruisce il
+   sito prima dei test del server, perché il binario incorpora il sito e una UI non ricostruita
+   può divergere.
+2. Il worktree ha un suo `target/`: il primo task costruisce il sito della UI nel worktree prima
+   dei test del server, che senza `target/site` non compilano.
+3. Il Task 1 non ha mostrato la fase rossa dei test: non si riscrive il task, ma i test nuovi
+   delle correzioni vanno mostrati rossi prima dell'implementazione.
+4. L'etichetta dello stato nuovo è "Fermato dall'operatore", con la maiuscola come le sorelle
+   ("Fermo", "In esecuzione"), invece del testo minuscolo del piano.
+5. Nel primo giro di correzioni del Task 1 entrano il percorso relativo di `[logging] path` e il
+   permesso di reload rimasto in sospeso dopo l'avvio.
+6. I due rilievi sulle credenziali del Task 2 (il `Debug` della risposta con il suo valore e
+   l'errore di frame malformato che ripeteva parti dell'input) diventano requisiti del Task 3,
+   dove il servizio inizia a scrivere nel log.
+7. Il servizio rifiuta in silenzio `SubscribeLog` e `Logout` non permessi: il client della TUI
+   non attende una risposta a questi due messaggi e offre i log solo alla piattaforma.
+8. Il timeout di una chiamata sul canale (10 s) diventa un errore "servizio non disponibile" con
+   la connessione mantenuta, non una disconnessione: con MongoDB fermo il servizio può impiegare
+   circa 30 s a rispondere, e la TUI non deve cadere in un ciclo di disconnessioni e login. Si
+   disconnette solo quando il canale si chiude.
+9. Nel giro di correzioni del Task 5 entrano anche diversi rilievi minori economici; la
+   divisione di `app.rs` passa al Task 6; la gestione di SIGTERM e SIGHUP e i tasti di sezione
+   attivi con il focus sul menu restano aperti.
+10. Nel giro di correzioni del Task 6 entrano la prova a 80 colonne con un'asserzione vera per
+    tutte le sezioni, la risposta tardiva del dettaglio, i membri delle code ordinati e "nome non
+    visibile" come nella web, i testi dell'anteprima e dello stato di registrazione condivisi
+    con la web, il modulo che supera 80×24 (ora scorre) e il riordino disattivato con un filtro
+    attivo.
+11. La rotazione del log di Asterisk non entra nel test di installazione: è coperta dai test
+    unitari del supervisore, e con la copia e lo svuotamento non c'è una riapertura di Asterisk
+    da provare. Resta non provato end-to-end il comportamento con l'Asterisk reale oltre i 10
+    MiB.
+
+Correzione del Task 7: `yggdrasil tui` lanciato da un utente che non può leggere `config.toml`
+(`/etc/yggdrasil` è `0750 root:yggdrasil`) usciva con 1 e "Errore di configurazione (…):
+Permission denied", senza dire di usare `sudo` come chiede la spec. Ora esce con 3 e lo stesso
+messaggio del socket non accessibile ("Serve root o l'utente yggdrasil: sudo yggdrasil tui").
+Il test di installazione lo prova con l'utente `nobody`, insieme al caso di una configurazione
+leggibile, dove a fermarlo è la directory `/run/yggdrasil` (`0750`).
+
+Packaging: `RuntimeDirectory=yggdrasil` e `RuntimeDirectoryMode=0750` nella unit systemd;
+`checkpath -d -m 0750 -o yggdrasil:yggdrasil /run/yggdrasil` in `start_pre` dello script OpenRC
+(con OpenRC la directory resta fra uno stop e il successivo avvio; il socket lo rimuove il
+servizio uscendo).
+
+Misure (build di release del 2026-10-29): binario `yggdrasil` 76086896 byte (72537744 dopo il
+pezzo 2: la TUI aggiunge circa 3,5 MB), tarball 23389361 byte, WASM della UI 3259018 byte. Test
+di installazione, sezione 16e nuova (26 verifiche) più 2 verifiche in 17 e 5 in 18: debian-12
+615 / 624 e alpine-3.22 616 / 625 (explicit / rendered), tutte verdi. L'interfaccia a schermo
+è provata solo con il backend di prova di `ratatui`; la rotazione di `asterisk.log` solo con i
+test unitari.

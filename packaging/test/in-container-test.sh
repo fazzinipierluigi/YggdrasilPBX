@@ -2190,6 +2190,155 @@ check "la pagina /$tenant_slug/admin/extensions/102 -> 200 con 'Interno 102' e M
 check "l'endpoint $tenant_slug-102 è caricato in Asterisk entro 30 s (reload dopo la server function)" \
     wait_for 30 ari_endpoint_exists "$tenant_slug-102"
 
+echo "== 16e. TUI: canale locale (socket), yggdrasil tui --raw e --logs, Asterisk fermato e riavviato dall'operatore"
+# Il canale locale è un socket Unix in /run/yggdrasil, directory creata
+# dall'init (RuntimeDirectory= con systemd, checkpath in start_pre con
+# OpenRC). `yggdrasil tui --raw` fa l'handshake, stampa la riga Hello del
+# servizio e poi copia righe JSON del protocollo da stdin al socket e dal
+# socket a stdout; codici: 2 servizio non raggiungibile, 3 permesso negato.
+# Le password di login viaggiano solo su stdin (file /root/tui-<nome>.in),
+# mai negli argomenti.
+tui_bin=/var/lib/yggdrasil/current/yggdrasil
+tui_socket=/run/yggdrasil/tui.sock
+platform_login='{"Login":{"tenant":null,"username":"root","password":"password123"}}'
+# tui_input <nome> <riga…>: le righe JSON da mandare, in /root/tui-<nome>.in.
+tui_input() {
+    local name="$1"
+    shift
+    printf '%s\n' "$@" >"/root/tui-$name.in"
+}
+# tui_raw <nome> <comando…>: esegue il comando con stdin da
+# /root/tui-<nome>.in, stdout in /root/tui-<nome>.out e stderr in
+# /root/tui-<nome>.err (aperti da root, anche quando il comando gira come un
+# altro utente); stampa il codice d'uscita.
+tui_raw() {
+    local name="$1" status=0
+    shift
+    timeout 60 "$@" <"/root/tui-$name.in" >"/root/tui-$name.out" 2>"/root/tui-$name.err" || status=$?
+    echo "$status"
+}
+# tui_reply <nome> <id> <espressione Python su r>: r è il campo result della
+# risposta {"Reply":{"id":<id>,...}} in /root/tui-<nome>.out ({"Ok": valore}
+# oppure {"Err": errore}); stampa il valore dell'espressione, o nulla.
+tui_reply() {
+    python3 -c '
+import json, sys
+name, wanted, expr = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+for line in open("/root/tui-%s.out" % name):
+    reply = json.loads(line).get("Reply")
+    if reply is not None and reply.get("id") == wanted:
+        r = reply["result"]
+        print(eval(expr))
+        break
+' "$1" "$2" "$3" 2>/dev/null || true
+}
+# tui_first_line_is_hello <nome>: la prima riga di stdout è l'Hello del
+# servizio, in modo Normal.
+tui_first_line_is_hello() {
+    [ "$(head -n 1 "/root/tui-$1.out" | python3 -c 'import json, sys; print(json.load(sys.stdin)["Hello"]["mode"])' 2>/dev/null || true)" = "Normal" ]
+}
+tui_login_ok() {
+    grep -q '^{"LoginOk":' "/root/tui-$1.out"
+}
+# Stato di Asterisk letto dalla TUI: login di piattaforma e
+# PlatformSystemStatus in una sola esecuzione di --raw.
+tui_platform_state() {
+    tui_input stato "$platform_login" '{"Call":{"id":1,"op":{"op":"platform_system_status"}}}'
+    [ "$(tui_raw stato "$tui_bin" tui --raw)" = "0" ] || return 0
+    tui_reply stato 1 'r["Ok"]["asterisk"]["state"]'
+}
+tui_state_is() {
+    [ "$(tui_platform_state)" = "$1" ]
+}
+
+# /run/yggdrasil yggdrasil:yggdrasil 750 e, dentro, il socket yggdrasil:yggdrasil 660.
+tui_socket_ready() {
+    owner_mode_is /run/yggdrasil "yggdrasil:yggdrasil 750" && test -S "$tui_socket" &&
+        [ "$(stat -c '%U:%G %a' "$tui_socket")" = "yggdrasil:yggdrasil 660" ]
+}
+
+check "/run/yggdrasil è yggdrasil:yggdrasil 750" owner_mode_is /run/yggdrasil "yggdrasil:yggdrasil 750"
+check "$tui_socket è un socket, yggdrasil:yggdrasil 660" tui_socket_ready
+
+tui_input piattaforma "$platform_login" '{"Call":{"id":1,"op":{"op":"platform_system_status"}}}'
+tui_status=$(tui_raw piattaforma "$tui_bin" tui --raw)
+check "yggdrasil tui --raw da root: login di piattaforma e PlatformSystemStatus, codice 0 (codice $tui_status)" \
+    test "$tui_status" = "0"
+check "--raw stampa per prima la riga Hello del servizio (modo Normal)" tui_first_line_is_hello piattaforma
+check "il login di piattaforma sul canale riesce (LoginOk)" tui_login_ok piattaforma
+check "PlatformSystemStatus: Asterisk Running e MongoDB raggiungibile" \
+    test "$(tui_reply piattaforma 1 'r["Ok"]["asterisk"]["state"]') $(tui_reply piattaforma 1 'r["Ok"]["mongo_ok"]')" = "Running True"
+
+tui_ast_before=$(asterisk_pid)
+tui_input ferma "$platform_login" '{"Call":{"id":1,"op":{"op":"asterisk_stop"}}}'
+tui_status=$(tui_raw ferma "$tui_bin" tui --raw)
+check "AsteriskStop dalla TUI: codice 0 e risposta Ok (codice $tui_status)" \
+    test "$tui_status $(tui_reply ferma 1 '"Ok" in r')" = "0 True"
+check "nessun processo Asterisk entro 35 s (era il PID ${tui_ast_before:-nessuno})" \
+    wait_for 35 no_asterisk_process
+check "la TUI mostra Asterisk StoppedByOperator entro 30 s" wait_for 30 tui_state_is StoppedByOperator
+check "anche la dashboard web (POST /api/platform_system_status) dice StoppedByOperator" \
+    test "$(status_field 'd["asterisk"]["state"]')" = "StoppedByOperator"
+check "il servizio resta attivo e /healthz risponde 200 con Asterisk fermo" \
+    test "$(svc_is_active && health_is_200 && echo attivo)" = "attivo"
+sleep 10
+check "dopo 10 s Asterisk non è stato rilanciato (fermo per scelta dell'operatore)" no_asterisk_process
+
+tui_input avvia "$platform_login" '{"Call":{"id":1,"op":{"op":"asterisk_start"}}}'
+tui_status=$(tui_raw avvia "$tui_bin" tui --raw)
+check "AsteriskStart dalla TUI: codice 0 e risposta Ok (codice $tui_status)" \
+    test "$tui_status $(tui_reply avvia 1 '"Ok" in r')" = "0 True"
+check "la TUI mostra Asterisk Running entro 120 s" wait_for 120 tui_state_is Running
+check "un nuovo Asterisk è in esecuzione (precedente: ${tui_ast_before:-nessuno})" \
+    new_asterisk_running "$tui_ast_before"
+check "ARI risponde 200 entro 60 s dopo il riavvio dalla TUI" wait_for 60 ari_info_is_200
+# La sezione 17 verifica che install.sh non riavvii Asterisk: il PID di
+# riferimento è quello del processo avviato qui.
+pid_before=$(asterisk_pid)
+
+tui_input interno "{\"Login\":{\"tenant\":\"$tenant_slug\",\"username\":\"mrossi\",\"password\":\"password123\"}}" \
+    '{"Call":{"id":1,"op":{"op":"extension_create","input":{"number":"103","display_name":"Reception TUI","outbound_caller_id":""}}}}'
+tui_status=$(tui_raw interno "$tui_bin" tui --raw)
+check "login nel tenant $tenant_slug ed ExtensionCreate 103 dalla TUI: codice 0 (codice $tui_status)" \
+    test "$tui_status" = "0"
+check "il login di tenant sul canale riesce (LoginOk)" tui_login_ok interno
+check "ExtensionCreate restituisce l'utente SIP $tenant_slug-103 e una password" \
+    test "$(tui_reply interno 1 'r["Ok"]["sip_username"]') $(tui_reply interno 1 'len(r["Ok"]["sip_password"]) > 0')" \
+    = "$tenant_slug-103 True"
+ui_status=$(api interno-103 GET "/$tenant_slug/extensions/103" "$acme_cookie")
+check "l'interno creato dalla TUI si legge con la REST (GET /$tenant_slug/extensions/103 -> 200, nome 'Reception TUI', stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-interno-103.body 'd["display_name"]')" = "200 Reception TUI"
+check "l'endpoint $tenant_slug-103 è caricato in Asterisk entro 30 s" \
+    wait_for 30 ari_endpoint_exists "$tenant_slug-103"
+
+# Un utente qualunque: non legge config.toml (/etc/yggdrasil è 0750) e, con
+# una copia leggibile della configurazione, non attraversa /run/yggdrasil
+# (0750). In entrambi i casi codice 3 e l'invito a usare sudo o i permessi.
+# Il binario installato non è eseguibile da altri (/var/lib/yggdrasil è
+# 0750): se ne usa una copia.
+rm -rf /tmp/tui-nobody
+install -d -m 0755 /tmp/tui-nobody
+install -m 0755 "$tui_bin" /tmp/tui-nobody/yggdrasil
+install -m 0644 "$config_file" /tmp/tui-nobody/config.toml
+tui_input nobody "$platform_login"
+tui_status=$(tui_raw nobody runuser -u nobody -- /tmp/tui-nobody/yggdrasil tui --raw)
+check "come nobody, config.toml non leggibile: --raw esce con 3 e chiede sudo (codice $tui_status)" \
+    test "$tui_status $(grep -cF "Serve root o l'utente yggdrasil: sudo yggdrasil tui" /root/tui-nobody.err)" = "3 1"
+tui_status=$(tui_raw nobody runuser -u nobody -- /tmp/tui-nobody/yggdrasil tui --config /tmp/tui-nobody/config.toml --raw)
+check "come nobody, con una configurazione leggibile: --raw esce con 3 (permesso negato sul socket, codice $tui_status)" \
+    test "$tui_status $(grep -c 'Permesso negato sul socket' /root/tui-nobody.err)" = "3 1"
+check "come nobody nessuna riga dal servizio su stdout" test ! -s /root/tui-nobody.out
+rm -rf /tmp/tui-nobody
+
+check "/var/log/yggdrasil/asterisk.log esiste e non è vuoto (logger.conf con percorso assoluto)" \
+    test -s /var/log/yggdrasil/asterisk.log
+tui_input log-asterisk
+tui_status=$(tui_raw log-asterisk "$tui_bin" tui --logs asterisk --lines 5)
+check "yggdrasil tui --logs asterisk --lines 5 da root: codice 0 e 5 righe (codice $tui_status)" \
+    test "$tui_status $(wc -l </root/tui-log-asterisk.out)" = "0 5"
+check "la password di login usata sul canale non compare nel log del servizio né in quelli raccolti dall'init" \
+    not grep -qF 'password123' /var/log/yggdrasil/yggdrasil.log <(svc_logs)
+
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione
 # precedente di install.sh: la seconda esecuzione deve correggerli.
@@ -2232,6 +2381,13 @@ check "elenco dei pacchetti installati identico dopo la seconda esecuzione" pack
 check "riavvio del servizio ($init_system)" svc_restart
 check "/healthz risponde 200 entro 60 s dopo il riavvio" wait_for 60 health_is_200
 check "ARI risponde 200 entro 60 s dopo il riavvio" wait_for 60 ari_info_is_200
+# Con systemd /run/yggdrasil è ricreata a ogni avvio (RuntimeDirectory=); con
+# OpenRC resta fra stop e start e checkpath ne riallinea proprietario e modo:
+# in entrambi i casi il socket del nuovo processo c'è e risponde.
+check "dopo il riavvio /run/yggdrasil è yggdrasil:yggdrasil 750 e il socket è ricreato, 660, entro 30 s" \
+    wait_for 30 tui_socket_ready
+check "dopo il riavvio la TUI legge di nuovo lo stato (Asterisk Running entro 60 s)" \
+    wait_for 60 tui_state_is Running
 
 echo "== 18. SIGKILL del processo principale con Asterisk in esecuzione, poi stop"
 # Il caso che lo stop normale non prova: yggdrasil muore senza poter fermare
@@ -2265,6 +2421,23 @@ check "nessun processo asterisk entro 35 s" wait_for 35 no_asterisk_process
 check "nessun processo dell'utente yggdrasil dopo lo stop" wait_for 10 no_service_user_process
 check "il servizio non è attivo e non è in stato di errore" \
     test "$(svc_is_active && echo attivo; svc_is_failed && echo fallito; echo fine)" = "fine"
+# Servizio fermo: il socket non c'è più (lo rimuove il servizio uscendo; con
+# systemd sparisce anche /run/yggdrasil), --raw lo dice con il codice 2 e i log
+# si leggono comunque dal disco, senza servizio.
+check "a servizio fermo il socket $tui_socket non esiste" test ! -e "$tui_socket"
+case "$init_system" in
+systemd) check "con systemd /run/yggdrasil è rimossa allo stop (RuntimeDirectory=)" test ! -e /run/yggdrasil ;;
+openrc) check "con OpenRC /run/yggdrasil resta, yggdrasil:yggdrasil 750" owner_mode_is /run/yggdrasil "yggdrasil:yggdrasil 750" ;;
+esac
+tui_input fermo "$platform_login"
+tui_status=$(tui_raw fermo "$tui_bin" tui --raw)
+check "a servizio fermo yggdrasil tui --raw esce con 2 (servizio non raggiungibile, codice $tui_status)" \
+    test "$tui_status $(grep -c 'Servizio non raggiungibile' /root/tui-fermo.err)" = "2 1"
+tui_input log-fermo
+tui_status=$(tui_raw log-fermo "$tui_bin" tui --logs yggdrasil)
+check "a servizio fermo yggdrasil tui --logs yggdrasil da root: codice 0 e righe stampate (codice $tui_status)" \
+    test "$tui_status $(test -s /root/tui-log-fermo.out && echo righe)" = "0 righe"
+check "--logs yggdrasil stampa al più 50 righe (predefinito)" test "$(wc -l </root/tui-log-fermo.out)" -le 50
 
 echo "== 19. prova di sicurezza: l'utente di servizio piazza symlink, root esegue install.sh, il bersaglio di root resta intatto"
 # Ultima fase che tocca l'installazione: lo stato viene ripristinato dopo
@@ -2637,6 +2810,7 @@ check "nessun segreto (chiave di sessione, password ARI, password di MongoDB) ne
     /root/install-sicurezza-asterisk.log /root/install-sicurezza-current.log /root/install-descrittori.log \
     /root/install-symlink-etc.log /root/install-solo-env.log /root/install-solo-config.log \
     /root/log-del-servizio.txt /var/log/yggdrasil/yggdrasil.log /root/setup-config.body \
+    /var/log/yggdrasil/asterisk.log /root/tui-piattaforma.out /root/tui-interno.out /root/tui-log-fermo.out \
     /root/argomenti-dei-processi.txt /root/argomenti-dei-processi-fine.txt
 check "'mongodb://' non compare in nessun log di install.sh" \
     not grep -lq 'mongodb://' /root/install-negativa.log /root/install-manomesso.log \

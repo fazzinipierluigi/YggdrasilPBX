@@ -119,7 +119,16 @@ yggdrasil_load_env() {
     done <"$yggdrasil_env_file"
 }
 
+# /run/yggdrasil: directory del socket del canale locale della TUI
+# (/run/yggdrasil/tui.sock, [tui] socket in config.toml), come
+# RuntimeDirectory= della unit systemd. Il servizio non la crea. /run è un
+# tmpfs: va ricreata a ogni avvio; checkpath corregge anche proprietario e
+# modo di una directory già presente. Allo stop la directory resta; il socket
+# lo rimuove il servizio uscendo, e quello lasciato da un servizio ucciso non
+# risponde: la TUI lo tratta come servizio fermo, il servizio lo sostituisce
+# all'avvio.
 start_pre() {
+    checkpath -d -m 0750 -o yggdrasil:yggdrasil /run/yggdrasil || return 1
     yggdrasil_load_env
 }
 

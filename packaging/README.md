@@ -409,8 +409,11 @@ dall'URL configurato, ne verifica la firma, lo avvia e controlla ARI.
 Log: il log di `yggdrasil` è in `/var/log/yggdrasil/yggdrasil.log` (percorso della sezione
 `[logging]`); gli errori di avvio (per esempio MongoDB non raggiungibile) finiscono lì e non in
 `journalctl -u yggdrasil` (OpenRC: `/var/log/yggdrasil/openrc.out.log` e `openrc.err.log`),
-dove si vede solo l'uscita con codice 1. I messaggi di Asterisk vanno dove va l'output del
-servizio, il journal della unit oppure quei due file (nessun `logger.conf` è generato).
+dove si vede solo l'uscita con codice 1. I messaggi di Asterisk vanno in
+`/var/log/yggdrasil/asterisk.log` (stessa directory di `[logging] path`; `logger.conf` generato
+con il percorso assoluto), tenuto entro due file da 10 MiB: oltre il limite il servizio lo copia
+in `asterisk.log.1` e lo svuota sul posto (le righe scritte fra la copia e lo svuotamento si
+perdono).
 
 Il file di log non ha rotazione: `yggdrasil.log` cresce senza limite. Il servizio riapre il
 file su SIGHUP, ma nessuna configurazione di logrotate è installata (vedi "Limiti noti"). Lo
@@ -420,6 +423,63 @@ TLS: `install.sh` configura `direct_http` su `127.0.0.1:8080`. Certificati, `bin
 porta si cambiano a mano nella sezione `[server]` di `/etc/yggdrasil/config.toml` (non
 scrivibile dal servizio), a wizard completato, poi si riavvia il servizio. Non esiste un reverse proxy
 preconfigurato.
+
+## TUI di amministrazione
+
+`yggdrasil tui` è l'interfaccia da terminale (SSH) dello stesso servizio: stesse pagine e stesse
+regole della UI web (dashboard, interni, code, trunk, rotte, chiamate attive; per la
+piattaforma trunk IP e chiamate di tutti i tenant), più i log in tempo reale e l'avvio e
+l'arresto di Asterisk e del servizio. Funziona anche quando la UI web non è raggiungibile: parla
+con il servizio attraverso un socket Unix locale, non HTTP. Terminale minimo 80×24.
+
+Il binario installato non è nel `PATH` e la directory che lo contiene è `0750`: si lancia da root.
+
+```bash
+sudo /var/lib/yggdrasil/current/yggdrasil tui
+```
+
+Accesso:
+
+- Il socket è `/run/yggdrasil/tui.sock` (`[tui] socket` in `config.toml`, facoltativo), di
+  `yggdrasil:yggdrasil` `0660`, in `/run/yggdrasil` (`0750`), che crea l'init a ogni avvio
+  (`RuntimeDirectory=` con systemd, `checkpath` con OpenRC). Il servizio non crea la
+  directory: se manca, la TUI non è disponibile (un errore nel log) e il servizio continua.
+  Il servizio accetta solo root e l'utente `yggdrasil` (controllo dell'UID del processo che si
+  collega). Un altro utente riceve "Serve root o l'utente yggdrasil: sudo yggdrasil tui"
+  (codice 3), anche quando non può leggere `config.toml`.
+- Dopo la connessione la TUI chiede Tenant, Utente e Password, gli stessi della UI web: Tenant
+  vuoto è la piattaforma. Il log e l'arresto di Asterisk sono solo della piattaforma.
+- Avvio e arresto del servizio (`systemctl` oppure `rc-service`) li esegue la TUI solo da root;
+  altrimenti mostra il comando da lanciare con `sudo`.
+- A servizio fermo la TUI lo dice, riprova ogni 2 s e mostra i log letti dal disco (se il
+  processo ha i permessi per leggerli): `/var/log/yggdrasil/yggdrasil.log`, su OpenRC anche
+  `openrc.out.log` e `openrc.err.log`, e `asterisk.log`.
+
+Modalità non interattive, per gli script e per il test di installazione:
+
+```bash
+# ultime N righe di un log (50 se manca --lines), dal disco, senza servizio né login
+sudo /var/lib/yggdrasil/current/yggdrasil tui --logs yggdrasil
+sudo /var/lib/yggdrasil/current/yggdrasil tui --logs asterisk --lines 200
+# protocollo del socket: righe JSON da stdin, risposte su stdout
+sudo /var/lib/yggdrasil/current/yggdrasil tui --raw < richieste.jsonl
+```
+
+`--raw` fa l'handshake, stampa la riga `Hello` del servizio, poi manda una riga di stdin per
+messaggio e stampa le righe del servizio; finisce a fine stdin quando sono arrivate tutte le
+risposte attese (`Call` con il loro `id`, `Login`). Le password passano solo da stdin, mai negli
+argomenti. Esempio (fermare Asterisk come piattaforma):
+
+```
+{"Login":{"tenant":null,"username":"root","password":"…"}}
+{"Call":{"id":1,"op":{"op":"asterisk_stop"}}}
+```
+
+Codici d'uscita: 0 riuscito, 1 altri errori (anche `--logs` con il log assente), 2 servizio non
+raggiungibile (socket assente o nessuno in ascolto), 3 permesso negato, 64 argomenti sbagliati.
+`--config PERCORSO` sceglie un altro `config.toml` (predefinito
+`/etc/yggdrasil/config.toml`): la TUI ne legge solo i percorsi del socket e dei log, non apre
+MongoDB.
 
 ## Sezione `[asterisk]` del TOML
 
@@ -533,7 +593,11 @@ motivo:
   self-update di ADR-0004; in `asterisk/` il tarball di Asterisk scaricato, le versioni di
   Asterisk installate e i dati di Asterisk;
 - `/etc/yggdrasil/asterisk`: configurazione di Asterisk generata dal servizio;
-- `/var/log/yggdrasil`: file di log.
+- `/var/log/yggdrasil`: file di log (anche `asterisk.log`).
+
+In più `RuntimeDirectory=yggdrasil` (`RuntimeDirectoryMode=0750`): systemd crea
+`/run/yggdrasil`, di `yggdrasil:yggdrasil`, a ogni avvio e la rimuove allo stop; contiene il
+socket della TUI (vedi "TUI di amministrazione").
 
 `/var/lib/yggdrasil` intera è una scelta dell'utente, con la conseguenza dichiarata in
 "Regola dei proprietari": un servizio compromesso può sostituire il proprio binario, che
@@ -612,6 +676,11 @@ Su OpenRC (provato su Alpine) `install.sh` installa `/etc/init.d/yggdrasil` (sor
   `openrc.err.log`, aperti da `supervise-daemon` già come utente `yggdrasil`. Nessuna
   rotazione: è a carico di chi amministra il sistema.
 - `need net`: il servizio parte dopo `net`.
+- Socket della TUI: `start_pre` crea `/run/yggdrasil` con `checkpath -d -m 0750 -o
+  yggdrasil:yggdrasil` (e ne corregge proprietario e modo se esiste già), come
+  `RuntimeDirectory=` della unit. Allo stop la directory resta; il socket lo rimuove il
+  servizio uscendo, e uno rimasto da un servizio ucciso non risponde (la TUI lo tratta come
+  servizio fermo, il servizio lo sostituisce all'avvio).
 
 Provato solo su Alpine (3.22, 3.23, 3.24), in container: OpenRC su altre distribuzioni, su
 una macchina vera (avvio al boot, rete reale) e senza cgroup v2 non è provato, se non a mano
@@ -747,6 +816,10 @@ Con le pagine di gestione e l'approvazione dei trunk per IP (2026-10-24, branch
 `feat/phase1-ui-pages`, sezione 16c con 121 verifiche, 17 in più del pezzo 1, e sezione 16d
 con 82), solo debian-12 e alpine-3.22 in entrambe le modalità, tutte verdi: debian-12 581 /
 590, alpine-3.22 582 / 591.
+
+Con la TUI (2026-10-29, branch `feat/phase1-tui`, sezione 16e con 26 verifiche, 2 in più in 17
+e 5 in 18), solo debian-12 e alpine-3.22 in entrambe le modalità, tutte verdi: debian-12 615 /
+624, alpine-3.22 616 / 625.
 
 Perché i numeri differiscono: su OpenRC le verifiche dell'hardening di systemd non girano, al
 loro posto quelle di ciò che OpenRC garantisce; alcune verifiche esistono solo su un init
@@ -928,14 +1001,31 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     `Origin` uguale all'host 200 con utente SIP `acme-102` e password, riletto con
     `GET /acme/extensions/102` (nome uguale) e nella pagina del dettaglio, endpoint
     `acme-102` caricato in ARI;
+16e. TUI, con `yggdrasil tui --raw` e `--logs` (le password solo su stdin): `/run/yggdrasil`
+    `yggdrasil:yggdrasil` 750 e `tui.sock` 660; da root la prima riga è l'`Hello` del servizio
+    (modo `Normal`), login di piattaforma e `PlatformSystemStatus` (Asterisk `Running`,
+    MongoDB raggiungibile); `asterisk_stop`: nessun processo Asterisk entro 35 s, stato
+    `StoppedByOperator` nella TUI e nella dashboard web, servizio attivo e `/healthz` 200,
+    Asterisk non rilanciato dopo 10 s; `asterisk_start`: `Running` entro 120 s, nuovo PID, ARI
+    200; login nel tenant `acme` ed `extension_create` 103: utente SIP `acme-103` e password,
+    interno riletto con la REST, endpoint caricato in ARI. Come `nobody` (con una copia del
+    binario, perché `/var/lib/yggdrasil` è 0750): codice 3 e l'invito a usare `sudo` con il
+    `config.toml` di sistema (non leggibile), codice 3 e "Permesso negato sul socket" con una
+    copia leggibile della configurazione, nessuna riga dal servizio. `asterisk.log` presente e
+    non vuoto, `--logs asterisk --lines 5` stampa 5 righe; la password di login non compare nei
+    log del servizio. La rotazione di `asterisk.log` non è provata qui (solo test unitari);
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
-    riavvio e servizio sano; pacchetti invariati;
+    riavvio e servizio sano, `/run/yggdrasil` e il socket ricreati con proprietario e modo, la
+    TUI legge di nuovo lo stato; pacchetti invariati;
 18. SIGKILL del processo principale con Asterisk in esecuzione: il vecchio Asterisk non esiste
     più entro 35 s, un nuovo Asterisk entro 120 s, unico, figlio del nuovo processo principale,
     ARI 200; dopo lo stop nessun Asterisk e nessun processo dell'utente `yggdrasil`. Stesse
-    asserzioni sui due init (su OpenRC è il lanciatore a terminare l'orfano);
+    asserzioni sui due init (su OpenRC è il lanciatore a terminare l'orfano). A servizio fermo
+    il socket non esiste (con systemd nemmeno `/run/yggdrasil`; con OpenRC la directory resta,
+    750), `--raw` esce con 2 ("Servizio non raggiungibile") e `--logs yggdrasil` da root
+    stampa righe (al più 50);
 19. prova di sicurezza: una directory di root (`/opt/bersaglio`, 0700, con un file
     sentinella) è il bersaglio. Come utente `yggdrasil` il test sostituisce con un symlink
     al bersaglio, un caso alla volta, `versions`, `versions/VERSIONE` e `asterisk`; ogni
@@ -965,8 +1055,9 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     `/proc/PID/environ`: solo le variabili che `runuser` imposta per l'utente (più quelle di
     PAM su Arch), nessun valore di root;
 21. `yggdrasil.env` a 0640; chiave di sessione, password ARI e password di MongoDB assenti da
-    tutti i log (un log mancante è un fallimento), `mongodb://` assente dai log di
-    `install.sh`; trappola dei gestori di pacchetti mai scattata; pacchetti finali invariati.
+    tutti i log, compresi `asterisk.log` e le uscite di `yggdrasil tui` (un log mancante è un
+    fallimento), `mongodb://` assente dai log di `install.sh`; trappola dei gestori di
+    pacchetti mai scattata; pacchetti finali invariati.
 
 Mutazioni di controllo eseguite a mano (ognuna fa fallire il test), dai pezzi 2 e 4: firma
 non verificata per un tarball locale; `install.sh` che esegue da root, senza `runuser`, le
@@ -1361,9 +1452,8 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
 
 - La build di release non è riproducibile bit a bit: rustup-init è scaricato da sh.rustup.rs
   senza versione né hash fissati, i pacchetti apt non sono fissati. La toolchain Rust è fissata.
-- Asterisk: `logger.conf` e la directory `keys` non sono generati (un ERROR di Asterisk a ogni
-  avvio e un WARNING per le chiavi, entrambi non fatali; il log di Asterisk è solo
-  nell'output del servizio); 36 moduli non si caricano per configurazione assente (fra gli
+- Asterisk: la directory `keys` non è generata (un WARNING a ogni avvio, non fatale);
+  `logger.conf` sì, dalla Fase 1 pezzo 3 (log in `/var/log/yggdrasil/asterisk.log`); 36 moduli non si caricano per configurazione assente (fra gli
   altri `res_parking`, `app_confbridge`, `res_pjsip_notify`; `app_page` è scartato per
   dipendenza).
 - Limiti del tarball di Asterisk autonomo, descritti in `asterisk-build/README.md`: HTTPS di
@@ -1389,6 +1479,12 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
 - Rotazione dei log assente: `yggdrasil.log` (e, su OpenRC, `openrc.out.log` e
   `openrc.err.log`) cresce senza limite. Il servizio riapre `yggdrasil.log` su SIGHUP, ma manca
   la configurazione di logrotate. Backlog.
+- TUI: il binario non è nel `PATH` (`sudo /var/lib/yggdrasil/current/yggdrasil tui`), mentre il
+  messaggio di permesso negato dice `sudo yggdrasil tui`. La rotazione di `asterisk.log` (copia
+  e svuotamento a 10 MiB) è provata solo dai test unitari del supervisore, non con l'Asterisk
+  reale del test di installazione; le righe scritte fra copia e svuotamento si perdono. Il
+  test di installazione usa le modalità non interattive (`--raw`, `--logs`): l'interfaccia a
+  schermo è provata solo con il backend di prova di `ratatui`.
 - Nuova release di Asterisk dopo il setup: solo modificando `platform_config` a mano. Backlog.
 - Il self-update di ADR-0004 non esiste ancora: i permessi lo consentono (il servizio scrive
   in `/var/lib/yggdrasil`), ma oggi un binario nuovo lo installa solo `install.sh`.

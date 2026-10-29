@@ -1,7 +1,7 @@
 # STATE
 
-Aggiornato: 2026-10-29 (Fase 1, pezzo 2 chiuso: merge fast-forward di `feat/phase1-ui-pages`
-in `develop` eseguito)
+Aggiornato: 2026-10-29 (Fase 1, pezzo 3, TUI: completato sul branch `feat/phase1-tui`, merge in
+`develop` NON eseguito)
 
 ## Fase corrente
 Fase 1 — MVP telefonico, in tre pezzi (spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`):
@@ -10,7 +10,9 @@ eseguito il 2026-10-18 dopo conferma dell'utente (HEAD `8284150`, nessun push); 
 UI di gestione, più i trunk `ip` approvati dalla piattaforma; spec
 `docs/superpowers/specs/2026-10-18-phase1-ui-pages-design.md`) completato sul branch
 `feat/phase1-ui-pages` il 2026-10-24 e chiuso con il merge fast-forward in `develop` il
-2026-10-29 (HEAD `4a53ea8`, nessun push); pezzo 3 (TUI) da fare.
+2026-10-29 (HEAD `4a53ea8`, nessun push); pezzo 3 (TUI; spec
+`docs/superpowers/specs/2026-10-29-phase1-tui-design.md`) completato sul branch `feat/phase1-tui`
+il 2026-10-29, merge in `develop` non ancora eseguito.
 Fase 0 — Fondamenta: chiusa il 2026-10-16, merge fast-forward di `feat/phase0-ui` in `develop`
 eseguito dopo conferma dell'utente (HEAD `06b0254`, nessun push).
 Storico: Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -353,7 +355,7 @@ CI scaffold, git con branch master/develop).
   abilita molti moduli opzionali, si riduce con la whitelist dei moduli (punto aperto di
   ADR-0001); (e) tarball da circa 83 MB contro il timeout di download di 300 s dell'updater
   (`crates/yggdrasil-updater/src/install.rs`), e `data/` copiata per intero nel tarball;
-  (f) `logger.conf` assente (solo log su console, ancora aperto: vedi pezzo 2) e `astcachedir` non impostato;
+  (f) `logger.conf` assente (solo log su console; `logger.conf` chiuso dalla Fase 1 pezzo 3, log in `/var/log/yggdrasil/asterisk.log`) e `astcachedir` non impostato;
   (g) `decode_public_key` non coperta da un test condiviso con `gen-key`.
 
 - **Installazione e servizio systemd** (packaging, pezzo 2; branch `feat/install-systemd`;
@@ -563,7 +565,26 @@ CI scaffold, git con branch master/develop).
   di `182d5c9` (non rieseguito dopo la fix-wave). Merge fast-forward in `develop` eseguito il
   2026-10-29 (HEAD `4a53ea8`).
 
+- **Fase 1, pezzo 3: TUI di amministrazione** (branch `feat/phase1-tui`, base `bc54901`; piano
+  `docs/superpowers/plans/2026-10-29-phase1-tui.md`): sette task con
+  subagent-driven-development (dettaglio in JOURNAL, 2026-10-29). Arresto e avvio di Asterisk
+  su comando dell'operatore (`StoppedByOperator`), log di Asterisk su file con rotazione a 10
+  MiB; protocollo e canale locale su socket Unix (`/run/yggdrasil/tui.sock`, solo root e
+  `yggdrasil`) che riusa le funzioni della web; client, gestione del servizio, sottocomando
+  `yggdrasil tui` con `--raw` e `--logs`; interfaccia ratatui con tutte le sezioni della web,
+  log in tempo reale, avvio e arresto. Packaging: `RuntimeDirectory=` e `checkpath`. Test di
+  installazione con la sezione 16e (TUI) e controlli a servizio riavviato e fermo. Suite 892
+  passati, 0 falliti; fmt, clippy e shellcheck puliti; test di installazione verde su debian-12 (615 / 624) e alpine-3.22 (616 / 625), explicit e rendered. Scostamenti dalla spec
+  nella sua ultima sezione. Merge in `develop` NON eseguito.
+
 ## PROSSIMA AZIONE CONCRETA
+Fase 1, pezzo 3 (TUI) completato sul branch `feat/phase1-tui` (worktree
+`.claude/worktrees/phase1-tui`): resta la review finale whole-branch, poi il merge locale in
+`develop` (regola dell'utente: a fine branch merge sempre locale su `develop`). Minori aperti nel
+ledger `.superpowers/sdd/2026-10-29-phase1-tui/progress.md` e in JOURNAL del 2026-10-29
+(backlog della Fase 11). Dopo il pezzo 3 la Fase 1 è completa.
+
+Storico (pezzo 2):
 Fase 1, pezzo 2 chiuso: merge fast-forward di `feat/phase1-ui-pages` in `develop` eseguito il
 2026-10-29 (HEAD `4a53ea8`, nessun push); worktree e branch rimossi. Prossimo passo: pezzo 3
 (TUI), dal brainstorming. Minori ancora aperti (non presi dalla fix-wave) in JOURNAL del
