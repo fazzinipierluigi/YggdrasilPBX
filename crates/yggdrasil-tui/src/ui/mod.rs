@@ -16,7 +16,9 @@ pub mod layout;
 pub mod login;
 pub mod logs;
 pub mod platform_trunks;
+pub mod poll;
 pub mod service_down;
+pub mod shell;
 pub mod status;
 
 pub use app::{Action, App, ConnectOutcome, Env, Purpose, Section};

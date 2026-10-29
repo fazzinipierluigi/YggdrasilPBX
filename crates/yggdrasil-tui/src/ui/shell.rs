@@ -1,0 +1,343 @@
+//! Guscio dopo il login: menu delle sezioni, contenuto della sezione
+//! aperta e stato di Asterisk e MongoDB della barra in alto.
+//!
+//! Per aggiungere una sezione: una variante di [`Section`] (con etichetta e
+//! voce in `TENANT_SECTIONS`), una di [`Content`] con i suoi metodi, le
+//! [`Purpose`] delle sue risposte e, per i moduli, le varianti di
+//! [`crate::ui::app::Submit`].
+
+use std::time::Instant;
+
+use crossterm::event::KeyEvent;
+use ratatui::Frame;
+use serde_json::Value;
+
+use yggdrasil_ui::layout::tenant_nav;
+use yggdrasil_ui::server::{ACCESS_DENIED, AccessLevel, SystemStatus};
+
+use crate::protocol::{Identity, LogKind, ManageError, Op};
+use crate::ui::app::{Action, Effects, Env, Purpose, STATUS_PERIOD, decode};
+use crate::ui::calls::CallsView;
+use crate::ui::cdr;
+use crate::ui::layout::KeyHint;
+use crate::ui::logs::LogView;
+use crate::ui::platform_trunks::TrunksView;
+use crate::ui::poll::Poll;
+use crate::ui::status::{self, StatusView};
+
+/// Voci del menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Status,
+    Calls,
+    PlatformTrunks,
+    LogAsterisk,
+    LogYggdrasil,
+    Cdr,
+}
+
+impl Section {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Status => "Stato",
+            Self::Calls => "Chiamate",
+            Self::PlatformTrunks => "Trunk IP",
+            Self::LogAsterisk => "Log Asterisk",
+            Self::LogYggdrasil => "Log Yggdrasil",
+            Self::Cdr => "CDR",
+        }
+    }
+}
+
+/// Voci del tenant in ordine, con il percorso della pagina web che
+/// corrisponde (la regola dei permessi è quella di `tenant_nav`). Il task 6
+/// aggiunge interni, code, trunk e rotte.
+const TENANT_SECTIONS: &[(&str, Section)] =
+    &[("", Section::Status), ("admin/calls", Section::Calls)];
+
+pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
+    match identity {
+        Identity::Platform { .. } => vec![
+            Section::Status,
+            Section::Calls,
+            Section::PlatformTrunks,
+            Section::LogAsterisk,
+            Section::LogYggdrasil,
+            Section::Cdr,
+        ],
+        Identity::Tenant {
+            tenant,
+            permissions,
+            ..
+        } => {
+            let allowed: Vec<String> = tenant_nav(tenant, permissions)
+                .into_iter()
+                .map(|item| item.href)
+                .collect();
+            TENANT_SECTIONS
+                .iter()
+                .filter(|(path, _)| allowed.contains(&format!("/{tenant}/{path}")))
+                .map(|(_, section)| *section)
+                .chain(std::iter::once(Section::Cdr))
+                .collect()
+        }
+    }
+}
+
+/// Stato di Asterisk e MongoDB della barra in alto.
+#[derive(Debug, Clone)]
+pub struct SystemPanel {
+    pub status: Option<SystemStatus>,
+    pub error: Option<String>,
+    /// Il tenant senza `Stato: Lettura` non lo chiede.
+    pub enabled: bool,
+    pub(crate) poll: Poll,
+}
+
+/// Contesto delle sezioni.
+pub struct Ctx<'a> {
+    pub identity: &'a Identity,
+    pub now: Instant,
+    /// Tasto `S`: root e sessione di piattaforma, con un init riconosciuto.
+    pub can_stop_service: bool,
+    pub system: &'a SystemPanel,
+}
+
+impl Ctx<'_> {
+    pub fn platform(&self) -> bool {
+        matches!(self.identity, Identity::Platform { .. })
+    }
+}
+
+/// Contenuto della sezione aperta.
+#[derive(Debug, Clone)]
+pub enum Content {
+    Status(StatusView),
+    Calls(CallsView),
+    Log(LogKind, LogView),
+    PlatformTrunks(TrunksView),
+    Cdr,
+}
+
+impl Content {
+    pub(crate) fn open(section: Section) -> (Self, Vec<Action>) {
+        match section {
+            Section::Status => (Self::Status(StatusView::new()), Vec::new()),
+            Section::Calls => (Self::Calls(CallsView::new()), Vec::new()),
+            Section::PlatformTrunks => (Self::PlatformTrunks(TrunksView::new()), Vec::new()),
+            Section::LogAsterisk => (
+                Self::Log(LogKind::Asterisk, LogView::default()),
+                vec![Action::Subscribe(LogKind::Asterisk)],
+            ),
+            Section::LogYggdrasil => (
+                Self::Log(LogKind::Yggdrasil, LogView::default()),
+                vec![Action::Subscribe(LogKind::Yggdrasil)],
+            ),
+            Section::Cdr => (Self::Cdr, Vec::new()),
+        }
+    }
+
+    /// Azioni per lasciare la sezione.
+    pub(crate) fn close(&self) -> Vec<Action> {
+        match self {
+            Self::Log(kind, _) => vec![Action::Unsubscribe(*kind)],
+            _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn tick(&mut self, ctx: &Ctx) -> Vec<Action> {
+        match self {
+            Self::Status(view) => view.tick(ctx),
+            Self::Calls(view) => view.tick(ctx),
+            Self::PlatformTrunks(view) => view.tick(ctx),
+            Self::Log(..) | Self::Cdr => Vec::new(),
+        }
+    }
+
+    pub(crate) fn refresh(&mut self) {
+        match self {
+            Self::Status(view) => view.refresh(),
+            Self::Calls(view) => view.refresh(),
+            Self::PlatformTrunks(view) => view.refresh(),
+            Self::Log(..) | Self::Cdr => {}
+        }
+    }
+
+    /// Il contenuto riceve testo: tutti i tasti vanno a lui.
+    pub fn captures_input(&self) -> bool {
+        match self {
+            Self::Log(_, view) => view.editing(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn handle_key(&mut self, key: KeyEvent, ctx: &Ctx) -> Effects {
+        match self {
+            Self::Status(view) => view.handle_key(key, ctx),
+            Self::Calls(view) => view.handle_key(key),
+            Self::PlatformTrunks(view) => view.handle_key(key),
+            Self::Log(_, view) => {
+                view.handle_key(key);
+                Effects::default()
+            }
+            Self::Cdr => Effects::default(),
+        }
+    }
+
+    pub(crate) fn on_reply(
+        &mut self,
+        purpose: Purpose,
+        result: Result<Value, ManageError>,
+        ctx: &Ctx,
+    ) {
+        match (self, purpose) {
+            (Self::Status(view), Purpose::DashboardCounts) => view.on_counts(result, ctx),
+            (Self::Calls(view), Purpose::Calls) => view.on_reply(result, ctx.now),
+            (Self::PlatformTrunks(view), Purpose::PlatformTrunks) => view.on_reply(result),
+            // Risposta di una sezione già lasciata.
+            _ => {}
+        }
+    }
+
+    pub fn keys(&self, ctx: &Ctx) -> Vec<KeyHint> {
+        match self {
+            Self::Status(_) => status::keys(ctx),
+            Self::Calls(view) => view.keys(),
+            Self::PlatformTrunks(view) => view.keys(),
+            Self::Log(_, view) => view.keys(),
+            Self::Cdr => Vec::new(),
+        }
+    }
+
+    pub fn render(&self, frame: &mut Frame, area: ratatui::layout::Rect, ctx: &Ctx) {
+        match self {
+            Self::Status(view) => view.render(frame, area, ctx),
+            Self::Calls(view) => view.render(frame, area, ctx),
+            Self::PlatformTrunks(view) => view.render(frame, area),
+            Self::Log(_, view) => view.render(frame, area),
+            Self::Cdr => cdr::render(frame, area),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Menu,
+    Content,
+}
+
+/// Schermata principale dopo il login.
+#[derive(Debug, Clone)]
+pub struct Main {
+    pub identity: Identity,
+    pub menu: Vec<Section>,
+    pub cursor: usize,
+    pub open: Section,
+    pub focus: Focus,
+    pub system: SystemPanel,
+    pub content: Content,
+    pub can_stop_service: bool,
+}
+
+impl Main {
+    pub(crate) fn new(identity: Identity, env: &Env) -> (Self, Vec<Action>) {
+        let menu = menu_for(&identity);
+        let first = menu.first().copied().unwrap_or(Section::Cdr);
+        let (enabled, can_stop_service) = match &identity {
+            Identity::Platform { .. } => (true, env.is_root && env.init.is_some()),
+            Identity::Tenant { permissions, .. } => {
+                (permissions.stato >= AccessLevel::Lettura, false)
+            }
+        };
+        let (content, actions) = Content::open(first);
+        let main = Self {
+            identity,
+            menu,
+            cursor: 0,
+            open: first,
+            focus: Focus::Menu,
+            system: SystemPanel {
+                status: None,
+                error: None,
+                enabled,
+                poll: Poll::every(STATUS_PERIOD),
+            },
+            content,
+            can_stop_service,
+        };
+        (main, actions)
+    }
+
+    pub(crate) fn ctx(&self, now: Instant) -> Ctx<'_> {
+        Ctx {
+            identity: &self.identity,
+            now,
+            can_stop_service: self.can_stop_service,
+            system: &self.system,
+        }
+    }
+
+    pub(crate) fn platform(&self) -> bool {
+        matches!(self.identity, Identity::Platform { .. })
+    }
+
+    pub(crate) fn tick(&mut self, now: Instant) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if self.system.enabled && self.system.poll.due(now) {
+            let op = if self.platform() {
+                Op::PlatformSystemStatus
+            } else {
+                Op::TenantSystemStatus
+            };
+            actions.push(Action::Call {
+                purpose: Purpose::SystemStatus,
+                op,
+            });
+        }
+        let ctx = Ctx {
+            identity: &self.identity,
+            now,
+            can_stop_service: self.can_stop_service,
+            system: &self.system,
+        };
+        actions.extend(self.content.tick(&ctx));
+        actions
+    }
+
+    pub(crate) fn open_section(&mut self, section: Section, now: Instant) -> Vec<Action> {
+        let mut actions = self.content.close();
+        let (content, opened) = Content::open(section);
+        self.content = content;
+        self.open = section;
+        actions.extend(opened);
+        actions.extend(self.tick(now));
+        actions
+    }
+
+    pub(crate) fn refresh(&mut self) {
+        self.system.poll.force();
+        self.content.refresh();
+    }
+
+    /// Con `timed_out` (il servizio non ha risposto, per esempio MongoDB
+    /// giù) lo stato vecchio non vale più: "Stato non disponibile".
+    pub(crate) fn on_system_status(&mut self, result: Result<Value, ManageError>, timed_out: bool) {
+        self.system.poll.done();
+        match result.and_then(decode::<SystemStatus>) {
+            Ok(status) => {
+                self.system.status = Some(status);
+                self.system.error = None;
+            }
+            Err(error) => {
+                if timed_out {
+                    self.system.status = None;
+                }
+                if error.message == ACCESS_DENIED {
+                    self.system.poll.stop();
+                    self.system.status = None;
+                }
+                self.system.error = Some(error.message);
+            }
+        }
+    }
+}

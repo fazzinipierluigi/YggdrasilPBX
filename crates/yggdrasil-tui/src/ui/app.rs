@@ -2,10 +2,8 @@
 //! restituisce le [`Action`] che il ciclo di `ui/mod.rs` esegue. I test lo
 //! guidano senza socket.
 //!
-//! Per aggiungere una sezione (task 6): una variante di [`Section`] (con
-//! etichetta e regola del menu), una di [`Content`] con i suoi metodi, le
-//! [`Purpose`] delle sue risposte e, per i moduli, le varianti di
-//! [`Submit`].
+//! Guscio, sezioni e contenuto stanno in `ui/shell.rs` (che spiega come
+//! aggiungere una sezione); la richiesta periodica in `ui/poll.rs`.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -18,26 +16,24 @@ use ratatui::Frame;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use yggdrasil_ui::layout::tenant_nav;
 use yggdrasil_ui::server::{
-    ACCESS_DENIED, AccessLevel, CallsSnapshot, MAX_REASON_CHARS, PlatformTrunkTarget,
-    REASON_TOO_LONG, SERVICE_UNAVAILABLE, SESSION_MISSING, SystemStatus,
+    CallsSnapshot, MAX_REASON_CHARS, PlatformTrunkTarget, REASON_TOO_LONG, SERVICE_UNAVAILABLE,
+    SESSION_MISSING,
 };
 
 use crate::client::{CONNECTION_LOST, ClientError};
 use crate::logtail::LogChunk;
 use crate::protocol::{Identity, LogKind, LogPaths, ManageError, Op, ServerMsg, ServiceMode};
 use crate::service::{InitSystem, ServiceAction};
-use crate::ui::calls::CallsView;
-use crate::ui::cdr;
 use crate::ui::confirm::{Confirm, ConfirmEvent, Then};
 use crate::ui::form::{Form, FormEvent};
 use crate::ui::layout::{self, KeyHint};
 use crate::ui::login::Login;
-use crate::ui::logs::LogView;
-use crate::ui::platform_trunks::TrunksView;
 use crate::ui::service_down::{DownReason, ServiceDown, SetupScreen};
-use crate::ui::status::{self, StatusView};
+use crate::ui::status;
+
+pub use crate::ui::poll::Poll;
+pub use crate::ui::shell::{Content, Ctx, Focus, Main, Section, SystemPanel};
 
 /// Cadenza dello stato di Asterisk e MongoDB (come la dashboard web).
 pub const STATUS_PERIOD: Duration = Duration::from_secs(5);
@@ -142,124 +138,6 @@ pub enum ConnectOutcome {
     ServiceDown,
     PermissionDenied,
     Incompatible(String),
-}
-
-/// Voci del menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Section {
-    Status,
-    Calls,
-    PlatformTrunks,
-    LogAsterisk,
-    LogYggdrasil,
-    Cdr,
-}
-
-impl Section {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Status => "Stato",
-            Self::Calls => "Chiamate",
-            Self::PlatformTrunks => "Trunk IP",
-            Self::LogAsterisk => "Log Asterisk",
-            Self::LogYggdrasil => "Log Yggdrasil",
-            Self::Cdr => "CDR",
-        }
-    }
-}
-
-/// Voci del tenant in ordine, con il percorso della pagina web che
-/// corrisponde (la regola dei permessi è quella di `tenant_nav`). Il task 6
-/// aggiunge interni, code, trunk e rotte.
-const TENANT_SECTIONS: &[(&str, Section)] =
-    &[("", Section::Status), ("admin/calls", Section::Calls)];
-
-fn menu_for(identity: &Identity) -> Vec<Section> {
-    match identity {
-        Identity::Platform { .. } => vec![
-            Section::Status,
-            Section::Calls,
-            Section::PlatformTrunks,
-            Section::LogAsterisk,
-            Section::LogYggdrasil,
-            Section::Cdr,
-        ],
-        Identity::Tenant {
-            tenant,
-            permissions,
-            ..
-        } => {
-            let allowed: Vec<String> = tenant_nav(tenant, permissions)
-                .into_iter()
-                .map(|item| item.href)
-                .collect();
-            TENANT_SECTIONS
-                .iter()
-                .filter(|(path, _)| allowed.contains(&format!("/{tenant}/{path}")))
-                .map(|(_, section)| *section)
-                .chain(std::iter::once(Section::Cdr))
-                .collect()
-        }
-    }
-}
-
-/// Richiesta periodica (o una tantum, senza periodo) che non si
-/// sovrappone a se stessa.
-#[derive(Debug, Clone)]
-pub struct Poll {
-    period: Option<Duration>,
-    next: Option<Instant>,
-    forced: bool,
-    inflight: bool,
-    stopped: bool,
-}
-
-impl Poll {
-    pub fn every(period: Duration) -> Self {
-        Self {
-            period: Some(period),
-            next: None,
-            forced: true,
-            inflight: false,
-            stopped: false,
-        }
-    }
-
-    pub fn once() -> Self {
-        Self {
-            period: None,
-            ..Self::every(Duration::ZERO)
-        }
-    }
-
-    /// `true` se è il momento di chiedere; segna la richiesta in volo.
-    pub fn due(&mut self, now: Instant) -> bool {
-        if self.stopped || self.inflight {
-            return false;
-        }
-        let scheduled = self.period.is_some() && self.next.is_none_or(|next| now >= next);
-        if !(self.forced || scheduled) {
-            return false;
-        }
-        self.forced = false;
-        self.inflight = true;
-        self.next = self.period.map(|period| now + period);
-        true
-    }
-
-    pub fn done(&mut self) {
-        self.inflight = false;
-    }
-
-    /// Chiede di nuovo al prossimo giro.
-    pub fn force(&mut self) {
-        self.forced = true;
-    }
-
-    /// Smette di chiedere (sessione senza permesso).
-    pub fn stop(&mut self) {
-        self.stopped = true;
-    }
 }
 
 /// Legge la risposta come `T`.
@@ -391,259 +269,6 @@ impl Effects {
         Self {
             notice: Some(notice),
             ..Self::default()
-        }
-    }
-}
-
-/// Stato di Asterisk e MongoDB della barra in alto.
-#[derive(Debug, Clone)]
-pub struct SystemPanel {
-    pub status: Option<SystemStatus>,
-    pub error: Option<String>,
-    /// Il tenant senza `Stato: Lettura` non lo chiede.
-    pub enabled: bool,
-    poll: Poll,
-}
-
-/// Contesto delle sezioni.
-pub struct Ctx<'a> {
-    pub identity: &'a Identity,
-    pub now: Instant,
-    /// Tasto `S`: root e sessione di piattaforma, con un init riconosciuto.
-    pub can_stop_service: bool,
-    pub system: &'a SystemPanel,
-}
-
-impl Ctx<'_> {
-    pub fn platform(&self) -> bool {
-        matches!(self.identity, Identity::Platform { .. })
-    }
-}
-
-/// Contenuto della sezione aperta.
-#[derive(Debug, Clone)]
-pub enum Content {
-    Status(StatusView),
-    Calls(CallsView),
-    Log(LogKind, LogView),
-    PlatformTrunks(TrunksView),
-    Cdr,
-}
-
-impl Content {
-    fn open(section: Section) -> (Self, Vec<Action>) {
-        match section {
-            Section::Status => (Self::Status(StatusView::new()), Vec::new()),
-            Section::Calls => (Self::Calls(CallsView::new()), Vec::new()),
-            Section::PlatformTrunks => (Self::PlatformTrunks(TrunksView::new()), Vec::new()),
-            Section::LogAsterisk => (
-                Self::Log(LogKind::Asterisk, LogView::default()),
-                vec![Action::Subscribe(LogKind::Asterisk)],
-            ),
-            Section::LogYggdrasil => (
-                Self::Log(LogKind::Yggdrasil, LogView::default()),
-                vec![Action::Subscribe(LogKind::Yggdrasil)],
-            ),
-            Section::Cdr => (Self::Cdr, Vec::new()),
-        }
-    }
-
-    /// Azioni per lasciare la sezione.
-    fn close(&self) -> Vec<Action> {
-        match self {
-            Self::Log(kind, _) => vec![Action::Unsubscribe(*kind)],
-            _ => Vec::new(),
-        }
-    }
-
-    fn tick(&mut self, ctx: &Ctx) -> Vec<Action> {
-        match self {
-            Self::Status(view) => view.tick(ctx),
-            Self::Calls(view) => view.tick(ctx),
-            Self::PlatformTrunks(view) => view.tick(ctx),
-            Self::Log(..) | Self::Cdr => Vec::new(),
-        }
-    }
-
-    fn refresh(&mut self) {
-        match self {
-            Self::Status(view) => view.refresh(),
-            Self::Calls(view) => view.refresh(),
-            Self::PlatformTrunks(view) => view.refresh(),
-            Self::Log(..) | Self::Cdr => {}
-        }
-    }
-
-    /// Il contenuto riceve testo: tutti i tasti vanno a lui.
-    pub fn captures_input(&self) -> bool {
-        match self {
-            Self::Log(_, view) => view.editing(),
-            _ => false,
-        }
-    }
-
-    fn handle_key(&mut self, key: KeyEvent, ctx: &Ctx) -> Effects {
-        match self {
-            Self::Status(view) => view.handle_key(key, ctx),
-            Self::Calls(view) => view.handle_key(key),
-            Self::PlatformTrunks(view) => view.handle_key(key),
-            Self::Log(_, view) => {
-                view.handle_key(key);
-                Effects::default()
-            }
-            Self::Cdr => Effects::default(),
-        }
-    }
-
-    fn on_reply(&mut self, purpose: Purpose, result: Result<Value, ManageError>, ctx: &Ctx) {
-        match (self, purpose) {
-            (Self::Status(view), Purpose::DashboardCounts) => view.on_counts(result, ctx),
-            (Self::Calls(view), Purpose::Calls) => view.on_reply(result, ctx.now),
-            (Self::PlatformTrunks(view), Purpose::PlatformTrunks) => view.on_reply(result),
-            // Risposta di una sezione già lasciata.
-            _ => {}
-        }
-    }
-
-    pub fn keys(&self, ctx: &Ctx) -> Vec<KeyHint> {
-        match self {
-            Self::Status(_) => status::keys(ctx),
-            Self::Calls(view) => view.keys(),
-            Self::PlatformTrunks(view) => view.keys(),
-            Self::Log(_, view) => view.keys(),
-            Self::Cdr => Vec::new(),
-        }
-    }
-
-    pub fn render(&self, frame: &mut Frame, area: ratatui::layout::Rect, ctx: &Ctx) {
-        match self {
-            Self::Status(view) => view.render(frame, area, ctx),
-            Self::Calls(view) => view.render(frame, area, ctx),
-            Self::PlatformTrunks(view) => view.render(frame, area),
-            Self::Log(_, view) => view.render(frame, area),
-            Self::Cdr => cdr::render(frame, area),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
-    Menu,
-    Content,
-}
-
-/// Schermata principale dopo il login.
-#[derive(Debug, Clone)]
-pub struct Main {
-    pub identity: Identity,
-    pub menu: Vec<Section>,
-    pub cursor: usize,
-    pub open: Section,
-    pub focus: Focus,
-    pub system: SystemPanel,
-    pub content: Content,
-    pub can_stop_service: bool,
-}
-
-impl Main {
-    fn new(identity: Identity, env: &Env) -> (Self, Vec<Action>) {
-        let menu = menu_for(&identity);
-        let first = menu.first().copied().unwrap_or(Section::Cdr);
-        let (enabled, can_stop_service) = match &identity {
-            Identity::Platform { .. } => (true, env.is_root && env.init.is_some()),
-            Identity::Tenant { permissions, .. } => {
-                (permissions.stato >= AccessLevel::Lettura, false)
-            }
-        };
-        let (content, actions) = Content::open(first);
-        let main = Self {
-            identity,
-            menu,
-            cursor: 0,
-            open: first,
-            focus: Focus::Menu,
-            system: SystemPanel {
-                status: None,
-                error: None,
-                enabled,
-                poll: Poll::every(STATUS_PERIOD),
-            },
-            content,
-            can_stop_service,
-        };
-        (main, actions)
-    }
-
-    fn ctx(&self, now: Instant) -> Ctx<'_> {
-        Ctx {
-            identity: &self.identity,
-            now,
-            can_stop_service: self.can_stop_service,
-            system: &self.system,
-        }
-    }
-
-    fn platform(&self) -> bool {
-        matches!(self.identity, Identity::Platform { .. })
-    }
-
-    fn tick(&mut self, now: Instant) -> Vec<Action> {
-        let mut actions = Vec::new();
-        if self.system.enabled && self.system.poll.due(now) {
-            let op = if self.platform() {
-                Op::PlatformSystemStatus
-            } else {
-                Op::TenantSystemStatus
-            };
-            actions.push(Action::Call {
-                purpose: Purpose::SystemStatus,
-                op,
-            });
-        }
-        let ctx = Ctx {
-            identity: &self.identity,
-            now,
-            can_stop_service: self.can_stop_service,
-            system: &self.system,
-        };
-        actions.extend(self.content.tick(&ctx));
-        actions
-    }
-
-    fn open_section(&mut self, section: Section, now: Instant) -> Vec<Action> {
-        let mut actions = self.content.close();
-        let (content, opened) = Content::open(section);
-        self.content = content;
-        self.open = section;
-        actions.extend(opened);
-        actions.extend(self.tick(now));
-        actions
-    }
-
-    fn refresh(&mut self) {
-        self.system.poll.force();
-        self.content.refresh();
-    }
-
-    /// Con `timed_out` (il servizio non ha risposto, per esempio MongoDB
-    /// giù) lo stato vecchio non vale più: "Stato non disponibile".
-    fn on_system_status(&mut self, result: Result<Value, ManageError>, timed_out: bool) {
-        self.system.poll.done();
-        match result.and_then(decode::<SystemStatus>) {
-            Ok(status) => {
-                self.system.status = Some(status);
-                self.system.error = None;
-            }
-            Err(error) => {
-                if timed_out {
-                    self.system.status = None;
-                }
-                if error.message == ACCESS_DENIED {
-                    self.system.poll.stop();
-                    self.system.status = None;
-                }
-                self.system.error = Some(error.message);
-            }
         }
     }
 }
