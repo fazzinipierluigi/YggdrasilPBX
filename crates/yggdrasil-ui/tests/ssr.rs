@@ -340,7 +340,7 @@ fn dashboard_shows_the_label_of_every_asterisk_state() {
         (AsteriskState::Starting, ">In avvio<"),
         (AsteriskState::Running, ">In esecuzione<"),
         (AsteriskState::Restarting, ">In riavvio<"),
-        (AsteriskState::StoppedByOperator, ">fermato dall'operatore<"),
+        (AsteriskState::StoppedByOperator, ">Fermato dall'operatore<"),
         (AsteriskState::Stopped, ">Fermo<"),
     ] {
         let html = render_status(status(state.clone(), None, None, true));

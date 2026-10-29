@@ -280,7 +280,8 @@ async fn shutdown_while_stopped_ends_stopped() {
     .await;
 }
 
-/// Un log oltre i 10 MiB diventa `<nome>.1` prima dell'avvio di Asterisk.
+/// Un log oltre i 10 MiB viene copiato in `<nome>.1` e svuotato sul posto
+/// prima dell'avvio di Asterisk.
 #[tokio::test]
 async fn oversized_log_is_rotated_before_start() {
     let tmp = tempfile::tempdir().unwrap();
@@ -317,7 +318,7 @@ async fn oversized_log_is_rotated_before_start() {
     })
     .await;
 
-    assert!(!log.exists());
+    assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
     assert_eq!(
         std::fs::metadata(tmp.path().join("asterisk.log.1"))
             .unwrap()
@@ -326,4 +327,90 @@ async fn oversized_log_is_rotated_before_start() {
     );
     let _ = shutdown_tx.send(());
     let _ = tokio::time::timeout(WAIT, handle).await;
+}
+
+/// Con Asterisk in esecuzione il log gonfio viene ruotato a un health check:
+/// `asterisk.log` resta (svuotato), `.1` ha il contenuto vecchio, due file.
+#[tokio::test]
+async fn oversized_log_is_rotated_while_running_on_a_health_tick() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("asterisk.log");
+    let mut config = test_config(tmp.path().to_path_buf(), Duration::from_millis(100));
+    config.log_file = Some(log.clone());
+    std::fs::create_dir_all(&config.config_dir).unwrap();
+    yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
+
+    let (status_tx, mut status) = status_channel();
+    let (_control, control_rx) = control_channel();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_fake_asterisk"));
+    let handle = tokio::spawn(async move {
+        run(
+            config,
+            Some(binary),
+            async move {
+                let _ = shutdown_rx.await;
+            },
+            Arc::new(Notify::new()),
+            status_tx,
+            control_rx,
+        )
+        .await
+    });
+    wait_status(&mut status, "Running", |s| {
+        s.state == AsteriskState::Running
+    })
+    .await;
+
+    // Il log cresce mentre Asterisk gira.
+    std::fs::write(&log, b"vecchio").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&log)
+        .unwrap()
+        .set_len(10 * 1024 * 1024 + 1)
+        .unwrap();
+    let previous = tmp.path().join("asterisk.log.1");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !previous.exists() || std::fs::metadata(&log).map(|m| m.len()).unwrap_or(1) != 0 {
+        assert!(tokio::time::Instant::now() < deadline, "log non ruotato");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(std::fs::read(&previous).unwrap().starts_with(b"vecchio"));
+    let files = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("asterisk.log"))
+        .count();
+    assert_eq!(files, 2);
+    assert_eq!(starts(&config_dir_of(tmp.path())), 1);
+    let _ = shutdown_tx.send(());
+    let _ = tokio::time::timeout(WAIT, handle).await;
+}
+
+fn config_dir_of(data_dir: &Path) -> PathBuf {
+    data_dir.join("etc")
+}
+
+/// Un reload notificato insieme al comando di avvio non deve arrivare al
+/// processo appena lanciato (il permesso in sospeso viene scartato).
+#[tokio::test]
+async fn pending_reload_is_dropped_on_operator_start() {
+    let mut harness = Harness::running(Duration::from_millis(100)).await;
+    for _ in 0..10 {
+        harness.stop_asterisk().await;
+        harness.control.send_replace(AsteriskDesired::Running);
+        harness.reload.notify_one();
+        wait_status(&mut harness.status, "Running", |s| {
+            s.state == AsteriskState::Running
+        })
+        .await;
+    }
+    three_health_checks().await;
+
+    let status = harness.status.borrow().clone();
+    assert_eq!(status.reloads, 0);
+    assert_eq!(status.restarts, 0);
+    harness.finish().await;
 }

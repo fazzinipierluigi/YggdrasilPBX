@@ -101,7 +101,9 @@ async fn desired_changed(
 
 /// Con Asterisk fermo dall'operatore: consuma le notifiche di reload (la
 /// configurazione rigenerata verrà letta all'avvio) finché arriva `Running`.
-/// Ritorna `false` se `shutdown` si è completato prima.
+/// Ritorna `false` se `shutdown` si è completato prima. All'avvio scarta il
+/// reload eventualmente in sospeso: il nuovo processo legge già la
+/// configurazione aggiornata.
 async fn wait_for_start(
     control: &mut watch::Receiver<AsteriskDesired>,
     closed: &mut bool,
@@ -113,6 +115,7 @@ async fn wait_for_start(
             _ = &mut *shutdown => return false,
             desired = desired_changed(control, closed) => {
                 if desired == AsteriskDesired::Running {
+                    let _ = tokio::time::timeout(Duration::ZERO, reload.notified()).await;
                     return true;
                 }
             }
@@ -123,27 +126,12 @@ async fn wait_for_start(
     }
 }
 
-/// Prima di avviare Asterisk: se il log supera il limite lo ruota. Nessun
-/// processo da far riaprire.
-async fn rotate_log_before_start(log_file: Option<&Path>) {
+/// Se il log di Asterisk supera il limite lo ruota (copia e svuota sul
+/// posto: nessun riavvio né riapertura). Operazione locale e rapida.
+async fn rotate_log(log_file: Option<&Path>) {
     let Some(path) = log_file else { return };
     if let Err(error) = rotate_if_oversized(path, LOG_MAX_BYTES).await {
         tracing::warn!("rotazione del log di Asterisk non riuscita: {error}");
-    }
-}
-
-/// Con Asterisk in esecuzione: se il log supera il limite lo ruota e fa
-/// riaprire i file di log ad Asterisk ricaricando `logger` via ARI.
-async fn rotate_log_while_running(log_file: Option<&Path>, ari: &AriClient) {
-    let Some(path) = log_file else { return };
-    match rotate_if_oversized(path, LOG_MAX_BYTES).await {
-        Ok(true) => {
-            if let Err(error) = ari.reload_module("logger").await {
-                tracing::warn!("Asterisk non ha riaperto il log dopo la rotazione: {error}");
-            }
-        }
-        Ok(false) => {}
-        Err(error) => tracing::warn!("rotazione del log di Asterisk non riuscita: {error}"),
     }
 }
 
@@ -189,8 +177,8 @@ fn spawn_asterisk(binary: &Path, config: &SupervisorConfig) -> Result<Child, Sup
 ///
 /// Se `config.log_file` è impostato, il log di Asterisk viene tenuto entro
 /// due file da 10 MiB: controllo prima di ogni avvio e a ogni health check;
-/// oltre il limite il file diventa `<nome>.1` e Asterisk riapre il log con un
-/// reload del modulo `logger` via ARI.
+/// oltre il limite il file viene copiato in `<nome>.1` e svuotato sul posto
+/// (Asterisk scrive in append, non serve riaprirlo).
 pub async fn run(
     config: SupervisorConfig,
     binary_override: Option<PathBuf>,
@@ -274,7 +262,7 @@ async fn run_supervised(
             continue;
         }
 
-        rotate_log_before_start(config.log_file.as_deref()).await;
+        rotate_log(config.log_file.as_deref()).await;
         let mut child = spawn_asterisk(&binary, &config)?;
         publish(status, |current| current.state = AsteriskState::Starting);
         let ari = AriClient::new(
@@ -375,7 +363,7 @@ async fn run_supervised(
                         publish_restart(status);
                         break Exit::Backoff;
                     }
-                    rotate_log_while_running(config.log_file.as_deref(), &ari).await;
+                    rotate_log(config.log_file.as_deref()).await;
                     match ari.ping().await {
                         Ok(_) => {
                             consecutive_failures = 0;

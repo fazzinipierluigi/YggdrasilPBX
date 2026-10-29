@@ -369,3 +369,24 @@ fn asterisk_section_with_invalid_values_is_rejected() {
         );
     }
 }
+
+#[test]
+fn rejects_a_relative_logging_path() {
+    let path = write_temp_config(
+        r#"
+[server]
+mode = "direct_http"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+
+[logging]
+path = "log/yggdrasil.log"
+"#,
+    );
+
+    let error = load_config(&path).unwrap_err();
+
+    assert!(matches!(error, ServerConfigError::RelativeLogPath { .. }));
+    assert!(error.to_string().contains("percorso assoluto"), "{error}");
+}

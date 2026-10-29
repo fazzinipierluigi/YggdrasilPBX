@@ -1,5 +1,5 @@
 //! Contenimento del log di Asterisk: al massimo due file da 10 MiB, il
-//! corrente e il precedente (`<nome>.1`).
+//! corrente e il precedente (`<nome>.1`). Rotazione copia-e-svuota sul posto.
 
 use std::path::{Path, PathBuf};
 
@@ -13,9 +13,11 @@ fn previous_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Se `path` supera `max_bytes` lo rinomina in `<path>.1`, sostituendo il
-/// precedente. Ritorna `true` se ha ruotato. File assente: nessuna rotazione.
-/// Con Asterisk in esecuzione chi chiama deve poi fargli riaprire il file.
+/// Se `path` supera `max_bytes` lo copia in `<path>.1`, sostituendo il
+/// precedente, e lo svuota sul posto. Ritorna `true` se ha ruotato. File
+/// assente: nessuna rotazione. Asterisk apre i log in append: continua a
+/// scrivere nello stesso file senza doverlo riaprire. Le righe scritte tra la
+/// copia e lo svuotamento si perdono (finestra di pochi millisecondi).
 pub(crate) async fn rotate_if_oversized(path: &Path, max_bytes: u64) -> std::io::Result<bool> {
     let size = match tokio::fs::metadata(path).await {
         Ok(metadata) => metadata.len(),
@@ -25,7 +27,13 @@ pub(crate) async fn rotate_if_oversized(path: &Path, max_bytes: u64) -> std::io:
     if size <= max_bytes {
         return Ok(false);
     }
-    tokio::fs::rename(path, previous_path(path)).await?;
+    tokio::fs::copy(path, previous_path(path)).await?;
+    tokio::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .await?
+        .set_len(0)
+        .await?;
     Ok(true)
 }
 
@@ -39,19 +47,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn file_over_the_limit_becomes_the_previous_one() {
+    async fn file_over_the_limit_is_copied_then_truncated_in_place() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("asterisk.log");
-        sparse(&log, LOG_MAX_BYTES + 1).await;
+        tokio::fs::write(&log, b"contenuto").await.unwrap();
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .open(&log)
+            .await
+            .unwrap();
+        file.set_len(LOG_MAX_BYTES + 1).await.unwrap();
+        drop(file);
 
         assert!(rotate_if_oversized(&log, LOG_MAX_BYTES).await.unwrap());
 
-        assert!(!log.exists());
-        let previous = tmp.path().join("asterisk.log.1");
-        assert_eq!(
-            tokio::fs::metadata(previous).await.unwrap().len(),
-            LOG_MAX_BYTES + 1
-        );
+        assert_eq!(tokio::fs::metadata(&log).await.unwrap().len(), 0);
+        let previous = tokio::fs::read(tmp.path().join("asterisk.log.1"))
+            .await
+            .unwrap();
+        assert_eq!(previous.len() as u64, LOG_MAX_BYTES + 1);
+        assert!(previous.starts_with(b"contenuto"));
     }
 
     #[tokio::test]
@@ -68,6 +83,7 @@ mod tests {
             tokio::fs::metadata(&previous).await.unwrap().len(),
             LOG_MAX_BYTES + 5
         );
+        assert_eq!(tokio::fs::metadata(&log).await.unwrap().len(), 0);
     }
 
     #[tokio::test]

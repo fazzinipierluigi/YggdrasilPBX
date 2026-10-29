@@ -148,7 +148,7 @@ pub fn StatusView(status: SystemStatus) -> impl IntoView {
         AsteriskState::Starting => ("In avvio", None),
         AsteriskState::Running => ("In esecuzione", Some(true)),
         AsteriskState::Restarting => ("In riavvio", None),
-        AsteriskState::StoppedByOperator => ("fermato dall'operatore", Some(false)),
+        AsteriskState::StoppedByOperator => ("Fermato dall'operatore", Some(false)),
         AsteriskState::Stopped => ("Fermo", Some(false)),
     };
     // L'esito conservato dal processo precedente non dice nulla su quello

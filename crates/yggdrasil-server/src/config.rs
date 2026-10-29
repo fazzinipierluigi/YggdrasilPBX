@@ -89,6 +89,7 @@ const ASTERISK_LOG_FILE: &str = "asterisk.log";
 /// Percorso del log di Asterisk: `asterisk.log` nella directory di
 /// `logging.path`. Dipende dal solo `config.toml`.
 pub fn asterisk_log_path(logging: &LoggingConfig) -> PathBuf {
+    // `load_config` accetta solo percorsi assoluti, quindi anche questo lo è.
     logging
         .path
         .parent()
@@ -137,6 +138,9 @@ pub enum ServerConfigError {
 
     #[error("sezione [asterisk] non valida: {reason}")]
     InvalidAsteriskRelease { reason: String },
+
+    #[error("[logging] path deve essere un percorso assoluto: \"{path}\"")]
+    RelativeLogPath { path: PathBuf },
 
     #[error("bind fallito su {addr}: {source}")]
     Bind {
@@ -187,6 +191,12 @@ pub fn load_config(path: &Path) -> Result<Config, ServerConfigError> {
     {
         return Err(ServerConfigError::PortConflict {
             port: raw.server.http_port,
+        });
+    }
+
+    if !raw.logging.path.is_absolute() {
+        return Err(ServerConfigError::RelativeLogPath {
+            path: raw.logging.path,
         });
     }
 
