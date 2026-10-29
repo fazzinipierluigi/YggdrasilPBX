@@ -258,7 +258,7 @@ impl Connection {
                         error.message
                     ),
                 }
-                self.send(&ServerMsg::Reply { id, result }).await
+                self.send(&reply_within_frame(id, result, name)).await
             }
             ClientMsg::SubscribeLog { kind } => self.subscribe(kind).await,
             ClientMsg::UnsubscribeLog { kind } => {
@@ -496,6 +496,28 @@ fn log_batches(lines: Vec<String>, reset: bool) -> Vec<(Vec<String>, bool)> {
         .collect()
 }
 
+/// `Reply` da inviare. Una risposta che serializzata supera [`MAX_FRAME`]
+/// non si può scrivere (e chiuderebbe la connessione): diventa
+/// "servizio non disponibile", con il nome dell'operazione nel log.
+fn reply_within_frame(
+    id: u64,
+    result: Result<serde_json::Value, ManageError>,
+    name: &str,
+) -> ServerMsg {
+    let reply = ServerMsg::Reply { id, result };
+    let fits = serde_json::to_vec(&reply).is_ok_and(|data| data.len() <= MAX_FRAME);
+    if fits {
+        return reply;
+    }
+    tracing::warn!(
+        "canale locale della TUI: risposta di {name} oltre {MAX_FRAME} byte, sostituita con un errore"
+    );
+    ServerMsg::Reply {
+        id,
+        result: Err(ManageError::general(SERVICE_UNAVAILABLE)),
+    }
+}
+
 fn login_message(error: LoginError) -> &'static str {
     match error {
         LoginError::InvalidCredentials => INVALID_CREDENTIALS,
@@ -539,6 +561,42 @@ async fn discard(state: &AppState, tenant: Option<&TenantSlug>, token: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_reply_becomes_service_unavailable() {
+        let big = serde_json::json!({ "rows": "x".repeat(MAX_FRAME) });
+        let reply = reply_within_frame(7, Ok(big), "extensions_list");
+        match &reply {
+            ServerMsg::Reply {
+                id: 7,
+                result: Err(error),
+            } => assert_eq!(error.message, SERVICE_UNAVAILABLE),
+            other => panic!("attesa Reply 7 con errore, ottenuto {other:?}"),
+        }
+        assert!(serde_json::to_vec(&reply).unwrap().len() <= MAX_FRAME);
+    }
+
+    #[test]
+    fn reply_within_the_limit_is_unchanged() {
+        let value = serde_json::json!({ "rows": [1, 2, 3] });
+        let reply = reply_within_frame(8, Ok(value.clone()), "extensions_list");
+        assert_eq!(
+            reply,
+            ServerMsg::Reply {
+                id: 8,
+                result: Ok(value)
+            }
+        );
+        let error = ManageError::general("Accesso negato");
+        let reply = reply_within_frame(9, Err(error.clone()), "extensions_list");
+        assert_eq!(
+            reply,
+            ServerMsg::Reply {
+                id: 9,
+                result: Err(error)
+            }
+        );
+    }
 
     #[test]
     fn short_lines_fit_one_batch() {
