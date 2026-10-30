@@ -1,7 +1,7 @@
 # STATE
 
-Aggiornato: 2026-10-30 (Fase 1, pezzo 4, registro chiamate: completato sul branch `feat/phase1-cdr`,
-merge in `develop` NON eseguito)
+Aggiornato: 2026-10-30 (Fase 1, pezzo 4, registro chiamate: merge fast-forward in `develop`
+eseguito, HEAD `11c01ff`; la Fase 1 è chiusa)
 
 ## Fase corrente
 Fase 1 — MVP telefonico, in quattro pezzi (spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`):
@@ -14,8 +14,8 @@ UI di gestione, più i trunk `ip` approvati dalla piattaforma; spec
 `docs/superpowers/specs/2026-10-29-phase1-tui-design.md`) completato sul branch `feat/phase1-tui`
 il 2026-10-29 e chiuso con il merge fast-forward in `develop` il 2026-10-30 (HEAD `aeac8db`,
 nessun push); pezzo 4 (registro chiamate; spec `docs/superpowers/specs/2026-10-30-phase1-cdr-design.md`)
-completato sul branch `feat/phase1-cdr` il 2026-10-30, merge in `develop` non ancora eseguito. Con
-il pezzo 4 la Fase 1 è completa.
+completato sul branch `feat/phase1-cdr` e chiuso con il merge fast-forward in `develop` il
+2026-10-30 (HEAD `11c01ff`, nessun push). Con il pezzo 4 la Fase 1 è chiusa.
 Fase 0 — Fondamenta: chiusa il 2026-10-16, merge fast-forward di `feat/phase0-ui` in `develop`
 eseguito dopo conferma dell'utente (HEAD `06b0254`, nessun push).
 Storico: Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -597,11 +597,13 @@ CI scaffold, git con branch master/develop).
   spec nella sua ultima sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 1, pezzo 4 (registro chiamate) completato sul branch `feat/phase1-cdr` (dieci task, suite
-1027 passati, matrice ridotta del test di installazione verde con la sezione 16f): la Fase 1 è
-completa. Prossimo passo: review finale whole-branch e fix-wave, poi merge locale di
-`feat/phase1-cdr` in `develop` (regola dell'utente) e rimozione del worktree. Minori aperti nel
-JOURNAL del 2026-10-30 (backlog della Fase 11). Dopo il merge: Fase 2, dal brainstorming.
+Fase 1 chiusa: pezzo 4 (registro chiamate) con review finale whole-branch e fix-wave fatte,
+merge fast-forward di `feat/phase1-cdr` in `develop` eseguito il 2026-10-30 (HEAD `11c01ff`,
+nessun push); worktree e branch rimossi. Minori e due punti parcheggiati della review finale nel
+JOURNAL del 2026-10-30 (backlog della Fase 11). Prossimo passo, chiesto dall'utente il
+2026-10-30: script di sviluppo in Docker per lanciare Yggdrasil in locale e vedere la UI
+(proxy httpd locale `yggdrasil.local` verso 127.0.0.1:8090; la 8080 è di Webmin). Poi Fase 2,
+dal brainstorming.
 
 Storico (pezzo 3):
 Fase 1, pezzo 3 (TUI) chiuso: review finale whole-branch e fix-wave fatte, merge fast-forward di

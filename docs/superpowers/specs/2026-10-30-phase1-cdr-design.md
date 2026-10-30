@@ -1,6 +1,6 @@
 # Registro chiamate (CDR) (Fase 1, pezzo 4) — design
 
-Stato: approvato dall'utente il 2026-10-30; implementato sul branch `feat/phase1-cdr` (merge in `develop` non ancora eseguito). Scostamenti nell'ultima sezione.
+Stato: approvato dall'utente il 2026-10-30; implementato sul branch `feat/phase1-cdr`, merge in `develop` eseguito il 2026-10-30 (HEAD `11c01ff`). Scostamenti nell'ultima sezione.
 
 ## Intento
 

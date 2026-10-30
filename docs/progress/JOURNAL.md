@@ -2177,4 +2177,17 @@ cambiare:
 Suite 1040 passati, 0 falliti; fmt, clippy e shellcheck puliti. Test di installazione explicit:
 debian-12 681/681, alpine-3.22 682/682 (16f con 4 verifiche in più).
 
-Merge in `develop` NON eseguito.
+Re-review della fix-wave: tutto chiuso tranne due punti, parcheggiati per la Fase 11:
+- l'invio di una chiamata conclusa allo scrittore nel ciclo vivo (`calls_tx.send` dentro il
+  `select!`) è fuori dal timeout: con MongoDB bloccato e la coda di 1024 piena lo spegnimento
+  aspetta il kill di systemd/OpenRC. Serve un guasto raro; nessun dato personale esposto;
+- i passaggi diversi dal trasferimento tengono la stima `subject_external` del collettore (non
+  forzati a esterni se numerici e non interni). Il collettore marca già esterni i numeri composti
+  verso i trunk; gli squilli verso gli interni sono identificatori PJSIP.
+Minori in più: al riavvio dello scrittore si perdono i record già in coda in quello finito (con
+`error!`); lo stderr del panic hook predefinito potrebbe contenere un CallerID se un parser di
+terzi andasse in panico.
+
+Merge fast-forward di `feat/phase1-cdr` in `develop` eseguito il 2026-10-30 (HEAD `11c01ff`,
+nessun push); worktree e branch rimossi. Fase 1 chiusa. Prossimo: script demo in Docker
+(richiesta dell'utente), poi Fase 2.
