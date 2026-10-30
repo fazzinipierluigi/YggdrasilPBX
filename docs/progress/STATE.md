@@ -1,7 +1,7 @@
 # STATE
 
-Aggiornato: 2026-10-29 (Fase 1, pezzo 3, TUI: completato sul branch `feat/phase1-tui`, merge in
-`develop` NON eseguito)
+Aggiornato: 2026-10-30 (Fase 1, pezzo 3, TUI: merge fast-forward di `feat/phase1-tui` in `develop`
+eseguito, HEAD `aeac8db`)
 
 ## Fase corrente
 Fase 1 — MVP telefonico, in tre pezzi (spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`):
@@ -12,7 +12,8 @@ UI di gestione, più i trunk `ip` approvati dalla piattaforma; spec
 `feat/phase1-ui-pages` il 2026-10-24 e chiuso con il merge fast-forward in `develop` il
 2026-10-29 (HEAD `4a53ea8`, nessun push); pezzo 3 (TUI; spec
 `docs/superpowers/specs/2026-10-29-phase1-tui-design.md`) completato sul branch `feat/phase1-tui`
-il 2026-10-29, merge in `develop` non ancora eseguito.
+il 2026-10-29 e chiuso con il merge fast-forward in `develop` il 2026-10-30 (HEAD `aeac8db`,
+nessun push). Resta il pezzo 4 (CDR).
 Fase 0 — Fondamenta: chiusa il 2026-10-16, merge fast-forward di `feat/phase0-ui` in `develop`
 eseguito dopo conferma dell'utente (HEAD `06b0254`, nessun push).
 Storico: Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -576,14 +577,14 @@ CI scaffold, git con branch master/develop).
   installazione con la sezione 16e (TUI) e controlli a servizio riavviato e fermo. Fix-wave della
   review finale applicata. Suite 912
   passati, 0 falliti; fmt, clippy e shellcheck puliti; test di installazione verde su debian-12 (617 / 626) e alpine-3.22 (618 / 627), explicit e rendered. Scostamenti dalla spec
-  nella sua ultima sezione. Merge in `develop` NON eseguito.
+  nella sua ultima sezione. Merge fast-forward in `develop` eseguito il 2026-10-30 (HEAD `aeac8db`).
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 1, pezzo 3 (TUI) completato sul branch `feat/phase1-tui` (worktree
-`.claude/worktrees/phase1-tui`): resta la review finale whole-branch, poi il merge locale in
-`develop` (regola dell'utente: a fine branch merge sempre locale su `develop`). Minori aperti nel
-ledger `.superpowers/sdd/2026-10-29-phase1-tui/progress.md` e in JOURNAL del 2026-10-29
-(backlog della Fase 11). Dopo il pezzo 3 la Fase 1 è completa.
+Fase 1, pezzo 3 (TUI) chiuso: review finale whole-branch e fix-wave fatte, merge fast-forward di
+`feat/phase1-tui` in `develop` eseguito il 2026-10-30 (HEAD `aeac8db`, nessun push); worktree e
+branch rimossi. Minori aperti nel JOURNAL del 2026-10-29 (backlog della Fase 11). Prossimo passo:
+Fase 1, pezzo 4 (CDR in MongoDB per tenant, ricerca, visibile in web e TUI; decisione 5 della spec
+della TUI), poi la Fase 1 è completa.
 
 Storico (pezzo 2):
 Fase 1, pezzo 2 chiuso: merge fast-forward di `feat/phase1-ui-pages` in `develop` eseguito il

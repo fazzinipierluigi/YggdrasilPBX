@@ -2062,3 +2062,10 @@ puliti. Binario 76051896 byte, tarball 23376078, WASM 3259018. Matrice ridotta, 
 29 verifiche: debian-12 617 / 626, alpine-3.22 618 / 627 (explicit / rendered), tutte verdi.
 
 Merge in `develop` NON eseguito.
+
+## 2026-10-30 — Fase 1, pezzo 3: merge in `develop`
+
+Merge fast-forward di `feat/phase1-tui` in `develop` eseguito (HEAD `aeac8db`, nessun push), per la
+regola dell'utente (a fine branch merge sempre locale su `develop`). Albero identico a quello
+verificato dalla fix-wave finale (suite 912 passati, matrice ridotta verde). Worktree
+`.claude/worktrees/phase1-tui` e branch rimossi. Prossimo passo: Fase 1, pezzo 4 (CDR).

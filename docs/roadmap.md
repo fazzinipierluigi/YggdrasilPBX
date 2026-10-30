@@ -33,7 +33,7 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 | Fase | Contenuto (kickoff §15) | Stato |
 |---|---|---|
 | 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Chiusa** il 2026-10-16 (UI web, merge di `feat/phase0-ui` in `develop`). La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 (confermato dall'utente) |
-| 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) completato sul branch `feat/phase1-tui` il 2026-10-29, merge in `develop` da fare |
+| 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) chiuso (merge in `develop` il 2026-10-30); pezzo 4 (CDR) da fare |
 | 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | Da fare; esistono solo CRUD API di interni, trunk, code |
 | 3 | Provisioning e rubriche | Da fare |
 | 4 | API/WebSocket/Web CTI | Da fare |
@@ -102,7 +102,7 @@ finale e fix-wave finale fatte il 2026-10-24 (collegamenti al dettaglio solo con
 Suite 733 passati. Scostamenti dalla spec nella sua ultima sezione. Merge fast-forward in
 `develop` eseguito il 2026-10-29 (HEAD `4a53ea8`).
 
-## Fase 1, pezzo 3: TUI di amministrazione (branch `feat/phase1-tui`, merge in `develop` da fare)
+## Fase 1, pezzo 3: TUI di amministrazione (branch `feat/phase1-tui`, merge in `develop` il 2026-10-30)
 
 Spec `docs/superpowers/specs/2026-10-29-phase1-tui-design.md`, piano
 `docs/superpowers/plans/2026-10-29-phase1-tui.md`. `yggdrasil tui` (ratatui) nello stesso
