@@ -290,23 +290,31 @@ impl CdrView {
     }
 
     pub fn render(&self, frame: &mut Frame, area: Rect) {
-        let [top, body] =
-            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        // Con un elenco già letto l'errore sta su una riga a parte e il
+        // riepilogo della pagina resta.
+        let stale = self.error.is_some() && self.page.is_some();
+        let [top, body] = Layout::vertical([
+            Constraint::Length(1 + u16::from(stale)),
+            Constraint::Fill(1),
+        ])
+        .areas(area);
         let width = usize::from(area.width);
-        if let Some(error) = &self.error {
-            frame.render_widget(
-                Paragraph::new(Line::styled(clip(error, width), error_style())),
-                top,
-            );
-        } else if let Some(page) = &self.page {
-            frame.render_widget(
-                Paragraph::new(Line::styled(
-                    clip(&self.summary(page), width),
-                    muted_style(),
-                )),
-                top,
-            );
+        let mut head: Vec<Line> = Vec::new();
+        if let Some(page) = &self.page {
+            head.push(Line::styled(
+                clip(&self.summary(page), width),
+                muted_style(),
+            ));
         }
+        if let Some(error) = &self.error {
+            let text = if stale {
+                format!("Elenco non aggiornato: {error}")
+            } else {
+                error.clone()
+            };
+            head.push(Line::styled(clip(&text, width), error_style()));
+        }
+        frame.render_widget(Paragraph::new(head), top);
         if let Some(filter) = &self.filter {
             self.render_filter(frame, body, filter);
             return;
@@ -405,8 +413,8 @@ impl CdrView {
                     marker,
                     [
                         &row.started.chars().skip(5).collect::<String>(),
-                        &row.caller.number,
-                        &row.callee.number,
+                        &fit_left(&row.caller.number, cols.0[1]),
+                        &fit_left(&row.callee.number, cols.0[2]),
                         country,
                         &format_duration(row.talk_ms),
                         &row.outcome,
@@ -481,6 +489,17 @@ impl CdrView {
         lines.push(Line::raw(""));
         lines
     }
+}
+
+/// `text` in al più `width` caratteri, tagliato a sinistra con "…": di un
+/// numero resta visibile la coda.
+fn fit_left(text: &str, width: usize) -> String {
+    let count = text.chars().count();
+    if count <= width || width == 0 {
+        return text.to_string();
+    }
+    let tail: String = text.chars().skip(count - (width - 1)).collect();
+    format!("…{tail}")
 }
 
 /// Numero e, se c'è, il nome.

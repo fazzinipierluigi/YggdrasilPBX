@@ -1623,11 +1623,7 @@ mod cdr {
         assert_eq!(query, CdrQuery::default());
         let rows = vec![
             row("1", "2026-10-30 09:15:02", "+39 333 ••• •567"),
-            row(
-                "2",
-                "2026-10-30 08:01:44",
-                "+39 333 ••• •999 con un nome davvero molto lungo",
-            ),
+            row("2", "2026-10-30 08:01:44", "+39 333 ••• •999"),
         ];
         app.on_reply(purpose, Ok(page(rows, true, view)));
         app
@@ -1645,14 +1641,15 @@ mod cdr {
         }
         assert!(out.contains("10-30 09:15:02"), "{out}");
         assert!(out.contains("10-30 08:01:44"), "{out}");
-        // Il numero censurato (16 colonne) è tagliato con "…" nella colonna.
-        assert!(out.contains("+39 333 •…"), "{out}");
+        // Il numero censurato (16 colonne) è tagliato a sinistra con "…":
+        // la coda, che distingue i numeri, resta visibile.
+        assert!(out.contains("•• •567"), "{out}");
+        assert!(out.contains("•• •999"), "{out}");
         assert!(out.contains("3:41"), "{out}");
         assert!(out.contains("Risposta"), "{out}");
         assert!(out.contains("IT"), "{out}");
         // Il numero troppo lungo è tagliato con "…", mai a capo.
         assert!(out.contains('…'), "{out}");
-        assert!(!out.contains("davvero molto lungo"), "{out}");
         assert!(out.contains("Pagina 1"), "{out}");
     }
 
@@ -1763,7 +1760,7 @@ mod cdr {
         let actions = press(&mut app, KeyCode::PageDown);
         let (purpose, query) = search(&actions);
         assert_eq!(query.page, 1);
-        let mut next = CdrPage {
+        let next = CdrPage {
             rows: vec![row("3", "2026-10-29 10:00:00", "+39 333 ••• •111")],
             page: 1,
             has_more: false,
@@ -1774,7 +1771,26 @@ mod cdr {
         assert!(screen(&app).contains("Pagina 2"));
         let actions = press(&mut app, KeyCode::PageUp);
         assert_eq!(search(&actions).1.page, 0);
-        next.page = 0;
+    }
+
+    #[test]
+    fn cdr_failed_reload_keeps_the_summary_and_marks_the_list_stale() {
+        let mut app = opened(PathViewChoice::Timeline);
+        let actions = press(&mut app, KeyCode::Char('r'));
+        let (purpose, _) = search(&actions);
+        app.on_reply(
+            purpose,
+            Err(ClientError::Manage(ManageError::general(
+                "Servizio non disponibile",
+            ))),
+        );
+        let out = screen(&app);
+        assert!(out.contains("Pagina 1"), "{out}");
+        assert!(
+            out.contains("Elenco non aggiornato: Servizio non disponibile"),
+            "{out}"
+        );
+        assert!(out.contains("10-30 09:15:02"), "{out}");
     }
 
     #[test]

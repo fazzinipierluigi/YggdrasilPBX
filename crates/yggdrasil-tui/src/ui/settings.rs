@@ -119,7 +119,8 @@ impl SettingsView {
         lines.push(heading("Registro chiamate"));
         if !Self::can_write(ctx) {
             lines.push(Line::styled(
-                "Impostazioni in sola lettura: per cambiarle serve il permesso di scrittura sul registro chiamate.",
+                "Impostazioni in sola lettura: per cambiarle serve il permesso di \
+                 scrittura sul registro chiamate.",
                 muted_style(),
             ));
         }
