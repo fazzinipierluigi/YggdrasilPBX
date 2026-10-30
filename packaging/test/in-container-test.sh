@@ -395,6 +395,18 @@ not() {
     ! "$@"
 }
 
+# absent_from_logs <testo>: il testo manca dal log del servizio
+# (/var/log/yggdrasil/yggdrasil.log, che deve esistere e non essere vuoto) e
+# da quelli raccolti dall'init. Un errore di grep (codice 2, per esempio un
+# file illeggibile) è un fallimento, non un'assenza.
+absent_from_logs() {
+    local status=0
+    [ -s /var/log/yggdrasil/yggdrasil.log ] || return 1
+    svc_logs >/root/log-init-raccolto.txt 2>&1
+    grep -qF -- "$1" /var/log/yggdrasil/yggdrasil.log /root/log-init-raccolto.txt || status=$?
+    [ "$status" -eq 1 ]
+}
+
 http_status() {
     curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@" || true
 }
@@ -2381,7 +2393,7 @@ tui_status=$(tui_raw log-asterisk "$tui_bin" tui --logs asterisk --lines 5)
 check "yggdrasil tui --logs asterisk --lines 5 da root: codice 0 e 5 righe (codice $tui_status)" \
     test "$tui_status $(wc -l </root/tui-log-asterisk.out)" = "0 5"
 check "la password di login usata sul canale non compare nel log del servizio né in quelli raccolti dall'init" \
-    not grep -qF 'password123' /var/log/yggdrasil/yggdrasil.log <(svc_logs)
+    absent_from_logs 'password123'
 
 echo "== 16f. registro chiamate: coda, trasferimento cieco, chiamata annullata; record dalla web e dalla TUI, censurati e completi"
 # Le chiamate di 16c (interna, uscita, entrata dal DID) e quelle di questa
@@ -2677,9 +2689,17 @@ for name in masked internal inbound outbound queue transfer cancel lost; do
 done
 
 echo "-- 8. nessun numero esterno completo nel log del servizio"
-for number in 0699887766 0123456 39123456 391100; do
+check "il log del servizio esiste e non è vuoto (il controllo seguente non passa a vuoto)" \
+    test -s /var/log/yggdrasil/yggdrasil.log
+# Anche le forme normalizzate (E.164) dei numeri esterni, ricavate dalla
+# vista completa dell'utente registro ("+39 0699887766" -> "+390699887766").
+cdr_e164=$(json_get /root/ui-cdr-registro.body \
+    '" ".join(sorted({p["number"].replace(" ", "") for r in d["rows"] for p in (r["caller"], r["callee"]) if p["external"] and p["number"].startswith("+")}))')
+check "forme E.164 dei numeri esterni ricavate dal registro (+390699887766 compresa): $cdr_e164" \
+    grep -qw -- '+390699887766' <<<"$cdr_e164"
+for number in 0699887766 0123456 39123456 391100 $cdr_e164; do
     check "$number assente dal log del servizio e da quelli raccolti dall'init" \
-        not grep -qF "$number" /var/log/yggdrasil/yggdrasil.log <(svc_logs)
+        absent_from_logs "$number"
 done
 
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
