@@ -2069,3 +2069,100 @@ Merge fast-forward di `feat/phase1-tui` in `develop` eseguito (HEAD `aeac8db`, n
 regola dell'utente (a fine branch merge sempre locale su `develop`). Albero identico a quello
 verificato dalla fix-wave finale (suite 912 passati, matrice ridotta verde). Worktree
 `.claude/worktrees/phase1-tui` e branch rimossi. Prossimo passo: Fase 1, pezzo 4 (CDR).
+
+## 2026-10-30 — Fase 1, pezzo 4: registro chiamate (merge NON eseguito)
+
+Spec `docs/superpowers/specs/2026-10-30-phase1-cdr-design.md`, piano
+`docs/superpowers/plans/2026-10-30-phase1-cdr.md`; branch `feat/phase1-cdr`, base `19580ee`; dieci
+task con subagent-driven-development, ognuno con review (ledger
+`.superpowers/sdd/2026-10-30-phase1-cdr/progress.md`).
+
+- Task 1 (`19580ee..cf1fc19`): normalizzazione dei numeri (crate `phonenumber`), Paese dal
+  prefisso, censura (`+39 333 ••• •567`; meno di 7 cifre nazionali: solo le ultime 2, anche con
+  il prefisso).
+- Task 2 (`..a287208`): record e passaggi in `yggdrasil-telephony::cdr`, collezione `cdr` con
+  indice TTL sulla fine (mesi da 30 giorni, `collMod`), impostazioni del tenant (conservazione,
+  censura del nome, Paese predefinito), migrazione.
+- Task 3 (`..4305e36`): eventi ARI delle chiamate (`CallEvent`), `channelvars =
+  CHANNEL(linkedid)` in `ari.conf`, marcatori `UserEvent(YggStep,…)` nel dialplan (rotte e coda).
+- Task 4 (`..943dcaf`): collettore puro (gruppo per `linkedid`, ripiego per `Dial`, trasferimenti
+  ciechi e con consultazione in un solo record, eventi fuori ordine e tardivi, chiamate
+  incomplete e interrotte).
+- Task 5 (`..b5524c2`): scrittore asincrono fuori dal percorso della chiamata (canale da 1024,
+  svuotamento entro 5 s allo spegnimento), tenant e interni risolti a fine chiamata.
+- Task 6 (`..1cacd13`): preferenza della vista del percorso sull'utente.
+- Task 7 (`..8721231`): strato di servizio con la censura, server function `cdr_search`,
+  `cdr_set_view`, `tenant_settings_get`/`update`, permessi (`Cdr`, `PersonalData`).
+- Task 8 (`..0d1196f`): pagine web "Registro chiamate" e "Impostazioni".
+- Task 9 (`..c26795c`): sezioni "CDR" e "Impostazioni" della TUI.
+- Task 10 (i commit `fix:`, `test:` e `docs:` di oggi): sezione 16f del test di installazione e
+  i documenti. È la prima esecuzione del registro contro un Asterisk 22.11 reale; il collettore
+  era stato costruito su eventi scritti a mano. Scoperte e correzioni (test rossi prima):
+  - `channelvars = CHANNEL(linkedid)` funziona: tutti i canali di tutti gli eventi osservati
+    hanno il `linkedid`; il ripiego per `Dial` non è mai servito.
+  - Il CANCEL di un chiamante PJSIP mentre squilla chiude con la causa 127 ("Interworking,
+    unspecified") e `Dial` finale `CANCEL`: il collettore la classificava "Fallita". Ora un
+    ultimo squillo `CANCEL` è "Non risposta" (fixture `internal_no_answer.jsonl` corretta con la
+    forma reale).
+  - Dialplan: l'exten `h` del context `from-trunk-…` (solo `NoOp()`) faceva eseguire ad Asterisk
+    la priorità 2 del ramo finale, `Hangup(1)`: ogni chiamata in entrata finiva con la causa 1
+    "Unallocated" al posto di quella vera. Ora `h` è `Hangup()` (lascia la causa).
+  - Chiamata in entrata sulla Request-URI senza numero (trunk con registrazione): exten `s` e DID
+    vuoto; il chiamato mostrava "s" come numero, ora è vuoto (resta il nome della rotta).
+  - app_queue: i `Dial` dei membri hanno il dialstring `PJSIP/acme-101` (gestito), a fine
+    attesa del membro arrivano due `Dial` finali (`NOANSWER`, poi `CANCEL`, aggiunto alla
+    fixture della coda) e un nuovo tentativo con un canale nuovo; con il chiamante che rinuncia
+    non c'è `QUEUESTATUS`. `QUEUESTATUS` non osservato dal vivo (le code non hanno un tempo
+    massimo): resta provato dai test unitari.
+  - Trasferimento cieco via `REFER` realizzato con SIPp (`uas-refer.xml`): un solo record, passaggio
+    `transfer` da 101 a 102. Forma reale: `BridgeBlindTransfer` sul canale di chi trasferisce
+    (`is_external: true`), canale distrutto senza `ChannelHangupRequest` (fixture
+    `blind_transfer.jsonl` allineata), poi `Dial` nuovo dal canale del chiamante. Asterisk non
+    manda il BYE a chi trasferisce: lo manda lo scenario dopo la NOTIFY finale (RFC 5589).
+  - Tre fixture registrate dal vivo (solo interni): `blind_transfer_asterisk22.jsonl`,
+    `caller_cancel_asterisk22.jsonl`, `lost_in_queue_cancel_asterisk22.jsonl`, con i loro test.
+  Scenari SIPp nuovi: `uas-refer.xml`, `call-reinvite.xml` (chiamante che accetta i re-INVITE),
+  `call-cancel.xml`, `uas-ring.xml`. Ruolo `registro-completo` creato dal relay di
+  `install-test.sh` con mongosh.
+
+Suite 1027 passati, 0 falliti (`logs/t10-suite.log`); fmt, clippy e shellcheck 0.11.0 puliti.
+Build di release verde: binario 85792864 byte, tarball 26147495, WASM 3482226. Matrice ridotta
+(sezione 16f con 60 verifiche):
+
+| Sistema | explicit | rendered |
+|---|---|---|
+| debian-12 | 677 | 686 |
+| alpine-3.22 | 678 | 687 |
+
+Tutte verdi, una esecuzione alla volta, sul codice dei due commit `fix:` (log
+`logs/t10-<sistema>-<modalità>.log`). Prima, sette esecuzioni di prova su debian-12 explicit con
+una cattura temporanea degli eventi ARI (non committata) per osservare le forme reali e mettere a
+punto gli scenari SIPp.
+
+Decisioni: le righe "Ruling" del ledger sono riportate nella spec, sezione "Scostamenti decisi in
+esecuzione", con le scoperte del Task 10.
+
+Minori ancora aperti (dal ledger, backlog della Fase 11): `00` iniziale trattato come
+internazionale anche per i Paesi con prefisso nazionale 00; `phonenumber` con le feature
+predefinite (circa 15 crate transitivi, valutare `default-features = false`);
+`as_storage_str` di `Direction`/`OutcomeKind` che duplica a mano i nomi serde senza test di
+allineamento; `update_settings` che salva prima di `set_retention` (con un errore del TTL
+impostazione e indice divergono fino al salvataggio successivo); `set_retention` non atomico
+fra chiamate concorrenti; `Raw` di `call_events` che rifiuta l'intero messaggio se un campo
+facoltativo ha un tipo inatteso; `as u32` nudo in `calls.rs` (sicuro, i < 3); nessun test
+d'integrazione dell'ordine `Connected`/`Disconnected` nella sessione; `BridgeAttendedTransfer`
+tardivo filtrato solo sulla prima gamba; `Dial` finale tardivo perso se l'intera chiamata è già
+chiusa (voluto dal filtro degli eventi tardivi); invio dello spegnimento fuori dal timeout di 5 s
+(blocco possibile con MongoDB bloccato e più di 1024 chiamate); nessun `error!` quando il task
+scrittore muore; evento tardivo dopo lo svuotamento allo spegnimento ignorato (innocuo);
+`HashMap` con percorso completo in `writer.rs`; mascheramento difensivo di `from` mai attivo e
+`from` sempre indicizzato in `search_extensions`; ogni `InvalidValue` mappato su
+`retention_months` (ramo irraggiungibile); `Entity::Settings` usata anche per `cdr_search`, Paesi
+ordinati per byte ("Isole Åland" in fondo), conservazione non numerica letta come 0 e poi
+rifiutata; interruttore della vista senza JavaScript che non salva, nessun test di
+`aria-pressed`/`cdr_set_view`; `PgGiù` ripetuto che invia richieste doppie (scartate dal numero
+di sequenza), riga sorgente oltre 100 caratteri in `settings.rs`, vista impostazioni della TUI
+senza distinzione fra errore e dati vecchi; test del troncamento di un nome lungo in Da/A rimosso.
+Processo: nei Task 2 e 3 RED non registrato.
+
+Merge in `develop` NON eseguito.

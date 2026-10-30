@@ -33,7 +33,7 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 | Fase | Contenuto (kickoff §15) | Stato |
 |---|---|---|
 | 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Chiusa** il 2026-10-16 (UI web, merge di `feat/phase0-ui` in `develop`). La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 (confermato dall'utente) |
-| 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) chiuso (merge in `develop` il 2026-10-30); pezzo 4 (CDR) da fare |
+| 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) chiuso (merge in `develop` il 2026-10-30); pezzo 4 (registro chiamate, CDR) completato sul branch `feat/phase1-cdr` il 2026-10-30: la Fase 1 è completa, in attesa del merge in `develop` |
 | 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | Da fare; esistono solo CRUD API di interni, trunk, code |
 | 3 | Provisioning e rubriche | Da fare |
 | 4 | API/WebSocket/Web CTI | Da fare |
@@ -115,3 +115,20 @@ web irraggiungibile; a servizio fermo lo dice e legge i log dal disco. Log di As
 (`/var/log/yggdrasil/asterisk.log`, al massimo due file da 10 MiB). Modalità non interattive
 `--raw` e `--logs`, usate dal test di installazione (sezione 16e nuova): matrice ridotta
 debian-12 e alpine-3.22 verde. Scostamenti dalla spec nella sua ultima sezione.
+
+## Fase 1, pezzo 4: registro chiamate (branch `feat/phase1-cdr`, merge in `develop` non ancora eseguito)
+
+Spec `docs/superpowers/specs/2026-10-30-phase1-cdr-design.md`, piano
+`docs/superpowers/plans/2026-10-30-phase1-cdr.md`. Ogni chiamata conclusa di un tenant diventa un
+record nella collezione `cdr` del suo database, costruito dagli eventi ARI (gruppo per `linkedid`)
+e da marcatori `UserEvent` del dialplan, con il percorso ordinato dei passaggi (entrata dal trunk,
+rotte, coda, squilli con esito, trasferimenti, chiusura con causa). Pagina `/{tenant}/admin/cdr`
+("Registro chiamate") e sezione "CDR" della TUI con ricerca, paginazione, riga espandibile e
+vista del percorso a scelta (linea del tempo o tabella); numeri esterni censurati senza
+`PersonalData: Lettura`, nomi esterni censurati per impostazione; pagina `/{tenant}/admin/settings`
+con conservazione (TTL, default 3 mesi), censura del nome e Paese predefinito. Test di
+installazione con la sezione 16f nuova (coda, trasferimento cieco via `REFER`, chiamate annullate,
+lettura dalla web e dalla TUI, censurata e completa): matrice ridotta debian-12 e alpine-3.22
+verde. Il test su Asterisk 22.11 reale ha corretto la classificazione del CANCEL del chiamante e
+la causa delle chiamate in entrata (exten `h` del dialplan). Con questo pezzo la Fase 1 è
+completa. Scostamenti dalla spec nella sua ultima sezione.

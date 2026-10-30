@@ -1,10 +1,10 @@
 # STATE
 
-Aggiornato: 2026-10-30 (Fase 1, pezzo 3, TUI: merge fast-forward di `feat/phase1-tui` in `develop`
-eseguito, HEAD `aeac8db`)
+Aggiornato: 2026-10-30 (Fase 1, pezzo 4, registro chiamate: completato sul branch `feat/phase1-cdr`,
+merge in `develop` NON eseguito)
 
 ## Fase corrente
-Fase 1 — MVP telefonico, in tre pezzi (spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`):
+Fase 1 — MVP telefonico, in quattro pezzi (spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`):
 pezzo 1 (chiamate end-to-end) chiuso: merge fast-forward di `feat/phase1-calls` in `develop`
 eseguito il 2026-10-18 dopo conferma dell'utente (HEAD `8284150`, nessun push); pezzo 2 (pagine
 UI di gestione, più i trunk `ip` approvati dalla piattaforma; spec
@@ -13,7 +13,9 @@ UI di gestione, più i trunk `ip` approvati dalla piattaforma; spec
 2026-10-29 (HEAD `4a53ea8`, nessun push); pezzo 3 (TUI; spec
 `docs/superpowers/specs/2026-10-29-phase1-tui-design.md`) completato sul branch `feat/phase1-tui`
 il 2026-10-29 e chiuso con il merge fast-forward in `develop` il 2026-10-30 (HEAD `aeac8db`,
-nessun push). Resta il pezzo 4 (CDR).
+nessun push); pezzo 4 (registro chiamate; spec `docs/superpowers/specs/2026-10-30-phase1-cdr-design.md`)
+completato sul branch `feat/phase1-cdr` il 2026-10-30, merge in `develop` non ancora eseguito. Con
+il pezzo 4 la Fase 1 è completa.
 Fase 0 — Fondamenta: chiusa il 2026-10-16, merge fast-forward di `feat/phase0-ui` in `develop`
 eseguito dopo conferma dell'utente (HEAD `06b0254`, nessun push).
 Storico: Scaffolding iniziale completato (workspace Cargo, docs/progress,
@@ -579,7 +581,29 @@ CI scaffold, git con branch master/develop).
   passati, 0 falliti; fmt, clippy e shellcheck puliti; test di installazione verde su debian-12 (617 / 626) e alpine-3.22 (618 / 627), explicit e rendered. Scostamenti dalla spec
   nella sua ultima sezione. Merge fast-forward in `develop` eseguito il 2026-10-30 (HEAD `aeac8db`).
 
+- **Fase 1, pezzo 4: registro chiamate** (branch `feat/phase1-cdr`, base `19580ee`; piano
+  `docs/superpowers/plans/2026-10-30-phase1-cdr.md`): dieci task con
+  subagent-driven-development (dettaglio in JOURNAL, 2026-10-30). Record per chiamata nel database
+  del tenant (collezione `cdr`, TTL configurabile, default 3 mesi) dagli eventi ARI raggruppati per
+  `linkedid` e dai marcatori `UserEvent` del dialplan, con il percorso dei passaggi; collettore puro
+  e scrittore asincrono nel servizio; censura dei numeri esterni senza `PersonalData: Lettura` e
+  del nome esterno per impostazione, applicata nello strato di servizio; pagine
+  `/{tenant}/admin/cdr` e `/{tenant}/admin/settings`, sezioni "CDR" e "Impostazioni" della TUI.
+  Test di installazione con la sezione 16f (coda, trasferimento cieco via `REFER`, chiamate
+  annullate, web e TUI, censurati e completi): il primo confronto con Asterisk 22.11 reale ha
+  corretto il CANCEL del chiamante (causa 127, ora "Non risposta"), la causa delle chiamate in
+  entrata (exten `h` del dialplan) e il chiamato "s" delle chiamate senza numero. Suite 1027
+  passati, 0 falliti; fmt, clippy e shellcheck puliti; matrice ridotta verde. Scostamenti dalla
+  spec nella sua ultima sezione. Merge in `develop` non ancora eseguito.
+
 ## PROSSIMA AZIONE CONCRETA
+Fase 1, pezzo 4 (registro chiamate) completato sul branch `feat/phase1-cdr` (dieci task, suite
+1027 passati, matrice ridotta del test di installazione verde con la sezione 16f): la Fase 1 è
+completa. Prossimo passo: review finale whole-branch e fix-wave, poi merge locale di
+`feat/phase1-cdr` in `develop` (regola dell'utente) e rimozione del worktree. Minori aperti nel
+JOURNAL del 2026-10-30 (backlog della Fase 11). Dopo il merge: Fase 2, dal brainstorming.
+
+Storico (pezzo 3):
 Fase 1, pezzo 3 (TUI) chiuso: review finale whole-branch e fix-wave fatte, merge fast-forward di
 `feat/phase1-tui` in `develop` eseguito il 2026-10-30 (HEAD `aeac8db`, nessun push); worktree e
 branch rimossi. Minori aperti nel JOURNAL del 2026-10-29 (backlog della Fase 11). Prossimo passo:

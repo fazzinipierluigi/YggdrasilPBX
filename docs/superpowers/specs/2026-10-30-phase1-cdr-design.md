@@ -1,6 +1,6 @@
 # Registro chiamate (CDR) (Fase 1, pezzo 4) — design
 
-Stato: approvato dall'utente il 2026-10-30.
+Stato: approvato dall'utente il 2026-10-30; implementato sul branch `feat/phase1-cdr` (merge in `develop` non ancora eseguito). Scostamenti nell'ultima sezione.
 
 ## Intento
 
@@ -195,3 +195,94 @@ Inizio               Da                 A                        Paese        Du
   con un ruolo creato nel test con `Cdr: Lettura` e `PersonalData: Lettura`. Almeno un trasferimento
   cieco se SIPp lo permette (altrimenti il trasferimento è provato dai test unitari con eventi
   registrati da un Asterisk reale).
+
+## Scostamenti decisi in esecuzione
+
+Piano `docs/superpowers/plans/2026-10-30-phase1-cdr.md`, eseguito sul branch `feat/phase1-cdr`
+(base `19580ee`) con subagent-driven-development; ledger
+`.superpowers/sdd/2026-10-30-phase1-cdr/progress.md`.
+
+Decisioni del piano (non nella spec):
+
+- Il `linkedid` non è nel modello `Channel` di ARI in Asterisk 22: `ari.conf` riceve
+  `channelvars = CHANNEL(linkedid)` e ogni canale degli eventi lo porta in
+  `channelvars["CHANNEL(linkedid)"]`. Il test di installazione lo verifica su Asterisk 22.11.
+- I passaggi che ARI non vede da solo vengono da `UserEvent(YggStep,kind: <tipo>,…)` nel dialplan
+  generato (rotta in entrata, rotta in uscita, ingresso in coda), con valori solo identificatori
+  già validati o `${FILTER(...)}`.
+- Il collettore sta in `yggdrasil-server`, tipi del record e archiviazione in
+  `yggdrasil-telephony::cdr`. Nessun registro per la sessione di piattaforma: la voce "CDR" esce
+  dal menu di piattaforma della TUI.
+- Ora mostrata e filtri per data nel fuso orario di sistema del server, formato
+  `AAAA-MM-GG hh:mm:ss`. Nessuna ricerca per nome (non è fra i filtri della spec).
+- Sessione ARI persa a metà: le chiamate aperte diventano incomplete; alla sessione successiva
+  quelle i cui canali non ci sono più si chiudono come "Interrotta". Allo spegnimento le chiamate
+  aperte si chiudono come "Interrotta" e lo scrittore svuota la coda entro 5 s. Gli eventi
+  arrivano al collettore su un canale senza limite (il ciclo ARI non aspetta mai), le chiamate
+  concluse allo scrittore su un canale da 1024.
+
+Decisioni prese durante l'esecuzione (le righe "Ruling" del ledger):
+
+1. Censura: anche un numero con prefisso internazionale e meno di 7 cifre nazionali mostra solo
+   il prefisso e le ultime 2 cifre; la regola "meno di 7 cifre" della spec vale per ogni numero,
+   non solo per quelli senza prefisso.
+2. Un numero senza prefisso si attribuisce al Paese predefinito solo se ha almeno 6 cifre
+   nazionali, per non attribuire all'Italia un numero breve come "12345".
+3. Il collettore stima se l'oggetto di un trasferimento è un numero esterno; chi scrive il
+   record la corregge con l'elenco vero degli interni del tenant, perché il collettore non legge
+   il database.
+4. Senza `linkedid` il collettore raggruppa per `Dial`: il canale chiamato si unisce alla
+   chiamata di chi chiama, ogni altro canale fa chiamata a sé.
+5. Il passaggio di trasferimento registra anche chi ha trasferito (campo `from` del passaggio,
+   facoltativo nei record), per la frase "Trasferita da 201 a 203" della decisione 7.
+6. La direzione si decide da come è nata la chiamata, prima di ogni trasferimento: una chiamata
+   interna trasferita verso un numero esterno resta "Interna", e il trasferimento si vede nel
+   percorso.
+7. "Chi ha chiuso" si sceglie fra il chiamante, i canali che hanno risposto e chi ha rifiutato
+   l'ultimo squillo (occupato o non raggiungibile), esclusi i canali che hanno trasferito: la
+   regola letterale ("il primo che riaggancia") sbagliava con i membri di coda che non rispondono
+   e con chi trasferisce.
+8. Il record conserva solo il numero dell'interno che ha risposto, non il suo nome, come nella
+   bozza approvata ("Risposta (202)").
+9. L'avvio della telefonia riceve anche il contesto di MongoDB, che serve allo scrittore del
+   registro (firma interna al binario).
+10. La riga di un passaggio nella UI porta anche chi ha trasferito, e la frase del trasferimento
+    è "Trasferita da {da} a {a}" (cieco o con consultazione nel dettaglio).
+11. La riga di un passaggio nella UI dice anche se l'oggetto è un numero esterno, per scegliere
+    la frase giusta.
+12. Le server function del registro hanno argomenti piatti, come le altre del progetto; il
+    backend della TUI riceve gli stessi tipi dei filtri e delle impostazioni.
+13. I filtri di direzione ed esito usano i valori salvati (`inbound`, `busy`…); un valore o una
+    data non validi danno 400 sul campo.
+14. La pagina "Impostazioni" si apre anche con `Cdr: Lettura`, in sola lettura; la voce nella
+    barra laterale compare solo con `Cdr: Scrittura`, e il salvataggio resta bloccato dal server
+    senza `Scrittura`.
+15. Nella TUI, nelle colonne "Da" e "A", un numero censurato troppo lungo si tronca da sinistra
+    ("…••• •567"): le ultime cifre sono l'unica parte che distingue un numero censurato; il
+    prefisso del Paese resta nella colonna Paese e nella riga espansa.
+
+Verifica su Asterisk 22.11 reale (Task 10, test di installazione con SIPp, sezione 16f):
+
+- `channelvars = CHANNEL(linkedid)` funziona: tutti i canali di tutti gli eventi osservati portano
+  il `linkedid`, e il raggruppamento di ripiego per `Dial` non è mai servito. Il trasferimento cieco
+  via `REFER` produce un solo record con il passaggio `transfer` (da 101 a 102): Asterisk manda
+  `BridgeBlindTransfer` sul canale di chi trasferisce, lo distrugge senza `ChannelHangupRequest`,
+  e il canale del chiamante esegue l'exten di destinazione con un `Dial` nuovo e lo stesso
+  `linkedid`. Asterisk non manda il BYE a chi trasferisce: lo scenario SIPp lo manda dopo la
+  NOTIFY finale, come chiede RFC 5589.
+- Il CANCEL di un chiamante PJSIP mentre squilla chiude con la causa 127 ("Interworking,
+  unspecified"), con `Dial` finale `CANCEL`: il collettore classificava la chiamata come "Fallita";
+  ora un ultimo squillo `CANCEL` vale "Non risposta" (la causa 127 resta nella chiusura del
+  percorso).
+- app_queue pubblica i `Dial` dei membri (dialstring `PJSIP/{slug}-{interno}`); a fine attesa di un
+  membro manda due `Dial` finali (`NOANSWER` e poi `CANCEL`) e riprova con un canale nuovo, che
+  diventa un altro squillo nel percorso. Quando il chiamante rinuncia non c'è `QUEUESTATUS`:
+  l'uscita "persa" viene dal riaggancio. `QUEUESTATUS` (per esempio `TIMEOUT`) non è stato
+  osservato dal vivo, perché le code generate non hanno un tempo massimo: resta coperto dai test
+  unitari.
+- Dialplan: nel context `from-trunk-…` l'exten `h` con un solo `NoOp()` faceva eseguire ad Asterisk
+  la priorità 2 del ramo finale (`Hangup(1)`), e ogni chiamata in entrata finiva con la causa 1
+  "Unallocated" al posto di quella vera; ora `h` è `Hangup()`, che chiude lasciando la causa.
+- Una chiamata in entrata sulla Request-URI senza numero (trunk con registrazione) entra nell'exten
+  `s` con DID vuoto: il chiamato non mostra più "s" come numero ma solo il nome della rotta.
+

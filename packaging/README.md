@@ -92,8 +92,10 @@ della UI viene installato a parte e nessuna risorsa viene da CDN. Pagine: `/{ten
 `/{tenant}/` (dashboard con lo stato e i conteggi), `/platform/login`, `/platform/` e il wizard
 `/setup`; le pagine di gestione del tenant `/{tenant}/admin/{extensions,queues,trunks,
 outbound-routes,inbound-routes}` (elenco, `/new` e dettaglio `/{id}`) e
-`/{tenant}/admin/calls` (chiamate attive), ognuna con il permesso del suo modulo (elenco
-`Elenco`, dettaglio `Lettura`, modifiche `Scrittura`: senza il permesso 403 "Accesso negato");
+`/{tenant}/admin/calls` (chiamate attive), `/{tenant}/admin/cdr` (registro chiamate) e
+`/{tenant}/admin/settings` (impostazioni del tenant), ognuna con il permesso del suo modulo
+(elenco `Elenco`, dettaglio `Lettura`, modifiche `Scrittura`: senza il permesso 403 "Accesso
+negato");
 per la piattaforma `/platform/admin/trunks` (approvazione dei trunk per IP) e
 `/platform/admin/calls`. Le pagine di gestione sono renderizzate per intero dal server; le
 modifiche (dialoghi, salvataggi) richiedono JavaScript.
@@ -131,6 +133,23 @@ dell'immagine degli strumenti della UI richiede circa 6,5 min (`cargo install` d
 ui-cli, wasm-bindgen-cli e wasm-opt). In CI, dove l'immagine non è in cache, il gate (`ci.yml`)
 ha `timeout-minutes: 90` e il job `build` di `release.yml` 120: sono stime, la CI non è ancora
 stata eseguita su GitHub.
+
+**Registro chiamate** (`/{tenant}/admin/cdr`, voce "Registro chiamate"; permesso `Cdr:
+Lettura`). Ogni chiamata conclusa di un tenant diventa un record nel suo database (collezione
+`cdr`), scritto a fine chiamata fuori dal percorso della chiamata a partire dagli eventi ARI
+(gruppo per `linkedid`, chiesto in `ari.conf` con `channelvars = CHANNEL(linkedid)`) e da
+marcatori `UserEvent(YggStep,…)` del dialplan (rotta in entrata, rotta in uscita, coda). Lista
+di 50 righe per pagina, più recenti in alto (inizio, da, a, Paese, durata di conversazione,
+esito), ricerca per numero, date (fuso orario del server), direzione ed esito; la riga si
+espande nel percorso della chiamata, come linea del tempo o tabella (preferenza dell'utente,
+condivisa con la TUI). Un trasferimento è un passaggio dello stesso record. I numeri esterni
+sono censurati (`+39 333 ••• •567`) per chi non ha `PersonalData: Lettura`, e solo con quel
+permesso si cerca per numero esterno; nessun ruolo del seed lo ha insieme a `Cdr`, va assegnato
+apposta. Se il servizio perde gli eventi (riavvio, ARI scollegato) il record lo dice ("percorso
+incompleto", esito "Interrotta"). Impostazioni del tenant (`/{tenant}/admin/settings`, modifica
+con `Cdr: Scrittura`): conservazione in mesi (1–60, predefinita 3, indice TTL sulla fine della
+chiamata), censura del nome dei chiamanti esterni (predefinita accesa), Paese predefinito dei
+numeri senza prefisso (predefinito Italia).
 
 **Dietro un proxy inverso l'header `Host` va conservato** (in nginx
 `proxy_set_header Host $host;`, in Caddy è il comportamento predefinito). Ogni POST alle server
@@ -427,7 +446,8 @@ preconfigurato.
 ## TUI di amministrazione
 
 `yggdrasil tui` è l'interfaccia da terminale (SSH) dello stesso servizio: stesse pagine e stesse
-regole della UI web (dashboard, interni, code, trunk, rotte, chiamate attive; per la
+regole della UI web (dashboard, interni, code, trunk, rotte, chiamate attive, registro chiamate
+e impostazioni del tenant; per la
 piattaforma trunk IP e chiamate di tutti i tenant), più i log in tempo reale e l'avvio e
 l'arresto di Asterisk e del servizio. Funziona anche quando la UI web non è raggiungibile: parla
 con il servizio attraverso un socket Unix locale, non HTTP. Terminale minimo 80×24.
@@ -462,6 +482,13 @@ Accesso:
 - A servizio fermo la TUI lo dice, riprova ogni 2 s e mostra i log letti dal disco (se il
   processo ha i permessi per leggerli): `/var/log/yggdrasil/yggdrasil.log`, su OpenRC anche
   `openrc.out.log` e `openrc.err.log`, e `asterisk.log`.
+
+Registro chiamate (sezione "CDR", solo nei tenant: la piattaforma non ha registro): stessi
+dati e stessa censura della web, filtri in un riquadro, `Invio` espande e chiude la riga, `v`
+cambia la vista del percorso (linea del tempo o tabella, la stessa preferenza della web),
+`PgSu`/`PgGiù` cambiano pagina. Le righe stanno in 80 colonne: Paese come codice di due lettere
+e numeri lunghi troncati da sinistra (le ultime cifre restano visibili). Le impostazioni del
+tenant sono nella sezione "Impostazioni".
 
 Modalità non interattive, per gli script e per il test di installazione:
 
@@ -829,6 +856,10 @@ Con la TUI (2026-10-29, branch `feat/phase1-tui`, sezione 16e con 27 verifiche, 
 e 5 in 18), solo debian-12 e alpine-3.22 in entrambe le modalità, tutte verdi: debian-12 615 /
 624, alpine-3.22 616 / 625.
 
+Con il registro chiamate (2026-10-30, branch `feat/phase1-cdr`, sezione 16f con 60 verifiche),
+solo debian-12 e alpine-3.22 in entrambe le modalità, tutte verdi: debian-12 677 / 686,
+alpine-3.22 678 / 687.
+
 Perché i numeri differiscono: su OpenRC le verifiche dell'hardening di systemd non girano, al
 loro posto quelle di ciò che OpenRC garantisce; alcune verifiche esistono solo su un init
 (per esempio `NRestarts=0` su systemd, il lanciatore su OpenRC); Arch ha una verifica in più
@@ -1022,6 +1053,25 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     copia leggibile della configurazione, nessuna riga dal servizio. `asterisk.log` presente e
     non vuoto, `--logs asterisk --lines 5` stampa 5 righe; la password di login non compare nei
     log del servizio. La rotazione di `asterisk.log` non è provata qui (solo test unitari);
+16f. registro chiamate (Asterisk riavviato in 16e: i telefoni si registrano di nuovo; 102 è
+    quello creato in 16d): `ari.conf` con `channelvars = CHANNEL(linkedid)`; coda `200` di `acme`
+    (membro 101) creata con la REST, 100 la chiama e 101 risponde; trasferimento cieco: 100
+    chiama 101, l'UAS di 101 (`sipp/uas-refer.xml`) risponde, manda `REFER` verso 102 e, dopo la
+    NOTIFY finale, chiude con il BYE (Asterisk non lo manda), 102 risponde (il chiamante,
+    `sipp/call-reinvite.xml`, accetta i re-INVITE e gli UPDATE); 100 chiama 101 e annulla mentre
+    squilla (`sipp/call-cancel.xml` e `sipp/uas-ring.xml`); 100 chiama la coda 200 e annulla mentre
+    101 squilla. Entro 10 s i record sono nel registro: con l'amministratore del seed
+    (`POST /api/cdr_search`) la chiamata interna "Risposta" (101), quella in entrata dal DID
+    0612345678 con `inbound_trunk` `prov` e `inbound_route` `reception` prima dello squillo e
+    chiusura "16 Normal Clearing", quella in uscita con la rotta `nazionali`, la coda con
+    `queue_enter` → squillo di 101 risposto → `queue_leave` "risposta", il trasferimento come un
+    solo record con `transfer` da 101 a 102 cieco e gli squilli di 101 e 102, la chiamata
+    annullata "Non risposta" chiusa dal chiamante, la coda abbandonata "Persa in coda"; numeri
+    esterni con `•` e numeri completi (0699887766, 39123456, 391100) assenti dal corpo. Un ruolo
+    creato con mongosh (`Cdr: Lettura`, `PersonalData: Lettura`) assegnato all'utente `registro`
+    vede gli stessi record con i numeri completi (`+39 0699887766`); `yggdrasil tui --raw` con
+    `cdr_search` restituisce per `mrossi` le stesse righe della web; nessun numero esterno
+    completo nel log del servizio. Su un fallimento la sezione stampa le righe ricevute;
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
