@@ -110,3 +110,35 @@ pub struct CdrRecord {
     /// Numeri degli interni coinvolti.
     pub search_extensions: Vec<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mongodb::bson::{Bson, to_bson};
+
+    /// I filtri per direzione ed esito confrontano `as_storage_str` con il
+    /// valore salvato da serde: se divergessero, i filtri non troverebbero
+    /// nulla senza errori.
+    #[test]
+    fn storage_strings_match_the_serde_values() {
+        for direction in [Direction::Inbound, Direction::Outbound, Direction::Internal] {
+            assert_eq!(
+                to_bson(&direction).unwrap(),
+                Bson::String(direction.as_storage_str().to_string())
+            );
+        }
+        for outcome in [
+            OutcomeKind::Answered,
+            OutcomeKind::NoAnswer,
+            OutcomeKind::Busy,
+            OutcomeKind::LostInQueue,
+            OutcomeKind::Failed,
+            OutcomeKind::Interrupted,
+        ] {
+            assert_eq!(
+                to_bson(&outcome).unwrap(),
+                Bson::String(outcome.as_storage_str().to_string())
+            );
+        }
+    }
+}
