@@ -28,15 +28,21 @@ pub struct NormalizedNumber {
 /// Paese `default_country`, un `00` iniziale vale come `+`.
 pub fn normalize(raw: &str, default_country: &str) -> NormalizedNumber {
     let trimmed = raw.trim();
+    // Limite euristico: un numero nazionale che inizia con 00 è letto come internazionale.
     let candidate = match trimmed.strip_prefix("00") {
         Some(rest) => format!("+{rest}"),
         None => trimmed.to_string(),
     };
     let default_iso = default_country.to_ascii_uppercase();
     let default_id = default_iso.parse::<Id>().ok();
+    // Le cifre nazionali si contano dall'E.164: `national().value()` perde gli zeri iniziali.
     let parsed = phonenumber::parse(default_id, &candidate)
         .ok()
-        .filter(|number| number.national().value().to_string().len() >= MIN_NATIONAL_DIGITS);
+        .filter(|number| {
+            let e164 = number.format().mode(Mode::E164).to_string();
+            let cc_len = number.code().value().to_string().len();
+            e164.len().saturating_sub(1 + cc_len) >= MIN_NATIONAL_DIGITS
+        });
     let (e164, country) = match parsed {
         Some(number) => {
             let cc = number.code().value();
@@ -103,6 +109,14 @@ fn mask_tail(digits: &[char]) -> String {
     group_right(&chars)
 }
 
+/// Meno di 7 cifre: tutte `•` tranne le ultime 2, raggruppate a 4 da destra.
+fn mask_short(digits: &[char]) -> String {
+    let hidden = digits.len().saturating_sub(2);
+    let mut chars = vec![BULLET; hidden];
+    chars.extend_from_slice(&digits[hidden..]);
+    group_right(&chars)
+}
+
 /// Censura: lascia visibili solo prefisso, prime 3 cifre nazionali e ultime 3.
 pub fn mask_number(number: &NormalizedNumber) -> String {
     if let Some((cc, nsn)) = split_e164(number) {
@@ -110,6 +124,9 @@ pub fn mask_number(number: &NormalizedNumber) -> String {
         let head = digits.len().min(3);
         let first: String = digits[..head].iter().collect();
         let rest = &digits[head..];
+        if digits.len() < 7 {
+            return format!("+{cc} {}", mask_short(&digits));
+        }
         return if rest.is_empty() {
             format!("+{cc} {first}")
         } else {
@@ -124,10 +141,7 @@ pub fn mask_number(number: &NormalizedNumber) -> String {
         let head: String = digits[..3].iter().collect();
         return format!("{head} {}", mask_tail(&digits[3..]));
     }
-    let hidden = digits.len().saturating_sub(2);
-    let mut out: String = std::iter::repeat_n(BULLET, hidden).collect();
-    out.extend(&digits[hidden..]);
-    out
+    mask_short(&digits).replace(' ', "")
 }
 
 #[cfg(test)]
@@ -187,5 +201,26 @@ mod tests {
             country: None,
         };
         assert_eq!(mask_number(&n), "123 ••• •890");
+    }
+    #[test]
+    fn six_digit_national_number_is_masked_except_last_two() {
+        let n = normalize("+299123456", "IT");
+        assert_eq!(n.e164.as_deref(), Some("+299123456"));
+        assert_eq!(mask_number(&n), "+299 •• ••56");
+    }
+    #[test]
+    fn seven_digit_national_number_keeps_head_and_tail() {
+        let n = normalize("+2991234567", "IT");
+        assert_eq!(mask_number(&n), "+299 123 •567");
+    }
+    #[test]
+    fn separators_do_not_change_the_mask() {
+        let n = normalize("+39 333-123 4567", "IT");
+        assert_eq!(mask_number(&n), "+39 333 ••• •567");
+    }
+    #[test]
+    fn minimum_national_digits_boundary() {
+        assert_eq!(normalize("+29912345", "IT").e164, None);
+        assert!(normalize("+299123456", "IT").e164.is_some());
     }
 }
