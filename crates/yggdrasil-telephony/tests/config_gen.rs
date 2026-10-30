@@ -1877,3 +1877,43 @@ async fn cdr_markers_in_dialplan() {
         assert!(!params.replace(did, "").contains('$'), "{line}");
     }
 }
+
+/// Fix round del Task 4: nomi di trunk e numeri di coda entrano nei
+/// marcatori `UserEvent(YggStep,…)`, dove `,` e `)` separano i parametri.
+/// Documenti scritti a mano con valori non validi sono saltati.
+#[tokio::test]
+async fn invalid_trunk_names_and_queue_numbers_never_reach_the_markers() {
+    use mongodb::bson::{DateTime, Document, doc};
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    let now = DateTime::now();
+    db.collection::<Document>("trunks")
+        .insert_one(doc! {
+            "_id": "bad,kind: x)", "display_name": "x", "host": "203.0.113.9", "port": 5060,
+            "username": "", "password": "", "auth_mode": "ip", "approval": "approved",
+            "created_at": now,
+        })
+        .await
+        .unwrap();
+    db.collection::<yggdrasil_telephony::queue::Queue>("queues")
+        .insert_one(yggdrasil_telephony::queue::Queue {
+            number: "6,kind: x)".to_string(),
+            display_name: "Rotta".to_string(),
+            strategy: QueueStrategy::RingAll,
+            members: vec!["100".to_string()],
+            created_at: now,
+        })
+        .await
+        .unwrap();
+
+    let tmp = tempfile::tempdir().unwrap();
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+
+    for file in ["pjsip.conf", "extensions.conf", "queues.conf"] {
+        let body = std::fs::read_to_string(tmp.path().join(file)).unwrap();
+        assert!(!body.contains("kind: x"), "{file}:\n{body}");
+        assert!(!body.contains("bad,"), "{file}:\n{body}");
+    }
+}

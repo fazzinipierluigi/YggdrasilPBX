@@ -26,11 +26,19 @@
 //! chiamata. Con consultazione, i canali della chiamata di consultazione
 //! passano alla chiamata del chiamante originale (quella del `transferee`),
 //! che riceve un solo passaggio `transfer`; la consultazione non produce
-//! record e i suoi passaggi non entrano nel percorso.
+//! record e i suoi passaggi non entrano nel percorso. Il passaggio registra
+//! anche chi ha trasferito (`from`). La direzione resta quella di prima del
+//! trasferimento: una rotta in uscita dopo un trasferimento non rende
+//! `Outbound` una chiamata interna.
+//!
+//! **Ordine.** Stasis non garantisce l'ordine fra gli eventi di canali
+//! diversi: un `Dial` finale arrivato dopo la distruzione del peer corregge
+//! l'esito di ripiego dello squillo; gli eventi tardivi dei canali delle
+//! ultime chiamate chiuse si ignorano.
 //!
 //! I log riportano solo id dei canali e `linkedid`: mai numeri né nomi.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent, parse_ari_time_ms};
 use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
@@ -44,6 +52,8 @@ const DIAL_PROGRESS: [&str; 3] = ["RINGING", "PROGRESS", "PROCEEDING"];
 /// Cause Q.850 di una chiusura regolare: normale, occupato, nessuna
 /// risposta, rifiutata.
 const REGULAR_CAUSES: [i32; 4] = [16, 17, 19, 21];
+/// Canali delle chiamate chiuse ricordati per ignorarne gli eventi tardivi.
+const RECENTLY_CLOSED: usize = 1024;
 
 /// Dati grezzi di un canale della chiamata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +87,8 @@ pub struct RawStep {
     pub outcome: Option<String>,
     pub duration_ms: Option<i64>,
     pub detail: Option<String>,
+    /// Solo per `transfer`: l'interno (senza slug) che ha trasferito.
+    pub from: Option<String>,
 }
 
 /// Chiamata conclusa, pronta per diventare un record.
@@ -116,6 +128,23 @@ struct ChannelState {
     destroyed: Option<(i64, i32, String)>,
 }
 
+/// Squillo verso un peer: indice del passaggio `ring` e stato.
+#[derive(Debug, Clone, Copy)]
+struct Ring {
+    step: usize,
+    state: RingState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RingState {
+    Open,
+    /// Chiuso "nessuna risposta" dalla distruzione del peer, senza `Dial`
+    /// finale: un `Dial` finale tardivo lo corregge.
+    DestroyFallback,
+    /// Chiuso dal `Dial` finale.
+    Closed,
+}
+
 /// Coda in cui il chiamante sta aspettando.
 #[derive(Debug)]
 struct OpenQueue {
@@ -137,8 +166,9 @@ struct OpenCall {
     answered_by: Option<String>,
     incomplete: bool,
     steps: Vec<RawStep>,
-    /// Squilli aperti: peer → indice del passaggio.
-    open_rings: HashMap<String, usize>,
+    /// Squilli: peer → passaggio e stato. Resta dopo la chiusura dello
+    /// squillo, per il `Dial` finale che arriva dopo la distruzione del peer.
+    rings: HashMap<String, Ring>,
     /// Soggetto di ogni squillo: peer → (soggetto, esterno).
     ring_subjects: HashMap<String, (String, bool)>,
     /// Stato finale di ogni squillo chiuso dal `Dial`: peer → `dialstatus`.
@@ -156,6 +186,8 @@ struct OpenCall {
     answered_peers: Vec<String>,
     /// Canali che hanno trasferito: la loro uscita non è la chiusura.
     transferers: HashSet<String>,
+    /// C'è stato un trasferimento: la direzione resta quella di prima.
+    transferred: bool,
 }
 
 /// Accumulatore delle chiamate aperte.
@@ -169,6 +201,11 @@ pub struct Collector {
     aliases: HashMap<String, String>,
     /// Istante dell'ultimo evento visto.
     last_ms: i64,
+    /// Canali delle ultime chiamate chiuse (al massimo
+    /// [`RECENTLY_CLOSED`]): i loro eventi tardivi si ignorano invece di
+    /// aprire una chiamata fantasma.
+    closed: VecDeque<String>,
+    closed_set: HashSet<String>,
 }
 
 impl Collector {
@@ -193,6 +230,12 @@ impl Collector {
             }
             CallEvent::Event { at_ms, event } => {
                 self.last_ms = self.last_ms.max(at_ms);
+                if let Some(channel) = late_channel(&event)
+                    && self.closed_set.contains(channel)
+                {
+                    tracing::debug!(channel, "evento tardivo di una chiamata chiusa: ignorato");
+                    return Vec::new();
+                }
                 self.event(at_ms, event)
             }
         }
@@ -321,6 +364,7 @@ impl Collector {
                 self.touch(&key, at_ms);
                 if let Some(call) = self.calls.get_mut(&key) {
                     call.transferers.insert(channel.id.clone());
+                    call.transferred = true;
                     let external = !call.is_extension_like(&exten);
                     call.steps.push(RawStep {
                         at_ms,
@@ -330,6 +374,7 @@ impl Collector {
                         outcome: non_empty(result),
                         duration_ms: None,
                         detail: Some("cieco".to_string()),
+                        from: Some(identifier(&endpoint_of(&channel.name)).to_string()),
                     });
                 }
             }
@@ -383,9 +428,11 @@ impl Collector {
         call.caller_left_queue(&channel.id, at_ms);
         // Squillo senza `Dial` finale: il peer se n'è andato senza
         // rispondere.
-        if let Some(index) = call.open_rings.remove(&channel.id)
-            && let Some(step) = call.steps.get_mut(index)
+        if let Some(ring) = call.rings.get_mut(&channel.id)
+            && ring.state == RingState::Open
+            && let Some(step) = call.steps.get_mut(ring.step)
         {
+            ring.state = RingState::DestroyFallback;
             step.outcome = Some("nessuna risposta".to_string());
             step.duration_ms = Some(at_ms - step.at_ms);
         }
@@ -422,7 +469,7 @@ impl Collector {
         };
         call.any_dial = true;
         if dialstatus.is_empty() {
-            if call.open_rings.contains_key(&peer.id) {
+            if call.rings.contains_key(&peer.id) {
                 return;
             }
             let (subject, external) = ring_subject(&peer.name, dialstring);
@@ -431,7 +478,13 @@ impl Collector {
             }
             call.ring_subjects
                 .insert(peer.id.clone(), (subject.clone(), external));
-            call.open_rings.insert(peer.id.clone(), call.steps.len());
+            call.rings.insert(
+                peer.id.clone(),
+                Ring {
+                    step: call.steps.len(),
+                    state: RingState::Open,
+                },
+            );
             call.last_ring_peer = Some(peer.id.clone());
             call.steps.push(RawStep {
                 at_ms,
@@ -441,15 +494,21 @@ impl Collector {
                 outcome: None,
                 duration_ms: None,
                 detail: None,
+                from: None,
             });
             return;
         }
         if DIAL_PROGRESS.contains(&dialstatus) {
             return;
         }
-        if let Some(index) = call.open_rings.remove(&peer.id)
-            && let Some(step) = call.steps.get_mut(index)
+        // Lo stato del `Dial` vince anche sulla chiusura di ripiego fatta
+        // alla distruzione del peer (Stasis non garantisce l'ordine fra i
+        // canali); un secondo `Dial` finale non cambia nulla.
+        if let Some(ring) = call.rings.get_mut(&peer.id)
+            && ring.state != RingState::Closed
+            && let Some(step) = call.steps.get_mut(ring.step)
         {
+            ring.state = RingState::Closed;
             step.outcome = Some(ring_outcome(dialstatus).to_string());
             step.duration_ms = Some(at_ms - step.at_ms);
         }
@@ -513,6 +572,7 @@ impl Collector {
             return;
         };
         call.transferers.insert(first_leg.id.clone());
+        call.transferred = true;
         call.transferers.insert(second_leg.id.clone());
         if let Some(target) = target {
             call.answered_peers.push(target.id.clone());
@@ -537,6 +597,7 @@ impl Collector {
             outcome: non_empty(result),
             duration_ms: None,
             detail: Some("con consultazione".to_string()),
+            from: Some(identifier(&endpoint_of(&first_leg.name)).to_string()),
         });
     }
 
@@ -615,8 +676,16 @@ impl Collector {
         call.ring_subjects.extend(other.ring_subjects);
         if keep_steps {
             let offset = call.steps.len();
-            call.open_rings
-                .extend(other.open_rings.into_iter().map(|(p, i)| (p, i + offset)));
+            call.rings
+                .extend(other.rings.into_iter().map(|(peer, ring)| {
+                    (
+                        peer,
+                        Ring {
+                            step: ring.step + offset,
+                            ..ring
+                        },
+                    )
+                }));
             call.steps.extend(other.steps);
             call.ring_status.extend(other.ring_status);
             call.answered_peers.extend(other.answered_peers);
@@ -630,6 +699,14 @@ impl Collector {
         let call = self.calls.remove(key)?;
         for channel in &call.channels {
             self.channel_call.remove(&channel.info.id);
+            if self.closed_set.insert(channel.info.id.clone()) {
+                self.closed.push_back(channel.info.id.clone());
+            }
+        }
+        while self.closed.len() > RECENTLY_CLOSED {
+            if let Some(old) = self.closed.pop_front() {
+                self.closed_set.remove(&old);
+            }
         }
         self.aliases.retain(|_, target| target.as_str() != key);
         tracing::debug!(
@@ -655,7 +732,7 @@ impl OpenCall {
             answered_by: None,
             incomplete,
             steps: Vec::new(),
-            open_rings: HashMap::new(),
+            rings: HashMap::new(),
             ring_subjects: HashMap::new(),
             ring_status: HashMap::new(),
             last_ring_peer: None,
@@ -667,6 +744,7 @@ impl OpenCall {
             did: None,
             answered_peers: Vec::new(),
             transferers: HashSet::new(),
+            transferred: false,
         }
     }
 
@@ -698,6 +776,7 @@ impl OpenCall {
                 outcome: None,
                 duration_ms: None,
                 detail: non_empty(filter_did(&exten)),
+                from: None,
             });
         }
         self.channels.push(ChannelState {
@@ -730,6 +809,7 @@ impl OpenCall {
             outcome: None,
             duration_ms: None,
             detail: None,
+            from: None,
         };
         match kind {
             "inbound_route" => {
@@ -752,7 +832,9 @@ impl OpenCall {
                 self.steps.push(step("inbound_route", route));
             }
             "outbound_route" => {
-                self.outbound = true;
+                // Dopo un trasferimento la rotta in uscita è un passaggio
+                // del percorso, non cambia la direzione della chiamata.
+                self.outbound |= !self.transferred;
                 self.steps.push(step("outbound_route", get("route")));
                 self.steps.push(step("outbound_trunk", get("trunk")));
             }
@@ -846,8 +928,6 @@ impl OpenCall {
         if !interrupted && let Some(queue) = self.queue.take() {
             self.steps.push(queue_leave(queue, ended_ms, "persa"));
         }
-        self.steps.sort_by_key(|s| s.at_ms);
-
         // Chiusura: chi e con quale causa.
         let closing = self.closer().map(|closer| {
             let is_caller = self
@@ -881,8 +961,13 @@ impl OpenCall {
                         format!("{code} {text}")
                     }
                 }),
+                from: None,
             });
         }
+        // Ordine per istante, stabile: a pari istante resta l'ordine di
+        // arrivo (la chiusura, aggiunta per ultima, resta dopo l'uscita
+        // dalla coda dello stesso istante).
+        self.steps.sort_by_key(|s| s.at_ms);
         let closing_cause = closing.and_then(|(_, _, cause)| cause).map(|(c, _)| c);
 
         let last_ring = self
@@ -945,6 +1030,27 @@ impl OpenCall {
     }
 }
 
+/// Canale che identifica la chiamata di un evento, per riconoscere gli
+/// eventi tardivi di chiamate già chiuse. `ChannelCreated` non lo è mai.
+fn late_channel(event: &AriCallEvent) -> Option<&str> {
+    match event {
+        AriCallEvent::ChannelCreated(_) => None,
+        AriCallEvent::ChannelStateChange(channel)
+        | AriCallEvent::ChannelHangupRequest { channel, .. }
+        | AriCallEvent::ChannelDestroyed { channel, .. }
+        | AriCallEvent::ChannelUserevent { channel, .. }
+        | AriCallEvent::ChannelEnteredBridge { channel, .. }
+        | AriCallEvent::ChannelLeftBridge { channel, .. }
+        | AriCallEvent::BridgeBlindTransfer { channel, .. } => Some(&channel.id),
+        AriCallEvent::ChannelVarset { channel, .. } => channel.as_ref().map(|c| c.id.as_str()),
+        AriCallEvent::Dial { peer, .. } => Some(&peer.id),
+        AriCallEvent::BridgeAttendedTransfer {
+            transferer_first_leg,
+            ..
+        } => Some(&transferer_first_leg.id),
+    }
+}
+
 fn queue_leave(queue: OpenQueue, at_ms: i64, outcome: &str) -> RawStep {
     RawStep {
         at_ms,
@@ -954,6 +1060,7 @@ fn queue_leave(queue: OpenQueue, at_ms: i64, outcome: &str) -> RawStep {
         outcome: Some(outcome.to_string()),
         duration_ms: Some(at_ms - queue.entered_ms),
         detail: None,
+        from: None,
     }
 }
 
@@ -1032,6 +1139,8 @@ mod tests {
     const BLIND: &str = include_str!("../../tests/fixtures/cdr/blind_transfer.jsonl");
     const ATTENDED: &str = include_str!("../../tests/fixtures/cdr/attended_transfer.jsonl");
     const INTERLEAVED: &str = include_str!("../../tests/fixtures/cdr/interleaved_calls.jsonl");
+    const NO_ANSWER: &str = include_str!("../../tests/fixtures/cdr/internal_no_answer.jsonl");
+    const NO_ROUTE: &str = include_str!("../../tests/fixtures/cdr/inbound_no_route.jsonl");
 
     /// 2026-10-30T09:00:00+0100 in millisecondi Unix.
     const NINE: i64 = 1_793_347_200_000;
@@ -1075,6 +1184,12 @@ mod tests {
     }
 
     fn steps(call: &CompletedCall) -> Vec<StepView<'_>> {
+        for step in &call.steps {
+            assert!(
+                step.kind == "transfer" || step.from.is_none(),
+                "from solo nei trasferimenti: {step:?}"
+            );
+        }
         call.steps
             .iter()
             .map(|s| {
@@ -1417,17 +1532,162 @@ mod tests {
     }
 
     #[test]
+    fn blind_transfer_records_the_transferer() {
+        let call = one(BLIND);
+        let transfer = call.steps.iter().find(|s| s.kind == "transfer").unwrap();
+        assert_eq!(transfer.from.as_deref(), Some("101"));
+    }
+
+    /// Il trasferimento verso un numero esterno passa da una rotta in
+    /// uscita, ma la direzione resta quella di prima del trasferimento.
+    #[test]
     fn blind_transfer_to_external_number_is_external() {
         let fixture = BLIND.replace("\"exten\":\"102\"", "\"exten\":\"0612345000\"");
-        let call = one(&fixture);
+        let all = lines(&fixture);
+        let split = index_of(&all, "BridgeBlindTransfer") + 1;
+        let transferee = live_channels(&all[..split])
+            .into_iter()
+            .find(|c| c.id == "1793348800.70")
+            .unwrap();
+        let mut collector = Collector::new();
+        assert!(feed(&mut collector, &all[..split]).is_empty());
+        let marker = CallEvent::Event {
+            at_ms: NINE + 30 * 60_000 + 20_040,
+            event: AriCallEvent::ChannelUserevent {
+                channel: transferee,
+                eventname: "YggStep".to_string(),
+                userevent: [
+                    ("kind", "outbound_route"),
+                    ("route", "nazionali"),
+                    ("trunk", "Telecom"),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            },
+        };
+        assert!(collector.apply(marker).is_empty());
+        let mut calls = feed(&mut collector, &all[split..]);
+        assert_eq!(calls.len(), 1);
+        let call = calls.remove(0);
         let transfer = call.steps.iter().find(|s| s.kind == "transfer").unwrap();
         assert_eq!(transfer.subject, "0612345000");
         assert!(transfer.subject_external);
+        assert!(call.steps.iter().any(|s| s.kind == "outbound_route"));
+        assert_eq!(call.direction, Direction::Internal);
+    }
+
+    /// Il `Dial` finale arriva dopo la distruzione del peer (Stasis non
+    /// garantisce l'ordine fra canali): vince lo stato del `Dial`.
+    #[test]
+    fn late_final_dial_overrides_destroy_fallback() {
+        let mut all = lines(OUTBOUND_BUSY);
+        let dial = index_of(&all, "\"BUSY\"");
+        let destroyed = index_of(&all, "ChannelDestroyed");
+        assert_eq!(destroyed, dial + 1);
+        all.swap(dial, destroyed);
+        let mut collector = Collector::new();
+        let mut calls = feed(&mut collector, &all);
+        assert_eq!(calls.len(), 1);
+        let call = calls.remove(0);
+        assert_eq!(call.outcome, OutcomeKind::Busy);
+        assert_eq!(steps(&call), steps(&one(OUTBOUND_BUSY)));
+    }
+
+    /// Eventi tardivi di una chiamata già chiusa non aprono una chiamata
+    /// fantasma; quelli di canali davvero sconosciuti sì (inizio a metà).
+    #[test]
+    fn late_events_of_closed_calls_are_ignored() {
+        let all = lines(INTERNAL);
+        let mut collector = Collector::new();
+        assert_eq!(feed(&mut collector, &all).len(), 1);
+        let state = all
+            .iter()
+            .find(|l| l.contains("ChannelStateChange"))
+            .unwrap();
+        assert!(feed(&mut collector, &[state]).is_empty());
+        assert!(collector.shutdown().is_empty());
+
+        let mut unknown = snapshot_channel();
+        unknown.id = "1793347200.99".to_string();
+        let calls = collector.apply(CallEvent::Event {
+            at_ms: NINE,
+            event: AriCallEvent::ChannelStateChange(unknown),
+        });
+        assert!(calls.is_empty());
+        let calls = collector.shutdown();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].incomplete);
+        assert_eq!(calls[0].outcome, OutcomeKind::Interrupted);
+    }
+
+    #[test]
+    fn caller_gives_up_is_no_answer() {
+        let call = one(NO_ANSWER);
+        assert_eq!(call.direction, Direction::Internal);
+        assert_eq!(call.outcome, OutcomeKind::NoAnswer);
+        assert_eq!(call.answered_ms, None);
+        assert_eq!(
+            steps(&call),
+            [
+                (
+                    30,
+                    "ring",
+                    "101",
+                    false,
+                    Some("nessuna risposta"),
+                    Some(15_010),
+                    None
+                ),
+                (
+                    15_030,
+                    "hangup",
+                    "chiamante",
+                    false,
+                    None,
+                    None,
+                    Some("16 Normal Clearing")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn did_without_route_is_failed() {
+        let call = one(NO_ROUTE);
+        assert_eq!(call.direction, Direction::Inbound);
+        assert_eq!(call.outcome, OutcomeKind::Failed);
+        assert_eq!(call.callee_number, "0699999999");
+        assert_eq!(
+            steps(&call),
+            [
+                (
+                    0,
+                    "inbound_trunk",
+                    "Telecom",
+                    false,
+                    None,
+                    None,
+                    Some("0699999999")
+                ),
+                (
+                    10,
+                    "hangup",
+                    "chiamante",
+                    false,
+                    None,
+                    None,
+                    Some("1 Unallocated (unassigned) number")
+                ),
+            ]
+        );
     }
 
     #[test]
     fn attended_transfer_is_one_record() {
         let call = one(ATTENDED);
+        let transfer = call.steps.iter().find(|s| s.kind == "transfer").unwrap();
+        assert_eq!(transfer.from.as_deref(), Some("101"));
         assert_eq!(call.linkedid, "1793349400.80");
         assert_eq!(call.caller_number, "100");
         assert_eq!(call.callee_number, "101");

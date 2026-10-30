@@ -467,6 +467,16 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
     let db = mongo.tenant(&slug);
     let mut trunks = list_trunks(&db).await?;
     trunks.retain(|trunk| {
+        // Il nome entra nei context, nelle sezioni e nei marcatori del
+        // registro chiamate (`UserEvent`, dove `,` e `)` separano i parametri).
+        if validate_identifier(&trunk.name).is_err() {
+            tracing::warn!(
+                "tenant {}: il trunk {} ha un nome non valido; saltato",
+                slug.as_str(),
+                trunk.name.escape_debug()
+            );
+            return false;
+        }
         if trunk.auth_mode == TrunkAuthMode::Ip && trunk.approval != Some(TrunkApproval::Approved) {
             tracing::warn!(
                 "tenant {}: il trunk per IP {} non è approvato dalla piattaforma; saltato",
@@ -486,10 +496,24 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
         }
         valid
     });
+    // Il numero della coda entra in `queues.conf`, nel dialplan e nei
+    // marcatori del registro chiamate.
+    let mut queues = list_queues(&db).await?;
+    queues.retain(|queue| {
+        let valid = validate_identifier(&queue.number).is_ok();
+        if !valid {
+            tracing::warn!(
+                "tenant {}: la coda {} ha un numero non valido; saltata",
+                slug.as_str(),
+                queue.number.escape_debug()
+            );
+        }
+        valid
+    });
     Ok(TenantData {
         extensions: list_extensions(&db).await?,
         trunks,
-        queues: list_queues(&db).await?,
+        queues,
         outbound_routes: list_outbound_routes(&db).await?,
         inbound_routes: list_inbound_routes(&db).await?,
         slug,
