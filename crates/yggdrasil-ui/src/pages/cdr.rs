@@ -239,6 +239,7 @@ pub fn CdrResults(page: CdrPage, query: CdrQuery, tenant: String) -> impl IntoVi
         .then(|| page_href(&tenant, &query, page.page + 1));
     let view_choice = RwSignal::new(page.view);
     let save_tenant = tenant.clone();
+    let error_tenant = tenant.clone();
     let save =
         Action::new(move |choice: &PathViewChoice| cdr_set_view(save_tenant.clone(), *choice));
     let save_error = move || save.value().get().and_then(Result::err);
@@ -261,14 +262,14 @@ pub fn CdrResults(page: CdrPage, query: CdrQuery, tenant: String) -> impl IntoVi
             .map(|row| view! { <CdrRowView row=row view_choice=view_choice choose=choose /> })
             .collect_view();
         view! {
-            <div role="table" data-name="CdrList" class="rounded-md border">
-                <div role="row" class=format!("{GRID} hidden border-b bg-muted/40 text-sm font-medium md:grid")>
-                    <span role="columnheader" class="pl-5">"Inizio"</span>
-                    <span role="columnheader">"Da"</span>
-                    <span role="columnheader">"A"</span>
-                    <span role="columnheader">"Paese"</span>
-                    <span role="columnheader">"Durata"</span>
-                    <span role="columnheader">"Esito"</span>
+            <div data-name="CdrList" class="rounded-md border">
+                <div aria-hidden="true" class=format!("{GRID} hidden border-b bg-muted/40 text-sm font-medium md:grid")>
+                    <span class="pl-5">"Inizio"</span>
+                    <span>"Da"</span>
+                    <span>"A"</span>
+                    <span>"Paese"</span>
+                    <span>"Durata"</span>
+                    <span>"Esito"</span>
                 </div>
                 {rows}
             </div>
@@ -280,7 +281,7 @@ pub fn CdrResults(page: CdrPage, query: CdrQuery, tenant: String) -> impl IntoVi
             {list}
             {move || {
                 save_error()
-                    .map(|error| view! { <ErrorAlert error=error tenant=String::new() /> })
+                    .map(|error| view! { <ErrorAlert error=error tenant=error_tenant.clone() /> })
             }}
             <nav aria-label="Pagine" class="flex items-center justify-between gap-3 text-sm">
                 <span>
@@ -417,9 +418,9 @@ fn CdrRowView(
         }
     };
     view! {
-        <details role="rowgroup" class="group border-b last:border-b-0" data-call=row.id.clone()>
-            <summary role="row" class=format!("{GRID} cursor-pointer list-none text-sm hover:bg-muted/40")>
-                <span role="cell" class="flex items-center gap-2 font-mono tabular-nums">
+        <details class="group border-b last:border-b-0" data-call=row.id.clone()>
+            <summary class=format!("{GRID} cursor-pointer list-none text-sm hover:bg-muted/40")>
+                <span class="flex items-center gap-2 font-mono tabular-nums">
                     <span aria-hidden="true" class="w-3 group-open:hidden">
                         "▸"
                     </span>
@@ -428,13 +429,13 @@ fn CdrRowView(
                     </span>
                     {row.started.clone()}
                 </span>
-                <span role="cell">{party(&row.caller)}</span>
-                <span role="cell">{party(&row.callee)}</span>
-                <span role="cell">{country}</span>
-                <span role="cell" class="font-mono tabular-nums">
+                <span><span class="sr-only">"Da: "</span>{party(&row.caller)}</span>
+                <span><span class="sr-only">"A: "</span>{party(&row.callee)}</span>
+                <span><span class="sr-only">"Paese: "</span>{country}</span>
+                <span class="font-mono tabular-nums">
                     {format_duration(row.talk_ms)}
                 </span>
-                <span role="cell">
+                <span>
                     {row.direction.clone()}
                     " · "
                     {row.outcome.clone()}

@@ -70,7 +70,9 @@ impl NavItem {
 /// Voci del tenant `tenant` che l'utente può aprire: ognuna richiede lo
 /// stesso permesso della sua pagina in `UI_PAGES` (la dashboard
 /// `Stato: Lettura`, gli elenchi `Elenco` sul loro modulo), così nessuna voce
-/// porta a una pagina "Accesso negato".
+/// porta a una pagina "Accesso negato". Eccezione voluta: "Impostazioni"
+/// richiede `Cdr: Scrittura` nella barra, mentre la pagina si apre già con
+/// `Cdr: Lettura` (in sola lettura).
 pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
     let entries: [(&str, &'static str, AccessLevel, AccessLevel); 9] = [
         ("", "Dashboard", permissions.stato, AccessLevel::Lettura),
