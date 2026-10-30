@@ -270,6 +270,20 @@ const TENANT_PAGES: &[(&str, &str, Module, Level, &str)] = &[
         Level::Elenco,
         "Chiamate attive",
     ),
+    (
+        "/acme/admin/cdr",
+        "/{tenant}/admin/cdr",
+        Module::Cdr,
+        Level::Lettura,
+        "Registro chiamate",
+    ),
+    (
+        "/acme/admin/settings",
+        "/{tenant}/admin/settings",
+        Module::Cdr,
+        Level::Lettura,
+        "Impostazioni",
+    ),
 ];
 
 const PLATFORM_PAGES: &[(&str, &str)] = &[
@@ -400,6 +414,8 @@ async fn navigation_shows_only_the_entries_the_user_can_open() {
         "href=\"/acme/admin/outbound-routes\"",
         "href=\"/acme/admin/inbound-routes\"",
         "href=\"/acme/admin/calls\"",
+        "href=\"/acme/admin/cdr\"",
+        "href=\"/acme/admin/settings\"",
     ] {
         assert!(!html.contains(absent), "{absent}: {html}");
     }
@@ -414,6 +430,7 @@ async fn navigation_shows_only_the_entries_the_user_can_open() {
             (Module::Trunks, Level::Scrittura),
             (Module::Routes, Level::Scrittura),
             (Module::ActiveCalls, Level::Elenco),
+            (Module::Cdr, Level::Scrittura),
         ],
     )
     .await;
@@ -428,7 +445,17 @@ async fn navigation_shows_only_the_entries_the_user_can_open() {
         "/acme/admin/outbound-routes",
         "/acme/admin/inbound-routes",
         "/acme/admin/calls",
+        "/acme/admin/cdr",
+        "/acme/admin/settings",
     ] {
         assert!(html.contains(&format!("href=\"{href}\"")), "{href}: {html}");
     }
+
+    // Con `Cdr: Lettura` il registro c'è, le impostazioni (da modificare) no.
+    let reader = user_with(&state, "lettore", vec![(Module::Cdr, Level::Lettura)]).await;
+    let response = get(&router, "/acme/admin/cdr", Some(&reader)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    assert!(html.contains("href=\"/acme/admin/cdr\""), "{html}");
+    assert!(!html.contains("href=\"/acme/admin/settings\""), "{html}");
 }

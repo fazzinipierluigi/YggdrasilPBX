@@ -72,7 +72,7 @@ impl NavItem {
 /// `Stato: Lettura`, gli elenchi `Elenco` sul loro modulo), così nessuna voce
 /// porta a una pagina "Accesso negato".
 pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
-    let entries: [(&str, &'static str, AccessLevel, AccessLevel); 7] = [
+    let entries: [(&str, &'static str, AccessLevel, AccessLevel); 9] = [
         ("", "Dashboard", permissions.stato, AccessLevel::Lettura),
         (
             "admin/extensions",
@@ -109,6 +109,18 @@ pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
             "Chiamate attive",
             permissions.active_calls,
             AccessLevel::Elenco,
+        ),
+        (
+            "admin/cdr",
+            "Registro chiamate",
+            permissions.cdr,
+            AccessLevel::Lettura,
+        ),
+        (
+            "admin/settings",
+            "Impostazioni",
+            permissions.cdr,
+            AccessLevel::Scrittura,
         ),
     ];
     entries

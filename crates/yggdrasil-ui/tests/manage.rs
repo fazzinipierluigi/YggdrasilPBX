@@ -95,6 +95,8 @@ const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/admin/outbound-routes", "Rotte in uscita"),
     ("/acme/admin/inbound-routes", "Rotte in entrata"),
     ("/acme/admin/calls", "Chiamate attive"),
+    ("/acme/admin/cdr", "Registro chiamate"),
+    ("/acme/admin/settings", "Impostazioni"),
 ];
 
 #[tokio::test]
@@ -305,6 +307,8 @@ async fn every_management_page_renders_its_title_in_the_shell() {
         ("/acme/admin/inbound-routes/new", "Nuova rotta in entrata"),
         ("/acme/admin/inbound-routes/sede", "Rotta in entrata sede"),
         ("/acme/admin/calls", "Chiamate attive"),
+        ("/acme/admin/cdr", "Registro chiamate"),
+        ("/acme/admin/settings", "Impostazioni"),
         ("/platform/admin/trunks", "Trunk IP"),
         ("/platform/admin/calls", "Chiamate attive"),
     ] {

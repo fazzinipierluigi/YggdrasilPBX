@@ -2,6 +2,7 @@
 //! `yggdrasil_server::ui_auth::UI_PAGES` con il suo accesso.
 
 pub mod calls;
+pub mod cdr;
 pub mod dashboard;
 pub mod errors;
 pub mod extensions;
@@ -11,6 +12,7 @@ pub mod manage;
 pub mod outbound_routes;
 pub mod platform_trunks;
 pub mod queues;
+pub mod settings;
 pub mod setup;
 pub mod trunks;
 

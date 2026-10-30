@@ -249,6 +249,16 @@ pub const UI_PAGES: &[UiPage] = &[
         operation: "ui.active_calls",
     },
     UiPage {
+        path: "/{tenant}/admin/cdr",
+        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
+        operation: "ui.cdr",
+    },
+    UiPage {
+        path: "/{tenant}/admin/settings",
+        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
+        operation: "ui.tenant_settings",
+    },
+    UiPage {
         path: "/platform/admin/trunks",
         access: UiAccess::PlatformSession,
         operation: "ui.platform_trunks",
@@ -703,6 +713,14 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::ActiveCalls, level: Level::Elenco, operation: "ui.active_calls", route: "GET /{tenant}/admin/calls" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.cdr", route: "GET /{tenant}/admin/cdr" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.tenant_settings", route: "GET /{tenant}/admin/settings" }
 }
 
 inventory::submit! {

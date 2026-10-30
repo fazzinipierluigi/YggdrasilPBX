@@ -2,6 +2,7 @@
 
 use crate::layout::HeadCommon;
 use crate::pages::calls::{PlatformCallsPage, TenantCallsPage};
+use crate::pages::cdr::TenantCdrPage;
 use crate::pages::errors::NotFound;
 use crate::pages::extensions::{ExtensionDetailPage, ExtensionNewPage, ExtensionsPage};
 use crate::pages::inbound_routes::{
@@ -13,6 +14,7 @@ use crate::pages::outbound_routes::{
 };
 use crate::pages::platform_trunks::PlatformTrunksPage;
 use crate::pages::queues::{QueueDetailPage, QueueNewPage, QueuesPage};
+use crate::pages::settings::TenantSettingsPage;
 use crate::pages::setup::SetupPage;
 use crate::pages::trunks::{TrunkDetailPage, TrunkNewPage, TrunksPage};
 use crate::pages::{PlatformDashboard, TenantDashboard};
@@ -122,6 +124,12 @@ pub fn App() -> impl IntoView {
                     ssr=SsrMode::Async
                 />
                 <Route path=path!("/:tenant/admin/calls") view=TenantCallsPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/cdr") view=TenantCdrPage ssr=SsrMode::Async />
+                <Route
+                    path=path!("/:tenant/admin/settings")
+                    view=TenantSettingsPage
+                    ssr=SsrMode::Async
+                />
             </Routes>
         </Router>
     }
