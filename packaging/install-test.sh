@@ -483,6 +483,29 @@ db.role_assignments.insertOne({_id: id, role_slugs: ["solo-stato"]});
 const saved = db.roles.findOne({_id: "solo-stato"});
 print("utente-solo-stato-creato moduli=" + [...new Set(saved.grants.map(g => g.module))].join(","));
 '
+# Utente che vede i numeri completi del registro chiamate (sezione 16f del
+# test nel container, che crea /relay/crea-utente-registro e legge
+# /relay/esito-utente-registro). Nel tenant "acme": il ruolo
+# "registro-completo" ha soltanto Cdr: Lettura e PersonalData: Lettura
+# (nessun ruolo del seed li ha insieme); l'utente "registro" ha solo quel
+# ruolo e lo stesso hash di password di mrossi. L'esito stampa le grant del
+# ruolo salvato.
+# shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
+cdr_user_js='
+const db = new Mongo(process.env.MONGODB_URI).getDB("tenant_acme");
+const admin = db.users.findOne({username: "mrossi"});
+const role = db.roles.findOne({_id: "tenant-admin"});
+if (!admin || !role) { print("mrossi o tenant-admin mancanti"); quit(1); }
+db.roles.insertOne({_id: "registro-completo", name: "Registro completo", priority: role.priority,
+    grants: [{module: "Cdr", level: "Lettura"}, {module: "PersonalData", level: "Lettura"}],
+    is_system: false});
+const id = require("crypto").randomUUID();
+db.users.insertOne({_id: id, display_name: "Registro", username: "registro", email: null,
+    password_hash: admin.password_hash, created_at: new Date()});
+db.role_assignments.insertOne({_id: id, role_slugs: ["registro-completo"]});
+const saved = db.roles.findOne({_id: "registro-completo"});
+print("utente-registro-creato grant=" + saved.grants.map(g => g.module + ":" + g.level).join(","));
+'
 # Tenant "beta" per la prova di isolamento delle chiamate (sezione 16c del
 # test nel container, che crea /relay/crea-tenant-beta e legge
 # /relay/esito-tenant-beta): il documento del tenant, attivo, e nel suo
@@ -553,6 +576,13 @@ relay_loop() {
             printf '%s\n' "$answer" >"$work/relay/esito-utente-solo-stato.parziale"
             mv -f "$work/relay/esito-utente-solo-stato.parziale" "$work/relay/esito-utente-solo-stato"
             rm -f "$work/relay/crea-utente-solo-stato"
+        fi
+        if [ -e "$work/relay/crea-utente-registro" ]; then
+            answer=$(MONGODB_URI="$mongodb_uri" timeout -k 5 60 docker exec -e MONGODB_URI \
+                "$mongo_name" mongosh --quiet --nodb --eval "$cdr_user_js" 2>/dev/null) || answer="errore di mongosh"
+            printf '%s\n' "$answer" >"$work/relay/esito-utente-registro.parziale"
+            mv -f "$work/relay/esito-utente-registro.parziale" "$work/relay/esito-utente-registro"
+            rm -f "$work/relay/crea-utente-registro"
         fi
         if [ -e "$work/relay/crea-tenant-beta" ]; then
             answer=$(MONGODB_URI="$mongodb_uri" timeout -k 5 60 docker exec -e MONGODB_URI \

@@ -228,6 +228,26 @@ mongo_create_beta_tenant() {
     return 1
 }
 
+# Chiede a install-test.sh (sull'host) di creare in MongoDB, nel tenant
+# "acme", il ruolo "registro-completo" (Cdr: Lettura e PersonalData:
+# Lettura) e l'utente "registro" con solo quel ruolo (stesso hash di
+# password di mrossi). L'esito, una riga, finisce in $cdr_user_file.
+cdr_user_file=/root/utente-registro.txt
+mongo_create_cdr_user() {
+    local deadline=$((SECONDS + 90))
+    rm -f /relay/esito-utente-registro
+    : >/relay/crea-utente-registro
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if [ -f /relay/esito-utente-registro ] && [ ! -e /relay/crea-utente-registro ]; then
+            cat /relay/esito-utente-registro >"$cdr_user_file"
+            rm -f /relay/esito-utente-registro
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
 # sipp_relay <prov|tel> <argomenti di run.sh…>: install-test.sh esegue
 # /sipp/run.sh con quegli argomenti nel container SIPp indicato (provider
 # finto o telefoni) e restituisce il codice d'uscita; l'output (indentato)
@@ -2362,6 +2382,305 @@ check "yggdrasil tui --logs asterisk --lines 5 da root: codice 0 e 5 righe (codi
     test "$tui_status $(wc -l </root/tui-log-asterisk.out)" = "0 5"
 check "la password di login usata sul canale non compare nel log del servizio né in quelli raccolti dall'init" \
     not grep -qF 'password123' /var/log/yggdrasil/yggdrasil.log <(svc_logs)
+
+echo "== 16f. registro chiamate: coda, trasferimento cieco, chiamata annullata; record dalla web e dalla TUI, censurati e completi"
+# Le chiamate di 16c (interna, uscita, entrata dal DID) e quelle di questa
+# sezione devono avere un record nel registro di acme, letto con la server
+# function /api/cdr_search (censurato per l'amministratore del seed,
+# completo per un ruolo con PersonalData: Lettura) e con `yggdrasil tui
+# --raw` (CdrSearch). Numeri esterni dei provider finti: 0699887766
+# (chiamante in entrata), 0123456 e 39123456 (in uscita), 391100 (in uscita
+# filtrato, 16c punto 9). In caso di fallimento si stampa il JSON ricevuto
+# (ambiente di test, numeri finti).
+check "ari.conf chiede il linkedid nei canali degli eventi (channelvars = CHANNEL(linkedid))" \
+    grep -qxF 'channelvars = CHANNEL(linkedid)' /etc/yggdrasil/asterisk/ari.conf
+
+# cdr_check <file> <prova>: verifica sul JSON di una pagina del registro
+# (CdrPage); su un fallimento stampa il motivo e le righe ricevute.
+cat >/root/cdr-check.py <<'EOF'
+import json, sys
+
+path, name = sys.argv[1], sys.argv[2]
+raw = open(path).read()
+d = json.loads(raw)
+rows = d["rows"]
+# Numeri esterni completi che non devono mai comparire per chi non ha
+# PersonalData. 0123456 manca: in 16c (punto 8) il provider lo chiama come
+# DID senza rotta, e un DID è un numero del tenant, in chiaro; come numero
+# esterno chiamato (in uscita) è coperto dal controllo del simbolo •.
+FORBIDDEN = ["0699887766", "99887766", "39123456", "391100"]
+
+
+def kinds(r):
+    return [s["kind"] for s in r["steps"]]
+
+
+def ordered(r, *wanted):
+    it = iter(kinds(r))
+    return all(k in it for k in wanted)
+
+
+def steps(r, kind):
+    return [s for s in r["steps"] if s["kind"] == kind]
+
+
+def internal_100_101(r):
+    return (r["direction"] == "Interna" and r["caller"]["number"] == "100"
+            and r["callee"]["number"] == "101")
+
+
+def involves_102(r):
+    return (r["caller"]["number"] == "102" or r["callee"]["number"] == "102"
+            or any(s["subject"] == "102" for s in r["steps"]))
+
+
+def check_internal():
+    return any(internal_100_101(r) and r["outcome"] == "Risposta"
+               and r["answered_by"] == "101" and ordered(r, "ring", "hangup")
+               for r in rows)
+
+
+def check_inbound():
+    for r in rows:
+        if r["direction"] != "Entrata" or r["callee"]["number"] != "0612345678":
+            continue
+        trunk, route = steps(r, "inbound_trunk"), steps(r, "inbound_route")
+        if (r["outcome"] == "Risposta" and r["answered_by"] == "100"
+                and ordered(r, "inbound_trunk", "inbound_route", "ring")
+                and trunk[0]["subject"] == "prov" and trunk[0]["detail"] == "0612345678"
+                and route[0]["subject"] == "reception"
+                and [h["detail"] for h in steps(r, "hangup")] == ["16 Normal Clearing"]):
+            return True
+    return False
+
+
+def check_outbound():
+    return any(r["direction"] == "Uscita" and r["caller"]["number"] == "100"
+               and r["callee"]["external"] and r["outcome"] == "Risposta"
+               and [s["subject"] for s in steps(r, "outbound_route")] == ["nazionali"]
+               for r in rows)
+
+
+def check_queue():
+    for r in rows:
+        enter = steps(r, "queue_enter")
+        if not enter or enter[0]["subject"] != "200":
+            continue
+        rings, leave = steps(r, "ring"), steps(r, "queue_leave")
+        if (ordered(r, "queue_enter", "ring", "queue_leave")
+                and r["outcome"] == "Risposta" and r["answered_by"] == "101"
+                and [(s["subject"], s["outcome"]) for s in rings] == [("101", "risposto")]
+                and leave[0]["outcome"] == "risposta"):
+            return True
+    return False
+
+
+def check_lost():
+    for r in rows:
+        enter = steps(r, "queue_enter")
+        if not enter or enter[0]["subject"] != "200" or r["outcome"] != "Persa in coda":
+            continue
+        leave = steps(r, "queue_leave")
+        if (ordered(r, "queue_enter", "ring", "queue_leave", "hangup")
+                and r["answered_by"] is None
+                and [(s["subject"], s["outcome"]) for s in steps(r, "ring")]
+                == [("101", "nessuna risposta")]
+                and leave[0]["outcome"] == "persa"
+                and steps(r, "hangup")[0]["subject"] == "chiamante"):
+            return True
+    return False
+
+
+def check_transfer():
+    with_transfer = [r for r in rows if steps(r, "transfer")]
+    if len(with_transfer) != 1:
+        return False
+    r = with_transfer[0]
+    t = steps(r, "transfer")
+    rings = [s["subject"] for s in steps(r, "ring")]
+    others = [x for x in rows if x is not r and involves_102(x)]
+    return (internal_100_101(r) and r["outcome"] == "Risposta"
+            and len(t) == 1 and t[0]["subject"] == "102" and t[0]["from"] == "101"
+            and t[0]["detail"] == "cieco" and not t[0]["external"]
+            and rings == ["101", "102"] and ordered(r, "ring", "transfer", "ring", "hangup")
+            and not others)
+
+
+def check_cancel():
+    return any(internal_100_101(r) and r["outcome"] == "Non risposta"
+               and [(s["subject"], s["outcome"]) for s in steps(r, "ring")]
+               == [("101", "nessuna risposta")]
+               and steps(r, "hangup") and steps(r, "hangup")[0]["subject"] == "chiamante"
+               for r in rows)
+
+
+def check_ready():
+    return (any(steps(r, "transfer") for r in rows)
+            and any(steps(r, "queue_enter") for r in rows)
+            and any(internal_100_101(r) and r["outcome"] == "Non risposta" for r in rows)
+            and any(r["outcome"] == "Persa in coda" for r in rows))
+
+
+def external_numbers():
+    numbers = []
+    for r in rows:
+        for party in (r["caller"], r["callee"]):
+            if party["external"]:
+                numbers.append(party["number"])
+        for s in r["steps"]:
+            if s["external"]:
+                numbers.append(s["subject"])
+    return numbers
+
+
+def check_masked():
+    numbers = external_numbers()
+    return (d["numbers_visible"] is False and numbers
+            and all("•" in n for n in numbers)
+            and not any(f in raw for f in FORBIDDEN))
+
+
+def check_full():
+    numbers = external_numbers()
+    return (d["numbers_visible"] is True and numbers
+            and not any("•" in n for n in numbers)
+            and any(r["direction"] == "Entrata" and r["caller"]["number"] == "+39 0699887766"
+                    for r in rows))
+
+
+ok = bool(globals()["check_" + name]())
+if not ok and name != "ready":
+    print("   prova %s fallita su %d righe ricevute:" % (name, len(rows)))
+    for r in rows:
+        print("   | " + json.dumps(r, ensure_ascii=False))
+sys.exit(0 if ok else 1)
+EOF
+cdr_check() {
+    python3 /root/cdr-check.py "$1" "$2"
+}
+# cdr_fetch <nome> <cookie>: prima pagina del registro di acme senza filtri,
+# corpo in /root/ui-<nome>.body; stampa il codice HTTP.
+cdr_fetch() {
+    fn_call "$1" "$2" "$ui_base" cdr_search \
+        "tenant=$tenant_slug&number=&from=&to=&direction=&outcome=&page=0"
+}
+cdr_ready() {
+    [ "$(cdr_fetch cdr-admin "$acme_cookie")" = "200" ] && cdr_check /root/ui-cdr-admin.body ready
+}
+ari_channels_are_zero() {
+    [ "$(ari_channel_count)" = "0" ]
+}
+
+# Asterisk è stato riavviato in 16e: i telefoni si registrano di nuovo.
+user_102=$(json_get /root/ui-crea-102.body 'd["sip_username"]')
+password_102=$(json_get /root/ui-crea-102.body 'd["sip_password"]')
+check "REGISTER di $user_100 (Contact sulla porta 5071) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_100" -au "$user_100" -ap "$password_100" \
+    -key contact_port 5071 -p 5071 -m 1 "$pbx"
+check "REGISTER di $user_101 (Contact sulla porta 5072) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_101" -au "$user_101" -ap "$password_101" \
+    -key contact_port 5072 -p 5072 -m 1 "$pbx"
+check "REGISTER di $user_102 (Contact sulla porta 5074) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_102" -au "$user_102" -ap "$password_102" \
+    -key contact_port 5074 -p 5074 -m 1 "$pbx"
+
+echo "-- 1. coda 200 con il membro 101: 100 chiama 200, risponde 101"
+queue_time=$(date +%s)
+ui_status=$(api coda-200 POST "/$tenant_slug/queues" "$acme_cookie" \
+    'number=200&display_name=Supporto&strategy=ring_all&members=101')
+check "POST /$tenant_slug/queues 200 (membro 101) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "ultimo reload via ARI riuscito e successivo alla coda, entro 30 s" wait_for 30 reload_ok_since "$queue_time"
+check "UAS di 101 in ascolto" sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 5072 -m 1
+check "100 chiama la coda 200 e 101 risponde (SIPp di 100: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 200 \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 3000 -m 1 "$pbx"
+check "101 ha risposto alla coda e ha ricevuto il BYE (SIPp di 101: codice 0)" sipp_relay tel wait uas-101 15
+
+echo "-- 2. trasferimento cieco: 100 chiama 101, 101 risponde e manda REFER verso 102, risponde 102"
+check "UAS di 102 in ascolto" sipp_relay tel start uas-102 -sf /sipp/uas.xml -p 5074 -m 1
+check "UAS di 101 in ascolto (risponde, poi REFER verso 102)" \
+    sipp_relay tel start uas-101 -sf /sipp/uas-refer.xml -s 102 -p 5072 -m 1
+check "100 chiama 101 e resta in linea durante il trasferimento (SIPp di 100: codice 0)" \
+    sipp_relay tel run 60 -sf /sipp/call-reinvite.xml -s 101 -aa \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -m 1 "$pbx"
+check "101 ha trasferito (202 alla REFER) e Asterisk ha chiuso la sua gamba (SIPp di 101: codice 0)" \
+    sipp_relay tel wait uas-101 20
+check "102 ha risposto e ha ricevuto il BYE di 100 (SIPp di 102: codice 0)" sipp_relay tel wait uas-102 20
+
+echo "-- 3. 100 chiama 101 e rinuncia mentre squilla (CANCEL)"
+check "UAS di 101 in ascolto (squilla senza rispondere)" sipp_relay tel start uas-101 -sf /sipp/uas-ring.xml -p 5072 -m 1
+check "100 chiama 101 e annulla dopo 3 s: 487 (SIPp di 100: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-cancel.xml -s 101 \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 3000 -m 1 "$pbx"
+check "101 ha ricevuto il CANCEL (SIPp di 101: codice 0)" sipp_relay tel wait uas-101 15
+
+echo "-- 4. 100 chiama la coda 200 e rinuncia mentre 101 squilla: persa in coda"
+check "UAS di 101 in ascolto (squilla senza rispondere)" sipp_relay tel start uas-101 -sf /sipp/uas-ring.xml -p 5072 -m 1
+check "100 chiama la coda 200 e annulla dopo 3 s: 487 (SIPp di 100: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-cancel.xml -s 200 \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 3000 -m 1 "$pbx"
+check "101 ha ricevuto il CANCEL dalla coda (SIPp di 101: codice 0)" sipp_relay tel wait uas-101 15
+check "nessun canale rimasto in Asterisk (GET /ari/channels) entro 10 s" \
+    wait_for 10 ari_channels_are_zero
+
+echo "-- 5. record nel registro: amministratore del seed (numeri censurati)"
+check "i record della coda, del trasferimento e della chiamata annullata compaiono entro 10 s" \
+    wait_for 10 cdr_ready
+ui_status=$(cdr_fetch cdr-admin "$acme_cookie")
+check "POST /api/cdr_search (amministratore del seed) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "chiamata interna 100 -> 101: Risposta (101), squillo e chiusura" cdr_check /root/ui-cdr-admin.body internal
+check "chiamata in entrata dal DID 0612345678: trunk prov e rotta reception prima dello squillo, risponde 100, causa 16" \
+    cdr_check /root/ui-cdr-admin.body inbound
+check "chiamata in uscita di 100: rotta nazionali, chiamato esterno, Risposta" cdr_check /root/ui-cdr-admin.body outbound
+check "coda 200: queue_enter, squillo di 101 risposto, queue_leave 'risposta'" cdr_check /root/ui-cdr-admin.body queue
+check "trasferimento cieco: un solo record 100 -> 101 con 'transfer' da 101 a 102 e lo squillo di 102" \
+    cdr_check /root/ui-cdr-admin.body transfer
+check "chiamata annullata dal chiamante: Non risposta, squillo di 101 'nessuna risposta', chiusa dal chiamante" \
+    cdr_check /root/ui-cdr-admin.body cancel
+check "coda 200 abbandonata dal chiamante: Persa in coda, squillo di 101 'nessuna risposta', queue_leave 'persa'" \
+    cdr_check /root/ui-cdr-admin.body lost
+check "numeri esterni censurati (•) e assenti dal corpo della risposta (numbers_visible: false)" \
+    cdr_check /root/ui-cdr-admin.body masked
+
+echo "-- 6. ruolo con Cdr: Lettura e PersonalData: Lettura: stessi record, numeri completi"
+check "utente registro creato in MongoDB (ruolo registro-completo)" mongo_create_cdr_user
+check "esito della creazione: $(cat "$cdr_user_file" 2>/dev/null)" \
+    grep -qx 'utente-registro-creato grant=Cdr:Lettura,PersonalData:Lettura' "$cdr_user_file"
+ui_status=$(ui_request login-registro "${login_form[@]}" \
+    --data "tenant=$tenant_slug&username=registro&password=password123" "$ui_base/api/tenant_login")
+check "login dell'utente registro -> 303 (stato $ui_status)" test "$ui_status" = "303"
+registro_cookie=$(session_cookie login-registro)
+check "il login dell'utente registro imposta il cookie ygg_session" test -n "$registro_cookie"
+ui_status=$(cdr_fetch cdr-registro "$registro_cookie")
+check "POST /api/cdr_search (utente registro) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "stessi record dell'amministratore (id e passaggi)" test \
+    "$(json_get /root/ui-cdr-registro.body '[(r["id"], [s["kind"] for s in r["steps"]]) for r in d["rows"]]')" = \
+    "$(json_get /root/ui-cdr-admin.body '[(r["id"], [s["kind"] for s in r["steps"]]) for r in d["rows"]]')"
+check "numeri esterni completi (numbers_visible: true; chiamante in entrata +39 0699887766)" \
+    cdr_check /root/ui-cdr-registro.body full
+for name in internal inbound outbound queue transfer cancel lost; do
+    check "utente registro: prova $name" cdr_check /root/ui-cdr-registro.body "$name"
+done
+
+echo "-- 7. yggdrasil tui --raw: CdrSearch con l'amministratore del seed"
+tui_input cdr "{\"Login\":{\"tenant\":\"$tenant_slug\",\"username\":\"mrossi\",\"password\":\"password123\"}}" \
+    '{"Call":{"id":1,"op":{"op":"cdr_search","query":{"number":"","from":"","to":"","direction":"","outcome":"","page":0}}}}'
+tui_status=$(tui_raw cdr "$tui_bin" tui --raw)
+check "login nel tenant $tenant_slug e CdrSearch dalla TUI: codice 0 (codice $tui_status)" test "$tui_status" = "0"
+tui_reply cdr 1 'json.dumps(r["Ok"])' >/root/tui-cdr.json
+check "CdrSearch risponde Ok con una pagina del registro" test -s /root/tui-cdr.json
+check "la TUI riceve le stesse righe della web per lo stesso utente" test \
+    "$(json_get /root/tui-cdr.json 'json.dumps(d["rows"], sort_keys=True)')" = \
+    "$(json_get /root/ui-cdr-admin.body 'json.dumps(d["rows"], sort_keys=True)')"
+for name in masked internal inbound outbound queue transfer cancel lost; do
+    check "TUI: prova $name" cdr_check /root/tui-cdr.json "$name"
+done
+
+echo "-- 8. nessun numero esterno completo nel log del servizio"
+for number in 0699887766 0123456 39123456 391100; do
+    check "$number assente dal log del servizio e da quelli raccolti dall'init" \
+        not grep -qF "$number" /var/log/yggdrasil/yggdrasil.log <(svc_logs)
+done
 
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione

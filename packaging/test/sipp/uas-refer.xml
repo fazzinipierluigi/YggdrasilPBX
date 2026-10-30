@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!-- Telefono di un interno che risponde e poi trasferisce alla cieca:
+     riceve l'INVITE, 180, 200, ACK; dopo 2 s manda REFER verso [service]
+     (-s numero dell'interno di destinazione) e aspetta 202. Conferma le
+     NOTIFY dell'avanzamento del trasferimento; dopo quella finale
+     (Subscription-State: terminated) chiude la sua gamba con BYE, come
+     chiede RFC 5589 a chi trasferisce (Asterisk 22.11 non lo manda: se
+     arriva entro 2 s lo conferma e basta; 481 accettato se il dialogo è già
+     chiuso). Ascolta sulla porta del Contact registrato (-p). -->
+<scenario name="risposta-e-trasferimento">
+  <recv request="INVITE" crlf="true">
+    <action>
+      <!-- Dialogo dal lato di chi riceve: il From di Asterisk diventa il
+           To della REFER, il To dell'INVITE (con il tag di SIPp) il From,
+           il Contact di Asterisk la Request-URI. -->
+      <ereg regexp=".*" search_in="hdr" header="From:" check_it="true" assign_to="peer"/>
+      <ereg regexp=".*" search_in="hdr" header="To:" check_it="true" assign_to="me"/>
+      <ereg regexp="sip:[^>;]*" search_in="hdr" header="Contact:" check_it="true" assign_to="target"/>
+      <!-- Indirizzo e porta di Asterisk dal suo Contact: in un UAS
+           [remote_ip] è vuoto prima di aver mandato una richiesta. -->
+      <ereg regexp="[0-9.]+:[0-9]+" search_in="hdr" header="Contact:" check_it="true" assign_to="pbx"/>
+    </action>
+  </recv>
+  <send>
+    <![CDATA[
+
+      SIP/2.0 180 Ringing
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTag01[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Contact: <sip:[local_ip]:[local_port];transport=[transport]>
+      Content-Length: 0
+
+    ]]>
+  </send>
+  <send retrans="500">
+    <![CDATA[
+
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTag01[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Contact: <sip:[local_ip]:[local_port];transport=[transport]>
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=sipp 1 1 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[media_ip_type] [media_ip]
+      t=0 0
+      m=audio [media_port] RTP/AVP 8
+      a=rtpmap:8 PCMA/8000
+
+    ]]>
+  </send>
+  <recv request="ACK" crlf="true"/>
+  <pause milliseconds="2000"/>
+  <send retrans="500">
+    <![CDATA[
+
+      REFER [$target] SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From:[$me];tag=[pid]SIPpTag01[call_number]
+      To:[$peer]
+      Call-ID: [call_id]
+      CSeq: 1 REFER
+      Contact: <sip:[local_ip]:[local_port];transport=[transport]>
+      Refer-To: <sip:[service]@[$pbx]>
+      Max-Forwards: 70
+      Content-Length: 0
+
+    ]]>
+  </send>
+  <recv response="202"/>
+  <!-- NOTIFY dell'avanzamento: le intermedie si confermano e si torna ad
+       aspettare; la finale (terminated) salta a 2. -->
+  <label id="1"/>
+  <recv request="NOTIFY" next="2" test="done">
+    <action>
+      <ereg regexp="terminated" search_in="hdr" header="Subscription-State:" assign_to="done"/>
+    </action>
+  </recv>
+  <send next="1">
+    <![CDATA[
+
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+
+    ]]>
+  </send>
+  <label id="2"/>
+  <send>
+    <![CDATA[
+
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+
+    ]]>
+  </send>
+  <recv request="BYE" timeout="2000" ontimeout="4" next="5"/>
+  <label id="4"/>
+  <send retrans="500">
+    <![CDATA[
+
+      BYE [$target] SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From:[$me];tag=[pid]SIPpTag01[call_number]
+      To:[$peer]
+      Call-ID: [call_id]
+      CSeq: 2 BYE
+      Max-Forwards: 70
+      Content-Length: 0
+
+    ]]>
+  </send>
+  <recv response="200" optional="true" next="6"/>
+  <recv response="481" next="6"/>
+  <label id="5"/>
+  <send>
+    <![CDATA[
+
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+
+    ]]>
+  </send>
+  <label id="6"/>
+  <pause milliseconds="10"/>
+</scenario>
