@@ -573,8 +573,9 @@ CI scaffold, git con branch master/develop).
   `yggdrasil`) che riusa le funzioni della web; client, gestione del servizio, sottocomando
   `yggdrasil tui` con `--raw` e `--logs`; interfaccia ratatui con tutte le sezioni della web,
   log in tempo reale, avvio e arresto. Packaging: `RuntimeDirectory=` e `checkpath`. Test di
-  installazione con la sezione 16e (TUI) e controlli a servizio riavviato e fermo. Suite 902
-  passati, 0 falliti; fmt, clippy e shellcheck puliti; test di installazione verde su debian-12 (615 / 624) e alpine-3.22 (616 / 625), explicit e rendered. Scostamenti dalla spec
+  installazione con la sezione 16e (TUI) e controlli a servizio riavviato e fermo. Fix-wave della
+  review finale applicata. Suite 912
+  passati, 0 falliti; fmt, clippy e shellcheck puliti; test di installazione verde su debian-12 (617 / 626) e alpine-3.22 (618 / 627), explicit e rendered. Scostamenti dalla spec
   nella sua ultima sezione. Merge in `develop` NON eseguito.
 
 ## PROSSIMA AZIONE CONCRETA

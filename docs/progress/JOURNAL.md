@@ -2049,4 +2049,16 @@ doppi; nessun test del modulo con introduzione; membro con nome vuoto mostrato c
 Dal Task 7, chiuso nel giro di correzioni: il suggerimento `sudo` ripete il comando lanciato
 (il binario non è nel `PATH`).
 
-Merge in `develop` NON eseguito: manca la review finale whole-branch.
+Review finale whole-branch (`bc54901..38790ac`) e fix-wave unica (`175ed31`, `c1318e9`,
+`dfce358`, `3597118`, `43f3d8c`): Ctrl+L dal login apre i log dal disco (decisione 7 con il
+servizio acceso e MongoDB irraggiungibile); risposta oltre 1 MiB sostituita da "servizio non
+disponibile" invece della chiusura; peer rifiutato dalle credenziali (per esempio un membro del
+gruppo `yggdrasil`) che riceve `Bye` "Serve root o l'utente yggdrasil" e vede il permesso
+negato (`--raw` codice 3, provato nel test di installazione); login senza risposta entro 10 s
+che chiude e riapre la connessione (chiude il minore "login ritentato dopo un timeout"); nome e
+classificazione delle `Op` con `match` esaustivi senza serializzare gli argomenti. Test nuovi
+rossi prima. Suite 912 passati, 0 falliti (`logs/ff-suite.log`); fmt, clippy, shellcheck
+puliti. Binario 76051896 byte, tarball 23376078, WASM 3259018. Matrice ridotta, sezione 16e con
+29 verifiche: debian-12 617 / 626, alpine-3.22 618 / 627 (explicit / rendered), tutte verdi.
+
+Merge in `develop` NON eseguito.

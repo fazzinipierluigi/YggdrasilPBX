@@ -282,6 +282,31 @@ o metacaratteri (per esempio `sudo /var/lib/yggdrasil/current/yggdrasil tui --co
 messaggio di `--raw` dice anche "serve root o l'utente yggdrasil" invece di "il gruppo del
 servizio", perché il servizio controlla l'UID e non il gruppo.
 
+Correzioni della review finale (fix-wave unica sul branch):
+
+- Decisione 7 completata: con il servizio acceso ma il login impossibile (MongoDB
+  irraggiungibile) la TUI restava sul login senza i log. Ora Ctrl+L dal login (tasto non
+  testuale, nella barra dei tasti) apre i log dal disco con le stesse regole della schermata
+  del servizio fermo; Esc torna al modulo.
+- Una risposta del canale che serializzata supera 1 MiB non chiude più la connessione: il
+  servizio risponde allo stesso `id` con "servizio non disponibile" e un `warn!` con il nome
+  dell'operazione.
+- Un utente che apre il socket ma non è root né l'utente del servizio (per esempio un membro
+  del gruppo `yggdrasil`) riceveva una chiusura muta e vedeva "servizio fermo". Ora il servizio
+  legge il suo `Hello`, risponde `Bye` "Serve root o l'utente yggdrasil" e chiude; il client lo
+  tratta come il permesso negato sul socket (schermata con l'invito a `sudo`, `--raw` con codice
+  3). Il testo sta nel protocollo della TUI (`PEER_DENIED`), non nell'elenco chiuso della web: la
+  web non lo mostra mai.
+- Un login senza risposta entro 10 s chiude la connessione e la riapre (a differenza delle
+  chiamate, Ruling 8): una risposta tardiva del login non viene mai letta da un tentativo
+  successivo. Il modulo torna con tenant e utente già scritti e "servizio non disponibile".
+- Nome e classificazione delle operazioni (`Op::name`, `Op::is_platform`) con `match`
+  esaustivi, senza serializzare gli argomenti (la password di un trunk).
+
+Dopo la fix-wave: suite 912 passati, 0 falliti; binario `yggdrasil` 76051896 byte, tarball
+23376078, WASM 3259018; sezione 16e con 29 verifiche (2 nuove per il membro del gruppo
+`yggdrasil`): debian-12 617 / 626 e alpine-3.22 618 / 627 (explicit / rendered), tutte verdi.
+
 Packaging: `RuntimeDirectory=yggdrasil` e `RuntimeDirectoryMode=0750` nella unit systemd;
 `checkpath -d -m 0750 -o yggdrasil:yggdrasil /run/yggdrasil` in `start_pre` dello script OpenRC
 (con OpenRC la directory resta fra uno stop e il successivo avvio; il socket lo rimuove il
