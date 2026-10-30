@@ -50,7 +50,8 @@ const TRUNK_CONTEXT_PREFIX: &str = "from-trunk-";
 /// Stati intermedi di un `Dial`: lo squillo resta aperto.
 const DIAL_PROGRESS: [&str; 3] = ["RINGING", "PROGRESS", "PROCEEDING"];
 /// Cause Q.850 di una chiusura regolare: normale, occupato, nessuna
-/// risposta, rifiutata.
+/// risposta, rifiutata. Il CANCEL del chiamante (causa 127 su Asterisk
+/// 22.11) si riconosce dal `Dial` finale `CANCEL`, non dalla causa.
 const REGULAR_CAUSES: [i32; 4] = [16, 17, 19, 21];
 /// Canali delle chiamate chiuse ricordati per ignorarne gli eventi tardivi.
 const RECENTLY_CLOSED: usize = 1024;
@@ -983,6 +984,10 @@ impl OpenCall {
             OutcomeKind::LostInQueue
         } else if last_ring == Some("BUSY") {
             OutcomeKind::Busy
+        } else if last_ring == Some("CANCEL") {
+            // Il chiamante ha rinunciato mentre squillava: Asterisk 22.11
+            // chiude un CANCEL PJSIP con la causa 127, che non è un guasto.
+            OutcomeKind::NoAnswer
         } else if matches!(last_ring, Some("CONGESTION" | "CHANUNAVAIL"))
             || !self.any_dial
             || closing_cause.is_some_and(|c| !REGULAR_CAUSES.contains(&c))
@@ -1004,7 +1009,9 @@ impl OpenCall {
         let first_exten = first.map(|c| c.exten.clone()).unwrap_or_default();
         let (callee_number, callee_name) = if inbound {
             (
-                self.did.clone().unwrap_or(first_exten),
+                // Senza marcatore il DID è l'exten iniziale filtrato come nel
+                // dialplan: `s` (Request-URI senza numero) non è un numero.
+                self.did.clone().unwrap_or_else(|| filter_did(&first_exten)),
                 self.inbound_route.clone().unwrap_or_default(),
             )
         } else {
@@ -1141,6 +1148,14 @@ mod tests {
     const INTERLEAVED: &str = include_str!("../../tests/fixtures/cdr/interleaved_calls.jsonl");
     const NO_ANSWER: &str = include_str!("../../tests/fixtures/cdr/internal_no_answer.jsonl");
     const NO_ROUTE: &str = include_str!("../../tests/fixtures/cdr/inbound_no_route.jsonl");
+    // Eventi registrati da Asterisk 22.11 nel test di installazione (sezione
+    // 16f), filtrati ai tipi che il collettore legge; numeri solo interni.
+    const REAL_BLIND: &str =
+        include_str!("../../tests/fixtures/cdr/blind_transfer_asterisk22.jsonl");
+    const REAL_CANCEL: &str =
+        include_str!("../../tests/fixtures/cdr/caller_cancel_asterisk22.jsonl");
+    const REAL_LOST: &str =
+        include_str!("../../tests/fixtures/cdr/lost_in_queue_cancel_asterisk22.jsonl");
 
     /// 2026-10-30T09:00:00+0100 in millisecondi Unix.
     const NINE: i64 = 1_793_347_200_000;
@@ -1623,6 +1638,9 @@ mod tests {
 
     #[test]
     fn caller_gives_up_is_no_answer() {
+        // Forma vista su Asterisk 22.11: il CANCEL di un chiamante PJSIP
+        // chiude con la causa 127 ("Interworking, unspecified"), non 16; il
+        // `Dial` finale è `CANCEL`. Resta "Non risposta", non "Fallita".
         let call = one(NO_ANSWER);
         assert_eq!(call.direction, Direction::Internal);
         assert_eq!(call.outcome, OutcomeKind::NoAnswer);
@@ -1646,10 +1664,115 @@ mod tests {
                     false,
                     None,
                     None,
-                    Some("16 Normal Clearing")
+                    Some("127 Interworking, unspecified")
                 ),
             ]
         );
+    }
+
+    /// Solo tipo, oggetto, esito e dettaglio: gli istanti reali variano.
+    fn kinds(call: &CompletedCall) -> Vec<(&str, &str, Option<&str>, Option<&str>)> {
+        call.steps
+            .iter()
+            .map(|s| {
+                (
+                    s.kind.as_str(),
+                    s.subject.as_str(),
+                    s.outcome.as_deref(),
+                    s.detail.as_deref(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn real_blind_transfer_by_refer_is_one_record() {
+        // REFER di 101 verso 102: `BridgeBlindTransfer` sul canale di 101
+        // (che Asterisk distrugge senza `ChannelHangupRequest`), poi il
+        // canale di 100 esegue l'exten 102 e fa un `Dial` nuovo, sempre con
+        // lo stesso `linkedid` in `channelvars`.
+        let call = one(REAL_BLIND);
+        assert_eq!(call.direction, Direction::Internal);
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by.as_deref(), Some("101"));
+        assert_eq!(call.caller_number, "100");
+        assert_eq!(call.callee_number, "101");
+        assert_eq!(call.channels.len(), 3);
+        assert_eq!(
+            kinds(&call),
+            [
+                ("ring", "101", Some("risposto"), None),
+                ("transfer", "102", Some("Success"), Some("cieco")),
+                ("ring", "102", Some("risposto"), None),
+                ("hangup", "chiamante", None, Some("16 Normal Clearing")),
+            ]
+        );
+        let transfer = call.steps.iter().find(|s| s.kind == "transfer").unwrap();
+        assert_eq!(transfer.from.as_deref(), Some("101"));
+        assert!(!transfer.subject_external);
+    }
+
+    #[test]
+    fn real_caller_cancel_is_no_answer() {
+        let call = one(REAL_CANCEL);
+        assert_eq!(call.outcome, OutcomeKind::NoAnswer);
+        assert_eq!(
+            kinds(&call),
+            [
+                ("ring", "101", Some("nessuna risposta"), None),
+                (
+                    "hangup",
+                    "chiamante",
+                    None,
+                    Some("127 Interworking, unspecified")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn real_caller_leaving_queue_is_lost_in_queue() {
+        // app_queue pubblica i `Dial` del membro (dialstring
+        // `PJSIP/acme-101`); con il chiamante che rinuncia non c'è
+        // `QUEUESTATUS`: l'uscita dalla coda viene dal riaggancio.
+        let call = one(REAL_LOST);
+        assert_eq!(call.outcome, OutcomeKind::LostInQueue);
+        assert_eq!(call.answered_by, None);
+        assert_eq!(
+            kinds(&call),
+            [
+                ("queue_enter", "200", None, None),
+                ("ring", "101", Some("nessuna risposta"), None),
+                ("queue_leave", "200", Some("persa"), None),
+                (
+                    "hangup",
+                    "chiamante",
+                    None,
+                    Some("127 Interworking, unspecified")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn inbound_without_number_has_no_callee_number() {
+        // Visto su Asterisk 22.11: un provider con registrazione chiama la
+        // Request-URI senza numero, il canale entra nell'exten `s` e il
+        // marcatore della rotta porta un DID vuoto. Il chiamato resta il
+        // nome della rotta, senza il finto numero "s".
+        let fixture = INBOUND_QUEUE
+            .replace("\"exten\":\"0612345678\"", "\"exten\":\"s\"")
+            .replace("\"did\":\"0612345678\"", "\"did\":\"\"");
+        let call = one(&fixture);
+        assert_eq!(call.direction, Direction::Inbound);
+        assert_eq!(call.callee_number, "");
+        assert_eq!(call.callee_name, "Centralino");
+        let entry = call
+            .steps
+            .iter()
+            .find(|s| s.kind == "inbound_trunk")
+            .unwrap();
+        assert_eq!(entry.detail, None);
     }
 
     #[test]
