@@ -15,6 +15,11 @@
 #   packaging/dev/run-demo.sh status   stato dei container e del servizio
 #   packaging/dev/run-demo.sh logs     log del servizio (journalctl -f)
 #   packaging/dev/run-demo.sh tui      apre la TUI nel container
+#   packaging/dev/run-demo.sh seed     dati d'esempio (interni, coda, trunk, rotte,
+#                                      12 chiamate nel registro); si può ripetere
+#   packaging/dev/run-demo.sh shots [dir]  screenshot di tutte le pagine (Node e
+#                                      chromium sull'host; default ./ui-shots;
+#                                      YGGDRASIL_DEMO_URL, default http://localhost:8090)
 #   packaging/dev/run-demo.sh reset    rimuove container, volume e immagine
 #
 # Variabili (facoltative):
@@ -94,6 +99,102 @@ demo_exec() {
         -e PUBLIC_KEY_B64="$(base64 -w0 <"$verify_key")" \
         -e DEMO_PORT="$port" -e DEMO_TENANT="$tenant" -e DEMO_PASSWORD="$password" \
         "$@"
+}
+
+# seed_cdr: 12 chiamate in tenant_demo.cdr (forma di cdr/record.rs), scritte
+# con mongosh del container MongoDB. _id fissi e $setOnInsert: ripetibile.
+seed_cdr() {
+    docker exec -i "$mongo_name" mongosh --quiet tenant_demo --file /dev/stdin <<'JSEOF'
+const now = Date.now();
+const L = (n) => NumberLong(String(n));
+const ext = (n, name) => ({ kind: "extension", number: n, name: name, e164: null, country: null });
+const out = (n, e164, country) => ({ kind: "external", number: n, name: null, e164: e164, country: country });
+const did = (n) => ({ kind: "tenant_number", number: n, name: null, e164: null, country: null });
+const step = (off, kind, subject, sk, outcome, dur, detail) => ({
+  offset_ms: L(off), kind: kind, subject: subject, subject_kind: sk,
+  outcome: outcome, duration_ms: dur === null ? null : L(dur), detail: detail });
+const mario = ext("101", "Mario Rossi"), lucia = ext("102", "Lucia Bianchi"), rec = ext("103", "Reception");
+// [minuti fa, direzione, chiamante, chiamato, esito, risposto da, durata totale s, parlato s, passi]
+const calls = [
+  [5, "internal", mario, lucia, "answered", "102", 94, 88, [
+    step(0, "ring", "102", "extension", "risposto", 6000, null)]],
+  [22, "internal", lucia, rec, "no_answer", null, 30, 0, [
+    step(0, "ring", "103", "extension", "nessuna risposta", 30000, null)]],
+  [47, "internal", rec, mario, "busy", null, 4, 0, [
+    step(0, "ring", "101", "extension", "occupato", 4000, null)]],
+  [65, "outbound", mario, out("0612345678", "+390612345678", "IT"), "answered", null, 312, 305, [
+    step(0, "outbound_route", "esterne", "tenant_number", null, null, "_0X."),
+    step(200, "outbound_trunk", "provider_demo", "tenant_number", "risposto", 311000, null)]],
+  [90, "outbound", lucia, out("0287654321", "+390287654321", "IT"), "no_answer", null, 45, 0, [
+    step(0, "outbound_route", "esterne", "tenant_number", null, null, "_0X."),
+    step(200, "outbound_trunk", "provider_demo", "tenant_number", "nessuna risposta", 44000, null)]],
+  [130, "outbound", mario, out("00442079460958", "+442079460958", "GB"), "failed", null, 3, 0, [
+    step(0, "outbound_route", "esterne", "tenant_number", null, null, "_0X."),
+    step(150, "outbound_trunk", "provider_demo", "tenant_number", "non raggiungibile", 2500, "503")]],
+  [180, "inbound", out("3331234567", "+393331234567", "IT"), did("0212345678"), "answered", "102", 258, 241, [
+    step(0, "inbound_trunk", "provider_demo", "tenant_number", null, null, null),
+    step(100, "inbound_route", "centralino", "tenant_number", null, null, "coda 800"),
+    step(200, "queue_enter", "800", "tenant_number", null, null, null),
+    step(9000, "queue_leave", "800", "tenant_number", "risposta", 8800, null),
+    step(9100, "ring", "102", "extension", "risposto", 6000, null)]],
+  [240, "inbound", out("3479876543", "+393479876543", "IT"), did("0212345678"), "lost_in_queue", null, 62, 0, [
+    step(0, "inbound_trunk", "provider_demo", "tenant_number", null, null, null),
+    step(100, "inbound_route", "centralino", "tenant_number", null, null, "coda 800"),
+    step(200, "queue_enter", "800", "tenant_number", null, null, null),
+    step(61800, "queue_leave", "800", "tenant_number", "persa", 61600, null)]],
+  [300, "inbound", out("0698765432", "+390698765432", "IT"), did("0212345678"), "answered", "103", 421, 402, [
+    step(0, "inbound_trunk", "provider_demo", "tenant_number", null, null, null),
+    step(100, "inbound_route", "centralino", "tenant_number", null, null, "coda 800"),
+    step(200, "queue_enter", "800", "tenant_number", null, null, null),
+    step(4000, "queue_leave", "800", "tenant_number", "risposta", 3800, null),
+    step(4100, "ring", "103", "extension", "risposto", 3000, null),
+    step(150000, "transfer", "101", "extension", null, null, "trasferita"),
+    step(150100, "ring", "101", "extension", "risposto", 2000, null)]],
+  [420, "inbound", out("+4930123456", "+4930123456", "DE"), did("0212345678"), "no_answer", null, 28, 0, [
+    step(0, "inbound_trunk", "provider_demo", "tenant_number", null, null, null),
+    step(100, "inbound_route", "centralino", "tenant_number", null, null, "coda 800"),
+    step(200, "queue_enter", "800", "tenant_number", null, null, null),
+    step(27800, "queue_leave", "800", "tenant_number", "persa", 27600, null)]],
+  [600, "inbound", out("0255512345", "+390255512345", "IT"), did("0212345678"), "busy", null, 6, 0, [
+    step(0, "inbound_trunk", "provider_demo", "tenant_number", null, null, null),
+    step(100, "inbound_route", "centralino", "tenant_number", null, null, "coda 800"),
+    step(5900, "hangup", "0255512345", "external", "occupato", null, null)]],
+  [1500, "outbound", rec, out("0645678901", "+390645678901", "IT"), "answered", null, 1180, 1166, [
+    step(0, "outbound_route", "esterne", "tenant_number", null, null, "_0X."),
+    step(200, "outbound_trunk", "provider_demo", "tenant_number", "risposto", 1179000, null)]],
+];
+let created = 0;
+calls.forEach((c, i) => {
+  const [ago, direction, caller, callee, outcome, answeredBy, totalS, talkS, steps] = c;
+  const started = new Date(now - ago * 60000);
+  const ended = new Date(started.getTime() + totalS * 1000);
+  const answered = talkS > 0 ? new Date(ended.getTime() - talkS * 1000) : null;
+  const ids = [caller, callee].filter(p => p.kind === "extension").map(p => p.number);
+  const nums = [caller, callee].filter(p => p.kind === "external").flatMap(p => [p.e164, p.number]);
+  const id = "demo-seed-" + String(i + 1).padStart(2, "0");
+  const r = db.cdr.updateOne({ _id: id }, { $setOnInsert: {
+    started_at: started, answered_at: answered, ended_at: ended,
+    total_ms: L(totalS * 1000), talk_ms: L(talkS * 1000), direction: direction,
+    caller: caller, callee: callee, outcome: outcome, answered_by: answeredBy,
+    incomplete: false, steps: steps, search_numbers: [...new Set(nums)], search_extensions: ids } }, { upsert: true });
+  created += r.upsertedCount;
+});
+print("   registro chiamate: " + created + " nuovi, " + (calls.length - created) + " già presenti");
+JSEOF
+}
+
+seed() {
+    running "$name" || die "la demo non è avviata ('run-demo.sh start')"
+    running "$mongo_name" || die "MongoDB della demo non è avviato"
+    [ -d "$work" ] && cp "$here/demo-provision.sh" "$work/" && chmod 0644 "$work/demo-provision.sh"
+    demo_exec "$name" bash /artifacts/demo-provision.sh seed
+    seed_cdr
+}
+
+shots() {
+    local dir=${1:-./ui-shots}
+    command -v node >/dev/null || die "serve Node (>= 22) sull'host"
+    node "$here/ui-screenshots.mjs" "$dir"
 }
 
 wait_systemd() {
@@ -200,6 +301,8 @@ tui)
     running "$name" || die "la demo non è avviata"
     docker exec -it "$name" /var/lib/yggdrasil/current/yggdrasil tui
     ;;
+seed) seed ;;
+shots) shots "${2:-}" ;;
 reset) reset ;;
 *)
     awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"

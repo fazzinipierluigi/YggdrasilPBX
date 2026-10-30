@@ -3,6 +3,8 @@
 #   demo-provision.sh install   prima volta: HTTPS locale per gli artefatti,
 #                               install.sh, wizard di setup, configurazione
 #                               dietro proxy, avvio con Asterisk
+#   demo-provision.sh seed      dati d'esempio del tenant via API REST (interni,
+#                               coda, trunk, rotte); idempotente
 #   demo-provision.sh serve     solo il server HTTPS degli artefatti (a ogni
 #                               riavvio del container: lo usa yggdrasil se deve
 #                               riscaricare Asterisk)
@@ -120,11 +122,62 @@ install_demo() {
     say "pronto"
 }
 
+# api <metodo> <percorso> [dati]: chiamata REST come mrossi; stampa il codice
+# HTTP. Il cookie di sessione è Secure ma curl lo riceviamo a mano, senza Origin.
+api_session=
+api() {
+    local method=$1 path=$2
+    shift 2
+    if [ -z "$api_session" ]; then
+        api_session=$(curl -si --max-time 15 -d "username=mrossi&password=$DEMO_PASSWORD" \
+            "http://127.0.0.1:$DEMO_PORT/$DEMO_TENANT/login" | tr -d '\r' |
+            sed -n 's/^set-cookie: \(ygg_session=[^;]*\).*/\1/Ip' | head -n1)
+        [ -n "$api_session" ] || { echo "login di mrossi fallito" >&2; exit 1; }
+    fi
+    curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X "$method" -H "Cookie: $api_session" \
+        "$@" "http://127.0.0.1:$DEMO_PORT/$DEMO_TENANT$path"
+}
+
+# seed_one <descrizione> <collezione> <chiave> <dati...>: crea la risorsa se
+# GET <collezione>/<chiave> non la trova (404); altrimenti la salta.
+seed_one() {
+    local label=$1 collection=$2 key=$3 code
+    shift 3
+    if [ "$(api GET "/$collection/$key")" = "200" ]; then
+        say "$label: già presente"
+        return 0
+    fi
+    code=$(api POST "/$collection" "$@")
+    [ "$code" = "201" ] || { echo "$label: POST /$collection -> $code" >&2; exit 1; }
+    say "$label: creato"
+}
+
+seed_demo() {
+    health || { echo "il servizio non risponde su 127.0.0.1:$DEMO_PORT" >&2; exit 1; }
+    seed_one "interno 101" extensions 101 -d number=101 --data-urlencode "display_name=Mario Rossi"
+    seed_one "interno 102" extensions 102 -d number=102 --data-urlencode "display_name=Lucia Bianchi"
+    seed_one "interno 103" extensions 103 -d number=103 --data-urlencode "display_name=Reception"
+    seed_one "coda supporto" queues 800 -d number=800 -d display_name=supporto \
+        -d strategy=ring_all --data-urlencode "members=101,102,103"
+    seed_one "trunk provider_demo" trunks provider_demo -d name=provider_demo \
+        --data-urlencode "display_name=Provider demo" -d host=sip.provider.example -d port=5060 \
+        -d username=demo-trunk -d password=demo-trunk-secret
+    # Trunk per IP: resta in attesa di approvazione nella pagina della piattaforma.
+    seed_one "trunk ufficio_ip" trunks ufficio_ip -d name=ufficio_ip \
+        --data-urlencode "display_name=Ufficio (per IP)" -d host=203.0.113.10 -d port=5060 \
+        -d auth_mode=ip
+    seed_one "rotta in uscita" outbound-routes esterne -d name=esterne -d priority=10 \
+        --data-urlencode "pattern=_0X." -d strip=0 -d trunk=provider_demo
+    seed_one "rotta in entrata" inbound-routes centralino -d name=centralino -d trunk=provider_demo \
+        -d did=0212345678 -d destination_kind=queue -d destination_number=800
+}
+
 case "${1:-}" in
 install) install_demo ;;
+seed) seed_demo ;;
 serve) serve ;;
 *)
-    echo "uso: demo-provision.sh install|serve" >&2
+    echo "uso: demo-provision.sh install|seed|serve" >&2
     exit 2
     ;;
 esac
