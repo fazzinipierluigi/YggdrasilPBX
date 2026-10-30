@@ -29,6 +29,7 @@ prerequisito esterno: `docs/mongodb.md`. Spec:
 | `render-install.sh` | Genera l'`install.sh` di una release, con i sette default compilati. |
 | `assemble-release.sh` | Raccoglie in una directory i file di una release, li verifica e scrive `SHA256SUMS`. |
 | `ui/build-site.sh`, `ui/Dockerfile`, `ui/versions.env` | Costruiscono il sito della UI web (WASM, JS, CSS, font) in `target/site/`, in un container con gli strumenti della UI (vedi "UI web"). |
+| `ui/rust-ui-add.sh` | Installa e verifica i componenti rust-ui dal registro Leptos, con il lock `crates/yggdrasil-ui/rust-ui.lock` (vedi "UI web"). |
 | `release-signing.pub.b64` | Chiave pubblica di firma della release (una riga, base64). Non esiste ancora: la crea chi gestisce il progetto, vedi "Rilascio". |
 
 ## Build di release
@@ -117,6 +118,26 @@ cargo test --workspace -- --test-threads=1
 **assenza**, non se è vecchio: dopo ogni modifica di `crates/yggdrasil-ui/` (componenti, stile,
 font) `build-site.sh` va rilanciato, altrimenti binario e test girano sugli asset della build
 precedente. `build-release.sh` e la CI lo ricostruiscono sempre.
+
+Componenti rust-ui: i sorgenti in `crates/yggdrasil-ui/src/components/` (e `src/utils/query.rs`,
+richiesto da `use_pagination`) si installano e si verificano con `packaging/ui/rust-ui-add.sh`,
+non con `ui-cli`: la 0.3.16 (anche il `main` su GitHub) scarica da
+`https://www.rust-ui.com/registry`, che per i componenti Leptos risponde 404; il registro Leptos
+è su `https://leptos.rust-ui.com/registry` (`tree.md`, `styles/default/<nome>.md`). Lo script
+(`rust-ui-add.sh <nome>...`) segue le dipendenze del `tree.md`, estrae il primo blocco ` ```rust `
+come `ui-cli`, aggiorna i `mod.rs` e il lock `crates/yggdrasil-ui/rust-ui.lock` (TSV: percorso,
+URL, sha256 del file, sha256 del registro, nota). Un componente si modifica solo se
+indispensabile, con un commento `// yggdrasil:` che dice perché; la modifica si dichiara con
+`rust-ui-add.sh --declare <nome> "<nota>"` (lo sha256 del registro resta accanto a quello del
+file) e lo script non la sovrascrive senza `--force`. `rust-ui-add.sh --check` riscarica il
+registro e confronta registro, lock e file (esce con 1 se qualcosa diverge senza essere
+dichiarato); con `--offline` confronta solo lock e file, come fa `tests/rust_ui_lock.rs`. Le
+dipendenze cargo che il registro dichiara (per esempio `time` per `date_picker`) si aggiungono a
+mano a `Cargo.toml`. Eccezione: il registro Leptos serve per `pagination` un file di costanti e
+non il componente, che lo script prende dal commit di `rust-ui/ui` su GitHub con ancora il sito
+Leptos (percorsi `crate::` riscritti); è dichiarato nel lock. Lo script si controlla con
+shellcheck in Docker: `docker run --rm -v "$PWD:/mnt" koalaman/shellcheck -x
+/mnt/packaging/ui/rust-ui-add.sh`.
 
 Dimensioni (build del 2026-10-24, con le pagine di gestione): WASM 3243408 byte (1143782 con
 `gzip -9`), JS 28257, CSS 56562 (minificato da lightningcss: il colore primario del tema

@@ -16,6 +16,10 @@ pub mod pages;
 pub mod route_preview;
 pub mod server;
 pub mod theme_toggle;
+/// Utilità rust-ui (`query`, richiesta da `use_pagination`) copiate dal
+/// registro: sorgente generato, come i componenti.
+#[rustfmt::skip]
+pub mod utils;
 
 pub use app::{App, shell};
 pub use pages::errors::{forbidden_document, not_found_document, unavailable_document};

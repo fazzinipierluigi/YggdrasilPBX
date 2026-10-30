@@ -25,8 +25,10 @@ icons.workspace = true
 leptos_ui.workspace = true
 strum.workspace = true
 serde.workspace = true
-web-sys.workspace = true
+web-sys = { workspace = true, features = ["History", "Location", "MediaQueryList", "Storage", "UrlSearchParams"] }
 js-sys.workspace = true
+# Solo `Date` per il componente date_picker; senza feature predefinite.
+time = { version = "0.3.55", default-features = false }
 
 [dev-dependencies]
 # I test di rendering (tests/ssr.rs) richiedono la feature `ssr`, attiva anche
@@ -34,3 +36,4 @@ js-sys.workspace = true
 yggdrasil-ui = { path = ".", features = ["ssr"] }
 any_spawner = { version = "0.3.0", features = ["tokio"] }
 tokio = { workspace = true, features = ["rt", "macros"] }
+sha2 = "0.10.9"

@@ -31,6 +31,8 @@
   --sidenav-width-icon: 3rem;
   --sidenav: var(--card);
   --sidenav-foreground: var(--card-foreground);
+  --sidenav-primary: var(--sidebar-primary);
+  --sidenav-primary-foreground: var(--sidebar-primary-foreground);
   --sidenav-accent: var(--accent);
   --sidenav-accent-foreground: var(--accent-foreground);
   --sidenav-border: var(--border);
@@ -75,6 +77,8 @@
   --color-ring: var(--ring);
   --color-sidenav: var(--sidenav);
   --color-sidenav-foreground: var(--sidenav-foreground);
+  --color-sidenav-primary: var(--sidenav-primary);
+  --color-sidenav-primary-foreground: var(--sidenav-primary-foreground);
   --color-sidenav-accent: var(--sidenav-accent);
   --color-sidenav-accent-foreground: var(--sidenav-accent-foreground);
   --color-sidenav-border: var(--sidenav-border);
