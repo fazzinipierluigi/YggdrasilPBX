@@ -82,6 +82,10 @@ pub struct Step {
     pub outcome: Option<String>,
     pub duration_ms: Option<i64>,
     pub detail: Option<String>,
+    /// Solo per `transfer`: l'interno che ha trasferito. Assente nei record
+    /// precedenti.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

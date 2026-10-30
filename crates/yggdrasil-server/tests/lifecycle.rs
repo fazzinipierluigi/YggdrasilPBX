@@ -41,6 +41,16 @@ fn test_http_config(port: u16) -> Config {
     }
 }
 
+/// MongoDB non raggiungibile: il driver si collega alla prima operazione e
+/// questi test non ne fanno (nessun evento di chiamata).
+async fn lazy_mongo() -> std::sync::Arc<yggdrasil_db::MongoContext> {
+    std::sync::Arc::new(
+        yggdrasil_db::MongoContext::connect("mongodb://127.0.0.1:1/")
+            .await
+            .unwrap(),
+    )
+}
+
 fn test_asterisk_config(tmp: &std::path::Path) -> SupervisorConfig {
     SupervisorConfig {
         data_dir: tmp.join("data"),
@@ -87,6 +97,7 @@ async fn asterisk_startup_failure_also_stops_the_http_server() {
             yggdrasil_asterisk_supervisor::status_channel().0,
             tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).0,
             yggdrasil_asterisk_supervisor::control_channel().1,
+            lazy_mongo().await,
             None,
         ),
     )
@@ -140,6 +151,7 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
         status_tx,
         tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).0,
         yggdrasil_asterisk_supervisor::control_channel().1,
+        lazy_mongo().await,
         None,
     ));
 

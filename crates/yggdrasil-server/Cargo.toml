@@ -54,6 +54,7 @@ rustix = { version = "1.1.5", features = ["process"] }
 rust-embed = { workspace = true, features = ["interpolate-folder-path", "debug-embed", "include-exclude", "deterministic-timestamps"] }
 
 [dev-dependencies]
+futures = { workspace = true }
 yggdrasil-server = { path = ".", features = ["test-fixtures"] }
 rcgen = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }

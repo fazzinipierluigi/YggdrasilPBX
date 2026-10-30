@@ -457,6 +457,7 @@ async fn service_main() {
         logs: tui_logs,
     };
 
+    let cdr_mongo = state.mongo.clone();
     if let Err(error) = run_with_asterisk(
         config,
         placeholder_app(state),
@@ -467,6 +468,7 @@ async fn service_main() {
         asterisk_status_tx,
         active_calls_tx,
         asterisk_control_rx,
+        cdr_mongo,
         Some(local_channel),
     )
     .await

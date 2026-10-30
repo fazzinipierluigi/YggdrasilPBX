@@ -4,7 +4,10 @@
 //! l'altro. Accanto a loro, con lo stesso token, gira il client degli eventi
 //! ARI ([`yggdrasil_ari::run_events`]) che pubblica le chiamate attive: non
 //! fallisce mai (i suoi errori sono solo log e riconnessioni con backoff),
-//! quindi non ferma il servizio. Con lo stesso token gira anche il canale
+//! quindi non ferma il servizio. Gli stessi eventi, su un canale senza limite,
+//! vanno al registro chiamate ([`crate::cdr::writer::run_cdr`]), che
+//! ricostruisce le chiamate concluse e le salva; neanche lui fallisce mai.
+//! Con lo stesso token gira anche il canale
 //! locale della TUI ([`crate::tui_channel`]), che non ferma mai il servizio:
 //! se non può creare il socket lo segnala nel log e il resto continua. Vedi
 //! `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-wiring-design.md` e
@@ -33,6 +36,7 @@ pub async fn run_with_asterisk(
     asterisk_status: tokio::sync::watch::Sender<yggdrasil_asterisk_supervisor::AsteriskStatus>,
     active_calls: tokio::sync::watch::Sender<yggdrasil_ari::ActiveCalls>,
     asterisk_control: tokio::sync::watch::Receiver<yggdrasil_asterisk_supervisor::AsteriskDesired>,
+    mongo: std::sync::Arc<yggdrasil_db::MongoContext>,
     local_channel: Option<crate::tui_channel::LocalChannel>,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
@@ -62,6 +66,7 @@ pub async fn run_with_asterisk(
         asterisk_config.ari_password.clone(),
     );
     let events_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
+    let (call_events_tx, call_events_rx) = tokio::sync::mpsc::unbounded_channel();
     let events_cancel = cancel.clone();
     let events_fut = async move {
         yggdrasil_ari::run_events(
@@ -69,9 +74,18 @@ pub async fn run_with_asterisk(
             events_url,
             ARI_APP.to_string(),
             active_calls,
-            None,
+            Some(call_events_tx),
             async move { events_cancel.cancelled().await },
         )
+        .await;
+        Ok::<(), String>(())
+    };
+
+    let cdr_cancel = cancel.clone();
+    let cdr_fut = async move {
+        crate::cdr::writer::run_cdr(mongo, call_events_rx, async move {
+            cdr_cancel.cancelled().await
+        })
         .await;
         Ok::<(), String>(())
     };
@@ -105,6 +119,6 @@ pub async fn run_with_asterisk(
         Ok::<(), String>(())
     };
 
-    tokio::try_join!(http_fut, asterisk_fut, events_fut, tui_fut)?;
+    tokio::try_join!(http_fut, asterisk_fut, events_fut, cdr_fut, tui_fut)?;
     Ok(())
 }
