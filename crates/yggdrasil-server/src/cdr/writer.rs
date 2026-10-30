@@ -4,18 +4,23 @@
 //! [`run_cdr`] legge gli eventi ARI, li passa al collettore e manda le
 //! chiamate concluse a un task scrittore (canale da 1024) che le trasforma in
 //! record ([`to_record`]) e le salva nel database del tenant. Non restituisce
-//! mai errori e non va in panico: un errore di scrittura è un `error!` senza
-//! numeri né nomi (solo slug e `linkedid`) e il record si perde.
+//! mai errori: un errore di scrittura è un `error!` senza numeri né nomi
+//! (solo slug e `linkedid`) e il record si perde. Un panico nell'elaborazione
+//! di un record perde solo quel record; uno scrittore terminato è segnalato
+//! con un `error!` e riavviato.
 //!
 //! Allo spegnimento il collettore chiude le chiamate aperte come
-//! interrotte e lo scrittore svuota la coda entro [`DRAIN_TIMEOUT`].
+//! interrotte e tutto lo svuotamento (invii compresi) sta entro
+//! [`DRAIN_TIMEOUT`].
 
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use mongodb::bson::DateTime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::task::JoinHandle;
 use tracing::{debug, error};
 use yggdrasil_ari::{CallEvent, tenant_of};
 use yggdrasil_db::{MongoContext, TenantSlug, list_tenant_slugs};
@@ -23,7 +28,10 @@ use yggdrasil_telephony::cdr::number::{NormalizedNumber, normalize};
 use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, Party, PartyKind, Step};
 use yggdrasil_telephony::cdr::store::insert_record;
 use yggdrasil_telephony::extension::list_extensions;
+use yggdrasil_telephony::queue::list_queues;
+use yggdrasil_telephony::route::{list_inbound_routes, list_outbound_routes};
 use yggdrasil_telephony::settings::get_settings;
+use yggdrasil_telephony::trunk::list_trunks;
 
 use super::collector::{Collector, CompletedCall, RawStep};
 
@@ -37,75 +45,127 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// coda di scrittura.
 pub async fn run_cdr(
     mongo: Arc<MongoContext>,
-    mut events: UnboundedReceiver<CallEvent>,
+    events: UnboundedReceiver<CallEvent>,
     shutdown: impl Future<Output = ()>,
 ) {
-    let (calls_tx, calls_rx) = mpsc::channel::<CompletedCall>(WRITER_QUEUE);
-    let mut writer = tokio::spawn(write_calls(mongo, calls_rx));
+    let process = move |call: CompletedCall| {
+        let mongo = mongo.clone();
+        async move { store_call(&mongo, call).await }
+    };
+    run_with(events, shutdown, process, DRAIN_TIMEOUT).await;
+}
+
+/// Ciclo di [`run_cdr`] con l'elaborazione di ogni chiamata conclusa
+/// (`process`) e il tempo di svuotamento come parametri.
+///
+/// Lo scrittore non muore per un record: ognuno è elaborato in un task a
+/// sé, e un panico perde solo quel record (`error!` con il solo
+/// `linkedid`). Se lo scrittore finisse comunque, un `error!` lo segnala e
+/// ne parte un altro. Allo spegnimento tutto (eventi rimasti, chiamate
+/// aperte chiuse come interrotte, coda) sta dentro `drain_timeout`: con
+/// MongoDB bloccato e la coda piena lo spegnimento non aspetta oltre.
+async fn run_with<P, F>(
+    mut events: UnboundedReceiver<CallEvent>,
+    shutdown: impl Future<Output = ()>,
+    process: P,
+    drain_timeout: Duration,
+) where
+    P: Fn(CompletedCall) -> F + Clone + Send + Sync + 'static,
+    F: Future<Output = ()> + Send + 'static,
+{
+    let (mut calls_tx, mut writer) = spawn_writer(process.clone());
     let mut collector = Collector::new();
     tokio::pin!(shutdown);
 
-    let mut writer_alive = true;
     loop {
         tokio::select! {
             () = &mut shutdown => break,
+            _ = &mut writer => {
+                error!("registro chiamate: scrittore terminato in modo inatteso, riavviato");
+                (calls_tx, writer) = spawn_writer(process.clone());
+            }
             received = events.recv() => {
                 let Some(event) = received else { break };
                 for call in collector.apply(event) {
-                    if calls_tx.send(call).await.is_err() {
-                        writer_alive = false;
+                    if let Err(mpsc::error::SendError(call)) = calls_tx.send(call).await {
+                        error!("registro chiamate: scrittore terminato in modo inatteso, riavviato");
+                        (calls_tx, writer) = spawn_writer(process.clone());
+                        let _ = calls_tx.send(call).await;
                     }
-                }
-                if !writer_alive {
-                    break;
                 }
             }
         }
     }
 
-    // Eventi già in coda quando arriva lo spegnimento.
-    while let Ok(event) = events.try_recv() {
-        for call in collector.apply(event) {
+    let flush = async {
+        // Eventi già in coda quando arriva lo spegnimento.
+        while let Ok(event) = events.try_recv() {
+            for call in collector.apply(event) {
+                let _ = calls_tx.send(call).await;
+            }
+        }
+        for call in collector.shutdown() {
             let _ = calls_tx.send(call).await;
         }
-    }
-    for call in collector.shutdown() {
-        let _ = calls_tx.send(call).await;
-    }
-    drop(calls_tx);
-
-    if tokio::time::timeout(DRAIN_TIMEOUT, &mut writer)
-        .await
-        .is_err()
-    {
+        drop(calls_tx);
+        let _ = (&mut writer).await;
+    };
+    if tokio::time::timeout(drain_timeout, flush).await.is_err() {
         error!("registro chiamate: coda di scrittura non svuotata in tempo, record persi");
         writer.abort();
     }
 }
 
+/// Avvia un task scrittore con la sua coda.
+fn spawn_writer<P, F>(process: P) -> (mpsc::Sender<CompletedCall>, JoinHandle<()>)
+where
+    P: Fn(CompletedCall) -> F + Send + Sync + 'static,
+    F: Future<Output = ()> + Send + 'static,
+{
+    let (calls_tx, calls_rx) = mpsc::channel::<CompletedCall>(WRITER_QUEUE);
+    (calls_tx, tokio::spawn(write_calls(calls_rx, process)))
+}
+
 /// Task scrittore: un record alla volta, finché il canale non si chiude.
-async fn write_calls(mongo: Arc<MongoContext>, mut calls: mpsc::Receiver<CompletedCall>) {
+/// Ogni record gira in un task a sé: un panico (per esempio in un parser di
+/// terzi su un CallerID ostile) perde quel record, non lo scrittore.
+async fn write_calls<P, F>(mut calls: mpsc::Receiver<CompletedCall>, process: P)
+where
+    P: Fn(CompletedCall) -> F,
+    F: Future<Output = ()> + Send + 'static,
+{
     while let Some(call) = calls.recv().await {
         let linkedid = call.linkedid.clone();
-        let slugs = match list_tenant_slugs(&mongo).await {
-            Ok(slugs) => slugs,
-            Err(_) => {
-                error!(
-                    linkedid,
-                    "registro chiamate: elenco dei tenant non letto, record perso"
-                );
-                continue;
-            }
-        };
-        let Some((slug, record)) = to_record(&mongo, &slugs, call).await else {
-            continue;
-        };
-        if insert_record(&mongo.tenant(&slug), &record).await.is_err() {
+        if tokio::spawn(process(call)).await.is_err() {
             error!(
-                tenant = slug.as_str(),
-                linkedid, "registro chiamate: scrittura del record fallita, record perso"
+                linkedid,
+                "registro chiamate: errore interno nella scrittura, record perso"
             );
         }
+    }
+}
+
+/// Record di una chiamata conclusa, scritto nel database del suo tenant.
+async fn store_call(mongo: &MongoContext, call: CompletedCall) {
+    let linkedid = call.linkedid.clone();
+    let slugs = match list_tenant_slugs(mongo).await {
+        Ok(slugs) => slugs,
+        Err(_) => {
+            error!(
+                linkedid,
+                "registro chiamate: elenco dei tenant non letto, record perso"
+            );
+            return;
+        }
+    };
+    let Some((slug, record)) = to_record(mongo, &slugs, call).await else {
+        return;
+    };
+    if insert_record(&mongo.tenant(&slug), &record).await.is_err() {
+        error!(
+            tenant = slug.as_str(),
+            linkedid, "registro chiamate: scrittura del record fallita, record perso"
+        );
     }
 }
 
@@ -127,22 +187,64 @@ pub async fn to_record(
     };
     let slug = TenantSlug::parse(&slug_text).ok()?;
     let db = mongo.tenant(&slug);
-    let (extensions, settings) = match tokio::try_join!(list_extensions(&db), get_settings(&db)) {
-        Ok(read) => read,
-        Err(_) => {
-            error!(
-                tenant = slug.as_str(),
-                linkedid = call.linkedid,
-                "registro chiamate: interni o impostazioni non letti, record perso"
-            );
-            return None;
-        }
+    let read = tokio::try_join!(
+        list_extensions(&db),
+        get_settings(&db),
+        list_queues(&db),
+        list_inbound_routes(&db),
+        list_outbound_routes(&db),
+        list_trunks(&db),
+    );
+    let Ok((extensions, settings, queues, inbound_routes, outbound_routes, trunks)) = read else {
+        error!(
+            tenant = slug.as_str(),
+            linkedid = call.linkedid,
+            "registro chiamate: dati del tenant non letti, record perso"
+        );
+        return None;
     };
-    let names: std::collections::HashMap<&str, &str> = extensions
+    let names: HashMap<&str, &str> = extensions
         .iter()
         .map(|e| (e.number.as_str(), e.display_name.as_str()))
         .collect();
     let country = settings.default_country.as_str();
+
+    // Numeri propri del tenant: code, DID delle rotte in entrata, CallerID
+    // di rotte, trunk e interni; confrontati anche in forma E.164.
+    let own: Vec<&str> = queues
+        .iter()
+        .map(|q| q.number.as_str())
+        .chain(
+            inbound_routes
+                .iter()
+                .map(|r| r.did.as_str())
+                .filter(|did| *did != "any"),
+        )
+        .chain(
+            outbound_routes
+                .iter()
+                .filter_map(|r| r.caller_id.as_deref()),
+        )
+        .chain(trunks.iter().filter_map(|t| t.caller_id.as_deref()))
+        .chain(
+            extensions
+                .iter()
+                .filter_map(|e| e.outbound_caller_id.as_deref()),
+        )
+        .collect();
+    let mut tenant_numbers: HashSet<String> = HashSet::new();
+    for number in own {
+        tenant_numbers.insert(number.to_string());
+        if let Some(e164) = normalize(number, country).e164 {
+            tenant_numbers.insert(e164);
+        }
+    }
+    let is_tenant_number = |number: &str| {
+        tenant_numbers.contains(number)
+            || normalize(number, country)
+                .e164
+                .is_some_and(|e164| tenant_numbers.contains(&e164))
+    };
 
     let non_empty = |text: &str| (!text.is_empty()).then(|| text.to_string());
     let external = |number: &str, name: &str| {
@@ -163,23 +265,35 @@ pub async fn to_record(
         e164: None,
         country: None,
     };
+    // Natura di una parte dagli interni veri del tenant, non dalla
+    // direzione (stimata male per le chiamate viste solo dall'istantanea):
+    // un numero fuori dagli interni non è mai un interno; un numero che non
+    // è del tenant è esterno.
+    let classify = |number: &str, name: &str| {
+        if names.contains_key(number) {
+            extension(number)
+        } else if is_tenant_number(number) {
+            tenant_number(number, name)
+        } else {
+            external(number, name)
+        }
+    };
 
     let (caller, callee) = match call.direction {
+        // Il chiamante arriva dal trunk: sempre esterno. Il chiamato è il
+        // DID su cui il provider ha chiamato il trunk del tenant.
         Direction::Inbound => (
             external(&call.caller_number, &call.caller_name),
             tenant_number(&call.callee_number, &call.callee_name),
         ),
+        // Il chiamato è il numero mandato al trunk: sempre esterno.
         Direction::Outbound => (
-            extension(&call.caller_number),
+            classify(&call.caller_number, &call.caller_name),
             external(&call.callee_number, &call.callee_name),
         ),
         Direction::Internal => (
-            extension(&call.caller_number),
-            if names.contains_key(call.callee_number.as_str()) {
-                extension(&call.callee_number)
-            } else {
-                tenant_number(&call.callee_number, &call.callee_name)
-            },
+            classify(&call.caller_number, &call.caller_name),
+            classify(&call.callee_number, &call.callee_name),
         ),
     };
 
@@ -198,21 +312,31 @@ pub async fn to_record(
             }
         }
     }
+    // Solo interni veri del tenant: la ricerca per interno è permessa a chi
+    // non vede i numeri e non deve fare da oracolo.
     let mut search_extensions = Vec::new();
+    let mut push_extension = |number: &str| {
+        if names.contains_key(number) {
+            push_unique(&mut search_extensions, number);
+        }
+    };
     for party in [&caller, &callee] {
         if party.kind == PartyKind::Extension {
-            push_unique(&mut search_extensions, &party.number);
+            push_extension(&party.number);
         }
     }
-    if let Some(answered_by) = &call.answered_by {
-        push_unique(&mut search_extensions, answered_by);
+    let answered_by = call
+        .answered_by
+        .filter(|answered| names.contains_key(answered.as_str()));
+    if let Some(answered_by) = &answered_by {
+        push_extension(answered_by);
     }
     for step in &steps {
         if step.subject_kind == PartyKind::Extension {
-            push_unique(&mut search_extensions, &step.subject);
+            push_extension(&step.subject);
         }
         if let Some(from) = &step.from {
-            push_unique(&mut search_extensions, from);
+            push_extension(from);
         }
     }
 
@@ -229,7 +353,7 @@ pub async fn to_record(
         caller,
         callee,
         outcome: call.outcome,
-        answered_by: call.answered_by,
+        answered_by,
         incomplete: call.incomplete,
         steps,
         search_numbers,
@@ -263,7 +387,7 @@ fn is_numeric(subject: &str) -> bool {
 /// Passaggio del record. Per i `transfer` la stima `subject_external` del
 /// collettore si corregge con gli interni del tenant: un interno non è
 /// esterno, ogni altro numero sì.
-fn to_step(step: &RawStep, started_ms: i64, names: &std::collections::HashMap<&str, &str>) -> Step {
+fn to_step(step: &RawStep, started_ms: i64, names: &HashMap<&str, &str>) -> Step {
     let is_extension = names.contains_key(step.subject.as_str());
     let external = if step.kind == "transfer" {
         !is_extension && is_numeric(&step.subject)
@@ -286,5 +410,77 @@ fn to_step(step: &RawStep, started_ms: i64, names: &std::collections::HashMap<&s
         duration_ms: step.duration_ms,
         detail: step.detail.clone(),
         from: step.from.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use yggdrasil_ari::parse_call_event;
+
+    use super::*;
+
+    /// `ChannelCreated` di una chiamata interna a sé, con `linkedid` = `id`.
+    fn created(id: &str) -> CallEvent {
+        let line = format!(
+            r#"{{"type":"ChannelCreated","timestamp":"2026-10-30T09:00:00.000+0100","channel":{{"id":"{id}","name":"PJSIP/acme-100-{id}","state":"Ring","caller":{{"name":"","number":"100"}},"connected":{{"name":"","number":""}},"dialplan":{{"context":"tenant-acme","exten":"101","priority":1}},"creationtime":"2026-10-30T09:00:00.000+0100","channelvars":{{"CHANNEL(linkedid)":"{id}"}}}}}}"#
+        );
+        parse_call_event(&line).expect("evento di prova")
+    }
+
+    fn channel_of(events: Vec<CallEvent>) -> UnboundedReceiver<CallEvent> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        for event in events {
+            tx.send(event).unwrap();
+        }
+        rx
+    }
+
+    /// Fix I4 (review finale): un record che manda in panico l'elaborazione
+    /// si perde da solo; lo scrittore resta vivo e scrive gli altri.
+    #[tokio::test]
+    async fn a_panicking_record_does_not_stop_the_writer() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let seen = written.clone();
+        let process = move |call: CompletedCall| {
+            let seen = seen.clone();
+            async move {
+                assert!(call.linkedid != "2.boom", "panico di prova");
+                seen.lock().unwrap().push(call.linkedid);
+            }
+        };
+        let events = channel_of(vec![created("1.a"), created("2.boom"), created("3.c")]);
+        run_with(events, std::future::ready(()), process, DRAIN_TIMEOUT).await;
+        let mut written = written.lock().unwrap().clone();
+        written.sort();
+        assert_eq!(written, ["1.a", "3.c"]);
+    }
+
+    /// Fix I4/T5 (review finale): con lo scrittore bloccato (MongoDB che
+    /// non risponde) e la coda piena, lo spegnimento finisce comunque entro
+    /// il tempo di svuotamento.
+    #[tokio::test]
+    async fn shutdown_respects_the_drain_timeout_with_a_full_queue() {
+        let process = |_: CompletedCall| std::future::pending::<()>();
+        let events = channel_of(
+            (0..WRITER_QUEUE + 100)
+                .map(|n| created(&format!("{n}.x")))
+                .collect(),
+        );
+        let finished = tokio::time::timeout(
+            Duration::from_secs(10),
+            run_with(
+                events,
+                std::future::ready(()),
+                process,
+                Duration::from_millis(200),
+            ),
+        )
+        .await;
+        assert!(
+            finished.is_ok(),
+            "spegnimento oltre il tempo di svuotamento"
+        );
     }
 }

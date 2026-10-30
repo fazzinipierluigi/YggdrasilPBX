@@ -196,3 +196,144 @@ async fn transfer_to_a_number_that_is_not_an_extension_is_external() {
     assert_eq!(transfer.subject_kind, PartyKind::External);
     assert_eq!(record.direction, Direction::Internal);
 }
+
+/// Chiamata conclusa vista solo dall'istantanea, con un solo canale.
+fn snapshot_call(
+    channel: &str,
+    direction: Direction,
+    caller: &str,
+    callee: &str,
+) -> yggdrasil_server::cdr::collector::CompletedCall {
+    use yggdrasil_server::cdr::collector::{ChannelInfo, CompletedCall};
+    CompletedCall {
+        linkedid: "1793347200.40".to_string(),
+        channels: vec![ChannelInfo {
+            id: "1793347200.40".to_string(),
+            name: format!("PJSIP/acme-{channel}-00000040"),
+            endpoint: format!("acme-{channel}"),
+            context: "tenant-acme".to_string(),
+            exten: callee.to_string(),
+            caller_number: caller.to_string(),
+            caller_name: "Rossi".to_string(),
+            connected_number: String::new(),
+            connected_name: String::new(),
+        }],
+        started_ms: 1_793_347_200_000,
+        answered_ms: None,
+        ended_ms: 1_793_347_230_000,
+        direction,
+        caller_number: caller.to_string(),
+        caller_name: "Rossi".to_string(),
+        callee_number: callee.to_string(),
+        callee_name: String::new(),
+        outcome: OutcomeKind::Interrupted,
+        answered_by: None,
+        incomplete: true,
+        steps: Vec::new(),
+    }
+}
+
+/// Fix I1 (review finale): chiamata in entrata vista dall'istantanea solo
+/// dalla gamba dell'interno (direzione stimata interna). Il chiamante
+/// esterno non diventa un interno e non entra nella ricerca per interno.
+#[tokio::test]
+async fn snapshot_inbound_external_caller_is_never_an_extension() {
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    let slugs = vec!["acme".to_string()];
+    let call = snapshot_call("201", Direction::Internal, "+393331234567", "201");
+    let (_, record) = to_record(&ctx, &slugs, call).await.unwrap();
+    assert_eq!(record.caller.kind, PartyKind::External);
+    assert_eq!(record.caller.e164.as_deref(), Some("+393331234567"));
+    assert_eq!(record.callee.kind, PartyKind::Extension);
+    assert_eq!(record.search_extensions, ["201"]);
+    assert!(record.search_numbers.contains(&"+393331234567".to_string()));
+}
+
+/// Fix I1 (review finale): chiamata in uscita vista dall'istantanea senza
+/// marcatore della rotta (direzione stimata interna). Il numero composto
+/// non è un numero del tenant: è esterno.
+#[tokio::test]
+async fn snapshot_outbound_callee_is_external() {
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    let slugs = vec!["acme".to_string()];
+    let call = snapshot_call("201", Direction::Internal, "201", "00442071234912");
+    let (_, record) = to_record(&ctx, &slugs, call).await.unwrap();
+    assert_eq!(record.caller.kind, PartyKind::Extension);
+    assert_eq!(record.callee.kind, PartyKind::External);
+    assert_eq!(record.callee.country.as_deref(), Some("GB"));
+    assert_eq!(record.search_extensions, ["201"]);
+}
+
+/// Fix I1 (review finale): il numero di una coda del tenant resta un numero
+/// del tenant, non diventa esterno.
+#[tokio::test]
+async fn internal_call_to_a_queue_number_is_a_tenant_number() {
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    let db = ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    yggdrasil_telephony::queue::create_queue(
+        &db,
+        "600",
+        "Assistenza",
+        yggdrasil_telephony::queue::QueueStrategy::RingAll,
+        vec!["201".to_string()],
+    )
+    .await
+    .unwrap();
+    let slugs = vec!["acme".to_string()];
+    let call = snapshot_call("100", Direction::Internal, "100", "600");
+    let (_, record) = to_record(&ctx, &slugs, call).await.unwrap();
+    assert_eq!(record.callee.kind, PartyKind::TenantNumber);
+    assert_eq!(record.search_extensions, ["100"]);
+}
+
+/// Fix I1 (review finale): una chiamata aperta dall'istantanea ARI e
+/// scritta da `run_cdr`: l'istantanea ha solo la gamba dell'interno di una
+/// chiamata in entrata.
+#[tokio::test]
+async fn snapshot_opened_call_does_not_index_the_external_caller() {
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    let leg: yggdrasil_ari::AriChannel = serde_json::from_value(serde_json::json!({
+        "id": "1793347200.50",
+        "name": "PJSIP/acme-201-00000050",
+        "state": "Up",
+        "caller": {"name": "Rossi", "number": "+393331234567"},
+        "connected": {"name": "", "number": ""},
+        "dialplan": {"context": "tenant-acme", "exten": "201", "priority": 1},
+        "creationtime": "2026-10-30T09:00:00.000+0100",
+        "channelvars": {"CHANNEL(linkedid)": "1793347200.49"}
+    }))
+    .unwrap();
+    run(
+        &ctx,
+        vec![
+            CallEvent::Connected {
+                channels: vec![leg.clone()],
+            },
+            CallEvent::Event {
+                at_ms: 1_793_347_230_000,
+                event: yggdrasil_ari::AriCallEvent::ChannelDestroyed {
+                    channel: leg,
+                    cause: 16,
+                    cause_txt: "Normal Clearing".to_string(),
+                },
+            },
+        ],
+    )
+    .await;
+    let records = records(&ctx).await;
+    assert_eq!(records.len(), 1);
+    let record = &records[0];
+    assert!(record.incomplete);
+    assert_eq!(record.caller.kind, PartyKind::External);
+    assert!(
+        !record
+            .search_extensions
+            .iter()
+            .any(|n| n.contains("3331234567"))
+    );
+    assert_eq!(record.search_extensions, ["201"]);
+}

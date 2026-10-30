@@ -104,8 +104,10 @@ pub struct CompletedCall {
     /// CallerID del primo canale.
     pub caller_number: String,
     pub caller_name: String,
-    /// In entrata il DID e il nome della rotta; altrimenti il numero
-    /// composto dal primo canale e nessun nome.
+    /// In entrata il DID e il nome della rotta; in uscita il numero mandato
+    /// al trunk (primo squillo esterno; senza squillo il numero composto);
+    /// altrimenti il numero composto dal primo canale. Nessun nome fuori
+    /// dall'entrata.
     pub callee_number: String,
     pub callee_name: String,
     pub outcome: OutcomeKind,
@@ -273,9 +275,20 @@ impl Collector {
             .collect();
         sort_calls(&mut done);
 
-        for channel in &channels {
-            if !self.channel_call.contains_key(&channel.id) {
+        // I canali sconosciuti in ordine di creazione, non in quello di
+        // `GET /channels`: il primo canale di una chiamata (chiamante,
+        // direzione) è quello nato per primo.
+        let mut unknown: Vec<(i64, &AriChannel)> = channels
+            .iter()
+            .filter(|channel| !self.channel_call.contains_key(&channel.id))
+            .map(|channel| {
                 let at_ms = parse_ari_time_ms(&channel.creationtime).unwrap_or(self.last_ms);
+                (at_ms, channel)
+            })
+            .collect();
+        unknown.sort_by(|(a_ms, a), (b_ms, b)| (a_ms, &a.id).cmp(&(b_ms, &b.id)));
+        for (at_ms, channel) in unknown {
+            if !self.channel_call.contains_key(&channel.id) {
                 let key = self.call_key(channel, at_ms, false, None);
                 if let Some(call) = self.calls.get_mut(&key) {
                     call.incomplete = true;
@@ -999,9 +1012,12 @@ impl OpenCall {
 
         let first = self.channels.first().map(|c| &c.info);
         let inbound = first.is_some_and(|c| c.context.starts_with(TRUNK_CONTEXT_PREFIX));
+        // Senza marcatore (chiamata vista solo dall'istantanea) un primo
+        // canale fermo nel context di una rotta in uscita è in uscita.
+        let in_outbound_route = first.is_some_and(|c| is_outbound_route_context(&c.context));
         let direction = if inbound {
             Direction::Inbound
-        } else if self.outbound {
+        } else if self.outbound || in_outbound_route {
             Direction::Outbound
         } else {
             Direction::Internal
@@ -1014,6 +1030,16 @@ impl OpenCall {
                 self.did.clone().unwrap_or_else(|| filter_did(&first_exten)),
                 self.inbound_route.clone().unwrap_or_default(),
             )
+        } else if direction == Direction::Outbound {
+            // Il numero mandato al trunk (dopo `strip` e `prepend` della
+            // rotta) è il primo squillo esterno; il numero composto, con il
+            // prefisso d'accesso, solo se lo squillo manca.
+            let sent = self
+                .steps
+                .iter()
+                .find(|s| s.kind == "ring" && s.subject_external)
+                .map(|s| s.subject.clone());
+            (sent.unwrap_or(first_exten), String::new())
         } else {
             (first_exten, String::new())
         };
@@ -1106,6 +1132,15 @@ fn endpoint_of(channel_name: &str) -> String {
 /// `acme-100` → `100`: gli identificatori non contengono `-`.
 fn identifier(endpoint: &str) -> &str {
     endpoint.rsplit_once('-').map_or(endpoint, |(_, id)| id)
+}
+
+/// Context `tenant-{slug}-out_{priorità}` di una rotta in uscita.
+fn is_outbound_route_context(context: &str) -> bool {
+    context.strip_prefix("tenant-").is_some_and(|rest| {
+        rest.rsplit_once("-out_").is_some_and(|(slug, priority)| {
+            !slug.is_empty() && !priority.is_empty() && priority.chars().all(|c| c.is_ascii_digit())
+        })
+    })
 }
 
 /// Solo cifre e `+`, come `${FILTER(0-9+,…)}` del dialplan.
@@ -1967,6 +2002,98 @@ mod tests {
         assert_eq!(call.caller_number, "100");
         assert_eq!(call.channels[0].name, "PJSIP/acme-100-00000009");
         assert!(collector.shutdown().is_empty());
+    }
+
+    /// Fix I1 (review finale): i canali sconosciuti dell'istantanea si
+    /// aprono nell'ordine di creazione, non in quello di `GET /channels`:
+    /// la gamba dal trunk resta il primo canale e la chiamata è in entrata.
+    #[test]
+    fn snapshot_channels_open_in_creation_order() {
+        let trunk: AriChannel = serde_json::from_value(json!({
+            "id": "1793347200.30",
+            "name": "PJSIP/acme-Telecom-00000030",
+            "state": "Up",
+            "caller": {"name": "Rossi", "number": "+393331234567"},
+            "connected": {"name": "Anna", "number": "201"},
+            "dialplan": {"context": "from-trunk-acme-Telecom", "exten": "0612345678", "priority": 3},
+            "creationtime": "2026-10-30T09:00:00.000+0100",
+            "channelvars": {"CHANNEL(linkedid)": "1793347200.30"}
+        }))
+        .unwrap();
+        let leg: AriChannel = serde_json::from_value(json!({
+            "id": "1793347200.31",
+            "name": "PJSIP/acme-201-00000031",
+            "state": "Up",
+            "caller": {"name": "Rossi", "number": "+393331234567"},
+            "connected": {"name": "", "number": ""},
+            "dialplan": {"context": "tenant-acme", "exten": "201", "priority": 1},
+            "creationtime": "2026-10-30T09:00:00.050+0100",
+            "channelvars": {"CHANNEL(linkedid)": "1793347200.30"}
+        }))
+        .unwrap();
+        let mut collector = Collector::new();
+        assert!(
+            collector
+                .apply(CallEvent::Connected {
+                    channels: vec![leg.clone(), trunk.clone()]
+                })
+                .is_empty()
+        );
+        let mut calls = Vec::new();
+        for channel in [leg, trunk] {
+            calls.extend(collector.apply(CallEvent::Event {
+                at_ms: NINE + 30_000,
+                event: AriCallEvent::ChannelDestroyed {
+                    channel,
+                    cause: 16,
+                    cause_txt: "Normal Clearing".to_string(),
+                },
+            }));
+        }
+        assert_eq!(calls.len(), 1);
+        let call = &calls[0];
+        assert!(call.incomplete);
+        assert_eq!(call.direction, Direction::Inbound);
+        assert_eq!(call.channels[0].name, "PJSIP/acme-Telecom-00000030");
+        assert_eq!(call.callee_number, "0612345678");
+    }
+
+    /// Fix I1 (review finale): una chiamata vista solo dall'istantanea, con
+    /// il primo canale in un context `tenant-{slug}-out_{n}`, è in uscita
+    /// anche senza il marcatore della rotta.
+    #[test]
+    fn snapshot_channel_in_an_outbound_route_context_is_outbound() {
+        let mut channel = snapshot_channel();
+        if let Some(dialplan) = channel.dialplan.as_mut() {
+            dialplan.context = "tenant-acme-out_10".to_string();
+            dialplan.exten = "00442071234912".to_string();
+        }
+        let mut collector = Collector::new();
+        collector.apply(CallEvent::Connected {
+            channels: vec![channel],
+        });
+        let mut calls = collector.shutdown();
+        assert_eq!(calls.len(), 1);
+        let call = calls.remove(0);
+        assert_eq!(call.direction, Direction::Outbound);
+        assert_eq!(call.callee_number, "00442071234912");
+    }
+
+    /// Fix I2 (review finale): in uscita il chiamato è il numero mandato
+    /// al trunk (dopo `strip` e `prepend` della rotta), non quello composto
+    /// con il prefisso d'accesso.
+    #[test]
+    fn outbound_callee_is_the_number_sent_to_the_trunk() {
+        // Rotta `_0X.` con strip=1 e prepend=39: composto 00612345678,
+        // al trunk 390612345678.
+        let fixture = OUTBOUND_BUSY
+            .replace("00442071234912@acme-Telecom", "390612345678@acme-Telecom")
+            .replace("00442071234912", "00612345678");
+        let call = one(&fixture);
+        assert_eq!(call.direction, Direction::Outbound);
+        assert_eq!(call.callee_number, "390612345678");
+        let ring = call.steps.iter().find(|s| s.kind == "ring").unwrap();
+        assert_eq!(ring.subject, "390612345678");
     }
 
     #[test]
