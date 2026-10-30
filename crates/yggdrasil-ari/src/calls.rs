@@ -113,6 +113,12 @@ fn now_unix() -> i64 {
 /// Istante ARI (`2026-10-17T10:00:00.000+0200`; frazione facoltativa,
 /// fuso `±HHMM`, `±HH:MM` o `Z`) in secondi Unix.
 fn parse_ari_time(s: &str) -> Option<i64> {
+    parse_ari_time_ms(s).map(|ms| ms.div_euclid(1000))
+}
+
+/// Come [`parse_ari_time`], ma in millisecondi Unix: la frazione (se c'è)
+/// diventa i millisecondi, troncata oltre la terza cifra.
+pub(crate) fn parse_ari_time_ms(s: &str) -> Option<i64> {
     let num = |a: usize, b: usize| -> Option<i64> {
         let t = s.get(a..b)?;
         if t.is_empty() || !t.bytes().all(|c| c.is_ascii_digit()) {
@@ -136,10 +142,14 @@ fn parse_ari_time(s: &str) -> Option<i64> {
     }
 
     let mut rest = s.get(19..)?;
+    let mut millis = 0;
     if let Some(fraction) = rest.strip_prefix('.') {
         let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
         if digits == 0 {
             return None;
+        }
+        for (i, c) in fraction.bytes().take(digits.min(3)).enumerate() {
+            millis += i64::from(c - b'0') * 10_i64.pow(2 - i as u32);
         }
         rest = fraction.get(digits..)?;
     }
@@ -162,7 +172,8 @@ fn parse_ari_time(s: &str) -> Option<i64> {
     };
 
     let days = days_from_civil(year, month, day);
-    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset_seconds)
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset_seconds;
+    Some(seconds * 1000 + millis)
 }
 
 /// Giorni dal 1970-01-01 (algoritmo `days_from_civil` di H. Hinnant).

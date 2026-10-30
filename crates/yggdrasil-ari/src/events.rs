@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use futures::StreamExt;
 use serde::Deserialize;
-use tokio::sync::watch;
+use tokio::sync::{mpsc::UnboundedSender, watch};
 use tokio_tungstenite::tungstenite::{
     Message,
     client::IntoClientRequest,
@@ -17,6 +17,7 @@ use tokio_tungstenite::tungstenite::{
 };
 
 use crate::{
+    call_events::{CallEvent, parse_call_event},
     calls::{ActiveCall, ActiveCalls},
     client::{AriChannel, AriClient},
 };
@@ -47,16 +48,22 @@ struct Event {
 /// la query `app={app}&subscribeAll=true` è aggiunta qui. Le credenziali
 /// dell'header basic sono quelle di `client`, usato anche per
 /// `GET /ari/channels`.
+///
+/// Con `call_events` a `Some`, inoltra anche gli eventi tipizzati per il
+/// registro chiamate: `Connected` dopo l'istantanea, `Event` per ogni evento
+/// di interesse, `Disconnected` alla chiusura di una sessione riuscita.
+/// L'invio non blocca mai e un ricevitore caduto si ignora.
 pub async fn run_events(
     client: AriClient,
     ws_url: String,
     app: String,
     tx: watch::Sender<ActiveCalls>,
+    call_events: Option<UnboundedSender<CallEvent>>,
     shutdown: impl std::future::Future<Output = ()>,
 ) {
     tokio::select! {
         () = shutdown => {}
-        () = reconnect_loop(&client, &ws_url, &app, &tx) => {}
+        () = reconnect_loop(&client, &ws_url, &app, &tx, call_events.as_ref()) => {}
     }
 }
 
@@ -65,10 +72,11 @@ async fn reconnect_loop(
     ws_url: &str,
     app: &str,
     tx: &watch::Sender<ActiveCalls>,
+    call_events: Option<&UnboundedSender<CallEvent>>,
 ) {
     let mut backoff = BACKOFF_START;
     loop {
-        if session(client, ws_url, app, tx).await {
+        if session(client, ws_url, app, tx, call_events).await {
             backoff = BACKOFF_START;
         }
         tx.send_replace(ActiveCalls::Unavailable);
@@ -86,6 +94,7 @@ async fn session(
     ws_url: &str,
     app: &str,
     tx: &watch::Sender<ActiveCalls>,
+    call_events: Option<&UnboundedSender<CallEvent>>,
 ) -> bool {
     let url =
         match reqwest::Url::parse_with_params(ws_url, &[("app", app), ("subscribeAll", "true")]) {
@@ -144,6 +153,7 @@ async fn session(
         .map(|channel| (channel.id.clone(), ActiveCall::from_channel(channel)))
         .collect();
     publish(tx, &calls);
+    send_call_event(call_events, CallEvent::Connected { channels });
 
     while let Some(message) = ws.next().await {
         match message {
@@ -151,6 +161,7 @@ async fn session(
                 if apply(&mut calls, text.as_str()) {
                     publish(tx, &calls);
                 }
+                forward_text(call_events, text.as_str());
             }
             Ok(Message::Close(_)) => break,
             Ok(_) => {}
@@ -160,8 +171,28 @@ async fn session(
             }
         }
     }
+    send_call_event(call_events, CallEvent::Disconnected);
     tracing::warn!("connessione agli eventi ARI chiusa, nuovo tentativo con backoff");
     true
+}
+
+/// Invia un evento al collettore, se c'è. Non blocca; un ricevitore caduto
+/// si ignora.
+fn send_call_event(call_events: Option<&UnboundedSender<CallEvent>>, event: CallEvent) {
+    if let Some(sender) = call_events {
+        let _ = sender.send(event);
+    }
+}
+
+/// Interpreta un messaggio del WebSocket e, se è un evento delle chiamate,
+/// lo inoltra. Senza mittente non fa nulla (nemmeno il parsing).
+fn forward_text(call_events: Option<&UnboundedSender<CallEvent>>, text: &str) {
+    if call_events.is_none() {
+        return;
+    }
+    if let Some(event) = parse_call_event(text) {
+        send_call_event(call_events, event);
+    }
 }
 
 /// Applica un evento allo stato; `true` se lo stato è cambiato.
@@ -231,5 +262,36 @@ mod tests {
         assert_eq!(calls["1.1"].caller, "0612345678");
         // Lo stesso evento ripetuto non cambia lo stato.
         assert!(!apply(&mut calls, &event("ChannelCallerId", "0612345678")));
+    }
+
+    /// L'inoltro non tocca `apply` e arriva al ricevitore.
+    #[test]
+    fn forwarding_leaves_apply_unchanged() {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let text = event("ChannelCreated", "100");
+        let mut calls = BTreeMap::new();
+        assert!(apply(&mut calls, &text));
+        forward_text(Some(&sender), &text);
+        assert_eq!(calls.len(), 1);
+        match receiver.try_recv().unwrap() {
+            CallEvent::Event {
+                event: crate::AriCallEvent::ChannelCreated(channel),
+                ..
+            } => assert_eq!(channel.id, "1.1"),
+            other => panic!("{other:?}"),
+        }
+        // Tipo non elencato: nessun inoltro.
+        forward_text(Some(&sender), &event("ChannelCallerId", "100"));
+        assert!(receiver.try_recv().is_err());
+    }
+
+    /// Ricevitore caduto o assente: nessun panico.
+    #[test]
+    fn forwarding_ignores_dropped_or_missing_receiver() {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        drop(receiver);
+        forward_text(Some(&sender), &event("ChannelCreated", "100"));
+        send_call_event(Some(&sender), CallEvent::Disconnected);
+        forward_text(None, &event("ChannelCreated", "100"));
     }
 }

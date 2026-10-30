@@ -176,6 +176,7 @@ fn start_client(addr: &str, password: &str) -> Running {
         format!("ws://{addr}/ari/events"),
         "yggdrasil".to_string(),
         tx,
+        None,
         async move {
             let _ = stopped.await;
         },

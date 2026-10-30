@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 use crate::error::AriError;
@@ -63,6 +65,39 @@ pub struct AriChannel {
     /// (`2026-10-17T10:00:00.000+0200`).
     #[serde(default)]
     pub creationtime: String,
+    /// Variabili di canale richieste con `channelvars` di `ari.conf`
+    /// (per esempio `CHANNEL(linkedid)`). I valori nulli si trattano come
+    /// assenti.
+    #[serde(default, deserialize_with = "deserialize_channelvars")]
+    pub channelvars: BTreeMap<String, String>,
+}
+
+impl AriChannel {
+    /// `linkedid` del canale (`channelvars["CHANNEL(linkedid)"]`), se non vuoto.
+    pub fn linkedid(&self) -> Option<&str> {
+        self.channelvars
+            .get("CHANNEL(linkedid)")
+            .map(String::as_str)
+            .filter(|v| !v.is_empty())
+    }
+}
+
+/// Mappa `nome -> valore` che accetta `null` (mappa o singoli valori) e
+/// converte in stringa i valori non stringa.
+fn deserialize_channelvars<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<BTreeMap<String, Option<serde_json::Value>>>::deserialize(deserializer)?;
+    Ok(raw
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(k, v)| match v? {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(s) => Some((k, s)),
+            other => Some((k, other.to_string())),
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

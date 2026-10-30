@@ -52,6 +52,23 @@ fn ari_conf_contains_configured_credentials() {
 }
 
 #[test]
+fn ari_conf_requests_linkedid_channelvar() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+
+    let content = std::fs::read_to_string(config_dir.join("ari.conf")).unwrap();
+    assert!(
+        content
+            .lines()
+            .any(|line| line == "channelvars = CHANNEL(linkedid)"),
+        "[general] di ari.conf deve chiedere CHANNEL(linkedid): {content}"
+    );
+}
+
+#[test]
 fn http_conf_binds_the_configured_ari_port() {
     let tmp = tempfile::tempdir().unwrap();
     let config_dir = tmp.path().join("etc");

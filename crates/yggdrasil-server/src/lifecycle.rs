@@ -69,6 +69,7 @@ pub async fn run_with_asterisk(
             events_url,
             ARI_APP.to_string(),
             active_calls,
+            None,
             async move { events_cancel.cancelled().await },
         )
         .await;

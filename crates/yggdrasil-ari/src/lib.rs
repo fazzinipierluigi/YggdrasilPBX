@@ -7,18 +7,22 @@
 //!   registrazione degli endpoint;
 //! - `GET /ari/channels` ([`AriClient::channels`]) e il WebSocket degli eventi
 //!   ([`run_events`]), per le chiamate attive ([`ActiveCalls`]) pubblicate su
-//!   un canale `tokio::sync::watch`.
+//!   un canale `tokio::sync::watch`;
+//! - gli eventi tipizzati delle chiamate ([`CallEvent`], [`parse_call_event`]),
+//!   inoltrati da [`run_events`] al collettore del registro chiamate.
 //!
 //! Un client ARI completo (bridges, controllo delle chiamate) è fuori scope
 //! qui — arriverà quando servirà per instradamento dinamico e attuatori
 //! (Fase 5). Vedi `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`
 //! e `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`.
 
+mod call_events;
 mod calls;
 mod client;
 mod error;
 mod events;
 
+pub use call_events::{AriCallEvent, CallEvent, parse_call_event};
 pub use calls::{ActiveCall, ActiveCalls, endpoint_identifier, tenant_of};
 pub use client::{
     AriChannel, AriClient, AriEndpoint, AsteriskInfo, BuildInfo, CallerId, DialplanCep, SystemInfo,

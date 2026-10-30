@@ -86,6 +86,7 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
              ; singolo utente per l'health check del supervisor.\n\
              [general]\n\
              enabled = yes\n\
+             channelvars = CHANNEL(linkedid)\n\
              \n\
              [{}]\n\
              type = user\n\
