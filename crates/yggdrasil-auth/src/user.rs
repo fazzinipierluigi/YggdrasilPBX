@@ -10,6 +10,17 @@ use yggdrasil_db::{DbError, MigrationSet, MigrationStep};
 
 pub const USERS_COLLECTION: &str = "users";
 
+/// Vista del percorso del registro chiamate preferita dall'utente.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PathView {
+    /// Linea temporale (predefinita).
+    #[default]
+    Timeline,
+    /// Tabella.
+    Table,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     #[serde(rename = "_id")]
@@ -19,6 +30,8 @@ pub struct User {
     pub email: Option<String>,
     pub password_hash: String,
     pub created_at: DateTime,
+    #[serde(default)]
+    pub cdr_path_view: PathView,
 }
 
 fn create_username_index(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
@@ -69,6 +82,7 @@ pub async fn create_user(
         email: email.map(str::to_string),
         password_hash,
         created_at: DateTime::now(),
+        cdr_path_view: PathView::Timeline,
     };
     db.collection::<User>(USERS_COLLECTION)
         .insert_one(user.clone())
@@ -91,4 +105,34 @@ pub async fn find_user_by_username(
         .collection::<User>(USERS_COLLECTION)
         .find_one(doc! { "username": username })
         .await?)
+}
+
+/// Salva la vista del percorso preferita dall'utente. Restituisce `false`
+/// se l'utente non esiste.
+pub async fn set_cdr_path_view(
+    db: &Database,
+    user_id: &str,
+    view: PathView,
+) -> Result<bool, AuthError> {
+    // La serializzazione di un enum senza dati non può fallire.
+    let value = mongodb::bson::to_bson(&view).expect("PathView serializza sempre in BSON");
+    let result = db
+        .collection::<User>(USERS_COLLECTION)
+        .update_one(
+            doc! { "_id": user_id },
+            doc! { "$set": { "cdr_path_view": value } },
+        )
+        .await?;
+    Ok(result.matched_count == 1)
+}
+
+/// Legge la vista del percorso preferita dall'utente. Restituisce il
+/// default se l'utente o il campo non esistono.
+pub async fn cdr_path_view(db: &Database, user_id: &str) -> Result<PathView, AuthError> {
+    Ok(db
+        .collection::<User>(USERS_COLLECTION)
+        .find_one(doc! { "_id": user_id })
+        .await?
+        .map(|user| user.cdr_path_view)
+        .unwrap_or_default())
 }

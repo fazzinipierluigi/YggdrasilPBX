@@ -11,3 +11,4 @@ pub mod user;
 
 pub use error::AuthError;
 pub use password::{DUMMY_PASSWORD_HASH, hash_password, verify_password};
+pub use user::{PathView, cdr_path_view, set_cdr_path_view};
