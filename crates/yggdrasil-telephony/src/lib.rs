@@ -12,6 +12,7 @@ pub mod extension;
 mod migrations;
 pub mod queue;
 pub mod route;
+pub mod settings;
 pub mod trunk;
 pub mod validation;
 

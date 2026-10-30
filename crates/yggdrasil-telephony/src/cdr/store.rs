@@ -1,0 +1,138 @@
+//! Archiviazione e ricerca dei record del registro chiamate.
+
+use super::number::normalize;
+use super::record::{CDR_COLLECTION, CdrRecord, Direction, OutcomeKind};
+use crate::error::TelephonyError;
+use futures::stream::TryStreamExt;
+use mongodb::bson::{DateTime, Document, doc};
+use mongodb::options::IndexOptions;
+use mongodb::{Database, IndexModel};
+use std::time::Duration;
+
+/// Righe per pagina.
+pub const PAGE_SIZE: u32 = 50;
+
+/// Nome predefinito di MongoDB dell'indice TTL su `ended_at`.
+const TTL_INDEX: &str = "ended_at_1";
+const SECONDS_PER_MONTH: u64 = 30 * 86_400;
+
+#[derive(Debug, Clone)]
+pub struct CdrFilter {
+    pub number: Option<String>,
+    /// Solo con `PersonalData: Lettura` la ricerca guarda i numeri esterni.
+    pub numbers_allowed: bool,
+    pub default_country: String,
+    pub from: Option<DateTime>,
+    /// Esclusivo.
+    pub to: Option<DateTime>,
+    pub direction: Option<Direction>,
+    pub outcome: Option<OutcomeKind>,
+}
+
+/// Salva il record; un `_id` già presente viene sostituito.
+pub async fn insert_record(db: &Database, record: &CdrRecord) -> Result<(), TelephonyError> {
+    db.collection::<CdrRecord>(CDR_COLLECTION)
+        .replace_one(doc! { "_id": &record.id }, record)
+        .upsert(true)
+        .await?;
+    Ok(())
+}
+
+fn build_query(filter: &CdrFilter) -> Document {
+    let mut query = Document::new();
+    let mut started = Document::new();
+    if let Some(from) = filter.from {
+        started.insert("$gte", from);
+    }
+    if let Some(to) = filter.to {
+        started.insert("$lt", to);
+    }
+    if !started.is_empty() {
+        query.insert("started_at", started);
+    }
+    if let Some(direction) = filter.direction {
+        query.insert("direction", direction.as_storage_str());
+    }
+    if let Some(outcome) = filter.outcome {
+        query.insert("outcome", outcome.as_storage_str());
+    }
+    if let Some(text) = filter.number.as_deref().map(str::trim)
+        && !text.is_empty()
+    {
+        let mut alternatives = vec![doc! { "search_extensions": text }];
+        if filter.numbers_allowed {
+            let normalized = normalize(text, &filter.default_country);
+            let mut wanted = vec![text.to_string()];
+            if let Some(e164) = normalized.e164 {
+                wanted.push(e164);
+            }
+            alternatives.push(doc! { "search_numbers": { "$in": wanted } });
+        }
+        query.insert("$or", alternatives);
+    }
+    query
+}
+
+/// Pagina `page` (da 0) dei record, dal più recente; il `bool` dice se ce
+/// ne sono altri dopo.
+pub async fn search(
+    db: &Database,
+    filter: &CdrFilter,
+    page: u32,
+) -> Result<(Vec<CdrRecord>, bool), TelephonyError> {
+    let mut records: Vec<CdrRecord> = db
+        .collection::<CdrRecord>(CDR_COLLECTION)
+        .find(build_query(filter))
+        .sort(doc! { "started_at": -1 })
+        .skip(u64::from(page) * u64::from(PAGE_SIZE))
+        .limit(i64::from(PAGE_SIZE) + 1)
+        .await?
+        .try_collect()
+        .await?;
+    let has_more = records.len() > PAGE_SIZE as usize;
+    records.truncate(PAGE_SIZE as usize);
+    Ok((records, has_more))
+}
+
+/// Porta la conservazione a `months` mesi: modifica l'indice TTL se c'è,
+/// altrimenti lo crea (anche se la collezione non esiste ancora).
+pub async fn set_retention(db: &Database, months: u8) -> Result<(), TelephonyError> {
+    let seconds = u64::from(months) * SECONDS_PER_MONTH;
+    let collection = db.collection::<Document>(CDR_COLLECTION);
+    let exists = db
+        .list_collection_names()
+        .await?
+        .iter()
+        .any(|name| name == CDR_COLLECTION);
+    let has_index = exists
+        && collection
+            .list_index_names()
+            .await?
+            .iter()
+            .any(|name| name == TTL_INDEX);
+    if has_index {
+        db.run_command(doc! {
+            "collMod": CDR_COLLECTION,
+            "index": { "name": TTL_INDEX, "expireAfterSeconds": seconds as i64 },
+        })
+        .await?;
+    } else {
+        collection
+            .create_index(ttl_index(Duration::from_secs(seconds)))
+            .await?;
+    }
+    Ok(())
+}
+
+/// Indice TTL su `ended_at` con la durata data.
+pub(crate) fn ttl_index(expire_after: Duration) -> IndexModel {
+    IndexModel::builder()
+        .keys(doc! { "ended_at": 1 })
+        .options(
+            IndexOptions::builder()
+                .expire_after(expire_after)
+                .name(TTL_INDEX.to_string())
+                .build(),
+        )
+        .build()
+}

@@ -2,12 +2,15 @@
 //! provisioning e, all'avvio, a ogni tenant esistente
 //! (`yggdrasil_server::migrate_tenants`).
 
+use crate::cdr::record::CDR_COLLECTION;
+use crate::cdr::store::ttl_index;
 use crate::route::{INBOUND_ROUTES_COLLECTION, OUTBOUND_ROUTES_COLLECTION};
 use crate::trunk::TRUNKS_COLLECTION;
 use futures::future::BoxFuture;
 use mongodb::bson::{Document, doc};
 use mongodb::options::IndexOptions;
 use mongodb::{Database, IndexModel};
+use std::time::Duration;
 use yggdrasil_db::{DbError, MigrationSet, MigrationStep};
 
 /// Nomi predefiniti di MongoDB per gli indici creati sotto.
@@ -99,6 +102,44 @@ fn ip_trunk_approval_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Conservazione iniziale del registro chiamate (3 mesi); le impostazioni del
+/// tenant la cambiano poi con `collMod`.
+const CDR_DEFAULT_RETENTION: Duration = Duration::from_secs(3 * 30 * 86_400);
+const CDR_STARTED_INDEX: &str = "started_at_-1";
+const CDR_NUMBERS_INDEX: &str = "search_numbers_1_started_at_-1";
+const CDR_EXTENSIONS_INDEX: &str = "search_extensions_1_started_at_-1";
+const CDR_TTL_INDEX: &str = "ended_at_1";
+
+fn cdr_indexes_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let cdr = db.collection::<Document>(CDR_COLLECTION);
+        cdr.create_index(ttl_index(CDR_DEFAULT_RETENTION)).await?;
+        for keys in [
+            doc! { "started_at": -1 },
+            doc! { "search_numbers": 1, "started_at": -1 },
+            doc! { "search_extensions": 1, "started_at": -1 },
+        ] {
+            cdr.create_index(IndexModel::builder().keys(keys).build())
+                .await?;
+        }
+        Ok(())
+    })
+}
+
+fn cdr_indexes_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        for name in [
+            CDR_TTL_INDEX,
+            CDR_STARTED_INDEX,
+            CDR_NUMBERS_INDEX,
+            CDR_EXTENSIONS_INDEX,
+        ] {
+            drop_index_if_present(db, CDR_COLLECTION, name).await?;
+        }
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -115,6 +156,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "approvazione della piattaforma sui trunk ip (gli esistenti, senza il campo, approvati; down e poi up approva anche quelli in attesa o rifiutati)",
             up: ip_trunk_approval_up,
             down: ip_trunk_approval_down,
+        },
+        MigrationStep {
+            version: 3,
+            description: "indici del registro chiamate (TTL su ended_at di 3 mesi, started_at, numeri e interni di ricerca)",
+            up: cdr_indexes_up,
+            down: cdr_indexes_down,
         },
     ],
 };
