@@ -1,6 +1,6 @@
 # Registro chiamate (CDR) (Fase 1, pezzo 4) — design
 
-Stato: bozza, in attesa di approvazione dell'utente.
+Stato: approvato dall'utente il 2026-10-30.
 
 ## Intento
 
