@@ -7,13 +7,18 @@
 //! esterno completo, nessun E.164 e nessun numero di ricerca arriva al
 //! chiamante, e la ricerca per numero guarda solo gli interni (niente
 //! oracolo). Il nome esterno è censurato se l'impostazione del tenant è
-//! accesa e l'utente non vede i numeri.
+//! accesa e l'utente non vede i numeri, e comunque, per chi non vede i
+//! numeri, se porta il numero (7 o più cifre, o le cifre del numero
+//! nazionale della parte). Numeri mostrati e censurati partono dall'E.164
+//! salvato alla scrittura.
 
 use super::ServiceError;
 use crate::tenant::{AppState, TenantContext};
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::cdr::country::is_known_country;
-use yggdrasil_telephony::cdr::number::{MASKED_NAME, display_number, mask_number, normalize};
+use yggdrasil_telephony::cdr::number::{
+    MASKED_NAME, NormalizedNumber, display_number, mask_number, national_digits, normalize,
+};
 use yggdrasil_telephony::cdr::record::{CdrRecord, Party, PartyKind, Step};
 use yggdrasil_telephony::cdr::store::{self, CdrFilter};
 use yggdrasil_telephony::settings::{self, RETENTION_RANGE, TenantSettings};
@@ -81,31 +86,69 @@ pub fn censor(
 }
 
 /// Numero esterno nella forma per l'utente.
-fn shown_number(raw: &str, country: &str, numbers_visible: bool) -> String {
-    let number = normalize(raw, country);
+fn shown_number(number: &NormalizedNumber, numbers_visible: bool) -> String {
     if numbers_visible {
-        display_number(&number)
+        display_number(number)
     } else {
-        mask_number(&number)
+        mask_number(number)
     }
+}
+
+/// Numero di una parte salvata: l'E.164 e il Paese calcolati alla
+/// scrittura; si normalizza con il Paese predefinito di oggi solo se l'E.164
+/// manca (record senza forma normalizzata).
+fn stored_number(party: &Party, country: &str) -> NormalizedNumber {
+    match &party.e164 {
+        Some(e164) => NormalizedNumber {
+            raw: party.number.clone(),
+            e164: Some(e164.clone()),
+            country: party.country.clone(),
+        },
+        None => normalize(&party.number, country),
+    }
+}
+
+/// Soglia di cifre oltre la quale un nome esterno può essere un numero.
+const NAME_DIGITS_AS_NUMBER: usize = 7;
+
+/// Il nome porta il numero: almeno [`NAME_DIGITS_AS_NUMBER`] cifre in
+/// tutto, oppure le cifre del numero nazionale della parte (o, senza E.164,
+/// quelle del numero grezzo).
+fn name_carries_number(name: &str, number: &NormalizedNumber) -> bool {
+    let digits: String = name.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() >= NAME_DIGITS_AS_NUMBER {
+        return true;
+    }
+    let own = national_digits(number)
+        .unwrap_or_else(|| number.raw.chars().filter(char::is_ascii_digit).collect());
+    !own.is_empty() && digits.contains(&own)
 }
 
 fn censor_party(party: &mut Party, country: &str, numbers_visible: bool, mask_names: bool) {
     if party.kind != PartyKind::External {
         return;
     }
-    party.number = shown_number(&party.number, country, numbers_visible);
+    let number = stored_number(party, country);
+    party.number = shown_number(&number, numbers_visible);
     if !numbers_visible {
         party.e164 = None;
     }
-    if mask_names && party.name.is_some() {
+    // Anche con la censura del nome spenta, un nome che porta il numero
+    // (molti provider lo mettono nel display name) non arriva a chi non
+    // vede i numeri.
+    let carries_number = !numbers_visible
+        && party
+            .name
+            .as_deref()
+            .is_some_and(|name| name_carries_number(name, &number));
+    if party.name.is_some() && (mask_names || carries_number) {
         party.name = Some(MASKED_NAME.to_string());
     }
 }
 
 fn censor_step(step: &mut Step, country: &str, numbers_visible: bool, extensions: &[String]) {
     if step.subject_kind == PartyKind::External {
-        step.subject = shown_number(&step.subject, country, numbers_visible);
+        step.subject = shown_number(&normalize(&step.subject, country), numbers_visible);
     }
     // Chi trasferisce è un interno; per prudenza un valore che non è fra gli
     // interni della chiamata si tratta come un numero esterno.
@@ -240,5 +283,73 @@ mod tests {
         let censored = censor(record(), &settings, false);
         assert_eq!(censored.caller.name.as_deref(), Some("Rossi"));
         assert_eq!(censored.caller.number, "+39 333 ••• •567");
+    }
+
+    /// Fix I3 (review finale): con la censura del nome spenta, un nome che
+    /// contiene il numero (molti provider lo mettono nel display name) resta
+    /// censurato per chi non vede i numeri.
+    #[test]
+    fn a_name_that_carries_the_number_is_masked_even_with_the_setting_off() {
+        let settings = TenantSettings {
+            mask_external_names: false,
+            ..TenantSettings::default()
+        };
+        for name in [
+            "+39 333 123 4567",
+            "3331234567",
+            "Rossi 333-1234567",
+            "Tel 1234567",
+        ] {
+            let mut input = record();
+            input.caller.name = Some(name.to_string());
+            let censored = censor(input, &settings, false);
+            assert_eq!(censored.caller.name.as_deref(), Some(MASKED_NAME), "{name}");
+        }
+        // Sei cifre nazionali: sotto la soglia delle 7, ma sono il numero.
+        let mut input = record();
+        input.caller = Party {
+            kind: PartyKind::External,
+            number: "+299123456".to_string(),
+            name: Some("299123456".to_string()),
+            e164: Some("+299123456".to_string()),
+            country: Some("GL".to_string()),
+        };
+        let censored = censor(input, &settings, false);
+        assert_eq!(censored.caller.name.as_deref(), Some(MASKED_NAME));
+        // Un nome con poche cifre resta visibile.
+        let mut input = record();
+        input.caller.name = Some("Studio 12".to_string());
+        let censored = censor(input, &settings, false);
+        assert_eq!(censored.caller.name.as_deref(), Some("Studio 12"));
+        // Chi vede i numeri vede anche il nome.
+        let mut input = record();
+        input.caller.name = Some("3331234567".to_string());
+        let censored = censor(input, &settings, true);
+        assert_eq!(censored.caller.name.as_deref(), Some("3331234567"));
+    }
+
+    /// Minor della review finale: la forma mostrata usa l'E.164 e il Paese
+    /// salvati, non una nuova normalizzazione con il Paese predefinito di
+    /// oggi.
+    #[test]
+    fn the_stored_e164_wins_over_the_current_default_country() {
+        let mut input = record();
+        // Salvato quando il Paese predefinito era IT.
+        input.caller = Party {
+            kind: PartyKind::External,
+            number: "0612345678".to_string(),
+            name: None,
+            e164: Some("+390612345678".to_string()),
+            country: Some("IT".to_string()),
+        };
+        let settings = TenantSettings {
+            default_country: "FR".to_string(),
+            ..TenantSettings::default()
+        };
+        let shown = censor(input.clone(), &settings, true);
+        assert_eq!(shown.caller.number, "+39 0612345678");
+        let masked = censor(input, &settings, false);
+        assert_eq!(masked.caller.number, "+39 061 ••• •678");
+        assert_eq!(masked.caller.country.as_deref(), Some("IT"));
     }
 }

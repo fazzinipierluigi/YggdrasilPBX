@@ -82,7 +82,13 @@ fn split_e164(number: &NormalizedNumber) -> Option<(u16, String)> {
     Some((cc, nsn.to_string()))
 }
 
-/// Forma per l'utente con permesso: `+{cc} {nsn}` se E.164, altrimenti `raw`.
+/// Cifre del numero nazionale (senza prefisso internazionale), se il numero
+/// ha un E.164.
+pub fn national_digits(number: &NormalizedNumber) -> Option<String> {
+    split_e164(number).map(|(_, nsn)| nsn)
+}
+
+/// Forma per l'utente con permesso:`+{cc} {nsn}` se E.164, altrimenti `raw`.
 pub fn display_number(number: &NormalizedNumber) -> String {
     match split_e164(number) {
         Some((cc, nsn)) => format!("+{cc} {nsn}"),
@@ -217,6 +223,14 @@ mod tests {
     fn separators_do_not_change_the_mask() {
         let n = normalize("+39 333-123 4567", "IT");
         assert_eq!(mask_number(&n), "+39 333 ••• •567");
+    }
+    #[test]
+    fn national_digits_come_from_the_e164() {
+        assert_eq!(
+            national_digits(&normalize("0612345678", "IT")).as_deref(),
+            Some("0612345678")
+        );
+        assert_eq!(national_digits(&normalize("anonymous", "IT")), None);
     }
     #[test]
     fn minimum_national_digits_boundary() {
