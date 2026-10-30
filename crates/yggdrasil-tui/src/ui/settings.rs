@@ -213,3 +213,87 @@ pub fn op(form: &Form) -> Result<Op, ManageError> {
 pub fn done() -> String {
     "Impostazioni salvate".to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use crossterm::event::{KeyEventKind, KeyEventState, KeyModifiers};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use serde_json::to_value;
+
+    use super::*;
+    use crate::protocol::{Identity, Permissions};
+    use crate::ui::app::STATUS_PERIOD;
+    use crate::ui::poll::Poll;
+    use crate::ui::shell::SystemPanel;
+
+    /// Il menu offre le impostazioni solo con `Cdr: Scrittura`, come la
+    /// web; la sezione resta comunque in sola lettura per chi ha solo
+    /// `Cdr: Lettura`.
+    #[test]
+    fn settings_are_read_only_without_write_permission() {
+        let identity = Identity::Tenant {
+            tenant: "acme".into(),
+            username: "mario".into(),
+            permissions: Permissions {
+                cdr: AccessLevel::Lettura,
+                ..Permissions::default()
+            },
+        };
+        let system = SystemPanel {
+            status: None,
+            error: None,
+            enabled: false,
+            poll: Poll::every(STATUS_PERIOD),
+        };
+        let ctx = Ctx {
+            identity: &identity,
+            now: Instant::now(),
+            can_stop_service: false,
+            system: &system,
+        };
+        let mut view = SettingsView::new();
+        view.on_reply(Ok(to_value(TenantSettingsForm {
+            retention_months: 12,
+            mask_external_names: true,
+            default_country: "IT".into(),
+            countries: vec![("IT".into(), "Italia".into())],
+        })
+        .unwrap()));
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| view.render(frame, frame.area(), &ctx))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        assert!(out.contains("12 mesi"), "{out}");
+        assert!(out.contains("Attiva"), "{out}");
+        assert!(out.contains("Italia"), "{out}");
+        assert!(out.contains("sola lettura"), "{out}");
+
+        let enter = KeyEvent {
+            code: KeyCode::Enter,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        };
+        let effects = view.handle_key(enter, &ctx);
+        assert!(effects.overlay.is_none());
+        assert!(effects.actions.is_empty());
+        assert!(
+            !view
+                .keys(&ctx)
+                .iter()
+                .any(|(_, label)| *label == "modifica")
+        );
+    }
+}

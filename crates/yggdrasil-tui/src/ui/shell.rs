@@ -104,18 +104,17 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
                 .into_iter()
                 .map(|item| item.href)
                 .collect();
-            // Registro e impostazioni si leggono con `Cdr: Lettura`; senza
-            // `Scrittura` le impostazioni sono in sola lettura, come nella
-            // web (dove `tenant_nav` le nasconde).
-            let cdr = (permissions.cdr >= AccessLevel::Lettura)
-                .then_some([Section::Cdr, Section::Settings])
-                .into_iter()
-                .flatten();
+            // Come nella web (`tenant_nav`): il registro con `Cdr: Lettura`,
+            // le impostazioni solo con `Cdr: Scrittura`. La sezione resta in
+            // sola lettura per chi ha solo `Lettura`.
+            let cdr = (permissions.cdr >= AccessLevel::Lettura).then_some(Section::Cdr);
+            let settings = (permissions.cdr >= AccessLevel::Scrittura).then_some(Section::Settings);
             TENANT_SECTIONS
                 .iter()
                 .filter(|(path, _)| allowed.contains(&format!("/{tenant}/{path}")))
                 .map(|(_, section)| *section)
                 .chain(cdr)
+                .chain(settings)
                 .collect()
         }
     }

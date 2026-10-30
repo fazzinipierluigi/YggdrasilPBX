@@ -1805,10 +1805,17 @@ mod cdr {
         assert!(screen(&app).contains("Accesso negato"));
     }
 
+    /// Come la web (`tenant_nav`): il registro con `Cdr: Lettura`, le
+    /// impostazioni solo con `Cdr: Scrittura` (minor della review finale).
     #[test]
     fn cdr_and_settings_follow_the_cdr_permission() {
         let app = tenant(Permissions {
             cdr: AccessLevel::Lettura,
+            ..Permissions::default()
+        });
+        assert_eq!(app.menu_labels(), vec!["CDR"]);
+        let app = tenant(Permissions {
+            cdr: AccessLevel::Scrittura,
             ..Permissions::default()
         });
         assert_eq!(app.menu_labels(), vec!["CDR", "Impostazioni"]);
@@ -1842,23 +1849,6 @@ mod cdr {
                 _ => None,
             })
             .expect("lettura delle impostazioni")
-    }
-
-    #[test]
-    fn settings_are_read_only_without_write_permission() {
-        let mut app = tenant(Permissions {
-            cdr: AccessLevel::Lettura,
-            ..Permissions::default()
-        });
-        let actions = open(&mut app, "Impostazioni");
-        app.on_reply(settings_purpose(&actions), Ok(settings(12, true)));
-        let out = screen(&app);
-        assert!(out.contains("12 mesi"), "{out}");
-        assert!(out.contains("Attiva"), "{out}");
-        assert!(out.contains("Italia"), "{out}");
-        assert!(out.contains("sola lettura"), "{out}");
-        assert!(press(&mut app, KeyCode::Enter).is_empty());
-        assert!(!key_bar(&app).contains("salva"), "{}", key_bar(&app));
     }
 
     #[test]
