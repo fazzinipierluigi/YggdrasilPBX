@@ -21,6 +21,30 @@ pub enum PathView {
     Table,
 }
 
+impl PathView {
+    /// Valore salvato nel documento utente, uguale alla rappresentazione serde.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PathView::Timeline => "timeline",
+            PathView::Table => "table",
+        }
+    }
+}
+
+#[cfg(test)]
+mod path_view_tests {
+    use super::PathView;
+    use mongodb::bson::Bson;
+
+    #[test]
+    fn as_str_matches_serde_value() {
+        for view in [PathView::Timeline, PathView::Table] {
+            let serialized = mongodb::bson::to_bson(&view).unwrap();
+            assert_eq!(serialized, Bson::String(view.as_str().to_string()));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     #[serde(rename = "_id")]
@@ -114,13 +138,11 @@ pub async fn set_cdr_path_view(
     user_id: &str,
     view: PathView,
 ) -> Result<bool, AuthError> {
-    // La serializzazione di un enum senza dati non può fallire.
-    let value = mongodb::bson::to_bson(&view).expect("PathView serializza sempre in BSON");
     let result = db
         .collection::<User>(USERS_COLLECTION)
         .update_one(
             doc! { "_id": user_id },
-            doc! { "$set": { "cdr_path_view": value } },
+            doc! { "$set": { "cdr_path_view": view.as_str() } },
         )
         .await?;
     Ok(result.matched_count == 1)

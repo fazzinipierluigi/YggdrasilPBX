@@ -59,6 +59,42 @@ async fn set_then_read_table() {
 }
 
 #[tokio::test]
+async fn set_back_to_timeline() {
+    let mongo = common::start().await;
+    let db = mongo
+        .ctx
+        .tenant(&yggdrasil_db::TenantSlug::parse("acme").unwrap());
+    apply_pending(&db, &USER_MIGRATIONS).await.unwrap();
+
+    let created = create_user(&db, "Mario Rossi", "mrossi", None, "password123")
+        .await
+        .unwrap();
+    set_cdr_path_view(&db, &created.user_id, PathView::Table)
+        .await
+        .unwrap();
+
+    let updated = set_cdr_path_view(&db, &created.user_id, PathView::Timeline)
+        .await
+        .unwrap();
+    assert!(updated);
+
+    let view = cdr_path_view(&db, &created.user_id).await.unwrap();
+    assert_eq!(view, PathView::Timeline);
+}
+
+#[tokio::test]
+async fn unknown_user_reads_timeline() {
+    let mongo = common::start().await;
+    let db = mongo
+        .ctx
+        .tenant(&yggdrasil_db::TenantSlug::parse("acme").unwrap());
+    apply_pending(&db, &USER_MIGRATIONS).await.unwrap();
+
+    let view = cdr_path_view(&db, "non-esiste").await.unwrap();
+    assert_eq!(view, PathView::Timeline);
+}
+
+#[tokio::test]
 async fn unknown_user_is_false() {
     let mongo = common::start().await;
     let db = mongo
