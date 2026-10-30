@@ -1,0 +1,214 @@
+//! Sezione Impostazioni: conservazione del registro chiamate, censura dei
+//! nomi esterni e Paese predefinito del tenant, come la pagina web. Con
+//! `Cdr: Scrittura` `Invio` apre il modulo (che `Invio` salva); senza, i
+//! valori sono in sola lettura.
+
+use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::text::Line;
+use serde_json::Value;
+
+use yggdrasil_ui::pages::settings::{COUNTRY_HINT, MASK_HINT, RETENTION_HINT};
+use yggdrasil_ui::server::{
+    ACCESS_DENIED, AccessLevel, INVALID_RETENTION, ManageError, TenantSettingsForm,
+};
+
+use crate::protocol::Op;
+use crate::ui::app::{Action, Ctx, Effects, FormOverlay, Overlay, Purpose, Submit, decode};
+use crate::ui::form::{Field, Form};
+use crate::ui::layout::{KeyHint, error_style, muted_style, wrapped};
+use crate::ui::manage::{heading, item, permissions};
+
+#[derive(Debug, Clone)]
+pub struct SettingsView {
+    settings: Option<TenantSettingsForm>,
+    error: Option<String>,
+    load: bool,
+}
+
+impl Default for SettingsView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SettingsView {
+    pub fn new() -> Self {
+        Self {
+            settings: None,
+            error: None,
+            load: true,
+        }
+    }
+
+    pub fn tick(&mut self) -> Vec<Action> {
+        if !std::mem::take(&mut self.load) {
+            return Vec::new();
+        }
+        vec![Action::Call {
+            purpose: Purpose::Settings,
+            op: Op::TenantSettingsGet,
+        }]
+    }
+
+    pub fn refresh(&mut self) {
+        self.load = true;
+    }
+
+    pub fn on_reply(&mut self, result: Result<Value, ManageError>) {
+        match result.and_then(decode::<TenantSettingsForm>) {
+            Ok(settings) => {
+                self.settings = Some(settings);
+                self.error = None;
+            }
+            Err(error) => {
+                if error.message == ACCESS_DENIED {
+                    self.settings = None;
+                }
+                self.error = Some(error.message);
+            }
+        }
+    }
+
+    fn can_write(ctx: &Ctx) -> bool {
+        permissions(ctx).cdr >= AccessLevel::Scrittura
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent, ctx: &Ctx) -> Effects {
+        match key.code {
+            KeyCode::Char('r') => {
+                self.refresh();
+                Effects::default()
+            }
+            KeyCode::Enter if Self::can_write(ctx) => match &self.settings {
+                Some(settings) => Effects::overlay(Overlay::Form(FormOverlay {
+                    intro: vec!["Le modifiche valgono da subito.".to_string()],
+                    form: form(settings),
+                    submit: Submit::Settings,
+                    busy: false,
+                })),
+                None => Effects::default(),
+            },
+            _ => Effects::default(),
+        }
+    }
+
+    pub fn keys(&self, ctx: &Ctx) -> Vec<KeyHint> {
+        let mut keys = Vec::new();
+        if Self::can_write(ctx) {
+            keys.push(("Invio", "modifica"));
+        }
+        keys.push(("r", "ricarica"));
+        keys
+    }
+
+    pub fn render(&self, frame: &mut Frame, area: Rect, ctx: &Ctx) {
+        let mut lines: Vec<Line> = Vec::new();
+        if let Some(error) = &self.error {
+            lines.push(Line::styled(error.clone(), error_style()));
+            lines.push(Line::raw(""));
+        }
+        let Some(settings) = &self.settings else {
+            if self.error.is_none() {
+                lines.push(Line::styled("Lettura delle impostazioni…", muted_style()));
+            }
+            frame.render_widget(wrapped(lines), area);
+            return;
+        };
+        lines.push(heading("Registro chiamate"));
+        if !Self::can_write(ctx) {
+            lines.push(Line::styled(
+                "Impostazioni in sola lettura: per cambiarle serve il permesso di scrittura sul registro chiamate.",
+                muted_style(),
+            ));
+        }
+        lines.push(Line::raw(""));
+        lines.push(item(
+            "Conservazione",
+            format!("{} mesi", settings.retention_months),
+        ));
+        lines.push(item(
+            "Censura del nome degli esterni",
+            if settings.mask_external_names {
+                "Attiva"
+            } else {
+                "Non attiva"
+            },
+        ));
+        lines.push(item("Paese predefinito", country_name(settings)));
+        frame.render_widget(wrapped(lines), area);
+    }
+}
+
+/// Nome del Paese predefinito (il codice se non è nell'elenco).
+fn country_name(settings: &TenantSettingsForm) -> String {
+    settings
+        .countries
+        .iter()
+        .find(|(code, _)| *code == settings.default_country)
+        .map_or_else(
+            || settings.default_country.clone(),
+            |(_, name)| name.clone(),
+        )
+}
+
+/// Modulo con i valori attuali.
+fn form(settings: &TenantSettingsForm) -> Form {
+    let mask = if settings.mask_external_names {
+        "true"
+    } else {
+        "false"
+    };
+    Form::new(
+        "Impostazioni",
+        vec![
+            Field::text("retention_months", "Conservazione (mesi)")
+                .with_value(settings.retention_months.to_string())
+                .max_chars(2)
+                .hint(RETENTION_HINT),
+            Field::select(
+                "mask_external_names",
+                "Censura nomi esterni",
+                vec![
+                    ("false".to_string(), "No".to_string()),
+                    ("true".to_string(), "Sì".to_string()),
+                ],
+            )
+            .with_value(mask)
+            .hint(MASK_HINT),
+            Field::select(
+                "default_country",
+                "Paese predefinito",
+                settings.countries.clone(),
+            )
+            .with_value(settings.default_country.clone())
+            .hint(COUNTRY_HINT),
+        ],
+    )
+}
+
+/// Operazione dai valori del modulo. Un numero di mesi che non è un numero
+/// è fuori intervallo, come per la web.
+pub fn op(form: &Form) -> Result<Op, ManageError> {
+    let retention_months =
+        form.value("retention_months")
+            .trim()
+            .parse()
+            .map_err(|_| ManageError {
+                field: Some("retention_months".to_string()),
+                message: INVALID_RETENTION.to_string(),
+            })?;
+    Ok(Op::TenantSettingsUpdate {
+        input: TenantSettingsForm {
+            retention_months,
+            mask_external_names: form.value("mask_external_names") == "true",
+            default_country: form.value("default_country").to_string(),
+            countries: Vec::new(),
+        },
+    })
+}
+
+pub fn done() -> String {
+    "Impostazioni salvate".to_string()
+}

@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use crossterm::event::KeyEvent;
 use ratatui::Frame;
+use ratatui::text::Line;
 use serde_json::Value;
 
 use yggdrasil_ui::layout::tenant_nav;
@@ -18,12 +19,13 @@ use yggdrasil_ui::server::{ACCESS_DENIED, AccessLevel, SystemStatus};
 use crate::protocol::{Identity, LogKind, ManageError, Op};
 use crate::ui::app::{Action, Effects, Env, Purpose, STATUS_PERIOD, decode};
 use crate::ui::calls::CallsView;
-use crate::ui::cdr;
-use crate::ui::layout::KeyHint;
+use crate::ui::cdr::CdrView;
+use crate::ui::layout::{KeyHint, muted_style, wrapped};
 use crate::ui::logs::LogView;
 use crate::ui::manage::ManageView;
 use crate::ui::platform_trunks::TrunksView;
 use crate::ui::poll::Poll;
+use crate::ui::settings::SettingsView;
 use crate::ui::status::{self, StatusView};
 
 /// Voci del menu.
@@ -40,6 +42,7 @@ pub enum Section {
     LogAsterisk,
     LogYggdrasil,
     Cdr,
+    Settings,
 }
 
 impl Section {
@@ -56,6 +59,7 @@ impl Section {
             Self::LogAsterisk => "Log Asterisk",
             Self::LogYggdrasil => "Log Yggdrasil",
             Self::Cdr => "CDR",
+            Self::Settings => "Impostazioni",
         }
     }
 
@@ -90,7 +94,6 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             Section::PlatformTrunks,
             Section::LogAsterisk,
             Section::LogYggdrasil,
-            Section::Cdr,
         ],
         Identity::Tenant {
             tenant,
@@ -101,11 +104,18 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
                 .into_iter()
                 .map(|item| item.href)
                 .collect();
+            // Registro e impostazioni si leggono con `Cdr: Lettura`; senza
+            // `Scrittura` le impostazioni sono in sola lettura, come nella
+            // web (dove `tenant_nav` le nasconde).
+            let cdr = (permissions.cdr >= AccessLevel::Lettura)
+                .then_some([Section::Cdr, Section::Settings])
+                .into_iter()
+                .flatten();
             TENANT_SECTIONS
                 .iter()
                 .filter(|(path, _)| allowed.contains(&format!("/{tenant}/{path}")))
                 .map(|(_, section)| *section)
-                .chain(std::iter::once(Section::Cdr))
+                .chain(cdr)
                 .collect()
         }
     }
@@ -145,7 +155,10 @@ pub enum Content {
     PlatformTrunks(TrunksView),
     /// Interni, code, trunk e rotte del tenant.
     Manage(Box<ManageView>),
-    Cdr,
+    Cdr(Box<CdrView>),
+    Settings(SettingsView),
+    /// Nessuna sezione ammessa dai permessi.
+    Empty,
 }
 
 impl Content {
@@ -165,13 +178,14 @@ impl Content {
                 Self::Log(LogKind::Yggdrasil, LogView::default()),
                 vec![Action::Subscribe(LogKind::Yggdrasil)],
             ),
+            Section::Cdr => (Self::Cdr(Box::default()), Vec::new()),
+            Section::Settings => (Self::Settings(SettingsView::new()), Vec::new()),
             // Le sezioni di gestione sono aperte sopra.
-            Section::Cdr
-            | Section::Extensions
+            Section::Extensions
             | Section::Queues
             | Section::Trunks
             | Section::OutboundRoutes
-            | Section::InboundRoutes => (Self::Cdr, Vec::new()),
+            | Section::InboundRoutes => (Self::Empty, Vec::new()),
         }
     }
 
@@ -189,7 +203,9 @@ impl Content {
             Self::Calls(view) => view.tick(ctx),
             Self::PlatformTrunks(view) => view.tick(ctx),
             Self::Manage(view) => view.tick(ctx),
-            Self::Log(..) | Self::Cdr => Vec::new(),
+            Self::Cdr(view) => view.tick(),
+            Self::Settings(view) => view.tick(),
+            Self::Log(..) | Self::Empty => Vec::new(),
         }
     }
 
@@ -199,7 +215,9 @@ impl Content {
             Self::Calls(view) => view.refresh(),
             Self::PlatformTrunks(view) => view.refresh(),
             Self::Manage(view) => view.refresh(),
-            Self::Log(..) | Self::Cdr => {}
+            Self::Cdr(view) => view.refresh(),
+            Self::Settings(view) => view.refresh(),
+            Self::Log(..) | Self::Empty => {}
         }
     }
 
@@ -208,6 +226,7 @@ impl Content {
         match self {
             Self::Log(_, view) => view.editing(),
             Self::Manage(view) => view.captures_input(),
+            Self::Cdr(view) => view.captures_input(),
             _ => false,
         }
     }
@@ -217,6 +236,7 @@ impl Content {
     pub fn handles_esc(&self) -> bool {
         match self {
             Self::Manage(view) => view.handles_esc(),
+            Self::Cdr(view) => view.handles_esc(),
             _ => false,
         }
     }
@@ -231,7 +251,9 @@ impl Content {
                 view.handle_key(key);
                 Effects::default()
             }
-            Self::Cdr => Effects::default(),
+            Self::Cdr(view) => view.handle_key(key),
+            Self::Settings(view) => view.handle_key(key, ctx),
+            Self::Empty => Effects::default(),
         }
     }
 
@@ -245,6 +267,8 @@ impl Content {
             (Self::Status(view), Purpose::DashboardCounts) => view.on_counts(result, ctx),
             (Self::Calls(view), Purpose::Calls) => view.on_reply(result, ctx.now),
             (Self::PlatformTrunks(view), Purpose::PlatformTrunks) => view.on_reply(result),
+            (Self::Cdr(view), Purpose::Cdr(fetch)) => return view.on_reply(fetch, result),
+            (Self::Settings(view), Purpose::Settings) => view.on_reply(result),
             (Self::Manage(view), Purpose::Manage(section, fetch)) if view.section() == section => {
                 return view.on_reply(fetch, result);
             }
@@ -261,7 +285,9 @@ impl Content {
             Self::PlatformTrunks(view) => view.keys(),
             Self::Manage(view) => view.keys(ctx),
             Self::Log(_, view) => view.keys(),
-            Self::Cdr => Vec::new(),
+            Self::Cdr(view) => view.keys(),
+            Self::Settings(view) => view.keys(ctx),
+            Self::Empty => Vec::new(),
         }
     }
 
@@ -272,7 +298,15 @@ impl Content {
             Self::PlatformTrunks(view) => view.render(frame, area),
             Self::Manage(view) => view.render(frame, area, ctx),
             Self::Log(_, view) => view.render(frame, area),
-            Self::Cdr => cdr::render(frame, area),
+            Self::Cdr(view) => view.render(frame, area),
+            Self::Settings(view) => view.render(frame, area, ctx),
+            Self::Empty => frame.render_widget(
+                wrapped(Line::styled(
+                    "Nessuna sezione disponibile con i tuoi permessi.",
+                    muted_style(),
+                )),
+                area,
+            ),
         }
     }
 }
@@ -299,14 +333,18 @@ pub struct Main {
 impl Main {
     pub(crate) fn new(identity: Identity, env: &Env) -> (Self, Vec<Action>) {
         let menu = menu_for(&identity);
-        let first = menu.first().copied().unwrap_or(Section::Cdr);
+        let first = menu.first().copied();
         let (enabled, can_stop_service) = match &identity {
             Identity::Platform { .. } => (true, env.is_root && env.init.is_some()),
             Identity::Tenant { permissions, .. } => {
                 (permissions.stato >= AccessLevel::Lettura, false)
             }
         };
-        let (content, actions) = Content::open(first);
+        let (content, actions) = match first {
+            Some(first) => Content::open(first),
+            None => (Content::Empty, Vec::new()),
+        };
+        let first = first.unwrap_or(Section::Status);
         let main = Self {
             identity,
             menu,

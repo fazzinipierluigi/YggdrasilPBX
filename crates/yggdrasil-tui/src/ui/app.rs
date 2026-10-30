@@ -25,6 +25,7 @@ use crate::client::{ClientError, LoginFailure};
 use crate::logtail::LogChunk;
 use crate::protocol::{Identity, LogKind, LogPaths, ManageError, Op, ServerMsg, ServiceMode};
 use crate::service::{InitSystem, ServiceAction};
+use crate::ui::cdr::CdrFetch;
 use crate::ui::confirm::{Confirm, ConfirmEvent, Then};
 use crate::ui::form::{Form, FormEvent};
 use crate::ui::layout::{self, KeyHint};
@@ -32,7 +33,7 @@ use crate::ui::login::Login;
 use crate::ui::manage::{Fetch, Save};
 use crate::ui::service_down::{DownReason, ServiceDown, SetupScreen};
 use crate::ui::status;
-use crate::ui::{extensions, inbound_routes, outbound_routes, queues, trunks};
+use crate::ui::{extensions, inbound_routes, outbound_routes, queues, settings, trunks};
 
 pub use crate::ui::poll::Poll;
 pub use crate::ui::shell::{Content, Ctx, Focus, Main, Section, SystemPanel};
@@ -138,6 +139,10 @@ pub enum Purpose {
     Manage(Section, Fetch),
     /// Credenziali SIP da mostrare una volta (rigenerazione della password).
     Credentials,
+    /// Risposta della sezione CDR.
+    Cdr(CdrFetch),
+    /// Lettura delle impostazioni del tenant.
+    Settings,
 }
 
 /// Esito della connessione, senza il client (lo tiene il ciclo).
@@ -197,6 +202,8 @@ pub enum Submit {
     Trunk(Save),
     OutboundRoute(Save),
     InboundRoute(Save),
+    /// Impostazioni del tenant.
+    Settings,
 }
 
 impl Submit {
@@ -218,6 +225,7 @@ impl Submit {
             Self::Trunk(save) => trunks::op(save, form),
             Self::OutboundRoute(save) => outbound_routes::op(save, form),
             Self::InboundRoute(save) => inbound_routes::op(save, form),
+            Self::Settings => settings::op(form),
         }
     }
 
@@ -231,6 +239,7 @@ impl Submit {
             Self::Trunk(save) => trunks::done(save, form),
             Self::OutboundRoute(save) => outbound_routes::done(save, form),
             Self::InboundRoute(save) => inbound_routes::done(save, form),
+            Self::Settings => settings::done(),
         }
     }
 
@@ -610,6 +619,8 @@ impl App {
             Purpose::DashboardCounts
             | Purpose::Calls
             | Purpose::PlatformTrunks
+            | Purpose::Cdr(..)
+            | Purpose::Settings
             | Purpose::Manage(..) => {
                 let ctx = Ctx {
                     identity: &main.identity,

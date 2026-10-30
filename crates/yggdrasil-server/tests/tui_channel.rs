@@ -22,7 +22,7 @@ use yggdrasil_tui::{
     ClientMsg, Identity, LogKind, LogPaths, ManageError, Op, PROTOCOL_VERSION, ServerMsg,
     ServiceMode, read_frame, write_frame,
 };
-use yggdrasil_ui::server::{self as ui, AccessLevel, ExtensionInput};
+use yggdrasil_ui::server::{self as ui, AccessLevel, CdrQuery, ExtensionInput};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -1045,5 +1045,125 @@ async fn setup_mode_says_setup_and_refuses_login() {
         }
     );
     assert!(ui::KNOWN_ERROR_MESSAGES.contains(&ui::SETUP_REQUIRED));
+    service.shutdown().await;
+}
+
+// --- Registro chiamate -------------------------------------------------------
+
+/// Il canale locale non manda mai il numero esterno completo a chi non ha
+/// `PersonalData: Lettura` (qui l'amministratore del tenant del seed: `Cdr`
+/// in scrittura, dati personali a Nessuno): né nel JSON della ricerca né in
+/// quello delle impostazioni.
+#[tokio::test]
+async fn cdr_search_over_the_socket_is_masked_for_the_seed_admin() {
+    use mongodb::bson::DateTime;
+    use yggdrasil_telephony::cdr::number::{mask_number, normalize};
+    use yggdrasil_telephony::cdr::record::{
+        CdrRecord, Direction, OutcomeKind, Party, PartyKind, Step,
+    };
+    use yggdrasil_telephony::cdr::store::insert_record;
+
+    const NUMBER: &str = "+393331234567";
+    let (_mongo, service) = seeded().await;
+    add_user(
+        &service.state,
+        "acme",
+        "cdradmin",
+        vec![(Module::Cdr, Level::Scrittura)],
+    )
+    .await;
+    let db = service
+        .state
+        .mongo
+        .tenant(&TenantSlug::parse("acme").unwrap());
+    let started = 1_793_348_042_000;
+    insert_record(
+        &db,
+        &CdrRecord {
+            id: "1793348042.1".to_string(),
+            started_at: DateTime::from_millis(started),
+            answered_at: Some(DateTime::from_millis(started + 5_000)),
+            ended_at: DateTime::from_millis(started + 65_000),
+            total_ms: 65_000,
+            talk_ms: 60_000,
+            direction: Direction::Inbound,
+            caller: Party {
+                kind: PartyKind::External,
+                number: NUMBER.to_string(),
+                name: None,
+                e164: Some(NUMBER.to_string()),
+                country: Some("IT".to_string()),
+            },
+            callee: Party {
+                kind: PartyKind::Extension,
+                number: "202".to_string(),
+                name: None,
+                e164: None,
+                country: None,
+            },
+            outcome: OutcomeKind::Answered,
+            answered_by: Some("202".to_string()),
+            incomplete: false,
+            steps: vec![Step {
+                offset_ms: 0,
+                kind: "ring".to_string(),
+                subject: NUMBER.to_string(),
+                subject_kind: PartyKind::External,
+                outcome: Some("risposto".to_string()),
+                duration_ms: Some(5_000),
+                detail: None,
+                from: None,
+            }],
+            search_numbers: vec![NUMBER.to_string()],
+            search_extensions: vec!["202".to_string()],
+        },
+    )
+    .await
+    .unwrap();
+
+    let (mut client, _) = Client::connect(&service.socket).await;
+    let login = client.login(Some("acme"), "cdradmin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    let page = client
+        .call(Op::CdrSearch {
+            query: CdrQuery::default(),
+        })
+        .await
+        .unwrap();
+    let raw = serde_json::to_string(&page).unwrap();
+    assert_eq!(page["rows"].as_array().unwrap().len(), 1, "{raw}");
+    assert!(!raw.contains("3331234567"), "numero in chiaro: {raw}");
+    assert!(
+        raw.contains(&mask_number(&normalize(NUMBER, "IT"))),
+        "numero non censurato: {raw}"
+    );
+    assert_eq!(page["numbers_visible"], false, "{raw}");
+
+    // Impostazioni e vista: stessa funzione della web, ammesse a `Cdr`.
+    let settings = client.call(Op::TenantSettingsGet).await.unwrap();
+    assert!(settings["retention_months"].is_number(), "{settings}");
+    client
+        .call(Op::CdrSetView {
+            view: ui::PathViewChoice::Table,
+        })
+        .await
+        .unwrap();
+    let page = client
+        .call(Op::CdrSearch {
+            query: CdrQuery::default(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(page["view"], "Table");
+
+    // Un utente senza `Cdr` non legge il registro.
+    let (mut other, _) = Client::connect(&service.socket).await;
+    other.login(Some("acme"), "lister", "password123").await;
+    let result = other
+        .call(Op::CdrSearch {
+            query: CdrQuery::default(),
+        })
+        .await;
+    assert_eq!(result, denied());
     service.shutdown().await;
 }

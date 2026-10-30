@@ -23,11 +23,13 @@ pub mod platform_trunks;
 pub mod poll;
 pub mod queues;
 pub mod service_down;
+pub mod settings;
 pub mod shell;
 pub mod status;
 pub mod trunks;
 
 pub use app::{Action, App, ConnectOutcome, Env, Overlay, Purpose, Section, Submit};
+pub use cdr::CdrFetch;
 pub use form::{Field, FieldKind, Form, FormEvent};
 pub use layout::TOO_SMALL;
 pub use manage::{Fetch, Save};

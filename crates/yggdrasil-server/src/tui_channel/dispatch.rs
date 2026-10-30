@@ -143,5 +143,9 @@ async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::PlatformTrunkRevoke { target, reason } => {
             json((m.platform_trunk_revoke)(target, reason).await)
         }
+        Op::CdrSearch { query } => json((m.cdr_search)(t, query).await),
+        Op::CdrSetView { view } => json((m.cdr_set_view)(t, view).await),
+        Op::TenantSettingsGet => json((m.tenant_settings_get)(t).await),
+        Op::TenantSettingsUpdate { input } => json((m.tenant_settings_update)(t, input).await),
     }
 }

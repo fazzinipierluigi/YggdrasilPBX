@@ -21,10 +21,10 @@ use leptos::prelude::*;
 /// Campi del modulo.
 const FIELDS: &[&str] = &["retention_months", "mask_external_names", "default_country"];
 
-const RETENTION_HINT: &str = "Per quanti mesi si conservano le chiamate nel registro, da 1 a 60. Le più vecchie si eliminano da sole.";
-const MASK_HINT: &str =
+pub const RETENTION_HINT: &str = "Per quanti mesi si conservano le chiamate nel registro, da 1 a 60. Le più vecchie si eliminano da sole.";
+pub const MASK_HINT: &str =
     "Mostra «•••» al posto del nome delle persone esterne a chi non può vedere i dati personali.";
-const COUNTRY_HINT: &str = "Il Paese dei numeri senza prefisso internazionale: serve a riconoscere il Paese di una chiamata.";
+pub const COUNTRY_HINT: &str = "Il Paese dei numeri senza prefisso internazionale: serve a riconoscere il Paese di una chiamata.";
 
 /// Impostazioni del tenant.
 #[component]

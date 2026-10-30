@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use yggdrasil_ui::server::{
-    ExtensionInput, InboundRouteInput, OutboundRouteInput, PlatformTrunkTarget, QueueInput,
-    TrunkInput,
+    CdrQuery, ExtensionInput, InboundRouteInput, OutboundRouteInput, PathViewChoice,
+    PlatformTrunkTarget, QueueInput, TenantSettingsForm, TrunkInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 
@@ -236,6 +236,16 @@ pub enum Op {
         target: PlatformTrunkTarget,
         reason: String,
     },
+    CdrSearch {
+        query: CdrQuery,
+    },
+    CdrSetView {
+        view: PathViewChoice,
+    },
+    TenantSettingsGet,
+    TenantSettingsUpdate {
+        input: TenantSettingsForm,
+    },
 }
 
 impl Op {
@@ -290,6 +300,10 @@ impl Op {
             Self::PlatformTrunkApprove { .. } => "platform_trunk_approve",
             Self::PlatformTrunkReject { .. } => "platform_trunk_reject",
             Self::PlatformTrunkRevoke { .. } => "platform_trunk_revoke",
+            Self::CdrSearch { .. } => "cdr_search",
+            Self::CdrSetView { .. } => "cdr_set_view",
+            Self::TenantSettingsGet => "tenant_settings_get",
+            Self::TenantSettingsUpdate { .. } => "tenant_settings_update",
         }
     }
 
@@ -342,7 +356,11 @@ impl Op {
             | Self::InboundRouteUpdate { .. }
             | Self::InboundRouteDelete { .. }
             | Self::ActiveCallsList
-            | Self::TenantDashboardCounts => false,
+            | Self::TenantDashboardCounts
+            | Self::CdrSearch { .. }
+            | Self::CdrSetView { .. }
+            | Self::TenantSettingsGet
+            | Self::TenantSettingsUpdate { .. } => false,
         }
     }
 }
@@ -720,13 +738,28 @@ mod tests {
                 target: target(),
                 reason: s(),
             },
+            Op::CdrSearch {
+                query: CdrQuery::default(),
+            },
+            Op::CdrSetView {
+                view: PathViewChoice::Table,
+            },
+            Op::TenantSettingsGet,
+            Op::TenantSettingsUpdate {
+                input: TenantSettingsForm {
+                    retention_months: 12,
+                    mask_external_names: false,
+                    default_country: s(),
+                    countries: Vec::new(),
+                },
+            },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 46);
+        assert_eq!(ops.len(), 50);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();

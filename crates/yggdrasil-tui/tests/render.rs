@@ -150,7 +150,6 @@ fn platform_shell_80x24_has_every_section_and_the_status_bar() {
         "Trunk IP",
         "Log Asterisk",
         "Log Yggdrasil",
-        "CDR",
     ] {
         assert!(out.contains(label), "manca {label}:\n{out}");
     }
@@ -160,6 +159,17 @@ fn platform_shell_80x24_has_every_section_and_the_status_bar() {
     assert!(out.contains("? aiuto"), "{out}");
     assert!(out.contains("q esci"), "{out}");
     assert!(!out.contains(TOO_SMALL));
+}
+
+#[test]
+fn platform_menu_has_no_cdr() {
+    let app = platform();
+    assert!(
+        !app.menu_labels().contains(&"CDR"),
+        "{:?}",
+        app.menu_labels()
+    );
+    assert!(!screen(&app).contains("CDR"));
 }
 
 #[test]
@@ -184,7 +194,7 @@ fn tenant_shell_shows_only_the_permitted_sections() {
         stato: AccessLevel::Lettura,
         ..Permissions::default()
     });
-    assert_eq!(app.menu_labels(), vec!["Stato", "CDR"]);
+    assert_eq!(app.menu_labels(), vec!["Stato"]);
     let out = screen(&app);
     assert!(out.contains("acme (mario)"), "{out}");
     assert!(out.contains("Stato"));
@@ -196,7 +206,7 @@ fn tenant_shell_shows_only_the_permitted_sections() {
         active_calls: AccessLevel::Elenco,
         ..Permissions::default()
     });
-    assert_eq!(app.menu_labels(), vec!["Chiamate", "CDR"]);
+    assert_eq!(app.menu_labels(), vec!["Chiamate"]);
 }
 
 #[test]

@@ -306,14 +306,15 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Rotte uscita",
             "Rotte entrata",
             "Chiamate",
-            "CDR"
+            "CDR",
+            "Impostazioni"
         ]
     );
     let app = tenant(Permissions {
         queues: AccessLevel::Elenco,
         ..Permissions::default()
     });
-    assert_eq!(app.menu_labels(), vec!["Code", "CDR"]);
+    assert_eq!(app.menu_labels(), vec!["Code"]);
 }
 
 #[test]
@@ -1523,4 +1524,370 @@ fn form_errors_without_a_field_go_on_top() {
     let out = screen(&app);
     assert!(out.contains("L'elemento è stato modificato"), "{out}");
     assert!(out.contains("Modifica interno 100"), "{out}");
+}
+
+// --- Registro chiamate e impostazioni -----------------------------------------
+
+mod cdr {
+    use super::*;
+    use yggdrasil_ui::server::{
+        CdrPage, CdrPartyRow, CdrQuery, CdrRow, CdrStepRow, PathViewChoice, TenantSettingsForm,
+        step_columns, step_sentence,
+    };
+
+    fn party(number: &str, name: Option<&str>, external: bool) -> CdrPartyRow {
+        CdrPartyRow {
+            number: number.into(),
+            name: name.map(str::to_string),
+            external,
+        }
+    }
+
+    fn step(offset_ms: i64, kind: &str, subject: &str) -> CdrStepRow {
+        CdrStepRow {
+            offset_ms,
+            kind: kind.into(),
+            subject: subject.into(),
+            external: false,
+            outcome: None,
+            duration_ms: None,
+            detail: None,
+            from: None,
+        }
+    }
+
+    fn steps() -> Vec<CdrStepRow> {
+        vec![
+            CdrStepRow {
+                detail: Some("0612345678".into()),
+                ..step(0, "inbound_trunk", "Telecom")
+            },
+            step(10, "inbound_route", "Centralino"),
+            CdrStepRow {
+                outcome: Some("risposto".into()),
+                duration_ms: Some(22_000),
+                ..step(29_000, "ring", "202")
+            },
+            CdrStepRow {
+                detail: Some("16 Normal Clearing".into()),
+                ..step(272_000, "hangup", "chiamante")
+            },
+        ]
+    }
+
+    fn row(id: &str, started: &str, caller: &str) -> CdrRow {
+        CdrRow {
+            id: id.into(),
+            started: started.into(),
+            caller: party(caller, Some("Mario Rossi"), true),
+            callee: party("202", Some("Luisa"), false),
+            country: Some(("IT".into(), "Italia".into())),
+            talk_ms: 221_000,
+            total_ms: 272_000,
+            direction: "Entrata".into(),
+            outcome: "Risposta".into(),
+            answered_by: Some("202".into()),
+            incomplete: false,
+            steps: steps(),
+        }
+    }
+
+    fn page(rows: Vec<CdrRow>, has_more: bool, view: PathViewChoice) -> Value {
+        to_json(&CdrPage {
+            rows,
+            page: 0,
+            has_more,
+            view,
+            numbers_visible: false,
+        })
+    }
+
+    /// Purpose e operazione della ricerca fra le azioni.
+    fn search(actions: &[Action]) -> (Purpose, CdrQuery) {
+        actions
+            .iter()
+            .find_map(|action| match action {
+                Action::Call {
+                    purpose,
+                    op: Op::CdrSearch { query },
+                } => Some((*purpose, query.clone())),
+                _ => None,
+            })
+            .expect("una ricerca")
+    }
+
+    fn opened(view: PathViewChoice) -> App {
+        let mut app = writer();
+        let actions = open(&mut app, "CDR");
+        let (purpose, query) = search(&actions);
+        assert_eq!(query, CdrQuery::default());
+        let rows = vec![
+            row("1", "2026-10-30 09:15:02", "+39 333 ••• •567"),
+            row(
+                "2",
+                "2026-10-30 08:01:44",
+                "+39 333 ••• •999 con un nome davvero molto lungo",
+            ),
+        ];
+        app.on_reply(purpose, Ok(page(rows, true, view)));
+        app
+    }
+
+    #[test]
+    fn cdr_list_fits_80_columns() {
+        let app = opened(PathViewChoice::Timeline);
+        let out = screen(&app);
+        for line in out.lines() {
+            assert!(line.chars().count() <= 80, "{line}");
+        }
+        for text in ["Inizio", "Da", "Paese", "Durata", "Esito"] {
+            assert!(out.contains(text), "manca {text}:\n{out}");
+        }
+        assert!(out.contains("10-30 09:15:02"), "{out}");
+        assert!(out.contains("10-30 08:01:44"), "{out}");
+        // Il numero censurato (16 colonne) è tagliato con "…" nella colonna.
+        assert!(out.contains("+39 333 •…"), "{out}");
+        assert!(out.contains("3:41"), "{out}");
+        assert!(out.contains("Risposta"), "{out}");
+        assert!(out.contains("IT"), "{out}");
+        // Il numero troppo lungo è tagliato con "…", mai a capo.
+        assert!(out.contains('…'), "{out}");
+        assert!(!out.contains("davvero molto lungo"), "{out}");
+        assert!(out.contains("Pagina 1"), "{out}");
+    }
+
+    #[test]
+    fn cdr_expanded_timeline() {
+        let mut app = opened(PathViewChoice::Timeline);
+        press(&mut app, KeyCode::Enter);
+        let out = screen(&app);
+        for step in steps() {
+            let line = format!(
+                "{}  {}",
+                yggdrasil_ui::server::format_offset(step.offset_ms),
+                step_sentence(&step)
+            );
+            assert!(out.contains(&line), "manca «{line}»:\n{out}");
+        }
+        // Un secondo Invio chiude la riga.
+        press(&mut app, KeyCode::Enter);
+        assert!(!screen(&app).contains("Rotta in entrata Centralino"));
+    }
+
+    #[test]
+    fn cdr_expanded_table_after_v() {
+        let mut app = opened(PathViewChoice::Timeline);
+        let actions = press(&mut app, KeyCode::Char('v'));
+        let [Action::Call { purpose, op }] = actions.as_slice() else {
+            panic!("{actions:?}");
+        };
+        assert_eq!(
+            *op,
+            Op::CdrSetView {
+                view: PathViewChoice::Table
+            }
+        );
+        app.on_reply(*purpose, Ok(Value::Null));
+        press(&mut app, KeyCode::Enter);
+        let out = screen(&app);
+        for header in ["Tempo", "Passaggio", "Oggetto", "Esito", "Durata"] {
+            assert!(out.contains(header), "manca {header}:\n{out}");
+        }
+        for step in steps() {
+            // Tempo e passaggio entrano sempre interi; oggetto ed esito
+            // sono tagliati con "…" se la riga è stretta.
+            let [offset, kind, object, ..] = step_columns(&step);
+            for text in [offset, kind] {
+                assert!(out.contains(&text), "manca «{text}»:\n{out}");
+            }
+            let shown: String = object.chars().take(10).collect();
+            assert!(out.contains(&shown), "manca «{shown}»:\n{out}");
+        }
+        assert!(out.contains("risposto"), "{out}");
+        for line in out.lines() {
+            assert!(line.chars().count() <= 80, "{line}");
+        }
+    }
+
+    #[test]
+    fn cdr_view_choice_from_the_server_is_used() {
+        let mut app = opened(PathViewChoice::Table);
+        press(&mut app, KeyCode::Enter);
+        assert!(screen(&app).contains("Passaggio"));
+    }
+
+    #[test]
+    fn cdr_filters_pages_and_reload() {
+        let mut app = opened(PathViewChoice::Timeline);
+        // `/` apre il riquadro; i tasti vanno ai campi, anche `q`.
+        press(&mut app, KeyCode::Char('/'));
+        assert!(screen(&app).contains("Numero"), "{}", screen(&app));
+        type_text(&mut app, "qx12");
+        press(&mut app, KeyCode::Tab);
+        type_text(&mut app, "2026-10-01");
+        let actions = press(&mut app, KeyCode::Enter);
+        let (purpose, query) = search(&actions);
+        assert_eq!(query.number, "qx12");
+        assert_eq!(query.from, "2026-10-01");
+        assert_eq!(query.page, 0);
+        // Un errore del server resta accanto al campo, il riquadro resta.
+        app.on_reply(
+            purpose,
+            Err(ClientError::Manage(ManageError {
+                field: Some("from".into()),
+                message: "Data non valida".into(),
+            })),
+        );
+        assert!(screen(&app).contains("Data non valida"));
+        let actions = press(&mut app, KeyCode::Enter);
+        let (purpose, _) = search(&actions);
+        app.on_reply(purpose, Ok(page(vec![], false, PathViewChoice::Timeline)));
+        let out = screen(&app);
+        assert!(out.contains("Nessuna chiamata"), "{out}");
+        // Pagina successiva solo se ce n'è una; `r` ricarica la stessa.
+        assert!(!press(&mut app, KeyCode::PageDown).iter().any(|a| matches!(
+            a,
+            Action::Call {
+                op: Op::CdrSearch { .. },
+                ..
+            }
+        )));
+        let actions = press(&mut app, KeyCode::Char('r'));
+        let (_, query) = search(&actions);
+        assert_eq!(query.number, "qx12");
+    }
+
+    #[test]
+    fn cdr_next_and_previous_page() {
+        let mut app = opened(PathViewChoice::Timeline);
+        let actions = press(&mut app, KeyCode::PageDown);
+        let (purpose, query) = search(&actions);
+        assert_eq!(query.page, 1);
+        let mut next = CdrPage {
+            rows: vec![row("3", "2026-10-29 10:00:00", "+39 333 ••• •111")],
+            page: 1,
+            has_more: false,
+            view: PathViewChoice::Timeline,
+            numbers_visible: false,
+        };
+        app.on_reply(purpose, Ok(to_json(&next)));
+        assert!(screen(&app).contains("Pagina 2"));
+        let actions = press(&mut app, KeyCode::PageUp);
+        assert_eq!(search(&actions).1.page, 0);
+        next.page = 0;
+    }
+
+    #[test]
+    fn cdr_error_is_shown_above_the_list() {
+        let mut app = writer();
+        let actions = open(&mut app, "CDR");
+        let (purpose, _) = search(&actions);
+        app.on_reply(
+            purpose,
+            Err(ClientError::Manage(ManageError::general("Accesso negato"))),
+        );
+        assert!(screen(&app).contains("Accesso negato"));
+    }
+
+    #[test]
+    fn cdr_and_settings_follow_the_cdr_permission() {
+        let app = tenant(Permissions {
+            cdr: AccessLevel::Lettura,
+            ..Permissions::default()
+        });
+        assert_eq!(app.menu_labels(), vec!["CDR", "Impostazioni"]);
+        let app = tenant(Permissions {
+            cdr: AccessLevel::Elenco,
+            ..Permissions::default()
+        });
+        assert!(app.menu_labels().is_empty());
+    }
+
+    fn settings(retention: u8, mask: bool) -> Value {
+        to_json(&TenantSettingsForm {
+            retention_months: retention,
+            mask_external_names: mask,
+            default_country: "IT".into(),
+            countries: vec![
+                ("DE".into(), "Germania".into()),
+                ("IT".into(), "Italia".into()),
+            ],
+        })
+    }
+
+    fn settings_purpose(actions: &[Action]) -> Purpose {
+        actions
+            .iter()
+            .find_map(|a| match a {
+                Action::Call {
+                    purpose,
+                    op: Op::TenantSettingsGet,
+                } => Some(*purpose),
+                _ => None,
+            })
+            .expect("lettura delle impostazioni")
+    }
+
+    #[test]
+    fn settings_are_read_only_without_write_permission() {
+        let mut app = tenant(Permissions {
+            cdr: AccessLevel::Lettura,
+            ..Permissions::default()
+        });
+        let actions = open(&mut app, "Impostazioni");
+        app.on_reply(settings_purpose(&actions), Ok(settings(12, true)));
+        let out = screen(&app);
+        assert!(out.contains("12 mesi"), "{out}");
+        assert!(out.contains("Attiva"), "{out}");
+        assert!(out.contains("Italia"), "{out}");
+        assert!(out.contains("sola lettura"), "{out}");
+        assert!(press(&mut app, KeyCode::Enter).is_empty());
+        assert!(!key_bar(&app).contains("salva"), "{}", key_bar(&app));
+    }
+
+    #[test]
+    fn settings_form_saves_with_enter() {
+        let mut app = writer();
+        let actions = open(&mut app, "Impostazioni");
+        app.on_reply(settings_purpose(&actions), Ok(settings(12, false)));
+        assert!(screen(&app).contains("12 mesi"));
+        press(&mut app, KeyCode::Enter);
+        let out = screen(&app);
+        assert!(out.contains("Conservazione"), "{out}");
+        assert!(out.contains("Paese predefinito"), "{out}");
+        // Mesi: 12 → 6.
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        type_text(&mut app, "6");
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Left);
+        let actions = press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            submitted(&actions),
+            Op::TenantSettingsUpdate {
+                input: TenantSettingsForm {
+                    retention_months: 6,
+                    mask_external_names: true,
+                    default_country: "DE".into(),
+                    countries: Vec::new(),
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn settings_form_rejects_a_month_count_that_is_not_a_number() {
+        let mut app = writer();
+        let actions = open(&mut app, "Impostazioni");
+        app.on_reply(settings_purpose(&actions), Ok(settings(12, false)));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        type_text(&mut app, "x");
+        let actions = press(&mut app, KeyCode::Enter);
+        assert!(actions.is_empty(), "{actions:?}");
+        assert!(screen(&app).contains("Conservazione non valida"));
+    }
 }
