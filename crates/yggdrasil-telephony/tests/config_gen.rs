@@ -1027,7 +1027,12 @@ async fn inbound_routes_generate_from_trunk_context() {
         exact < any && any < s && s < unrouted && unrouted < hangup,
         "{inbound}"
     );
-    assert!(inbound.contains("exten => h,1,NoOp()\n"), "{inbound}");
+    // `h` chiude alla priorità 1 senza toccare la causa: con un solo `NoOp()`
+    // la priorità 2 di `h` veniva dal ramo finale (`Hangup(1)`) e ogni
+    // chiamata in entrata finiva con la causa 1 al posto di quella vera
+    // (visto su Asterisk 22.11 nel test di installazione).
+    assert!(inbound.contains("exten => h,1,Hangup()\n"), "{inbound}");
+    assert!(!inbound.contains("exten => h,1,NoOp()"), "{inbound}");
 }
 
 #[tokio::test]
@@ -1209,7 +1214,7 @@ async fn unrouted_s_and_short_dids_reach_the_catch_all() {
         inbound,
         "exten => 0612345678,1,UserEvent(YggStep,kind: inbound_route,route: ufficio,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\n\
          same => n,Dial(PJSIP/acme-100)\n\
-         exten => h,1,NoOp()\n\
+         exten => h,1,Hangup()\n\
          exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant acme: DID ${FILTER(0-9a-zA-Z+*#,${EXTEN})} senza rotta sul trunk prov)\n\
          same => n,Hangup(1)\n\n"
     );

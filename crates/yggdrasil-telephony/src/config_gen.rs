@@ -373,7 +373,11 @@ fn queue_marker(number: &str) -> String {
 /// - i DID esatti;
 /// - `any` come `_[+0-9].` e, se c'è, anche `s`: con la registrazione il
 ///   provider può chiamare la Request-URI senza numero;
-/// - `h` vuoto, perché il ramo finale lo prenderebbe a ogni riaggancio;
+/// - `h` che chiude subito con `Hangup()` (la causa del riaggancio resta
+///   quella vera): senza `h` il ramo finale lo prenderebbe a ogni
+///   riaggancio, e con un `h` di una sola priorità che non chiude Asterisk
+///   cerca la priorità 2 nel ramo finale ed esegue `Hangup(1)`, che
+///   sovrascrive la causa (visto su Asterisk 22.11);
 /// - il ramo finale, che prende qualunque altra cosa (`s` senza `any`, DID
 ///   di un carattere o con `*` e `#`), la registra e chiude. Il DID (`!`
 ///   prende qualunque carattere) arriva nel messaggio solo filtrato.
@@ -443,7 +447,7 @@ fn inbound_trunk_context(
         "[from-trunk-{slug}-{name}]\n\
          {exact}\
          {any}\
-         exten => h,1,NoOp()\n\
+         exten => h,1,Hangup()\n\
          exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant {slug}: DID ${{FILTER(0-9a-zA-Z+*#,${{EXTEN}})}} senza rotta sul trunk {name})\n\
          same => n,Hangup(1)\n\n",
         name = trunk.name,
