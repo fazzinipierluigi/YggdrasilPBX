@@ -39,6 +39,7 @@ base64 = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 inventory = { workspace = true }
+jiff = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 yggdrasil-ui = { workspace = true, features = ["ssr"] }

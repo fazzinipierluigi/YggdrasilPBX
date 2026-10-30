@@ -64,6 +64,10 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     platform_trunk_approve: crate::ui_platform::platform_trunk_approve,
     platform_trunk_reject: crate::ui_platform::platform_trunk_reject,
     platform_trunk_revoke: crate::ui_platform::platform_trunk_revoke,
+    cdr_search: crate::ui_cdr::cdr_search,
+    cdr_set_view: crate::ui_cdr::cdr_set_view,
+    tenant_settings_get: crate::ui_cdr::tenant_settings_get,
+    tenant_settings_update: crate::ui_cdr::tenant_settings_update,
 };
 
 /// Entità dell'operazione: sceglie il messaggio dei duplicati, delle
@@ -77,6 +81,8 @@ pub enum Entity {
     InboundRoute,
     /// Trunk `ip` visto dalla piattaforma (approvazione, rifiuto, revoca).
     PlatformTrunk,
+    /// Registro chiamate e impostazioni del tenant.
+    Settings,
 }
 
 /// Stato HTTP e [`ManageError`] di un esito dello strato di servizio.
@@ -101,7 +107,7 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
                 Entity::Extension => ui::IN_USE_BY_EXTENSION,
                 Entity::Queue => ui::IN_USE_BY_QUEUE,
                 Entity::Trunk | Entity::PlatformTrunk => ui::IN_USE_BY_TRUNK,
-                Entity::OutboundRoute | Entity::InboundRoute => ui::IN_USE,
+                Entity::OutboundRoute | Entity::InboundRoute | Entity::Settings => ui::IN_USE,
             };
             let names: Vec<&str> = by.iter().map(String::as_str).collect();
             ManageError::with_params(None, template, &names)
@@ -322,6 +328,9 @@ fn invalid(field: &'static str, entity: Entity) -> ManageError {
         "username" => ui::INVALID_USERNAME,
         "password" => ui::INVALID_PASSWORD,
         "members" => ui::INVALID_MEMBERS,
+        "retention_months" => ui::INVALID_RETENTION,
+        "default_country" => ui::INVALID_COUNTRY,
+        "from" | "to" => ui::INVALID_DATE,
         "reason" => {
             return ManageError::with_params(
                 Some(field),
@@ -420,6 +429,10 @@ mod tests {
             ("username", ui::INVALID_USERNAME),
             ("password", ui::INVALID_PASSWORD),
             ("members", ui::INVALID_MEMBERS),
+            ("retention_months", ui::INVALID_RETENTION),
+            ("default_country", ui::INVALID_COUNTRY),
+            ("from", ui::INVALID_DATE),
+            ("to", ui::INVALID_DATE),
             ("approval", ui::APPROVAL_NOT_REJECTED),
         ] {
             let produced = error(

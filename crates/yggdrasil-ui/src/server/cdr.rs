@@ -1,0 +1,402 @@
+//! Server function del registro chiamate (`/{t}/admin/cdr`) e delle
+//! impostazioni del tenant (`/{t}/admin/settings`), con le frasi e le
+//! colonne del percorso condivise fra la web e la TUI.
+//!
+//! I dati arrivano già censurati dal server (`yggdrasil_server::services::cdr`):
+//! senza `PersonalData: Lettura` i numeri esterni sono mascherati e, con
+//! l'impostazione del tenant accesa, i nomi esterni sono `•••`. Questo
+//! modulo non vede mai il dato completo di chi non lo può vedere.
+
+use super::manage::ManageError;
+use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// Vista del percorso preferita dall'utente (come `yggdrasil_auth::PathView`,
+/// che non si compila per il browser).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PathViewChoice {
+    /// Linea del tempo: una frase per passaggio (predefinita).
+    #[default]
+    Timeline,
+    /// Tabella dei passaggi.
+    Table,
+}
+
+/// Filtri della ricerca. Stringa vuota: nessun filtro. Date `AAAA-MM-GG`,
+/// giorni interi nel fuso del server, `to` compreso. `direction` e
+/// `outcome` sono i valori di [`DIRECTIONS`] e [`OUTCOMES`]. `page` parte
+/// da 0.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CdrQuery {
+    pub number: String,
+    pub from: String,
+    pub to: String,
+    pub direction: String,
+    pub outcome: String,
+    pub page: u32,
+}
+
+/// Chi chiama o chi riceve. `number` è già nella forma che l'utente può
+/// vedere (censurata senza `PersonalData: Lettura`); `name` è `•••` se
+/// censurato.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdrPartyRow {
+    pub number: String,
+    pub name: Option<String>,
+    /// Numero esterno (né interno né numero del tenant).
+    pub external: bool,
+}
+
+/// Passaggio del percorso. `kind` è aperto (vedi [`step_sentence`]);
+/// `subject` è già censurato se è un numero esterno (`external`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdrStepRow {
+    /// Tempo dall'inizio della chiamata.
+    pub offset_ms: i64,
+    pub kind: String,
+    pub subject: String,
+    /// `subject` è un numero esterno.
+    pub external: bool,
+    pub outcome: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub detail: Option<String>,
+    /// Solo per `transfer`: l'interno che ha trasferito.
+    pub from: Option<String>,
+}
+
+/// Una chiamata del registro.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdrRow {
+    /// Identificatore della chiamata (`linkedid` di Asterisk).
+    pub id: String,
+    /// Inizio nell'ora locale del server, `AAAA-MM-GG hh:mm:ss`.
+    pub started: String,
+    pub caller: CdrPartyRow,
+    pub callee: CdrPartyRow,
+    /// Paese del numero esterno: codice ISO 3166-1 alpha-2 e nome italiano.
+    pub country: Option<(String, String)>,
+    /// Durata di conversazione.
+    pub talk_ms: i64,
+    pub total_ms: i64,
+    /// Etichetta di [`DIRECTIONS`] ("Entrata", "Uscita", "Interna").
+    pub direction: String,
+    /// Etichetta di [`OUTCOMES`] ("Risposta", "Non risposta", …).
+    pub outcome: String,
+    /// Interno che ha risposto.
+    pub answered_by: Option<String>,
+    /// Il servizio ha perso parte degli eventi: il percorso non è completo.
+    pub incomplete: bool,
+    pub steps: Vec<CdrStepRow>,
+}
+
+/// Una pagina del registro, dal più recente.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdrPage {
+    pub rows: Vec<CdrRow>,
+    pub page: u32,
+    pub has_more: bool,
+    /// Vista del percorso scelta dall'utente.
+    pub view: PathViewChoice,
+    /// L'utente ha `PersonalData: Lettura`: numeri completi e ricerca anche
+    /// per numero esterno.
+    pub numbers_visible: bool,
+}
+
+/// Impostazioni del tenant. `countries`: i Paesi ammessi come Paese
+/// predefinito (codice, nome), ordinati per nome; ignorato in modifica.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantSettingsForm {
+    pub retention_months: u8,
+    pub mask_external_names: bool,
+    pub default_country: String,
+    pub countries: Vec<(String, String)>,
+}
+
+/// Direzioni della ricerca: valore del filtro (quello salvato nei record) ed
+/// etichetta.
+pub const DIRECTIONS: [(&str, &str); 3] = [
+    ("inbound", "Entrata"),
+    ("outbound", "Uscita"),
+    ("internal", "Interna"),
+];
+
+/// Esiti della ricerca: valore del filtro (quello salvato nei record) ed
+/// etichetta.
+pub const OUTCOMES: [(&str, &str); 6] = [
+    ("answered", "Risposta"),
+    ("no_answer", "Non risposta"),
+    ("busy", "Occupato"),
+    ("lost_in_queue", "Persa in coda"),
+    ("failed", "Fallita"),
+    ("interrupted", "Interrotta"),
+];
+
+/// Etichetta di una direzione di [`DIRECTIONS`]; il valore stesso se
+/// sconosciuto.
+pub fn direction_label(value: &str) -> String {
+    label(&DIRECTIONS, value)
+}
+
+/// Etichetta di un esito di [`OUTCOMES`]; il valore stesso se sconosciuto.
+pub fn outcome_label(value: &str) -> String {
+    label(&OUTCOMES, value)
+}
+
+fn label(table: &[(&str, &str)], value: &str) -> String {
+    table
+        .iter()
+        .find(|(known, _)| *known == value)
+        .map_or(value, |(_, label)| label)
+        .to_string()
+}
+
+// --- Percorso -------------------------------------------------------------
+
+/// Secondi interi di `ms` (negativi come 0).
+fn whole_seconds(ms: i64) -> i64 {
+    ms.max(0) / 1000
+}
+
+/// `m:ss`, oppure `h:mm:ss` da un'ora in su.
+fn clock(seconds: i64) -> String {
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// Durata breve: `20s` sotto il minuto, altrimenti come [`format_duration`].
+fn short(ms: i64) -> String {
+    let seconds = whole_seconds(ms);
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else {
+        clock(seconds)
+    }
+}
+
+/// Tempo dall'inizio della chiamata: `+0s`, `+29s`, `+4:32`, `+1:02:03`.
+pub fn format_offset(ms: i64) -> String {
+    format!("+{}", short(ms))
+}
+
+/// Durata: `0:00`, `3:41`, `1:02:03`.
+pub fn format_duration(ms: i64) -> String {
+    clock(whole_seconds(ms))
+}
+
+/// Causa di chiusura `"16 Normal Clearing"` → `causa 16 "Normal Clearing"`.
+fn cause(detail: &str) -> String {
+    match detail.split_once(' ') {
+        Some((code, text)) if !text.trim().is_empty() => {
+            format!("causa {code} \"{}\"", text.trim())
+        }
+        _ => format!("causa {}", detail.trim()),
+    }
+}
+
+/// Il trasferimento non è riuscito (Asterisk risponde `Success` se è
+/// riuscito).
+fn transfer_failed(step: &CdrStepRow) -> bool {
+    step.outcome
+        .as_deref()
+        .is_some_and(|outcome| outcome != "Success")
+}
+
+/// Chi ha squillato: `interno 201` o `il numero …`.
+fn ring_target(step: &CdrStepRow) -> String {
+    if step.external {
+        format!("il numero {}", step.subject)
+    } else {
+        format!("interno {}", step.subject)
+    }
+}
+
+/// Frase della linea del tempo per un passaggio (senza il tempo, che si
+/// mostra con [`format_offset`]). Un `kind` sconosciuto (aggiunto da una
+/// versione successiva) diventa `"{kind}: {subject}"`.
+pub fn step_sentence(step: &CdrStepRow) -> String {
+    let subject = &step.subject;
+    match step.kind.as_str() {
+        "inbound_trunk" => match &step.detail {
+            Some(did) => format!("Entrata dal trunk {subject}, DID {did}"),
+            None => format!("Entrata dal trunk {subject}"),
+        },
+        "inbound_route" => format!("Rotta in entrata {subject}"),
+        "outbound_route" => format!("Rotta in uscita {subject}"),
+        "outbound_trunk" => format!("Uscita dal trunk {subject}"),
+        "queue_enter" => format!("Coda {subject}: in attesa"),
+        "queue_leave" => {
+            let start = match step.outcome.as_deref() {
+                Some("persa") => "Uscita dalla coda senza risposta",
+                _ => "Uscita dalla coda",
+            };
+            match step.duration_ms {
+                Some(wait) => format!("{start}: attesa totale {}", short(wait)),
+                None => start.to_string(),
+            }
+        }
+        "ring" => {
+            let target = ring_target(step);
+            match (step.outcome.as_deref(), step.duration_ms) {
+                (Some("risposto"), _) => format!("Squilla {target} → risposto"),
+                (Some(outcome), Some(after)) => {
+                    format!("Squilla {target} → {outcome} dopo {}", short(after))
+                }
+                (Some(outcome), None) => format!("Squilla {target} → {outcome}"),
+                (None, _) => format!("Squilla {target}"),
+            }
+        }
+        "transfer" => {
+            let mut sentence = match &step.from {
+                Some(from) => format!("Trasferita da {from} a {subject}"),
+                None => format!("Trasferita a {subject}"),
+            };
+            if let Some(mode) = &step.detail {
+                sentence.push_str(&format!(" ({mode})"));
+            }
+            if transfer_failed(step) {
+                sentence.push_str(" → non riuscito");
+            }
+            sentence
+        }
+        "hangup" => {
+            let by = match subject.as_str() {
+                "chiamante" => "Chiusa dal chiamante".to_string(),
+                "chiamato" => "Chiusa dal chiamato".to_string(),
+                other => format!("Chiusa da {other}"),
+            };
+            match &step.detail {
+                Some(detail) => format!("{by} · {}", cause(detail)),
+                None => by,
+            }
+        }
+        kind => format!("{kind}: {subject}"),
+    }
+}
+
+/// Colonne della tabella dei passaggi: Tempo, Passaggio, Oggetto, Esito,
+/// Durata (vuote se non pertinenti). Un `kind` sconosciuto mostra il suo
+/// nome come passaggio.
+pub fn step_columns(step: &CdrStepRow) -> [String; 5] {
+    let subject = step.subject.clone();
+    let outcome = step.outcome.clone().unwrap_or_default();
+    let (kind, object, result) = match step.kind.as_str() {
+        "inbound_trunk" => (
+            "Entrata dal trunk",
+            match &step.detail {
+                Some(did) => format!("{subject}, DID {did}"),
+                None => subject,
+            },
+            outcome,
+        ),
+        "inbound_route" => ("Rotta in entrata", subject, outcome),
+        "outbound_route" => ("Rotta in uscita", subject, outcome),
+        "outbound_trunk" => ("Uscita dal trunk", subject, outcome),
+        "queue_enter" => ("Ingresso in coda", subject, outcome),
+        "queue_leave" => ("Uscita dalla coda", subject, outcome),
+        "ring" => (
+            "Squillo",
+            if step.external {
+                subject
+            } else {
+                format!("interno {subject}")
+            },
+            outcome,
+        ),
+        "transfer" => {
+            let mut result = step.detail.clone().unwrap_or_default();
+            if transfer_failed(step) {
+                result = if result.is_empty() {
+                    "non riuscito".to_string()
+                } else {
+                    format!("{result}, non riuscito")
+                };
+            }
+            let object = match &step.from {
+                Some(from) => format!("da {from} a {subject}"),
+                None => format!("a {subject}"),
+            };
+            ("Trasferimento", object, result)
+        }
+        "hangup" => (
+            "Chiusura",
+            subject,
+            step.detail.as_deref().map(cause).unwrap_or_default(),
+        ),
+        kind => (kind, subject, outcome),
+    };
+    [
+        format_offset(step.offset_ms),
+        kind.to_string(),
+        object,
+        result,
+        step.duration_ms.map(format_duration).unwrap_or_default(),
+    ]
+}
+
+// --- Server function ------------------------------------------------------
+
+/// Pagina del registro con i filtri dati. Accesso dichiarato: `Cdr: Lettura`
+/// (numeri completi e ricerca per numero esterno solo con anche
+/// `PersonalData: Lettura`).
+#[server(prefix = "/api", endpoint = "cdr_search")]
+pub async fn cdr_search(
+    tenant: String,
+    number: String,
+    from: String,
+    to: String,
+    direction: String,
+    outcome: String,
+    page: u32,
+) -> Result<CdrPage, ManageError> {
+    (super::manage::manage_backend()?.cdr_search)(
+        tenant,
+        CdrQuery {
+            number,
+            from,
+            to,
+            direction,
+            outcome,
+            page,
+        },
+    )
+    .await
+}
+
+/// Salva la vista del percorso dell'utente. Accesso dichiarato:
+/// `Cdr: Lettura`.
+#[server(prefix = "/api", endpoint = "cdr_set_view")]
+pub async fn cdr_set_view(tenant: String, view: PathViewChoice) -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.cdr_set_view)(tenant, view).await
+}
+
+/// Impostazioni del tenant. Accesso dichiarato: `Cdr: Lettura`.
+#[server(prefix = "/api", endpoint = "tenant_settings_get")]
+pub async fn tenant_settings_get(tenant: String) -> Result<TenantSettingsForm, ManageError> {
+    (super::manage::manage_backend()?.tenant_settings_get)(tenant).await
+}
+
+/// Modifica le impostazioni del tenant. `mask_external_names` è una casella
+/// del modulo: presente (`on`, `true`) se spuntata, assente altrimenti. Un
+/// numero di mesi che non è un numero vale come fuori intervallo. Accesso
+/// dichiarato: `Cdr: Scrittura`.
+#[server(prefix = "/api", endpoint = "tenant_settings_update")]
+pub async fn tenant_settings_update(
+    tenant: String,
+    retention_months: String,
+    mask_external_names: Option<String>,
+    default_country: String,
+) -> Result<(), ManageError> {
+    let form = TenantSettingsForm {
+        // 0 è fuori dall'intervallo ammesso: lo rifiuta il server con il
+        // messaggio del campo.
+        retention_months: retention_months.trim().parse().unwrap_or(0),
+        mask_external_names: matches!(mask_external_names.as_deref(), Some("on" | "true")),
+        default_country,
+        countries: Vec::new(),
+    };
+    (super::manage::manage_backend()?.tenant_settings_update)(tenant, form).await
+}

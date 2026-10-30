@@ -57,6 +57,7 @@ pub mod tui_channel;
 pub mod ui;
 pub mod ui_auth;
 pub mod ui_calls;
+pub mod ui_cdr;
 pub mod ui_dashboard;
 pub mod ui_extensions;
 pub mod ui_manage;

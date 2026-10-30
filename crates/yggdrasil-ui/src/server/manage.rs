@@ -43,6 +43,8 @@ pub struct Permissions {
     /// Rotte in uscita e in entrata.
     pub routes: AccessLevel,
     pub active_calls: AccessLevel,
+    /// Registro chiamate e impostazioni del tenant.
+    pub cdr: AccessLevel,
 }
 
 impl Permissions {
@@ -55,6 +57,7 @@ impl Permissions {
             trunks: level,
             routes: level,
             active_calls: level,
+            cdr: level,
         }
     }
 }
@@ -329,6 +332,13 @@ pub const HOST_UNAVAILABLE: &str = "L'host è già usato da un altro trunk";
 /// Solo verso la piattaforma (`{}`: `tenant/trunk` che occupano l'host).
 pub const HOST_HELD: &str = "L'host è già usato dai trunk: {}";
 
+/// Conservazione del registro chiamate fuori intervallo (o non numerica).
+pub const INVALID_RETENTION: &str = "Conservazione non valida: un numero intero di mesi da 1 a 60";
+/// Paese predefinito che non è nell'elenco.
+pub const INVALID_COUNTRY: &str = "Paese non valido: sceglierne uno dell'elenco";
+/// Data di un filtro del registro chiamate non valida.
+pub const INVALID_DATE: &str = "Data non valida: usare il formato AAAA-MM-GG";
+
 /// Elenco chiuso dei messaggi delle pagine di gestione (oltre a
 /// [`KNOWN_ERROR_MESSAGES`]).
 pub const MANAGE_MESSAGES: &[&str] = &[
@@ -379,6 +389,9 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     IN_USE_BY_TRUNK_HIDDEN_ONE,
     HOST_UNAVAILABLE,
     HOST_HELD,
+    INVALID_RETENTION,
+    INVALID_COUNTRY,
+    INVALID_DATE,
 ];
 
 /// Campi dei moduli di gestione (gli stessi nomi dei form REST e di
@@ -407,6 +420,11 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "reason",
     "approval",
     "direction",
+    "outcome",
+    "retention_months",
+    "default_country",
+    "from",
+    "to",
 ];
 
 // --- Backend --------------------------------------------------------------
@@ -418,6 +436,7 @@ pub use backend::{ManageBackend, ManageFuture, manage_backend};
 mod backend {
     use super::{ManageError, SERVICE_UNAVAILABLE};
     use crate::server::calls::CallsSnapshot;
+    use crate::server::cdr::{CdrPage, CdrQuery, PathViewChoice, TenantSettingsForm};
     use crate::server::dashboard::{PlatformCounts, TenantCounts};
     use crate::server::extensions::{
         ExtensionDetail, ExtensionInput, ExtensionList, ExtensionUsage, SipCredentials,
@@ -487,6 +506,10 @@ mod backend {
         pub platform_trunk_approve: fn(PlatformTrunkTarget) -> ManageFuture<()>,
         pub platform_trunk_reject: fn(PlatformTrunkTarget, String) -> ManageFuture<()>,
         pub platform_trunk_revoke: fn(PlatformTrunkTarget, String) -> ManageFuture<()>,
+        pub cdr_search: fn(String, CdrQuery) -> ManageFuture<CdrPage>,
+        pub cdr_set_view: fn(String, PathViewChoice) -> ManageFuture<()>,
+        pub tenant_settings_get: fn(String) -> ManageFuture<TenantSettingsForm>,
+        pub tenant_settings_update: fn(String, TenantSettingsForm) -> ManageFuture<()>,
     }
 
     /// Backend dal contesto; se manca (configurazione sbagliata del server)

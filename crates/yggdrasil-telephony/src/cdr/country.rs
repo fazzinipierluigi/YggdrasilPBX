@@ -257,6 +257,11 @@ pub fn country_name(iso2: &str) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
+/// Tutti i Paesi della tabella (codice, nome italiano), in ordine di codice.
+pub fn countries() -> &'static [(&'static str, &'static str)] {
+    COUNTRIES
+}
+
 /// `true` se il codice è presente nella tabella dei Paesi.
 pub fn is_known_country(iso2: &str) -> bool {
     country_name(iso2).is_some()

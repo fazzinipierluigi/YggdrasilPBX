@@ -10,6 +10,7 @@
 //! `yggdrasil_server::ui_auth::UI_SERVER_FNS` con il suo accesso dichiarato.
 
 pub mod calls;
+pub mod cdr;
 pub mod dashboard;
 pub mod extensions;
 pub mod manage;
@@ -22,6 +23,7 @@ pub mod status;
 pub mod trunks;
 
 pub use calls::*;
+pub use cdr::*;
 pub use dashboard::*;
 pub use extensions::*;
 pub use manage::*;

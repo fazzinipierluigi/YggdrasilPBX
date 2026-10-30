@@ -579,7 +579,51 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.platform.trunk_revoke",
         probe_body: "tenant=acme&name=sonda&host=203.0.113.1&port=5060&reason=",
     },
+    // Registro chiamate: ricerca e vista con `Cdr: Lettura` (numeri completi
+    // solo con anche `PersonalData: Lettura`, controllato dalla funzione);
+    // impostazioni del tenant in lettura con `Cdr: Lettura`, in modifica con
+    // `Cdr: Scrittura`.
+    UiServerFn {
+        path: "/api/cdr_search",
+        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
+        operation: "ui.manage.cdr_search",
+        probe_body: "tenant=acme&number=&from=&to=&direction=&outcome=&page=0",
+    },
+    UiServerFn {
+        path: "/api/cdr_set_view",
+        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
+        operation: "ui.manage.cdr_set_view",
+        probe_body: "tenant=acme&view=Table",
+    },
+    UiServerFn {
+        path: "/api/tenant_settings_get",
+        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
+        operation: "ui.manage.tenant_settings_get",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/tenant_settings_update",
+        access: UiAccess::Tenant(crate::ui_cdr::CDR_SCRITTURA),
+        operation: "ui.manage.tenant_settings_update",
+        probe_body: "tenant=acme&retention_months=3&mask_external_names=on&default_country=IT",
+    },
 ];
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.cdr_search", route: "POST /api/cdr_search" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.cdr_set_view", route: "POST /api/cdr_set_view" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.tenant_settings_get", route: "POST /api/tenant_settings_get" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Scrittura, operation: "ui.manage.tenant_settings_update", route: "POST /api/tenant_settings_update" }
+}
 
 inventory::submit! {
     PermissionDeclaration { module: Module::ActiveCalls, level: Level::Elenco, operation: "ui.manage.active_calls_list", route: "POST /api/active_calls_list" }
@@ -903,6 +947,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         trunks: level(Module::Trunks),
         routes: level(Module::Routes),
         active_calls: level(Module::ActiveCalls),
+        cdr: level(Module::Cdr),
     }
 }
 
@@ -1608,6 +1653,7 @@ mod tests {
                 trunks: AccessLevel::Nessuno,
                 routes: AccessLevel::Scrittura,
                 active_calls: AccessLevel::Nessuno,
+                cdr: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

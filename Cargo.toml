@@ -47,6 +47,9 @@ thiserror = "2.0.20"
 futures = "0.3.34"
 # Parsing e normalizzazione E.164 dei numeri del registro chiamate: `cargo info phonenumber`.
 phonenumber = "0.3.10"
+# Ora locale del registro chiamate e giorni dei filtri nel fuso di sistema:
+# `cargo info jiff` (stessa versione già nel Cargo.lock).
+jiff = "0.2.37"
 # TUI di amministrazione: `cargo info ratatui`, crossterm della stessa major
 # usata da ratatui (feature `crossterm_0_29`).
 ratatui = "0.30.2"
