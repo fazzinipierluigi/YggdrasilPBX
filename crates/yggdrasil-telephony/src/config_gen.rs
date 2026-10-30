@@ -14,7 +14,11 @@
 //! - `line` sulle registrazioni dei trunk e `identify` solo per i trunk per
 //!   IP con un host che nessun altro trunk della piattaforma usa;
 //! - un context `tenant-{slug}-out_{priorità}` per rotta in uscita e un
-//!   context `from-trunk-{slug}-{trunk}` per trunk.
+//!   context `from-trunk-{slug}-{trunk}` per trunk;
+//! - i marcatori del registro chiamate, `UserEvent(YggStep,kind: …)`
+//!   all'ingresso di ogni rotta (in entrata e in uscita) e prima di ogni
+//!   `Queue()`: ARI li consegna come `ChannelUserevent` al collettore del
+//!   registro. I parametri sono solo nomi validati e il DID filtrato.
 //!
 //! Nomi generati e collisioni fra tenant: lo slug può contenere `-` ma non
 //! `_`; gli identificatori (interni, trunk, code) possono contenere `_` ma
@@ -333,25 +337,36 @@ fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -
         );
         return None;
     };
-    if validate_pattern(&route.pattern).is_err() || validate_prepend(&route.prepend).is_err() {
+    if validate_pattern(&route.pattern).is_err()
+        || validate_prepend(&route.prepend).is_err()
+        || validate_identifier(&route.name).is_err()
+    {
         tracing::warn!(
-            "tenant {slug}: la rotta in uscita {} ha pattern o prefisso non validi; saltata",
-            route.name
+            "tenant {slug}: la rotta in uscita {} ha nome, pattern o prefisso non validi; saltata",
+            route.name.escape_debug()
         );
         return None;
     }
     let fallback = caller_id_fallback(slug, route, trunk);
     Some(format!(
         "[tenant-{slug}-out_{priority}]\n\
-         exten => {pattern},1,Set(CALLERID(num)=${{IF($[\"${{YGG_OUT_CID}}\"!=\"\"]?${{YGG_OUT_CID}}:{fallback})}})\n\
+         exten => {pattern},1,UserEvent(YggStep,kind: outbound_route,route: {name},trunk: {trunk})\n\
+         same => n,Set(CALLERID(num)=${{IF($[\"${{YGG_OUT_CID}}\"!=\"\"]?${{YGG_OUT_CID}}:{fallback})}})\n\
          same => n,Dial(PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{trunk})\n\
          same => n,Hangup()\n\n",
         priority = route.priority,
         pattern = route.pattern,
         prepend = route.prepend,
         strip = route.strip,
+        name = route.name,
         trunk = trunk.name,
     ))
+}
+
+/// Marcatore del registro chiamate prima di `Queue()`: `ChannelUserevent`
+/// di ARI con `kind: queue` e il numero (già validato) della coda.
+fn queue_marker(number: &str) -> String {
+    format!("UserEvent(YggStep,kind: queue,queue: {number})")
 }
 
 /// Context `from-trunk-{slug}-{trunk}`, in quest'ordine:
@@ -376,10 +391,13 @@ fn inbound_trunk_context(
     let mut any = String::new();
     for route in routes.iter().filter(|route| route.trunk == trunk.name) {
         let number = route.destination.number.as_str();
-        if validate_did(&route.did).is_err() || validate_identifier(number).is_err() {
+        if validate_did(&route.did).is_err()
+            || validate_identifier(number).is_err()
+            || validate_identifier(&route.name).is_err()
+        {
             tracing::warn!(
-                "tenant {slug}: la rotta in entrata {} ha DID o destinazione non validi; saltata",
-                route.name
+                "tenant {slug}: la rotta in entrata {} ha nome, DID o destinazione non validi; saltata",
+                route.name.escape_debug()
             );
             continue;
         }
@@ -390,7 +408,7 @@ fn inbound_trunk_context(
             ),
             DestinationKind::Queue => (
                 queue_numbers.contains(number),
-                format!("Queue({slug}-{number})"),
+                format!("{}\nsame => n,Queue({slug}-{number})", queue_marker(number)),
             ),
         };
         if !exists {
@@ -401,13 +419,24 @@ fn inbound_trunk_context(
             );
             continue;
         }
+        // Marcatore del registro chiamate: il DID arriva filtrato, il resto
+        // sono nomi già validati.
+        let marker = format!(
+            "UserEvent(YggStep,kind: inbound_route,route: {},trunk: {},did: ${{FILTER(0-9+,${{EXTEN}})}})",
+            route.name, trunk.name
+        );
         if route.did == "any" {
             any.push_str(&format!(
-                "exten => _[+0-9].,1,{target}\n\
-                 exten => s,1,{target}\n"
+                "exten => _[+0-9].,1,{marker}\n\
+                 same => n,{target}\n\
+                 exten => s,1,{marker}\n\
+                 same => n,{target}\n"
             ));
         } else {
-            exact.push_str(&format!("exten => {},1,{target}\n", route.did));
+            exact.push_str(&format!(
+                "exten => {},1,{marker}\nsame => n,{target}\n",
+                route.did
+            ));
         }
     }
     format!(
@@ -574,8 +603,9 @@ pub async fn generate_config(
                 );
             } else {
                 tenant_context.push_str(&format!(
-                    "exten => {number},1,Queue({qualified})\n",
+                    "exten => {number},1,{marker}\nsame => n,Queue({qualified})\n",
                     number = queue.number,
+                    marker = queue_marker(&queue.number),
                 ));
             }
         }

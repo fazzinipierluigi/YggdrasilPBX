@@ -34,6 +34,7 @@
 pub mod active_calls;
 pub mod auth;
 pub mod call_routes;
+pub mod cdr;
 mod config;
 pub mod extensions;
 mod health;

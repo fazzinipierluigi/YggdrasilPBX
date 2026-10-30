@@ -149,7 +149,7 @@ async fn generate_config_writes_queue_section_and_dialplan_entry() {
     assert!(queues.contains("member => PJSIP/acme-100"));
 
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
-    assert!(dialplan.contains("exten => 600,1,Queue(acme-600)"));
+    assert!(dialplan.contains("same => n,Queue(acme-600)"));
 }
 
 // Fix C2 (review whole-branch): il nome di sezione qualificato è
@@ -293,7 +293,7 @@ async fn generate_config_keeps_only_the_extension_when_a_queue_shares_its_number
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert!(dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100)"));
     assert!(
-        !dialplan.contains("exten => 100,1,Queue(acme-100)"),
+        !dialplan.contains("Queue(acme-100)"),
         "il dialplan non deve contenere due exten per lo stesso numero:\n{dialplan}"
     );
     let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
@@ -676,8 +676,8 @@ async fn outbound_dial_applies_strip_and_prepend() {
 
     let route = context(&dialplan, "tenant-acme-out_10");
     let set = route
-        .find("exten => _0X.,1,Set(CALLERID(num)=")
-        .expect("Set del CallerID come priorità 1");
+        .find("same => n,Set(CALLERID(num)=")
+        .expect("Set del CallerID dopo il marcatore");
     let dial = route
         .find("same => n,Dial(PJSIP/+39${FILTER(0123456789*#+,${EXTEN:1})}@acme-prov)\n")
         .expect("Dial con strip e prepend");
@@ -753,21 +753,21 @@ async fn caller_id_precedence() {
     // 2. In assenza, quello della rotta.
     assert!(
         context(&dialplan, "tenant-acme-out_10").contains(
-            "exten => _00X.,1,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:+390600000002)})\n"
+            "same => n,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:+390600000002)})\n"
         ),
         "{dialplan}"
     );
     // 3. Poi quello del trunk.
     assert!(
         context(&dialplan, "tenant-acme-out_20").contains(
-            "exten => _0X.,1,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:+390600000001)})\n"
+            "same => n,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:+390600000001)})\n"
         ),
         "{dialplan}"
     );
     // Nessuno dei tre: resta il numero del chiamante.
     assert!(
         context(&dialplan, "tenant-acme-out_30").contains(
-            "exten => _1X.,1,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:${FILTER(0123456789+,${CALLERID(num)})})})\n"
+            "same => n,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:${FILTER(0123456789+,${CALLERID(num)})})})\n"
         ),
         "{dialplan}"
     );
@@ -1011,13 +1011,13 @@ async fn inbound_routes_generate_from_trunk_context() {
 
     let inbound = context(&dialplan, "from-trunk-acme-prov");
     let exact = inbound
-        .find("exten => 0612345678,1,Dial(PJSIP/acme-100)\n")
+        .find("exten => 0612345678,1,UserEvent(YggStep,kind: inbound_route,route: ufficio,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Dial(PJSIP/acme-100)\n")
         .expect("DID esatto");
     let any = inbound
-        .find("exten => _[+0-9].,1,Queue(acme-600)\n")
+        .find("exten => _[+0-9].,1,UserEvent(YggStep,kind: inbound_route,route: tutto,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,UserEvent(YggStep,kind: queue,queue: 600)\nsame => n,Queue(acme-600)\n")
         .expect("ramo any");
     let s = inbound
-        .find("exten => s,1,Queue(acme-600)\n")
+        .find("exten => s,1,UserEvent(YggStep,kind: inbound_route,route: tutto,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,UserEvent(YggStep,kind: queue,queue: 600)\nsame => n,Queue(acme-600)\n")
         .expect("Request-URI senza numero (registrazione) verso la rotta any");
     let unrouted = inbound
         .find("exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,")
@@ -1171,7 +1171,7 @@ async fn orphan_routes_are_skipped_without_failing() {
     assert!(!dialplan.contains("gone"), "{dialplan}");
     let inbound = context(&dialplan, "from-trunk-acme-prov");
     assert!(
-        inbound.contains("exten => 111,1,Dial(PJSIP/acme-100)\n"),
+        inbound.contains("exten => 111,1,UserEvent(YggStep,kind: inbound_route,route: buona,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Dial(PJSIP/acme-100)\n"),
         "{inbound}"
     );
     assert!(!inbound.contains("exten => 222,"), "{inbound}");
@@ -1207,7 +1207,8 @@ async fn unrouted_s_and_short_dids_reach_the_catch_all() {
     let inbound = context(&dialplan, "from-trunk-acme-prov");
     assert_eq!(
         inbound,
-        "exten => 0612345678,1,Dial(PJSIP/acme-100)\n\
+        "exten => 0612345678,1,UserEvent(YggStep,kind: inbound_route,route: ufficio,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\n\
+         same => n,Dial(PJSIP/acme-100)\n\
          exten => h,1,NoOp()\n\
          exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant acme: DID ${FILTER(0-9a-zA-Z+*#,${EXTEN})} senza rotta sul trunk prov)\n\
          same => n,Hangup(1)\n\n"
@@ -1515,6 +1516,8 @@ async fn caller_data_in_application_arguments_is_always_filtered() {
         "${FILTER(0123456789*#+,${EXTEN:1})}",
         "${FILTER(0123456789+,${CALLERID(num)})}",
         "${FILTER(0-9a-zA-Z+*#,${EXTEN})}",
+        // DID nel marcatore del registro chiamate.
+        "${FILTER(0-9+,${EXTEN})}",
     ] {
         rest = rest.replace(filtered, "");
     }
@@ -1771,4 +1774,106 @@ async fn only_approved_ip_trunks_are_generated() {
         "{tenant}"
     );
     assert!(!tenant.contains("out_10"), "{tenant}");
+}
+
+/// Marcatori del percorso per il registro chiamate: `UserEvent(YggStep,…)`
+/// all'ingresso di una rotta in entrata e in uscita e prima di ogni
+/// `Queue()`. I parametri sono solo nomi già validati e il DID filtrato:
+/// nessun numero del chiamante.
+#[tokio::test]
+async fn cdr_markers_in_dialplan() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_queue(
+        &db,
+        "600",
+        "Supporto",
+        QueueStrategy::RingAll,
+        vec!["100".to_string()],
+    )
+    .await
+    .unwrap();
+    create_trunk(
+        &db,
+        "Telecom",
+        "Telecom",
+        "sip.provider.test",
+        5060,
+        "u",
+        "p",
+    )
+    .await
+    .unwrap();
+    create_outbound_route(&db, "nazionali", 10, "_0X.", 0, "", "Telecom", None)
+        .await
+        .unwrap();
+    create_inbound_route(
+        &db,
+        "Centralino",
+        "Telecom",
+        "0612345678",
+        &to(DestinationKind::Queue, "600"),
+    )
+    .await
+    .unwrap();
+    create_inbound_route(
+        &db,
+        "tutto",
+        "Telecom",
+        "any",
+        &to(DestinationKind::Extension, "100"),
+    )
+    .await
+    .unwrap();
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let did = "${FILTER(0-9+,${EXTEN})}";
+    let inbound = context(&dialplan, "from-trunk-acme-Telecom");
+    assert!(
+        inbound.contains(&format!(
+            "exten => 0612345678,1,UserEvent(YggStep,kind: inbound_route,route: Centralino,trunk: Telecom,did: {did})\n\
+             same => n,UserEvent(YggStep,kind: queue,queue: 600)\n\
+             same => n,Queue(acme-600)\n"
+        )),
+        "{inbound}"
+    );
+    for exten in ["_[+0-9].", "s"] {
+        assert!(
+            inbound.contains(&format!(
+                "exten => {exten},1,UserEvent(YggStep,kind: inbound_route,route: tutto,trunk: Telecom,did: {did})\n\
+                 same => n,Dial(PJSIP/acme-100)\n"
+            )),
+            "{inbound}"
+        );
+    }
+    let outbound = context(&dialplan, "tenant-acme-out_10");
+    assert!(
+        outbound.starts_with(
+            "exten => _0X.,1,UserEvent(YggStep,kind: outbound_route,route: nazionali,trunk: Telecom)\n\
+             same => n,Set(CALLERID(num)="
+        ),
+        "{outbound}"
+    );
+    let tenant = context(&dialplan, "tenant-acme");
+    assert!(
+        tenant.contains(
+            "exten => 600,1,UserEvent(YggStep,kind: queue,queue: 600)\n\
+             same => n,Queue(acme-600)\n"
+        ),
+        "{tenant}"
+    );
+    // Nessun dato libero nei parametri: l'unica espansione è il DID filtrato.
+    let markers: Vec<&str> = dialplan
+        .lines()
+        .filter(|line| line.contains("UserEvent("))
+        .collect();
+    assert_eq!(markers.len(), 6, "{dialplan}");
+    for line in markers {
+        let params = line.split_once("UserEvent(").unwrap().1;
+        assert!(!params.contains("CALLERID"), "{line}");
+        assert!(!params.replace(did, "").contains('$'), "{line}");
+    }
 }

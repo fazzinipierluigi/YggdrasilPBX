@@ -116,9 +116,11 @@ fn parse_ari_time(s: &str) -> Option<i64> {
     parse_ari_time_ms(s).map(|ms| ms.div_euclid(1000))
 }
 
-/// Come [`parse_ari_time`], ma in millisecondi Unix: la frazione (se c'è)
-/// diventa i millisecondi, troncata oltre la terza cifra.
-pub(crate) fn parse_ari_time_ms(s: &str) -> Option<i64> {
+/// Istante ARI (stesso formato di `parse_ari_time`) in millisecondi Unix:
+/// la frazione (se c'è) diventa i millisecondi, troncata oltre la terza
+/// cifra. Pubblica per il collettore del registro chiamate
+/// (`creationtime` dei canali dell'istantanea).
+pub fn parse_ari_time_ms(s: &str) -> Option<i64> {
     let num = |a: usize, b: usize| -> Option<i64> {
         let t = s.get(a..b)?;
         if t.is_empty() || !t.bytes().all(|c| c.is_ascii_digit()) {

@@ -23,7 +23,7 @@ mod error;
 mod events;
 
 pub use call_events::{AriCallEvent, CallEvent, parse_call_event};
-pub use calls::{ActiveCall, ActiveCalls, endpoint_identifier, tenant_of};
+pub use calls::{ActiveCall, ActiveCalls, endpoint_identifier, parse_ari_time_ms, tenant_of};
 pub use client::{
     AriChannel, AriClient, AriEndpoint, AsteriskInfo, BuildInfo, CallerId, DialplanCep, SystemInfo,
 };
