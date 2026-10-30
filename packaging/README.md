@@ -148,8 +148,11 @@ permesso si cerca per numero esterno; nessun ruolo del seed lo ha insieme a `Cdr
 apposta. Se il servizio perde gli eventi (riavvio, ARI scollegato) il record lo dice ("percorso
 incompleto", esito "Interrotta"). Impostazioni del tenant (`/{tenant}/admin/settings`, modifica
 con `Cdr: Scrittura`): conservazione in mesi (1–60, predefinita 3, indice TTL sulla fine della
-chiamata), censura del nome dei chiamanti esterni (predefinita accesa), Paese predefinito dei
-numeri senza prefisso (predefinito Italia).
+chiamata), censura del nome dei chiamanti esterni (predefinita accesa; anche spenta, un nome
+che contiene il numero, con 7 o più cifre o le cifre del numero nazionale, resta censurato per
+chi non ha `PersonalData: Lettura`), Paese predefinito dei numeri senza prefisso (predefinito
+Italia). Nelle chiamate in uscita il chiamato è il numero mandato al trunk, dopo `strip` e
+`prepend` della rotta.
 
 **Dietro un proxy inverso l'header `Host` va conservato** (in nginx
 `proxy_set_header Host $host;`, in Caddy è il comportamento predefinito). Ogni POST alle server
@@ -488,7 +491,7 @@ dati e stessa censura della web, filtri in un riquadro, `Invio` espande e chiude
 cambia la vista del percorso (linea del tempo o tabella, la stessa preferenza della web),
 `PgSu`/`PgGiù` cambiano pagina. Le righe stanno in 80 colonne: Paese come codice di due lettere
 e numeri lunghi troncati da sinistra (le ultime cifre restano visibili). Le impostazioni del
-tenant sono nella sezione "Impostazioni".
+tenant sono nella sezione "Impostazioni", nel menu solo con `Cdr: Scrittura` come nella web.
 
 Modalità non interattive, per gli script e per il test di installazione:
 
@@ -1071,7 +1074,8 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     creato con mongosh (`Cdr: Lettura`, `PersonalData: Lettura`) assegnato all'utente `registro`
     vede gli stessi record con i numeri completi (`+39 0699887766`); `yggdrasil tui --raw` con
     `cdr_search` restituisce per `mrossi` le stesse righe della web; nessun numero esterno
-    completo nel log del servizio. Su un fallimento la sezione stampa le righe ricevute;
+    completo nel log del servizio, neanche nella forma E.164 (il log deve esistere e non essere
+    vuoto, e un errore di `grep` è un fallimento). Su un fallimento la sezione stampa le righe ricevute;
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

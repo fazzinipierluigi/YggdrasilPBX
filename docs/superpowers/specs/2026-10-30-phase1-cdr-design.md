@@ -256,7 +256,8 @@ Decisioni prese durante l'esecuzione (le righe "Ruling" del ledger):
     data non validi danno 400 sul campo.
 14. La pagina "Impostazioni" si apre anche con `Cdr: Lettura`, in sola lettura; la voce nella
     barra laterale compare solo con `Cdr: Scrittura`, e il salvataggio resta bloccato dal server
-    senza `Scrittura`.
+    senza `Scrittura`. La TUI fa lo stesso (fix-wave della review finale): voce "Impostazioni" nel
+    menu solo con `Cdr: Scrittura`, sezione in sola lettura per chi ha solo `Lettura`.
 15. Nella TUI, nelle colonne "Da" e "A", un numero censurato troppo lungo si tronca da sinistra
     ("…••• •567"): le ultime cifre sono l'unica parte che distingue un numero censurato; il
     prefisso del Paese resta nella colonna Paese e nella riga espansa.
@@ -286,3 +287,32 @@ Verifica su Asterisk 22.11 reale (Task 10, test di installazione con SIPp, sezio
 - Una chiamata in entrata sulla Request-URI senza numero (trunk con registrazione) entra nell'exten
   `s` con DID vuoto: il chiamato non mostra più "s" come numero ma solo il nome della rotta.
 
+Fix-wave della review finale (`final-review.md` del ledger):
+
+- **Natura delle parti dagli interni veri del tenant, non dalla direzione.** Lo scrittore legge
+  interni, code, rotte e trunk del tenant: un numero fuori dagli interni non è mai `Extension` e
+  non entra in `search_extensions` (né come `answered_by` né come `from` di un trasferimento); un
+  numero che non è un interno né un numero del tenant (coda, DID di una rotta in entrata,
+  CallerID di rotte, trunk e interni, confrontati anche in E.164) è `External`. In entrata il
+  chiamante resta sempre esterno e il chiamato il DID; in uscita il chiamato è sempre esterno.
+  Chiude la fuga delle chiamate viste solo dall'istantanea ARI (chiamato in uscita salvato come
+  numero del tenant, chiamante esterno salvato come interno e cercabile senza `PersonalData`).
+  Nel collettore i canali sconosciuti dell'istantanea si aprono in ordine di `creationtime`, e un
+  primo canale nel context `tenant-{slug}-out_{n}` rende la chiamata in uscita anche senza il
+  marcatore della rotta.
+- **Chiamato in uscita:** il numero mandato al trunk (soggetto del primo squillo esterno, dopo
+  `strip` e `prepend` della rotta), non quello composto con il prefisso d'accesso; il numero
+  composto resta solo come ripiego se lo squillo manca.
+- **Nome che porta il numero:** per chi non ha `PersonalData: Lettura` un nome esterno con 7 o più
+  cifre, o con le cifre del numero nazionale della parte, è censurato anche con la censura del
+  nome spenta.
+- **Forma mostrata dall'E.164 salvato:** numeri e Paese delle parti si mostrano e si censurano
+  dall'E.164 e dal Paese calcolati alla scrittura; si normalizza con il Paese predefinito di oggi
+  solo se l'E.164 manca.
+- **Scrittore che non muore:** ogni record è elaborato in un task a sé (un panico perde solo quel
+  record, con un `error!` che riporta il solo `linkedid`); uno scrittore terminato è segnalato con
+  `error!` e riavviato. Allo spegnimento eventi rimasti, chiusura delle chiamate aperte, invii e
+  svuotamento stanno tutti dentro i 5 s.
+- Test di allineamento fra `as_storage_str` e i valori serde di `Direction` e `OutcomeKind`.
+- Test di installazione 16f: il controllo dei numeri nel log richiede un log non vuoto, tratta un
+  errore di `grep` come fallimento e cerca anche le forme E.164 ricavate dal registro.

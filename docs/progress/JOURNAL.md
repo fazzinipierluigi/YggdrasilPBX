@@ -2135,7 +2135,7 @@ Build di release verde: binario 85792864 byte, tarball 26147495, WASM 3482226. M
 | alpine-3.22 | 678 | 687 |
 
 Tutte verdi, una esecuzione alla volta, sul codice dei due commit `fix:` (log
-`logs/t10-<sistema>-<modalità>.log`). Prima, sette esecuzioni di prova su debian-12 explicit con
+`logs/t10-<sistema>-<modalità>.log`). Prima, nove esecuzioni di prova su debian-12 explicit con
 una cattura temporanea degli eventi ARI (non committata) per osservare le forme reali e mettere a
 punto gli scenari SIPp.
 
@@ -2145,18 +2145,14 @@ esecuzione", con le scoperte del Task 10.
 Minori ancora aperti (dal ledger, backlog della Fase 11): `00` iniziale trattato come
 internazionale anche per i Paesi con prefisso nazionale 00; `phonenumber` con le feature
 predefinite (circa 15 crate transitivi, valutare `default-features = false`);
-`as_storage_str` di `Direction`/`OutcomeKind` che duplica a mano i nomi serde senza test di
-allineamento; `update_settings` che salva prima di `set_retention` (con un errore del TTL
+`update_settings` che salva prima di `set_retention` (con un errore del TTL
 impostazione e indice divergono fino al salvataggio successivo); `set_retention` non atomico
 fra chiamate concorrenti; `Raw` di `call_events` che rifiuta l'intero messaggio se un campo
 facoltativo ha un tipo inatteso; `as u32` nudo in `calls.rs` (sicuro, i < 3); nessun test
 d'integrazione dell'ordine `Connected`/`Disconnected` nella sessione; `BridgeAttendedTransfer`
 tardivo filtrato solo sulla prima gamba; `Dial` finale tardivo perso se l'intera chiamata è già
-chiusa (voluto dal filtro degli eventi tardivi); invio dello spegnimento fuori dal timeout di 5 s
-(blocco possibile con MongoDB bloccato e più di 1024 chiamate); nessun `error!` quando il task
-scrittore muore; evento tardivo dopo lo svuotamento allo spegnimento ignorato (innocuo);
-`HashMap` con percorso completo in `writer.rs`; mascheramento difensivo di `from` mai attivo e
-`from` sempre indicizzato in `search_extensions`; ogni `InvalidValue` mappato su
+chiusa (voluto dal filtro degli eventi tardivi); evento tardivo dopo lo svuotamento allo
+spegnimento ignorato (innocuo); mascheramento difensivo di `from` mai attivo; ogni `InvalidValue` mappato su
 `retention_months` (ramo irraggiungibile); `Entity::Settings` usata anche per `cdr_search`, Paesi
 ordinati per byte ("Isole Åland" in fondo), conservazione non numerica letta come 0 e poi
 rifiutata; interruttore della vista senza JavaScript che non salva, nessun test di
@@ -2164,5 +2160,21 @@ rifiutata; interruttore della vista senza JavaScript che non salva, nessun test 
 di sequenza), riga sorgente oltre 100 caratteri in `settings.rs`, vista impostazioni della TUI
 senza distinzione fra errore e dati vecchi; test del troncamento di un nome lungo in Da/A rimosso.
 Processo: nei Task 2 e 3 RED non registrato.
+
+Fix-wave della review finale (`d848cc1..b67ba69`), test rossi prima dove c'era comportamento da
+cambiare:
+- natura delle parti dagli interni veri del tenant (più code, DID e CallerID del tenant), non dalla
+  direzione: un numero fuori dagli interni non è mai un interno né entra in `search_extensions`;
+  canali dell'istantanea ARI in ordine di `creationtime` e context `tenant-{slug}-out_{n}` come
+  uscita (fuga dei numeri sulle chiamate viste solo dall'istantanea);
+- chiamato in uscita = numero mandato al trunk (primo squillo esterno, dopo `strip`/`prepend`);
+- nome esterno con 7 o più cifre o con il numero nazionale censurato anche con la censura del nome
+  spenta, per chi non vede i numeri; numeri mostrati dall'E.164 salvato;
+- scrittore: un task per record (un panico perde solo quel record), `error!` e riavvio se lo
+  scrittore finisce, tutto lo spegnimento dentro i 5 s;
+- test di allineamento `as_storage_str`/serde; voce "Impostazioni" della TUI solo con
+  `Cdr: Scrittura`; 16f con log non vuoto, `grep` in errore come fallimento e forme E.164.
+Suite 1040 passati, 0 falliti; fmt, clippy e shellcheck puliti. Test di installazione explicit:
+debian-12 681/681, alpine-3.22 682/682 (16f con 4 verifiche in più).
 
 Merge in `develop` NON eseguito.
