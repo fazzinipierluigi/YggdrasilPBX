@@ -10,14 +10,14 @@ use crate::ui_manage::{
 };
 use mongodb::bson::DateTime;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
-use yggdrasil_auth::{PathView, cdr_path_view, set_cdr_path_view};
+use yggdrasil_auth::{PathView, cdr_path_view, clear_cdr_path_view, set_cdr_path_view};
 use yggdrasil_telephony::cdr::country::{countries, country_name};
 use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, OutcomeKind, Party, PartyKind, Step};
 use yggdrasil_telephony::cdr::store::CdrFilter;
-use yggdrasil_telephony::settings::TenantSettings;
+use yggdrasil_telephony::settings::{DefaultPathView, TenantSettings};
 use yggdrasil_ui::server::{
-    self as ui, CdrPage, CdrPartyRow, CdrQuery, CdrRow, CdrStepRow, ManageError, ManageFuture,
-    PathViewChoice, TenantSettingsForm, direction_label, outcome_label,
+    self as ui, CdrPage, CdrPartyRow, CdrQuery, CdrRow, CdrStepRow, CdrViewSettings, ManageError,
+    ManageFuture, PathViewChoice, TenantSettingsForm, direction_label, outcome_label,
 };
 
 pub const CDR_LETTURA: RequiredPermission = RequiredPermission {
@@ -69,19 +69,19 @@ pub fn cdr_search(tenant: String, query: CdrQuery) -> ManageFuture<CdrPage> {
         let (state, context, user_id) = user_call(&tenant, CDR_LETTURA).await?;
         let numbers_visible = also_allowed(&state, &tenant, PERSONAL_DATA_LETTURA).await;
         let filter = filter(&query)?;
-        let view = cdr_path_view(&context.db, &user_id)
-            .await
-            .map_err(|error| {
-                tracing::error!("lettura della vista del percorso: {error}");
-                ManageError::general(ui::SERVICE_UNAVAILABLE)
-            })?;
+        let user_choice = user_view(&context, &user_id).await?;
         let CdrResult {
             records,
             has_more,
-            settings: _,
+            settings,
         } = service::search(&state, &context, filter, query.page, numbers_visible)
             .await
             .map_err(|error| fail(error, Entity::Settings))?;
+        let view = CdrViewSettings {
+            tenant_default: tenant_view(settings.cdr_default_path_view),
+            user_choice,
+        }
+        .effective();
         let timezone = jiff::tz::TimeZone::system();
         Ok(CdrPage {
             rows: records
@@ -90,13 +90,44 @@ pub fn cdr_search(tenant: String, query: CdrQuery) -> ManageFuture<CdrPage> {
                 .collect(),
             page: query.page,
             has_more,
-            view: match view {
-                PathView::Timeline => PathViewChoice::Timeline,
-                PathView::Table => PathViewChoice::Table,
-            },
+            view,
             numbers_visible,
         })
     })
+}
+
+/// Scelta della vista dell'utente (`None`: segue il tenant).
+async fn user_view(
+    context: &TenantContext,
+    user_id: &str,
+) -> Result<Option<PathViewChoice>, ManageError> {
+    let view = cdr_path_view(&context.db, user_id).await.map_err(|error| {
+        tracing::error!("lettura della vista del percorso: {error}");
+        ManageError::general(ui::SERVICE_UNAVAILABLE)
+    })?;
+    Ok(view.map(|view| match view {
+        PathView::Timeline => PathViewChoice::Timeline,
+        PathView::Table => PathViewChoice::Table,
+    }))
+}
+
+fn tenant_view(view: DefaultPathView) -> PathViewChoice {
+    match view {
+        DefaultPathView::Timeline => PathViewChoice::Timeline,
+        DefaultPathView::Table => PathViewChoice::Table,
+    }
+}
+
+/// Esito del salvataggio della scelta dell'utente (`false`: utente sparito).
+fn saved_choice(outcome: Result<bool, yggdrasil_auth::AuthError>) -> Result<(), ManageError> {
+    match outcome {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ManageError::general(ui::NOT_FOUND)),
+        Err(error) => {
+            tracing::error!("salvataggio della vista del percorso: {error}");
+            Err(ManageError::general(ui::SERVICE_UNAVAILABLE))
+        }
+    }
 }
 
 pub fn cdr_set_view(tenant: String, view: PathViewChoice) -> ManageFuture<()> {
@@ -106,14 +137,40 @@ pub fn cdr_set_view(tenant: String, view: PathViewChoice) -> ManageFuture<()> {
             PathViewChoice::Timeline => PathView::Timeline,
             PathViewChoice::Table => PathView::Table,
         };
-        match set_cdr_path_view(&context.db, &user_id, view).await {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(ManageError::general(ui::NOT_FOUND)),
-            Err(error) => {
-                tracing::error!("salvataggio della vista del percorso: {error}");
-                Err(ManageError::general(ui::SERVICE_UNAVAILABLE))
-            }
-        }
+        saved_choice(set_cdr_path_view(&context.db, &user_id, view).await)
+    })
+}
+
+pub fn cdr_clear_view(tenant: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (_state, context, user_id) = user_call(&tenant, CDR_LETTURA).await?;
+        saved_choice(clear_cdr_path_view(&context.db, &user_id).await)
+    })
+}
+
+pub fn cdr_view_settings(tenant: String) -> ManageFuture<CdrViewSettings> {
+    Box::pin(async move {
+        let (state, context, user_id) = user_call(&tenant, CDR_LETTURA).await?;
+        let settings = service::settings_get(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::Settings))?;
+        Ok(CdrViewSettings {
+            tenant_default: tenant_view(settings.cdr_default_path_view),
+            user_choice: user_view(&context, &user_id).await?,
+        })
+    })
+}
+
+pub fn cdr_set_default_view(tenant: String, view: PathViewChoice) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, CDR_SCRITTURA).await?;
+        let view = match view {
+            PathViewChoice::Timeline => DefaultPathView::Timeline,
+            PathViewChoice::Table => DefaultPathView::Table,
+        };
+        service::set_default_path_view(&state, &context, view)
+            .await
+            .map_err(|error| fail(error, Entity::Settings))
     })
 }
 
@@ -140,10 +197,16 @@ pub fn tenant_settings_get(tenant: String) -> ManageFuture<TenantSettingsForm> {
 pub fn tenant_settings_update(tenant: String, form: TenantSettingsForm) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, CDR_SCRITTURA).await?;
+        // La vista predefinita non è nel modulo (usato anche dalla TUI): resta
+        // quella salvata.
+        let current = service::settings_get(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::Settings))?;
         let settings = TenantSettings {
             cdr_retention_months: form.retention_months,
             mask_external_names: form.mask_external_names,
             default_country: form.default_country,
+            cdr_default_path_view: current.cdr_default_path_view,
         };
         service::settings_update(&state, &context, settings)
             .await

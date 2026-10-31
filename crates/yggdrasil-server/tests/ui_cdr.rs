@@ -426,6 +426,9 @@ fn the_cdr_server_functions_are_declared_with_their_access() {
     for (path, level) in [
         ("/api/cdr_search", Level::Lettura),
         ("/api/cdr_set_view", Level::Lettura),
+        ("/api/cdr_clear_view", Level::Lettura),
+        ("/api/cdr_view_settings", Level::Lettura),
+        ("/api/cdr_set_default_view", Level::Scrittura),
         ("/api/tenant_settings_get", Level::Lettura),
         ("/api/tenant_settings_update", Level::Scrittura),
     ] {
@@ -463,6 +466,9 @@ async fn without_cdr_module_is_forbidden() {
             "tenant=acme&number=&from=&to=&direction=&outcome=&page=0",
         ),
         ("cdr_set_view", "tenant=acme&view=Table"),
+        ("cdr_clear_view", "tenant=acme"),
+        ("cdr_view_settings", "tenant=acme"),
+        ("cdr_set_default_view", "tenant=acme&view=Table"),
         ("tenant_settings_get", "tenant=acme"),
         (
             "tenant_settings_update",
@@ -782,6 +788,128 @@ async fn set_view_persists_for_the_user() {
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(search(&fixture, &admin).await["view"], "Timeline");
+}
+
+/// Vista del percorso e impostazioni della vista dell'utente `cookie`.
+async fn view_settings(fixture: &Fixture, cookie: &str) -> serde_json::Value {
+    let reply = call(&fixture.router, "cdr_view_settings", "tenant=acme", cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.json()
+}
+
+async fn set_default_view(fixture: &Fixture, cookie: &str, view: &str) -> Reply {
+    call(
+        &fixture.router,
+        "cdr_set_default_view",
+        &format!("tenant=acme&view={view}"),
+        cookie,
+    )
+    .await
+}
+
+/// Senza una scelta personale vale il default del tenant (linea del tempo
+/// finché non si cambia), anche per gli utenti che non lo possono cambiare.
+#[tokio::test]
+async fn effective_view_falls_back_to_tenant_default() {
+    let fixture = fixture().await;
+    let admin = seed_admin(&fixture.state).await;
+    let reader = privacy_reader(&fixture.state).await;
+    let settings = view_settings(&fixture, &reader).await;
+    assert_eq!(settings["tenant_default"], "Timeline");
+    assert_eq!(settings["user_choice"], serde_json::Value::Null);
+    assert_eq!(search(&fixture, &reader).await["view"], "Timeline");
+
+    let reply = set_default_view(&fixture, &admin, "Table").await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let settings = view_settings(&fixture, &reader).await;
+    assert_eq!(settings["tenant_default"], "Table");
+    assert_eq!(settings["user_choice"], serde_json::Value::Null);
+    assert_eq!(search(&fixture, &reader).await["view"], "Table");
+    assert_eq!(search(&fixture, &admin).await["view"], "Table");
+
+    // Le altre impostazioni del registro non toccano il default della vista.
+    let reply = call(
+        &fixture.router,
+        "tenant_settings_update",
+        "tenant=acme&retention_months=6&mask_external_names=on&default_country=IT",
+        &admin,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(
+        view_settings(&fixture, &admin).await["tenant_default"],
+        "Table"
+    );
+    let form = call(
+        &fixture.router,
+        "tenant_settings_get",
+        "tenant=acme",
+        &admin,
+    )
+    .await
+    .json();
+    assert_eq!(form["retention_months"], 6);
+}
+
+/// La scelta dell'utente vale solo per lui e prevale sul default del
+/// tenant; tolta, l'utente torna a seguire il tenant.
+#[tokio::test]
+async fn user_choice_overrides_tenant_default() {
+    let fixture = fixture().await;
+    let admin = seed_admin(&fixture.state).await;
+    let reader = privacy_reader(&fixture.state).await;
+    let reply = set_default_view(&fixture, &admin, "Table").await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+    let reply = call(
+        &fixture.router,
+        "cdr_set_view",
+        "tenant=acme&view=Timeline",
+        &reader,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(search(&fixture, &reader).await["view"], "Timeline");
+    assert_eq!(search(&fixture, &admin).await["view"], "Table");
+    let settings = view_settings(&fixture, &reader).await;
+    assert_eq!(settings["tenant_default"], "Table");
+    assert_eq!(settings["user_choice"], "Timeline");
+
+    let reply = call(&fixture.router, "cdr_clear_view", "tenant=acme", &reader).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(search(&fixture, &reader).await["view"], "Table");
+    assert_eq!(
+        view_settings(&fixture, &reader).await["user_choice"],
+        serde_json::Value::Null
+    );
+}
+
+/// Il default del tenant si cambia con `Cdr: Scrittura`, come le altre
+/// impostazioni (stesso errore).
+#[tokio::test]
+async fn set_default_view_requires_cdr_write() {
+    let fixture = fixture().await;
+    let reader = user_with(
+        &fixture.state,
+        "lettore",
+        vec![(Module::Cdr, Level::Lettura)],
+    )
+    .await;
+    let denied = set_default_view(&fixture, &reader, "Table").await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.body);
+    let settings_denied = call(
+        &fixture.router,
+        "tenant_settings_update",
+        "tenant=acme&retention_months=3&default_country=IT",
+        &reader,
+    )
+    .await;
+    assert_eq!(settings_denied.status, StatusCode::FORBIDDEN);
+    assert_eq!(denied.json(), settings_denied.json());
+    assert_eq!(
+        view_settings(&fixture, &reader).await["tenant_default"],
+        "Timeline"
+    );
 }
 
 #[tokio::test]

@@ -6,7 +6,9 @@ use yggdrasil_telephony::cdr::record::{
     CDR_COLLECTION, CdrRecord, Direction, OutcomeKind, Party, PartyKind,
 };
 use yggdrasil_telephony::cdr::store::{CdrFilter, PAGE_SIZE, insert_record, search, set_retention};
-use yggdrasil_telephony::settings::{TenantSettings, get_settings, update_settings};
+use yggdrasil_telephony::settings::{
+    DefaultPathView, SETTINGS_COLLECTION, TenantSettings, get_settings, update_settings,
+};
 use yggdrasil_telephony::{TELEPHONY_MIGRATIONS, TelephonyError};
 
 fn party(kind: PartyKind, number: &str) -> Party {
@@ -165,9 +167,31 @@ async fn settings_default_when_absent() {
         cdr_retention_months: 6,
         mask_external_names: false,
         default_country: "DE".to_string(),
+        cdr_default_path_view: DefaultPathView::Table,
     };
     update_settings(&db, &changed).await.unwrap();
     assert_eq!(get_settings(&db).await.unwrap(), changed);
+}
+
+/// Documento salvato prima della vista del percorso predefinita: si legge
+/// con la linea del tempo.
+#[tokio::test]
+async fn settings_saved_before_the_default_view_read_timeline() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    db.collection::<Document>(SETTINGS_COLLECTION)
+        .insert_one(doc! {
+            "_id": "tenant",
+            "cdr_retention_months": 6,
+            "mask_external_names": false,
+            "default_country": "FR",
+        })
+        .await
+        .unwrap();
+    let settings = get_settings(&db).await.unwrap();
+    assert_eq!(settings.cdr_default_path_view, DefaultPathView::Timeline);
+    assert_eq!(settings.cdr_retention_months, 6);
+    assert_eq!(settings.default_country, "FR");
 }
 
 #[tokio::test]

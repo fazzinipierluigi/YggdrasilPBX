@@ -66,6 +66,9 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     platform_trunk_revoke: crate::ui_platform::platform_trunk_revoke,
     cdr_search: crate::ui_cdr::cdr_search,
     cdr_set_view: crate::ui_cdr::cdr_set_view,
+    cdr_clear_view: crate::ui_cdr::cdr_clear_view,
+    cdr_view_settings: crate::ui_cdr::cdr_view_settings,
+    cdr_set_default_view: crate::ui_cdr::cdr_set_default_view,
     tenant_settings_get: crate::ui_cdr::tenant_settings_get,
     tenant_settings_update: crate::ui_cdr::tenant_settings_update,
 };

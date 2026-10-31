@@ -15,12 +15,28 @@ const SETTINGS_ID: &str = "tenant";
 /// Mesi di conservazione ammessi.
 pub const RETENTION_RANGE: RangeInclusive<u8> = 1..=60;
 
+/// Vista del percorso del registro chiamate predefinita del tenant (quella
+/// degli utenti che non ne hanno scelta una). Stessi valori salvati di
+/// `yggdrasil_auth::PathView`, da cui questo crate non dipende.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DefaultPathView {
+    /// Linea del tempo (predefinita).
+    #[default]
+    Timeline,
+    /// Tabella dei passaggi.
+    Table,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TenantSettings {
     pub cdr_retention_months: u8,
     pub mask_external_names: bool,
     /// ISO 3166-1 alpha-2 maiuscolo.
     pub default_country: String,
+    /// Assente nei documenti salvati prima che esistesse: linea del tempo.
+    #[serde(default)]
+    pub cdr_default_path_view: DefaultPathView,
 }
 
 impl Default for TenantSettings {
@@ -29,6 +45,7 @@ impl Default for TenantSettings {
             cdr_retention_months: 3,
             mask_external_names: true,
             default_country: "IT".to_string(),
+            cdr_default_path_view: DefaultPathView::Timeline,
         }
     }
 }

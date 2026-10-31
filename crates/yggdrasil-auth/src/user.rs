@@ -10,11 +10,11 @@ use yggdrasil_db::{DbError, MigrationSet, MigrationStep};
 
 pub const USERS_COLLECTION: &str = "users";
 
-/// Vista del percorso del registro chiamate preferita dall'utente.
+/// Vista del percorso del registro chiamate scelta dall'utente.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PathView {
-    /// Linea temporale (predefinita).
+    /// Linea temporale.
     #[default]
     Timeline,
     /// Tabella.
@@ -54,8 +54,11 @@ pub struct User {
     pub email: Option<String>,
     pub password_hash: String,
     pub created_at: DateTime,
-    #[serde(default)]
-    pub cdr_path_view: PathView,
+    /// Vista del percorso scelta dall'utente; `None` (campo assente o
+    /// `null`) se segue il default del tenant. I documenti salvati quando la
+    /// scelta era obbligatoria hanno il campo: restano la scelta dell'utente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cdr_path_view: Option<PathView>,
 }
 
 fn create_username_index(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
@@ -106,7 +109,7 @@ pub async fn create_user(
         email: email.map(str::to_string),
         password_hash,
         created_at: DateTime::now(),
-        cdr_path_view: PathView::Timeline,
+        cdr_path_view: None,
     };
     db.collection::<User>(USERS_COLLECTION)
         .insert_one(user.clone())
@@ -148,13 +151,25 @@ pub async fn set_cdr_path_view(
     Ok(result.matched_count == 1)
 }
 
-/// Legge la vista del percorso preferita dall'utente. Restituisce il
-/// default se l'utente o il campo non esistono.
-pub async fn cdr_path_view(db: &Database, user_id: &str) -> Result<PathView, AuthError> {
+/// Toglie la scelta della vista del percorso: l'utente torna a seguire il
+/// default del tenant. Restituisce `false` se l'utente non esiste.
+pub async fn clear_cdr_path_view(db: &Database, user_id: &str) -> Result<bool, AuthError> {
+    let result = db
+        .collection::<User>(USERS_COLLECTION)
+        .update_one(
+            doc! { "_id": user_id },
+            doc! { "$unset": { "cdr_path_view": "" } },
+        )
+        .await?;
+    Ok(result.matched_count == 1)
+}
+
+/// Legge la vista del percorso scelta dall'utente: `None` se l'utente non
+/// ha scelto (segue il default del tenant) o non esiste.
+pub async fn cdr_path_view(db: &Database, user_id: &str) -> Result<Option<PathView>, AuthError> {
     Ok(db
         .collection::<User>(USERS_COLLECTION)
         .find_one(doc! { "_id": user_id })
         .await?
-        .map(|user| user.cdr_path_view)
-        .unwrap_or_default())
+        .and_then(|user| user.cdr_path_view))
 }

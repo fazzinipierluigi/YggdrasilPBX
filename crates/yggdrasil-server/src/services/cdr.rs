@@ -21,7 +21,7 @@ use yggdrasil_telephony::cdr::number::{
 };
 use yggdrasil_telephony::cdr::record::{CdrRecord, Party, PartyKind, Step};
 use yggdrasil_telephony::cdr::store::{self, CdrFilter};
-use yggdrasil_telephony::settings::{self, RETENTION_RANGE, TenantSettings};
+use yggdrasil_telephony::settings::{self, DefaultPathView, RETENTION_RANGE, TenantSettings};
 
 /// Una pagina di record già censurati, con le impostazioni del tenant
 /// usate per censurarli.
@@ -168,6 +168,25 @@ pub async fn settings_get(
     settings::get_settings(&tenant.db)
         .await
         .map_err(ServiceError::internal)
+}
+
+/// Cambia solo la vista del percorso predefinita del tenant; le altre
+/// impostazioni restano quelle salvate.
+pub async fn set_default_path_view(
+    state: &AppState,
+    tenant: &TenantContext,
+    view: DefaultPathView,
+) -> Result<(), ServiceError> {
+    let current = settings_get(state, tenant).await?;
+    settings_update(
+        state,
+        tenant,
+        TenantSettings {
+            cdr_default_path_view: view,
+            ..current
+        },
+    )
+    .await
 }
 
 /// Valida e salva le impostazioni, poi aggiorna la conservazione dei

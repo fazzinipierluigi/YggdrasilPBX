@@ -11,8 +11,8 @@ use super::manage::ManageError;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-/// Vista del percorso preferita dall'utente (come `yggdrasil_auth::PathView`,
-/// che non si compila per il browser).
+/// Vista del percorso del registro (come `yggdrasil_auth::PathView`, che non
+/// si compila per il browser).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PathViewChoice {
     /// Linea del tempo: una frase per passaggio (predefinita).
@@ -20,6 +20,16 @@ pub enum PathViewChoice {
     Timeline,
     /// Tabella dei passaggi.
     Table,
+}
+
+impl PathViewChoice {
+    /// Nome della vista nella UI.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Timeline => "Linea del tempo",
+            Self::Table => "Tabella",
+        }
+    }
 }
 
 /// Filtri della ricerca. Stringa vuota: nessun filtro. Date `AAAA-MM-GG`,
@@ -95,7 +105,8 @@ pub struct CdrPage {
     pub rows: Vec<CdrRow>,
     pub page: u32,
     pub has_more: bool,
-    /// Vista del percorso scelta dall'utente.
+    /// Vista del percorso effettiva, calcolata dal server: la scelta
+    /// dell'utente se c'è, altrimenti il default del tenant.
     pub view: PathViewChoice,
     /// L'utente ha `PersonalData: Lettura`: numeri completi e ricerca anche
     /// per numero esterno.
@@ -110,6 +121,21 @@ pub struct TenantSettingsForm {
     pub mask_external_names: bool,
     pub default_country: String,
     pub countries: Vec<(String, String)>,
+}
+
+/// Vista del percorso: default del tenant (Impostazioni) e scelta personale
+/// dell'utente (`None`: segue il tenant).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdrViewSettings {
+    pub tenant_default: PathViewChoice,
+    pub user_choice: Option<PathViewChoice>,
+}
+
+impl CdrViewSettings {
+    /// La vista che l'utente vede: la sua scelta o il default del tenant.
+    pub fn effective(self) -> PathViewChoice {
+        self.user_choice.unwrap_or(self.tenant_default)
+    }
 }
 
 /// Direzioni della ricerca: valore del filtro (quello salvato nei record) ed
@@ -371,6 +397,29 @@ pub async fn cdr_search(
 #[server(prefix = "/api", endpoint = "cdr_set_view")]
 pub async fn cdr_set_view(tenant: String, view: PathViewChoice) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.cdr_set_view)(tenant, view).await
+}
+
+/// Toglie la scelta della vista dell'utente: torna a seguire il default del
+/// tenant. Accesso dichiarato: `Cdr: Lettura`.
+#[server(prefix = "/api", endpoint = "cdr_clear_view")]
+pub async fn cdr_clear_view(tenant: String) -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.cdr_clear_view)(tenant).await
+}
+
+/// Default del tenant e scelta dell'utente per la vista del percorso.
+/// Accesso dichiarato: `Cdr: Lettura`. La struttura della server function si
+/// chiama `CdrViewSettingsGet`: `CdrViewSettings` è il tipo della risposta.
+#[server(name = CdrViewSettingsGet, prefix = "/api", endpoint = "cdr_view_settings")]
+pub async fn cdr_view_settings(tenant: String) -> Result<CdrViewSettings, ManageError> {
+    (super::manage::manage_backend()?.cdr_view_settings)(tenant).await
+}
+
+/// Cambia la vista del percorso predefinita del tenant (salvata con le altre
+/// impostazioni del registro, fuori da [`TenantSettingsForm`]). Accesso
+/// dichiarato: `Cdr: Scrittura`.
+#[server(prefix = "/api", endpoint = "cdr_set_default_view")]
+pub async fn cdr_set_default_view(tenant: String, view: PathViewChoice) -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.cdr_set_default_view)(tenant, view).await
 }
 
 /// Impostazioni del tenant. Accesso dichiarato: `Cdr: Lettura`.

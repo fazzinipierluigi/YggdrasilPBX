@@ -10,8 +10,8 @@ use crate::components::ui::breadcrumb::{
 use crate::components::ui::button::{ButtonSize, ButtonVariant};
 use crate::components::ui::dropdown_menu::{
     DropdownMenu, DropdownMenuAction, DropdownMenuAlign, DropdownMenuContent, DropdownMenuGroup,
-    DropdownMenuItem, DropdownMenuLabel, DropdownMenuPosition, DropdownMenuSeparator,
-    DropdownMenuTrigger,
+    DropdownMenuItem, DropdownMenuLabel, DropdownMenuPosition, DropdownMenuRadioGroup,
+    DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 };
 use crate::components::ui::separator::{Separator, SeparatorOrientation};
 use crate::components::ui::sheet::{
@@ -23,11 +23,16 @@ use crate::components::ui::sidenav::{
     SidenavTrigger, SidenavVariant, SidenavWrapper,
 };
 use crate::components::ui::sonner::{SonnerContainer, SonnerList, SonnerPosition};
-use crate::server::{AccessLevel, CurrentUser, Permissions};
+use crate::pages::manage::Toast;
+use crate::server::{
+    AccessLevel, CdrViewSettings, CurrentUser, ManageError, PathViewChoice, Permissions,
+    cdr_clear_view, cdr_set_view, cdr_view_settings,
+};
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
-    ChevronsUpDown, History, LayoutDashboard, ListOrdered, Moon, Network, PanelLeft, Phone,
-    PhoneCall, PhoneIncoming, PhoneOutgoing, Server, Settings, Sun, TreePine,
+    ChartNoAxesGantt, ChevronsUpDown, History, LayoutDashboard, ListOrdered, Moon, Network,
+    PanelLeft, Phone, PhoneCall, PhoneIncoming, PhoneOutgoing, Server, Settings, Sun,
+    Table as TableIcon, TreePine, Users,
 };
 use leptos::prelude::*;
 
@@ -404,12 +409,206 @@ fn ShellSidenavContent(groups: Vec<NavGroup>, scope: String, user_menu: AnyView)
     }
 }
 
+// --- Vista del percorso del registro chiamate -------------------------------
+
+/// Scelta della vista del percorso nel menu utente: seguire il default del
+/// tenant o una vista per sé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserPathView {
+    Tenant,
+    Timeline,
+    Table,
+}
+
+impl UserPathView {
+    /// La voce attiva per le impostazioni lette dal server.
+    pub fn from_settings(settings: CdrViewSettings) -> Self {
+        match settings.user_choice {
+            None => Self::Tenant,
+            Some(PathViewChoice::Timeline) => Self::Timeline,
+            Some(PathViewChoice::Table) => Self::Table,
+        }
+    }
+}
+
+/// Stato della scelta della vista, uno per pagina: le due copie del menu
+/// utente (sidebar e Sheet) lo condividono, così una scelta fatta in una si
+/// vede anche nell'altra e si salva una volta sola.
+///
+/// `selected` è la scelta corrente (`None` finché `cdr_view_settings` non
+/// risponde). Ogni copia del menu ha il suo segnale per il
+/// `DropdownMenuRadioGroup`, creato con il valore letto dal server (nessun
+/// segnale si scrive durante il rendering) e allineato a `selected` da due
+/// effetti (solo nel browser): il clic in una copia aggiorna `selected` e
+/// salva (`cdr_clear_view` per "Predefinita del tenant", `cdr_set_view`
+/// altrimenti), l'altra copia segue. Se il salvataggio fallisce la scelta
+/// torna all'ultima salvata.
+#[derive(Clone, Copy)]
+pub struct PathViewMenuState {
+    settings: Resource<Result<CdrViewSettings, ManageError>>,
+    selected: RwSignal<Option<UserPathView>>,
+    saved: StoredValue<Option<UserPathView>>,
+    save: Action<UserPathView, Result<(), ManageError>>,
+}
+
+impl PathViewMenuState {
+    pub fn new(tenant: String) -> Self {
+        let settings = {
+            let tenant = tenant.clone();
+            Resource::new(|| (), move |_| cdr_view_settings(tenant.clone()))
+        };
+        let selected: RwSignal<Option<UserPathView>> = RwSignal::new(None);
+        // L'ultima scelta che il server conosce.
+        let saved: StoredValue<Option<UserPathView>> = StoredValue::new(None);
+        let save = Action::new(move |view: &UserPathView| {
+            let view = *view;
+            let tenant = tenant.clone();
+            async move {
+                let result = match view {
+                    UserPathView::Tenant => cdr_clear_view(tenant).await,
+                    UserPathView::Timeline => cdr_set_view(tenant, PathViewChoice::Timeline).await,
+                    UserPathView::Table => cdr_set_view(tenant, PathViewChoice::Table).await,
+                };
+                if result.is_ok() {
+                    saved.set_value(Some(view));
+                } else if selected.get_untracked() != saved.get_value() {
+                    selected.set(saved.get_value());
+                }
+                result
+            }
+        });
+        Self {
+            settings,
+            selected,
+            saved,
+            save,
+        }
+    }
+
+    /// Allinea il segnale `local` di una copia del menu a `selected`: un
+    /// cambio fatto dall'utente in questa copia diventa la scelta (e si
+    /// salva), un cambio di `selected` (dall'altra copia o da un errore)
+    /// arriva qui. Gli effetti girano solo nel browser.
+    fn bind(self, local: RwSignal<Option<UserPathView>>) {
+        Effect::new(move |_| {
+            let value = local.get();
+            let current = self.selected.get_untracked();
+            if current.is_none() {
+                // Il primo valore arriva dal server: niente da salvare.
+                self.saved.set_value(value);
+                self.selected.set(value);
+            } else if value != current {
+                self.selected.set(value);
+                if let Some(view) = value {
+                    self.save.dispatch(view);
+                }
+            }
+        });
+        Effect::new(move |_| {
+            let value = self.selected.get();
+            if value.is_some() && value != local.get_untracked() {
+                local.set(value);
+            }
+        });
+    }
+}
+
+/// Voci della vista del percorso (`DropdownMenuRadioGroup` del registro):
+/// "Predefinita del tenant" (con la vista del tenant sotto), "Linea del
+/// tempo", "Tabella"; la voce di `choice` è segnata. Il clic cambia
+/// `choice` e chiude il menu.
+#[component]
+pub fn PathViewItems(
+    choice: RwSignal<Option<UserPathView>>,
+    tenant_default: PathViewChoice,
+) -> impl IntoView {
+    view! {
+        <DropdownMenuRadioGroup value=choice>
+            <DropdownMenuRadioItem value=Some(UserPathView::Tenant)>
+                <Users class="text-muted-foreground" />
+                <span class="flex min-w-0 flex-col">
+                    <span>"Predefinita del tenant"</span>
+                    <span class="text-xs text-muted-foreground">{tenant_default.label()}</span>
+                </span>
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value=Some(UserPathView::Timeline)>
+                <ChartNoAxesGantt class="text-muted-foreground" />
+                <span>{PathViewChoice::Timeline.label()}</span>
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value=Some(UserPathView::Table)>
+                <TableIcon class="text-muted-foreground" />
+                <span>{PathViewChoice::Table.label()}</span>
+            </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+    }
+}
+
+/// Sezione del menu utente con la vista del percorso: le voci compaiono
+/// quando il server ha risposto, con il segnale di questa copia del menu
+/// legato allo stato condiviso ([`PathViewMenuState::bind`]).
+#[component]
+fn PathViewMenu(state: PathViewMenuState) -> impl IntoView {
+    view! {
+        <DropdownMenuSeparator class="my-1" />
+        <DropdownMenuLabel class="text-xs font-normal text-muted-foreground">
+            "Vista del percorso"
+        </DropdownMenuLabel>
+        <Transition fallback=|| ()>
+            {move || {
+                state
+                    .settings
+                    .get()
+                    .map(|outcome| match outcome {
+                        Ok(settings) => {
+                            // La scelta già fatta in questa pagina, altrimenti
+                            // quella letta dal server.
+                            let initial = state
+                                .selected
+                                .get_untracked()
+                                .unwrap_or(UserPathView::from_settings(settings));
+                            let local = RwSignal::new(Some(initial));
+                            state.bind(local);
+                            view! { <PathViewItems choice=local tenant_default=settings.tenant_default /> }
+                                .into_any()
+                        }
+                        Err(_) => {
+                            view! {
+                                <p class="px-2 py-1.5 text-xs text-muted-foreground">"Non disponibile"</p>
+                            }
+                                .into_any()
+                        }
+                    })
+            }}
+        </Transition>
+    }
+}
+
+/// Toast dell'esito del salvataggio della vista (uno per pagina, fuori dai
+/// menu): un toast nuovo per ogni risposta del server.
+#[component]
+fn PathViewToast(state: PathViewMenuState) -> impl IntoView {
+    move || {
+        state.save.value().get().map(|outcome| {
+            let message = match outcome {
+                Ok(()) => "Vista del percorso salvata.".to_string(),
+                Err(error) => error.sanitized().message,
+            };
+            view! { <Toast message=message /> }
+        })
+    }
+}
+
 /// Menu utente del piede della sidebar (dalla demo `demo_dropdown_menu_user`
-/// del blocco): avatar con l'iniziale e nome, cambio del tema, "Esci" con
-/// il form di logout `logout`. Il contenuto resta nell'HTML del server (niente
+/// del blocco): avatar con l'iniziale e nome, cambio del tema, vista del
+/// percorso del registro chiamate (se `path_view`), "Esci" con il form di
+/// logout `logout`. Il contenuto resta nell'HTML del server (niente
 /// `Portal`) e si apre sopra il trigger.
 #[component]
-fn UserMenu(user: Option<String>, logout: AnyView) -> impl IntoView {
+fn UserMenu(
+    user: Option<String>,
+    logout: AnyView,
+    path_view: Option<PathViewMenuState>,
+) -> impl IntoView {
     let name = user.unwrap_or_default();
     let initial = name
         .chars()
@@ -447,6 +646,7 @@ fn UserMenu(user: Option<String>, logout: AnyView) -> impl IntoView {
                         </DropdownMenuAction>
                     </DropdownMenuItem>
                 </DropdownMenuGroup>
+                {path_view.map(|state| view! { <PathViewMenu state=state /> })}
                 <DropdownMenuSeparator class="my-1" />
                 <DropdownMenuGroup>
                     <DropdownMenuItem>{logout}</DropdownMenuItem>
@@ -467,6 +667,9 @@ fn UserMenu(user: Option<String>, logout: AnyView) -> impl IntoView {
 /// `logout` è una funzione di vista e non una vista: il menu utente compare
 /// due volte (sidebar e Sheet) e ogni copia ha il suo form.
 ///
+/// `path_view`: la scelta della vista del percorso nel menu utente (pagine
+/// del tenant, con `Cdr: Lettura`), condivisa dalle due copie.
+///
 /// I collegamenti sono `rel="external"`: la navigazione ricarica la pagina
 /// dal server, così ogni pagina protetta passa sempre dalla guardia.
 #[component]
@@ -474,6 +677,7 @@ pub fn AppShell(
     nav: Vec<NavGroup>,
     #[prop(into)] scope: String,
     #[prop(into)] logout: ViewFn,
+    #[prop(optional_no_strip)] path_view: Option<PathViewMenuState>,
     children: Children,
 ) -> impl IntoView {
     let user = current_user_name();
@@ -481,7 +685,9 @@ pub fn AppShell(
         .pathname
         .get_untracked();
     let nav = mark_active(nav, &path);
-    let user_menu = move || view! { <UserMenu user=user.clone() logout=logout.run() /> }.into_any();
+    let user_menu = move || {
+        view! { <UserMenu user=user.clone() logout=logout.run() path_view=path_view /> }.into_any()
+    };
     let desktop = view! {
         <ShellSidenavContent groups=nav.clone() scope=scope.clone() user_menu=user_menu() />
     };
@@ -534,6 +740,7 @@ pub fn AppShell(
             // aggiunge i toast fuori da Leptos, e un toast arrivato prima
             // farebbe fallire l'idratazione (albero diverso da quello del server).
             <script src="/app_components/lazy_load_sonner.js"></script>
+            {path_view.map(|state| view! { <PathViewToast state=state /> })}
             // Composizione di `SonnerToaster` con la larghezza adattata agli
             // schermi stretti (il registro e sonner.css la fissano a 400 px;
             // `!` perché sonner.css sta fuori dai layer di Tailwind). L'elenco

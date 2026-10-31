@@ -17,9 +17,9 @@ pub mod setup;
 pub mod trunks;
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::layout::{AppShell, platform_nav, tenant_nav_groups};
+use crate::layout::{AppShell, PathViewMenuState, platform_nav, tenant_nav_groups};
 use crate::pages::dashboard::{PlatformCountsPanel, SystemStatusPanel, TenantCountsPanel};
-use crate::server::{PlatformLogout, TenantLogout, current_permissions};
+use crate::server::{AccessLevel, PlatformLogout, TenantLogout, current_permissions};
 use icons::LogOut;
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -39,11 +39,15 @@ pub fn path_param(name: &str) -> String {
 #[component]
 pub fn TenantShell(children: Children) -> impl IntoView {
     let tenant = path_param("tenant");
-    let nav = tenant_nav_groups(&tenant, &current_permissions());
+    let permissions = current_permissions();
+    let nav = tenant_nav_groups(&tenant, &permissions);
     let scope = tenant.clone();
+    // La vista del percorso nel menu utente, per chi legge il registro.
+    let path_view =
+        (permissions.cdr >= AccessLevel::Lettura).then(|| PathViewMenuState::new(tenant.clone()));
     let logout = move || view! { <TenantLogoutForm tenant=tenant.clone() /> };
     view! {
-        <AppShell nav=nav scope=scope logout=logout>
+        <AppShell nav=nav scope=scope logout=logout path_view=path_view>
             {children()}
         </AppShell>
     }
@@ -84,10 +88,10 @@ pub fn TenantDashboard() -> impl IntoView {
     let tenant = path_param("tenant");
     view! {
         <TenantShell>
-            <div class="flex flex-col gap-4">
+            <div class="flex flex-col gap-3">
                 <PageHeader title="Dashboard" />
                 <TenantCountsPanel tenant=tenant.clone() />
-                <h2 class="text-lg font-semibold">"Stato del sistema"</h2>
+                <h2 class="text-sm font-semibold text-muted-foreground">"Stato del sistema"</h2>
                 <SystemStatusPanel tenant=Some(tenant) />
             </div>
         </TenantShell>
@@ -99,10 +103,10 @@ pub fn TenantDashboard() -> impl IntoView {
 pub fn PlatformDashboard() -> impl IntoView {
     view! {
         <PlatformShell>
-            <div class="flex flex-col gap-4">
+            <div class="flex flex-col gap-3">
                 <PageHeader title="Piattaforma" />
                 <PlatformCountsPanel />
-                <h2 class="text-lg font-semibold">"Stato del sistema"</h2>
+                <h2 class="text-sm font-semibold text-muted-foreground">"Stato del sistema"</h2>
                 <SystemStatusPanel tenant=None />
             </div>
         </PlatformShell>

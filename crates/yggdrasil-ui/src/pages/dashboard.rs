@@ -1,5 +1,6 @@
-//! Dashboard: riquadri con i conteggi che portano alle pagine (solo quelli
-//! che l'utente può aprire), stato di Asterisk e di MongoDB.
+//! Dashboard: card compatte con icona e conteggio che portano alle pagine
+//! (solo quelle che l'utente può aprire), stato di Asterisk e di MongoDB con
+//! l'indicatore `Status` del registro.
 //!
 //! [`SystemStatusPanel`] carica `system_status` in SSR (`Resource`) e lo
 //! aggiorna ogni [`REFRESH_SECONDS`] secondi dal client. L'intervallo si
@@ -8,7 +9,8 @@
 //! indipendente dalla server function.
 
 use crate::components::ui::alert::{Alert, AlertDescription};
-use crate::components::ui::card::{Card, CardContent, CardHeader, CardTitle};
+use crate::components::ui::card::{Card, CardContent, CardHeader, CardSize, CardTitle};
+use crate::components::ui::status::{Status, StatusIndactorVariant};
 use crate::pages::extensions::registered_label;
 use crate::pages::manage::{ErrorAlert, Loading, polled};
 use crate::server::{
@@ -17,6 +19,7 @@ use crate::server::{
     platform_dashboard_counts, platform_system_status, tenant_dashboard_counts,
     tenant_system_status,
 };
+use icons::{Database, ListOrdered, Network, Phone, PhoneCall, Route, Server};
 use leptos::prelude::*;
 use std::time::Duration;
 
@@ -175,7 +178,9 @@ pub fn last_restart_label(last_restart_unix: Option<i64>) -> String {
     last_restart_unix.map_or_else(|| "Mai riavviato".to_string(), format_restart)
 }
 
-/// Card di Asterisk e di MongoDB.
+/// Card di Asterisk e di MongoDB, compatte: icona con l'indicatore
+/// `Status` (verde, arancione o neutro), stato a parole e i dettagli su
+/// righe brevi.
 #[component]
 pub fn StatusView(status: SystemStatus) -> impl IntoView {
     let asterisk = status.asterisk;
@@ -187,60 +192,59 @@ pub fn StatusView(status: SystemStatus) -> impl IntoView {
     let last_restart = last_restart_label(asterisk.last_restart_unix);
     let (mongo_label, mongo_ok) = (mongo_label(status.mongo_ok), status.mongo_ok);
     view! {
-        <div class="grid gap-4 md:grid-cols-2">
-            <Card>
-                <CardHeader>
-                    <CardTitle>"Asterisk"</CardTitle>
-                </CardHeader>
+        <div class="grid items-start gap-3 md:grid-cols-2">
+            <Card size=CardSize::Sm class="gap-2 py-3">
+                <StatusHeader title="Asterisk" label=state_label ok=state_ok icon=view! { <Server /> }.into_any() />
                 <CardContent>
-                    <div class="flex flex-col gap-2 text-sm">
-                        <StatusBadge label=state_label ok=state_ok />
+                    <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
                         {health
                             .map(|health| {
                                 view! {
-                                    <p>
-                                        <span class="text-muted-foreground">"Verifica ARI: "</span>
-                                        <span>{health}</span>
-                                    </p>
+                                    <dt class="text-muted-foreground">"Verifica ARI"</dt>
+                                    <dd>{health}</dd>
                                 }
                             })}
-                        <p>
-                            <span class="text-muted-foreground">"Ultimo riavvio: "</span>
-                            <span>{last_restart}</span>
-                        </p>
-                        <p>
-                            <span class="text-muted-foreground">"Riavvii: "</span>
-                            <span>{asterisk.restarts}</span>
-                        </p>
-                    </div>
+                        <dt class="text-muted-foreground">"Ultimo riavvio"</dt>
+                        <dd>{last_restart}</dd>
+                        <dt class="text-muted-foreground">"Riavvii"</dt>
+                        <dd class="tabular-nums">{asterisk.restarts}</dd>
+                    </dl>
                 </CardContent>
             </Card>
-            <Card>
-                <CardHeader>
-                    <CardTitle>"MongoDB"</CardTitle>
-                </CardHeader>
-                <CardContent>
-                    <StatusBadge label=mongo_label ok=Some(mongo_ok) />
-                </CardContent>
+            <Card size=CardSize::Sm class="gap-2 py-3">
+                <StatusHeader title="MongoDB" label=mongo_label ok=Some(mongo_ok) icon=view! { <Database /> }.into_any() />
             </Card>
         </div>
     }
 }
 
-/// Etichetta di stato con un indicatore colorato (`ok`: verde, rosso, o
-/// neutro se `None`).
+/// Intestazione di una card di stato: icona con l'indicatore `Status` del
+/// registro (`ok`: verde, arancione, o neutro se `None`), nome e stato.
 #[component]
-fn StatusBadge(label: &'static str, ok: Option<bool>) -> impl IntoView {
-    let dot = match ok {
-        Some(true) => "bg-green-500",
-        Some(false) => "bg-destructive",
-        None => "bg-muted-foreground",
+fn StatusHeader(
+    title: &'static str,
+    label: &'static str,
+    ok: Option<bool>,
+    icon: AnyView,
+) -> impl IntoView {
+    let variant = match ok {
+        Some(true) => StatusIndactorVariant::Active,
+        Some(false) => StatusIndactorVariant::Inactive,
+        None => StatusIndactorVariant::Default,
     };
     view! {
-        <p class="flex items-center gap-2 text-sm font-medium">
-            <span class=format!("inline-block size-2 rounded-full {dot}") aria-hidden="true"></span>
-            <span>{label}</span>
-        </p>
+        // `sm:flex`: la `CardHeader` del registro diventa una griglia da `sm`.
+        <CardHeader class="flex flex-row items-center gap-3 sm:flex">
+            <Status variant=variant class="w-fit shrink-0" attr:data-name="Status">
+                <span class="flex size-8 items-center justify-center rounded-md bg-muted text-muted-foreground [&>svg]:size-4">
+                    {icon}
+                </span>
+            </Status>
+            <div class="flex min-w-0 flex-col gap-0.5">
+                <CardTitle class="text-sm">{title}</CardTitle>
+                <span class="text-sm font-medium">{label}</span>
+            </div>
+        </CardHeader>
     }
 }
 
@@ -422,18 +426,18 @@ pub fn TenantTiles(counts: TenantCounts, #[prop(into)] tenant: String) -> impl I
             ),
             Counted::Unavailable => (None, None),
         };
-        view! { <CountTile href=href("extensions") title="Interni" value=value detail=detail /> }
+        view! { <CountTile href=href("extensions") title="Interni" value=value detail=detail icon=view! { <Phone /> }.into_any() /> }
     });
     let queues = counts.queues.map(|counted| {
         let value = known(counted).map(|count| count.to_string());
-        view! { <CountTile href=href("queues") title="Code" value=value detail=None /> }
+        view! { <CountTile href=href("queues") title="Code" value=value detail=None icon=view! { <ListOrdered /> }.into_any() /> }
     });
     let trunks = counts.trunks.map(|counted| {
         let (value, detail) = match counted {
             Counted::Known(counts) => (Some(counts.total.to_string()), trunks_detail(&counts)),
             Counted::Unavailable => (None, None),
         };
-        view! { <CountTile href=href("trunks") title="Trunk" value=value detail=detail /> }
+        view! { <CountTile href=href("trunks") title="Trunk" value=value detail=detail icon=view! { <Network /> }.into_any() /> }
     });
     let routes = counts.routes.map(|counted| {
         let (value, detail) = match counted {
@@ -443,17 +447,17 @@ pub fn TenantTiles(counts: TenantCounts, #[prop(into)] tenant: String) -> impl I
             ),
             Counted::Unavailable => (None, None),
         };
-        view! { <CountTile href=href("outbound-routes") title="Rotte" value=value detail=detail /> }
+        view! { <CountTile href=href("outbound-routes") title="Rotte" value=value detail=detail icon=view! { <Route /> }.into_any() /> }
     });
     let calls = counts.calls.map(|counted| {
         let value = known(counted).map(|count| count.to_string());
         let detail = value
             .is_some()
             .then(|| TENANT_CALLS_DETAIL.to_string());
-        view! { <CountTile href=href("calls") title="Chiamate in corso" value=value detail=detail /> }
+        view! { <CountTile href=href("calls") title="Chiamate in corso" value=value detail=detail icon=view! { <PhoneCall /> }.into_any() /> }
     });
     view! {
-        <div data-name="DashboardTiles" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div data-name="DashboardTiles" class=TILES_CLASS>
             {extensions}
             {queues}
             {trunks}
@@ -477,9 +481,21 @@ pub fn PlatformTiles(counts: PlatformCounts) -> impl IntoView {
     let calls = known(counts.calls).map(|count| count.to_string());
     let calls_detail = calls.is_some().then(|| PLATFORM_CALLS_DETAIL.to_string());
     view! {
-        <div data-name="DashboardTiles" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <CountTile href="/platform/admin/trunks".to_string() title="Richieste di trunk IP" value=value detail=detail />
-            <CountTile href="/platform/admin/calls".to_string() title="Chiamate in corso" value=calls detail=calls_detail />
+        <div data-name="DashboardTiles" class=TILES_CLASS>
+            <CountTile
+                href="/platform/admin/trunks".to_string()
+                title="Richieste di trunk IP"
+                value=value
+                detail=detail
+                icon=view! { <Server /> }.into_any()
+            />
+            <CountTile
+                href="/platform/admin/calls".to_string()
+                title="Chiamate in corso"
+                value=calls
+                detail=calls_detail
+                icon=view! { <PhoneCall /> }.into_any()
+            />
         </div>
     }
     .into_any()
@@ -492,18 +508,23 @@ fn known<T>(counted: Counted<T>) -> Option<T> {
     }
 }
 
-/// Riquadro con il conteggio (`None`: "Non disponibile") che porta alla
-/// pagina `href`.
+/// Griglia densa delle card dei conteggi: due colonne sui telefoni, fino a
+/// cinque (una riga per il tenant) sugli schermi larghi.
+const TILES_CLASS: &str = "grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5";
+
+/// Card compatta con icona, titolo e conteggio (`None`: "Non disponibile")
+/// che porta alla pagina `href`.
 #[component]
 fn CountTile(
     href: String,
     title: &'static str,
     value: Option<String>,
     detail: Option<String>,
+    icon: AnyView,
 ) -> impl IntoView {
     let value = match value {
-        Some(value) => view! { <span class="text-3xl font-semibold tabular-nums">{value}</span> }.into_any(),
-        None => view! { <span class="text-base font-medium text-muted-foreground">"Non disponibile"</span> }
+        Some(value) => view! { <span class="text-2xl font-semibold leading-none tabular-nums">{value}</span> }.into_any(),
+        None => view! { <span class="text-sm font-medium text-muted-foreground">"Non disponibile"</span> }
             .into_any(),
     };
     view! {
@@ -511,16 +532,19 @@ fn CountTile(
             href=href
             rel="external"
             data-name="CountTile"
-            class="block rounded-xl outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/50"
+            class="group block rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
-            <Card class="h-full">
-                <CardHeader>
-                    <CardTitle>{title}</CardTitle>
+            <Card size=CardSize::Sm class="h-full gap-2 py-3 transition-colors group-hover:bg-accent/50">
+                <CardHeader class="flex flex-row items-center justify-between gap-2 sm:flex">
+                    <CardTitle class="text-sm font-medium text-muted-foreground">{title}</CardTitle>
+                    <span class="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground [&>svg]:size-4">
+                        {icon}
+                    </span>
                 </CardHeader>
                 <CardContent>
                     <div class="flex flex-col gap-1">
                         {value}
-                        {detail.map(|detail| view! { <span class="text-sm text-muted-foreground">{detail}</span> })}
+                        {detail.map(|detail| view! { <span class="text-xs text-muted-foreground">{detail}</span> })}
                     </div>
                 </CardContent>
             </Card>

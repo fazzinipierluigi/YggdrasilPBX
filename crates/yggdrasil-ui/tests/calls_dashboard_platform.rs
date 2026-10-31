@@ -11,12 +11,12 @@ use yggdrasil_ui::pages::calls::{
     CALLS_POLL_SECONDS, CallsView, call_duration, call_state_label, endpoint_label,
     format_duration, visible_calls,
 };
-use yggdrasil_ui::pages::dashboard::{PlatformTiles, TenantTiles};
+use yggdrasil_ui::pages::dashboard::{PlatformTiles, StatusView, TenantTiles};
 use yggdrasil_ui::pages::platform_trunks::{platform_notice, visible_platform_trunks};
 use yggdrasil_ui::server::{
-    CallRow, CallsSnapshot, Counted, EndpointKind, ExtensionCounts, IpApproval, MANAGE_MESSAGES,
-    MODIFIED, PlatformCounts, PlatformTrunkCounts, PlatformTrunkRow, RouteCounts, TRUNK_MODIFIED,
-    TenantCounts, TrunkCounts, is_manage_message,
+    AsteriskState, AsteriskStatus, CallRow, CallsSnapshot, Counted, EndpointKind, ExtensionCounts,
+    IpApproval, MANAGE_MESSAGES, MODIFIED, PlatformCounts, PlatformTrunkCounts, PlatformTrunkRow,
+    RouteCounts, SystemStatus, TRUNK_MODIFIED, TenantCounts, TrunkCounts, is_manage_message,
 };
 
 #[test]
@@ -425,4 +425,92 @@ fn the_trunk_modified_by_the_tenant_has_its_own_message() {
     assert!(MANAGE_MESSAGES.contains(&TRUNK_MODIFIED));
     assert!(is_manage_message(TRUNK_MODIFIED));
     assert_ne!(TRUNK_MODIFIED, MODIFIED);
+}
+
+// --- Task 6 della UI rust-ui: card della dashboard e griglia delle chiamate ---
+
+/// I pezzi dell'HTML che iniziano con `marker` (fino al prossimo `marker`).
+fn chunks<'a>(html: &'a str, marker: &str) -> Vec<&'a str> {
+    html.split(marker).skip(1).collect()
+}
+
+#[test]
+fn dashboard_cards_have_icons_and_status() {
+    let html =
+        render(|| view! { <TenantTiles counts=all_tenant_counts() tenant="acme" /> }.into_any());
+    let tiles = chunks(&html, "data-name=\"CountTile\"");
+    assert_eq!(tiles.len(), 5, "{html}");
+    for tile in &tiles {
+        assert!(tile.contains("<svg"), "card senza icona: {tile}");
+        assert!(tile.contains("data-name=\"Card\""), "{tile}");
+    }
+    // Card compatte: la variante piccola della Card del registro.
+    assert!(html.contains("data-size=\"sm\""), "{html}");
+
+    let status = SystemStatus {
+        asterisk: AsteriskStatus {
+            state: AsteriskState::Running,
+            restarts: 2,
+            last_restart_unix: None,
+            last_health_ok: Some(true),
+            reloads: 0,
+            last_reload: None,
+        },
+        mongo_ok: false,
+    };
+    let html = render(move || view! { <StatusView status=status /> }.into_any());
+    assert_eq!(html.matches("data-name=\"Status\"").count(), 2, "{html}");
+    for expected in [
+        "Asterisk",
+        "In esecuzione",
+        "MongoDB",
+        "Non raggiungibile",
+        "Superato",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+}
+
+#[test]
+fn active_calls_use_data_grid() {
+    let calls = vec![
+        row(
+            "PJSIP/acme-100-00000001",
+            "100",
+            EndpointKind::Extension,
+            1_000,
+        ),
+        CallRow {
+            state: "Ringing".to_string(),
+            ..row(
+                "PJSIP/acme-sede-00000002",
+                "sede",
+                EndpointKind::Trunk,
+                1_050,
+            )
+        },
+    ];
+    let snapshot = CallsSnapshot {
+        available: true,
+        now_unix: 1_065,
+        calls,
+    };
+    let html = render(move || {
+        view! {
+            <CallsView
+                snapshot=snapshot
+                search=RwSignal::new(String::new())
+                elapsed=Signal::stored(0)
+                platform=false
+            />
+        }
+        .into_any()
+    });
+    assert!(html.contains("data-name=\"ListGrid\""), "{html}");
+    assert!(html.contains("role=\"grid\""), "{html}");
+    assert!(html.contains("aria-label=\"Chiamate attive\""), "{html}");
+    assert!(!html.contains("<table"), "{html}");
+    // Stato del canale come Badge, una riga per canale.
+    assert_eq!(html.matches("data-name=\"Badge\"").count(), 2, "{html}");
+    assert_eq!(html.matches("data-slot=\"grid-row\"").count(), 2, "{html}");
 }

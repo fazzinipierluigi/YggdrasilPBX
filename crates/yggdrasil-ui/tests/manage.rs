@@ -618,9 +618,55 @@ async fn shell_loads_sonner_once_and_mounts_the_toaster_after_hydration() {
         let html = render(url, permissions);
         assert!(!html.contains("data-name=\"SonnerList\""), "{url}: {html}");
         assert_eq!(
-            html.matches("src=\"/app_components/lazy_load_sonner.js\"").count(),
+            html.matches("src=\"/app_components/lazy_load_sonner.js\"")
+                .count(),
             1,
             "{url}: {html}"
         );
     }
+}
+
+/// Menu utente: la vista del percorso del registro chiamate (Predefinita
+/// del tenant / Linea del tempo / Tabella), nella sidebar e nello Sheet,
+/// solo per chi può leggere il registro.
+#[tokio::test]
+async fn user_menu_has_path_view_choice() {
+    use yggdrasil_ui::layout::{PathViewItems, UserPathView};
+    use yggdrasil_ui::server::PathViewChoice;
+
+    let html = render("/acme/admin/extensions", Some(admin()));
+    let start = sheet_start(&html);
+    assert!(html[..start].contains("Vista del percorso"), "{html}");
+    assert!(html[start..].contains("Vista del percorso"), "{html}");
+
+    let no_cdr = Permissions {
+        cdr: AccessLevel::Nessuno,
+        ..admin()
+    };
+    let html = render("/acme/admin/extensions", Some(no_cdr));
+    assert!(!html.contains("Vista del percorso"), "{html}");
+    let html = render("/platform/", None);
+    assert!(!html.contains("Vista del percorso"), "{html}");
+
+    let html = yggdrasil_ui::render_ssr(|| {
+        let choice = RwSignal::new(Some(UserPathView::Table));
+        view! { <PathViewItems choice=choice tenant_default=PathViewChoice::Timeline /> }.to_html()
+    });
+    for text in ["Predefinita del tenant", "Linea del tempo", "Tabella"] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    assert!(
+        html.contains("data-name=\"DropdownMenuRadioGroup\""),
+        "{html}"
+    );
+    let items: Vec<&str> = html
+        .split("data-name=\"DropdownMenuRadioItem\"")
+        .skip(1)
+        .collect();
+    assert_eq!(items.len(), 3, "{html}");
+    let checked: Vec<bool> = items
+        .iter()
+        .map(|item| item.contains("aria-checked=\"true\""))
+        .collect();
+    assert_eq!(checked, [false, false, true], "{html}");
 }

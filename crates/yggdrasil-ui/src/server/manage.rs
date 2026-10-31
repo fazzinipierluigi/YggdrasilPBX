@@ -436,7 +436,9 @@ pub use backend::{ManageBackend, ManageFuture, manage_backend};
 mod backend {
     use super::{ManageError, SERVICE_UNAVAILABLE};
     use crate::server::calls::CallsSnapshot;
-    use crate::server::cdr::{CdrPage, CdrQuery, PathViewChoice, TenantSettingsForm};
+    use crate::server::cdr::{
+        CdrPage, CdrQuery, CdrViewSettings, PathViewChoice, TenantSettingsForm,
+    };
     use crate::server::dashboard::{PlatformCounts, TenantCounts};
     use crate::server::extensions::{
         ExtensionDetail, ExtensionInput, ExtensionList, ExtensionUsage, SipCredentials,
@@ -508,6 +510,9 @@ mod backend {
         pub platform_trunk_revoke: fn(PlatformTrunkTarget, String) -> ManageFuture<()>,
         pub cdr_search: fn(String, CdrQuery) -> ManageFuture<CdrPage>,
         pub cdr_set_view: fn(String, PathViewChoice) -> ManageFuture<()>,
+        pub cdr_clear_view: fn(String) -> ManageFuture<()>,
+        pub cdr_view_settings: fn(String) -> ManageFuture<CdrViewSettings>,
+        pub cdr_set_default_view: fn(String, PathViewChoice) -> ManageFuture<()>,
         pub tenant_settings_get: fn(String) -> ManageFuture<TenantSettingsForm>,
         pub tenant_settings_update: fn(String, TenantSettingsForm) -> ManageFuture<()>,
     }

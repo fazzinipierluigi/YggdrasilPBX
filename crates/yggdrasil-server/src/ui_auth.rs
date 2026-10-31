@@ -606,6 +606,26 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         probe_body: "tenant=acme&view=Table",
     },
     UiServerFn {
+        path: "/api/cdr_clear_view",
+        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
+        operation: "ui.manage.cdr_clear_view",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/cdr_view_settings",
+        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
+        operation: "ui.manage.cdr_view_settings",
+        probe_body: "tenant=acme",
+    },
+    // Vista del percorso predefinita del tenant: un'impostazione del
+    // registro, si cambia con `Cdr: Scrittura` come le altre.
+    UiServerFn {
+        path: "/api/cdr_set_default_view",
+        access: UiAccess::Tenant(crate::ui_cdr::CDR_SCRITTURA),
+        operation: "ui.manage.cdr_set_default_view",
+        probe_body: "tenant=acme&view=Table",
+    },
+    UiServerFn {
         path: "/api/tenant_settings_get",
         access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
         operation: "ui.manage.tenant_settings_get",
@@ -625,6 +645,18 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.cdr_set_view", route: "POST /api/cdr_set_view" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.cdr_clear_view", route: "POST /api/cdr_clear_view" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.cdr_view_settings", route: "POST /api/cdr_view_settings" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Scrittura, operation: "ui.manage.cdr_set_default_view", route: "POST /api/cdr_set_default_view" }
 }
 
 inventory::submit! {

@@ -799,7 +799,7 @@ fn setup_page_shows_only_known_wizard_errors() {
 
 mod cdr_pages {
     use leptos::prelude::*;
-    use yggdrasil_ui::pages::settings::SettingsCard;
+    use yggdrasil_ui::pages::settings::{DefaultViewCard, SettingsCard};
     use yggdrasil_ui::server::{
         CdrPage, CdrPartyRow, CdrQuery, CdrRow, CdrStepRow, PathViewChoice, TenantSettingsForm,
     };
@@ -993,6 +993,64 @@ mod cdr_pages {
         assert!(!read_only.contains("Salva"), "{read_only}");
         assert!(read_only.contains("sola lettura"), "{read_only}");
     }
+
+    /// Impostazioni con i componenti del registro: `Field` per la
+    /// conservazione, `Switch` per la censura del nome, `SelectNative` per
+    /// la vista del percorso predefinita (scheda a parte, propria azione).
+    #[test]
+    fn settings_has_default_path_view() {
+        let _ = any_spawner::Executor::init_tokio();
+        let settings = TenantSettingsForm {
+            retention_months: 3,
+            mask_external_names: true,
+            default_country: "IT".to_string(),
+            countries: vec![("IT".to_string(), "Italia".to_string())],
+        };
+        let html = yggdrasil_ui::render_ssr(move || {
+            view! {
+                <SettingsCard settings=settings tenant="acme".to_string() can_write=true />
+                <DefaultViewCard
+                    tenant="acme".to_string()
+                    tenant_default=PathViewChoice::Table
+                    can_write=true
+                />
+            }
+            .to_html()
+        });
+        for text in [
+            "data-name=\"Field\"",
+            "data-name=\"Switch\"",
+            "data-name=\"SelectNativeRoot\"",
+            "Vista del percorso predefinita",
+            "name=\"view\"",
+            "value=\"Timeline\"",
+            "Linea del tempo",
+            "Tabella",
+            "data-name=\"Card\"",
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        assert!(html.contains("value=\"Table\" selected"), "{html}");
+        assert!(!html.contains("type=\"checkbox\""), "{html}");
+
+        let read_only = yggdrasil_ui::render_ssr(|| {
+            view! {
+                <DefaultViewCard
+                    tenant="acme".to_string()
+                    tenant_default=PathViewChoice::Timeline
+                    can_write=false
+                />
+            }
+            .to_html()
+        });
+        assert!(
+            read_only.contains("Vista del percorso predefinita"),
+            "{read_only}"
+        );
+        assert!(read_only.contains("Linea del tempo"), "{read_only}");
+        assert!(!read_only.contains("<select"), "{read_only}");
+        assert!(!read_only.contains("Salva"), "{read_only}");
+    }
 }
 
 /// Le utilità `dark:` dei componenti seguono la classe `.dark` su `<html>`
@@ -1013,9 +1071,15 @@ fn dark_utilities_follow_the_theme_class() {
 /// `Card`, `ThemeToggle` del registro, marchio con l'icona albero.
 #[test]
 fn login_uses_field_and_card() {
-    for (page, scope) in [("/acme/login", "Tenant acme"), ("/platform/login", "piattaforma")] {
+    for (page, scope) in [
+        ("/acme/login", "Tenant acme"),
+        ("/platform/login", "piattaforma"),
+    ] {
         let html = render_at(page);
-        assert!(html.matches("data-name=\"Field\"").count() >= 2, "{page}: {html}");
+        assert!(
+            html.matches("data-name=\"Field\"").count() >= 2,
+            "{page}: {html}"
+        );
         assert!(html.contains("data-name=\"Card\""), "{page}: {html}");
         assert!(html.contains("theme__toggle_transition"), "{page}: {html}");
         assert!(html.contains("Accedi"), "{page}: {html}");
