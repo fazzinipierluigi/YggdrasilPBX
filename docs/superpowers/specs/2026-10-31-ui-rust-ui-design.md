@@ -164,3 +164,42 @@ Corrispondenze:
 
 Icona per ogni voce; quale blocco login; disposizione fine dei filtri e delle card; quali
 colonne sono ordinabili (solo dove oggi c'è ordinamento); dimensione e WASM misurati e riportati.
+
+## Revisione del 2026-10-31 (dopo aver visto la shell nuova)
+
+L'utente ha visto la demo con la shell nuova: "molto meglio ma lungi da essere perfetta". Le
+decisioni qui sotto prevalgono sulle sezioni precedenti dove le contraddicono.
+
+1. **Spazio.** Niente contenitore centrato `max-w-7xl`: contenuto a tutta larghezza, padding
+   compatto (`p-4`, `p-3` su mobile), barra superiore `h-12`, intestazione di pagina compatta
+   (titolo `text-xl`, descrizione accanto o sotto in piccolo, azioni a destra). Card e righe
+   dense: nessun riquadro vuoto o margine decorativo.
+2. **Liste con Data Grid.** Le liste (interni, code, trunk, trunk IP, rotte in uscita e in
+   entrata, registro chiamate, chiamate attive) usano **Data Grid** del registro
+   (`data_grid`: ordinamento, colonne nascondibili e fissabili, selezione) al posto di
+   `data_table`. L'ordinamento resta quello del server dove oggi c'è (parametri GET invariati).
+3. **Modifica chiara, pagina dedicata** (scelta dell'utente). Ogni riga ha un'azione visibile
+   "Modifica" (pulsante con icona matita nella riga, più il menu azioni con Modifica/Elimina) e
+   il clic sulla riga (o sul nome) apre la pagina di modifica. La pagina di modifica ha in alto
+   il breadcrumb, il titolo "Modifica <oggetto>", i pulsanti Salva (primario) e Annulla sempre
+   visibili; "Nuovo <oggetto>" è un pulsante primario in alto a destra di ogni lista.
+4. **Vista del percorso nel registro chiamate: niente tab.** La riga espansa mostra **solo** la
+   vista scelta. La scelta: l'amministratore imposta il **default del tenant** in Impostazioni
+   (con `Cdr: Scrittura`, default linea del tempo); ogni utente può **sostituirlo per sé** dal
+   menu utente (Predefinita del tenant / Linea del tempo / Tabella). Vale per tutte le righe.
+   Dati: il campo dell'utente diventa facoltativo (assente = segue il tenant); il default del
+   tenant è una nuova impostazione salvata con le altre del registro. La vista effettiva la
+   calcola il server e arriva in `CdrPage.view` come oggi, quindi la TUI continua a funzionare
+   senza modifiche (il tasto `v` imposta la scelta personale). L'impostazione del tenant si
+   espone alla web con una server function a parte, così `TenantSettingsForm` (usata dalla TUI)
+   non cambia; la TUI la mostrerà quando l'utente l'avrà rivista.
+5. **Linea del tempo ricca, verticale** (scelta dell'utente, bozza in Chrome). Intestazione della
+   chiamata (chi → chi, esito come Badge, direzione, data, durata totale e di conversazione);
+   poi un passaggio per riga: tempo dall'inizio, icona in un cerchio colorato per tipo ed esito
+   (verde riuscito, rosso fallito, neutro altrimenti, quadrato pieno per la chiusura) su una
+   linea verticale continua, frase con l'oggetto in grassetto, sotto i dettagli (DID, causa,
+   esito come Badge, "dopo Ns"); a destra una barra su una **scala dei tempi comune** a tutta
+   la chiamata con il segmento del passaggio (attesa, squillo, squillo senza risposta,
+   conversazione) e legenda. Solo dati già registrati nel CDR; colori solo dai token del tema
+   (`--primary`, `--chart-*`, `--destructive`, `--muted*`). Su mobile la barra va sotto il
+   testo. La tabella dei passaggi resta come seconda vista, in Data Grid.
