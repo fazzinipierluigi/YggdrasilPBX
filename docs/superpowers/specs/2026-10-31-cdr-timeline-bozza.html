@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bozza linea del tempo</title>
+<style>
+  :root {
+    --radius: 0.3rem;
+    --background: oklch(1 0 0); --foreground: oklch(0.145 0 0);
+    --card: oklch(1 0 0); --muted: oklch(0.97 0 0); --muted-foreground: oklch(0.556 0 0);
+    --border: oklch(0.922 0 0); --primary: oklch(0.508 0.118 165.612);
+    --primary-foreground: oklch(0.979 0.021 166.113);
+    --chart-1: oklch(0.845 0.143 164.978); --chart-3: oklch(0.596 0.145 163.225);
+    --destructive: oklch(0.577 0.245 27.325);
+  }
+  .dark {
+    --background: oklch(0.145 0 0); --foreground: oklch(0.985 0 0);
+    --card: oklch(0.205 0 0); --muted: oklch(0.269 0 0); --muted-foreground: oklch(0.708 0 0);
+    --border: oklch(1 0 0 / 10%); --primary: oklch(0.432 0.095 166.913);
+    --destructive: oklch(0.704 0.191 22.216);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Inter, system-ui, sans-serif; font-size: 14px; background: #888; }
+  .wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+  .pane { background: var(--background); color: var(--foreground); padding: 20px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted-foreground); margin: 0 0 12px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: calc(var(--radius) * 2); padding: 16px; }
+  .head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+  .head .who { font-weight: 600; font-size: 15px; }
+  .head .meta { color: var(--muted-foreground); font-size: 13px; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 12px; font-weight: 500; border: 1px solid var(--border); }
+  .badge.ok { background: color-mix(in oklch, var(--primary) 14%, transparent); color: var(--primary); border-color: color-mix(in oklch, var(--primary) 30%, transparent); }
+  .dark .badge.ok { color: var(--chart-1); }
+  .badge.ko { background: color-mix(in oklch, var(--destructive) 12%, transparent); color: var(--destructive); border-color: color-mix(in oklch, var(--destructive) 30%, transparent); }
+  .badge.mut { background: var(--muted); color: var(--muted-foreground); }
+  /* Scala dei tempi comune */
+  .scale { display: grid; grid-template-columns: 64px 28px 1fr 46%; font-size: 11px; color: var(--muted-foreground); margin-bottom: 4px; }
+  .scale .ticks { grid-column: 4; position: relative; height: 14px; font-variant-numeric: tabular-nums; }
+  .scale .ticks span { position: absolute; transform: translateX(-50%); }
+  .scale .ticks span:first-child { transform: none; }
+  ol { list-style: none; margin: 0; padding: 0; position: relative; }
+  /* Sfondo unico del diagramma: griglia ogni 5s, linee più marcate ogni 10s */
+  ol::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 46%; z-index: 0; pointer-events: none; border: 1px solid var(--border); border-radius: 6px;
+    background-color: color-mix(in oklch, var(--muted) 60%, transparent);
+    background-image: repeating-linear-gradient(to right, color-mix(in oklch, var(--muted-foreground) 35%, transparent) 0 1px, transparent 1px calc(100% / 4.5)), repeating-linear-gradient(to right, var(--border) 0 1px, transparent 1px calc(100% / 9)); }
+  li { display: grid; grid-template-columns: 64px 28px 1fr 46%; align-items: start; column-gap: 0; position: relative; }
+  .t { font-variant-numeric: tabular-nums; font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted-foreground); padding-top: 5px; }
+  .rail { position: relative; display: flex; justify-content: center; align-self: stretch; }
+  .rail::before { content: ""; position: absolute; top: 0; bottom: 0; width: 2px; background: var(--border); }
+  li:first-child .rail::before { top: 12px; }
+  li:last-child .rail::before { bottom: calc(100% - 12px); }
+  .dot { position: relative; z-index: 1; width: 24px; height: 24px; border-radius: 999px; display: grid; place-items: center; background: var(--card); border: 2px solid var(--border); color: var(--muted-foreground); margin-top: 1px; }
+  .dot svg { width: 13px; height: 13px; }
+  .dot.ok { border-color: var(--primary); color: var(--primary); background: color-mix(in oklch, var(--primary) 10%, var(--card)); }
+  .dark .dot.ok { color: var(--chart-1); }
+  .dot.ko { border-color: var(--destructive); color: var(--destructive); background: color-mix(in oklch, var(--destructive) 8%, var(--card)); }
+  .dot.end { border-radius: 4px; background: var(--foreground); border-color: var(--foreground); color: var(--background); }
+  .body { padding: 2px 12px 14px; }
+  .title { font-weight: 500; }
+  .title b { font-weight: 600; }
+  .sub { color: var(--muted-foreground); font-size: 12.5px; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .bar { position: relative; z-index: 1; align-self: stretch; min-height: 40px; border-top: 1px dashed var(--border); }
+  li:first-child .bar { border-top: 0; }
+  .seg { top: 8px !important; bottom: auto !important; height: 18px; }
+  .mark { position: absolute; top: 12px; width: 10px; height: 10px; transform: translateX(-50%) rotate(45deg); background: var(--foreground); border-radius: 2px; }
+  .mark.end { transform: translateX(-50%); border-radius: 2px; }
+  .seg { position: absolute; top: 4px; bottom: 4px; border-radius: 3px; display: flex; align-items: center; justify-content: flex-end; padding: 0 4px; font-size: 10.5px; font-weight: 600; color: var(--primary-foreground); white-space: nowrap; }
+  .seg.wait { background: var(--muted-foreground); opacity: .55; color: var(--background); }
+  .seg.ring { background: var(--chart-3); }
+  .seg.ring.ko { background: var(--destructive); opacity: .75; }
+  .seg.talk { background: var(--primary); }
+  .seg.span { background: color-mix(in oklch, var(--primary) 35%, transparent); color: var(--foreground); }
+  .legend { display: flex; gap: 14px; margin-top: 10px; font-size: 12px; color: var(--muted-foreground); flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  code { font-size: 12px; }
+  @media (max-width: 1100px) { .wrap { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap" id="wrap"></div>
+<template id="tpl">
+  <div class="pane">
+    <h2>Riga espansa · linea del tempo</h2>
+    <div class="card">
+      <div class="head">
+        <span class="who">+39 06 •••• 5678 → Coda supporto (800)</span>
+        <span class="badge ok">✓ Risposta da 102 Lucia Bianchi</span>
+        <span class="meta">Entrata · 31/10 10:42:07 · durata 0:42 · conversazione 0:32</span>
+      </div>
+      <div class="scale"><span></span><span></span><span></span><div class="ticks"><span style="left:0">0s</span><span style="left:22.2%">10s</span><span style="left:44.4%">20s</span><span style="left:66.7%">30s</span><span style="left:88.9%">40s</span></div></div>
+      <ol>
+        <li>
+          <span class="t">00:00</span>
+          <span class="rail"><span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 2v6h6M22 2l-6 6"/><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8.1 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></span></span>
+          <div class="body"><div class="title">Entrata dal trunk <b>provider_demo</b></div><div class="sub">DID 06 1234 5678</div></div>
+          <div class="bar"><div class="seg span" style="left:0;width:93.3%">0:42</div></div>
+        </li>
+        <li>
+          <span class="t">00:00</span>
+          <span class="rail"><span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9"/></svg></span></span>
+          <div class="body"><div class="title">Rotta in entrata <b>Ufficio</b></div></div>
+          <div class="bar"><span class="mark" style="left:0.6%" title="rotta"></span></div>
+        </li>
+        <li>
+          <span class="t">00:01</span>
+          <span class="rail"><span class="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></span></span>
+          <div class="body"><div class="title">In coda <b>supporto</b> (800)</div><div class="sub"><span class="badge mut">attesa 9s</span></div></div>
+          <div class="bar"><div class="seg wait" style="left:2.2%;width:20%">9s</div></div>
+        </li>
+        <li>
+          <span class="t">00:03</span>
+          <span class="rail"><span class="dot ko"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M18 6 6 18M6 6l12 12"/></svg></span></span>
+          <div class="body"><div class="title">Squilla <b>101 Mario Rossi</b></div><div class="sub"><span class="badge ko">non risponde</span> dopo 5s</div></div>
+          <div class="bar"><div class="seg ring ko" style="left:6.7%;width:11.1%">5s</div></div>
+        </li>
+        <li>
+          <span class="t">00:08</span>
+          <span class="rail"><span class="dot ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6 9 17l-5-5"/></svg></span></span>
+          <div class="body"><div class="title">Squilla <b>102 Lucia Bianchi</b></div><div class="sub"><span class="badge ok">risponde</span> dopo 2s</div></div>
+          <div class="bar"><div class="seg ring" style="left:17.8%;width:4.4%">2s</div></div>
+        </li>
+        <li>
+          <span class="t">00:10</span>
+          <span class="rail"><span class="dot ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 8h10M7 12h6"/><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span></span>
+          <div class="body"><div class="title">Conversazione con <b>102 Lucia Bianchi</b></div><div class="sub">uscita dalla coda: attesa totale 9s</div></div>
+          <div class="bar"><div class="seg talk" style="left:22.2%;width:71.1%">0:32</div></div>
+        </li>
+        <li>
+          <span class="t">00:42</span>
+          <span class="rail"><span class="dot end"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></span></span>
+          <div class="body"><div class="title">Chiusa dal <b>chiamante</b></div><div class="sub">causa 16 · chiusura normale</div></div>
+          <div class="bar"><span class="mark end" style="left:93.3%" title="chiusura"></span></div>
+        </li>
+      </ol>
+      <div class="legend"><span><i style="background:var(--muted-foreground);opacity:.55"></i>attesa</span><span><i style="background:var(--chart-3)"></i>squillo</span><span><i style="background:var(--destructive);opacity:.75"></i>squillo senza risposta</span><span><i style="background:var(--primary)"></i>conversazione</span></div>
+    </div>
+  </div>
+</template>
+<script>
+  const wrap = document.getElementById('wrap');
+  const tpl = document.getElementById('tpl');
+  for (const dark of [false, true]) {
+    const node = tpl.content.cloneNode(true);
+    const pane = node.querySelector('.pane');
+    if (dark) { pane.classList.add('dark'); pane.querySelector('h2').textContent += ' (tema scuro)'; }
+    wrap.appendChild(node);
+  }
+</script>
+</body>
+</html>

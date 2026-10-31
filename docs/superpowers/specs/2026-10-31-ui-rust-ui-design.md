@@ -198,8 +198,14 @@ decisioni qui sotto prevalgono sulle sezioni precedenti dove le contraddicono.
    poi un passaggio per riga: tempo dall'inizio, icona in un cerchio colorato per tipo ed esito
    (verde riuscito, rosso fallito, neutro altrimenti, quadrato pieno per la chiusura) su una
    linea verticale continua, frase con l'oggetto in grassetto, sotto i dettagli (DID, causa,
-   esito come Badge, "dopo Ns"); a destra una barra su una **scala dei tempi comune** a tutta
-   la chiamata con il segmento del passaggio (attesa, squillo, squillo senza risposta,
-   conversazione) e legenda. Solo dati già registrati nel CDR; colori solo dai token del tema
+   esito come Badge, "dopo Ns"); a destra un **diagramma di Gantt**: un unico pannello con lo
+   stesso sfondo per tutte le righe, griglia verticale ogni 5 s (più marcata ogni 10 s, etichette
+   in alto), una corsia per passaggio separata da una riga tratteggiata, il segmento del
+   passaggio (attesa, squillo, squillo senza risposta, conversazione, durata totale) posizionato
+   sulla scala comune della chiamata, marcatori per i passaggi istantanei (rombo per la rotta,
+   quadrato per la chiusura), legenda sotto. Passo della griglia adattato alla durata (5/10 s,
+   1 min, 5 min…). Bozza approvata dall'utente:
+   `docs/superpowers/specs/2026-10-31-cdr-timeline-bozza.html` (vale come riferimento visivo;
+   l'utente segnala che anche lì lo spazio va gestito meglio: densità come al punto 1). Solo dati già registrati nel CDR; colori solo dai token del tema
    (`--primary`, `--chart-*`, `--destructive`, `--muted*`). Su mobile la barra va sotto il
    testo. La tabella dei passaggi resta come seconda vista, in Data Grid.
