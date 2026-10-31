@@ -128,7 +128,7 @@ pub fn TrunksPage() -> impl IntoView {
     let table_tenant = tenant.clone();
     view! {
         <TenantShell>
-            <div class="flex flex-col gap-6">
+            <div class="flex flex-col gap-4">
                 <PageHeader title="Trunk" actions=actions />
                 <p class="max-w-prose text-sm text-muted-foreground">
                     "Un trunk collega il centralino a un operatore telefonico (provider SIP): da qui escono le chiamate verso l'esterno ed entrano quelle verso i tuoi numeri."
@@ -552,7 +552,7 @@ pub fn TrunkNewPage() -> impl IntoView {
     };
     view! {
         <TenantShell>
-            <div class="flex max-w-2xl flex-col gap-6">
+            <div class="flex max-w-2xl flex-col gap-4">
                 <BackLink href=list_href.clone() label="Trunk" />
                 <PageHeader title="Nuovo trunk" />
                 <NoScriptNotice />
@@ -619,7 +619,7 @@ pub fn TrunkDetailPage() -> impl IntoView {
     let list_href = format!("/{tenant}/admin/trunks");
     view! {
         <TenantShell>
-            <div class="flex max-w-3xl flex-col gap-6">
+            <div class="flex max-w-3xl flex-col gap-4">
                 <BackLink href=list_href label="Trunk" />
                 <PageHeader title=title />
                 {notice.map(|message| view! { <SuccessNotice message=message /> })}

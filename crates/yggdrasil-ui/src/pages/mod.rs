@@ -17,9 +17,10 @@ pub mod setup;
 pub mod trunks;
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::layout::{AppShell, platform_nav, tenant_nav};
+use crate::layout::{AppShell, platform_nav, tenant_nav_groups};
 use crate::pages::dashboard::{PlatformCountsPanel, SystemStatusPanel, TenantCountsPanel};
 use crate::server::{PlatformLogout, TenantLogout, current_permissions};
+use icons::LogOut;
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
@@ -33,14 +34,16 @@ pub fn path_param(name: &str) -> String {
 }
 
 /// Guscio delle pagine del tenant del percorso: navigazione filtrata per i
-/// permessi dell'utente (dal contesto, messi dalla guardia) e "Esci".
+/// permessi dell'utente (dal contesto, messi dalla guardia), il tenant sotto
+/// il marchio e "Esci".
 #[component]
 pub fn TenantShell(children: Children) -> impl IntoView {
     let tenant = path_param("tenant");
-    let nav = tenant_nav(&tenant, &current_permissions());
-    let logout = view! { <TenantLogoutForm tenant=tenant /> }.into_any();
+    let nav = tenant_nav_groups(&tenant, &current_permissions());
+    let scope = tenant.clone();
+    let logout = move || view! { <TenantLogoutForm tenant=tenant.clone() /> };
     view! {
-        <AppShell nav=nav logout=logout>
+        <AppShell nav=nav scope=scope logout=logout>
             {children()}
         </AppShell>
     }
@@ -49,23 +52,27 @@ pub fn TenantShell(children: Children) -> impl IntoView {
 /// Guscio delle pagine della piattaforma.
 #[component]
 pub fn PlatformShell(children: Children) -> impl IntoView {
-    let logout = view! { <PlatformLogoutForm /> }.into_any();
     view! {
-        <AppShell nav=platform_nav() logout=logout>
+        <AppShell nav=platform_nav() scope="Piattaforma" logout=|| view! { <PlatformLogoutForm /> }>
             {children()}
         </AppShell>
     }
 }
 
-/// Intestazione di una pagina: titolo e, a destra, le azioni.
+/// Intestazione compatta di una pagina: titolo e descrizione facoltativa
+/// sulla stessa fascia, le azioni a destra.
 #[component]
 pub fn PageHeader(
     #[prop(into)] title: String,
+    #[prop(optional, into)] description: Option<String>,
     #[prop(optional_no_strip)] actions: Option<AnyView>,
 ) -> impl IntoView {
     view! {
-        <div class="flex flex-wrap items-center justify-between gap-3">
-            <h1 class="text-2xl font-semibold">{title}</h1>
+        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <div class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h1 class="text-xl font-semibold tracking-tight">{title}</h1>
+                {description.map(|text| view! { <p class="text-sm text-muted-foreground">{text}</p> })}
+            </div>
             {actions}
         </div>
     }
@@ -77,8 +84,8 @@ pub fn TenantDashboard() -> impl IntoView {
     let tenant = path_param("tenant");
     view! {
         <TenantShell>
-            <div class="flex flex-col gap-6">
-                <h1 class="text-2xl font-semibold">"Dashboard"</h1>
+            <div class="flex flex-col gap-4">
+                <PageHeader title="Dashboard" />
                 <TenantCountsPanel tenant=tenant.clone() />
                 <h2 class="text-lg font-semibold">"Stato del sistema"</h2>
                 <SystemStatusPanel tenant=Some(tenant) />
@@ -92,8 +99,8 @@ pub fn TenantDashboard() -> impl IntoView {
 pub fn PlatformDashboard() -> impl IntoView {
     view! {
         <PlatformShell>
-            <div class="flex flex-col gap-6">
-                <h1 class="text-2xl font-semibold">"Piattaforma"</h1>
+            <div class="flex flex-col gap-4">
+                <PageHeader title="Piattaforma" />
                 <PlatformCountsPanel />
                 <h2 class="text-lg font-semibold">"Stato del sistema"</h2>
                 <SystemStatusPanel tenant=None />
@@ -102,28 +109,35 @@ pub fn PlatformDashboard() -> impl IntoView {
     }
 }
 
-/// Pulsante "Esci" del tenant: form verso `tenant_logout`.
+/// Classi del pulsante "Esci" nel menu utente: una voce del Dropdown Menu
+/// (`DropdownMenuAction` è `type="button"` e non invierebbe il form).
+const LOGOUT_BUTTON_CLASS: &str =
+    "h-auto w-full justify-start gap-2 px-0 py-0 font-normal hover:bg-transparent";
+
+/// Voce "Esci" del tenant: form verso `tenant_logout`.
 #[component]
 fn TenantLogoutForm(tenant: String) -> impl IntoView {
     let action = ServerAction::<TenantLogout>::new();
     view! {
-        <ActionForm action=action>
+        <ActionForm action=action attr:class="w-full">
             <input type="hidden" name="tenant" value=tenant />
-            <Button variant=ButtonVariant::Outline size=ButtonSize::Sm>
-                "Esci"
+            <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm class=LOGOUT_BUTTON_CLASS>
+                <LogOut />
+                <span>"Esci"</span>
             </Button>
         </ActionForm>
     }
 }
 
-/// Pulsante "Esci" della piattaforma: form verso `platform_logout`.
+/// Voce "Esci" della piattaforma: form verso `platform_logout`.
 #[component]
 fn PlatformLogoutForm() -> impl IntoView {
     let action = ServerAction::<PlatformLogout>::new();
     view! {
-        <ActionForm action=action>
-            <Button variant=ButtonVariant::Outline size=ButtonSize::Sm>
-                "Esci"
+        <ActionForm action=action attr:class="w-full">
+            <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm class=LOGOUT_BUTTON_CLASS>
+                <LogOut />
+                <span>"Esci"</span>
             </Button>
         </ActionForm>
     }

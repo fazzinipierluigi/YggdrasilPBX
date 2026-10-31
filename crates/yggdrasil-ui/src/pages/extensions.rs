@@ -96,7 +96,7 @@ pub fn ExtensionsPage() -> impl IntoView {
     let table_tenant = tenant.clone();
     view! {
         <TenantShell>
-            <div class="flex flex-col gap-6">
+            <div class="flex flex-col gap-4">
                 <PageHeader title="Interni" actions=actions />
                 <p class="max-w-prose text-sm text-muted-foreground">
                     "Gli interni sono i telefoni del centralino: ognuno ha un numero breve e le credenziali SIP con cui il telefono si registra."
@@ -302,7 +302,7 @@ pub fn ExtensionNewPage() -> impl IntoView {
     let done_tenant = tenant.clone();
     view! {
         <TenantShell>
-            <div class="flex max-w-2xl flex-col gap-6">
+            <div class="flex max-w-2xl flex-col gap-4">
                 <BackLink href=list_href.clone() label="Interni" />
                 <PageHeader title="Nuovo interno" />
                 <NoScriptNotice />
@@ -437,7 +437,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
     let list_href = format!("/{tenant}/admin/extensions");
     view! {
         <TenantShell>
-            <div class="flex max-w-3xl flex-col gap-6">
+            <div class="flex max-w-3xl flex-col gap-4">
                 <BackLink href=list_href label="Interni" />
                 <PageHeader title=title />
                 <Suspense fallback=Loading>

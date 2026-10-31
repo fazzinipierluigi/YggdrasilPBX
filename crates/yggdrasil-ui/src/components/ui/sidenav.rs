@@ -220,7 +220,9 @@ pub fn Sidenav(
                     data-sidenav=data_state.to_string()
                     data-state=move || if is_open.get() { "Expanded" } else { "Collapsed" }
                     data-side=data_side.to_string()
-                    class="hidden md:block group peer text-sidenav-foreground data-[state=Collapsed]:hidden"
+                    // yggdrasil: `data-collapsible` sull'aside quando è chiusa (come shadcn), senza il quale le classi `group-data-[collapsible=Icon]` non si applicano mai; con `Icon` chiusa resta visibile (colonna delle icone) invece di sparire.
+                    data-collapsible=move || if is_open.get() { String::new() } else { data_collapsible.to_string() }
+                    class=if data_collapsible == SidenavCollapsible::Icon { "hidden md:block group peer text-sidenav-foreground" } else { "hidden md:block group peer text-sidenav-foreground data-[state=Collapsed]:hidden" }
                 >
                     // * SidenavGap: This is what handles the sidenav gap on desktop
                     <div

@@ -13,6 +13,8 @@ pub mod app;
 pub mod components;
 pub mod layout;
 pub mod pages;
+#[cfg(feature = "ssr")]
+pub mod render;
 pub mod route_preview;
 pub mod server;
 pub mod theme_toggle;
@@ -23,6 +25,8 @@ pub mod utils;
 
 pub use app::{App, shell};
 pub use pages::errors::{forbidden_document, not_found_document, unavailable_document};
+#[cfg(feature = "ssr")]
+pub use render::render_ssr;
 
 /// Punto d'ingresso del WASM: idrata il documento prodotto dall'SSR.
 ///

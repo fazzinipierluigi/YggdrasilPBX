@@ -1,9 +1,11 @@
 //! Fondamenta delle pagine di gestione: navigazione filtrata per permesso
-//! (sidebar e menu su schermi stretti), pagine dichiarate con il loro titolo,
+//! (sidebar e Sheet su schermi stretti), pagine dichiarate con il loro titolo,
 //! errori dei moduli solo dall'elenco chiuso.
 
 use leptos::prelude::*;
-use yggdrasil_ui::layout::{NavItem, mark_active, platform_nav, tenant_nav};
+use yggdrasil_ui::layout::{
+    NavGroup, NavIcon, NavItem, mark_active, platform_nav, tenant_nav, tenant_nav_groups,
+};
 use yggdrasil_ui::server::{AccessLevel, CurrentUser, ManageError, Permissions};
 
 fn pending_status_backend() -> yggdrasil_ui::server::StatusBackend {
@@ -21,7 +23,7 @@ fn render(url: &str, permissions: Option<Permissions>) -> String {
         .output_name("yggdrasil")
         .build();
     let url = url.to_string();
-    Owner::new().with(move || {
+    yggdrasil_ui::render_ssr(move || {
         provide_context(pending_status_backend());
         provide_context(leptos_router::location::RequestUrl::new(&url));
         provide_context(CurrentUser {
@@ -38,14 +40,21 @@ fn admin() -> Permissions {
     Permissions::all(AccessLevel::Scrittura)
 }
 
-/// Le voci della sidebar (`data-name="SidenavLink"`), con `href` e testo.
-fn sidebar_links(html: &str) -> Vec<(String, String)> {
-    links_after(html, "data-name=\"SidenavLink\"")
+/// Inizio dello Sheet per schermi stretti: le voci prima sono della
+/// sidebar, quelle dopo dello Sheet (lo stesso contenuto).
+fn sheet_start(html: &str) -> usize {
+    html.find("data-name=\"SheetContent\"")
+        .unwrap_or(html.len())
 }
 
-/// Le voci del menu per schermi stretti (`data-name="MobileNavLink"`).
+/// Le voci della sidebar (`data-name="SidenavLink"`), con `href` e testo.
+fn sidebar_links(html: &str) -> Vec<(String, String)> {
+    links_after(&html[..sheet_start(html)], "data-name=\"SidenavLink\"")
+}
+
+/// Le voci dello Sheet per schermi stretti.
 fn mobile_links(html: &str) -> Vec<(String, String)> {
-    links_after(html, "data-name=\"MobileNavLink\"")
+    links_after(&html[sheet_start(html)..], "data-name=\"SidenavLink\"")
 }
 
 fn links_after(html: &str, marker: &str) -> Vec<(String, String)> {
@@ -59,7 +68,13 @@ fn links_after(html: &str, marker: &str) -> Vec<(String, String)> {
         let href_end = href_start + tag[href_start..].find('"').unwrap();
         let text_start = tag.find('>').unwrap() + 1;
         let text_end = tag.find("</a>").unwrap();
-        let text = strip_tags(&tag[text_start..text_end]);
+        // Il testo della voce, senza il `<title>` dell'icona SVG.
+        let inner = &tag[text_start..text_end];
+        let inner = match inner.find("</svg>") {
+            Some(end) => &inner[end..],
+            None => inner,
+        };
+        let text = strip_tags(inner);
         links.push((tag[href_start..href_end].to_string(), text));
         rest = &rest[start + marker.len()..];
     }
@@ -87,20 +102,21 @@ fn owned(links: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Voci nell'ordine dei gruppi: Panoramica, Telefonia, Sistema.
 const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/", "Dashboard"),
+    ("/acme/admin/calls", "Chiamate attive"),
+    ("/acme/admin/cdr", "Registro chiamate"),
     ("/acme/admin/extensions", "Interni"),
     ("/acme/admin/queues", "Code"),
     ("/acme/admin/trunks", "Trunk"),
     ("/acme/admin/outbound-routes", "Rotte in uscita"),
     ("/acme/admin/inbound-routes", "Rotte in entrata"),
-    ("/acme/admin/calls", "Chiamate attive"),
-    ("/acme/admin/cdr", "Registro chiamate"),
     ("/acme/admin/settings", "Impostazioni"),
 ];
 
 #[tokio::test]
-async fn admin_sees_every_tenant_entry_in_sidebar_and_mobile_menu() {
+async fn admin_sees_every_tenant_entry_in_sidebar_and_mobile_sheet() {
     let html = render("/acme/admin/extensions", Some(admin()));
     assert_eq!(sidebar_links(&html), owned(ADMIN_NAV), "{html}");
     assert_eq!(mobile_links(&html), owned(ADMIN_NAV), "{html}");
@@ -145,18 +161,115 @@ fn dashboard_entry_requires_stato_lettura() {
         ..Permissions::default()
     };
     assert_eq!(
-        tenant_nav("acme", &lettura),
-        vec![NavItem {
-            href: "/acme/".to_string(),
-            label: "Dashboard",
-            active: false,
+        tenant_nav_groups("acme", &lettura),
+        vec![NavGroup {
+            label: "Panoramica",
+            items: vec![NavItem {
+                href: "/acme/".to_string(),
+                label: "Dashboard",
+                icon: NavIcon::Dashboard,
+                active: false,
+            }],
         }]
+    );
+}
+
+/// `tenant_nav` resta piatta, nell'ordine di sempre (la consuma la TUI); i
+/// gruppi della sidebar web sono `tenant_nav_groups`.
+#[test]
+fn flat_tenant_nav_keeps_its_order() {
+    let flat: Vec<(String, &str)> = tenant_nav("acme", &admin())
+        .into_iter()
+        .map(|item| (item.href, item.label))
+        .collect();
+    let expected: Vec<(String, &str)> = [
+        ("/acme/", "Dashboard"),
+        ("/acme/admin/extensions", "Interni"),
+        ("/acme/admin/queues", "Code"),
+        ("/acme/admin/trunks", "Trunk"),
+        ("/acme/admin/outbound-routes", "Rotte in uscita"),
+        ("/acme/admin/inbound-routes", "Rotte in entrata"),
+        ("/acme/admin/calls", "Chiamate attive"),
+        ("/acme/admin/cdr", "Registro chiamate"),
+        ("/acme/admin/settings", "Impostazioni"),
+    ]
+    .into_iter()
+    .map(|(href, label)| (href.to_string(), label))
+    .collect();
+    assert_eq!(flat, expected);
+}
+
+/// Etichette delle voci di tutti i gruppi, in ordine.
+fn labels(nav: &[NavGroup]) -> Vec<&'static str> {
+    nav.iter()
+        .flat_map(|group| group.items.iter().map(|item| item.label))
+        .collect()
+}
+
+/// Gruppi Panoramica / Telefonia / Sistema; un gruppo senza voci non c'è.
+#[test]
+fn tenant_entries_are_grouped() {
+    let nav = tenant_nav_groups("acme", &admin());
+    let groups: Vec<(&str, Vec<&str>)> = nav
+        .iter()
+        .map(|group| {
+            (
+                group.label,
+                group.items.iter().map(|item| item.label).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        vec![
+            (
+                "Panoramica",
+                vec!["Dashboard", "Chiamate attive", "Registro chiamate"]
+            ),
+            (
+                "Telefonia",
+                vec![
+                    "Interni",
+                    "Code",
+                    "Trunk",
+                    "Rotte in uscita",
+                    "Rotte in entrata"
+                ]
+            ),
+            ("Sistema", vec!["Impostazioni"]),
+        ]
+    );
+    let only_queues = Permissions {
+        queues: AccessLevel::Elenco,
+        ..Permissions::default()
+    };
+    let nav = tenant_nav_groups("acme", &only_queues);
+    assert_eq!(nav.len(), 1);
+    assert_eq!(nav[0].label, "Telefonia");
+    // Ogni voce ha la sua icona.
+    let icons: Vec<NavIcon> = tenant_nav_groups("acme", &admin())
+        .iter()
+        .flat_map(|group| group.items.iter().map(|item| item.icon))
+        .collect();
+    assert_eq!(
+        icons,
+        vec![
+            NavIcon::Dashboard,
+            NavIcon::ActiveCalls,
+            NavIcon::CallLog,
+            NavIcon::Extensions,
+            NavIcon::Queues,
+            NavIcon::Trunks,
+            NavIcon::OutboundRoutes,
+            NavIcon::InboundRoutes,
+            NavIcon::Settings,
+        ]
     );
 }
 
 #[test]
 fn every_module_maps_to_its_entries() {
-    for (permissions, labels) in [
+    for (permissions, expected) in [
         (
             Permissions {
                 trunks: AccessLevel::Elenco,
@@ -180,48 +293,47 @@ fn every_module_maps_to_its_entries() {
         ),
         (Permissions::default(), vec![]),
     ] {
-        let nav: Vec<&str> = tenant_nav("acme", &permissions)
-            .iter()
-            .map(|item| item.label)
-            .collect();
-        assert_eq!(nav, labels, "{permissions:?}");
+        let nav = labels(&tenant_nav_groups("acme", &permissions));
+        assert_eq!(nav, expected, "{permissions:?}");
     }
+}
+
+/// Etichette delle voci attive dopo `mark_active`.
+fn active(nav: Vec<NavGroup>) -> Vec<&'static str> {
+    nav.into_iter()
+        .flat_map(|group| group.items)
+        .filter(|item| item.active)
+        .map(|item| item.label)
+        .collect()
 }
 
 #[test]
 fn current_entry_is_marked_active() {
-    let nav = mark_active(tenant_nav("acme", &admin()), "/acme/admin/extensions/new");
-    let active: Vec<&str> = nav
-        .iter()
-        .filter(|item| item.active)
-        .map(|item| item.label)
-        .collect();
-    assert_eq!(active, vec!["Interni"]);
+    let nav = mark_active(
+        tenant_nav_groups("acme", &admin()),
+        "/acme/admin/extensions/new",
+    );
+    assert_eq!(active(nav), vec!["Interni"]);
     // La dashboard è attiva solo sul suo percorso, non su ogni pagina del
     // tenant.
-    let nav = mark_active(tenant_nav("acme", &admin()), "/acme/");
-    let active: Vec<&str> = nav
-        .iter()
-        .filter(|item| item.active)
-        .map(|item| item.label)
-        .collect();
-    assert_eq!(active, vec!["Dashboard"]);
+    let nav = mark_active(tenant_nav_groups("acme", &admin()), "/acme/");
+    assert_eq!(active(nav), vec!["Dashboard"]);
     // `/acme/admin/extensionsx` non è sotto `/acme/admin/extensions`.
-    let nav = mark_active(tenant_nav("acme", &admin()), "/acme/admin/extensionsx");
-    assert!(nav.iter().all(|item| !item.active));
+    let nav = mark_active(
+        tenant_nav_groups("acme", &admin()),
+        "/acme/admin/extensionsx",
+    );
+    assert!(active(nav).is_empty());
 }
 
 #[tokio::test]
-async fn mobile_menu_marks_the_current_page() {
+async fn mobile_sheet_marks_the_current_page() {
     let html = render("/acme/admin/trunks/new", Some(admin()));
-    let menu_start = html.find("data-name=\"MobileNav\"").expect("menu");
-    let menu = &html[menu_start..];
-    let trunk = menu.find(">Trunk<").unwrap();
-    let tag = &menu[menu[..trunk].rfind("<a").unwrap()..trunk];
+    let sheet = &html[sheet_start(&html)..];
+    let trunk = sheet.find(">Trunk<").unwrap();
+    let tag = &sheet[sheet[..trunk].rfind("<a").unwrap()..trunk];
     assert!(tag.contains("aria-current=\"page\""), "{tag}");
-    // Menu apribile senza JavaScript, nascosto sugli schermi larghi.
-    assert!(html.contains("<details"), "{html}");
-    assert!(html.contains("<summary"), "{html}");
+    // Lo Sheet si apre dal suo trigger, visibile solo sotto `md`.
     assert!(html.contains("md:hidden"), "{html}");
 }
 
@@ -243,11 +355,11 @@ async fn platform_shell_has_the_platform_entries() {
         assert!(html.contains("action=\"/api/platform_logout\""), "{url}");
         assert!(!html.contains("/acme/"), "{url}");
     }
+    let nav = platform_nav();
+    assert_eq!(nav.len(), 1);
+    assert_eq!(nav[0].label, "Piattaforma");
     assert_eq!(
-        platform_nav()
-            .iter()
-            .map(|item| item.label)
-            .collect::<Vec<_>>(),
+        labels(&nav),
         vec!["Dashboard", "Trunk IP", "Chiamate attive"]
     );
 }
@@ -259,16 +371,6 @@ async fn no_permissions_in_context_means_no_entries() {
     let html = render("/acme/admin/extensions", None);
     assert!(sidebar_links(&html).is_empty(), "{html}");
     assert!(mobile_links(&html).is_empty(), "{html}");
-    // Senza voci nemmeno il menu per schermi stretti.
-    assert!(!html.contains("data-name=\"MobileNav\""), "{html}");
-}
-
-/// Il menu per schermi stretti è un `<details>`: lo stato aperto/chiuso lo
-/// espone già l'elemento, nessuna etichetta che lo nasconda.
-#[tokio::test]
-async fn mobile_menu_has_no_label_hiding_its_state() {
-    let html = render("/acme/admin/extensions", Some(admin()));
-    assert!(!html.contains("Apri il menu"), "{html}");
 }
 
 /// Stub di `window.ScrollLock` nell'`<head>`, prima di qualunque script dei
@@ -317,6 +419,8 @@ async fn every_management_page_renders_its_title_in_the_shell() {
         assert!(html.contains("data-name=\"Sidenav\""), "{url}");
         assert!(html.contains("data-name=\"CurrentUser\""), "{url}");
         assert!(!html.contains("Pagina non trovata"), "{url}");
+        // Lo spazio dei nomi delle icone SVG non è una risorsa esterna.
+        let html = html.replace("xmlns=\"http://www.w3.org/2000/svg\"", "");
         assert!(
             !html.contains("http://") && !html.contains("https://"),
             "risorsa esterna in {url}"

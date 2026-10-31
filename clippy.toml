@@ -1,9 +1,0 @@
-# Componenti rust-ui che non si possono renderizzare sul server: in SSR
-# chiamano API del browser tramite wasm-bindgen (per esempio
-# `window_event_listener`), che fuori da wasm32 va in panic in una funzione
-# che non può propagarlo, e il processo `yggdrasil` abortisce. Il sorgente del
-# componente resta com'è (copiato dal registro rust-ui); se ne vieta l'uso.
-disallowed-methods = [
-    { path = "yggdrasil_ui::components::ui::sidenav::SidenavWrapper", reason = "fa abortire il processo in SSR (window_event_listener): usare un <div> con le stesse classi" },
-    { path = "yggdrasil_ui::components::ui::sidenav::SidenavTrigger", reason = "pensato per SidenavWrapper, vietato insieme (vedi clippy.toml)" },
-]

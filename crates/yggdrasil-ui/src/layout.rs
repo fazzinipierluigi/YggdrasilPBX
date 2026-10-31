@@ -1,12 +1,33 @@
-//! Guscio delle pagine: `<head>` comune e layout delle pagine autenticate
-//! (sidebar, barra superiore con utente, tema e logout).
+//! Guscio delle pagine: `<head>` comune e layout delle pagine autenticate,
+//! dal blocco rust-ui sidenav07 ("Collapsible Sidenav with Icons"): sidebar
+//! a gruppi con icone e menu utente, barra superiore con trigger e
+//! breadcrumb, Sheet con lo stesso contenuto sugli schermi stretti.
 
+use crate::components::ui::avatar::{Avatar, AvatarFallback};
+use crate::components::ui::breadcrumb::{
+    Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
+};
+use crate::components::ui::button::{ButtonSize, ButtonVariant};
+use crate::components::ui::dropdown_menu::{
+    DropdownMenu, DropdownMenuAction, DropdownMenuAlign, DropdownMenuContent, DropdownMenuGroup,
+    DropdownMenuItem, DropdownMenuLabel, DropdownMenuPosition, DropdownMenuSeparator,
+    DropdownMenuTrigger,
+};
+use crate::components::ui::separator::{Separator, SeparatorOrientation};
+use crate::components::ui::sheet::{
+    Sheet, SheetContent, SheetContext, SheetDirection, SheetTrigger,
+};
 use crate::components::ui::sidenav::{
-    Sidenav, SidenavCollapsible, SidenavContent, SidenavGroup, SidenavGroupContent, SidenavHeader,
-    SidenavInset, SidenavLink, SidenavMenu, SidenavMenuItem,
+    Sidenav, SidenavCollapsible, SidenavContent, SidenavFooter, SidenavGroup, SidenavGroupContent,
+    SidenavGroupLabel, SidenavHeader, SidenavInset, SidenavLink, SidenavMenu, SidenavMenuItem,
+    SidenavTrigger, SidenavVariant, SidenavWrapper,
 };
 use crate::server::{AccessLevel, CurrentUser, Permissions};
-use crate::theme_toggle::{ThemeScript, ThemeToggle};
+use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
+use icons::{
+    ChevronsUpDown, History, LayoutDashboard, ListOrdered, Moon, Network, PanelLeft, Phone,
+    PhoneCall, PhoneIncoming, PhoneOutgoing, Server, Settings, Sun, TreePine,
+};
 use leptos::prelude::*;
 
 /// Nome del prodotto, mostrato in ogni pagina.
@@ -49,213 +70,462 @@ fn current_user_name() -> Option<String> {
     SharedValue::new(|| use_context::<CurrentUser>().map(|user| user.name)).into_inner()
 }
 
-/// Voce della navigazione: destinazione, testo e se è la pagina corrente.
+/// Icona di una voce della navigazione (set Lucide del crate `icons`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavIcon {
+    Dashboard,
+    ActiveCalls,
+    CallLog,
+    Extensions,
+    Queues,
+    Trunks,
+    OutboundRoutes,
+    InboundRoutes,
+    Settings,
+    IpTrunks,
+}
+
+impl NavIcon {
+    /// Il gruppo della sidebar della voce con questa icona.
+    pub fn group(self) -> &'static str {
+        match self {
+            Self::Dashboard | Self::ActiveCalls | Self::CallLog => "Panoramica",
+            Self::Extensions
+            | Self::Queues
+            | Self::Trunks
+            | Self::OutboundRoutes
+            | Self::InboundRoutes => "Telefonia",
+            Self::Settings => "Sistema",
+            Self::IpTrunks => "Piattaforma",
+        }
+    }
+
+    /// L'icona come vista.
+    pub fn view(self) -> AnyView {
+        match self {
+            Self::Dashboard => view! { <LayoutDashboard /> }.into_any(),
+            Self::ActiveCalls => view! { <PhoneCall /> }.into_any(),
+            Self::CallLog => view! { <History /> }.into_any(),
+            Self::Extensions => view! { <Phone /> }.into_any(),
+            Self::Queues => view! { <ListOrdered /> }.into_any(),
+            Self::Trunks => view! { <Network /> }.into_any(),
+            Self::OutboundRoutes => view! { <PhoneOutgoing /> }.into_any(),
+            Self::InboundRoutes => view! { <PhoneIncoming /> }.into_any(),
+            Self::Settings => view! { <Settings /> }.into_any(),
+            Self::IpTrunks => view! { <Server /> }.into_any(),
+        }
+    }
+}
+
+/// Voce della navigazione: destinazione, testo, icona e se è la pagina
+/// corrente.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavItem {
     pub href: String,
     pub label: &'static str,
+    pub icon: NavIcon,
     pub active: bool,
 }
 
 impl NavItem {
-    fn new(href: String, label: &'static str) -> Self {
+    fn new(href: String, label: &'static str, icon: NavIcon) -> Self {
         Self {
             href,
             label,
+            icon,
             active: false,
         }
     }
 }
 
-/// Voci del tenant `tenant` che l'utente può aprire: ognuna richiede lo
-/// stesso permesso della sua pagina in `UI_PAGES` (la dashboard
-/// `Stato: Lettura`, gli elenchi `Elenco` sul loro modulo), così nessuna voce
-/// porta a una pagina "Accesso negato". Eccezione voluta: "Impostazioni"
-/// richiede `Cdr: Scrittura` nella barra, mentre la pagina si apre già con
-/// `Cdr: Lettura` (in sola lettura).
+/// Gruppo di voci della sidebar, con la sua etichetta (`SidenavGroupLabel`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavGroup {
+    pub label: &'static str,
+    pub items: Vec<NavItem>,
+}
+
+/// Voci del tenant `tenant` che l'utente può aprire, in ordine, senza
+/// gruppi (le usa anche la TUI). Ogni voce richiede lo stesso permesso della
+/// sua pagina in `UI_PAGES` (la dashboard `Stato: Lettura`, gli elenchi
+/// `Elenco` sul loro modulo), così nessuna voce porta a una pagina "Accesso
+/// negato". Eccezione voluta: "Impostazioni" richiede `Cdr: Scrittura` nella
+/// barra, mentre la pagina si apre già con `Cdr: Lettura` (in sola lettura).
 pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
-    let entries: [(&str, &'static str, AccessLevel, AccessLevel); 9] = [
-        ("", "Dashboard", permissions.stato, AccessLevel::Lettura),
+    let entries: [(&str, &'static str, NavIcon, AccessLevel, AccessLevel); 9] = [
+        (
+            "",
+            "Dashboard",
+            NavIcon::Dashboard,
+            permissions.stato,
+            AccessLevel::Lettura,
+        ),
         (
             "admin/extensions",
             "Interni",
+            NavIcon::Extensions,
             permissions.extensions,
             AccessLevel::Elenco,
         ),
         (
             "admin/queues",
             "Code",
+            NavIcon::Queues,
             permissions.queues,
             AccessLevel::Elenco,
         ),
         (
             "admin/trunks",
             "Trunk",
+            NavIcon::Trunks,
             permissions.trunks,
             AccessLevel::Elenco,
         ),
         (
             "admin/outbound-routes",
             "Rotte in uscita",
+            NavIcon::OutboundRoutes,
             permissions.routes,
             AccessLevel::Elenco,
         ),
         (
             "admin/inbound-routes",
             "Rotte in entrata",
+            NavIcon::InboundRoutes,
             permissions.routes,
             AccessLevel::Elenco,
         ),
         (
             "admin/calls",
             "Chiamate attive",
+            NavIcon::ActiveCalls,
             permissions.active_calls,
             AccessLevel::Elenco,
         ),
         (
             "admin/cdr",
             "Registro chiamate",
+            NavIcon::CallLog,
             permissions.cdr,
             AccessLevel::Lettura,
         ),
         (
             "admin/settings",
             "Impostazioni",
+            NavIcon::Settings,
             permissions.cdr,
             AccessLevel::Scrittura,
         ),
     ];
     entries
         .into_iter()
-        .filter(|(_, _, level, required)| level >= required)
-        .map(|(path, label, _, _)| NavItem::new(format!("/{tenant}/{path}"), label))
+        .filter(|(_, _, _, level, required)| level >= required)
+        .map(|(path, label, icon, _, _)| NavItem::new(format!("/{tenant}/{path}"), label, icon))
         .collect()
 }
 
-/// Voci della piattaforma (la sessione di piattaforma le apre tutte).
-pub fn platform_nav() -> Vec<NavItem> {
-    vec![
-        NavItem::new("/platform/".to_string(), "Dashboard"),
-        NavItem::new("/platform/admin/trunks".to_string(), "Trunk IP"),
-        NavItem::new("/platform/admin/calls".to_string(), "Chiamate attive"),
-    ]
+/// Gruppi della sidebar del tenant, nell'ordine in cui compaiono.
+const TENANT_GROUPS: [&str; 3] = ["Panoramica", "Telefonia", "Sistema"];
+
+/// Le voci di [`tenant_nav`] (stessi permessi) nei gruppi della sidebar
+/// web: Panoramica, Telefonia, Sistema. Un gruppo senza voci non compare.
+pub fn tenant_nav_groups(tenant: &str, permissions: &Permissions) -> Vec<NavGroup> {
+    let items = tenant_nav(tenant, permissions);
+    TENANT_GROUPS
+        .into_iter()
+        .map(|label| NavGroup {
+            label,
+            items: items
+                .iter()
+                .filter(|item| item.icon.group() == label)
+                .cloned()
+                .collect(),
+        })
+        .filter(|group| !group.items.is_empty())
+        .collect()
+}
+
+/// Voci della piattaforma, in un solo gruppo (la sessione di piattaforma le
+/// apre tutte).
+pub fn platform_nav() -> Vec<NavGroup> {
+    vec![NavGroup {
+        label: "Piattaforma",
+        items: vec![
+            NavItem::new("/platform/".to_string(), "Dashboard", NavIcon::Dashboard),
+            NavItem::new(
+                "/platform/admin/trunks".to_string(),
+                "Trunk IP",
+                NavIcon::IpTrunks,
+            ),
+            NavItem::new(
+                "/platform/admin/calls".to_string(),
+                "Chiamate attive",
+                NavIcon::ActiveCalls,
+            ),
+        ],
+    }]
 }
 
 /// Segna come attiva la voce della pagina `path`: lo stesso percorso o una
 /// pagina sotto di esso (`/acme/admin/extensions/new` per "Interni"). La
 /// stessa regola di `SidenavLink`; la dashboard (`/acme/`) è attiva solo sul
 /// suo percorso.
-pub fn mark_active(items: Vec<NavItem>, path: &str) -> Vec<NavItem> {
-    items
+pub fn mark_active(groups: Vec<NavGroup>, path: &str) -> Vec<NavGroup> {
+    groups
         .into_iter()
-        .map(|item| {
-            let active = path == item.href || path.starts_with(&format!("{}/", item.href));
-            NavItem { active, ..item }
+        .map(|group| NavGroup {
+            items: group
+                .items
+                .into_iter()
+                .map(|item| {
+                    let active = path == item.href || path.starts_with(&format!("{}/", item.href));
+                    NavItem { active, ..item }
+                })
+                .collect(),
+            ..group
         })
         .collect()
 }
 
-/// Layout delle pagine autenticate: sidebar con le voci `nav`, barra
-/// superiore con il menu per schermi stretti (le stesse voci), nome utente,
-/// interruttore del tema e il form di logout `logout`, contenuto della
-/// pagina.
+/// Briciole della pagina `path` nella navigazione `groups` (già passata da
+/// [`mark_active`]): gruppo e voce attiva, più "Nuovo" (`…/new`) o
+/// "Modifica" (qualunque altra pagina sotto la voce). Vuote se nessuna voce
+/// è attiva.
+fn crumbs(
+    groups: &[NavGroup],
+    path: &str,
+) -> Option<(&'static str, NavItem, Option<&'static str>)> {
+    groups.iter().find_map(|group| {
+        let item = group.items.iter().find(|item| item.active)?;
+        let child = if path == item.href {
+            None
+        } else if path.ends_with("/new") {
+            Some("Nuovo")
+        } else {
+            Some("Modifica")
+        };
+        Some((group.label, item.clone(), child))
+    })
+}
+
+/// Breadcrumb della barra superiore: Sezione › Pagina (› Nuovo/Modifica).
+/// La pagina è un collegamento solo sulle pagine figlie.
+#[component]
+fn ShellBreadcrumb(groups: Vec<NavGroup>, path: String) -> impl IntoView {
+    let items = crumbs(&groups, &path).map(|(section, item, child)| {
+        let page = match child {
+            Some(child) => view! {
+                <BreadcrumbItem>
+                    <BreadcrumbLink attr:href=item.href attr:rel="external">
+                        {item.label}
+                    </BreadcrumbLink>
+                </BreadcrumbItem>
+                <BreadcrumbSeparator />
+                <BreadcrumbItem>
+                    <BreadcrumbPage>{child}</BreadcrumbPage>
+                </BreadcrumbItem>
+            }
+            .into_any(),
+            None => view! {
+                <BreadcrumbItem>
+                    <BreadcrumbPage>{item.label}</BreadcrumbPage>
+                </BreadcrumbItem>
+            }
+            .into_any(),
+        };
+        view! {
+            <BreadcrumbItem>{section}</BreadcrumbItem>
+            <BreadcrumbSeparator />
+            {page}
+        }
+    });
+    view! {
+        <Breadcrumb attr:aria-label="Percorso">
+            <BreadcrumbList>{items}</BreadcrumbList>
+        </Breadcrumb>
+    }
+}
+
+/// Contenuto della sidebar, uguale nella sidebar e nello Sheet (come
+/// `Sidenav07Content` del blocco): marchio, gruppi di voci, menu utente.
+/// Dentro lo Sheet ogni voce lo chiude al clic (`data-sheet-close`).
+#[component]
+fn ShellSidenavContent(groups: Vec<NavGroup>, scope: String, user_menu: AnyView) -> impl IntoView {
+    let sheet_target_id = use_context::<SheetContext>().map(|ctx| ctx.target_id);
+    let groups = groups
+        .into_iter()
+        .map(|group| {
+            let items = group
+                .items
+                .into_iter()
+                .map(|item| {
+                    let link = view! {
+                        <SidenavLink href=item.href attr:rel="external">
+                            {item.icon.view()}
+                            <span>{item.label}</span>
+                        </SidenavLink>
+                    };
+                    match sheet_target_id.clone() {
+                        Some(target_id) => view! {
+                            <SidenavMenuItem>
+                                <div data-sheet-close=target_id>{link}</div>
+                            </SidenavMenuItem>
+                        }
+                        .into_any(),
+                        None => view! { <SidenavMenuItem>{link}</SidenavMenuItem> }.into_any(),
+                    }
+                })
+                .collect_view();
+            view! {
+                <SidenavGroup>
+                    <SidenavGroupLabel>{group.label}</SidenavGroupLabel>
+                    <SidenavGroupContent>
+                        <SidenavMenu>{items}</SidenavMenu>
+                    </SidenavGroupContent>
+                </SidenavGroup>
+            }
+        })
+        .collect_view();
+    view! {
+        <SidenavHeader>
+            <div class="flex items-center gap-2 p-1 group-data-[collapsible=Icon]:p-0">
+                <span class="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidenav-primary text-sidenav-primary-foreground [&>svg]:size-4">
+                    <TreePine />
+                </span>
+                <div class="grid flex-1 leading-tight group-data-[collapsible=Icon]:hidden">
+                    <span class="truncate text-base font-semibold">{PRODUCT_NAME}</span>
+                    <span class="truncate text-xs text-muted-foreground">{scope}</span>
+                </div>
+            </div>
+        </SidenavHeader>
+        <SidenavContent>{groups}</SidenavContent>
+        <SidenavFooter>{user_menu}</SidenavFooter>
+    }
+}
+
+/// Menu utente del piede della sidebar (dalla demo `demo_dropdown_menu_user`
+/// del blocco): avatar con l'iniziale e nome, cambio del tema, "Esci" con
+/// il form di logout `logout`. Il contenuto resta nell'HTML del server (niente
+/// `Portal`) e si apre sopra il trigger.
+#[component]
+fn UserMenu(user: Option<String>, logout: AnyView) -> impl IntoView {
+    let name = user.unwrap_or_default();
+    let initial = name
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>())
+        .unwrap_or_default();
+    let label = name.clone();
+    view! {
+        <DropdownMenu align=DropdownMenuAlign::Start>
+            <DropdownMenuTrigger class="flex h-12 w-full justify-between gap-2 border-0 bg-transparent px-2 hover:bg-sidenav-accent hover:text-sidenav-accent-foreground group-data-[collapsible=Icon]:size-8 group-data-[collapsible=Icon]:p-0">
+                <span class="flex min-w-0 items-center gap-2">
+                    <Avatar class="rounded-lg">
+                        <AvatarFallback class="rounded-lg">{initial}</AvatarFallback>
+                    </Avatar>
+                    <span
+                        class="truncate text-sm font-medium group-data-[collapsible=Icon]:hidden"
+                        data-name="CurrentUser"
+                    >
+                        {name}
+                    </span>
+                </span>
+                <span class="group-data-[collapsible=Icon]:hidden">
+                    <ChevronsUpDown />
+                </span>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent class="w-56" position=DropdownMenuPosition::Top>
+                <DropdownMenuLabel class="truncate">{label}</DropdownMenuLabel>
+                <DropdownMenuGroup>
+                    <DropdownMenuItem>
+                        <DropdownMenuAction attr:onclick=THEME_TOGGLE_SCRIPT>
+                            <Moon class="dark:hidden" />
+                            <Sun class="hidden dark:block" />
+                            <span class="dark:hidden">"Tema scuro"</span>
+                            <span class="hidden dark:inline">"Tema chiaro"</span>
+                        </DropdownMenuAction>
+                    </DropdownMenuItem>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator class="my-1" />
+                <DropdownMenuGroup>
+                    <DropdownMenuItem>{logout}</DropdownMenuItem>
+                </DropdownMenuGroup>
+            </DropdownMenuContent>
+        </DropdownMenu>
+    }
+}
+
+/// Layout delle pagine autenticate (blocco sidenav07): sidebar a tutta
+/// altezza con le voci `nav` a gruppi, marchio con `scope` (il tenant o
+/// "Piattaforma") e menu utente con il form di logout `logout`; barra
+/// superiore con il trigger della sidebar (che la riduce alle icone), il
+/// trigger dello Sheet sugli schermi stretti e il breadcrumb; contenuto a
+/// tutta larghezza con padding compatto (lo spazio dello schermo è usato,
+/// nessun contenitore centrato).
+///
+/// `logout` è una funzione di vista e non una vista: il menu utente compare
+/// due volte (sidebar e Sheet) e ogni copia ha il suo form.
 ///
 /// I collegamenti sono `rel="external"`: la navigazione ricarica la pagina
 /// dal server, così ogni pagina protetta passa sempre dalla guardia.
-///
-/// Il menu per schermi stretti è un `<details>`: si apre senza JavaScript e
-/// senza `SidenavTrigger` (vietato, vedi `clippy.toml`).
 #[component]
-pub fn AppShell(nav: Vec<NavItem>, logout: AnyView, children: Children) -> impl IntoView {
+pub fn AppShell(
+    nav: Vec<NavGroup>,
+    #[prop(into)] scope: String,
+    #[prop(into)] logout: ViewFn,
+    children: Children,
+) -> impl IntoView {
     let user = current_user_name();
     let path = leptos_router::hooks::use_location()
         .pathname
         .get_untracked();
     let nav = mark_active(nav, &path);
-    // Senza voci (nessun permesso) niente menu per schermi stretti.
-    let nav_is_empty = nav.is_empty();
-    let sidebar = nav
-        .clone()
-        .into_iter()
-        .map(|item| {
-            view! {
-                <SidenavMenuItem>
-                    <SidenavLink href=item.href attr:rel="external">
-                        {item.label}
-                    </SidenavLink>
-                </SidenavMenuItem>
-            }
-        })
-        .collect_view();
-    let mobile = nav
-        .into_iter()
-        .map(|item| {
-            view! {
-                <li>
-                    <a
-                        data-name="MobileNavLink"
-                        href=item.href
-                        rel="external"
-                        aria-current=if item.active { "page" } else { "false" }
-                        class="flex h-9 items-center rounded-md px-3 text-sm hover:bg-accent hover:text-accent-foreground aria-[current=page]:bg-accent aria-[current=page]:font-semibold aria-[current=page]:text-accent-foreground"
-                    >
-                        {item.label}
-                    </a>
-                </li>
-            }
-        })
-        .collect_view();
+    let user_menu = move || view! { <UserMenu user=user.clone() logout=logout.run() /> }.into_any();
+    let desktop = view! {
+        <ShellSidenavContent groups=nav.clone() scope=scope.clone() user_menu=user_menu() />
+    };
+    // Il contenuto dello Sheet si costruisce dentro lo Sheet, che ne
+    // fornisce il contesto (`data-sheet-close` sulle voci).
+    let mobile_nav = nav.clone();
     view! {
-        // Non `SidenavWrapper`: registra un ascoltatore di tastiera su
-        // `window` anche durante l'SSR, dove wasm-bindgen non è implementato
-        // e il panic interromperebbe il processo. Queste sono le sue classi.
-        <div class="group/sidenav-wrapper flex min-h-svh w-full" data-name="SidenavWrapper">
-            <Sidenav data_collapsible=SidenavCollapsible::None class="hidden md:flex border-r">
-                <SidenavHeader>
-                    <span class="px-2 py-1 text-sm font-semibold text-primary">{PRODUCT_NAME}</span>
-                </SidenavHeader>
-                <SidenavContent>
-                    <SidenavGroup>
-                        <SidenavGroupContent>
-                            <SidenavMenu>{sidebar}</SidenavMenu>
-                        </SidenavGroupContent>
-                    </SidenavGroup>
-                </SidenavContent>
-            </Sidenav>
-            <SidenavInset>
-                <header class="relative flex h-14 items-center gap-2 border-b px-4">
-                    {(!nav_is_empty)
-                        .then(|| {
-                            view! {
-                                <details data-name="MobileNav" class="group md:hidden">
-                                    <summary class="flex h-9 cursor-pointer list-none items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-accent [&::-webkit-details-marker]:hidden">
-                                        "Menu"
-                                    </summary>
-                                    <nav
-                                        aria-label="Navigazione"
-                                        class="absolute left-2 right-2 top-14 z-50 rounded-md border bg-background p-2 shadow-lg"
-                                    >
-                                        <ul class="flex flex-col gap-1">{mobile}</ul>
-                                    </nav>
-                                </details>
-                            }
-                        })}
-                    <span class="text-sm font-semibold text-primary md:hidden">{PRODUCT_NAME}</span>
-                    <div class="ml-auto flex items-center gap-2">
-                        {user
-                            .map(|name| {
-                                view! {
-                                    <span class="text-sm text-muted-foreground" data-name="CurrentUser">
-                                        {name}
-                                    </span>
-                                }
-                            })}
-                        <ThemeToggle />
-                        {logout}
-                    </div>
-                </header>
-                <main class="flex-1 p-4 md:p-6">{children()}</main>
-            </SidenavInset>
+        <div class="bg-background">
+            <SidenavWrapper class="min-h-svh">
+                <Sidenav data_collapsible=SidenavCollapsible::Icon variant=SidenavVariant::Sidenav>
+                    {desktop}
+                </Sidenav>
+                <SidenavInset class="min-w-0">
+                    <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3 md:px-4">
+                        <div class="hidden md:flex">
+                            <SidenavTrigger>
+                                <PanelLeft />
+                                <span class="sr-only">"Mostra o riduci la barra laterale"</span>
+                            </SidenavTrigger>
+                        </div>
+                        <Sheet class="md:hidden">
+                            <SheetTrigger class="size-7" variant=ButtonVariant::Ghost size=ButtonSize::Icon>
+                                <PanelLeft class="size-4" />
+                                <span class="sr-only">"Apri la navigazione"</span>
+                            </SheetTrigger>
+                            <SheetContent
+                                direction=SheetDirection::Left
+                                class="w-[18rem] bg-sidenav p-0 text-sidenav-foreground"
+                                show_close_button=false
+                            >
+                                <div class="flex h-full flex-col">
+                                    <ShellSidenavContent
+                                        groups=mobile_nav
+                                        scope=scope
+                                        user_menu=user_menu()
+                                    />
+                                </div>
+                            </SheetContent>
+                        </Sheet>
+                        <Separator orientation=SeparatorOrientation::Vertical class="mr-2 h-4" />
+                        <ShellBreadcrumb groups=nav path=path />
+                    </header>
+                    <main class="w-full min-w-0 flex-1 p-3 md:p-4">{children()}</main>
+                </SidenavInset>
+            </SidenavWrapper>
         </div>
     }
 }

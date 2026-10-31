@@ -91,7 +91,7 @@ pub fn TenantCdrPage() -> impl IntoView {
     };
     view! {
         <TenantShell>
-            <div class="flex flex-col gap-6">
+            <div class="flex flex-col gap-4">
                 <PageHeader title="Registro chiamate" />
                 <p class="max-w-prose text-sm text-muted-foreground">
                     "Le chiamate concluse, dalla più recente. Apri una riga per vedere il percorso della chiamata nel centralino."

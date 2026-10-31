@@ -6750,6 +6750,7 @@ name = "yggdrasil-ui"
 version = "0.1.0"
 dependencies = [
  "any_spawner",
+ "hydration_context",
  "icons",
  "js-sys",
  "leptos",

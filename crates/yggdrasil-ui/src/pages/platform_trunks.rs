@@ -122,7 +122,7 @@ pub fn PlatformTrunksPage() -> impl IntoView {
     let rows = Resource::new(|| (), |_| platform_ip_trunks());
     view! {
         <PlatformShell>
-            <div class="flex flex-col gap-6">
+            <div class="flex flex-col gap-4">
                 <PageHeader title="Trunk IP" />
                 <p class="max-w-prose text-sm text-muted-foreground">
                     "Un trunk per indirizzo IP accetta senza password le chiamate che arrivano dal suo host: per questo entra nella configurazione solo dopo la tua approvazione. Approva solo se l'indirizzo è davvero quello del provider del tenant. Se il tenant cambia host, porta o modo di autenticazione di un trunk approvato, il trunk torna fra le richieste in attesa."

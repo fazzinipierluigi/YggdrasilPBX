@@ -176,7 +176,7 @@ pub fn OutboundRoutesPage() -> impl IntoView {
     let move_error = Signal::derive(move || moves.value().get().and_then(Result::err));
     view! {
         <TenantShell>
-            <div class="flex flex-col gap-6">
+            <div class="flex flex-col gap-4">
                 <PageHeader title="Rotte in uscita" actions=actions />
                 <p class="max-w-prose text-sm text-muted-foreground">
                     "Quando un interno compone un numero esterno, il centralino prova le rotte dall'alto in basso: la prima il cui pattern prende il numero lo trasforma e lo manda sul suo trunk. Un numero che è un interno o una coda del centralino non passa dalle rotte."
@@ -1032,7 +1032,7 @@ pub fn OutboundRouteNewPage() -> impl IntoView {
     let form_list_href = list_href.clone();
     view! {
         <TenantShell>
-            <div class="flex max-w-2xl flex-col gap-6">
+            <div class="flex max-w-2xl flex-col gap-4">
                 <BackLink href=list_href label="Rotte in uscita" />
                 <PageHeader title="Nuova rotta in uscita" />
                 <NoScriptNotice />
@@ -1140,7 +1140,7 @@ pub fn OutboundRouteDetailPage() -> impl IntoView {
     let list_href = format!("/{tenant}/admin/outbound-routes");
     view! {
         <TenantShell>
-            <div class="flex max-w-3xl flex-col gap-6">
+            <div class="flex max-w-3xl flex-col gap-4">
                 <BackLink href=list_href label="Rotte in uscita" />
                 <PageHeader title=title />
                 {notice.map(|message| view! { <SuccessNotice message=message /> })}

@@ -37,7 +37,7 @@ pub fn TenantSettingsPage() -> impl IntoView {
     };
     view! {
         <TenantShell>
-            <div class="flex max-w-2xl flex-col gap-6">
+            <div class="flex max-w-2xl flex-col gap-4">
                 <PageHeader title="Impostazioni" />
                 <Transition fallback=Loading>
                     {move || {

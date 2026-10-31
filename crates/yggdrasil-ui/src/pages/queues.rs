@@ -148,7 +148,7 @@ pub fn QueuesPage() -> impl IntoView {
     let table_tenant = tenant.clone();
     view! {
         <TenantShell>
-            <div class="flex flex-col gap-6">
+            <div class="flex flex-col gap-4">
                 <PageHeader title="Code" actions=actions />
                 <p class="max-w-prose text-sm text-muted-foreground">
                     "Una coda distribuisce le chiamate fra più interni secondo una strategia, per esempio facendoli squillare tutti insieme."
@@ -625,7 +625,7 @@ pub fn QueueNewPage() -> impl IntoView {
     let form_list_href = list_href.clone();
     view! {
         <TenantShell>
-            <div class="flex max-w-2xl flex-col gap-6">
+            <div class="flex max-w-2xl flex-col gap-4">
                 <BackLink href=list_href label="Code" />
                 <PageHeader title="Nuova coda" />
                 <NoScriptNotice />
@@ -720,7 +720,7 @@ pub fn QueueDetailPage() -> impl IntoView {
     let list_href = format!("/{tenant}/admin/queues");
     view! {
         <TenantShell>
-            <div class="flex max-w-3xl flex-col gap-6">
+            <div class="flex max-w-3xl flex-col gap-4">
                 <BackLink href=list_href label="Code" />
                 <PageHeader title=title />
                 {created.then(|| view! { <SuccessNotice message="Coda creata." /> })}

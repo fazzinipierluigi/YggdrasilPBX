@@ -7,7 +7,7 @@ fn shell_renders_themed_document() {
         .build();
     // Nel server `RequestUrl` lo fornisce leptos_axum a ogni richiesta; qui la
     // shell è renderizzata fuori da una richiesta e il contesto va dato a mano.
-    let html = Owner::new().with(|| {
+    let html = yggdrasil_ui::render_ssr(|| {
         provide_context(leptos_router::location::RequestUrl::new("/"));
         yggdrasil_ui::shell(options).to_html()
     });
@@ -38,7 +38,7 @@ fn render_at(url: &str) -> String {
         .output_name("yggdrasil")
         .build();
     let url = url.to_string();
-    Owner::new().with(move || {
+    yggdrasil_ui::render_ssr(move || {
         provide_context(pending_status_backend());
         provide_context(leptos_router::location::RequestUrl::new(&url));
         yggdrasil_ui::shell(options).to_html()
@@ -65,7 +65,7 @@ async fn route_skeleton_renders_each_page() {
 
 #[test]
 fn forbidden_document_is_themed_without_hydration() {
-    let html = Owner::new().with(|| yggdrasil_ui::forbidden_document().to_html());
+    let html = yggdrasil_ui::render_ssr(|| yggdrasil_ui::forbidden_document().to_html());
     assert!(html.contains("<html"), "{html}");
     assert!(html.contains("Accesso negato"), "{html}");
     assert!(html.contains("/pkg/yggdrasil.css"), "{html}");
@@ -80,11 +80,11 @@ fn forbidden_document_is_themed_without_hydration() {
 fn error_documents_are_themed_without_hydration() {
     for (html, text) in [
         (
-            Owner::new().with(|| yggdrasil_ui::not_found_document().to_html()),
+            yggdrasil_ui::render_ssr(|| yggdrasil_ui::not_found_document().to_html()),
             "Pagina non trovata",
         ),
         (
-            Owner::new().with(|| yggdrasil_ui::unavailable_document().to_html()),
+            yggdrasil_ui::render_ssr(|| yggdrasil_ui::unavailable_document().to_html()),
             "Servizio non disponibile",
         ),
     ] {
@@ -99,8 +99,13 @@ fn error_documents_are_themed_without_hydration() {
     }
 }
 
+/// Spazio dei nomi delle icone SVG del crate `icons`: un identificatore, non
+/// una risorsa da scaricare.
+const SVG_NAMESPACE: &str = "xmlns=\"http://www.w3.org/2000/svg\"";
+
 /// Nessuna risorsa esterna nell'HTML (rete chiusa).
 fn assert_no_external_resources(html: &str) {
+    let html = html.replace(SVG_NAMESPACE, "");
     assert!(
         !html.contains("http://") && !html.contains("https://") && !html.contains("src=\"//"),
         "risorsa esterna: {html}"
@@ -170,7 +175,7 @@ fn login_page_shows_the_error_of_a_form_post_without_javascript() {
     assert!(!html.contains("error running server function"), "{html}");
 }
 
-/// Nome mostrato nella barra superiore (`<span data-name="CurrentUser">`).
+/// Nome mostrato nel menu utente della sidebar (`<span data-name="CurrentUser">`).
 fn current_user(html: &str) -> Option<&str> {
     let rest = &html[html.find("data-name=\"CurrentUser\"")?..];
     let open = rest.find('>')?;
@@ -185,7 +190,7 @@ fn render_as(url: &str, user: &str) -> String {
         .build();
     let url = url.to_string();
     let user = user.to_string();
-    Owner::new().with(move || {
+    yggdrasil_ui::render_ssr(move || {
         provide_context(pending_status_backend());
         provide_context(leptos_router::location::RequestUrl::new(&url));
         provide_context(yggdrasil_ui::server::CurrentUser { name: user });
@@ -204,8 +209,9 @@ async fn tenant_shell_has_sidebar_user_theme_toggle_and_logout() {
     assert!(html.contains(">Dashboard<"), "{html}");
     assert!(html.contains("href=\"/acme/\""), "{html}");
     assert_eq!(current_user(&html), Some("mrossi"), "{html}");
-    // Interruttore del tema: alterna `.dark` su <html> e salva la scelta.
-    assert!(html.contains("aria-label=\"Cambia tema\""), "{html}");
+    // Cambio del tema nel menu utente: alterna `.dark` su <html> e salva la
+    // scelta.
+    assert!(html.contains(">Tema scuro<"), "{html}");
     assert!(html.contains("classList.toggle"), "{html}");
     assert!(html.contains("localStorage.setItem"), "{html}");
     // Logout: form verso la server function, con il tenant.
@@ -228,6 +234,250 @@ async fn platform_shell_has_sidebar_user_and_logout() {
     assert_no_external_resources(&html);
 }
 
+// --- Shell dal blocco sidenav07 --------------------------------------------
+
+/// Pagina `url` del tenant `acme` con i permessi `permissions` e l'utente
+/// "mrossi", renderizzata con il contesto SSR condiviso di `leptos_axum`.
+fn render_with(url: &str, permissions: yggdrasil_ui::server::Permissions) -> String {
+    let _ = any_spawner::Executor::init_tokio();
+    let options = leptos::config::LeptosOptions::builder()
+        .output_name("yggdrasil")
+        .build();
+    let url = url.to_string();
+    yggdrasil_ui::render_ssr(move || {
+        provide_context(pending_status_backend());
+        provide_context(leptos_router::location::RequestUrl::new(&url));
+        provide_context(yggdrasil_ui::server::CurrentUser {
+            name: "mrossi".to_string(),
+        });
+        provide_context(permissions);
+        yggdrasil_ui::shell(options).to_html()
+    })
+}
+
+fn all_permissions() -> yggdrasil_ui::server::Permissions {
+    yggdrasil_ui::server::Permissions::all(yggdrasil_ui::server::AccessLevel::Scrittura)
+}
+
+/// Il frammento dell'elemento con `data-name="{name}"`: dal suo tag di
+/// apertura alla chiusura corrispondente (`</{tag}>`), contando gli
+/// annidamenti dello stesso tag.
+fn element<'a>(html: &'a str, name: &str) -> &'a str {
+    let marker = format!("data-name=\"{name}\"");
+    let at = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("{name}: {html}"));
+    let start = html[..at].rfind('<').expect("<");
+    let tag: String = html[start + 1..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let (open, close) = (format!("<{tag}"), format!("</{tag}>"));
+    let mut depth = 0usize;
+    let mut i = start;
+    loop {
+        let next_open = html[i + 1..].find(&open).map(|p| p + i + 1);
+        let next_close = html[i..].find(&close).map(|p| p + i).expect("chiusura");
+        match next_open {
+            Some(o) if o < next_close => {
+                depth += 1;
+                i = o;
+            }
+            _ => {
+                if depth == 0 {
+                    return &html[start..next_close + close.len()];
+                }
+                depth -= 1;
+                i = next_close + 1;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn shell_uses_sidenav_wrapper() {
+    let html = render_with("/acme/", all_permissions());
+    assert!(html.contains("data-name=\"SidenavWrapper\""), "{html}");
+    assert!(html.contains("data-name=\"SidenavTrigger\""), "{html}");
+    assert!(html.contains("data-name=\"SidenavInset\""), "{html}");
+    // Sidebar a tutta altezza (contenitore `fixed h-svh`), aperta: con il
+    // trigger si riduce alle icone (`data-collapsible="Icon"`, vedi
+    // `sidenav_collapses_to_icons`).
+    assert!(html.contains("data-name=\"SidenavContainer\""), "{html}");
+    let sidenav = element(&html, "Sidenav");
+    assert!(sidenav.contains("data-state=\"Expanded\""), "{sidenav}");
+    assert!(sidenav.contains("data-collapsible=\"\""), "{sidenav}");
+    assert!(html.contains("h-svh"), "{html}");
+    // Icone del crate `icons` nelle voci e nel trigger.
+    assert!(html.contains("data-name=\"LayoutDashboard\""), "{html}");
+    assert!(html.contains("data-name=\"PanelLeft\""), "{html}");
+    // Niente più menu scritto a mano.
+    assert!(!html.contains("data-name=\"MobileNav\""), "{html}");
+    assert!(!html.contains("<details"), "{html}");
+}
+
+/// Ridotta (`default_open=false`, come dopo un clic sul trigger) la sidebar
+/// collassabile a icone dichiara `data-collapsible="Icon"` e non sparisce:
+/// le classes `group-data-[collapsible=Icon]` dei componenti la stringono
+/// alla colonna delle icone.
+#[test]
+fn sidenav_collapses_to_icons() {
+    use yggdrasil_ui::components::ui::sidenav::{
+        Sidenav, SidenavCollapsible, SidenavContent, SidenavWrapper,
+    };
+    let html = yggdrasil_ui::render_ssr(|| {
+        provide_context(leptos_router::location::RequestUrl::new("/acme/"));
+        view! {
+            <leptos_router::components::Router>
+                <SidenavWrapper default_open=false>
+                    <Sidenav data_collapsible=SidenavCollapsible::Icon>
+                        <SidenavContent>"voci"</SidenavContent>
+                    </Sidenav>
+                </SidenavWrapper>
+            </leptos_router::components::Router>
+        }
+        .to_html()
+    });
+    let sidenav = element(&html, "Sidenav");
+    assert!(sidenav.contains("data-state=\"Collapsed\""), "{sidenav}");
+    assert!(sidenav.contains("data-collapsible=\"Icon\""), "{sidenav}");
+    let aside_tag = &sidenav[..sidenav.find('>').unwrap()];
+    assert!(
+        !aside_tag.contains("data-[state=Collapsed]:hidden"),
+        "{aside_tag}"
+    );
+}
+
+/// Testi dei `SidenavGroupLabel` della sidebar (la prima, non lo Sheet).
+fn group_labels(html: &str) -> Vec<String> {
+    let sidenav = element(html, "Sidenav");
+    let mut labels = Vec::new();
+    let mut rest = sidenav;
+    while let Some(at) = rest.find("data-name=\"SidenavGroupLabel\"") {
+        let after = &rest[at..];
+        let open = after.find('>').unwrap() + 1;
+        let close = after.find("</div>").unwrap();
+        labels.push(after[open..close].replace("<!>", "").trim().to_string());
+        rest = &after[close..];
+    }
+    labels
+}
+
+#[tokio::test]
+async fn nav_groups_follow_permissions() {
+    use yggdrasil_ui::server::{AccessLevel, Permissions};
+    let only_status = Permissions {
+        stato: AccessLevel::Lettura,
+        ..Permissions::default()
+    };
+    let html = render_with("/acme/", only_status);
+    assert_eq!(group_labels(&html), vec!["Panoramica"], "{html}");
+    let html = render_with("/acme/", all_permissions());
+    assert_eq!(
+        group_labels(&html),
+        vec!["Panoramica", "Telefonia", "Sistema"],
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn shell_without_permissions_renders() {
+    let html = render_with(
+        "/acme/admin/extensions",
+        yggdrasil_ui::server::Permissions::default(),
+    );
+    assert!(html.contains("Yggdrasil PBX"), "{html}");
+    assert!(!html.contains("data-name=\"SidenavLink\""), "{html}");
+    assert!(!html.contains("data-name=\"SidenavGroupLabel\""), "{html}");
+}
+
+#[tokio::test]
+async fn mobile_sheet_contains_nav() {
+    let html = render_with("/acme/", all_permissions());
+    let sheet = element(&html, "SheetContent");
+    assert!(sheet.contains(">Interni<"), "{sheet}");
+    assert!(sheet.contains("data-name=\"SidenavLink\""), "{sheet}");
+    // Lo Sheet si apre da sinistra con il suo trigger, solo sotto `md`.
+    assert!(sheet.contains("data-direction=\"Left\""), "{sheet}");
+    assert!(html.contains("data-sheet-trigger="), "{html}");
+}
+
+#[tokio::test]
+async fn user_menu_in_footer() {
+    let html = render_with("/acme/", all_permissions());
+    let footer = element(&html, "SidenavFooter");
+    assert!(footer.contains("data-name=\"DropdownMenu\""), "{footer}");
+    assert_eq!(current_user(footer), Some("mrossi"), "{footer}");
+    assert!(footer.contains(">Esci<"), "{footer}");
+    assert!(footer.contains("action=\"/api/tenant_logout\""), "{footer}");
+    assert!(footer.contains("name=\"tenant\""), "{footer}");
+    assert!(footer.contains("value=\"acme\""), "{footer}");
+    assert!(footer.contains("yggdrasil-tema"), "{footer}");
+}
+
+/// Voci del `Breadcrumb` (testo di ogni `<li>` non separatore).
+fn breadcrumb(html: &str) -> Vec<String> {
+    let nav = element(html, "Breadcrumb");
+    let mut items = Vec::new();
+    let mut rest = nav;
+    while let Some(at) = rest.find("<li") {
+        let after = &rest[at..];
+        let close = after.find("</li>").unwrap();
+        let item = &after[..close];
+        if !item.contains("role=\"presentation\"") {
+            let mut text = String::new();
+            let mut inside = false;
+            for c in item.chars() {
+                match c {
+                    '<' => inside = true,
+                    '>' => inside = false,
+                    c if !inside => text.push(c),
+                    _ => {}
+                }
+            }
+            items.push(text.trim().to_string());
+        }
+        rest = &after[close..];
+    }
+    items
+}
+
+#[tokio::test]
+async fn breadcrumb_for_child_page() {
+    let html = render_with("/acme/admin/extensions/new", all_permissions());
+    assert_eq!(
+        breadcrumb(&html),
+        vec!["Telefonia", "Interni", "Nuovo"],
+        "{html}"
+    );
+    let html = render_with("/acme/admin/extensions/100", all_permissions());
+    assert_eq!(
+        breadcrumb(&html),
+        vec!["Telefonia", "Interni", "Modifica"],
+        "{html}"
+    );
+    let html = render_with("/acme/", all_permissions());
+    assert_eq!(breadcrumb(&html), vec!["Panoramica", "Dashboard"], "{html}");
+}
+
+/// Contenuto a tutta larghezza con padding compatto e barra superiore
+/// bassa: l'utente vuole lo spazio dello schermo usato (nessun contenitore
+/// centrato a larghezza massima).
+#[tokio::test]
+async fn content_uses_the_full_width() {
+    let html = render_with("/acme/", all_permissions());
+    let main = &html[html.find("<main").expect("<main")..];
+    let tag = &main[..main.find('>').unwrap()];
+    assert!(!tag.contains("max-w-"), "{tag}");
+    assert!(!tag.contains("mx-auto"), "{tag}");
+    assert!(tag.contains("p-3") && tag.contains("md:p-4"), "{tag}");
+    let header = &html[html.find("<header").expect("<header")..];
+    let tag = &header[..header.find('>').unwrap()];
+    assert!(tag.contains("h-12"), "{tag}");
+    // Intestazione della pagina compatta.
+    assert!(html.contains("<h1 class=\"text-xl"), "{html}");
+}
+
 /// Le pagine d'errore servite dal server sono documenti statici con lo
 /// stesso guscio visivo (head con CSS e script del tema, componenti
 /// rust-ui), senza idratazione.
@@ -235,15 +485,15 @@ async fn platform_shell_has_sidebar_user_and_logout() {
 fn error_documents_use_the_theme_and_rust_ui_components() {
     for (html, text) in [
         (
-            Owner::new().with(|| yggdrasil_ui::forbidden_document().to_html()),
+            yggdrasil_ui::render_ssr(|| yggdrasil_ui::forbidden_document().to_html()),
             "Accesso negato",
         ),
         (
-            Owner::new().with(|| yggdrasil_ui::not_found_document().to_html()),
+            yggdrasil_ui::render_ssr(|| yggdrasil_ui::not_found_document().to_html()),
             "Pagina non trovata",
         ),
         (
-            Owner::new().with(|| yggdrasil_ui::unavailable_document().to_html()),
+            yggdrasil_ui::render_ssr(|| yggdrasil_ui::unavailable_document().to_html()),
             "Servizio non disponibile",
         ),
     ] {
@@ -310,7 +560,7 @@ fn status(
 }
 
 fn render_status(status: SystemStatus) -> String {
-    Owner::new().with(move || view! { <StatusView status=status /> }.to_html())
+    yggdrasil_ui::render_ssr(move || view! { <StatusView status=status /> }.to_html())
 }
 
 #[test]
@@ -418,7 +668,7 @@ fn render_setup(url: &str, step: Option<yggdrasil_ui::server::SetupStep>) -> Str
         .output_name("yggdrasil")
         .build();
     let url = url.to_string();
-    Owner::new().with(move || {
+    yggdrasil_ui::render_ssr(move || {
         if let Some(step) = step {
             provide_context(step);
         }
@@ -625,7 +875,7 @@ mod cdr_pages {
 
     fn render(page: CdrPage, query: CdrQuery) -> String {
         let _ = any_spawner::Executor::init_tokio();
-        Owner::new().with(move || {
+        yggdrasil_ui::render_ssr(move || {
             view! { <yggdrasil_ui::pages::cdr::CdrPanel page=page query=query tenant="acme".to_string() /> }
                 .to_html()
         })
@@ -722,7 +972,7 @@ mod cdr_pages {
                 ("IT".to_string(), "Italia".to_string()),
             ],
         };
-        let html = Owner::new().with(move || {
+        let html = yggdrasil_ui::render_ssr(move || {
             view! { <SettingsCard settings=settings tenant="acme".to_string() can_write=true /> }
                 .to_html()
         });
@@ -737,7 +987,7 @@ mod cdr_pages {
             assert!(html.contains(text), "{text}: {html}");
         }
         assert!(html.contains("selected"), "{html}");
-        let read_only = Owner::new().with(|| {
+        let read_only = yggdrasil_ui::render_ssr(|| {
             view! {
                 <SettingsCard
                     settings=TenantSettingsForm {
@@ -755,4 +1005,18 @@ mod cdr_pages {
         assert!(!read_only.contains("Salva"), "{read_only}");
         assert!(read_only.contains("sola lettura"), "{read_only}");
     }
+}
+
+/// Le utilità `dark:` dei componenti seguono la classe `.dark` su `<html>`
+/// (quella che il cambio tema alterna), non la preferenza del sistema: senza
+/// la variante, Tailwind 4 le lega a `prefers-color-scheme` e il menu utente
+/// mostrerebbe "Tema scuro" anche nel tema scuro scelto a mano.
+#[test]
+fn dark_utilities_follow_the_theme_class() {
+    let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/style/main.css"))
+        .expect("style/main.css");
+    assert!(
+        css.contains("@custom-variant dark (&:where(.dark, .dark *));"),
+        "variante dark mancante"
+    );
 }

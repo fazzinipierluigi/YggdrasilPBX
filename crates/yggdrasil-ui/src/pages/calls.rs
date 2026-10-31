@@ -121,7 +121,7 @@ pub fn TenantCallsPage() -> impl IntoView {
     };
     view! {
         <TenantShell>
-            <div class="flex flex-col gap-6">
+            <div class="flex flex-col gap-4">
                 <PageHeader title="Chiamate attive" />
                 <p class="max-w-prose text-sm text-muted-foreground">{EXPLANATION}</p>
                 <CallsPanel
@@ -146,7 +146,7 @@ pub fn PlatformCallsPage() -> impl IntoView {
     );
     view! {
         <PlatformShell>
-            <div class="flex flex-col gap-6">
+            <div class="flex flex-col gap-4">
                 <PageHeader title="Chiamate attive" />
                 <p class="max-w-prose text-sm text-muted-foreground">
                     "Canali attivi di tutti i tenant. Il tenant di un canale si riconosce dal suo endpoint; i canali senza un tenant (per esempio canali locali di Asterisk o di endpoint non configurati) hanno «—». "

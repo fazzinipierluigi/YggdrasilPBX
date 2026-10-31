@@ -201,7 +201,7 @@ async fn get(state: &AppState, path: &str, cookie: Option<&str>) -> Reply {
     send(state, request.body(axum::body::Body::empty()).unwrap()).await
 }
 
-/// Nome mostrato nella barra superiore (`<span data-name="CurrentUser">`).
+/// Nome mostrato nel menu utente della sidebar (`<span data-name="CurrentUser">`).
 fn current_user(html: &str) -> Option<&str> {
     let rest = &html[html.find("data-name=\"CurrentUser\"")?..];
     let open = rest.find('>')?;

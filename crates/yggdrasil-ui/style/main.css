@@ -5,6 +5,7 @@
  *   style/theme.css, importato invariato;
  * - tw-animate-css è vendorizzato in vendor/ (nessuna dipendenza npm a build);
  * - font Inter servito dal binario (/fonts/, da assets/fonts/);
+ * - variante `dark` legata alla classe `.dark` (vedi sotto);
  * - classi cercate solo nei sorgenti della UI (source("../src"), relativo a
  *   questo file): senza, Tailwind analizzerebbe tutto il repository e il CSS
  *   dipenderebbe da file che non c'entrano con la UI.
@@ -12,6 +13,11 @@
 @import "tailwindcss" source("../src");
 @import "./vendor/tw-animate.css";
 @import "../../../style/theme.css";
+
+/* Le utilità `dark:` dei componenti seguono la classe `.dark` su <html>, che
+ * applicano lo script del tema e il cambio tema; senza questa variante
+ * Tailwind 4 le legherebbe a `prefers-color-scheme` (preferenza del sistema). */
+@custom-variant dark (&:where(.dark, .dark *));
 
 /* Token usati da rust-ui che style/theme.css non definisce: valori generati da
  * `ui init` (base "neutral"). */

@@ -147,7 +147,7 @@ pub fn InboundRoutesPage() -> impl IntoView {
     let table_tenant = tenant.clone();
     view! {
         <TenantShell>
-            <div class="flex flex-col gap-6">
+            <div class="flex flex-col gap-4">
                 <PageHeader title="Rotte in entrata" actions=actions />
                 <p class="max-w-prose text-sm text-muted-foreground">
                     "Una rotta in entrata decide dove va una chiamata che arriva da un trunk: in base al numero chiamato la passa a un interno o a una coda. Su uno stesso trunk un numero preciso ha la precedenza su «Qualsiasi numero»; le chiamate verso un numero senza rotta vengono chiuse."
@@ -621,7 +621,7 @@ pub fn InboundRouteNewPage() -> impl IntoView {
     let form_list_href = list_href.clone();
     view! {
         <TenantShell>
-            <div class="flex max-w-2xl flex-col gap-6">
+            <div class="flex max-w-2xl flex-col gap-4">
                 <BackLink href=list_href label="Rotte in entrata" />
                 <PageHeader title="Nuova rotta in entrata" />
                 <NoScriptNotice />
@@ -724,7 +724,7 @@ pub fn InboundRouteDetailPage() -> impl IntoView {
     let list_href = format!("/{tenant}/admin/inbound-routes");
     view! {
         <TenantShell>
-            <div class="flex max-w-3xl flex-col gap-6">
+            <div class="flex max-w-3xl flex-col gap-4">
                 <BackLink href=list_href label="Rotte in entrata" />
                 <PageHeader title=title />
                 {notice.map(|message| view! { <SuccessNotice message=message /> })}

@@ -19,7 +19,7 @@ use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
-use leptos::prelude::{Owner, RenderHtml, ServerFnError, use_context};
+use leptos::prelude::{RenderHtml, ServerFnError, use_context};
 use mongodb::bson::doc;
 use yggdrasil_acl::{
     Level, Module, PermissionDeclaration, RequiredPermission, Role, check_permission,
@@ -1583,7 +1583,7 @@ fn rejection(error: UiAuthError, login: &str) -> Response {
 
 /// 403 con la pagina temata "Accesso negato" ([`yggdrasil_ui::forbidden_document`]).
 pub fn forbidden_response() -> Response {
-    let html = Owner::new().with(|| yggdrasil_ui::forbidden_document().to_html());
+    let html = yggdrasil_ui::render_ssr(|| yggdrasil_ui::forbidden_document().to_html());
     document_response(StatusCode::FORBIDDEN, html)
 }
 
@@ -1591,14 +1591,14 @@ pub fn forbidden_response() -> Response {
 /// ([`yggdrasil_ui::not_found_document`]): documento statico, mai `App`
 /// (che renderizzerebbe la pagina protetta aggirando la guardia).
 pub fn not_found_response() -> Response {
-    let html = Owner::new().with(|| yggdrasil_ui::not_found_document().to_html());
+    let html = yggdrasil_ui::render_ssr(|| yggdrasil_ui::not_found_document().to_html());
     document_response(StatusCode::NOT_FOUND, html)
 }
 
 /// 503 con la pagina temata "Servizio non disponibile"
 /// ([`yggdrasil_ui::unavailable_document`]); il dettaglio resta nel log.
 pub fn unavailable_response() -> Response {
-    let html = Owner::new().with(|| yggdrasil_ui::unavailable_document().to_html());
+    let html = yggdrasil_ui::render_ssr(|| yggdrasil_ui::unavailable_document().to_html());
     document_response(StatusCode::SERVICE_UNAVAILABLE, html)
 }
 
