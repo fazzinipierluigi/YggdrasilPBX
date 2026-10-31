@@ -15,7 +15,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use leptos::config::{Env, LeptosOptions};
 use leptos::prelude::{provide_context, use_context};
-use leptos_axum::{LeptosRoutes, generate_route_list};
+use leptos_axum::{AxumRouteListing, LeptosRoutes, generate_route_list};
+use std::sync::OnceLock;
 use yggdrasil_ui::server::{BackendFuture, SessionBackend, StatusBackend};
 
 /// Nome dei file del sito (`/pkg/yggdrasil.wasm`, `.js`, `.css`).
@@ -88,9 +89,26 @@ pub fn router_with_status_mongo(
     build_router(state, Some(crate::ui_status::StatusMongo(mongo)))
 }
 
+/// Rotte di [`yggdrasil_ui::App`], generate una volta sola per processo e
+/// poi copiate: le usano [`router`] e il wizard di setup.
+///
+/// `generate_route_list` esegue `App` sotto
+/// `leptos::server::SuppressResourceLoad`, che in leptos_server 0.8 è un flag
+/// globale del processo, non del thread: ogni `Resource` che parte in
+/// qualunque altro thread mentre il flag è attivo resta in attesa per sempre,
+/// e la pagina in streaming che la contiene (per esempio la dashboard) non si
+/// chiude mai. Generate una volta, prima della prima pagina servita, nessun
+/// router costruito in seguito tocca più il flag.
+pub fn route_list() -> Vec<AxumRouteListing> {
+    static ROUTES: OnceLock<Vec<AxumRouteListing>> = OnceLock::new();
+    ROUTES
+        .get_or_init(|| generate_route_list(yggdrasil_ui::App))
+        .clone()
+}
+
 fn build_router(state: AppState, status_mongo: Option<crate::ui_status::StatusMongo>) -> Router {
     let options = leptos_options();
-    let routes = generate_route_list(yggdrasil_ui::App);
+    let routes = route_list();
     let shell_options = options.clone();
     let context_state = state.clone();
     Router::new()

@@ -9,7 +9,7 @@ use yggdrasil_server::ui_auth::{
 };
 
 fn app_route_paths() -> Vec<String> {
-    leptos_axum::generate_route_list(yggdrasil_ui::App)
+    yggdrasil_server::ui::route_list()
         .iter()
         .map(|listing| listing.path().to_string())
         .collect()

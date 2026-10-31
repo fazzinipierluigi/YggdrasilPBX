@@ -24,7 +24,7 @@ use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use leptos::prelude::{ServerFnError, provide_context, use_context};
-use leptos_axum::{LeptosRoutes, generate_route_list};
+use leptos_axum::LeptosRoutes;
 use serde::Deserialize;
 use yggdrasil_db::{MigrationSet, TenantSlug};
 use yggdrasil_ui::server::{
@@ -729,7 +729,7 @@ pub fn wizard_router_with_release(
         .with_state(state.clone());
 
     let options = crate::ui::leptos_options();
-    let routes = generate_route_list(yggdrasil_ui::App)
+    let routes = crate::ui::route_list()
         .into_iter()
         .filter(|listing| listing.path() == SETUP_PATH_PREFIX)
         .collect();

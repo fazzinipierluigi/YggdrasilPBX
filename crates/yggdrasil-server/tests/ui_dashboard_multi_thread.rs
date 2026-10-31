@@ -9,11 +9,11 @@
 //! installazione (curl con codice 18 su circa tre risposte su quattro). I
 //! test `#[tokio::test]` a un thread non lo vedono.
 //!
-//! Un solo router, condiviso fra le richieste come nel binario: con un
-//! router nuovo per ogni richiesta, costruiti in parallelo, alcune risposte
-//! restano a volte bloccate a metà (osservato solo così, mai con un router
-//! condiviso: dichiarato nel report del Task 8 del piano della UI). File a
-//! sé, cioè un processo a sé, per lo stesso motivo.
+//! Un solo router, condiviso fra le richieste come nel binario. I router
+//! costruiti in parallelo alle richieste lasciavano alcune risposte bloccate
+//! a metà (la generazione della lista delle rotte ferma ogni `Resource` del
+//! processo, vedi `ui::route_list` e `ui_route_list_concurrency.rs`). File a
+//! sé, cioè un processo a sé.
 
 mod common;
 
