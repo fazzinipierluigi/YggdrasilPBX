@@ -4,6 +4,9 @@
  * - i colori generati da `ui init` sono sostituiti dal tema del progetto,
  *   style/theme.css, importato invariato;
  * - tw-animate-css è vendorizzato in vendor/ (nessuna dipendenza npm a build);
+ * - sonner.css (toast Sonner di rust-ui) è vendorizzato in vendor/ (origine e
+ *   licenza in vendor/sonner.LICENSE); le classi che sonner.js scrive nei toast
+ *   si cercano anche nel suo sorgente (assets/app_components/sonner.js);
  * - font Inter servito dal binario (/fonts/, da assets/fonts/);
  * - variante `dark` legata alla classe `.dark` (vedi sotto);
  * - classi cercate solo nei sorgenti della UI (source("../src"), relativo a
@@ -12,6 +15,8 @@
  */
 @import "tailwindcss" source("../src");
 @import "./vendor/tw-animate.css";
+@import "./vendor/sonner.css";
+@source "../assets/app_components/sonner.js";
 @import "../../../style/theme.css";
 
 /* Le utilità `dark:` dei componenti seguono la classe `.dark` su <html>, che

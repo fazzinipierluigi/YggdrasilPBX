@@ -14,20 +14,56 @@ use crate::components::ui::alert_dialog::{
     AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 };
-use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::badge::{Badge, BadgeVariant};
+use crate::components::ui::button::{Button, ButtonClass, ButtonSize, ButtonVariant};
 use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader, CardTitle};
+pub use crate::components::ui::data_grid::SortDirection;
+use crate::components::ui::data_grid::{
+    DataGridToolbar, Grid, GridBody, GridCell, GridCellContent, GridCellWrapper, GridHeaderCell,
+    GridWrapper,
+};
+use crate::components::ui::dropdown_menu::{
+    DropdownMenu, DropdownMenuAction, DropdownMenuAlign, DropdownMenuContent, DropdownMenuGroup,
+    DropdownMenuItem, DropdownMenuLink, DropdownMenuTrigger,
+};
+use crate::components::ui::empty::{
+    Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+};
+use crate::components::ui::field::{
+    Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldVariant,
+};
 use crate::components::ui::input::{Input, InputType};
-use crate::components::ui::label::Label;
+use crate::components::ui::pagination::{
+    PageDirection, PaginationItem, PaginationLink, PaginationList, PaginationNav,
+    PaginationNavButton,
+};
+use crate::components::hooks::use_pagination::PaginationContext;
+use crate::components::ui::select_native::SelectNative;
+use crate::components::ui::skeleton::Skeleton;
+use crate::components::ui::sonner::SonnerTrigger;
+use crate::components::ui::switch::Switch;
+use crate::pages::PageHeader;
 use crate::pages::dashboard::refresh_every;
 use crate::server::{
     ACCESS_DENIED, ManageError, RegistrationState, SESSION_MISSING, SipCredentials,
+};
+use icons::{
+    ArrowDown, ArrowDownWideNarrow, ArrowUp, ArrowUpDown, ArrowUpNarrowWide, Check, ChevronDown,
+    Columns3, Ellipsis, EyeOff, PanelLeft, PanelLeftClose, Pencil, Plus, Trash2,
 };
 use leptos::prelude::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
+use std::fmt::Debug;
 use std::future::Future;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
+use tw_merge::IntoTailwindClass;
 
 /// Nome o numero di una riga di un elenco: collegamento al dettaglio solo
 /// se `link` (con `Lettura` sul modulo; con solo `Elenco` il dettaglio
@@ -279,11 +315,19 @@ where
 
 // --- Componenti ------------------------------------------------------------
 
-/// Testo mostrato durante il caricamento (solo nel client: la pagina arriva
-/// dal server con i dati).
+/// Caricamento (solo nel client: la pagina arriva dal server con i dati):
+/// tre righe di `Skeleton` e il testo per chi usa un lettore di schermo.
 #[component]
 pub fn Loading() -> impl IntoView {
-    view! { <p class="text-sm text-muted-foreground">"Caricamento…"</p> }
+    view! {
+        <div role="status" class="flex flex-col gap-2">
+            <span class="sr-only">"Caricamento…"</span>
+            <Skeleton class="h-8 w-full" />
+            <Skeleton class="h-8 w-full" />
+            <Skeleton class="h-8 w-2/3" />
+        </div>
+    }
+    .into_any()
 }
 
 /// Avviso d'errore di un'operazione (messaggio dall'elenco chiuso); con la
@@ -311,15 +355,61 @@ pub fn ErrorAlert(error: ManageError, #[prop(into)] tenant: String) -> impl Into
     .into_any()
 }
 
-/// Avviso di un'operazione riuscita.
+/// Avviso di un'operazione riuscita, in pagina e come toast (Sonner).
 #[component]
 pub fn SuccessNotice(#[prop(into)] message: String) -> impl IntoView {
+    let shown = message.clone();
     view! {
         <Alert class="border-green-600/40 text-green-700 dark:text-green-400" attr:role="status">
-            <AlertDescription>{message}</AlertDescription>
+            <AlertDescription>{shown}</AlertDescription>
         </Alert>
+        <Toast message=message />
     }
     .into_any()
+}
+
+/// Script che mostra il toast del `SonnerTrigger` nascosto che lo precede:
+/// aspetta il contenitore dei toast (montato da `AppShell` dopo
+/// l'idratazione), carica Sonner (`window.LazySonner` di
+/// lazy_load_sonner.js) e simula il clic sul trigger, come fa il sito di
+/// rust-ui. Rinuncia dopo 15 s (pagina non idratata).
+const TOAST_SCRIPT: &str = "(function(s){var b=s&&s.previousElementSibling;if(!b){return;}var n=0;var go=function(){if(window.LazySonner&&document.querySelector('[data-name=SonnerList]')){window.LazySonner.load().then(function(){b.click();});}else if(n++<150){setTimeout(go,100);}};go();})(document.currentScript);";
+
+/// Toast (Sonner, variante predefinita) con `message`, mostrato una volta
+/// quando il componente arriva nella pagina.
+#[component]
+pub fn Toast(#[prop(into)] message: String) -> impl IntoView {
+    // sonner.js inserisce il titolo come HTML: il testo arriva già escapato.
+    view! {
+        <SonnerTrigger
+            title=escape_html(&message)
+            description=""
+            class="hidden"
+            attr:r#type="button"
+            attr:aria-hidden="true"
+            attr:tabindex="-1"
+        >
+            ""
+        </SonnerTrigger>
+        <script inner_html=TOAST_SCRIPT></script>
+    }
+    .into_any()
+}
+
+/// Testo con `&`, `<`, `>`, `"` e `'` come entità HTML.
+pub fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Avviso neutro (informazioni, dati non disponibili).
@@ -362,23 +452,24 @@ pub fn BackLink(#[prop(into)] href: String, label: &'static str) -> impl IntoVie
     .into_any()
 }
 
-/// Stato vuoto di un elenco: titolo, spiegazione e azione (per esempio
-/// "Nuovo interno").
+/// Stato vuoto di un elenco (`Empty`): icona facoltativa, titolo,
+/// spiegazione e azione (per esempio "Nuovo interno").
 #[component]
 pub fn EmptyState(
     title: &'static str,
     #[prop(into)] description: String,
     #[prop(optional_no_strip)] action: Option<AnyView>,
+    #[prop(optional)] icon: Option<AnyView>,
 ) -> impl IntoView {
     view! {
-        <div
-            data-name="EmptyState"
-            class="flex flex-col items-center gap-3 rounded-lg border border-dashed px-6 py-10 text-center"
-        >
-            <p class="text-base font-semibold">{title}</p>
-            <p class="max-w-prose text-sm text-muted-foreground">{description}</p>
-            {action}
-        </div>
+        <Empty class="gap-3 p-6">
+            <EmptyHeader>
+                {icon.map(|icon| view! { <EmptyMedia variant=EmptyMediaVariant::Icon>{icon}</EmptyMedia> })}
+                <EmptyTitle class="text-base">{title}</EmptyTitle>
+                <EmptyDescription class="max-w-prose">{description}</EmptyDescription>
+            </EmptyHeader>
+            {action.map(|action| view! { <EmptyContent>{action}</EmptyContent> })}
+        </Empty>
     }
     .into_any()
 }
@@ -439,19 +530,7 @@ pub fn SortHeader(
     sort: RwSignal<Sort>,
     search: RwSignal<String>,
 ) -> impl IntoView {
-    let href = move || {
-        let next = sort.get().toggled(column);
-        let query = search.get();
-        if query.trim().is_empty() {
-            format!("?ordine={}", next.query_value())
-        } else {
-            format!(
-                "?q={}&ordine={}",
-                encode_query(query.trim()),
-                next.query_value()
-            )
-        }
-    };
+    let href = move || sort_href(&search.get(), sort.get().toggled(column));
     let indicator = move || {
         let current = sort.get();
         match (current.column == column, current.descending) {
@@ -474,6 +553,51 @@ pub fn SortHeader(
         </a>
     }
     .into_any()
+}
+
+/// `href` dell'elenco con la ricerca `query` e l'ordine `sort`.
+pub fn sort_href(query: &str, sort: Sort) -> String {
+    if query.trim().is_empty() {
+        format!("?ordine={}", sort.query_value())
+    } else {
+        format!(
+            "?q={}&ordine={}",
+            encode_query(query.trim()),
+            sort.query_value()
+        )
+    }
+}
+
+/// Ordinamento del server per una colonna di [`ListGrid`] (interni, code,
+/// trunk): `href` GET `?ordine=…` (con la ricerca) e, con JavaScript, il
+/// cambio d'ordine senza ricaricare.
+pub fn grid_sort(sort: RwSignal<Sort>, search: RwSignal<String>, column: SortColumn) -> GridSort {
+    let descending = |direction: SortDirection| direction == SortDirection::Desc;
+    GridSort {
+        direction: Signal::derive(move || {
+            let current = sort.get();
+            match (current.column == column, current.descending) {
+                (false, _) => SortDirection::None,
+                (true, false) => SortDirection::Asc,
+                (true, true) => SortDirection::Desc,
+            }
+        }),
+        href: Callback::new(move |direction: SortDirection| {
+            sort_href(
+                &search.get(),
+                Sort {
+                    column,
+                    descending: descending(direction),
+                },
+            )
+        }),
+        select: Some(Callback::new(move |direction: SortDirection| {
+            sort.set(Sort {
+                column,
+                descending: descending(direction),
+            })
+        })),
+    }
 }
 
 /// Valore di `aria-sort` per l'intestazione (`<th>`) della colonna `column`.
@@ -509,21 +633,23 @@ pub fn encode_query(value: &str) -> String {
         .collect()
 }
 
-/// Etichetta colorata dello stato di registrazione.
+/// Stato di registrazione come `Badge`: registrato, non registrato, non
+/// noto o non disponibile.
 #[component]
 pub fn RegistrationBadge(state: RegistrationState) -> impl IntoView {
-    let dot = match state {
-        RegistrationState::Registered => "bg-green-500",
-        RegistrationState::NotRegistered => "bg-destructive",
-        RegistrationState::Unknown | RegistrationState::Unavailable => "bg-muted-foreground",
+    // Il rosso pieno di `Destructive` su ogni telefono spento urla: per "non
+    // registrato" il contorno col colore del tema.
+    let (variant, class) = match state {
+        RegistrationState::Registered => (BadgeVariant::Default, "font-medium"),
+        RegistrationState::NotRegistered => (
+            BadgeVariant::Outline,
+            "font-medium border-destructive/50 text-destructive",
+        ),
+        RegistrationState::Unknown | RegistrationState::Unavailable => {
+            (BadgeVariant::Muted, "font-medium")
+        }
     };
-    view! {
-        <span data-name="RegistrationBadge" class="inline-flex items-center gap-2 text-sm">
-            <span class=format!("inline-block size-2 rounded-full {dot}") aria-hidden="true"></span>
-            <span>{state.label()}</span>
-        </span>
-    }
-    .into_any()
+    view! { <Badge variant=variant class=class>{state.label()}</Badge> }.into_any()
 }
 
 /// Campo di testo del modulo con etichetta, suggerimento ed errore del
@@ -576,8 +702,8 @@ pub fn TextField(
     };
     let invalid = move || if message().is_some() { "true" } else { "false" };
     view! {
-        <div class="flex flex-col gap-2">
-            <Label html_for=id.clone()>
+        <Field class="gap-2" attr:data-invalid=invalid>
+            <FieldLabel html_for=id.clone()>
                 {label}
                 {move || {
                     (!required.get().unwrap_or(false))
@@ -585,7 +711,7 @@ pub fn TextField(
                             view! { <span class="font-normal text-muted-foreground">"(facoltativo)"</span> }
                         })
                 }}
-            </Label>
+            </FieldLabel>
             <Input
                 id=id
                 name=name
@@ -610,23 +736,19 @@ pub fn TextField(
             />
             {hint
                 .map(|hint| {
-                    view! {
-                        <p id=hint_id class="text-xs text-muted-foreground">
-                            {hint}
-                        </p>
-                    }
+                    view! { <FieldDescription attr:id=hint_id class="text-xs">{hint}</FieldDescription> }
                 })}
             {move || {
                 message()
                     .map(|message| {
                         view! {
-                            <p id=error_id.clone() class="text-sm text-destructive" role="alert">
-                                {message}
-                            </p>
+                            <div id=error_id.clone()>
+                                <FieldError>{message}</FieldError>
+                            </div>
                         }
                     })
             }}
-        </div>
+        </Field>
     }
     .into_any()
 }
@@ -638,12 +760,153 @@ pub fn ReadOnlyField(
     #[prop(into)] value: String,
     hint: &'static str,
 ) -> impl IntoView {
+    let id = format!("field-ro-{}", slug(label));
+    let hint_id = format!("{id}-hint");
     view! {
-        <div class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{label}</span>
-            <span class="font-mono text-sm">{value}</span>
-            <span class="text-xs text-muted-foreground">{hint}</span>
-        </div>
+        <Field class="gap-2">
+            <FieldLabel html_for=id.clone()>{label}</FieldLabel>
+            <Input
+                id=id
+                readonly=true
+                class="bg-muted/40 font-mono"
+                attr:value=value
+                attr:aria-describedby=hint_id.clone()
+            />
+            <FieldDescription attr:id=hint_id class="text-xs">{hint}</FieldDescription>
+        </Field>
+    }
+    .into_any()
+}
+
+/// Identificatore da un'etichetta: lettere e cifre ASCII minuscole, il resto
+/// come `-`.
+fn slug(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect()
+}
+
+/// Menu a tendina del modulo (`SelectNative`) con etichetta, suggerimento ed
+/// errore del server: `options` sono coppie valore-testo, `selected` il
+/// valore scelto. Funziona anche senza JavaScript (`name` sul `<select>`).
+#[component]
+pub fn SelectField(
+    name: &'static str,
+    label: &'static str,
+    options: Vec<(String, String)>,
+    #[prop(into)] selected: String,
+    #[prop(optional_no_strip)] error: Option<String>,
+    #[prop(optional)] hint: Option<&'static str>,
+) -> impl IntoView {
+    let value = RwSignal::new(selected.clone()).read_only();
+    let invalid = if error.is_some() { "true" } else { "false" };
+    let options = options
+        .into_iter()
+        .map(|(option, text)| {
+            let chosen = option == selected;
+            view! {
+                <option value=option selected=chosen>
+                    {text}
+                </option>
+            }
+        })
+        .collect_view();
+    view! {
+        <Field class="gap-2" attr:data-invalid=invalid>
+            <FieldLabel html_for=name>{label}</FieldLabel>
+            <SelectNative id=name name=name value=value>
+                {options}
+            </SelectNative>
+            {hint.map(|hint| view! { <FieldDescription class="text-xs">{hint}</FieldDescription> })}
+            {error.map(|error| view! { <FieldError>{error}</FieldError> })}
+        </Field>
+    }
+    .into_any()
+}
+
+/// Interruttore del modulo (`Switch`) con etichetta e spiegazione; il valore
+/// viaggia in un campo nascosto `name` (`true`/`false`). Cambiarlo richiede
+/// JavaScript; senza, il modulo invia il valore iniziale.
+#[component]
+pub fn CheckField(
+    name: &'static str,
+    label: &'static str,
+    #[prop(into)] description: String,
+    checked: bool,
+) -> impl IntoView {
+    let id = format!("field-{name}");
+    let value = RwSignal::new(checked);
+    let text = move |checked: bool| if checked { "true" } else { "false" };
+    // Il clic sull'etichetta arriva al pulsante dello Switch e da lì a questo
+    // contenitore: un solo cambio per clic.
+    view! {
+        <Field variant=FieldVariant::Horizontal class="items-start gap-3">
+            <span class="flex pt-0.5" on:click=move |_| value.update(|checked| *checked = !*checked)>
+                <Switch id=id.clone() checked=checked aria_label=label />
+            </span>
+            <FieldContent>
+                <FieldLabel html_for=id>{label}</FieldLabel>
+                <FieldDescription class="text-xs">{description}</FieldDescription>
+            </FieldContent>
+            <input type="hidden" name=name value=text(checked) prop:value=move || text(value.get()) />
+        </Field>
+    }
+    .into_any()
+}
+
+/// Paginazione (`Pagination` del registro) con "Pagina precedente", la
+/// pagina prima, quella corrente, quella dopo (se `has_next`) e "Pagina
+/// successiva". `page` è l'indice della pagina come nel server (0 = la
+/// prima, mostrata come 1); `href(n)` è l'indirizzo della pagina di indice
+/// `n`. I collegamenti ricaricano la pagina (`rel="external"`).
+#[component]
+pub fn PaginationBar(page: u32, has_next: bool, href: Rc<dyn Fn(u32) -> String>) -> impl IntoView {
+    let current = page + 1;
+    let mut numbers = Vec::new();
+    if page > 0 {
+        numbers.push(current - 1);
+    }
+    numbers.push(current);
+    if has_next {
+        numbers.push(current + 1);
+    }
+    let hrefs: Vec<(u32, String)> = numbers.iter().map(|&number| (number, href(number - 1))).collect();
+    let prev_href = if page > 0 { href(page - 1) } else { "#".to_string() };
+    let next_href = if has_next { href(page + 1) } else { "#".to_string() };
+    provide_context(PaginationContext {
+        current_page: Memo::new(move |_| current),
+        page_href: Callback::new(move |number: u32| {
+            hrefs
+                .iter()
+                .find(|(candidate, _)| *candidate == number)
+                .map(|(_, href)| href.clone())
+                .unwrap_or_else(|| "#".to_string())
+        }),
+        prev_href: Signal::stored(prev_href),
+        next_href: Signal::stored(next_href),
+        is_first_page: Signal::stored(page == 0),
+        aria_current: Callback::new(move |number: u32| if number == current { "page" } else { "" }),
+    });
+    view! {
+        <PaginationNav class="mx-0 w-auto justify-end" attr:aria-label="Pagine">
+            <PaginationList>
+                <PaginationItem>
+                    <PaginationNavButton direction=PageDirection::Previous />
+                </PaginationItem>
+                {numbers
+                    .into_iter()
+                    .map(|number| view! { <PaginationItem><PaginationLink page=number /></PaginationItem> })
+                    .collect_view()}
+                {has_next
+                    .then(|| {
+                        view! {
+                            <PaginationItem>
+                                <PaginationNavButton direction=PageDirection::Next />
+                            </PaginationItem>
+                        }
+                    })}
+            </PaginationList>
+        </PaginationNav>
     }
     .into_any()
 }
@@ -760,12 +1023,12 @@ pub fn DeleteCard(
         DELETE_IRREVERSIBLE.to_string()
     };
     view! {
-        <Card class="border-destructive/40">
-            <CardHeader>
+        <Card class="scroll-mt-16 gap-4 border-destructive/40 py-4" attr:id="elimina">
+            <CardHeader class="px-4">
                 <CardTitle>{title}</CardTitle>
                 <CardDescription>{description}</CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent class="px-4">
                 <div class="flex flex-col gap-4">
                     {move || {
                         error
@@ -912,6 +1175,682 @@ fn CredentialRow(
             {value}
         </dd>
         <dd>{copy.then(|| view! { <CopyButton target=id label="Copia" /> })}</dd>
+    }
+    .into_any()
+}
+
+// --- Intestazioni e pulsanti delle pagine ------------------------------------
+
+/// Pulsante primario "Nuovo …" in alto a destra di un elenco (per
+/// [`PageHeader`]) e nello stato vuoto: un collegamento alla pagina di
+/// creazione con l'icona `Plus`.
+#[component]
+pub fn NewButton(#[prop(into)] href: String, label: &'static str) -> impl IntoView {
+    let class = ButtonClass {
+        variant: ButtonVariant::Default,
+        size: ButtonSize::Sm,
+    }
+    .to_class();
+    view! {
+        <a data-name="NewButton" href=href rel="external" class=class>
+            <Plus />
+            {label}
+        </a>
+    }
+    .into_any()
+}
+
+/// Intestazione di una pagina di modifica: titolo ("Modifica interno 100")
+/// e, sempre visibili (l'intestazione resta in cima scorrendo), "Annulla"
+/// (torna a `cancel_href`) e "Salva" (primario, invia il modulo con id
+/// `form`). `disabled` blocca il salvataggio (prima dell'idratazione);
+/// `pending` mostra "Salvataggio…".
+#[component]
+pub fn EditPageHeader(
+    #[prop(into)] title: String,
+    form: &'static str,
+    #[prop(into)] cancel_href: String,
+    #[prop(into)] pending: Signal<bool>,
+    #[prop(into)] disabled: Signal<bool>,
+) -> impl IntoView {
+    let cancel_class = ButtonClass {
+        variant: ButtonVariant::Outline,
+        size: ButtonSize::Sm,
+    }
+    .to_class();
+    let actions = view! {
+        <div class="flex items-center gap-2">
+            <a href=cancel_href rel="external" class=cancel_class>
+                "Annulla"
+            </a>
+            <Button
+                size=ButtonSize::Sm
+                attr:r#type="submit"
+                attr:form=form
+                attr:disabled=move || disabled.get() || pending.get()
+            >
+                {move || if pending.get() { "Salvataggio…" } else { "Salva" }}
+            </Button>
+        </div>
+    }
+    .into_any();
+    view! {
+        <div
+            data-name="EditPageHeader"
+            class="sticky top-0 z-30 -mx-3 -mt-3 border-b bg-background px-3 py-2 md:-mx-4 md:-mt-4 md:px-4"
+        >
+            <PageHeader title=title actions=Some(actions) />
+        </div>
+    }
+    .into_any()
+}
+
+// --- Griglia degli elenchi (Data Grid) ---------------------------------------
+
+/// Ordinamento del server di una colonna di [`ListGrid`].
+#[derive(Clone, Copy)]
+pub struct GridSort {
+    /// Verso corrente (`None` se l'elenco è ordinato per un'altra colonna).
+    pub direction: Signal<SortDirection>,
+    /// Indirizzo GET dell'elenco ordinato per questa colonna nel verso dato
+    /// (`Asc` o `Desc`): funziona anche senza JavaScript.
+    pub href: Callback<SortDirection, String>,
+    /// Con JavaScript: cambia l'ordine senza ricaricare (il clic sul
+    /// collegamento non naviga). `None`: il collegamento ricarica la pagina.
+    pub select: Option<Callback<SortDirection>>,
+}
+
+impl GridSort {
+    /// Verso dopo un clic sull'intestazione: crescente, poi decrescente.
+    fn next(self) -> SortDirection {
+        if self.direction.get() == SortDirection::Asc {
+            SortDirection::Desc
+        } else {
+            SortDirection::Asc
+        }
+    }
+}
+
+/// Colonna di una [`ListGrid`], dichiarata dalla pagina.
+#[derive(Clone)]
+pub struct GridColumn {
+    /// Identificatore (lettere ASCII, cifre, `_`): nome delle variabili CSS
+    /// della larghezza e valore passato a `cell`.
+    pub key: &'static str,
+    /// Titolo dell'intestazione.
+    pub title: &'static str,
+    /// Larghezza in pixel (minima se `grow`).
+    pub width: u16,
+    /// Prende lo spazio che avanza.
+    pub grow: bool,
+    /// Cella principale: collegamento alla pagina di modifica (`row_href`).
+    pub primary: bool,
+    /// Si può fissare a sinistra (resta visibile scorrendo in orizzontale).
+    pub pinnable: bool,
+    /// Fissata a sinistra all'inizio.
+    pub pinned: bool,
+    /// Si può nascondere (menu della colonna e menu "Colonne").
+    pub hideable: bool,
+    /// Ordinamento del server, dove c'è.
+    pub sort: Option<GridSort>,
+    /// Classi delle celle (per esempio `font-mono tabular-nums`).
+    pub class: &'static str,
+}
+
+impl GridColumn {
+    pub fn new(key: &'static str, title: &'static str, width: u16) -> Self {
+        Self {
+            key,
+            title,
+            width,
+            grow: false,
+            primary: false,
+            pinnable: false,
+            pinned: false,
+            hideable: false,
+            sort: None,
+            class: "",
+        }
+    }
+
+    pub fn grow(mut self) -> Self {
+        self.grow = true;
+        self
+    }
+
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    pub fn pinnable(mut self) -> Self {
+        self.pinnable = true;
+        self
+    }
+
+    /// Fissabile e fissata all'inizio.
+    pub fn pinned(mut self) -> Self {
+        self.pinnable = true;
+        self.pinned = true;
+        self
+    }
+
+    pub fn hideable(mut self) -> Self {
+        self.hideable = true;
+        self
+    }
+
+    pub fn sortable(mut self, sort: GridSort) -> Self {
+        self.sort = Some(sort);
+        self
+    }
+
+    pub fn class(mut self, class: &'static str) -> Self {
+        self.class = class;
+        self
+    }
+}
+
+/// Funzione di una riga (chiave, collegamento, azioni).
+pub type RowFn<R, T> = Arc<dyn Fn(&R) -> T + Send + Sync>;
+/// Contenuto della cella di una riga per la colonna con quella `key`.
+pub type CellFn<R> = Arc<dyn Fn(&R, &'static str) -> AnyView + Send + Sync>;
+
+/// Colonne fissate e nascoste di una [`ListGrid`]. La griglia lo crea da sé;
+/// una pagina lo crea e lo passa (`state`) se la griglia può essere
+/// ricostruita e le scelte vanno conservate.
+#[derive(Clone, Copy)]
+pub struct GridState {
+    pub pinned: RwSignal<HashSet<&'static str>>,
+    pub hidden: RwSignal<HashSet<&'static str>>,
+}
+
+impl GridState {
+    pub fn new(columns: &[GridColumn]) -> Self {
+        Self {
+            pinned: RwSignal::new(
+                columns
+                    .iter()
+                    .filter(|column| column.pinned)
+                    .map(|column| column.key)
+                    .collect(),
+            ),
+            hidden: RwSignal::new(HashSet::new()),
+        }
+    }
+
+    /// La colonna è visibile nel gruppo fissato (`pinned`) o in quello libero.
+    fn shown(self, key: &'static str, pinned: bool) -> Signal<bool> {
+        Signal::derive(move || {
+            self.pinned.with(|set| set.contains(key)) == pinned
+                && !self.hidden.with(|set| set.contains(key))
+        })
+    }
+}
+
+/// Altezza massima della griglia: scorre nel suo contenitore, con
+/// l'intestazione ferma in cima.
+const GRID_STYLE: &str = "max-height: calc(100dvh - 9rem);";
+
+/// Larghezza della colonna delle azioni (modifica e menu della riga).
+const ACTIONS_WIDTH: u16 = 76;
+
+/// Trigger di un menu a icona (colonne, azioni della riga).
+const ICON_TRIGGER_CLASS: &str = "h-8 w-8 px-0 py-0 border-0 bg-transparent shadow-none text-muted-foreground hover:bg-accent hover:text-accent-foreground";
+
+/// Impronta del contenuto di una riga: una riga cambiata si ridisegna, una
+/// uguale resta com'è (con il suo menu aperto) agli aggiornamenti periodici.
+fn fingerprint<R: Debug>(row: &R) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    format!("{row:?}").hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Elenco come Data Grid del registro rust-ui (composizione di
+/// `demo_data_grid`): intestazione ferma, colonne fissabili a sinistra e
+/// nascondibili, ordinamento del server con collegamenti GET, cella
+/// principale che apre la pagina di modifica, colonna finale delle azioni
+/// (ferma a destra) e righe compatte (`h-10`, `px-3`). Tutto è nell'HTML del
+/// server: senza JavaScript la griglia si legge e i collegamenti funzionano;
+/// fissare e nascondere le colonne richiede l'idratazione.
+///
+/// `toolbar` va a sinistra sopra la griglia (ricerca, conteggi), il menu
+/// "Colonne" a destra; `empty` è la riga mostrata quando `rows` è vuoto.
+#[component]
+pub fn ListGrid<R>(
+    /// Nome accessibile della griglia ("Interni").
+    label: &'static str,
+    columns: Vec<GridColumn>,
+    #[prop(into)] rows: Signal<Vec<R>>,
+    /// Chiave unica della riga (attributo `data-key`).
+    row_key: RowFn<R, String>,
+    cell: CellFn<R>,
+    /// Pagina di modifica della riga, o `None` senza il permesso di aprirla.
+    row_href: RowFn<R, Option<String>>,
+    /// Contenuto della colonna delle azioni (di solito [`RowEditButton`] e
+    /// [`RowActions`]); senza, la colonna non c'è.
+    #[prop(optional)]
+    actions: Option<RowFn<R, AnyView>>,
+    #[prop(optional, into)] toolbar: Option<ViewFn>,
+    #[prop(into)] empty: ViewFn,
+    #[prop(optional)] state: Option<GridState>,
+) -> impl IntoView
+where
+    R: Clone + Debug + Send + Sync + 'static,
+{
+    let state = state.unwrap_or_else(|| GridState::new(&columns));
+    let mut sizes: String = columns
+        .iter()
+        .map(|column| {
+            format!(
+                "--col-{key}-size: {width}; --header-{key}-size: {width}; ",
+                key = column.key,
+                width = column.width
+            )
+        })
+        .collect();
+    sizes.push_str(&format!(
+        "--col-actions-size: {ACTIONS_WIDTH}; --header-actions-size: {ACTIONS_WIDTH};"
+    ));
+    let has_actions = actions.is_some();
+    let colcount = i32::try_from(columns.len()).unwrap_or(0) + i32::from(has_actions);
+    let rowcount = Signal::derive(move || i32::try_from(rows.with(Vec::len)).unwrap_or(0) + 1);
+    let hideable: Vec<GridColumn> = columns.iter().filter(|column| column.hideable).cloned().collect();
+    let columns = Arc::new(columns);
+
+    let header = {
+        let pinned = columns
+            .iter()
+            .filter(|column| column.pinnable)
+            .map(|column| {
+                grid_header_cell(column.clone(), column_index(&columns, column.key), state, true)
+            })
+            .collect_view();
+        let free = columns
+            .iter()
+            .map(|column| {
+                grid_header_cell(column.clone(), column_index(&columns, column.key), state, false)
+            })
+            .collect_view();
+        let actions_header = has_actions.then(|| {
+            view! {
+                <GridHeaderCell
+                    colindex=colcount
+                    column="actions"
+                    class="sticky right-0 z-20 ml-auto border-r-0 border-l"
+                >
+                    <span class="sr-only">"Azioni"</span>
+                </GridHeaderCell>
+            }
+        });
+        view! {
+            <div role="rowgroup" data-slot="grid-header" class="sticky top-0 z-30 grid border-b bg-background">
+                <div role="row" aria-rowindex="1" data-slot="grid-header-row" class="flex w-max min-w-full">
+                    <div data-slot="grid-pinned" class="sticky left-0 z-20 flex bg-background">
+                        {pinned}
+                    </div>
+                    {free}
+                    {actions_header}
+                </div>
+            </div>
+        }
+    };
+
+    let row_view = {
+        let columns = columns.clone();
+        let row_key = row_key.clone();
+        move |row: R| {
+            let href = row_href(&row);
+            let body_cell = |column: &GridColumn, pinned: bool| {
+                let content = cell(&row, column.key);
+                let content = match (&href, column.primary) {
+                    (Some(href), true) => view! {
+                        <a href=href.clone() rel="external" class="font-medium underline-offset-4 hover:underline">
+                            {content}
+                        </a>
+                    }
+                    .into_any(),
+                    _ => content,
+                };
+                let class = format!(
+                    "{} {} group-hover:bg-muted",
+                    if column.grow { "grow" } else { "" },
+                    column.class
+                );
+                view! {
+                    <GridCell
+                        colindex=column_index(&columns, column.key)
+                        column=column.key
+                        class=class
+                        visible=state.shown(column.key, pinned)
+                    >
+                        <GridCellWrapper class="flex items-center px-3 py-0">
+                            <GridCellContent class="min-w-0">{content}</GridCellContent>
+                        </GridCellWrapper>
+                    </GridCell>
+                }
+            };
+            let pinned = columns
+                .iter()
+                .filter(|column| column.pinnable)
+                .map(|column| body_cell(column, true))
+                .collect_view();
+            let free = columns.iter().map(|column| body_cell(column, false)).collect_view();
+            let actions = actions.as_ref().map(|actions| {
+                let content = actions(&row);
+                view! {
+                    <GridCell
+                        colindex=colcount
+                        column="actions"
+                        class="sticky right-0 z-10 ml-auto border-r-0 border-l group-hover:bg-muted"
+                    >
+                        <div class="flex h-full items-center justify-end gap-0.5 px-1">{content}</div>
+                    </GridCell>
+                }
+            });
+            view! {
+                // Con il menu della riga aperto la riga sale sopra le altre:
+                // le celle ferme delle righe seguenti non lo coprono.
+                <div
+                    role="row"
+                    data-slot="grid-row"
+                    data-key=row_key(&row)
+                    class="group relative flex h-10 w-max min-w-full border-b last:border-b-0 has-[[data-state=open]]:z-40"
+                >
+                    <div data-slot="grid-pinned" class="sticky left-0 z-10 flex">
+                        {pinned}
+                    </div>
+                    {free}
+                    {actions}
+                </div>
+            }
+        }
+    };
+
+    let empty_row = move || {
+        rows.with(Vec::is_empty).then(|| {
+            let empty = empty.clone();
+            view! {
+                <div role="row" data-slot="grid-row" class="flex w-full">
+                    <GridCell colindex=1 column="empty" class="w-full border-r-0">
+                        <div class="sticky left-0 px-3 py-3 text-sm text-muted-foreground">{empty.run()}</div>
+                    </GridCell>
+                </div>
+            }
+        })
+    };
+
+    let columns_menu = (!hideable.is_empty()).then(|| {
+        let items = hideable
+            .into_iter()
+            .map(|column| {
+                let key = column.key;
+                let shown = move || !state.hidden.with(|set| set.contains(key));
+                view! {
+                    <DropdownMenuItem
+                        class="group cursor-pointer"
+                        attr:role="menuitemcheckbox"
+                        attr:aria-checked=move || shown().to_string()
+                        on:click=move |_| {
+                            state
+                                .hidden
+                                .update(|set| {
+                                    if !set.remove(key) {
+                                        set.insert(key);
+                                    }
+                                })
+                        }
+                    >
+                        <Check class="opacity-0 group-aria-checked:opacity-100" />
+                        {column.title}
+                    </DropdownMenuItem>
+                }
+            })
+            .collect_view();
+        view! {
+            <DropdownMenu align=DropdownMenuAlign::End>
+                <DropdownMenuTrigger class="h-9 gap-1.5 px-3">
+                    <Columns3 />
+                    "Colonne"
+                </DropdownMenuTrigger>
+                <DropdownMenuContent class="w-48">
+                    <DropdownMenuGroup>{items}</DropdownMenuGroup>
+                </DropdownMenuContent>
+            </DropdownMenu>
+        }
+    });
+
+    view! {
+        <section data-name="ListGrid" aria-label=label class="flex min-w-0 flex-col gap-2">
+            <DataGridToolbar class="mb-0 flex-wrap items-start gap-2">
+                <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
+                    {toolbar.map(|toolbar| toolbar.run())}
+                </div>
+                {columns_menu}
+            </DataGridToolbar>
+            <GridWrapper attr:style=sizes>
+                <Grid rowcount=rowcount colcount=colcount style=GRID_STYLE>
+                    {header}
+                    <GridBody style=String::new()>
+                        <For
+                            each=move || rows.get()
+                            key={
+                                let row_key = row_key.clone();
+                                move |row: &R| (row_key(row), fingerprint(row))
+                            }
+                            children=row_view
+                        />
+                        {empty_row}
+                    </GridBody>
+                </Grid>
+            </GridWrapper>
+        </section>
+    }
+    .into_any()
+}
+
+/// Indice (da 1) della colonna `key` per `aria-colindex`.
+fn column_index(columns: &[GridColumn], key: &str) -> i32 {
+    columns
+        .iter()
+        .position(|column| column.key == key)
+        .and_then(|index| i32::try_from(index + 1).ok())
+        .unwrap_or(1)
+}
+
+/// Intestazione di una colonna (copia del gruppo fissato o di quello libero):
+/// titolo (collegamento dell'ordinamento, se c'è) e menu della colonna
+/// (ordinamento, fissa/sblocca, nascondi).
+fn grid_header_cell(column: GridColumn, colindex: i32, state: GridState, pinned: bool) -> AnyView {
+    let key = column.key;
+    let title = column.title;
+    let sort = column.sort;
+    let label = match sort {
+        Some(sort) => view! {
+            <a
+                href=move || sort.href.run(sort.next())
+                rel="external"
+                class="inline-flex min-w-0 items-center gap-1 hover:text-foreground"
+                on:click=move |event| {
+                    if let Some(select) = sort.select {
+                        event.prevent_default();
+                        select.run(sort.next());
+                    }
+                }
+            >
+                <span class="truncate">{title}</span>
+                {move || match sort.direction.get() {
+                    SortDirection::Asc => view! { <ArrowUp class="size-3.5" /> }.into_any(),
+                    SortDirection::Desc => view! { <ArrowDown class="size-3.5" /> }.into_any(),
+                    SortDirection::None => view! { <ArrowUpDown class="size-3.5 opacity-40" /> }.into_any(),
+                }}
+            </a>
+        }
+        .into_any(),
+        None => view! { <span class="truncate">{title}</span> }.into_any(),
+    };
+    let has_menu = sort.is_some() || column.pinnable || column.hideable;
+    let menu = has_menu.then(|| {
+        // Costruite dentro `DropdownMenu` (i figli dei componenti sono
+        // chiusure): `DropdownMenuAction` ne vuole il contesto.
+        let sort_items = move || sort.map(|sort| {
+            let item = move |direction: SortDirection, text: &'static str| {
+                let icon = if direction == SortDirection::Asc {
+                    view! { <ArrowUpNarrowWide class="text-muted-foreground" /> }.into_any()
+                } else {
+                    view! { <ArrowDownWideNarrow class="text-muted-foreground" /> }.into_any()
+                };
+                view! {
+                    <DropdownMenuItem on:click=move |event| {
+                        if let Some(select) = sort.select {
+                            event.prevent_default();
+                            select.run(direction);
+                        }
+                    }>
+                        <DropdownMenuLink
+                            attr:href=move || sort.href.run(direction)
+                            attr:rel="external"
+                            attr:data-dropdown-close="true"
+                        >
+                            {icon}
+                            {text}
+                        </DropdownMenuLink>
+                    </DropdownMenuItem>
+                }
+            };
+            view! {
+                {item(SortDirection::Asc, "Crescente")}
+                {item(SortDirection::Desc, "Decrescente")}
+            }
+        });
+        let pinnable = column.pinnable;
+        let pin_item = move || pinnable.then(|| {
+            let (icon, text) = if pinned {
+                (view! { <PanelLeftClose class="text-muted-foreground" /> }.into_any(), "Sblocca")
+            } else {
+                (view! { <PanelLeft class="text-muted-foreground" /> }.into_any(), "Fissa a sinistra")
+            };
+            view! {
+                <DropdownMenuItem on:click=move |_| {
+                    state
+                        .pinned
+                        .update(|set| {
+                            if pinned {
+                                set.remove(key);
+                            } else {
+                                set.insert(key);
+                            }
+                        })
+                }>
+                    <DropdownMenuAction>{icon} {text}</DropdownMenuAction>
+                </DropdownMenuItem>
+            }
+        });
+        let hideable = column.hideable;
+        let hide_item = move || hideable.then(|| {
+            view! {
+                <DropdownMenuItem on:click=move |_| {
+                    state
+                        .hidden
+                        .update(|set| {
+                            set.insert(key);
+                        })
+                }>
+                    <DropdownMenuAction>
+                        <EyeOff class="text-muted-foreground" />
+                        "Nascondi colonna"
+                    </DropdownMenuAction>
+                </DropdownMenuItem>
+            }
+        });
+        view! {
+            <DropdownMenu>
+                <DropdownMenuTrigger class="h-6 w-6 shrink-0 px-0 py-0 border-0 bg-transparent shadow-none text-muted-foreground hover:bg-accent hover:text-accent-foreground">
+                    <ChevronDown class="size-3.5" />
+                    <span class="sr-only">{format!("Opzioni della colonna {title}")}</span>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent class="w-48">
+                    <DropdownMenuGroup>{sort_items()} {pin_item()} {hide_item()}</DropdownMenuGroup>
+                </DropdownMenuContent>
+            </DropdownMenu>
+        }
+    });
+    let aria_sort = Signal::derive(move || match sort.map(|sort| sort.direction.get()) {
+        Some(SortDirection::Asc) => "ascending",
+        Some(SortDirection::Desc) => "descending",
+        _ => "none",
+    });
+    let class = if column.grow { "grow" } else { "" };
+    view! {
+        <GridHeaderCell
+            colindex=colindex
+            column=key
+            class=class
+            visible=state.shown(key, pinned)
+            aria_sort=aria_sort
+        >
+            <div class="flex h-9 items-center justify-between gap-1 px-3 text-sm font-medium text-muted-foreground">
+                {label}
+                {menu}
+            </div>
+        </GridHeaderCell>
+    }
+    .into_any()
+}
+
+/// Pulsante "Modifica" di una riga: icona matita, apre la pagina di modifica.
+#[component]
+pub fn RowEditButton(#[prop(into)] href: String) -> impl IntoView {
+    let class = ButtonClass {
+        variant: ButtonVariant::Ghost,
+        size: ButtonSize::IconSm,
+    }
+    .to_class();
+    view! {
+        <a data-name="RowEditButton" href=href rel="external" class=class title="Modifica">
+            <Pencil />
+            <span class="sr-only">"Modifica"</span>
+        </a>
+    }
+    .into_any()
+}
+
+/// Menu delle azioni di una riga (`DropdownMenu`, icona `Ellipsis`):
+/// "Modifica" e, dove si può eliminare, "Elimina" (`delete_href`, di solito
+/// la pagina di modifica con `#elimina`, dove sta la conferma).
+#[component]
+pub fn RowActions(
+    #[prop(into)] edit_href: String,
+    #[prop(optional_no_strip)] delete_href: Option<String>,
+) -> impl IntoView {
+    let delete = delete_href.map(|href| {
+        view! {
+            <DropdownMenuItem class="text-destructive hover:bg-destructive/10 hover:text-destructive">
+                <DropdownMenuLink attr:href=href attr:rel="external" attr:data-dropdown-close="true">
+                    <Trash2 />
+                    "Elimina"
+                </DropdownMenuLink>
+            </DropdownMenuItem>
+        }
+    });
+    view! {
+        <DropdownMenu align=DropdownMenuAlign::End>
+            <DropdownMenuTrigger class=ICON_TRIGGER_CLASS>
+                <Ellipsis />
+                <span class="sr-only">"Azioni"</span>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent class="w-40">
+                <DropdownMenuGroup>
+                    <DropdownMenuItem>
+                        <DropdownMenuLink attr:href=edit_href attr:rel="external" attr:data-dropdown-close="true">
+                            <Pencil />
+                            "Modifica"
+                        </DropdownMenuLink>
+                    </DropdownMenuItem>
+                    {delete}
+                </DropdownMenuGroup>
+            </DropdownMenuContent>
+        </DropdownMenu>
     }
     .into_any()
 }

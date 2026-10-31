@@ -285,12 +285,15 @@ fn error_of(reply: &Reply) -> (Option<String>, String) {
     )
 }
 
-/// Un `<th …>` con `aria-sort="{value}"` (sull'intestazione, non sul link).
+/// Un'intestazione di colonna (`<th …>` di una tabella o `role="columnheader"`
+/// della Data Grid) con `aria-sort="{value}"` (sull'intestazione, non sul
+/// link).
 fn regex_like_th(html: &str, value: &str) -> bool {
-    html.split("<th").skip(1).any(|tag| {
-        tag.split('>')
-            .next()
-            .is_some_and(|attributes| attributes.contains(&format!("aria-sort=\"{value}\"")))
+    html.split('<').skip(1).any(|tag| {
+        tag.split('>').next().is_some_and(|attributes| {
+            (attributes.starts_with("th ") || attributes.contains("role=\"columnheader\""))
+                && attributes.contains(&format!("aria-sort=\"{value}\""))
+        })
     })
 }
 
@@ -316,9 +319,9 @@ async fn extension_list_shows_only_the_tenant_and_marks_unavailable_states() {
     let html = &reply.body;
     assert_rendered_in_place(html);
     for expected in [
-        "data-number=\"100\"",
+        "data-key=\"100\"",
         "Reception",
-        "data-number=\"101\"",
+        "data-key=\"101\"",
         "Magazzino",
         "2 interni",
         // ARI assente: lo stato non si legge, la pagina risponde comunque.
@@ -332,7 +335,7 @@ async fn extension_list_shows_only_the_tenant_and_marks_unavailable_states() {
     // numero non è un collegamento.
     for absent in [
         "Segreteria Beta",
-        "data-number=\"200\"",
+        "data-key=\"200\"",
         "href=\"/acme/admin/extensions/100\"",
     ] {
         assert!(!html.contains(absent), "{absent}: {html}");
@@ -347,9 +350,9 @@ async fn extension_list_shows_only_the_tenant_and_marks_unavailable_states() {
 
     // La ricerca dell'URL (anche senza JavaScript) filtra sul server.
     let reply = page(&router, "/acme/admin/extensions?q=magaz", &reader).await;
-    assert!(reply.body.contains("data-number=\"101\""), "{}", reply.body);
+    assert!(reply.body.contains("data-key=\"101\""), "{}", reply.body);
     assert!(
-        !reply.body.contains("data-number=\"100\""),
+        !reply.body.contains("data-key=\"100\""),
         "{}",
         reply.body
     );
@@ -974,7 +977,7 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
         reply.body
     );
     assert!(
-        !reply.body.contains("data-number=\"101\""),
+        !reply.body.contains("data-key=\"101\""),
         "{}",
         reply.body
     );

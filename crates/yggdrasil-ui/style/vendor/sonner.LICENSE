@@ -1,0 +1,35 @@
+Origine: sito ufficiale di rust-ui per Leptos (componente Sonner), scaricati
+il 2026-10-31 e non modificati:
+  https://leptos.rust-ui.com/app_components/sonner.css          -> crates/yggdrasil-ui/style/vendor/sonner.css
+  https://leptos.rust-ui.com/app_components/lazy_load_sonner.js -> crates/yggdrasil-ui/assets/app_components/lazy_load_sonner.js
+  https://leptos.rust-ui.com/app_components/sonner.js           -> crates/yggdrasil-ui/assets/app_components/sonner.js
+(lazy_load_sonner.js carica /app_components/sonner.js: per questo i file JS
+sono serviti dal binario con lo stesso percorso.)
+sha256:
+e63eae6c3abeb444e13cb9c82ff98e8c9b600d538ceaf5b5d14de577e1a16684  sonner.css
+742e586ce1b27a3f0123488d92bb69b9ba6e4e0a2ee6ccced3aa2744e4d4cc4f  lazy_load_sonner.js
+6dde741a39990467f5a2cd856bb1038c76824c9642141f72dcdf59f39d861baf  sonner.js
+
+Licenza (rust-ui/ui, https://github.com/rust-ui/ui/blob/main/LICENSE):
+
+MIT License
+
+Copyright (c) 2026 Max Wells
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

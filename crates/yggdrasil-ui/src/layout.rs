@@ -14,6 +14,7 @@ use crate::components::ui::dropdown_menu::{
     DropdownMenuTrigger,
 };
 use crate::components::ui::separator::{Separator, SeparatorOrientation};
+use crate::components::ui::sonner::{SonnerContainer, SonnerList, SonnerPosition};
 use crate::components::ui::sheet::{
     Sheet, SheetContent, SheetContext, SheetDirection, SheetTrigger,
 };
@@ -487,6 +488,7 @@ pub fn AppShell(
     // Il contenuto dello Sheet si costruisce dentro lo Sheet, che ne
     // fornisce il contesto (`data-sheet-close` sulle voci).
     let mobile_nav = nav.clone();
+    let hydrated = crate::pages::manage::use_hydrated();
     view! {
         <div class="bg-background">
             <SidenavWrapper class="min-h-svh">
@@ -526,6 +528,30 @@ pub fn AppShell(
                     <main class="w-full min-w-0 flex-1 p-3 md:p-4">{children()}</main>
                 </SidenavInset>
             </SidenavWrapper>
+            // Toast di Sonner (rust-ui): il caricatore, che scarica sonner.js
+            // quando serve (vedi `Toast`), e il contenitore, una volta per
+            // pagina. Il contenitore si monta dopo l'idratazione: sonner.js vi
+            // aggiunge i toast fuori da Leptos, e un toast arrivato prima
+            // farebbe fallire l'idratazione (albero diverso da quello del server).
+            <script src="/app_components/lazy_load_sonner.js"></script>
+            // Composizione di `SonnerToaster` con la larghezza adattata agli
+            // schermi stretti (il registro e sonner.css la fissano a 400 px;
+            // `!` perché sonner.css sta fuori dai layer di Tailwind). L'elenco
+            // è `fixed` a 0,75rem dal bordo destro: largo lo schermo meno i
+            // due margini.
+            {move || {
+                hydrated
+                    .get()
+                    .then(|| {
+                        view! {
+                            <SonnerContainer class="right-6 bottom-6" position=SonnerPosition::BottomRight>
+                                <SonnerList position=SonnerPosition::BottomRight class="w-[calc(100vw-1.5rem)]! sm:w-[400px]!">
+                                    ""
+                                </SonnerList>
+                            </SonnerContainer>
+                        }
+                    })
+            }}
         </div>
     }
 }

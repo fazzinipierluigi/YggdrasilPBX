@@ -607,3 +607,20 @@ async fn a_server_function_can_return_a_manage_error() {
         .unwrap_err();
     assert_eq!(error, ManageError::at("password", INVALID_PASSWORD));
 }
+
+/// La shell carica Sonner (rust-ui) una volta, dal binario; il `Toaster`
+/// si monta dopo l'idratazione (nell'HTML del server non c'è, così i toast
+/// aggiunti da sonner.js non cambiano l'albero da idratare).
+#[tokio::test]
+async fn shell_loads_sonner_once_and_mounts_the_toaster_after_hydration() {
+    for url in ["/acme/admin/extensions", "/platform/"] {
+        let permissions = url.starts_with("/acme").then(admin);
+        let html = render(url, permissions);
+        assert!(!html.contains("data-name=\"SonnerList\""), "{url}: {html}");
+        assert_eq!(
+            html.matches("src=\"/app_components/lazy_load_sonner.js\"").count(),
+            1,
+            "{url}: {html}"
+        );
+    }
+}

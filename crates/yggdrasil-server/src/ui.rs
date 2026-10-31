@@ -25,6 +25,10 @@ pub const OUTPUT_NAME: &str = "yggdrasil";
 pub const PKG_PATH_PREFIX: &str = "/pkg/";
 /// Prefisso dei font (da `crates/yggdrasil-ui/assets/fonts`).
 pub const FONTS_PATH_PREFIX: &str = "/fonts/";
+/// Prefisso degli script dei toast Sonner di rust-ui (da
+/// `crates/yggdrasil-ui/assets/app_components`, lo stesso percorso del sito
+/// di rust-ui: `lazy_load_sonner.js` carica `/app_components/sonner.js`).
+pub const APP_COMPONENTS_PATH_PREFIX: &str = "/app_components/";
 
 /// Pagine della UI servite da axum (non da Leptos) dietro la stessa guardia,
 /// ciascuna con la sua voce in `ui_auth::UI_PAGES`: `/` rimanda al login.
@@ -58,12 +62,13 @@ pub fn leptos_options() -> LeptosOptions {
         .build()
 }
 
-/// Solo gli asset del sito (`/pkg/*`, `/fonts/*`), senza pagine: è quello che
-/// serve in modalità setup.
+/// Solo gli asset del sito (`/pkg/*`, `/fonts/*`, `/app_components/*`),
+/// senza pagine: è quello che serve in modalità setup.
 pub fn assets_router() -> Router {
     Router::new()
         .route("/pkg/{*path}", get(pkg_asset))
         .route("/fonts/{*path}", get(font_asset))
+        .route("/app_components/{*path}", get(app_component_asset))
 }
 
 /// Asset del sito più le pagine di [`yggdrasil_ui::App`], renderizzate da
@@ -208,6 +213,10 @@ async fn pkg_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
 
 async fn font_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
     serve_asset(&format!("fonts/{path}"), &headers)
+}
+
+async fn app_component_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
+    serve_asset(&format!("app_components/{path}"), &headers)
 }
 
 /// Risposta con il file incorporato `path`. I nomi non contengono un hash

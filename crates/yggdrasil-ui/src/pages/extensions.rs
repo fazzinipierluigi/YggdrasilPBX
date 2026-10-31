@@ -10,14 +10,12 @@ use crate::components::ui::alert_dialog::{
 use crate::components::ui::button::{Button, ButtonVariant};
 use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader, CardTitle};
 use crate::components::ui::dialog::use_dialog_trigger_id;
-use crate::components::ui::table::{
-    Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableWrapper,
-};
 use crate::pages::manage::{
     BackLink, CopyButton, CredentialsPanel, DeleteCard, DetailItem, EmptyState, ErrorAlert,
-    InfoNotice, Loading, NoScriptNotice, ReadOnlyField, RegistrationBadge, SearchBox, Sort,
-    SortColumn, SortHeader, SuccessNotice, TextField, aria_sort, clear_search_href, detail_link,
-    general_error, matches_search, notice_identifier, polled, shown_label, use_hydrated,
+    GridColumn, InfoNotice, ListGrid, Loading, NewButton, NoScriptNotice, ReadOnlyField,
+    RegistrationBadge, RowActions, RowEditButton, SearchBox, Sort, SortColumn, SuccessNotice,
+    TextField, clear_search_href, general_error, grid_sort, matches_search, notice_identifier,
+    polled, shown_label, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
@@ -26,7 +24,9 @@ use crate::server::{
     ManageError, RegistrationState, current_permissions, extension_blockers, extension_get,
     extensions_list,
 };
+use icons::Phone;
 use leptos::form::ActionForm;
+use std::sync::Arc;
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
 
@@ -72,6 +72,10 @@ pub fn registered_label(registered: usize, total: usize) -> String {
 }
 
 /// Elenco (`Extensions: Elenco`).
+///
+/// La griglia si costruisce una volta: gli aggiornamenti periodici cambiano
+/// solo le righe (`rows`), così i menu aperti e le colonne fissate o
+/// nascoste restano come sono.
 #[component]
 pub fn ExtensionsPage() -> impl IntoView {
     let tenant = path_param("tenant");
@@ -84,69 +88,46 @@ pub fn ExtensionsPage() -> impl IntoView {
         let tenant = tenant.clone();
         polled(move || extensions_list(tenant.clone()))
     };
+    // L'ultimo elenco letto: quello appena arrivato o, se l'aggiornamento è
+    // fallito, l'ultimo valido.
+    let list = Signal::derive(move || match data.resource.get() {
+        Some(Ok(list)) => Some(list),
+        _ => data.last_valid.get(),
+    });
     let new_href = format!("/{tenant}/admin/extensions/new");
     let actions = can_write.then(|| {
-        view! {
-            <Button href=new_href.clone() attr:rel="external">
-                "Nuovo interno"
-            </Button>
-        }
-        .into_any()
+        view! { <NewButton href=new_href.clone() label="Nuovo interno" /> }.into_any()
     });
-    let table_tenant = tenant.clone();
+    let error_tenant = tenant.clone();
+    let grid_tenant = tenant.clone();
     view! {
         <TenantShell>
-            <div class="flex flex-col gap-4">
-                <PageHeader title="Interni" actions=actions />
-                <p class="max-w-prose text-sm text-muted-foreground">
-                    "Gli interni sono i telefoni del centralino: ognuno ha un numero breve e le credenziali SIP con cui il telefono si registra."
-                </p>
+            <div class="flex flex-col gap-3">
+                <PageHeader
+                    title="Interni"
+                    description="I telefoni del centralino: numero breve e credenziali SIP con cui il telefono si registra."
+                    actions=actions
+                />
                 {deleted.map(|number| view! { <SuccessNotice message=format!("Interno {number} eliminato.") /> })}
-                <SearchBox search=search sort=sort placeholder="Cerca per numero, nome o CallerID" />
                 <Transition fallback=Loading>
                     {move || {
-                        let tenant = table_tenant.clone();
-                        let new_href = new_href.clone();
                         data.resource
                             .get()
-                            .map(|outcome| match outcome {
-                                Ok(list) => {
-                                    view! {
-                                        <ExtensionTable
-                                            list=list
-                                            search=search
-                                            sort=sort
-                                            tenant=tenant
-                                            new_href=new_href
-                                            can_write=can_write
-                                        />
-                                    }
-                                        .into_any()
-                                }
-                                Err(error) => {
-                                    let previous = data.last_valid.get();
-                                    view! {
-                                        <div class="flex flex-col gap-4">
-                                            <ErrorAlert error=error tenant=tenant.clone() />
-                                            {previous
-                                                .map(|list| {
-                                                    view! {
-                                                        <ExtensionTable
-                                                            list=list
-                                                            search=search
-                                                            sort=sort
-                                                            tenant=tenant
-                                                            new_href=new_href
-                                                            can_write=can_write
-                                                        />
-                                                    }
-                                                })}
-                                        </div>
-                                    }
-                                        .into_any()
-                                }
-                            })
+                            .and_then(Result::err)
+                            .map(|error| view! { <ErrorAlert error=error tenant=error_tenant.clone() /> })
                     }}
+                    <Show
+                        when=move || list.with(|list| list.as_ref().is_some_and(|list| !list.rows.is_empty()))
+                        fallback={
+                            let new_href = new_href.clone();
+                            move || {
+                                let loaded = list.with(Option::is_some);
+                                loaded.then(|| view! { <NoExtensions new_href=new_href.clone() can_write=can_write /> })
+                            }
+                        }
+                    >
+                        <ExtensionGrid list=list search=search sort=sort tenant=grid_tenant.clone() can_write=can_write />
+                    </Show>
                 </Transition>
             </div>
         </TenantShell>
@@ -154,133 +135,180 @@ pub fn ExtensionsPage() -> impl IntoView {
     .into_any()
 }
 
-/// Tabella degli interni (o lo stato vuoto).
+/// Stato vuoto dell'elenco degli interni.
 #[component]
-fn ExtensionTable(
-    list: ExtensionList,
+fn NoExtensions(new_href: String, can_write: bool) -> impl IntoView {
+    let action = can_write.then(|| view! { <NewButton href=new_href label="Nuovo interno" /> }.into_any());
+    let description = if can_write {
+        "Crea il primo interno: riceverai le credenziali SIP da inserire nel telefono."
+    } else {
+        "Non ci sono ancora interni. Chiedi a un amministratore di crearli."
+    };
+    view! {
+        <EmptyState
+            title="Nessun interno"
+            description=description
+            icon=view! { <Phone /> }.into_any()
+            action=action
+        />
+    }
+    .into_any()
+}
+
+/// Griglia degli interni con ricerca, conteggi e stato di registrazione.
+#[component]
+fn ExtensionGrid(
+    list: Signal<Option<ExtensionList>>,
     search: RwSignal<String>,
     sort: RwSignal<Sort>,
     tenant: String,
-    new_href: String,
     can_write: bool,
 ) -> impl IntoView {
-    let total = list.rows.len();
-    if total == 0 {
-        let action = can_write.then(|| {
-            view! {
-                <Button href=new_href attr:rel="external">
-                    "Nuovo interno"
-                </Button>
-            }
-            .into_any()
-        });
-        let description = if can_write {
-            "Crea il primo interno: riceverai le credenziali SIP da inserire nel telefono."
-        } else {
-            "Non ci sono ancora interni. Chiedi a un amministratore di crearli."
-        };
-        return view! { <EmptyState title="Nessun interno" description=description action=action /> }
-            .into_any();
-    }
-    let show_calls = list.calls != CallsAvailability::Hidden;
-    let registered = list
-        .rows
-        .iter()
-        .filter(|row| row.registration == RegistrationState::Registered)
-        .count();
-    let registration_note = if list.registration_available {
-        registered_label(registered, total)
-    } else {
-        crate::pages::manage::REGISTRATION_UNAVAILABLE.to_string()
-    };
-    let calls_unavailable = list.calls == CallsAvailability::Unavailable;
+    let initial = list.get_untracked();
+    let show_calls = initial
+        .as_ref()
+        .is_some_and(|list| list.calls != CallsAvailability::Hidden);
     let can_read = current_permissions().extensions >= AccessLevel::Lettura;
-    let rows = StoredValue::new(list.rows);
-    let visible =
-        move || rows.with_value(|rows| visible_extensions(rows, &search.get(), sort.get()));
-    let shown = move || shown_label(visible().len(), total, "interno", "interni");
-    let body = move || {
-        let visible = visible();
-        if visible.is_empty() {
-            let query = search.get();
-            return view! {
-                <TableRow>
-                    <TableCell attr:colspan=if show_calls { "5" } else { "4" }>
-                        <div class="flex flex-col items-start gap-2 text-sm text-muted-foreground">
-                            <span>{format!("Nessun interno corrisponde a «{}».", query.trim())}</span>
-                            <a
-                                href=clear_search_href(sort.get())
-                                class="font-medium text-foreground underline underline-offset-4"
-                                on:click=move |event| {
-                                    event.prevent_default();
-                                    search.set(String::new());
-                                }
-                            >
-                                "Cancella la ricerca"
-                            </a>
-                        </div>
-                    </TableCell>
-                </TableRow>
+    let all_rows = move || list.with(|list| list.as_ref().map(|list| list.rows.clone()).unwrap_or_default());
+    let rows = Signal::derive(move || visible_extensions(&all_rows(), &search.get(), sort.get()));
+    let total = move || list.with(|list| list.as_ref().map_or(0, |list| list.rows.len()));
+    let shown = move || shown_label(rows.with(Vec::len), total(), "interno", "interni");
+    let registration_note = move || {
+        list.with(|list| match list {
+            Some(list) if list.registration_available => {
+                let registered = list
+                    .rows
+                    .iter()
+                    .filter(|row| row.registration == RegistrationState::Registered)
+                    .count();
+                registered_label(registered, list.rows.len())
             }
-            .into_any();
+            _ => crate::pages::manage::REGISTRATION_UNAVAILABLE.to_string(),
+        })
+    };
+    let calls_state = move || list.with(|list| list.as_ref().map(|list| list.calls));
+    let calls_unavailable = move || calls_state() == Some(CallsAvailability::Unavailable);
+
+    let mut columns = vec![
+        GridColumn::new("number", "Numero", 130)
+            .primary()
+            .pinned()
+            .sortable(grid_sort(sort, search, SortColumn::Number))
+            .class("font-mono"),
+        GridColumn::new("name", "Nome", 200)
+            .grow()
+            .hideable()
+            .sortable(grid_sort(sort, search, SortColumn::Name)),
+        GridColumn::new("caller_id", "CallerID in uscita", 180)
+            .hideable()
+            .class("font-mono"),
+        GridColumn::new("registration", "Registrazione", 170).hideable(),
+    ];
+    if show_calls {
+        columns.push(
+            GridColumn::new("calls", "Chiamate in corso", 190)
+                .hideable()
+                .class("tabular-nums"),
+        );
+    }
+    let cell = Arc::new(move |row: &ExtensionRow, column: &'static str| match column {
+        "number" => row.number.clone().into_any(),
+        "name" => row.display_name.clone().into_any(),
+        "caller_id" => row
+            .outbound_caller_id
+            .clone()
+            .unwrap_or_else(|| "—".to_string())
+            .into_any(),
+        "registration" => view! { <RegistrationBadge state=row.registration /> }.into_any(),
+        _ => match (calls_state(), row.active_calls) {
+            (Some(CallsAvailability::Known), Some(count)) if count > 0 => count.to_string(),
+            (Some(CallsAvailability::Known), _) => "—".to_string(),
+            _ => "n/d".to_string(),
         }
-        visible
-            .into_iter()
-            .map(|row| {
-                let href = format!("/{tenant}/admin/extensions/{}", row.number);
-                let calls = match (list.calls, row.active_calls) {
-                    (CallsAvailability::Known, Some(count)) if count > 0 => count.to_string(),
-                    (CallsAvailability::Known, _) => "—".to_string(),
-                    _ => "n/d".to_string(),
-                };
-                let number_attr = row.number.clone();
-                view! {
-                    <TableRow attr:data-number=number_attr>
-                        <TableCell class="font-mono font-medium">
-                            {detail_link(can_read, href, row.number.clone())}
-                        </TableCell>
-                        <TableCell>{row.display_name.clone()}</TableCell>
-                        <TableCell class="font-mono">
-                            {row.outbound_caller_id.clone().unwrap_or_else(|| "—".to_string())}
-                        </TableCell>
-                        <TableCell>
-                            <RegistrationBadge state=row.registration />
-                        </TableCell>
-                        {show_calls.then(|| view! { <TableCell class="tabular-nums">{calls}</TableCell> })}
-                    </TableRow>
-                }
-            })
-            .collect_view()
-            .into_any()
+        .into_any(),
+    });
+    let detail = {
+        let tenant = tenant.clone();
+        move |row: &ExtensionRow| format!("/{tenant}/admin/extensions/{}", row.number)
+    };
+    let row_href = {
+        let detail = detail.clone();
+        Arc::new(move |row: &ExtensionRow| can_read.then(|| detail(row)))
+    };
+    let row_actions = Arc::new(move |row: &ExtensionRow| {
+        let href = detail(row);
+        let delete = can_write.then(|| format!("{href}#elimina"));
+        view! {
+            <RowEditButton href=href.clone() />
+            <RowActions edit_href=href delete_href=delete />
+        }
+        .into_any()
+    });
+    let toolbar = move || {
+        view! {
+            <SearchBox search=search sort=sort placeholder="Cerca per numero, nome o CallerID" />
+            <span data-name="ListCount" class="text-sm text-muted-foreground">{shown}</span>
+            <span data-name="RegistrationSummary" class="text-sm text-muted-foreground">
+                {registration_note}
+            </span>
+        }
+    };
+    let empty = move || {
+        let query = search.get();
+        view! {
+            <div class="flex flex-col items-start gap-2">
+                <span>{format!("Nessun interno corrisponde a «{}».", query.trim())}</span>
+                <a
+                    href=clear_search_href(sort.get())
+                    class="font-medium text-foreground underline underline-offset-4"
+                    on:click=move |event| {
+                        event.prevent_default();
+                        search.set(String::new());
+                    }
+                >
+                    "Cancella la ricerca"
+                </a>
+            </div>
+        }
     };
     view! {
-        <div class="flex flex-col gap-3">
-            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
-                <span data-name="ListCount">{shown}</span>
-                <span data-name="RegistrationSummary">{registration_note}</span>
-            </div>
-            {calls_unavailable
-                .then(|| {
-                    view! { <InfoNotice message="Chiamate in corso non disponibili: Asterisk non risponde." /> }
-                })}
-            <TableWrapper class="max-h-none">
-                <Table>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead attr:aria-sort=aria_sort(sort, SortColumn::Number)>
-                                <SortHeader label="Numero" column=SortColumn::Number sort=sort search=search />
-                            </TableHead>
-                            <TableHead attr:aria-sort=aria_sort(sort, SortColumn::Name)>
-                                <SortHeader label="Nome" column=SortColumn::Name sort=sort search=search />
-                            </TableHead>
-                            <TableHead>"CallerID in uscita"</TableHead>
-                            <TableHead>"Registrazione"</TableHead>
-                            {show_calls.then(|| view! { <TableHead>"Chiamate in corso"</TableHead> })}
-                        </TableRow>
-                    </TableHeader>
-                    <TableBody>{body}</TableBody>
-                </Table>
-            </TableWrapper>
+        <div class="flex flex-col gap-2">
+            {move || {
+                calls_unavailable()
+                    .then(|| {
+                        view! { <InfoNotice message="Chiamate in corso non disponibili: Asterisk non risponde." /> }
+                    })
+            }}
+            {if can_read {
+                view! {
+                    <ListGrid
+                        label="Interni"
+                        columns=columns
+                        rows=rows
+                        row_key=Arc::new(|row: &ExtensionRow| row.number.clone())
+                        cell=cell
+                        row_href=row_href
+                        actions=row_actions
+                        toolbar=toolbar
+                        empty=empty
+                    />
+                }
+                    .into_any()
+            } else {
+                view! {
+                    <ListGrid
+                        label="Interni"
+                        columns=columns
+                        rows=rows
+                        row_key=Arc::new(|row: &ExtensionRow| row.number.clone())
+                        cell=cell
+                        row_href=row_href
+                        toolbar=toolbar
+                        empty=empty
+                    />
+                }
+                    .into_any()
+            }}
         </div>
     }
     .into_any()

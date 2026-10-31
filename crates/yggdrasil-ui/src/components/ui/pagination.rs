@@ -43,25 +43,17 @@ pub enum PageDirection {
     Next,
 }
 
+// yggdrasil: collegamenti con rel="external" e senza navigazione nel client (`use_navigate`): le pagine leggono la query una volta e si ricaricano intere; etichette in italiano.
 #[component]
 pub fn PaginationNavButton(direction: PageDirection) -> impl IntoView {
-    use leptos_router::NavigateOptions;
-    use leptos_router::hooks::use_navigate;
-
     let ctx = expect_context::<PaginationContext>();
-    let scroll = use_context::<Signal<bool>>().unwrap_or(Signal::from(false));
-    let navigate = use_navigate();
 
-    let (href, is_disabled, icon) = match direction {
-        PageDirection::Previous => (ctx.prev_href, ctx.is_first_page, view! { <ChevronLeft /> }.into_any()),
-        PageDirection::Next => (ctx.next_href, Signal::derive(|| false), view! { <ChevronRight /> }.into_any()),
-    };
-
-    let on_click = move |ev: leptos::ev::MouseEvent| {
-        ev.prevent_default();
-        let url = href.get();
-        if url != "#" {
-            navigate(&url, NavigateOptions { scroll: scroll.get(), ..Default::default() });
+    let (href, is_disabled, icon, label) = match direction {
+        PageDirection::Previous => {
+            (ctx.prev_href, ctx.is_first_page, view! { <ChevronLeft /> }.into_any(), "Pagina precedente")
+        }
+        PageDirection::Next => {
+            (ctx.next_href, Signal::derive(|| false), view! { <ChevronRight /> }.into_any(), "Pagina successiva")
         }
     };
 
@@ -70,11 +62,13 @@ pub fn PaginationNavButton(direction: PageDirection) -> impl IntoView {
     view! {
         <a
             href=href
-            on:click=on_click
+            rel="external"
             class=button_class.with_class("")
             class:opacity-0=is_disabled
             class:pointer-events-none=is_disabled
-            aria-label=format!("Go to {} page", direction)
+            aria-hidden=move || is_disabled.get().then_some("true")
+            tabindex=move || is_disabled.get().then_some("-1")
+            aria-label=label
         >
             {icon}
         </a>
@@ -83,21 +77,10 @@ pub fn PaginationNavButton(direction: PageDirection) -> impl IntoView {
 
 #[component]
 pub fn PaginationLink(page: u32, #[prop(into, optional)] class: String) -> impl IntoView {
-    use leptos_router::NavigateOptions;
-    use leptos_router::hooks::use_navigate;
-
     let ctx = expect_context::<PaginationContext>();
-    let scroll = use_context::<Signal<bool>>().unwrap_or(Signal::from(false));
-    let navigate = use_navigate();
 
     let href = Signal::derive(move || ctx.page_href.run(page));
     let aria_current = move || ctx.aria_current.run(page);
-
-    let on_click = move |ev: leptos::ev::MouseEvent| {
-        ev.prevent_default();
-        let url = href.get();
-        navigate(&url, NavigateOptions { scroll: scroll.get(), ..Default::default() });
-    };
 
     let button_class = ButtonClass { variant: ButtonVariant::Ghost, size: ButtonSize::Icon };
 
@@ -107,7 +90,7 @@ pub fn PaginationLink(page: u32, #[prop(into, optional)] class: String) -> impl 
     ));
 
     view! {
-        <a href=href on:click=on_click aria-current=aria_current class=merged_class>
+        <a href=href rel="external" aria-current=aria_current class=merged_class>
             {page}
         </a>
     }

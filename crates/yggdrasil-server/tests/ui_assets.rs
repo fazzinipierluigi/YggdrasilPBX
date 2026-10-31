@@ -104,6 +104,29 @@ async fn inter_fonts_are_served() {
     }
 }
 
+/// Gli script dei toast Sonner di rust-ui sono serviti dal binario, allo
+/// stesso percorso del sito di rust-ui (il caricatore chiede
+/// `/app_components/sonner.js`); il loro CSS è nel foglio di stile del sito.
+#[tokio::test]
+async fn sonner_scripts_and_styles_are_served() {
+    let router = ui::router(state_without_mongo().await);
+    for script in ["lazy_load_sonner.js", "sonner.js"] {
+        let response = get(router.clone(), &format!("/app_components/{script}")).await;
+        assert_eq!(response.status(), StatusCode::OK, "{script}");
+        assert_eq!(
+            content_type(&response),
+            "text/javascript; charset=utf-8",
+            "{script}"
+        );
+    }
+    let loader = body(get(router.clone(), "/app_components/lazy_load_sonner.js").await).await;
+    let loader = String::from_utf8_lossy(&loader);
+    assert!(loader.contains("/app_components/sonner.js"), "{loader}");
+    let css = body(get(router, "/pkg/yggdrasil.css").await).await;
+    let css = String::from_utf8_lossy(&css);
+    assert!(css.contains("SonnerItem"), "sonner.css nel foglio di stile");
+}
+
 #[tokio::test]
 async fn missing_asset_is_not_found() {
     let router = ui::router(state_without_mongo().await);

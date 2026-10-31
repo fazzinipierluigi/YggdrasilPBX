@@ -238,8 +238,9 @@ fn sip_credentials_debug_hides_the_password() {
 
 #[test]
 fn credentials_panel_warns_and_offers_copy() {
-    let html =
-        Owner::new().with(|| view! { <CredentialsPanel credentials=credentials() /> }.to_html());
+    let html = yggdrasil_ui::render_ssr(|| {
+        view! { <CredentialsPanel credentials=credentials() /> }.to_html()
+    });
     for expected in [
         "data-name=\"SipCredentials\"",
         "Copia ora la password",
@@ -261,4 +262,378 @@ fn registered_count_agrees_in_number() {
     assert_eq!(registered_label(0, 3), "0 registrati su 3");
     assert_eq!(registered_label(1, 3), "1 registrato su 3");
     assert_eq!(registered_label(2, 3), "2 registrati su 3");
+}
+
+// --- Kit delle pagine (componenti del registro rust-ui) ----------------------
+
+use std::rc::Rc;
+use std::sync::Arc;
+use yggdrasil_ui::components::ui::data_grid::SortDirection;
+use yggdrasil_ui::pages::manage::{
+    CheckField, EditPageHeader, EmptyState, GridColumn, GridSort, ListGrid, Loading, NewButton,
+    PaginationBar, ReadOnlyField, RegistrationBadge, RowActions, RowEditButton, SelectField,
+    SuccessNotice, TextField,
+};
+use yggdrasil_ui::pages::PageHeader;
+
+fn ssr(render: impl FnOnce() -> String + 'static) -> String {
+    let _ = any_spawner::Executor::init_tokio();
+    yggdrasil_ui::render_ssr(render)
+}
+
+/// Il primo elemento con `data-name="{name}"`, fino alla fine dell'HTML.
+fn from_marker<'a>(html: &'a str, name: &str) -> &'a str {
+    let marker = format!("data-name=\"{name}\"");
+    let at = html.find(&marker).unwrap_or_else(|| panic!("{marker}: {html}"));
+    let start = html[..at].rfind('<').unwrap_or(0);
+    &html[start..]
+}
+
+#[test]
+fn empty_state_uses_empty_with_icon_and_action() {
+    let html = ssr(|| {
+        view! {
+            <EmptyState
+                title="Nessun interno"
+                description="Crea il primo interno."
+                icon=view! { <span id="icona"></span> }.into_any()
+                action=Some(view! { <NewButton href="/acme/admin/extensions/new" label="Nuovo interno" /> }.into_any())
+            />
+        }
+        .to_html()
+    });
+    for expected in [
+        "data-name=\"Empty\"",
+        "data-name=\"EmptyMedia\"",
+        "id=\"icona\"",
+        "Nessun interno",
+        "Crea il primo interno.",
+        "href=\"/acme/admin/extensions/new\"",
+        "Nuovo interno",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+}
+
+#[test]
+fn loading_uses_skeleton_with_accessible_text() {
+    let html = ssr(|| view! { <Loading /> }.to_html());
+    assert_eq!(html.matches("data-name=\"Skeleton\"").count(), 3, "{html}");
+    assert!(html.contains("Caricamento…"), "{html}");
+    assert!(html.contains("role=\"status\""), "{html}");
+}
+
+#[test]
+fn text_field_uses_field_with_description_and_error() {
+    let html = ssr(|| {
+        let error = Signal::stored(Some(ManageError::at("outbound_caller_id", INVALID_CALLER_ID)));
+        view! {
+            <TextField
+                name="outbound_caller_id"
+                label="CallerID in uscita"
+                hint="Cifre e +."
+                error=error
+            />
+        }
+        .to_html()
+    });
+    for expected in [
+        "data-name=\"Field\"",
+        "data-slot=\"field-label\"",
+        "data-name=\"FieldDescription\"",
+        "data-slot=\"field-error\"",
+        "name=\"outbound_caller_id\"",
+        "aria-invalid=\"true\"",
+        "(facoltativo)",
+        "Cifre e +.",
+        INVALID_CALLER_ID,
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    let read_only = ssr(|| view! { <ReadOnlyField label="Numero" value="100" hint="Non si può cambiare." /> }.to_html());
+    for expected in ["data-name=\"Field\"", "readonly", "value=\"100\"", "Non si può cambiare."] {
+        assert!(read_only.contains(expected), "{expected}: {read_only}");
+    }
+}
+
+#[test]
+fn select_field_uses_select_native_with_name_and_selection() {
+    let html = ssr(|| {
+        view! {
+            <SelectField
+                name="x"
+                label="Paese"
+                options=vec![
+                    ("FR".to_string(), "Francia".to_string()),
+                    ("IT".to_string(), "Italia".to_string()),
+                ]
+                selected="IT".to_string()
+                error=Some("Paese non valido.".to_string())
+            />
+        }
+        .to_html()
+    });
+    let select = from_marker(&html, "SelectNativeRoot");
+    let tag = &select[..select.find('>').unwrap()];
+    assert!(tag.contains("name=\"x\""), "{tag}");
+    assert!(html.contains("<option value=\"IT\" selected"), "{html}");
+    assert!(!html.contains("<option value=\"FR\" selected"), "{html}");
+    assert!(html.contains("data-slot=\"field-error\""), "{html}");
+    assert!(html.contains("Paese non valido."), "{html}");
+}
+
+#[test]
+fn check_field_uses_switch_and_a_hidden_input() {
+    let html = ssr(|| {
+        view! {
+            <CheckField
+                name="mask_external_names"
+                label="Censura il nome degli esterni"
+                description="Spiegazione."
+                checked=true
+            />
+        }
+        .to_html()
+    });
+    assert!(html.contains("data-name=\"Switch\""), "{html}");
+    assert!(html.contains("aria-checked=\"true\""), "{html}");
+    assert!(
+        html.contains("type=\"hidden\" name=\"mask_external_names\" value=\"true\""),
+        "{html}"
+    );
+    assert!(html.contains("Spiegazione."), "{html}");
+    let off = ssr(|| view! { <CheckField name="m" label="L" description="D" checked=false /> }.to_html());
+    assert!(off.contains("type=\"hidden\" name=\"m\" value=\"false\""), "{off}");
+}
+
+#[test]
+fn registration_badge_uses_badge() {
+    let html = ssr(|| view! { <RegistrationBadge state=RegistrationState::Registered /> }.to_html());
+    assert!(html.contains("data-name=\"Badge\""), "{html}");
+    assert!(html.contains(RegistrationState::Registered.label()), "{html}");
+}
+
+#[test]
+fn success_notice_shows_an_alert_and_a_toast() {
+    let html = ssr(|| view! { <SuccessNotice message="Interno 100 eliminato." /> }.to_html());
+    assert!(html.contains("data-name=\"Alert\""), "{html}");
+    assert!(html.contains("data-name=\"SonnerTrigger\""), "{html}");
+    assert!(html.contains("data-toast-title=\"Interno 100 eliminato.\""), "{html}");
+    // Il pulsante nascosto del toast non invia il modulo che lo contiene.
+    assert!(html.contains("type=\"button\""), "{html}");
+}
+
+#[test]
+fn pagination_bar_uses_pagination_with_previous_next_and_current_page() {
+    let html = ssr(|| {
+        view! {
+            <PaginationBar page=2 has_next=true href=Rc::new(|page| format!("?page={page}")) />
+        }
+        .to_html()
+    });
+    for expected in [
+        "data-name=\"PaginationNav\"",
+        "Pagina precedente",
+        "Pagina successiva",
+        "aria-current=\"page\"",
+        "href=\"?page=1\"",
+        "href=\"?page=3\"",
+        "rel=\"external\"",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    let current = from_marker(&html, "PaginationNav");
+    let at = current.find("aria-current=\"page\"").unwrap();
+    // La pagina corrente (indice 2) è la terza.
+    assert!(current[at..].starts_with("aria-current=\"page\""), "{current}");
+    assert!(current[at..current[at..].find("</a>").unwrap() + at].contains(">3"), "{current}");
+}
+
+#[test]
+fn row_actions_use_dropdown_menu() {
+    let html = ssr(|| {
+        view! {
+            <RowActions
+                edit_href="/acme/admin/extensions/100".to_string()
+                delete_href=Some("/acme/admin/extensions/100#elimina".to_string())
+            />
+        }
+        .to_html()
+    });
+    for expected in [
+        "data-name=\"DropdownMenu\"",
+        "data-name=\"DropdownMenuTrigger\"",
+        "Modifica",
+        "Elimina",
+        "href=\"/acme/admin/extensions/100#elimina\"",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+}
+
+fn grid_html(href: bool) -> String {
+    ssr(move || {
+        let rows = vec![row("100", "Reception", None), row("101", "Magazzino", None)];
+        let direction = Signal::stored(SortDirection::Desc);
+        let sort = GridSort {
+            direction,
+            href: Callback::new(|direction: SortDirection| match direction {
+                SortDirection::Desc => "?ordine=numero-desc".to_string(),
+                _ => "?ordine=numero".to_string(),
+            }),
+            select: None,
+        };
+        let columns = vec![
+            GridColumn::new("number", "Numero", 120).primary().pinned().sortable(sort),
+            GridColumn::new("name", "Nome", 200).grow().hideable(),
+        ];
+        view! {
+            <ListGrid
+                label="Interni"
+                columns=columns
+                rows=Signal::stored(rows)
+                row_key=Arc::new(|row: &ExtensionRow| row.number.clone())
+                cell=Arc::new(|row: &ExtensionRow, column: &'static str| match column {
+                    "number" => row.number.clone().into_any(),
+                    _ => row.display_name.clone().into_any(),
+                })
+                row_href=Arc::new(move |row: &ExtensionRow| {
+                    href.then(|| format!("/acme/admin/extensions/{}", row.number))
+                })
+                actions=Arc::new(|row: &ExtensionRow| {
+                    let href = format!("/acme/admin/extensions/{}", row.number);
+                    view! { <RowEditButton href=href.clone() /> <RowActions edit_href=href delete_href=None /> }
+                        .into_any()
+                })
+                empty=|| view! { "Nessun interno corrisponde." }
+            />
+        }
+        .to_html()
+    })
+}
+
+#[test]
+fn list_grid_uses_data_grid() {
+    let html = grid_html(true);
+    for expected in [
+        "data-name=\"DataGrid\"",
+        "data-name=\"GridHeaderCell\"",
+        "data-name=\"GridCell\"",
+        "data-key=\"100\"",
+        "data-key=\"101\"",
+        "Numero",
+        "Nome",
+        "Reception",
+        // Ordinamento del server: link GET e `aria-sort` sull'intestazione.
+        "aria-sort=\"descending\"",
+        "href=\"?ordine=numero\"",
+        "--col-number-size: 120",
+        // Colonne nascondibili e fissabili.
+        "Colonne",
+        "Fissa a sinistra",
+        "Nascondi colonna",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+}
+
+#[test]
+fn list_grid_row_links_to_edit() {
+    let html = grid_html(true);
+    let link = "href=\"/acme/admin/extensions/100\" rel=\"external\"";
+    // Cella principale (anche nella copia fissata a sinistra), pulsante
+    // "Modifica" e voce del menu della riga.
+    assert!(html.matches(link).count() >= 3, "{html}");
+    let edit = from_marker(&html, "RowEditButton");
+    let edit = &edit[..edit.find("</a>").unwrap()];
+    assert!(edit.contains(link), "{edit}");
+    assert!(edit.contains("Modifica"), "{edit}");
+    // Senza il permesso di lettura nessun collegamento sulla cella.
+    let plain = grid_html(false);
+    let cell_link = plain.matches(link).count();
+    assert!(cell_link < html.matches(link).count(), "{plain}");
+}
+
+#[test]
+fn list_grid_shows_the_empty_view_without_rows() {
+    let html = ssr(|| {
+        view! {
+            <ListGrid
+                label="Interni"
+                columns=vec![GridColumn::new("number", "Numero", 120)]
+                rows=Signal::stored(Vec::<ExtensionRow>::new())
+                row_key=Arc::new(|row: &ExtensionRow| row.number.clone())
+                cell=Arc::new(|row: &ExtensionRow, _: &'static str| row.number.clone().into_any())
+                row_href=Arc::new(|_: &ExtensionRow| None)
+                empty=|| view! { "Nessun interno corrisponde a «zzz»." }
+            />
+        }
+        .to_html()
+    });
+    assert!(html.contains("Nessun interno corrisponde a «zzz»."), "{html}");
+}
+
+#[test]
+fn page_header_new_button() {
+    let html = ssr(|| {
+        view! {
+            <PageHeader
+                title="Interni"
+                description="I telefoni del centralino."
+                actions=Some(view! { <NewButton href="/acme/admin/extensions/new" label="Nuovo interno" /> }.into_any())
+            />
+        }
+        .to_html()
+    });
+    for expected in [
+        "text-xl",
+        "I telefoni del centralino.",
+        "text-sm text-muted-foreground",
+        "href=\"/acme/admin/extensions/new\"",
+        "rel=\"external\"",
+        "Nuovo interno",
+        "bg-primary",
+        "data-name=\"NewButton\"",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+}
+
+#[test]
+fn edit_page_header_keeps_save_and_cancel_visible() {
+    let html = ssr(|| {
+        view! {
+            <EditPageHeader
+                title="Modifica interno 100"
+                form="extension-form"
+                cancel_href="/acme/admin/extensions"
+                pending=Signal::stored(false)
+                disabled=Signal::stored(false)
+            />
+        }
+        .to_html()
+    });
+    for expected in [
+        "Modifica interno 100",
+        "form=\"extension-form\"",
+        "type=\"submit\"",
+        "Salva",
+        "Annulla",
+        "href=\"/acme/admin/extensions\"",
+        "sticky",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+}
+
+#[test]
+fn kit_error_texts_are_unchanged() {
+    // I testi degli errori passano invariati dai campi del kit.
+    for message in [INVALID_CALLER_ID, DUPLICATE_EXTENSION, SERVICE_UNAVAILABLE] {
+        let html = ssr(move || {
+            let error = Signal::stored(Some(ManageError::at("number", message)));
+            view! { <TextField name="number" label="Numero" required=true error=error /> }.to_html()
+        });
+        assert!(html.contains(message), "{message}: {html}");
+    }
 }
