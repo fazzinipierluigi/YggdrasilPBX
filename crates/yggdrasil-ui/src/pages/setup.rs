@@ -10,14 +10,13 @@
 use crate::components::ui::alert::{Alert, AlertDescription};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader, CardTitle};
+use crate::components::ui::field::{Field, FieldDescription, FieldGroup, FieldLabel};
 use crate::components::ui::input::{Input, InputType};
-use crate::components::ui::label::Label;
-use crate::layout::PRODUCT_NAME;
+use crate::pages::login::AuthLayout;
 use crate::server::{
     SetupCreatePlatformAdmin, SetupCreateTenant, SetupOutcome, SetupSaveConfig, SetupStep,
     error_message,
 };
-use crate::theme_toggle::ThemeToggle;
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 use leptos::server_fn::error::ServerFnUrlError;
@@ -73,46 +72,38 @@ pub fn SetupPage() -> impl IntoView {
         ),
     };
     view! {
-        <div class="flex min-h-svh flex-col">
-            <div class="flex justify-end p-4">
-                <ThemeToggle />
-            </div>
-            <main class="flex flex-1 items-start justify-center p-4 md:items-center">
-                <Card class="w-full max-w-md">
-                    <CardHeader>
-                        <p class="text-sm font-semibold text-primary">
-                            {PRODUCT_NAME}" · Configurazione iniziale"
-                        </p>
-                        {(number > 0)
-                            .then(|| {
+        <AuthLayout wide=true subtitle="Configurazione iniziale">
+            <Card>
+                <CardHeader class="items-center text-center">
+                    {(number > 0)
+                        .then(|| {
+                            view! {
+                                <p class="text-xs text-muted-foreground" data-name="SetupStep">
+                                    {format!("Passo {number} di 3")}
+                                </p>
+                            }
+                        })}
+                    <CardTitle class="text-xl">{title}</CardTitle>
+                    <CardDescription>{description}</CardDescription>
+                </CardHeader>
+                <CardContent>
+                    <FieldGroup class="gap-4">
+                        {earlier_error
+                            .map(|message| {
                                 view! {
-                                    <p class="text-xs text-muted-foreground" data-name="SetupStep">
-                                        {format!("Passo {number} di 3")}
-                                    </p>
+                                    <Alert
+                                        class="border-destructive/50 text-destructive"
+                                        attr:role="alert"
+                                    >
+                                        <AlertDescription>{message}</AlertDescription>
+                                    </Alert>
                                 }
                             })}
-                        <CardTitle class="text-xl">{title}</CardTitle>
-                        <CardDescription>{description}</CardDescription>
-                    </CardHeader>
-                    <CardContent>
-                        <div class="flex flex-col gap-4">
-                            {earlier_error
-                                .map(|message| {
-                                    view! {
-                                        <Alert
-                                            class="border-destructive/50 text-destructive"
-                                            attr:role="alert"
-                                        >
-                                            <AlertDescription>{message}</AlertDescription>
-                                        </Alert>
-                                    }
-                                })}
-                            {content}
-                        </div>
-                    </CardContent>
-                </Card>
-            </main>
-        </div>
+                        {content}
+                    </FieldGroup>
+                </CardContent>
+            </Card>
+        </AuthLayout>
     }
 }
 
@@ -150,11 +141,11 @@ fn PlatformAdminStep() -> impl IntoView {
     let value = action.value();
     view! {
         <ActionForm action=action>
-            <div class="flex flex-col gap-4">
+            <FieldGroup class="gap-4">
                 <AdminFields />
                 <StepError value=value.into() />
                 <Button class="w-full">"Crea amministratore della piattaforma"</Button>
-            </div>
+            </FieldGroup>
         </ActionForm>
     }
 }
@@ -166,13 +157,13 @@ fn TenantStep() -> impl IntoView {
     let value = action.value();
     view! {
         <ActionForm action=action>
-            <div class="flex flex-col gap-4">
-                <Field id="tenant_slug" label="Slug del tenant" autocomplete="off" />
-                <Field id="tenant_name" label="Nome del tenant" autocomplete="organization" />
+            <FieldGroup class="gap-4">
+                <TextField id="tenant_slug" label="Slug del tenant" autocomplete="off" />
+                <TextField id="tenant_name" label="Nome del tenant" autocomplete="organization" />
                 <AdminFields />
                 <StepError value=value.into() />
                 <Button class="w-full">"Crea tenant e amministratore"</Button>
-            </div>
+            </FieldGroup>
         </ActionForm>
     }
 }
@@ -190,7 +181,7 @@ fn ConfigStep(outcome: Option<SetupOutcome>) -> impl IntoView {
     };
     view! {
         <ActionForm action=action>
-            <div class="flex flex-col gap-4">
+            <FieldGroup class="gap-4">
                 {move || {
                     done()
                         .map(|outcome| {
@@ -204,7 +195,7 @@ fn ConfigStep(outcome: Option<SetupOutcome>) -> impl IntoView {
                 <StepError value=Signal::derive(move || value.get().map(|result| result.map(|_| ())))
                 />
                 <Button class="w-full">"Scrivi configurazione di base"</Button>
-            </div>
+            </FieldGroup>
         </ActionForm>
     }
 }
@@ -214,14 +205,14 @@ fn ConfigStep(outcome: Option<SetupOutcome>) -> impl IntoView {
 #[component]
 fn AdminFields() -> impl IntoView {
     view! {
-        <Field id="display_name" label="Nome visualizzato" autocomplete="name" />
-        <Field id="username" label="Nome utente" autocomplete="username" />
-        <div class="flex flex-col gap-2">
-            <Label html_for="email">"Email (facoltativa)"</Label>
+        <TextField id="display_name" label="Nome visualizzato" autocomplete="name" />
+        <TextField id="username" label="Nome utente" autocomplete="username" />
+        <Field class="gap-2">
+            <FieldLabel html_for="email">"Email (facoltativa)"</FieldLabel>
             <Input id="email" name="email" r#type=InputType::Email autocomplete="email" />
-        </div>
-        <div class="flex flex-col gap-2">
-            <Label html_for="password">"Password (almeno 8 caratteri)"</Label>
+        </Field>
+        <Field class="gap-2">
+            <FieldLabel html_for="password">"Password"</FieldLabel>
             <Input
                 id="password"
                 name="password"
@@ -229,7 +220,8 @@ fn AdminFields() -> impl IntoView {
                 autocomplete="new-password"
                 required=true
             />
-            <div class="flex gap-2">
+            <FieldDescription>"Almeno 8 caratteri."</FieldDescription>
+            <div class="flex flex-wrap gap-2">
                 <Button
                     variant=ButtonVariant::Outline
                     size=ButtonSize::Sm
@@ -247,18 +239,18 @@ fn AdminFields() -> impl IntoView {
                     "Mostra/Nascondi"
                 </Button>
             </div>
-        </div>
+        </Field>
     }
 }
 
 /// Campo di testo obbligatorio con etichetta.
 #[component]
-fn Field(id: &'static str, label: &'static str, autocomplete: &'static str) -> impl IntoView {
+fn TextField(id: &'static str, label: &'static str, autocomplete: &'static str) -> impl IntoView {
     view! {
-        <div class="flex flex-col gap-2">
-            <Label html_for=id>{label}</Label>
+        <Field class="gap-2">
+            <FieldLabel html_for=id>{label}</FieldLabel>
             <Input id=id name=id autocomplete=autocomplete required=true />
-        </div>
+        </Field>
     }
 }
 

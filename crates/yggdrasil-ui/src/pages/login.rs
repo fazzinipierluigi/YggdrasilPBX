@@ -9,11 +9,12 @@
 use crate::components::ui::alert::{Alert, AlertDescription};
 use crate::components::ui::button::Button;
 use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader, CardTitle};
+use crate::components::ui::field::{Field, FieldGroup, FieldLabel};
 use crate::components::ui::input::{Input, InputType};
-use crate::components::ui::label::Label;
+use crate::components::ui::theme_toggle::ThemeToggle;
 use crate::layout::PRODUCT_NAME;
 use crate::server::{PlatformLogin, TenantLogin, error_message};
-use crate::theme_toggle::ThemeToggle;
+use icons::TreePine;
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
@@ -30,12 +31,12 @@ pub fn TenantLoginPage() -> impl IntoView {
     view! {
         <LoginLayout title="Accedi" description=format!("Tenant {tenant}")>
             <ActionForm action=action>
-                <div class="flex flex-col gap-4">
+                <FieldGroup class="gap-4">
                     <input type="hidden" name="tenant" value=tenant />
                     <Credentials />
                     <LoginError value=value.into() />
                     <Button class="w-full">"Accedi"</Button>
-                </div>
+                </FieldGroup>
             </ActionForm>
         </LoginLayout>
     }
@@ -52,13 +53,45 @@ pub fn PlatformLoginPage() -> impl IntoView {
             description="Amministrazione della piattaforma".to_string()
         >
             <ActionForm action=action>
-                <div class="flex flex-col gap-4">
+                <FieldGroup class="gap-4">
                     <Credentials />
                     <LoginError value=value.into() />
                     <Button class="w-full">"Accedi"</Button>
-                </div>
+                </FieldGroup>
             </ActionForm>
         </LoginLayout>
+    }
+}
+
+/// Pagina centrata dal blocco `login03` del registro: sfondo `muted`, marchio
+/// sopra la scheda, interruttore del tema nell'angolo. Usata anche dal wizard
+/// di setup e dalle pagine d'errore. `wide` allarga la colonna per il wizard.
+#[component]
+pub fn AuthLayout(
+    #[prop(optional)] wide: bool,
+    #[prop(optional, into)] subtitle: Option<&'static str>,
+    children: Children,
+) -> impl IntoView {
+    let width = if wide { "max-w-md" } else { "max-w-sm" };
+    view! {
+        <div class="relative flex min-h-svh flex-col items-center justify-center bg-muted p-6 md:p-10">
+            <div class="absolute right-3 top-3">
+                <ThemeToggle />
+            </div>
+            <div class=format!("flex w-full flex-col gap-6 {width}")>
+                <a href="/" class="flex items-center gap-2 self-center font-medium">
+                    <span class="flex size-6 items-center justify-center rounded-md bg-primary text-primary-foreground">
+                        <TreePine class="size-4" />
+                    </span>
+                    <span>{PRODUCT_NAME}</span>
+                    {subtitle
+                        .map(|text| {
+                            view! { <span class="text-sm font-normal text-muted-foreground">"· "{text}</span> }
+                        })}
+                </a>
+                {children()}
+            </div>
+        </div>
     }
 }
 
@@ -66,21 +99,15 @@ pub fn PlatformLoginPage() -> impl IntoView {
 #[component]
 fn LoginLayout(title: &'static str, description: String, children: Children) -> impl IntoView {
     view! {
-        <div class="flex min-h-svh flex-col">
-            <div class="flex justify-end p-4">
-                <ThemeToggle />
-            </div>
-            <main class="flex flex-1 items-start justify-center p-4 md:items-center">
-                <Card class="w-full max-w-sm">
-                    <CardHeader>
-                        <p class="text-sm font-semibold text-primary">{PRODUCT_NAME}</p>
-                        <CardTitle class="text-xl">{title}</CardTitle>
-                        <CardDescription>{description}</CardDescription>
-                    </CardHeader>
-                    <CardContent>{children()}</CardContent>
-                </Card>
-            </main>
-        </div>
+        <AuthLayout>
+            <Card>
+                <CardHeader class="items-center text-center">
+                    <CardTitle class="text-xl">{title}</CardTitle>
+                    <CardDescription>{description}</CardDescription>
+                </CardHeader>
+                <CardContent>{children()}</CardContent>
+            </Card>
+        </AuthLayout>
     }
 }
 
@@ -89,12 +116,12 @@ fn LoginLayout(title: &'static str, description: String, children: Children) -> 
 #[component]
 fn Credentials() -> impl IntoView {
     view! {
-        <div class="flex flex-col gap-2">
-            <Label html_for="username">"Nome utente"</Label>
+        <Field class="gap-2">
+            <FieldLabel html_for="username">"Nome utente"</FieldLabel>
             <Input id="username" name="username" autocomplete="username" required=true />
-        </div>
-        <div class="flex flex-col gap-2">
-            <Label html_for="password">"Password"</Label>
+        </Field>
+        <Field class="gap-2">
+            <FieldLabel html_for="password">"Password"</FieldLabel>
             <Input
                 id="password"
                 name="password"
@@ -102,7 +129,7 @@ fn Credentials() -> impl IntoView {
                 autocomplete="current-password"
                 required=true
             />
-        </div>
+        </Field>
     }
 }
 

@@ -206,8 +206,10 @@ async fn setup_page_shows_the_first_step_with_the_themed_ui() {
         );
     }
     assert!(!html.contains("name=\"tenant_slug\""), "{html}");
+    // Lo spazio dei nomi SVG delle icone è un identificatore, non una risorsa.
+    let external = html.replace("xmlns=\"http://www.w3.org/2000/svg\"", "");
     assert!(
-        !html.contains("http://") && !html.contains("https://"),
+        !external.contains("http://") && !external.contains("https://"),
         "risorsa esterna: {html}"
     );
 }

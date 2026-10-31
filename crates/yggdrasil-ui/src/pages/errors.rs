@@ -9,36 +9,50 @@
 //! che la guardia ha appena rifiutato). [`NotFound`] è anche il fallback
 //! delle route di Leptos, per la navigazione nel client.
 
-use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader, CardTitle};
+use crate::components::ui::button::{ButtonClass, ButtonSize, ButtonVariant};
+use crate::components::ui::empty::{
+    Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+};
 use crate::layout::{HeadCommon, PRODUCT_NAME};
-use crate::theme_toggle::ThemeToggle;
+use crate::pages::login::AuthLayout;
+use icons::{FileQuestion, ServerOff, ShieldX};
 use leptos::prelude::*;
+use tw_merge::IntoTailwindClass;
 
-/// Scheda centrata con titolo e spiegazione dell'errore e un collegamento
-/// alla pagina iniziale. Contenuto statico: nessun dettaglio della richiesta
-/// né dell'errore.
+/// Icona del tipo di errore.
+#[derive(Debug, Clone, Copy)]
+enum ErrorIcon {
+    Forbidden,
+    NotFound,
+    Unavailable,
+}
+
+/// `Empty` centrato (blocco `login03` per l'impaginazione) con icona, titolo
+/// e spiegazione dell'errore e un collegamento (con l'aspetto del `Button`,
+/// che fuori dal `Router` non può avere `href`) verso la pagina iniziale.
+/// Contenuto statico: nessun dettaglio della richiesta né dell'errore.
 #[component]
-pub fn ErrorCard(title: &'static str, message: &'static str) -> impl IntoView {
+fn ErrorCard(icon: ErrorIcon, title: &'static str, message: &'static str) -> impl IntoView {
+    let icon = match icon {
+        ErrorIcon::Forbidden => view! { <ShieldX /> }.into_any(),
+        ErrorIcon::NotFound => view! { <FileQuestion /> }.into_any(),
+        ErrorIcon::Unavailable => view! { <ServerOff /> }.into_any(),
+    };
     view! {
-        <div class="flex min-h-svh flex-col">
-            <div class="flex justify-end p-4">
-                <ThemeToggle />
-            </div>
-            <main class="flex flex-1 items-start justify-center p-4 md:items-center">
-                <Card class="w-full max-w-md">
-                    <CardHeader>
-                        <p class="text-sm font-semibold text-primary">{PRODUCT_NAME}</p>
-                        <CardTitle class="text-xl">{title}</CardTitle>
-                        <CardDescription>{message}</CardDescription>
-                    </CardHeader>
-                    <CardContent>
-                        <a class="text-sm font-medium text-primary underline-offset-4 hover:underline" href="/">
-                            "Torna alla pagina iniziale"
-                        </a>
-                    </CardContent>
-                </Card>
-            </main>
-        </div>
+        <AuthLayout wide=true>
+            <Empty class="border-solid bg-card">
+                <EmptyHeader>
+                    <EmptyMedia variant=EmptyMediaVariant::Icon>{icon}</EmptyMedia>
+                    <EmptyTitle>{title}</EmptyTitle>
+                    <EmptyDescription>{message}</EmptyDescription>
+                </EmptyHeader>
+                <EmptyContent>
+                    <a href="/" class=ButtonClass { variant: ButtonVariant::default(), size: ButtonSize::default() }.to_class()>
+                        "Torna alla pagina iniziale"
+                    </a>
+                </EmptyContent>
+            </Empty>
+        </AuthLayout>
     }
 }
 
@@ -47,6 +61,7 @@ pub fn ErrorCard(title: &'static str, message: &'static str) -> impl IntoView {
 pub fn NotFound() -> impl IntoView {
     view! {
         <ErrorCard
+            icon=ErrorIcon::NotFound
             title="Pagina non trovata"
             message="L'indirizzo richiesto non corrisponde a nessuna pagina."
         />
@@ -56,7 +71,7 @@ pub fn NotFound() -> impl IntoView {
 /// Pagina 403.
 #[component]
 pub fn Forbidden() -> impl IntoView {
-    view! { <ErrorCard title="Accesso negato" message="Non hai il permesso di vedere questa pagina." /> }
+    view! { <ErrorCard icon=ErrorIcon::Forbidden title="Accesso negato" message="Non hai il permesso di vedere questa pagina." /> }
 }
 
 /// Pagina 503.
@@ -64,6 +79,7 @@ pub fn Forbidden() -> impl IntoView {
 pub fn Unavailable() -> impl IntoView {
     view! {
         <ErrorCard
+            icon=ErrorIcon::Unavailable
             title="Servizio non disponibile"
             message="Il servizio non risponde in questo momento. Riprovare tra poco."
         />

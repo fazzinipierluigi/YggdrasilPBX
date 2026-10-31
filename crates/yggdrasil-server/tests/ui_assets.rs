@@ -173,8 +173,10 @@ async fn home_page_is_rendered_with_site_assets() {
     assert!(html.contains("/pkg/yggdrasil.js"), "{html}");
     assert!(html.contains("/pkg/yggdrasil.wasm"), "{html}");
     assert!(!html.contains("yggdrasil_bg"), "{html}");
+    // Lo spazio dei nomi SVG delle icone è un identificatore, non una risorsa.
+    let external = html.replace("xmlns=\"http://www.w3.org/2000/svg\"", "");
     assert!(
-        !html.contains("http://") && !html.contains("https://"),
+        !external.contains("http://") && !external.contains("https://"),
         "risorsa esterna: {html}"
     );
 }

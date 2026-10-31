@@ -14,10 +14,7 @@ fn shell_renders_themed_document() {
     assert!(html.contains("<html"), "{html}");
     assert!(html.contains("/pkg/yggdrasil.css"), "{html}");
     assert!(html.contains("Yggdrasil PBX"), "{html}");
-    assert!(
-        !html.contains("http://") && !html.contains("https://"),
-        "risorsa esterna: {html}"
-    );
+    assert_no_external_resources(&html);
 }
 
 /// Backend dello stato che non risponde mai: le pagine con la dashboard
@@ -70,10 +67,7 @@ fn forbidden_document_is_themed_without_hydration() {
     assert!(html.contains("Accesso negato"), "{html}");
     assert!(html.contains("/pkg/yggdrasil.css"), "{html}");
     assert!(!html.contains("yggdrasil.wasm"), "{html}");
-    assert!(
-        !html.contains("http://") && !html.contains("https://"),
-        "risorsa esterna: {html}"
-    );
+    assert_no_external_resources(&html);
 }
 
 #[test]
@@ -92,10 +86,7 @@ fn error_documents_are_themed_without_hydration() {
         assert!(html.contains(text), "{html}");
         assert!(html.contains("/pkg/yggdrasil.css"), "{html}");
         assert!(!html.contains("yggdrasil.wasm"), "{html}");
-        assert!(
-            !html.contains("http://") && !html.contains("https://"),
-            "risorsa esterna: {html}"
-        );
+        assert_no_external_resources(&html);
     }
 }
 
@@ -498,7 +489,7 @@ fn error_documents_use_the_theme_and_rust_ui_components() {
         ),
     ] {
         assert!(html.contains(text), "{html}");
-        assert!(html.contains("data-name=\"Card\""), "{html}");
+        assert!(html.contains("data-name=\"Empty\""), "{html}");
         assert_theme_script_in_head(&html);
         assert!(!html.contains("yggdrasil.wasm"), "{html}");
         assert_no_external_resources(&html);
@@ -722,10 +713,7 @@ fn setup_page_shows_the_form_of_the_current_step() {
         assert!(!html.contains(absent), "{step:?}: {html}");
         assert!(html.contains("data-name=\"Card\""), "{step:?}");
         assert!(html.contains("yggdrasil-tema"), "{step:?}");
-        assert!(
-            !html.contains("http://") && !html.contains("https://"),
-            "risorsa esterna: {html}"
-        );
+        assert_no_external_resources(&html);
     }
     let html = render_setup("/setup", Some(SetupStep::PlatformAdmin));
     assert!(html.contains("Passo 1 di 3"), "{html}");
@@ -1019,4 +1007,34 @@ fn dark_utilities_follow_the_theme_class() {
         css.contains("@custom-variant dark (&:where(.dark, .dark *));"),
         "variante dark mancante"
     );
+}
+
+/// Login dal blocco login03 del registro: campi `Field` con etichetta,
+/// `Card`, `ThemeToggle` del registro, marchio con l'icona albero.
+#[test]
+fn login_uses_field_and_card() {
+    for (page, scope) in [("/acme/login", "Tenant acme"), ("/platform/login", "piattaforma")] {
+        let html = render_at(page);
+        assert!(html.matches("data-name=\"Field\"").count() >= 2, "{page}: {html}");
+        assert!(html.contains("data-name=\"Card\""), "{page}: {html}");
+        assert!(html.contains("theme__toggle_transition"), "{page}: {html}");
+        assert!(html.contains("Accedi"), "{page}: {html}");
+        assert!(html.contains(scope), "{page}: {html}");
+        assert!(html.contains("data-name=\"TreePine\""), "{page}: {html}");
+    }
+}
+
+/// Le pagine d'errore usano `Empty` con icona, titolo, descrizione e un
+/// pulsante verso la pagina iniziale.
+#[test]
+fn error_documents_use_empty() {
+    for html in [
+        yggdrasil_ui::render_ssr(|| yggdrasil_ui::forbidden_document().to_html()),
+        yggdrasil_ui::render_ssr(|| yggdrasil_ui::not_found_document().to_html()),
+        yggdrasil_ui::render_ssr(|| yggdrasil_ui::unavailable_document().to_html()),
+    ] {
+        assert!(html.contains("data-name=\"Empty\""), "{html}");
+        assert!(html.contains("data-name=\"EmptyMedia\""), "{html}");
+        assert!(html.contains("href=\"/\""), "{html}");
+    }
 }

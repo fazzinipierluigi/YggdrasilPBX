@@ -583,7 +583,7 @@ async fn unknown_path_gets_the_themed_404() {
     let reply = get(&state, "/acme/sconosciuta", None).await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     assert!(reply.body.contains("Pagina non trovata"), "{}", reply.body);
-    assert!(reply.body.contains("data-name=\"Card\""), "{}", reply.body);
+    assert!(reply.body.contains("data-name=\"Empty\""), "{}", reply.body);
     assert!(
         reply.body.contains("prefers-color-scheme"),
         "{}",
