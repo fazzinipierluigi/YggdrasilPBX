@@ -205,7 +205,12 @@ decisioni qui sotto prevalgono sulle sezioni precedenti dove le contraddicono.
    sulla scala comune della chiamata, marcatori per i passaggi istantanei (rombo per la rotta,
    quadrato per la chiusura), legenda sotto. Passo della griglia adattato alla durata (5/10 s,
    1 min, 5 min…). Bozza approvata dall'utente:
-   `docs/superpowers/specs/2026-10-31-cdr-timeline-bozza.html` (vale come riferimento visivo;
-   l'utente segnala che anche lì lo spazio va gestito meglio: densità come al punto 1). Solo dati già registrati nel CDR; colori solo dai token del tema
+   `docs/superpowers/specs/2026-10-31-cdr-timeline-bozza.html` (riferimento visivo).
+   **Proporzioni a tutta pagina** (precisazione dell'utente): la colonna dei passaggi ha
+   larghezza fissa (~340 px di testo più tempo e icona, quanto basta alle frasi) e il Gantt prende
+   **tutto il resto** della larghezza, attaccato al testo; non due metà, altrimenti il testo lascia
+   spazio vuoto e l'occhio non collega la barra al suo passaggio. Ogni passaggio è una riga unica
+   che attraversa testo e Gantt: separatore tratteggiato a tutta riga, evidenziazione al passaggio
+   del mouse su testo e segmento insieme. Solo dati già registrati nel CDR; colori solo dai token del tema
    (`--primary`, `--chart-*`, `--destructive`, `--muted*`). Su mobile la barra va sotto il
    testo. La tabella dei passaggi resta come seconda vista, in Data Grid.
