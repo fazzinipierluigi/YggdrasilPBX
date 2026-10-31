@@ -368,25 +368,79 @@ pub fn SuccessNotice(#[prop(into)] message: String) -> impl IntoView {
     .into_any()
 }
 
-/// Corpo della funzione JavaScript (argomento `b`: il `SonnerTrigger`
-/// nascosto) che mostra il toast: aspetta il contenitore dei toast (montato
-/// da `AppShell` dopo l'idratazione), carica Sonner (`window.LazySonner` di
-/// lazy_load_sonner.js) e simula il clic sul trigger, come fa il sito di
-/// rust-ui. Rinuncia dopo 15 s.
-const TOAST_FUNCTION_BODY: &str = "var n=0;var go=function(){if(window.LazySonner&&document.querySelector('[data-name=SonnerList]')){window.LazySonner.load().then(function(){b.click();});}else if(n++<150){setTimeout(go,100);}};go();";
+/// Tentativi (ogni 100 ms, 15 s in tutto) di [`show_toast`] mentre il
+/// contenitore dei toast (montato da `AppShell` dopo l'idratazione) o il
+/// caricatore di Sonner non ci sono ancora.
+const TOAST_ATTEMPTS: u32 = 150;
+
+/// Mostra il toast del `SonnerTrigger` `trigger` come il sito di rust-ui:
+/// carica Sonner con `window.LazySonner.load()` (lazy_load_sonner.js; sonner.js
+/// è un modulo e non espone funzioni) e simula il clic sul trigger, da cui
+/// sonner.js legge titolo e variante (`data-toast-*`). Nessun codice costruito
+/// a runtime: il testo resta un dato. Senza Sonner, nessun toast (resta
+/// l'avviso in pagina).
+fn show_toast(trigger: web_sys::HtmlElement, attempts: u32) {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let toaster = window
+        .document()
+        .and_then(|document| {
+            document
+                .query_selector("[data-name=SonnerList]")
+                .ok()
+                .flatten()
+        })
+        .is_some();
+    let loader = js_sys::Reflect::get(&window, &"LazySonner".into())
+        .ok()
+        .filter(|loader| loader.is_object());
+    let load = loader.as_ref().and_then(|loader| {
+        js_sys::Reflect::get(loader, &"load".into())
+            .ok()
+            .and_then(|load| load.dyn_into::<js_sys::Function>().ok())
+    });
+    match (toaster, loader, load) {
+        (true, Some(loader), Some(load)) => {
+            let Ok(promise) = load
+                .call0(&loader)
+                .and_then(|value| value.dyn_into::<js_sys::Promise>())
+            else {
+                return;
+            };
+            let click = Closure::once(move |_: wasm_bindgen::JsValue| trigger.click());
+            let _ = promise.then(&click);
+            // La promessa chiama la chiusura una volta sola, più tardi.
+            click.forget();
+        }
+        _ if attempts < TOAST_ATTEMPTS => {
+            set_timeout(
+                move || show_toast(trigger, attempts + 1),
+                Duration::from_millis(100),
+            );
+        }
+        _ => {}
+    }
+}
 
 /// Toast (Sonner, variante predefinita) con `message`, mostrato una volta
 /// quando il componente arriva nella pagina: un effetto (solo nel browser,
 /// sia dopo l'idratazione sia quando il client lo crea dopo un'azione)
-/// chiama Sonner. Nessuno script inline: quelli creati dal client non si
-/// eseguono.
+/// chiama Sonner ([`show_toast`]). Nessuno script inline: quelli creati dal
+/// client non si eseguono.
 #[component]
 pub fn Toast(#[prop(into)] message: String) -> impl IntoView {
     let holder = NodeRef::<leptos::html::Span>::new();
     Effect::new(move |_| {
-        if let Some(trigger) = holder.get().and_then(|span| span.first_element_child()) {
-            let show = js_sys::Function::new_with_args("b", TOAST_FUNCTION_BODY);
-            let _ = show.call1(&wasm_bindgen::JsValue::NULL, &trigger);
+        use wasm_bindgen::JsCast;
+        if let Some(trigger) = holder
+            .get()
+            .and_then(|span| span.first_element_child())
+            .and_then(|trigger| trigger.dyn_into::<web_sys::HtmlElement>().ok())
+        {
+            show_toast(trigger, 0);
         }
     });
     // sonner.js inserisce il titolo come HTML: il testo arriva già escapato.

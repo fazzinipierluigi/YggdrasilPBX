@@ -635,3 +635,29 @@ fn kit_error_texts_are_unchanged() {
         assert!(html.contains(message), "{message}: {html}");
     }
 }
+
+/// Il testo del toast viaggia come dato (attributo del trigger), mai come
+/// codice: apostrofi e `</script>` arrivano letterali. sonner.js inserisce
+/// il titolo come HTML, quindi il valore dell'attributo è già escapato.
+#[test]
+fn toast_text_is_data_and_escaped() {
+    use yggdrasil_ui::pages::manage::{Toast, escape_html};
+    assert_eq!(escape_html("O'Neil </script>"), "O&#39;Neil &lt;/script&gt;");
+    let html = ssr(|| view! { <Toast message="O'Neil </script>" /> }.to_html());
+    assert!(
+        html.contains("data-toast-title=\"O&amp;#39;Neil &amp;lt;/script&amp;gt;\""),
+        "{html}"
+    );
+    assert!(!html.contains("</script>"), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+}
+
+/// Il toast si mostra senza codice costruito a runtime (niente
+/// `Function::new_*`, cioè niente eval).
+#[test]
+fn toast_does_not_build_code_at_runtime() {
+    let source = include_str!("../src/pages/manage.rs");
+    for forbidden in ["Function::new", "new_with_args", "new_no_args", "eval("] {
+        assert!(!source.contains(forbidden), "{forbidden}");
+    }
+}
