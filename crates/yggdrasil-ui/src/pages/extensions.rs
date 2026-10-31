@@ -13,9 +13,9 @@ use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::pages::manage::{
     BackLink, CopyButton, CredentialsPanel, DeleteCard, DetailItem, EmptyState, ErrorAlert,
     GridColumn, InfoNotice, ListGrid, Loading, NewButton, NoScriptNotice, ReadOnlyField,
-    RegistrationBadge, RowActions, RowEditButton, SearchBox, Sort, SortColumn, SuccessNotice,
-    TextField, clear_search_href, general_error, grid_sort, matches_search, notice_identifier,
-    polled, shown_label, use_hydrated,
+    RegistrationBadge, RowEditButton, SearchBox, Sort, SortColumn, SuccessNotice, TextField,
+    clear_search_href, general_error, grid_sort, matches_search, notice_identifier, polled,
+    shown_label, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
@@ -26,9 +26,9 @@ use crate::server::{
 };
 use icons::Phone;
 use leptos::form::ActionForm;
-use std::sync::Arc;
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
+use std::sync::Arc;
 
 /// Campi del modulo di un interno (per separare gli errori da mostrare in
 /// cima da quelli accanto ai campi).
@@ -95,9 +95,8 @@ pub fn ExtensionsPage() -> impl IntoView {
         _ => data.last_valid.get(),
     });
     let new_href = format!("/{tenant}/admin/extensions/new");
-    let actions = can_write.then(|| {
-        view! { <NewButton href=new_href.clone() label="Nuovo interno" /> }.into_any()
-    });
+    let actions = can_write
+        .then(|| view! { <NewButton href=new_href.clone() label="Nuovo interno" /> }.into_any());
     let error_tenant = tenant.clone();
     let grid_tenant = tenant.clone();
     view! {
@@ -126,7 +125,7 @@ pub fn ExtensionsPage() -> impl IntoView {
                             }
                         }
                     >
-                        <ExtensionGrid list=list search=search sort=sort tenant=grid_tenant.clone() can_write=can_write />
+                        <ExtensionGrid list=list search=search sort=sort tenant=grid_tenant.clone() />
                     </Show>
                 </Transition>
             </div>
@@ -138,7 +137,8 @@ pub fn ExtensionsPage() -> impl IntoView {
 /// Stato vuoto dell'elenco degli interni.
 #[component]
 fn NoExtensions(new_href: String, can_write: bool) -> impl IntoView {
-    let action = can_write.then(|| view! { <NewButton href=new_href label="Nuovo interno" /> }.into_any());
+    let action =
+        can_write.then(|| view! { <NewButton href=new_href label="Nuovo interno" /> }.into_any());
     let description = if can_write {
         "Crea il primo interno: riceverai le credenziali SIP da inserire nel telefono."
     } else {
@@ -162,14 +162,19 @@ fn ExtensionGrid(
     search: RwSignal<String>,
     sort: RwSignal<Sort>,
     tenant: String,
-    can_write: bool,
 ) -> impl IntoView {
     let initial = list.get_untracked();
     let show_calls = initial
         .as_ref()
         .is_some_and(|list| list.calls != CallsAvailability::Hidden);
     let can_read = current_permissions().extensions >= AccessLevel::Lettura;
-    let all_rows = move || list.with(|list| list.as_ref().map(|list| list.rows.clone()).unwrap_or_default());
+    let all_rows = move || {
+        list.with(|list| {
+            list.as_ref()
+                .map(|list| list.rows.clone())
+                .unwrap_or_default()
+        })
+    };
     let rows = Signal::derive(move || visible_extensions(&all_rows(), &search.get(), sort.get()));
     let total = move || list.with(|list| list.as_ref().map_or(0, |list| list.rows.len()));
     let shown = move || shown_label(rows.with(Vec::len), total(), "interno", "interni");
@@ -211,22 +216,24 @@ fn ExtensionGrid(
                 .class("tabular-nums"),
         );
     }
-    let cell = Arc::new(move |row: &ExtensionRow, column: &'static str| match column {
-        "number" => row.number.clone().into_any(),
-        "name" => row.display_name.clone().into_any(),
-        "caller_id" => row
-            .outbound_caller_id
-            .clone()
-            .unwrap_or_else(|| "—".to_string())
+    let cell = Arc::new(
+        move |row: &ExtensionRow, column: &'static str| match column {
+            "number" => row.number.clone().into_any(),
+            "name" => row.display_name.clone().into_any(),
+            "caller_id" => row
+                .outbound_caller_id
+                .clone()
+                .unwrap_or_else(|| "—".to_string())
+                .into_any(),
+            "registration" => view! { <RegistrationBadge state=row.registration /> }.into_any(),
+            _ => match (calls_state(), row.active_calls) {
+                (Some(CallsAvailability::Known), Some(count)) if count > 0 => count.to_string(),
+                (Some(CallsAvailability::Known), _) => "—".to_string(),
+                _ => "n/d".to_string(),
+            }
             .into_any(),
-        "registration" => view! { <RegistrationBadge state=row.registration /> }.into_any(),
-        _ => match (calls_state(), row.active_calls) {
-            (Some(CallsAvailability::Known), Some(count)) if count > 0 => count.to_string(),
-            (Some(CallsAvailability::Known), _) => "—".to_string(),
-            _ => "n/d".to_string(),
-        }
-        .into_any(),
-    });
+        },
+    );
     let detail = {
         let tenant = tenant.clone();
         move |row: &ExtensionRow| format!("/{tenant}/admin/extensions/{}", row.number)
@@ -235,15 +242,8 @@ fn ExtensionGrid(
         let detail = detail.clone();
         Arc::new(move |row: &ExtensionRow| can_read.then(|| detail(row)))
     };
-    let row_actions = Arc::new(move |row: &ExtensionRow| {
-        let href = detail(row);
-        let delete = can_write.then(|| format!("{href}#elimina"));
-        view! {
-            <RowEditButton href=href.clone() />
-            <RowActions edit_href=href delete_href=delete />
-        }
-        .into_any()
-    });
+    let row_actions =
+        Arc::new(move |row: &ExtensionRow| view! { <RowEditButton href=detail(row) /> }.into_any());
     let toolbar = move || {
         view! {
             <SearchBox search=search sort=sort placeholder="Cerca per numero, nome o CallerID" />

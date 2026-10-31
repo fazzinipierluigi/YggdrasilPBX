@@ -14,7 +14,6 @@ use crate::components::ui::dropdown_menu::{
     DropdownMenuTrigger,
 };
 use crate::components::ui::separator::{Separator, SeparatorOrientation};
-use crate::components::ui::sonner::{SonnerContainer, SonnerList, SonnerPosition};
 use crate::components::ui::sheet::{
     Sheet, SheetContent, SheetContext, SheetDirection, SheetTrigger,
 };
@@ -23,6 +22,7 @@ use crate::components::ui::sidenav::{
     SidenavGroupLabel, SidenavHeader, SidenavInset, SidenavLink, SidenavMenu, SidenavMenuItem,
     SidenavTrigger, SidenavVariant, SidenavWrapper,
 };
+use crate::components::ui::sonner::{SonnerContainer, SonnerList, SonnerPosition};
 use crate::server::{AccessLevel, CurrentUser, Permissions};
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{

@@ -256,9 +256,12 @@ pub fn Grid(
     style: &'static str,
     #[prop(optional, into)] class: String,
     #[prop(optional)] node_ref: Option<NodeRef<html::Div>>,
+    // yggdrasil: nome accessibile della griglia (nel registro fisso a "Data grid", in inglese).
+    #[prop(optional, into)] label: Option<String>,
 ) -> impl IntoView {
     // NOTE: Avoid `select-none` here to allow text selection via double-click
     let merged_class = tw_merge!("grid overflow-auto relative rounded-md border focus:outline-none", class);
+    let label = label.unwrap_or_else(|| "Data grid".to_string());
 
     view! {
         <div
@@ -266,7 +269,7 @@ pub fn Grid(
             role="grid"
             data-name="DataGrid"
             class=merged_class
-            aria-label="Data grid"
+            aria-label=label
             aria-rowcount=move || rowcount.get().to_string()
             aria-colcount=colcount.to_string()
             tabindex="0"
@@ -495,6 +498,7 @@ pub fn GridHeaderCell(
     view! {
         <div
             role="columnheader"
+            // yggdrasil: aria-sort dalla prop `aria_sort` (nel registro fisso a "none").
             aria-sort=move || aria_sort.map(|sort| sort.get()).unwrap_or("none")
             aria-colindex=colindex.to_string()
             class=merged_class

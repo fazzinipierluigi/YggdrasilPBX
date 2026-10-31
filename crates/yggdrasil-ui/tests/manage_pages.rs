@@ -271,8 +271,8 @@ use std::sync::Arc;
 use yggdrasil_ui::components::ui::data_grid::SortDirection;
 use yggdrasil_ui::pages::manage::{
     CheckField, EditPageHeader, EmptyState, GridColumn, GridSort, ListGrid, Loading, NewButton,
-    PaginationBar, ReadOnlyField, RegistrationBadge, RowActions, RowEditButton, SelectField,
-    SuccessNotice, TextField,
+    PaginationBar, ReadOnlyField, RegistrationBadge, RowEditButton, SelectField, SuccessNotice,
+    TextField,
 };
 use yggdrasil_ui::pages::PageHeader;
 
@@ -421,6 +421,9 @@ fn success_notice_shows_an_alert_and_a_toast() {
     assert!(html.contains("data-toast-title=\"Interno 100 eliminato.\""), "{html}");
     // Il pulsante nascosto del toast non invia il modulo che lo contiene.
     assert!(html.contains("type=\"button\""), "{html}");
+    // Il toast parte da un effetto nel browser, non da uno script inline
+    // (uno script creato dal client non si esegue).
+    assert!(!html.contains("<script"), "{html}");
 }
 
 #[test]
@@ -447,28 +450,6 @@ fn pagination_bar_uses_pagination_with_previous_next_and_current_page() {
     // La pagina corrente (indice 2) è la terza.
     assert!(current[at..].starts_with("aria-current=\"page\""), "{current}");
     assert!(current[at..current[at..].find("</a>").unwrap() + at].contains(">3"), "{current}");
-}
-
-#[test]
-fn row_actions_use_dropdown_menu() {
-    let html = ssr(|| {
-        view! {
-            <RowActions
-                edit_href="/acme/admin/extensions/100".to_string()
-                delete_href=Some("/acme/admin/extensions/100#elimina".to_string())
-            />
-        }
-        .to_html()
-    });
-    for expected in [
-        "data-name=\"DropdownMenu\"",
-        "data-name=\"DropdownMenuTrigger\"",
-        "Modifica",
-        "Elimina",
-        "href=\"/acme/admin/extensions/100#elimina\"",
-    ] {
-        assert!(html.contains(expected), "{expected}: {html}");
-    }
 }
 
 fn grid_html(href: bool) -> String {
@@ -502,8 +483,7 @@ fn grid_html(href: bool) -> String {
                 })
                 actions=Arc::new(|row: &ExtensionRow| {
                     let href = format!("/acme/admin/extensions/{}", row.number);
-                    view! { <RowEditButton href=href.clone() /> <RowActions edit_href=href delete_href=None /> }
-                        .into_any()
+                    view! { <RowEditButton href=href /> }.into_any()
                 })
                 empty=|| view! { "Nessun interno corrisponde." }
             />
@@ -528,21 +508,39 @@ fn list_grid_uses_data_grid() {
         "aria-sort=\"descending\"",
         "href=\"?ordine=numero\"",
         "--col-number-size: 120",
-        // Colonne nascondibili e fissabili.
+        // Colonne nascondibili e fissabili (menu delle intestazioni).
+        "data-name=\"DropdownMenu\"",
         "Colonne",
         "Fissa a sinistra",
         "Nascondi colonna",
+        // Testo delle celle selezionabile.
+        "select-text",
     ] {
         assert!(html.contains(expected), "{expected}: {html}");
     }
+    // Nome accessibile italiano sulla griglia.
+    let grid = from_marker(&html, "DataGrid");
+    let tag = &grid[..grid.find('>').unwrap()];
+    assert!(tag.contains("aria-label=\"Interni\""), "{tag}");
+}
+
+/// Le righe non hanno menu né script inline: quelle create dal client
+/// (aggiornamenti, ricerca) non li eseguirebbero.
+#[test]
+fn list_grid_rows_have_no_menus_or_scripts() {
+    let html = grid_html(true);
+    let body = from_marker(&html, "GridBody");
+    assert!(body.contains("data-name=\"RowEditButton\""), "{body}");
+    assert!(!body.contains("<script"), "{body}");
+    assert!(!body.contains("data-name=\"DropdownMenu\""), "{body}");
 }
 
 #[test]
 fn list_grid_row_links_to_edit() {
     let html = grid_html(true);
     let link = "href=\"/acme/admin/extensions/100\" rel=\"external\"";
-    // Cella principale (anche nella copia fissata a sinistra), pulsante
-    // "Modifica" e voce del menu della riga.
+    // Cella principale (anche nella copia fissata a sinistra) e pulsante
+    // "Modifica".
     assert!(html.matches(link).count() >= 3, "{html}");
     let edit = from_marker(&html, "RowEditButton");
     let edit = &edit[..edit.find("</a>").unwrap()];

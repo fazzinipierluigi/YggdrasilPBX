@@ -9,6 +9,7 @@
 //! registro rust-ui funzionano solo lì). I dati che si aggiornano dal client
 //! (stato di registrazione, chiamate, elenchi) non contengono dialoghi.
 
+use crate::components::hooks::use_pagination::PaginationContext;
 use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
 use crate::components::ui::alert_dialog::{
     AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
@@ -37,7 +38,6 @@ use crate::components::ui::pagination::{
     PageDirection, PaginationItem, PaginationLink, PaginationList, PaginationNav,
     PaginationNavButton,
 };
-use crate::components::hooks::use_pagination::PaginationContext;
 use crate::components::ui::select_native::SelectNative;
 use crate::components::ui::skeleton::Skeleton;
 use crate::components::ui::sonner::SonnerTrigger;
@@ -49,7 +49,7 @@ use crate::server::{
 };
 use icons::{
     ArrowDown, ArrowDownWideNarrow, ArrowUp, ArrowUpDown, ArrowUpNarrowWide, Check, ChevronDown,
-    Columns3, Ellipsis, EyeOff, PanelLeft, PanelLeftClose, Pencil, Plus, Trash2,
+    Columns3, EyeOff, PanelLeft, PanelLeftClose, Pencil, Plus,
 };
 use leptos::prelude::*;
 use serde::Serialize;
@@ -368,30 +368,41 @@ pub fn SuccessNotice(#[prop(into)] message: String) -> impl IntoView {
     .into_any()
 }
 
-/// Script che mostra il toast del `SonnerTrigger` nascosto che lo precede:
-/// aspetta il contenitore dei toast (montato da `AppShell` dopo
-/// l'idratazione), carica Sonner (`window.LazySonner` di
+/// Corpo della funzione JavaScript (argomento `b`: il `SonnerTrigger`
+/// nascosto) che mostra il toast: aspetta il contenitore dei toast (montato
+/// da `AppShell` dopo l'idratazione), carica Sonner (`window.LazySonner` di
 /// lazy_load_sonner.js) e simula il clic sul trigger, come fa il sito di
-/// rust-ui. Rinuncia dopo 15 s (pagina non idratata).
-const TOAST_SCRIPT: &str = "(function(s){var b=s&&s.previousElementSibling;if(!b){return;}var n=0;var go=function(){if(window.LazySonner&&document.querySelector('[data-name=SonnerList]')){window.LazySonner.load().then(function(){b.click();});}else if(n++<150){setTimeout(go,100);}};go();})(document.currentScript);";
+/// rust-ui. Rinuncia dopo 15 s.
+const TOAST_FUNCTION_BODY: &str = "var n=0;var go=function(){if(window.LazySonner&&document.querySelector('[data-name=SonnerList]')){window.LazySonner.load().then(function(){b.click();});}else if(n++<150){setTimeout(go,100);}};go();";
 
 /// Toast (Sonner, variante predefinita) con `message`, mostrato una volta
-/// quando il componente arriva nella pagina.
+/// quando il componente arriva nella pagina: un effetto (solo nel browser,
+/// sia dopo l'idratazione sia quando il client lo crea dopo un'azione)
+/// chiama Sonner. Nessuno script inline: quelli creati dal client non si
+/// eseguono.
 #[component]
 pub fn Toast(#[prop(into)] message: String) -> impl IntoView {
+    let holder = NodeRef::<leptos::html::Span>::new();
+    Effect::new(move |_| {
+        if let Some(trigger) = holder.get().and_then(|span| span.first_element_child()) {
+            let show = js_sys::Function::new_with_args("b", TOAST_FUNCTION_BODY);
+            let _ = show.call1(&wasm_bindgen::JsValue::NULL, &trigger);
+        }
+    });
     // sonner.js inserisce il titolo come HTML: il testo arriva già escapato.
     view! {
-        <SonnerTrigger
-            title=escape_html(&message)
-            description=""
-            class="hidden"
-            attr:r#type="button"
-            attr:aria-hidden="true"
-            attr:tabindex="-1"
-        >
-            ""
-        </SonnerTrigger>
-        <script inner_html=TOAST_SCRIPT></script>
+        <span node_ref=holder class="hidden">
+            <SonnerTrigger
+                title=escape_html(&message)
+                description=""
+                class="hidden"
+                attr:r#type="button"
+                attr:aria-hidden="true"
+                attr:tabindex="-1"
+            >
+                ""
+            </SonnerTrigger>
+        </span>
     }
     .into_any()
 }
@@ -782,7 +793,13 @@ pub fn ReadOnlyField(
 /// come `-`.
 fn slug(text: &str) -> String {
     text.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect()
 }
 
@@ -870,9 +887,20 @@ pub fn PaginationBar(page: u32, has_next: bool, href: Rc<dyn Fn(u32) -> String>)
     if has_next {
         numbers.push(current + 1);
     }
-    let hrefs: Vec<(u32, String)> = numbers.iter().map(|&number| (number, href(number - 1))).collect();
-    let prev_href = if page > 0 { href(page - 1) } else { "#".to_string() };
-    let next_href = if has_next { href(page + 1) } else { "#".to_string() };
+    let hrefs: Vec<(u32, String)> = numbers
+        .iter()
+        .map(|&number| (number, href(number - 1)))
+        .collect();
+    let prev_href = if page > 0 {
+        href(page - 1)
+    } else {
+        "#".to_string()
+    };
+    let next_href = if has_next {
+        href(page + 1)
+    } else {
+        "#".to_string()
+    };
     provide_context(PaginationContext {
         current_page: Memo::new(move |_| current),
         page_href: Callback::new(move |number: u32| {
@@ -1392,14 +1420,11 @@ impl GridState {
 /// l'intestazione ferma in cima.
 const GRID_STYLE: &str = "max-height: calc(100dvh - 9rem);";
 
-/// Larghezza della colonna delle azioni (modifica e menu della riga).
-const ACTIONS_WIDTH: u16 = 76;
-
-/// Trigger di un menu a icona (colonne, azioni della riga).
-const ICON_TRIGGER_CLASS: &str = "h-8 w-8 px-0 py-0 border-0 bg-transparent shadow-none text-muted-foreground hover:bg-accent hover:text-accent-foreground";
+/// Larghezza della colonna delle azioni (pulsante "Modifica").
+const ACTIONS_WIDTH: u16 = 48;
 
 /// Impronta del contenuto di una riga: una riga cambiata si ridisegna, una
-/// uguale resta com'è (con il suo menu aperto) agli aggiornamenti periodici.
+/// uguale resta com'è agli aggiornamenti periodici.
 fn fingerprint<R: Debug>(row: &R) -> u64 {
     let mut hasher = DefaultHasher::new();
     format!("{row:?}").hash(&mut hasher);
@@ -1427,8 +1452,10 @@ pub fn ListGrid<R>(
     cell: CellFn<R>,
     /// Pagina di modifica della riga, o `None` senza il permesso di aprirla.
     row_href: RowFn<R, Option<String>>,
-    /// Contenuto della colonna delle azioni (di solito [`RowEditButton`] e
-    /// [`RowActions`]); senza, la colonna non c'è.
+    /// Contenuto della colonna delle azioni (di solito [`RowEditButton`]);
+    /// senza, la colonna non c'è. Niente menu nelle righe: ogni menu del
+    /// registro porta uno script inline che nelle righe create dal client
+    /// non partirebbe.
     #[prop(optional)]
     actions: Option<RowFn<R, AnyView>>,
     #[prop(optional, into)] toolbar: Option<ViewFn>,
@@ -1455,7 +1482,11 @@ where
     let has_actions = actions.is_some();
     let colcount = i32::try_from(columns.len()).unwrap_or(0) + i32::from(has_actions);
     let rowcount = Signal::derive(move || i32::try_from(rows.with(Vec::len)).unwrap_or(0) + 1);
-    let hideable: Vec<GridColumn> = columns.iter().filter(|column| column.hideable).cloned().collect();
+    let hideable: Vec<GridColumn> = columns
+        .iter()
+        .filter(|column| column.hideable)
+        .cloned()
+        .collect();
     let columns = Arc::new(columns);
 
     let header = {
@@ -1463,13 +1494,23 @@ where
             .iter()
             .filter(|column| column.pinnable)
             .map(|column| {
-                grid_header_cell(column.clone(), column_index(&columns, column.key), state, true)
+                grid_header_cell(
+                    column.clone(),
+                    column_index(&columns, column.key),
+                    state,
+                    true,
+                )
             })
             .collect_view();
         let free = columns
             .iter()
             .map(|column| {
-                grid_header_cell(column.clone(), column_index(&columns, column.key), state, false)
+                grid_header_cell(
+                    column.clone(),
+                    column_index(&columns, column.key),
+                    state,
+                    false,
+                )
             })
             .collect_view();
         let actions_header = has_actions.then(|| {
@@ -1513,7 +1554,7 @@ where
                     _ => content,
                 };
                 let class = format!(
-                    "{} {} group-hover:bg-muted",
+                    "{} {} select-text group-hover:bg-muted",
                     if column.grow { "grow" } else { "" },
                     column.class
                 );
@@ -1535,7 +1576,10 @@ where
                 .filter(|column| column.pinnable)
                 .map(|column| body_cell(column, true))
                 .collect_view();
-            let free = columns.iter().map(|column| body_cell(column, false)).collect_view();
+            let free = columns
+                .iter()
+                .map(|column| body_cell(column, false))
+                .collect_view();
             let actions = actions.as_ref().map(|actions| {
                 let content = actions(&row);
                 view! {
@@ -1549,13 +1593,11 @@ where
                 }
             });
             view! {
-                // Con il menu della riga aperto la riga sale sopra le altre:
-                // le celle ferme delle righe seguenti non lo coprono.
                 <div
                     role="row"
                     data-slot="grid-row"
                     data-key=row_key(&row)
-                    class="group relative flex h-10 w-max min-w-full border-b last:border-b-0 has-[[data-state=open]]:z-40"
+                    class="group relative flex h-10 w-max min-w-full border-b last:border-b-0"
                 >
                     <div data-slot="grid-pinned" class="sticky left-0 z-10 flex">
                         {pinned}
@@ -1629,7 +1671,7 @@ where
                 {columns_menu}
             </DataGridToolbar>
             <GridWrapper attr:style=sizes>
-                <Grid rowcount=rowcount colcount=colcount style=GRID_STYLE>
+                <Grid rowcount=rowcount colcount=colcount style=GRID_STYLE label=label>
                     {header}
                     <GridBody style=String::new()>
                         <For
@@ -1811,46 +1853,6 @@ pub fn RowEditButton(#[prop(into)] href: String) -> impl IntoView {
             <Pencil />
             <span class="sr-only">"Modifica"</span>
         </a>
-    }
-    .into_any()
-}
-
-/// Menu delle azioni di una riga (`DropdownMenu`, icona `Ellipsis`):
-/// "Modifica" e, dove si può eliminare, "Elimina" (`delete_href`, di solito
-/// la pagina di modifica con `#elimina`, dove sta la conferma).
-#[component]
-pub fn RowActions(
-    #[prop(into)] edit_href: String,
-    #[prop(optional_no_strip)] delete_href: Option<String>,
-) -> impl IntoView {
-    let delete = delete_href.map(|href| {
-        view! {
-            <DropdownMenuItem class="text-destructive hover:bg-destructive/10 hover:text-destructive">
-                <DropdownMenuLink attr:href=href attr:rel="external" attr:data-dropdown-close="true">
-                    <Trash2 />
-                    "Elimina"
-                </DropdownMenuLink>
-            </DropdownMenuItem>
-        }
-    });
-    view! {
-        <DropdownMenu align=DropdownMenuAlign::End>
-            <DropdownMenuTrigger class=ICON_TRIGGER_CLASS>
-                <Ellipsis />
-                <span class="sr-only">"Azioni"</span>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent class="w-40">
-                <DropdownMenuGroup>
-                    <DropdownMenuItem>
-                        <DropdownMenuLink attr:href=edit_href attr:rel="external" attr:data-dropdown-close="true">
-                            <Pencil />
-                            "Modifica"
-                        </DropdownMenuLink>
-                    </DropdownMenuItem>
-                    {delete}
-                </DropdownMenuGroup>
-            </DropdownMenuContent>
-        </DropdownMenu>
     }
     .into_any()
 }
