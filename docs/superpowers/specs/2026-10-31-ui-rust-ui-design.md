@@ -179,7 +179,7 @@ decisioni qui sotto prevalgono sulle sezioni precedenti dove le contraddicono.
    (`data_grid`: ordinamento, colonne nascondibili e fissabili, selezione) al posto di
    `data_table`. L'ordinamento resta quello del server dove oggi c'è (parametri GET invariati).
 3. **Modifica chiara, pagina dedicata** (scelta dell'utente). Ogni riga ha un'azione visibile
-   "Modifica" (pulsante con icona matita nella riga, più il menu azioni con Modifica/Elimina) e
+   "Modifica" (pulsante con icona matita nella riga; nessun menu per riga, l'eliminazione sta nella pagina di modifica — deciso dopo la review del Task 5 per il peso degli script dei menu) e
    il clic sulla riga (o sul nome) apre la pagina di modifica. La pagina di modifica ha in alto
    il breadcrumb, il titolo "Modifica <oggetto>", i pulsanti Salva (primario) e Annulla sempre
    visibili; "Nuovo <oggetto>" è un pulsante primario in alto a destra di ogni lista.
