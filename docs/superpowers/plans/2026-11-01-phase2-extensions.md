@@ -46,11 +46,11 @@
 - Produces: in `Extension` i campi `class_of_service: Option<String>`, `max_devices: u8` (default 1), `mobile: Option<MobileForward>`, `hot_desk: bool` (default false), `pin_hash: Option<String>`, `occupant: Option<String>` (specchio, solo postazioni); `MobileForward { number: String, mode: MobileMode }`, `MobileMode::{Together, After { seconds: u8 }}` (serde `{"mode":"together"}` / `{"mode":"after","seconds":N}`).
 - Produces: `pin_hash(slug: &str, number: &str, pin: &str) -> String`, `validate_pin(&str) -> Result<(), TelephonyError>`, `validate_extension_options(&Extension) -> Result<(), TelephonyError>` (regole della spec), aggiornamento dei campi con funzioni dedicate (`set_extension_options`, `set_extension_pin`, `clear_extension_pin`) — nomi finali nel report.
 
-- [ ] **Step 1: Test (falliscono):** CRUD classi (crea/legge/aggiorna/cancella, nome non valido rifiutato, cancellazione con interni → `ClassInUse` con l'elenco); documento interno della Fase 1 senza campi nuovi letto con i default (`max_devices = 1`, `hot_desk = false`, il resto `None`); `pin_hash("acme","100","1234")` = `sha1("acme:100:1234")` esadecimale minuscolo; `validate_pin` accetta `"1234"`/`"12345678"`, rifiuta `"123"`, `"123456789"`, `"12a4"`; `validate_extension_options` rifiuta `max_devices` 0 e 6, ritardo 4 e 61, postazione con PIN/cellulare/`max_devices` > 1, numero del cellulare non valido; `Extension` serializzato in JSON non contiene mai un campo `pin`.
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa** seguendo lo stile di `route.rs`/`extension.rs` (errori `TelephonyError`, validazione con le funzioni di `validation.rs`; il numero del cellulare con le regole dei numeri composti).
-- [ ] **Step 4:** `cargo test -p yggdrasil-telephony` + clippy → PASS.
-- [ ] **Step 5: Commit** `feat: classi di servizio e opzioni avanzate degli interni nel dominio telefonico`.
+- [x] **Step 1: Test (falliscono):** CRUD classi (crea/legge/aggiorna/cancella, nome non valido rifiutato, cancellazione con interni → `ClassInUse` con l'elenco); documento interno della Fase 1 senza campi nuovi letto con i default (`max_devices = 1`, `hot_desk = false`, il resto `None`); `pin_hash("acme","100","1234")` = `sha1("acme:100:1234")` esadecimale minuscolo; `validate_pin` accetta `"1234"`/`"12345678"`, rifiuta `"123"`, `"123456789"`, `"12a4"`; `validate_extension_options` rifiuta `max_devices` 0 e 6, ritardo 4 e 61, postazione con PIN/cellulare/`max_devices` > 1, numero del cellulare non valido; `Extension` serializzato in JSON non contiene mai un campo `pin`.
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa** seguendo lo stile di `route.rs`/`extension.rs` (errori `TelephonyError`, validazione con le funzioni di `validation.rs`; il numero del cellulare con le regole dei numeri composti).
+- [x] **Step 4:** `cargo test -p yggdrasil-telephony` + clippy → PASS.
+- [x] **Step 5: Commit** `feat: classi di servizio e opzioni avanzate degli interni nel dominio telefonico`.
 
 ### Task 2: Generazione della configurazione
 
