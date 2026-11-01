@@ -12,15 +12,27 @@ use std::path::{Path, PathBuf};
 /// Commento che giustifica un'eccezione, sulla stessa riga.
 const EXCEPTION: &str = "// rust-ui: assente nel registro (";
 
-/// File controllati: ogni `.rs` di `src/pages/` più i file della shell.
+/// Ogni `.rs` sotto `dir`, sottocartelle comprese, in ordine.
+fn rs_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+    {
+        let path = entry.expect("voce della cartella").path();
+        if path.is_dir() {
+            files.extend(rs_files(&path));
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+/// File controllati: ogni `.rs` di `src/pages/` (sottocartelle comprese) più
+/// i file della shell.
 fn sources() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("pages"))
-        .expect("src/pages")
-        .map(|entry| entry.expect("voce di src/pages").path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
-        .collect();
-    files.sort();
+    let mut files = rs_files(&root.join("pages"));
     for file in ["layout.rs", "app.rs", "route_preview.rs", "lib.rs"] {
         files.push(root.join(file));
     }
@@ -100,4 +112,22 @@ fn the_guard_recognizes_raw_controls_and_exceptions() {
     ] {
         assert!(raw_control(allowed).is_none(), "{allowed}");
     }
+}
+
+/// Una pagina in una sottocartella di `src/pages/` è controllata anche lei.
+#[test]
+fn the_guard_scans_subfolders() {
+    let dir = std::env::temp_dir().join(format!("yggdrasil-guard-{}", std::process::id()));
+    let nested = dir.join("sezione").join("interna");
+    std::fs::create_dir_all(&nested).expect("cartelle di prova");
+    std::fs::write(dir.join("a.rs"), "").expect("a.rs");
+    std::fs::write(nested.join("b.rs"), "").expect("b.rs");
+    std::fs::write(nested.join("note.txt"), "").expect("note.txt");
+    let found = rs_files(&dir);
+    std::fs::remove_dir_all(&dir).expect("pulizia");
+    assert_eq!(
+        found,
+        vec![dir.join("a.rs"), nested.join("b.rs")],
+        "{found:?}"
+    );
 }

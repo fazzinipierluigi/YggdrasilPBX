@@ -395,7 +395,9 @@ fn ShellSidenavContent(groups: Vec<NavGroup>, scope: String, user_menu: AnyView)
     view! {
         <SidenavHeader>
             <div class="flex items-center gap-2 p-1 group-data-[collapsible=Icon]:p-0">
-                <span class="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidenav-primary text-sidenav-primary-foreground [&>svg]:size-4">
+                // Abete a `size-5`: a `size-4` sembrava una campanella (e
+                // `TreeDeciduous` anche a `size-5`).
+                <span class="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidenav-primary text-sidenav-primary-foreground [&>svg]:size-5">
                     <TreePine />
                 </span>
                 <div class="grid flex-1 leading-tight group-data-[collapsible=Icon]:hidden">
@@ -661,7 +663,11 @@ fn UserMenu(
                     <ChevronsUpDown />
                 </span>
             </DropdownMenuTrigger>
-            <DropdownMenuContent class="w-56" position=DropdownMenuPosition::Top>
+            // Chiuso non occupa spazio: nello Sheet (il cui `translate` fa da
+            // riferimento al `fixed` del menu) allungava lo Sheet sotto il
+            // trigger, e senza animazione d'apertura lo script del registro
+            // misura l'altezza vera (con `scale-95` il menu copriva il trigger).
+            <DropdownMenuContent class="w-56 data-[state=closed]:hidden" position=DropdownMenuPosition::Top>
                 <DropdownMenuLabel class="truncate">{label}</DropdownMenuLabel>
                 <DropdownMenuGroup>
                     <DropdownMenuItem>

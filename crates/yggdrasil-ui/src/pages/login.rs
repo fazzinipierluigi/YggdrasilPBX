@@ -80,8 +80,9 @@ pub fn AuthLayout(
             </div>
             <div class=format!("flex w-full flex-col gap-6 {width}")>
                 <a href="/" class="flex items-center gap-2 self-center font-medium">
-                    <span class="flex size-6 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                        <TreePine class="size-4" />
+                    // Abete a `size-5`: a `size-4` sembrava una campanella.
+                    <span class="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
+                        <TreePine class="size-5" />
                     </span>
                     <span>{PRODUCT_NAME}</span>
                     {subtitle

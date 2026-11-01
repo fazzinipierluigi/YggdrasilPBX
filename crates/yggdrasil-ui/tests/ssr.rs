@@ -291,6 +291,11 @@ async fn shell_uses_sidenav_wrapper() {
     assert!(html.contains("data-name=\"SidenavWrapper\""), "{html}");
     assert!(html.contains("data-name=\"SidenavTrigger\""), "{html}");
     assert!(html.contains("data-name=\"SidenavInset\""), "{html}");
+    // Marchio: abete a 20 px (`[&>svg]:size-5`); a 16 px sembrava una
+    // campanella.
+    let header = element(&html, "SidenavHeader");
+    assert!(header.contains("data-name=\"TreePine\""), "{header}");
+    assert!(header.contains("svg]:size-5"), "{header}");
     // Sidebar a tutta altezza (contenitore `fixed h-svh`), aperta: con il
     // trigger si riduce alle icone (`data-collapsible="Icon"`, vedi
     // `sidenav_collapses_to_icons`).
@@ -404,6 +409,29 @@ async fn user_menu_in_footer() {
     assert!(footer.contains("name=\"tenant\""), "{footer}");
     assert!(footer.contains("value=\"acme\""), "{footer}");
     assert!(footer.contains("yggdrasil-tema"), "{footer}");
+}
+
+/// Il menu utente chiuso non occupa spazio (`data-[state=closed]:hidden`):
+/// nello Sheet, il cui `translate` fa da riferimento al `fixed` del menu, il
+/// contenuto chiuso sotto il trigger allungava lo Sheet di ~240 px, e il
+/// menu misurato a metà della sua animazione di apertura (`scale-95`)
+/// copriva il trigger. Vale per entrambe le copie (sidebar e Sheet).
+#[tokio::test]
+async fn closed_user_menu_takes_no_space() {
+    let html = render_with("/acme/", all_permissions());
+    let marker = "data-name=\"DropdownMenuContent\"";
+    let mut tags = Vec::new();
+    let mut rest = html.as_str();
+    while let Some(at) = rest.find(marker) {
+        let start = rest[..at].rfind('<').expect("<");
+        let end = at + rest[at..].find('>').expect(">");
+        tags.push(&rest[start..=end]);
+        rest = &rest[end..];
+    }
+    assert_eq!(tags.len(), 2, "{html}");
+    for tag in tags {
+        assert!(tag.contains("data-[state=closed]:hidden"), "{tag}");
+    }
 }
 
 /// Voci del `Breadcrumb` (testo di ogni `<li>` non separatore).
@@ -572,6 +600,12 @@ fn dashboard_shows_a_running_asterisk_and_a_reachable_mongo() {
     assert!(html.contains("Verifica ARI"), "{html}");
     assert!(html.contains(">Superato<"), "{html}");
     assert!(html.contains("data-name=\"Card\""), "{html}");
+    // Dettagli con `DetailItem` del kit, come le altre schede di sola lettura.
+    assert_eq!(
+        html.matches("data-name=\"DetailItem\"").count(),
+        3,
+        "{html}"
+    );
 }
 
 #[test]
@@ -938,7 +972,12 @@ fn login_uses_field_and_card() {
         assert!(html.contains("theme__toggle_transition"), "{page}: {html}");
         assert!(html.contains("Accedi"), "{page}: {html}");
         assert!(html.contains(scope), "{page}: {html}");
-        assert!(html.contains("data-name=\"TreePine\""), "{page}: {html}");
+        // Abete a 20 px (`size-5`): a 16 px sembrava una campanella (e
+        // `TreeDeciduous` anche a 20 px).
+        let at = html.find("data-name=\"TreePine\"").expect("marchio");
+        let start = html[..at].rfind("<svg").expect("<svg");
+        let tag = &html[start..at + html[at..].find('>').expect(">")];
+        assert!(tag.contains("size-5"), "{page}: {tag}");
     }
 }
 

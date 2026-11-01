@@ -12,7 +12,7 @@ use crate::components::ui::alert::{Alert, AlertDescription};
 use crate::components::ui::card::{Card, CardContent, CardHeader, CardSize, CardTitle};
 use crate::components::ui::status::{Status, StatusIndactorVariant};
 use crate::pages::extensions::registered_label;
-use crate::pages::manage::{ErrorAlert, Loading, polled};
+use crate::pages::manage::{DetailItem, ErrorAlert, Loading, polled};
 use crate::server::{
     ACCESS_DENIED, AsteriskState, Counted, ExtensionCounts, PlatformCounts, PlatformTrunkCounts,
     RouteCounts, SESSION_MISSING, SystemStatus, TenantCounts, TrunkCounts, error_message,
@@ -179,8 +179,8 @@ pub fn last_restart_label(last_restart_unix: Option<i64>) -> String {
 }
 
 /// Card di Asterisk e di MongoDB, compatte: icona con l'indicatore
-/// `Status` (verde, arancione o neutro), stato a parole e i dettagli su
-/// righe brevi.
+/// `Status` (verde, arancione o neutro), stato a parole e i dettagli (`DetailItem`
+/// del kit) in colonne.
 #[component]
 pub fn StatusView(status: SystemStatus) -> impl IntoView {
     let asterisk = status.asterisk;
@@ -196,18 +196,13 @@ pub fn StatusView(status: SystemStatus) -> impl IntoView {
             <Card size=CardSize::Sm class="gap-2 py-3">
                 <StatusHeader title="Asterisk" label=state_label ok=state_ok icon=view! { <Server /> }.into_any() />
                 <CardContent>
-                    <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
+                    <dl class="grid grid-cols-3 gap-3">
                         {health
-                            .map(|health| {
-                                view! {
-                                    <dt class="text-muted-foreground">"Verifica ARI"</dt>
-                                    <dd>{health}</dd>
-                                }
-                            })}
-                        <dt class="text-muted-foreground">"Ultimo riavvio"</dt>
-                        <dd>{last_restart}</dd>
-                        <dt class="text-muted-foreground">"Riavvii"</dt>
-                        <dd class="tabular-nums">{asterisk.restarts}</dd>
+                            .map(|health| view! { <DetailItem label="Verifica ARI">{health}</DetailItem> })}
+                        <DetailItem label="Ultimo riavvio">{last_restart}</DetailItem>
+                        <DetailItem label="Riavvii">
+                            <span class="tabular-nums">{asterisk.restarts}</span>
+                        </DetailItem>
                     </dl>
                 </CardContent>
             </Card>

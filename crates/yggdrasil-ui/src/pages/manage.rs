@@ -915,7 +915,7 @@ pub fn PaginationBar(page: u32, has_next: bool, href: Rc<dyn Fn(u32) -> String>)
 #[component]
 pub fn DetailItem(label: &'static str, children: Children) -> impl IntoView {
     view! {
-        <div class="flex flex-col gap-1">
+        <div data-name="DetailItem" class="flex flex-col gap-1">
             <dt class="text-sm text-muted-foreground">{label}</dt>
             <dd class="text-sm">{children()}</dd>
         </div>
