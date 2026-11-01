@@ -243,6 +243,34 @@ fn assert_rendered_in_place(html: &str) {
     assert!(!html.contains("<template"), "{html}");
 }
 
+/// Pagina di modifica cablata: titolo "Modifica …", breadcrumb con la voce
+/// figlia "Modifica", "Annulla" verso l'elenco e "Salva" che invia il
+/// modulo `form`.
+fn assert_edit_page(html: &str, title: &str, form: &str, list: &str) {
+    assert!(html.contains(&format!(">{title}</h1>")), "{title}: {html}");
+    assert!(
+        html.contains("aria-current=\"page\" class=\"font-normal text-foreground\">Modifica<"),
+        "breadcrumb: {html}"
+    );
+    let header = &html[html
+        .find("data-name=\"EditPageHeader\"")
+        .expect("EditPageHeader")..];
+    assert!(
+        header.contains(&format!("href=\"{list}\" rel=\"external\"")),
+        "{header}"
+    );
+    assert!(header.contains(">Annulla<"), "{header}");
+    assert!(
+        header.contains(&format!("type=\"submit\" form=\"{form}\"")),
+        "{header}"
+    );
+    assert!(header.contains(">Salva<"), "{header}");
+    assert!(
+        html.contains(&format!("id=\"{form}\"")),
+        "modulo {form}: {html}"
+    );
+}
+
 /// Password del trunk con registrazione dei test: non deve mai uscire.
 const SECRET: &str = "SegretoTrunk42";
 
@@ -419,6 +447,12 @@ async fn trunk_pages_show_the_state_and_never_the_password() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let html = &reply.body;
     assert_rendered_in_place(html);
+    assert_edit_page(
+        html,
+        "Modifica trunk sede",
+        "trunk-form",
+        "/acme/admin/trunks",
+    );
     for expected in [
         ">Modifica trunk sede</h1>",
         "type=\"password\"",

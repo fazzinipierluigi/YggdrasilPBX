@@ -1187,8 +1187,9 @@ pub fn hidden_routes_label(count: u32) -> String {
 }
 
 /// Script del pulsante "Copia": copia il testo dell'elemento indicato da
-/// `data-copy-target` (il valore, se è un campo; API degli appunti, o `execCommand` dove manca, per
-/// esempio su HTTP non locale) e per un istante mostra "Copiato".
+/// `data-copy-target` (il valore, se è un campo) con l'API degli appunti, o
+/// con `execCommand` dove manca (per esempio su HTTP non locale), e per un
+/// istante mostra "Copiato".
 pub const COPY_SCRIPT: &str = "var b=this,t=document.getElementById(b.getAttribute('data-copy-target'));if(!t){return;}var v=t.tagName==='INPUT'?t.value:t.textContent;var done=function(){var o=b.getAttribute('data-label')||b.textContent;b.setAttribute('data-label',o);b.textContent='Copiato';setTimeout(function(){b.textContent=o;},1500);};var fallback=function(){var a=document.createElement('textarea');a.value=v;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();try{if(document.execCommand('copy')){done();}}catch(e){}document.body.removeChild(a);};if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(v).then(done,fallback);}else{fallback();}";
 
 /// Pulsante che copia il testo dell'elemento con id `target`. `inline`:

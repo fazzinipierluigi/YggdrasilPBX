@@ -304,6 +304,34 @@ fn assert_rendered_in_place(html: &str) {
     assert!(!html.contains("<template"), "{html}");
 }
 
+/// Pagina di modifica cablata: titolo "Modifica …", breadcrumb con la voce
+/// figlia "Modifica", "Annulla" verso l'elenco e "Salva" che invia il
+/// modulo `form`.
+fn assert_edit_page(html: &str, title: &str, form: &str, list: &str) {
+    assert!(html.contains(&format!(">{title}</h1>")), "{title}: {html}");
+    assert!(
+        html.contains("aria-current=\"page\" class=\"font-normal text-foreground\">Modifica<"),
+        "breadcrumb: {html}"
+    );
+    let header = &html[html
+        .find("data-name=\"EditPageHeader\"")
+        .expect("EditPageHeader")..];
+    assert!(
+        header.contains(&format!("href=\"{list}\" rel=\"external\"")),
+        "{header}"
+    );
+    assert!(header.contains(">Annulla<"), "{header}");
+    assert!(
+        header.contains(&format!("type=\"submit\" form=\"{form}\"")),
+        "{header}"
+    );
+    assert!(header.contains(">Salva<"), "{header}");
+    assert!(
+        html.contains(&format!("id=\"{form}\"")),
+        "modulo {form}: {html}"
+    );
+}
+
 #[tokio::test]
 async fn extension_list_shows_only_the_tenant_and_marks_unavailable_states() {
     let fixture = fixture().await;
@@ -654,6 +682,12 @@ async fn sip_password_appears_only_in_create_and_regenerate_responses() {
     let reply = page(&router, "/acme/admin/extensions/100", &writer).await;
     let html = &reply.body;
     assert_rendered_in_place(html);
+    assert_edit_page(
+        html,
+        "Modifica interno 100",
+        "extension-form",
+        "/acme/admin/extensions",
+    );
     for expected in [
         "Non visualizzabile",
         "Rigenera password SIP",
@@ -976,11 +1010,12 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
     // Un parametro che non è un identificatore non diventa un avviso.
     let reply = page(
         &router,
-        "/acme/admin/extensions?eliminato=Chiama%20il%20555",
+        "/acme/admin/extensions?eliminato=Chiama%20ZQXTOKEN",
         &writer,
     )
     .await;
-    assert!(!reply.body.contains("555"), "{}", reply.body);
+    assert!(!reply.body.contains("ZQXTOKEN"), "{}", reply.body);
+    assert!(!reply.body.contains("eliminato."), "{}", reply.body);
 
     let reply = page(&router, "/acme/admin/extensions/101", &writer).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -1325,6 +1360,12 @@ async fn queue_pages_pick_members_and_describe_strategies() {
         serde_json::json!({"routes": [], "hidden_routes": 1})
     );
     let reply = page(&router, "/acme/admin/queues/500", &writer).await;
+    assert_edit_page(
+        &reply.body,
+        "Modifica coda 500",
+        "queue-form",
+        "/acme/admin/queues",
+    );
     assert!(!reply.body.contains("entrata_coda"), "{}", reply.body);
     assert!(
         reply.body.contains("1 rotta che non puoi vedere"),
