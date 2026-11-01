@@ -16,8 +16,10 @@ base64 = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 phonenumber = { workspace = true }
+sha1 = { workspace = true }
 
 [dev-dependencies]
 testcontainers-modules = { version = "0.15.0", features = ["mongo"] }
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
 tempfile = { workspace = true }
+serde_json = { workspace = true }

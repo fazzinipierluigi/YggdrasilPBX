@@ -32,6 +32,11 @@ pub enum TelephonyError {
     #[error("operazione in conflitto: {0}")]
     Conflict(String),
 
+    /// La classe di servizio è assegnata a degli interni: la cancellazione
+    /// lascerebbe interni con una classe inesistente. Porta i loro numeri.
+    #[error("classe di servizio in uso dagli interni: {}", .0.join(", "))]
+    ClassInUse(Vec<String>),
+
     /// L'entità è cambiata (o è sparita) fra la lettura e la scrittura:
     /// la modifica non è stata applicata, va riletta.
     #[error("modificato nel frattempo da un'altra operazione")]

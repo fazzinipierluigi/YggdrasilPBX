@@ -6702,6 +6702,8 @@ dependencies = [
  "phonenumber",
  "rand 0.8.8",
  "serde",
+ "serde_json",
+ "sha1 0.10.7",
  "tempfile",
  "testcontainers-modules",
  "thiserror 2.0.20",

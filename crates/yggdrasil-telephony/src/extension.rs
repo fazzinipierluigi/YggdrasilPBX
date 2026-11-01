@@ -1,5 +1,7 @@
 use crate::error::TelephonyError;
-use crate::validation::{validate_caller_id, validate_name};
+use crate::validation::{
+    validate_caller_id, validate_identifier, validate_mobile_number, validate_name, validate_pin,
+};
 use base64::Engine;
 use futures::stream::TryStreamExt;
 use mongodb::Database;
@@ -7,9 +9,37 @@ use mongodb::bson::{DateTime, doc};
 use mongodb::options::ReturnDocument;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
 use yggdrasil_db::is_duplicate_key_error;
 
 pub const EXTENSIONS_COLLECTION: &str = "extensions";
+
+/// Dispositivi registrabili sullo stesso interno: 1-5.
+pub const MAX_DEVICES_RANGE: std::ops::RangeInclusive<u8> = 1..=5;
+/// Ritardo (secondi) del cellulare in modalità `After`: 5-60.
+pub const MOBILE_DELAY_RANGE: std::ops::RangeInclusive<u8> = 5..=60;
+
+fn default_max_devices() -> u8 {
+    1
+}
+
+/// Quando squilla il cellulare rispetto ai telefoni dell'interno. Serializzato
+/// con il tag `mode`: `{"mode":"together"}` o `{"mode":"after","seconds":N}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum MobileMode {
+    /// Subito, insieme ai telefoni.
+    Together,
+    /// Dopo `seconds` secondi (5-60).
+    After { seconds: u8 },
+}
+
+/// Numero unico: numero esterno che squilla per le chiamate all'interno.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MobileForward {
+    pub number: String,
+    pub mode: MobileMode,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Extension {
@@ -22,7 +52,82 @@ pub struct Extension {
     /// rotta o del trunk. Assente nei documenti creati prima della Fase 1.
     #[serde(default)]
     pub outbound_caller_id: Option<String>,
+    /// Classe di servizio (rotte in uscita consentite); assente → tutte le
+    /// rotte. Nome di una classe di `classes_of_service`.
+    #[serde(default)]
+    pub class_of_service: Option<String>,
+    /// Telefoni registrabili insieme sull'interno (1-5).
+    #[serde(default = "default_max_devices")]
+    pub max_devices: u8,
+    /// Cellulare che squilla per le chiamate all'interno.
+    #[serde(default)]
+    pub mobile: Option<MobileForward>,
+    /// Postazione condivisa (telefono fisico usato da più persone).
+    #[serde(default)]
+    pub hot_desk: bool,
+    /// `SHA1("{slug}:{numero}:{pin}")` in esadecimale minuscolo, mai il PIN.
+    #[serde(default)]
+    pub pin_hash: Option<String>,
+    /// Interno che occupa ora la postazione: specchio dell'AstDB, solo per
+    /// le postazioni.
+    #[serde(default)]
+    pub occupant: Option<String>,
     pub created_at: DateTime,
+}
+
+/// Hash del PIN come lo calcola `${SHA1(slug:numero:pin)}` di Asterisk:
+/// SHA-1 del testo UTF-8, in esadecimale minuscolo.
+pub fn pin_hash(slug: &str, number: &str, pin: &str) -> String {
+    let digest = Sha1::digest(format!("{slug}:{number}:{pin}").as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Regole sui campi avanzati dell'interno (spec, Fase 2): dispositivi 1-5;
+/// cellulare con numero valido e ritardo 5-60; una postazione ha un solo
+/// dispositivo, nessun PIN e nessun cellulare.
+pub fn validate_extension_options(extension: &Extension) -> Result<(), TelephonyError> {
+    if let Some(class) = &extension.class_of_service {
+        validate_name(class)?;
+    }
+    if !MAX_DEVICES_RANGE.contains(&extension.max_devices) {
+        return Err(TelephonyError::InvalidValue(format!(
+            "dispositivi: da {} a {}",
+            MAX_DEVICES_RANGE.start(),
+            MAX_DEVICES_RANGE.end()
+        )));
+    }
+    if let Some(mobile) = &extension.mobile {
+        validate_mobile_number(&mobile.number)?;
+        if let MobileMode::After { seconds } = mobile.mode
+            && !MOBILE_DELAY_RANGE.contains(&seconds)
+        {
+            return Err(TelephonyError::InvalidValue(format!(
+                "ritardo del cellulare: da {} a {} secondi",
+                MOBILE_DELAY_RANGE.start(),
+                MOBILE_DELAY_RANGE.end()
+            )));
+        }
+    }
+    if let Some(occupant) = &extension.occupant {
+        validate_identifier(occupant)?;
+    }
+    if extension.hot_desk {
+        let conflict = if extension.pin_hash.is_some() {
+            Some("ha un PIN")
+        } else if extension.mobile.is_some() {
+            Some("ha un cellulare")
+        } else if extension.max_devices != 1 {
+            Some("ha più di un dispositivo")
+        } else {
+            None
+        };
+        if let Some(reason) = conflict {
+            return Err(TelephonyError::InvalidValue(format!(
+                "una postazione condivisa non può avere altro che un dispositivo, senza PIN né cellulare: {reason}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn generate_sip_password() -> String {
@@ -66,6 +171,12 @@ pub async fn create_extension_with_caller_id(
         sip_username: format!("{tenant_slug}-{number}"),
         sip_password: generate_sip_password(),
         outbound_caller_id: outbound_caller_id.map(str::to_string),
+        class_of_service: None,
+        max_devices: default_max_devices(),
+        mobile: None,
+        hot_desk: false,
+        pin_hash: None,
+        occupant: None,
         created_at: DateTime::now(),
     };
     db.collection::<Extension>(EXTENSIONS_COLLECTION)
@@ -171,4 +282,106 @@ pub async fn regenerate_sip_password(
         .return_document(ReturnDocument::After)
         .await?
         .ok_or_else(|| TelephonyError::NotFound(format!("l'interno '{number}' non esiste")))
+}
+
+/// Aggiorna classe di servizio, dispositivi, cellulare e postazione
+/// condivisa. Le regole di [`validate_extension_options`] valgono sul
+/// risultato (PIN compreso: con un PIN impostato `hot_desk` è rifiutato).
+/// `NotFound` se la classe citata non esiste, `false` se l'interno non
+/// esiste, `Modified` se il PIN è cambiato fra lettura e scrittura. Se
+/// l'interno smette di essere postazione l'occupante è azzerato.
+pub async fn set_extension_options(
+    db: &Database,
+    number: &str,
+    class_of_service: Option<&str>,
+    max_devices: u8,
+    mobile: Option<&MobileForward>,
+    hot_desk: bool,
+) -> Result<bool, TelephonyError> {
+    let Some(mut extension) = find_extension(db, number).await? else {
+        return Ok(false);
+    };
+    extension.class_of_service = class_of_service.map(str::to_string);
+    extension.max_devices = max_devices;
+    extension.mobile = mobile.cloned();
+    extension.hot_desk = hot_desk;
+    validate_extension_options(&extension)?;
+    if let Some(class) = class_of_service
+        && crate::class_of_service::find_class_of_service(db, class)
+            .await?
+            .is_none()
+    {
+        return Err(TelephonyError::NotFound(format!(
+            "la classe di servizio '{class}' non esiste"
+        )));
+    }
+    let mobile_bson = mongodb::bson::to_bson(&extension.mobile)
+        .map_err(|error| TelephonyError::InvalidValue(error.to_string()))?;
+    let mut set = doc! {
+        "class_of_service": class_of_service,
+        "max_devices": i32::from(max_devices),
+        "mobile": mobile_bson,
+        "hot_desk": hot_desk,
+    };
+    if !hot_desk {
+        set.insert("occupant", mongodb::bson::Bson::Null);
+    }
+    // Il filtro sul PIN letto garantisce che la regola postazione/PIN valga
+    // anche se un altro processo lo imposta nel frattempo (`null` combacia
+    // anche con il campo assente).
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": number, "pin_hash": extension.pin_hash.as_deref() },
+            doc! { "$set": set },
+        )
+        .await?;
+    if result.matched_count > 0 {
+        Ok(true)
+    } else if find_extension(db, number).await?.is_some() {
+        Err(TelephonyError::Modified)
+    } else {
+        Ok(false)
+    }
+}
+
+/// Imposta il PIN di accesso: conserva solo l'hash (`slug` è lo slug del
+/// tenant). Una postazione condivisa non ha PIN: `Conflict`. `false` se
+/// l'interno non esiste. Il PIN in chiaro non esce da questa funzione.
+pub async fn set_extension_pin(
+    db: &Database,
+    slug: &str,
+    number: &str,
+    pin: &str,
+) -> Result<bool, TelephonyError> {
+    validate_pin(pin)?;
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": number, "hot_desk": { "$ne": true } },
+            doc! { "$set": { "pin_hash": pin_hash(slug, number, pin) } },
+        )
+        .await?;
+    if result.matched_count > 0 {
+        return Ok(true);
+    }
+    match find_extension(db, number).await? {
+        Some(_) => Err(TelephonyError::Conflict(format!(
+            "l'interno '{number}' è una postazione condivisa: non può avere un PIN"
+        ))),
+        None => Ok(false),
+    }
+}
+
+/// Toglie il PIN: l'interno non può più accedere a una postazione. `false`
+/// se l'interno non esiste.
+pub async fn clear_extension_pin(db: &Database, number: &str) -> Result<bool, TelephonyError> {
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": number },
+            doc! { "$set": { "pin_hash": mongodb::bson::Bson::Null } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
 }

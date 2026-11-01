@@ -159,6 +159,36 @@ pub fn validate_caller_id(value: &str) -> Result<(), TelephonyError> {
     }
 }
 
+/// PIN di accesso a una postazione condivisa: 4-8 cifre.
+pub fn validate_pin(value: &str) -> Result<(), TelephonyError> {
+    if (4..=8).contains(&value.len()) && value.chars().all(|c| c.is_ascii_digit()) {
+        Ok(())
+    } else {
+        // Il valore non compare nel messaggio: è un segreto.
+        Err(TelephonyError::InvalidValue(
+            "PIN: da 4 a 8 cifre".to_string(),
+        ))
+    }
+}
+
+/// Numero esterno di un cellulare: le regole dei numeri composti
+/// ([`validate_pattern`]) ma solo un numero esatto, senza `_` né
+/// metacaratteri.
+pub fn validate_mobile_number(value: &str) -> Result<(), TelephonyError> {
+    if value.starts_with('_') {
+        return Err(TelephonyError::InvalidValue(format!(
+            "numero del cellulare '{}': un numero esatto (cifre, '*', '#', '+'), 1-40 caratteri",
+            value.escape_debug()
+        )));
+    }
+    validate_pattern(value).map_err(|_| {
+        TelephonyError::InvalidValue(format!(
+            "numero del cellulare '{}': un numero esatto (cifre, '*', '#', '+'), 1-40 caratteri",
+            value.escape_debug()
+        ))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

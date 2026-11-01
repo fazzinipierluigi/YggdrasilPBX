@@ -47,6 +47,8 @@ thiserror = "2.0.20"
 futures = "0.3.34"
 # Parsing e normalizzazione E.164 dei numeri del registro chiamate: `cargo info phonenumber`.
 phonenumber = "0.3.10"
+# SHA-1 del PIN degli interni, uguale a `${SHA1()}` di Asterisk (già nel lock, via tungstenite): `cargo info sha1`.
+sha1 = "0.10.7"
 # Ora locale del registro chiamate e giorni dei filtri nel fuso di sistema:
 # `cargo info jiff` (stessa versione già nel Cargo.lock).
 jiff = "0.2.37"

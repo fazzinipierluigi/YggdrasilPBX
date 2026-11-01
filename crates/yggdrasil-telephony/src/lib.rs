@@ -6,6 +6,7 @@
 //! `docs/superpowers/specs/2026-09-27-telephony-domain-entities-design.md`.
 
 pub mod cdr;
+pub mod class_of_service;
 pub mod config_gen;
 mod error;
 pub mod extension;
