@@ -2192,7 +2192,7 @@ Merge fast-forward di `feat/phase1-cdr` in `develop` eseguito il 2026-10-30 (HEA
 nessun push); worktree e branch rimossi. Fase 1 chiusa. Prossimo: script demo in Docker
 (richiesta dell'utente), poi Fase 2.
 
-## 2026-11-01 — Rifacimento della UI web con rust-ui (merge NON eseguito)
+## 2026-11-01 — Rifacimento della UI web con rust-ui (merge fast-forward in `develop`, HEAD `702def0`)
 
 Spec `docs/superpowers/specs/2026-10-31-ui-rust-ui-design.md` (con la "Revisione del 2026-10-31"
 dopo che l'utente ha visto la shell nuova), piano `docs/superpowers/plans/2026-10-31-ui-rust-ui.md`;

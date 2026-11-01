@@ -1,13 +1,14 @@
 # STATE
 
-Aggiornato: 2026-11-01 (rifacimento della UI web con rust-ui completato sul branch
-`feature/ui-rust-ui`, in attesa di merge in `develop`; la Fase 1 è chiusa dal 2026-10-30)
+Aggiornato: 2026-11-01 (rifacimento della UI web con rust-ui chiuso con il merge
+fast-forward di `feature/ui-rust-ui` in `develop` il 2026-11-01, HEAD `702def0`; la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
 Fuori fase, chiesto dall'utente dopo aver visto la demo il 2026-10-30: rifacimento della UI web
 con i componenti e i blocchi del registro rust-ui (spec
 `docs/superpowers/specs/2026-10-31-ui-rust-ui-design.md`), completato sul branch
-`feature/ui-rust-ui` il 2026-11-01, merge in `develop` non ancora eseguito.
+`feature/ui-rust-ui` e chiuso con il merge fast-forward in `develop` il 2026-11-01 (HEAD
+`702def0`, nessun push).
 Fase 1 — MVP telefonico, in quattro pezzi (spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`):
 pezzo 1 (chiamate end-to-end) chiuso: merge fast-forward di `feat/phase1-calls` in `develop`
 eseguito il 2026-10-18 dopo conferma dell'utente (HEAD `8284150`, nessun push); pezzo 2 (pagine
@@ -618,8 +619,9 @@ CI scaffold, git con branch master/develop).
 
 ## PROSSIMA AZIONE CONCRETA
 Rifacimento della UI web con rust-ui completato sul branch `feature/ui-rust-ui` (2026-11-01):
-verifica visiva, misure e test di installazione fatti; in attesa di review finale e merge locale
-in `develop`. Minori rinviati nel JOURNAL del 2026-11-01 (backlog della Fase 11). Poi Fase 2,
+verifica visiva, misure, test di installazione, review finale e correzioni fatti; merge
+fast-forward in `develop` il 2026-11-01 (HEAD `702def0`, nessun push). L'utente controlla la UI
+nel browser e poi la TUI. Minori rinviati nel JOURNAL del 2026-11-01 (backlog della Fase 11). Poi Fase 2,
 dal brainstorming.
 
 Storico (pezzo 4 e demo):

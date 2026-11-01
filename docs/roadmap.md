@@ -133,7 +133,7 @@ verde. Il test su Asterisk 22.11 reale ha corretto la classificazione del CANCEL
 la causa delle chiamate in entrata (exten `h` del dialplan). Con questo pezzo la Fase 1 è
 completa. Scostamenti dalla spec nella sua ultima sezione.
 
-## UI web rifatta con rust-ui (branch `feature/ui-rust-ui`, merge in `develop` non ancora eseguito)
+## UI web rifatta con rust-ui (merge fast-forward di `feature/ui-rust-ui` in `develop` il 2026-11-01)
 
 Spec `docs/superpowers/specs/2026-10-31-ui-rust-ui-design.md`, piano
 `docs/superpowers/plans/2026-10-31-ui-rust-ui.md`. Chiesto dall'utente dopo aver visto la demo:
