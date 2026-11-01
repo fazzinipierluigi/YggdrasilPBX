@@ -351,11 +351,7 @@ async fn extension_list_shows_only_the_tenant_and_marks_unavailable_states() {
     // La ricerca dell'URL (anche senza JavaScript) filtra sul server.
     let reply = page(&router, "/acme/admin/extensions?q=magaz", &reader).await;
     assert!(reply.body.contains("data-key=\"101\""), "{}", reply.body);
-    assert!(
-        !reply.body.contains("data-key=\"100\""),
-        "{}",
-        reply.body
-    );
+    assert!(!reply.body.contains("data-key=\"100\""), "{}", reply.body);
     assert!(reply.body.contains("1 di 2 interni"), "{}", reply.body);
     // Senza JavaScript la ricerca e "Cancella la ricerca" conservano
     // l'ordine; `aria-sort` sta sull'intestazione di colonna.
@@ -976,11 +972,7 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
         "{}",
         reply.body
     );
-    assert!(
-        !reply.body.contains("data-key=\"101\""),
-        "{}",
-        reply.body
-    );
+    assert!(!reply.body.contains("data-key=\"101\""), "{}", reply.body);
     // Un parametro che non è un identificatore non diventa un avviso.
     let reply = page(
         &router,
@@ -1094,7 +1086,7 @@ async fn readers_see_details_without_edit_controls() {
         "Rigenera password SIP",
         "Elimina interno",
         "name=\"display_name\"",
-        "Salva modifiche",
+        "data-name=\"EditPageHeader\"",
         "data-name=\"__Dialog\"",
     ] {
         assert!(!html.contains(absent), "{absent}: {html}");
@@ -1215,7 +1207,7 @@ async fn queue_pages_pick_members_and_describe_strategies() {
     let reply = page(&router, "/acme/admin/queues", &reader).await;
     let html = &reply.body;
     for expected in [
-        "data-number=\"500\"",
+        "data-key=\"500\"",
         "Assistenza",
         "Squillano tutti",
         "2 interni: 100, 101",
@@ -1256,7 +1248,7 @@ async fn queue_pages_pick_members_and_describe_strategies() {
     for absent in [
         "Elimina coda",
         "name=\"members\"",
-        "Salva modifiche",
+        "data-name=\"EditPageHeader\"",
         "nome non visibile",
     ] {
         assert!(!html.contains(absent), "{absent}: {html}");

@@ -16,18 +16,16 @@ use crate::components::ui::alert_dialog::{
     AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 };
+use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader, CardTitle};
 use crate::components::ui::dialog::use_dialog_trigger_id;
-use crate::components::ui::label::Label;
-use crate::components::ui::table::{
-    Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableWrapper,
-};
+use crate::components::ui::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
+use crate::components::ui::field::{Field, FieldDescription, FieldLabel};
 use crate::components::ui::textarea::Textarea;
 use crate::pages::dashboard::format_restart;
 use crate::pages::manage::{
-    EmptyState, ErrorAlert, Loading, NoScriptNotice, SearchBox, SuccessNotice, matches_search,
-    notice_identifier, shown_label, use_hydrated,
+    ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice, SearchBox, SuccessNotice,
+    matches_search, notice_identifier, shown_label, use_hydrated,
 };
 use crate::pages::{PageHeader, PlatformShell};
 use crate::server::{
@@ -37,6 +35,7 @@ use crate::server::{
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
+use std::sync::Arc;
 
 /// Tenant per il collegamento "Accedi di nuovo" degli avvisi:
 /// `/platform/login`.
@@ -122,11 +121,11 @@ pub fn PlatformTrunksPage() -> impl IntoView {
     let rows = Resource::new(|| (), |_| platform_ip_trunks());
     view! {
         <PlatformShell>
-            <div class="flex flex-col gap-4">
-                <PageHeader title="Trunk IP" />
-                <p class="max-w-prose text-sm text-muted-foreground">
-                    "Un trunk per indirizzo IP accetta senza password le chiamate che arrivano dal suo host: per questo entra nella configurazione solo dopo la tua approvazione. Approva solo se l'indirizzo è davvero quello del provider del tenant. Se il tenant cambia host, porta o modo di autenticazione di un trunk approvato, il trunk torna fra le richieste in attesa."
-                </p>
+            <div class="flex flex-col gap-3">
+                <PageHeader
+                    title="Trunk IP"
+                    description="Un trunk per indirizzo IP accetta senza password le chiamate che arrivano dal suo host: per questo entra nella configurazione solo dopo la tua approvazione. Approva solo se l'indirizzo è davvero quello del provider del tenant. Se il tenant cambia host, porta o modo di autenticazione di un trunk approvato, il trunk torna fra le richieste in attesa."
+                />
                 {notice.map(|message| view! { <SuccessNotice message=message /> })}
                 <NoScriptNotice />
                 <SearchBox search=search placeholder="Cerca per tenant, trunk, host o motivo" />
@@ -146,8 +145,41 @@ pub fn PlatformTrunksPage() -> impl IntoView {
     .into_any()
 }
 
+/// Errore dell'ultima azione (approvazione, rifiuto, revoca) di una riga,
+/// mostrato sopra le sezioni: una riga della griglia è alta una riga di
+/// testo e non ha posto per un avviso.
+#[derive(Clone, Copy)]
+struct ActionError(RwSignal<Option<ManageError>>);
+
+/// Riporta nell'avviso della pagina l'errore di `action`.
+fn report_errors<A>(action: ServerAction<A>)
+where
+    A: leptos::server_fn::ServerFn<Output = (), Error = ManageError>
+        + Send
+        + Sync
+        + Clone
+        + 'static,
+    A::Output: Send + Sync,
+{
+    let Some(ActionError(error)) = use_context::<ActionError>() else {
+        return;
+    };
+    Effect::new(move |_| {
+        if let Some(Err(failure)) = action.value().get() {
+            error.set(Some(failure));
+        }
+    });
+}
+
+/// Le tre sezioni (in attesa, approvati, rifiutati), ciascuna con la sua
+/// griglia, e l'avviso dell'ultima azione fallita.
 #[component]
-fn PlatformTrunkSections(rows: Vec<PlatformTrunkRow>, search: RwSignal<String>) -> impl IntoView {
+pub fn PlatformTrunkSections(
+    rows: Vec<PlatformTrunkRow>,
+    search: RwSignal<String>,
+) -> impl IntoView {
+    let error = RwSignal::new(None::<ManageError>);
+    provide_context(ActionError(error));
     let sections = [
         (
             IpApproval::Pending,
@@ -174,7 +206,7 @@ fn PlatformTrunkSections(rows: Vec<PlatformTrunkRow>, search: RwSignal<String>) 
             ("trunk rifiutato", "trunk rifiutati"),
         ),
     ];
-    sections
+    let sections = sections
         .into_iter()
         .map(
             |(approval, title, description, empty_title, empty_description, words)| {
@@ -193,8 +225,12 @@ fn PlatformTrunkSections(rows: Vec<PlatformTrunkRow>, search: RwSignal<String>) 
                 }
             },
         )
-        .collect_view()
-        .into_any()
+        .collect_view();
+    view! {
+        {move || error.get().map(|error| view! { <ErrorAlert error=error tenant=LOGIN /> })}
+        {sections}
+    }
+    .into_any()
 }
 
 #[component]
@@ -210,7 +246,16 @@ fn TrunkSection(
 ) -> impl IntoView {
     let total = rows.len();
     let content = if total == 0 {
-        view! { <EmptyState title=empty_title description=empty_description /> }.into_any()
+        // Stato vuoto su una riga: tre sezioni vuote non devono riempire la pagina.
+        view! {
+            <Empty class="items-start gap-0 p-3 text-left">
+                <EmptyHeader class="items-start gap-1">
+                    <EmptyTitle class="text-sm">{empty_title}</EmptyTitle>
+                    <EmptyDescription class="text-xs">{empty_description}</EmptyDescription>
+                </EmptyHeader>
+            </Empty>
+        }
+        .into_any()
     } else {
         let stored = StoredValue::new(rows.clone());
         let shown = move || {
@@ -218,115 +263,102 @@ fn TrunkSection(
             stored.with_value(|rows| rows.iter().filter(|row| row_matches(row, &query)).count())
         };
         let count = move || shown_label(shown(), total, words.0, words.1);
-        let rejected = approval == IpApproval::Rejected;
-        let columns = if rejected { "6" } else { "5" };
-        let body = rows
-            .into_iter()
-            .map(|row| view! { <PlatformTrunkTableRow row=row search=search /> })
-            .collect_view();
+        let mut columns = vec![
+            // Il trunk per primo: sugli schermi stretti resta visibile accanto
+            // alle azioni.
+            GridColumn::new("name", "Trunk", 170).class("font-mono font-medium"),
+            GridColumn::new("tenant", "Tenant", 130).class("font-mono"),
+            GridColumn::new("display_name", "Descrizione", 180).grow(),
+            GridColumn::new("host", "Host", 260),
+            GridColumn::new("created", "Creato il", 220).class("tabular-nums"),
+        ];
+        if approval == IpApproval::Rejected {
+            columns.push(GridColumn::new("reason", "Motivo", 260));
+        }
+        let cell = Arc::new(
+            |row: &PlatformTrunkRow, column: &'static str| {
+                match column {
+            "tenant" => row.tenant.clone().into_any(),
+            "name" => row.name.clone().into_any(),
+            "display_name" => row.display_name.clone().into_any(),
+            "host" => host_cell(row),
+            "created" => format_restart(row.created_unix).into_any(),
+            _ => match row.reason.clone() {
+                Some(reason) => {
+                    let title = reason.clone();
+                    view! { <span class="truncate" title=title>{reason}</span> }.into_any()
+                }
+                None => view! { <span class="text-muted-foreground">"Nessun motivo indicato"</span> }
+                    .into_any(),
+            },
+        }
+            },
+        );
+        let actions = Arc::new(|row: &PlatformTrunkRow| match row.approval {
+            IpApproval::Pending => view! {
+                <ApproveDialog row=row.clone() />
+                <RejectDialog row=row.clone() />
+            }
+            .into_any(),
+            IpApproval::Approved => view! { <RevokeDialog row=row.clone() /> }.into_any(),
+            IpApproval::Rejected => view! { <ApproveDialog row=row.clone() /> }.into_any(),
+        });
+        let width = if approval == IpApproval::Pending {
+            176
+        } else {
+            96
+        };
         view! {
-            <div class="flex flex-col gap-3">
-                <span data-name="ListCount" class="text-sm text-muted-foreground">
-                    {count}
-                </span>
-                <TableWrapper class="max-h-none">
-                    <Table>
-                        <TableHeader>
-                            <TableRow>
-                                <TableHead>"Tenant"</TableHead>
-                                <TableHead>"Trunk"</TableHead>
-                                <TableHead>"Host"</TableHead>
-                                <TableHead>"Creato il"</TableHead>
-                                {rejected.then(|| view! { <TableHead>"Motivo"</TableHead> })}
-                                <TableHead>"Azioni"</TableHead>
-                            </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                            {body}
-                            <TableRow attr:hidden=move || (shown() > 0).then_some("")>
-                                <TableCell attr:colspan=columns>
-                                    <span class="text-sm text-muted-foreground">
-                                        {move || format!("Nessun trunk corrisponde a «{}».", search.get().trim())}
-                                    </span>
-                                </TableCell>
-                            </TableRow>
-                        </TableBody>
-                    </Table>
-                </TableWrapper>
-            </div>
+            <ListGrid
+                label=title
+                columns=columns
+                rows=Signal::stored(rows)
+                row_key=Arc::new(|row: &PlatformTrunkRow| format!("{}/{}", row.tenant, row.name))
+                cell=cell
+                row_href=Arc::new(|_: &PlatformTrunkRow| None)
+                actions=actions
+                actions_width=width
+                row_hidden=Arc::new(move |row: &PlatformTrunkRow| !row_matches(row, &search.get()))
+                toolbar=move || view! { <span data-name="ListCount" class="text-sm text-muted-foreground">{count}</span> }
+                empty=move || format!("Nessun trunk corrisponde a «{}».", search.get().trim())
+                unbounded=true
+            />
         }
         .into_any()
     };
     view! {
-        <Card attr:data-approval=format!("{approval:?}")>
-            <CardHeader>
-                <CardTitle>{format!("{title} ({total})")}</CardTitle>
-                <CardDescription>{description}</CardDescription>
-            </CardHeader>
-            <CardContent>{content}</CardContent>
-        </Card>
+        <section data-approval=format!("{approval:?}") aria-label=title class="flex flex-col gap-2">
+            <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h2 class="flex items-center gap-2 text-base font-semibold">
+                    {title}
+                    <Badge variant=BadgeVariant::Secondary>{total.to_string()}</Badge>
+                </h2>
+                <p class="text-sm text-muted-foreground">{description}</p>
+            </div>
+            {content}
+        </section>
     }
     .into_any()
 }
 
-/// Una riga: dati del trunk, conflitto d'host, motivo e azioni con i loro
-/// dialoghi. Nascosta (non ricreata) se non corrisponde alla ricerca.
-#[component]
-fn PlatformTrunkTableRow(row: PlatformTrunkRow, search: RwSignal<String>) -> impl IntoView {
-    let hidden = {
-        let row = row.clone();
-        move || (!row_matches(&row, &search.get())).then_some("")
-    };
-    let reason = (row.approval == IpApproval::Rejected).then(|| {
-        let text = match row.reason.clone() {
-            Some(reason) => view! { <span class="whitespace-pre-line">{reason}</span> }.into_any(),
-            None => view! { <span class="text-muted-foreground">"Nessun motivo indicato"</span> }
-                .into_any(),
-        };
-        view! { <TableCell class="max-w-xs text-sm">{text}</TableCell> }
-    });
+/// Host e porta e, per un trunk non approvato, i trunk vivi che occupano
+/// già l'host (su una riga, per intero nel `title`).
+fn host_cell(row: &PlatformTrunkRow) -> AnyView {
+    let host = format!("{}:{}", row.host, row.port);
     let conflict = (!row.holders.is_empty() && row.approval != IpApproval::Approved).then(|| {
+        let text = format!("Host già usato da: {}", row.holders.join(", "));
+        let title = text.clone();
         view! {
-            <span data-name="HostHeld" class="block text-xs text-amber-700 dark:text-amber-400">
-                {format!("Host già usato da: {}", row.holders.join(", "))}
+            <span data-name="HostHeld" class="truncate text-xs text-amber-700 dark:text-amber-400" title=title>
+                {text}
             </span>
         }
     });
-    let actions = match row.approval {
-        IpApproval::Pending => view! {
-            <ApproveDialog row=row.clone() />
-            <RejectDialog row=row.clone() />
-        }
-        .into_any(),
-        IpApproval::Approved => view! { <RevokeDialog row=row.clone() /> }.into_any(),
-        IpApproval::Rejected => view! { <ApproveDialog row=row.clone() /> }.into_any(),
-    };
-    let key = format!("{}/{}", row.tenant, row.name);
-    let host = format!("{}:{}", row.host, row.port);
-    let created = format_restart(row.created_unix);
-    let PlatformTrunkRow {
-        tenant,
-        name,
-        display_name,
-        ..
-    } = row;
     view! {
-        <TableRow attr:data-trunk=key attr:hidden=hidden>
-            <TableCell class="font-mono">{tenant}</TableCell>
-            <TableCell>
-                <span class="block font-mono font-medium">{name}</span>
-                <span class="block text-xs text-muted-foreground">{display_name}</span>
-            </TableCell>
-            <TableCell>
-                <span class="font-mono">{host}</span>
-                {conflict}
-            </TableCell>
-            <TableCell class="text-sm">{created}</TableCell>
-            {reason}
-            <TableCell>
-                <div class="flex flex-wrap items-start gap-2">{actions}</div>
-            </TableCell>
-        </TableRow>
+        <span class="flex min-w-0 items-baseline gap-2">
+            <span class="font-mono">{host}</span>
+            {conflict}
+        </span>
     }
     .into_any()
 }
@@ -344,17 +376,6 @@ fn TargetFields(row: PlatformTrunkRow) -> impl IntoView {
     .into_any()
 }
 
-/// Errore dell'ultima azione della riga.
-fn action_error(error: Option<ManageError>) -> impl IntoView {
-    error.map(|error| {
-        view! {
-            <div class="w-full min-w-48">
-                <ErrorAlert error=error tenant=LOGIN />
-            </div>
-        }
-    })
-}
-
 /// "Approva": con trunk che occupano già l'host spiega che non si può e li
 /// elenca; altrimenti chiede conferma.
 #[component]
@@ -362,7 +383,7 @@ fn ApproveDialog(row: PlatformTrunkRow) -> impl IntoView {
     let approve = ServerAction::<PlatformTrunkApprove>::new();
     let hydrated = use_hydrated();
     let pending = approve.pending();
-    let error = move || approve.value().get().and_then(Result::err);
+    report_errors(approve);
     let blocked = !row.holders.is_empty();
     let question = format!("Approvare il trunk {} di {}?", row.name, row.tenant);
     let description = if blocked {
@@ -421,7 +442,6 @@ fn ApproveDialog(row: PlatformTrunkRow) -> impl IntoView {
                 </AlertDialogBody>
             </AlertDialogContent>
         </AlertDialog>
-        {move || action_error(error())}
     }
     .into_any()
 }
@@ -431,11 +451,11 @@ fn ApproveDialog(row: PlatformTrunkRow) -> impl IntoView {
 fn ReasonField(#[prop(into)] id: String) -> impl IntoView {
     let hint_id = format!("{id}-hint");
     view! {
-        <div class="flex flex-col gap-2">
-            <Label html_for=id.clone()>
+        <Field class="gap-2">
+            <FieldLabel html_for=id.clone()>
                 "Motivo "
                 <span class="font-normal text-muted-foreground">"(facoltativo)"</span>
-            </Label>
+            </FieldLabel>
             <Textarea
                 id=id
                 name="reason"
@@ -444,12 +464,12 @@ fn ReasonField(#[prop(into)] id: String) -> impl IntoView {
                 attr:maxlength=MAX_REASON_CHARS.to_string()
                 attr:aria-describedby=hint_id.clone()
             />
-            <p id=hint_id class="text-xs text-muted-foreground">
+            <FieldDescription attr:id=hint_id class="text-xs">
                 {format!(
                     "Il tenant lo leggerà nella pagina del trunk: spiega che cosa correggere. Al massimo {MAX_REASON_CHARS} caratteri."
                 )}
-            </p>
-        </div>
+            </FieldDescription>
+        </Field>
     }
     .into_any()
 }
@@ -460,7 +480,7 @@ fn RejectDialog(row: PlatformTrunkRow) -> impl IntoView {
     let reject = ServerAction::<PlatformTrunkReject>::new();
     let hydrated = use_hydrated();
     let pending = reject.pending();
-    let error = move || reject.value().get().and_then(Result::err);
+    report_errors(reject);
     let question = format!("Rifiutare il trunk {} di {}?", row.name, row.tenant);
     let field_id = format!("reason-reject-{}-{}", row.tenant, row.name);
     view! {
@@ -496,7 +516,6 @@ fn RejectDialog(row: PlatformTrunkRow) -> impl IntoView {
                 </AlertDialogBody>
             </AlertDialogContent>
         </AlertDialog>
-        {move || action_error(error())}
     }
     .into_any()
 }
@@ -507,7 +526,7 @@ fn RevokeDialog(row: PlatformTrunkRow) -> impl IntoView {
     let revoke = ServerAction::<PlatformTrunkRevoke>::new();
     let hydrated = use_hydrated();
     let pending = revoke.pending();
-    let error = move || revoke.value().get().and_then(Result::err);
+    report_errors(revoke);
     let question = format!(
         "Revocare l'approvazione del trunk {} di {}?",
         row.name, row.tenant
@@ -546,7 +565,6 @@ fn RevokeDialog(row: PlatformTrunkRow) -> impl IntoView {
                 </AlertDialogBody>
             </AlertDialogContent>
         </AlertDialog>
-        {move || action_error(error())}
     }
     .into_any()
 }

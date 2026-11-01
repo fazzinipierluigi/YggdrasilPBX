@@ -2,20 +2,22 @@
 //! con la strategia (e la sua descrizione) e i membri scelti dagli interni
 //! con una multi-selezione con ricerca; eliminazione con conferma.
 
+use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader, CardTitle};
+use crate::components::ui::checkbox::Checkbox;
+use crate::components::ui::collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger};
 use crate::components::ui::dialog::use_dialog_trigger_id;
-use crate::components::ui::input::{Input, InputType};
-use crate::components::ui::label::Label;
-use crate::components::ui::table::{
-    Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableWrapper,
+use crate::components::ui::field::{
+    Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldLegendVariant,
 };
+use crate::components::ui::input::{Input, InputType};
+use crate::components::ui::select_native::SelectNative;
 use crate::pages::manage::{
-    BackLink, DeleteCard, DetailItem, EmptyState, ErrorAlert, Loading, NATIVE_CHECKBOX_CLASS,
-    NATIVE_SELECT_CLASS, NoScriptNotice, ReadOnlyField, SearchBox, Sort, SortColumn, SortHeader,
-    SuccessNotice, TextField, aria_sort, clear_search_href, compare_numbers, count_label,
-    detail_link, field_error, general_error, matches_search, notice_identifier, shown_label,
-    use_hydrated,
+    DeleteCard, DetailItem, EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn,
+    ListGrid, Loading, NewButton, NoScriptNotice, ReadOnlyField, RowEditButton, SearchBox,
+    SectionCard, Sort, SortColumn, SuccessNotice, TextField, clear_search_href, compare_numbers,
+    count_label, field_error, general_error, grid_sort, matches_search, notice_identifier,
+    shown_label, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
@@ -23,10 +25,11 @@ use crate::server::{
     QueueRow, QueueUpdate, QueueUsage, Strategy, current_permissions, join_members, queue_blockers,
     queue_get, queue_member_options, queues_list,
 };
+use icons::{ChevronRight, ListOrdered, X};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
-
+use std::sync::Arc;
 /// Campi del modulo di una coda.
 const FIELDS: &[&str] = &["number", "display_name", "strategy", "members"];
 
@@ -121,6 +124,10 @@ pub fn members_preview(members: &[String]) -> String {
     )
 }
 
+/// Id del modulo di una coda (il pulsante "Salva" dell'intestazione lo
+/// invia da fuori).
+const FORM: &str = "queue-form";
+
 /// Elenco (`Queues: Elenco`).
 #[component]
 pub fn QueuesPage() -> impl IntoView {
@@ -137,34 +144,28 @@ pub fn QueuesPage() -> impl IntoView {
         Resource::new(|| (), move |_| queues_list(tenant.clone()))
     };
     let new_href = format!("/{tenant}/admin/queues/new");
-    let actions = can_write.then(|| {
-        view! {
-            <Button href=new_href.clone() attr:rel="external">
-                "Nuova coda"
-            </Button>
-        }
-        .into_any()
-    });
-    let table_tenant = tenant.clone();
+    let actions = can_write
+        .then(|| view! { <NewButton href=new_href.clone() label="Nuova coda" /> }.into_any());
+    let grid_tenant = tenant.clone();
     view! {
         <TenantShell>
-            <div class="flex flex-col gap-4">
-                <PageHeader title="Code" actions=actions />
-                <p class="max-w-prose text-sm text-muted-foreground">
-                    "Una coda distribuisce le chiamate fra più interni secondo una strategia, per esempio facendoli squillare tutti insieme."
-                </p>
+            <div class="flex flex-col gap-3">
+                <PageHeader
+                    title="Code"
+                    description="Una coda distribuisce le chiamate fra più interni secondo una strategia, per esempio facendoli squillare tutti insieme."
+                    actions=actions
+                />
                 {deleted.map(|number| view! { <SuccessNotice message=format!("Coda {number} eliminata.") /> })}
-                <SearchBox search=search sort=sort placeholder="Cerca per numero, nome, strategia o membro" />
                 <Transition fallback=Loading>
                     {move || {
-                        let tenant = table_tenant.clone();
+                        let tenant = grid_tenant.clone();
                         let new_href = new_href.clone();
                         data
                             .get()
                             .map(|outcome| match outcome {
                                 Ok(rows) => {
                                     view! {
-                                        <QueueTable
+                                        <QueueGrid
                                             rows=rows
                                             search=search
                                             sort=sort
@@ -185,9 +186,9 @@ pub fn QueuesPage() -> impl IntoView {
     .into_any()
 }
 
-/// Tabella delle code (o lo stato vuoto).
+/// Griglia delle code (o lo stato vuoto con "Nuova coda").
 #[component]
-fn QueueTable(
+pub fn QueueGrid(
     rows: Vec<QueueRow>,
     search: RwSignal<String>,
     sort: RwSignal<Sort>,
@@ -197,97 +198,115 @@ fn QueueTable(
 ) -> impl IntoView {
     let total = rows.len();
     if total == 0 {
-        let action = can_write.then(|| {
-            view! {
-                <Button href=new_href attr:rel="external">
-                    "Nuova coda"
-                </Button>
-            }
-            .into_any()
-        });
+        let action =
+            can_write.then(|| view! { <NewButton href=new_href label="Nuova coda" /> }.into_any());
         let description = if can_write {
             "Crea la prima coda e scegli quali interni ne fanno parte."
         } else {
             "Non ci sono ancora code. Chiedi a un amministratore di crearle."
         };
-        return view! { <EmptyState title="Nessuna coda" description=description action=action /> }
-            .into_any();
+        return view! {
+            <EmptyState
+                title="Nessuna coda"
+                description=description
+                icon=view! { <ListOrdered /> }.into_any()
+                action=action
+            />
+        }
+        .into_any();
     }
     let can_read = current_permissions().queues >= AccessLevel::Lettura;
-    let rows = StoredValue::new(rows);
-    let visible = move || rows.with_value(|rows| visible_queues(rows, &search.get(), sort.get()));
-    let shown = move || shown_label(visible().len(), total, "coda", "code");
-    let body = move || {
-        let visible = visible();
-        if visible.is_empty() {
-            let query = search.get();
-            return view! {
-                <TableRow>
-                    <TableCell attr:colspan="4">
-                        <div class="flex flex-col items-start gap-2 text-sm text-muted-foreground">
-                            <span>{format!("Nessuna coda corrisponde a «{}».", query.trim())}</span>
-                            <a
-                                href=clear_search_href(sort.get())
-                                class="font-medium text-foreground underline underline-offset-4"
-                                on:click=move |event| {
-                                    event.prevent_default();
-                                    search.set(String::new());
-                                }
-                            >
-                                "Cancella la ricerca"
-                            </a>
-                        </div>
-                    </TableCell>
-                </TableRow>
-            }
-            .into_any();
+    let all = StoredValue::new(rows);
+    let rows = Signal::derive(move || {
+        all.with_value(|rows| visible_queues(rows, &search.get(), sort.get()))
+    });
+    let shown = move || shown_label(rows.with(Vec::len), total, "coda", "code");
+    let columns = vec![
+        GridColumn::new("number", "Numero", 140)
+            .primary()
+            .pinned()
+            .sortable(grid_sort(sort, search, SortColumn::Number))
+            .class("font-mono"),
+        GridColumn::new("name", "Nome", 200)
+            .hideable()
+            .sortable(grid_sort(sort, search, SortColumn::Name)),
+        GridColumn::new("strategy", "Strategia", 160).hideable(),
+        GridColumn::new("members", "Membri", 260)
+            .grow()
+            .hideable()
+            .class("text-muted-foreground"),
+    ];
+    let cell = Arc::new(|row: &QueueRow, column: &'static str| match column {
+        "number" => row.number.clone().into_any(),
+        "name" => row.display_name.clone().into_any(),
+        "strategy" => {
+            view! { <span title=row.strategy.description()>{row.strategy.label()}</span> }
+                .into_any()
         }
-        visible
-            .into_iter()
-            .map(|row| {
-                let href = format!("/{tenant}/admin/queues/{}", row.number);
-                let number_attr = row.number.clone();
-                view! {
-                    <TableRow attr:data-number=number_attr>
-                        <TableCell class="font-mono font-medium">
-                            {detail_link(can_read, href, row.number.clone())}
-                        </TableCell>
-                        <TableCell>{row.display_name.clone()}</TableCell>
-                        <TableCell>
-                            <span title=row.strategy.description()>{row.strategy.label()}</span>
-                        </TableCell>
-                        <TableCell class="text-muted-foreground">{members_preview(&row.members)}</TableCell>
-                    </TableRow>
-                }
-            })
-            .collect_view()
-            .into_any()
+        _ => members_preview(&row.members).into_any(),
+    });
+    let detail = move |row: &QueueRow| format!("/{tenant}/admin/queues/{}", row.number);
+    let row_href = {
+        let detail = detail.clone();
+        Arc::new(move |row: &QueueRow| can_read.then(|| detail(row)))
     };
-    view! {
-        <div class="flex flex-col gap-3">
-            <span data-name="ListCount" class="text-sm text-muted-foreground">
-                {shown}
-            </span>
-            <TableWrapper class="max-h-none">
-                <Table>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead attr:aria-sort=aria_sort(sort, SortColumn::Number)>
-                                <SortHeader label="Numero" column=SortColumn::Number sort=sort search=search />
-                            </TableHead>
-                            <TableHead attr:aria-sort=aria_sort(sort, SortColumn::Name)>
-                                <SortHeader label="Nome" column=SortColumn::Name sort=sort search=search />
-                            </TableHead>
-                            <TableHead>"Strategia"</TableHead>
-                            <TableHead>"Membri"</TableHead>
-                        </TableRow>
-                    </TableHeader>
-                    <TableBody>{body}</TableBody>
-                </Table>
-            </TableWrapper>
-        </div>
+    let toolbar = move || {
+        view! {
+            <SearchBox search=search sort=sort placeholder="Cerca per numero, nome, strategia o membro" />
+            <span data-name="ListCount" class="text-sm text-muted-foreground">{shown}</span>
+        }
+    };
+    let empty = move || {
+        let query = search.get();
+        view! {
+            <div class="flex flex-col items-start gap-2">
+                <span>{format!("Nessuna coda corrisponde a «{}».", query.trim())}</span>
+                <a
+                    href=clear_search_href(sort.get())
+                    class="font-medium text-foreground underline underline-offset-4"
+                    on:click=move |event| {
+                        event.prevent_default();
+                        search.set(String::new());
+                    }
+                >
+                    "Cancella la ricerca"
+                </a>
+            </div>
+        }
+    };
+    let row_key = Arc::new(|row: &QueueRow| row.number.clone());
+    if can_read {
+        let actions =
+            Arc::new(move |row: &QueueRow| view! { <RowEditButton href=detail(row) /> }.into_any());
+        view! {
+            <ListGrid
+                label="Code"
+                columns=columns
+                rows=rows
+                row_key=row_key
+                cell=cell
+                row_href=row_href
+                actions=actions
+                toolbar=toolbar
+                empty=empty
+            />
+        }
+        .into_any()
+    } else {
+        view! {
+            <ListGrid
+                label="Code"
+                columns=columns
+                rows=rows
+                row_key=row_key
+                cell=cell
+                row_href=row_href
+                toolbar=toolbar
+                empty=empty
+            />
+        }
+        .into_any()
     }
-    .into_any()
 }
 
 /// Valori iniziali del modulo di una coda.
@@ -299,8 +318,9 @@ struct QueueValues {
     members: Vec<String>,
 }
 
-/// Campi del modulo di una coda (comuni a creazione e modifica): in
-/// modifica il numero è di sola lettura e viaggia in un campo nascosto.
+/// Campi del modulo di una coda (comuni a creazione e modifica): numero e
+/// nome affiancati, la strategia, i membri a tutta larghezza. In modifica il
+/// numero è di sola lettura e viaggia in un campo nascosto.
 #[component]
 fn QueueFields(
     values: QueueValues,
@@ -346,17 +366,21 @@ fn QueueFields(
             error=error
         />
         <StrategyField initial=values.strategy error=error />
-        <MembersPicker options=options initial=values.members tenant=tenant error=error />
+        <div class="md:col-span-2">
+            <MembersPicker options=options initial=values.members tenant=tenant error=error />
+        </div>
     }
     .into_any()
 }
 
-/// Strategia: `<select>` nativo con la descrizione della scelta corrente
-/// sotto e il confronto di tutte a richiesta.
+/// Strategia: `SelectNative` con la descrizione della scelta corrente sotto
+/// e il confronto di tutte a richiesta (`Collapsible`).
 #[component]
 fn StrategyField(initial: Strategy, error: Signal<Option<ManageError>>) -> impl IntoView {
     let strategy = RwSignal::new(initial);
+    let value = RwSignal::new(initial.value().to_string());
     let message = move || field_error(error.get(), "strategy");
+    let invalid = move || if message().is_some() { "true" } else { "false" };
     let options = Strategy::ALL
         .into_iter()
         .map(|choice| {
@@ -372,55 +396,46 @@ fn StrategyField(initial: Strategy, error: Signal<Option<ManageError>>) -> impl 
         .map(|choice| {
             view! {
                 <li>
-                    <span class="font-medium">{choice.label()}</span>
+                    <span class="font-medium text-foreground">{choice.label()}</span>
                     ": "
                     {choice.description()}
                 </li>
             }
         })
         .collect_view();
+    let change = Callback::new(move |event: leptos::ev::Event| {
+        let chosen = event_target_value(&event);
+        if let Some(choice) = Strategy::from_value(&chosen) {
+            strategy.set(choice);
+        }
+        value.set(chosen);
+    });
     view! {
-        <div class="flex flex-col gap-2">
-            <Label html_for="field-strategy">"Strategia"</Label>
-            <select
-                id="field-strategy"
-                name="strategy"
-                class=NATIVE_SELECT_CLASS
-                aria-describedby="field-strategy-hint"
-                on:change=move |event| {
-                    if let Some(choice) = Strategy::from_value(&event_target_value(&event)) {
-                        strategy.set(choice);
-                    }
-                }
-            >
+        <Field class="gap-2" attr:data-invalid=invalid>
+            <FieldLabel html_for="field-strategy">"Strategia"</FieldLabel>
+            <SelectNative id="field-strategy" name="strategy" value=value.read_only() on_change=change>
                 {options}
-            </select>
-            <p id="field-strategy-hint" data-name="StrategyDescription" class="text-xs text-muted-foreground">
-                {move || strategy.get().description()}
-            </p>
-            <details class="text-xs text-muted-foreground">
-                <summary class="cursor-pointer">"Confronta le strategie"</summary>
-                <ul class="mt-2 flex list-disc flex-col gap-1 pl-5">{all}</ul>
-            </details>
-            {move || {
-                message()
-                    .map(|message| {
-                        view! {
-                            <p class="text-sm text-destructive" role="alert">
-                                {message}
-                            </p>
-                        }
-                    })
-            }}
-        </div>
+            </SelectNative>
+            <FieldDescription class="text-xs">{move || strategy.get().description()}</FieldDescription>
+            <Collapsible class="text-xs text-muted-foreground">
+                <CollapsibleTrigger class="inline-flex items-center gap-1 underline-offset-4 hover:underline data-[state=open]:[&_svg]:rotate-90 [&_svg]:size-3 [&_svg]:transition-transform">
+                    <ChevronRight />
+                    "Confronta le strategie"
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                    <ul class="mt-2 flex list-disc flex-col gap-1 pl-5">{all}</ul>
+                </CollapsibleContent>
+            </Collapsible>
+            {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
+        </Field>
     }
     .into_any()
 }
 
-/// Membri: interni scelti con caselle di spunta, con ricerca, "seleziona i
-/// visibili", "deseleziona tutti" e l'elenco degli scelti (anche quelli che
-/// non esistono più, da togliere). Il valore viaggia nel campo nascosto
-/// `members` (numeri separati da virgole).
+/// Membri: interni scelti con le `Checkbox` del registro, con ricerca,
+/// "Seleziona i visibili", "Deseleziona tutti" e gli scelti come `Badge`
+/// (anche quelli che non esistono più, da togliere). Il valore viaggia nel
+/// campo nascosto `members` (numeri separati da virgole).
 #[component]
 fn MembersPicker(
     options: Vec<MemberOption>,
@@ -462,22 +477,29 @@ fn MembersPicker(
                     None => format!("{number} · {MEMBER_MISSING}"),
                 };
                 let remove = number.clone();
-                let class = if missing {
-                    "inline-flex items-center gap-1 rounded-md border border-destructive/50 px-2 py-0.5 text-xs text-destructive"
+                let (variant, class) = if missing {
+                    (
+                        BadgeVariant::Outline,
+                        "gap-1 py-0 pr-0.5 font-normal border-destructive/50 text-destructive",
+                    )
                 } else {
-                    "inline-flex items-center gap-1 rounded-md border bg-muted px-2 py-0.5 text-xs"
+                    (BadgeVariant::Secondary, "gap-1 py-0 pr-0.5 font-normal")
                 };
                 view! {
-                    <li class=class data-name="SelectedMember">
-                        <span>{text}</span>
-                        <button
-                            type="button"
-                            class="rounded px-1 hover:bg-accent"
-                            aria-label=format!("Togli {number}")
-                            on:click=move |_| toggle(remove.clone(), false)
-                        >
-                            "×"
-                        </button>
+                    <li data-name="SelectedMember">
+                        <Badge variant=variant class=class>
+                            <span>{text}</span>
+                            <Button
+                                variant=ButtonVariant::Ghost
+                                size=ButtonSize::IconXs
+                                class="size-5"
+                                attr:r#type="button"
+                                attr:aria-label=format!("Togli {number}")
+                                on:click=move |_| toggle(remove.clone(), false)
+                            >
+                                <X />
+                            </Button>
+                        </Badge>
                     </li>
                 }
             })
@@ -494,21 +516,19 @@ fn MembersPicker(
                 let label_id = id.clone();
                 let number = option.number.clone();
                 let checked_number = option.number.clone();
-                let initially = initial.contains(&option.number);
                 let shown = option.clone();
+                let label = format!("{} {}", option.number, option.display_name);
                 view! {
                     <li class:hidden=move || !visible(&shown)>
-                        <label for=label_id class="flex cursor-pointer items-center gap-3 rounded-md px-2 py-1.5 hover:bg-accent">
-                            <input
-                                id=id
-                                type="checkbox"
-                                class=NATIVE_CHECKBOX_CLASS
-                                checked=initially
-                                prop:checked=move || selected.with(|members| members.contains(&checked_number))
-                                on:change=move |event| toggle(number.clone(), event_target_checked(&event))
+                        <label for=label_id class="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 hover:bg-accent">
+                            <Checkbox
+                                attr:id=id
+                                aria_label=label
+                                checked=Signal::derive(move || selected.with(|members| members.contains(&checked_number)))
+                                on_checked_change=Callback::new(move |on: bool| toggle(number.clone(), on))
                             />
                             <span class="font-mono text-sm">{option.number.clone()}</span>
-                            <span class="text-sm text-muted-foreground">{option.display_name.clone()}</span>
+                            <span class="truncate text-sm text-muted-foreground">{option.display_name.clone()}</span>
                         </label>
                     </li>
                 }
@@ -542,24 +562,24 @@ fn MembersPicker(
     };
     let extensions_href = format!("/{tenant}/admin/extensions");
     view! {
-        <fieldset class="flex flex-col gap-3" data-name="MembersPicker">
-            <legend class="text-sm font-medium">"Membri"</legend>
+        <fieldset class="flex flex-col gap-2" data-name="MembersPicker">
+            <FieldLegend variant=FieldLegendVariant::Label class="mb-0">"Membri"</FieldLegend>
             <input
                 type="hidden"
                 name="members"
                 value=initial_value
                 prop:value=move || selected.with(|members| join_members(members))
             />
-            <p class="text-xs text-muted-foreground">
+            <FieldDescription class="text-xs">
                 "Gli interni che ricevono le chiamate della coda. Si può salvare una coda senza membri e aggiungerli dopo."
-            </p>
+            </FieldDescription>
             <div class="flex flex-wrap items-center gap-2">
                 <span class="text-sm" data-name="MembersCount">{count}</span>
                 <ul class="flex flex-wrap gap-1.5">{chips}</ul>
             </div>
             {if has_options {
                 view! {
-                    <div class="flex flex-col gap-2 rounded-md border p-3">
+                    <div class="flex flex-col gap-2 rounded-md border p-2">
                         <div class="flex flex-wrap items-center gap-2">
                             <div class="min-w-48 flex-1">
                                 <Input
@@ -582,7 +602,7 @@ fn MembersPicker(
                                 "Deseleziona tutti"
                             </Button>
                         </div>
-                        <ul class="flex max-h-64 flex-col overflow-auto">{list}</ul>
+                        <ul class="grid max-h-64 overflow-auto sm:grid-cols-2 xl:grid-cols-3">{list}</ul>
                     </div>
                 }
                     .into_any()
@@ -598,16 +618,7 @@ fn MembersPicker(
                 }
                     .into_any()
             }}
-            {move || {
-                message()
-                    .map(|message| {
-                        view! {
-                            <p class="text-sm text-destructive" role="alert">
-                                {message}
-                            </p>
-                        }
-                    })
-            }}
+            {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
         </fieldset>
     }
     .into_any()
@@ -621,25 +632,22 @@ pub fn QueueNewPage() -> impl IntoView {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| queue_member_options(tenant.clone()))
     };
-    let list_href = format!("/{tenant}/admin/queues");
-    let form_list_href = list_href.clone();
     view! {
         <TenantShell>
-            <div class="flex max-w-2xl flex-col gap-4">
-                <BackLink href=list_href label="Code" />
-                <PageHeader title="Nuova coda" />
-                <NoScriptNotice />
+            <div class="flex flex-col gap-3">
                 <Suspense fallback=Loading>
                     {move || {
                         let tenant = tenant.clone();
-                        let list_href = form_list_href.clone();
                         Suspend::new(async move {
                             match options.await {
-                                Ok(options) => {
-                                    view! { <QueueCreateForm options=options tenant=tenant list_href=list_href /> }
+                                Ok(options) => view! { <QueueNewForm options=options tenant=tenant /> }.into_any(),
+                                Err(error) => {
+                                    view! {
+                                        <PageHeader title="Nuova coda" />
+                                        <ErrorAlert error=error tenant=tenant />
+                                    }
                                         .into_any()
                                 }
-                                Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
                             }
                         })
                     }}
@@ -650,12 +658,13 @@ pub fn QueueNewPage() -> impl IntoView {
     .into_any()
 }
 
+/// Pagina "Nuova coda": intestazione con Salva e Annulla e il modulo.
 #[component]
-fn QueueCreateForm(options: Vec<MemberOption>, tenant: String, list_href: String) -> impl IntoView {
+pub fn QueueNewForm(options: Vec<MemberOption>, tenant: String) -> impl IntoView {
     let create = ServerAction::<QueueCreate>::new();
     let hydrated = use_hydrated();
-    let pending = create.pending();
     let error = Signal::derive(move || create.value().get().and_then(Result::err));
+    let list_href = format!("/{tenant}/admin/queues");
     let alert_tenant = tenant.clone();
     let values = QueueValues {
         number: String::new(),
@@ -664,31 +673,32 @@ fn QueueCreateForm(options: Vec<MemberOption>, tenant: String, list_href: String
         members: Vec::new(),
     };
     view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Dati della coda"</CardTitle>
-            </CardHeader>
-            <CardContent>
-                <ActionForm action=create>
-                    <div class="flex flex-col gap-5">
-                        <input type="hidden" name="tenant" value=tenant.clone() />
-                        {move || {
-                            general_error(error.get(), FIELDS)
-                                .map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })
-                        }}
-                        <QueueFields values=values options=options editing=false tenant=tenant error=error />
-                        <div class="flex flex-wrap gap-2">
-                            <Button attr:r#type="submit" attr:disabled=move || !hydrated.get() || pending.get()>
-                                {move || if pending.get() { "Creazione…" } else { "Crea coda" }}
-                            </Button>
-                            <Button variant=ButtonVariant::Outline href=list_href attr:rel="external">
-                                "Annulla"
-                            </Button>
-                        </div>
-                    </div>
-                </ActionForm>
-            </CardContent>
-        </Card>
+        <EditPageHeader
+            title="Nuova coda"
+            form=FORM
+            cancel_href=list_href
+            pending=create.pending()
+            disabled=Signal::derive(move || !hydrated.get())
+        />
+        <NoScriptNotice />
+        <ActionForm action=create attr:id=FORM>
+            <SectionCard title="Dati della coda">
+                <div class=FORM_GRID>
+                    <input type="hidden" name="tenant" value=tenant.clone() />
+                    {move || {
+                        general_error(error.get(), FIELDS)
+                            .map(|error| {
+                                view! {
+                                    <div class="md:col-span-2">
+                                        <ErrorAlert error=error tenant=alert_tenant.clone() />
+                                    </div>
+                                }
+                            })
+                    }}
+                    <QueueFields values=values options=options editing=false tenant=tenant error=error />
+                </div>
+            </SectionCard>
+        </ActionForm>
     }
     .into_any()
 }
@@ -717,17 +727,14 @@ pub fn QueueDetailPage() -> impl IntoView {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| queue_member_options(tenant.clone()))
     });
-    let list_href = format!("/{tenant}/admin/queues");
     view! {
         <TenantShell>
-            <div class="flex max-w-3xl flex-col gap-4">
-                <BackLink href=list_href label="Code" />
-                <PageHeader title=title />
-                {created.then(|| view! { <SuccessNotice message="Coda creata." /> })}
+            <div class="flex flex-col gap-3">
                 <Suspense fallback=Loading>
                     {move || {
                         let tenant = tenant.clone();
                         let number = number.clone();
+                        let title = title.clone();
                         Suspend::new(async move {
                             let detail = detail.await;
                             let blockers = match blockers {
@@ -741,17 +748,19 @@ pub fn QueueDetailPage() -> impl IntoView {
                             match detail {
                                 Ok(Some(detail)) => {
                                     view! {
-                                        <QueueDetailView
+                                        <QueueEditor
                                             detail=detail
                                             blockers=blockers
                                             options=options
                                             tenant=tenant
+                                            created=created
                                         />
                                     }
                                         .into_any()
                                 }
                                 Ok(None) => {
                                     view! {
+                                        <PageHeader title=title />
                                         <EmptyState
                                             title="Coda inesistente"
                                             description=format!(
@@ -761,7 +770,13 @@ pub fn QueueDetailPage() -> impl IntoView {
                                     }
                                         .into_any()
                                 }
-                                Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
+                                Err(error) => {
+                                    view! {
+                                        <PageHeader title=title />
+                                        <ErrorAlert error=error tenant=tenant />
+                                    }
+                                        .into_any()
+                                }
                             }
                         })
                     }}
@@ -772,35 +787,93 @@ pub fn QueueDetailPage() -> impl IntoView {
     .into_any()
 }
 
+/// Pagina di una coda esistente: con `Scrittura` (e gli interni da
+/// scegliere) "Modifica coda …" con Salva e Annulla in alto e
+/// l'eliminazione in fondo; altrimenti la coda in sola lettura.
 #[component]
-fn QueueDetailView(
+pub fn QueueEditor(
     detail: QueueDetail,
     blockers: Option<Result<QueueUsage, ManageError>>,
     /// Interni per il modulo: `Some` solo con `Scrittura`.
     options: Option<Result<Vec<MemberOption>, ManageError>>,
     tenant: String,
+    /// Appena creata (`?creata`): l'avviso.
+    #[prop(optional)]
+    created: bool,
 ) -> impl IntoView {
-    let subtitle = (!detail.display_name.is_empty()).then(|| detail.display_name.clone());
-    let editor = match options {
-        Some(Ok(options)) => {
-            view! { <QueueEditCard detail=detail.clone() options=options tenant=tenant.clone() /> }
-                .into_any()
+    let number = detail.number.clone();
+    let notice = move || created.then(|| view! { <SuccessNotice message="Coda creata." /> });
+    let options = match options {
+        Some(Ok(options)) => options,
+        other => {
+            let error = other.and_then(Result::err);
+            return view! {
+                <PageHeader title=format!("Coda {number}") description=detail.display_name.clone() />
+                {notice()}
+                {error.map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })}
+                <QueueReadCard detail=detail.clone() tenant=tenant.clone() />
+            }
+            .into_any();
         }
-        Some(Err(error)) => view! {
-            <ErrorAlert error=error tenant=tenant.clone() />
-            <QueueReadCard detail=detail.clone() tenant=tenant.clone() />
-        }
-        .into_any(),
-        None => view! { <QueueReadCard detail=detail.clone() tenant=tenant.clone() /> }.into_any(),
     };
-    let can_write = blockers.is_some();
+    let update = ServerAction::<QueueUpdate>::new();
+    let hydrated = use_hydrated();
+    let pending = update.pending();
+    let error = Signal::derive(move || update.value().get().and_then(Result::err));
+    let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
+    let alert_tenant = tenant.clone();
+    let list_href = format!("/{tenant}/admin/queues");
+    let (fields_tenant, delete_tenant) = (tenant.clone(), tenant.clone());
+    let values = QueueValues {
+        number: detail.number.clone(),
+        display_name: detail.display_name.clone(),
+        strategy: detail.strategy,
+        members: detail
+            .members
+            .iter()
+            .map(|member| member.number.clone())
+            .collect(),
+    };
     view! {
-        {subtitle.map(|name| view! { <p class="-mt-4 text-muted-foreground">{name}</p> })}
-        {editor}
-        {can_write
-            .then(|| {
-                view! { <QueueDeleteCard number=detail.number.clone() tenant=tenant.clone() blockers=blockers /> }
-            })}
+        <EditPageHeader
+            title=format!("Modifica coda {number}")
+            subtitle=Signal::stored(detail.display_name.clone())
+            form=FORM
+            cancel_href=list_href
+            pending=pending
+            disabled=Signal::derive(move || !hydrated.get())
+        />
+        {notice()}
+        <ActionForm action=update attr:id=FORM>
+            <SectionCard title="Dati della coda" description="Le modifiche valgono dalla prossima chiamata.">
+                <div class=FORM_GRID>
+                    <input type="hidden" name="tenant" value=tenant.clone() />
+                    {move || {
+                        saved()
+                            .then(|| {
+                                view! {
+                                    <div class="md:col-span-2">
+                                        <SuccessNotice message="Modifiche salvate." />
+                                    </div>
+                                }
+                            })
+                    }}
+                    {move || {
+                        general_error(error.get(), FIELDS)
+                            .map(|error| {
+                                view! {
+                                    <div class="md:col-span-2">
+                                        <ErrorAlert error=error tenant=alert_tenant.clone() />
+                                    </div>
+                                }
+                            })
+                    }}
+                    <QueueFields values=values options=options editing=true tenant=fields_tenant error=error />
+                </div>
+            </SectionCard>
+            <NoScriptNotice />
+        </ActionForm>
+        <QueueDeleteCard number=number tenant=delete_tenant blockers=blockers />
     }
     .into_any()
 }
@@ -850,71 +923,19 @@ fn QueueReadCard(detail: QueueDetail, tenant: String) -> impl IntoView {
         view! { <ul class="flex flex-col gap-1" data-name="QueueMembers">{items}</ul> }.into_any()
     };
     view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Dati della coda"</CardTitle>
-            </CardHeader>
-            <CardContent>
-                <dl class="grid gap-4 sm:grid-cols-2">
-                    <DetailItem label="Numero">
-                        <span class="font-mono">{detail.number}</span>
-                    </DetailItem>
-                    <DetailItem label="Nome">{detail.display_name}</DetailItem>
-                    <DetailItem label="Strategia">
-                        <span class="font-medium">{detail.strategy.label()}</span>
-                        <span class="block text-xs text-muted-foreground">{detail.strategy.description()}</span>
-                    </DetailItem>
-                    <DetailItem label="Membri">{members_view}</DetailItem>
-                </dl>
-            </CardContent>
-        </Card>
-    }
-    .into_any()
-}
-
-/// Modulo di modifica della coda.
-#[component]
-fn QueueEditCard(detail: QueueDetail, options: Vec<MemberOption>, tenant: String) -> impl IntoView {
-    let update = ServerAction::<QueueUpdate>::new();
-    let hydrated = use_hydrated();
-    let pending = update.pending();
-    let error = Signal::derive(move || update.value().get().and_then(Result::err));
-    let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
-    let alert_tenant = tenant.clone();
-    let values = QueueValues {
-        number: detail.number.clone(),
-        display_name: detail.display_name.clone(),
-        strategy: detail.strategy,
-        members: detail
-            .members
-            .iter()
-            .map(|member| member.number.clone())
-            .collect(),
-    };
-    view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Dati della coda"</CardTitle>
-                <CardDescription>"Le modifiche valgono dalla prossima chiamata."</CardDescription>
-            </CardHeader>
-            <CardContent>
-                <ActionForm action=update>
-                    <div class="flex flex-col gap-5">
-                        <input type="hidden" name="tenant" value=tenant.clone() />
-                        {move || saved().then(|| view! { <SuccessNotice message="Modifiche salvate." /> })}
-                        {move || {
-                            general_error(error.get(), FIELDS)
-                                .map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })
-                        }}
-                        <QueueFields values=values options=options editing=true tenant=tenant error=error />
-                        <NoScriptNotice />
-                        <Button attr:r#type="submit" attr:disabled=move || !hydrated.get() || pending.get()>
-                            {move || if pending.get() { "Salvataggio…" } else { "Salva modifiche" }}
-                        </Button>
-                    </div>
-                </ActionForm>
-            </CardContent>
-        </Card>
+        <SectionCard title="Dati della coda">
+            <dl class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                <DetailItem label="Numero">
+                    <span class="font-mono">{detail.number}</span>
+                </DetailItem>
+                <DetailItem label="Nome">{detail.display_name}</DetailItem>
+                <DetailItem label="Strategia">
+                    <span class="font-medium">{detail.strategy.label()}</span>
+                    <span class="block text-xs text-muted-foreground">{detail.strategy.description()}</span>
+                </DetailItem>
+                <DetailItem label="Membri">{members_view}</DetailItem>
+            </dl>
+        </SectionCard>
     }
     .into_any()
 }

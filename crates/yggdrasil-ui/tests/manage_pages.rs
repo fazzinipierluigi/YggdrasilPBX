@@ -269,12 +269,12 @@ fn registered_count_agrees_in_number() {
 use std::rc::Rc;
 use std::sync::Arc;
 use yggdrasil_ui::components::ui::data_grid::SortDirection;
+use yggdrasil_ui::pages::PageHeader;
 use yggdrasil_ui::pages::manage::{
     CheckField, EditPageHeader, EmptyState, GridColumn, GridSort, ListGrid, Loading, NewButton,
     PaginationBar, ReadOnlyField, RegistrationBadge, RowEditButton, SelectField, SuccessNotice,
     TextField,
 };
-use yggdrasil_ui::pages::PageHeader;
 
 fn ssr(render: impl FnOnce() -> String + 'static) -> String {
     let _ = any_spawner::Executor::init_tokio();
@@ -284,7 +284,9 @@ fn ssr(render: impl FnOnce() -> String + 'static) -> String {
 /// Il primo elemento con `data-name="{name}"`, fino alla fine dell'HTML.
 fn from_marker<'a>(html: &'a str, name: &str) -> &'a str {
     let marker = format!("data-name=\"{name}\"");
-    let at = html.find(&marker).unwrap_or_else(|| panic!("{marker}: {html}"));
+    let at = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("{marker}: {html}"));
     let start = html[..at].rfind('<').unwrap_or(0);
     &html[start..]
 }
@@ -326,7 +328,10 @@ fn loading_uses_skeleton_with_accessible_text() {
 #[test]
 fn text_field_uses_field_with_description_and_error() {
     let html = ssr(|| {
-        let error = Signal::stored(Some(ManageError::at("outbound_caller_id", INVALID_CALLER_ID)));
+        let error = Signal::stored(Some(ManageError::at(
+            "outbound_caller_id",
+            INVALID_CALLER_ID,
+        )));
         view! {
             <TextField
                 name="outbound_caller_id"
@@ -350,8 +355,15 @@ fn text_field_uses_field_with_description_and_error() {
     ] {
         assert!(html.contains(expected), "{expected}: {html}");
     }
-    let read_only = ssr(|| view! { <ReadOnlyField label="Numero" value="100" hint="Non si può cambiare." /> }.to_html());
-    for expected in ["data-name=\"Field\"", "readonly", "value=\"100\"", "Non si può cambiare."] {
+    let read_only = ssr(|| {
+        view! { <ReadOnlyField label="Numero" value="100" hint="Non si può cambiare." /> }.to_html()
+    });
+    for expected in [
+        "data-name=\"Field\"",
+        "readonly",
+        "value=\"100\"",
+        "Non si può cambiare.",
+    ] {
         assert!(read_only.contains(expected), "{expected}: {read_only}");
     }
 }
@@ -402,15 +414,23 @@ fn check_field_uses_switch_and_a_hidden_input() {
         "{html}"
     );
     assert!(html.contains("Spiegazione."), "{html}");
-    let off = ssr(|| view! { <CheckField name="m" label="L" description="D" checked=false /> }.to_html());
-    assert!(off.contains("type=\"hidden\" name=\"m\" value=\"false\""), "{off}");
+    let off =
+        ssr(|| view! { <CheckField name="m" label="L" description="D" checked=false /> }.to_html());
+    assert!(
+        off.contains("type=\"hidden\" name=\"m\" value=\"false\""),
+        "{off}"
+    );
 }
 
 #[test]
 fn registration_badge_uses_badge() {
-    let html = ssr(|| view! { <RegistrationBadge state=RegistrationState::Registered /> }.to_html());
+    let html =
+        ssr(|| view! { <RegistrationBadge state=RegistrationState::Registered /> }.to_html());
     assert!(html.contains("data-name=\"Badge\""), "{html}");
-    assert!(html.contains(RegistrationState::Registered.label()), "{html}");
+    assert!(
+        html.contains(RegistrationState::Registered.label()),
+        "{html}"
+    );
 }
 
 #[test]
@@ -418,7 +438,10 @@ fn success_notice_shows_an_alert_and_a_toast() {
     let html = ssr(|| view! { <SuccessNotice message="Interno 100 eliminato." /> }.to_html());
     assert!(html.contains("data-name=\"Alert\""), "{html}");
     assert!(html.contains("data-name=\"SonnerTrigger\""), "{html}");
-    assert!(html.contains("data-toast-title=\"Interno 100 eliminato.\""), "{html}");
+    assert!(
+        html.contains("data-toast-title=\"Interno 100 eliminato.\""),
+        "{html}"
+    );
     // Il pulsante nascosto del toast non invia il modulo che lo contiene.
     assert!(html.contains("type=\"button\""), "{html}");
     // Il toast parte da un effetto nel browser, non da uno script inline
@@ -448,8 +471,14 @@ fn pagination_bar_uses_pagination_with_previous_next_and_current_page() {
     let current = from_marker(&html, "PaginationNav");
     let at = current.find("aria-current=\"page\"").unwrap();
     // La pagina corrente (indice 2) è la terza.
-    assert!(current[at..].starts_with("aria-current=\"page\""), "{current}");
-    assert!(current[at..current[at..].find("</a>").unwrap() + at].contains(">3"), "{current}");
+    assert!(
+        current[at..].starts_with("aria-current=\"page\""),
+        "{current}"
+    );
+    assert!(
+        current[at..current[at..].find("</a>").unwrap() + at].contains(">3"),
+        "{current}"
+    );
 }
 
 fn grid_html(href: bool) -> String {
@@ -465,7 +494,10 @@ fn grid_html(href: bool) -> String {
             select: None,
         };
         let columns = vec![
-            GridColumn::new("number", "Numero", 120).primary().pinned().sortable(sort),
+            GridColumn::new("number", "Numero", 120)
+                .primary()
+                .pinned()
+                .sortable(sort),
             GridColumn::new("name", "Nome", 200).grow().hideable(),
         ];
         view! {
@@ -568,7 +600,10 @@ fn list_grid_shows_the_empty_view_without_rows() {
         }
         .to_html()
     });
-    assert!(html.contains("Nessun interno corrisponde a «zzz»."), "{html}");
+    assert!(
+        html.contains("Nessun interno corrisponde a «zzz»."),
+        "{html}"
+    );
 }
 
 #[test]
@@ -642,7 +677,10 @@ fn kit_error_texts_are_unchanged() {
 #[test]
 fn toast_text_is_data_and_escaped() {
     use yggdrasil_ui::pages::manage::{Toast, escape_html};
-    assert_eq!(escape_html("O'Neil </script>"), "O&#39;Neil &lt;/script&gt;");
+    assert_eq!(
+        escape_html("O'Neil </script>"),
+        "O&#39;Neil &lt;/script&gt;"
+    );
     let html = ssr(|| view! { <Toast message="O'Neil </script>" /> }.to_html());
     assert!(
         html.contains("data-toast-title=\"O&amp;#39;Neil &amp;lt;/script&amp;gt;\""),
@@ -660,4 +698,416 @@ fn toast_does_not_build_code_at_runtime() {
     for forbidden in ["Function::new", "new_with_args", "new_no_args", "eval("] {
         assert!(!source.contains(forbidden), "{forbidden}");
     }
+}
+
+// --- Pagine di interni e code (Task 8) ----------------------------------------
+
+use yggdrasil_ui::pages::extensions::ExtensionEditor;
+use yggdrasil_ui::pages::manage::{NATIVE_CHECKBOX_CLASS, NATIVE_SELECT_CLASS, polled};
+use yggdrasil_ui::pages::queues::{QueueEditor, QueueGrid, QueueNewForm};
+use yggdrasil_ui::server::{
+    AccessLevel, CallsAvailability, CurrentUser, ExtensionDetail, ExtensionUsage, MemberOption,
+    Permissions, QueueDetail, QueueMember, QueueUsage,
+};
+
+/// Pagina `url` dentro la shell, come la serve il server dopo la guardia
+/// (amministratore con `Scrittura` su tutto).
+fn page(url: &str) -> String {
+    let _ = any_spawner::Executor::init_tokio();
+    let options = leptos::config::LeptosOptions::builder()
+        .output_name("yggdrasil")
+        .build();
+    let url = url.to_string();
+    yggdrasil_ui::render_ssr(move || {
+        provide_context(yggdrasil_ui::server::StatusBackend {
+            tenant_system_status: |_| Box::pin(std::future::pending()),
+            platform_system_status: || Box::pin(std::future::pending()),
+        });
+        provide_context(leptos_router::location::RequestUrl::new(&url));
+        provide_context(CurrentUser {
+            name: "mrossi".to_string(),
+        });
+        provide_context(Permissions::all(AccessLevel::Scrittura));
+        yggdrasil_ui::shell(options).to_html()
+    })
+}
+
+/// Componente renderizzato con i permessi `level` su tutto.
+fn with_level(level: AccessLevel, render: impl FnOnce() -> AnyView + 'static) -> String {
+    ssr(move || {
+        provide_context(Permissions::all(level));
+        render().to_html()
+    })
+}
+
+/// Le pagine migrate non usano più i controlli nativi scritti a mano.
+fn assert_no_native_controls(html: &str) {
+    assert!(!html.contains(NATIVE_SELECT_CLASS), "select nativo: {html}");
+    assert!(
+        !html.contains(NATIVE_CHECKBOX_CLASS),
+        "checkbox nativa: {html}"
+    );
+    assert!(!html.contains("type=\"checkbox\""), "{html}");
+    assert!(!html.contains("type=\"radio\""), "{html}");
+}
+
+/// Intestazione di una pagina di modifica: titolo, Salva primario che invia
+/// il modulo `form`, Annulla verso l'elenco.
+fn assert_edit_header(html: &str, title: &str, form: &str, list: &str) {
+    let header = from_marker(html, "EditPageHeader");
+    assert!(
+        header.contains(&format!(">{title}</h1>")),
+        "{title}: {header}"
+    );
+    assert!(header.contains(&format!("form=\"{form}\"")), "{header}");
+    assert!(header.contains("type=\"submit\""), "{header}");
+    assert!(header.contains(">Salva<"), "{header}");
+    assert!(header.contains("bg-primary"), "{header}");
+    assert!(header.contains(&format!("href=\"{list}\"")), "{header}");
+    assert!(header.contains(">Annulla<"), "{header}");
+    assert!(
+        html.contains(&format!("id=\"{form}\"")),
+        "modulo {form}: {html}"
+    );
+}
+
+fn extension_detail() -> ExtensionDetail {
+    ExtensionDetail {
+        number: "100".to_string(),
+        display_name: "Reception".to_string(),
+        sip_username: "acme-100".to_string(),
+        outbound_caller_id: Some("+390212345678".to_string()),
+        registration: RegistrationState::Registered,
+        active_calls: Some(1),
+        calls: CallsAvailability::Known,
+        sip_server: Some("pbx.example.it".to_string()),
+        sip_port: 5060,
+    }
+}
+
+fn extension_editor(level: AccessLevel) -> String {
+    with_level(level, move || {
+        let can_write = level >= AccessLevel::Scrittura;
+        let status = polled(|| async { Ok::<Option<ExtensionDetail>, ManageError>(None) });
+        view! {
+            <ExtensionEditor
+                detail=extension_detail()
+                blockers=can_write.then(|| Ok(ExtensionUsage::default()))
+                tenant="acme".to_string()
+                can_write=can_write
+                status=status
+            />
+        }
+        .into_any()
+    })
+}
+
+#[tokio::test]
+async fn extension_edit_page_has_header_fields_credentials_and_delete() {
+    let html = extension_editor(AccessLevel::Scrittura);
+    assert_edit_header(
+        &html,
+        "Modifica interno 100",
+        "extension-form",
+        "/acme/admin/extensions",
+    );
+    for expected in [
+        // Il nome dell'interno accanto al titolo.
+        "Reception",
+        "name=\"display_name\"",
+        "value=\"Reception\"",
+        "name=\"outbound_caller_id\"",
+        "data-name=\"Field\"",
+        // Campi brevi su due colonne sugli schermi larghi.
+        "md:grid-cols-2",
+        // Credenziali SIP in una Card con InputGroup e il pulsante Copia.
+        "data-name=\"InputGroup\"",
+        "value=\"acme-100\"",
+        "data-copy-target=\"sip-username-current\"",
+        "Non visualizzabile",
+        "Rigenera password SIP",
+        // Eliminazione in fondo, con il dialogo nell'HTML del server.
+        "id=\"elimina\"",
+        "Elimina interno",
+        "data-name=\"AlertDialogBody\"",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert!(!html.contains("Salva modifiche"), "{html}");
+    assert_no_native_controls(&html);
+}
+
+#[tokio::test]
+async fn extension_page_is_read_only_without_write() {
+    let html = extension_editor(AccessLevel::Lettura);
+    assert!(html.contains(">Interno 100</h1>"), "{html}");
+    for absent in [
+        "data-name=\"EditPageHeader\"",
+        "name=\"display_name\"",
+        "Elimina interno",
+        "Rigenera password SIP",
+    ] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+    assert!(html.contains("acme-100"), "{html}");
+}
+
+#[tokio::test]
+async fn new_extension_page_has_the_edit_header_and_a_dense_form() {
+    let html = page("/acme/admin/extensions/new");
+    assert_edit_header(
+        &html,
+        "Nuovo interno",
+        "extension-form",
+        "/acme/admin/extensions",
+    );
+    // Breadcrumb con la voce figlia.
+    assert!(
+        html.contains("aria-current=\"page\" class=\"font-normal text-foreground\">Nuovo<"),
+        "{html}"
+    );
+    for expected in [
+        "name=\"number\"",
+        "name=\"display_name\"",
+        "name=\"outbound_caller_id\"",
+        "md:grid-cols-2",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert!(!html.contains("Crea interno"), "{html}");
+    assert_no_native_controls(&html);
+}
+
+#[tokio::test]
+async fn list_pages_have_a_description_and_a_primary_new_button() {
+    for (url, title, new_label, new_href) in [
+        (
+            "/acme/admin/extensions",
+            "Interni",
+            "Nuovo interno",
+            "/acme/admin/extensions/new",
+        ),
+        (
+            "/acme/admin/queues",
+            "Code",
+            "Nuova coda",
+            "/acme/admin/queues/new",
+        ),
+        (
+            "/acme/admin/trunks",
+            "Trunk",
+            "Nuovo trunk",
+            "/acme/admin/trunks/new",
+        ),
+    ] {
+        let html = page(url);
+        assert!(html.contains(&format!(">{title}</h1>")), "{url}: {html}");
+        let new = from_marker(&html, "NewButton");
+        let new = &new[..new.find("</a>").unwrap()];
+        assert!(
+            new.contains(&format!("href=\"{new_href}\"")),
+            "{url}: {new}"
+        );
+        assert!(new.contains(new_label), "{url}: {new}");
+        assert!(new.contains("bg-primary"), "{url}: {new}");
+        // Descrizione compatta accanto al titolo, non un paragrafo a parte.
+        let heading = &html[html.find(&format!(">{title}</h1>")).unwrap()..];
+        assert!(
+            heading[..200].contains("text-sm text-muted-foreground"),
+            "{url}: {heading}"
+        );
+    }
+}
+
+fn queue_rows() -> Vec<QueueRow> {
+    vec![QueueRow {
+        number: "500".to_string(),
+        display_name: "Assistenza".to_string(),
+        strategy: Strategy::RingAll,
+        members: vec!["100".to_string(), "101".to_string()],
+    }]
+}
+
+#[tokio::test]
+async fn queue_list_uses_list_grid_with_edit_buttons() {
+    let html = with_level(AccessLevel::Scrittura, || {
+        view! {
+            <QueueGrid
+                rows=queue_rows()
+                search=RwSignal::new(String::new())
+                sort=RwSignal::new(Sort::from_query(None))
+                tenant="acme".to_string()
+                new_href="/acme/admin/queues/new".to_string()
+                can_write=true
+            />
+        }
+        .into_any()
+    });
+    for expected in [
+        "data-name=\"ListGrid\"",
+        "data-key=\"500\"",
+        "Assistenza",
+        "Squillano tutti",
+        "2 interni: 100, 101",
+        "href=\"/acme/admin/queues/500\" rel=\"external\"",
+        "data-name=\"RowEditButton\"",
+        "Cerca per numero, nome, strategia o membro",
+        "1 coda",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    let body = from_marker(&html, "GridBody");
+    assert!(!body.contains("data-name=\"DropdownMenu\""), "{body}");
+}
+
+#[tokio::test]
+async fn empty_queue_list_offers_the_first_queue() {
+    let html = with_level(AccessLevel::Scrittura, || {
+        view! {
+            <QueueGrid
+                rows=Vec::new()
+                search=RwSignal::new(String::new())
+                sort=RwSignal::new(Sort::from_query(None))
+                tenant="acme".to_string()
+                new_href="/acme/admin/queues/new".to_string()
+                can_write=true
+            />
+        }
+        .into_any()
+    });
+    let empty = from_marker(&html, "Empty");
+    assert!(empty.contains("Nessuna coda"), "{empty}");
+    assert!(empty.contains("data-name=\"NewButton\""), "{empty}");
+    assert!(empty.contains("Nuova coda"), "{empty}");
+}
+
+fn member_options() -> Vec<MemberOption> {
+    ["100", "101"]
+        .into_iter()
+        .zip(["Reception", "Magazzino"])
+        .map(|(number, name)| MemberOption {
+            number: number.to_string(),
+            display_name: name.to_string(),
+        })
+        .collect()
+}
+
+fn queue_editor(level: AccessLevel) -> String {
+    with_level(level, move || {
+        let can_write = level >= AccessLevel::Scrittura;
+        let detail = QueueDetail {
+            number: "500".to_string(),
+            display_name: "Assistenza".to_string(),
+            strategy: Strategy::LeastRecent,
+            members: vec![QueueMember {
+                number: "101".to_string(),
+                display_name: Some("Magazzino".to_string()),
+            }],
+            names_visible: true,
+        };
+        view! {
+            <QueueEditor
+                detail=detail
+                blockers=can_write.then(|| Ok(QueueUsage::default()))
+                options=can_write.then(|| Ok(member_options()))
+                tenant="acme".to_string()
+            />
+        }
+        .into_any()
+    })
+}
+
+#[tokio::test]
+async fn queue_edit_page_uses_registry_controls() {
+    let html = queue_editor(AccessLevel::Scrittura);
+    assert_edit_header(
+        &html,
+        "Modifica coda 500",
+        "queue-form",
+        "/acme/admin/queues",
+    );
+    for expected in [
+        "Assistenza",
+        "data-name=\"Field\"",
+        "md:grid-cols-2",
+        // Strategia: SelectNative con il nome di sempre e la scelta salvata.
+        "data-name=\"SelectNativeRoot\"",
+        "name=\"strategy\"",
+        "<option value=\"least_recent\" selected",
+        "Confronta le strategie",
+        "data-name=\"Collapsible\"",
+        // Membri: Checkbox del registro, scelti come Badge.
+        "data-name=\"MembersPicker\"",
+        "data-name=\"Checkbox\"",
+        "id=\"member-100\"",
+        "id=\"member-101\"",
+        "type=\"hidden\" name=\"members\" value=\"101\"",
+        "data-name=\"Badge\"",
+        "Cerca fra gli interni",
+        "id=\"elimina\"",
+        "Elimina coda",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    // Il membro scelto è spuntato, l'altro no.
+    let chosen = from_marker(&html, "Checkbox");
+    assert!(chosen.contains("id=\"member-100\""), "{chosen}");
+    assert!(
+        chosen[..chosen.find('>').unwrap()].contains("aria-checked=\"false\""),
+        "{chosen}"
+    );
+    assert!(
+        html.contains("aria-checked=\"true\" aria-label=\"101"),
+        "{html}"
+    );
+    assert_no_native_controls(&html);
+}
+
+#[tokio::test]
+async fn queue_page_is_read_only_without_write() {
+    let html = queue_editor(AccessLevel::Lettura);
+    assert!(html.contains(">Coda 500</h1>"), "{html}");
+    for absent in [
+        "data-name=\"EditPageHeader\"",
+        "name=\"members\"",
+        "Elimina coda",
+    ] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+    assert!(html.contains("Magazzino"), "{html}");
+}
+
+#[tokio::test]
+async fn new_queue_form_has_the_edit_header() {
+    let html = with_level(AccessLevel::Scrittura, || {
+        view! { <QueueNewForm options=member_options() tenant="acme".to_string() /> }.into_any()
+    });
+    assert_edit_header(&html, "Nuova coda", "queue-form", "/acme/admin/queues");
+    for expected in [
+        "name=\"number\"",
+        "<option value=\"ring_all\" selected",
+        "data-name=\"MembersPicker\"",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert_no_native_controls(&html);
+}
+
+#[test]
+fn copy_button_copies_the_value_of_an_input() {
+    use yggdrasil_ui::pages::manage::COPY_SCRIPT;
+    // Il campo delle credenziali è un <input readonly>: il testo è nel valore.
+    assert!(COPY_SCRIPT.contains("t.value"), "{COPY_SCRIPT}");
+}
+
+#[test]
+fn credentials_panel_uses_input_groups() {
+    let html = yggdrasil_ui::render_ssr(|| {
+        view! { <CredentialsPanel credentials=credentials() /> }.to_html()
+    });
+    assert!(
+        html.matches("data-name=\"InputGroup\"").count() >= 3,
+        "{html}"
+    );
+    assert!(html.contains("value=\"s3greta-sip\""), "{html}");
 }

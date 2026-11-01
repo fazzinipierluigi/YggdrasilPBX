@@ -17,7 +17,9 @@ use crate::components::ui::alert_dialog::{
 };
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonClass, ButtonSize, ButtonVariant};
-use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader, CardTitle};
+use crate::components::ui::card::{
+    Card, CardContent, CardDescription, CardHeader, CardSize, CardTitle,
+};
 use crate::components::ui::collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger};
 pub use crate::components::ui::data_grid::SortDirection;
 use crate::components::ui::data_grid::{
@@ -35,6 +37,9 @@ use crate::components::ui::field::{
     Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldVariant,
 };
 use crate::components::ui::input::{Input, InputType};
+use crate::components::ui::input_group::{
+    InputGroup, InputGroupAddon, InputGroupAddonAlign, InputGroupInput,
+};
 use crate::components::ui::pagination::{
     PageDirection, PaginationItem, PaginationLink, PaginationList, PaginationNav,
     PaginationNavButton,
@@ -43,7 +48,6 @@ use crate::components::ui::select_native::SelectNative;
 use crate::components::ui::skeleton::Skeleton;
 use crate::components::ui::sonner::SonnerTrigger;
 use crate::components::ui::switch::Switch;
-use crate::pages::PageHeader;
 use crate::pages::dashboard::refresh_every;
 use crate::server::{
     ACCESS_DENIED, ManageError, RegistrationState, SESSION_MISSING, SipCredentials,
@@ -1183,23 +1187,84 @@ pub fn hidden_routes_label(count: u32) -> String {
 }
 
 /// Script del pulsante "Copia": copia il testo dell'elemento indicato da
-/// `data-copy-target` (API degli appunti, o `execCommand` dove manca, per
+/// `data-copy-target` (il valore, se è un campo; API degli appunti, o `execCommand` dove manca, per
 /// esempio su HTTP non locale) e per un istante mostra "Copiato".
-pub const COPY_SCRIPT: &str = "var b=this,t=document.getElementById(b.getAttribute('data-copy-target'));if(!t){return;}var v=t.textContent;var done=function(){var o=b.getAttribute('data-label')||b.textContent;b.setAttribute('data-label',o);b.textContent='Copiato';setTimeout(function(){b.textContent=o;},1500);};var fallback=function(){var a=document.createElement('textarea');a.value=v;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();try{if(document.execCommand('copy')){done();}}catch(e){}document.body.removeChild(a);};if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(v).then(done,fallback);}else{fallback();}";
+pub const COPY_SCRIPT: &str = "var b=this,t=document.getElementById(b.getAttribute('data-copy-target'));if(!t){return;}var v=t.tagName==='INPUT'?t.value:t.textContent;var done=function(){var o=b.getAttribute('data-label')||b.textContent;b.setAttribute('data-label',o);b.textContent='Copiato';setTimeout(function(){b.textContent=o;},1500);};var fallback=function(){var a=document.createElement('textarea');a.value=v;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();try{if(document.execCommand('copy')){done();}}catch(e){}document.body.removeChild(a);};if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(v).then(done,fallback);}else{fallback();}";
 
-/// Pulsante che copia il testo dell'elemento con id `target`.
+/// Pulsante che copia il testo dell'elemento con id `target`. `inline`:
+/// leggero, dentro un `InputGroupAddon` accanto al campo da copiare.
 #[component]
-pub fn CopyButton(#[prop(into)] target: String, label: &'static str) -> impl IntoView {
+pub fn CopyButton(
+    #[prop(into)] target: String,
+    label: &'static str,
+    #[prop(optional)] inline: bool,
+) -> impl IntoView {
+    let (variant, class) = if inline {
+        (ButtonVariant::Ghost, "h-7 px-2")
+    } else {
+        (ButtonVariant::Outline, "")
+    };
     view! {
         <Button
-            variant=ButtonVariant::Outline
+            variant=variant
             size=ButtonSize::Sm
+            class=class
             attr:r#type="button"
             attr:data-copy-target=target
             attr:onclick=COPY_SCRIPT
         >
             {label}
         </Button>
+    }
+    .into_any()
+}
+
+/// Valore di sola lettura da copiare (credenziali SIP): `Field` con
+/// l'etichetta e un `InputGroup` col campo e, se `copy`, il pulsante "Copia".
+#[component]
+pub fn CopyField(
+    label: &'static str,
+    /// Id del campo, bersaglio del pulsante "Copia".
+    id: &'static str,
+    #[prop(into)] value: String,
+    #[prop(default = true)] copy: bool,
+) -> impl IntoView {
+    view! {
+        <Field class="gap-1.5">
+            <FieldLabel html_for=id class="text-xs font-normal text-muted-foreground">{label}</FieldLabel>
+            <InputGroup>
+                <InputGroupInput id=id readonly=true class="font-mono read-only:bg-transparent" attr:value=value />
+                {copy
+                    .then(|| {
+                        view! {
+                            <InputGroupAddon align=InputGroupAddonAlign::InlineEnd>
+                                <CopyButton target=id label="Copia" inline=true />
+                            </InputGroupAddon>
+                        }
+                    })}
+            </InputGroup>
+        </Field>
+    }
+    .into_any()
+}
+
+/// Scheda compatta di una pagina di modifica (`Card` piccola): titolo,
+/// descrizione facoltativa e contenuto.
+#[component]
+pub fn SectionCard(
+    title: &'static str,
+    #[prop(optional, into)] description: Option<String>,
+    #[prop(optional, into)] class: String,
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <Card size=CardSize::Sm class=class>
+            <CardHeader>
+                <CardTitle>{title}</CardTitle>
+                {description.map(|text| view! { <CardDescription>{text}</CardDescription> })}
+            </CardHeader>
+            <CardContent>{children()}</CardContent>
+        </Card>
     }
     .into_any()
 }
@@ -1220,21 +1285,23 @@ pub fn CredentialsPanel(credentials: SipCredentials) -> impl IntoView {
         credentials.sip_username, credentials.sip_password
     );
     view! {
-        <div data-name="SipCredentials" class="flex flex-col gap-4">
+        <div data-name="SipCredentials" class="@container flex flex-col gap-3">
             <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert">
                 <AlertTitle>"Copia ora la password"</AlertTitle>
                 <AlertDescription>
                     "La password SIP non verrà più mostrata. Se la perdi dovrai rigenerarla, e il telefono andrà riconfigurato."
                 </AlertDescription>
             </Alert>
-            <dl class="grid gap-3 sm:grid-cols-[auto_1fr_auto] sm:items-center">
-                <CredentialRow label="Server (dominio SIP)" id="sip-server" value=server copy=credentials.sip_server.is_some() />
-                <CredentialRow label="Porta" id="sip-port" value=format!("{port} (UDP o TCP)") copy=false />
-                <CredentialRow label="Nome utente" id="sip-username" value=credentials.sip_username.clone() copy=true />
-                <CredentialRow label="Password" id="sip-password" value=credentials.sip_password.clone() copy=true />
-            </dl>
+            // Due colonne solo se il contenitore è largo (anche nella colonna
+            // stretta della pagina dell'interno).
+            <div class="grid gap-3 @lg:grid-cols-2">
+                <CopyField label="Nome utente" id="sip-username" value=credentials.sip_username.clone() />
+                <CopyField label="Password" id="sip-password" value=credentials.sip_password.clone() />
+                <CopyField label="Server (dominio SIP)" id="sip-server" value=server copy=credentials.sip_server.is_some() />
+                <CopyField label="Porta" id="sip-port" value=format!("{port} (UDP o TCP)") copy=false />
+            </div>
             <pre id="sip-all" class="hidden">{all}</pre>
-            <div class="flex flex-wrap gap-2">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
                 <CopyButton target="sip-all" label="Copia tutte le credenziali" />
             </div>
             <p class="text-xs text-muted-foreground">
@@ -1245,27 +1312,25 @@ pub fn CredentialsPanel(credentials: SipCredentials) -> impl IntoView {
     .into_any()
 }
 
-#[component]
-fn CredentialRow(
-    label: &'static str,
-    id: &'static str,
-    #[prop(into)] value: String,
-    copy: bool,
-) -> impl IntoView {
-    view! {
-        <dt class="text-sm text-muted-foreground">{label}</dt>
-        <dd id=id class="break-all font-mono text-sm">
-            {value}
-        </dd>
-        <dd>{copy.then(|| view! { <CopyButton target=id label="Copia" /> })}</dd>
+/// Griglia dei campi di un modulo di modifica: due colonne dagli schermi
+/// medi (campi brevi affiancati), una su quelli stretti.
+pub const FORM_GRID: &str = "grid gap-4 md:grid-cols-2";
+
+/// Classi di un pulsante piccolo del registro per un collegamento (`<a>`):
+/// `Button` con `href` richiede il Router, che i componenti provati da soli
+/// non hanno.
+pub fn link_button_class(variant: ButtonVariant) -> String {
+    ButtonClass {
+        variant,
+        size: ButtonSize::Sm,
     }
-    .into_any()
+    .to_class()
 }
 
 // --- Intestazioni e pulsanti delle pagine ------------------------------------
 
 /// Pulsante primario "Nuovo …" in alto a destra di un elenco (per
-/// [`PageHeader`]) e nello stato vuoto: un collegamento alla pagina di
+/// [`crate::pages::PageHeader`]) e nello stato vuoto: un collegamento alla pagina di
 /// creazione con l'icona `Plus`.
 #[component]
 pub fn NewButton(#[prop(into)] href: String, label: &'static str) -> impl IntoView {
@@ -1283,11 +1348,13 @@ pub fn NewButton(#[prop(into)] href: String, label: &'static str) -> impl IntoVi
     .into_any()
 }
 
-/// Intestazione di una pagina di modifica: titolo ("Modifica interno 100")
-/// e, sempre visibili (l'intestazione resta in cima scorrendo), "Annulla"
-/// (torna a `cancel_href`) e "Salva" (primario, invia il modulo con id
-/// `form`). `disabled` blocca il salvataggio (prima dell'idratazione);
-/// `pending` mostra "Salvataggio…".
+/// Intestazione di una pagina di modifica: titolo ("Modifica interno 100",
+/// "Nuovo interno"), sottotitolo facoltativo accanto (il nome, che segue
+/// l'ultimo salvataggio) e, sempre visibili (l'intestazione resta in cima
+/// scorrendo), "Annulla" (torna a `cancel_href`) e "Salva" (primario, invia
+/// il modulo con id `form`). `disabled` blocca il salvataggio (prima
+/// dell'idratazione); `pending` mostra "Salvataggio…"; `done` toglie i
+/// pulsanti (per esempio dopo la creazione, quando la pagina mostra l'esito).
 #[component]
 pub fn EditPageHeader(
     #[prop(into)] title: String,
@@ -1295,34 +1362,43 @@ pub fn EditPageHeader(
     #[prop(into)] cancel_href: String,
     #[prop(into)] pending: Signal<bool>,
     #[prop(into)] disabled: Signal<bool>,
+    #[prop(optional, into)] subtitle: Option<Signal<String>>,
+    #[prop(optional, into)] done: Signal<bool>,
 ) -> impl IntoView {
     let cancel_class = ButtonClass {
         variant: ButtonVariant::Outline,
         size: ButtonSize::Sm,
     }
     .to_class();
-    let actions = view! {
-        <div class="flex items-center gap-2">
-            <a href=cancel_href rel="external" class=cancel_class>
-                "Annulla"
-            </a>
-            <Button
-                size=ButtonSize::Sm
-                attr:r#type="submit"
-                attr:form=form
-                attr:disabled=move || disabled.get() || pending.get()
-            >
-                {move || if pending.get() { "Salvataggio…" } else { "Salva" }}
-            </Button>
-        </div>
-    }
-    .into_any();
+    let subtitle = subtitle.map(|subtitle| {
+        view! {
+            <p data-name="Subtitle" class="truncate text-sm text-muted-foreground">
+                {move || subtitle.get()}
+            </p>
+        }
+    });
     view! {
         <div
             data-name="EditPageHeader"
-            class="sticky top-0 z-30 -mx-3 -mt-3 border-b bg-background px-3 py-2 md:-mx-4 md:-mt-4 md:px-4"
+            class="sticky top-0 z-30 -mx-3 -mt-3 flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b bg-background/95 px-3 py-2 backdrop-blur md:-mx-4 md:-mt-4 md:px-4"
         >
-            <PageHeader title=title actions=Some(actions) />
+            <div class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                <h1 class="text-xl font-semibold tracking-tight">{title}</h1>
+                {subtitle}
+            </div>
+            <div class="flex items-center gap-2" class:hidden=move || done.get()>
+                <a href=cancel_href rel="external" class=cancel_class>
+                    "Annulla"
+                </a>
+                <Button
+                    size=ButtonSize::Sm
+                    attr:r#type="submit"
+                    attr:form=form
+                    attr:disabled=move || disabled.get() || pending.get()
+                >
+                    {move || if pending.get() { "Salvataggio…" } else { "Salva" }}
+                </Button>
+            </div>
         </div>
     }
     .into_any()
@@ -1539,6 +1615,14 @@ pub fn ListGrid<R>(
     /// non partirebbe.
     #[prop(optional)]
     actions: Option<RowFn<R, AnyView>>,
+    /// Larghezza in pixel della colonna delle azioni (più pulsanti).
+    #[prop(default = ACTIONS_WIDTH)]
+    actions_width: u16,
+    /// Righe nascoste (non ricreate) se la funzione, letta in modo reattivo
+    /// (per esempio con la ricerca), dice di sì: le righe con dialoghi del
+    /// server restano quelle del server. Senza righe visibili compare `empty`.
+    #[prop(optional)]
+    row_hidden: Option<RowFn<R, bool>>,
     #[prop(optional, into)] toolbar: Option<ViewFn>,
     #[prop(into)] empty: ViewFn,
     #[prop(optional)] state: Option<GridState>,
@@ -1574,7 +1658,7 @@ where
         })
         .collect();
     sizes.push_str(&format!(
-        "--col-actions-size: {ACTIONS_WIDTH}; --header-actions-size: {ACTIONS_WIDTH}; \
+        "--col-actions-size: {actions_width}; --header-actions-size: {actions_width}; \
          --col-expand-size: {EXPAND_WIDTH}; --header-expand-size: {EXPAND_WIDTH};"
     ));
     let has_actions = actions.is_some();
@@ -1646,6 +1730,7 @@ where
     let row_view = {
         let columns = columns.clone();
         let row_key = row_key.clone();
+        let row_hidden = row_hidden.clone();
         move |row: R| {
             let href = row_href(&row);
             let body_cell = |column: &GridColumn, pinned: bool| {
@@ -1699,12 +1784,17 @@ where
                 }
             });
             let key = row_key(&row);
+            let hidden = row_hidden.clone().map(|hidden| {
+                let row = row.clone();
+                move || hidden(&row)
+            });
             let Some(expand) = expand.clone() else {
                 return view! {
                     <div
                         role="row"
                         data-slot="grid-row"
                         data-key=key
+                        hidden=hidden
                         class="group relative flex h-10 w-max min-w-full border-b last:border-b-0"
                     >
                         <div data-slot="grid-pinned" class="sticky left-0 z-10 flex">
@@ -1758,7 +1848,11 @@ where
     };
 
     let empty_row = move || {
-        rows.with(Vec::is_empty).then(|| {
+        let none = rows.with(|rows| match &row_hidden {
+            Some(hidden) => rows.iter().all(|row| hidden(row)),
+            None => rows.is_empty(),
+        });
+        none.then(|| {
             let empty = empty.clone();
             view! {
                 <div role="row" data-slot="grid-row" class="flex w-full">

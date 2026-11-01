@@ -375,9 +375,9 @@ async fn trunk_pages_show_the_state_and_never_the_password() {
     let html = &reply.body;
     assert_rendered_in_place(html);
     for expected in [
-        "data-trunk=\"sede\"",
-        "data-trunk=\"operatore\"",
-        "data-trunk=\"scartato\"",
+        "data-key=\"sede\"",
+        "data-key=\"operatore\"",
+        "data-key=\"scartato\"",
         "3 trunk",
         "sip.example.it:5060",
         "Con registrazione",
@@ -420,7 +420,7 @@ async fn trunk_pages_show_the_state_and_never_the_password() {
     let html = &reply.body;
     assert_rendered_in_place(html);
     for expected in [
-        ">Trunk sede</h1>",
+        ">Modifica trunk sede</h1>",
         "type=\"password\"",
         "Lascia vuoto per non cambiarla",
         "Password impostata",
@@ -586,11 +586,11 @@ async fn ip_trunks_explain_the_approval_and_ask_again_when_rejected() {
     let html = &reply.body;
     assert_rendered_in_place(html);
     for expected in [
-        "name=\"auth_mode\"",
-        "value=\"registration\"",
-        "value=\"ip\"",
+        "type=\"hidden\" name=\"auth_mode\" value=\"registration\"",
+        "id=\"field-auth_mode-registration\"",
+        "id=\"field-auth_mode-ip\"",
         "approvare",
-        "Crea trunk",
+        "form=\"trunk-form\"",
         "value=\"5060\"",
     ] {
         assert!(html.contains(expected), "{expected}: {html}");
@@ -703,7 +703,7 @@ async fn ip_trunks_explain_the_approval_and_ask_again_when_rejected() {
     for absent in [
         "Richiedi di nuovo l'approvazione",
         "Elimina trunk",
-        "Salva modifiche",
+        "data-name=\"EditPageHeader\"",
     ] {
         assert!(!html.contains(absent), "{absent}: {html}");
     }

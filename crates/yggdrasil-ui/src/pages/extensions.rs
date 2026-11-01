@@ -7,15 +7,17 @@ use crate::components::ui::alert_dialog::{
     AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 };
-use crate::components::ui::button::{Button, ButtonVariant};
-use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader, CardTitle};
+use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{
+    Card, CardContent, CardDescription, CardHeader, CardSize, CardTitle,
+};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::pages::manage::{
-    BackLink, CopyButton, CredentialsPanel, DeleteCard, DetailItem, EmptyState, ErrorAlert,
-    GridColumn, InfoNotice, ListGrid, Loading, NewButton, NoScriptNotice, ReadOnlyField,
-    RegistrationBadge, RowEditButton, SearchBox, Sort, SortColumn, SuccessNotice, TextField,
-    clear_search_href, general_error, grid_sort, matches_search, notice_identifier, polled,
-    shown_label, use_hydrated,
+    CopyField, CredentialsPanel, DeleteCard, DetailItem, EditPageHeader, EmptyState, ErrorAlert,
+    FORM_GRID, GridColumn, InfoNotice, ListGrid, Loading, NewButton, NoScriptNotice, Polled,
+    ReadOnlyField, RegistrationBadge, RowEditButton, SearchBox, SectionCard, Sort, SortColumn,
+    SuccessNotice, TextField, clear_search_href, general_error, grid_sort, link_button_class,
+    matches_search, notice_identifier, polled, shown_label, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
@@ -314,6 +316,19 @@ fn ExtensionGrid(
     .into_any()
 }
 
+/// Id del modulo di un interno (il pulsante "Salva" dell'intestazione lo
+/// invia da fuori).
+const FORM: &str = "extension-form";
+
+/// Disposizione delle pagine di un interno: dati (ed eliminazione sotto) a
+/// sinistra, stato e credenziali in una colonna stretta a destra sugli
+/// schermi larghi; una colonna sola su quelli stretti.
+///
+/// La seconda riga (eliminazione) prende lo spazio che la colonna di destra,
+/// più alta, aggiunge: così l'eliminazione resta attaccata ai dati.
+pub const EDIT_LAYOUT: &str =
+    "grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_24rem] xl:grid-rows-[auto_1fr]";
+
 /// Creazione (`Extensions: Scrittura`): dopo il salvataggio la pagina
 /// mostra le credenziali SIP una sola volta.
 #[component]
@@ -330,65 +345,64 @@ pub fn ExtensionNewPage() -> impl IntoView {
     let done_tenant = tenant.clone();
     view! {
         <TenantShell>
-            <div class="flex max-w-2xl flex-col gap-4">
-                <BackLink href=list_href.clone() label="Interni" />
-                <PageHeader title="Nuovo interno" />
+            <div class="flex flex-col gap-3">
+                <EditPageHeader
+                    title="Nuovo interno"
+                    form=FORM
+                    cancel_href=list_href.clone()
+                    pending=pending
+                    disabled=Signal::derive(move || !hydrated.get())
+                    done=Signal::derive(move || created.get().is_some())
+                />
                 <NoScriptNotice />
                 <div class:hidden=move || created.get().is_some()>
-                    <Card>
-                        <CardHeader>
-                            <CardTitle>"Dati dell'interno"</CardTitle>
-                            <CardDescription>
-                                "Dopo la creazione vedrai le credenziali SIP per configurare il telefono: la password verrà mostrata una sola volta."
-                            </CardDescription>
-                        </CardHeader>
-                        <CardContent>
-                            <ActionForm action=create>
-                                <div class="flex flex-col gap-5">
-                                    <input type="hidden" name="tenant" value=tenant.clone() />
-                                    {move || {
-                                        general_error(error.get(), FIELDS)
-                                            .map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })
-                                    }}
-                                    <TextField
-                                        name="number"
-                                        label="Numero"
-                                        required=true
-                                        autofocus=true
-                                        pattern="[A-Za-z0-9_]{1,64}"
-                                        maxlength=64
-                                        placeholder="100"
-                                        hint=NUMBER_HINT
-                                        error=error
-                                    />
-                                    <TextField
-                                        name="display_name"
-                                        label="Nome"
-                                        placeholder="Reception"
-                                        hint=NAME_HINT
-                                        error=error
-                                    />
-                                    <TextField
-                                        name="outbound_caller_id"
-                                        label="CallerID in uscita"
-                                        pattern="[0-9+]{1,20}"
-                                        maxlength=20
-                                        placeholder="+390212345678"
-                                        hint=CALLER_ID_HINT
-                                        error=error
-                                    />
-                                    <div class="flex flex-wrap gap-2">
-                                        <Button attr:r#type="submit" attr:disabled=move || !hydrated.get() || pending.get()>
-                                            {move || if pending.get() { "Creazione…" } else { "Crea interno" }}
-                                        </Button>
-                                        <Button variant=ButtonVariant::Outline href=list_href.clone() attr:rel="external">
-                                            "Annulla"
-                                        </Button>
-                                    </div>
-                                </div>
-                            </ActionForm>
-                        </CardContent>
-                    </Card>
+                    <ActionForm action=create attr:id=FORM>
+                        <SectionCard
+                            title="Dati dell'interno"
+                            description="Dopo la creazione vedrai le credenziali SIP per configurare il telefono: la password verrà mostrata una sola volta."
+                        >
+                            <div class=FORM_GRID>
+                                <input type="hidden" name="tenant" value=tenant.clone() />
+                                {move || {
+                                    general_error(error.get(), FIELDS)
+                                        .map(|error| {
+                                            view! {
+                                                <div class="md:col-span-2">
+                                                    <ErrorAlert error=error tenant=alert_tenant.clone() />
+                                                </div>
+                                            }
+                                        })
+                                }}
+                                <TextField
+                                    name="number"
+                                    label="Numero"
+                                    required=true
+                                    autofocus=true
+                                    pattern="[A-Za-z0-9_]{1,64}"
+                                    maxlength=64
+                                    placeholder="100"
+                                    hint=NUMBER_HINT
+                                    error=error
+                                />
+                                <TextField
+                                    name="display_name"
+                                    label="Nome"
+                                    placeholder="Reception"
+                                    hint=NAME_HINT
+                                    error=error
+                                />
+                                <TextField
+                                    name="outbound_caller_id"
+                                    label="CallerID in uscita"
+                                    pattern="[0-9+]{1,20}"
+                                    maxlength=20
+                                    placeholder="+390212345678"
+                                    hint=CALLER_ID_HINT
+                                    error=error
+                                />
+                            </div>
+                        </SectionCard>
+                    </ActionForm>
                 </div>
                 {move || {
                     created
@@ -403,7 +417,7 @@ pub fn ExtensionNewPage() -> impl IntoView {
                             let back_href = format!("/{done_tenant}/admin/extensions");
                             let again_href = new_href.clone();
                             view! {
-                                <Card>
+                                <Card size=CardSize::Sm>
                                     <CardHeader>
                                         <CardTitle>{title}</CardTitle>
                                         <CardDescription>
@@ -411,18 +425,18 @@ pub fn ExtensionNewPage() -> impl IntoView {
                                         </CardDescription>
                                     </CardHeader>
                                     <CardContent>
-                                        <div class="flex flex-col gap-5">
+                                        <div class="flex flex-col gap-4">
                                             <CredentialsPanel credentials=credentials />
                                             <div class="flex flex-wrap gap-2">
-                                                <Button href=detail_href attr:rel="external">
+                                                <a href=detail_href rel="external" class=link_button_class(ButtonVariant::Default)>
                                                     "Vai all'interno"
-                                                </Button>
-                                                <Button variant=ButtonVariant::Outline href=again_href attr:rel="external">
+                                                </a>
+                                                <a href=again_href rel="external" class=link_button_class(ButtonVariant::Outline)>
                                                     "Crea un altro interno"
-                                                </Button>
-                                                <Button variant=ButtonVariant::Ghost href=back_href attr:rel="external">
+                                                </a>
+                                                <a href=back_href rel="external" class=link_button_class(ButtonVariant::Ghost)>
                                                     "Torna all'elenco"
-                                                </Button>
+                                                </a>
                                             </div>
                                         </div>
                                     </CardContent>
@@ -462,16 +476,14 @@ pub fn ExtensionDetailPage() -> impl IntoView {
         let (tenant, number) = (tenant.clone(), number.clone());
         polled(move || extension_get(tenant.clone(), number.clone()))
     };
-    let list_href = format!("/{tenant}/admin/extensions");
     view! {
         <TenantShell>
-            <div class="flex max-w-3xl flex-col gap-4">
-                <BackLink href=list_href label="Interni" />
-                <PageHeader title=title />
+            <div class="flex flex-col gap-3">
                 <Suspense fallback=Loading>
                     {move || {
                         let tenant = tenant.clone();
                         let number = number.clone();
+                        let title = title.clone();
                         Suspend::new(async move {
                             let detail = detail.await;
                             let blockers = match blockers {
@@ -481,7 +493,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
                             match detail {
                                 Ok(Some(detail)) => {
                                     view! {
-                                        <ExtensionDetailView
+                                        <ExtensionEditor
                                             detail=detail
                                             blockers=blockers
                                             tenant=tenant
@@ -493,6 +505,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
                                 }
                                 Ok(None) => {
                                     view! {
+                                        <PageHeader title=title />
                                         <EmptyState
                                             title="Interno inesistente"
                                             description=format!(
@@ -502,7 +515,13 @@ pub fn ExtensionDetailPage() -> impl IntoView {
                                     }
                                         .into_any()
                                 }
-                                Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
+                                Err(error) => {
+                                    view! {
+                                        <PageHeader title=title />
+                                        <ErrorAlert error=error tenant=tenant />
+                                    }
+                                        .into_any()
+                                }
                             }
                         })
                     }}
@@ -513,43 +532,62 @@ pub fn ExtensionDetailPage() -> impl IntoView {
     .into_any()
 }
 
-/// Contenuto del dettaglio di un interno esistente.
+/// Pagina di un interno esistente: con `Scrittura` "Modifica interno …"
+/// con Salva e Annulla in alto, i dati, lo stato, le credenziali SIP e
+/// l'eliminazione in fondo; senza, gli stessi dati in sola lettura.
 #[component]
-fn ExtensionDetailView(
+pub fn ExtensionEditor(
     detail: ExtensionDetail,
     blockers: Option<Result<ExtensionUsage, ManageError>>,
     tenant: String,
     can_write: bool,
-    status: crate::pages::manage::Polled<Option<ExtensionDetail>>,
+    status: Polled<Option<ExtensionDetail>>,
 ) -> impl IntoView {
-    // Il nome sotto il titolo segue l'ultimo salvataggio.
+    let number = detail.number.clone();
+    let list_href = format!("/{tenant}/admin/extensions");
+    let side = view! {
+        <div class="flex flex-col gap-3 xl:col-start-2 xl:row-span-2 xl:row-start-1">
+            <StatusCard status=status initial=detail.clone() />
+            <SipCard detail=detail.clone() tenant=tenant.clone() can_write=can_write />
+        </div>
+    };
+    if !can_write {
+        return view! {
+            <PageHeader title=format!("Interno {number}") description=detail.display_name.clone() />
+            <div class=EDIT_LAYOUT>
+                <ExtensionReadCard detail=detail.clone() />
+                {side}
+            </div>
+        }
+        .into_any();
+    }
+    let update = ServerAction::<ExtensionUpdate>::new();
+    let hydrated = use_hydrated();
+    // Il nome accanto al titolo segue l'ultimo salvataggio.
     let name = RwSignal::new(detail.display_name.clone());
     view! {
-        {move || {
-            let name = name.get();
-            (!name.is_empty()).then(|| view! { <p class="-mt-4 text-muted-foreground" data-name="Subtitle">{name}</p> })
-        }}
-        <StatusCard status=status initial=detail.clone() />
-        {if can_write {
-            view! { <ExtensionEditCard detail=detail.clone() tenant=tenant.clone() name=name /> }.into_any()
-        } else {
-            view! { <ExtensionReadCard detail=detail.clone() /> }.into_any()
-        }}
-        <SipCard detail=detail.clone() tenant=tenant.clone() can_write=can_write />
-        {can_write
-            .then(|| {
-                view! { <ExtensionDeleteCard number=detail.number.clone() tenant=tenant.clone() blockers=blockers /> }
-            })}
+        <EditPageHeader
+            title=format!("Modifica interno {number}")
+            subtitle=Signal::derive(move || name.get())
+            form=FORM
+            cancel_href=list_href
+            pending=update.pending()
+            disabled=Signal::derive(move || !hydrated.get())
+        />
+        <div class=EDIT_LAYOUT>
+            <ExtensionEditCard detail=detail.clone() tenant=tenant.clone() name=name update=update />
+            {side}
+            <div class="xl:col-start-1">
+                <ExtensionDeleteCard number=number.clone() tenant=tenant.clone() blockers=blockers />
+            </div>
+        </div>
     }
     .into_any()
 }
 
 /// Stato di registrazione e chiamate in corso, aggiornati periodicamente.
 #[component]
-fn StatusCard(
-    status: crate::pages::manage::Polled<Option<ExtensionDetail>>,
-    initial: ExtensionDetail,
-) -> impl IntoView {
+fn StatusCard(status: Polled<Option<ExtensionDetail>>, initial: ExtensionDetail) -> impl IntoView {
     let current = move || {
         match status.resource.get() {
             Some(Ok(Some(detail))) => Some(detail),
@@ -558,41 +596,35 @@ fn StatusCard(
         .unwrap_or_else(|| initial.clone())
     };
     view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Stato"</CardTitle>
-                <CardDescription>"Si aggiorna da solo ogni pochi secondi."</CardDescription>
-            </CardHeader>
-            <CardContent>
-                <Transition fallback=Loading>
-                    {move || {
-                        let detail = current();
-                        let calls = match (detail.calls, detail.active_calls) {
-                            (CallsAvailability::Known, Some(count)) => Some(count.to_string()),
-                            (CallsAvailability::Unavailable, _) => {
-                                Some("non disponibili (Asterisk non risponde)".to_string())
-                            }
-                            _ => None,
-                        };
-                        view! {
-                            <dl class="grid gap-4 sm:grid-cols-2">
-                                <DetailItem label="Registrazione del telefono">
-                                    <RegistrationBadge state=detail.registration />
-                                </DetailItem>
-                                {calls
-                                    .map(|calls| {
-                                        view! {
-                                            <DetailItem label="Chiamate in corso">
-                                                <span data-name="ActiveCalls">{calls}</span>
-                                            </DetailItem>
-                                        }
-                                    })}
-                            </dl>
+        <SectionCard title="Stato" description="Si aggiorna da solo ogni pochi secondi.">
+            <Transition fallback=Loading>
+                {move || {
+                    let detail = current();
+                    let calls = match (detail.calls, detail.active_calls) {
+                        (CallsAvailability::Known, Some(count)) => Some(count.to_string()),
+                        (CallsAvailability::Unavailable, _) => {
+                            Some("non disponibili (Asterisk non risponde)".to_string())
                         }
-                    }}
-                </Transition>
-            </CardContent>
-        </Card>
+                        _ => None,
+                    };
+                    view! {
+                        <dl class="grid grid-cols-2 gap-3">
+                            <DetailItem label="Registrazione del telefono">
+                                <RegistrationBadge state=detail.registration />
+                            </DetailItem>
+                            {calls
+                                .map(|calls| {
+                                    view! {
+                                        <DetailItem label="Chiamate in corso">
+                                            <span data-name="ActiveCalls">{calls}</span>
+                                        </DetailItem>
+                                    }
+                                })}
+                        </dl>
+                    }
+                }}
+            </Transition>
+        </SectionCard>
     }
     .into_any()
 }
@@ -601,35 +633,30 @@ fn StatusCard(
 #[component]
 fn ExtensionReadCard(detail: ExtensionDetail) -> impl IntoView {
     view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Dati dell'interno"</CardTitle>
-            </CardHeader>
-            <CardContent>
-                <dl class="grid gap-4 sm:grid-cols-2">
-                    <DetailItem label="Numero">
-                        <span class="font-mono">{detail.number}</span>
-                    </DetailItem>
-                    <DetailItem label="Nome">{detail.display_name}</DetailItem>
-                    <DetailItem label="CallerID in uscita">
-                        <span class="font-mono">{detail.outbound_caller_id.unwrap_or_else(|| "—".to_string())}</span>
-                    </DetailItem>
-                </dl>
-            </CardContent>
-        </Card>
+        <SectionCard title="Dati dell'interno">
+            <dl class="grid gap-3 sm:grid-cols-3">
+                <DetailItem label="Numero">
+                    <span class="font-mono">{detail.number}</span>
+                </DetailItem>
+                <DetailItem label="Nome">{detail.display_name}</DetailItem>
+                <DetailItem label="CallerID in uscita">
+                    <span class="font-mono">{detail.outbound_caller_id.unwrap_or_else(|| "—".to_string())}</span>
+                </DetailItem>
+            </dl>
+        </SectionCard>
     }
     .into_any()
 }
 
-/// Modulo di modifica di nome e CallerID.
+/// Modulo di modifica di nome e CallerID (inviato dal pulsante "Salva"
+/// dell'intestazione).
 #[component]
 fn ExtensionEditCard(
     detail: ExtensionDetail,
     tenant: String,
     name: RwSignal<String>,
+    update: ServerAction<ExtensionUpdate>,
 ) -> impl IntoView {
-    let update = ServerAction::<ExtensionUpdate>::new();
-    let hydrated = use_hydrated();
     let pending = update.pending();
     // Nome inviato, applicato al sottotitolo quando il salvataggio riesce.
     let sent: StoredValue<Option<String>> = StoredValue::new(None);
@@ -649,50 +676,57 @@ fn ExtensionEditCard(
     let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
     let alert_tenant = tenant.clone();
     view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Dati dell'interno"</CardTitle>
-            </CardHeader>
-            <CardContent>
-                <ActionForm action=update>
-                    <div class="flex flex-col gap-5">
-                        <input type="hidden" name="tenant" value=tenant />
-                        <input type="hidden" name="number" value=detail.number.clone() />
-                        {move || saved().then(|| view! { <SuccessNotice message="Modifiche salvate." /> })}
-                        {move || {
-                            general_error(error.get(), FIELDS)
-                                .map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })
-                        }}
-                        <ReadOnlyField
-                            label="Numero"
-                            value=detail.number.clone()
-                            hint="Il numero non si può cambiare: per un numero diverso crea un nuovo interno."
-                        />
-                        <TextField
-                            name="display_name"
-                            label="Nome"
-                            value=detail.display_name.clone()
-                            hint=NAME_HINT
-                            error=error
-                        />
-                        <TextField
-                            name="outbound_caller_id"
-                            label="CallerID in uscita"
-                            value=detail.outbound_caller_id.clone().unwrap_or_default()
-                            pattern="[0-9+]{1,20}"
-                            maxlength=20
-                            placeholder="+390212345678"
-                            hint=CALLER_ID_HINT
-                            error=error
-                        />
-                        <NoScriptNotice />
-                        <Button attr:r#type="submit" attr:disabled=move || !hydrated.get() || pending.get()>
-                            {move || if pending.get() { "Salvataggio…" } else { "Salva modifiche" }}
-                        </Button>
-                    </div>
-                </ActionForm>
-            </CardContent>
-        </Card>
+        <ActionForm action=update attr:id=FORM>
+            <SectionCard title="Dati dell'interno">
+                <div class=FORM_GRID>
+                    <input type="hidden" name="tenant" value=tenant />
+                    <input type="hidden" name="number" value=detail.number.clone() />
+                    {move || {
+                        saved()
+                            .then(|| {
+                                view! {
+                                    <div class="md:col-span-2">
+                                        <SuccessNotice message="Modifiche salvate." />
+                                    </div>
+                                }
+                            })
+                    }}
+                    {move || {
+                        general_error(error.get(), FIELDS)
+                            .map(|error| {
+                                view! {
+                                    <div class="md:col-span-2">
+                                        <ErrorAlert error=error tenant=alert_tenant.clone() />
+                                    </div>
+                                }
+                            })
+                    }}
+                    <ReadOnlyField
+                        label="Numero"
+                        value=detail.number.clone()
+                        hint="Il numero non si può cambiare: per un numero diverso crea un nuovo interno."
+                    />
+                    <TextField
+                        name="display_name"
+                        label="Nome"
+                        value=detail.display_name.clone()
+                        hint=NAME_HINT
+                        error=error
+                    />
+                    <TextField
+                        name="outbound_caller_id"
+                        label="CallerID in uscita"
+                        value=detail.outbound_caller_id.clone().unwrap_or_default()
+                        pattern="[0-9+]{1,20}"
+                        maxlength=20
+                        placeholder="+390212345678"
+                        hint=CALLER_ID_HINT
+                        error=error
+                    />
+                </div>
+            </SectionCard>
+            <NoScriptNotice />
+        </ActionForm>
     }
     .into_any()
 }
@@ -706,39 +740,30 @@ fn SipCard(detail: ExtensionDetail, tenant: String, can_write: bool) -> impl Int
         .clone()
         .unwrap_or_else(|| "l'indirizzo di questo server".to_string());
     view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Credenziali SIP"</CardTitle>
-                <CardDescription>
-                    "La password non viene mai mostrata dopo la creazione. Se l'hai persa o vuoi cambiarla, rigenerala."
-                </CardDescription>
-            </CardHeader>
-            <CardContent>
-                <div class="flex flex-col gap-5">
-                    <dl class="grid gap-4 sm:grid-cols-2">
-                        <DetailItem label="Nome utente">
-                            <span class="flex flex-wrap items-center gap-2">
-                                <span id="sip-username-current" class="font-mono">
-                                    {detail.sip_username.clone()}
-                                </span>
-                                <CopyButton target="sip-username-current" label="Copia" />
-                            </span>
-                        </DetailItem>
-                        <DetailItem label="Server (dominio SIP)">
-                            <span class="font-mono">{server}</span>
-                        </DetailItem>
-                        <DetailItem label="Porta">
-                            <span class="font-mono">{format!("{} (UDP o TCP)", detail.sip_port)}</span>
-                        </DetailItem>
-                        <DetailItem label="Password">
-                            <span class="text-muted-foreground">"Non visualizzabile"</span>
-                        </DetailItem>
-                    </dl>
-                    {can_write
-                        .then(|| view! { <RegeneratePassword number=detail.number.clone() tenant=tenant.clone() /> })}
-                </div>
-            </CardContent>
-        </Card>
+        <SectionCard
+            title="Credenziali SIP"
+            description="La password non viene mai mostrata dopo la creazione. Se l'hai persa o vuoi cambiarla, rigenerala."
+        >
+            <div class="flex flex-col gap-3">
+                <CopyField label="Nome utente" id="sip-username-current" value=detail.sip_username.clone() />
+                <CopyField
+                    label="Server (dominio SIP)"
+                    id="sip-server-current"
+                    value=server
+                    copy=detail.sip_server.is_some()
+                />
+                <dl class="grid grid-cols-2 gap-3">
+                    <DetailItem label="Porta">
+                        <span class="font-mono">{format!("{} (UDP o TCP)", detail.sip_port)}</span>
+                    </DetailItem>
+                    <DetailItem label="Password">
+                        <span class="text-muted-foreground">"Non visualizzabile"</span>
+                    </DetailItem>
+                </dl>
+                {can_write
+                    .then(|| view! { <RegeneratePassword number=detail.number.clone() tenant=tenant.clone() /> })}
+            </div>
+        </SectionCard>
     }
     .into_any()
 }
@@ -755,9 +780,11 @@ fn RegeneratePassword(number: String, tenant: String) -> impl IntoView {
     let question = format!("Rigenerare la password SIP dell'interno {number}?");
     let alert_tenant = tenant.clone();
     view! {
-        <div class="flex flex-col gap-4">
+        <div class="flex flex-col gap-3">
             <AlertDialog>
-                <AlertDialogTrigger>"Rigenera password SIP"</AlertDialogTrigger>
+                <AlertDialogTrigger variant=ButtonVariant::Outline size=ButtonSize::Sm class="w-fit">
+                    "Rigenera password SIP"
+                </AlertDialogTrigger>
                 <AlertDialogContent class="max-w-lg">
                     <AlertDialogBody>
                         <AlertDialogHeader>

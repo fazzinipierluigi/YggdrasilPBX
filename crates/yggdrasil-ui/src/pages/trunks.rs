@@ -6,19 +6,21 @@
 //! che usano il trunk e l'eliminazione con conferma.
 
 use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
+use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonVariant};
-use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader, CardTitle};
 use crate::components::ui::dialog::use_dialog_trigger_id;
-use crate::components::ui::input::InputType;
-use crate::components::ui::table::{
-    Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableWrapper,
+use crate::components::ui::field::{
+    Field, FieldError, FieldLabel, FieldLegend, FieldLegendVariant,
 };
+use crate::components::ui::input::InputType;
+use crate::components::ui::radio_button::{RadioGroup, RadioGroupItem};
+use crate::pages::extensions::EDIT_LAYOUT;
 use crate::pages::manage::{
-    BackLink, DeleteCard, DetailItem, EmptyState, ErrorAlert, InfoNotice, Loading,
-    NATIVE_CHECKBOX_CLASS, NoScriptNotice, ReadOnlyField, RegistrationBadge, SearchBox, Sort,
-    SortColumn, SortHeader, SuccessNotice, TextField, aria_sort, clear_search_href, detail_link,
-    field_error, general_error, matches_search, notice_identifier, polled, shown_label,
-    use_hydrated,
+    DeleteCard, DetailItem, EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn,
+    InfoNotice, ListGrid, Loading, NewButton, NoScriptNotice, ReadOnlyField, RegistrationBadge,
+    RowEditButton, SearchBox, SectionCard, Sort, SortColumn, SuccessNotice, TextField,
+    clear_search_href, field_error, general_error, grid_sort, matches_search, notice_identifier,
+    polled, shown_label, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
@@ -26,9 +28,11 @@ use crate::server::{
     TrunkDetail, TrunkList, TrunkMode, TrunkRequestApproval, TrunkRow, TrunkStatus, TrunkUpdate,
     TrunkUsage, current_permissions, trunk_blockers, trunk_get, trunks_list,
 };
+use icons::Network;
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
+use std::sync::Arc;
 
 /// Campi del modulo di un trunk.
 const FIELDS: &[&str] = &[
@@ -83,27 +87,35 @@ pub fn visible_trunks(rows: &[TrunkRow], query: &str, sort: Sort) -> Vec<TrunkRo
     visible
 }
 
-/// Stato del trunk come pallino colorato più testo.
+/// Id del modulo di un trunk (il pulsante "Salva" dell'intestazione lo
+/// invia da fuori).
+const FORM: &str = "trunk-form";
+
+/// Stato del trunk come `Badge`: la registrazione letta da Asterisk o
+/// l'approvazione della piattaforma (in attesa, approvato, rifiutato).
 #[component]
 pub fn TrunkStatusBadge(status: TrunkStatus) -> impl IntoView {
-    let dot = match status {
+    let (variant, class) = match status {
         TrunkStatus::Registration(state) => {
             return view! { <RegistrationBadge state=state /> }.into_any();
         }
-        TrunkStatus::Pending => "bg-amber-500",
-        TrunkStatus::Approved => "bg-green-500",
-        TrunkStatus::Rejected => "bg-destructive",
+        TrunkStatus::Pending => (
+            BadgeVariant::Outline,
+            "font-medium border-amber-500/60 text-amber-700 dark:text-amber-400",
+        ),
+        TrunkStatus::Approved => (BadgeVariant::Default, "font-medium"),
+        TrunkStatus::Rejected => (
+            BadgeVariant::Outline,
+            "font-medium border-destructive/50 text-destructive",
+        ),
     };
-    view! {
-        <span data-name="TrunkStatus" class="inline-flex items-center gap-2 text-sm">
-            <span class=format!("inline-block size-2 rounded-full {dot}") aria-hidden="true"></span>
-            <span>{status.label()}</span>
-        </span>
-    }
-    .into_any()
+    view! { <Badge variant=variant class=class>{status.label()}</Badge> }.into_any()
 }
 
 /// Elenco (`Trunks: Elenco`).
+///
+/// La griglia si costruisce una volta: gli aggiornamenti periodici cambiano
+/// solo le righe, così le colonne fissate o nascoste restano come sono.
 #[component]
 pub fn TrunksPage() -> impl IntoView {
     let tenant = path_param("tenant");
@@ -116,72 +128,69 @@ pub fn TrunksPage() -> impl IntoView {
         let tenant = tenant.clone();
         polled(move || trunks_list(tenant.clone()))
     };
-    let new_href = format!("/{tenant}/admin/trunks/new");
-    let actions = can_write.then(|| {
-        view! {
-            <Button href=new_href.clone() attr:rel="external">
-                "Nuovo trunk"
-            </Button>
-        }
-        .into_any()
+    // L'ultimo elenco letto: quello appena arrivato o, se l'aggiornamento è
+    // fallito, l'ultimo valido.
+    let list = Signal::derive(move || match data.resource.get() {
+        Some(Ok(list)) => Some(list),
+        _ => data.last_valid.get(),
     });
-    let table_tenant = tenant.clone();
+    let new_href = format!("/{tenant}/admin/trunks/new");
+    let actions = can_write
+        .then(|| view! { <NewButton href=new_href.clone() label="Nuovo trunk" /> }.into_any());
+    let error_tenant = tenant.clone();
+    let grid_tenant = tenant.clone();
     view! {
         <TenantShell>
-            <div class="flex flex-col gap-4">
-                <PageHeader title="Trunk" actions=actions />
-                <p class="max-w-prose text-sm text-muted-foreground">
-                    "Un trunk collega il centralino a un operatore telefonico (provider SIP): da qui escono le chiamate verso l'esterno ed entrano quelle verso i tuoi numeri."
-                </p>
+            <div class="flex flex-col gap-3">
+                <PageHeader
+                    title="Trunk"
+                    description="Un trunk collega il centralino a un operatore telefonico (provider SIP): da qui escono le chiamate verso l'esterno ed entrano quelle verso i tuoi numeri."
+                    actions=actions
+                />
                 {deleted.map(|name| view! { <SuccessNotice message=format!("Trunk {name} eliminato.") /> })}
-                <SearchBox search=search sort=sort placeholder="Cerca per nome, host, autenticazione o stato" />
                 <Transition fallback=Loading>
                     {move || {
-                        let tenant = table_tenant.clone();
-                        let new_href = new_href.clone();
                         data.resource
                             .get()
-                            .map(|outcome| match outcome {
-                                Ok(list) => {
-                                    view! {
-                                        <TrunkTable
-                                            list=list
-                                            search=search
-                                            sort=sort
-                                            tenant=tenant
-                                            new_href=new_href
-                                            can_write=can_write
-                                        />
-                                    }
-                                        .into_any()
-                                }
-                                Err(error) => {
-                                    let previous = data.last_valid.get();
-                                    view! {
-                                        <div class="flex flex-col gap-4">
-                                            <ErrorAlert error=error tenant=tenant.clone() />
-                                            {previous
-                                                .map(|list| {
-                                                    view! {
-                                                        <TrunkTable
-                                                            list=list
-                                                            search=search
-                                                            sort=sort
-                                                            tenant=tenant
-                                                            new_href=new_href
-                                                            can_write=can_write
-                                                        />
-                                                    }
-                                                })}
-                                        </div>
-                                    }
-                                        .into_any()
-                                }
-                            })
+                            .and_then(Result::err)
+                            .map(|error| view! { <ErrorAlert error=error tenant=error_tenant.clone() /> })
                     }}
+                    <Show
+                        when=move || list.with(|list| list.as_ref().is_some_and(|list| !list.rows.is_empty()))
+                        fallback={
+                            let new_href = new_href.clone();
+                            move || {
+                                let loaded = list.with(Option::is_some);
+                                loaded.then(|| view! { <NoTrunks new_href=new_href.clone() can_write=can_write /> })
+                            }
+                        }
+                    >
+                        <TrunkGrid list=list search=search sort=sort tenant=grid_tenant.clone() />
+                    </Show>
                 </Transition>
             </div>
         </TenantShell>
+    }
+    .into_any()
+}
+
+/// Stato vuoto dell'elenco dei trunk.
+#[component]
+fn NoTrunks(new_href: String, can_write: bool) -> impl IntoView {
+    let action =
+        can_write.then(|| view! { <NewButton href=new_href label="Nuovo trunk" /> }.into_any());
+    let description = if can_write {
+        "Aggiungi il trunk del tuo provider SIP: senza un trunk il centralino non può chiamare all'esterno né ricevere chiamate dai tuoi numeri."
+    } else {
+        "Non ci sono ancora trunk. Chiedi a un amministratore di aggiungerli."
+    };
+    view! {
+        <EmptyState
+            title="Nessun trunk"
+            description=description
+            icon=view! { <Network /> }.into_any()
+            action=action
+        />
     }
     .into_any()
 }
@@ -203,131 +212,145 @@ pub fn waiting_notice(count: usize, state: TrunkStatus) -> Option<String> {
     Some(text)
 }
 
-/// Tabella dei trunk (o lo stato vuoto).
+/// Griglia dei trunk con ricerca, conteggi, avvisi sugli stati e stato di
+/// ciascun trunk.
 #[component]
-fn TrunkTable(
-    list: TrunkList,
+pub fn TrunkGrid(
+    list: Signal<Option<TrunkList>>,
     search: RwSignal<String>,
     sort: RwSignal<Sort>,
     tenant: String,
-    new_href: String,
-    can_write: bool,
 ) -> impl IntoView {
-    let total = list.rows.len();
-    if total == 0 {
-        let action = can_write.then(|| {
-            view! {
-                <Button href=new_href attr:rel="external">
-                    "Nuovo trunk"
-                </Button>
-            }
-            .into_any()
-        });
-        let description = if can_write {
-            "Aggiungi il trunk del tuo provider SIP: senza un trunk il centralino non può chiamare all'esterno né ricevere chiamate dai tuoi numeri."
-        } else {
-            "Non ci sono ancora trunk. Chiedi a un amministratore di aggiungerli."
-        };
-        return view! { <EmptyState title="Nessun trunk" description=description action=action /> }
-            .into_any();
-    }
-    let count = |state: TrunkStatus| list.rows.iter().filter(|row| row.status == state).count();
-    let notices: Vec<String> = [TrunkStatus::Pending, TrunkStatus::Rejected]
-        .into_iter()
-        .filter_map(|state| waiting_notice(count(state), state))
-        .collect();
-    let has_registration = list
-        .rows
-        .iter()
-        .any(|row| row.auth_mode == TrunkMode::Registration);
-    let registration_unavailable = has_registration && !list.registration_available;
     let can_read = current_permissions().trunks >= AccessLevel::Lettura;
-    let rows = StoredValue::new(list.rows);
-    let visible = move || rows.with_value(|rows| visible_trunks(rows, &search.get(), sort.get()));
-    let shown = move || shown_label(visible().len(), total, "trunk", "trunk");
-    let body = move || {
-        let visible = visible();
-        if visible.is_empty() {
-            let query = search.get();
-            return view! {
-                <TableRow>
-                    <TableCell attr:colspan="6">
-                        <div class="flex flex-col items-start gap-2 text-sm text-muted-foreground">
-                            <span>{format!("Nessun trunk corrisponde a «{}».", query.trim())}</span>
-                            <a
-                                href=clear_search_href(sort.get())
-                                class="font-medium text-foreground underline underline-offset-4"
-                                on:click=move |event| {
-                                    event.prevent_default();
-                                    search.set(String::new());
-                                }
-                            >
-                                "Cancella la ricerca"
-                            </a>
-                        </div>
-                    </TableCell>
-                </TableRow>
+    let all_rows = move || {
+        list.with(|list| {
+            list.as_ref()
+                .map(|list| list.rows.clone())
+                .unwrap_or_default()
+        })
+    };
+    let rows = Signal::derive(move || visible_trunks(&all_rows(), &search.get(), sort.get()));
+    let total = move || list.with(|list| list.as_ref().map_or(0, |list| list.rows.len()));
+    let shown = move || shown_label(rows.with(Vec::len), total(), "trunk", "trunk");
+    let notices = move || {
+        list.with(|list| {
+            let Some(list) = list else {
+                return Vec::new();
+            };
+            let count =
+                |state: TrunkStatus| list.rows.iter().filter(|row| row.status == state).count();
+            let mut notices: Vec<String> = [TrunkStatus::Pending, TrunkStatus::Rejected]
+                .into_iter()
+                .filter_map(|state| waiting_notice(count(state), state))
+                .collect();
+            let has_registration = list
+                .rows
+                .iter()
+                .any(|row| row.auth_mode == TrunkMode::Registration);
+            if has_registration && !list.registration_available {
+                notices.push(crate::pages::manage::REGISTRATION_UNAVAILABLE.to_string());
             }
-            .into_any();
+            notices
+        })
+    };
+    let columns = vec![
+        GridColumn::new("name", "Nome", 170)
+            .primary()
+            .pinned()
+            .sortable(grid_sort(sort, search, SortColumn::Number))
+            .class("font-mono"),
+        GridColumn::new("display_name", "Descrizione", 180)
+            .grow()
+            .hideable()
+            .sortable(grid_sort(sort, search, SortColumn::Name)),
+        GridColumn::new("host", "Host", 240)
+            .hideable()
+            .class("font-mono"),
+        GridColumn::new("auth", "Autenticazione", 160).hideable(),
+        GridColumn::new("status", "Stato", 210).hideable(),
+        GridColumn::new("caller_id", "CallerID", 150)
+            .hideable()
+            .class("font-mono"),
+    ];
+    let cell = Arc::new(|row: &TrunkRow, column: &'static str| match column {
+        "name" => row.name.clone().into_any(),
+        "display_name" => row.display_name.clone().into_any(),
+        "host" => format!("{}:{}", row.host, row.port).into_any(),
+        "auth" => view! { <span title=row.auth_mode.description()>{row.auth_mode.label()}</span> }
+            .into_any(),
+        "status" => view! { <TrunkStatusBadge status=row.status /> }.into_any(),
+        _ => row
+            .caller_id
+            .clone()
+            .unwrap_or_else(|| "—".to_string())
+            .into_any(),
+    });
+    let detail = move |row: &TrunkRow| format!("/{tenant}/admin/trunks/{}", row.name);
+    let row_href = {
+        let detail = detail.clone();
+        Arc::new(move |row: &TrunkRow| can_read.then(|| detail(row)))
+    };
+    let toolbar = move || {
+        view! {
+            <SearchBox search=search sort=sort placeholder="Cerca per nome, host, autenticazione o stato" />
+            <span data-name="ListCount" class="text-sm text-muted-foreground">{shown}</span>
         }
-        visible
-            .into_iter()
-            .map(|row| {
-                let href = format!("/{tenant}/admin/trunks/{}", row.name);
-                let name_attr = row.name.clone();
-                view! {
-                    <TableRow attr:data-trunk=name_attr>
-                        <TableCell class="font-mono font-medium">
-                            {detail_link(can_read, href, row.name.clone())}
-                        </TableCell>
-                        <TableCell>{row.display_name.clone()}</TableCell>
-                        <TableCell class="font-mono">{format!("{}:{}", row.host, row.port)}</TableCell>
-                        <TableCell>
-                            <span title=row.auth_mode.description()>{row.auth_mode.label()}</span>
-                        </TableCell>
-                        <TableCell>
-                            <TrunkStatusBadge status=row.status />
-                        </TableCell>
-                        <TableCell class="font-mono">
-                            {row.caller_id.clone().unwrap_or_else(|| "—".to_string())}
-                        </TableCell>
-                    </TableRow>
-                }
-            })
-            .collect_view()
-            .into_any()
+    };
+    let empty = move || {
+        let query = search.get();
+        view! {
+            <div class="flex flex-col items-start gap-2">
+                <span>{format!("Nessun trunk corrisponde a «{}».", query.trim())}</span>
+                <a
+                    href=clear_search_href(sort.get())
+                    class="font-medium text-foreground underline underline-offset-4"
+                    on:click=move |event| {
+                        event.prevent_default();
+                        search.set(String::new());
+                    }
+                >
+                    "Cancella la ricerca"
+                </a>
+            </div>
+        }
+    };
+    let row_key = Arc::new(|row: &TrunkRow| row.name.clone());
+    let grid = if can_read {
+        let actions =
+            Arc::new(move |row: &TrunkRow| view! { <RowEditButton href=detail(row) /> }.into_any());
+        view! {
+            <ListGrid
+                label="Trunk"
+                columns=columns
+                rows=rows
+                row_key=row_key
+                cell=cell
+                row_href=row_href
+                actions=actions
+                toolbar=toolbar
+                empty=empty
+            />
+        }
+        .into_any()
+    } else {
+        view! {
+            <ListGrid
+                label="Trunk"
+                columns=columns
+                rows=rows
+                row_key=row_key
+                cell=cell
+                row_href=row_href
+                toolbar=toolbar
+                empty=empty
+            />
+        }
+        .into_any()
     };
     view! {
-        <div class="flex flex-col gap-3">
-            <span data-name="ListCount" class="text-sm text-muted-foreground">
-                {shown}
-            </span>
-            {notices.into_iter().map(|notice| view! { <InfoNotice message=notice /> }).collect_view()}
-            {registration_unavailable
-                .then(|| {
-                    view! {
-                        <InfoNotice message=crate::pages::manage::REGISTRATION_UNAVAILABLE />
-                    }
-                })}
-            <TableWrapper class="max-h-none">
-                <Table>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead attr:aria-sort=aria_sort(sort, SortColumn::Number)>
-                                <SortHeader label="Nome" column=SortColumn::Number sort=sort search=search />
-                            </TableHead>
-                            <TableHead attr:aria-sort=aria_sort(sort, SortColumn::Name)>
-                                <SortHeader label="Descrizione" column=SortColumn::Name sort=sort search=search />
-                            </TableHead>
-                            <TableHead>"Host"</TableHead>
-                            <TableHead>"Autenticazione"</TableHead>
-                            <TableHead>"Stato"</TableHead>
-                            <TableHead>"CallerID"</TableHead>
-                        </TableRow>
-                    </TableHeader>
-                    <TableBody>{body}</TableBody>
-                </Table>
-            </TableWrapper>
+        <div class="flex flex-col gap-2">
+            {move || notices().into_iter().map(|notice| view! { <InfoNotice message=notice /> }).collect_view()}
+            {grid}
         </div>
     }
     .into_any()
@@ -345,8 +368,9 @@ struct TrunkValues {
     caller_id: String,
 }
 
-/// Campi del modulo di un trunk (comuni a creazione e modifica). In
-/// modifica il nome è di sola lettura e la password vuota resta invariata.
+/// Campi del modulo di un trunk (comuni a creazione e modifica), nella
+/// griglia a due colonne del modulo. In modifica il nome è di sola lettura e
+/// la password vuota resta invariata.
 #[component]
 fn TrunkFields(
     values: TrunkValues,
@@ -358,7 +382,7 @@ fn TrunkFields(
     approved_ip: bool,
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
-    let mode = RwSignal::new(values.auth_mode);
+    let mode = RwSignal::new(values.auth_mode.value().to_string());
     let name = if editing {
         view! {
             <input type="hidden" name="name" value=values.name.clone() />
@@ -385,7 +409,7 @@ fn TrunkFields(
         }
         .into_any()
     };
-    let registration = move || mode.get() == TrunkMode::Registration;
+    let registration = move || mode.get() == TrunkMode::Registration.value();
     let password_hint = match (editing, password_set) {
         (false, _) => PASSWORD_NEW_HINT,
         (true, true) => PASSWORD_SET_HINT,
@@ -401,50 +425,54 @@ fn TrunkFields(
             hint=DISPLAY_NAME_HINT
             error=error
         />
-        <AuthModeField mode=mode error=error />
+        <div class="md:col-span-2">
+            <AuthModeField mode=mode error=error />
+        </div>
         <div
             data-name="IpApprovalInfo"
-            class="rounded-md border border-amber-500/50 px-4 py-3 text-sm text-amber-800 dark:text-amber-300"
+            class="md:col-span-2"
             class:hidden=move || registration() || approved_ip
         >
-            <p class="font-medium">"Serve l'approvazione della piattaforma"</p>
-            <p class="mt-1">{IP_APPROVAL_EXPLANATION}</p>
+            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300">
+                <AlertTitle>"Serve l'approvazione della piattaforma"</AlertTitle>
+                <AlertDescription>{IP_APPROVAL_EXPLANATION}</AlertDescription>
+            </Alert>
         </div>
-        <div class="grid gap-5 sm:grid-cols-[1fr_10rem]">
-            <TextField
-                name="host"
-                label="Host"
-                required=true
-                value=values.host
-                maxlength=253
-                placeholder="sip.provider.it"
-                hint=HOST_HINT
-                error=error
-            />
-            <TextField
-                name="port"
-                label="Porta"
-                required=true
-                input_type=InputType::Number
-                min="1"
-                max="65535"
-                value=values.port.to_string()
-                hint=PORT_HINT
-                error=error
-            />
-        </div>
+        <TextField
+            name="host"
+            label="Host"
+            required=true
+            value=values.host
+            maxlength=253
+            placeholder="sip.provider.it"
+            hint=HOST_HINT
+            error=error
+        />
+        <TextField
+            name="port"
+            label="Porta"
+            required=true
+            input_type=InputType::Number
+            min="1"
+            max="65535"
+            value=values.port.to_string()
+            hint=PORT_HINT
+            error=error
+        />
         // Trunk per IP già approvato: al posto della spiegazione generale un
         // solo avviso, coerente con lo stato (solo nel modo per IP).
         {approved_ip
             .then(|| {
                 view! {
-                    <div data-name="ApprovedIpNotice" class:hidden=registration>
+                    <div data-name="ApprovedIpNotice" class="md:col-span-2" class:hidden=registration>
                         <InfoNotice message="Il trunk è approvato: cambiare host, porta o modo di autenticazione lo riporta in attesa di approvazione, e intanto non riceve né invia chiamate." />
                     </div>
                 }
             })}
-        <fieldset class="flex flex-col gap-5 rounded-md border p-4" class:hidden=move || !registration()>
-            <legend class="px-1 text-sm font-medium">"Credenziali della registrazione"</legend>
+        <fieldset class="grid gap-4 rounded-md border p-3 md:col-span-2 md:grid-cols-2" class:hidden=move || !registration()>
+            <FieldLegend variant=FieldLegendVariant::Label class="mb-0 px-1">
+                "Credenziali della registrazione"
+            </FieldLegend>
             <TextField
                 name="username"
                 label="Nome utente"
@@ -479,13 +507,16 @@ fn TrunkFields(
     .into_any()
 }
 
-/// Modo di autenticazione: due scelte native (`<input type="radio">`) con
-/// la spiegazione di ciascuna.
+/// Modo di autenticazione: `RadioGroup` del registro con le due scelte e la
+/// spiegazione di ciascuna; il valore viaggia nel campo nascosto `auth_mode`.
 #[component]
-fn AuthModeField(mode: RwSignal<TrunkMode>, error: Signal<Option<ManageError>>) -> impl IntoView {
+fn AuthModeField(mode: RwSignal<String>, error: Signal<Option<ManageError>>) -> impl IntoView {
     let message = move || field_error(error.get(), "auth_mode");
     let initial = mode.get_untracked();
-    let choices = TrunkMode::ALL
+    // Le scelte nascono dentro `RadioGroup`, che fornisce il valore come
+    // contesto a `RadioGroupItem`.
+    let choices = move || {
+        TrunkMode::ALL
         .into_iter()
         .map(|choice| {
             let id = format!("field-auth_mode-{}", choice.value());
@@ -493,17 +524,9 @@ fn AuthModeField(mode: RwSignal<TrunkMode>, error: Signal<Option<ManageError>>) 
             view! {
                 <label
                     for=label_for
-                    class="flex cursor-pointer items-start gap-3 rounded-md border p-3 hover:bg-accent has-[:checked]:border-primary"
+                    class="flex cursor-pointer items-start gap-3 rounded-md border p-3 hover:bg-accent has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-primary/5"
                 >
-                    <input
-                        id=id
-                        type="radio"
-                        name="auth_mode"
-                        value=choice.value()
-                        class=format!("mt-0.5 {NATIVE_CHECKBOX_CLASS}")
-                        checked=choice == initial
-                        on:change=move |_| mode.set(choice)
-                    />
+                    <RadioGroupItem value=choice.value() id=id class="mt-0.5" />
                     <span class="flex flex-col gap-1">
                         <span class="text-sm font-medium">{choice.label()}</span>
                         <span class="text-xs text-muted-foreground">{choice.description()}</span>
@@ -511,22 +534,17 @@ fn AuthModeField(mode: RwSignal<TrunkMode>, error: Signal<Option<ManageError>>) 
                 </label>
             }
         })
-        .collect_view();
+        .collect_view()
+    };
     view! {
-        <fieldset class="flex flex-col gap-2">
-            <legend class="mb-2 text-sm font-medium">"Autenticazione"</legend>
-            <div class="grid gap-2 sm:grid-cols-2">{choices}</div>
-            {move || {
-                message()
-                    .map(|message| {
-                        view! {
-                            <p class="text-sm text-destructive" role="alert">
-                                {message}
-                            </p>
-                        }
-                    })
-            }}
-        </fieldset>
+        <Field class="gap-2">
+            <FieldLabel>"Autenticazione"</FieldLabel>
+            <input type="hidden" name="auth_mode" value=initial prop:value=move || mode.get() />
+            <RadioGroup value=mode class="grid gap-2 sm:grid-cols-2">
+                {choices()}
+            </RadioGroup>
+            {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
+        </Field>
     }
     .into_any()
 }
@@ -537,7 +555,6 @@ pub fn TrunkNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let create = ServerAction::<TrunkCreate>::new();
     let hydrated = use_hydrated();
-    let pending = create.pending();
     let error = Signal::derive(move || create.value().get().and_then(Result::err));
     let list_href = format!("/{tenant}/admin/trunks");
     let alert_tenant = tenant.clone();
@@ -552,38 +569,36 @@ pub fn TrunkNewPage() -> impl IntoView {
     };
     view! {
         <TenantShell>
-            <div class="flex max-w-2xl flex-col gap-4">
-                <BackLink href=list_href.clone() label="Trunk" />
-                <PageHeader title="Nuovo trunk" />
+            <div class="flex flex-col gap-3">
+                <EditPageHeader
+                    title="Nuovo trunk"
+                    form=FORM
+                    cancel_href=list_href
+                    pending=create.pending()
+                    disabled=Signal::derive(move || !hydrated.get())
+                />
                 <NoScriptNotice />
-                <Card>
-                    <CardHeader>
-                        <CardTitle>"Dati del trunk"</CardTitle>
-                        <CardDescription>
-                            "Trovi host, porta e credenziali nei dati che il provider ti ha dato per collegare un centralino."
-                        </CardDescription>
-                    </CardHeader>
-                    <CardContent>
-                        <ActionForm action=create>
-                            <div class="flex flex-col gap-5">
-                                <input type="hidden" name="tenant" value=tenant.clone() />
-                                {move || {
-                                    general_error(error.get(), FIELDS)
-                                        .map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })
-                                }}
-                                <TrunkFields values=values editing=false password_set=false approved_ip=false error=error />
-                                <div class="flex flex-wrap gap-2">
-                                    <Button attr:r#type="submit" attr:disabled=move || !hydrated.get() || pending.get()>
-                                        {move || if pending.get() { "Creazione…" } else { "Crea trunk" }}
-                                    </Button>
-                                    <Button variant=ButtonVariant::Outline href=list_href attr:rel="external">
-                                        "Annulla"
-                                    </Button>
-                                </div>
-                            </div>
-                        </ActionForm>
-                    </CardContent>
-                </Card>
+                <ActionForm action=create attr:id=FORM>
+                    <SectionCard
+                        title="Dati del trunk"
+                        description="Trovi host, porta e credenziali nei dati che il provider ti ha dato per collegare un centralino."
+                    >
+                        <div class=FORM_GRID>
+                            <input type="hidden" name="tenant" value=tenant.clone() />
+                            {move || {
+                                general_error(error.get(), FIELDS)
+                                    .map(|error| {
+                                        view! {
+                                            <div class="md:col-span-2">
+                                                <ErrorAlert error=error tenant=alert_tenant.clone() />
+                                            </div>
+                                        }
+                                    })
+                            }}
+                            <TrunkFields values=values editing=false password_set=false approved_ip=false error=error />
+                        </div>
+                    </SectionCard>
+                </ActionForm>
             </div>
         </TenantShell>
     }
@@ -616,17 +631,14 @@ pub fn TrunkDetailPage() -> impl IntoView {
         let (tenant, name) = (tenant.clone(), name.clone());
         Resource::new(|| (), move |_| trunk_blockers(tenant.clone(), name.clone()))
     });
-    let list_href = format!("/{tenant}/admin/trunks");
     view! {
         <TenantShell>
-            <div class="flex max-w-3xl flex-col gap-4">
-                <BackLink href=list_href label="Trunk" />
-                <PageHeader title=title />
-                {notice.map(|message| view! { <SuccessNotice message=message /> })}
+            <div class="flex flex-col gap-3">
                 <Suspense fallback=Loading>
                     {move || {
                         let tenant = tenant.clone();
                         let name = name.clone();
+                        let title = title.clone();
                         Suspend::new(async move {
                             let detail = detail.await;
                             let blockers = match blockers {
@@ -635,11 +647,12 @@ pub fn TrunkDetailPage() -> impl IntoView {
                             };
                             match detail {
                                 Ok(Some(detail)) => {
-                                    view! { <TrunkDetailView detail=detail blockers=blockers tenant=tenant /> }
+                                    view! { <TrunkEditor detail=detail blockers=blockers tenant=tenant notice=notice /> }
                                         .into_any()
                                 }
                                 Ok(None) => {
                                     view! {
+                                        <PageHeader title=title />
                                         <EmptyState
                                             title="Trunk inesistente"
                                             description=format!(
@@ -649,7 +662,13 @@ pub fn TrunkDetailPage() -> impl IntoView {
                                     }
                                         .into_any()
                                 }
-                                Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
+                                Err(error) => {
+                                    view! {
+                                        <PageHeader title=title />
+                                        <ErrorAlert error=error tenant=tenant />
+                                    }
+                                        .into_any()
+                                }
                             }
                         })
                     }}
@@ -660,32 +679,98 @@ pub fn TrunkDetailPage() -> impl IntoView {
     .into_any()
 }
 
+/// Pagina di un trunk esistente: con `Scrittura` "Modifica trunk …" con
+/// Salva e Annulla in alto, i dati e l'eliminazione a sinistra, stato e
+/// rotte che lo usano a destra; senza, gli stessi dati in sola lettura.
 #[component]
-fn TrunkDetailView(
+pub fn TrunkEditor(
     detail: TrunkDetail,
     /// `Some` solo con `Scrittura`.
     blockers: Option<Result<TrunkUsage, ManageError>>,
     tenant: String,
+    /// Esito dall'URL (creato, salvato, richiesta inviata).
+    #[prop(optional_no_strip)]
+    notice: Option<&'static str>,
 ) -> impl IntoView {
     let can_write = blockers.is_some();
-    let subtitle = (!detail.display_name.is_empty()).then(|| detail.display_name.clone());
-    let editor = if can_write {
-        view! { <TrunkEditCard detail=detail.clone() tenant=tenant.clone() /> }.into_any()
-    } else {
-        view! { <TrunkReadCard detail=detail.clone() /> }.into_any()
-    };
+    let name = detail.name.clone();
     let usage = detail.used_by.clone().map(|usage| {
         view! { <TrunkUsageCard usage=usage active=detail.status.is_active() tenant=tenant.clone() /> }
     });
+    let side = view! {
+        <div class="flex flex-col gap-3 xl:col-start-2 xl:row-span-2 xl:row-start-1">
+            <TrunkStateCard detail=detail.clone() tenant=tenant.clone() can_write=can_write />
+            {usage}
+        </div>
+    };
+    let notice = notice.map(|message| view! { <SuccessNotice message=message /> });
+    if !can_write {
+        return view! {
+            <PageHeader title=format!("Trunk {name}") description=detail.display_name.clone() />
+            {notice}
+            <div class=EDIT_LAYOUT>
+                <TrunkReadCard detail=detail.clone() />
+                {side}
+            </div>
+        }
+        .into_any();
+    }
+    let update = ServerAction::<TrunkUpdate>::new();
+    let hydrated = use_hydrated();
+    let error = Signal::derive(move || update.value().get().and_then(Result::err));
+    let alert_tenant = tenant.clone();
+    let approved_ip = detail.status == TrunkStatus::Approved;
+    let values = TrunkValues {
+        name: detail.name.clone(),
+        display_name: detail.display_name.clone(),
+        host: detail.host.clone(),
+        port: detail.port,
+        auth_mode: detail.auth_mode,
+        username: detail.username.clone(),
+        caller_id: detail.caller_id.clone().unwrap_or_default(),
+    };
+    let form_tenant = tenant.clone();
     view! {
-        {subtitle.map(|name| view! { <p class="-mt-4 text-muted-foreground">{name}</p> })}
-        <TrunkStateCard detail=detail.clone() tenant=tenant.clone() can_write=can_write />
-        {usage}
-        {editor}
-        {can_write
-            .then(|| {
-                view! { <TrunkDeleteCard name=detail.name.clone() tenant=tenant.clone() blockers=blockers /> }
-            })}
+        <EditPageHeader
+            title=format!("Modifica trunk {name}")
+            subtitle=Signal::stored(detail.display_name.clone())
+            form=FORM
+            cancel_href=format!("/{tenant}/admin/trunks")
+            pending=update.pending()
+            disabled=Signal::derive(move || !hydrated.get())
+        />
+        {notice}
+        <div class=EDIT_LAYOUT>
+            <ActionForm action=update attr:id=FORM>
+                <SectionCard title="Dati del trunk" description="Le modifiche valgono dopo il salvataggio, dalla prossima chiamata.">
+                    <div class=FORM_GRID>
+                        <input type="hidden" name="tenant" value=form_tenant />
+                        {move || {
+                            general_error(error.get(), FIELDS)
+                                .map(|error| {
+                                    view! {
+                                        <div class="md:col-span-2">
+                                            <ErrorAlert error=error tenant=alert_tenant.clone() />
+                                        </div>
+                                    }
+                                })
+                        }}
+                        <TrunkFields
+                            values=values
+                            editing=true
+                            password_set=detail.password_set
+                            approved_ip=approved_ip
+                            error=error
+                        />
+                    </div>
+                </SectionCard>
+                <NoScriptNotice />
+            </ActionForm>
+            {side}
+            <div class="xl:col-start-1">
+                <TrunkDeleteCard name=name.clone() tenant=tenant.clone() blockers=blockers />
+            </div>
+        </div>
     }
     .into_any()
 }
@@ -703,17 +788,12 @@ fn TrunkStateCard(detail: TrunkDetail, tenant: String, can_write: bool) -> impl 
                 "Stato del trunk letto da Asterisk al caricamento della pagina: ricarica la pagina per aggiornarlo."
             };
             view! {
-                <Card>
-                    <CardHeader>
-                        <CardTitle>"Stato"</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        <div class="flex flex-col gap-2">
-                            <RegistrationBadge state=state />
-                            <p class="text-xs text-muted-foreground">{note}</p>
-                        </div>
-                    </CardContent>
-                </Card>
+                <SectionCard title="Stato">
+                    <div class="flex flex-col gap-2">
+                        <RegistrationBadge state=state />
+                        <p class="text-xs text-muted-foreground">{note}</p>
+                    </div>
+                </SectionCard>
             }
             .into_any()
         }
@@ -849,22 +929,19 @@ fn TrunkUsageCard(usage: TrunkUsage, active: bool, tenant: String) -> impl IntoV
         }
     });
     view! {
-        <Card attr:data-name="TrunkUsage">
-            <CardHeader>
-                <CardTitle>"Rotte che usano il trunk"</CardTitle>
-            </CardHeader>
-            <CardContent>
+        <div data-name="TrunkUsage">
+            <SectionCard title="Rotte che usano il trunk">
                 <div class="flex flex-col gap-3">
                     {warning}
                     {if empty {
                         view! { <p class="text-sm text-muted-foreground">"Nessuna rotta usa questo trunk."</p> }
                             .into_any()
                     } else {
-                        view! { <dl class="grid gap-4 sm:grid-cols-2">{outbound} {inbound}</dl> }.into_any()
+                        view! { <dl class="grid grid-cols-2 gap-3">{outbound} {inbound}</dl> }.into_any()
                     }}
                 </div>
-            </CardContent>
-        </Card>
+            </SectionCard>
+        </div>
     }
     .into_any()
 }
@@ -879,12 +956,8 @@ fn TrunkReadCard(detail: TrunkDetail) -> impl IntoView {
         "Non impostata"
     };
     view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Dati del trunk"</CardTitle>
-            </CardHeader>
-            <CardContent>
-                <dl class="grid gap-4 sm:grid-cols-2">
+        <SectionCard title="Dati del trunk">
+                <dl class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                     <DetailItem label="Nome">
                         <span class="font-mono">{detail.name}</span>
                     </DetailItem>
@@ -909,60 +982,7 @@ fn TrunkReadCard(detail: TrunkDetail) -> impl IntoView {
                         <span class="font-mono">{detail.caller_id.unwrap_or_else(|| "—".to_string())}</span>
                     </DetailItem>
                 </dl>
-            </CardContent>
-        </Card>
-    }
-    .into_any()
-}
-
-/// Modulo di modifica del trunk; riuscita, ricarica il dettaglio (lo stato
-/// può cambiare).
-#[component]
-fn TrunkEditCard(detail: TrunkDetail, tenant: String) -> impl IntoView {
-    let update = ServerAction::<TrunkUpdate>::new();
-    let hydrated = use_hydrated();
-    let pending = update.pending();
-    let error = Signal::derive(move || update.value().get().and_then(Result::err));
-    let alert_tenant = tenant.clone();
-    let approved_ip = detail.status == TrunkStatus::Approved;
-    let values = TrunkValues {
-        name: detail.name.clone(),
-        display_name: detail.display_name.clone(),
-        host: detail.host.clone(),
-        port: detail.port,
-        auth_mode: detail.auth_mode,
-        username: detail.username.clone(),
-        caller_id: detail.caller_id.clone().unwrap_or_default(),
-    };
-    view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Dati del trunk"</CardTitle>
-                <CardDescription>"Le modifiche valgono dopo il salvataggio, dalla prossima chiamata."</CardDescription>
-            </CardHeader>
-            <CardContent>
-                <ActionForm action=update>
-                    <div class="flex flex-col gap-5">
-                        <input type="hidden" name="tenant" value=tenant.clone() />
-                        {move || {
-                            general_error(error.get(), FIELDS)
-                                .map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })
-                        }}
-                        <TrunkFields
-                            values=values
-                            editing=true
-                            password_set=detail.password_set
-                            approved_ip=approved_ip
-                            error=error
-                        />
-                        <NoScriptNotice />
-                        <Button attr:r#type="submit" attr:disabled=move || !hydrated.get() || pending.get()>
-                            {move || if pending.get() { "Salvataggio…" } else { "Salva modifiche" }}
-                        </Button>
-                    </div>
-                </ActionForm>
-            </CardContent>
-        </Card>
+        </SectionCard>
     }
     .into_any()
 }

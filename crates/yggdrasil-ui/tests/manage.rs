@@ -392,13 +392,9 @@ async fn every_management_page_renders_its_title_in_the_shell() {
     for (url, title) in [
         ("/acme/admin/extensions", "Interni"),
         ("/acme/admin/extensions/new", "Nuovo interno"),
-        ("/acme/admin/extensions/100", "Interno 100"),
         ("/acme/admin/queues", "Code"),
-        ("/acme/admin/queues/new", "Nuova coda"),
-        ("/acme/admin/queues/500", "Coda 500"),
         ("/acme/admin/trunks", "Trunk"),
         ("/acme/admin/trunks/new", "Nuovo trunk"),
-        ("/acme/admin/trunks/sede", "Trunk sede"),
         ("/acme/admin/outbound-routes", "Rotte in uscita"),
         ("/acme/admin/outbound-routes/new", "Nuova rotta in uscita"),
         (
@@ -416,16 +412,36 @@ async fn every_management_page_renders_its_title_in_the_shell() {
     ] {
         let html = render(url, Some(admin()));
         assert!(html.contains(&format!(">{title}</h1>")), "{url}: {html}");
-        assert!(html.contains("data-name=\"Sidenav\""), "{url}");
-        assert!(html.contains("data-name=\"CurrentUser\""), "{url}");
-        assert!(!html.contains("Pagina non trovata"), "{url}");
-        // Lo spazio dei nomi delle icone SVG non è una risorsa esterna.
-        let html = html.replace("xmlns=\"http://www.w3.org/2000/svg\"", "");
-        assert!(
-            !html.contains("http://") && !html.contains("https://"),
-            "risorsa esterna in {url}"
-        );
+        assert_shell(url, &html);
     }
+    // Pagine il cui titolo dipende dai dati ("Modifica interno 100" o, in
+    // sola lettura, "Interno 100"): l'intestazione è dentro `Suspense`, che
+    // il server rende completo in modalità `Async` (titoli provati in
+    // `ui_manage_pages` del server e nei test dei componenti); qui, resa
+    // sincrona, c'è il caricamento.
+    for url in [
+        "/acme/admin/extensions/100",
+        "/acme/admin/queues/new",
+        "/acme/admin/queues/500",
+        "/acme/admin/trunks/sede",
+    ] {
+        let html = render(url, Some(admin()));
+        assert!(html.contains("Caricamento…"), "{url}: {html}");
+        assert_shell(url, &html);
+    }
+}
+
+/// Shell intorno alla pagina, senza risorse esterne.
+fn assert_shell(url: &str, html: &str) {
+    assert!(html.contains("data-name=\"Sidenav\""), "{url}");
+    assert!(html.contains("data-name=\"CurrentUser\""), "{url}");
+    assert!(!html.contains("Pagina non trovata"), "{url}");
+    // Lo spazio dei nomi delle icone SVG non è una risorsa esterna.
+    let html = html.replace("xmlns=\"http://www.w3.org/2000/svg\"", "");
+    assert!(
+        !html.contains("http://") && !html.contains("https://"),
+        "risorsa esterna in {url}"
+    );
 }
 
 /// `/platform/admin/...` non è letto come pagina di un tenant `platform`.

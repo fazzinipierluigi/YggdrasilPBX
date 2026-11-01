@@ -451,3 +451,291 @@ fn the_trunk_password_is_hidden_in_debug_of_the_server_functions() {
     assert!(!debug.contains("SegretoTrunk42"), "{debug}");
     assert!(debug.contains("utente"), "{debug}");
 }
+
+// --- Pagine di trunk e trunk IP (Task 8) --------------------------------------
+
+use leptos::prelude::*;
+use yggdrasil_ui::pages::manage::{NATIVE_CHECKBOX_CLASS, NATIVE_SELECT_CLASS};
+use yggdrasil_ui::pages::platform_trunks::PlatformTrunkSections;
+use yggdrasil_ui::pages::trunks::{TrunkEditor, TrunkGrid};
+use yggdrasil_ui::server::{
+    AccessLevel, CurrentUser, IpApproval, ManageError, Permissions, PlatformTrunkRow, TrunkDetail,
+    TrunkList, TrunkUsage,
+};
+
+fn ssr(render: impl FnOnce() -> String + 'static) -> String {
+    let _ = any_spawner::Executor::init_tokio();
+    yggdrasil_ui::render_ssr(render)
+}
+
+/// Pagina `url` dentro la shell (amministratore con `Scrittura` su tutto).
+fn page(url: &str) -> String {
+    let _ = any_spawner::Executor::init_tokio();
+    let options = leptos::config::LeptosOptions::builder()
+        .output_name("yggdrasil")
+        .build();
+    let url = url.to_string();
+    yggdrasil_ui::render_ssr(move || {
+        provide_context(yggdrasil_ui::server::StatusBackend {
+            tenant_system_status: |_| Box::pin(std::future::pending()),
+            platform_system_status: || Box::pin(std::future::pending()),
+        });
+        provide_context(leptos_router::location::RequestUrl::new(&url));
+        provide_context(CurrentUser {
+            name: "mrossi".to_string(),
+        });
+        provide_context(Permissions::all(AccessLevel::Scrittura));
+        yggdrasil_ui::shell(options).to_html()
+    })
+}
+
+fn with_level(level: AccessLevel, render: impl FnOnce() -> AnyView + 'static) -> String {
+    ssr(move || {
+        provide_context(Permissions::all(level));
+        render().to_html()
+    })
+}
+
+/// Il primo elemento con `data-name="{name}"`, fino alla fine dell'HTML.
+fn from_marker<'a>(html: &'a str, name: &str) -> &'a str {
+    let marker = format!("data-name=\"{name}\"");
+    let at = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("{marker}: {html}"));
+    let start = html[..at].rfind('<').unwrap_or(0);
+    &html[start..]
+}
+
+fn assert_no_native_controls(html: &str) {
+    assert!(!html.contains(NATIVE_SELECT_CLASS), "select nativo: {html}");
+    assert!(
+        !html.contains(NATIVE_CHECKBOX_CLASS),
+        "checkbox nativa: {html}"
+    );
+    assert!(!html.contains("type=\"checkbox\""), "{html}");
+    assert!(!html.contains("type=\"radio\""), "{html}");
+}
+
+fn assert_edit_header(html: &str, title: &str, form: &str, list: &str) {
+    let header = from_marker(html, "EditPageHeader");
+    assert!(
+        header.contains(&format!(">{title}</h1>")),
+        "{title}: {header}"
+    );
+    assert!(header.contains(&format!("form=\"{form}\"")), "{header}");
+    assert!(header.contains("type=\"submit\""), "{header}");
+    assert!(header.contains(">Salva<"), "{header}");
+    assert!(header.contains("bg-primary"), "{header}");
+    assert!(header.contains(&format!("href=\"{list}\"")), "{header}");
+    assert!(header.contains(">Annulla<"), "{header}");
+    assert!(
+        html.contains(&format!("id=\"{form}\"")),
+        "modulo {form}: {html}"
+    );
+}
+
+#[tokio::test]
+async fn trunk_list_uses_list_grid_with_states_as_badges() {
+    let html = with_level(AccessLevel::Scrittura, || {
+        let list = TrunkList {
+            rows: vec![
+                trunk(
+                    "sede",
+                    "Sede",
+                    TrunkMode::Registration,
+                    TrunkStatus::Registration(RegistrationState::Registered),
+                ),
+                trunk(
+                    "operatore",
+                    "Operatore",
+                    TrunkMode::Ip,
+                    TrunkStatus::Pending,
+                ),
+            ],
+            registration_available: true,
+        };
+        view! {
+            <TrunkGrid
+                list=Signal::stored(Some(list))
+                search=RwSignal::new(String::new())
+                sort=RwSignal::new(Sort::from_query(None))
+                tenant="acme".to_string()
+            />
+        }
+        .into_any()
+    });
+    for expected in [
+        "data-name=\"ListGrid\"",
+        "data-key=\"sede\"",
+        "data-key=\"operatore\"",
+        "203.0.113.10:5060",
+        "Con registrazione",
+        "href=\"/acme/admin/trunks/sede\" rel=\"external\"",
+        "data-name=\"RowEditButton\"",
+        "Cerca per nome, host, autenticazione o stato",
+        "2 trunk",
+        // Un trunk per IP in attesa: l'avviso sopra la griglia.
+        "in attesa di approvazione della piattaforma",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    // Lo stato è un Badge del registro, anche per l'approvazione.
+    let state = &html[..html.find(">In attesa di approvazione<").unwrap()];
+    let tag = &state[state.rfind('<').unwrap()..];
+    assert!(tag.contains("data-name=\"Badge\""), "{tag}");
+}
+
+fn trunk_detail() -> TrunkDetail {
+    TrunkDetail {
+        name: "sede".to_string(),
+        display_name: "Sede".to_string(),
+        host: "sip.example.it".to_string(),
+        port: 5060,
+        auth_mode: TrunkMode::Registration,
+        username: "utente".to_string(),
+        caller_id: Some("+390212345678".to_string()),
+        status: TrunkStatus::Registration(RegistrationState::Registered),
+        rejection_reason: None,
+        password_set: true,
+        used_by: Some(TrunkUsage::default()),
+    }
+}
+
+fn trunk_editor(level: AccessLevel) -> String {
+    with_level(level, move || {
+        let can_write = level >= AccessLevel::Scrittura;
+        view! {
+            <TrunkEditor
+                detail=trunk_detail()
+                blockers=can_write.then(|| Ok::<TrunkUsage, ManageError>(TrunkUsage::default()))
+                tenant="acme".to_string()
+            />
+        }
+        .into_any()
+    })
+}
+
+#[tokio::test]
+async fn trunk_edit_page_uses_registry_controls() {
+    let html = trunk_editor(AccessLevel::Scrittura);
+    assert_edit_header(
+        &html,
+        "Modifica trunk sede",
+        "trunk-form",
+        "/acme/admin/trunks",
+    );
+    for expected in [
+        "Sede",
+        "data-name=\"Field\"",
+        "md:grid-cols-2",
+        // Autenticazione: RadioGroup del registro, il valore nel campo di sempre.
+        "data-name=\"RadioGroup\"",
+        "data-name=\"RadioGroupItem\"",
+        "type=\"hidden\" name=\"auth_mode\" value=\"registration\"",
+        "Per indirizzo IP",
+        "name=\"host\"",
+        "value=\"sip.example.it\"",
+        "name=\"password\"",
+        "Lascia vuoto per non cambiarla",
+        "Rotte che usano il trunk",
+        "id=\"elimina\"",
+        "Elimina trunk",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert!(!html.contains("Salva modifiche"), "{html}");
+    assert_no_native_controls(&html);
+}
+
+#[tokio::test]
+async fn trunk_page_is_read_only_without_write() {
+    let html = trunk_editor(AccessLevel::Lettura);
+    assert!(html.contains(">Trunk sede</h1>"), "{html}");
+    for absent in [
+        "data-name=\"EditPageHeader\"",
+        "name=\"host\"",
+        "Elimina trunk",
+    ] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+    assert!(html.contains("sip.example.it:5060"), "{html}");
+}
+
+#[tokio::test]
+async fn new_trunk_page_has_the_edit_header() {
+    let html = page("/acme/admin/trunks/new");
+    assert_edit_header(&html, "Nuovo trunk", "trunk-form", "/acme/admin/trunks");
+    assert!(
+        html.contains("aria-current=\"page\" class=\"font-normal text-foreground\">Nuovo<"),
+        "{html}"
+    );
+    for expected in [
+        "data-name=\"RadioGroup\"",
+        "type=\"hidden\" name=\"auth_mode\" value=\"registration\"",
+        "name=\"name\"",
+        "value=\"5060\"",
+        "md:grid-cols-2",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert_no_native_controls(&html);
+}
+
+fn ip_row(name: &str, approval: IpApproval) -> PlatformTrunkRow {
+    PlatformTrunkRow {
+        tenant: "acme".to_string(),
+        name: name.to_string(),
+        display_name: format!("Trunk {name}"),
+        host: "203.0.113.10".to_string(),
+        port: 5060,
+        approval,
+        reason: None,
+        created_unix: 1_700_000_000,
+        holders: Vec::new(),
+    }
+}
+
+fn platform_sections(query: &str) -> String {
+    let query = query.to_string();
+    ssr(move || {
+        let rows = vec![
+            ip_row("operatore", IpApproval::Pending),
+            ip_row("vecchio", IpApproval::Rejected),
+        ];
+        view! { <PlatformTrunkSections rows=rows search=RwSignal::new(query) /> }.to_html()
+    })
+}
+
+#[tokio::test]
+async fn platform_trunks_use_list_grids_with_the_dialogs_in_the_rows() {
+    let html = platform_sections("");
+    // Una griglia per ogni stato con trunk, lo stato vuoto per gli altri.
+    assert_eq!(html.matches("data-name=\"ListGrid\"").count(), 2, "{html}");
+    assert!(html.contains("Nessun trunk approvato"), "{html}");
+    for expected in [
+        "data-key=\"acme/operatore\"",
+        "data-key=\"acme/vecchio\"",
+        "203.0.113.10:5060",
+        "Approva",
+        "Rifiuta",
+        "name=\"reason\"",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    // I dialoghi delle azioni sono nell'HTML del server, nelle righe.
+    let body = from_marker(&html, "GridBody");
+    assert!(body.contains("data-name=\"AlertDialogBody\""), "{body}");
+    assert!(!body.contains("data-name=\"DropdownMenu\""), "{body}");
+}
+
+#[tokio::test]
+async fn platform_search_hides_rows_without_recreating_them() {
+    let html = platform_sections("zzz");
+    // Le righe restano (con i loro dialoghi), nascoste.
+    let row = from_marker(&html, "GridBody");
+    let row = &row[row.find("data-key=\"acme/operatore\"").unwrap()..];
+    let tag = &row[..row.find('>').unwrap()];
+    assert!(html.contains("data-key=\"acme/operatore\""), "{html}");
+    assert!(tag.contains("hidden"), "{tag}");
+    assert!(html.contains("Nessun trunk corrisponde a «zzz»."), "{html}");
+}
