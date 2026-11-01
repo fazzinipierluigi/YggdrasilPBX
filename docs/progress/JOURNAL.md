@@ -2191,3 +2191,119 @@ terzi andasse in panico.
 Merge fast-forward di `feat/phase1-cdr` in `develop` eseguito il 2026-10-30 (HEAD `11c01ff`,
 nessun push); worktree e branch rimossi. Fase 1 chiusa. Prossimo: script demo in Docker
 (richiesta dell'utente), poi Fase 2.
+
+## 2026-11-01 — Rifacimento della UI web con rust-ui (merge NON eseguito)
+
+Spec `docs/superpowers/specs/2026-10-31-ui-rust-ui-design.md` (con la "Revisione del 2026-10-31"
+dopo che l'utente ha visto la shell nuova), piano `docs/superpowers/plans/2026-10-31-ui-rust-ui.md`;
+branch `feature/ui-rust-ui`, base `b9ea5b9` (merge-base con `develop` `91f0e7f`); undici task
+(1-10 più 3b) con subagent-driven-development, ognuno con review (ledger
+`.superpowers/sdd/2026-10-31-ui-rust-ui/progress.md`). Motivo: il 2026-10-30 l'utente ha bocciato
+la UI della demo ("esteticamente fa schifo", "spreca tantissimo spazio", "non è chiaro come si
+modificano i dati"); la libreria rust-ui era usata poco e male.
+
+- Task 1 (`52e617d`): `packaging/ui/rust-ui-add.sh` (fa ciò che fa `ui add` dal registro Leptos
+  funzionante, `--check`, `--offline`, `--declare`) e lock `crates/yggdrasil-ui/rust-ui.lock` con
+  sha256; componenti reinstallati e aggiunti.
+- Task 2 (`b7f7f26`): `run-demo.sh seed` (interni, coda, trunk, rotte, 12 chiamate nel registro)
+  e `packaging/dev/ui-screenshots.mjs` (chromium headless via CDP, chiaro/scuro, 1440/390).
+- Task 3 (`0c980ce`): shell dal blocco `sidenav07` (`SidenavWrapper`, sidebar a tutta altezza
+  riducibile alle icone, gruppi Panoramica/Telefonia/Sistema, menu utente nel piede, breadcrumb,
+  Sheet sotto `md`), contesto SSR condiviso nei test (`render::render_ssr`), `@custom-variant dark`.
+- Task 3b (`d59b27f`): blocco intermittente dello streaming SSR nei test, causa un flag globale di
+  `leptos_server` toccato a ogni costruzione della lista delle rotte; `ui::route_list()` la genera
+  una volta per processo. Produzione non colpita.
+- Task 4 (`9faa4bf`): login, setup ed errori dal blocco `login03`, `ThemeToggle` del registro.
+- Task 5 (`82ce143..66dfde2`, due giri di correzioni): kit delle pagine (Data Grid, Empty, Field,
+  SelectNative, Switch, Pagination, Skeleton, Sonner, Dropdown Menu); niente menu per riga, toast
+  da un effetto nel browser senza script inline.
+- Task 6 (`5693e0c`): dashboard con card e `Status`, chiamate attive, impostazioni, vista
+  predefinita del percorso del tenant e scelta personale dal menu utente.
+- Task 7 (`6688e75..96d4c58`): registro chiamate con Data Grid e linea del tempo verticale con
+  diagramma di Gantt (bozza approvata dall'utente), la pagina aperta segue la vista scelta.
+- Task 8 (`fda62ae..c31be44`): interni, code, trunk e trunk IP con Data Grid e pagine di modifica
+  (breadcrumb, "Modifica <oggetto>", Salva e Annulla in alto).
+- Task 9 (`69065a1`): rotte in uscita e in entrata, guardia `tests/no_raw_controls.rs`.
+- Task 10 (`ac19a7e` e questo commit): verifica visiva, correzioni, misure, test di installazione.
+
+Verifica visiva del Task 10: demo ricostruita con `run-demo.sh build`, `reset`, `start`, `seed`
+(i dati alterati dalle prove sono tornati quelli d'esempio), `shots` (76 screenshot, uscita 0),
+più uno script CDP per le pagine di modifica di ogni tipo, la riga espansa del registro in
+entrambe le viste, il menu utente aperto nello Sheet a 390, il toast delle impostazioni, le
+pagine 404 e il login di un tenant inesistente. Tutti guardati, chiaro e scuro, 1440 e 390;
+nessuno scroll orizzontale della pagina a 390 (misurato su 22 pagine: `scrollWidth` 390),
+nessun errore JavaScript. Correzioni (test rossi prima):
+- marchio: `TreePine` a 16 px sembrava una campanella; provati `TreeDeciduous` (sembra una
+  campanella anche a 20 px) e `Trees` (illeggibile): resta `TreePine` a 20 px (`size-5`), nella
+  sidebar, nello Sheet e nelle pagine di login ed errore;
+- menu utente: chiuso, il contenuto `fixed` del `DropdownMenu` (riferito allo Sheet, che ha un
+  `translate`) allungava lo Sheet di ~240 px, e lo script del registro misurava il menu durante
+  l'animazione `scale-95`, che copriva il trigger di 7 px; ora `data-[state=closed]:hidden`
+  (classe passata al componente, nessuna modifica al registro): menu 6 px sopra il trigger, Sheet
+  alto quanto la finestra. Il "~230 px sopra" del Task 6 era un effetto dello screenshot a pagina
+  intera, non dell'uso;
+- dashboard: dettagli di Asterisk con `DetailItem` del kit (ora con `data-name`) invece del `<dl>`
+  a mano;
+- guardia dei controlli grezzi: scansione ricorsiva di `src/pages/`.
+Impostazioni: il toast c'era già (`SuccessNotice` del kit include `Toast` dal Task 5); verificato
+nel browser ("Modifiche salvate.", "Vista predefinita salvata.").
+
+Misure (build di release locale, `run-demo.sh build`; prima = `develop` al merge-base `91f0e7f`,
+ricostruito in un worktree temporaneo):
+
+| | prima | dopo |
+|---|---|---|
+| binario `yggdrasil` | 85519896 | 99961480 |
+| tarball | 26010983 | 29602369 |
+| WASM | 3482226 (1229382 con `gzip -9`) | 4343615 (1525187) |
+| CSS | 58322 (10435) | 105095 (17372) |
+| JS | 28257 | 28693 |
+
+Il binario cresce di 14,4 MB (componenti, icone e asset di Sonner nel sito incorporato, codice SSR
+delle pagine nuove), il WASM di 0,86 MB (+24%). Riduzione rinviata alla Fase 11 come le
+precedenti.
+
+Suite 1125 passati, 0 falliti, 7 ignorati (`cargo test --workspace --no-fail-fast` dopo
+`build-site.sh`); clippy con `-D warnings` pulito; `rust-ui-add.sh --check --offline` ok. Test di
+installazione explicit (`install-test.sh`, una esecuzione alla volta): debian-12 681/681,
+alpine-3.22 682/682, compresa la verifica del primario `oklch(50.8% .118 165.612)` nel CSS. La
+prima esecuzione era fallita su entrambi nella sezione 16d: cercava i titoli "Interno 100",
+"Trunk prov", "Rotta in uscita nazionali", "Rotta in entrata reception" e "Interno 102", che dal
+Task 8 sono "Modifica <oggetto>" per chi ha `Scrittura`; `in-container-test.sh` aggiornato.
+(shellcheck dell'immagine attuale segnala due SC2337 già presenti prima, righe 98 e 1074.)
+
+Decisioni: le righe "Ruling" del ledger e le scelte dei task sono nella spec, sezione
+"Scostamenti decisi in esecuzione". In breve: componenti in più installabili da ogni task;
+`pagination` da GitHub `rust-ui/ui@34c3013`; Sonner vendorizzato dal sito ufficiale, solo la
+variante predefinita; niente menu azioni per riga (pulsante Modifica, eliminazione nella pagina di
+modifica); TUI intoccata; tutta larghezza; Task 3b dedicato al blocco SSR; modifiche locali al
+registro dichiarate nel lock (`select_native`, `use_pagination`, `use_virtual_scroll`, `sidenav`,
+`theme_toggle`, `data_grid`, `pagination`).
+
+Minori rinviati (dal ledger, backlog della Fase 11):
+- `rust-ui-add.sh` sovrascrive `pagination` modificato senza `--force`.
+- `add_mod` riscrive i `mod.rs` (`sort -u`, toglie righe vuote e commenti).
+- `--check` e il test del lock non scoprono file in `components/` senza riga nel lock.
+- nota di `use_pagination` nel lock da verificare per completezza.
+- `run-demo.sh`: copia saltata in silenzio se `$work` manca; `tenant_demo` scritto a mano invece
+  di `tenant_$tenant`.
+- `ui-screenshots.mjs`: tetto di 8000 px senza avviso.
+- versione di `hydration_context` fissata nel `Cargo.toml` di `yggdrasil-ui`, non dal workspace.
+- `CurrentUser` e pulsanti del tema due volte nel DOM (sidebar e Sheet), test dipendenti
+  dall'ordine.
+- `NavItem` con il campo `icon`: la TUI non potrà costruirlo per letterale (oggi non lo fa).
+- doc comment di `route_list()`: dire che ogni rendering passa da un router costruito con essa.
+- `theme_toggle.rs` del registro: `// yggdrasil:` solo sull'import, appiattimento CSS non citato
+  nella nota del lock.
+- `AuthLayout` in `pages/login.rs` importato da setup ed errori (meglio un modulo neutro).
+- `components/hooks/use_theme_mode.rs` senza chiamanti (codice morto del registro).
+- `show_toast`: `click.forget()` e timer non annullati allo smontaggio (limitati a 15 s); test
+  `toast_does_not_build_code_at_runtime` testuale.
+- `tenant_settings_update` e `set_default_path_view` leggi-poi-scrivi non atomici.
+- registro chiamate: helper di test dipendenti dall'ordine degli attributi; nessun render di pagina
+  con una chiamata di giorni; righe non espandibili senza JavaScript; conversazione unica nei
+  trasferimenti; elenco a 390 che scorre in orizzontale dentro la griglia.
+- trunk IP della piattaforma: `AlertDialog` per riga, ~3-6 KB di script per riga.
+- `RadioGroup`, membri e strategie delle code, `Switch` e selettori delle rotte richiedono
+  JavaScript.
+- guardia: eccezione riconosciuta con `contains` sulla riga.

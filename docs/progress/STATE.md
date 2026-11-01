@@ -1,9 +1,13 @@
 # STATE
 
-Aggiornato: 2026-10-30 (Fase 1, pezzo 4, registro chiamate: merge fast-forward in `develop`
-eseguito, HEAD `11c01ff`; la Fase 1 è chiusa)
+Aggiornato: 2026-11-01 (rifacimento della UI web con rust-ui completato sul branch
+`feature/ui-rust-ui`, in attesa di merge in `develop`; la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
+Fuori fase, chiesto dall'utente dopo aver visto la demo il 2026-10-30: rifacimento della UI web
+con i componenti e i blocchi del registro rust-ui (spec
+`docs/superpowers/specs/2026-10-31-ui-rust-ui-design.md`), completato sul branch
+`feature/ui-rust-ui` il 2026-11-01, merge in `develop` non ancora eseguito.
 Fase 1 — MVP telefonico, in quattro pezzi (spec `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`):
 pezzo 1 (chiamate end-to-end) chiuso: merge fast-forward di `feat/phase1-calls` in `develop`
 eseguito il 2026-10-18 dopo conferma dell'utente (HEAD `8284150`, nessun push); pezzo 2 (pagine
@@ -596,7 +600,29 @@ CI scaffold, git con branch master/develop).
   passati, 0 falliti; fmt, clippy e shellcheck puliti; matrice ridotta verde. Scostamenti dalla
   spec nella sua ultima sezione. Merge in `develop` non ancora eseguito.
 
+- **Rifacimento della UI web con rust-ui** (branch `feature/ui-rust-ui`, base `b9ea5b9`,
+  merge-base con `develop` `91f0e7f`; piano `docs/superpowers/plans/2026-10-31-ui-rust-ui.md`):
+  undici task con subagent-driven-development (dettaglio in JOURNAL, 2026-11-01), dopo che
+  l'utente ha bocciato la UI della demo. Componenti installati dal registro Leptos con
+  `packaging/ui/rust-ui-add.sh` e lock con sha256 (modifiche locali dichiarate); shell dal blocco
+  `sidenav07` (sidebar a tutta altezza riducibile alle icone, gruppi, menu utente, breadcrumb,
+  Sheet su mobile), login/setup/errori dal blocco `login03`; tutte le liste con Data Grid, pagine
+  di modifica dedicate con Salva e Annulla in alto, toast Sonner; registro chiamate con linea del
+  tempo verticale e diagramma di Gantt (bozza approvata), vista del percorso predefinita del
+  tenant e scelta personale dal menu utente; guardia sui controlli grezzi; demo con dati
+  d'esempio e screenshot automatici. Tema invariato, TUI intoccata. Verifica visiva di tutte le
+  pagine (chiaro/scuro, 1440/390) con correzioni; suite 1125 passati, 0 falliti, 7 ignorati;
+  clippy pulito; test di installazione explicit verde su debian-12 (681) e alpine-3.22 (682).
+  WASM da 3,48 a 4,34 MB, binario da 85,5 a 100,0 MB. Scostamenti dalla spec nella sua ultima
+  sezione. Merge in `develop` non ancora eseguito.
+
 ## PROSSIMA AZIONE CONCRETA
+Rifacimento della UI web con rust-ui completato sul branch `feature/ui-rust-ui` (2026-11-01):
+verifica visiva, misure e test di installazione fatti; in attesa di review finale e merge locale
+in `develop`. Minori rinviati nel JOURNAL del 2026-11-01 (backlog della Fase 11). Poi Fase 2,
+dal brainstorming.
+
+Storico (pezzo 4 e demo):
 Fase 1 chiusa: pezzo 4 (registro chiamate) con review finale whole-branch e fix-wave fatte,
 merge fast-forward di `feat/phase1-cdr` in `develop` eseguito il 2026-10-30 (HEAD `11c01ff`,
 nessun push); worktree e branch rimossi. Minori e due punti parcheggiati della review finale nel

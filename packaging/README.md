@@ -139,13 +139,15 @@ Leptos (percorsi `crate::` riscritti); è dichiarato nel lock. Lo script si cont
 shellcheck in Docker: `docker run --rm -v "$PWD:/mnt" koalaman/shellcheck -x
 /mnt/packaging/ui/rust-ui-add.sh`.
 
-Dimensioni (build del 2026-10-24, con le pagine di gestione): WASM 3243408 byte (1143782 con
-`gzip -9`), JS 28257, CSS 56562 (minificato da lightningcss: il colore primario del tema
-`oklch(0.508 0.118 165.612)` compare come `oklch(50.8% .118 165.612)`), font 744596 byte in
-tutto. Con la sola UI di Fase 0 (2026-10-16) erano WASM 936502, JS 25344, CSS 37872, font
-740216, e il binario di release cresceva di circa 11 MB rispetto a prima della UI; con le
-pagine di gestione il binario è passato da 38,9 a 72,5 MB (vedi "Build di release"). La
-riduzione (profilo, `wasm-opt`, suddivisione del WASM) è rinviata alla Fase 11.
+Dimensioni (build del 2026-11-01, UI rifatta con i componenti rust-ui): WASM 4343615 byte
+(1525187 con `gzip -9`), JS 28693, CSS 105095 (17372 con `gzip -9`; minificato da
+lightningcss: il colore primario del tema `oklch(0.508 0.118 165.612)` compare come
+`oklch(50.8% .118 165.612)`), binario di release 99961480 byte. Prima del rifacimento
+(`develop` al 2026-10-30) erano WASM 3482226, CSS 58322, binario 85519896. Con la sola UI
+di Fase 0 (2026-10-16) erano WASM 936502, JS 25344, CSS 37872, font 740216, e il binario di
+release cresceva di circa 11 MB rispetto a prima della UI; con le pagine di gestione il binario
+è passato da 38,9 a 72,5 MB (vedi "Build di release"). La riduzione (profilo, `wasm-opt`,
+suddivisione del WASM) è rinviata alla Fase 11.
 
 Tempi: in locale `build-release.sh` intero, con le immagini e le cache già presenti, ha
 richiesto 76 s la prima volta (sito circa 10 s, binario musl 25 s, il resto firma e tarball)

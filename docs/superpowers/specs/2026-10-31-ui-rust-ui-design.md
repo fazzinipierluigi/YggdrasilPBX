@@ -214,3 +214,77 @@ decisioni qui sotto prevalgono sulle sezioni precedenti dove le contraddicono.
    del mouse su testo e segmento insieme. Solo dati già registrati nel CDR; colori solo dai token del tema
    (`--primary`, `--chart-*`, `--destructive`, `--muted*`). Su mobile la barra va sotto il
    testo. La tabella dei passaggi resta come seconda vista, in Data Grid.
+
+## Scostamenti decisi in esecuzione
+
+Piano `docs/superpowers/plans/2026-10-31-ui-rust-ui.md`, eseguito sul branch `feature/ui-rust-ui`
+(base `b9ea5b9`, merge-base con `develop` `91f0e7f`) con subagent-driven-development; ledger
+`.superpowers/sdd/2026-10-31-ui-rust-ui/progress.md`. Le decisioni della "Revisione del
+2026-10-31" sopra (spazio, Data Grid, pagina di modifica, vista del percorso, Gantt) hanno
+riscritto i Task 5-9 del piano in corsa: 5 kit, 6 dashboard/impostazioni/vista predefinita, 7
+registro chiamate, 8 interni/code/trunk/trunk IP, 9 rotte e guardia, 10 verifica.
+
+Decisioni prese durante l'esecuzione (le righe "Ruling" del ledger e le scelte dei task):
+
+1. Ogni task può installare con `rust-ui-add.sh` altri componenti del registro che gli servono
+   (lock e `Cargo.toml` aggiornati): la lista del Task 1 era minima, il registro è la fonte.
+   Installati così `data_grid` (Task 5), `input_group` e `radio_button`.
+2. `pagination`: il registro Leptos serve un file di costanti, non il componente; preso dal
+   commit `34c3013` di `rust-ui/ui` su GitHub (l'ultimo con il sito Leptos), con la riga
+   `// yggdrasil:` e la nota nel lock.
+3. Sonner: `sonner.css` e `lazy_load_sonner.js` presi dal sito ufficiale
+   `leptos.rust-ui.com` (come `tw-animate`, licenza annotata) e serviti dal binario; solo la
+   variante di toast predefinita (le varianti colorate usano token che il tema non definisce).
+   Il toast parte da un effetto nel browser che carica Sonner con `LazySonner.load()` e simula il
+   clic su un `SonnerTrigger` nascosto con il testo come dato (`data-toast-title`): nessuno
+   script inline, nessun codice costruito a runtime.
+4. Niente menu azioni per riga (la tabella delle corrispondenze in §4 diceva **Dropdown Menu**):
+   ogni `DropdownMenu` del registro porta ~10 KB di script inline, inerti nelle righe create dal
+   client. La riga ha il pulsante "Modifica" (matita) visibile; l'eliminazione sta nella pagina
+   di modifica (`DeleteCard` con `AlertDialog`). Restano i menu delle intestazioni e "Colonne"
+   dove servono (numero fisso, resi dal server).
+5. Modifiche locali ai componenti del registro, ognuna con `// yggdrasil:` e nota nel lock:
+   `select_native` (`name`), `use_pagination` (Memo chiamato con `.get()`, senza nightly),
+   `sidenav` (`data-collapsible` scritto da chiusa e aside non nascosto con `Icon`, altrimenti
+   il trigger faceva sparire la sidebar), `theme_toggle` (tema di `crate::theme_toggle`, chiave
+   `yggdrasil-tema`, perché le pagine d'errore non sono idratate), `data_grid` (`Show` con una
+   chiusura, `aria_sort` per l'ordinamento del server, `label`), `use_virtual_scroll` (costante
+   copiata nel file) e `pagination` (collegamenti `rel=external` senza `use_navigate`).
+6. Le utilità `dark:` di Tailwind 4 seguivano `prefers-color-scheme` e non la classe `.dark`:
+   `@custom-variant dark (&:where(.dark, .dark *));` in `style/main.css` (assente anche nel
+   template di `ui init` 0.3.16); `style/theme.css` invariato.
+7. Blocco intermittente dello streaming SSR nei test (Task 3b): un flag globale di
+   `leptos_server` (`SuppressResourceLoad`) veniva toccato a ogni costruzione della lista delle
+   rotte. `ui::route_list()` la genera una volta per processo (`OnceLock`); produzione non
+   colpita (il router si costruisce una volta prima di servire).
+8. Shell: niente contenitore `max-w-7xl` già dal Task 3 (poi confermato dalla revisione); la
+   TUI non si tocca (`tenant_nav` resta piatta, gruppi in una funzione separata); login, setup ed
+   errori dal blocco `login03` (card centrata con marchio sopra, sfondo `muted`).
+9. Vista del percorso: default del tenant nelle impostazioni del registro, esposto alla web con
+   server function a parte (`TenantSettingsForm` invariata); le due copie del menu utente
+   (sidebar e Sheet) condividono uno stato per pagina e nessun segnale si scrive durante il
+   rendering (la prima versione mandava il WASM in `unreachable`); la pagina del registro aperta
+   segue la scelta senza ricaricare. L'invariante "il primo effetto non salva" è scritto nel
+   codice e verificato nel browser (zero salvataggi spuri).
+10. Registro chiamate: il percorso si costruisce solo all'apertura della riga (le righe chiuse
+    pesano ~1 KB); senza JavaScript le righe non si aprono (prima `<details>` sì). La barra della
+    conversazione è ricavata da `talk_ms`/`answered_by` del record. Su mobile le corsie del Gantt
+    stanno sotto l'elenco dei passaggi (tecnica `contents`, niente HTML duplicato).
+11. Pagine di modifica: intestazione in `Suspense` (il titolo dipende da permessi e dati), Salva
+    sempre "Salva"; `auth_mode` dei trunk in un campo nascosto (il `RadioGroup` del registro è
+    fatto di pulsanti): membri e strategia delle code, tipo di autenticazione, `Switch` e
+    selettori delle rotte richiedono JavaScript per essere cambiati.
+12. Guardia dei controlli grezzi: confronto sensibile alle maiuscole (i componenti Leptos sono
+    PascalCase), righe di solo commento escluse, scansione ricorsiva di `src/pages/` (Task 10).
+13. Verifica visiva (Task 10): il marchio resta `TreePine` ma a 20 px (`size-5`): a 16 px
+    sembrava una campanella, e `TreeDeciduous` anche a 20 px; il menu utente chiuso è
+    `data-[state=closed]:hidden` (nello Sheet, il cui `translate` fa da riferimento al `fixed`
+    del menu, allungava lo Sheet sotto il trigger, e lo script del registro misurava il menu a
+    metà dell'animazione di apertura, coprendo il trigger); le card di stato della dashboard
+    usano `DetailItem` del kit; le Impostazioni mostravano già il toast (`SuccessNotice` del kit
+    lo include dal Task 5), verificato nel browser. Il "menu ~230 px sopra il trigger" del Task 6
+    era un effetto dello screenshot a pagina intera (la viewport si allunga, lo Sheet `h-full`
+    con lei, il menu già posizionato no), non visibile nell'uso.
+14. Test di installazione: la sezione 16d cercava i titoli delle pagine di un elemento ("Interno
+    100", "Trunk prov", …); dal Task 8, con `Scrittura`, sono "Modifica <oggetto>":
+    `in-container-test.sh` aggiornato (Task 10).

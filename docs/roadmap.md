@@ -132,3 +132,14 @@ lettura dalla web e dalla TUI, censurata e completa): matrice ridotta debian-12 
 verde. Il test su Asterisk 22.11 reale ha corretto la classificazione del CANCEL del chiamante e
 la causa delle chiamate in entrata (exten `h` del dialplan). Con questo pezzo la Fase 1 è
 completa. Scostamenti dalla spec nella sua ultima sezione.
+
+## UI web rifatta con rust-ui (branch `feature/ui-rust-ui`, merge in `develop` non ancora eseguito)
+
+Spec `docs/superpowers/specs/2026-10-31-ui-rust-ui-design.md`, piano
+`docs/superpowers/plans/2026-10-31-ui-rust-ui.md`. Chiesto dall'utente dopo aver visto la demo:
+la UI web usa davvero i componenti e i blocchi del registro rust-ui (installati con
+`packaging/ui/rust-ui-add.sh`, lock con sha256), shell `sidenav07` a tutta altezza con icone e
+gruppi, liste con Data Grid, pagine di modifica dedicate, toast, registro chiamate con linea del
+tempo e diagramma di Gantt, vista del percorso scelta dal tenant e dal singolo utente. Tema
+invariato, TUI intoccata, comportamento delle server function invariato. Scostamenti dalla spec
+nella sua ultima sezione.
