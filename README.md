@@ -1,0 +1,111 @@
+<p align="center">
+  <img src="docs/assets/yggdrasil-logo.svg" alt="Yggdrasil PBX" width="160">
+</p>
+
+<h1 align="center">Yggdrasil PBX</h1>
+
+<p align="center">
+  Centralino VoIP multi-tenant in Rust basato su Asterisk, con pannello web e TUI da terminale.
+</p>
+
+---
+
+> **Stato: in sviluppo.** Le Fasi 0 (fondamenta) e 1 (MVP telefonico) sono chiuse; il primo
+> rilascio stabile arriva dopo la Fase 11 (`docs/roadmap.md`). Esistono prerelease canary
+> (`X.Y.Z-canary.N`) costruite da `develop`, non adatte alla produzione.
+
+## Cosa fa oggi
+
+- **Multi-tenant**: ogni tenant ha il suo database MongoDB, i suoi utenti e ruoli (RBAC per
+  risorsa con livelli Nessuno / Elenco / Lettura / Scrittura); la piattaforma gestisce i tenant
+  e approva i trunk per indirizzo IP.
+- **Telefonia**: interni SIP con credenziali generate, code con strategie e membri, trunk
+  (con registrazione o per indirizzo IP), rotte in uscita e in entrata con anteprima,
+  chiamate attive in tempo reale. Asterisk è scaricato, verificato (firma ed25519) e
+  supervisionato dal servizio; la configurazione si ricarica via ARI.
+- **Registro chiamate (CDR)**: ricerca per numero, date, direzione ed esito; percorso di ogni
+  chiamata passo per passo, come linea del tempo con diagramma di Gantt o come tabella;
+  conservazione configurabile per tenant; numeri e nomi esterni censurati per chi non ha il
+  permesso sui dati personali.
+- **Pannello web**: Leptos (SSR + idratazione) con i componenti del registro
+  [rust-ui](https://leptos.rust-ui.com), tema chiaro e scuro, servito dal binario stesso.
+- **TUI di amministrazione** (`yggdrasil tui`, ratatui): le stesse pagine del pannello web via
+  terminale/SSH, più i log in tempo reale e l'avvio e l'arresto di Asterisk e del servizio;
+  funziona anche quando il pannello web non è raggiungibile.
+- **Installazione**: un solo `install.sh` portabile, binario statico, servizio systemd oppure
+  OpenRC; artefatti firmati. Provato su una matrice di distribuzioni (fra cui Debian 12 e
+  Alpine 3.22).
+
+Le fasi successive (applicazioni core, provisioning, API e CTI, instradamento dinamico,
+AI agents, contact center, …) sono descritte in `docs/roadmap.md` e `docs/feature-catalog.md`.
+
+## Requisiti
+
+- Linux x86_64 con systemd oppure OpenRC (nessun supporto macOS né ARM64 per ora).
+- Un MongoDB raggiungibile, con autenticazione e un utente dedicato: `docs/mongodb.md`.
+- Per la build: Rust (edizione 2024) e Docker (la build del sito della UI e i test di
+  installazione girano in container; il prodotto non usa container).
+
+## Installazione
+
+Dalla pagina della release si scarica `install.sh`, lo si **legge**, poi lo si esegue da root
+con l'URI di MongoDB nell'ambiente (mai `curl … | bash`):
+
+```bash
+IFS= read -rs MONGODB_URI
+export MONGODB_URI
+./install.sh
+unset MONGODB_URI
+```
+
+Requisiti di dettaglio, parametri, aggiornamento, primo avvio e verifica delle firme:
+`packaging/README.md`.
+
+## Sviluppo
+
+```bash
+# Sito della UI (WASM + CSS) in container: va rifatto dopo ogni modifica a crates/yggdrasil-ui,
+# prima di cargo test/clippy (il server lo incorpora nel binario).
+packaging/ui/build-site.sh
+
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+Demo locale in Docker con dati d'esempio (pannello su `http://localhost:8090`):
+
+```bash
+packaging/dev/run-demo.sh build
+packaging/dev/run-demo.sh start
+packaging/dev/run-demo.sh seed
+packaging/dev/run-demo.sh tui    # TUI nel container
+```
+
+Credenziali della demo: tenant `demo`, utente `mrossi`; piattaforma `admin`; password
+`password123` (solo sviluppo).
+
+## Struttura
+
+| Percorso | Contenuto |
+|---|---|
+| `crates/yggdrasil-server` | servizio `yggdrasil`: HTTP/TLS, pannello web, API, canale della TUI |
+| `crates/yggdrasil-ui` | pannello web Leptos e componenti rust-ui |
+| `crates/yggdrasil-tui` | TUI di amministrazione (ratatui) |
+| `crates/yggdrasil-telephony` | dominio telefonico, generazione della configurazione, CDR |
+| `crates/yggdrasil-asterisk-supervisor`, `crates/yggdrasil-ari` | ciclo di vita di Asterisk e client ARI |
+| `crates/yggdrasil-auth`, `crates/yggdrasil-acl`, `crates/yggdrasil-db` | utenti, permessi, MongoDB e migrazioni |
+| `crates/yggdrasil-updater`, `crates/yggdrasil-tools` | aggiornamento e firma degli artefatti |
+| `asterisk-build/` | build riproducibile e firmata di Asterisk |
+| `packaging/` | build di release, `install.sh`, test di installazione, demo |
+| `docs/` | kickoff, roadmap, decisioni (ADR), spec e piani, stato del lavoro |
+
+## Documentazione
+
+- `docs/roadmap.md`: fasi e stato.
+- `docs/progress/STATE.md`, `docs/progress/JOURNAL.md`: stato corrente e diario delle decisioni.
+- `docs/progress/DECISIONS.md`: ADR.
+- `packaging/README.md`: build, installazione, servizio, TUI, rilascio, sicurezza.
+
+## Licenza
+
+[MIT](LICENSE).

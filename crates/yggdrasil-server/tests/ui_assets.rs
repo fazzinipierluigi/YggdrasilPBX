@@ -107,6 +107,20 @@ async fn inter_fonts_are_served() {
 /// Gli script dei toast Sonner di rust-ui sono serviti dal binario, allo
 /// stesso percorso del sito di rust-ui (il caricatore chiede
 /// `/app_components/sonner.js`); il loro CSS è nel foglio di stile del sito.
+/// Il logo di Yggdrasil è servito dal binario come SVG: marchio della
+/// sidebar e del login (maschera CSS) e icona della scheda del browser.
+#[tokio::test]
+async fn brand_logo_is_served() {
+    let router = ui::router(state_without_mongo().await);
+    let response = get(router, "/brand/yggdrasil.svg").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(content_type(&response), "image/svg+xml");
+    let logo = body(response).await;
+    let logo = String::from_utf8_lossy(&logo);
+    assert!(logo.starts_with("<svg"), "{logo}");
+    assert!(logo.contains("<title>Yggdrasil PBX</title>"), "{logo}");
+}
+
 #[tokio::test]
 async fn sonner_scripts_and_styles_are_served() {
     let router = ui::router(state_without_mongo().await);

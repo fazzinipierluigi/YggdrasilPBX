@@ -291,11 +291,17 @@ async fn shell_uses_sidenav_wrapper() {
     assert!(html.contains("data-name=\"SidenavWrapper\""), "{html}");
     assert!(html.contains("data-name=\"SidenavTrigger\""), "{html}");
     assert!(html.contains("data-name=\"SidenavInset\""), "{html}");
-    // Marchio: abete a 20 px (`[&>svg]:size-5`); a 16 px sembrava una
-    // campanella.
+    // Marchio: il logo di Yggdrasil (`/brand/yggdrasil.svg`) come maschera
+    // colorata con `--sidebar-primary` del tema.
     let header = element(&html, "SidenavHeader");
-    assert!(header.contains("data-name=\"TreePine\""), "{header}");
-    assert!(header.contains("svg]:size-5"), "{header}");
+    assert!(header.contains("data-name=\"BrandMark\""), "{header}");
+    assert!(header.contains("url(/brand/yggdrasil.svg)"), "{header}");
+    assert!(header.contains("bg-sidenav-primary"), "{header}");
+    // Icona della scheda del browser: lo stesso logo.
+    assert!(
+        html.contains("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/brand/yggdrasil.svg\""),
+        "{html}"
+    );
     // Sidebar a tutta altezza (contenitore `fixed h-svh`), aperta: con il
     // trigger si riduce alle icone (`data-collapsible="Icon"`, vedi
     // `sidenav_collapses_to_icons`).
@@ -972,12 +978,9 @@ fn login_uses_field_and_card() {
         assert!(html.contains("theme__toggle_transition"), "{page}: {html}");
         assert!(html.contains("Accedi"), "{page}: {html}");
         assert!(html.contains(scope), "{page}: {html}");
-        // Abete a 20 px (`size-5`): a 16 px sembrava una campanella (e
-        // `TreeDeciduous` anche a 20 px).
-        let at = html.find("data-name=\"TreePine\"").expect("marchio");
-        let start = html[..at].rfind("<svg").expect("<svg");
-        let tag = &html[start..at + html[at..].find('>').expect(">")];
-        assert!(tag.contains("size-5"), "{page}: {tag}");
+        // Il logo di Yggdrasil sopra la card.
+        assert!(html.contains("data-name=\"BrandMark\""), "{page}: {html}");
+        assert!(html.contains("url(/brand/yggdrasil.svg)"), "{page}: {html}");
     }
 }
 

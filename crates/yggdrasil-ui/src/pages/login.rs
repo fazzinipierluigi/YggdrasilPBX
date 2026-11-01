@@ -12,9 +12,8 @@ use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader
 use crate::components::ui::field::{Field, FieldGroup, FieldLabel};
 use crate::components::ui::input::{Input, InputType};
 use crate::components::ui::theme_toggle::ThemeToggle;
-use crate::layout::PRODUCT_NAME;
+use crate::layout::{BrandMark, PRODUCT_NAME};
 use crate::server::{PlatformLogin, TenantLogin, error_message};
-use icons::TreePine;
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
@@ -80,10 +79,7 @@ pub fn AuthLayout(
             </div>
             <div class=format!("flex w-full flex-col gap-6 {width}")>
                 <a href="/" class="flex items-center gap-2 self-center font-medium">
-                    // Abete a `size-5`: a `size-4` sembrava una campanella.
-                    <span class="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                        <TreePine class="size-5" />
-                    </span>
+                    <BrandMark class="size-8" />
                     <span>{PRODUCT_NAME}</span>
                     {subtitle
                         .map(|text| {

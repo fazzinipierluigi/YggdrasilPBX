@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// File del sito che devono esistere (gli stessi che controlla
 /// `packaging/ui/build-site.sh`).
-pub const SITE_FILES: [&str; 7] = [
+pub const SITE_FILES: [&str; 8] = [
     "pkg/yggdrasil.wasm",
     "pkg/yggdrasil.js",
     "pkg/yggdrasil.css",
@@ -13,6 +13,7 @@ pub const SITE_FILES: [&str; 7] = [
     "fonts/InterVariable-Italic.woff2",
     "app_components/lazy_load_sonner.js",
     "app_components/sonner.js",
+    "brand/yggdrasil.svg",
 ];
 
 /// File di [`SITE_FILES`] assenti in `site`, che non sono file regolari o

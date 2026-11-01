@@ -29,6 +29,8 @@ pub const FONTS_PATH_PREFIX: &str = "/fonts/";
 /// `crates/yggdrasil-ui/assets/app_components`, lo stesso percorso del sito
 /// di rust-ui: `lazy_load_sonner.js` carica `/app_components/sonner.js`).
 pub const APP_COMPONENTS_PATH_PREFIX: &str = "/app_components/";
+/// Prefisso del logo (da `crates/yggdrasil-ui/assets/brand`).
+pub const BRAND_PATH_PREFIX: &str = "/brand/";
 
 /// Pagine della UI servite da axum (non da Leptos) dietro la stessa guardia,
 /// ciascuna con la sua voce in `ui_auth::UI_PAGES`: `/` rimanda al login.
@@ -62,13 +64,15 @@ pub fn leptos_options() -> LeptosOptions {
         .build()
 }
 
-/// Solo gli asset del sito (`/pkg/*`, `/fonts/*`, `/app_components/*`),
+/// Solo gli asset del sito (`/pkg/*`, `/fonts/*`, `/app_components/*`,
+/// `/brand/*`),
 /// senza pagine: è quello che serve in modalità setup.
 pub fn assets_router() -> Router {
     Router::new()
         .route("/pkg/{*path}", get(pkg_asset))
         .route("/fonts/{*path}", get(font_asset))
         .route("/app_components/{*path}", get(app_component_asset))
+        .route("/brand/{*path}", get(brand_asset))
 }
 
 /// Asset del sito più le pagine di [`yggdrasil_ui::App`], renderizzate da
@@ -219,6 +223,10 @@ async fn app_component_asset(Path(path): Path<String>, headers: HeaderMap) -> Re
     serve_asset(&format!("app_components/{path}"), &headers)
 }
 
+async fn brand_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
+    serve_asset(&format!("brand/{path}"), &headers)
+}
+
 /// Risposta con il file incorporato `path`. I nomi non contengono un hash
 /// del contenuto, quindi niente cache a lungo termine: `no-cache` più un
 /// `ETag` (SHA-256 del file) e il 304 quando il browser ha già quella
@@ -261,6 +269,7 @@ fn content_type(path: &str) -> &'static str {
         Some("js") => "text/javascript; charset=utf-8",
         Some("wasm") => "application/wasm",
         Some("woff2") => "font/woff2",
+        Some("svg") => "image/svg+xml",
         Some("txt") => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }

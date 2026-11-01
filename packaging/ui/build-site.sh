@@ -4,7 +4,8 @@
 # servono solo Docker e la rete (crates.io, release di Tailwind).
 #   packaging/ui/build-site.sh
 # Esce con 0 solo se esistono target/site/pkg/yggdrasil.{wasm,js,css} e i font
-# Inter in target/site/fonts/, più i due script di sonner in target/site/app_components/.
+# Inter in target/site/fonts/, più i due script di sonner in target/site/app_components/
+# e il logo in target/site/brand/.
 #
 # Costruisce solo la parte front-end (--frontend-only): il binario server viene
 # compilato dalla build normale (cargo build sull'host, la build musl di
@@ -88,7 +89,8 @@ cp -a "$out/." "$site/"
 missing=0
 for f in "$site/pkg/yggdrasil.wasm" "$site/pkg/yggdrasil.js" "$site/pkg/yggdrasil.css" \
     "$site/fonts/InterVariable.woff2" "$site/fonts/InterVariable-Italic.woff2" \
-    "$site/app_components/lazy_load_sonner.js" "$site/app_components/sonner.js"; do
+    "$site/app_components/lazy_load_sonner.js" "$site/app_components/sonner.js" \
+    "$site/brand/yggdrasil.svg"; do
     if [ ! -s "$f" ]; then
         echo "file del sito mancante o vuoto: $f" >&2
         missing=1
@@ -100,4 +102,4 @@ fi
 completed=1
 
 echo "sito della UI: $site"
-ls -l "$site/pkg" "$site/fonts" "$site/app_components"
+ls -l "$site/pkg" "$site/fonts" "$site/app_components" "$site/brand"

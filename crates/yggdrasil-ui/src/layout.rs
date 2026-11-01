@@ -32,12 +32,33 @@ use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
     ChartNoAxesGantt, ChevronsUpDown, History, LayoutDashboard, ListOrdered, Moon, Network,
     PanelLeft, Phone, PhoneCall, PhoneIncoming, PhoneOutgoing, Server, Settings, Sun,
-    Table as TableIcon, TreePine, Users,
+    Table as TableIcon, Users,
 };
 use leptos::prelude::*;
 
 /// Nome del prodotto, mostrato in ogni pagina.
 pub const PRODUCT_NAME: &str = "Yggdrasil PBX";
+
+/// Logo di Yggdrasil servito dal binario (`assets/brand/yggdrasil.svg`):
+/// icona della scheda del browser e maschera di [`BrandMark`].
+pub const BRAND_LOGO_PATH: &str = "/brand/yggdrasil.svg";
+
+/// Marchio: il logo come maschera CSS su uno sfondo `bg-sidenav-primary`
+/// (`--sidebar-primary` del tema, più chiaro del primario nel tema scuro,
+/// dove `bg-primary` si leggeva appena), senza copiare i tracciati nella
+/// pagina. `class` dà la dimensione (per esempio `size-8`).
+#[component]
+pub fn BrandMark(#[prop(into)] class: String) -> impl IntoView {
+    let mask = format!("url({BRAND_LOGO_PATH}) center / contain no-repeat");
+    view! {
+        <span
+            data-name="BrandMark"
+            aria-hidden="true"
+            class=format!("inline-block shrink-0 bg-sidenav-primary {class}")
+            style=format!("mask: {mask}; -webkit-mask: {mask};")
+        ></span>
+    }
+}
 
 /// Contenuto comune dell'`<head>`: codifica, viewport, foglio di stile del
 /// sito e script del tema. Usato dalla shell e dai documenti d'errore.
@@ -52,6 +73,7 @@ pub fn HeadCommon() -> impl IntoView {
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link id="leptos" rel="stylesheet" href="/pkg/yggdrasil.css" />
+        <link rel="icon" type="image/svg+xml" href=BRAND_LOGO_PATH />
         <ThemeScript />
         <ScrollLockStub />
     }
@@ -395,11 +417,7 @@ fn ShellSidenavContent(groups: Vec<NavGroup>, scope: String, user_menu: AnyView)
     view! {
         <SidenavHeader>
             <div class="flex items-center gap-2 p-1 group-data-[collapsible=Icon]:p-0">
-                // Abete a `size-5`: a `size-4` sembrava una campanella (e
-                // `TreeDeciduous` anche a `size-5`).
-                <span class="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidenav-primary text-sidenav-primary-foreground [&>svg]:size-5">
-                    <TreePine />
-                </span>
+                <BrandMark class="size-8" />
                 <div class="grid flex-1 leading-tight group-data-[collapsible=Icon]:hidden">
                     <span class="truncate text-base font-semibold">{PRODUCT_NAME}</span>
                     <span class="truncate text-xs text-muted-foreground">{scope}</span>
