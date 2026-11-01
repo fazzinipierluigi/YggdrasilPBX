@@ -101,6 +101,61 @@ fn count(html: &str, needle: &str) -> usize {
     html.matches(needle).count()
 }
 
+/// Attributi (`class`, `style`) di ogni elemento `data-name=name`.
+fn elements(html: &str, name: &str) -> Vec<(String, String)> {
+    let attribute = |tag: &str, key: &str| {
+        tag.split(&format!(" {key}=\""))
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("")
+            .to_string()
+    };
+    html.split(&format!("data-name=\"{name}\""))
+        .skip(1)
+        .map(|rest| {
+            let tag = rest.split('>').next().unwrap_or("");
+            // Leptos chiude lo stile con `;`.
+            let style = attribute(tag, "style").trim_end_matches(';').to_string();
+            (attribute(tag, "class"), style)
+        })
+        .collect()
+}
+
+/// Classi del segmento del Gantt con questo `style`.
+fn segment_class(html: &str, style: &str) -> Option<String> {
+    elements(html, "GanttSegment")
+        .into_iter()
+        .find(|(_, candidate)| candidate == style)
+        .map(|(class, _)| class)
+}
+
+/// `left`/`width` di segmenti e marcatori: numeri finiti fra 0 e 100.
+fn assert_geometry_in_range(html: &str) {
+    assert!(!html.contains("NaN%") && !html.contains("inf%"), "{html}");
+    for name in ["GanttSegment", "GanttMark"] {
+        for (_, style) in elements(html, name) {
+            for part in style.split(';').filter(|part| !part.is_empty()) {
+                let value: f64 = part
+                    .split(':')
+                    .nth(1)
+                    .and_then(|value| value.strip_suffix('%'))
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or_else(|| panic!("{name} {style}"));
+                assert!((0.0..=100.0).contains(&value), "{name} {style}");
+            }
+            let number = |key: &str| {
+                style
+                    .split(';')
+                    .find_map(|part| part.strip_prefix(&format!("{key}:")))
+                    .and_then(|value| value.strip_suffix('%'))
+                    .and_then(|value| value.parse::<f64>().ok())
+                    .unwrap_or(0.0)
+            };
+            assert!(number("left") + number("width") <= 100.01, "{name} {style}");
+        }
+    }
+}
+
 #[test]
 fn cdr_filters_use_registry_controls() {
     let query = CdrQuery {
@@ -285,14 +340,20 @@ fn cdr_timeline_is_a_gantt() {
     assert_eq!(count(&html, "data-name=\"GanttMark\""), 3, "{html}");
     assert!(html.contains("left:1.11%"), "{html}");
     assert!(html.contains("left:93.33%"), "{html}");
-    // Colori solo dai token del tema.
-    for token in [
-        "bg-(--chart-3)",
-        "bg-destructive",
-        "bg-primary",
-        "bg-muted-foreground",
+    // Colori solo dai token del tema, sul segmento stesso (la legenda ha gli
+    // stessi colori: cercarli nell'HTML intero non proverebbe nulla).
+    for (style, color) in [
+        ("left:0.00%;width:93.33%", "bg-primary/35"),
+        ("left:2.22%;width:20.00%", "bg-muted-foreground/55"),
+        ("left:6.67%;width:11.11%", "bg-destructive/75"),
+        ("left:17.78%;width:4.44%", "bg-(--chart-3)"),
+        ("left:22.22%;width:71.11%", "bg-primary"),
     ] {
-        assert!(html.contains(token), "{token}: {html}");
+        let class = segment_class(&html, style).unwrap_or_else(|| panic!("{style}: {html}"));
+        assert!(
+            class.split_whitespace().any(|token| token == color),
+            "{style} {color}: {class}"
+        );
     }
     // Legenda.
     for text in [
@@ -391,4 +452,123 @@ fn date_field_keeps_iso_value() {
     });
     assert!(wrong.contains("value=\"31-02\""), "{wrong}");
     assert!(wrong.contains("Scegli una data"), "{wrong}");
+}
+
+/// Chiamata non risposta: nessuna conversazione né la sua barra.
+#[test]
+fn unanswered_call_has_no_conversation() {
+    let mut call = row(false);
+    call.talk_ms = 0;
+    call.answered_by = None;
+    call.outcome = "Non risposta".to_string();
+    call.steps.truncate(4);
+    let html = render_path(call, PathViewChoice::Timeline);
+    assert!(!html.contains("Conversazione con"), "{html}");
+    assert!(!html.contains("conversazione 0:00"), "{html}");
+    assert_eq!(count(&html, "data-name=\"PathStep\""), 4, "{html}");
+    assert_eq!(count(&html, "data-name=\"GanttLane\""), 4, "{html}");
+    assert!(
+        elements(&html, "GanttSegment")
+            .iter()
+            .all(|(class, _)| !class.split_whitespace().any(|token| token == "bg-primary")),
+        "{html}"
+    );
+    assert_geometry_in_range(&html);
+}
+
+/// Trasferimento con chi ha trasferito, modo e insuccesso.
+#[test]
+fn transfer_shows_who_transferred() {
+    let mut call = row(false);
+    call.steps = vec![
+        CdrStepRow {
+            from: Some("102".to_string()),
+            detail: Some("cieco".to_string()),
+            ..step(20_000, "transfer", "103")
+        },
+        CdrStepRow {
+            from: Some("103".to_string()),
+            outcome: Some("Fail".to_string()),
+            ..step(30_000, "transfer", "104")
+        },
+    ];
+    let html = render_path(call, PathViewChoice::Timeline);
+    for text in [
+        "Trasferita da 102 a ",
+        "<strong class=\"font-semibold\">103</strong>",
+        "cieco",
+        "Trasferita da 103 a ",
+        "non riuscito",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    // Istantanei: rombi sulla scala (45 s).
+    let marks = elements(&html, "GanttMark");
+    assert_eq!(marks.len(), 2, "{html}");
+    assert_eq!(marks[0].1, "left:44.44%", "{html}");
+    assert_eq!(marks[1].1, "left:66.67%", "{html}");
+}
+
+/// Passaggi oltre la fine della chiamata e chiamata lunga 0: stili sempre
+/// finiti e dentro il pannello.
+#[test]
+fn geometry_stays_inside_the_panel() {
+    let mut late = row(false);
+    late.steps.push(CdrStepRow {
+        outcome: Some("risposto".to_string()),
+        duration_ms: Some(10_000),
+        ..step(60_000, "ring", "105")
+    });
+    late.steps.push(step(-5_000, "inbound_route", "Prima"));
+    let html = render_path(late, PathViewChoice::Timeline);
+    assert_geometry_in_range(&html);
+    // Il passaggio tardivo resta in fondo alla scala, largo 0.
+    assert!(
+        segment_class(&html, "left:100.00%;width:0.00%").is_some(),
+        "{html}"
+    );
+    assert!(
+        elements(&html, "GanttMark")
+            .iter()
+            .any(|(_, style)| style == "left:0.00%"),
+        "{html}"
+    );
+
+    let mut empty = row(false);
+    empty.total_ms = 0;
+    empty.talk_ms = 0;
+    empty.answered_by = None;
+    let html = render_path(empty, PathViewChoice::Timeline);
+    assert_geometry_in_range(&html);
+    assert!(html.contains("durata 0:00"), "{html}");
+    // Scala minima di un secondo, etichetta solo all'inizio.
+    assert!(html.contains(">0s<"), "{html}");
+}
+
+/// Scala con valori esatti agli estremi.
+#[test]
+fn gantt_scale_extremes() {
+    let zero = gantt_scale(0);
+    assert_eq!(
+        (zero.minor_ms, zero.major_ms, zero.end_ms),
+        (1_000, 2_000, 1_000)
+    );
+    // Al limite delle 10 linee: 10,5 s con passo 1 s ne vorrebbe 11.
+    let edge = gantt_scale(10_500);
+    assert_eq!((edge.minor_ms, edge.end_ms), (2_000, 12_000));
+    assert_eq!(gantt_scale(10_000).minor_ms, 1_000);
+    let negative = gantt_scale(-5_000);
+    assert_eq!(negative, zero);
+    // Tre giorni: passo di 12 ore, linee marcate ogni giorno.
+    let days = gantt_scale(3 * 86_400_000);
+    assert_eq!(
+        (days.minor_ms, days.major_ms, days.end_ms),
+        (43_200_000, 86_400_000, 259_200_000)
+    );
+    // Oltre i passi previsti: un giorno, fine arrotondata al giorno.
+    let month = gantt_scale(30 * 86_400_000 + 1);
+    assert_eq!(
+        (month.minor_ms, month.end_ms),
+        (86_400_000, 31 * 86_400_000)
+    );
 }

@@ -225,7 +225,7 @@ fn entry(steps: &[CdrStepRow], index: usize, total_ms: i64) -> Option<Entry> {
                 start: at,
                 stop: total_ms,
                 kind: Segment::Span,
-                label: format_duration(total_ms - at),
+                label: format_duration((total_ms - at).max(0)),
             };
             (
                 Icon::Incoming,

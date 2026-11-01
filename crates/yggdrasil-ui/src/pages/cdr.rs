@@ -4,6 +4,10 @@
 //! che si apre sul percorso (solo la vista effettiva, vedi [`CdrPath`]) e la
 //! paginazione.
 //!
+//! Le righe si espandono con il `Collapsible` del registro, che richiede
+//! JavaScript (idratazione): senza, l'elenco, i filtri e la paginazione
+//! funzionano ma le righe non si aprono e il percorso non si vede.
+//!
 //! La pagina mostra solo ciò che c'è in [`CdrRow`]: la censura dei numeri e
 //! dei nomi esterni è già avvenuta sul server.
 

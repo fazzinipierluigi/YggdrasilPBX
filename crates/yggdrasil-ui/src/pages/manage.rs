@@ -2208,7 +2208,7 @@ pub fn DateField(
                                     <ChevronRight />
                                 </DatePickerNavButton>
                             </DatePickerHeader>
-                            <table class="w-full border-collapse space-y-1" role="grid">
+                            <table class="w-full border-collapse space-y-1" role="grid"> // rust-ui: assente nel registro (il blocco `date_picker` non ha un componente per la tabella dei giorni: la demo `demo_date_picker` la scrive a mano così)
                                 <thead>
                                     <tr class="flex">{weekdays}</tr>
                                 </thead>
