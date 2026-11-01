@@ -2307,3 +2307,28 @@ Minori rinviati (dal ledger, backlog della Fase 11):
 - `RadioGroup`, membri e strategie delle code, `Switch` e selettori delle rotte richiedono
   JavaScript.
 - guardia: eccezione riconosciuta con `contains` sulla riga.
+
+### Rifacimento UI con rust-ui: correzioni della review finale
+
+Quattro correzioni in un giro, ciascuna con il test scritto prima (RED registrato nel report del
+branch):
+
+1. Migrazione `yggdrasil-auth-users` v2: prima di questo branch `create_user` scriveva sempre
+   `cdr_path_view: "timeline"` (default obbligatorio), quindi ogni utente esistente risultava aver
+   "scelto" la linea del tempo e il default del tenant non valeva per nessuno. Il passo toglie il
+   campo dove vale `"timeline"` (`"table"` resta, è certamente una scelta); idempotente. Gli
+   `USER_MIGRATIONS` entrano in `TENANT_MIGRATIONS`, quindi girano all'avvio su ogni tenant
+   (`migrate_tenants`) e nel provisioning. `create_user` scrive già `None`.
+2. Dopo il salvataggio del default del tenant (Impostazioni) il menu utente rilegge le sue
+   impostazioni (`PathViewMenuState::refresh`): etichetta "Predefinita del tenant" e vista
+   effettiva si aggiornano senza ricaricare. La pagina Impostazioni continua a chiamare
+   `cdr_view_settings` per conto suo (il contesto del menu nasce dentro `TenantShell`, dopo il
+   corpo della pagina).
+3. Clic rapidi sul menu della vista: `SaveGate` spedisce un salvataggio alla volta e tiene in coda
+   solo l'ultima scelta (le risposte non possono più arrivare in ordine inverso); l'invariante "il
+   primo giro non salva" è invariata.
+4. `app_components/lazy_load_sonner.js` e `app_components/sonner.js` entrano nei file verificati
+   da `build_site_check.rs` e `build-site.sh`; `packaging/README.md` cita `/app_components/`.
+
+Rinviati alla Fase 11 (minori della review): lettura-poi-scrittura non atomica in
+`set_default_path_view`; sonner fuori dal lock del registro.
