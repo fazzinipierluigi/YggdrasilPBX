@@ -148,6 +148,56 @@ async fn startup_applies_telephony_migrations_to_legacy_tenants() {
     }
 }
 
+/// Prima della preferenza facoltativa `create_user` scriveva sempre
+/// `cdr_path_view: "timeline"`: quel valore non era una scelta. L'avvio lo
+/// toglie (l'utente segue il default del tenant); `"table"` resta, perché è
+/// certamente una scelta. Il secondo giro non cambia nulla.
+#[tokio::test]
+async fn startup_clears_the_legacy_timeline_path_view() {
+    let mongo = common::start().await;
+    let ctx = &mongo.ctx;
+    let empty = MigrationSet {
+        owner: "nessuna",
+        steps: &[],
+    };
+    let slug = TenantSlug::parse("acme").unwrap();
+    yggdrasil_db::provision_tenant(ctx, slug.clone(), "acme", &empty, &[&SEED_MIGRATIONS])
+        .await
+        .unwrap();
+    let db = ctx.tenant(&slug);
+    let users = db.collection::<mongodb::bson::Document>("users");
+    for (id, view) in [("linea", "timeline"), ("tabella", "table")] {
+        users
+            .insert_one(doc! {
+                "_id": id,
+                "display_name": id,
+                "username": id,
+                "password_hash": "hash",
+                "created_at": mongodb::bson::DateTime::now(),
+                "cdr_path_view": view,
+            })
+            .await
+            .unwrap();
+    }
+
+    for _ in 0..2 {
+        yggdrasil_server::migrate_tenants(ctx).await.unwrap();
+
+        let linea = users
+            .find_one(doc! { "_id": "linea" })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!linea.contains_key("cdr_path_view"), "{linea:?}");
+        let tabella = users
+            .find_one(doc! { "_id": "tabella" })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(tabella.get_str("cdr_path_view").unwrap(), "table");
+    }
+}
+
 /// MongoDB che non risponde: errore (il chiamante ferma l'avvio), non panic.
 #[tokio::test]
 async fn startup_migration_reports_an_unreachable_mongodb() {

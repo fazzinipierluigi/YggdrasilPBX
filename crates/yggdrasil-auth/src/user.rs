@@ -1,7 +1,7 @@
 use crate::error::AuthError;
 use crate::password::hash_password;
 use futures::future::BoxFuture;
-use mongodb::bson::{DateTime, doc};
+use mongodb::bson::{DateTime, Document, doc};
 use mongodb::options::IndexOptions;
 use mongodb::{Database, IndexModel};
 use serde::{Deserialize, Serialize};
@@ -84,14 +84,43 @@ fn drop_username_index(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Prima della scelta facoltativa `create_user` scriveva sempre
+/// `cdr_path_view: "timeline"` (era il default obbligatorio): quel valore non
+/// è una scelta dell'utente. Lo toglie, così segue il default del tenant;
+/// `"table"` resta, perché non era mai un default. Idempotente.
+fn unset_legacy_timeline_path_view(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(USERS_COLLECTION)
+            .update_many(
+                doc! { "cdr_path_view": "timeline" },
+                doc! { "$unset": { "cdr_path_view": "" } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+/// Non c'è nulla da ripristinare: i valori tolti non erano scelte.
+fn keep_path_view_unset(_db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async { Ok(()) })
+}
+
 pub const USER_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-auth-users",
-    steps: &[MigrationStep {
-        version: 1,
-        description: "indice unico su username",
-        up: create_username_index,
-        down: drop_username_index,
-    }],
+    steps: &[
+        MigrationStep {
+            version: 1,
+            description: "indice unico su username",
+            up: create_username_index,
+            down: drop_username_index,
+        },
+        MigrationStep {
+            version: 2,
+            description: "toglie la vista del percorso \"timeline\" scritta come default obbligatorio",
+            up: unset_legacy_timeline_path_view,
+            down: keep_path_view_unset,
+        },
+    ],
 };
 
 pub async fn create_user(

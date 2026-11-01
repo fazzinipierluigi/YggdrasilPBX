@@ -6,12 +6,14 @@ use yggdrasil_db::{
 };
 
 /// Migrazioni del database di ogni tenant, nell'ordine di applicazione: il
-/// seed ACL ([`yggdrasil_acl::SEED_MIGRATIONS`]) e la telefonia
-/// ([`yggdrasil_telephony::TELEPHONY_MIGRATIONS`]). Le usano sia il
+/// seed ACL ([`yggdrasil_acl::SEED_MIGRATIONS`]), la telefonia
+/// ([`yggdrasil_telephony::TELEPHONY_MIGRATIONS`]) e gli utenti
+/// ([`yggdrasil_auth::user::USER_MIGRATIONS`]). Le usano sia il
 /// provisioning del wizard sia [`migrate_tenants`].
-pub(crate) const TENANT_MIGRATIONS: [&MigrationSet; 2] = [
+pub(crate) const TENANT_MIGRATIONS: [&MigrationSet; 3] = [
     &yggdrasil_acl::SEED_MIGRATIONS,
     &yggdrasil_telephony::TELEPHONY_MIGRATIONS,
+    &yggdrasil_auth::user::USER_MIGRATIONS,
 ];
 
 /// Applica le migrazioni dei tenant del binario ([`TENANT_MIGRATIONS`]) a

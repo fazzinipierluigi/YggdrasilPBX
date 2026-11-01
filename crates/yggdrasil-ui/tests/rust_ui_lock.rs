@@ -91,7 +91,13 @@ fn select_native_takes_a_name() {
         .find(|r| r.path.ends_with("components/ui/select_native.rs"))
         .unwrap_or_else(|| panic!("select_native non è nel lock"));
     let code = read_installed(&row);
-    assert!(code.contains("name: Option<String>"), "manca la prop `name`");
+    assert!(
+        code.contains("name: Option<String>"),
+        "manca la prop `name`"
+    );
     assert!(code.contains("attr:name"), "`name` non arriva al <select>");
-    assert!(row.sha256 != row.registry_sha256, "la modifica non è dichiarata");
+    assert!(
+        row.sha256 != row.registry_sha256,
+        "la modifica non è dichiarata"
+    );
 }
