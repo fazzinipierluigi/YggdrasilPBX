@@ -703,7 +703,7 @@ fn toast_does_not_build_code_at_runtime() {
 // --- Pagine di interni e code (Task 8) ----------------------------------------
 
 use yggdrasil_ui::pages::extensions::ExtensionEditor;
-use yggdrasil_ui::pages::manage::{NATIVE_CHECKBOX_CLASS, NATIVE_SELECT_CLASS, polled};
+use yggdrasil_ui::pages::manage::polled;
 use yggdrasil_ui::pages::queues::{QueueEditor, QueueGrid, QueueNewForm};
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, CurrentUser, ExtensionDetail, ExtensionUsage, MemberOption,
@@ -742,11 +742,13 @@ fn with_level(level: AccessLevel, render: impl FnOnce() -> AnyView + 'static) ->
 
 /// Le pagine migrate non usano più i controlli nativi scritti a mano.
 fn assert_no_native_controls(html: &str) {
-    assert!(!html.contains(NATIVE_SELECT_CLASS), "select nativo: {html}");
-    assert!(
-        !html.contains(NATIVE_CHECKBOX_CLASS),
-        "checkbox nativa: {html}"
-    );
+    for (at, _) in html.match_indices("<select") {
+        let tag = &html[at..at + html[at..].find('>').unwrap()];
+        assert!(
+            tag.contains("data-name=\"SelectNativeRoot\""),
+            "select nativo: {tag}"
+        );
+    }
     assert!(!html.contains("type=\"checkbox\""), "{html}");
     assert!(!html.contains("type=\"radio\""), "{html}");
 }

@@ -396,14 +396,7 @@ async fn every_management_page_renders_its_title_in_the_shell() {
         ("/acme/admin/trunks", "Trunk"),
         ("/acme/admin/trunks/new", "Nuovo trunk"),
         ("/acme/admin/outbound-routes", "Rotte in uscita"),
-        ("/acme/admin/outbound-routes/new", "Nuova rotta in uscita"),
-        (
-            "/acme/admin/outbound-routes/mobile",
-            "Rotta in uscita mobile",
-        ),
         ("/acme/admin/inbound-routes", "Rotte in entrata"),
-        ("/acme/admin/inbound-routes/new", "Nuova rotta in entrata"),
-        ("/acme/admin/inbound-routes/sede", "Rotta in entrata sede"),
         ("/acme/admin/calls", "Chiamate attive"),
         ("/acme/admin/cdr", "Registro chiamate"),
         ("/acme/admin/settings", "Impostazioni"),
@@ -424,6 +417,10 @@ async fn every_management_page_renders_its_title_in_the_shell() {
         "/acme/admin/queues/new",
         "/acme/admin/queues/500",
         "/acme/admin/trunks/sede",
+        "/acme/admin/outbound-routes/new",
+        "/acme/admin/outbound-routes/mobile",
+        "/acme/admin/inbound-routes/new",
+        "/acme/admin/inbound-routes/sede",
     ] {
         let html = render(url, Some(admin()));
         assert!(html.contains("Caricamento…"), "{url}: {html}");

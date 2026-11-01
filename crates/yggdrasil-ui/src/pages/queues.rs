@@ -564,8 +564,7 @@ fn MembersPicker(
     view! {
         <fieldset class="flex flex-col gap-2" data-name="MembersPicker">
             <FieldLegend variant=FieldLegendVariant::Label class="mb-0">"Membri"</FieldLegend>
-            <input
-                type="hidden"
+            <input type="hidden"
                 name="members"
                 value=initial_value
                 prop:value=move || selected.with(|members| join_members(members))

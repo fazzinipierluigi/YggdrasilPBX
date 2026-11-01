@@ -814,8 +814,8 @@ async fn routes_on_unapproved_trunks_are_saved_warned_and_not_routed() {
     let html = &reply.body;
     assert_rendered_in_place(html);
     for expected in [
-        "data-route=\"mobile\"",
-        "data-route=\"nazionali\"",
+        "data-key=\"mobile\"",
+        "data-key=\"nazionali\"",
         "data-name=\"TrunkWarning\"",
         "Il trunk operatore è in attesa di approvazione: la rotta non instrada chiamate.",
         "aggiunge +39",
@@ -825,14 +825,28 @@ async fn routes_on_unapproved_trunks_are_saved_warned_and_not_routed() {
         assert!(html.contains(expected), "{expected}: {html}");
     }
     // Nell'ordine di valutazione: priorità 10 prima di 20.
-    let first = html.find("data-route=\"nazionali\"").unwrap();
-    let second = html.find("data-route=\"mobile\"").unwrap();
+    let first = html.find("data-key=\"nazionali\"").unwrap();
+    let second = html.find("data-key=\"mobile\"").unwrap();
     assert!(first < second, "{html}");
 
     let reply = page(&router, "/acme/admin/outbound-routes/mobile", &writer).await;
     let html = &reply.body;
     assert_rendered_in_place(html);
     assert!(html.contains("data-name=\"TrunkWarning\""), "{html}");
+    assert_edit_page(
+        html,
+        "Modifica rotta in uscita mobile",
+        "outbound-route-form",
+        "/acme/admin/outbound-routes",
+    );
+    for expected in [
+        "data-name=\"RoutePreview\"",
+        "data-name=\"SelectNativeRoot\"",
+        "data-name=\"PatternHelp\"",
+        "id=\"elimina\"",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
     let reply = page(&router, "/acme/admin/inbound-routes", &writer).await;
     let html = &reply.body;
     assert!(
@@ -847,11 +861,7 @@ async fn routes_on_unapproved_trunks_are_saved_warned_and_not_routed() {
     // senza permesso sui trunk (solo lo stato, non le opzioni del select).
     let routes_only = user_with(state, "rotte", vec![(Module::Routes, Level::Scrittura)]).await;
     let reply = page(&router, "/acme/admin/outbound-routes", &routes_only).await;
-    assert!(
-        reply.body.contains("data-route=\"mobile\""),
-        "{}",
-        reply.body
-    );
+    assert!(reply.body.contains("data-key=\"mobile\""), "{}", reply.body);
     assert!(
         reply.body.contains(
             "Il trunk operatore è in attesa di approvazione: la rotta non instrada chiamate."
@@ -1034,7 +1044,9 @@ async fn outbound_routes_reorder_and_offer_trunks_with_permission() {
         "Come si scrive un pattern",
         "Numero di prova",
         "value=\"40\"",
-        "Crea rotta",
+        ">Nuova rotta in uscita</h1>",
+        "type=\"submit\" form=\"outbound-route-form\"",
+        "data-name=\"SelectNativeRoot\"",
     ] {
         assert!(html.contains(expected), "{expected}: {html}");
     }
@@ -1223,7 +1235,9 @@ async fn inbound_routes_take_any_number_and_pick_destinations_with_permission() 
         "name=\"destination_number\"",
         "100 · Reception",
         "500 · Assistenza",
-        "Crea rotta",
+        ">Nuova rotta in entrata</h1>",
+        "type=\"submit\" form=\"inbound-route-form\"",
+        "data-name=\"Switch\"",
     ] {
         assert!(html.contains(expected), "{expected}: {html}");
     }
@@ -1292,7 +1306,7 @@ async fn inbound_routes_take_any_number_and_pick_destinations_with_permission() 
     let html = &reply.body;
     assert_rendered_in_place(html);
     for expected in [
-        "data-route=\"centralino\"",
+        "data-key=\"centralino\"",
         "Qualsiasi numero",
         "Coda 500",
         "href=\"/acme/admin/queues/500\"",
@@ -1330,10 +1344,16 @@ async fn inbound_routes_take_any_number_and_pick_destinations_with_permission() 
     let reply = page(&router, "/acme/admin/inbound-routes/centralino", &full).await;
     let html = &reply.body;
     assert_rendered_in_place(html);
+    assert_edit_page(
+        html,
+        "Modifica rotta in entrata centralino",
+        "inbound-route-form",
+        "/acme/admin/inbound-routes",
+    );
     for expected in [
-        ">Rotta in entrata centralino</h1>",
         "value=\"+390212345678\"",
         "Elimina rotta",
+        "data-name=\"SelectNativeRoot\"",
     ] {
         assert!(html.contains(expected), "{expected}: {html}");
     }

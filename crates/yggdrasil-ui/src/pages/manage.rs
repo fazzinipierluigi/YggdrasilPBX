@@ -70,31 +70,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tw_merge::IntoTailwindClass;
 
-/// Nome o numero di una riga di un elenco: collegamento al dettaglio solo
-/// se `link` (con `Lettura` sul modulo; con solo `Elenco` il dettaglio
-/// risponderebbe "Accesso negato"), altrimenti testo semplice.
-pub fn detail_link(link: bool, href: String, text: String) -> AnyView {
-    if link {
-        view! {
-            <a class="underline-offset-4 hover:underline" href=href rel="external">
-                {text}
-            </a>
-        }
-        .into_any()
-    } else {
-        view! { <span>{text}</span> }.into_any()
-    }
-}
-
 /// Ogni quanti secondi gli elenchi e gli stati si aggiornano dal client.
 pub const POLL_SECONDS: u64 = 5;
-
-/// Classi di un `<select>` nativo con l'aspetto di `Input` (il `select` del
-/// registro non è un controllo di form: non invia valori).
-pub const NATIVE_SELECT_CLASS: &str = "border-input dark:bg-input/30 flex h-9 w-full rounded-md border bg-transparent px-3 py-1 text-base shadow-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 md:text-sm";
-
-/// Classi di una casella di spunta nativa.
-pub const NATIVE_CHECKBOX_CLASS: &str = "size-4 shrink-0 rounded border-input accent-primary";
 
 // --- Funzioni pure ---------------------------------------------------------
 
@@ -506,22 +483,6 @@ pub fn NoScriptNotice() -> impl IntoView {
     .into_any()
 }
 
-/// Collegamento di ritorno all'elenco.
-#[component]
-pub fn BackLink(#[prop(into)] href: String, label: &'static str) -> impl IntoView {
-    view! {
-        <a
-            href=href
-            rel="external"
-            class="w-fit text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-        >
-            "← "
-            {label}
-        </a>
-    }
-    .into_any()
-}
-
 /// Stato vuoto di un elenco (`Empty`): icona facoltativa, titolo,
 /// spiegazione e azione (per esempio "Nuovo interno").
 #[component]
@@ -577,8 +538,7 @@ pub fn SearchBox(
             {sort
                 .map(|sort| {
                     view! {
-                        <input
-                            type="hidden"
+                        <input type="hidden"
                             name="ordine"
                             value=sort.get_untracked().query_value()
                             prop:value=move || sort.get().query_value()
@@ -586,41 +546,6 @@ pub fn SearchBox(
                     }
                 })}
         </form>
-    }
-    .into_any()
-}
-
-/// Intestazione di colonna che ordina l'elenco: un collegamento
-/// (`?ordine=…`, funziona anche senza JavaScript) che con JavaScript cambia
-/// l'ordine senza ricaricare.
-#[component]
-pub fn SortHeader(
-    label: &'static str,
-    column: SortColumn,
-    sort: RwSignal<Sort>,
-    search: RwSignal<String>,
-) -> impl IntoView {
-    let href = move || sort_href(&search.get(), sort.get().toggled(column));
-    let indicator = move || {
-        let current = sort.get();
-        match (current.column == column, current.descending) {
-            (true, false) => "↑",
-            (true, true) => "↓",
-            (false, _) => "",
-        }
-    };
-    view! {
-        <a
-            href=href
-            class="inline-flex items-center gap-1 hover:text-foreground"
-            on:click=move |event| {
-                event.prevent_default();
-                sort.update(|current| *current = current.toggled(column));
-            }
-        >
-            {label}
-            <span aria-hidden="true">{indicator}</span>
-        </a>
     }
     .into_any()
 }
@@ -667,18 +592,6 @@ pub fn grid_sort(sort: RwSignal<Sort>, search: RwSignal<String>, column: SortCol
                 descending: descending(direction),
             })
         })),
-    }
-}
-
-/// Valore di `aria-sort` per l'intestazione (`<th>`) della colonna `column`.
-pub fn aria_sort(sort: RwSignal<Sort>, column: SortColumn) -> impl Fn() -> &'static str + Copy {
-    move || {
-        let current = sort.get();
-        match (current.column == column, current.descending) {
-            (true, false) => "ascending",
-            (true, true) => "descending",
-            (false, _) => "none",
-        }
     }
 }
 

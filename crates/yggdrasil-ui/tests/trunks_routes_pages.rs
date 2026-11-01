@@ -455,7 +455,6 @@ fn the_trunk_password_is_hidden_in_debug_of_the_server_functions() {
 // --- Pagine di trunk e trunk IP (Task 8) --------------------------------------
 
 use leptos::prelude::*;
-use yggdrasil_ui::pages::manage::{NATIVE_CHECKBOX_CLASS, NATIVE_SELECT_CLASS};
 use yggdrasil_ui::pages::platform_trunks::PlatformTrunkSections;
 use yggdrasil_ui::pages::trunks::{TrunkEditor, TrunkGrid};
 use yggdrasil_ui::server::{
@@ -507,11 +506,13 @@ fn from_marker<'a>(html: &'a str, name: &str) -> &'a str {
 }
 
 fn assert_no_native_controls(html: &str) {
-    assert!(!html.contains(NATIVE_SELECT_CLASS), "select nativo: {html}");
-    assert!(
-        !html.contains(NATIVE_CHECKBOX_CLASS),
-        "checkbox nativa: {html}"
-    );
+    for (at, _) in html.match_indices("<select") {
+        let tag = &html[at..at + html[at..].find('>').unwrap()];
+        assert!(
+            tag.contains("data-name=\"SelectNativeRoot\""),
+            "select nativo: {tag}"
+        );
+    }
     assert!(!html.contains("type=\"checkbox\""), "{html}");
     assert!(!html.contains("type=\"radio\""), "{html}");
 }
@@ -738,4 +739,425 @@ async fn platform_search_hides_rows_without_recreating_them() {
     assert!(html.contains("data-key=\"acme/operatore\""), "{html}");
     assert!(tag.contains("hidden"), "{tag}");
     assert!(html.contains("Nessun trunk corrisponde a «zzz»."), "{html}");
+}
+
+// --- Pagine delle rotte (Task 9) ----------------------------------------------
+
+use yggdrasil_ui::pages::inbound_routes::{InboundGrid, InboundRouteEditor, InboundRouteNewForm};
+use yggdrasil_ui::pages::outbound_routes::{
+    OutboundGrid, OutboundRouteEditor, OutboundRouteNewForm,
+};
+use yggdrasil_ui::server::{
+    DestinationOption, InboundFormOptions, InboundRouteList, OutboundFormOptions,
+    OutboundRouteDetail, OutboundRouteList, OutboundRouteMove, TrunkOption,
+};
+
+fn trunk_options() -> Vec<TrunkOption> {
+    vec![
+        TrunkOption {
+            name: "operatore".to_string(),
+            display_name: "Operatore".to_string(),
+            state: RouteTrunkState::Pending,
+        },
+        TrunkOption {
+            name: "sede".to_string(),
+            display_name: "Sede".to_string(),
+            state: RouteTrunkState::Active,
+        },
+    ]
+}
+
+fn outbound_list() -> OutboundRouteList {
+    let mut mobile = outbound(
+        "mobile",
+        20,
+        "_3X.",
+        0,
+        "+39",
+        Some(RouteTrunkState::Pending),
+    );
+    mobile.trunk = "operatore".to_string();
+    mobile.caller_id = Some("+390212345678".to_string());
+    OutboundRouteList {
+        rows: vec![
+            outbound(
+                "nazionali",
+                10,
+                "_0X.",
+                0,
+                "",
+                Some(RouteTrunkState::Active),
+            ),
+            mobile,
+        ],
+        trunks_visible: true,
+        extension_numbers: vec!["100".to_string()],
+        queue_numbers: Vec::new(),
+    }
+}
+
+fn outbound_grid(level: AccessLevel, query: &str) -> String {
+    let query = query.to_string();
+    with_level(level, move || {
+        let moves = ServerAction::<OutboundRouteMove>::new();
+        view! {
+            <OutboundGrid
+                list=Signal::stored(Some(outbound_list()))
+                search=RwSignal::new(query)
+                tenant="acme".to_string()
+                moves=moves
+            />
+        }
+        .into_any()
+    })
+}
+
+#[tokio::test]
+async fn outbound_list_uses_list_grid_in_evaluation_order() {
+    let html = outbound_grid(AccessLevel::Scrittura, "");
+    for expected in [
+        "data-name=\"ListGrid\"",
+        "aria-label=\"Rotte in uscita\"",
+        "data-key=\"nazionali\"",
+        "data-key=\"mobile\"",
+        "href=\"/acme/admin/outbound-routes/mobile\" rel=\"external\"",
+        "data-name=\"RowEditButton\"",
+        "aria-label=\"Sposta mobile più in alto\"",
+        "aria-label=\"Sposta nazionali più in basso\"",
+        "aggiunge +39",
+        "nessuna modifica",
+        "+390212345678",
+        "href=\"/acme/admin/trunks/operatore\"",
+        // Trunk non attivo: avviso nella cella (icona e testo per i lettori
+        // di schermo) e riepilogo sopra la griglia.
+        "data-name=\"TrunkWarning\"",
+        "Il trunk operatore è in attesa di approvazione: la rotta non instrada chiamate.",
+        "1 rotta usa un trunk non attivo",
+        "Cerca per nome, pattern o trunk",
+        "2 rotte",
+        "Prova un numero",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    // Nell'ordine di valutazione, con la posizione.
+    let body = from_marker(&html, "GridBody");
+    let first = body.find("data-key=\"nazionali\"").unwrap();
+    let second = body.find("data-key=\"mobile\"").unwrap();
+    assert!(first < second, "{body}");
+    // Niente menu né frecce di testo nelle righe.
+    assert!(!body.contains("data-name=\"DropdownMenu\""), "{body}");
+    assert!(!body.contains(">↑<"), "{body}");
+    assert!(!html.contains("<table"), "{html}");
+}
+
+#[tokio::test]
+async fn outbound_list_without_write_has_no_move_buttons() {
+    let html = outbound_grid(AccessLevel::Lettura, "");
+    assert!(html.contains("data-name=\"RowEditButton\""), "{html}");
+    assert!(!html.contains("Sposta mobile"), "{html}");
+    let html = outbound_grid(AccessLevel::Elenco, "");
+    assert!(
+        !html.contains("href=\"/acme/admin/outbound-routes/mobile\""),
+        "{html}"
+    );
+    assert!(!html.contains("data-name=\"RowEditButton\""), "{html}");
+}
+
+#[tokio::test]
+async fn outbound_search_without_results_offers_to_clear_it() {
+    let html = outbound_grid(AccessLevel::Scrittura, "zzz");
+    assert!(
+        html.contains("Nessuna rotta corrisponde a «zzz»."),
+        "{html}"
+    );
+    assert!(html.contains("Cancella la ricerca"), "{html}");
+    assert!(html.contains("0 di 2 rotte"), "{html}");
+}
+
+fn outbound_detail() -> OutboundRouteDetail {
+    let mut route = outbound(
+        "mobile",
+        20,
+        "_3X.",
+        1,
+        "+39",
+        Some(RouteTrunkState::Pending),
+    );
+    route.trunk = "operatore".to_string();
+    OutboundRouteDetail {
+        route,
+        position: 2,
+        total: 3,
+    }
+}
+
+fn outbound_editor(level: AccessLevel) -> String {
+    with_level(level, move || {
+        let options = (level >= AccessLevel::Scrittura).then(|| {
+            Ok::<OutboundFormOptions, ManageError>(OutboundFormOptions {
+                trunks: Some(trunk_options()),
+                next_priority: 40,
+            })
+        });
+        view! { <OutboundRouteEditor detail=outbound_detail() options=options tenant="acme".to_string() /> }
+            .into_any()
+    })
+}
+
+#[tokio::test]
+async fn outbound_edit_page_uses_registry_controls_and_the_preview() {
+    let html = outbound_editor(AccessLevel::Scrittura);
+    assert_edit_header(
+        &html,
+        "Modifica rotta in uscita mobile",
+        "outbound-route-form",
+        "/acme/admin/outbound-routes",
+    );
+    for expected in [
+        "data-name=\"Field\"",
+        "md:grid-cols-2",
+        "type=\"hidden\" name=\"name\" value=\"mobile\"",
+        "name=\"pattern\"",
+        "value=\"_3X.\"",
+        "name=\"strip\"",
+        "name=\"prepend\"",
+        "name=\"priority\"",
+        "name=\"caller_id\"",
+        // Trunk: SelectNative con lo stato di ciascuno.
+        "data-name=\"SelectNativeRoot\"",
+        "name=\"trunk\"",
+        "<option value=\"operatore\" selected",
+        "operatore · Operatore (in attesa di approvazione)",
+        // Aiuto sui pattern a richiesta (Collapsible del registro).
+        "data-name=\"PatternHelp\"",
+        "data-name=\"Collapsible\"",
+        "Come si scrive un pattern",
+        // Anteprima in una scheda accanto al modulo.
+        "data-name=\"RoutePreview\"",
+        "Numero di prova",
+        "id=\"route-preview-number\"",
+        "Posizione 2 di 3 nell'ordine di valutazione (priorità 20).",
+        "data-name=\"TrunkWarning\"",
+        "id=\"elimina\"",
+        "Elimina rotta",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert!(!html.contains("Salva modifiche"), "{html}");
+    assert!(!html.contains("<details"), "{html}");
+    assert_no_native_controls(&html);
+}
+
+#[tokio::test]
+async fn outbound_route_page_is_read_only_without_write() {
+    let html = outbound_editor(AccessLevel::Lettura);
+    assert!(html.contains(">Rotta in uscita mobile</h1>"), "{html}");
+    for expected in ["_3X.", "data-name=\"RoutePreview\"", "Numero di prova"] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    for absent in [
+        "data-name=\"EditPageHeader\"",
+        "name=\"pattern\"",
+        "Elimina rotta",
+    ] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+}
+
+#[tokio::test]
+async fn new_outbound_route_form_has_the_edit_header() {
+    let html = with_level(AccessLevel::Scrittura, || {
+        let options = OutboundFormOptions {
+            trunks: Some(trunk_options()),
+            next_priority: 40,
+        };
+        view! { <OutboundRouteNewForm options=options tenant="acme".to_string() /> }.into_any()
+    });
+    assert_edit_header(
+        &html,
+        "Nuova rotta in uscita",
+        "outbound-route-form",
+        "/acme/admin/outbound-routes",
+    );
+    for expected in [
+        "name=\"name\"",
+        "value=\"40\"",
+        // Senza trunk attuale: il primo attivo.
+        "<option value=\"sede\" selected",
+        "data-name=\"RoutePreview\"",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert!(!html.contains("Crea rotta"), "{html}");
+    assert_no_native_controls(&html);
+}
+
+fn inbound_list() -> InboundRouteList {
+    let row = |name: &str, did: &str, kind: DestinationType, number: &str| InboundRouteRow {
+        name: name.to_string(),
+        trunk: "operatore".to_string(),
+        did: did.to_string(),
+        destination_type: kind,
+        destination_number: number.to_string(),
+        trunk_state: Some(RouteTrunkState::Pending),
+    };
+    InboundRouteList {
+        rows: vec![
+            row("centralino", "any", DestinationType::Queue, "500"),
+            row(
+                "diretto",
+                "+390212345678",
+                DestinationType::Extension,
+                "100",
+            ),
+        ],
+        trunks_visible: true,
+    }
+}
+
+#[tokio::test]
+async fn inbound_list_uses_list_grid_with_destinations() {
+    let html = with_level(AccessLevel::Scrittura, || {
+        view! {
+            <InboundGrid
+                list=Signal::stored(Some(inbound_list()))
+                search=RwSignal::new(String::new())
+                sort=RwSignal::new(Sort::from_query(None))
+                tenant="acme".to_string()
+            />
+        }
+        .into_any()
+    });
+    for expected in [
+        "data-name=\"ListGrid\"",
+        "aria-label=\"Rotte in entrata\"",
+        "data-key=\"centralino\"",
+        "data-key=\"diretto\"",
+        "href=\"/acme/admin/inbound-routes/centralino\" rel=\"external\"",
+        "data-name=\"RowEditButton\"",
+        "Qualsiasi numero",
+        "+390212345678",
+        "Coda 500",
+        "href=\"/acme/admin/queues/500\"",
+        "Interno 100",
+        "data-name=\"TrunkWarning\"",
+        "Il trunk operatore è in attesa di approvazione: la rotta non instrada chiamate.",
+        "2 rotte usano un trunk non attivo",
+        "Cerca per nome, trunk, numero o destinazione",
+        // Ordinamento del server per nome e per trunk.
+        "ordine=",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert!(!html.contains("<table"), "{html}");
+}
+
+fn inbound_route() -> InboundRouteRow {
+    InboundRouteRow {
+        name: "centralino".to_string(),
+        trunk: "sede".to_string(),
+        did: "+390212345678".to_string(),
+        destination_type: DestinationType::Queue,
+        destination_number: "500".to_string(),
+        trunk_state: Some(RouteTrunkState::Active),
+    }
+}
+
+fn inbound_options() -> InboundFormOptions {
+    InboundFormOptions {
+        trunks: Some(trunk_options()),
+        extensions: Some(vec![DestinationOption {
+            number: "100".to_string(),
+            display_name: "Reception".to_string(),
+        }]),
+        queues: Some(vec![DestinationOption {
+            number: "500".to_string(),
+            display_name: "Assistenza".to_string(),
+        }]),
+    }
+}
+
+fn inbound_editor(level: AccessLevel) -> String {
+    with_level(level, move || {
+        let options = (level >= AccessLevel::Scrittura)
+            .then(|| Ok::<InboundFormOptions, ManageError>(inbound_options()));
+        view! { <InboundRouteEditor route=inbound_route() options=options tenant="acme".to_string() /> }
+            .into_any()
+    })
+}
+
+#[tokio::test]
+async fn inbound_edit_page_uses_registry_controls() {
+    let html = inbound_editor(AccessLevel::Scrittura);
+    assert_edit_header(
+        &html,
+        "Modifica rotta in entrata centralino",
+        "inbound-route-form",
+        "/acme/admin/inbound-routes",
+    );
+    for expected in [
+        "data-name=\"Field\"",
+        "md:grid-cols-2",
+        "type=\"hidden\" name=\"name\" value=\"centralino\"",
+        "<option value=\"sede\" selected",
+        // Numero chiamato: Switch del registro, valore nel campo di sempre.
+        "data-name=\"Switch\"",
+        "Qualsiasi numero",
+        "type=\"hidden\" name=\"did\" value=\"+390212345678\"",
+        "value=\"+390212345678\"",
+        // Destinazione: tipo e numero con SelectNative.
+        "id=\"field-destination_type\"",
+        "name=\"destination_type\"",
+        "<option value=\"queue\" selected",
+        "id=\"field-destination-queue\"",
+        "<option value=\"500\" selected",
+        "500 · Assistenza",
+        "100 · Reception",
+        "type=\"hidden\" name=\"destination_number\" value=\"500\"",
+        "id=\"elimina\"",
+        "Elimina rotta",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert!(!html.contains("Salva modifiche"), "{html}");
+    assert_no_native_controls(&html);
+}
+
+#[tokio::test]
+async fn inbound_route_page_is_read_only_without_write() {
+    let html = inbound_editor(AccessLevel::Lettura);
+    assert!(html.contains(">Rotta in entrata centralino</h1>"), "{html}");
+    assert!(html.contains("Coda 500"), "{html}");
+    for absent in [
+        "data-name=\"EditPageHeader\"",
+        "name=\"did\"",
+        "Elimina rotta",
+    ] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+}
+
+#[tokio::test]
+async fn new_inbound_route_form_has_the_edit_header() {
+    let html = with_level(AccessLevel::Scrittura, || {
+        view! { <InboundRouteNewForm options=inbound_options() tenant="acme".to_string() /> }
+            .into_any()
+    });
+    assert_edit_header(
+        &html,
+        "Nuova rotta in entrata",
+        "inbound-route-form",
+        "/acme/admin/inbound-routes",
+    );
+    for expected in [
+        "name=\"name\"",
+        "data-name=\"Switch\"",
+        "aria-checked=\"true\"",
+        "type=\"hidden\" name=\"did\" value=\"any\"",
+        "<option value=\"extension\" selected",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert!(!html.contains("Crea rotta"), "{html}");
+    assert_no_native_controls(&html);
 }
