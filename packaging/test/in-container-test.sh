@@ -2146,7 +2146,8 @@ check "GET /$tenant_slug/ con l'utente solostato -> 200 (ha il modulo Stato; sta
 check "la dashboard dell'utente solostato non collega le pagine di gestione" \
     not body_has dashboard-solo-stato "href=\"/$tenant_slug/admin/extensions\""
 # page_case <percorso> <titolo>: 200 con titolo e tema per mrossi, 403
-# "Accesso negato" senza titolo per solostato.
+# "Accesso negato" senza titolo per solostato. Le pagine di un elemento
+# esistente, con `Scrittura`, si intitolano "Modifica <oggetto>".
 page_case() {
     local path="$1" title="$2" name status
     name="pagina-${path//\//-}"
@@ -2161,18 +2162,18 @@ page_case() {
 }
 page_case "/$tenant_slug/admin/extensions" "Interni"
 page_case "/$tenant_slug/admin/extensions/new" "Nuovo interno"
-page_case "/$tenant_slug/admin/extensions/100" "Interno 100"
+page_case "/$tenant_slug/admin/extensions/100" "Modifica interno 100"
 page_case "/$tenant_slug/admin/queues" "Code"
 page_case "/$tenant_slug/admin/queues/new" "Nuova coda"
 page_case "/$tenant_slug/admin/trunks" "Trunk"
 page_case "/$tenant_slug/admin/trunks/new" "Nuovo trunk"
-page_case "/$tenant_slug/admin/trunks/prov" "Trunk prov"
+page_case "/$tenant_slug/admin/trunks/prov" "Modifica trunk prov"
 page_case "/$tenant_slug/admin/outbound-routes" "Rotte in uscita"
 page_case "/$tenant_slug/admin/outbound-routes/new" "Nuova rotta in uscita"
-page_case "/$tenant_slug/admin/outbound-routes/nazionali" "Rotta in uscita nazionali"
+page_case "/$tenant_slug/admin/outbound-routes/nazionali" "Modifica rotta in uscita nazionali"
 page_case "/$tenant_slug/admin/inbound-routes" "Rotte in entrata"
 page_case "/$tenant_slug/admin/inbound-routes/new" "Nuova rotta in entrata"
-page_case "/$tenant_slug/admin/inbound-routes/reception" "Rotta in entrata reception"
+page_case "/$tenant_slug/admin/inbound-routes/reception" "Modifica rotta in entrata reception"
 page_case "/$tenant_slug/admin/calls" "Chiamate attive"
 check "l'elenco degli interni mostra 100 Reception e 101 Ufficio vendite" \
     body_has "pagina--$tenant_slug-admin-extensions" 'Reception' 'Ufficio vendite'
@@ -2217,8 +2218,8 @@ ui_status=$(api interno-102 GET "/$tenant_slug/extensions/102" "$acme_cookie")
 check "riletto con GET /$tenant_slug/extensions/102 -> 200, nome Magazzino (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-interno-102.body 'd["display_name"]')" = "200 Magazzino"
 ui_status=$(ui_request pagina-102 -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/extensions/102")
-check "la pagina /$tenant_slug/admin/extensions/102 -> 200 con 'Interno 102' e Magazzino (stato $ui_status)" \
-    test "$ui_status $(body_has pagina-102 '>Interno 102</h1>' Magazzino && echo trovato)" = "200 trovato"
+check "la pagina /$tenant_slug/admin/extensions/102 -> 200 con 'Modifica interno 102' e Magazzino (stato $ui_status)" \
+    test "$ui_status $(body_has pagina-102 '>Modifica interno 102</h1>' Magazzino && echo trovato)" = "200 trovato"
 check "l'endpoint $tenant_slug-102 è caricato in Asterisk entro 30 s (reload dopo la server function)" \
     wait_for 30 ari_endpoint_exists "$tenant_slug-102"
 
