@@ -153,16 +153,6 @@ pub fn SettingsCard(
     let pending = update.pending();
     let error = Signal::derive(move || update.value().get().and_then(Result::err));
     let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
-    // Il menu utente rilegge il default appena salvato (etichetta
-    // "Predefinita del tenant" e vista effettiva); gli effetti girano solo
-    // nel browser.
-    if let Some(menu) = use_context::<PathViewMenuState>() {
-        Effect::new(move |_| {
-            if matches!(update.value().get(), Some(Ok(()))) {
-                menu.refresh();
-            }
-        });
-    }
     let alert_tenant = tenant.clone();
     let country_error = move || field_error(error.get(), "default_country");
     view! {
@@ -254,6 +244,16 @@ pub fn DefaultViewCard(
     let pending = update.pending();
     let error = move || update.value().get().and_then(Result::err);
     let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
+    // Il menu utente rilegge il default appena salvato (etichetta
+    // "Predefinita del tenant" e vista effettiva); gli effetti girano solo
+    // nel browser.
+    if let Some(menu) = use_context::<PathViewMenuState>() {
+        Effect::new(move |_| {
+            if matches!(update.value().get(), Some(Ok(()))) {
+                menu.refresh();
+            }
+        });
+    }
     let alert_tenant = tenant.clone();
     let options = [PathViewChoice::Timeline, PathViewChoice::Table]
         .into_iter()
