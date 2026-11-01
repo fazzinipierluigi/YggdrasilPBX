@@ -18,6 +18,7 @@ use crate::components::ui::alert_dialog::{
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonClass, ButtonSize, ButtonVariant};
 use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader, CardTitle};
+use crate::components::ui::collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger};
 pub use crate::components::ui::data_grid::SortDirection;
 use crate::components::ui::data_grid::{
     DataGridToolbar, Grid, GridBody, GridCell, GridCellContent, GridCellWrapper, GridHeaderCell,
@@ -49,7 +50,7 @@ use crate::server::{
 };
 use icons::{
     ArrowDown, ArrowDownWideNarrow, ArrowUp, ArrowUpDown, ArrowUpNarrowWide, Check, ChevronDown,
-    Columns3, EyeOff, PanelLeft, PanelLeftClose, Pencil, Plus,
+    ChevronRight, Columns3, EyeOff, PanelLeft, PanelLeftClose, Pencil, Plus,
 };
 use leptos::prelude::*;
 use serde::Serialize;
@@ -1477,6 +1478,32 @@ const GRID_STYLE: &str = "max-height: calc(100dvh - 9rem);";
 /// Larghezza della colonna delle azioni (pulsante "Modifica").
 const ACTIONS_WIDTH: u16 = 48;
 
+/// Larghezza della colonna della freccia delle righe espandibili.
+const EXPAND_WIDTH: u16 = 40;
+
+/// Il clic sulla riga la apre o la chiude, salvo che arrivi da un pulsante o
+/// da un collegamento (la freccia ha già il suo) o chiuda una selezione di
+/// testo (chi copia un numero non vuole aprire la riga).
+fn toggles_row(event: &leptos::ev::MouseEvent) -> bool {
+    use wasm_bindgen::JsCast;
+    let on_control = event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .and_then(|element| element.closest("button, a").ok().flatten())
+        .is_some();
+    let selecting = web_sys::window()
+        .and_then(|window| js_sys::Reflect::get(&window, &"getSelection".into()).ok())
+        .and_then(|get| get.dyn_into::<js_sys::Function>().ok())
+        .and_then(|get| get.call0(&wasm_bindgen::JsValue::UNDEFINED).ok())
+        .and_then(|selection| {
+            js_sys::Reflect::get(&selection, &"isCollapsed".into())
+                .ok()
+                .and_then(|collapsed| collapsed.as_bool())
+        })
+        .is_some_and(|collapsed| !collapsed);
+    !on_control && !selecting
+}
+
 /// Impronta del contenuto di una riga: una riga cambiata si ridisegna, una
 /// uguale resta com'è agli aggiornamenti periodici.
 fn fingerprint<R: Debug>(row: &R) -> u64 {
@@ -1515,11 +1542,27 @@ pub fn ListGrid<R>(
     #[prop(optional, into)] toolbar: Option<ViewFn>,
     #[prop(into)] empty: ViewFn,
     #[prop(optional)] state: Option<GridState>,
+    /// Righe espandibili (`Collapsible` del registro): contenuto della riga
+    /// aperta, costruito solo all'apertura (cinquanta righe chiuse non
+    /// portano il loro contenuto nell'HTML). Il pulsante con la freccia
+    /// (`expand_label` per i lettori di schermo) sta in una prima colonna
+    /// stretta; anche il clic sulla riga la apre e la chiude.
+    #[prop(optional)]
+    expand: Option<RowFn<R, AnyView>>,
+    #[prop(default = "Mostra i dettagli")] expand_label: &'static str,
+    /// Senza altezza massima: la griglia cresce con le righe e scorre la
+    /// pagina (righe espandibili con contenuti alti, che in una griglia a
+    /// scorrimento proprio si leggerebbero in una finestrella su mobile).
+    #[prop(optional)]
+    unbounded: bool,
 ) -> impl IntoView
 where
     R: Clone + Debug + Send + Sync + 'static,
 {
     let state = state.unwrap_or_else(|| GridState::new(&columns));
+    let has_expand = expand.is_some();
+    // La colonna della freccia, se c'è, è la prima: le altre scalano di uno.
+    let shift = i32::from(has_expand);
     let mut sizes: String = columns
         .iter()
         .map(|column| {
@@ -1531,10 +1574,11 @@ where
         })
         .collect();
     sizes.push_str(&format!(
-        "--col-actions-size: {ACTIONS_WIDTH}; --header-actions-size: {ACTIONS_WIDTH};"
+        "--col-actions-size: {ACTIONS_WIDTH}; --header-actions-size: {ACTIONS_WIDTH}; \
+         --col-expand-size: {EXPAND_WIDTH}; --header-expand-size: {EXPAND_WIDTH};"
     ));
     let has_actions = actions.is_some();
-    let colcount = i32::try_from(columns.len()).unwrap_or(0) + i32::from(has_actions);
+    let colcount = i32::try_from(columns.len()).unwrap_or(0) + i32::from(has_actions) + shift;
     let rowcount = Signal::derive(move || i32::try_from(rows.with(Vec::len)).unwrap_or(0) + 1);
     let hideable: Vec<GridColumn> = columns
         .iter()
@@ -1550,7 +1594,7 @@ where
             .map(|column| {
                 grid_header_cell(
                     column.clone(),
-                    column_index(&columns, column.key),
+                    column_index(&columns, column.key) + shift,
                     state,
                     true,
                 )
@@ -1561,7 +1605,7 @@ where
             .map(|column| {
                 grid_header_cell(
                     column.clone(),
-                    column_index(&columns, column.key),
+                    column_index(&columns, column.key) + shift,
                     state,
                     false,
                 )
@@ -1578,10 +1622,18 @@ where
                 </GridHeaderCell>
             }
         });
+        let expand_header = has_expand.then(|| {
+            view! {
+                <GridHeaderCell colindex=1 column="expand">
+                    <span class="sr-only">{expand_label}</span>
+                </GridHeaderCell>
+            }
+        });
         view! {
             <div role="rowgroup" data-slot="grid-header" class="sticky top-0 z-30 grid border-b bg-background">
                 <div role="row" aria-rowindex="1" data-slot="grid-header-row" class="flex w-max min-w-full">
                     <div data-slot="grid-pinned" class="sticky left-0 z-20 flex bg-background">
+                        {expand_header}
                         {pinned}
                     </div>
                     {free}
@@ -1614,7 +1666,7 @@ where
                 );
                 view! {
                     <GridCell
-                        colindex=column_index(&columns, column.key)
+                        colindex=column_index(&columns, column.key) + shift
                         column=column.key
                         class=class
                         visible=state.shown(column.key, pinned)
@@ -1646,20 +1698,62 @@ where
                     </GridCell>
                 }
             });
-            view! {
-                <div
-                    role="row"
-                    data-slot="grid-row"
-                    data-key=row_key(&row)
-                    class="group relative flex h-10 w-max min-w-full border-b last:border-b-0"
-                >
-                    <div data-slot="grid-pinned" class="sticky left-0 z-10 flex">
-                        {pinned}
+            let key = row_key(&row);
+            let Some(expand) = expand.clone() else {
+                return view! {
+                    <div
+                        role="row"
+                        data-slot="grid-row"
+                        data-key=key
+                        class="group relative flex h-10 w-max min-w-full border-b last:border-b-0"
+                    >
+                        <div data-slot="grid-pinned" class="sticky left-0 z-10 flex">
+                            {pinned}
+                        </div>
+                        {free}
+                        {actions}
                     </div>
-                    {free}
-                    {actions}
-                </div>
+                }
+                .into_any();
+            };
+            // Riga espandibile: un segnale per riga, il contenuto nasce
+            // all'apertura.
+            let open = RwSignal::new(false);
+            let content = move || open.get().then(|| expand(&row));
+            view! {
+                <Collapsible open=open class="border-b last:border-b-0">
+                    <div
+                        role="row"
+                        data-slot="grid-row"
+                        data-key=key
+                        aria-expanded=move || open.get().to_string()
+                        class="group relative flex h-10 w-max min-w-full cursor-pointer"
+                        on:click=move |event| {
+                            if toggles_row(&event) {
+                                open.update(|open| *open = !*open);
+                            }
+                        }
+                    >
+                        <div data-slot="grid-pinned" class="sticky left-0 z-10 flex">
+                            <GridCell colindex=1 column="expand" class="group-hover:bg-muted">
+                                <div class="flex h-full items-center justify-center">
+                                    <CollapsibleTrigger class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground data-[state=open]:[&_svg]:rotate-90 [&_svg]:size-4 [&_svg]:transition-transform">
+                                        <ChevronRight />
+                                        <span class="sr-only">{expand_label}</span>
+                                    </CollapsibleTrigger>
+                                </div>
+                            </GridCell>
+                            {pinned}
+                        </div>
+                        {free}
+                        {actions}
+                    </div>
+                    <CollapsibleContent outer_class="sticky left-0 w-[calc(100cqw-2px)]">
+                        {content}
+                    </CollapsibleContent>
+                </Collapsible>
             }
+            .into_any()
         }
     };
 
@@ -1724,8 +1818,13 @@ where
                 </div>
                 {columns_menu}
             </DataGridToolbar>
-            <GridWrapper attr:style=sizes>
-                <Grid rowcount=rowcount colcount=colcount style=GRID_STYLE label=label>
+            <GridWrapper class="@container" attr:style=sizes>
+                <Grid
+                    rowcount=rowcount
+                    colcount=colcount
+                    style=if unbounded { "" } else { GRID_STYLE }
+                    label=label
+                >
                     {header}
                     <GridBody style=String::new()>
                         <For
@@ -1907,6 +2006,258 @@ pub fn RowEditButton(#[prop(into)] href: String) -> impl IntoView {
             <Pencil />
             <span class="sr-only">"Modifica"</span>
         </a>
+    }
+    .into_any()
+}
+
+// --- Campo data ---------------------------------------------------------------
+
+/// Nomi dei mesi nel titolo del calendario.
+const MONTHS: [&str; 12] = [
+    "gennaio",
+    "febbraio",
+    "marzo",
+    "aprile",
+    "maggio",
+    "giugno",
+    "luglio",
+    "agosto",
+    "settembre",
+    "ottobre",
+    "novembre",
+    "dicembre",
+];
+
+/// Giorni della settimana (da lunedì, come `DatePickerState`): sigla e nome.
+const WEEKDAYS: [(&str, &str); 7] = [
+    ("Lu", "lunedì"),
+    ("Ma", "martedì"),
+    ("Me", "mercoledì"),
+    ("Gi", "giovedì"),
+    ("Ve", "venerdì"),
+    ("Sa", "sabato"),
+    ("Do", "domenica"),
+];
+
+/// Data `AAAA-MM-GG` del modulo; `None` se vuota o non valida.
+pub fn parse_iso_date(value: &str) -> Option<time::Date> {
+    crate::utils::date::DateUtils::parse_from_url(Some(value.trim().to_string()))
+}
+
+/// `AAAA-MM-GG` (valore del campo nascosto).
+pub fn iso_date(date: time::Date) -> String {
+    format!(
+        "{:04}-{:02}-{:02}",
+        date.year(),
+        u8::from(date.month()),
+        date.day()
+    )
+}
+
+/// `GG/MM/AAAA` (testo del pulsante).
+pub fn italian_date(date: time::Date) -> String {
+    format!(
+        "{:02}/{:02}/{:04}",
+        date.day(),
+        u8::from(date.month()),
+        date.year()
+    )
+}
+
+/// Oggi (UTC): il mese che il calendario mostra se il campo è vuoto.
+fn today() -> time::Date {
+    #[cfg(target_arch = "wasm32")]
+    let days = (js_sys::Date::now() / 86_400_000.0).floor() as i32;
+    #[cfg(not(target_arch = "wasm32"))]
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i32::try_from(elapsed.as_secs() / 86_400).ok())
+        .unwrap_or(0);
+    // 2440588 è il giorno giuliano del 1970-01-01.
+    time::Date::from_julian_day(2_440_588 + days).unwrap_or(time::Date::MIN)
+}
+
+/// Primo giorno del mese precedente (`-1`) o successivo (`1`) a `date`.
+fn shift_month(date: time::Date, step: i8) -> time::Date {
+    use crate::utils::date::DateUtils;
+    let (month, year) = if step < 0 {
+        DateUtils::prev_month_year(date.month(), date.year())
+    } else {
+        DateUtils::next_month_year(date.month(), date.year())
+    };
+    time::Date::from_calendar_date(year, month, 1).unwrap_or(date)
+}
+
+/// Chiude il popover che contiene `node` (`hidePopover` del browser).
+fn close_popover(node: Option<web_sys::HtmlDivElement>) {
+    use wasm_bindgen::JsCast;
+    let Some(popover) = node.and_then(|node| node.closest("[popover]").ok().flatten()) else {
+        return;
+    };
+    if let Some(hide) = js_sys::Reflect::get(&popover, &"hidePopover".into())
+        .ok()
+        .and_then(|hide| hide.dyn_into::<js_sys::Function>().ok())
+    {
+        let _ = hide.call0(&popover);
+    }
+}
+
+/// Campo data del modulo GET: pulsante `Outline` con l'icona del calendario
+/// e la data `GG/MM/AAAA` (o "Scegli una data"), che apre un `Popover` con il
+/// `DatePicker` del registro (composizione di `demo_date_picker`, un solo
+/// giorno invece di un intervallo) e "Cancella". Il valore viaggia nel campo
+/// nascosto `name` come `AAAA-MM-GG`, quello che il server si aspetta; un
+/// valore non valido arrivato dall'URL resta com'è e lo segnala il server.
+/// Scegliere la data richiede JavaScript; senza, il modulo invia il valore
+/// iniziale.
+#[component]
+pub fn DateField(
+    name: &'static str,
+    label: &'static str,
+    value: String,
+    #[prop(optional_no_strip)] error: Option<String>,
+) -> impl IntoView {
+    use crate::components::ui::date_picker::{
+        DatePicker, DatePickerCell, DatePickerHeader, DatePickerNavButton, DatePickerRow,
+        DatePickerTitle, DatePickerWeekDay,
+    };
+    use crate::components::ui::date_picker_state::DatePickerState;
+    use crate::components::ui::popover::{Popover, PopoverAlign, PopoverContent, PopoverTrigger};
+    use icons::{Calendar, ChevronLeft, ChevronRight};
+
+    let id = format!("field-{name}");
+    let initial = parse_iso_date(&value);
+    // Il testo del campo nascosto: la data scelta, oppure il valore iniziale
+    // finché l'utente non sceglie (anche se non è una data valida).
+    let raw = RwSignal::new(value.clone());
+    let chosen = RwSignal::new(initial);
+    // `DatePickerCell` segna l'inizio e la fine di un intervallo: qui sono
+    // lo stesso giorno (o nessuno, con `Date::MIN`).
+    let start = RwSignal::new(initial.unwrap_or(time::Date::MIN));
+    let end = RwSignal::new(initial.unwrap_or(time::Date::MIN));
+    let shown = RwSignal::new(initial.unwrap_or_else(today));
+    let content = NodeRef::<leptos::html::Div>::new();
+    let set = move |date: Option<time::Date>| {
+        chosen.set(date);
+        raw.set(date.map(iso_date).unwrap_or_default());
+        start.set(date.unwrap_or(time::Date::MIN));
+        end.set(date.unwrap_or(time::Date::MIN));
+        close_popover(content.get_untracked());
+    };
+    let pick = move |day: u8| {
+        let month = shown.get_untracked();
+        if let Ok(date) = time::Date::from_calendar_date(month.year(), month.month(), day) {
+            set(Some(date));
+        }
+    };
+    let trigger_class = format!(
+        "{} w-full justify-start px-3 font-normal",
+        ButtonClass {
+            variant: ButtonVariant::Outline,
+            size: ButtonSize::Default,
+        }
+        .to_class()
+    );
+    let invalid = if error.is_some() { "true" } else { "false" };
+    let weekdays = WEEKDAYS
+        .iter()
+        .map(|(short, long)| {
+            view! { <DatePickerWeekDay attr:aria-label=*long>{*short}</DatePickerWeekDay> }
+        })
+        .collect_view();
+    view! {
+        <Field class="gap-2" attr:data-invalid=invalid attr:data-name="DateField">
+            <FieldLabel html_for=id.clone()>{label}</FieldLabel>
+            <Popover align=PopoverAlign::Start>
+                <PopoverTrigger class=trigger_class attr:id=id attr:aria-invalid=invalid>
+                    <Calendar class="text-muted-foreground" />
+                    {move || match chosen.get() {
+                        Some(date) => view! { <span>{italian_date(date)}</span> }.into_any(),
+                        None => {
+                            view! { <span class="text-muted-foreground">"Scegli una data"</span> }
+                                .into_any()
+                        }
+                    }}
+                </PopoverTrigger>
+                <PopoverContent class="w-auto min-h-0 p-0">
+                    <div node_ref=content class="flex flex-col">
+                        <DatePicker class="border-0 shadow-none">
+                            <DatePickerHeader>
+                                <DatePickerNavButton
+                                    class="justify-self-start"
+                                    attr:r#type="button"
+                                    attr:aria-label="Mese precedente"
+                                    on:click=move |_| shown.update(|date| *date = shift_month(*date, -1))
+                                >
+                                    <ChevronLeft />
+                                </DatePickerNavButton>
+                                <DatePickerTitle attr:role="presentation">
+                                    {move || {
+                                        let date = shown.get();
+                                        let month = usize::from(u8::from(date.month())) - 1;
+                                        format!("{} {}", MONTHS.get(month).copied().unwrap_or(""), date.year())
+                                    }}
+                                </DatePickerTitle>
+                                <DatePickerNavButton
+                                    class="justify-self-end"
+                                    attr:r#type="button"
+                                    attr:aria-label="Mese successivo"
+                                    on:click=move |_| shown.update(|date| *date = shift_month(*date, 1))
+                                >
+                                    <ChevronRight />
+                                </DatePickerNavButton>
+                            </DatePickerHeader>
+                            <table class="w-full border-collapse space-y-1" role="grid">
+                                <thead>
+                                    <tr class="flex">{weekdays}</tr>
+                                </thead>
+                                <tbody>
+                                    {move || {
+                                        let date = shown.get();
+                                        let (year, month) = (date.year(), date.month());
+                                        DatePickerState::get_calendar_days(year, month)
+                                            .chunks(7)
+                                            .map(|week| {
+                                                let cells = week
+                                                    .iter()
+                                                    .map(|day| {
+                                                        view! {
+                                                            <DatePickerCell
+                                                                day=day.day
+                                                                year=year
+                                                                month=month
+                                                                disabled=day.disabled
+                                                                start_date=start
+                                                                end_date=end
+                                                                on_click=pick
+                                                            />
+                                                        }
+                                                    })
+                                                    .collect_view();
+                                                view! { <DatePickerRow>{cells}</DatePickerRow> }
+                                            })
+                                            .collect_view()
+                                    }}
+                                </tbody>
+                            </table>
+                        </DatePicker>
+                        <div class="flex justify-end border-t px-3 py-2">
+                            <Button
+                                variant=ButtonVariant::Ghost
+                                size=ButtonSize::Sm
+                                attr:r#type="button"
+                                on:click=move |_| set(None)
+                            >
+                                "Cancella"
+                            </Button>
+                        </div>
+                    </div>
+                </PopoverContent>
+            </Popover>
+            <input type="hidden" name=name value=value prop:value=move || raw.get() />
+            {error.map(|error| view! { <FieldError>{error}</FieldError> })}
+        </Field>
     }
     .into_any()
 }

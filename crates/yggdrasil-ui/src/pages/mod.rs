@@ -3,6 +3,7 @@
 
 pub mod calls;
 pub mod cdr;
+pub mod cdr_path;
 pub mod dashboard;
 pub mod errors;
 pub mod extensions;
@@ -45,6 +46,11 @@ pub fn TenantShell(children: Children) -> impl IntoView {
     // La vista del percorso nel menu utente, per chi legge il registro.
     let path_view =
         (permissions.cdr >= AccessLevel::Lettura).then(|| PathViewMenuState::new(tenant.clone()));
+    // Nel contesto per le pagine (il registro chiamate segue la scelta fatta
+    // dal menu senza ricaricare).
+    if let Some(state) = path_view {
+        provide_context(state);
+    }
     let logout = move || view! { <TenantLogoutForm tenant=tenant.clone() /> };
     view! {
         <AppShell nav=nav scope=scope logout=logout path_view=path_view>

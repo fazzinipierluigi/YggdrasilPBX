@@ -485,16 +485,43 @@ impl PathViewMenuState {
         }
     }
 
+    /// Vista effettiva secondo il menu: `None` finché il menu non ha letto
+    /// la scelta (la pagina usa allora la vista calcolata dal server), poi la
+    /// scelta corrente, con "Predefinita del tenant" risolta nel default del
+    /// tenant. Cambia appena l'utente sceglie (torna indietro se il
+    /// salvataggio fallisce), così il registro aperto segue senza ricaricare.
+    pub fn effective(self) -> Signal<Option<PathViewChoice>> {
+        Signal::derive(move || match self.selected.get()? {
+            UserPathView::Timeline => Some(PathViewChoice::Timeline),
+            UserPathView::Table => Some(PathViewChoice::Table),
+            UserPathView::Tenant => self
+                .settings
+                .get()
+                .and_then(Result::ok)
+                .map(|settings| settings.tenant_default),
+        })
+    }
+
     /// Allinea il segnale `local` di una copia del menu a `selected`: un
     /// cambio fatto dall'utente in questa copia diventa la scelta (e si
     /// salva), un cambio di `selected` (dall'altra copia o da un errore)
     /// arriva qui. Gli effetti girano solo nel browser.
+    ///
+    /// Invariante: il primo giro del primo effetto non salva mai. `selected`
+    /// parte da `None` e diventa `Some` solo qui, al primo giro, con il
+    /// valore che `local` ha ricevuto dal server (o dalla scelta già fatta in
+    /// questa pagina); da lì in poi si salva solo un valore diverso da
+    /// `selected`, cioè un clic dell'utente. Senza la guardia
+    /// `current.is_none()` ogni caricamento della pagina (e ogni copia del
+    /// menu) manderebbe al server un salvataggio della scelta appena letta.
+    /// Non scrivere `selected` altrove prima di questo effetto.
     fn bind(self, local: RwSignal<Option<UserPathView>>) {
         Effect::new(move |_| {
             let value = local.get();
             let current = self.selected.get_untracked();
             if current.is_none() {
-                // Il primo valore arriva dal server: niente da salvare.
+                // Il primo valore arriva dal server: niente da salvare
+                // (vedi l'invariante sopra).
                 self.saved.set_value(value);
                 self.selected.set(value);
             } else if value != current {

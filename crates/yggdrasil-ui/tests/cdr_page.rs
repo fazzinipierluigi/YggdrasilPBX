@@ -1,0 +1,394 @@
+//! Registro chiamate (Task 7): filtri con i controlli del registro rust-ui,
+//! elenco in Data Grid con righe espandibili (`Collapsible`), percorso nella
+//! sola vista effettiva (linea del tempo con diagramma di Gantt, o tabella in
+//! Data Grid), paginazione e campo data.
+
+use leptos::prelude::*;
+use yggdrasil_ui::pages::cdr::{CdrPanel, CdrPath, gantt_scale};
+use yggdrasil_ui::pages::manage::DateField;
+use yggdrasil_ui::server::{CdrPage, CdrPartyRow, CdrQuery, CdrRow, CdrStepRow, PathViewChoice};
+
+fn step(offset_ms: i64, kind: &str, subject: &str) -> CdrStepRow {
+    CdrStepRow {
+        offset_ms,
+        kind: kind.to_string(),
+        subject: subject.to_string(),
+        external: false,
+        outcome: None,
+        duration_ms: None,
+        detail: None,
+        from: None,
+    }
+}
+
+/// Chiamata della bozza: entrata, rotta, coda, uno squillo senza risposta,
+/// uno con risposta, uscita dalla coda, chiusura. 42 s, 32 s di
+/// conversazione.
+fn row(incomplete: bool) -> CdrRow {
+    CdrRow {
+        id: "1700000000.1".to_string(),
+        started: "2026-10-31 10:42:07".to_string(),
+        caller: CdrPartyRow {
+            number: "+39065678XXXX".to_string(),
+            name: Some("•••".to_string()),
+            external: true,
+        },
+        callee: CdrPartyRow {
+            number: "0612345678".to_string(),
+            name: None,
+            external: false,
+        },
+        country: Some(("IT".to_string(), "Italia".to_string())),
+        talk_ms: 32_000,
+        total_ms: 42_000,
+        direction: "Entrata".to_string(),
+        outcome: "Risposta".to_string(),
+        answered_by: Some("102".to_string()),
+        incomplete,
+        steps: vec![
+            CdrStepRow {
+                detail: Some("0612345678".to_string()),
+                ..step(0, "inbound_trunk", "provider_demo")
+            },
+            step(500, "inbound_route", "Ufficio"),
+            step(1_000, "queue_enter", "800"),
+            CdrStepRow {
+                outcome: Some("nessuna risposta".to_string()),
+                duration_ms: Some(5_000),
+                ..step(3_000, "ring", "101")
+            },
+            CdrStepRow {
+                outcome: Some("risposto".to_string()),
+                duration_ms: Some(2_000),
+                ..step(8_000, "ring", "102")
+            },
+            CdrStepRow {
+                outcome: Some("risposta".to_string()),
+                duration_ms: Some(9_000),
+                ..step(10_000, "queue_leave", "800")
+            },
+            CdrStepRow {
+                detail: Some("16 Normal Clearing".to_string()),
+                ..step(42_000, "hangup", "chiamante")
+            },
+        ],
+    }
+}
+
+fn page(view: PathViewChoice, numbers_visible: bool) -> CdrPage {
+    CdrPage {
+        rows: vec![row(false)],
+        page: 0,
+        has_more: true,
+        view,
+        numbers_visible,
+    }
+}
+
+fn render_panel(page: CdrPage, query: CdrQuery) -> String {
+    let _ = any_spawner::Executor::init_tokio();
+    yggdrasil_ui::render_ssr(move || {
+        view! { <CdrPanel page=page query=query tenant="acme".to_string() /> }.to_html()
+    })
+}
+
+fn render_path(row: CdrRow, view: PathViewChoice) -> String {
+    let _ = any_spawner::Executor::init_tokio();
+    yggdrasil_ui::render_ssr(move || view! { <CdrPath row=row view=view /> }.to_html())
+}
+
+fn count(html: &str, needle: &str) -> usize {
+    html.matches(needle).count()
+}
+
+#[test]
+fn cdr_filters_use_registry_controls() {
+    let query = CdrQuery {
+        number: "201".to_string(),
+        from: "2026-10-01".to_string(),
+        direction: "inbound".to_string(),
+        ..CdrQuery::default()
+    };
+    let html = render_panel(page(PathViewChoice::Timeline, false), query);
+    // Direzione ed esito: `SelectNative` del registro, stessi nomi dei campi.
+    for name in ["direction", "outcome"] {
+        let at = html
+            .find(&format!("name=\"{name}\""))
+            .unwrap_or_else(|| panic!("{name}: {html}"));
+        let open = html[..at].rfind('<').unwrap_or(0);
+        assert!(html[open..].starts_with("<select"), "{name}: {html}");
+        assert!(
+            html[open..at].contains("data-name=\"SelectNativeRoot\""),
+            "{name}: {html}"
+        );
+    }
+    assert!(html.contains("value=\"inbound\" selected"), "{html}");
+    // Date: campi nascosti AAAA-MM-GG, trigger e PopoverContent dal server.
+    assert!(
+        html.contains("type=\"hidden\" name=\"from\" value=\"2026-10-01\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("type=\"hidden\" name=\"to\" value=\"\""),
+        "{html}"
+    );
+    assert!(html.contains("popovertarget="), "{html}");
+    assert!(html.contains("popover=\"auto\""), "{html}");
+    assert!(!html.contains("type=\"date\""), "{html}");
+    // Numero (solo interni senza `PersonalData: Lettura`), Cerca, Azzera.
+    assert!(html.contains("name=\"number\""), "{html}");
+    assert!(html.contains("placeholder=\"Interno\""), "{html}");
+    assert!(html.contains("method=\"get\""), "{html}");
+    assert!(html.contains(">Cerca<"), "{html}");
+    assert!(html.contains("href=\"/acme/admin/cdr\""), "{html}");
+    assert!(html.contains(">Azzera<"), "{html}");
+}
+
+#[test]
+fn cdr_list_uses_data_grid() {
+    let html = render_panel(page(PathViewChoice::Timeline, true), CdrQuery::default());
+    for text in [
+        "data-name=\"ListGrid\"",
+        "data-name=\"DataGrid\"",
+        "aria-label=\"Registro chiamate\"",
+        "data-key=\"1700000000.1\"",
+        "2026-10-31 10:42:07",
+        "+39065678XXXX",
+        "Italia",
+        "0:32",
+        "Entrata",
+        "data-name=\"Badge\"",
+        "Risposta",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    for title in ["Inizio", "Da", "A", "Paese", "Durata", "Esito"] {
+        assert!(html.contains(&format!(">{title}<")), "{title}: {html}");
+    }
+    // I dati sono già censurati dal server: nulla oltre `CdrRow`.
+    assert!(!html.contains("+390656781234"), "{html}");
+}
+
+#[test]
+fn cdr_row_expands_with_collapsible() {
+    let html = render_panel(page(PathViewChoice::Timeline, true), CdrQuery::default());
+    for text in [
+        "data-name=\"Collapsible\"",
+        "data-name=\"CollapsibleTrigger\"",
+        "data-name=\"CollapsibleContent\"",
+        "aria-expanded=\"false\"",
+        "Mostra il percorso",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    // Il percorso si costruisce solo quando la riga si apre: 50 righe chiuse
+    // non portano 50 diagrammi nell'HTML.
+    assert!(!html.contains("data-name=\"PathTimeline\""), "{html}");
+    assert!(!html.contains("data-name=\"PathTable\""), "{html}");
+    // Niente interruttore della vista nella pagina, niente vecchio <details>.
+    assert!(!html.contains("aria-pressed"), "{html}");
+    assert!(!html.contains("<details"), "{html}");
+    assert!(!html.contains("Più vecchie"), "{html}");
+}
+
+#[test]
+fn cdr_shows_only_the_chosen_view() {
+    let timeline = render_path(row(false), PathViewChoice::Timeline);
+    assert!(
+        timeline.contains("data-name=\"PathTimeline\""),
+        "{timeline}"
+    );
+    assert!(timeline.contains("data-name=\"PathGantt\""), "{timeline}");
+    assert!(!timeline.contains("data-name=\"PathTable\""), "{timeline}");
+    assert!(!timeline.contains("role=\"tablist\""), "{timeline}");
+    assert!(!timeline.contains("aria-pressed"), "{timeline}");
+    assert!(!timeline.contains(">Tabella<"), "{timeline}");
+
+    let table = render_path(row(false), PathViewChoice::Table);
+    assert!(table.contains("data-name=\"PathTable\""), "{table}");
+    assert!(table.contains("data-name=\"DataGrid\""), "{table}");
+    for text in [
+        ">Tempo<",
+        ">Passaggio<",
+        ">Oggetto<",
+        ">Esito<",
+        ">Durata<",
+        "Squillo",
+        "interno 101",
+        "+3s",
+    ] {
+        assert!(table.contains(text), "{text}: {table}");
+    }
+    assert!(!table.contains("data-name=\"PathTimeline\""), "{table}");
+    assert!(!table.contains("data-name=\"PathGantt\""), "{table}");
+    assert!(!table.contains("aria-pressed"), "{table}");
+    assert!(!table.contains(">Linea del tempo<"), "{table}");
+}
+
+#[test]
+fn cdr_timeline_is_a_gantt() {
+    let html = render_path(row(false), PathViewChoice::Timeline);
+    // Intestazione: chi → chi, esito come Badge con chi ha risposto, durate.
+    for text in [
+        "+39065678XXXX",
+        "0612345678",
+        "data-name=\"Badge\"",
+        "Risposta da 102",
+        "Entrata",
+        "2026-10-31 10:42:07",
+        "durata 0:42",
+        "conversazione 0:32",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    // Un passaggio per riga (7 dal CDR + la conversazione ricavata da
+    // talk_ms), con tempo, icona e frase con l'oggetto in grassetto.
+    assert_eq!(count(&html, "data-name=\"PathStep\""), 8, "{html}");
+    assert_eq!(count(&html, "data-name=\"PathIcon\""), 8, "{html}");
+    for text in [
+        "+0s",
+        "+3s",
+        "+42s",
+        "Entrata dal trunk",
+        "<strong class=\"font-semibold\">provider_demo</strong>",
+        "DID 0612345678",
+        "Squilla",
+        "<strong class=\"font-semibold\">interno 101</strong>",
+        "nessuna risposta",
+        "dopo 5s",
+        "Conversazione con",
+        "<strong class=\"font-semibold\">102</strong>",
+        "Chiusa dal",
+        "causa 16",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    // Un solo pannello del Gantt con la scala (passo 5 s, etichette ogni 10
+    // s fino a 45 s) e una corsia per passaggio.
+    assert_eq!(count(&html, "data-name=\"PathGantt\""), 1, "{html}");
+    for label in [">0s<", ">10s<", ">20s<", ">30s<", ">40s<"] {
+        assert!(html.contains(label), "{label}: {html}");
+    }
+    assert_eq!(count(&html, "data-name=\"GanttLane\""), 8, "{html}");
+    // Segmenti sulla durata della scala (45 s): trunk = tutta la chiamata,
+    // attesa in coda dall'ingresso all'uscita, squilli, conversazione.
+    for style in [
+        "left:0.00%;width:93.33%",
+        "left:2.22%;width:20.00%",
+        "left:6.67%;width:11.11%",
+        "left:17.78%;width:4.44%",
+        "left:22.22%;width:71.11%",
+    ] {
+        assert!(html.contains(style), "{style}: {html}");
+    }
+    // Marcatori per i passaggi istantanei: rotta, uscita dalla coda, chiusura.
+    assert_eq!(count(&html, "data-name=\"GanttMark\""), 3, "{html}");
+    assert!(html.contains("left:1.11%"), "{html}");
+    assert!(html.contains("left:93.33%"), "{html}");
+    // Colori solo dai token del tema.
+    for token in [
+        "bg-(--chart-3)",
+        "bg-destructive",
+        "bg-primary",
+        "bg-muted-foreground",
+    ] {
+        assert!(html.contains(token), "{token}: {html}");
+    }
+    // Legenda.
+    for text in [
+        "attesa",
+        "squillo",
+        "squillo senza risposta",
+        "conversazione",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+}
+
+#[test]
+fn incomplete_path_is_labelled() {
+    let html = render_path(row(true), PathViewChoice::Timeline);
+    let label = html.find("percorso incompleto").expect("etichetta");
+    let first = html.find("provider_demo</strong>").expect("percorso");
+    assert!(label < first, "{html}");
+}
+
+#[test]
+fn gantt_scale_step() {
+    let scale = gantt_scale(42_000);
+    assert_eq!(
+        (scale.minor_ms, scale.major_ms, scale.end_ms),
+        (5_000, 10_000, 45_000)
+    );
+    assert_eq!(gantt_scale(8 * 60_000).minor_ms, 60_000);
+    assert_eq!(gantt_scale(3_600_000).minor_ms, 600_000);
+    // Durate minime e nulle: almeno un passo, nessuna divisione per zero.
+    let tiny = gantt_scale(0);
+    assert!(tiny.minor_ms > 0 && tiny.end_ms >= tiny.minor_ms);
+    let short = gantt_scale(4_000);
+    assert_eq!((short.minor_ms, short.end_ms), (1_000, 4_000));
+}
+
+#[test]
+fn cdr_pagination() {
+    let mut second = page(PathViewChoice::Timeline, true);
+    second.page = 1;
+    let query = CdrQuery {
+        outcome: "answered".to_string(),
+        page: 1,
+        ..CdrQuery::default()
+    };
+    let html = render_panel(second, query);
+    assert!(html.contains("aria-label=\"Pagine\""), "{html}");
+    assert!(html.contains("aria-current=\"page\""), "{html}");
+    assert!(
+        html.contains("href=\"/acme/admin/cdr?outcome=answered\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("href=\"/acme/admin/cdr?outcome=answered&amp;page=2\""),
+        "{html}"
+    );
+    assert!(html.contains("Pagina successiva"), "{html}");
+}
+
+#[test]
+fn date_field_keeps_iso_value() {
+    let _ = any_spawner::Executor::init_tokio();
+    let html = yggdrasil_ui::render_ssr(|| {
+        view! { <DateField name="from" label="Dal" value="2026-10-30".to_string() error=None /> }
+            .to_html()
+    });
+    assert!(
+        html.contains("type=\"hidden\" name=\"from\" value=\"2026-10-30\""),
+        "{html}"
+    );
+    assert!(html.contains("30/10/2026"), "{html}");
+    assert!(html.contains(">Dal<"), "{html}");
+    assert!(html.contains("Cancella"), "{html}");
+    assert!(html.contains("ottobre 2026"), "{html}");
+    let empty = yggdrasil_ui::render_ssr(|| {
+        view! {
+            <DateField
+                name="to"
+                label="Al"
+                value=String::new()
+                error=Some("Data non valida.".to_string())
+            />
+        }
+        .to_html()
+    });
+    assert!(empty.contains("Scegli una data"), "{empty}");
+    assert!(
+        empty.contains("type=\"hidden\" name=\"to\" value=\"\""),
+        "{empty}"
+    );
+    assert!(empty.contains("Data non valida."), "{empty}");
+    // Un valore che non è una data resta com'è (lo valida il server).
+    let wrong = yggdrasil_ui::render_ssr(|| {
+        view! { <DateField name="from" label="Dal" value="31-02".to_string() error=None /> }
+            .to_html()
+    });
+    assert!(wrong.contains("value=\"31-02\""), "{wrong}");
+    assert!(wrong.contains("Scegli una data"), "{wrong}");
+}
