@@ -87,8 +87,9 @@ nuovo ha richiesto 1 min 35 s. La versione `VERSIONE` è quella di `crates/yggdr
 ## UI web
 
 La UI web (Leptos, SSR con idratazione) è servita dal binario `yggdrasil` stesso: il sito
-costruito (`target/site/pkg/yggdrasil.{wasm,js,css}` e i font Inter in `target/site/fonts/`)
-è incorporato a compilazione (`rust-embed`) e servito su `/pkg/` e `/fonts/`. Nessun file
+costruito (`target/site/pkg/yggdrasil.{wasm,js,css}`, i font Inter in `target/site/fonts/` e gli script di
+sonner `lazy_load_sonner.js` e `sonner.js` in `target/site/app_components/`) è incorporato a
+compilazione (`rust-embed`) e servito su `/pkg/`, `/fonts/` e `/app_components/`. Nessun file
 della UI viene installato a parte e nessuna risorsa viene da CDN. Pagine: `/{tenant}/login`,
 `/{tenant}/` (dashboard con lo stato e i conteggi), `/platform/login`, `/platform/` e il wizard
 `/setup`; le pagine di gestione del tenant `/{tenant}/admin/{extensions,queues,trunks,

@@ -13,6 +13,7 @@ use crate::components::ui::card::{
 };
 use crate::components::ui::field::FieldError;
 use crate::components::ui::input::InputType;
+use crate::layout::PathViewMenuState;
 use crate::pages::manage::{
     CheckField, DetailItem, ErrorAlert, Loading, NoScriptNotice, SelectField, SuccessNotice,
     TextField, field_error, general_error, use_hydrated,
@@ -152,6 +153,16 @@ pub fn SettingsCard(
     let pending = update.pending();
     let error = Signal::derive(move || update.value().get().and_then(Result::err));
     let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
+    // Il menu utente rilegge il default appena salvato (etichetta
+    // "Predefinita del tenant" e vista effettiva); gli effetti girano solo
+    // nel browser.
+    if let Some(menu) = use_context::<PathViewMenuState>() {
+        Effect::new(move |_| {
+            if matches!(update.value().get(), Some(Ok(()))) {
+                menu.refresh();
+            }
+        });
+    }
     let alert_tenant = tenant.clone();
     let country_error = move || field_error(error.get(), "default_country");
     view! {

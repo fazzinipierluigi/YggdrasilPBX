@@ -433,6 +433,72 @@ impl UserPathView {
     }
 }
 
+/// Un salvataggio alla volta della vista del percorso: i clic rapidi del
+/// menu non spediscono richieste concorrenti (potrebbero arrivare, e
+/// applicarsi al server, in ordine inverso). Mentre una richiesta è in
+/// corso l'ultima scelta resta in coda e parte alla risposta.
+#[derive(Debug, Default)]
+struct SaveGate {
+    busy: bool,
+    queued: Option<UserPathView>,
+}
+
+impl SaveGate {
+    /// `Some(view)` se va spedita ora; `None` se un salvataggio è in corso
+    /// (la scelta va in coda, sostituendo quella in coda).
+    fn request(&mut self, view: UserPathView) -> Option<UserPathView> {
+        if self.busy {
+            self.queued = Some(view);
+            None
+        } else {
+            self.busy = true;
+            Some(view)
+        }
+    }
+
+    /// Alla risposta: la scelta in coda da spedire dopo (diversa da
+    /// `saved`, l'ultima nota al server), oppure `None` e il gate si libera.
+    fn finish(&mut self, saved: Option<UserPathView>) -> Option<UserPathView> {
+        match self.queued.take() {
+            Some(next) if Some(next) != saved => Some(next),
+            _ => {
+                self.busy = false;
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod save_gate_tests {
+    use super::{SaveGate, UserPathView};
+
+    #[test]
+    fn first_request_goes_out_then_only_the_last_click_is_queued() {
+        let mut gate = SaveGate::default();
+        assert_eq!(gate.request(UserPathView::Table), Some(UserPathView::Table));
+        assert_eq!(gate.request(UserPathView::Timeline), None);
+        assert_eq!(gate.request(UserPathView::Tenant), None);
+        // Risposta della prima: parte solo l'ultima scelta.
+        assert_eq!(
+            gate.finish(Some(UserPathView::Table)),
+            Some(UserPathView::Tenant)
+        );
+        // Risposta dell'ultima: niente in coda, il gate si libera.
+        assert_eq!(gate.finish(Some(UserPathView::Tenant)), None);
+        assert_eq!(gate.request(UserPathView::Table), Some(UserPathView::Table));
+    }
+
+    #[test]
+    fn queued_choice_equal_to_the_saved_one_is_not_sent() {
+        let mut gate = SaveGate::default();
+        assert_eq!(gate.request(UserPathView::Table), Some(UserPathView::Table));
+        assert_eq!(gate.request(UserPathView::Timeline), None);
+        assert_eq!(gate.request(UserPathView::Table), None);
+        assert_eq!(gate.finish(Some(UserPathView::Table)), None);
+    }
+}
+
 /// Stato della scelta della vista, uno per pagina: le due copie del menu
 /// utente (sidebar e Sheet) lo condividono, così una scelta fatta in una si
 /// vede anche nell'altra e si salva una volta sola.
@@ -451,6 +517,7 @@ pub struct PathViewMenuState {
     selected: RwSignal<Option<UserPathView>>,
     saved: StoredValue<Option<UserPathView>>,
     save: Action<UserPathView, Result<(), ManageError>>,
+    gate: StoredValue<SaveGate>,
 }
 
 impl PathViewMenuState {
@@ -462,21 +529,40 @@ impl PathViewMenuState {
         let selected: RwSignal<Option<UserPathView>> = RwSignal::new(None);
         // L'ultima scelta che il server conosce.
         let saved: StoredValue<Option<UserPathView>> = StoredValue::new(None);
+        let gate: StoredValue<SaveGate> = StoredValue::new(SaveGate::default());
+        // Una richiesta alla volta (vedi `SaveGate`): se alla risposta c'è
+        // una scelta in coda, parte subito e il risultato mostrato è quello
+        // dell'ultima.
         let save = Action::new(move |view: &UserPathView| {
-            let view = *view;
+            let mut view = *view;
             let tenant = tenant.clone();
             async move {
-                let result = match view {
-                    UserPathView::Tenant => cdr_clear_view(tenant).await,
-                    UserPathView::Timeline => cdr_set_view(tenant, PathViewChoice::Timeline).await,
-                    UserPathView::Table => cdr_set_view(tenant, PathViewChoice::Table).await,
-                };
-                if result.is_ok() {
-                    saved.set_value(Some(view));
-                } else if selected.get_untracked() != saved.get_value() {
-                    selected.set(saved.get_value());
+                loop {
+                    let result = match view {
+                        UserPathView::Tenant => cdr_clear_view(tenant.clone()).await,
+                        UserPathView::Timeline => {
+                            cdr_set_view(tenant.clone(), PathViewChoice::Timeline).await
+                        }
+                        UserPathView::Table => {
+                            cdr_set_view(tenant.clone(), PathViewChoice::Table).await
+                        }
+                    };
+                    if result.is_ok() {
+                        saved.set_value(Some(view));
+                    }
+                    let next = gate
+                        .try_update_value(|gate| gate.finish(saved.get_value()))
+                        .flatten();
+                    match next {
+                        Some(next) => view = next,
+                        None => {
+                            if result.is_err() && selected.get_untracked() != saved.get_value() {
+                                selected.set(saved.get_value());
+                            }
+                            return result;
+                        }
+                    }
                 }
-                result
             }
         });
         Self {
@@ -484,6 +570,26 @@ impl PathViewMenuState {
             selected,
             saved,
             save,
+            gate,
+        }
+    }
+
+    /// Rilegge le impostazioni dal server (dopo che l'amministratore cambia il
+    /// default del tenant): l'etichetta "Predefinita del tenant" e la vista
+    /// effettiva si aggiornano senza ricaricare la pagina.
+    pub fn refresh(self) {
+        self.settings.refetch();
+    }
+
+    /// Spedisce il salvataggio di `view` se nessun altro è in corso, altrimenti
+    /// lo mette in coda.
+    fn request_save(self, view: UserPathView) {
+        if let Some(view) = self
+            .gate
+            .try_update_value(|gate| gate.request(view))
+            .flatten()
+        {
+            self.save.dispatch(view);
         }
     }
 
@@ -529,7 +635,7 @@ impl PathViewMenuState {
             } else if value != current {
                 self.selected.set(value);
                 if let Some(view) = value {
-                    self.save.dispatch(view);
+                    self.request_save(view);
                 }
             }
         });
