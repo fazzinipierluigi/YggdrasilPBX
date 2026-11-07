@@ -1,8 +1,12 @@
 mod common;
 
 use yggdrasil_db::{MigrationSet, TenantSlug, provision_tenant};
+use yggdrasil_telephony::class_of_service::{create_class_of_service, update_class_of_service};
 use yggdrasil_telephony::config_gen::generate_config;
-use yggdrasil_telephony::extension::{create_extension, set_outbound_caller_id};
+use yggdrasil_telephony::extension::{
+    MobileForward, MobileMode, create_extension, create_extension_with_caller_id, pin_hash,
+    set_extension_options, set_extension_pin, set_outbound_caller_id,
+};
 use yggdrasil_telephony::queue::{QueueStrategy, create_queue};
 use yggdrasil_telephony::route::{
     Destination, DestinationKind, create_inbound_route, create_outbound_route,
@@ -1069,9 +1073,12 @@ async fn tenants_never_include_each_other() {
         } else {
             ("beta", "acme")
         };
+        // Gli `include` restano nel tenant: il context interno e le rotte
+        // (Fase 2: `tenant-{slug}-sys_internal`).
         for line in body.lines().filter(|line| line.starts_with("include")) {
             assert!(
-                line.starts_with(&format!("include => tenant-{own}-out_")),
+                line.starts_with(&format!("include => tenant-{own}-out_"))
+                    || line == format!("include => tenant-{own}-sys_internal"),
                 "[{name}]: {line}"
             );
         }
@@ -1086,7 +1093,7 @@ async fn tenants_never_include_each_other() {
         assert!(!body.contains(&format!("@{other}-")), "[{name}]\n{body}");
         checked += 1;
     }
-    assert_eq!(checked, 6, "{dialplan}");
+    assert_eq!(checked, 8, "{dialplan}");
 }
 
 /// Controllo dei riferimenti e scrittura non sono atomici (vedi
@@ -1330,6 +1337,7 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
         dialplan_sections,
         [
             "tenant-acme",
+            "tenant-acme-sys_internal",
             "tenant-acme-out_30",
             "tenant-acme-out_40",
             "from-trunk-acme-prov",
@@ -1601,8 +1609,9 @@ async fn slugs_with_dashes_never_share_generated_names() {
     let acme = context(&dialplan, "tenant-acme");
     assert!(acme.contains("include => tenant-acme-out_1\n"), "{acme}");
     assert!(
-        acme.contains("exten => 100,1,Dial(PJSIP/acme-100)\n"),
-        "{acme}"
+        context(&dialplan, "tenant-acme-sys_internal")
+            .contains("exten => 100,1,Dial(PJSIP/acme-100)\n"),
+        "{dialplan}"
     );
     let other = context(&dialplan, "tenant-acme-out-1");
     assert!(
@@ -1610,16 +1619,18 @@ async fn slugs_with_dashes_never_share_generated_names() {
         "{other}"
     );
     assert!(
-        other.contains("exten => 100,1,Dial(PJSIP/acme-out-1-100)\n"),
-        "{other}"
+        context(&dialplan, "tenant-acme-out-1-sys_internal")
+            .contains("exten => 100,1,Dial(PJSIP/acme-out-1-100)\n"),
+        "{dialplan}"
     );
     for (name, body) in [("tenant-acme", &acme), ("tenant-acme-out-1", &other)] {
         let includes: Vec<&str> = body
             .lines()
             .filter(|line| line.starts_with("include"))
             .collect();
+        let internal = format!("include => {name}-sys_internal");
         let expected = format!("include => {name}-out_1");
-        assert_eq!(includes, [expected.as_str()], "[{name}]");
+        assert_eq!(includes, [internal.as_str(), expected.as_str()], "[{name}]");
     }
     assert!(
         context(&dialplan, "tenant-acme-out_1").contains("@acme-prov)\n"),
@@ -1862,7 +1873,7 @@ async fn cdr_markers_in_dialplan() {
         ),
         "{outbound}"
     );
-    let tenant = context(&dialplan, "tenant-acme");
+    let tenant = context(&dialplan, "tenant-acme-sys_internal");
     assert!(
         tenant.contains(
             "exten => 600,1,UserEvent(YggStep,kind: queue,queue: 600)\n\
@@ -1920,5 +1931,747 @@ async fn invalid_trunk_names_and_queue_numbers_never_reach_the_markers() {
         let body = std::fs::read_to_string(tmp.path().join(file)).unwrap();
         assert!(!body.contains("kind: x"), "{file}:\n{body}");
         assert!(!body.contains("bad,"), "{file}:\n{body}");
+    }
+}
+
+// --- Fase 2, pezzo 1: classi di servizio, più dispositivi, cellulare e
+// postazioni condivise ---
+
+/// Buffer in cui un subscriber di `tracing` scrive i log della generazione.
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Logs;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Come [`generate`], più i `warn` scritti durante la generazione. Il
+/// subscriber vale per il thread del test (`#[tokio::test]` gira su un
+/// solo thread).
+async fn generate_logged(mongo: &common::TestMongo) -> (String, String, String) {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .finish();
+    let (pjsip, dialplan) = {
+        let _guard = tracing::subscriber::set_default(subscriber);
+        generate(mongo).await
+    };
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    (pjsip, dialplan, logs)
+}
+
+/// Righe `include` di un context, nell'ordine.
+fn includes(body: &str) -> Vec<&str> {
+    body.lines()
+        .filter_map(|line| line.strip_prefix("include => "))
+        .collect()
+}
+
+/// Tenant con un trunk, due rotte in uscita (`nazionali` 10 `_0X.`,
+/// `internaz` 5 `_00X.`), la classe `base` che permette solo `nazionali` e
+/// la classe `interni` senza rotte.
+async fn tenant_with_routes(mongo: &common::TestMongo, slug: &str) -> mongodb::Database {
+    make_active_tenant(&mongo.ctx, slug, slug).await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse(slug).unwrap());
+    create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_outbound_route(&db, "nazionali", 10, "_0X.", 0, "", "prov", None)
+        .await
+        .unwrap();
+    create_outbound_route(&db, "internaz", 5, "_00X.", 0, "", "prov", None)
+        .await
+        .unwrap();
+    create_class_of_service(&db, "base", None, &["nazionali".to_string()])
+        .await
+        .unwrap();
+    create_class_of_service(&db, "interni", None, &[])
+        .await
+        .unwrap();
+    db
+}
+
+async fn set_options(
+    db: &mongodb::Database,
+    number: &str,
+    class: Option<&str>,
+    max_devices: u8,
+    mobile: Option<MobileForward>,
+    hot_desk: bool,
+) {
+    assert!(
+        set_extension_options(db, number, class, max_devices, mobile.as_ref(), hot_desk)
+            .await
+            .unwrap()
+    );
+}
+
+fn mobile(number: &str, mode: MobileMode) -> Option<MobileForward> {
+    Some(MobileForward {
+        number: number.to_string(),
+        mode,
+    })
+}
+
+#[tokio::test]
+async fn extension_without_class_keeps_every_route() {
+    let mongo = common::start().await;
+    let db = tenant_with_routes(&mongo, "acme").await;
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+
+    let (pjsip, dialplan) = generate(&mongo).await;
+
+    let endpoint = typed_section(&pjsip, "acme-100", "endpoint").unwrap();
+    assert!(endpoint.contains("context = tenant-acme\n"), "{endpoint}");
+    let tenant = context(&dialplan, "tenant-acme");
+    assert_eq!(
+        includes(&tenant),
+        [
+            "tenant-acme-sys_internal",
+            "tenant-acme-out_5",
+            "tenant-acme-out_10"
+        ],
+        "{tenant}"
+    );
+    let internal = context(&dialplan, "tenant-acme-sys_internal");
+    assert!(
+        internal.contains("exten => 100,1,Dial(PJSIP/acme-100)\n"),
+        "{internal}"
+    );
+    assert!(includes(&internal).is_empty(), "{internal}");
+}
+
+#[tokio::test]
+async fn class_context_includes_only_the_allowed_routes() {
+    let mongo = common::start().await;
+    let db = tenant_with_routes(&mongo, "acme").await;
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_extension(&db, "101", "Due", "acme").await.unwrap();
+    set_options(&db, "100", Some("base"), 1, None, false).await;
+
+    let (pjsip, dialplan) = generate(&mongo).await;
+
+    let endpoint = typed_section(&pjsip, "acme-100", "endpoint").unwrap();
+    assert!(
+        endpoint.contains("context = tenant-acme-cos_base\n"),
+        "{endpoint}"
+    );
+    let other = typed_section(&pjsip, "acme-101", "endpoint").unwrap();
+    assert!(other.contains("context = tenant-acme\n"), "{other}");
+    let class = context(&dialplan, "tenant-acme-cos_base");
+    assert_eq!(
+        includes(&class),
+        ["tenant-acme-sys_internal", "tenant-acme-out_10"],
+        "{class}"
+    );
+    let none = context(&dialplan, "tenant-acme-cos_interni");
+    assert_eq!(includes(&none), ["tenant-acme-sys_internal"], "{none}");
+}
+
+/// Review Focus 1: una rotta citata da una classe e poi cancellata (o
+/// saltata) non c'è nel context della classe, che resta con le altre; la
+/// generazione lo dice con un `warn`.
+#[tokio::test]
+async fn class_citing_a_missing_route_keeps_the_others_with_a_warning() {
+    use mongodb::bson::doc;
+    let mongo = common::start().await;
+    let db = tenant_with_routes(&mongo, "acme").await;
+    create_class_of_service(
+        &db,
+        "mista",
+        None,
+        &["internaz".to_string(), "sparita".to_string()],
+    )
+    .await
+    .unwrap();
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    set_options(&db, "100", Some("mista"), 1, None, false).await;
+    db.collection::<mongodb::bson::Document>("outbound_routes")
+        .delete_one(doc! { "_id": "nazionali" })
+        .await
+        .unwrap();
+    update_class_of_service(
+        &db,
+        "base",
+        None,
+        &["nazionali".to_string(), "internaz".to_string()],
+    )
+    .await
+    .unwrap();
+
+    let (_, dialplan, logs) = generate_logged(&mongo).await;
+
+    let mixed = context(&dialplan, "tenant-acme-cos_mista");
+    assert_eq!(
+        includes(&mixed),
+        ["tenant-acme-sys_internal", "tenant-acme-out_5"],
+        "{mixed}"
+    );
+    let base = context(&dialplan, "tenant-acme-cos_base");
+    assert_eq!(
+        includes(&base),
+        ["tenant-acme-sys_internal", "tenant-acme-out_5"],
+        "{base}"
+    );
+    assert!(
+        logs.contains("WARN")
+            && logs.contains("classe di servizio mista")
+            && logs.contains("sparita"),
+        "{logs}"
+    );
+    assert!(logs.contains("nazionali"), "{logs}");
+}
+
+/// Decisione del controller: un interno che cita una classe che non esiste
+/// più (cancellazione concorrente) non riceve nessuna rotta in uscita, solo
+/// il context interno, e la generazione scrive un `warn`.
+#[tokio::test]
+async fn extension_with_a_missing_class_gets_no_outbound_route() {
+    use mongodb::bson::doc;
+    let mongo = common::start().await;
+    let db = tenant_with_routes(&mongo, "acme").await;
+    create_class_of_service(&db, "effimera", None, &["nazionali".to_string()])
+        .await
+        .unwrap();
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    set_options(&db, "100", Some("effimera"), 1, None, false).await;
+    db.collection::<mongodb::bson::Document>("classes_of_service")
+        .delete_one(doc! { "_id": "effimera" })
+        .await
+        .unwrap();
+
+    let (pjsip, dialplan, logs) = generate_logged(&mongo).await;
+
+    let endpoint = typed_section(&pjsip, "acme-100", "endpoint").unwrap();
+    assert!(
+        endpoint.contains("context = tenant-acme-sys_internal\n"),
+        "{endpoint}"
+    );
+    assert!(!dialplan.contains("cos_effimera"), "{dialplan}");
+    assert!(
+        logs.contains("WARN") && logs.contains("effimera") && logs.contains("100"),
+        "{logs}"
+    );
+}
+
+#[tokio::test]
+async fn max_devices_becomes_max_contacts() {
+    let mongo = common::start().await;
+    let db = tenant_with_routes(&mongo, "acme").await;
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_extension(&db, "101", "Due", "acme").await.unwrap();
+    set_options(&db, "100", None, 3, None, false).await;
+
+    let (pjsip, _) = generate(&mongo).await;
+
+    let aor = typed_section(&pjsip, "acme-100", "aor").unwrap();
+    assert!(aor.contains("max_contacts = 3\n"), "{aor}");
+    let other = typed_section(&pjsip, "acme-101", "aor").unwrap();
+    assert!(other.contains("max_contacts = 1\n"), "{other}");
+}
+
+#[tokio::test]
+async fn mobile_together_rings_with_the_phones_through_the_class() {
+    let mongo = common::start().await;
+    let db = tenant_with_routes(&mongo, "acme").await;
+    create_extension_with_caller_id(&db, "100", "Mario Rossi", "acme", Some("+390612345678"))
+        .await
+        .unwrap();
+    set_options(
+        &db,
+        "100",
+        Some("base"),
+        2,
+        mobile("0331234567", MobileMode::Together),
+        false,
+    )
+    .await;
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let internal = context(&dialplan, "tenant-acme-sys_internal");
+    let dials: Vec<&str> = internal
+        .lines()
+        .filter(|line| line.contains("Dial("))
+        .collect();
+    assert_eq!(
+        dials,
+        ["exten => 100,1,Dial(PJSIP/acme-100&Local/0331234567@tenant-acme-mob_100)"],
+        "{internal}"
+    );
+    let mobile = context(&dialplan, "tenant-acme-mob_100");
+    assert_eq!(
+        mobile,
+        "exten => 0331234567,1,Set(CALLERID(num)=100)\n\
+         same => n,Set(CALLERID(name)=Mario Rossi)\n\
+         same => n,Set(YGG_OUT_CID=+390612345678)\n\
+         same => n,UserEvent(YggStep,kind: ring,extension: 100,number: 0331234567)\n\
+         same => n,Goto(tenant-acme-cos_base,0331234567,1)\n\n"
+    );
+}
+
+#[tokio::test]
+async fn mobile_after_rings_later_and_phones_at_once() {
+    let mongo = common::start().await;
+    let db = tenant_with_routes(&mongo, "acme").await;
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    set_options(
+        &db,
+        "100",
+        None,
+        1,
+        mobile("0331234567", MobileMode::After { seconds: 20 }),
+        false,
+    )
+    .await;
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let internal = context(&dialplan, "tenant-acme-sys_internal");
+    assert!(
+        internal
+            .contains("exten => 100,1,Dial(PJSIP/acme-100&Local/0331234567@tenant-acme-mob_100)\n"),
+        "{internal}"
+    );
+    let mobile = context(&dialplan, "tenant-acme-mob_100");
+    let wait = mobile.find("same => n,Wait(20)\n").expect("ritardo");
+    let ring = mobile.find("UserEvent(YggStep,kind: ring,").unwrap();
+    let goto = mobile
+        .find("same => n,Goto(tenant-acme,0331234567,1)\n")
+        .expect("senza classe il cellulare esce da tenant-acme");
+    assert!(wait < ring && ring < goto, "{mobile}");
+    // Senza CallerID in uscita dell'interno, quello del canale non resta.
+    assert!(mobile.contains("same => n,Set(YGG_OUT_CID=)\n"), "{mobile}");
+}
+
+/// Review Focus 2: con la classe dell'interno nessuna rotta raggiunge il
+/// cellulare. Nessun canale verso il cellulare e un `warn`.
+#[tokio::test]
+async fn unreachable_mobile_never_rings_and_warns() {
+    let mongo = common::start().await;
+    let db = tenant_with_routes(&mongo, "acme").await;
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_extension(&db, "101", "Due", "acme").await.unwrap();
+    set_options(
+        &db,
+        "100",
+        Some("interni"),
+        1,
+        mobile("0331234567", MobileMode::Together),
+        false,
+    )
+    .await;
+    // Nessuna rotta, nemmeno senza classe, per un numero che inizia con 3.
+    set_options(
+        &db,
+        "101",
+        None,
+        1,
+        mobile("3331234567", MobileMode::Together),
+        false,
+    )
+    .await;
+
+    let (_, dialplan, logs) = generate_logged(&mongo).await;
+
+    assert!(!dialplan.contains("Local/"), "{dialplan}");
+    assert!(!dialplan.contains("mob_"), "{dialplan}");
+    let internal = context(&dialplan, "tenant-acme-sys_internal");
+    assert!(
+        internal.contains("exten => 100,1,Dial(PJSIP/acme-100)\n"),
+        "{internal}"
+    );
+    assert!(
+        logs.contains("WARN") && logs.contains("0331234567") && logs.contains("3331234567"),
+        "{logs}"
+    );
+}
+
+/// Il cellulare squilla per le chiamate dirette e da rotta in entrata, mai
+/// per le code.
+#[tokio::test]
+async fn queues_never_ring_the_members_mobile() {
+    let mongo = common::start().await;
+    let db = tenant_with_routes(&mongo, "acme").await;
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    set_options(
+        &db,
+        "100",
+        None,
+        1,
+        mobile("0331234567", MobileMode::Together),
+        false,
+    )
+    .await;
+    create_queue(
+        &db,
+        "600",
+        "Coda",
+        QueueStrategy::RingAll,
+        vec!["100".to_string()],
+    )
+    .await
+    .unwrap();
+    create_inbound_route(
+        &db,
+        "diretta",
+        "prov",
+        "111",
+        &to(DestinationKind::Extension, "100"),
+    )
+    .await
+    .unwrap();
+
+    let tmp = tempfile::tempdir().unwrap();
+    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
+
+    assert!(queues.contains("member => PJSIP/acme-100\n"), "{queues}");
+    assert!(!queues.contains("Local"), "{queues}");
+    let internal = context(&dialplan, "tenant-acme-sys_internal");
+    assert!(
+        internal.contains(
+            "exten => 600,1,UserEvent(YggStep,kind: queue,queue: 600)\nsame => n,Queue(acme-600)\n"
+        ),
+        "{internal}"
+    );
+    // La rotta in entrata passa dall'exten dell'interno, che fa squillare
+    // anche il cellulare.
+    let inbound = context(&dialplan, "from-trunk-acme-prov");
+    assert!(
+        inbound.contains("same => n,Goto(tenant-acme-sys_internal,100,1)\n"),
+        "{inbound}"
+    );
+}
+
+/// Tenant con la postazione 200 (classe `interni`) e gli interni 100 (con
+/// PIN 97531, classe `base`) e 101 (senza PIN).
+async fn tenant_with_desk(mongo: &common::TestMongo, slug: &str) -> mongodb::Database {
+    let db = tenant_with_routes(mongo, slug).await;
+    create_extension(&db, "100", "Mario Rossi", slug)
+        .await
+        .unwrap();
+    create_extension(&db, "101", "Due", slug).await.unwrap();
+    create_extension(&db, "200", "Sala riunioni", slug)
+        .await
+        .unwrap();
+    set_options(&db, "100", Some("base"), 1, None, false).await;
+    set_options(&db, "200", Some("interni"), 1, None, true).await;
+    assert!(set_extension_pin(&db, slug, "100", "97531").await.unwrap());
+    db
+}
+
+#[tokio::test]
+async fn pin_is_only_in_the_config_as_a_hash() {
+    let mongo = common::start().await;
+    tenant_with_desk(&mongo, "acme").await;
+
+    let (pjsip, dialplan) = generate(&mongo).await;
+
+    let hash = pin_hash("acme", "100", "97531");
+    assert!(dialplan.contains(&hash), "{dialplan}");
+    assert!(!dialplan.contains("97531"), "{dialplan}");
+    assert!(
+        !pjsip.contains("97531") && !pjsip.contains(&hash),
+        "{pjsip}"
+    );
+    // `*11` confronta l'hash di quanto digitato, calcolato da Asterisk.
+    let pins = context(&dialplan, "tenant-acme-sys_pin");
+    assert_eq!(
+        pins,
+        format!(
+            "exten => 100,1,Return(${{IF($[\"${{SHA1(acme:${{YGG_USER}}:${{FILTER(0-9,${{YGG_PIN}})}})}}\"=\"{hash}\"]?1:0)}})\n\n"
+        )
+    );
+    let hotdesk = context(&dialplan, "tenant-acme-sys_hotdesk");
+    assert!(
+        hotdesk.contains("same => n,Gosub(tenant-acme-sys_pin,${YGG_USER},1)\n"),
+        "{hotdesk}"
+    );
+    // Il PIN letto non resta nel canale.
+    assert!(
+        hotdesk.contains("same => n(verify),Set(YGG_PIN=)\n"),
+        "{hotdesk}"
+    );
+}
+
+#[tokio::test]
+async fn caller_digits_for_hot_desking_are_filtered() {
+    let mongo = common::start().await;
+    tenant_with_desk(&mongo, "acme").await;
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let hotdesk = context(&dialplan, "tenant-acme-sys_hotdesk");
+    let user = hotdesk
+        .find("same => n,Read(YGG_USER,,20,,1,10)\n")
+        .expect("lettura dell'interno");
+    let filter = hotdesk
+        .find("same => n,Set(YGG_USER=${FILTER(0-9,${YGG_USER})})\n")
+        .expect("interno filtrato a cifre");
+    assert!(user < filter, "{hotdesk}");
+    assert!(
+        hotdesk.contains("same => n,Read(YGG_PIN,,8,,1,10)\n"),
+        "{hotdesk}"
+    );
+    // Il PIN entra solo filtrato, e solo nel confronto dell'hash.
+    let rest = dialplan.replace("${FILTER(0-9,${YGG_PIN})}", "");
+    assert!(!rest.contains("${YGG_PIN}"), "{rest}");
+}
+
+#[tokio::test]
+async fn desk_endpoint_follows_the_occupant_from_astdb() {
+    let mongo = common::start().await;
+    tenant_with_desk(&mongo, "acme").await;
+
+    let (pjsip, dialplan) = generate(&mongo).await;
+
+    let endpoint = typed_section(&pjsip, "acme-200", "endpoint").unwrap();
+    assert!(
+        endpoint.contains("context = tenant-acme-desk_200\n"),
+        "{endpoint}"
+    );
+    let desk = context(&dialplan, "tenant-acme-desk_200");
+    assert_eq!(
+        desk,
+        "exten => h,1,Hangup()\n\
+         exten => _[+0-9a-zA-Z*#]!,1,Set(YGG_DESK=200)\n\
+         same => n,Set(YGG_USER=${FILTER(0-9a-zA-Z_,${DB(ygg/acme/hotdesk/200)})})\n\
+         same => n,GotoIf($[\"${YGG_USER}\"=\"\"]?free)\n\
+         same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-acme-as_${YGG_USER})}]?free)\n\
+         same => n,UserEvent(YggStep,kind: hotdesk,desk: 200,user: ${YGG_USER})\n\
+         same => n,Gosub(tenant-acme-as_${YGG_USER},s,1)\n\
+         same => n,Goto(tenant-acme-as_${YGG_USER},${FILTER(0-9a-zA-Z+*#,${EXTEN})},1)\n\
+         same => n(free),Goto(tenant-acme-cos_interni,${FILTER(0-9a-zA-Z+*#,${EXTEN})},1)\n\n"
+    );
+    // L'occupante esce con il suo CallerID e la sua classe.
+    let user = context(&dialplan, "tenant-acme-as_100");
+    assert_eq!(
+        user,
+        "include => tenant-acme-cos_base\n\
+         exten => s,1,Set(CALLERID(num)=100)\n\
+         same => n,Set(CALLERID(name)=Mario Rossi)\n\
+         same => n,Set(YGG_OUT_CID=)\n\
+         same => n,Return()\n\n"
+    );
+    // Nessun context `as_` per chi non ha PIN, né per la postazione.
+    assert!(!dialplan.contains("as_101"), "{dialplan}");
+    assert!(!dialplan.contains("as_200"), "{dialplan}");
+}
+
+#[tokio::test]
+async fn calls_to_a_pin_holder_also_ring_the_occupied_desk() {
+    let mongo = common::start().await;
+    let db = tenant_with_desk(&mongo, "acme").await;
+    set_options(
+        &db,
+        "100",
+        Some("base"),
+        1,
+        mobile("0331234567", MobileMode::Together),
+        false,
+    )
+    .await;
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let internal = context(&dialplan, "tenant-acme-sys_internal");
+    assert!(
+        internal.contains(
+            "exten => 100,1,Set(YGG_DIAL=PJSIP/acme-100)\n\
+             same => n,Set(YGG_AT=${FILTER(0-9a-zA-Z_,${DB(ygg/acme/at/100)})})\n\
+             same => n,GotoIf($[\"${YGG_AT}\"=\"\"]?dial)\n\
+             same => n,GotoIf($[\"${FILTER(0-9a-zA-Z_,${DB(ygg/acme/hotdesk/${YGG_AT})})}\"!=\"100\"]?dial)\n\
+             same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-acme-desk_${YGG_AT})}]?dial)\n\
+             same => n,Set(YGG_DIAL=${YGG_DIAL}&PJSIP/acme-${YGG_AT})\n\
+             same => n(dial),Dial(${YGG_DIAL}&Local/0331234567@tenant-acme-mob_100)\n"
+        ),
+        "{internal}"
+    );
+    // Chi non ha PIN non può essere in una postazione: `Dial` semplice.
+    assert!(
+        internal.contains("exten => 101,1,Dial(PJSIP/acme-101)\n"),
+        "{internal}"
+    );
+    assert!(
+        internal.contains("exten => 200,1,Dial(PJSIP/acme-200)\n"),
+        "{internal}"
+    );
+}
+
+#[tokio::test]
+async fn login_and_logout_codes_are_reserved_to_desks() {
+    let mongo = common::start().await;
+    tenant_with_desk(&mongo, "acme").await;
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let internal = context(&dialplan, "tenant-acme-sys_internal");
+    assert!(
+        internal.contains("exten => *11,1,Goto(tenant-acme-sys_hotdesk,login,1)\n"),
+        "{internal}"
+    );
+    assert!(
+        internal.contains("exten => *12,1,Goto(tenant-acme-sys_hotdesk,logout,1)\n"),
+        "{internal}"
+    );
+    let hotdesk = context(&dialplan, "tenant-acme-sys_hotdesk");
+    for exten in ["login", "logout"] {
+        assert!(
+            hotdesk.contains(&format!(
+                "exten => {exten},1,GotoIf($[\"${{YGG_DESK}}\"=\"\"]?refuse)\n\
+                 same => n,GotoIf($[\"${{CHANNEL(endpoint)}}\"!=\"acme-${{YGG_DESK}}\"]?refuse)\n\
+                 same => n,GotoIf($[! ${{DIALPLAN_EXISTS(tenant-acme-desk_${{YGG_DESK}})}}]?refuse)\n"
+            )),
+            "{hotdesk}"
+        );
+    }
+    // Scrittura dell'occupazione in AstDB ed evento per lo specchio.
+    for line in [
+        "same => n(store),Set(DB(ygg/acme/hotdesk/${YGG_DESK})=${YGG_USER})\n",
+        "same => n,Set(DB(ygg/acme/at/${YGG_USER})=${YGG_DESK})\n",
+        "same => n,UserEvent(YggHotDesk,action: login,desk: ${YGG_DESK},user: ${YGG_USER})\n",
+        "same => n(event),UserEvent(YggHotDesk,action: logout,desk: ${YGG_DESK},user: ${YGG_OLD})\n",
+        "same => n,UserEvent(YggHotDesk,action: denied,desk: ${YGG_DESK},user: ${YGG_USER})\n",
+    ] {
+        assert!(hotdesk.contains(line), "{line}\n{hotdesk}");
+    }
+}
+
+/// Dopo 5 PIN sbagliati in 15 minuti la postazione rifiuta gli accessi per
+/// 15 minuti e lo scrive nel log di Asterisk.
+#[tokio::test]
+async fn wrong_pins_lock_the_desk() {
+    let mongo = common::start().await;
+    tenant_with_desk(&mongo, "acme").await;
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let hotdesk = context(&dialplan, "tenant-acme-sys_hotdesk");
+    for line in [
+        "same => n,Set(YGG_N=${FILTER(0-9,${DB(ygg/acme/pinlock/${YGG_DESK})})})\n",
+        "same => n,GotoIf($[0${YGG_N} > ${EPOCH}]?refuse)\n",
+        "same => n(bad),Set(YGG_N=${FILTER(0-9,${DB(ygg/acme/pinfirst/${YGG_DESK})})})\n",
+        "same => n,GotoIf($[0${YGG_N} + 900 > ${EPOCH}]?count)\n",
+        "same => n,Set(DB(ygg/acme/pinfirst/${YGG_DESK})=${EPOCH})\n",
+        "same => n(count),Set(YGG_N=$[0${FILTER(0-9,${DB(ygg/acme/pinfail/${YGG_DESK})})} + 1])\n",
+        "same => n,Set(DB(ygg/acme/pinfail/${YGG_DESK})=${YGG_N})\n",
+        "same => n,GotoIf($[${YGG_N} < 5]?refuse)\n",
+        "same => n,Set(DB(ygg/acme/pinlock/${YGG_DESK})=$[${EPOCH} + 900])\n",
+        "same => n,Log(WARNING,tenant acme: postazione ${YGG_DESK} bloccata per 15 minuti dopo 5 PIN sbagliati)\n",
+    ] {
+        assert!(hotdesk.contains(line), "{line}\n{hotdesk}");
+    }
+}
+
+/// Due tenant con gli stessi numeri: context, endpoint e chiavi AstDB
+/// restano separati per slug.
+#[tokio::test]
+async fn hot_desking_stays_inside_the_tenant() {
+    let mongo = common::start().await;
+    tenant_with_desk(&mongo, "acme").await;
+    tenant_with_desk(&mongo, "beta").await;
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let mut checked = 0;
+    for (name, body) in sections(&dialplan) {
+        let (own, other) = if name.starts_with("tenant-acme") || name.starts_with("from-trunk-acme")
+        {
+            ("acme", "beta")
+        } else {
+            ("beta", "acme")
+        };
+        for line in body.lines().filter(|line| line.starts_with("include")) {
+            assert!(
+                line.starts_with(&format!("include => tenant-{own}-")),
+                "[{name}]: {line}"
+            );
+        }
+        for foreign in [
+            format!("tenant-{other}"),
+            format!("PJSIP/{other}-"),
+            format!("ygg/{other}/"),
+            format!("{other}:"),
+            format!("\"{other}-"),
+        ] {
+            assert!(!body.contains(&foreign), "[{name}] {foreign}\n{body}");
+        }
+        if body.contains("ygg/") {
+            assert!(body.contains(&format!("ygg/{own}/")), "[{name}]\n{body}");
+        }
+        checked += 1;
+    }
+    assert!(checked >= 20, "{dialplan}");
+    assert_ne!(
+        pin_hash("acme", "100", "97531"),
+        pin_hash("beta", "100", "97531")
+    );
+}
+
+/// I parametri dei `UserEvent` sono nomi validati o variabili assegnate solo
+/// da costanti generate e da `FILTER`: nessun dato libero del chiamante.
+#[tokio::test]
+async fn hot_desking_user_events_carry_only_validated_values() {
+    let mongo = common::start().await;
+    let db = tenant_with_desk(&mongo, "acme").await;
+    set_options(
+        &db,
+        "100",
+        Some("base"),
+        1,
+        mobile("0331234567", MobileMode::Together),
+        false,
+    )
+    .await;
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let allowed = ["YGG_DESK", "YGG_USER", "YGG_OLD", "YGG_PREV"];
+    for line in dialplan.lines().filter(|line| line.contains("UserEvent(")) {
+        let params = line.split_once("UserEvent(").unwrap().1;
+        let mut rest = params.replace("${FILTER(0-9+,${EXTEN})}", "");
+        for variable in allowed {
+            rest = rest.replace(&format!("${{{variable}}}"), "");
+        }
+        assert!(!rest.contains('$'), "{line}");
+    }
+    // Le variabili dei parametri si assegnano solo con un valore generato o
+    // filtrato.
+    for line in dialplan.lines() {
+        for variable in allowed {
+            if let Some(value) = line
+                .split_once(&format!("Set({variable}="))
+                .map(|(_, value)| value)
+            {
+                assert!(
+                    value.starts_with("${FILTER(")
+                        || value
+                            .chars()
+                            .take_while(|c| *c != ')')
+                            .all(|c| c.is_ascii_alphanumeric()),
+                    "{line}"
+                );
+            }
+        }
     }
 }
