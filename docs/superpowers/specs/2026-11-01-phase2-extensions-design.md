@@ -105,7 +105,7 @@ dell'utente del 2026-11-01: la TUI le riceve in questo pezzo), con il percorso d
     registro chiamate il chiamante è X (con la postazione indicata nel percorso).
 - **Accesso anche dal pannello** (risposta dell'utente del 2026-11-01): chi ha
   `Extensions: Scrittura` può far entrare un interno in una postazione (e farlo uscire) dalla
-  UI web e dalla TUI, senza PIN; `yggdrasil` scrive AstDB via ARI e poi MongoDB, con le stesse
+  UI web e dalla TUI, senza PIN; `yggdrasil` scrive AstDB via AMI e poi MongoDB, con le stesse
   regole dell'accesso da telefono.
 - Un utente può essere dentro una sola postazione: un nuovo accesso altrove sposta l'utente. Un
   nuovo accesso su P di un altro utente fa uscire il precedente. La UI mostra chi occupa ogni
@@ -116,11 +116,17 @@ dell'utente del 2026-11-01: la TUI le riceve in questo pezzo), con il percorso d
     postazione; AstDB resta su disco anche se Asterisk si riavvia) ed emette
     `UserEvent(YggHotDesk,…)`; `yggdrasil` lo riceve via ARI e aggiorna lo specchio in MongoDB
     (per UI, API e TUI). Così l'accesso funziona anche se `yggdrasil` in quel momento è giù.
-  - AstDB fa fede per l'instradamento. All'avvio `yggdrasil` riallinea MongoDB da AstDB
-    (letto via ARI, `GET /asterisk/variable` con `DB(…)`); "libera postazione" dalla UI scrive
-    AstDB via ARI (`POST /asterisk/variable` con `DB_DELETE`/`DB`) e poi MongoDB. Se la
-    lettura/scrittura di funzioni via ARI non funzionasse su Asterisk 22, chi costruisce lo
-    segnala prima di cambiare strada.
+  - AstDB fa fede per l'instradamento. All'avvio `yggdrasil` riallinea MongoDB da AstDB;
+    "libera postazione" e l'accesso dal pannello scrivono AstDB e poi MongoDB. Lettura e
+    scrittura di AstDB passano da **AMI** (`DBGet`, `DBGetTree`, `DBPut`, `DBDel`), con un
+    client AMI locale: listener solo su `127.0.0.1`, utente con credenziali generate come
+    quelle di ARI e soli permessi `system` (classe delle azioni DB), nessun evento. ARI resta
+    per eventi, chiamate attive e reload.
+    - Perché non ARI (verifica su Asterisk 22.11 del 2026-11-08, risposta dell'utente dello
+      stesso giorno): `POST /asterisk/variable` con `DB(…)` risponde 204 ma la scrittura è
+      bloccata (`Dangerous function DB write blocked`) senza `live_dangerously = yes`, che
+      toglierebbe la protezione a tutto AMI e ARI; `GET /asterisk/variable` non valuta
+      funzioni (restituisce `""` anche con la chiave presente).
   - Dialplan generato, senza dipendere dall'occupante al momento della generazione: nei tenant
     con almeno una postazione, per ogni interno con numero di sole cifre che non è una
     postazione (con o senza PIN: dal pannello si entra senza PIN) un context
@@ -132,9 +138,12 @@ dell'utente del 2026-11-01: la TUI le riceve in questo pezzo), con il percorso d
     `ygg/{slug}/at/{interno}` è valorizzato.
   - La postazione continua a ricevere le chiamate al proprio numero.
 - **PIN**: in `extensions.conf` e in MongoDB c'è solo un hash (`SHA1` di slug, interno e PIN,
-  la funzione `SHA1()` di Asterisk): il dialplan confronta l'hash di quanto digitato, così
-  nemmeno il log verboso di Asterisk mostra il PIN; il PIN in chiaro esiste solo nella
-  richiesta che lo imposta (mia scelta).
+  la funzione `SHA1()` di Asterisk): il dialplan confronta l'hash di quanto digitato; il PIN
+  in chiaro esiste solo nella richiesta che lo imposta (mia scelta).
+  - Eccezione accettata (risposta dell'utente del 2026-11-08): con verbosità di Asterisk ≥ 3
+    l'applicazione `Read` scrive nel log le cifre digitate (`User entered '…'`), quindi anche il
+    PIN; non esiste un `Read` che non lo faccia. Asterisk gira a verbosità 0 e la cosa è
+    documentata (`packaging/README.md`): chi alza la verbosità in console vede i PIN.
 - **Tentativi sbagliati**: contatore per postazione in AstDB (`ygg/{slug}/pinfail`,
   `pinfirst`, `pinlock` + `/{postazione}`); dopo 5 PIN sbagliati in 15 minuti la postazione
   rifiuta gli accessi per 15 minuti (tono d'errore) e scrive un `warn` nel log (base per
