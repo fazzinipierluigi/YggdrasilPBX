@@ -39,7 +39,8 @@
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
 use crate::error::TelephonyError;
 use crate::extension::{
-    Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileMode, list_extensions,
+    Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileMode, is_numeric_number,
+    list_extensions,
 };
 use crate::queue::{Queue, list_queues};
 use crate::route::{
@@ -603,7 +604,11 @@ struct ExtensionPlan<'a> {
     max_contacts: u8,
     /// Postazione condivisa: endpoint su `tenant-{slug}-desk_{numero}`.
     desk: bool,
-    /// Hash del PIN: l'interno può entrare in una postazione.
+    /// Può occupare una postazione (con il PIN da telefono, o dal pannello
+    /// anche senza): non è una postazione e ha un numero di sole cifre. Ha
+    /// un context `as_`.
+    occupant: bool,
+    /// Hash del PIN: l'interno può entrare in una postazione da telefono.
     pin_hash: Option<&'a str>,
     /// Cellulare raggiungibile dalle rotte di `outgoing`.
     mobile: Option<(&'a str, MobileMode)>,
@@ -657,6 +662,7 @@ fn plan_extension<'a>(
         outgoing,
         max_contacts: 1,
         desk: false,
+        occupant: false,
         pin_hash: None,
         mobile: None,
     };
@@ -680,7 +686,15 @@ fn plan_extension<'a>(
         );
         return plan;
     }
-    if extension.hot_desk {
+    // Da telefono si digitano cifre: PIN e postazioni solo per numeri di
+    // sole cifre (come `validate_extension_options`).
+    let numeric = is_numeric_number(number);
+    if !numeric && (extension.hot_desk || extension.pin_hash.is_some()) {
+        tracing::warn!(
+            "tenant {slug}: l'interno {number} non ha un numero di sole cifre; postazione e PIN ignorati"
+        );
+    }
+    if extension.hot_desk && numeric {
         if extension.pin_hash.is_some() || extension.mobile.is_some() || plan.max_contacts != 1 {
             tracing::warn!(
                 "tenant {slug}: la postazione {number} ha un PIN, un cellulare o più dispositivi; ignorati"
@@ -690,7 +704,8 @@ fn plan_extension<'a>(
         plan.max_contacts = 1;
         return plan;
     }
-    if let Some(hash) = &extension.pin_hash {
+    plan.occupant = numeric;
+    if let Some(hash) = extension.pin_hash.as_ref().filter(|_| numeric) {
         if valid_pin_hash(hash) {
             plan.pin_hash = Some(hash);
         } else {
@@ -745,7 +760,7 @@ fn extension_exten(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Str
         .mobile
         .map(|(target, _)| format!("&Local/{target}@tenant-{slug}-mob_{number}"))
         .unwrap_or_default();
-    if !(has_desks && plan.pin_hash.is_some()) {
+    if !(has_desks && plan.occupant) {
         return format!("exten => {number},1,Dial(PJSIP/{slug}-{number}{mobile})\n");
     }
     exten_block(
@@ -787,11 +802,15 @@ fn mobile_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
     ))
 }
 
-/// Context `tenant-{slug}-as_{interno}` di un interno con PIN: `s` imposta
-/// il suo CallerID (subroutine chiamata dalla postazione occupata) e
-/// l'`include` dà le sue rotte.
-fn occupant_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
-    plan.pin_hash?;
+/// Context `tenant-{slug}-as_{interno}` di ogni interno che può occupare una
+/// postazione (non è una postazione e ha un numero di sole cifre; il PIN
+/// serve solo da telefono, dal pannello si entra senza): `s` imposta il suo
+/// CallerID (subroutine chiamata dalla postazione occupata) e l'`include` dà
+/// le sue rotte. Solo se il tenant ha postazioni: altrimenti nessuno lo usa.
+fn occupant_context(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Option<String> {
+    if !(has_desks && plan.occupant) {
+        return None;
+    }
     let mut steps = caller_profile(plan.extension);
     steps.push("Return()".to_string());
     Some(format!(
@@ -805,20 +824,24 @@ fn occupant_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
 /// Context `tenant-{slug}-desk_{postazione}` dell'endpoint di una
 /// postazione. Se AstDB dice che è occupata
 /// (`ygg/{slug}/hotdesk/{postazione}`) e l'occupante ha un context `as_`
-/// (cioè è un interno con PIN), la chiamata esce come l'occupante: marcatore
+/// (cioè può occupare una postazione), la chiamata esce come l'occupante: marcatore
 /// `kind: hotdesk` per il registro chiamate, CallerID dell'occupante e
 /// `Goto` nel suo context `as_`. Altrimenti esce come la postazione.
 /// `YGG_DESK` dice a `*11`/`*12` da quale postazione si chiama.
 ///
-/// Il ramo prende ogni numero (`!`), quindi anche `h`: `h` ha un `exten`
-/// proprio che chiude. Il numero composto arriva al `Goto` filtrato.
+/// Il ramo prende ogni numero (`!`), quindi anche `h` e `s`: hanno un
+/// `exten` proprio che chiude. Il numero composto arriva al `Goto` filtrato
+/// in `YGG_EXTEN`; vuoto o `s` chiude anch'esso, senza `Goto` verso un
+/// numero che non esiste.
 fn desk_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
     if !plan.desk {
         return None;
     }
     let desk = plan.extension.number.as_str();
-    let exten = "${FILTER(0-9a-zA-Z+*#,${EXTEN})}";
+    let exten = "${YGG_EXTEN}";
     let steps = [
+        "Set(YGG_EXTEN=${FILTER(0-9a-zA-Z+*#,${EXTEN})})".to_string(),
+        "GotoIf($[\"${YGG_EXTEN}\"=\"\" | \"${YGG_EXTEN}\"=\"s\"]?end)".to_string(),
         format!("Set(YGG_DESK={desk})"),
         format!("Set(YGG_USER=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/{desk})}})}})"),
         "GotoIf($[\"${YGG_USER}\"=\"\"]?free)".to_string(),
@@ -827,9 +850,10 @@ fn desk_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
         format!("Gosub(tenant-{slug}-as_${{YGG_USER}},s,1)"),
         format!("Goto(tenant-{slug}-as_${{YGG_USER}},{exten},1)"),
         format!("(free)Goto({},{exten},1)", plan.outgoing),
+        "(end)Hangup()".to_string(),
     ];
     Some(format!(
-        "[tenant-{slug}-desk_{desk}]\nexten => h,1,Hangup()\n{}\n",
+        "[tenant-{slug}-desk_{desk}]\nexten => h,1,Hangup()\nexten => s,1,Hangup()\n{}\n",
         exten_block("_[+0-9a-zA-Z*#]!", &steps)
     ))
 }
@@ -871,10 +895,15 @@ fn refuse_steps() -> [String; 4] {
 /// - AstDB riceve `ygg/{slug}/hotdesk/{postazione}` = interno e
 ///   `ygg/{slug}/at/{interno}` = postazione, poi l'evento `login`.
 ///
-/// Tentativi sbagliati: `pinfirst` (inizio della finestra) e `pinfail`
-/// (conteggio) per postazione; al quinto errore entro 900 s `pinlock` =
-/// adesso + 900 s, la postazione rifiuta gli accessi fino ad allora e
-/// Asterisk scrive un `WARNING` nel suo log. Ogni errore emette `denied`.
+/// Tentativi sbagliati, contati due volte con le stesse soglie: per
+/// postazione (`pinfirst`, inizio della finestra, e `pinfail`, conteggio) e
+/// per interno digitato, se esiste (`pinfirst_user`, `pinfail_user`): così
+/// chi prova i PIN di un interno cambiando postazione viene fermato. Al
+/// quinto errore entro 900 s `pinlock` (o `pinlock_user`) = adesso + 900 s:
+/// la postazione, o l'interno da qualunque postazione, è rifiutato fino ad
+/// allora e Asterisk scrive un `WARNING` nel suo log. Ogni errore emette
+/// `denied`; un accesso riuscito azzera i contatori della postazione e
+/// dell'interno.
 /// I valori numerici letti da AstDB passano da `FILTER` e lo `0` davanti
 /// li rende numeri anche se mancano.
 fn hotdesk_context(slug: &str) -> String {
@@ -887,7 +916,10 @@ fn hotdesk_context(slug: &str) -> String {
         "Playtones(!440/300)".to_string(),
         "Read(YGG_USER,,20,,1,10)".to_string(),
         "Set(YGG_USER=${FILTER(0-9,${YGG_USER})})".to_string(),
-        "Playtones(!440/150,!0/100,!440/150)".to_string(),
+        "GotoIf($[\"${YGG_USER}\"=\"\"]?pin)".to_string(),
+        format!("Set(YGG_N=${{FILTER(0-9,${{DB({})}})}})", db("pinlock_user", "YGG_USER")),
+        "GotoIf($[0${YGG_N} > ${EPOCH}]?refuse)".to_string(),
+        "(pin)Playtones(!440/150,!0/100,!440/150)".to_string(),
         "Read(YGG_PIN,,8,,1,10)".to_string(),
         "Set(YGG_OK=0)".to_string(),
         "GotoIf($[\"${YGG_USER}\"=\"\"]?verify)".to_string(),
@@ -898,6 +930,8 @@ fn hotdesk_context(slug: &str) -> String {
         "GotoIf($[\"${YGG_OK}\"!=\"1\"]?bad)".to_string(),
         format!("Set(YGG_N=${{DB_DELETE({})}})", db("pinfail", "YGG_DESK")),
         format!("Set(YGG_N=${{DB_DELETE({})}})", db("pinfirst", "YGG_DESK")),
+        format!("Set(YGG_N=${{DB_DELETE({})}})", db("pinfail_user", "YGG_USER")),
+        format!("Set(YGG_N=${{DB_DELETE({})}})", db("pinfirst_user", "YGG_USER")),
         format!("Set(YGG_OLD=${{FILTER(0-9a-zA-Z_,${{DB({})}})}})", db("hotdesk", "YGG_DESK")),
         "GotoIf($[\"${YGG_OLD}\"=\"\" | \"${YGG_OLD}\"=\"${YGG_USER}\"]?move)".to_string(),
         format!(
@@ -931,13 +965,33 @@ fn hotdesk_context(slug: &str) -> String {
         ),
         format!("Set(DB({})=${{YGG_N}})", db("pinfail", "YGG_DESK")),
         "UserEvent(YggHotDesk,action: denied,desk: ${YGG_DESK},user: ${YGG_USER})".to_string(),
-        "GotoIf($[${YGG_N} < 5]?refuse)".to_string(),
+        "GotoIf($[${YGG_N} < 5]?user)".to_string(),
         format!("Set(DB({})=$[${{EPOCH}} + 900])", db("pinlock", "YGG_DESK")),
         format!("Set(YGG_N=${{DB_DELETE({})}})", db("pinfail", "YGG_DESK")),
         format!("Set(YGG_N=${{DB_DELETE({})}})", db("pinfirst", "YGG_DESK")),
         format!(
             "Log(WARNING,tenant {slug}: postazione ${{YGG_DESK}} bloccata per 15 minuti dopo 5 PIN sbagliati)"
         ),
+        // Stesso conteggio per l'interno, solo se esiste (ha un context
+        // `as_`): numeri digitati a caso non lasciano chiavi in AstDB.
+        "(user)GotoIf($[\"${YGG_USER}\"=\"\"]?refuse)".to_string(),
+        format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-as_${{YGG_USER}})}}]?refuse)"),
+        format!("Set(YGG_N=${{FILTER(0-9,${{DB({})}})}})", db("pinfirst_user", "YGG_USER")),
+        "GotoIf($[0${YGG_N} + 900 > ${EPOCH}]?ucount)".to_string(),
+        format!("Set(DB({})=${{EPOCH}})", db("pinfirst_user", "YGG_USER")),
+        format!("Set(DB({})=0)", db("pinfail_user", "YGG_USER")),
+        format!(
+            "(ucount)Set(YGG_N=$[0${{FILTER(0-9,${{DB({})}})}} + 1])",
+            db("pinfail_user", "YGG_USER")
+        ),
+        format!("Set(DB({})=${{YGG_N}})", db("pinfail_user", "YGG_USER")),
+        "GotoIf($[${YGG_N} < 5]?refuse)".to_string(),
+        format!("Set(DB({})=$[${{EPOCH}} + 900])", db("pinlock_user", "YGG_USER")),
+        format!(
+            "Log(WARNING,tenant {slug}: interno ${{YGG_USER}} bloccato per 15 minuti dopo 5 PIN sbagliati)"
+        ),
+        format!("Set(YGG_N=${{DB_DELETE({})}})", db("pinfail_user", "YGG_USER")),
+        format!("Set(YGG_N=${{DB_DELETE({})}})", db("pinfirst_user", "YGG_USER")),
     ]);
     login.extend(refuse_steps());
 
@@ -1186,7 +1240,7 @@ pub async fn generate_config(
         // entrata passano dal loro `exten`.
         let extended: HashSet<&str> = plans
             .iter()
-            .filter(|plan| plan.mobile.is_some() || (has_desks && plan.pin_hash.is_some()))
+            .filter(|plan| plan.mobile.is_some() || (has_desks && plan.occupant))
             .map(|plan| plan.extension.number.as_str())
             .collect();
 
@@ -1202,7 +1256,7 @@ pub async fn generate_config(
             ));
             internal_context.push_str(&extension_exten(slug_str, plan, has_desks));
             for context in [
-                occupant_context(slug_str, plan),
+                occupant_context(slug_str, plan, has_desks),
                 mobile_context(slug_str, plan),
                 desk_context(slug_str, plan),
             ]

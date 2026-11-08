@@ -2454,14 +2454,18 @@ async fn desk_endpoint_follows_the_occupant_from_astdb() {
     assert_eq!(
         desk,
         "exten => h,1,Hangup()\n\
-         exten => _[+0-9a-zA-Z*#]!,1,Set(YGG_DESK=200)\n\
+         exten => s,1,Hangup()\n\
+         exten => _[+0-9a-zA-Z*#]!,1,Set(YGG_EXTEN=${FILTER(0-9a-zA-Z+*#,${EXTEN})})\n\
+         same => n,GotoIf($[\"${YGG_EXTEN}\"=\"\" | \"${YGG_EXTEN}\"=\"s\"]?end)\n\
+         same => n,Set(YGG_DESK=200)\n\
          same => n,Set(YGG_USER=${FILTER(0-9a-zA-Z_,${DB(ygg/acme/hotdesk/200)})})\n\
          same => n,GotoIf($[\"${YGG_USER}\"=\"\"]?free)\n\
          same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-acme-as_${YGG_USER})}]?free)\n\
          same => n,UserEvent(YggStep,kind: hotdesk,desk: 200,user: ${YGG_USER})\n\
          same => n,Gosub(tenant-acme-as_${YGG_USER},s,1)\n\
-         same => n,Goto(tenant-acme-as_${YGG_USER},${FILTER(0-9a-zA-Z+*#,${EXTEN})},1)\n\
-         same => n(free),Goto(tenant-acme-cos_interni,${FILTER(0-9a-zA-Z+*#,${EXTEN})},1)\n\n"
+         same => n,Goto(tenant-acme-as_${YGG_USER},${YGG_EXTEN},1)\n\
+         same => n(free),Goto(tenant-acme-cos_interni,${YGG_EXTEN},1)\n\
+         same => n(end),Hangup()\n\n"
     );
     // L'occupante esce con il suo CallerID e la sua classe.
     let user = context(&dialplan, "tenant-acme-as_100");
@@ -2473,8 +2477,13 @@ async fn desk_endpoint_follows_the_occupant_from_astdb() {
          same => n,Set(YGG_OUT_CID=)\n\
          same => n,Return()\n\n"
     );
-    // Nessun context `as_` per chi non ha PIN, né per la postazione.
-    assert!(!dialplan.contains("as_101"), "{dialplan}");
+    // Anche chi non ha PIN ha un context `as_`: l'accesso dal pannello non
+    // chiede il PIN. La postazione no.
+    let without_pin = context(&dialplan, "tenant-acme-as_101");
+    assert!(
+        without_pin.starts_with("include => tenant-acme\nexten => s,1,Set(CALLERID(num)=101)\n"),
+        "{without_pin}"
+    );
     assert!(!dialplan.contains("as_200"), "{dialplan}");
 }
 
@@ -2507,9 +2516,13 @@ async fn calls_to_a_pin_holder_also_ring_the_occupied_desk() {
         ),
         "{internal}"
     );
-    // Chi non ha PIN non può essere in una postazione: `Dial` semplice.
+    // Anche chi non ha PIN può essere in una postazione (accesso dal
+    // pannello); la postazione stessa no: `Dial` semplice.
     assert!(
-        internal.contains("exten => 101,1,Dial(PJSIP/acme-101)\n"),
+        internal.contains(
+            "exten => 101,1,Set(YGG_DIAL=PJSIP/acme-101)\n\
+             same => n,Set(YGG_AT=${FILTER(0-9a-zA-Z_,${DB(ygg/acme/at/101)})})\n"
+        ),
         "{internal}"
     );
     assert!(
@@ -2575,9 +2588,22 @@ async fn wrong_pins_lock_the_desk() {
         "same => n,Set(DB(ygg/acme/pinfirst/${YGG_DESK})=${EPOCH})\n",
         "same => n(count),Set(YGG_N=$[0${FILTER(0-9,${DB(ygg/acme/pinfail/${YGG_DESK})})} + 1])\n",
         "same => n,Set(DB(ygg/acme/pinfail/${YGG_DESK})=${YGG_N})\n",
-        "same => n,GotoIf($[${YGG_N} < 5]?refuse)\n",
+        "same => n,GotoIf($[${YGG_N} < 5]?user)\n",
         "same => n,Set(DB(ygg/acme/pinlock/${YGG_DESK})=$[${EPOCH} + 900])\n",
         "same => n,Log(WARNING,tenant acme: postazione ${YGG_DESK} bloccata per 15 minuti dopo 5 PIN sbagliati)\n",
+        // Stesse soglie per l'interno, qualunque postazione usi.
+        "same => n,Set(YGG_N=${FILTER(0-9,${DB(ygg/acme/pinlock_user/${YGG_USER})})})\n",
+        "same => n(user),GotoIf($[\"${YGG_USER}\"=\"\"]?refuse)\n",
+        "same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-acme-as_${YGG_USER})}]?refuse)\n",
+        "same => n,Set(YGG_N=${FILTER(0-9,${DB(ygg/acme/pinfirst_user/${YGG_USER})})})\n",
+        "same => n,GotoIf($[0${YGG_N} + 900 > ${EPOCH}]?ucount)\n",
+        "same => n,Set(DB(ygg/acme/pinfirst_user/${YGG_USER})=${EPOCH})\n",
+        "same => n(ucount),Set(YGG_N=$[0${FILTER(0-9,${DB(ygg/acme/pinfail_user/${YGG_USER})})} + 1])\n",
+        "same => n,Set(DB(ygg/acme/pinfail_user/${YGG_USER})=${YGG_N})\n",
+        "same => n,GotoIf($[${YGG_N} < 5]?refuse)\n",
+        "same => n,Set(DB(ygg/acme/pinlock_user/${YGG_USER})=$[${EPOCH} + 900])\n",
+        "same => n,Log(WARNING,tenant acme: interno ${YGG_USER} bloccato per 15 minuti dopo 5 PIN sbagliati)\n",
+        "same => n,Set(YGG_N=${DB_DELETE(ygg/acme/pinfail_user/${YGG_USER})})\n",
     ] {
         assert!(hotdesk.contains(line), "{line}\n{hotdesk}");
     }
@@ -2603,7 +2629,8 @@ async fn hot_desking_stays_inside_the_tenant() {
         };
         for line in body.lines().filter(|line| line.starts_with("include")) {
             assert!(
-                line.starts_with(&format!("include => tenant-{own}-")),
+                line.starts_with(&format!("include => tenant-{own}-"))
+                    || line == format!("include => tenant-{own}"),
                 "[{name}]: {line}"
             );
         }
@@ -2675,3 +2702,60 @@ async fn hot_desking_user_events_carry_only_validated_values() {
         }
     }
 }
+
+/// PIN e postazioni valgono solo per interni con un numero di sole cifre (da
+/// telefono si digitano cifre). Documenti scritti a mano con lettere: nessun
+/// context di PIN o di postazione, endpoint come un interno normale.
+#[tokio::test]
+async fn numbers_with_letters_never_get_hot_desking_contexts() {
+    use mongodb::bson::doc;
+    let mongo = common::start().await;
+    let db = tenant_with_desk(&mongo, "acme").await;
+    create_extension(&db, "mario", "Mario", "acme")
+        .await
+        .unwrap();
+    create_extension(&db, "sala2", "Sala", "acme")
+        .await
+        .unwrap();
+    let extensions = db.collection::<mongodb::bson::Document>("extensions");
+    extensions
+        .update_one(
+            doc! { "_id": "mario" },
+            doc! { "$set": { "pin_hash": pin_hash("acme", "mario", "1234") } },
+        )
+        .await
+        .unwrap();
+    extensions
+        .update_one(
+            doc! { "_id": "sala2" },
+            doc! { "$set": { "hot_desk": true } },
+        )
+        .await
+        .unwrap();
+
+    let (pjsip, dialplan, logs) = generate_logged(&mongo).await;
+
+    for name in ["as_mario", "desk_sala2", "as_sala2"] {
+        assert!(!dialplan.contains(name), "{name}\n{dialplan}");
+    }
+    assert!(
+        !context(&dialplan, "tenant-acme-sys_pin").contains("mario"),
+        "{dialplan}"
+    );
+    let internal = context(&dialplan, "tenant-acme-sys_internal");
+    assert!(
+        internal.contains("exten => mario,1,Dial(PJSIP/acme-mario)\n"),
+        "{internal}"
+    );
+    assert!(
+        internal.contains("exten => sala2,1,Dial(PJSIP/acme-sala2)\n"),
+        "{internal}"
+    );
+    let desk = typed_section(&pjsip, "acme-sala2", "endpoint").unwrap();
+    assert!(desk.contains("context = tenant-acme\n"), "{desk}");
+    assert!(
+        logs.contains("WARN") && logs.contains("mario") && logs.contains("sala2"),
+        "{logs}"
+    );
+}
+

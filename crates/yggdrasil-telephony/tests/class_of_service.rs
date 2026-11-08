@@ -349,3 +349,45 @@ fn extension_json_never_has_a_pin_field() {
     assert!(!object.contains_key("pin"));
     assert!(!json.to_string().contains("1234"));
 }
+
+#[test]
+fn validate_options_hot_desk_and_pin_need_a_numeric_number() {
+    let mut desk = base_extension();
+    desk.number = "sala1".into();
+    desk.hot_desk = true;
+    assert!(matches!(
+        validate_extension_options(&desk),
+        Err(TelephonyError::InvalidValue(_))
+    ));
+    let mut with_pin = base_extension();
+    with_pin.number = "mario".into();
+    with_pin.pin_hash = Some(pin_hash("acme", "mario", "1234"));
+    assert!(matches!(
+        validate_extension_options(&with_pin),
+        Err(TelephonyError::InvalidValue(_))
+    ));
+    // Senza PIN né postazione un numero con lettere resta valido.
+    let mut plain = base_extension();
+    plain.number = "mario".into();
+    assert!(validate_extension_options(&plain).is_ok());
+}
+
+#[tokio::test]
+async fn pin_and_hot_desk_refused_for_numbers_with_letters() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "mario", "Mario", "acme")
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        set_extension_pin(&db, "acme", "mario", "1234").await,
+        Err(TelephonyError::InvalidValue(_))
+    ));
+    assert!(matches!(
+        set_extension_options(&db, "mario", None, 1, None, true).await,
+        Err(TelephonyError::InvalidValue(_))
+    ));
+    let found = find_extension(&db, "mario").await.unwrap().unwrap();
+    assert!(found.pin_hash.is_none() && !found.hot_desk);
+}

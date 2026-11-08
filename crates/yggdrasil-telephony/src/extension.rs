@@ -82,9 +82,26 @@ pub fn pin_hash(slug: &str, number: &str, pin: &str) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// `true` se il numero dell'interno ha solo cifre: da un telefono si
+/// digitano cifre, quindi PIN e postazioni valgono solo per questi interni.
+pub fn is_numeric_number(number: &str) -> bool {
+    !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
+}
+
+fn ensure_numeric(number: &str, what: &str) -> Result<(), TelephonyError> {
+    if is_numeric_number(number) {
+        Ok(())
+    } else {
+        Err(TelephonyError::InvalidValue(format!(
+            "{what}: solo per interni con un numero di sole cifre"
+        )))
+    }
+}
+
 /// Regole sui campi avanzati dell'interno (spec, Fase 2): dispositivi 1-5;
 /// cellulare con numero valido e ritardo 5-60; una postazione ha un solo
-/// dispositivo, nessun PIN e nessun cellulare.
+/// dispositivo, nessun PIN e nessun cellulare. PIN e postazione solo per
+/// interni con un numero di sole cifre.
 pub fn validate_extension_options(extension: &Extension) -> Result<(), TelephonyError> {
     if let Some(class) = &extension.class_of_service {
         validate_name(class)?;
@@ -111,7 +128,11 @@ pub fn validate_extension_options(extension: &Extension) -> Result<(), Telephony
     if let Some(occupant) = &extension.occupant {
         validate_identifier(occupant)?;
     }
+    if extension.pin_hash.is_some() {
+        ensure_numeric(&extension.number, "PIN")?;
+    }
     if extension.hot_desk {
+        ensure_numeric(&extension.number, "postazione condivisa")?;
         let conflict = if extension.pin_hash.is_some() {
             Some("ha un PIN")
         } else if extension.mobile.is_some() {
@@ -355,6 +376,7 @@ pub async fn set_extension_pin(
     pin: &str,
 ) -> Result<bool, TelephonyError> {
     validate_pin(pin)?;
+    ensure_numeric(number, "PIN")?;
     let result = db
         .collection::<Extension>(EXTENSIONS_COLLECTION)
         .update_one(
