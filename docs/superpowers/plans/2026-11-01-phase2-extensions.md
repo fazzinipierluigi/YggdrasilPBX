@@ -72,7 +72,7 @@
 **Files:**
 - Create: `crates/yggdrasil-server/src/services/classes.rs`, `crates/yggdrasil-server/src/services/hotdesk.rs`, test server (`crates/yggdrasil-server/tests/classes.rs`, `crates/yggdrasil-server/tests/hotdesk.rs`)
 - Rifatto il 2026-11-08 (decisione dell'utente): via il crate `yggdrasil-ami`, `manager.conf` e le credenziali AMI; AstDB tramite canale `Local` creato via ARI verso il context generato `ygg-astdb` (`config_gen.rs`), esito con `UserEvent` correlato.
-- Modify: `crates/yggdrasil-asterisk-supervisor/src/asterisk_config.rs` (`manager.conf`: listener solo `127.0.0.1`, utente con credenziali generate come ARI, permessi `system` in lettura e scrittura, nessun evento; + test), `crates/yggdrasil-server/src/services/extensions.rs`, `crates/yggdrasil-server/src/extensions.rs` (REST), router REST e dichiarazione dei permessi delle rotte, il consumatore degli eventi ARI (dove oggi arrivano i `ChannelUserevent` del registro chiamate), l'avvio del servizio (riallineamento)
+- Modify: `crates/yggdrasil-asterisk-supervisor/src/asterisk_config.rs` (`manager.conf` con `enabled = no`: AMI spento; + test), `crates/yggdrasil-ari/` (`AstDbClient`, `originate`; + test), `crates/yggdrasil-telephony/src/config_gen.rs` (context `ygg-astdb`), collettore del registro chiamate e chiamate attive (ignorano i canali `ygg-astdb`), `crates/yggdrasil-server/src/services/extensions.rs`, `crates/yggdrasil-server/src/extensions.rs` (REST), router REST e dichiarazione dei permessi delle rotte, il consumatore degli eventi ARI (dove oggi arrivano i `ChannelUserevent` del registro chiamate), l'avvio del servizio (riallineamento)
 
 **Interfaces:**
 - Consumes: Task 1, Task 2.
