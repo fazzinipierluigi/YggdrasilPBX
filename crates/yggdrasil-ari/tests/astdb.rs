@@ -30,10 +30,23 @@ enum Mode {
     Refuse,
     /// Il dialplan risponde `status: error`.
     Error,
+    /// `tree`: le voci e poi `status: ok` con un conteggio sbagliato.
+    WrongCount,
+    /// `tree`: alcune voci e poi `status: error` (elenco troncato).
+    Truncated,
+    /// `POST /channels` non risponde prima del timeout del client.
+    Stuck,
+    /// `POST /channels` risponde dopo 200 ms e poi nessun evento.
+    SlowSilent,
+    /// La risposta arriva da un canale che non è di `ygg-astdb`.
+    WrongChannel,
 }
 
 /// Query e variabili di una richiesta ricevuta.
 type Request = (HashMap<String, String>, BTreeMap<String, String>);
+
+/// Canale della risposta, come lo crea `POST /channels`.
+const CHANNEL: &str = "Local/answer@ygg-astdb-00000001;1";
 
 struct Fake {
     mode: Mutex<Mode>,
@@ -69,11 +82,17 @@ async fn channels(
     if mode == Mode::Refuse {
         return (StatusCode::BAD_REQUEST, "").into_response();
     }
+    if mode == Mode::Stuck {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    if mode == Mode::SlowSilent {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     let vars = body.variables;
     let get = |name: &str| vars.get(name).cloned().unwrap_or_default();
     let req = get("YGG_REQ");
     let full = |key: &str| format!("/ygg/{}/{key}", get("YGG_FAMILY"));
-    let mut replies = Vec::new();
+    let mut replies: Vec<BTreeMap<String, String>> = Vec::new();
     {
         let mut db = fake.db.lock().unwrap();
         match get("YGG_OP").as_str() {
@@ -133,18 +152,41 @@ async fn channels(
         match mode {
             Mode::Normal => {
                 for reply in replies {
-                    client.deliver("YggAstDb", &reply);
+                    client.deliver(CHANNEL, "YggAstDb", &reply);
                 }
             }
             Mode::Error => {
-                client.deliver("YggAstDb", &event(&[("req", &req), ("status", "error")]));
+                client.deliver(
+                    CHANNEL,
+                    "YggAstDb",
+                    &event(&[("req", &req), ("status", "error")]),
+                );
+            }
+            Mode::WrongCount => {
+                let last = replies.len() - 1;
+                replies[last].insert("count".to_string(), "99".to_string());
+                for reply in replies {
+                    client.deliver(CHANNEL, "YggAstDb", &reply);
+                }
+            }
+            Mode::Truncated => {
+                let last = replies.len() - 1;
+                replies[last] = event(&[("req", &req), ("status", "error")]);
+                for reply in replies {
+                    client.deliver(CHANNEL, "YggAstDb", &reply);
+                }
+            }
+            Mode::WrongChannel => {
+                for reply in replies {
+                    assert!(!client.deliver("PJSIP/acme-100-00000001", "YggAstDb", &reply));
+                }
             }
             Mode::OtherRequest => {
                 let mut other = replies.remove(0);
                 other.insert("req".to_string(), "altra".to_string());
-                assert!(!client.deliver("YggAstDb", &other));
+                assert!(!client.deliver(CHANNEL, "YggAstDb", &other));
             }
-            Mode::Silent | Mode::Refuse => {}
+            Mode::Silent | Mode::Refuse | Mode::Stuck | Mode::SlowSilent => {}
         }
     });
     (
@@ -274,8 +316,8 @@ async fn an_error_status_is_an_error() {
     let result = client.get("ygg/acme/at", "100").await;
     assert!(matches!(result, Err(AstDbError::Failed)), "{result:?}");
     let stray = event(&[("req", "x"), ("status", "ok")]);
-    assert!(!client.deliver("YggAstDb", &stray));
-    assert!(!client.deliver("YggStep", &stray));
+    assert!(!client.deliver(CHANNEL, "YggAstDb", &stray));
+    assert!(!client.deliver(CHANNEL, "YggStep", &stray));
 }
 
 #[tokio::test]
@@ -330,4 +372,85 @@ fn astdb_channels_are_recognised() {
         "Local/0331234567@tenant-acme-mob_100-00000001;1"
     ));
     assert!(!is_astdb_channel("Local/answer@ygg-astdbx-00000001;1"));
+}
+
+/// `tree` con un conteggio che non torna: errore, non un elenco parziale.
+#[tokio::test]
+async fn tree_with_a_wrong_count_is_an_error() {
+    let (fake, client) = start(Mode::Normal).await;
+    client.put("ygg/acme/hotdesk", "200", "100").await.unwrap();
+    *fake.mode.lock().unwrap() = Mode::WrongCount;
+    let result = client.tree("ygg/acme/hotdesk").await;
+    assert!(matches!(result, Err(AstDbError::Protocol(_))), "{result:?}");
+}
+
+/// I-1: un elenco troncato dal dialplan (`status: error` dopo alcune voci)
+/// è un errore, mai un elenco parziale.
+#[tokio::test]
+async fn a_truncated_tree_is_an_error() {
+    let (fake, client) = start(Mode::Normal).await;
+    client.put("ygg/acme/hotdesk", "200", "100").await.unwrap();
+    client.put("ygg/acme/hotdesk", "201", "101").await.unwrap();
+    *fake.mode.lock().unwrap() = Mode::Truncated;
+    let result = client.tree("ygg/acme/hotdesk").await;
+    assert!(matches!(result, Err(AstDbError::Failed)), "{result:?}");
+}
+
+/// Dopo un timeout la richiesta non resta in attesa: una risposta tardiva
+/// non è consegnata.
+#[tokio::test]
+async fn a_timed_out_request_is_forgotten() {
+    let (fake, client) = start(Mode::Silent).await;
+    assert!(matches!(
+        client.get("ygg/acme/at", "100").await,
+        Err(AstDbError::Timeout)
+    ));
+    assert_eq!(client.pending_requests(), 0);
+    let id = fake.requests.lock().unwrap()[0]
+        .1
+        .get("YGG_REQ")
+        .cloned()
+        .unwrap();
+    let late = event(&[("req", &id), ("status", "ok"), ("found", "0")]);
+    assert!(!client.deliver(CHANNEL, "YggAstDb", &late));
+}
+
+/// Un `POST /channels` che non risponde ricade nello stesso timeout della
+/// risposta: un solo tempo massimo per l'operazione intera.
+#[tokio::test]
+async fn a_stuck_originate_times_out_within_one_timeout() {
+    let (_, client) = start(Mode::Stuck).await;
+    let started = std::time::Instant::now();
+    let result = client.get("ygg/acme/at", "100").await;
+    assert!(matches!(result, Err(AstDbError::Timeout)), "{result:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(600),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(client.pending_requests(), 0);
+}
+
+/// M5: una risposta da un canale che non è di `ygg-astdb` non è accettata.
+#[tokio::test]
+async fn answers_from_other_channels_are_refused() {
+    let (_, client) = start(Mode::WrongChannel).await;
+    let result = client.get("ygg/acme/at", "100").await;
+    assert!(matches!(result, Err(AstDbError::Timeout)), "{result:?}");
+}
+
+/// M8: il tempo dell'`originate` conta nel timeout unico dell'operazione
+/// (300 ms nei test): 200 ms di `originate` lasciano 100 ms per la
+/// risposta, non altri 300.
+#[tokio::test]
+async fn originate_time_counts_in_the_single_timeout() {
+    let (_, client) = start(Mode::SlowSilent).await;
+    let started = std::time::Instant::now();
+    let result = client.get("ygg/acme/at", "100").await;
+    assert!(matches!(result, Err(AstDbError::Timeout)), "{result:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(450),
+        "{:?}",
+        started.elapsed()
+    );
 }

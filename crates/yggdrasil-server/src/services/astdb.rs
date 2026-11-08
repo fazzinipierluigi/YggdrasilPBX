@@ -23,9 +23,15 @@ pub trait AstDb: Send + Sync {
     fn del<'a>(&'a self, family: &'a str, key: &'a str) -> AstDbFuture<'a, bool>;
     /// Chiavi del primo livello sotto `family`, con i valori.
     fn tree<'a>(&'a self, family: &'a str) -> AstDbFuture<'a, Vec<(String, String)>>;
-    /// Consegna un `UserEvent` del flusso ARI al backend che aspetta le sue
-    /// risposte; `true` se era suo. Il backend in memoria non ne aspetta.
-    fn deliver(&self, _eventname: &str, _fields: &BTreeMap<String, String>) -> bool {
+    /// Consegna un `UserEvent` del canale `channel` (flusso ARI) al backend
+    /// che aspetta le sue risposte; `true` se era suo. Il backend in memoria
+    /// non ne aspetta.
+    fn deliver(
+        &self,
+        _channel: &str,
+        _eventname: &str,
+        _fields: &BTreeMap<String, String>,
+    ) -> bool {
         false
     }
 }
@@ -47,8 +53,8 @@ impl AstDb for yggdrasil_ari::AstDbClient {
         Box::pin(yggdrasil_ari::AstDbClient::tree(self, family))
     }
 
-    fn deliver(&self, eventname: &str, fields: &BTreeMap<String, String>) -> bool {
-        yggdrasil_ari::AstDbClient::deliver(self, eventname, fields)
+    fn deliver(&self, channel: &str, eventname: &str, fields: &BTreeMap<String, String>) -> bool {
+        yggdrasil_ari::AstDbClient::deliver(self, channel, eventname, fields)
     }
 }
 
@@ -77,5 +83,10 @@ impl HotDesk {
             backend,
             ..Self::default()
         }
+    }
+
+    /// Chiavi orfane ricordate in attesa della conferma (diagnostica e test).
+    pub fn remembered_orphans(&self) -> usize {
+        self.orphans.lock().map_or(0, |seen| seen.len())
     }
 }

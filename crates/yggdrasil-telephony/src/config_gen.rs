@@ -1141,7 +1141,9 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
 /// `FILTER` (il `-` in testa è il trattino letterale degli slug) e le chiavi
 /// stanno sempre sotto `ygg/`. Ogni esito torna con
 /// `UserEvent(YggAstDb,req: …,status: …)`; `tree` manda un evento per chiave
-/// (al massimo 1000) e poi il conteggio. Nel dialplan `DB()` e
+/// e poi il conteggio, ma con una chiave che il filtro cambierebbe o con più
+/// di 1000 chiavi chiude con `status: error`: mai un elenco parziale dato
+/// per completo. `YGG_OP` passa da `FILTER(a-z,…)`. Nel dialplan `DB()` e
 /// `DB_DELETE()` non sono bloccate come "pericolose" (verificato su
 /// Asterisk 22.11).
 fn astdb_context() -> String {
@@ -1153,11 +1155,12 @@ fn astdb_context() -> String {
      same => n,Set(YGG_F=${FILTER(-0-9a-zA-Z_/,${YGG_FAMILY})})\n\
      same => n,Set(YGG_K=${FILTER(-0-9a-zA-Z_,${YGG_KEY})})\n\
      same => n,Set(YGG_V=${FILTER(-0-9a-zA-Z_,${YGG_VALUE})})\n\
+     same => n,Set(YGG_O=${FILTER(a-z,${YGG_OP})})\n\
      same => n,GotoIf($[\"${YGG_R}\"=\"\" | \"${YGG_F}\"=\"\"]?bad)\n\
-     same => n,GotoIf($[\"${YGG_OP}\"=\"get\"]?get)\n\
-     same => n,GotoIf($[\"${YGG_OP}\"=\"put\"]?put)\n\
-     same => n,GotoIf($[\"${YGG_OP}\"=\"del\"]?del)\n\
-     same => n,GotoIf($[\"${YGG_OP}\"=\"tree\"]?tree)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"get\"]?get)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"put\"]?put)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"del\"]?del)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"tree\"]?tree)\n\
      same => n(bad),UserEvent(YggAstDb,req: ${YGG_R},status: error)\n\
      same => n,Hangup()\n\
      same => n(get),GotoIf($[\"${YGG_K}\"=\"\"]?bad)\n\
@@ -1175,8 +1178,11 @@ fn astdb_context() -> String {
      same => n,Hangup()\n\
      same => n(tree),Set(YGG_L=${DB_KEYS(ygg/${YGG_F})})\n\
      same => n,Set(YGG_I=1)\n\
-     same => n(next),Set(YGG_K=${FILTER(-0-9a-zA-Z_,${CUT(YGG_L,\\,,${YGG_I})})})\n\
-     same => n,GotoIf($[\"${YGG_K}\"=\"\" | ${YGG_I} > 1000]?done)\n\
+     same => n(next),Set(YGG_C=${CUT(YGG_L,\\,,${YGG_I})})\n\
+     same => n,GotoIf($[${LEN(${YGG_C})} = 0]?done)\n\
+     same => n,GotoIf($[${YGG_I} > 1000]?bad)\n\
+     same => n,Set(YGG_K=${FILTER(-0-9a-zA-Z_,${YGG_C})})\n\
+     same => n,GotoIf($[${LEN(${YGG_K})} != ${LEN(${YGG_C})}]?bad)\n\
      same => n,UserEvent(YggAstDb,req: ${YGG_R},status: item,key: ${YGG_K},value: ${FILTER(-0-9a-zA-Z_,${DB(ygg/${YGG_F}/${YGG_K})})})\n\
      same => n,Set(YGG_I=$[${YGG_I} + 1])\n\
      same => n,Goto(next)\n\

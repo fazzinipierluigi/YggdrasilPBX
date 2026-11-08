@@ -52,14 +52,14 @@ async fn astdb_round_trip_on_a_real_asterisk() {
             if let CallEvent::Event {
                 event:
                     AriCallEvent::ChannelUserevent {
+                        channel,
                         eventname,
                         userevent,
-                        ..
                     },
                 ..
             } = &event
             {
-                deliverer.deliver(eventname, userevent);
+                deliverer.deliver(&channel.name, eventname, userevent);
             }
         }
     });

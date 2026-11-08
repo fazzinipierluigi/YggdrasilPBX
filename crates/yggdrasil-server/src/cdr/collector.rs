@@ -1676,8 +1676,6 @@ mod tests {
         assert_eq!(steps(&call), steps(&one(OUTBOUND_BUSY)));
     }
 
-    /// Eventi tardivi di una chiamata già chiusa non aprono una chiamata
-    /// fantasma; quelli di canali davvero sconosciuti sì (inizio a metà).
     /// I canali di `ygg-astdb` (accesso ad AstDB via ARI) non sono chiamate:
     /// nessun record, nessuna chiamata aperta, né dagli eventi né
     /// dall'istantanea di una connessione.
@@ -1736,6 +1734,8 @@ mod tests {
         assert!(collector.shutdown().is_empty());
     }
 
+    /// Eventi tardivi di una chiamata già chiusa non aprono una chiamata
+    /// fantasma; quelli di canali davvero sconosciuti sì (inizio a metà).
     #[test]
     fn late_events_of_closed_calls_are_ignored() {
         let all = lines(INTERNAL);

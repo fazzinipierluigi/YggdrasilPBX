@@ -34,8 +34,9 @@ pub const ASTDB_EVENT: &str = "YggAstDb";
 const ENDPOINT: &str = "Local/answer@ygg-astdb";
 /// Estensione eseguita dalla parte `;1` del canale.
 const RUN: &str = "run";
-/// Attesa massima della risposta di un'operazione (canale creato e
-/// `UserEvent` ricevuto). In loopback la risposta arriva in millisecondi.
+/// Tempo massimo di un'operazione intera: creazione del canale e
+/// `UserEvent` di risposta (tutti gli eventi, per `tree`). In loopback la
+/// risposta arriva in millisecondi.
 pub const ASTDB_TIMEOUT: Duration = Duration::from_secs(3);
 /// Chiavi massime di `tree`: lo stesso limite del ciclo nel dialplan.
 const MAX_TREE: usize = 1000;
@@ -148,16 +149,29 @@ impl AstDbClient {
         }
     }
 
-    /// Attesa massima della risposta (predefinita [`ASTDB_TIMEOUT`]).
+    /// Richieste in attesa di risposta (diagnostica e test): dopo un esito,
+    /// anche un timeout, la richiesta non c'è più.
+    pub fn pending_requests(&self) -> usize {
+        self.pending.lock().map_or(0, |pending| pending.len())
+    }
+
+    /// Tempo massimo di un'operazione (predefinito [`ASTDB_TIMEOUT`]).
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// Consegna un `UserEvent` alla richiesta che lo aspetta; `true` se era
-    /// una risposta attesa. Non blocca.
-    pub fn deliver(&self, eventname: &str, fields: &BTreeMap<String, String>) -> bool {
-        if eventname != ASTDB_EVENT {
+    /// Consegna un `UserEvent` del canale `channel` alla richiesta che lo
+    /// aspetta; `true` se era una risposta attesa. Non blocca.
+    pub fn deliver(
+        &self,
+        channel: &str,
+        eventname: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> bool {
+        // Solo dai canali creati da questo client: un `UserEvent` uguale da
+        // un altro canale (un dialplan qualsiasi) non è una risposta.
+        if eventname != ASTDB_EVENT || !is_astdb_channel(channel) {
             return false;
         }
         let Some(id) = fields.get("req") else {
@@ -207,8 +221,8 @@ impl AstDbClient {
     /// valori, nell'ordine di Asterisk; vuoto se la famiglia non ne ha.
     pub async fn tree(&self, family: &str) -> Result<Vec<(String, String)>, AstDbError> {
         let family = relative_family(family)?;
-        let (_waiting, mut replies) = self.start("tree", family, "", "").await?;
         let collect = async {
+            let (_waiting, mut replies) = self.start("tree", family, "", "").await?;
             let mut items = Vec::new();
             loop {
                 let reply = replies
@@ -233,6 +247,8 @@ impl AstDbClient {
                         }
                         return Ok(items);
                     }
+                    // Anche un elenco troncato dal dialplan (chiave non
+                    // valida, troppe chiavi): mai un elenco parziale.
                     _ => return Err(AstDbError::Failed),
                 }
             }
@@ -250,15 +266,21 @@ impl AstDbClient {
         key: &str,
         value: &str,
     ) -> Result<BTreeMap<String, String>, AstDbError> {
-        let (_waiting, mut replies) = self.start(op, family, key, value).await?;
-        let reply = tokio::time::timeout(self.timeout, replies.recv())
+        let answer = async {
+            let (_waiting, mut replies) = self.start(op, family, key, value).await?;
+            let reply = replies
+                .recv()
+                .await
+                .ok_or_else(|| AstDbError::Protocol("risposte interrotte".into()))?;
+            match reply.get("status").map(String::as_str) {
+                Some("ok") => Ok(reply),
+                _ => Err(AstDbError::Failed),
+            }
+        };
+        // Un solo tempo massimo per la creazione del canale e la risposta.
+        tokio::time::timeout(self.timeout, answer)
             .await
             .map_err(|_| AstDbError::Timeout)?
-            .ok_or_else(|| AstDbError::Protocol("risposte interrotte".into()))?;
-        match reply.get("status").map(String::as_str) {
-            Some("ok") => Ok(reply),
-            _ => Err(AstDbError::Failed),
-        }
     }
 
     /// Registra l'attesa e crea il canale; l'attesa resta finché vive il
@@ -287,12 +309,9 @@ impl AstDbClient {
             ("YGG_KEY".to_string(), key.to_string()),
             ("YGG_VALUE".to_string(), value.to_string()),
         ]);
-        tokio::time::timeout(
-            self.timeout,
-            self.ari.originate(ENDPOINT, ASTDB_CONTEXT, RUN, &variables),
-        )
-        .await
-        .map_err(|_| AstDbError::Timeout)??;
+        self.ari
+            .originate(ENDPOINT, ASTDB_CONTEXT, RUN, &variables)
+            .await?;
         Ok((waiting, receiver))
     }
 }

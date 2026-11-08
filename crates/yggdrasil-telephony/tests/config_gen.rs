@@ -2834,7 +2834,9 @@ async fn numbers_with_letters_never_get_hot_desking_contexts() {
 /// Testo atteso del context `ygg-astdb` (accesso ad AstDB via ARI): le
 /// chiavi stanno sempre sotto `ygg/`, famiglia, chiave e valore passano dal
 /// filtro (il `-` in testa è il trattino letterale degli slug), ogni esito
-/// torna con `UserEvent(YggAstDb,…)` correlato da `req`.
+/// torna con `UserEvent(YggAstDb,…)` correlato da `req`. `tree` non tronca
+/// mai in silenzio: una chiave che il filtro cambierebbe, o più di 1000
+/// chiavi, danno `status: error` e nessun `status: ok`.
 const ASTDB_CONTEXT: &str = "\
 exten => answer,1,Answer()
 same => n,Wait(10)
@@ -2843,11 +2845,12 @@ exten => run,1,Set(YGG_R=${FILTER(0-9a-zA-Z,${YGG_REQ})})
 same => n,Set(YGG_F=${FILTER(-0-9a-zA-Z_/,${YGG_FAMILY})})
 same => n,Set(YGG_K=${FILTER(-0-9a-zA-Z_,${YGG_KEY})})
 same => n,Set(YGG_V=${FILTER(-0-9a-zA-Z_,${YGG_VALUE})})
+same => n,Set(YGG_O=${FILTER(a-z,${YGG_OP})})
 same => n,GotoIf($[\"${YGG_R}\"=\"\" | \"${YGG_F}\"=\"\"]?bad)
-same => n,GotoIf($[\"${YGG_OP}\"=\"get\"]?get)
-same => n,GotoIf($[\"${YGG_OP}\"=\"put\"]?put)
-same => n,GotoIf($[\"${YGG_OP}\"=\"del\"]?del)
-same => n,GotoIf($[\"${YGG_OP}\"=\"tree\"]?tree)
+same => n,GotoIf($[\"${YGG_O}\"=\"get\"]?get)
+same => n,GotoIf($[\"${YGG_O}\"=\"put\"]?put)
+same => n,GotoIf($[\"${YGG_O}\"=\"del\"]?del)
+same => n,GotoIf($[\"${YGG_O}\"=\"tree\"]?tree)
 same => n(bad),UserEvent(YggAstDb,req: ${YGG_R},status: error)
 same => n,Hangup()
 same => n(get),GotoIf($[\"${YGG_K}\"=\"\"]?bad)
@@ -2865,8 +2868,11 @@ same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: ${YGG_X})
 same => n,Hangup()
 same => n(tree),Set(YGG_L=${DB_KEYS(ygg/${YGG_F})})
 same => n,Set(YGG_I=1)
-same => n(next),Set(YGG_K=${FILTER(-0-9a-zA-Z_,${CUT(YGG_L,\\,,${YGG_I})})})
-same => n,GotoIf($[\"${YGG_K}\"=\"\" | ${YGG_I} > 1000]?done)
+same => n(next),Set(YGG_C=${CUT(YGG_L,\\,,${YGG_I})})
+same => n,GotoIf($[${LEN(${YGG_C})} = 0]?done)
+same => n,GotoIf($[${YGG_I} > 1000]?bad)
+same => n,Set(YGG_K=${FILTER(-0-9a-zA-Z_,${YGG_C})})
+same => n,GotoIf($[${LEN(${YGG_K})} != ${LEN(${YGG_C})}]?bad)
 same => n,UserEvent(YggAstDb,req: ${YGG_R},status: item,key: ${YGG_K},value: ${FILTER(-0-9a-zA-Z_,${DB(ygg/${YGG_F}/${YGG_K})})})
 same => n,Set(YGG_I=$[${YGG_I} + 1])
 same => n,Goto(next)

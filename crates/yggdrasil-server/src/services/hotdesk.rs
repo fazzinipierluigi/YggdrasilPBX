@@ -558,30 +558,6 @@ async fn reconcile_tenant(
         }
     }
 
-    // Seconda volta orfana con lo stesso valore: si cancella. La prima
-    // volta si ricorda soltanto (un `*11` del telefono a metà la
-    // completerebbe subito dopo).
-    let previous: HashSet<Orphan> = match hotdesk.orphans.lock() {
-        Ok(mut seen) => {
-            let previous = seen.iter().filter(|(s, ..)| s == slug).cloned().collect();
-            seen.retain(|(s, ..)| s != slug);
-            previous
-        }
-        Err(_) => HashSet::new(),
-    };
-    let mut remember = Vec::new();
-    for (family, key, value) in orphans {
-        let entry = (slug.to_string(), family, key, value);
-        if previous.contains(&entry) {
-            astdb.del(&entry.1, &entry.2).await.map_err(astdb_failed)?;
-        } else {
-            remember.push(entry);
-        }
-    }
-    if let Ok(mut seen) = hotdesk.orphans.lock() {
-        seen.extend(remember);
-    }
-
     for extension in &extensions {
         let wanted = if extension.hot_desk {
             valid.get(extension.number.as_str()).copied()
@@ -598,13 +574,41 @@ async fn reconcile_tenant(
                 .map_err(ServiceError::internal)?;
         }
     }
+
+    // Seconda volta orfana con lo stesso valore: si cancella, dopo averla
+    // riletta (se il telefono l'ha appena cambiata resta). La prima volta si
+    // ricorda soltanto (un `*11` del telefono a metà la completerebbe subito
+    // dopo). La memoria del tenant cambia solo alla fine: un errore a metà
+    // lascia gli orfani già visti per la passata seguente.
+    let previous: HashSet<Orphan> = match hotdesk.orphans.lock() {
+        Ok(seen) => seen.iter().filter(|(s, ..)| s == slug).cloned().collect(),
+        Err(_) => HashSet::new(),
+    };
+    let mut remember = Vec::new();
+    for (family, key, value) in orphans {
+        let entry = (slug.to_string(), family, key, value);
+        if !previous.contains(&entry) {
+            remember.push(entry);
+            continue;
+        }
+        let now = astdb.get(&entry.1, &entry.2).await.map_err(astdb_failed)?;
+        if now.as_deref() == Some(entry.3.as_str()) {
+            astdb.del(&entry.1, &entry.2).await.map_err(astdb_failed)?;
+        }
+    }
+    if let Ok(mut seen) = hotdesk.orphans.lock() {
+        seen.retain(|(s, ..)| s != slug);
+        seen.extend(remember);
+    }
     Ok(())
 }
 
-/// Riallinea lo specchio di ogni tenant da AstDB, sotto il lucchetto. Un
-/// tenant senza postazioni né occupanti nello specchio non interroga
-/// Asterisk. Con Asterisk irraggiungibile restituisce `Unavailable` e lascia
-/// lo specchio com'era.
+/// Riallinea lo specchio di ogni tenant da AstDB, sotto il lucchetto. Si
+/// passano tutti i tenant, anche quelli senza postazioni (le loro chiavi
+/// rimaste in AstDB sono orfane e si puliscono con la stessa isteresi). Un
+/// tenant che fallisce va nel log e non ferma gli altri; l'esito è
+/// `Unavailable` se almeno uno è fallito. La memoria degli orfani perde i
+/// tenant che non esistono più.
 pub async fn reconcile_hotdesk(
     mongo: &MongoContext,
     hotdesk: &HotDesk,
@@ -614,23 +618,24 @@ pub async fn reconcile_hotdesk(
     let slugs = yggdrasil_db::list_tenant_slugs(mongo)
         .await
         .map_err(ServiceError::internal)?;
-    for slug in slugs {
-        let Ok(slug) = TenantSlug::parse(&slug) else {
+    let mut result = Ok(());
+    for slug in &slugs {
+        let Ok(slug) = TenantSlug::parse(slug) else {
             continue;
         };
         let db = mongo.tenant(&slug);
-        let extensions = domain::list_extensions(&db)
-            .await
-            .map_err(ServiceError::internal)?;
-        if !extensions
-            .iter()
-            .any(|extension| extension.hot_desk || extension.occupant.is_some())
-        {
-            continue;
+        if let Err(error) = reconcile_tenant(&db, slug.as_str(), astdb, hotdesk).await {
+            tracing::warn!(
+                "postazioni: riallineamento del tenant {} non riuscito",
+                slug.as_str()
+            );
+            result = Err(error);
         }
-        reconcile_tenant(&db, slug.as_str(), astdb, hotdesk).await?;
     }
-    Ok(())
+    if let Ok(mut seen) = hotdesk.orphans.lock() {
+        seen.retain(|(slug, ..)| slugs.contains(slug));
+    }
+    result
 }
 
 /// Slug dei tenant in cache per attribuire gli eventi: riletti solo quando
@@ -746,7 +751,7 @@ pub async fn run_hotdesk_events(
         } = &event
         {
             if let Some(astdb) = hotdesk.backend.as_deref() {
-                astdb.deliver(eventname, userevent);
+                astdb.deliver(&channel.name, eventname, userevent);
             }
             hotdesk_event = HotDeskEvent::from_userevent(eventname, userevent)
                 .map(|parsed| (channel.name.clone(), parsed));

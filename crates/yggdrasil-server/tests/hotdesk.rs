@@ -60,6 +60,18 @@ struct Memory {
     db: AstDbMap,
     failure: Failure,
     down: bool,
+    hooks: Hooks,
+}
+
+/// Comportamenti programmati del backend in memoria.
+#[derive(Clone, Default)]
+struct Hooks {
+    /// `tree` delle famiglie che iniziano così fallisce (come un elenco
+    /// troncato dal dialplan, che risponde `status: error`).
+    tree_fails: Arc<Mutex<Option<String>>>,
+    /// Alla prossima `get` di questa chiave completa, prima di leggerla, il
+    /// valore diventa questo (un `*11` del telefono nel frattempo).
+    change_on_get: Arc<Mutex<Option<(String, String)>>>,
 }
 
 impl Memory {
@@ -75,12 +87,15 @@ impl AstDb for Memory {
     fn get<'a>(&'a self, family: &'a str, key: &'a str) -> AstDbFuture<'a, Option<String>> {
         Box::pin(async move {
             self.check()?;
-            Ok(self
-                .db
-                .lock()
-                .unwrap()
-                .get(&format!("/{family}/{key}"))
-                .cloned())
+            let full = format!("/{family}/{key}");
+            let change = self.hooks.change_on_get.lock().unwrap().take();
+            match change {
+                Some((target, value)) if target == full => {
+                    self.db.lock().unwrap().insert(target, value);
+                }
+                other => *self.hooks.change_on_get.lock().unwrap() = other,
+            }
+            Ok(self.db.lock().unwrap().get(&full).cloned())
         })
     }
 
@@ -110,6 +125,11 @@ impl AstDb for Memory {
     fn tree<'a>(&'a self, family: &'a str) -> AstDbFuture<'a, Vec<(String, String)>> {
         Box::pin(async move {
             self.check()?;
+            if let Some(failing) = self.hooks.tree_fails.lock().unwrap().as_deref()
+                && family.starts_with(failing)
+            {
+                return Err(AstDbError::Failed);
+            }
             let prefix = format!("/{family}/");
             Ok(self
                 .db
@@ -133,14 +153,21 @@ async fn start_astdb() -> (Arc<dyn AstDb>, AstDbMap) {
 }
 
 async fn start_astdb_with_failure() -> (Arc<dyn AstDb>, AstDbMap, Failure) {
+    let (backend, db, failure, _) = start_astdb_with_hooks().await;
+    (backend, db, failure)
+}
+
+async fn start_astdb_with_hooks() -> (Arc<dyn AstDb>, AstDbMap, Failure, Hooks) {
     let db: AstDbMap = Arc::new(Mutex::new(BTreeMap::new()));
     let failure = Failure::default();
+    let hooks = Hooks::default();
     let backend = Memory {
         db: db.clone(),
         failure: failure.clone(),
         down: false,
+        hooks: hooks.clone(),
     };
-    (Arc::new(backend), db, failure)
+    (Arc::new(backend), db, failure, hooks)
 }
 
 /// Asterisk non raggiungibile: ogni operazione fallisce.
@@ -149,6 +176,7 @@ fn unreachable_astdb() -> Arc<dyn AstDb> {
         db: Arc::new(Mutex::new(BTreeMap::new())),
         failure: Failure::default(),
         down: true,
+        hooks: Hooks::default(),
     })
 }
 
@@ -1578,4 +1606,174 @@ async fn creating_an_extension_clears_stale_astdb_keys() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(astdb(&astdb_state), vec![]);
+}
+
+// --- Giro 3: elenchi troncati, rilettura, isteresi, tutti i tenant ---
+
+fn put_keys(db: &AstDbMap, entries: &[(&str, &str)]) {
+    let mut db = db.lock().unwrap();
+    for (key, value) in entries {
+        db.insert((*key).to_string(), (*value).to_string());
+    }
+}
+
+/// I-1: se un `tree` fallisce (elenco troncato dal dialplan) il
+/// riallineamento si ferma senza cancellare nulla, anche le chiavi già viste
+/// orfane.
+#[tokio::test]
+async fn a_failing_tree_never_deletes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (backend, astdb_state, _, hooks) = start_astdb_with_hooks().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    put_keys(
+        &astdb_state,
+        &[
+            ("/ygg/acme/hotdesk/200", "100"),
+            ("/ygg/acme/at/100", "200"),
+            ("/ygg/acme/hotdesk/201", "999"),
+        ],
+    );
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+    assert_eq!(astdb(&astdb_state).len(), 3);
+    assert_eq!(occupant(&state, "200").await.as_deref(), Some("100"));
+
+    // Seconda passata con l'elenco di `at` troncato: errore, nulla
+    // cancellato, specchio invariato.
+    *hooks.tree_fails.lock().unwrap() = Some("ygg/acme/at".to_string());
+    assert!(
+        hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+            .await
+            .is_err()
+    );
+    assert_eq!(astdb(&astdb_state).len(), 3);
+    assert_eq!(occupant(&state, "200").await.as_deref(), Some("100"));
+}
+
+/// M1: prima di cancellare un orfano lo si rilegge; se il valore è cambiato
+/// (il telefono l'ha appena scritto) resta.
+#[tokio::test]
+async fn an_orphan_that_changed_is_not_deleted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (backend, astdb_state, _, hooks) = start_astdb_with_hooks().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    put_keys(&astdb_state, &[("/ygg/acme/hotdesk/201", "100")]);
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+
+    *hooks.change_on_get.lock().unwrap() =
+        Some(("/ygg/acme/hotdesk/201".to_string(), "101".to_string()));
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+    assert_eq!(
+        astdb(&astdb_state),
+        vec![entry("/ygg/acme/hotdesk/201", "101")]
+    );
+}
+
+/// M2: un errore a metà riallineamento non fa perdere gli orfani già visti:
+/// la passata seguente li cancella.
+#[tokio::test]
+async fn an_error_mid_reconcile_keeps_the_seen_orphans() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (backend, astdb_state, failure, _) = start_astdb_with_hooks().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    put_keys(&astdb_state, &[("/ygg/acme/hotdesk/201", "999")]);
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+
+    // Seconda passata: 1 tree hotdesk, 2 tree at, 3 get (rilettura),
+    // 4 del → fallisce.
+    failure.fail_at(4);
+    assert!(
+        hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+            .await
+            .is_err()
+    );
+    assert_eq!(astdb(&astdb_state).len(), 1);
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+    assert_eq!(astdb(&astdb_state), vec![]);
+}
+
+/// M3: un tenant che fallisce non ferma gli altri; le chiavi di un tenant
+/// senza postazioni si puliscono con la stessa isteresi; le voci dei tenant
+/// che non esistono più escono dalla memoria degli orfani.
+#[tokio::test]
+async fn every_tenant_is_reconciled_even_after_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (backend, astdb_state, _, hooks) = start_astdb_with_hooks().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    // `beta`: nessuna postazione, ma chiavi rimaste in AstDB.
+    setup_tenant(&state, "beta", "user-2", write_extensions()).await;
+    put_keys(
+        &astdb_state,
+        &[
+            ("/ygg/acme/hotdesk/200", "100"),
+            ("/ygg/acme/at/100", "200"),
+            ("/ygg/beta/hotdesk/300", "100"),
+            ("/ygg/beta/at/100", "300"),
+        ],
+    );
+
+    *hooks.tree_fails.lock().unwrap() = Some("ygg/acme/".to_string());
+    for _ in 0..2 {
+        assert!(
+            hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+                .await
+                .is_err(),
+            "l'errore di acme resta nell'esito"
+        );
+    }
+    // `acme` fermo (nessuna cancellazione, specchio non aggiornato), `beta`
+    // pulito alla seconda passata.
+    assert_eq!(
+        astdb(&astdb_state),
+        vec![
+            entry("/ygg/acme/at/100", "200"),
+            entry("/ygg/acme/hotdesk/200", "100"),
+        ]
+    );
+    assert_eq!(occupant(&state, "200").await, None);
+
+    *hooks.tree_fails.lock().unwrap() = None;
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+    assert_eq!(occupant(&state, "200").await.as_deref(), Some("100"));
+
+    // Un tenant che sparisce esce dalla memoria degli orfani.
+    put_keys(&astdb_state, &[("/ygg/beta/at/101", "300")]);
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+    assert_eq!(state.hotdesk.remembered_orphans(), 1);
+    state
+        .mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .delete_one(mongodb::bson::doc! { "_id": "beta" })
+        .await
+        .unwrap();
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+    assert_eq!(state.hotdesk.remembered_orphans(), 0);
 }
