@@ -105,7 +105,7 @@ dell'utente del 2026-11-01: la TUI le riceve in questo pezzo), con il percorso d
     registro chiamate il chiamante è X (con la postazione indicata nel percorso).
 - **Accesso anche dal pannello** (risposta dell'utente del 2026-11-01): chi ha
   `Extensions: Scrittura` può far entrare un interno in una postazione (e farlo uscire) dalla
-  UI web e dalla TUI, senza PIN; `yggdrasil` scrive AstDB via AMI e poi MongoDB, con le stesse
+  UI web e dalla TUI, senza PIN; `yggdrasil` scrive AstDB via ARI (canale `Local` verso il dialplan) e poi MongoDB, con le stesse
   regole dell'accesso da telefono.
 - Un utente può essere dentro una sola postazione: un nuovo accesso altrove sposta l'utente. Un
   nuovo accesso su P di un altro utente fa uscire il precedente. La UI mostra chi occupa ogni
@@ -118,15 +118,20 @@ dell'utente del 2026-11-01: la TUI le riceve in questo pezzo), con il percorso d
     (per UI, API e TUI). Così l'accesso funziona anche se `yggdrasil` in quel momento è giù.
   - AstDB fa fede per l'instradamento. All'avvio `yggdrasil` riallinea MongoDB da AstDB;
     "libera postazione" e l'accesso dal pannello scrivono AstDB e poi MongoDB. Lettura e
-    scrittura di AstDB passano da **AMI** (`DBGet`, `DBGetTree`, `DBPut`, `DBDel`), con un
-    client AMI locale: listener solo su `127.0.0.1`, utente con credenziali generate come
-    quelle di ARI e soli permessi `system` (classe delle azioni DB), nessun evento. ARI resta
-    per eventi, chiamate attive e reload.
-    - Perché non ARI (verifica su Asterisk 22.11 del 2026-11-08, risposta dell'utente dello
-      stesso giorno): `POST /asterisk/variable` con `DB(…)` risponde 204 ma la scrittura è
-      bloccata (`Dangerous function DB write blocked`) senza `live_dangerously = yes`, che
-      toglierebbe la protezione a tutto AMI e ARI; `GET /asterisk/variable` non valuta
-      funzioni (restituisce `""` anche con la chiave presente).
+    scrittura di AstDB passano da **ARI e dal dialplan**: `yggdrasil` crea via ARI un canale
+    `Local` verso un context generato `ygg-astdb` (fuori da ogni `tenant-…`, mai incluso dai
+    context degli endpoint), che esegue `DB()`/`DB_DELETE()`/`DB_KEYS()` su chiavi forzate
+    sotto `ygg/` e filtrate, e restituisce l'esito con un `UserEvent` correlato da un
+    identificativo della richiesta; il collettore del registro chiamate ignora questi canali.
+    Nessun AMI e nessun `live_dangerously` (le funzioni nel dialplan non sono "pericolose").
+    - Perché non `/asterisk/variable` (verifica su Asterisk 22.11 del 2026-11-08):
+      `POST` con `DB(…)` risponde 204 ma la scrittura è bloccata (`Dangerous function DB write
+      blocked`) senza `live_dangerously = yes`, che toglierebbe la protezione a tutto AMI e
+      ARI; `GET` non valuta funzioni (restituisce `""` anche con la chiave presente).
+    - Perché non AMI (verifica dello stesso giorno, risposta dell'utente): le azioni DB
+      richiedono la classe `system`, che concede anche `GetConfig` (lettura di `pjsip.conf` e
+      `ari.conf` con le password), `Hangup`, `ModuleLoad` e `Reload`, senza modo di
+      restringere per azione.
   - Dialplan generato, senza dipendere dall'occupante al momento della generazione: nei tenant
     con almeno una postazione, per ogni interno con numero di sole cifre che non è una
     postazione (con o senza PIN: dal pannello si entra senza PIN) un context

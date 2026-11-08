@@ -4,15 +4,15 @@
 
 **Goal:** classi di servizio, più dispositivi con numero unico (cellulare) e hot desking sugli interni di un tenant, da API, pannello web e TUI, con il percorso deciso dal dialplan generato.
 
-**Architecture:** dominio in `yggdrasil-telephony` (entità e generazione della configurazione), logica condivisa in `yggdrasil-server/src/services/`, poi REST, server function della UI (`yggdrasil-ui/src/server/` + `yggdrasil-server/src/ui_*.rs`) e TUI (protocollo + dispatch sul canale locale) sopra gli stessi servizi. L'occupazione delle postazioni vive in AstDB (scritta dal dialplan o via AMI) con uno specchio in MongoDB aggiornato dagli eventi ARI.
+**Architecture:** dominio in `yggdrasil-telephony` (entità e generazione della configurazione), logica condivisa in `yggdrasil-server/src/services/`, poi REST, server function della UI (`yggdrasil-ui/src/server/` + `yggdrasil-server/src/ui_*.rs`) e TUI (protocollo + dispatch sul canale locale) sopra gli stessi servizi. L'occupazione delle postazioni vive in AstDB (scritta dal dialplan, anche su richiesta via ARI) con uno specchio in MongoDB aggiornato dagli eventi ARI.
 
-**Tech Stack:** Rust 2024, MongoDB, Asterisk 22 (PJSIP, dialplan, AstDB, ARI, AMI), Leptos 0.8 + rust-ui, ratatui, SIPp nei test di installazione.
+**Tech Stack:** Rust 2024, MongoDB, Asterisk 22 (PJSIP, dialplan, AstDB, ARI), Leptos 0.8 + rust-ui, ratatui, SIPp nei test di installazione.
 
 **Spec:** `docs/superpowers/specs/2026-11-01-phase2-extensions-design.md`
 
 ## Global Constraints
 
-- Il percorso delle chiamate è deciso dal dialplan generato; ARI osserva; AMI locale legge e scrive solo AstDB per l'hot desking (spec, decisione 3, aggiornata il 2026-11-08: ARI non scrive `DB()` senza `live_dangerously` e non lo legge).
+- Il percorso delle chiamate è deciso dal dialplan generato; ARI osserva e, per l'hot desking, crea solo canali `Local` verso il context `ygg-astdb` che legge e scrive AstDB (spec, decisione 3, aggiornata il 2026-11-08: niente `/asterisk/variable`, che non scrive `DB()` senza `live_dangerously` e non lo legge; niente AMI, i cui permessi non si restringono).
 - Campi nuovi facoltativi con default (`#[serde(default)]`): i documenti esistenti restano validi senza migrazione; interno senza classe = tutte le rotte.
 - Valori fissati dalla spec: `max_devices` 1–5 (default 1); ritardo del cellulare 5–60 s; PIN 4–8 cifre; codici `*11` (accesso) e `*12` (uscita); blocco dopo 5 PIN sbagliati in 15 minuti per 15 minuti; chiavi AstDB `ygg/{slug}/hotdesk/{postazione}` = interno e `ygg/{slug}/at/{interno}` = postazione.
 - PIN: mai in chiaro in MongoDB, `extensions.conf`, log, risposte API, UI o TUI; si conserva solo `SHA1("{slug}:{numero}:{pin}")` in esadecimale minuscolo, uguale a `${SHA1(...)}` di Asterisk.
@@ -67,20 +67,20 @@
 - [x] **Step 4:** `cargo test -p yggdrasil-telephony` + clippy → PASS.
 - [x] **Step 5: Commit** `feat: dialplan di classi di servizio, più dispositivi, cellulare e hot desking`.
 
-### Task 3: Servizi, REST, AMI e specchio delle postazioni
+### Task 3: Servizi, REST, AstDB via ARI e specchio delle postazioni
 
 **Files:**
 - Create: `crates/yggdrasil-server/src/services/classes.rs`, `crates/yggdrasil-server/src/services/hotdesk.rs`, test server (`crates/yggdrasil-server/tests/classes.rs`, `crates/yggdrasil-server/tests/hotdesk.rs`)
-- Create: crate `crates/yggdrasil-ami` (client AMI minimo su TCP, + test contro un server finto)
+- Rifatto il 2026-11-08 (decisione dell'utente): via il crate `yggdrasil-ami`, `manager.conf` e le credenziali AMI; AstDB tramite canale `Local` creato via ARI verso il context generato `ygg-astdb` (`config_gen.rs`), esito con `UserEvent` correlato.
 - Modify: `crates/yggdrasil-asterisk-supervisor/src/asterisk_config.rs` (`manager.conf`: listener solo `127.0.0.1`, utente con credenziali generate come ARI, permessi `system` in lettura e scrittura, nessun evento; + test), `crates/yggdrasil-server/src/services/extensions.rs`, `crates/yggdrasil-server/src/extensions.rs` (REST), router REST e dichiarazione dei permessi delle rotte, il consumatore degli eventi ARI (dove oggi arrivano i `ChannelUserevent` del registro chiamate), l'avvio del servizio (riallineamento)
 
 **Interfaces:**
 - Consumes: Task 1, Task 2.
-- Produces: client AMI con `db_get(family, key) -> Result<Option<String>, AmiError>`, `db_put(family, key, value)`, `db_del(family, key)`, `db_get_tree(family) -> Result<Vec<(String, String)>, AmiError>` (azioni `DBGet`, `DBPut`, `DBDel`, `DBGetTree`; login con `Login`, errori di AMI riportati, valori e chiavi validati: niente CR/LF); servizi `classes::{list, get, create, update, delete}`, `extensions::{set_options, set_pin, clear_pin}`, `hotdesk::{status(tenant) -> Vec<DeskStatus>, login(tenant, desk, user), logout(tenant, desk), on_event(...)}`, `reconcile_hotdesk(...)` all'avvio; REST sotto `/api/{tenant}/…` con i permessi della spec (nomi e percorsi nel report). Ogni modifica che cambia la configurazione rigenera come oggi.
+- Produces: accesso ad AstDB con `get`, `put`, `del`, `tree` (stesse firme di prima, errore proprio) via ARI + `ygg-astdb`, con timeout e correlazione per identificativo; servizi `classes::{list, get, create, update, delete}`, `extensions::{set_options, set_pin, clear_pin}`, `hotdesk::{status(tenant) -> Vec<DeskStatus>, login(tenant, desk, user), logout(tenant, desk), on_event(...)}`, `reconcile_hotdesk(...)` all'avvio; REST sotto `/api/{tenant}/…` con i permessi della spec (nomi e percorsi nel report). Ogni modifica che cambia la configurazione rigenera come oggi.
 
-- [ ] **Step 1: Test (falliscono):** client AMI contro un server TCP finto: login, `DBGet` presente/assente, `DBPut`, `DBDel`, `DBGetTree` con i suoi eventi `DBGetTreeResponse`/`DBGetTreeComplete`, risposta `Error` → errore, CR/LF nei valori rifiutati; `manager.conf` generato (bind 127.0.0.1, permessi minimi); REST classi con permessi (`Routes: Elenco` vede, `Scrittura` modifica, altrimenti 403 con il messaggio esistente); campi nuovi dell'interno e PIN con `Extensions: Scrittura`, validazione con messaggi in italiano, nessuna risposta contiene `pin` né `pin_hash` (Review Focus 5); `login` dal pannello: scrive `ygg/{slug}/hotdesk/{desk}` e `ygg/{slug}/at/{user}` via AMI e lo specchio in MongoDB; X da A a B → A libera, B occupata; Y entra in A occupata da X → X esce (Review Focus 4); cancellare l'interno occupante o la postazione libera AstDB e MongoDB (Review Focus 3); evento `YggHotDesk` da Asterisk aggiorna lo specchio; riallineamento all'avvio da AstDB (`DBGetTree`); AMI non raggiungibile → errore chiaro, nessuno stato scritto a metà nello specchio.
+- [ ] **Step 1: Test (falliscono):** context `ygg-astdb` generato (chiavi forzate sotto `ygg/`, filtrate, non raggiungibile dagli endpoint); accesso ad AstDB contro un ARI finto (creazione del canale, `UserEvent` di risposta, timeout, risposta di un'altra richiesta ignorata); il collettore ignora i canali di `ygg-astdb`; REST classi con permessi (`Routes: Elenco` vede, `Scrittura` modifica, altrimenti 403 con il messaggio esistente); campi nuovi dell'interno e PIN con `Extensions: Scrittura`, validazione con messaggi in italiano, nessuna risposta contiene `pin` né `pin_hash` (Review Focus 5); `login` dal pannello: scrive `ygg/{slug}/hotdesk/{desk}` e `ygg/{slug}/at/{user}` via ARI e lo specchio in MongoDB; X da A a B → A libera, B occupata; Y entra in A occupata da X → X esce (Review Focus 4); cancellare l'interno occupante o la postazione libera AstDB e MongoDB (Review Focus 3); evento `YggHotDesk` da Asterisk aggiorna lo specchio; riallineamento all'avvio da AstDB; ARI non raggiungibile → errore chiaro, nessuno stato scritto a metà nello specchio.
 - [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa.** Verifica il client AMI contro un Asterisk 22 vero (container usa e getta o demo): login, put/get/del/get-tree su `ygg/…`.
+- [ ] **Step 3: Implementa.** Verifica il meccanismo contro un Asterisk 22 vero (container usa e getta): get/put/del/tree su `ygg/…`, nessun accesso fuori da `ygg/`.
 - [ ] **Step 4:** `cargo test --workspace` + clippy → PASS.
 - [ ] **Step 5: Commit** `feat: API di classi di servizio, opzioni degli interni e postazioni condivise`.
 
