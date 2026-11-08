@@ -121,8 +121,10 @@ dell'utente del 2026-11-01: la TUI le riceve in questo pezzo), con il percorso d
     AstDB via ARI (`POST /asterisk/variable` con `DB_DELETE`/`DB`) e poi MongoDB. Se la
     lettura/scrittura di funzioni via ARI non funzionasse su Asterisk 22, chi costruisce lo
     segnala prima di cambiare strada.
-  - Dialplan generato, senza dipendere dall'occupante al momento della generazione: per ogni
-    interno con PIN un context `tenant-{slug}-as_{interno}` che imposta CallerID e
+  - Dialplan generato, senza dipendere dall'occupante al momento della generazione: nei tenant
+    con almeno una postazione, per ogni interno con numero di sole cifre che non è una
+    postazione (con o senza PIN: dal pannello si entra senza PIN) un context
+    `tenant-{slug}-as_{interno}` che imposta CallerID e
     `YGG_OUT_CID` dell'interno e include il context della sua classe di servizio; l'endpoint
     della postazione ha un context che, se `ygg/{slug}/hotdesk/{postazione}` è valorizzato, fa
     `Goto` nel context `as_` dell'occupante, altrimenti si comporta come la postazione stessa.
@@ -133,11 +135,16 @@ dell'utente del 2026-11-01: la TUI le riceve in questo pezzo), con il percorso d
   la funzione `SHA1()` di Asterisk): il dialplan confronta l'hash di quanto digitato, così
   nemmeno il log verboso di Asterisk mostra il PIN; il PIN in chiaro esiste solo nella
   richiesta che lo imposta (mia scelta).
-- **Tentativi sbagliati**: contatore per postazione in AstDB; dopo 5 PIN sbagliati in 15 minuti
-  la postazione rifiuta gli accessi per 15 minuti (tono d'errore) e scrive un `warn` nel log
-  (base per l'intrusion detection del pezzo 6) (mia scelta).
+- **Tentativi sbagliati**: contatore per postazione in AstDB (`ygg/{slug}/pinfail`,
+  `pinfirst`, `pinlock` + `/{postazione}`); dopo 5 PIN sbagliati in 15 minuti la postazione
+  rifiuta gli accessi per 15 minuti (tono d'errore) e scrive un `warn` nel log (base per
+  l'intrusion detection del pezzo 6) (mia scelta). Stesse soglie anche per interno, per chi
+  prova i PIN di un interno cambiando postazione: `ygg/{slug}/pinfail_user`,
+  `pinfirst_user`, `pinlock_user` + `/{interno}`, contati solo per gli interni con PIN;
+  l'accesso è rifiutato se scatta uno dei due blocchi (revisione del Task 2).
 - **Regole** (mia scelta): una postazione ha `max_devices = 1`, nessun PIN, nessun cellulare e
-  non può accedere ad altre postazioni; un interno con PIN non può essere postazione.
+  non può accedere ad altre postazioni; un interno con PIN non può essere postazione. PIN e
+  postazione solo per interni con un numero di sole cifre (da telefono si digitano cifre).
 - **Registro chiamate**: una chiamata fatta da una postazione occupata ha come chiamante
   l'occupante (il dialplan emette all'inizio un `UserEvent(YggStep,kind: hotdesk, …)` con
   postazione e occupante, e il collettore lo usa); lo squillo del cellulare compare come

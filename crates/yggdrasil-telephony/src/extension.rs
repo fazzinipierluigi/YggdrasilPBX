@@ -368,7 +368,9 @@ pub async fn set_extension_options(
 
 /// Imposta il PIN di accesso: conserva solo l'hash (`slug` è lo slug del
 /// tenant). Una postazione condivisa non ha PIN: `Conflict`. `false` se
-/// l'interno non esiste. Il PIN in chiaro non esce da questa funzione.
+/// l'interno non esiste. `InvalidValue` se il numero non è di sole cifre
+/// (da telefono si digitano cifre), anche se l'interno non esiste. Il PIN
+/// in chiaro non esce da questa funzione.
 pub async fn set_extension_pin(
     db: &Database,
     slug: &str,

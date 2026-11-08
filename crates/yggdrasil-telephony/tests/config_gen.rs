@@ -2457,6 +2457,7 @@ async fn desk_endpoint_follows_the_occupant_from_astdb() {
          exten => s,1,Hangup()\n\
          exten => _[+0-9a-zA-Z*#]!,1,Set(YGG_EXTEN=${FILTER(0-9a-zA-Z+*#,${EXTEN})})\n\
          same => n,GotoIf($[\"${YGG_EXTEN}\"=\"\" | \"${YGG_EXTEN}\"=\"s\"]?end)\n\
+         same => n,GotoIf($[${LEN(${EXTEN})} != ${LEN(${YGG_EXTEN})}]?end)\n\
          same => n,Set(YGG_DESK=200)\n\
          same => n,Set(YGG_USER=${FILTER(0-9a-zA-Z_,${DB(ygg/acme/hotdesk/200)})})\n\
          same => n,GotoIf($[\"${YGG_USER}\"=\"\"]?free)\n\
@@ -2594,7 +2595,8 @@ async fn wrong_pins_lock_the_desk() {
         // Stesse soglie per l'interno, qualunque postazione usi.
         "same => n,Set(YGG_N=${FILTER(0-9,${DB(ygg/acme/pinlock_user/${YGG_USER})})})\n",
         "same => n(user),GotoIf($[\"${YGG_USER}\"=\"\"]?refuse)\n",
-        "same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-acme-as_${YGG_USER})}]?refuse)\n",
+        // Si contano solo gli interni con PIN.
+        "same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-acme-sys_pin,${YGG_USER},1)}]?refuse)\n",
         "same => n,Set(YGG_N=${FILTER(0-9,${DB(ygg/acme/pinfirst_user/${YGG_USER})})})\n",
         "same => n,GotoIf($[0${YGG_N} + 900 > ${EPOCH}]?ucount)\n",
         "same => n,Set(DB(ygg/acme/pinfirst_user/${YGG_USER})=${EPOCH})\n",
@@ -2607,6 +2609,58 @@ async fn wrong_pins_lock_the_desk() {
     ] {
         assert!(hotdesk.contains(line), "{line}\n{hotdesk}");
     }
+    // Blocchi contigui: le righe singole sopra non dicono dove stanno, e
+    // alcune (`GotoIf` del blocco) sono uguali per postazione e interno.
+    for block in [
+        // Interno bloccato: rifiutato subito dopo il numero, prima del PIN.
+        "same => n,Set(YGG_USER=${FILTER(0-9,${YGG_USER})})\n\
+         same => n,GotoIf($[\"${YGG_USER}\"=\"\"]?pin)\n\
+         same => n,Set(YGG_N=${FILTER(0-9,${DB(ygg/acme/pinlock_user/${YGG_USER})})})\n\
+         same => n,GotoIf($[0${YGG_N} > ${EPOCH}]?refuse)\n\
+         same => n(pin),Playtones(!440/150,!0/100,!440/150)\n\
+         same => n,Read(YGG_PIN,,8,,1,10)\n",
+        // Accesso riuscito: azzera i contatori di postazione e interno.
+        "same => n,GotoIf($[\"${YGG_OK}\"!=\"1\"]?bad)\n\
+         same => n,Set(YGG_N=${DB_DELETE(ygg/acme/pinfail/${YGG_DESK})})\n\
+         same => n,Set(YGG_N=${DB_DELETE(ygg/acme/pinfirst/${YGG_DESK})})\n\
+         same => n,Set(YGG_N=${DB_DELETE(ygg/acme/pinfail_user/${YGG_USER})})\n\
+         same => n,Set(YGG_N=${DB_DELETE(ygg/acme/pinfirst_user/${YGG_USER})})\n",
+        // Nuova finestra per l'interno.
+        "same => n,Set(DB(ygg/acme/pinfirst_user/${YGG_USER})=${EPOCH})\n\
+         same => n,Set(DB(ygg/acme/pinfail_user/${YGG_USER})=0)\n\
+         same => n(ucount),",
+        // Blocco dell'interno: contatori cancellati, poi il rifiuto.
+        "same => n,Log(WARNING,tenant acme: interno ${YGG_USER} bloccato per 15 minuti dopo 5 PIN sbagliati)\n\
+         same => n,Set(YGG_N=${DB_DELETE(ygg/acme/pinfail_user/${YGG_USER})})\n\
+         same => n,Set(YGG_N=${DB_DELETE(ygg/acme/pinfirst_user/${YGG_USER})})\n\
+         same => n(refuse),Answer()\n",
+    ] {
+        assert!(hotdesk.contains(block), "{block}\n{hotdesk}");
+    }
+}
+
+/// Un PIN senza postazioni nel tenant: nessun context `as_` e il `Dial`
+/// della Fase 1.
+#[tokio::test]
+async fn pin_without_desks_keeps_the_plain_dial() {
+    let mongo = common::start().await;
+    let db = tenant_with_routes(&mongo, "acme").await;
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    assert!(
+        set_extension_pin(&db, "acme", "100", "97531")
+            .await
+            .unwrap()
+    );
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    assert!(!dialplan.contains("-as_"), "{dialplan}");
+    assert!(!dialplan.contains("sys_hotdesk"), "{dialplan}");
+    let internal = context(&dialplan, "tenant-acme-sys_internal");
+    assert!(
+        internal.contains("exten => 100,1,Dial(PJSIP/acme-100)\n"),
+        "{internal}"
+    );
 }
 
 /// Due tenant con gli stessi numeri: context, endpoint e chiavi AstDB
@@ -2758,4 +2812,3 @@ async fn numbers_with_letters_never_get_hot_desking_contexts() {
         "{logs}"
     );
 }
-

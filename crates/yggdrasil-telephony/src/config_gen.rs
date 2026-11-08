@@ -607,7 +607,7 @@ struct ExtensionPlan<'a> {
     /// Può occupare una postazione (con il PIN da telefono, o dal pannello
     /// anche senza): non è una postazione e ha un numero di sole cifre. Ha
     /// un context `as_`.
-    occupant: bool,
+    can_occupy: bool,
     /// Hash del PIN: l'interno può entrare in una postazione da telefono.
     pin_hash: Option<&'a str>,
     /// Cellulare raggiungibile dalle rotte di `outgoing`.
@@ -662,7 +662,7 @@ fn plan_extension<'a>(
         outgoing,
         max_contacts: 1,
         desk: false,
-        occupant: false,
+        can_occupy: false,
         pin_hash: None,
         mobile: None,
     };
@@ -704,7 +704,7 @@ fn plan_extension<'a>(
         plan.max_contacts = 1;
         return plan;
     }
-    plan.occupant = numeric;
+    plan.can_occupy = numeric;
     if let Some(hash) = extension.pin_hash.as_ref().filter(|_| numeric) {
         if valid_pin_hash(hash) {
             plan.pin_hash = Some(hash);
@@ -760,7 +760,7 @@ fn extension_exten(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Str
         .mobile
         .map(|(target, _)| format!("&Local/{target}@tenant-{slug}-mob_{number}"))
         .unwrap_or_default();
-    if !(has_desks && plan.occupant) {
+    if !(has_desks && plan.can_occupy) {
         return format!("exten => {number},1,Dial(PJSIP/{slug}-{number}{mobile})\n");
     }
     exten_block(
@@ -808,7 +808,7 @@ fn mobile_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
 /// CallerID (subroutine chiamata dalla postazione occupata) e l'`include` dà
 /// le sue rotte. Solo se il tenant ha postazioni: altrimenti nessuno lo usa.
 fn occupant_context(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Option<String> {
-    if !(has_desks && plan.occupant) {
+    if !(has_desks && plan.can_occupy) {
         return None;
     }
     let mut steps = caller_profile(plan.extension);
@@ -842,6 +842,9 @@ fn desk_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
     let steps = [
         "Set(YGG_EXTEN=${FILTER(0-9a-zA-Z+*#,${EXTEN})})".to_string(),
         "GotoIf($[\"${YGG_EXTEN}\"=\"\" | \"${YGG_EXTEN}\"=\"s\"]?end)".to_string(),
+        // Il filtro ha tolto caratteri: quello che resta potrebbe essere
+        // un'estensione speciale (`h`, `i`, `t`, `e`, `o`, `a`).
+        "GotoIf($[${LEN(${EXTEN})} != ${LEN(${YGG_EXTEN})}]?end)".to_string(),
         format!("Set(YGG_DESK={desk})"),
         format!("Set(YGG_USER=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/{desk})}})}})"),
         "GotoIf($[\"${YGG_USER}\"=\"\"]?free)".to_string(),
@@ -897,7 +900,7 @@ fn refuse_steps() -> [String; 4] {
 ///
 /// Tentativi sbagliati, contati due volte con le stesse soglie: per
 /// postazione (`pinfirst`, inizio della finestra, e `pinfail`, conteggio) e
-/// per interno digitato, se esiste (`pinfirst_user`, `pinfail_user`): così
+/// per interno digitato, se ha un PIN (`pinfirst_user`, `pinfail_user`): così
 /// chi prova i PIN di un interno cambiando postazione viene fermato. Al
 /// quinto errore entro 900 s `pinlock` (o `pinlock_user`) = adesso + 900 s:
 /// la postazione, o l'interno da qualunque postazione, è rifiutato fino ad
@@ -972,10 +975,10 @@ fn hotdesk_context(slug: &str) -> String {
         format!(
             "Log(WARNING,tenant {slug}: postazione ${{YGG_DESK}} bloccata per 15 minuti dopo 5 PIN sbagliati)"
         ),
-        // Stesso conteggio per l'interno, solo se esiste (ha un context
-        // `as_`): numeri digitati a caso non lasciano chiavi in AstDB.
+        // Stesso conteggio per l'interno, solo se ha un PIN (una voce in
+        // `sys_pin`): numeri digitati a caso non lasciano chiavi in AstDB.
         "(user)GotoIf($[\"${YGG_USER}\"=\"\"]?refuse)".to_string(),
-        format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-as_${{YGG_USER}})}}]?refuse)"),
+        format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-sys_pin,${{YGG_USER}},1)}}]?refuse)"),
         format!("Set(YGG_N=${{FILTER(0-9,${{DB({})}})}})", db("pinfirst_user", "YGG_USER")),
         "GotoIf($[0${YGG_N} + 900 > ${EPOCH}]?ucount)".to_string(),
         format!("Set(DB({})=${{EPOCH}})", db("pinfirst_user", "YGG_USER")),
@@ -1240,7 +1243,7 @@ pub async fn generate_config(
         // entrata passano dal loro `exten`.
         let extended: HashSet<&str> = plans
             .iter()
-            .filter(|plan| plan.mobile.is_some() || (has_desks && plan.occupant))
+            .filter(|plan| plan.mobile.is_some() || (has_desks && plan.can_occupy))
             .map(|plan| plan.extension.number.as_str())
             .collect();
 
