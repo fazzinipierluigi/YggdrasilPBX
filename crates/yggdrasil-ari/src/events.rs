@@ -148,10 +148,7 @@ async fn session(
             return false;
         }
     };
-    let mut calls: BTreeMap<String, ActiveCall> = channels
-        .iter()
-        .map(|channel| (channel.id.clone(), ActiveCall::from_channel(channel)))
-        .collect();
+    let mut calls = snapshot(&channels);
     publish(tx, &calls);
     send_call_event(call_events, CallEvent::Connected { channels });
 
@@ -174,6 +171,16 @@ async fn session(
     send_call_event(call_events, CallEvent::Disconnected);
     tracing::warn!("connessione agli eventi ARI chiusa, nuovo tentativo con backoff");
     true
+}
+
+/// Chiamate attive dell'istantanea `GET /channels`, senza i canali di
+/// `ygg-astdb` (accesso ad AstDB, non chiamate).
+fn snapshot(channels: &[AriChannel]) -> BTreeMap<String, ActiveCall> {
+    channels
+        .iter()
+        .filter(|channel| !crate::is_astdb_channel(&channel.name))
+        .map(|channel| (channel.id.clone(), ActiveCall::from_channel(channel)))
+        .collect()
 }
 
 /// Invia un evento al collettore, se c'è. Non blocca; un ricevitore caduto
@@ -207,6 +214,9 @@ fn apply(calls: &mut BTreeMap<String, ActiveCall>, text: &str) -> bool {
     let Some(channel) = event.channel else {
         return false;
     };
+    if crate::is_astdb_channel(&channel.name) {
+        return false;
+    }
     match event.kind.as_str() {
         "ChannelCreated" | "ChannelStateChange" | "ChannelConnectedLine" | "ChannelCallerId" => {
             let call = ActiveCall::from_channel(&channel);
@@ -283,6 +293,33 @@ mod tests {
         // Tipo non elencato: nessun inoltro.
         forward_text(Some(&sender), &event("ChannelCallerId", "100"));
         assert!(receiver.try_recv().is_err());
+    }
+
+    /// I canali di `ygg-astdb` (accesso ad AstDB) non sono chiamate attive.
+    #[test]
+    fn astdb_channels_are_not_active_calls() {
+        let mut calls = BTreeMap::new();
+        for kind in ["ChannelCreated", "ChannelStateChange"] {
+            let text = serde_json::json!({
+                "type": kind,
+                "channel": {
+                    "id": "9.9",
+                    "name": "Local/answer@ygg-astdb-00000001;1",
+                    "state": "Up",
+                }
+            })
+            .to_string();
+            assert!(!apply(&mut calls, &text), "{kind}");
+        }
+        assert!(calls.is_empty());
+
+        let channels: Vec<AriChannel> = serde_json::from_value(serde_json::json!([
+            { "id": "1.1", "name": "PJSIP/acme-100-00000001", "state": "Up" },
+            { "id": "9.9", "name": "Local/answer@ygg-astdb-00000001;2", "state": "Up" },
+        ]))
+        .unwrap();
+        let snapshot = snapshot(&channels);
+        assert_eq!(snapshot.keys().collect::<Vec<_>>(), vec!["1.1"]);
     }
 
     /// Ricevitore caduto o assente: nessun panico.

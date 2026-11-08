@@ -9,8 +9,9 @@
 //! ricostruisce le chiamate concluse e le salva; neanche lui fallisce mai.
 //! Prima del registro gli eventi passano dalle postazioni condivise
 //! ([`crate::services::hotdesk::run_hotdesk_events`]): gli eventi
-//! `YggHotDesk` aggiornano lo specchio di AstDB in MongoDB, e a ogni
-//! connessione ad ARI lo specchio si riallinea da AstDB via AMI.
+//! `YggHotDesk` aggiornano lo specchio di AstDB in MongoDB, le risposte di
+//! `ygg-astdb` tornano al client di AstDB, e a ogni connessione ad ARI lo
+//! specchio si riallinea da AstDB.
 //! Con lo stesso token gira anche il canale
 //! locale della TUI ([`crate::tui_channel`]), che non ferma mai il servizio:
 //! se non può creare il socket lo segnala nel log e il resto continua. Vedi
@@ -27,16 +28,6 @@ use yggdrasil_asterisk_supervisor::SupervisorConfig;
 /// Nome dell'applicazione Stasis con cui il client degli eventi si iscrive.
 const ARI_APP: &str = "yggdrasil";
 
-/// Client AMI con porta e credenziali di `platform_config`, le stesse che il
-/// supervisore scrive in `manager.conf`. Non finiscono nei log.
-pub fn ami_client(config: &SupervisorConfig) -> yggdrasil_ami::AmiClient {
-    yggdrasil_ami::AmiClient::new(
-        format!("127.0.0.1:{}", config.ami_port),
-        config.ami_username.clone(),
-        config.ami_password.clone(),
-    )
-}
-
 // Un parametro per sottosistema/canale, come per le funzioni di dominio di
 // `yggdrasil-telephony`: raggrupparli in una struct non aggiunge chiarezza.
 #[allow(clippy::too_many_arguments)]
@@ -52,7 +43,7 @@ pub async fn run_with_asterisk(
     asterisk_control: tokio::sync::watch::Receiver<yggdrasil_asterisk_supervisor::AsteriskDesired>,
     mongo: std::sync::Arc<yggdrasil_db::MongoContext>,
     local_channel: Option<crate::tui_channel::LocalChannel>,
-    hotdesk_lock: crate::services::hotdesk::HotDeskLock,
+    hotdesk: crate::services::astdb::HotDesk,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
     let cancel_for_task = cancel.clone();
@@ -81,7 +72,6 @@ pub async fn run_with_asterisk(
         asterisk_config.ari_password.clone(),
     );
     let events_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
-    let ami = ami_client(&asterisk_config);
     // Gli eventi ARI passano prima dalle postazioni condivise (specchio di
     // AstDB, riallineamento a ogni connessione) e poi, invariati, al
     // registro chiamate.
@@ -106,8 +96,7 @@ pub async fn run_with_asterisk(
     let hotdesk_fut = async move {
         crate::services::hotdesk::run_hotdesk_events(
             hotdesk_mongo,
-            Some(ami),
-            hotdesk_lock,
+            hotdesk,
             hotdesk_rx,
             cdr_tx,
             async move { hotdesk_cancel.cancelled().await },

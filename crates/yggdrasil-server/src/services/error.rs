@@ -47,7 +47,7 @@ pub enum ServiceError {
     /// L'entità è cambiata (o è sparita) fra la lettura e la scrittura: la
     /// modifica non è applicata, va ricaricata (409).
     Modified,
-    /// Asterisk (AMI) non raggiungibile per un'operazione che deve scrivere
+    /// Asterisk non raggiungibile per un'operazione che deve scrivere
     /// o leggere AstDB: nulla è stato cambiato nello specchio (503).
     Unavailable { message: String },
     /// Errore interno, dettagli solo nel log (500).

@@ -1,23 +1,7 @@
 use crate::{config::SupervisorConfig, error::SupervisorError};
 use std::os::unix::fs::PermissionsExt;
 
-/// Un utente o una password AMI non devono poter spezzare `manager.conf`:
-/// niente parentesi quadre (sezioni), `;` (commenti), CR o LF, né vuoti.
-/// Le stesse regole valgono alla lettura di `platform_config`.
-pub(crate) fn check_ami_credential(value: &str, what: &str) -> Result<(), SupervisorError> {
-    if value.is_empty() || value.contains(['[', ']', ';', '\r', '\n']) {
-        return Err(SupervisorError::PlatformConfigInvalid(format!(
-            "{what}: non può essere vuoto né contenere '[', ']', ';' o a capo"
-        )));
-    }
-    Ok(())
-}
-
 pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), SupervisorError> {
-    // Prima di scrivere qualunque file: credenziali AMI che spezzerebbero
-    // `manager.conf` fermano la generazione.
-    check_ami_credential(&config.ami_username, "ami_username")?;
-    check_ami_credential(&config.ami_password, "ami_password")?;
     std::fs::create_dir_all(&config.config_dir)?;
     std::fs::set_permissions(&config.config_dir, std::fs::Permissions::from_mode(0o700))?;
 
@@ -116,37 +100,15 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
         std::fs::Permissions::from_mode(0o600),
     )?;
 
-    // AMI solo per AstDB (hot desking): loopback, un utente accettato solo da
-    // 127.0.0.1, permesso `system` solo in scrittura (classe delle azioni DB:
-    // le loro risposte arrivano anche senza permessi in lettura) e nessun
-    // evento (il client fa anche `Login` con `Events: off`). Asterisk 22 non
-    // permette di limitare le singole azioni: `system` concede anche
-    // `GetConfig`, `Reload`, `ModuleLoad` e `Hangup` (verifica del
-    // 2026-11-08), quindi la password AMI vale quanto quella di ARI. Vedi
-    // `yggdrasil-ami`.
+    // AMI sempre spento: AstDB passa da ARI e dal dialplan (`ygg-astdb`),
+    // e i permessi dell'AMI non si restringono alle sole azioni DB. Senza
+    // questo file Asterisk 22 lo tiene già spento; scriverlo copre un
+    // `manager.conf` rimasto da prove precedenti.
     std::fs::write(
         config.config_dir.join("manager.conf"),
-        format!(
-            "; Generato da yggdrasil-asterisk-supervisor — AMI in loopback per\n\
-             ; leggere e scrivere AstDB.\n\
-             [general]\n\
-             enabled = yes\n\
-             webenabled = no\n\
-             bindaddr = 127.0.0.1\n\
-             port = {}\n\
-             displayconnects = no\n\
-             \n\
-             [{}]\n\
-             secret = {}\n\
-             deny = 0.0.0.0/0.0.0.0\n\
-             permit = 127.0.0.1/255.255.255.255\n\
-             write = system\n",
-            config.ami_port, config.ami_username, config.ami_password
-        ),
-    )?;
-    std::fs::set_permissions(
-        config.config_dir.join("manager.conf"),
-        std::fs::Permissions::from_mode(0o600),
+        "; Generato da yggdrasil-asterisk-supervisor — AMI spento.\n\
+         [general]\n\
+         enabled = no\n",
     )?;
 
     if let Some(log_file) = &config.log_file {

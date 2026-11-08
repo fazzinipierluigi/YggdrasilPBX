@@ -4,33 +4,37 @@
 //! AstDB fa fede per l'instradamento (`ygg/{slug}/hotdesk/{postazione}` =
 //! interno, `ygg/{slug}/at/{interno}` = postazione). Un'occupazione è valida
 //! solo se le due chiavi si incrociano, la postazione è condivisa e
-//! l'occupante è un interno di sole cifre che non è una postazione.
+//! l'occupante è un interno di sole cifre che non è una postazione. AstDB si
+//! legge e si scrive con [`AstDb`] (in produzione ARI e il context
+//! `ygg-astdb`, vedi `yggdrasil_ari::AstDbClient`).
 //!
-//! - Il pannello scrive AstDB via AMI in una sola sessione, con i passaggi
-//!   del dialplan di `*11`/`*12` (prima `at`, per ultima `hotdesk`), sotto
-//!   [`HotDeskLock`]: le operazioni sulle postazioni non si intrecciano.
-//!   Dopo, e anche dopo un errore AMI successivo alla prima scrittura, lo
-//!   specchio in MongoDB (`Extension::occupant` della postazione) è
-//!   riallineato dal solo tenant letto con `DBGetTree`.
+//! - Il pannello scrive AstDB con i passaggi del dialplan di `*11`/`*12`
+//!   (prima `at`, per ultima `hotdesk`), sotto il lucchetto di [`HotDesk`]:
+//!   le operazioni sulle postazioni non si intrecciano. Dopo, e anche dopo
+//!   un errore successivo alla prima scrittura, lo specchio in MongoDB
+//!   (`Extension::occupant` della postazione) è riallineato dal solo tenant
+//!   letto da AstDB.
 //! - Gli accessi dal telefono arrivano come `UserEvent(YggHotDesk,…)` via
 //!   ARI ([`run_hotdesk_events`]) e vanno allo specchio in un task
 //!   sequenziale, senza fermare gli eventi del registro chiamate.
 //! - A ogni connessione ad ARI (avvio compreso) e ogni
 //!   [`PERIODIC_RECONCILE`] tutti i tenant si riallineano da AstDB
-//!   ([`reconcile_hotdesk`]), in un solo task; le chiavi orfane sono
-//!   cancellate.
+//!   ([`reconcile_hotdesk`]), in un solo task. Una chiave orfana si cancella
+//!   solo se lo è in due riallineamenti consecutivi: un `*11` dal telefono
+//!   scrive `hotdesk` e `at` in due passi, e un riallineamento caduto fra i
+//!   due non lo deve rompere.
 //!
 //! Vedi `docs/superpowers/specs/2026-11-01-phase2-extensions-design.md`
 //! (decisione 3).
 
 use super::ServiceError;
+use super::astdb::{AstDb, AstDbError, HotDesk, Orphan};
 use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::{Bson, doc};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use yggdrasil_ami::{AmiClient, AmiError, AmiSession};
 use yggdrasil_ari::{AriCallEvent, CallEvent};
 use yggdrasil_db::{MongoContext, TenantSlug};
 use yggdrasil_telephony::extension::{
@@ -38,18 +42,15 @@ use yggdrasil_telephony::extension::{
 };
 use yggdrasil_telephony::validation::validate_identifier;
 
-/// Lucchetto delle operazioni sulle postazioni che usano AMI: uno solo per
-/// processo, in `AppState` e nel riallineamento.
-pub type HotDeskLock = Arc<tokio::sync::Mutex<()>>;
-
-/// Messaggio restituito quando AMI non risponde (il dettaglio va nel log).
-/// Non dice che nulla è cambiato: un errore a metà può aver già scritto in
-/// AstDB, e lo stato vero si riallinea da lì.
-pub const AMI_UNAVAILABLE: &str =
+/// Messaggio restituito quando Asterisk non risponde (il dettaglio va nel
+/// log). Non dice che nulla è cambiato: un errore a metà può aver già
+/// scritto in AstDB, e lo stato vero si riallinea da lì.
+pub const ASTERISK_UNAVAILABLE: &str =
     "Asterisk non raggiungibile: l'operazione sulle postazioni non è stata completata";
 
 /// Tentativi del riallineamento dopo una connessione ad ARI, a
-/// [`RECONCILE_RETRY`] l'uno dall'altro: l'AMI può non essere ancora pronto.
+/// [`RECONCILE_RETRY`] l'uno dall'altro: Asterisk può non aver ancora
+/// caricato il dialplan.
 const RECONCILE_ATTEMPTS: u32 = 5;
 const RECONCILE_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -115,18 +116,18 @@ fn at_family(slug: &str) -> String {
 
 fn unavailable() -> ServiceError {
     ServiceError::Unavailable {
-        message: AMI_UNAVAILABLE.to_string(),
+        message: ASTERISK_UNAVAILABLE.to_string(),
     }
 }
 
-/// Errore AMI: il dettaglio nel log, verso il chiamante `Unavailable`.
-fn ami_failed(error: AmiError) -> ServiceError {
-    tracing::warn!("AMI: {error}");
+/// Errore di AstDB: il dettaglio nel log, verso il chiamante `Unavailable`.
+fn astdb_failed(error: AstDbError) -> ServiceError {
+    tracing::warn!("AstDB: {error}");
     unavailable()
 }
 
-fn ami(state: &AppState) -> Result<&AmiClient, ServiceError> {
-    state.ami.as_ref().ok_or_else(unavailable)
+fn backend(hotdesk: &HotDesk) -> Result<&dyn AstDb, ServiceError> {
+    hotdesk.backend.as_deref().ok_or_else(unavailable)
 }
 
 fn collection(db: &mongodb::Database) -> mongodb::Collection<Extension> {
@@ -205,22 +206,22 @@ async fn find_desk(tenant: &TenantContext, desk: &str) -> Result<Extension, Serv
     Ok(extension)
 }
 
-/// Esito di una sequenza AMI: se fallisce, se aveva già scritto qualcosa.
+/// Esito di una sequenza fallita: l'errore e se aveva già scritto qualcosa.
 struct Failed {
-    error: AmiError,
+    error: AstDbError,
     wrote: bool,
 }
 
 /// Tiene conto delle scritture di una sequenza: un errore dopo la prima
-/// scrittura (anche durante, perché l'azione può essere stata eseguita)
-/// lascia AstDB forse a metà.
+/// scrittura (anche durante, perché l'operazione può essere stata
+/// eseguita) lascia AstDB forse a metà.
 struct Steps<'a> {
-    session: &'a mut AmiSession,
+    db: &'a dyn AstDb,
     wrote: bool,
 }
 
 impl Steps<'_> {
-    fn fail(&self, error: AmiError) -> Failed {
+    fn fail(&self, error: AstDbError) -> Failed {
         Failed {
             error,
             wrote: self.wrote,
@@ -228,7 +229,7 @@ impl Steps<'_> {
     }
 
     async fn get(&mut self, family: &str, key: &str) -> Result<Option<String>, Failed> {
-        match self.session.db_get(family, key).await {
+        match self.db.get(family, key).await {
             Ok(value) => Ok(value),
             Err(error) => Err(self.fail(error)),
         }
@@ -236,7 +237,7 @@ impl Steps<'_> {
 
     async fn put(&mut self, family: &str, key: &str, value: &str) -> Result<(), Failed> {
         self.wrote = true;
-        match self.session.db_put(family, key, value).await {
+        match self.db.put(family, key, value).await {
             Ok(()) => Ok(()),
             Err(error) => Err(self.fail(error)),
         }
@@ -244,7 +245,7 @@ impl Steps<'_> {
 
     async fn del(&mut self, family: &str, key: &str) -> Result<(), Failed> {
         self.wrote = true;
-        match self.session.db_del(family, key).await {
+        match self.db.del(family, key).await {
             Ok(_) => Ok(()),
             Err(error) => Err(self.fail(error)),
         }
@@ -326,23 +327,18 @@ enum Operation<'a> {
     },
 }
 
-/// Esegue `operation` sotto il lucchetto in una sessione AMI e poi
-/// riallinea lo specchio del tenant da AstDB. Un errore AMI dopo la prima
-/// scrittura riallinea comunque il tenant (in una sessione nuova) prima di
-/// restituire `Unavailable`.
+/// Esegue `operation` sotto il lucchetto e poi riallinea lo specchio del
+/// tenant da AstDB. Un errore dopo la prima scrittura riallinea comunque il
+/// tenant (se Asterisk risponde) prima di restituire `Unavailable`.
 async fn run_operation(
     state: &AppState,
     tenant: &TenantContext,
     operation: Operation<'_>,
 ) -> Result<(), ServiceError> {
-    let ami = ami(state)?;
-    let _guard = state.hotdesk_lock.lock().await;
+    let db = backend(&state.hotdesk)?;
+    let _guard = state.hotdesk.lock.lock().await;
     let slug = tenant.slug.as_str();
-    let mut session = ami.connect().await.map_err(ami_failed)?;
-    let mut steps = Steps {
-        session: &mut session,
-        wrote: false,
-    };
+    let mut steps = Steps { db, wrote: false };
     let outcome = match operation {
         Operation::Login { desk, user } => login_steps(&mut steps, slug, desk, user).await,
         Operation::FreeDesk { desk } => free_desk_steps(&mut steps, slug, desk).await,
@@ -352,31 +348,17 @@ async fn run_operation(
         },
     };
     match outcome {
-        Ok(()) => {
-            let reconciled = reconcile_tenant(&tenant.db, slug, &mut session).await;
-            session.close().await;
-            reconciled
-        }
+        Ok(()) => reconcile_tenant(&tenant.db, slug, db, &state.hotdesk).await,
         Err(Failed { error, wrote }) => {
-            tracing::warn!("AMI: {error}");
-            drop(session);
-            if wrote {
-                // AstDB può essere a metà: lo specchio segue AstDB, se AMI
-                // risponde di nuovo.
-                match ami.connect().await {
-                    Ok(mut retry) => {
-                        if reconcile_tenant(&tenant.db, slug, &mut retry)
-                            .await
-                            .is_err()
-                        {
-                            tracing::warn!(
-                                "postazioni: riallineamento dopo un errore non riuscito"
-                            );
-                        }
-                        retry.close().await;
-                    }
-                    Err(error) => tracing::warn!("AMI: {error}"),
-                }
+            tracing::warn!("AstDB: {error}");
+            // AstDB può essere a metà: lo specchio segue AstDB, se Asterisk
+            // risponde di nuovo.
+            if wrote
+                && reconcile_tenant(&tenant.db, slug, db, &state.hotdesk)
+                    .await
+                    .is_err()
+            {
+                tracing::warn!("postazioni: riallineamento dopo un errore non riuscito");
             }
             Err(unavailable())
         }
@@ -446,8 +428,8 @@ async fn tenant_has_desks(tenant: &TenantContext) -> Result<bool, ServiceError> 
 
 /// Toglie l'interno da ogni occupazione, come postazione e come occupante,
 /// in AstDB e nello specchio: prima di cancellarlo o di cambiarne il ruolo
-/// (Review Focus 3). Serve AMI solo se il tenant ha postazioni (o l'interno
-/// lo è): altrimenti in AstDB non c'è nulla da liberare.
+/// (Review Focus 3). Serve Asterisk solo se il tenant ha postazioni (o
+/// l'interno lo è): altrimenti in AstDB non c'è nulla da liberare.
 pub(crate) async fn release_extension(
     state: &AppState,
     tenant: &TenantContext,
@@ -481,29 +463,21 @@ pub(crate) async fn release_extension(
 /// con postazioni; un errore resta nel log: la creazione non fallisce, e il
 /// riallineamento periodico cancella comunque le chiavi orfane.
 pub(crate) async fn forget_number(state: &AppState, tenant: &TenantContext, number: &str) {
-    let Some(ami) = state.ami.as_ref() else {
+    let Some(db) = state.hotdesk.backend.as_deref() else {
         return;
     };
     match tenant_has_desks(tenant).await {
         Ok(true) => {}
         _ => return,
     }
-    let _guard = state.hotdesk_lock.lock().await;
+    let _guard = state.hotdesk.lock.lock().await;
     let slug = tenant.slug.as_str();
-    let mut session = match ami.connect().await {
-        Ok(session) => session,
-        Err(error) => {
-            tracing::warn!("AMI: {error}");
+    for family in [at_family(slug), hotdesk_family(slug)] {
+        if let Err(error) = db.del(&family, number).await {
+            tracing::warn!("AstDB: {error}");
             return;
         }
-    };
-    for family in [at_family(slug), hotdesk_family(slug)] {
-        if let Err(error) = session.db_del(&family, number).await {
-            tracing::warn!("AMI: {error}");
-            break;
-        }
     }
-    session.close().await;
 }
 
 /// Applica allo specchio un evento del dialplan del tenant `slug`.
@@ -534,95 +508,83 @@ fn is_desk(extensions: &[Extension], desk: &str) -> bool {
         .any(|extension| extension.number == desk && extension.hot_desk)
 }
 
-/// Coppia valida: `hotdesk/{desk}` = `user` e `at/{user}` = `desk`.
-fn valid_pair(
-    extensions: &[Extension],
-    desk: &str,
-    user: Option<&str>,
-    back: Option<&str>,
-) -> bool {
-    match user {
-        Some(user) => {
-            is_desk(extensions, desk) && can_occupy(extensions, user) && back == Some(desk)
-        }
-        None => false,
-    }
-}
-
-/// Riallinea il tenant `slug` da AstDB: legge `hotdesk` e `at`, cancella le
-/// chiavi orfane (ricontrollate subito prima di cancellarle, per non
-/// togliere un accesso del telefono a metà) e porta lo specchio sulle coppie
-/// valide. Lo specchio cambia solo se vale ancora quanto letto all'inizio:
-/// un evento arrivato nel frattempo non è sovrascritto.
+/// Riallinea il tenant `slug` da AstDB: legge `hotdesk` e `at`, porta lo
+/// specchio sulle coppie valide e cancella le chiavi orfane già viste
+/// orfane (con lo stesso valore) al riallineamento precedente del tenant.
+/// Lo specchio cambia solo se vale ancora quanto letto all'inizio: un
+/// evento arrivato nel frattempo non è sovrascritto.
 async fn reconcile_tenant(
     db: &mongodb::Database,
     slug: &str,
-    session: &mut AmiSession,
+    astdb: &dyn AstDb,
+    hotdesk: &HotDesk,
 ) -> Result<(), ServiceError> {
     let extensions = domain::list_extensions(db)
         .await
         .map_err(ServiceError::internal)?;
-    let hotdesk = hotdesk_family(slug);
-    let at = at_family(slug);
-    let desks: BTreeMap<String, String> = session
-        .db_get_tree(&hotdesk)
+    let hotdesk_name = hotdesk_family(slug);
+    let at_name = at_family(slug);
+    let desks: BTreeMap<String, String> = astdb
+        .tree(&hotdesk_name)
         .await
-        .map_err(ami_failed)?
+        .map_err(astdb_failed)?
         .into_iter()
         .collect();
-    let users: BTreeMap<String, String> = session
-        .db_get_tree(&at)
+    let users: BTreeMap<String, String> = astdb
+        .tree(&at_name)
         .await
-        .map_err(ami_failed)?
+        .map_err(astdb_failed)?
         .into_iter()
         .collect();
 
-    let mut valid: BTreeMap<String, String> = BTreeMap::new();
+    let valid: BTreeMap<&str, &str> = desks
+        .iter()
+        .filter(|(desk, user)| {
+            is_desk(&extensions, desk)
+                && can_occupy(&extensions, user)
+                && users.get(user.as_str()) == Some(*desk)
+        })
+        .map(|(desk, user)| (desk.as_str(), user.as_str()))
+        .collect();
+    let mut orphans: Vec<(String, String, String)> = Vec::new();
     for (desk, user) in &desks {
-        let back = users.get(user).map(String::as_str);
-        if valid_pair(&extensions, desk, Some(user), back) {
-            valid.insert(desk.clone(), user.clone());
-            continue;
-        }
-        // Ricontrollo sui valori attuali prima di cancellare.
-        let user = session.db_get(&hotdesk, desk).await.map_err(ami_failed)?;
-        let back = match &user {
-            Some(user) => session.db_get(&at, user).await.map_err(ami_failed)?,
-            None => None,
-        };
-        if valid_pair(&extensions, desk, user.as_deref(), back.as_deref()) {
-            if let Some(user) = user {
-                valid.insert(desk.clone(), user);
-            }
-        } else if user.is_some() {
-            session.db_del(&hotdesk, desk).await.map_err(ami_failed)?;
+        if valid.get(desk.as_str()) != Some(&user.as_str()) {
+            orphans.push((hotdesk_name.clone(), desk.clone(), user.clone()));
         }
     }
     for (user, desk) in &users {
-        if valid.get(desk) == Some(user) {
-            continue;
+        if valid.get(desk.as_str()) != Some(&user.as_str()) {
+            orphans.push((at_name.clone(), user.clone(), desk.clone()));
         }
-        let desk = session.db_get(&at, user).await.map_err(ami_failed)?;
-        let forward = match &desk {
-            Some(desk) => session.db_get(&hotdesk, desk).await.map_err(ami_failed)?,
-            None => None,
-        };
-        let crossing = desk.as_deref().is_some_and(|desk| {
-            valid_pair(&extensions, desk, forward.as_deref(), Some(desk))
-                && forward.as_deref() == Some(user.as_str())
-        });
-        if crossing {
-            if let Some(desk) = desk {
-                valid.insert(desk, user.clone());
-            }
-        } else if desk.is_some() {
-            session.db_del(&at, user).await.map_err(ami_failed)?;
+    }
+
+    // Seconda volta orfana con lo stesso valore: si cancella. La prima
+    // volta si ricorda soltanto (un `*11` del telefono a metà la
+    // completerebbe subito dopo).
+    let previous: HashSet<Orphan> = match hotdesk.orphans.lock() {
+        Ok(mut seen) => {
+            let previous = seen.iter().filter(|(s, ..)| s == slug).cloned().collect();
+            seen.retain(|(s, ..)| s != slug);
+            previous
         }
+        Err(_) => HashSet::new(),
+    };
+    let mut remember = Vec::new();
+    for (family, key, value) in orphans {
+        let entry = (slug.to_string(), family, key, value);
+        if previous.contains(&entry) {
+            astdb.del(&entry.1, &entry.2).await.map_err(astdb_failed)?;
+        } else {
+            remember.push(entry);
+        }
+    }
+    if let Ok(mut seen) = hotdesk.orphans.lock() {
+        seen.extend(remember);
     }
 
     for extension in &extensions {
         let wanted = if extension.hot_desk {
-            valid.get(&extension.number).map(String::as_str)
+            valid.get(extension.number.as_str()).copied()
         } else {
             None
         };
@@ -639,60 +601,36 @@ async fn reconcile_tenant(
     Ok(())
 }
 
-/// Riallinea lo specchio di ogni tenant da AstDB, sotto `lock`, in una
-/// sessione AMI aperta solo se serve. Un tenant senza postazioni né
-/// occupanti nello specchio non interroga AMI. Con AMI irraggiungibile
-/// restituisce `Unavailable` e lascia lo specchio com'era.
+/// Riallinea lo specchio di ogni tenant da AstDB, sotto il lucchetto. Un
+/// tenant senza postazioni né occupanti nello specchio non interroga
+/// Asterisk. Con Asterisk irraggiungibile restituisce `Unavailable` e lascia
+/// lo specchio com'era.
 pub async fn reconcile_hotdesk(
     mongo: &MongoContext,
-    ami: &AmiClient,
-    lock: &HotDeskLock,
+    hotdesk: &HotDesk,
 ) -> Result<(), ServiceError> {
-    let _guard = lock.lock().await;
+    let astdb = backend(hotdesk)?;
+    let _guard = hotdesk.lock.lock().await;
     let slugs = yggdrasil_db::list_tenant_slugs(mongo)
         .await
         .map_err(ServiceError::internal)?;
-    let mut session: Option<AmiSession> = None;
-    let mut result = Ok(());
     for slug in slugs {
         let Ok(slug) = TenantSlug::parse(&slug) else {
             continue;
         };
         let db = mongo.tenant(&slug);
-        let extensions = match domain::list_extensions(&db).await {
-            Ok(extensions) => extensions,
-            Err(error) => {
-                result = Err(ServiceError::internal(error));
-                break;
-            }
-        };
+        let extensions = domain::list_extensions(&db)
+            .await
+            .map_err(ServiceError::internal)?;
         if !extensions
             .iter()
             .any(|extension| extension.hot_desk || extension.occupant.is_some())
         {
             continue;
         }
-        if session.is_none() {
-            match ami.connect().await {
-                Ok(opened) => session = Some(opened),
-                Err(error) => {
-                    result = Err(ami_failed(error));
-                    break;
-                }
-            }
-        }
-        let Some(open) = session.as_mut() else {
-            break;
-        };
-        if let Err(error) = reconcile_tenant(&db, slug.as_str(), open).await {
-            result = Err(error);
-            break;
-        }
+        reconcile_tenant(&db, slug.as_str(), astdb, hotdesk).await?;
     }
-    if let Some(session) = session {
-        session.close().await;
-    }
-    result
+    Ok(())
 }
 
 /// Slug dei tenant in cache per attribuire gli eventi: riletti solo quando
@@ -740,8 +678,7 @@ async fn apply_events(
 /// ogni [`PERIODIC_RECONCILE`]. Le richieste ravvicinate si fondono.
 async fn reconcile_loop(
     mongo: Arc<MongoContext>,
-    ami: AmiClient,
-    lock: HotDeskLock,
+    hotdesk: HotDesk,
     requested: Arc<tokio::sync::Notify>,
 ) {
     let mut periodic = tokio::time::interval_at(
@@ -757,7 +694,7 @@ async fn reconcile_loop(
         let attempts = if retry { RECONCILE_ATTEMPTS } else { 1 };
         let mut done = false;
         for attempt in 1..=attempts {
-            if reconcile_hotdesk(&mongo, &ami, &lock).await.is_ok() {
+            if reconcile_hotdesk(&mongo, &hotdesk).await.is_ok() {
                 done = true;
                 break;
             }
@@ -771,33 +708,16 @@ async fn reconcile_loop(
     }
 }
 
-/// Evento delle postazioni contenuto in un evento ARI, con il canale.
-fn hotdesk_event(event: &CallEvent) -> Option<(String, HotDeskEvent)> {
-    match event {
-        CallEvent::Event {
-            event:
-                AriCallEvent::ChannelUserevent {
-                    channel,
-                    eventname,
-                    userevent,
-                },
-            ..
-        } => HotDeskEvent::from_userevent(eventname, userevent)
-            .map(|parsed| (channel.name.clone(), parsed)),
-        _ => None,
-    }
-}
-
 /// Sta fra il client degli eventi ARI e il registro chiamate: inoltra ogni
 /// evento a `forward` così com'è e nello stesso ordine, senza aspettare
-/// MongoDB; gli eventi `YggHotDesk` vanno anche al task dello specchio. A
-/// ogni `Connected` chiede il riallineamento (se c'è AMI), che gira anche
-/// ogni [`PERIODIC_RECONCILE`]. Allo spegnimento inoltra gli eventi rimasti
-/// in coda. Non fallisce mai: gli errori vanno nel log.
+/// MongoDB. Le risposte di `ygg-astdb` vanno al backend di AstDB, gli
+/// eventi `YggHotDesk` anche al task dello specchio. A ogni `Connected`
+/// chiede il riallineamento (se c'è un backend), che gira anche ogni
+/// [`PERIODIC_RECONCILE`]. Allo spegnimento inoltra gli eventi rimasti in
+/// coda. Non fallisce mai: gli errori vanno nel log.
 pub async fn run_hotdesk_events(
     mongo: Arc<MongoContext>,
-    ami: Option<AmiClient>,
-    lock: HotDeskLock,
+    hotdesk: HotDesk,
     mut events: UnboundedReceiver<CallEvent>,
     forward: UnboundedSender<CallEvent>,
     shutdown: impl Future<Output = ()>,
@@ -805,18 +725,39 @@ pub async fn run_hotdesk_events(
     let (mirror_tx, mirror_rx) = tokio::sync::mpsc::unbounded_channel();
     let mirror = tokio::spawn(apply_events(mongo.clone(), mirror_rx));
     let requested = Arc::new(tokio::sync::Notify::new());
-    let reconciler =
-        ami.map(|ami| tokio::spawn(reconcile_loop(mongo.clone(), ami, lock, requested.clone())));
+    let reconciler = hotdesk.backend.is_some().then(|| {
+        tokio::spawn(reconcile_loop(
+            mongo.clone(),
+            hotdesk.clone(),
+            requested.clone(),
+        ))
+    });
 
     let dispatch = |event: CallEvent| {
-        let hotdesk = hotdesk_event(&event);
+        let mut hotdesk_event = None;
+        if let CallEvent::Event {
+            event:
+                AriCallEvent::ChannelUserevent {
+                    channel,
+                    eventname,
+                    userevent,
+                },
+            ..
+        } = &event
+        {
+            if let Some(astdb) = hotdesk.backend.as_deref() {
+                astdb.deliver(eventname, userevent);
+            }
+            hotdesk_event = HotDeskEvent::from_userevent(eventname, userevent)
+                .map(|parsed| (channel.name.clone(), parsed));
+        }
         if matches!(event, CallEvent::Connected { .. }) {
             requested.notify_one();
         }
         // Il registro chiamate riceve l'evento per primo.
         let _ = forward.send(event);
-        if let Some(hotdesk) = hotdesk {
-            let _ = mirror_tx.send(hotdesk);
+        if let Some(hotdesk_event) = hotdesk_event {
+            let _ = mirror_tx.send(hotdesk_event);
         }
     };
 

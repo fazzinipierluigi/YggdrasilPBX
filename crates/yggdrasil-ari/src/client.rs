@@ -205,6 +205,41 @@ impl AriClient {
         }
     }
 
+    /// Crea un canale (`POST /ari/channels`) verso `endpoint` che, una volta
+    /// risposto, esegue `extension@context` priorità 1 con le variabili di
+    /// canale `variables`. Serve all'accesso ad AstDB
+    /// ([`crate::AstDbClient`]): nessuna chiamata verso telefoni o trunk.
+    pub async fn originate(
+        &self,
+        endpoint: &str,
+        context: &str,
+        extension: &str,
+        variables: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), AriError> {
+        let url = format!("{}/channels", self.base_url);
+        let response = self
+            .http
+            .post(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .query(&[
+                ("endpoint", endpoint),
+                ("context", context),
+                ("extension", extension),
+                ("priority", "1"),
+                ("timeout", "5"),
+            ])
+            .json(&serde_json::json!({ "variables": variables }))
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await?;
+
+        match response.status() {
+            reqwest::StatusCode::OK => Ok(()),
+            reqwest::StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
+            other => Err(AriError::UnexpectedStatus(other.as_u16())),
+        }
+    }
+
     /// Valore dell'header `Authorization` (basic) per la connessione
     /// WebSocket degli eventi, che non passa da `reqwest`.
     pub(crate) fn basic_auth_header(&self) -> String {

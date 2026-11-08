@@ -73,7 +73,7 @@ pub use config::{
     asterisk_log_path, load_config,
 };
 pub use health::{HEALTH_PATH, health_router};
-pub use lifecycle::{ami_client, run_with_asterisk};
+pub use lifecycle::run_with_asterisk;
 pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};
 pub use redirect::redirect_router;
 pub use serve::run;

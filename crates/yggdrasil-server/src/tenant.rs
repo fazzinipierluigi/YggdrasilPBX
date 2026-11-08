@@ -82,15 +82,13 @@ pub struct AppState {
     /// endpoint). `None` in modalità setup, quando Asterisk non gira, e nei
     /// test senza ARI: le letture si comportano come ARI non raggiungibile.
     pub ari: Option<yggdrasil_ari::AriClient>,
-    /// Client AMI per AstDB (occupazione delle postazioni). `None` in
-    /// modalità setup e nei test senza Asterisk: le operazioni che devono
-    /// scrivere AstDB rispondono che Asterisk non è raggiungibile.
-    pub ami: Option<yggdrasil_ami::AmiClient>,
-    /// Serializza le operazioni sulle postazioni che leggono e scrivono
-    /// AstDB (accesso, uscita, liberazione, riallineamento): due sequenze
-    /// AMI intrecciate lascerebbero un utente in due postazioni. Lo stesso
-    /// lucchetto va al riallineamento di `run_with_asterisk`.
-    pub hotdesk_lock: crate::services::hotdesk::HotDeskLock,
+    /// Postazioni condivise: accesso ad AstDB (via ARI e `ygg-astdb`;
+    /// `None` in modalità setup e nei test senza Asterisk, e allora le
+    /// operazioni che devono toccare AstDB rispondono che Asterisk non è
+    /// raggiungibile), lucchetto che serializza le operazioni su AstDB (due
+    /// sequenze intrecciate lascerebbero un utente in due postazioni) e
+    /// chiavi orfane. Lo stesso valore va a `run_with_asterisk`.
+    pub hotdesk: crate::services::astdb::HotDesk,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

@@ -198,7 +198,7 @@ pub async fn update_extension(
 /// `InUse` con i nomi delle rotte in entrata che hanno l'interno come
 /// destinazione. Prima della cancellazione l'interno esce da ogni
 /// postazione (e, se è una postazione, la libera) in AstDB e nello
-/// specchio: con AMI irraggiungibile `Unavailable` e nulla è cancellato.
+/// specchio: con Asterisk irraggiungibile `Unavailable` e nulla è cancellato.
 pub async fn delete_extension(
     state: &AppState,
     tenant: &TenantContext,
@@ -269,7 +269,7 @@ fn malformed(field: &'static str, error: TelephonyError) -> ServiceError {
 /// Sostituisce classe di servizio, dispositivi, cellulare e postazione
 /// condivisa. Ogni valore è controllato con il suo campo prima di scrivere;
 /// se l'interno smette di essere una postazione (o lo diventa) l'occupazione
-/// è liberata prima in AstDB (serve AMI, se il tenant ha postazioni).
+/// è liberata prima in AstDB (serve Asterisk, se il tenant ha postazioni).
 pub async fn set_options(
     state: &AppState,
     tenant: &TenantContext,

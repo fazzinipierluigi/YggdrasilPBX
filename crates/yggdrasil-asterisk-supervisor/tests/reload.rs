@@ -40,9 +40,6 @@ fn test_config(data_dir: std::path::PathBuf) -> SupervisorConfig {
         ari_port: free_port(),
         ari_username: "yggdrasil".to_string(),
         ari_password: "changeme".to_string(),
-        ami_port: 5038,
-        ami_username: "svc-ami".to_string(),
-        ami_password: "changeme-ami".to_string(),
         health_check_interval: Duration::from_millis(200),
         // Soglia alta: un fake lento sotto carico non deve essere scambiato
         // per un crash, gli unici riavvii ammessi sono quelli del reload.

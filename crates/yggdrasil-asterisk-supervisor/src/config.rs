@@ -23,11 +23,6 @@ pub struct SupervisorConfig {
     pub ari_port: u16,
     pub ari_username: String,
     pub ari_password: String,
-    /// Porta dell'AMI in `manager.conf`, solo su 127.0.0.1: il server la usa
-    /// per leggere e scrivere AstDB (hot desking).
-    pub ami_port: u16,
-    pub ami_username: String,
-    pub ami_password: String,
     pub health_check_interval: Duration,
     pub max_consecutive_health_check_failures: u32,
     pub restart_backoff: BackoffConfig,
@@ -48,9 +43,6 @@ impl std::fmt::Debug for SupervisorConfig {
             .field("ari_port", &self.ari_port)
             .field("ari_username", &self.ari_username)
             .field("ari_password", &"***REDATTO***")
-            .field("ami_port", &self.ami_port)
-            .field("ami_username", &self.ami_username)
-            .field("ami_password", &"***REDATTO***")
             .field("health_check_interval", &self.health_check_interval)
             .field(
                 "max_consecutive_health_check_failures",
@@ -85,9 +77,6 @@ mod tests {
             ari_port: 8088,
             ari_username: "svc-ari".to_string(),
             ari_password: "super-segreta".to_string(),
-            ami_port: 5038,
-            ami_username: "svc-ami".to_string(),
-            ami_password: "changeme-ami".to_string(),
             health_check_interval: Duration::from_secs(5),
             max_consecutive_health_check_failures: 3,
             restart_backoff: backoff(),
@@ -108,11 +97,6 @@ mod tests {
             "ari_username deve restare visibile sulla sua riga: {formatted}"
         );
         assert!(formatted.contains("8088"), "ari_port deve restare visibile");
-        assert!(
-            !formatted.contains("changeme-ami"),
-            "la password AMI non deve apparire nel Debug: {formatted}"
-        );
-        assert!(formatted.contains("5038"), "ami_port deve restare visibile");
     }
 
     #[test]

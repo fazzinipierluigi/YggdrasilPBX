@@ -344,8 +344,7 @@ async fn service_main() {
             asterisk_status: asterisk_status_rx.clone(),
             active_calls: active_calls_rx.clone(),
             ari: None,
-            ami: None,
-            hotdesk_lock: Default::default(),
+            hotdesk: Default::default(),
             // Placeholder legittimo: in setup mode nessuna rotta di dominio
             // Extensions/Trunks/Queues è raggiungibile, il valore non verrà
             // mai letto.
@@ -422,18 +421,14 @@ async fn service_main() {
         }
     };
 
-    // AMI e ARI ascoltano su 127.0.0.1: una porta uguale a quella del
-    // pannello farebbe fallire uno dei due bind.
-    for (name, port) in [
-        ("ami_port", asterisk_config.ami_port),
-        ("ari_port", asterisk_config.ari_port),
-    ] {
-        if config.port_in_use(port) {
-            tracing::error!(
-                "platform_config: {name} {port} coincide con una porta del pannello (config.toml)"
-            );
-            std::process::exit(1);
-        }
+    // ARI ascolta su 127.0.0.1: una porta uguale a quella del pannello
+    // farebbe fallire uno dei due bind.
+    if config.port_in_use(asterisk_config.ari_port) {
+        tracing::error!(
+            "platform_config: ari_port {} coincide con una porta del pannello (config.toml)",
+            asterisk_config.ari_port
+        );
+        std::process::exit(1);
     }
 
     let state = yggdrasil_server::AppState {
@@ -450,8 +445,15 @@ async fn service_main() {
             asterisk_config.ari_username.clone(),
             asterisk_config.ari_password.clone(),
         )),
-        ami: Some(yggdrasil_server::ami_client(&asterisk_config)),
-        hotdesk_lock: Default::default(),
+        // AstDB via ARI (`ygg-astdb`): stesse credenziali; le risposte
+        // arrivano dal flusso degli eventi di `run_with_asterisk`.
+        hotdesk: yggdrasil_server::services::astdb::HotDesk::new(Some(std::sync::Arc::new(
+            yggdrasil_ari::AstDbClient::new(yggdrasil_ari::AriClient::new(
+                format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
+                asterisk_config.ari_username.clone(),
+                asterisk_config.ari_password.clone(),
+            )),
+        ))),
         asterisk_config_dir: asterisk_config.config_dir.clone(),
         asterisk_control: asterisk_control_tx,
     };
@@ -477,7 +479,7 @@ async fn service_main() {
     };
 
     let cdr_mongo = state.mongo.clone();
-    let hotdesk_lock = state.hotdesk_lock.clone();
+    let hotdesk = state.hotdesk.clone();
     if let Err(error) = run_with_asterisk(
         config,
         placeholder_app(state),
@@ -490,7 +492,7 @@ async fn service_main() {
         asterisk_control_rx,
         cdr_mongo,
         Some(local_channel),
-        hotdesk_lock,
+        hotdesk,
     )
     .await
     {
@@ -522,8 +524,7 @@ mod tests {
             asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
             active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
             ari: None,
-            ami: None,
-            hotdesk_lock: Default::default(),
+            hotdesk: Default::default(),
             asterisk_config_dir: std::env::temp_dir(),
             asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         }

@@ -16,12 +16,14 @@
 //! (Fase 5). Vedi `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`
 //! e `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`.
 
+mod astdb;
 mod call_events;
 mod calls;
 mod client;
 mod error;
 mod events;
 
+pub use astdb::{ASTDB_CONTEXT, ASTDB_EVENT, AstDbClient, AstDbError, is_astdb_channel};
 pub use call_events::{AriCallEvent, CallEvent, parse_call_event};
 pub use calls::{ActiveCall, ActiveCalls, endpoint_identifier, parse_ari_time_ms, tenant_of};
 pub use client::{

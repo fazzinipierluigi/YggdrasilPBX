@@ -220,7 +220,11 @@ impl Collector {
     /// concluso.
     pub fn apply(&mut self, event: CallEvent) -> Vec<CompletedCall> {
         match event {
-            CallEvent::Connected { channels } => self.connected(channels),
+            CallEvent::Connected { mut channels } => {
+                // I canali di `ygg-astdb` (accesso ad AstDB) non sono chiamate.
+                channels.retain(|channel| !yggdrasil_ari::is_astdb_channel(&channel.name));
+                self.connected(channels)
+            }
             CallEvent::Disconnected => {
                 for call in self.calls.values_mut() {
                     call.incomplete = true;
@@ -232,6 +236,9 @@ impl Collector {
                 Vec::new()
             }
             CallEvent::Event { at_ms, event } => {
+                if touches_astdb(&event) {
+                    return Vec::new();
+                }
                 self.last_ms = self.last_ms.max(at_ms);
                 if let Some(channel) = late_channel(&event)
                     && self.closed_set.contains(channel)
@@ -1063,6 +1070,31 @@ impl OpenCall {
     }
 }
 
+/// `true` se l'evento riguarda un canale di `ygg-astdb`: l'accesso ad AstDB
+/// via ARI non è una chiamata, e quei canali non si legano mai ad altri.
+fn touches_astdb(event: &AriCallEvent) -> bool {
+    let astdb = |channel: &AriChannel| yggdrasil_ari::is_astdb_channel(&channel.name);
+    match event {
+        AriCallEvent::ChannelCreated(channel)
+        | AriCallEvent::ChannelStateChange(channel)
+        | AriCallEvent::ChannelHangupRequest { channel, .. }
+        | AriCallEvent::ChannelDestroyed { channel, .. }
+        | AriCallEvent::ChannelUserevent { channel, .. }
+        | AriCallEvent::ChannelEnteredBridge { channel, .. }
+        | AriCallEvent::ChannelLeftBridge { channel, .. }
+        | AriCallEvent::BridgeBlindTransfer { channel, .. } => astdb(channel),
+        AriCallEvent::ChannelVarset { channel, .. } => channel.as_ref().is_some_and(astdb),
+        AriCallEvent::Dial { caller, peer, .. } => {
+            astdb(peer) || caller.as_ref().is_some_and(astdb)
+        }
+        AriCallEvent::BridgeAttendedTransfer {
+            transferer_first_leg,
+            transferer_second_leg,
+            ..
+        } => astdb(transferer_first_leg) || astdb(transferer_second_leg),
+    }
+}
+
 /// Canale che identifica la chiamata di un evento, per riconoscere gli
 /// eventi tardivi di chiamate già chiuse. `ChannelCreated` non lo è mai.
 fn late_channel(event: &AriCallEvent) -> Option<&str> {
@@ -1646,6 +1678,64 @@ mod tests {
 
     /// Eventi tardivi di una chiamata già chiusa non aprono una chiamata
     /// fantasma; quelli di canali davvero sconosciuti sì (inizio a metà).
+    /// I canali di `ygg-astdb` (accesso ad AstDB via ARI) non sono chiamate:
+    /// nessun record, nessuna chiamata aperta, né dagli eventi né
+    /// dall'istantanea di una connessione.
+    #[test]
+    fn astdb_channels_never_become_calls() {
+        let channel = |id: &str, leg: u8, state: &str| -> AriChannel {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "name": format!("Local/answer@ygg-astdb-00000001;{leg}"),
+                "state": state,
+                "creationtime": "2026-11-08T10:00:00.000+0100",
+                "channelvars": { "CHANNEL(linkedid)": "1800000000.1" },
+            }))
+            .unwrap()
+        };
+        let mut collector = Collector::new();
+        assert!(
+            collector
+                .apply(CallEvent::Connected {
+                    channels: vec![channel("1800000000.9", 1, "Up")],
+                })
+                .is_empty()
+        );
+        let events = vec![
+            AriCallEvent::ChannelCreated(channel("1800000000.1", 1, "Down")),
+            AriCallEvent::ChannelCreated(channel("1800000000.2", 2, "Down")),
+            AriCallEvent::ChannelStateChange(channel("1800000000.2", 2, "Up")),
+            AriCallEvent::ChannelUserevent {
+                channel: channel("1800000000.1", 1, "Up"),
+                eventname: "YggAstDb".to_string(),
+                userevent: [("req", "r1"), ("status", "ok")]
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            },
+            AriCallEvent::ChannelDestroyed {
+                channel: channel("1800000000.1", 1, "Up"),
+                cause: 16,
+                cause_txt: "Normal Clearing".to_string(),
+            },
+            AriCallEvent::ChannelDestroyed {
+                channel: channel("1800000000.2", 2, "Up"),
+                cause: 16,
+                cause_txt: "Normal Clearing".to_string(),
+            },
+        ];
+        for (n, event) in events.into_iter().enumerate() {
+            let at_ms = 1_800_000_000_000 + i64::try_from(n).unwrap();
+            assert!(
+                collector
+                    .apply(CallEvent::Event { at_ms, event })
+                    .is_empty()
+            );
+        }
+        assert!(collector.calls.is_empty());
+        assert!(collector.shutdown().is_empty());
+    }
+
     #[test]
     fn late_events_of_closed_calls_are_ignored() {
         let all = lines(INTERNAL);

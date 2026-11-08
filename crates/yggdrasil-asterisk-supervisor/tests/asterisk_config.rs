@@ -11,9 +11,6 @@ fn test_config(config_dir: std::path::PathBuf) -> SupervisorConfig {
         ari_port: 8088,
         ari_username: "svc-ari".to_string(),
         ari_password: "changeme".to_string(),
-        ami_port: 5038,
-        ami_username: "svc-ami".to_string(),
-        ami_password: "changeme-ami".to_string(),
         health_check_interval: std::time::Duration::from_secs(5),
         max_consecutive_health_check_failures: 3,
         restart_backoff: BackoffConfig {
@@ -287,14 +284,19 @@ fn no_logger_conf_without_a_log_file() {
     assert!(!config.config_dir.join("logger.conf").exists());
 }
 
-/// `manager.conf`: AMI solo in loopback sulla porta configurata, un solo
-/// utente con le credenziali configurate, accettato solo da 127.0.0.1, con
-/// il solo permesso `system` in scrittura (le azioni DB) e nessun permesso
-/// in lettura: le risposte alle azioni arrivano comunque, gli eventi no.
+/// AMI spento in modo esplicito: senza `manager.conf` Asterisk 22 lo tiene
+/// già spento, ma un file rimasto da una prova (o scritto a mano) lo
+/// riaccenderebbe. Il supervisore scrive sempre `enabled = no`.
 #[test]
-fn manager_conf_enables_a_loopback_only_ami_with_minimal_permissions() {
+fn manager_conf_disables_ami() {
     let tmp = tempfile::tempdir().unwrap();
     let config_dir = tmp.path().join("etc");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("manager.conf"),
+        "[general]\nenabled = yes\nport = 5038\n\n[intruso]\nsecret = x\nwrite = all\n",
+    )
+    .unwrap();
     let config = test_config(config_dir.clone());
 
     generate_minimal_config(&config).unwrap();
@@ -304,63 +306,5 @@ fn manager_conf_enables_a_loopback_only_ami_with_minimal_permissions() {
         .lines()
         .filter(|line| !line.starts_with(';') && !line.trim().is_empty())
         .collect();
-    assert_eq!(
-        lines,
-        vec![
-            "[general]",
-            "enabled = yes",
-            "webenabled = no",
-            "bindaddr = 127.0.0.1",
-            "port = 5038",
-            "displayconnects = no",
-            "[svc-ami]",
-            "secret = changeme-ami",
-            "deny = 0.0.0.0/0.0.0.0",
-            "permit = 127.0.0.1/255.255.255.255",
-            "write = system",
-        ],
-        "{content}"
-    );
-
-    let mode = std::fs::metadata(config_dir.join("manager.conf"))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(
-        mode & 0o077,
-        0,
-        "manager.conf deve essere leggibile solo dal proprietario, mode={mode:o}"
-    );
-}
-
-/// Credenziali AMI che spezzerebbero `manager.conf` (sezione, commento, a
-/// capo) non vengono scritte.
-#[test]
-fn manager_conf_refuses_credentials_that_break_the_file() {
-    for (username, password) in [
-        ("svc]ami", "ok"),
-        ("svc[ami", "ok"),
-        ("svc;ami", "ok"),
-        ("svc\nami", "ok"),
-        ("", "ok"),
-        ("svc-ami", "pass;word"),
-        ("svc-ami", "pass\r\nwrite = all"),
-        ("svc-ami", "pass]"),
-        ("svc-ami", ""),
-    ] {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_dir = tmp.path().join("etc");
-        let mut config = test_config(config_dir.clone());
-        config.ami_username = username.to_string();
-        config.ami_password = password.to_string();
-
-        assert!(
-            generate_minimal_config(&config).is_err(),
-            "{username:?} {password:?}"
-        );
-        assert!(
-            !config_dir.join("manager.conf").exists(),
-            "{username:?} {password:?}"
-        );
-    }
+    assert_eq!(lines, vec!["[general]", "enabled = no"], "{content}");
 }

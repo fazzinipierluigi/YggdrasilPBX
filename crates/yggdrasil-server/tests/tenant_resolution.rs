@@ -55,8 +55,7 @@ async fn resolves_tenant_from_path_segment() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
-        ami: None,
-        hotdesk_lock: Default::default(),
+        hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -91,8 +90,7 @@ async fn resolves_default_tenant_when_path_segment_absent() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
-        ami: None,
-        hotdesk_lock: Default::default(),
+        hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -118,8 +116,7 @@ async fn unknown_tenant_slug_returns_404() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
-        ami: None,
-        hotdesk_lock: Default::default(),
+        hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -150,8 +147,7 @@ async fn suspended_tenant_returns_403() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
-        ami: None,
-        hotdesk_lock: Default::default(),
+        hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -182,8 +178,7 @@ async fn provisioning_tenant_returns_403() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
-        ami: None,
-        hotdesk_lock: Default::default(),
+        hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -205,8 +200,7 @@ async fn no_active_tenants_at_all_returns_503_on_root_request() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
-        ami: None,
-        hotdesk_lock: Default::default(),
+        hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -237,8 +231,7 @@ async fn same_routes_respond_both_prefixed_and_at_root() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
-        ami: None,
-        hotdesk_lock: Default::default(),
+        hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };

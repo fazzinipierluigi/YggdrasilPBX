@@ -1132,6 +1132,59 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
     })
 }
 
+/// Context `ygg-astdb`: accesso ad AstDB per `yggdrasil` via ARI
+/// (`yggdrasil_ari::AstDbClient`), al posto di AMI e di
+/// `/asterisk/variable`. Fuori da ogni `tenant-…` e mai incluso: nessun
+/// endpoint lo raggiunge, ci arriva solo un canale
+/// `Local/answer@ygg-astdb` creato via ARI, la cui parte `;1` esegue `run`
+/// con le variabili della richiesta. Famiglia, chiave e valore passano da
+/// `FILTER` (il `-` in testa è il trattino letterale degli slug) e le chiavi
+/// stanno sempre sotto `ygg/`. Ogni esito torna con
+/// `UserEvent(YggAstDb,req: …,status: …)`; `tree` manda un evento per chiave
+/// (al massimo 1000) e poi il conteggio. Nel dialplan `DB()` e
+/// `DB_DELETE()` non sono bloccate come "pericolose" (verificato su
+/// Asterisk 22.11).
+fn astdb_context() -> String {
+    "[ygg-astdb]\n\
+     exten => answer,1,Answer()\n\
+     same => n,Wait(10)\n\
+     same => n,Hangup()\n\
+     exten => run,1,Set(YGG_R=${FILTER(0-9a-zA-Z,${YGG_REQ})})\n\
+     same => n,Set(YGG_F=${FILTER(-0-9a-zA-Z_/,${YGG_FAMILY})})\n\
+     same => n,Set(YGG_K=${FILTER(-0-9a-zA-Z_,${YGG_KEY})})\n\
+     same => n,Set(YGG_V=${FILTER(-0-9a-zA-Z_,${YGG_VALUE})})\n\
+     same => n,GotoIf($[\"${YGG_R}\"=\"\" | \"${YGG_F}\"=\"\"]?bad)\n\
+     same => n,GotoIf($[\"${YGG_OP}\"=\"get\"]?get)\n\
+     same => n,GotoIf($[\"${YGG_OP}\"=\"put\"]?put)\n\
+     same => n,GotoIf($[\"${YGG_OP}\"=\"del\"]?del)\n\
+     same => n,GotoIf($[\"${YGG_OP}\"=\"tree\"]?tree)\n\
+     same => n(bad),UserEvent(YggAstDb,req: ${YGG_R},status: error)\n\
+     same => n,Hangup()\n\
+     same => n(get),GotoIf($[\"${YGG_K}\"=\"\"]?bad)\n\
+     same => n,Set(YGG_X=${DB_EXISTS(ygg/${YGG_F}/${YGG_K})})\n\
+     same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: ${YGG_X},value: ${FILTER(-0-9a-zA-Z_,${DB_RESULT})})\n\
+     same => n,Hangup()\n\
+     same => n(put),GotoIf($[\"${YGG_K}\"=\"\"]?bad)\n\
+     same => n,Set(DB(ygg/${YGG_F}/${YGG_K})=${YGG_V})\n\
+     same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok)\n\
+     same => n,Hangup()\n\
+     same => n(del),GotoIf($[\"${YGG_K}\"=\"\"]?bad)\n\
+     same => n,Set(YGG_X=${DB_EXISTS(ygg/${YGG_F}/${YGG_K})})\n\
+     same => n,Set(YGG_D=${DB_DELETE(ygg/${YGG_F}/${YGG_K})})\n\
+     same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: ${YGG_X})\n\
+     same => n,Hangup()\n\
+     same => n(tree),Set(YGG_L=${DB_KEYS(ygg/${YGG_F})})\n\
+     same => n,Set(YGG_I=1)\n\
+     same => n(next),Set(YGG_K=${FILTER(-0-9a-zA-Z_,${CUT(YGG_L,\\,,${YGG_I})})})\n\
+     same => n,GotoIf($[\"${YGG_K}\"=\"\" | ${YGG_I} > 1000]?done)\n\
+     same => n,UserEvent(YggAstDb,req: ${YGG_R},status: item,key: ${YGG_K},value: ${FILTER(-0-9a-zA-Z_,${DB(ygg/${YGG_F}/${YGG_K})})})\n\
+     same => n,Set(YGG_I=$[${YGG_I} + 1])\n\
+     same => n,Goto(next)\n\
+     same => n(done),UserEvent(YggAstDb,req: ${YGG_R},status: ok,count: $[${YGG_I} - 1])\n\
+     same => n,Hangup()\n"
+        .to_string()
+}
+
 pub async fn generate_config(
     mongo: &MongoContext,
     config_dir: &Path,
@@ -1341,6 +1394,8 @@ pub async fn generate_config(
         dialplan.push_str(&tenant_contexts);
         dialplan.push_str(&extension_contexts);
     }
+
+    dialplan.push_str(&astdb_context());
 
     // Nessun rollback tra i tre file: se una scrittura fallisce, quelli già
     // sostituiti restano nuovi. Ogni singolo file è comunque sempre intero.

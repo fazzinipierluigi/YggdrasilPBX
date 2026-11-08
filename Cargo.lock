@@ -4312,6 +4312,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -6564,15 +6565,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "yggdrasil-ami"
-version = "0.1.0"
-dependencies = [
- "md-5",
- "thiserror 2.0.20",
- "tokio",
-]
-
-[[package]]
 name = "yggdrasil-ari"
 version = "0.1.0"
 dependencies = [
@@ -6605,7 +6597,6 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
- "uuid",
  "yggdrasil-ari",
  "yggdrasil-asterisk-supervisor",
  "yggdrasil-db",
@@ -6688,7 +6679,6 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "yggdrasil-acl",
- "yggdrasil-ami",
  "yggdrasil-ari",
  "yggdrasil-asterisk-supervisor",
  "yggdrasil-auth",

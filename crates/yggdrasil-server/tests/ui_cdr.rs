@@ -52,8 +52,7 @@ async fn fixture() -> Fixture {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: calls_rx,
         ari: None,
-        ami: None,
-        hotdesk_lock: Default::default(),
+        hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };

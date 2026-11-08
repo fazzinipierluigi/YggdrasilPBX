@@ -8,7 +8,6 @@ members = [
     "crates/yggdrasil-db",
     "crates/yggdrasil-heimdall",
     "crates/yggdrasil-ari",
-    "crates/yggdrasil-ami",
     "crates/yggdrasil-asterisk-supervisor",
     "crates/yggdrasil-bifrost",
     "crates/yggdrasil-tools",
@@ -33,7 +32,6 @@ yggdrasil-auth = { path = "crates/yggdrasil-auth" }
 yggdrasil-db = { path = "crates/yggdrasil-db" }
 yggdrasil-heimdall = { path = "crates/yggdrasil-heimdall" }
 yggdrasil-ari = { path = "crates/yggdrasil-ari" }
-yggdrasil-ami = { path = "crates/yggdrasil-ami" }
 yggdrasil-asterisk-supervisor = { path = "crates/yggdrasil-asterisk-supervisor" }
 yggdrasil-bifrost = { path = "crates/yggdrasil-bifrost" }
 yggdrasil-tools = { path = "crates/yggdrasil-tools" }
@@ -51,8 +49,6 @@ futures = "0.3.34"
 phonenumber = "0.3.10"
 # SHA-1 del PIN degli interni, uguale a `${SHA1()}` di Asterisk (già nel lock, via tungstenite): `cargo info sha1`.
 sha1 = "0.10.7"
-# MD5 del login `Challenge` dell'AMI (già nel lock, via mongodb): `cargo info md-5`.
-md-5 = "0.11.0"
 # Ora locale del registro chiamate e giorni dei filtri nel fuso di sistema:
 # `cargo info jiff` (stessa versione già nel Cargo.lock).
 jiff = "0.2.37"

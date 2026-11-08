@@ -1,8 +1,9 @@
 //! Campi avanzati dell'interno (opzioni e PIN) e postazioni condivise:
 //! REST con i permessi di `Extensions`, accesso e uscita dal pannello che
-//! scrivono AstDB via AMI e poi lo specchio in MongoDB, eventi `YggHotDesk`
-//! di Asterisk e riallineamento da AstDB. AMI è un server TCP finto con un
-//! AstDB in memoria, che risponde come Asterisk 22.
+//! scrivono AstDB e poi lo specchio in MongoDB, eventi `YggHotDesk` di
+//! Asterisk e riallineamento da AstDB. AstDB è un backend in memoria dietro
+//! l'astrazione `AstDb` (in produzione ARI e il context `ygg-astdb`, provato
+//! in `yggdrasil-ari/tests/astdb.rs`).
 
 mod common;
 
@@ -11,88 +12,21 @@ use axum::http::StatusCode;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, PermissionDeclaration, Role, assign_roles};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
+use yggdrasil_server::services::astdb::{AstDb, AstDbError, AstDbFuture, HotDesk};
 use yggdrasil_server::services::hotdesk::{self, HotDeskEvent};
 use yggdrasil_telephony::extension::{self as domain, Extension};
 
 const FORM: &str = "application/x-www-form-urlencoded";
 
-/// AstDB del server AMI finto: chiave completa (`/ygg/acme/at/100`) e valore.
-type AstDb = Arc<Mutex<BTreeMap<String, String>>>;
+/// AstDB in memoria: chiave completa (`/ygg/acme/at/100`) e valore.
+type AstDbMap = Arc<Mutex<BTreeMap<String, String>>>;
 
-fn field<'a>(message: &'a [(String, String)], name: &str) -> &'a str {
-    message
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .map_or("", |(_, value)| value.as_str())
-}
-
-/// Risposta di Asterisk 22 a un'azione DB (formati verificati su 22.11).
-fn reply(db: &AstDb, message: &[(String, String)]) -> String {
-    let id = field(message, "ActionID");
-    let family = field(message, "Family");
-    let key = field(message, "Key");
-    let full = format!("/{family}/{key}");
-    let mut db = db.lock().unwrap();
-    match field(message, "Action") {
-        "Challenge" => {
-            format!("Response: Success\r\nActionID: {id}\r\nChallenge: 595791619\r\n\r\n")
-        }
-        "Login" => format!(
-            "Response: Success\r\nActionID: {id}\r\nMessage: Authentication accepted\r\n\r\n"
-        ),
-        "DBGet" => match db.get(&full) {
-            Some(value) => format!(
-                "Response: Success\r\nActionID: {id}\r\nEventList: start\r\nMessage: Result will follow\r\n\r\n\
-                 Event: DBGetResponse\r\nFamily: {family}\r\nKey: {key}\r\nVal: {value}\r\nActionID: {id}\r\n\r\n\
-                 Event: DBGetComplete\r\nActionID: {id}\r\nEventList: Complete\r\nListItems: 1\r\n\r\n"
-            ),
-            None => format!(
-                "Response: Error\r\nActionID: {id}\r\nMessage: Database entry not found\r\n\r\n"
-            ),
-        },
-        "DBPut" => {
-            db.insert(full, field(message, "Val").to_string());
-            format!(
-                "Response: Success\r\nActionID: {id}\r\nMessage: Updated database successfully\r\n\r\n"
-            )
-        }
-        "DBDel" => match db.remove(&full) {
-            Some(_) => format!(
-                "Response: Success\r\nActionID: {id}\r\nMessage: Key deleted successfully\r\n\r\n"
-            ),
-            None => format!(
-                "Response: Error\r\nActionID: {id}\r\nMessage: Database entry could not be deleted\r\n\r\n"
-            ),
-        },
-        "DBGetTree" => {
-            let prefix = format!("/{family}/");
-            let mut text = format!(
-                "Response: Success\r\nActionID: {id}\r\nEventList: start\r\nMessage: Result will follow\r\n\r\n"
-            );
-            let mut count = 0;
-            for (k, v) in db.iter().filter(|(k, _)| k.starts_with(&prefix)) {
-                count += 1;
-                text.push_str(&format!(
-                    "Event: DBGetTreeResponse\r\nKey: {k}\r\nVal: {v}\r\nActionID: {id}\r\n\r\n"
-                ));
-            }
-            text.push_str(&format!(
-                "Event: DBGetTreeComplete\r\nActionID: {id}\r\nEventList: Complete\r\nListItems: {count}\r\n\r\n"
-            ));
-            text
-        }
-        _ => format!("Response: Error\r\nActionID: {id}\r\nMessage: Permission denied\r\n\r\n"),
-    }
-}
-
-/// Guasto programmato del server AMI finto: alla `n`-esima azione DB (da
-/// 1, contando tutte le connessioni) chiude la connessione senza
-/// eseguirla, una volta sola. 0: nessun guasto.
+/// Guasto programmato: alla `n`-esima operazione (da 1) l'operazione
+/// fallisce senza essere eseguita, una volta sola. 0: nessun guasto.
 #[derive(Clone, Default)]
 struct Failure {
     at: Arc<AtomicUsize>,
@@ -105,7 +39,7 @@ impl Failure {
         self.at.store(n, Ordering::SeqCst);
     }
 
-    /// `true` se l'azione corrente deve fallire.
+    /// `true` se l'operazione corrente deve fallire.
     fn hit(&self) -> bool {
         let at = self.at.load(Ordering::SeqCst);
         if at == 0 {
@@ -120,69 +54,108 @@ impl Failure {
     }
 }
 
-/// Server AMI finto: indirizzo e AstDB condiviso.
-async fn start_ami() -> (String, AstDb) {
-    let (addr, db, _) = start_ami_with_failure().await;
-    (addr, db)
+/// Backend in memoria con le regole del context `ygg-astdb` (chiavi sotto
+/// `ygg/`, `tree` del primo livello). `down`: Asterisk non raggiungibile.
+struct Memory {
+    db: AstDbMap,
+    failure: Failure,
+    down: bool,
 }
 
-async fn start_ami_with_failure() -> (String, AstDb, Failure) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    let db: AstDb = Arc::new(Mutex::new(BTreeMap::new()));
-    let shared = db.clone();
-    let failure = Failure::default();
-    let shared_failure = failure.clone();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let db = shared.clone();
-            let failure = shared_failure.clone();
-            tokio::spawn(async move {
-                let (read, mut write) = stream.into_split();
-                let mut lines = BufReader::new(read).lines();
-                if write
-                    .write_all(b"Asterisk Call Manager/11.0.0\r\n")
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                let mut message = Vec::new();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let line = line.trim_end_matches('\r').to_string();
-                    if !line.is_empty() {
-                        let (k, v) = line.split_once(':').unwrap_or((&line, ""));
-                        message.push((k.to_string(), v.trim_start().to_string()));
-                        continue;
-                    }
-                    let current = std::mem::take(&mut message);
-                    if field(&current, "Action") == "Logoff" {
-                        return;
-                    }
-                    if field(&current, "Action").starts_with("DB") && failure.hit() {
-                        return;
-                    }
-                    let text = reply(&db, &current);
-                    if write.write_all(text.as_bytes()).await.is_err() {
-                        return;
-                    }
-                }
-            });
+impl Memory {
+    fn check(&self) -> Result<(), AstDbError> {
+        if self.down || self.failure.hit() {
+            return Err(AstDbError::Timeout);
         }
-    });
-    (addr, db, failure)
+        Ok(())
+    }
 }
 
-/// Indirizzo su cui non ascolta nessuno.
-fn closed_address() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().to_string()
+impl AstDb for Memory {
+    fn get<'a>(&'a self, family: &'a str, key: &'a str) -> AstDbFuture<'a, Option<String>> {
+        Box::pin(async move {
+            self.check()?;
+            Ok(self
+                .db
+                .lock()
+                .unwrap()
+                .get(&format!("/{family}/{key}"))
+                .cloned())
+        })
+    }
+
+    fn put<'a>(&'a self, family: &'a str, key: &'a str, value: &'a str) -> AstDbFuture<'a, ()> {
+        Box::pin(async move {
+            self.check()?;
+            self.db
+                .lock()
+                .unwrap()
+                .insert(format!("/{family}/{key}"), value.to_string());
+            Ok(())
+        })
+    }
+
+    fn del<'a>(&'a self, family: &'a str, key: &'a str) -> AstDbFuture<'a, bool> {
+        Box::pin(async move {
+            self.check()?;
+            Ok(self
+                .db
+                .lock()
+                .unwrap()
+                .remove(&format!("/{family}/{key}"))
+                .is_some())
+        })
+    }
+
+    fn tree<'a>(&'a self, family: &'a str) -> AstDbFuture<'a, Vec<(String, String)>> {
+        Box::pin(async move {
+            self.check()?;
+            let prefix = format!("/{family}/");
+            Ok(self
+                .db
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|(k, v)| {
+                    k.strip_prefix(&prefix)
+                        .filter(|rest| !rest.contains('/'))
+                        .map(|rest| (rest.to_string(), v.clone()))
+                })
+                .collect())
+        })
+    }
+}
+
+/// Backend in memoria e il suo AstDB.
+async fn start_astdb() -> (Arc<dyn AstDb>, AstDbMap) {
+    let (backend, db, _) = start_astdb_with_failure().await;
+    (backend, db)
+}
+
+async fn start_astdb_with_failure() -> (Arc<dyn AstDb>, AstDbMap, Failure) {
+    let db: AstDbMap = Arc::new(Mutex::new(BTreeMap::new()));
+    let failure = Failure::default();
+    let backend = Memory {
+        db: db.clone(),
+        failure: failure.clone(),
+        down: false,
+    };
+    (Arc::new(backend), db, failure)
+}
+
+/// Asterisk non raggiungibile: ogni operazione fallisce.
+fn unreachable_astdb() -> Arc<dyn AstDb> {
+    Arc::new(Memory {
+        db: Arc::new(Mutex::new(BTreeMap::new())),
+        failure: Failure::default(),
+        down: true,
+    })
 }
 
 async fn state(
     mongo: &common::TestMongo,
     config_dir: &std::path::Path,
-    ami: Option<&str>,
+    astdb: Option<Arc<dyn AstDb>>,
 ) -> AppState {
     AppState {
         mongo: std::sync::Arc::new(
@@ -196,8 +169,7 @@ async fn state(
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
-        ami: ami.map(|addr| yggdrasil_ami::AmiClient::new(addr, "ygg", "segreta")),
-        hotdesk_lock: Default::default(),
+        hotdesk: HotDesk::new(astdb),
         asterisk_config_dir: config_dir.to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     }
@@ -341,7 +313,7 @@ async fn occupant(state: &AppState, desk: &str) -> Option<String> {
         .and_then(|extension: Extension| extension.occupant)
 }
 
-fn astdb(db: &AstDb) -> Vec<(String, String)> {
+fn astdb(db: &AstDbMap) -> Vec<(String, String)> {
     db.lock()
         .unwrap()
         .iter()
@@ -662,8 +634,8 @@ fn every_new_extension_endpoint_declares_its_permission() {
 async fn panel_login_writes_astdb_and_the_mirror() {
     let tmp = tempfile::tempdir().unwrap();
     let mongo = common::start().await;
-    let (ami, astdb_state) = start_ami().await;
-    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    let (backend, astdb_state) = start_astdb().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -726,8 +698,8 @@ async fn panel_login_writes_astdb_and_the_mirror() {
 async fn close_logins_move_the_user_and_replace_the_occupant() {
     let tmp = tempfile::tempdir().unwrap();
     let mongo = common::start().await;
-    let (ami, astdb_state) = start_ami().await;
-    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    let (backend, astdb_state) = start_astdb().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -778,8 +750,8 @@ async fn close_logins_move_the_user_and_replace_the_occupant() {
 async fn panel_login_validation() {
     let tmp = tempfile::tempdir().unwrap();
     let mongo = common::start().await;
-    let (ami, astdb_state) = start_ami().await;
-    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    let (backend, astdb_state) = start_astdb().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
     domain::create_extension(&tenant_db(&state), "mario", "Mario", "acme")
@@ -837,14 +809,13 @@ async fn panel_login_validation() {
     assert_eq!(astdb(&astdb_state), vec![]);
 }
 
-/// AMI non raggiungibile (o assente): errore chiaro, nessuno stato scritto
-/// nello specchio.
+/// Asterisk non raggiungibile (o backend assente): errore chiaro, nessuno
+/// stato scritto nello specchio.
 #[tokio::test]
-async fn unreachable_ami_is_a_clear_error_and_leaves_the_mirror_alone() {
+async fn unreachable_asterisk_is_a_clear_error_and_leaves_the_mirror_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let mongo = common::start().await;
-    let closed = closed_address();
-    let state = state(&mongo, tmp.path(), Some(&closed)).await;
+    let state = state(&mongo, tmp.path(), Some(unreachable_astdb())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -863,7 +834,7 @@ async fn unreachable_ami_is_a_clear_error_and_leaves_the_mirror_alone() {
     assert_eq!(occupant(&state, "200").await, None);
 
     let mut without = state.clone();
-    without.ami = None;
+    without.hotdesk = HotDesk::default();
     let router = app(without);
     let (status, message) = send(
         &router,
@@ -884,8 +855,8 @@ async fn unreachable_ami_is_a_clear_error_and_leaves_the_mirror_alone() {
 async fn deleting_the_occupant_or_the_desk_frees_the_occupancy() {
     let tmp = tempfile::tempdir().unwrap();
     let mongo = common::start().await;
-    let (ami, astdb_state) = start_ami().await;
-    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    let (backend, astdb_state) = start_astdb().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -944,8 +915,8 @@ async fn deleting_the_occupant_or_the_desk_frees_the_occupancy() {
 async fn changing_hot_desk_frees_the_occupancy() {
     let tmp = tempfile::tempdir().unwrap();
     let mongo = common::start().await;
-    let (ami, astdb_state) = start_ami().await;
-    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    let (backend, astdb_state) = start_astdb().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -1025,8 +996,7 @@ async fn hot_desk_events_update_the_mirror_and_are_forwarded() {
     let stop = shutdown.clone();
     let task = tokio::spawn(hotdesk::run_hotdesk_events(
         state.mongo.clone(),
-        None,
-        state.hotdesk_lock.clone(),
+        HotDesk::default(),
         events_rx,
         forward_tx,
         async move { stop.cancelled().await },
@@ -1139,8 +1109,8 @@ fn hot_desk_events_are_parsed_and_validated() {
 async fn reconcile_rebuilds_the_mirror_from_astdb() {
     let tmp = tempfile::tempdir().unwrap();
     let mongo = common::start().await;
-    let (ami, astdb_state) = start_ami().await;
-    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    let (backend, astdb_state) = start_astdb().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
     let db = tenant_db(&state);
@@ -1171,18 +1141,19 @@ async fn reconcile_rebuilds_the_mirror_from_astdb() {
         astdb.insert("/ygg/acme/at/100".into(), "201".into());
     }
 
-    hotdesk::reconcile_hotdesk(
-        &state.mongo,
-        state.ami.as_ref().unwrap(),
-        &state.hotdesk_lock,
-    )
-    .await
-    .unwrap();
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
 
     assert_eq!(occupant(&state, "200").await.as_deref(), Some("101"));
     assert_eq!(occupant(&state, "201").await, None);
     assert_eq!(occupant(&state, "202").await, None);
-    // Le chiavi orfane sono cancellate, la coppia valida resta.
+    // Al primo riallineamento le chiavi orfane restano (un `*11` potrebbe
+    // essere a metà); al secondo, ancora orfane, sono cancellate.
+    assert_eq!(astdb(&astdb_state).len(), 5);
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
     assert_eq!(
         astdb(&astdb_state),
         vec![
@@ -1191,15 +1162,80 @@ async fn reconcile_rebuilds_the_mirror_from_astdb() {
         ]
     );
 
-    // Con l'AMI irraggiungibile il riallineamento fallisce senza toccare lo
-    // specchio.
-    let closed = yggdrasil_ami::AmiClient::new(closed_address(), "ygg", "segreta");
+    // Con Asterisk irraggiungibile il riallineamento fallisce senza toccare
+    // lo specchio.
+    let down = HotDesk::new(Some(unreachable_astdb()));
     assert!(
-        hotdesk::reconcile_hotdesk(&state.mongo, &closed, &state.hotdesk_lock)
+        hotdesk::reconcile_hotdesk(&state.mongo, &down)
             .await
             .is_err()
     );
     assert_eq!(occupant(&state, "200").await.as_deref(), Some("101"));
+}
+
+/// Dubbio 2: una chiave orfana si cancella solo se lo è in due
+/// riallineamenti consecutivi con lo stesso valore. Un `*11` che scrive
+/// `hotdesk` e poi `at` non viene rotto da un riallineamento caduto fra le
+/// due scritture.
+#[tokio::test]
+async fn orphans_are_deleted_only_when_seen_twice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (backend, astdb_state) = start_astdb().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+
+    // `*11` di 100 su 200 a metà: `hotdesk` scritto, `at` non ancora.
+    astdb_state
+        .lock()
+        .unwrap()
+        .insert("/ygg/acme/hotdesk/200".into(), "100".into());
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+    assert_eq!(
+        astdb(&astdb_state),
+        vec![entry("/ygg/acme/hotdesk/200", "100")]
+    );
+    assert_eq!(occupant(&state, "200").await, None);
+
+    // Il dialplan completa l'accesso: al riallineamento seguente la coppia è
+    // valida e resta.
+    astdb_state
+        .lock()
+        .unwrap()
+        .insert("/ygg/acme/at/100".into(), "200".into());
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+    assert_eq!(astdb(&astdb_state).len(), 2);
+    assert_eq!(occupant(&state, "200").await.as_deref(), Some("100"));
+
+    // Un orfano che cambia valore fra due riallineamenti ricomincia da capo.
+    {
+        let mut astdb = astdb_state.lock().unwrap();
+        astdb.clear();
+        astdb.insert("/ygg/acme/hotdesk/201".into(), "100".into());
+    }
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+    astdb_state
+        .lock()
+        .unwrap()
+        .insert("/ygg/acme/hotdesk/201".into(), "101".into());
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+    assert_eq!(
+        astdb(&astdb_state),
+        vec![entry("/ygg/acme/hotdesk/201", "101")]
+    );
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+    assert_eq!(astdb(&astdb_state), vec![]);
 }
 
 /// `ARI Connected` (avvio o riconnessione) fa partire il riallineamento.
@@ -1207,8 +1243,8 @@ async fn reconcile_rebuilds_the_mirror_from_astdb() {
 async fn ari_connection_triggers_the_reconcile() {
     let tmp = tempfile::tempdir().unwrap();
     let mongo = common::start().await;
-    let (ami, astdb_state) = start_ami().await;
-    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    let (backend, astdb_state) = start_astdb().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
     {
@@ -1223,8 +1259,7 @@ async fn ari_connection_triggers_the_reconcile() {
     let stop = shutdown.clone();
     let task = tokio::spawn(hotdesk::run_hotdesk_events(
         state.mongo.clone(),
-        state.ami.clone(),
-        state.hotdesk_lock.clone(),
+        state.hotdesk.clone(),
         events_rx,
         forward_tx,
         async move { stop.cancelled().await },
@@ -1257,8 +1292,8 @@ async fn ari_connection_triggers_the_reconcile() {
 async fn concurrent_logins_of_the_same_user_stay_consistent() {
     let tmp = tempfile::tempdir().unwrap();
     let mongo = common::start().await;
-    let (ami, astdb_state) = start_ami().await;
-    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    let (backend, astdb_state) = start_astdb().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -1301,15 +1336,15 @@ async fn concurrent_logins_of_the_same_user_stay_consistent() {
     }
 }
 
-/// I2 e M11: AMI che cade dopo la prima scrittura. L'errore è chiaro e il
+/// I2 e M11: Asterisk che non risponde dopo la prima scrittura. L'errore è chiaro e il
 /// tenant si riallinea subito da AstDB: nessuna chiave a metà, specchio
 /// uguale ad AstDB.
 #[tokio::test]
-async fn ami_failing_mid_login_is_reconciled_right_away() {
+async fn astdb_failing_mid_login_is_reconciled_right_away() {
     let tmp = tempfile::tempdir().unwrap();
     let mongo = common::start().await;
-    let (ami, astdb_state, failure) = start_ami_with_failure().await;
-    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    let (backend, astdb_state, failure) = start_astdb_with_failure().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -1342,9 +1377,17 @@ async fn ami_failing_mid_login_is_reconciled_right_away() {
     assert!(!message.contains("non è cambiata"), "{message}");
 
     // `hotdesk/200=101` senza `at/101` non è un'occupazione valida: il
-    // riallineamento la cancella e libera la postazione nello specchio.
-    assert_eq!(astdb(&astdb_state), vec![]);
+    // riallineamento subito dopo l'errore libera la postazione nello
+    // specchio; la chiave orfana sparisce al riallineamento seguente.
     assert_eq!(occupant(&state, "200").await, None);
+    assert_eq!(
+        astdb(&astdb_state),
+        vec![entry("/ygg/acme/hotdesk/200", "101")]
+    );
+    hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+        .await
+        .unwrap();
+    assert_eq!(astdb(&astdb_state), vec![]);
 }
 
 /// M11: due tenant con lo stesso numero di postazione restano separati, dal
@@ -1353,8 +1396,8 @@ async fn ami_failing_mid_login_is_reconciled_right_away() {
 async fn tenants_with_the_same_desk_number_stay_separate() {
     let tmp = tempfile::tempdir().unwrap();
     let mongo = common::start().await;
-    let (ami, astdb_state) = start_ami().await;
-    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    let (backend, astdb_state) = start_astdb().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
     setup_tenant(&state, "acme-two", "user-2", write_extensions()).await;
@@ -1401,8 +1444,7 @@ async fn tenants_with_the_same_desk_number_stay_separate() {
     let stop = shutdown.clone();
     let task = tokio::spawn(hotdesk::run_hotdesk_events(
         state.mongo.clone(),
-        None,
-        state.hotdesk_lock.clone(),
+        HotDesk::default(),
         events_rx,
         forward_tx,
         async move { stop.cancelled().await },
@@ -1493,8 +1535,7 @@ async fn other_events_are_forwarded_in_order_also_at_shutdown() {
         .unwrap();
     hotdesk::run_hotdesk_events(
         state.mongo.clone(),
-        None,
-        state.hotdesk_lock.clone(),
+        HotDesk::default(),
         events_rx,
         forward_tx,
         async {},
@@ -1516,8 +1557,8 @@ async fn other_events_are_forwarded_in_order_also_at_shutdown() {
 async fn creating_an_extension_clears_stale_astdb_keys() {
     let tmp = tempfile::tempdir().unwrap();
     let mongo = common::start().await;
-    let (ami, astdb_state) = start_ami().await;
-    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    let (backend, astdb_state) = start_astdb().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
     astdb_state

@@ -508,12 +508,30 @@ fn context(dialplan: &str, name: &str) -> String {
 
 /// Genera la configurazione e restituisce `(pjsip.conf, extensions.conf)`.
 async fn generate(mongo: &common::TestMongo) -> (String, String) {
+    let (pjsip, dialplan) = generate_full(mongo).await;
+    (pjsip, without_astdb(&dialplan))
+}
+
+/// Come [`generate`], con il context `ygg-astdb`.
+async fn generate_full(mongo: &common::TestMongo) -> (String, String) {
     let tmp = tempfile::tempdir().unwrap();
     generate_config(&mongo.ctx, tmp.path()).await.unwrap();
     (
         std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap(),
         std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap(),
     )
+}
+
+/// Il dialplan senza `[ygg-astdb]`, che non appartiene a nessun tenant e ha
+/// un test suo: i test sui context dei tenant non lo vedono.
+fn without_astdb(dialplan: &str) -> String {
+    let Some(start) = dialplan.find("[ygg-astdb]\n") else {
+        return dialplan.to_string();
+    };
+    let end = dialplan[start + 1..]
+        .find("\n[")
+        .map_or(dialplan.len(), |offset| start + 1 + offset + 1);
+    format!("{}{}", &dialplan[..start], &dialplan[end..])
 }
 
 /// Crea il trunk e, se è `ip`, lo approva come farebbe la piattaforma: solo
@@ -2811,4 +2829,70 @@ async fn numbers_with_letters_never_get_hot_desking_contexts() {
         logs.contains("WARN") && logs.contains("mario") && logs.contains("sala2"),
         "{logs}"
     );
+}
+
+/// Testo atteso del context `ygg-astdb` (accesso ad AstDB via ARI): le
+/// chiavi stanno sempre sotto `ygg/`, famiglia, chiave e valore passano dal
+/// filtro (il `-` in testa è il trattino letterale degli slug), ogni esito
+/// torna con `UserEvent(YggAstDb,…)` correlato da `req`.
+const ASTDB_CONTEXT: &str = "\
+exten => answer,1,Answer()
+same => n,Wait(10)
+same => n,Hangup()
+exten => run,1,Set(YGG_R=${FILTER(0-9a-zA-Z,${YGG_REQ})})
+same => n,Set(YGG_F=${FILTER(-0-9a-zA-Z_/,${YGG_FAMILY})})
+same => n,Set(YGG_K=${FILTER(-0-9a-zA-Z_,${YGG_KEY})})
+same => n,Set(YGG_V=${FILTER(-0-9a-zA-Z_,${YGG_VALUE})})
+same => n,GotoIf($[\"${YGG_R}\"=\"\" | \"${YGG_F}\"=\"\"]?bad)
+same => n,GotoIf($[\"${YGG_OP}\"=\"get\"]?get)
+same => n,GotoIf($[\"${YGG_OP}\"=\"put\"]?put)
+same => n,GotoIf($[\"${YGG_OP}\"=\"del\"]?del)
+same => n,GotoIf($[\"${YGG_OP}\"=\"tree\"]?tree)
+same => n(bad),UserEvent(YggAstDb,req: ${YGG_R},status: error)
+same => n,Hangup()
+same => n(get),GotoIf($[\"${YGG_K}\"=\"\"]?bad)
+same => n,Set(YGG_X=${DB_EXISTS(ygg/${YGG_F}/${YGG_K})})
+same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: ${YGG_X},value: ${FILTER(-0-9a-zA-Z_,${DB_RESULT})})
+same => n,Hangup()
+same => n(put),GotoIf($[\"${YGG_K}\"=\"\"]?bad)
+same => n,Set(DB(ygg/${YGG_F}/${YGG_K})=${YGG_V})
+same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok)
+same => n,Hangup()
+same => n(del),GotoIf($[\"${YGG_K}\"=\"\"]?bad)
+same => n,Set(YGG_X=${DB_EXISTS(ygg/${YGG_F}/${YGG_K})})
+same => n,Set(YGG_D=${DB_DELETE(ygg/${YGG_F}/${YGG_K})})
+same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: ${YGG_X})
+same => n,Hangup()
+same => n(tree),Set(YGG_L=${DB_KEYS(ygg/${YGG_F})})
+same => n,Set(YGG_I=1)
+same => n(next),Set(YGG_K=${FILTER(-0-9a-zA-Z_,${CUT(YGG_L,\\,,${YGG_I})})})
+same => n,GotoIf($[\"${YGG_K}\"=\"\" | ${YGG_I} > 1000]?done)
+same => n,UserEvent(YggAstDb,req: ${YGG_R},status: item,key: ${YGG_K},value: ${FILTER(-0-9a-zA-Z_,${DB(ygg/${YGG_F}/${YGG_K})})})
+same => n,Set(YGG_I=$[${YGG_I} + 1])
+same => n,Goto(next)
+same => n(done),UserEvent(YggAstDb,req: ${YGG_R},status: ok,count: $[${YGG_I} - 1])
+same => n,Hangup()
+";
+
+/// `ygg-astdb` c'è sempre, anche senza tenant, è uno solo e nessun context
+/// lo include: un telefono non può raggiungerlo.
+#[tokio::test]
+async fn astdb_context_is_generated_and_unreachable_from_endpoints() {
+    let mongo = common::start().await;
+    let (_, empty) = generate_full(&mongo).await;
+    assert_eq!(context(&empty, "ygg-astdb"), ASTDB_CONTEXT);
+
+    tenant_with_desk(&mongo, "acme").await;
+    let (pjsip, dialplan) = generate_full(&mongo).await;
+    assert_eq!(context(&dialplan, "ygg-astdb"), ASTDB_CONTEXT);
+    assert!(!dialplan.contains("include => ygg-astdb"), "{dialplan}");
+    assert!(!pjsip.contains("ygg-astdb"), "{pjsip}");
+    // Le chiavi scritte stanno tutte sotto `ygg/`.
+    for line in ASTDB_CONTEXT.lines() {
+        for function in ["DB(", "DB_EXISTS(", "DB_DELETE(", "DB_KEYS("] {
+            for (index, _) in line.match_indices(function) {
+                assert!(line[index + function.len()..].starts_with("ygg/"), "{line}");
+            }
+        }
+    }
 }

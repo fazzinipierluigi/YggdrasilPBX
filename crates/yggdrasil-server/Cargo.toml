@@ -21,7 +21,6 @@ test-fixtures = []
 yggdrasil-acl = { workspace = true }
 yggdrasil-db = { workspace = true }
 yggdrasil-ari = { workspace = true }
-yggdrasil-ami = { workspace = true }
 yggdrasil-asterisk-supervisor = { workspace = true }
 yggdrasil-telephony = { workspace = true }
 yggdrasil-tui = { workspace = true }

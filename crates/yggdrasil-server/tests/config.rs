@@ -418,7 +418,7 @@ fn tui_socket_from_the_tui_section() {
 }
 
 /// Porte del pannello: `http_port` sempre, `https_port` in `direct_tls`.
-/// All'avvio il server rifiuta un AMI (o un ARI) sulla stessa porta.
+/// All'avvio il server rifiuta un ARI sulla stessa porta.
 #[test]
 fn port_in_use_covers_http_and_https_ports() {
     let path = write_temp_config(
