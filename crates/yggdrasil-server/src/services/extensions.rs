@@ -22,7 +22,11 @@ pub struct ExtensionInfo {
     pub outbound_caller_id: Option<String>,
     pub class_of_service: Option<String>,
     pub max_devices: u8,
-    pub mobile: Option<MobileForward>,
+    /// Cellulare (numero unico); assente: nessuno.
+    pub mobile_number: Option<String>,
+    /// Secondi prima che squilli il cellulare; assente: insieme ai telefoni
+    /// (o nessun cellulare). Stessi nomi dei campi del form delle opzioni.
+    pub mobile_delay: Option<u8>,
     pub hot_desk: bool,
     pub has_pin: bool,
     /// Solo per le postazioni: l'interno che la occupa (specchio di AstDB).
@@ -38,7 +42,14 @@ impl From<Extension> for ExtensionInfo {
             outbound_caller_id: extension.outbound_caller_id,
             class_of_service: extension.class_of_service,
             max_devices: extension.max_devices,
-            mobile: extension.mobile,
+            mobile_delay: extension
+                .mobile
+                .as_ref()
+                .and_then(|mobile| match mobile.mode {
+                    MobileMode::Together => None,
+                    MobileMode::After { seconds } => Some(seconds),
+                }),
+            mobile_number: extension.mobile.map(|mobile| mobile.number),
             hot_desk: extension.hot_desk,
             has_pin: extension.pin_hash.is_some(),
             occupant: extension.occupant,
@@ -153,6 +164,7 @@ pub async fn create_extension(
         }
         error => ServiceError::from_validation(error, "number", true),
     })?;
+    super::hotdesk::forget_number(state, tenant, &extension.number).await;
     regenerate_and_reload(state).await?;
     Ok(CreatedExtension::from(extension))
 }

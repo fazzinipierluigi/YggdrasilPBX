@@ -152,6 +152,7 @@ fn state_with(
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: config_dir,
         asterisk_control: control_tx,
     };

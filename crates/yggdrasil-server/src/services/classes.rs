@@ -136,6 +136,12 @@ pub async fn update(
     name: &str,
     changes: ClassChanges,
 ) -> Result<(), ServiceError> {
+    // Prima l'esistenza: una classe inesistente è 404 anche con rotte non
+    // valide.
+    domain::find_class_of_service(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
     check_routes(tenant, &changes.allowed_routes).await?;
     let description = non_empty(changes.description);
     let updated = domain::update_class_of_service(

@@ -96,9 +96,10 @@ async fn wrong_length_public_key_gives_a_clear_error() {
 }
 
 /// Un documento scritto prima dell'AMI (senza `ami_*`) resta valido: porta
-/// 5038 e le stesse credenziali di ARI.
+/// 5038 e credenziali AMI proprie, generate al primo avvio e salvate in
+/// `platform_config` (non quelle di ARI).
 #[tokio::test]
-async fn document_without_ami_fields_gets_the_defaults() {
+async fn document_without_ami_fields_gets_generated_credentials_saved() {
     let mongo = common::start().await;
     let db = mongo.ctx.control();
     db.collection::<mongodb::bson::Document>("platform_config")
@@ -109,8 +110,64 @@ async fn document_without_ami_fields_gets_the_defaults() {
     let config = load_config(&db).await.unwrap();
 
     assert_eq!(config.ami_port, 5038);
-    assert_eq!(config.ami_username, "yggdrasil");
-    assert_eq!(config.ami_password, "changeme");
+    assert!(!config.ami_username.is_empty());
+    assert!(config.ami_password.len() >= 16);
+    assert_ne!(config.ami_username, "yggdrasil");
+    assert_ne!(config.ami_password, "changeme");
+
+    let stored = db
+        .collection::<mongodb::bson::Document>("platform_config")
+        .find_one(doc! { "_id": "asterisk" })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.get_i32("ami_port").unwrap(), 5038);
+    assert_eq!(stored.get_str("ami_username").unwrap(), config.ami_username);
+    assert_eq!(stored.get_str("ami_password").unwrap(), config.ami_password);
+
+    let again = load_config(&db).await.unwrap();
+    assert_eq!(again.ami_username, config.ami_username);
+    assert_eq!(again.ami_password, config.ami_password);
+}
+
+/// Senza `ami_port` e con ARI sulla porta predefinita dell'AMI, l'AMI ne
+/// prende un'altra libera invece di fallire.
+#[tokio::test]
+async fn default_ami_port_moves_when_ari_uses_it() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.control();
+    let mut document = valid_document();
+    document.insert("ari_port", 5038i32);
+    db.collection::<mongodb::bson::Document>("platform_config")
+        .insert_one(document)
+        .await
+        .unwrap();
+
+    let config = load_config(&db).await.unwrap();
+
+    assert_ne!(config.ami_port, 5038);
+    assert_ne!(config.ami_port, 5060);
+    assert_ne!(config.ami_port, 0);
+}
+
+#[tokio::test]
+async fn ami_credentials_that_break_manager_conf_are_refused() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.control();
+    let mut document = valid_document();
+    document.insert("ami_username", "svc]ami");
+    document.insert("ami_password", "segreta-ami");
+    db.collection::<mongodb::bson::Document>("platform_config")
+        .insert_one(document)
+        .await
+        .unwrap();
+
+    let err = load_config(&db).await.unwrap_err();
+
+    assert!(
+        matches!(&err, SupervisorError::PlatformConfigInvalid(message) if message.contains("ami_username")),
+        "{err:?}"
+    );
 }
 
 #[tokio::test]

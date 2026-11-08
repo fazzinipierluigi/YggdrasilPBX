@@ -16,6 +16,17 @@ fn field<'a>(message: &'a Message, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
+/// Challenge fisso del server finto.
+const CHALLENGE: &str = "595791619";
+
+fn expected_key(secret: &str) -> String {
+    use md5::Digest;
+    md5::Md5::digest(format!("{CHALLENGE}{secret}").as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// Risposta del server finto a un'azione (dopo il login).
 type Handler = Arc<dyn Fn(&Message, &str) -> String + Send + Sync>;
 
@@ -53,9 +64,16 @@ async fn start_server(handler: Handler) -> (String, Arc<Mutex<Vec<Message>>>) {
                     log.lock().unwrap().push(current.clone());
                     let id = field(&current, "ActionID").unwrap_or("").to_string();
                     let action = field(&current, "Action").unwrap_or("").to_string();
-                    let reply = if action.eq_ignore_ascii_case("Login") {
+                    let reply = if action.eq_ignore_ascii_case("Challenge") {
+                        format!(
+                            "Response: Success\r\nActionID: {id}\r\nChallenge: {CHALLENGE}\r\n\r\n"
+                        )
+                    } else if action.eq_ignore_ascii_case("Login") {
+                        // Solo il login MD5 sul challenge, come lo calcola
+                        // Asterisk: md5(challenge + secret) in esadecimale.
                         if field(&current, "Username") == Some("ygg")
-                            && field(&current, "Secret") == Some("segreta")
+                            && field(&current, "AuthType") == Some("MD5")
+                            && field(&current, "Key") == Some(expected_key("segreta").as_str())
                         {
                             format!(
                                 "Response: Success\r\nActionID: {id}\r\nMessage: Authentication accepted\r\n\r\n"
@@ -187,6 +205,16 @@ async fn db_put_then_get_reads_the_value_back() {
         .find(|m| field(m, "Action") == Some("Login"))
         .expect("login inviato");
     assert_eq!(field(login, "Username"), Some("ygg"));
+    assert_eq!(field(login, "AuthType"), Some("MD5"));
+    assert_eq!(
+        field(login, "Secret"),
+        None,
+        "il secret non viaggia in chiaro"
+    );
+    assert!(
+        !format!("{login:?}").contains("segreta"),
+        "il secret non viaggia in chiaro: {login:?}"
+    );
     assert_eq!(
         field(login, "Events"),
         Some("off"),
@@ -354,4 +382,72 @@ fn debug_hides_the_password() {
     let debug = format!("{:?}", AmiClient::new("127.0.0.1:5038", "ygg", "segreta"));
     assert!(!debug.contains("segreta"), "{debug}");
     assert!(debug.contains("ygg"), "{debug}");
+}
+
+/// Una sessione, più azioni, un solo `Login` (e un solo `Challenge`).
+#[tokio::test]
+async fn a_session_runs_many_actions_with_one_login() {
+    let db = Arc::new(Mutex::new(Vec::new()));
+    let (addr, received) = start_server(astdb_handler(db)).await;
+    let mut session = client(&addr).connect().await.unwrap();
+    session.db_put("ygg/acme/at", "100", "200").await.unwrap();
+    session
+        .db_put("ygg/acme/hotdesk", "200", "100")
+        .await
+        .unwrap();
+    assert_eq!(
+        session.db_get("ygg/acme/at", "100").await.unwrap(),
+        Some("200".to_string())
+    );
+    assert_eq!(
+        session.db_get_tree("ygg/acme/hotdesk").await.unwrap(),
+        vec![("200".to_string(), "100".to_string())]
+    );
+    assert!(session.db_del("ygg/acme/at", "100").await.unwrap());
+    session.close().await;
+    // Il `Logoff` arriva al server dopo il ritorno di `close`.
+    for _ in 0..100 {
+        let logged_off = received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| field(m, "Action") == Some("Logoff"));
+        if logged_off {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let received = received.lock().unwrap().clone();
+    let count = |action: &str| {
+        received
+            .iter()
+            .filter(|m| field(m, "Action") == Some(action))
+            .count()
+    };
+    assert_eq!(count("Login"), 1, "{received:?}");
+    assert_eq!(count("Challenge"), 1, "{received:?}");
+    assert_eq!(count("Logoff"), 1, "{received:?}");
+}
+
+/// Una riga senza fine non riempie la memoria: errore di protocollo.
+#[tokio::test]
+async fn an_endless_line_is_a_protocol_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let _ = stream.write_all(b"Asterisk Call Manager/11.0.0\r\n").await;
+                let chunk = vec![b'x'; 64 * 1024];
+                for _ in 0..64 {
+                    if stream.write_all(&chunk).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let result = client(&addr).db_get("ygg/acme/at", "100").await;
+    assert!(matches!(result, Err(AmiError::Protocol(_))), "{result:?}");
 }

@@ -23,8 +23,8 @@ struct RawSupervisorConfig {
     ari_port: u16,
     ari_username: String,
     ari_password: String,
-    /// Assenti nei documenti scritti prima dell'AMI (Fase 2): porta
-    /// [`DEFAULT_AMI_PORT`] e le stesse credenziali di ARI.
+    /// Assenti nei documenti scritti prima dell'AMI (Fase 2): `load_config`
+    /// li sceglie (porta libera, credenziali generate) e li salva.
     #[serde(default)]
     ami_port: Option<u16>,
     #[serde(default)]
@@ -95,11 +95,20 @@ fn decode_public_key(encoded: &str) -> Result<VerifyingKey, SupervisorError> {
 }
 
 /// Porta dell'AMI se `platform_config` non la indica: quella standard di
-/// Asterisk, diversa dalla porta HTTP di ARI (8088) e da quella SIP (5060).
+/// Asterisk, diversa dalla porta HTTP predefinita di ARI (8088) e da quella
+/// SIP (5060).
 pub const DEFAULT_AMI_PORT: u16 = 5038;
 
 /// Porta dei trasporti SIP del `pjsip.conf` generato (UDP e TCP).
 const SIP_PORT: u16 = 5060;
+
+/// Porta dell'AMI quando `platform_config` non la indica:
+/// [`DEFAULT_AMI_PORT`], o la successiva libera se ARI usa già quella.
+fn default_ami_port(ari_port: u16) -> u16 {
+    (DEFAULT_AMI_PORT..u16::MAX)
+        .find(|port| *port != ari_port && *port != SIP_PORT)
+        .unwrap_or(DEFAULT_AMI_PORT)
+}
 
 pub async fn load_config(db: &mongodb::Database) -> Result<SupervisorConfig, SupervisorError> {
     let coll = db.collection::<RawSupervisorConfig>("platform_config");
@@ -113,17 +122,43 @@ pub async fn load_config(db: &mongodb::Database) -> Result<SupervisorConfig, Sup
         public_keys.push(decode_public_key(encoded)?);
     }
 
-    let ami_port = raw.ami_port.unwrap_or(DEFAULT_AMI_PORT);
-    if ami_port == raw.ari_port || ami_port == SIP_PORT || ami_port == 0 {
-        return Err(SupervisorError::PlatformConfigInvalid(format!(
-            "ami_port {ami_port}: deve essere diversa dalla porta di ARI ({}) e da quella SIP ({SIP_PORT})",
-            raw.ari_port
-        )));
+    // Campi AMI assenti (documenti scritti prima dell'AMI): si scelgono qui
+    // e si salvano nel documento, così restano gli stessi a ogni avvio.
+    let mut generated = mongodb::bson::Document::new();
+    let ami_port = match raw.ami_port {
+        Some(port) => {
+            if port == raw.ari_port || port == SIP_PORT || port == 0 {
+                return Err(SupervisorError::PlatformConfigInvalid(format!(
+                    "ami_port {port}: deve essere diversa dalla porta di ARI ({}) e da quella SIP ({SIP_PORT})",
+                    raw.ari_port
+                )));
+            }
+            port
+        }
+        None => {
+            let port = default_ami_port(raw.ari_port);
+            generated.insert("ami_port", i32::from(port));
+            port
+        }
+    };
+    // Credenziali proprie, generate come quelle di ARI in setup: mai quelle
+    // di ARI.
+    let ami_username = raw.ami_username.unwrap_or_else(|| {
+        let value = uuid::Uuid::new_v4().to_string();
+        generated.insert("ami_username", value.clone());
+        value
+    });
+    let ami_password = raw.ami_password.unwrap_or_else(|| {
+        let value = uuid::Uuid::new_v4().to_string();
+        generated.insert("ami_password", value.clone());
+        value
+    });
+    crate::asterisk_config::check_ami_credential(&ami_username, "ami_username")?;
+    crate::asterisk_config::check_ami_credential(&ami_password, "ami_password")?;
+    if !generated.is_empty() {
+        coll.update_one(doc! { "_id": "asterisk" }, doc! { "$set": generated })
+            .await?;
     }
-    // Senza credenziali proprie l'AMI usa quelle di ARI: stesso livello di
-    // segretezza (stesso documento, servizi solo in loopback).
-    let ami_username = raw.ami_username.unwrap_or_else(|| raw.ari_username.clone());
-    let ami_password = raw.ami_password.unwrap_or_else(|| raw.ari_password.clone());
 
     Ok(SupervisorConfig {
         data_dir: PathBuf::from(raw.data_dir),

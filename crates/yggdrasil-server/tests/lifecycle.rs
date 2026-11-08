@@ -102,6 +102,7 @@ async fn asterisk_startup_failure_also_stops_the_http_server() {
             yggdrasil_asterisk_supervisor::control_channel().1,
             lazy_mongo().await,
             None,
+            Default::default(),
         ),
     )
     .await
@@ -156,6 +157,7 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
         yggdrasil_asterisk_supervisor::control_channel().1,
         lazy_mongo().await,
         None,
+        Default::default(),
     ));
 
     // Prima dello shutdown, entrambi i sottosistemi devono essere operativi.

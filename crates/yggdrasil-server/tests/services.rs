@@ -44,6 +44,7 @@ async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppSt
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: config_dir.to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     }

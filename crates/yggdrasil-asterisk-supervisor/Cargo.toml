@@ -18,6 +18,8 @@ reqwest = { workspace = true, features = ["stream"] }
 mongodb = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }
+# Credenziali AMI generate al primo avvio, come quelle di ARI in setup.
+uuid = { workspace = true }
 
 [features]
 test-fixtures = ["dep:axum", "dep:serde_json"]

@@ -92,6 +92,7 @@ async fn list_with_elenco_permission_returns_200() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -121,6 +122,7 @@ async fn list_without_sufficient_permission_returns_403() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -151,6 +153,7 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -190,6 +193,7 @@ async fn create_with_duplicate_name_returns_409() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -241,6 +245,7 @@ async fn get_unknown_name_returns_404() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -271,6 +276,7 @@ async fn delete_with_scrittura_permission_removes_trunk() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -316,6 +322,7 @@ async fn put_valid_trunk_updates_and_regenerates_config() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -395,6 +402,7 @@ async fn put_unknown_trunk_returns_404_and_does_not_regenerate_config() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -455,6 +463,7 @@ async fn delete_unknown_trunk_returns_404_and_does_not_regenerate_config() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -509,6 +518,7 @@ async fn delete_trunk_used_by_route_returns_409_and_keeps_it() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };

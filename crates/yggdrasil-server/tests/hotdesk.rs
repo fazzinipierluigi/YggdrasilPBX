@@ -9,6 +9,7 @@ mod common;
 use axum::Router;
 use axum::http::StatusCode;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower::ServiceExt;
@@ -38,6 +39,9 @@ fn reply(db: &AstDb, message: &[(String, String)]) -> String {
     let full = format!("/{family}/{key}");
     let mut db = db.lock().unwrap();
     match field(message, "Action") {
+        "Challenge" => {
+            format!("Response: Success\r\nActionID: {id}\r\nChallenge: 595791619\r\n\r\n")
+        }
         "Login" => format!(
             "Response: Success\r\nActionID: {id}\r\nMessage: Authentication accepted\r\n\r\n"
         ),
@@ -86,15 +90,53 @@ fn reply(db: &AstDb, message: &[(String, String)]) -> String {
     }
 }
 
+/// Guasto programmato del server AMI finto: alla `n`-esima azione DB (da
+/// 1, contando tutte le connessioni) chiude la connessione senza
+/// eseguirla, una volta sola. 0: nessun guasto.
+#[derive(Clone, Default)]
+struct Failure {
+    at: Arc<AtomicUsize>,
+    seen: Arc<AtomicUsize>,
+}
+
+impl Failure {
+    fn fail_at(&self, n: usize) {
+        self.seen.store(0, Ordering::SeqCst);
+        self.at.store(n, Ordering::SeqCst);
+    }
+
+    /// `true` se l'azione corrente deve fallire.
+    fn hit(&self) -> bool {
+        let at = self.at.load(Ordering::SeqCst);
+        if at == 0 {
+            return false;
+        }
+        let seen = self.seen.fetch_add(1, Ordering::SeqCst) + 1;
+        if seen == at {
+            self.at.store(0, Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+}
+
 /// Server AMI finto: indirizzo e AstDB condiviso.
 async fn start_ami() -> (String, AstDb) {
+    let (addr, db, _) = start_ami_with_failure().await;
+    (addr, db)
+}
+
+async fn start_ami_with_failure() -> (String, AstDb, Failure) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let db: AstDb = Arc::new(Mutex::new(BTreeMap::new()));
     let shared = db.clone();
+    let failure = Failure::default();
+    let shared_failure = failure.clone();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let db = shared.clone();
+            let failure = shared_failure.clone();
             tokio::spawn(async move {
                 let (read, mut write) = stream.into_split();
                 let mut lines = BufReader::new(read).lines();
@@ -117,6 +159,9 @@ async fn start_ami() -> (String, AstDb) {
                     if field(&current, "Action") == "Logoff" {
                         return;
                     }
+                    if field(&current, "Action").starts_with("DB") && failure.hit() {
+                        return;
+                    }
                     let text = reply(&db, &current);
                     if write.write_all(text.as_bytes()).await.is_err() {
                         return;
@@ -125,7 +170,7 @@ async fn start_ami() -> (String, AstDb) {
             });
         }
     });
-    (addr, db)
+    (addr, db, failure)
 }
 
 /// Indirizzo su cui non ascolta nessuno.
@@ -152,6 +197,7 @@ async fn state(
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: ami.map(|addr| yggdrasil_ami::AmiClient::new(addr, "ygg", "segreta")),
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: config_dir.to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     }
@@ -364,10 +410,9 @@ async fn options_and_pin_are_set_and_never_returned() {
     assert_eq!(status, StatusCode::OK);
     let detail_json = json(&detail);
     assert_eq!(detail_json["max_devices"], 3);
-    assert_eq!(
-        detail_json["mobile"],
-        serde_json::json!({"number": "0331234567", "mode": {"mode": "after", "seconds": 10}})
-    );
+    assert_eq!(detail_json["mobile_number"], "0331234567");
+    assert_eq!(detail_json["mobile_delay"], 10);
+    assert!(detail_json.get("mobile").is_none(), "{detail}");
     assert_eq!(detail_json["has_pin"], true);
     assert_eq!(detail_json["hot_desk"], false);
     assert_eq!(detail_json["class_of_service"], serde_json::Value::Null);
@@ -408,10 +453,8 @@ async fn options_and_pin_are_set_and_never_returned() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let (_, detail) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
-    assert_eq!(
-        json(&detail)["mobile"],
-        serde_json::json!({"number": "0331234567", "mode": {"mode": "together"}})
-    );
+    assert_eq!(json(&detail)["mobile_number"], "0331234567");
+    assert_eq!(json(&detail)["mobile_delay"], serde_json::Value::Null);
     let (status, _) = send(
         &router,
         "PUT",
@@ -422,7 +465,8 @@ async fn options_and_pin_are_set_and_never_returned() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let (_, detail) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
-    assert_eq!(json(&detail)["mobile"], serde_json::Value::Null);
+    assert_eq!(json(&detail)["mobile_number"], serde_json::Value::Null);
+    assert_eq!(json(&detail)["mobile_delay"], serde_json::Value::Null);
 }
 
 #[tokio::test]
@@ -982,6 +1026,7 @@ async fn hot_desk_events_update_the_mirror_and_are_forwarded() {
     let task = tokio::spawn(hotdesk::run_hotdesk_events(
         state.mongo.clone(),
         None,
+        state.hotdesk_lock.clone(),
         events_rx,
         forward_tx,
         async move { stop.cancelled().await },
@@ -1122,21 +1167,35 @@ async fn reconcile_rebuilds_the_mirror_from_astdb() {
         // Occupante inesistente e una postazione come occupante.
         astdb.insert("/ygg/acme/hotdesk/201".into(), "999".into());
         astdb.insert("/ygg/acme/hotdesk/202".into(), "200".into());
+        // `at` che non si incrocia con `hotdesk`.
+        astdb.insert("/ygg/acme/at/100".into(), "201".into());
     }
 
-    hotdesk::reconcile_hotdesk(&state.mongo, state.ami.as_ref().unwrap())
-        .await
-        .unwrap();
+    hotdesk::reconcile_hotdesk(
+        &state.mongo,
+        state.ami.as_ref().unwrap(),
+        &state.hotdesk_lock,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(occupant(&state, "200").await.as_deref(), Some("101"));
     assert_eq!(occupant(&state, "201").await, None);
     assert_eq!(occupant(&state, "202").await, None);
+    // Le chiavi orfane sono cancellate, la coppia valida resta.
+    assert_eq!(
+        astdb(&astdb_state),
+        vec![
+            entry("/ygg/acme/at/101", "200"),
+            entry("/ygg/acme/hotdesk/200", "101"),
+        ]
+    );
 
     // Con l'AMI irraggiungibile il riallineamento fallisce senza toccare lo
     // specchio.
     let closed = yggdrasil_ami::AmiClient::new(closed_address(), "ygg", "segreta");
     assert!(
-        hotdesk::reconcile_hotdesk(&state.mongo, &closed)
+        hotdesk::reconcile_hotdesk(&state.mongo, &closed, &state.hotdesk_lock)
             .await
             .is_err()
     );
@@ -1152,10 +1211,11 @@ async fn ari_connection_triggers_the_reconcile() {
     let state = state(&mongo, tmp.path(), Some(&ami)).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
-    astdb_state
-        .lock()
-        .unwrap()
-        .insert("/ygg/acme/hotdesk/201".into(), "100".into());
+    {
+        let mut astdb = astdb_state.lock().unwrap();
+        astdb.insert("/ygg/acme/hotdesk/201".into(), "100".into());
+        astdb.insert("/ygg/acme/at/100".into(), "201".into());
+    }
 
     let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
     let (forward_tx, mut forward_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1164,6 +1224,7 @@ async fn ari_connection_triggers_the_reconcile() {
     let task = tokio::spawn(hotdesk::run_hotdesk_events(
         state.mongo.clone(),
         state.ami.clone(),
+        state.hotdesk_lock.clone(),
         events_rx,
         forward_tx,
         async move { stop.cancelled().await },
@@ -1186,4 +1247,294 @@ async fn ari_connection_triggers_the_reconcile() {
     assert!(settled);
     shutdown.cancel();
     task.await.unwrap();
+}
+
+// --- Giro di correzioni: concorrenza, guasti, tenant, inoltro ---
+
+/// I1: due accessi in parallelo di X in A e in B lasciano X in una sola
+/// postazione, con `at` e `hotdesk` che si incrociano e lo specchio uguale.
+#[tokio::test]
+async fn concurrent_logins_of_the_same_user_stay_consistent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (ami, astdb_state) = start_ami().await;
+    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    for _ in 0..5 {
+        let (a, b) = tokio::join!(
+            send(
+                &router,
+                "PUT",
+                "/acme/hot-desks/200",
+                Some(&cookie),
+                Some("user=100")
+            ),
+            send(
+                &router,
+                "PUT",
+                "/acme/hot-desks/201",
+                Some(&cookie),
+                Some("user=100")
+            ),
+        );
+        assert_eq!(a.0, StatusCode::OK, "{}", a.1);
+        assert_eq!(b.0, StatusCode::OK, "{}", b.1);
+
+        let entries = astdb(&astdb_state);
+        let desks: Vec<String> = entries
+            .iter()
+            .filter(|(k, v)| k.starts_with("/ygg/acme/hotdesk/") && v == "100")
+            .map(|(k, _)| k.trim_start_matches("/ygg/acme/hotdesk/").to_string())
+            .collect();
+        assert_eq!(desks.len(), 1, "{entries:?}");
+        assert!(
+            entries.contains(&entry("/ygg/acme/at/100", &desks[0])),
+            "{entries:?}"
+        );
+        let expected = |desk: &str| (desks[0] == desk).then(|| "100".to_string());
+        assert_eq!(occupant(&state, "200").await, expected("200"));
+        assert_eq!(occupant(&state, "201").await, expected("201"));
+    }
+}
+
+/// I2 e M11: AMI che cade dopo la prima scrittura. L'errore è chiaro e il
+/// tenant si riallinea subito da AstDB: nessuna chiave a metà, specchio
+/// uguale ad AstDB.
+#[tokio::test]
+async fn ami_failing_mid_login_is_reconciled_right_away() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (ami, astdb_state, failure) = start_ami_with_failure().await;
+    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/hot-desks/200",
+        Some(&cookie),
+        Some("user=101"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(occupant(&state, "200").await.as_deref(), Some("101"));
+
+    // 100 entra in 200 occupata da 101: 1 DBGet hotdesk/200, 2 DBGet at/100,
+    // 3 DBGet at/101, 4 DBDel at/101 (eseguita), 5 DBPut at/100 (fallisce).
+    failure.fail_at(5);
+    let (status, message) = send(
+        &router,
+        "PUT",
+        "/acme/hot-desks/200",
+        Some(&cookie),
+        Some("user=100"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(message.contains("Asterisk non raggiungibile"), "{message}");
+    assert!(!message.contains("non è cambiata"), "{message}");
+
+    // `hotdesk/200=101` senza `at/101` non è un'occupazione valida: il
+    // riallineamento la cancella e libera la postazione nello specchio.
+    assert_eq!(astdb(&astdb_state), vec![]);
+    assert_eq!(occupant(&state, "200").await, None);
+}
+
+/// M11: due tenant con lo stesso numero di postazione restano separati, dal
+/// pannello e dagli eventi.
+#[tokio::test]
+async fn tenants_with_the_same_desk_number_stay_separate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (ami, astdb_state) = start_ami().await;
+    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    setup_tenant(&state, "acme-two", "user-2", write_extensions()).await;
+    let two = state.mongo.tenant(&TenantSlug::parse("acme-two").unwrap());
+    for (number, name) in [("100", "Anna"), ("200", "Sala")] {
+        domain::create_extension(&two, number, name, "acme-two")
+            .await
+            .unwrap();
+    }
+    domain::set_extension_options(&two, "200", None, 1, None, true)
+        .await
+        .unwrap();
+    let occupant_two = || async {
+        domain::find_extension(&two, "200")
+            .await
+            .unwrap()
+            .and_then(|extension: Extension| extension.occupant)
+    };
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/hot-desks/200",
+        Some(&cookie),
+        Some("user=100"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        astdb(&astdb_state),
+        vec![
+            entry("/ygg/acme/at/100", "200"),
+            entry("/ygg/acme/hotdesk/200", "100"),
+        ]
+    );
+    assert_eq!(occupant_two().await, None);
+
+    // Un evento dal telefono di `acme-two` tocca solo `acme-two`.
+    let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (forward_tx, mut forward_rx) = tokio::sync::mpsc::unbounded_channel();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let stop = shutdown.clone();
+    let task = tokio::spawn(hotdesk::run_hotdesk_events(
+        state.mongo.clone(),
+        None,
+        state.hotdesk_lock.clone(),
+        events_rx,
+        forward_tx,
+        async move { stop.cancelled().await },
+    ));
+    events_tx
+        .send(userevent(
+            "PJSIP/acme-two-200-00000001",
+            "login",
+            "200",
+            "100",
+        ))
+        .unwrap();
+    forward_rx.recv().await.unwrap();
+    let mut settled = false;
+    for _ in 0..50 {
+        if occupant_two().await.as_deref() == Some("100") {
+            settled = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(settled);
+    assert_eq!(occupant(&state, "200").await.as_deref(), Some("100"));
+    events_tx
+        .send(userevent(
+            "PJSIP/acme-two-200-00000002",
+            "logout",
+            "200",
+            "100",
+        ))
+        .unwrap();
+    forward_rx.recv().await.unwrap();
+    let mut cleared = false;
+    for _ in 0..50 {
+        if occupant_two().await.is_none() {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(cleared);
+    assert_eq!(occupant(&state, "200").await.as_deref(), Some("100"));
+    shutdown.cancel();
+    task.await.unwrap();
+}
+
+fn channel_event(id: &str) -> yggdrasil_ari::CallEvent {
+    let channel: yggdrasil_ari::AriChannel = serde_json::from_value(serde_json::json!({
+        "id": id,
+        "name": "PJSIP/acme-100-00000001",
+        "state": "Ring",
+    }))
+    .unwrap();
+    yggdrasil_ari::CallEvent::Event {
+        at_ms: 1,
+        event: yggdrasil_ari::AriCallEvent::ChannelStateChange(channel),
+    }
+}
+
+fn event_id(event: &yggdrasil_ari::CallEvent) -> String {
+    match event {
+        yggdrasil_ari::CallEvent::Event {
+            event: yggdrasil_ari::AriCallEvent::ChannelStateChange(channel),
+            ..
+        } => channel.id.clone(),
+        yggdrasil_ari::CallEvent::Disconnected => "disconnected".to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// M3 e M11: gli altri eventi arrivano al registro chiamate invariati e in
+/// ordine; allo spegnimento quelli rimasti in coda sono inoltrati prima di
+/// uscire.
+#[tokio::test]
+async fn other_events_are_forwarded_in_order_also_at_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path(), None).await;
+
+    let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (forward_tx, mut forward_rx) = tokio::sync::mpsc::unbounded_channel();
+    // Spegnimento già chiesto: tutto ciò che è in coda va comunque inoltrato.
+    for n in 0..200 {
+        events_tx.send(channel_event(&format!("c{n}"))).unwrap();
+    }
+    events_tx
+        .send(yggdrasil_ari::CallEvent::Disconnected)
+        .unwrap();
+    hotdesk::run_hotdesk_events(
+        state.mongo.clone(),
+        None,
+        state.hotdesk_lock.clone(),
+        events_rx,
+        forward_tx,
+        async {},
+    )
+    .await;
+
+    let mut forwarded = Vec::new();
+    while let Ok(event) = forward_rx.try_recv() {
+        forwarded.push(event_id(&event));
+    }
+    let mut expected: Vec<String> = (0..200).map(|n| format!("c{n}")).collect();
+    expected.push("disconnected".to_string());
+    assert_eq!(forwarded, expected);
+}
+
+/// M6: alla creazione di un interno in un tenant con postazioni le chiavi
+/// rimaste in AstDB con il suo numero sono cancellate.
+#[tokio::test]
+async fn creating_an_extension_clears_stale_astdb_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (ami, astdb_state) = start_ami().await;
+    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    astdb_state
+        .lock()
+        .unwrap()
+        .insert("/ygg/acme/at/300".into(), "200".into());
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    let (status, body) = send(
+        &router,
+        "POST",
+        "/acme/extensions",
+        Some(&cookie),
+        Some("number=300&display_name=Nuovo"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(astdb(&astdb_state), vec![]);
 }

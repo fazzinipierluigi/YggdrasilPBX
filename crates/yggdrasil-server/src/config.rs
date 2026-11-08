@@ -91,6 +91,15 @@ pub struct Config {
     pub tui_socket: PathBuf,
 }
 
+impl Config {
+    /// `true` se il pannello ascolta su `port` (`http_port`, o `https_port`
+    /// in `direct_tls`): all'avvio AMI e ARI non possono usarla.
+    pub fn port_in_use(&self, port: u16) -> bool {
+        port == self.http_port
+            || matches!(&self.mode, Mode::DirectTls { https_port, .. } if *https_port == port)
+    }
+}
+
 /// Configurazione validata del layer di logging — vedi `crate::logging`.
 #[derive(Debug, Clone)]
 pub struct LoggingConfig {

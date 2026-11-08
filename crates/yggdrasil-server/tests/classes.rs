@@ -28,6 +28,7 @@ async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppSt
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: config_dir.to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     }
@@ -398,15 +399,18 @@ async fn class_validation_and_conflicts() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
-    let (status, _) = send(
-        &router,
-        "PUT",
-        "/acme/classes-of-service/inesistente",
-        Some(&cookie),
-        Some("allowed_routes="),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    // M12: classe inesistente è 404 anche con rotte non valide.
+    for body in ["allowed_routes=", "allowed_routes=inesistente"] {
+        let (status, _) = send(
+            &router,
+            "PUT",
+            "/acme/classes-of-service/inesistente",
+            Some(&cookie),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
 }
 
 /// `Routes: Elenco` vede le classi (elenco e dettaglio) ma non le modifica;

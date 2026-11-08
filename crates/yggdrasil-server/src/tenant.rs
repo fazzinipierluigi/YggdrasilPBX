@@ -86,6 +86,11 @@ pub struct AppState {
     /// modalità setup e nei test senza Asterisk: le operazioni che devono
     /// scrivere AstDB rispondono che Asterisk non è raggiungibile.
     pub ami: Option<yggdrasil_ami::AmiClient>,
+    /// Serializza le operazioni sulle postazioni che leggono e scrivono
+    /// AstDB (accesso, uscita, liberazione, riallineamento): due sequenze
+    /// AMI intrecciate lascerebbero un utente in due postazioni. Lo stesso
+    /// lucchetto va al riallineamento di `run_with_asterisk`.
+    pub hotdesk_lock: crate::services::hotdesk::HotDeskLock,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

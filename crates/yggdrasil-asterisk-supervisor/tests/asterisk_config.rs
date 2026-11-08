@@ -289,7 +289,8 @@ fn no_logger_conf_without_a_log_file() {
 
 /// `manager.conf`: AMI solo in loopback sulla porta configurata, un solo
 /// utente con le credenziali configurate, accettato solo da 127.0.0.1, con
-/// i soli permessi `system` (le azioni DB) e nessun evento.
+/// il solo permesso `system` in scrittura (le azioni DB) e nessun permesso
+/// in lettura: le risposte alle azioni arrivano comunque, gli eventi no.
 #[test]
 fn manager_conf_enables_a_loopback_only_ami_with_minimal_permissions() {
     let tmp = tempfile::tempdir().unwrap();
@@ -316,7 +317,6 @@ fn manager_conf_enables_a_loopback_only_ami_with_minimal_permissions() {
             "secret = changeme-ami",
             "deny = 0.0.0.0/0.0.0.0",
             "permit = 127.0.0.1/255.255.255.255",
-            "read = system",
             "write = system",
         ],
         "{content}"
@@ -331,4 +331,36 @@ fn manager_conf_enables_a_loopback_only_ami_with_minimal_permissions() {
         0,
         "manager.conf deve essere leggibile solo dal proprietario, mode={mode:o}"
     );
+}
+
+/// Credenziali AMI che spezzerebbero `manager.conf` (sezione, commento, a
+/// capo) non vengono scritte.
+#[test]
+fn manager_conf_refuses_credentials_that_break_the_file() {
+    for (username, password) in [
+        ("svc]ami", "ok"),
+        ("svc[ami", "ok"),
+        ("svc;ami", "ok"),
+        ("svc\nami", "ok"),
+        ("", "ok"),
+        ("svc-ami", "pass;word"),
+        ("svc-ami", "pass\r\nwrite = all"),
+        ("svc-ami", "pass]"),
+        ("svc-ami", ""),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("etc");
+        let mut config = test_config(config_dir.clone());
+        config.ami_username = username.to_string();
+        config.ami_password = password.to_string();
+
+        assert!(
+            generate_minimal_config(&config).is_err(),
+            "{username:?} {password:?}"
+        );
+        assert!(
+            !config_dir.join("manager.conf").exists(),
+            "{username:?} {password:?}"
+        );
+    }
 }

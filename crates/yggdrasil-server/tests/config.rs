@@ -416,3 +416,29 @@ fn tui_socket_from_the_tui_section() {
         std::path::PathBuf::from("/tmp/x/tui.sock")
     );
 }
+
+/// Porte del pannello: `http_port` sempre, `https_port` in `direct_tls`.
+/// All'avvio il server rifiuta un AMI (o un ARI) sulla stessa porta.
+#[test]
+fn port_in_use_covers_http_and_https_ports() {
+    let path = write_temp_config(
+        r#"
+[server]
+mode = "direct_tls"
+bind_addr = "0.0.0.0"
+http_port = 5038
+https_port = 8443
+cert_path = "/etc/yggdrasil/tls/fullchain.pem"
+key_path = "/etc/yggdrasil/tls/privkey.pem"
+tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
+"#,
+    );
+    let config = load_config(&path).unwrap();
+
+    assert!(config.port_in_use(5038));
+    assert!(config.port_in_use(8443));
+    assert!(!config.port_in_use(5039));
+}

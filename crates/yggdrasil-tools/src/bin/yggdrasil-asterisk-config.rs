@@ -49,8 +49,9 @@ fn main() -> ExitCode {
         public_keys: Vec::new(),
         version,
         ari_port,
-        // AMI come in `platform_config` senza campi propri: porta standard e
-        // credenziali di ARI.
+        // Lo smoke test non usa l'AMI: porta standard e le credenziali di ARI
+        // solo per un `manager.conf` valido (un'installazione ha credenziali
+        // AMI proprie, vedi `load_config`).
         ami_port: yggdrasil_asterisk_supervisor::DEFAULT_AMI_PORT,
         ami_username: user.clone(),
         ami_password: password.clone(),

@@ -51,6 +51,8 @@ futures = "0.3.34"
 phonenumber = "0.3.10"
 # SHA-1 del PIN degli interni, uguale a `${SHA1()}` di Asterisk (già nel lock, via tungstenite): `cargo info sha1`.
 sha1 = "0.10.7"
+# MD5 del login `Challenge` dell'AMI (già nel lock, via mongodb): `cargo info md-5`.
+md-5 = "0.11.0"
 # Ora locale del registro chiamate e giorni dei filtri nel fuso di sistema:
 # `cargo info jiff` (stessa versione già nel Cargo.lock).
 jiff = "0.2.37"

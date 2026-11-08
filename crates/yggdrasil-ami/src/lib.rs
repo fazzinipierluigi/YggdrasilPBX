@@ -8,24 +8,31 @@
 //! `docs/superpowers/specs/2026-11-01-phase2-extensions-design.md`
 //! (hot desking).
 //!
-//! Ogni operazione apre una connessione in loopback, fa `Login` con
-//! `Events: off` (nessun evento asincrono sulla sessione), esegue l'azione e
-//! chiude con `Logoff`: le operazioni sono rare (accessi dal pannello,
-//! riallineamento) e una sessione per volta non lascia stato da gestire.
-//! Tutto lo scambio sta dentro [`REQUEST_TIMEOUT`]. Famiglie, chiavi e
-//! valori con CR o LF sono rifiutati prima di connettersi: nel protocollo
-//! AMI un a capo inizierebbe un nuovo campo o una nuova azione.
+//! Un'operazione è una sessione ([`AmiClient::connect`]): connessione in
+//! loopback, login MD5 sul `Challenge` (il secret non viaggia in chiaro),
+//! `Events: off` (nessun evento asincrono), le azioni, `Logoff`. L'intera
+//! sessione sta dentro [`SESSION_TIMEOUT`], contato dalla connessione. I
+//! metodi di [`AmiClient`] con lo stesso nome sono una sessione da una sola
+//! azione. Famiglie, chiavi, valori e credenziali con CR o LF sono
+//! rifiutati prima di scrivere: nel protocollo AMI un a capo inizierebbe un
+//! nuovo campo o una nuova azione. Ogni riga letta ha un tetto
+//! ([`MAX_LINE`]).
 
+use md5::Digest;
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::time::Instant;
 
-/// Tempo massimo di un'operazione intera (connessione, login, azione).
-/// AMI gira in loopback: 3 s bastano e tengono limitata l'attesa con un
-/// Asterisk bloccato.
-pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// Tempo massimo di una sessione intera (connessione, login, azioni). AMI
+/// gira in loopback: 5 s bastano anche per una decina di azioni e tengono
+/// limitata l'attesa con un Asterisk bloccato.
+pub const SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Byte massimi di una riga letta: le righe di AMI per AstDB sono corte.
+pub const MAX_LINE: usize = 8192;
 
 /// Messaggio di Asterisk quando la chiave non esiste (`DBGet`).
 const NOT_FOUND: &str = "Database entry not found";
@@ -35,7 +42,7 @@ const NOT_FOUND: &str = "Database entry not found";
 /// distingue, e in entrambi i casi la chiave non è stata cancellata.
 const NOT_DELETED: &str = "Database entry could not be deleted";
 
-/// Righe massime di un messaggio e messaggi massimi di una risposta: un
+/// Campi massimi di un messaggio e messaggi massimi di una risposta: un
 /// server che non smette di scrivere non tiene il client in memoria
 /// illimitata (oltre al timeout).
 const MAX_FIELDS: usize = 64;
@@ -97,10 +104,7 @@ fn field<'a>(message: &'a Message, name: &str) -> Option<&'a str> {
 /// Rifiuta CR e LF (che spezzerebbero il messaggio) e i valori vuoti dove
 /// non sono ammessi.
 fn check(value: &str, what: &'static str, allow_empty: bool) -> Result<(), AmiError> {
-    if value.contains(['\r', '\n']) {
-        return Err(AmiError::InvalidInput(what));
-    }
-    if !allow_empty && value.is_empty() {
+    if value.contains(['\r', '\n']) || (!allow_empty && value.is_empty()) {
         return Err(AmiError::InvalidInput(what));
     }
     Ok(())
@@ -110,6 +114,15 @@ static NEXT_ACTION_ID: AtomicU64 = AtomicU64::new(1);
 
 fn action_id() -> String {
     format!("ygg-{}", NEXT_ACTION_ID.fetch_add(1, Ordering::Relaxed))
+}
+
+/// `md5(challenge + secret)` in esadecimale minuscolo, come lo verifica
+/// Asterisk per `AuthType: MD5`.
+fn md5_key(challenge: &str, secret: &str) -> String {
+    md5::Md5::digest(format!("{challenge}{secret}").as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 impl AmiClient {
@@ -125,14 +138,116 @@ impl AmiClient {
         }
     }
 
-    /// Valore di `family/key`, `None` se la chiave non esiste.
+    /// Apre una sessione autenticata. Da qui parte [`SESSION_TIMEOUT`].
+    pub async fn connect(&self) -> Result<AmiSession, AmiError> {
+        check(&self.username, "utente", false)?;
+        check(&self.password, "password", false)?;
+        let deadline = Instant::now() + SESSION_TIMEOUT;
+        let connection = tokio::time::timeout_at(deadline, self.login())
+            .await
+            .map_err(|_| AmiError::Timeout)??;
+        Ok(AmiSession {
+            connection,
+            deadline,
+        })
+    }
+
+    async fn login(&self) -> Result<Connection, AmiError> {
+        let stream = TcpStream::connect(&self.address).await?;
+        let (read, write) = stream.into_split();
+        let mut connection = Connection {
+            reader: BufReader::new(read),
+            writer: write,
+        };
+        let banner = connection.line().await?;
+        if !banner.starts_with("Asterisk Call Manager/") {
+            return Err(AmiError::Protocol("banner AMI assente".into()));
+        }
+        let challenge = connection
+            .request("Challenge", &[("AuthType", "MD5")])
+            .await?;
+        let challenge = match field(&challenge, "Response") {
+            Some(response) if response.eq_ignore_ascii_case("Success") => {
+                field(&challenge, "Challenge")
+                    .filter(|value| !value.is_empty() && !value.contains(['\r', '\n']))
+                    .ok_or_else(|| AmiError::Protocol("challenge AMI assente".into()))?
+                    .to_string()
+            }
+            _ => return Err(AmiError::Protocol("challenge AMI rifiutato".into())),
+        };
+        let key = md5_key(&challenge, &self.password);
+        let login = connection
+            .request(
+                "Login",
+                &[
+                    ("AuthType", "MD5"),
+                    ("Username", self.username.as_str()),
+                    ("Key", key.as_str()),
+                    ("Events", "off"),
+                ],
+            )
+            .await?;
+        match field(&login, "Response") {
+            Some(response) if response.eq_ignore_ascii_case("Success") => Ok(connection),
+            Some(response) if response.eq_ignore_ascii_case("Error") => Err(AmiError::Unauthorized),
+            _ => Err(AmiError::Protocol("risposta al login inattesa".into())),
+        }
+    }
+
+    /// Valore di `family/key` in una sessione da un'azione.
     pub async fn db_get(&self, family: &str, key: &str) -> Result<Option<String>, AmiError> {
         check(family, "famiglia", false)?;
         check(key, "chiave", false)?;
-        let reply = self
+        let mut session = self.connect().await?;
+        let result = session.db_get(family, key).await;
+        session.close().await;
+        result
+    }
+
+    pub async fn db_put(&self, family: &str, key: &str, value: &str) -> Result<(), AmiError> {
+        check(family, "famiglia", false)?;
+        check(key, "chiave", false)?;
+        check(value, "valore", true)?;
+        let mut session = self.connect().await?;
+        let result = session.db_put(family, key, value).await;
+        session.close().await;
+        result
+    }
+
+    pub async fn db_del(&self, family: &str, key: &str) -> Result<bool, AmiError> {
+        check(family, "famiglia", false)?;
+        check(key, "chiave", false)?;
+        let mut session = self.connect().await?;
+        let result = session.db_del(family, key).await;
+        session.close().await;
+        result
+    }
+
+    pub async fn db_get_tree(&self, family: &str) -> Result<Vec<(String, String)>, AmiError> {
+        check(family, "famiglia", false)?;
+        let mut session = self.connect().await?;
+        let result = session.db_get_tree(family).await;
+        session.close().await;
+        result
+    }
+}
+
+/// Sessione AMI autenticata: le azioni condividono connessione, login e
+/// scadenza ([`SESSION_TIMEOUT`] dalla connessione).
+pub struct AmiSession {
+    connection: Connection,
+    deadline: Instant,
+}
+
+impl AmiSession {
+    /// Valore di `family/key`, `None` se la chiave non esiste.
+    pub async fn db_get(&mut self, family: &str, key: &str) -> Result<Option<String>, AmiError> {
+        check(family, "famiglia", false)?;
+        check(key, "chiave", false)?;
+        match self
             .run("DBGet", &[("Family", family), ("Key", key)], true)
-            .await?;
-        match reply {
+            .await?
+        {
             Reply::NotFound => Ok(None),
             Reply::Done(events) => {
                 let value = events
@@ -146,7 +261,7 @@ impl AmiClient {
     }
 
     /// Scrive `family/key` = `value`.
-    pub async fn db_put(&self, family: &str, key: &str, value: &str) -> Result<(), AmiError> {
+    pub async fn db_put(&mut self, family: &str, key: &str, value: &str) -> Result<(), AmiError> {
         check(family, "famiglia", false)?;
         check(key, "chiave", false)?;
         check(value, "valore", true)?;
@@ -167,7 +282,7 @@ impl AmiClient {
     }
 
     /// Cancella `family/key`; `false` se la chiave non esisteva.
-    pub async fn db_del(&self, family: &str, key: &str) -> Result<bool, AmiError> {
+    pub async fn db_del(&mut self, family: &str, key: &str) -> Result<bool, AmiError> {
         check(family, "famiglia", false)?;
         check(key, "chiave", false)?;
         match self
@@ -182,7 +297,7 @@ impl AmiClient {
     /// Chiavi (relative a `family`) e valori sotto `family`, nell'ordine di
     /// Asterisk; vuoto se la famiglia non esiste. Le sottofamiglie
     /// compaiono con il loro percorso (`sotto/chiave`).
-    pub async fn db_get_tree(&self, family: &str) -> Result<Vec<(String, String)>, AmiError> {
+    pub async fn db_get_tree(&mut self, family: &str) -> Result<Vec<(String, String)>, AmiError> {
         check(family, "famiglia", false)?;
         let events = match self.run("DBGetTree", &[("Family", family)], true).await? {
             Reply::NotFound => return Ok(Vec::new()),
@@ -208,60 +323,25 @@ impl AmiClient {
         Ok(entries)
     }
 
-    /// Una sessione intera entro [`REQUEST_TIMEOUT`].
-    async fn run(
-        &self,
-        action: &'static str,
-        fields: &[(&str, &str)],
-        list: bool,
-    ) -> Result<Reply, AmiError> {
-        tokio::time::timeout(REQUEST_TIMEOUT, self.session(action, fields, list))
-            .await
-            .map_err(|_| AmiError::Timeout)?
+    /// `Logoff` di cortesia, entro la scadenza della sessione: la sessione
+    /// si chiude comunque con la connessione.
+    pub async fn close(mut self) {
+        let _ = tokio::time::timeout_at(
+            self.deadline,
+            self.connection.send("Logoff", &action_id(), &[]),
+        )
+        .await;
     }
 
-    async fn session(
-        &self,
+    async fn run(
+        &mut self,
         action: &'static str,
         fields: &[(&str, &str)],
         list: bool,
     ) -> Result<Reply, AmiError> {
-        check(&self.username, "utente", false)?;
-        check(&self.password, "password", false)?;
-        let stream = TcpStream::connect(&self.address).await?;
-        let (read, write) = stream.into_split();
-        let mut connection = Connection {
-            reader: BufReader::new(read),
-            writer: write,
-        };
-        let banner = connection.line().await?;
-        if !banner.starts_with("Asterisk Call Manager/") {
-            return Err(AmiError::Protocol("banner AMI assente".into()));
-        }
-
-        let login = connection
-            .request(
-                "Login",
-                &[
-                    ("Username", self.username.as_str()),
-                    ("Secret", self.password.as_str()),
-                    ("Events", "off"),
-                ],
-            )
-            .await?;
-        match field(&login, "Response") {
-            Some(response) if response.eq_ignore_ascii_case("Success") => {}
-            Some(response) if response.eq_ignore_ascii_case("Error") => {
-                return Err(AmiError::Unauthorized);
-            }
-            _ => return Err(AmiError::Protocol("risposta al login inattesa".into())),
-        }
-
-        let reply = connection.action(action, fields, list).await;
-        // `Logoff` di cortesia: la sessione si chiude comunque con la
-        // connessione, un errore qui non cambia l'esito.
-        let _ = connection.send("Logoff", &action_id(), &[]).await;
-        reply
+        tokio::time::timeout_at(self.deadline, self.connection.action(action, fields, list))
+            .await
+            .map_err(|_| AmiError::Timeout)?
     }
 }
 
@@ -278,12 +358,25 @@ struct Connection {
 }
 
 impl Connection {
+    /// Una riga, al massimo [`MAX_LINE`] byte.
     async fn line(&mut self) -> Result<String, AmiError> {
-        let mut line = String::new();
-        let read = self.reader.read_line(&mut line).await?;
+        let mut buffer = Vec::new();
+        let limit = u64::try_from(MAX_LINE + 1).unwrap_or(u64::MAX);
+        let read = (&mut self.reader)
+            .take(limit)
+            .read_until(b'\n', &mut buffer)
+            .await?;
         if read == 0 {
             return Err(AmiError::Protocol("connessione chiusa da Asterisk".into()));
         }
+        if buffer.last() != Some(&b'\n') {
+            return Err(AmiError::Protocol(if buffer.len() > MAX_LINE {
+                "riga AMI troppo lunga".into()
+            } else {
+                "connessione chiusa da Asterisk".into()
+            }));
+        }
+        let line = String::from_utf8_lossy(&buffer);
         Ok(line.trim_end_matches(['\r', '\n']).to_string())
     }
 
@@ -324,8 +417,17 @@ impl Connection {
         Ok(())
     }
 
-    /// Invia l'azione e restituisce la sua risposta (`Response:` con lo
-    /// stesso `ActionID`), saltando gli altri messaggi.
+    /// Risposta (`Response:`) all'azione `id`, saltando gli altri messaggi.
+    async fn response(&mut self, id: &str) -> Result<Message, AmiError> {
+        for _ in 0..MAX_MESSAGES {
+            let message = self.message().await?;
+            if field(&message, "Response").is_some() && field(&message, "ActionID") == Some(id) {
+                return Ok(message);
+            }
+        }
+        Err(AmiError::Protocol("risposta AMI assente".into()))
+    }
+
     async fn request(
         &mut self,
         action: &str,
@@ -333,13 +435,7 @@ impl Connection {
     ) -> Result<Message, AmiError> {
         let id = action_id();
         self.send(action, &id, fields).await?;
-        for _ in 0..MAX_MESSAGES {
-            let message = self.message().await?;
-            if field(&message, "Response").is_some() && field(&message, "ActionID") == Some(&id) {
-                return Ok(message);
-            }
-        }
-        Err(AmiError::Protocol("risposta AMI assente".into()))
+        self.response(&id).await
     }
 
     async fn action(
@@ -350,17 +446,7 @@ impl Connection {
     ) -> Result<Reply, AmiError> {
         let id = action_id();
         self.send(action, &id, fields).await?;
-        let mut response = None;
-        for _ in 0..MAX_MESSAGES {
-            let message = self.message().await?;
-            if field(&message, "ActionID") == Some(id.as_str())
-                && field(&message, "Response").is_some()
-            {
-                response = Some(message);
-                break;
-            }
-        }
-        let response = response.ok_or_else(|| AmiError::Protocol("risposta AMI assente".into()))?;
+        let response = self.response(&id).await?;
         let message = field(&response, "Message").unwrap_or_default().to_string();
         match field(&response, "Response") {
             Some(value) if value.eq_ignore_ascii_case("Success") => {}

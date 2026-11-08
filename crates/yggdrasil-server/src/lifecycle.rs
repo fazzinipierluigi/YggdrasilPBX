@@ -52,6 +52,7 @@ pub async fn run_with_asterisk(
     asterisk_control: tokio::sync::watch::Receiver<yggdrasil_asterisk_supervisor::AsteriskDesired>,
     mongo: std::sync::Arc<yggdrasil_db::MongoContext>,
     local_channel: Option<crate::tui_channel::LocalChannel>,
+    hotdesk_lock: crate::services::hotdesk::HotDeskLock,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
     let cancel_for_task = cancel.clone();
@@ -106,6 +107,7 @@ pub async fn run_with_asterisk(
         crate::services::hotdesk::run_hotdesk_events(
             hotdesk_mongo,
             Some(ami),
+            hotdesk_lock,
             hotdesk_rx,
             cdr_tx,
             async move { hotdesk_cancel.cancelled().await },

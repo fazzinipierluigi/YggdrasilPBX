@@ -43,6 +43,7 @@ async fn step1_creates_platform_admin() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -73,6 +74,7 @@ async fn step1_twice_with_same_username_is_rejected_by_step_guard() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -119,6 +121,7 @@ async fn step1_twice_with_different_username_is_still_rejected() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -176,6 +179,7 @@ async fn step1_empty_email_field_is_stored_as_none() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -222,6 +226,7 @@ async fn step2_creates_tenant_admin_with_tenant_admin_role() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -262,6 +267,7 @@ async fn step2_twice_fails_the_second_time() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -306,6 +312,7 @@ async fn step2_rejects_slug_of_tenant_already_active_created_outside_the_wizard(
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -363,6 +370,7 @@ async fn step2_with_weak_password_returns_400_not_500() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -397,6 +405,7 @@ async fn step2_recovers_after_weak_password_on_same_slug() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -446,6 +455,7 @@ async fn get_setup_resumes_at_step2_when_step1_already_done() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -502,6 +512,7 @@ async fn step3_writes_placeholder_platform_config_and_cancels_shutdown_token() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -543,6 +554,7 @@ async fn step3_with_release_writes_real_values_and_plain_restart_message() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -605,6 +617,7 @@ async fn step3_without_release_still_asks_for_the_manual_update() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -634,6 +647,7 @@ async fn step3_twice_is_idempotent_not_a_500() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -692,6 +706,7 @@ async fn historic_step_pages_redirect_to_the_leptos_wizard() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -777,6 +792,7 @@ async fn cross_site_wizard_posts_are_rejected() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         ami: None,
+        hotdesk_lock: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
