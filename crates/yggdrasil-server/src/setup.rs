@@ -456,6 +456,11 @@ pub async fn save_config_step(
         "ari_port": 8088i32,
         "ari_username": uuid::Uuid::new_v4().to_string(),
         "ari_password": uuid::Uuid::new_v4().to_string(),
+        // AMI solo in loopback, per AstDB: credenziali proprie generate come
+        // quelle di ARI.
+        "ami_port": i32::from(yggdrasil_asterisk_supervisor::DEFAULT_AMI_PORT),
+        "ami_username": uuid::Uuid::new_v4().to_string(),
+        "ami_password": uuid::Uuid::new_v4().to_string(),
         "health_check_interval_secs": 10i64,
         "max_consecutive_health_check_failures": 3i32,
         "restart_backoff": {
@@ -785,6 +790,7 @@ mod tests {
             asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
             active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
             ari: None,
+            ami: None,
             asterisk_config_dir: std::env::temp_dir(),
             asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         };

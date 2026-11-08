@@ -133,7 +133,9 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
             ManageError::general(ui::TRUNK_MODIFIED)
         }
         ServiceError::Modified => ManageError::general(ui::MODIFIED),
-        ServiceError::Internal => ManageError::general(ui::SERVICE_UNAVAILABLE),
+        ServiceError::Unavailable { .. } | ServiceError::Internal => {
+            ManageError::general(ui::SERVICE_UNAVAILABLE)
+        }
     };
     (status, error)
 }

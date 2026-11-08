@@ -176,6 +176,7 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::trunks::router(state.clone()))
         .merge(yggdrasil_server::queues::router(state.clone()))
         .merge(yggdrasil_server::call_routes::router(state.clone()))
+        .merge(yggdrasil_server::classes::router(state.clone()))
         .merge(yggdrasil_server::active_calls::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state))
 }
@@ -343,6 +344,7 @@ async fn service_main() {
             asterisk_status: asterisk_status_rx.clone(),
             active_calls: active_calls_rx.clone(),
             ari: None,
+            ami: None,
             // Placeholder legittimo: in setup mode nessuna rotta di dominio
             // Extensions/Trunks/Queues è raggiungibile, il valore non verrà
             // mai letto.
@@ -433,6 +435,7 @@ async fn service_main() {
             asterisk_config.ari_username.clone(),
             asterisk_config.ari_password.clone(),
         )),
+        ami: Some(yggdrasil_server::ami_client(&asterisk_config)),
         asterisk_config_dir: asterisk_config.config_dir.clone(),
         asterisk_control: asterisk_control_tx,
     };
@@ -501,6 +504,7 @@ mod tests {
             asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
             active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
             ari: None,
+            ami: None,
             asterisk_config_dir: std::env::temp_dir(),
             asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         }

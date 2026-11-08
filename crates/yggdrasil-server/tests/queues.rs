@@ -91,6 +91,7 @@ async fn list_with_elenco_permission_returns_200() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
+        ami: None,
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -119,6 +120,7 @@ async fn list_without_sufficient_permission_returns_403() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
+        ami: None,
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -148,6 +150,7 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
+        ami: None,
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -187,6 +190,7 @@ async fn create_with_duplicate_number_returns_409() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
+        ami: None,
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -237,6 +241,7 @@ async fn get_unknown_number_returns_404() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
+        ami: None,
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -266,6 +271,7 @@ async fn update_with_scrittura_permission_replaces_members() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
+        ami: None,
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -319,6 +325,7 @@ async fn delete_with_scrittura_permission_removes_queue() {
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
+        ami: None,
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -363,6 +370,7 @@ async fn create_with_number_of_existing_extension_returns_409_without_config_reg
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
+        ami: None,
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
@@ -410,6 +418,7 @@ async fn create_with_reserved_number_new_returns_400_and_does_not_touch_config()
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
+        ami: None,
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };

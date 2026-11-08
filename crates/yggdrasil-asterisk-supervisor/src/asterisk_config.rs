@@ -100,6 +100,35 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
         std::fs::Permissions::from_mode(0o600),
     )?;
 
+    // AMI solo per AstDB (hot desking): loopback, un utente accettato solo da
+    // 127.0.0.1, permessi `system` (classe delle azioni DB) e nessun evento
+    // (il client fa anche `Login` con `Events: off`). Vedi `yggdrasil-ami`.
+    std::fs::write(
+        config.config_dir.join("manager.conf"),
+        format!(
+            "; Generato da yggdrasil-asterisk-supervisor — AMI in loopback per\n\
+             ; leggere e scrivere AstDB.\n\
+             [general]\n\
+             enabled = yes\n\
+             webenabled = no\n\
+             bindaddr = 127.0.0.1\n\
+             port = {}\n\
+             displayconnects = no\n\
+             \n\
+             [{}]\n\
+             secret = {}\n\
+             deny = 0.0.0.0/0.0.0.0\n\
+             permit = 127.0.0.1/255.255.255.255\n\
+             read = system\n\
+             write = system\n",
+            config.ami_port, config.ami_username, config.ami_password
+        ),
+    )?;
+    std::fs::set_permissions(
+        config.config_dir.join("manager.conf"),
+        std::fs::Permissions::from_mode(0o600),
+    )?;
+
     if let Some(log_file) = &config.log_file {
         std::fs::write(
             config.config_dir.join("logger.conf"),

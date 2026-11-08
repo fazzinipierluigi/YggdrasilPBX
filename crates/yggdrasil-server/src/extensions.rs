@@ -8,7 +8,10 @@
 //! `AppState::asterisk_reload`).
 
 use crate::services::ServiceError;
-use crate::services::extensions::{self as service, ExtensionChanges, NewExtension};
+use crate::services::extensions::{
+    self as service, ExtensionChanges, ExtensionOptions, NewExtension,
+};
+use crate::services::hotdesk;
 use crate::tenant::{AppState, TenantContext};
 use axum::extract::{Extension, Form, Path, State};
 use axum::http::StatusCode;
@@ -17,6 +20,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
+use yggdrasil_telephony::extension::{MobileForward, MobileMode};
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Elenco, operation: "extensions.list", route: "GET /{tenant}/extensions" }
@@ -32,6 +36,24 @@ inventory::submit! {
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.delete", route: "DELETE /{tenant}/extensions/{number}" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.options.update", route: "PUT /{tenant}/extensions/{number}/options" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.pin.update", route: "PUT /{tenant}/extensions/{number}/pin" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.pin.delete", route: "DELETE /{tenant}/extensions/{number}/pin" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Elenco, operation: "hot_desks.list", route: "GET /{tenant}/hot-desks" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "hot_desks.login", route: "PUT /{tenant}/hot-desks/{desk}" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "hot_desks.logout", route: "DELETE /{tenant}/hot-desks/{desk}" }
 }
 
 // Nota: la password SIP esce dal server SOLO nella risposta di creazione
@@ -135,9 +157,168 @@ async fn delete_handler(
     Ok(StatusCode::OK.into_response())
 }
 
+// --- Campi avanzati e PIN ---
+
+/// Form di `PUT /{tenant}/extensions/{number}/options`: sostituisce tutti i
+/// campi avanzati. Tutti testo, letti qui per dare messaggi in italiano:
+/// - `class_of_service`: vuoto o assente = nessuna classe (tutte le rotte);
+/// - `max_devices`: 1-5, assente = 1;
+/// - `mobile_number`: vuoto o assente = nessun cellulare;
+/// - `mobile_delay`: secondi (5-60) prima che squilli il cellulare; vuoto,
+///   assente o `0` = insieme ai telefoni;
+/// - `hot_desk`: `true` o `false`, assente = `false`.
+#[derive(Debug, Deserialize)]
+struct OptionsForm {
+    class_of_service: Option<String>,
+    max_devices: Option<String>,
+    mobile_number: Option<String>,
+    mobile_delay: Option<String>,
+    hot_desk: Option<String>,
+}
+
+fn malformed(field: &'static str, message: &str) -> ServiceError {
+    ServiceError::Malformed {
+        field,
+        message: message.to_string(),
+    }
+}
+
+impl OptionsForm {
+    fn into_options(self) -> Result<ExtensionOptions, ServiceError> {
+        let max_devices = match self.max_devices.as_deref().map(str::trim) {
+            None | Some("") => 1,
+            Some(raw) => raw
+                .parse::<u8>()
+                .map_err(|_| malformed("max_devices", "dispositivi: un numero da 1 a 5"))?,
+        };
+        let mobile = match self.mobile_number.filter(|number| !number.is_empty()) {
+            None => None,
+            Some(number) => {
+                let mode = match self.mobile_delay.as_deref().map(str::trim) {
+                    None | Some("") | Some("0") => MobileMode::Together,
+                    Some(raw) => MobileMode::After {
+                        seconds: raw.parse::<u8>().map_err(|_| {
+                            malformed(
+                                "mobile_delay",
+                                "ritardo del cellulare: un numero di secondi da 5 a 60",
+                            )
+                        })?,
+                    },
+                };
+                Some(MobileForward { number, mode })
+            }
+        };
+        let hot_desk = match self.hot_desk.as_deref() {
+            None | Some("") | Some("false") => false,
+            Some("true") => true,
+            Some(_) => {
+                return Err(malformed(
+                    "hot_desk",
+                    "postazione condivisa: 'true' o 'false'",
+                ));
+            }
+        };
+        Ok(ExtensionOptions {
+            class_of_service: self.class_of_service,
+            max_devices,
+            mobile,
+            hot_desk,
+        })
+    }
+}
+
+async fn options_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+    Form(form): Form<OptionsForm>,
+) -> Result<Response, ServiceError> {
+    service::set_options(&state, &tenant_ctx, &number, form.into_options()?).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+/// Il PIN arriva solo qui e non torna mai indietro: la risposta è vuota.
+/// `Debug` lo oscura, così non finisce nei log per sbaglio.
+#[derive(Deserialize)]
+struct PinForm {
+    pin: String,
+}
+
+impl std::fmt::Debug for PinForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PinForm")
+            .field("pin", &"<oscurato>")
+            .finish()
+    }
+}
+
+async fn set_pin_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+    Form(form): Form<PinForm>,
+) -> Result<Response, ServiceError> {
+    service::set_pin(&state, &tenant_ctx, &number, &form.pin).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn clear_pin_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+) -> Result<Response, ServiceError> {
+    service::clear_pin(&state, &tenant_ctx, &number).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+// --- Postazioni condivise ---
+
+#[derive(Debug, Deserialize)]
+struct DeskPath {
+    desk: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct LoginForm {
+    user: String,
+}
+
+async fn desks_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+) -> Result<Response, ServiceError> {
+    Ok(Json(hotdesk::status(&state, &tenant_ctx).await?).into_response())
+}
+
+async fn desk_login_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(DeskPath { desk }): Path<DeskPath>,
+    Form(form): Form<LoginForm>,
+) -> Result<Response, ServiceError> {
+    hotdesk::login(&state, &tenant_ctx, &desk, &form.user).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn desk_logout_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(DeskPath { desk }): Path<DeskPath>,
+) -> Result<Response, ServiceError> {
+    hotdesk::logout(&state, &tenant_ctx, &desk).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
 pub fn router(state: AppState) -> Router {
     let list = Router::new()
         .route("/extensions", get(list_handler))
+        .route("/hot-desks", get(desks_handler))
         .route_layer(axum::Extension(RequiredPermission {
             module: Module::Extensions,
             level: Level::Elenco,
@@ -153,6 +334,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/extensions/{number}",
             axum::routing::put(update_handler).delete(delete_handler),
+        )
+        .route(
+            "/extensions/{number}/options",
+            axum::routing::put(options_handler),
+        )
+        .route(
+            "/extensions/{number}/pin",
+            axum::routing::put(set_pin_handler).delete(clear_pin_handler),
+        )
+        .route(
+            "/hot-desks/{desk}",
+            axum::routing::put(desk_login_handler).delete(desk_logout_handler),
         )
         .route_layer(axum::Extension(RequiredPermission {
             module: Module::Extensions,

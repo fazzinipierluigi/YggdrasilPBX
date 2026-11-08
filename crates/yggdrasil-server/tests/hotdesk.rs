@@ -1,0 +1,1189 @@
+//! Campi avanzati dell'interno (opzioni e PIN) e postazioni condivise:
+//! REST con i permessi di `Extensions`, accesso e uscita dal pannello che
+//! scrivono AstDB via AMI e poi lo specchio in MongoDB, eventi `YggHotDesk`
+//! di Asterisk e riallineamento da AstDB. AMI è un server TCP finto con un
+//! AstDB in memoria, che risponde come Asterisk 22.
+
+mod common;
+
+use axum::Router;
+use axum::http::StatusCode;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tower::ServiceExt;
+use yggdrasil_acl::{GrantEntry, Level, Module, PermissionDeclaration, Role, assign_roles};
+use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_server::AppState;
+use yggdrasil_server::services::hotdesk::{self, HotDeskEvent};
+use yggdrasil_telephony::extension::{self as domain, Extension};
+
+const FORM: &str = "application/x-www-form-urlencoded";
+
+/// AstDB del server AMI finto: chiave completa (`/ygg/acme/at/100`) e valore.
+type AstDb = Arc<Mutex<BTreeMap<String, String>>>;
+
+fn field<'a>(message: &'a [(String, String)], name: &str) -> &'a str {
+    message
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map_or("", |(_, value)| value.as_str())
+}
+
+/// Risposta di Asterisk 22 a un'azione DB (formati verificati su 22.11).
+fn reply(db: &AstDb, message: &[(String, String)]) -> String {
+    let id = field(message, "ActionID");
+    let family = field(message, "Family");
+    let key = field(message, "Key");
+    let full = format!("/{family}/{key}");
+    let mut db = db.lock().unwrap();
+    match field(message, "Action") {
+        "Login" => format!(
+            "Response: Success\r\nActionID: {id}\r\nMessage: Authentication accepted\r\n\r\n"
+        ),
+        "DBGet" => match db.get(&full) {
+            Some(value) => format!(
+                "Response: Success\r\nActionID: {id}\r\nEventList: start\r\nMessage: Result will follow\r\n\r\n\
+                 Event: DBGetResponse\r\nFamily: {family}\r\nKey: {key}\r\nVal: {value}\r\nActionID: {id}\r\n\r\n\
+                 Event: DBGetComplete\r\nActionID: {id}\r\nEventList: Complete\r\nListItems: 1\r\n\r\n"
+            ),
+            None => format!(
+                "Response: Error\r\nActionID: {id}\r\nMessage: Database entry not found\r\n\r\n"
+            ),
+        },
+        "DBPut" => {
+            db.insert(full, field(message, "Val").to_string());
+            format!(
+                "Response: Success\r\nActionID: {id}\r\nMessage: Updated database successfully\r\n\r\n"
+            )
+        }
+        "DBDel" => match db.remove(&full) {
+            Some(_) => format!(
+                "Response: Success\r\nActionID: {id}\r\nMessage: Key deleted successfully\r\n\r\n"
+            ),
+            None => format!(
+                "Response: Error\r\nActionID: {id}\r\nMessage: Database entry could not be deleted\r\n\r\n"
+            ),
+        },
+        "DBGetTree" => {
+            let prefix = format!("/{family}/");
+            let mut text = format!(
+                "Response: Success\r\nActionID: {id}\r\nEventList: start\r\nMessage: Result will follow\r\n\r\n"
+            );
+            let mut count = 0;
+            for (k, v) in db.iter().filter(|(k, _)| k.starts_with(&prefix)) {
+                count += 1;
+                text.push_str(&format!(
+                    "Event: DBGetTreeResponse\r\nKey: {k}\r\nVal: {v}\r\nActionID: {id}\r\n\r\n"
+                ));
+            }
+            text.push_str(&format!(
+                "Event: DBGetTreeComplete\r\nActionID: {id}\r\nEventList: Complete\r\nListItems: {count}\r\n\r\n"
+            ));
+            text
+        }
+        _ => format!("Response: Error\r\nActionID: {id}\r\nMessage: Permission denied\r\n\r\n"),
+    }
+}
+
+/// Server AMI finto: indirizzo e AstDB condiviso.
+async fn start_ami() -> (String, AstDb) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let db: AstDb = Arc::new(Mutex::new(BTreeMap::new()));
+    let shared = db.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let db = shared.clone();
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                if write
+                    .write_all(b"Asterisk Call Manager/11.0.0\r\n")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let mut message = Vec::new();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let line = line.trim_end_matches('\r').to_string();
+                    if !line.is_empty() {
+                        let (k, v) = line.split_once(':').unwrap_or((&line, ""));
+                        message.push((k.to_string(), v.trim_start().to_string()));
+                        continue;
+                    }
+                    let current = std::mem::take(&mut message);
+                    if field(&current, "Action") == "Logoff" {
+                        return;
+                    }
+                    let text = reply(&db, &current);
+                    if write.write_all(text.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (addr, db)
+}
+
+/// Indirizzo su cui non ascolta nessuno.
+fn closed_address() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().to_string()
+}
+
+async fn state(
+    mongo: &common::TestMongo,
+    config_dir: &std::path::Path,
+    ami: Option<&str>,
+) -> AppState {
+    AppState {
+        mongo: std::sync::Arc::new(
+            yggdrasil_db::MongoContext::connect(&mongo.uri)
+                .await
+                .unwrap(),
+        ),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
+        ami: ami.map(|addr| yggdrasil_ami::AmiClient::new(addr, "ygg", "segreta")),
+        asterisk_config_dir: config_dir.to_path_buf(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+    }
+}
+
+async fn setup_tenant(state: &AppState, tenant: &str, user_id: &str, grants: Vec<GrantEntry>) {
+    state
+        .mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: tenant.to_string(),
+            display_name: tenant.to_string(),
+            status: TenantStatus::Active,
+            created_at: mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let slug = TenantSlug::parse(tenant).unwrap();
+    let db = state.mongo.tenant(&slug);
+    yggdrasil_db::apply_pending(&db, &yggdrasil_telephony::TELEPHONY_MIGRATIONS)
+        .await
+        .unwrap();
+    db.collection::<Role>("roles")
+        .insert_one(Role {
+            slug: "test-role".to_string(),
+            name: "Test Role".to_string(),
+            priority: 10,
+            is_system: false,
+            grants,
+        })
+        .await
+        .unwrap();
+    assign_roles(&state.mongo, &slug, user_id, vec!["test-role".to_string()])
+        .await
+        .unwrap();
+}
+
+fn write_extensions() -> Vec<GrantEntry> {
+    vec![GrantEntry {
+        module: Module::Extensions,
+        level: Level::Scrittura,
+    }]
+}
+
+async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> String {
+    let slug = TenantSlug::parse(tenant).unwrap();
+    let session = yggdrasil_auth::session::create_session(
+        &state.mongo.tenant(&slug),
+        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
+        user_id,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
+        axum_extra::extract::cookie::Cookie::new(
+            yggdrasil_server::auth::SESSION_COOKIE_NAME,
+            session.token,
+        ),
+    );
+    use axum::response::IntoResponse;
+    jar.into_response()
+        .headers()
+        .get(axum::http::header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+fn app(state: AppState) -> Router {
+    Router::new()
+        .merge(yggdrasil_server::extensions::router(state.clone()))
+        .merge(yggdrasil_server::classes::router(state))
+}
+
+async fn send(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    cookie: Option<&str>,
+    body: Option<&str>,
+) -> (StatusCode, String) {
+    let mut request = axum::http::Request::builder().method(method).uri(uri);
+    if let Some(cookie) = cookie {
+        request = request.header(axum::http::header::COOKIE, cookie);
+    }
+    let request = match body {
+        Some(body) => request
+            .header(axum::http::header::CONTENT_TYPE, FORM)
+            .body(axum::body::Body::from(body.to_string())),
+        None => request.body(axum::body::Body::empty()),
+    }
+    .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).to_string())
+}
+
+fn json(body: &str) -> serde_json::Value {
+    serde_json::from_str(body).unwrap_or(serde_json::Value::Null)
+}
+
+fn tenant_db(state: &AppState) -> mongodb::Database {
+    state.mongo.tenant(&TenantSlug::parse("acme").unwrap())
+}
+
+/// Postazioni 200 e 201, interni 100 e 101 (sole cifre, possono entrare).
+async fn create_desks_and_users(state: &AppState) {
+    let db = tenant_db(state);
+    for (number, name) in [
+        ("100", "Mario"),
+        ("101", "Luisa"),
+        ("200", "Sala A"),
+        ("201", "Sala B"),
+    ] {
+        domain::create_extension(&db, number, name, "acme")
+            .await
+            .unwrap();
+    }
+    for desk in ["200", "201"] {
+        assert!(
+            domain::set_extension_options(&db, desk, None, 1, None, true)
+                .await
+                .unwrap()
+        );
+    }
+}
+
+async fn occupant(state: &AppState, desk: &str) -> Option<String> {
+    domain::find_extension(&tenant_db(state), desk)
+        .await
+        .unwrap()
+        .and_then(|extension: Extension| extension.occupant)
+}
+
+fn astdb(db: &AstDb) -> Vec<(String, String)> {
+    db.lock()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn entry(key: &str, value: &str) -> (String, String) {
+    (key.to_string(), value.to_string())
+}
+
+async fn reload_notified(state: &AppState) -> bool {
+    tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        state.asterisk_reload.notified(),
+    )
+    .await
+    .is_ok()
+}
+
+// --- Opzioni e PIN ---
+
+#[tokio::test]
+async fn options_and_pin_are_set_and_never_returned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path(), None).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    domain::create_extension(&tenant_db(&state), "100", "Mario", "acme")
+        .await
+        .unwrap();
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    let (status, body) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100/options",
+        Some(&cookie),
+        Some("class_of_service=&max_devices=3&mobile_number=0331234567&mobile_delay=10&hot_desk=false"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(reload_notified(&state).await);
+
+    let (status, body) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100/pin",
+        Some(&cookie),
+        Some("pin=97531"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.is_empty(), "{body}");
+    assert!(reload_notified(&state).await);
+
+    let hash = domain::pin_hash("acme", "100", "97531");
+    let stored = domain::find_extension(&tenant_db(&state), "100")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.pin_hash.as_deref(), Some(hash.as_str()));
+
+    let (status, detail) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail_json = json(&detail);
+    assert_eq!(detail_json["max_devices"], 3);
+    assert_eq!(
+        detail_json["mobile"],
+        serde_json::json!({"number": "0331234567", "mode": {"mode": "after", "seconds": 10}})
+    );
+    assert_eq!(detail_json["has_pin"], true);
+    assert_eq!(detail_json["hot_desk"], false);
+    assert_eq!(detail_json["class_of_service"], serde_json::Value::Null);
+
+    let (_, list) = send(&router, "GET", "/acme/extensions", Some(&cookie), None).await;
+    // Review Focus 5: né il PIN né il suo hash in nessuna risposta, e
+    // nessun campo `pin` o `pin_hash`.
+    for body in [&detail, &list] {
+        assert!(!body.contains("97531"), "{body}");
+        assert!(!body.contains(&hash), "{body}");
+        assert!(!body.contains("\"pin\""), "{body}");
+        assert!(!body.contains("pin_hash"), "{body}");
+    }
+    assert_eq!(json(&list)[0]["has_pin"], true);
+
+    let (status, _) = send(
+        &router,
+        "DELETE",
+        "/acme/extensions/100/pin",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(reload_notified(&state).await);
+    let (_, detail) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    assert_eq!(json(&detail)["has_pin"], false);
+
+    // `mobile_delay` assente o vuoto: insieme ai telefoni; senza numero
+    // nessun cellulare.
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100/options",
+        Some(&cookie),
+        Some("max_devices=1&mobile_number=0331234567"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, detail) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    assert_eq!(
+        json(&detail)["mobile"],
+        serde_json::json!({"number": "0331234567", "mode": {"mode": "together"}})
+    );
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100/options",
+        Some(&cookie),
+        Some("max_devices=1&mobile_number="),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, detail) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    assert_eq!(json(&detail)["mobile"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn options_and_pin_validation_messages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path(), None).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    let db = tenant_db(&state);
+    domain::create_extension(&db, "100", "Mario", "acme")
+        .await
+        .unwrap();
+    domain::create_extension(&db, "200", "Sala", "acme")
+        .await
+        .unwrap();
+    domain::set_extension_options(&db, "200", None, 1, None, true)
+        .await
+        .unwrap();
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    for (body, status, needle) in [
+        ("max_devices=9", StatusCode::BAD_REQUEST, "dispositivi"),
+        ("max_devices=tanti", StatusCode::BAD_REQUEST, "dispositivi"),
+        (
+            "max_devices=1&mobile_number=0331234567&mobile_delay=3",
+            StatusCode::BAD_REQUEST,
+            "ritardo",
+        ),
+        (
+            "max_devices=1&mobile_number=0331234567&mobile_delay=presto",
+            StatusCode::BAD_REQUEST,
+            "ritardo",
+        ),
+        (
+            "max_devices=1&mobile_number=numero+sbagliato",
+            StatusCode::BAD_REQUEST,
+            "",
+        ),
+        (
+            "max_devices=1&hot_desk=forse",
+            StatusCode::BAD_REQUEST,
+            "postazione",
+        ),
+        (
+            "max_devices=1&class_of_service=inesistente",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "inesistente",
+        ),
+        (
+            "max_devices=2&hot_desk=true",
+            StatusCode::BAD_REQUEST,
+            "postazione condivisa",
+        ),
+    ] {
+        let (got, message) = send(
+            &router,
+            "PUT",
+            "/acme/extensions/100/options",
+            Some(&cookie),
+            Some(body),
+        )
+        .await;
+        assert_eq!(got, status, "{body}: {message}");
+        assert!(!message.is_empty(), "{body}: messaggio atteso");
+        assert!(message.contains(needle), "{body}: {message}");
+    }
+
+    // PIN non valido: il messaggio non riporta il valore.
+    let (status, message) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100/pin",
+        Some(&cookie),
+        Some("pin=12a4"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!message.contains("12a4"), "{message}");
+    assert!(message.contains("PIN"), "{message}");
+    // Postazione: niente PIN.
+    let (status, message) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/200/pin",
+        Some(&cookie),
+        Some("pin=1234"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+    assert!(message.contains("postazione"), "{message}");
+    // Numero con lettere: 400 anche se l'interno non esiste.
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/mario/pin",
+        Some(&cookie),
+        Some("pin=1234"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Interno inesistente di sole cifre: 404.
+    for (method, uri, body) in [
+        ("PUT", "/acme/extensions/999/pin", Some("pin=1234")),
+        ("DELETE", "/acme/extensions/999/pin", None),
+        ("PUT", "/acme/extensions/999/options", Some("max_devices=1")),
+    ] {
+        let (status, _) = send(&router, method, uri, Some(&cookie), body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+    // Con il PIN impostato l'interno non diventa postazione.
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100/pin",
+        Some(&cookie),
+        Some("pin=1234"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, message) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100/options",
+        Some(&cookie),
+        Some("max_devices=1&hot_desk=true"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+    assert!(message.contains("PIN"), "{message}");
+}
+
+#[tokio::test]
+async fn extension_writes_and_hot_desks_need_extensions_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path(), None).await;
+    setup_tenant(
+        &state,
+        "acme",
+        "reader",
+        vec![GrantEntry {
+            module: Module::Extensions,
+            level: Level::Lettura,
+        }],
+    )
+    .await;
+    create_desks_and_users(&state).await;
+    let cookie = login_session_cookie(&state, "acme", "reader").await;
+    let router = app(state.clone());
+
+    let (status, _) = send(&router, "GET", "/acme/hot-desks", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    for (method, uri, body) in [
+        ("PUT", "/acme/extensions/100/options", Some("max_devices=2")),
+        ("PUT", "/acme/extensions/100/pin", Some("pin=1234")),
+        ("DELETE", "/acme/extensions/100/pin", None),
+        ("PUT", "/acme/hot-desks/200", Some("user=100")),
+        ("DELETE", "/acme/hot-desks/200", None),
+    ] {
+        let (status, body) = send(&router, method, uri, Some(&cookie), body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert!(body.is_empty(), "{method} {uri}: {body}");
+    }
+    let (status, _) = send(&router, "GET", "/acme/hot-desks", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[test]
+fn every_new_extension_endpoint_declares_its_permission() {
+    for (route, level) in [
+        (
+            "PUT /{tenant}/extensions/{number}/options",
+            Level::Scrittura,
+        ),
+        ("PUT /{tenant}/extensions/{number}/pin", Level::Scrittura),
+        ("DELETE /{tenant}/extensions/{number}/pin", Level::Scrittura),
+        ("GET /{tenant}/hot-desks", Level::Elenco),
+        ("PUT /{tenant}/hot-desks/{desk}", Level::Scrittura),
+        ("DELETE /{tenant}/hot-desks/{desk}", Level::Scrittura),
+    ] {
+        let declaration = inventory::iter::<PermissionDeclaration>()
+            .find(|declaration| declaration.route == route)
+            .unwrap_or_else(|| panic!("nessuna PermissionDeclaration per {route}"));
+        assert_eq!(declaration.module, Module::Extensions, "{route}");
+        assert_eq!(declaration.level, level, "{route}");
+    }
+}
+
+// --- Postazioni dal pannello ---
+
+#[tokio::test]
+async fn panel_login_writes_astdb_and_the_mirror() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (ami, astdb_state) = start_ami().await;
+    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    let (status, body) = send(
+        &router,
+        "PUT",
+        "/acme/hot-desks/200",
+        Some(&cookie),
+        Some("user=100"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        astdb(&astdb_state),
+        vec![
+            entry("/ygg/acme/at/100", "200"),
+            entry("/ygg/acme/hotdesk/200", "100"),
+        ]
+    );
+    assert_eq!(occupant(&state, "200").await.as_deref(), Some("100"));
+
+    let (status, body) = send(&router, "GET", "/acme/hot-desks", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        json(&body),
+        serde_json::json!([
+            {"desk": "200", "display_name": "Sala A", "occupant": "100", "occupant_name": "Mario"},
+            {"desk": "201", "display_name": "Sala B", "occupant": null, "occupant_name": null},
+        ])
+    );
+
+    let (status, _) = send(
+        &router,
+        "DELETE",
+        "/acme/hot-desks/200",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(astdb(&astdb_state), vec![]);
+    assert_eq!(occupant(&state, "200").await, None);
+    // Liberare una postazione già libera non è un errore.
+    let (status, _) = send(
+        &router,
+        "DELETE",
+        "/acme/hot-desks/200",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Review Focus 4: X entra in A e poi in B (A torna libera); Y entra in B
+/// occupata da X (X esce). Stato finale coerente in AstDB e MongoDB.
+#[tokio::test]
+async fn close_logins_move_the_user_and_replace_the_occupant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (ami, astdb_state) = start_ami().await;
+    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    for (desk, user) in [("200", "100"), ("201", "100")] {
+        let (status, body) = send(
+            &router,
+            "PUT",
+            &format!("/acme/hot-desks/{desk}"),
+            Some(&cookie),
+            Some(&format!("user={user}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!(
+        astdb(&astdb_state),
+        vec![
+            entry("/ygg/acme/at/100", "201"),
+            entry("/ygg/acme/hotdesk/201", "100"),
+        ]
+    );
+    assert_eq!(occupant(&state, "200").await, None);
+    assert_eq!(occupant(&state, "201").await.as_deref(), Some("100"));
+
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/hot-desks/201",
+        Some(&cookie),
+        Some("user=101"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        astdb(&astdb_state),
+        vec![
+            entry("/ygg/acme/at/101", "201"),
+            entry("/ygg/acme/hotdesk/201", "101"),
+        ]
+    );
+    assert_eq!(occupant(&state, "200").await, None);
+    assert_eq!(occupant(&state, "201").await.as_deref(), Some("101"));
+}
+
+#[tokio::test]
+async fn panel_login_validation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (ami, astdb_state) = start_ami().await;
+    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    domain::create_extension(&tenant_db(&state), "mario", "Mario", "acme")
+        .await
+        .unwrap();
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    for (uri, body, status, needle) in [
+        // Non è una postazione.
+        (
+            "/acme/hot-desks/101",
+            "user=100",
+            StatusCode::BAD_REQUEST,
+            "postazione",
+        ),
+        // Una postazione non entra in un'altra.
+        (
+            "/acme/hot-desks/200",
+            "user=201",
+            StatusCode::BAD_REQUEST,
+            "postazione",
+        ),
+        // Numero con lettere.
+        (
+            "/acme/hot-desks/200",
+            "user=mario",
+            StatusCode::BAD_REQUEST,
+            "cifre",
+        ),
+        // Interno inesistente.
+        (
+            "/acme/hot-desks/200",
+            "user=999",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "999",
+        ),
+        ("/acme/hot-desks/200", "user=", StatusCode::BAD_REQUEST, ""),
+        // Postazione inesistente.
+        ("/acme/hot-desks/999", "user=100", StatusCode::NOT_FOUND, ""),
+    ] {
+        let (got, message) = send(&router, "PUT", uri, Some(&cookie), Some(body)).await;
+        assert_eq!(got, status, "{uri} {body}: {message}");
+        assert!(message.contains(needle), "{uri} {body}: {message}");
+    }
+    let (status, _) = send(
+        &router,
+        "DELETE",
+        "/acme/hot-desks/101",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(astdb(&astdb_state), vec![]);
+}
+
+/// AMI non raggiungibile (o assente): errore chiaro, nessuno stato scritto
+/// nello specchio.
+#[tokio::test]
+async fn unreachable_ami_is_a_clear_error_and_leaves_the_mirror_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let closed = closed_address();
+    let state = state(&mongo, tmp.path(), Some(&closed)).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    let (status, message) = send(
+        &router,
+        "PUT",
+        "/acme/hot-desks/200",
+        Some(&cookie),
+        Some("user=100"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(message.contains("Asterisk non raggiungibile"), "{message}");
+    assert_eq!(occupant(&state, "200").await, None);
+
+    let mut without = state.clone();
+    without.ami = None;
+    let router = app(without);
+    let (status, message) = send(
+        &router,
+        "PUT",
+        "/acme/hot-desks/200",
+        Some(&cookie),
+        Some("user=100"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(message.contains("Asterisk non raggiungibile"), "{message}");
+    assert_eq!(occupant(&state, "200").await, None);
+}
+
+/// Review Focus 3: cancellare l'interno occupante o la postazione libera
+/// l'occupazione in AstDB e nello specchio.
+#[tokio::test]
+async fn deleting_the_occupant_or_the_desk_frees_the_occupancy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (ami, astdb_state) = start_ami().await;
+    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    for (desk, user) in [("200", "100"), ("201", "101")] {
+        let (status, _) = send(
+            &router,
+            "PUT",
+            &format!("/acme/hot-desks/{desk}"),
+            Some(&cookie),
+            Some(&format!("user={user}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let (status, _) = send(
+        &router,
+        "DELETE",
+        "/acme/extensions/100",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        astdb(&astdb_state),
+        vec![
+            entry("/ygg/acme/at/101", "201"),
+            entry("/ygg/acme/hotdesk/201", "101"),
+        ]
+    );
+    assert_eq!(occupant(&state, "200").await, None);
+
+    let (status, _) = send(
+        &router,
+        "DELETE",
+        "/acme/extensions/201",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(astdb(&astdb_state), vec![]);
+
+    // Il dialplan rigenerato non chiama più l'interno cancellato.
+    let conf = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    assert!(!conf.contains("PJSIP/acme-100"), "{conf}");
+    assert!(!conf.contains("PJSIP/acme-201"), "{conf}");
+}
+
+/// Una postazione che smette di esserlo viene liberata anche in AstDB; un
+/// interno che diventa postazione esce dalla postazione che occupava.
+#[tokio::test]
+async fn changing_hot_desk_frees_the_occupancy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (ami, astdb_state) = start_ami().await;
+    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = app(state.clone());
+
+    for (desk, user) in [("200", "100"), ("201", "101")] {
+        let (status, _) = send(
+            &router,
+            "PUT",
+            &format!("/acme/hot-desks/{desk}"),
+            Some(&cookie),
+            Some(&format!("user={user}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, body) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/200/options",
+        Some(&cookie),
+        Some("max_devices=1&hot_desk=false"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/101/options",
+        Some(&cookie),
+        Some("max_devices=1&hot_desk=true"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(astdb(&astdb_state), vec![]);
+    assert_eq!(occupant(&state, "200").await, None);
+    assert_eq!(occupant(&state, "201").await, None);
+}
+
+// --- Eventi di Asterisk e riallineamento ---
+
+fn userevent(channel: &str, action: &str, desk: &str, user: &str) -> yggdrasil_ari::CallEvent {
+    let channel: yggdrasil_ari::AriChannel = serde_json::from_value(serde_json::json!({
+        "id": "1700000000.1",
+        "name": channel,
+        "state": "Up",
+    }))
+    .unwrap();
+    let userevent = BTreeMap::from([
+        ("action".to_string(), action.to_string()),
+        ("desk".to_string(), desk.to_string()),
+        ("user".to_string(), user.to_string()),
+    ]);
+    yggdrasil_ari::CallEvent::Event {
+        at_ms: 1,
+        event: yggdrasil_ari::AriCallEvent::ChannelUserevent {
+            channel,
+            eventname: "YggHotDesk".to_string(),
+            userevent,
+        },
+    }
+}
+
+/// Gli eventi `YggHotDesk` del dialplan aggiornano lo specchio e arrivano
+/// comunque al registro chiamate.
+#[tokio::test]
+async fn hot_desk_events_update_the_mirror_and_are_forwarded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path(), None).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+
+    let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (forward_tx, mut forward_rx) = tokio::sync::mpsc::unbounded_channel();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let stop = shutdown.clone();
+    let task = tokio::spawn(hotdesk::run_hotdesk_events(
+        state.mongo.clone(),
+        None,
+        events_rx,
+        forward_tx,
+        async move { stop.cancelled().await },
+    ));
+
+    // 100 entra in 200, poi in 201 (il dialplan emette prima il logout da
+    // 200); 101 entra in 201 (logout di 100); un PIN sbagliato non cambia
+    // niente.
+    let sequence = [
+        ("PJSIP/acme-200-00000001", "login", "200", "100"),
+        ("PJSIP/acme-201-00000002", "logout", "200", "100"),
+        ("PJSIP/acme-201-00000002", "login", "201", "100"),
+        ("PJSIP/acme-201-00000003", "logout", "201", "100"),
+        ("PJSIP/acme-201-00000003", "login", "201", "101"),
+        ("PJSIP/acme-200-00000004", "denied", "200", "55"),
+    ];
+    for (channel, action, desk, user) in sequence {
+        events_tx
+            .send(userevent(channel, action, desk, user))
+            .unwrap();
+    }
+    for _ in sequence {
+        let forwarded = tokio::time::timeout(std::time::Duration::from_secs(5), forward_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            forwarded,
+            yggdrasil_ari::CallEvent::Event {
+                event: yggdrasil_ari::AriCallEvent::ChannelUserevent { .. },
+                ..
+            }
+        ));
+    }
+    // Lo specchio è aggiornato prima dell'evento successivo: attesa breve
+    // per l'ultimo.
+    let mut settled = false;
+    for _ in 0..50 {
+        if occupant(&state, "201").await.as_deref() == Some("101") {
+            settled = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(settled);
+    assert_eq!(occupant(&state, "200").await, None);
+
+    // Logout su 201 da *12.
+    events_tx
+        .send(userevent("PJSIP/acme-201-00000005", "logout", "201", "101"))
+        .unwrap();
+    forward_rx.recv().await.unwrap();
+    let mut cleared = false;
+    for _ in 0..50 {
+        if occupant(&state, "201").await.is_none() {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(cleared);
+
+    shutdown.cancel();
+    task.await.unwrap();
+}
+
+#[test]
+fn hot_desk_events_are_parsed_and_validated() {
+    let fields = |action: &str, desk: &str, user: &str| {
+        BTreeMap::from([
+            ("action".to_string(), action.to_string()),
+            ("desk".to_string(), desk.to_string()),
+            ("user".to_string(), user.to_string()),
+        ])
+    };
+    assert_eq!(
+        HotDeskEvent::from_userevent("YggHotDesk", &fields("login", "200", "100")),
+        Some(HotDeskEvent::Login {
+            desk: "200".to_string(),
+            user: "100".to_string()
+        })
+    );
+    assert_eq!(
+        HotDeskEvent::from_userevent("YggHotDesk", &fields("logout", "200", "100")),
+        Some(HotDeskEvent::Logout {
+            desk: "200".to_string(),
+            user: "100".to_string()
+        })
+    );
+    for (name, action, desk, user) in [
+        ("YggHotDesk", "denied", "200", "55"),
+        ("YggStep", "login", "200", "100"),
+        ("YggHotDesk", "login", "", "100"),
+        ("YggHotDesk", "login", "200", ""),
+        ("YggHotDesk", "login", "20 0", "100"),
+        ("YggHotDesk", "login", "200", "1-00"),
+    ] {
+        assert_eq!(
+            HotDeskEvent::from_userevent(name, &fields(action, desk, user)),
+            None,
+            "{name} {action} {desk} {user}"
+        );
+    }
+}
+
+/// All'avvio (e a ogni riconnessione ad ARI) lo specchio si riallinea da
+/// AstDB: valori non validi o di interni che non possono occupare la
+/// postazione contano come postazione libera.
+#[tokio::test]
+async fn reconcile_rebuilds_the_mirror_from_astdb() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (ami, astdb_state) = start_ami().await;
+    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    let db = tenant_db(&state);
+    domain::create_extension(&db, "202", "Sala C", "acme")
+        .await
+        .unwrap();
+    domain::set_extension_options(&db, "202", None, 1, None, true)
+        .await
+        .unwrap();
+    // Specchio vecchio: 200 occupata da 100, 201 da 101.
+    for (desk, user) in [("200", "100"), ("201", "101")] {
+        db.collection::<mongodb::bson::Document>("extensions")
+            .update_one(
+                mongodb::bson::doc! { "_id": desk },
+                mongodb::bson::doc! { "$set": { "occupant": user } },
+            )
+            .await
+            .unwrap();
+    }
+    {
+        let mut astdb = astdb_state.lock().unwrap();
+        astdb.insert("/ygg/acme/hotdesk/200".into(), "101".into());
+        astdb.insert("/ygg/acme/at/101".into(), "200".into());
+        // Occupante inesistente e una postazione come occupante.
+        astdb.insert("/ygg/acme/hotdesk/201".into(), "999".into());
+        astdb.insert("/ygg/acme/hotdesk/202".into(), "200".into());
+    }
+
+    hotdesk::reconcile_hotdesk(&state.mongo, state.ami.as_ref().unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(occupant(&state, "200").await.as_deref(), Some("101"));
+    assert_eq!(occupant(&state, "201").await, None);
+    assert_eq!(occupant(&state, "202").await, None);
+
+    // Con l'AMI irraggiungibile il riallineamento fallisce senza toccare lo
+    // specchio.
+    let closed = yggdrasil_ami::AmiClient::new(closed_address(), "ygg", "segreta");
+    assert!(
+        hotdesk::reconcile_hotdesk(&state.mongo, &closed)
+            .await
+            .is_err()
+    );
+    assert_eq!(occupant(&state, "200").await.as_deref(), Some("101"));
+}
+
+/// `ARI Connected` (avvio o riconnessione) fa partire il riallineamento.
+#[tokio::test]
+async fn ari_connection_triggers_the_reconcile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (ami, astdb_state) = start_ami().await;
+    let state = state(&mongo, tmp.path(), Some(&ami)).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    astdb_state
+        .lock()
+        .unwrap()
+        .insert("/ygg/acme/hotdesk/201".into(), "100".into());
+
+    let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (forward_tx, mut forward_rx) = tokio::sync::mpsc::unbounded_channel();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let stop = shutdown.clone();
+    let task = tokio::spawn(hotdesk::run_hotdesk_events(
+        state.mongo.clone(),
+        state.ami.clone(),
+        events_rx,
+        forward_tx,
+        async move { stop.cancelled().await },
+    ));
+    events_tx
+        .send(yggdrasil_ari::CallEvent::Connected { channels: vec![] })
+        .unwrap();
+    assert!(matches!(
+        forward_rx.recv().await.unwrap(),
+        yggdrasil_ari::CallEvent::Connected { .. }
+    ));
+    let mut settled = false;
+    for _ in 0..50 {
+        if occupant(&state, "201").await.as_deref() == Some("100") {
+            settled = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(settled);
+    shutdown.cancel();
+    task.await.unwrap();
+}

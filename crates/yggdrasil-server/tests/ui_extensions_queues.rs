@@ -75,6 +75,7 @@ async fn fixture_with(
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: calls_rx,
         ari,
+        ami: None,
         asterisk_config_dir: config.0.clone(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };

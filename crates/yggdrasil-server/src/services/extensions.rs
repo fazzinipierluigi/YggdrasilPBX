@@ -1,20 +1,32 @@
-//! Interni: elenco, lettura, creazione, modifica, cancellazione e
-//! rigenerazione della password SIP.
+//! Interni: elenco, lettura, creazione, modifica, cancellazione,
+//! rigenerazione della password SIP, campi avanzati (classe di servizio,
+//! dispositivi, cellulare, postazione condivisa) e PIN di accesso alle
+//! postazioni.
 
 use super::{ServiceError, delete_unless_in_use, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
-use yggdrasil_telephony::extension::{self as domain, Extension};
+use yggdrasil_telephony::extension::{
+    self as domain, Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileForward, MobileMode,
+};
 use yggdrasil_telephony::route::{DestinationKind, routes_with_destination};
 
-/// Interno come appare in elenco e in dettaglio: mai la password SIP.
+/// Interno come appare in elenco e in dettaglio: mai la password SIP, mai
+/// il PIN né il suo hash (solo se è impostato).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExtensionInfo {
     pub number: String,
     pub display_name: String,
     pub sip_username: String,
     pub outbound_caller_id: Option<String>,
+    pub class_of_service: Option<String>,
+    pub max_devices: u8,
+    pub mobile: Option<MobileForward>,
+    pub hot_desk: bool,
+    pub has_pin: bool,
+    /// Solo per le postazioni: l'interno che la occupa (specchio di AstDB).
+    pub occupant: Option<String>,
 }
 
 impl From<Extension> for ExtensionInfo {
@@ -24,8 +36,24 @@ impl From<Extension> for ExtensionInfo {
             display_name: extension.display_name,
             sip_username: extension.sip_username,
             outbound_caller_id: extension.outbound_caller_id,
+            class_of_service: extension.class_of_service,
+            max_devices: extension.max_devices,
+            mobile: extension.mobile,
+            hot_desk: extension.hot_desk,
+            has_pin: extension.pin_hash.is_some(),
+            occupant: extension.occupant,
         }
     }
+}
+
+/// Campi avanzati di un interno, sostituiti tutti insieme.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionOptions {
+    /// Assente: tutte le rotte.
+    pub class_of_service: Option<String>,
+    pub max_devices: u8,
+    pub mobile: Option<MobileForward>,
+    pub hot_desk: bool,
 }
 
 /// Interno appena creato o con la password appena rigenerata: è l'unica
@@ -156,12 +184,25 @@ pub async fn update_extension(
 }
 
 /// `InUse` con i nomi delle rotte in entrata che hanno l'interno come
-/// destinazione.
+/// destinazione. Prima della cancellazione l'interno esce da ogni
+/// postazione (e, se è una postazione, la libera) in AstDB e nello
+/// specchio: con AMI irraggiungibile `Unavailable` e nulla è cancellato.
 pub async fn delete_extension(
     state: &AppState,
     tenant: &TenantContext,
     number: &str,
 ) -> Result<(), ServiceError> {
+    let extension = domain::find_extension(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let by = routes_with_destination(&tenant.db, DestinationKind::Extension, number)
+        .await
+        .map_err(ServiceError::internal)?;
+    if !by.is_empty() {
+        return Err(ServiceError::InUse { by });
+    }
+    super::hotdesk::release_extension(state, tenant, &extension).await?;
     let deleted = delete_unless_in_use(
         || domain::delete_extension(&tenant.db, number),
         || routes_with_destination(&tenant.db, DestinationKind::Extension, number),
@@ -200,6 +241,147 @@ pub async fn regenerate_sip_password(
         })?;
     regenerate_and_reload(state).await?;
     Ok(CreatedExtension::from(extension))
+}
+
+/// Errore di formato di un campo avanzato: 400 come gli altri valori non
+/// validi degli interni.
+fn malformed(field: &'static str, error: TelephonyError) -> ServiceError {
+    match error {
+        TelephonyError::InvalidIdentifier(message) | TelephonyError::InvalidValue(message) => {
+            ServiceError::Malformed { field, message }
+        }
+        error => ServiceError::internal(error),
+    }
+}
+
+/// Sostituisce classe di servizio, dispositivi, cellulare e postazione
+/// condivisa. Ogni valore è controllato con il suo campo prima di scrivere;
+/// se l'interno smette di essere una postazione (o lo diventa) l'occupazione
+/// è liberata prima in AstDB (serve AMI, se il tenant ha postazioni).
+pub async fn set_options(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    options: ExtensionOptions,
+) -> Result<(), ServiceError> {
+    let current = domain::find_extension(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let class = non_empty(options.class_of_service);
+    if let Some(class) = &class {
+        yggdrasil_telephony::validation::validate_name(class)
+            .map_err(|error| malformed("class_of_service", error))?;
+    }
+    if !MAX_DEVICES_RANGE.contains(&options.max_devices) {
+        return Err(ServiceError::Malformed {
+            field: "max_devices",
+            message: format!(
+                "dispositivi: da {} a {}",
+                MAX_DEVICES_RANGE.start(),
+                MAX_DEVICES_RANGE.end()
+            ),
+        });
+    }
+    if let Some(mobile) = &options.mobile {
+        yggdrasil_telephony::validation::validate_mobile_number(&mobile.number)
+            .map_err(|error| malformed("mobile_number", error))?;
+        if let MobileMode::After { seconds } = mobile.mode
+            && !MOBILE_DELAY_RANGE.contains(&seconds)
+        {
+            return Err(ServiceError::Malformed {
+                field: "mobile_delay",
+                message: format!(
+                    "ritardo del cellulare: da {} a {} secondi",
+                    MOBILE_DELAY_RANGE.start(),
+                    MOBILE_DELAY_RANGE.end()
+                ),
+            });
+        }
+    }
+    // Le regole della postazione (PIN, cellulare, dispositivi) sul risultato,
+    // prima di toccare AstDB.
+    let mut candidate = current.clone();
+    candidate.class_of_service = class.clone();
+    candidate.max_devices = options.max_devices;
+    candidate.mobile = options.mobile.clone();
+    candidate.hot_desk = options.hot_desk;
+    domain::validate_extension_options(&candidate).map_err(|error| malformed("hot_desk", error))?;
+    if let Some(class) = &class
+        && yggdrasil_telephony::class_of_service::find_class_of_service(&tenant.db, class)
+            .await
+            .map_err(ServiceError::internal)?
+            .is_none()
+    {
+        return Err(ServiceError::ReferenceMissing {
+            field: "class_of_service",
+            message: format!("la classe di servizio '{class}' non esiste"),
+        });
+    }
+    if current.hot_desk != options.hot_desk {
+        super::hotdesk::release_extension(state, tenant, &current).await?;
+    }
+    let updated = domain::set_extension_options(
+        &tenant.db,
+        number,
+        class.as_deref(),
+        options.max_devices,
+        options.mobile.as_ref(),
+        options.hot_desk,
+    )
+    .await
+    .map_err(|error| match error {
+        TelephonyError::NotFound(message) => ServiceError::ReferenceMissing {
+            field: "class_of_service",
+            message,
+        },
+        TelephonyError::Modified => ServiceError::Modified,
+        error => malformed("hot_desk", error),
+    })?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// Imposta il PIN di accesso alle postazioni: si conserva solo l'hash, il
+/// PIN non compare in nessun messaggio né log. Numero con lettere, PIN non
+/// valido o postazione: `Malformed` (400), anche se l'interno non esiste.
+pub async fn set_pin(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    pin: &str,
+) -> Result<(), ServiceError> {
+    let found = domain::set_extension_pin(&tenant.db, tenant.slug.as_str(), number, pin)
+        .await
+        .map_err(|error| match error {
+            TelephonyError::Conflict(message) => ServiceError::Malformed {
+                field: "pin",
+                message,
+            },
+            error => malformed("pin", error),
+        })?;
+    if !found {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// Toglie il PIN: l'interno non può più entrare in una postazione dal
+/// telefono (dal pannello sì).
+pub async fn clear_pin(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+) -> Result<(), ServiceError> {
+    let found = domain::clear_extension_pin(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?;
+    if !found {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
 }
 
 #[cfg(test)]

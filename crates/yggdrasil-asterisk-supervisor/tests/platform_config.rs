@@ -94,3 +94,63 @@ async fn wrong_length_public_key_gives_a_clear_error() {
 
     assert!(matches!(err, SupervisorError::PlatformConfigInvalid(_)));
 }
+
+/// Un documento scritto prima dell'AMI (senza `ami_*`) resta valido: porta
+/// 5038 e le stesse credenziali di ARI.
+#[tokio::test]
+async fn document_without_ami_fields_gets_the_defaults() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.control();
+    db.collection::<mongodb::bson::Document>("platform_config")
+        .insert_one(valid_document())
+        .await
+        .unwrap();
+
+    let config = load_config(&db).await.unwrap();
+
+    assert_eq!(config.ami_port, 5038);
+    assert_eq!(config.ami_username, "yggdrasil");
+    assert_eq!(config.ami_password, "changeme");
+}
+
+#[tokio::test]
+async fn ami_fields_are_read_when_present() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.control();
+    let mut document = valid_document();
+    document.insert("ami_port", 15038i32);
+    document.insert("ami_username", "svc-ami");
+    document.insert("ami_password", "segreta-ami");
+    db.collection::<mongodb::bson::Document>("platform_config")
+        .insert_one(document)
+        .await
+        .unwrap();
+
+    let config = load_config(&db).await.unwrap();
+
+    assert_eq!(config.ami_port, 15038);
+    assert_eq!(config.ami_username, "svc-ami");
+    assert_eq!(config.ami_password, "segreta-ami");
+}
+
+/// La porta dell'AMI non può coincidere con quella di ARI né con quella SIP.
+#[tokio::test]
+async fn ami_port_colliding_with_ari_or_sip_is_refused() {
+    for port in [8088i32, 5060] {
+        let mongo = common::start().await;
+        let db = mongo.ctx.control();
+        let mut document = valid_document();
+        document.insert("ami_port", port);
+        db.collection::<mongodb::bson::Document>("platform_config")
+            .insert_one(document)
+            .await
+            .unwrap();
+
+        let err = load_config(&db).await.unwrap_err();
+
+        assert!(
+            matches!(&err, SupervisorError::PlatformConfigInvalid(message) if message.contains("ami_port")),
+            "porta {port}: {err:?}"
+        );
+    }
+}

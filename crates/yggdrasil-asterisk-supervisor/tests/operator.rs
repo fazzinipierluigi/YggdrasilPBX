@@ -38,6 +38,9 @@ fn test_config(data_dir: PathBuf, backoff: Duration) -> SupervisorConfig {
         ari_port: free_port(),
         ari_username: "yggdrasil".to_string(),
         ari_password: "changeme".to_string(),
+        ami_port: 5038,
+        ami_username: "svc-ami".to_string(),
+        ami_password: "changeme-ami".to_string(),
         health_check_interval: HEALTH_INTERVAL,
         // Soglia alta: un fake lento sotto carico non deve sembrare un crash.
         max_consecutive_health_check_failures: 20,

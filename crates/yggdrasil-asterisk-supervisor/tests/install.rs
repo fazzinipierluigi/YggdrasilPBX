@@ -61,6 +61,9 @@ fn test_config(
         ari_port: 8088,
         ari_username: "yggdrasil".to_string(),
         ari_password: "changeme".to_string(),
+        ami_port: 5038,
+        ami_username: "svc-ami".to_string(),
+        ami_password: "changeme-ami".to_string(),
         health_check_interval: std::time::Duration::from_secs(1),
         max_consecutive_health_check_failures: 3,
         restart_backoff: BackoffConfig {

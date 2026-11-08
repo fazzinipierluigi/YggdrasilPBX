@@ -49,6 +49,11 @@ fn main() -> ExitCode {
         public_keys: Vec::new(),
         version,
         ari_port,
+        // AMI come in `platform_config` senza campi propri: porta standard e
+        // credenziali di ARI.
+        ami_port: yggdrasil_asterisk_supervisor::DEFAULT_AMI_PORT,
+        ami_username: user.clone(),
+        ami_password: password.clone(),
         ari_username: user,
         ari_password: password,
         health_check_interval: Duration::from_secs(5),

@@ -47,6 +47,9 @@ pub enum ServiceError {
     /// L'entità è cambiata (o è sparita) fra la lettura e la scrittura: la
     /// modifica non è applicata, va ricaricata (409).
     Modified,
+    /// Asterisk (AMI) non raggiungibile per un'operazione che deve scrivere
+    /// o leggere AstDB: nulla è stato cambiato nello specchio (503).
+    Unavailable { message: String },
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -65,6 +68,7 @@ impl ServiceError {
             | ServiceError::HostUnavailable { .. }
             | ServiceError::HostHeld { .. }
             | ServiceError::Modified => StatusCode::CONFLICT,
+            ServiceError::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
             ServiceError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -105,7 +109,8 @@ impl IntoResponse for ServiceError {
             ServiceError::Invalid { message, .. }
             | ServiceError::Malformed { message, .. }
             | ServiceError::ReferenceMissing { message, .. }
-            | ServiceError::HostUnavailable { message } => (status, message).into_response(),
+            | ServiceError::HostUnavailable { message }
+            | ServiceError::Unavailable { message } => (status, message).into_response(),
             ServiceError::InUse { by } => {
                 tracing::info!("cancellazione rifiutata: in uso da {}", by.join(", "));
                 status.into_response()

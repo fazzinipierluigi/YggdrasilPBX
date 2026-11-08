@@ -6564,6 +6564,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yggdrasil-ami"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.20",
+ "tokio",
+]
+
+[[package]]
 name = "yggdrasil-ari"
 version = "0.1.0"
 dependencies = [
@@ -6678,6 +6686,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "yggdrasil-acl",
+ "yggdrasil-ami",
  "yggdrasil-ari",
  "yggdrasil-asterisk-supervisor",
  "yggdrasil-auth",

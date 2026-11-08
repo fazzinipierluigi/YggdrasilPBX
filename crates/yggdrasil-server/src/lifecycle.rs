@@ -7,6 +7,10 @@
 //! quindi non ferma il servizio. Gli stessi eventi, su un canale senza limite,
 //! vanno al registro chiamate ([`crate::cdr::writer::run_cdr`]), che
 //! ricostruisce le chiamate concluse e le salva; neanche lui fallisce mai.
+//! Prima del registro gli eventi passano dalle postazioni condivise
+//! ([`crate::services::hotdesk::run_hotdesk_events`]): gli eventi
+//! `YggHotDesk` aggiornano lo specchio di AstDB in MongoDB, e a ogni
+//! connessione ad ARI lo specchio si riallinea da AstDB via AMI.
 //! Con lo stesso token gira anche il canale
 //! locale della TUI ([`crate::tui_channel`]), che non ferma mai il servizio:
 //! se non può creare il socket lo segnala nel log e il resto continua. Vedi
@@ -22,6 +26,16 @@ use yggdrasil_asterisk_supervisor::SupervisorConfig;
 
 /// Nome dell'applicazione Stasis con cui il client degli eventi si iscrive.
 const ARI_APP: &str = "yggdrasil";
+
+/// Client AMI con porta e credenziali di `platform_config`, le stesse che il
+/// supervisore scrive in `manager.conf`. Non finiscono nei log.
+pub fn ami_client(config: &SupervisorConfig) -> yggdrasil_ami::AmiClient {
+    yggdrasil_ami::AmiClient::new(
+        format!("127.0.0.1:{}", config.ami_port),
+        config.ami_username.clone(),
+        config.ami_password.clone(),
+    )
+}
 
 // Un parametro per sottosistema/canale, come per le funzioni di dominio di
 // `yggdrasil-telephony`: raggrupparli in una struct non aggiunge chiarezza.
@@ -66,7 +80,12 @@ pub async fn run_with_asterisk(
         asterisk_config.ari_password.clone(),
     );
     let events_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
-    let (call_events_tx, call_events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let ami = ami_client(&asterisk_config);
+    // Gli eventi ARI passano prima dalle postazioni condivise (specchio di
+    // AstDB, riallineamento a ogni connessione) e poi, invariati, al
+    // registro chiamate.
+    let (call_events_tx, hotdesk_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (cdr_tx, call_events_rx) = tokio::sync::mpsc::unbounded_channel();
     let events_cancel = cancel.clone();
     let events_fut = async move {
         yggdrasil_ari::run_events(
@@ -76,6 +95,20 @@ pub async fn run_with_asterisk(
             active_calls,
             Some(call_events_tx),
             async move { events_cancel.cancelled().await },
+        )
+        .await;
+        Ok::<(), String>(())
+    };
+
+    let hotdesk_cancel = cancel.clone();
+    let hotdesk_mongo = mongo.clone();
+    let hotdesk_fut = async move {
+        crate::services::hotdesk::run_hotdesk_events(
+            hotdesk_mongo,
+            Some(ami),
+            hotdesk_rx,
+            cdr_tx,
+            async move { hotdesk_cancel.cancelled().await },
         )
         .await;
         Ok::<(), String>(())
@@ -119,6 +152,13 @@ pub async fn run_with_asterisk(
         Ok::<(), String>(())
     };
 
-    tokio::try_join!(http_fut, asterisk_fut, events_fut, cdr_fut, tui_fut)?;
+    tokio::try_join!(
+        http_fut,
+        asterisk_fut,
+        events_fut,
+        hotdesk_fut,
+        cdr_fut,
+        tui_fut
+    )?;
     Ok(())
 }

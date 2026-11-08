@@ -12,8 +12,10 @@
 //! [`ServiceError::into_response`], la UI con i propri messaggi.
 
 pub mod cdr;
+pub mod classes;
 mod error;
 pub mod extensions;
+pub mod hotdesk;
 pub mod platform_trunks;
 pub mod queues;
 pub mod registration;

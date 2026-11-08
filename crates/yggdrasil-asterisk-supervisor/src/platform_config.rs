@@ -23,6 +23,14 @@ struct RawSupervisorConfig {
     ari_port: u16,
     ari_username: String,
     ari_password: String,
+    /// Assenti nei documenti scritti prima dell'AMI (Fase 2): porta
+    /// [`DEFAULT_AMI_PORT`] e le stesse credenziali di ARI.
+    #[serde(default)]
+    ami_port: Option<u16>,
+    #[serde(default)]
+    ami_username: Option<String>,
+    #[serde(default)]
+    ami_password: Option<String>,
     health_check_interval_secs: u64,
     max_consecutive_health_check_failures: u32,
     restart_backoff: RawBackoffConfig,
@@ -39,6 +47,12 @@ impl std::fmt::Debug for RawSupervisorConfig {
             .field("ari_port", &self.ari_port)
             .field("ari_username", &self.ari_username)
             .field("ari_password", &"***REDATTO***")
+            .field("ami_port", &self.ami_port)
+            .field("ami_username", &self.ami_username)
+            .field(
+                "ami_password",
+                &self.ami_password.as_ref().map(|_| "***REDATTO***"),
+            )
             .field(
                 "health_check_interval_secs",
                 &self.health_check_interval_secs,
@@ -80,6 +94,13 @@ fn decode_public_key(encoded: &str) -> Result<VerifyingKey, SupervisorError> {
     })
 }
 
+/// Porta dell'AMI se `platform_config` non la indica: quella standard di
+/// Asterisk, diversa dalla porta HTTP di ARI (8088) e da quella SIP (5060).
+pub const DEFAULT_AMI_PORT: u16 = 5038;
+
+/// Porta dei trasporti SIP del `pjsip.conf` generato (UDP e TCP).
+const SIP_PORT: u16 = 5060;
+
 pub async fn load_config(db: &mongodb::Database) -> Result<SupervisorConfig, SupervisorError> {
     let coll = db.collection::<RawSupervisorConfig>("platform_config");
     let raw = coll
@@ -92,6 +113,18 @@ pub async fn load_config(db: &mongodb::Database) -> Result<SupervisorConfig, Sup
         public_keys.push(decode_public_key(encoded)?);
     }
 
+    let ami_port = raw.ami_port.unwrap_or(DEFAULT_AMI_PORT);
+    if ami_port == raw.ari_port || ami_port == SIP_PORT || ami_port == 0 {
+        return Err(SupervisorError::PlatformConfigInvalid(format!(
+            "ami_port {ami_port}: deve essere diversa dalla porta di ARI ({}) e da quella SIP ({SIP_PORT})",
+            raw.ari_port
+        )));
+    }
+    // Senza credenziali proprie l'AMI usa quelle di ARI: stesso livello di
+    // segretezza (stesso documento, servizi solo in loopback).
+    let ami_username = raw.ami_username.unwrap_or_else(|| raw.ari_username.clone());
+    let ami_password = raw.ami_password.unwrap_or_else(|| raw.ari_password.clone());
+
     Ok(SupervisorConfig {
         data_dir: PathBuf::from(raw.data_dir),
         config_dir: PathBuf::from(raw.config_dir),
@@ -101,6 +134,9 @@ pub async fn load_config(db: &mongodb::Database) -> Result<SupervisorConfig, Sup
         ari_port: raw.ari_port,
         ari_username: raw.ari_username,
         ari_password: raw.ari_password,
+        ami_port,
+        ami_username,
+        ami_password,
         health_check_interval: Duration::from_secs(raw.health_check_interval_secs),
         max_consecutive_health_check_failures: raw.max_consecutive_health_check_failures,
         restart_backoff: BackoffConfig {
@@ -143,6 +179,9 @@ mod tests {
             ari_port: 8088,
             ari_username: "svc-ari".to_string(),
             ari_password: "super-segreta".to_string(),
+            ami_port: Some(5038),
+            ami_username: Some("svc-ami".to_string()),
+            ami_password: Some("segreta-ami".to_string()),
             health_check_interval_secs: 5,
             max_consecutive_health_check_failures: 3,
             restart_backoff: RawBackoffConfig {
@@ -164,6 +203,10 @@ mod tests {
         assert!(
             formatted.contains("ari_username: \"svc-ari\""),
             "ari_username deve restare visibile sulla sua riga: {formatted}"
+        );
+        assert!(
+            !formatted.contains("segreta-ami"),
+            "la password AMI non deve apparire nel Debug: {formatted}"
         );
     }
 }

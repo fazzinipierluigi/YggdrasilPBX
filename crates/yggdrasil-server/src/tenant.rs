@@ -82,6 +82,10 @@ pub struct AppState {
     /// endpoint). `None` in modalità setup, quando Asterisk non gira, e nei
     /// test senza ARI: le letture si comportano come ARI non raggiungibile.
     pub ari: Option<yggdrasil_ari::AriClient>,
+    /// Client AMI per AstDB (occupazione delle postazioni). `None` in
+    /// modalità setup e nei test senza Asterisk: le operazioni che devono
+    /// scrivere AstDB rispondono che Asterisk non è raggiungibile.
+    pub ami: Option<yggdrasil_ami::AmiClient>,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {
