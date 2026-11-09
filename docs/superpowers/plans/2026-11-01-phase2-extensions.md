@@ -125,11 +125,11 @@
 - Consumes: le server function/servizi di Task 3 e Task 5 (la TUI chiama le stesse server function via protocollo, come per gli altri moduli).
 - Produces: sezione "Classi di servizio" (lista, crea, modifica, cancella) con il permesso `Routes`; modulo dell'interno con i campi nuovi e PIN (mai visualizzato); per le postazioni stato, "Fai entrare" e "Libera"; righe entro 80 colonne.
 
-- [ ] **Step 1: Test (falliscono)** come quelli esistenti della TUI: render 80×24 delle viste nuove, voce di menu solo con il permesso, form dell'interno con i campi nuovi e validazione, richieste del protocollo con i nomi giusti, il PIN non compare in nessun frame né nel log del protocollo (Review Focus 5).
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa** seguendo i moduli esistenti (`queues.rs`, `outbound_routes.rs`).
-- [ ] **Step 4:** `cargo test --workspace` + clippy → PASS.
-- [ ] **Step 5: Commit** `feat: classi di servizio, dispositivi e postazioni condivise nella TUI`.
+- [x] **Step 1: Test (falliscono)** come quelli esistenti della TUI: render 80×24 delle viste nuove, voce di menu solo con il permesso, form dell'interno con i campi nuovi e validazione, richieste del protocollo con i nomi giusti, il PIN non compare in nessun frame né nel log del protocollo (Review Focus 5).
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa** seguendo i moduli esistenti (`queues.rs`, `outbound_routes.rs`).
+- [x] **Step 4:** `cargo test --workspace` + clippy → PASS.
+- [x] **Step 5: Commit** `feat: classi di servizio, dispositivi e postazioni condivise nella TUI`.
 
 ### Task 7: Prova end-to-end, demo e documenti
 
