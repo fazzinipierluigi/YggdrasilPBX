@@ -375,6 +375,7 @@ fn read_users_open_the_detail_but_cannot_edit() {
             calls: CallsAvailability::Known,
             sip_server: None,
             sip_port: 5060,
+            devices: Default::default(),
         }))),
     );
     let out = screen(&app);
@@ -1379,6 +1380,7 @@ fn late_detail_reply_of_another_item_is_dropped() {
             calls: CallsAvailability::Hidden,
             sip_server: None,
             sip_port: 5060,
+            devices: Default::default(),
         }))
     };
     // La risposta tardiva per 100 non riempie né chiude il dettaglio di 101.

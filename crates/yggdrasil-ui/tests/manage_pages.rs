@@ -784,6 +784,7 @@ fn extension_detail() -> ExtensionDetail {
         calls: CallsAvailability::Known,
         sip_server: Some("pbx.example.it".to_string()),
         sip_port: 5060,
+        devices: Default::default(),
     }
 }
 

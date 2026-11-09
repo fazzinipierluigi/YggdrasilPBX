@@ -339,6 +339,37 @@ pub const INVALID_COUNTRY: &str = "Paese non valido: sceglierne uno dell'elenco"
 /// Data di un filtro del registro chiamate non valida.
 pub const INVALID_DATE: &str = "Data non valida: usare il formato AAAA-MM-GG";
 
+/// Classi di servizio (Fase 2).
+pub const DUPLICATE_CLASS: &str = "Esiste già una classe di servizio con questo nome";
+pub const INVALID_ROUTES: &str =
+    "Rotte non valide: ogni rotta è il nome di una rotta in uscita del tenant";
+/// Una delle rotte scelte è stata eliminata (o rinominata) nel frattempo.
+pub const MISSING_ROUTE: &str = "Una delle rotte scelte non esiste più: ricaricare la pagina";
+/// Cancellazione bloccata (`{}`: i numeri degli interni).
+pub const IN_USE_BY_CLASS: &str = "La classe è usata dagli interni: {}";
+/// Come [`IN_USE_BY_CLASS`] per chi non ha `Extensions: Elenco` (`{}`: il
+/// numero, sempre almeno 2; con un solo interno il messaggio `_ONE`).
+pub const IN_USE_BY_CLASS_HIDDEN: &str = "La classe è usata da {} interni che non puoi vedere";
+pub const IN_USE_BY_CLASS_HIDDEN_ONE: &str = "La classe è usata da un interno che non puoi vedere";
+
+/// Dispositivi e reperibilità dell'interno (Fase 2).
+pub const INVALID_CLASS: &str = "Classe di servizio non valida: sceglierne una dell'elenco";
+pub const MISSING_CLASS: &str = "La classe di servizio scelta non esiste";
+pub const INVALID_MAX_DEVICES: &str = "Telefoni non validi: un numero intero da 1 a 5";
+pub const INVALID_MOBILE: &str =
+    "Cellulare non valido: un numero esatto (cifre, *, # e +), da 1 a 40 caratteri";
+pub const INVALID_MOBILE_DELAY: &str =
+    "Ritardo del cellulare non valido: un numero intero di secondi da 5 a 60";
+pub const INVALID_MOBILE_MODE: &str =
+    "Modalità del cellulare non valida: sceglierne una dell'elenco";
+pub const INVALID_HOT_DESK: &str = "Una postazione condivisa ha un numero di sole cifre, un solo telefono, nessun PIN e nessun cellulare";
+pub const INVALID_PIN: &str = "PIN non valido: da 4 a 8 cifre, solo per un interno con un numero di sole cifre che non è una postazione condivisa";
+pub const INVALID_DESK_USER: &str = "Interno non valido: sceglierne uno dell'elenco (con un numero di sole cifre, non una postazione condivisa)";
+pub const MISSING_DESK_USER: &str = "L'interno scelto non esiste";
+pub const NOT_A_DESK: &str = "L'interno non è una postazione condivisa";
+/// Asterisk non risponde a un'operazione sulle postazioni (AstDB).
+pub const ASTERISK_DOWN: &str = "Asterisk non raggiungibile: l'operazione sulle postazioni non è stata completata. Riprova tra poco";
+
 /// Elenco chiuso dei messaggi delle pagine di gestione (oltre a
 /// [`KNOWN_ERROR_MESSAGES`]).
 pub const MANAGE_MESSAGES: &[&str] = &[
@@ -392,6 +423,24 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     INVALID_RETENTION,
     INVALID_COUNTRY,
     INVALID_DATE,
+    DUPLICATE_CLASS,
+    INVALID_ROUTES,
+    MISSING_ROUTE,
+    IN_USE_BY_CLASS,
+    IN_USE_BY_CLASS_HIDDEN,
+    IN_USE_BY_CLASS_HIDDEN_ONE,
+    INVALID_CLASS,
+    MISSING_CLASS,
+    INVALID_MAX_DEVICES,
+    INVALID_MOBILE,
+    INVALID_MOBILE_DELAY,
+    INVALID_MOBILE_MODE,
+    INVALID_HOT_DESK,
+    INVALID_PIN,
+    INVALID_DESK_USER,
+    MISSING_DESK_USER,
+    NOT_A_DESK,
+    ASTERISK_DOWN,
 ];
 
 /// Campi dei moduli di gestione (gli stessi nomi dei form REST e di
@@ -425,6 +474,17 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "default_country",
     "from",
     "to",
+    "description",
+    "allowed_routes",
+    "class_of_service",
+    "max_devices",
+    "mobile_number",
+    "mobile_mode",
+    "mobile_delay",
+    "hot_desk",
+    "pin",
+    "desk",
+    "user",
 ];
 
 // --- Backend --------------------------------------------------------------
@@ -439,9 +499,11 @@ mod backend {
     use crate::server::cdr::{
         CdrPage, CdrQuery, CdrViewSettings, PathViewChoice, TenantSettingsForm,
     };
+    use crate::server::classes::{ClassDetail, ClassInput, ClassRow, RouteOption};
     use crate::server::dashboard::{PlatformCounts, TenantCounts};
     use crate::server::extensions::{
-        ExtensionDetail, ExtensionInput, ExtensionList, ExtensionUsage, SipCredentials,
+        ExtensionChoices, ExtensionDetail, ExtensionInput, ExtensionList, ExtensionSettingsInput,
+        ExtensionUsage, SipCredentials,
     };
     use crate::server::platform_trunks::{PlatformTrunkRow, PlatformTrunkTarget};
     use crate::server::queues::{MemberOption, QueueDetail, QueueInput, QueueRow, QueueUsage};
@@ -473,6 +535,20 @@ mod backend {
         pub extension_update: fn(String, ExtensionInput) -> ManageFuture<()>,
         pub extension_delete: fn(String, String) -> ManageFuture<()>,
         pub extension_regenerate_password: fn(String, String) -> ManageFuture<SipCredentials>,
+        pub extension_form_options: fn(String) -> ManageFuture<ExtensionChoices>,
+        pub extension_save: fn(String, ExtensionSettingsInput) -> ManageFuture<()>,
+        /// Tenant, numero e PIN (mai nel log).
+        pub extension_set_pin: fn(String, String, String) -> ManageFuture<()>,
+        pub extension_clear_pin: fn(String, String) -> ManageFuture<()>,
+        /// Tenant, postazione e interno che entra.
+        pub desk_login: fn(String, String, String) -> ManageFuture<()>,
+        pub desk_logout: fn(String, String) -> ManageFuture<()>,
+        pub classes_list: fn(String) -> ManageFuture<Vec<ClassRow>>,
+        pub class_get: fn(String, String) -> ManageFuture<Option<ClassDetail>>,
+        pub class_route_options: fn(String) -> ManageFuture<Vec<RouteOption>>,
+        pub class_create: fn(String, ClassInput) -> ManageFuture<()>,
+        pub class_update: fn(String, ClassInput) -> ManageFuture<()>,
+        pub class_delete: fn(String, String) -> ManageFuture<()>,
         pub queues_list: fn(String) -> ManageFuture<Vec<QueueRow>>,
         pub queue_get: fn(String, String) -> ManageFuture<Option<QueueDetail>>,
         pub queue_blockers: fn(String, String) -> ManageFuture<QueueUsage>,

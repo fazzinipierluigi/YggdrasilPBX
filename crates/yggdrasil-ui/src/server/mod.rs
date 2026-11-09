@@ -11,6 +11,7 @@
 
 pub mod calls;
 pub mod cdr;
+pub mod classes;
 pub mod dashboard;
 pub mod extensions;
 pub mod manage;
@@ -24,6 +25,7 @@ pub mod trunks;
 
 pub use calls::*;
 pub use cdr::*;
+pub use classes::*;
 pub use dashboard::*;
 pub use extensions::*;
 pub use manage::*;

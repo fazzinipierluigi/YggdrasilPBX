@@ -169,6 +169,22 @@ pub const UI_PAGES: &[UiPage] = &[
         operation: "ui.queue_detail",
     },
     UiPage {
+        path: "/{tenant}/admin/classes",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.classes_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/classes/new",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.class_new",
+    },
+    // Il dettaglio di una classe si vede con `Elenco` (spec, decisione 1).
+    UiPage {
+        path: "/{tenant}/admin/classes/{name}",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.class_detail",
+    },
+    UiPage {
         path: "/{tenant}/admin/trunks",
         access: UiAccess::Tenant(RequiredPermission {
             module: Module::Trunks,
@@ -414,6 +430,82 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
         operation: "ui.manage.queue_delete",
         probe_body: "tenant=acme&number=500",
+    },
+    // Dispositivi e reperibilità degli interni e postazioni condivise: tutto
+    // con `Extensions: Scrittura`.
+    UiServerFn {
+        path: "/api/extension_form_options",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_form_options",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/extension_save",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_save",
+        probe_body: "tenant=acme&number=100&display_name=Sonda&outbound_caller_id=&class_of_service=&max_devices=1&mobile_number=&mobile_mode=together&mobile_delay=&hot_desk=false",
+    },
+    UiServerFn {
+        path: "/api/extension_set_pin",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_set_pin",
+        probe_body: "tenant=acme&number=100&pin=1234",
+    },
+    UiServerFn {
+        path: "/api/extension_clear_pin",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_clear_pin",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/desk_login",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.desk_login",
+        probe_body: "tenant=acme&desk=200&user=100",
+    },
+    UiServerFn {
+        path: "/api/desk_logout",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.desk_logout",
+        probe_body: "tenant=acme&desk=200",
+    },
+    // Classi di servizio: elenco e dettaglio `Routes: Elenco`, modifiche (e
+    // rotte da proporre) `Routes: Scrittura`.
+    UiServerFn {
+        path: "/api/classes_list",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.manage.classes_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/class_get",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.manage.class_get",
+        probe_body: "tenant=acme&name=base",
+    },
+    UiServerFn {
+        path: "/api/class_route_options",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.class_route_options",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/class_create",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.class_create",
+        probe_body: "tenant=acme&name=base&description=&allowed_routes=",
+    },
+    UiServerFn {
+        path: "/api/class_update",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.class_update",
+        probe_body: "tenant=acme&name=base&description=&allowed_routes=",
+    },
+    UiServerFn {
+        path: "/api/class_delete",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.class_delete",
+        probe_body: "tenant=acme&name=base",
     },
     // Pagine di trunk e rotte: elenco `Elenco`, dettaglio `Lettura`,
     // modifiche (e dati che servono solo a modificare) `Scrittura`.
@@ -705,6 +797,66 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Queues, level: Level::Lettura, operation: "ui.queue_detail", route: "GET /{tenant}/admin/queues/{number}" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.classes_list", route: "GET /{tenant}/admin/classes" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.class_new", route: "GET /{tenant}/admin/classes/new" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.class_detail", route: "GET /{tenant}/admin/classes/{name}" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_form_options", route: "POST /api/extension_form_options" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_save", route: "POST /api/extension_save" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_set_pin", route: "POST /api/extension_set_pin" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_clear_pin", route: "POST /api/extension_clear_pin" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.desk_login", route: "POST /api/desk_login" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.desk_logout", route: "POST /api/desk_logout" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.classes_list", route: "POST /api/classes_list" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.class_get", route: "POST /api/class_get" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.class_route_options", route: "POST /api/class_route_options" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.class_create", route: "POST /api/class_create" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.class_update", route: "POST /api/class_update" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.class_delete", route: "POST /api/class_delete" }
 }
 
 inventory::submit! {

@@ -3,6 +3,7 @@
 use crate::layout::HeadCommon;
 use crate::pages::calls::{PlatformCallsPage, TenantCallsPage};
 use crate::pages::cdr::TenantCdrPage;
+use crate::pages::classes::{ClassDetailPage, ClassNewPage, ClassesPage};
 use crate::pages::errors::NotFound;
 use crate::pages::extensions::{ExtensionDetailPage, ExtensionNewPage, ExtensionsPage};
 use crate::pages::inbound_routes::{
@@ -90,6 +91,9 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/queues") view=QueuesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues/new") view=QueueNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues/:number") view=QueueDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/classes") view=ClassesPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/classes/new") view=ClassNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/classes/:name") view=ClassDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/trunks") view=TrunksPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/trunks/new") view=TrunkNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/trunks/:name") view=TrunkDetailPage ssr=SsrMode::Async />

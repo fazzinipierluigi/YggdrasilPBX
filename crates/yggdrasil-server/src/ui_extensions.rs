@@ -7,21 +7,27 @@
 //! [`extension_regenerate_password`]; non va mai nel log (`SipCredentials`
 //! la oscura in `Debug`).
 
+use crate::services::ServiceError;
 use crate::services::extensions::{
-    self as service, CreatedExtension, ExtensionChanges, NewExtension,
+    self as service, CreatedExtension, ExtensionChanges, ExtensionInfo, ExtensionOptions,
+    NewExtension,
 };
 use crate::services::registration::{self, Registration, RegistrationStates};
-use crate::tenant::AppState;
+use crate::tenant::{AppState, TenantContext};
 use crate::ui_manage::{
-    Entity, also_allowed, fail, fail_delete, names_or_count, redirect_to, request_host, tenant_call,
+    Entity, also_allowed, fail, fail_delete, names_or_count, redirect_to, rejected_field,
+    request_host, tenant_call,
 };
 use crate::ui_queues::QUEUES_ELENCO;
 use crate::ui_routes::ROUTES_ELENCO;
 use std::collections::HashMap;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
+use yggdrasil_telephony::extension::{MobileForward, MobileMode, is_numeric_number};
 use yggdrasil_ui::server::{
-    CallsAvailability, ExtensionDetail, ExtensionInput, ExtensionList, ExtensionRow,
-    ExtensionUsage, ManageFuture, RegistrationState, SIP_PORT, SipCredentials,
+    CallsAvailability, ExtensionChoices, ExtensionDetail, ExtensionDevices, ExtensionInput,
+    ExtensionList, ExtensionRow, ExtensionSettingsInput, ExtensionUsage, INVALID_CALLER_ID,
+    INVALID_MAX_DEVICES, INVALID_MOBILE_DELAY, INVALID_MOBILE_MODE, MOBILE_AFTER, MOBILE_TOGETHER,
+    ManageError, ManageFuture, MemberOption, RegistrationState, SIP_PORT, SipCredentials,
 };
 
 pub const EXTENSIONS_ELENCO: RequiredPermission = RequiredPermission {
@@ -146,6 +152,9 @@ pub fn extension_get(tenant: String, number: String) -> ManageFuture<Option<Exte
             Err(crate::services::ServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(fail(error, Entity::Extension)),
         };
+        let devices = devices(&state, &context, &extension)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?;
         let live = LiveState::read(&state, context.slug.as_str()).await;
         Ok(Some(ExtensionDetail {
             registration: live.registration_of(&extension.number),
@@ -157,6 +166,7 @@ pub fn extension_get(tenant: String, number: String) -> ManageFuture<Option<Exte
             outbound_caller_id: extension.outbound_caller_id,
             sip_server: request_host(),
             sip_port: SIP_PORT,
+            devices,
         }))
     })
 }
@@ -246,5 +256,214 @@ pub fn extension_regenerate_password(
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
         Ok(credentials(created))
+    })
+}
+
+/// Sezione "Dispositivi e reperibilità" di `extension`: i suoi campi, chi
+/// occupa la postazione (o dove si trova l'interno) dallo specchio in
+/// MongoDB e se il cellulare è raggiungibile (Review Focus 2).
+async fn devices(
+    state: &AppState,
+    tenant: &TenantContext,
+    extension: &ExtensionInfo,
+) -> Result<ExtensionDevices, ServiceError> {
+    let all = service::list_extensions(state, tenant).await?;
+    let occupant_name = extension.occupant.as_deref().and_then(|occupant| {
+        all.iter()
+            .find(|other| other.number == occupant)
+            .map(|other| other.display_name.clone())
+    });
+    let located_at = (!extension.hot_desk)
+        .then(|| {
+            all.iter()
+                .find(|desk| desk.hot_desk && desk.occupant.as_deref() == Some(&extension.number))
+                .map(|desk| desk.number.clone())
+        })
+        .flatten();
+    let mobile_unreachable = match &extension.mobile_number {
+        Some(mobile) if !extension.hot_desk => {
+            !mobile_reachable(state, tenant, extension, mobile, &all).await?
+        }
+        _ => false,
+    };
+    Ok(ExtensionDevices {
+        class_of_service: extension.class_of_service.clone(),
+        max_devices: extension.max_devices,
+        mobile_number: extension.mobile_number.clone(),
+        mobile_delay: extension.mobile_delay,
+        mobile_unreachable,
+        hot_desk: extension.hot_desk,
+        has_pin: extension.has_pin,
+        occupant: extension.occupant.clone(),
+        occupant_name,
+        located_at,
+    })
+}
+
+/// La stessa regola della generazione (`config_gen`, piano dell'interno): il
+/// cellulare squilla se non è il numero di un interno o di una coda e se una
+/// delle rotte in uscita dell'interno (tutte senza classe, quelle permesse
+/// dalla classe, nessuna se la classe non esiste) ne accetta il numero.
+async fn mobile_reachable(
+    state: &AppState,
+    tenant: &TenantContext,
+    extension: &ExtensionInfo,
+    mobile: &str,
+    extensions: &[ExtensionInfo],
+) -> Result<bool, ServiceError> {
+    let queues = crate::services::queues::list_queues(state, tenant).await?;
+    if extensions.iter().any(|other| other.number == mobile)
+        || queues.iter().any(|queue| queue.number == mobile)
+    {
+        return Ok(false);
+    }
+    let routes = yggdrasil_telephony::route::list_outbound_routes(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?;
+    let allowed: Option<Vec<String>> = match &extension.class_of_service {
+        None => None,
+        Some(class) => Some(
+            yggdrasil_telephony::class_of_service::find_class_of_service(&tenant.db, class)
+                .await
+                .map_err(ServiceError::internal)?
+                .map(|class| class.allowed_routes)
+                .unwrap_or_default(),
+        ),
+    };
+    Ok(routes
+        .iter()
+        .filter(|route| {
+            allowed
+                .as_ref()
+                .is_none_or(|allowed| allowed.contains(&route.name))
+        })
+        .any(|route| yggdrasil_telephony::config_gen::pattern_matches(&route.pattern, mobile)))
+}
+
+pub fn extension_form_options(tenant: String) -> ManageFuture<ExtensionChoices> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let classes = crate::services::classes::list(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?;
+        let extensions = service::list_extensions(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?;
+        Ok(ExtensionChoices {
+            classes: classes.into_iter().map(|class| class.name).collect(),
+            // Le stesse regole dell'accesso dal pannello.
+            desk_users: extensions
+                .into_iter()
+                .filter(|extension| !extension.hot_desk && is_numeric_number(&extension.number))
+                .map(|extension| MemberOption {
+                    number: extension.number,
+                    display_name: extension.display_name,
+                })
+                .collect(),
+        })
+    })
+}
+
+/// Opzioni dell'interno dai campi del modulo; un numero che non è un numero
+/// o una modalità sconosciuta sono errori del loro campo (400).
+fn options_from_form(input: &ExtensionSettingsInput) -> Result<ExtensionOptions, ManageError> {
+    let max_devices = input
+        .max_devices
+        .trim()
+        .parse::<u8>()
+        .map_err(|_| rejected_field("max_devices", INVALID_MAX_DEVICES))?;
+    let number = input.mobile_number.trim();
+    let mobile = if number.is_empty() {
+        None
+    } else {
+        let mode = match input.mobile_mode.as_str() {
+            MOBILE_TOGETHER => MobileMode::Together,
+            MOBILE_AFTER => MobileMode::After {
+                seconds: input
+                    .mobile_delay
+                    .trim()
+                    .parse::<u8>()
+                    .map_err(|_| rejected_field("mobile_delay", INVALID_MOBILE_DELAY))?,
+            },
+            _ => return Err(rejected_field("mobile_mode", INVALID_MOBILE_MODE)),
+        };
+        Some(MobileForward {
+            number: number.to_string(),
+            mode,
+        })
+    };
+    Ok(ExtensionOptions {
+        class_of_service: Some(input.class_of_service.clone()),
+        max_devices,
+        mobile,
+        // Il campo nascosto dello `Switch`: `true` o `false`.
+        hot_desk: input.hot_desk == "true",
+    })
+}
+
+pub fn extension_save(tenant: String, input: ExtensionSettingsInput) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        // Prima i controlli che non toccano il database: un CallerID non
+        // valido non salva nient'altro.
+        let caller_id = input.outbound_caller_id.trim();
+        if !caller_id.is_empty()
+            && yggdrasil_telephony::validation::validate_caller_id(caller_id).is_err()
+        {
+            return Err(rejected_field("outbound_caller_id", INVALID_CALLER_ID));
+        }
+        let options = options_from_form(&input)?;
+        service::set_options(&state, &context, &input.number, options)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?;
+        service::update_extension(
+            &state,
+            &context,
+            &input.number,
+            ExtensionChanges {
+                display_name: input.display_name,
+                outbound_caller_id: Some(input.outbound_caller_id),
+            },
+        )
+        .await
+        .map_err(|error| fail(error, Entity::Extension))
+    })
+}
+
+/// Il PIN non va mai nel log né in un messaggio: lo strato di servizio
+/// conserva solo l'hash e gli errori nominano solo il campo.
+pub fn extension_set_pin(tenant: String, number: String, pin: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        service::set_pin(&state, &context, &number, &pin)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))
+    })
+}
+
+pub fn extension_clear_pin(tenant: String, number: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        service::clear_pin(&state, &context, &number)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))
+    })
+}
+
+pub fn desk_login(tenant: String, desk: String, user: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        crate::services::hotdesk::login(&state, &context, &desk, &user)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))
+    })
+}
+
+pub fn desk_logout(tenant: String, desk: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        crate::services::hotdesk::logout(&state, &context, &desk)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))
     })
 }

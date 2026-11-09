@@ -3,28 +3,34 @@
 //! mostrate una sola volta; dettaglio con modifica, rigenerazione della
 //! password SIP ed eliminazione.
 
+use crate::components::ui::alert::{Alert, AlertDescription};
 use crate::components::ui::alert_dialog::{
     AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 };
+use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::card::{
     Card, CardContent, CardDescription, CardHeader, CardSize, CardTitle,
 };
 use crate::components::ui::dialog::use_dialog_trigger_id;
+use crate::components::ui::field::FieldError;
+use crate::components::ui::input::InputType;
 use crate::pages::manage::{
-    CopyField, CredentialsPanel, DeleteCard, DetailItem, EditPageHeader, EmptyState, ErrorAlert,
-    FORM_GRID, GridColumn, InfoNotice, ListGrid, Loading, NewButton, NoScriptNotice, Polled,
-    ReadOnlyField, RegistrationBadge, RowEditButton, SearchBox, SectionCard, Sort, SortColumn,
-    SuccessNotice, TextField, clear_search_href, general_error, grid_sort, link_button_class,
-    matches_search, notice_identifier, polled, shown_label, use_hydrated,
+    CheckField, CopyField, CredentialsPanel, DeleteCard, DetailItem, EditPageHeader, EmptyState,
+    ErrorAlert, FORM_GRID, GridColumn, InfoNotice, ListGrid, Loading, NewButton, NoScriptNotice,
+    Polled, ReadOnlyField, RegistrationBadge, RowEditButton, SearchBox, SectionCard, SelectField,
+    Sort, SortColumn, SuccessNotice, TextField, clear_search_href, field_error, general_error,
+    grid_sort, link_button_class, matches_search, notice_identifier, polled, shown_label,
+    use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
-    AccessLevel, CallsAvailability, ExtensionCreate, ExtensionDelete, ExtensionDetail,
-    ExtensionList, ExtensionRegeneratePassword, ExtensionRow, ExtensionUpdate, ExtensionUsage,
-    ManageError, RegistrationState, current_permissions, extension_blockers, extension_get,
-    extensions_list,
+    AccessLevel, CallsAvailability, DeskLogin, DeskLogout, ExtensionChoices, ExtensionClearPin,
+    ExtensionCreate, ExtensionDelete, ExtensionDetail, ExtensionDevices, ExtensionList,
+    ExtensionRegeneratePassword, ExtensionRow, ExtensionSave, ExtensionSetPin, ExtensionUsage,
+    MOBILE_AFTER, MOBILE_TOGETHER, ManageError, RegistrationState, current_permissions,
+    extension_blockers, extension_form_options, extension_get, extensions_list,
 };
 use icons::Phone;
 use leptos::form::ActionForm;
@@ -35,6 +41,19 @@ use std::sync::Arc;
 /// Campi del modulo di un interno (per separare gli errori da mostrare in
 /// cima da quelli accanto ai campi).
 const FIELDS: &[&str] = &["number", "display_name", "outbound_caller_id"];
+
+/// Campi del modulo della pagina di un interno esistente: i dati e i
+/// dispositivi.
+const EDIT_FIELDS: &[&str] = &[
+    "display_name",
+    "outbound_caller_id",
+    "class_of_service",
+    "max_devices",
+    "mobile_number",
+    "mobile_mode",
+    "mobile_delay",
+    "hot_desk",
+];
 
 pub const NUMBER_HINT: &str = "Il numero breve da comporre per chiamarlo, per esempio 100: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
 pub const NAME_HINT: &str =
@@ -472,6 +491,10 @@ pub fn ExtensionDetailPage() -> impl IntoView {
             move |_| extension_blockers(tenant.clone(), number.clone()),
         )
     });
+    let form_options = can_write.then(|| {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| extension_form_options(tenant.clone()))
+    });
     let status = {
         let (tenant, number) = (tenant.clone(), number.clone());
         polled(move || extension_get(tenant.clone(), number.clone()))
@@ -490,6 +513,10 @@ pub fn ExtensionDetailPage() -> impl IntoView {
                                 Some(blockers) => Some(blockers.await),
                                 None => None,
                             };
+                            let form_options = match form_options {
+                                Some(options) => Some(options.await),
+                                None => None,
+                            };
                             match detail {
                                 Ok(Some(detail)) => {
                                     view! {
@@ -499,6 +526,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
                                             tenant=tenant
                                             can_write=can_write
                                             status=status
+                                            form_options=form_options
                                         />
                                     }
                                         .into_any()
@@ -542,12 +570,57 @@ pub fn ExtensionEditor(
     tenant: String,
     can_write: bool,
     status: Polled<Option<ExtensionDetail>>,
+    /// Classi e interni per il modulo: `Some` solo con `Scrittura`.
+    #[prop(optional_no_strip)]
+    form_options: Option<Result<ExtensionChoices, ManageError>>,
 ) -> impl IntoView {
     let number = detail.number.clone();
     let list_href = format!("/{tenant}/admin/extensions");
+    // Stato attuale dei dispositivi (occupante, PIN, avvisi): l'ultimo letto
+    // dall'aggiornamento periodico, all'inizio quello della pagina.
+    let current = {
+        let initial = detail.devices.clone();
+        Signal::derive(move || {
+            match status.resource.get() {
+                Some(Ok(Some(detail))) => Some(detail.devices),
+                _ => status
+                    .last_valid
+                    .get()
+                    .flatten()
+                    .map(|detail| detail.devices),
+            }
+            .unwrap_or_else(|| initial.clone())
+        })
+    };
+    let options = form_options.and_then(Result::ok).unwrap_or_default();
+    let devices_side = if detail.devices.hot_desk {
+        view! {
+            <DeskCard
+                desk=number.clone()
+                tenant=tenant.clone()
+                can_write=can_write
+                users=options.desk_users.clone()
+                current=current
+                status=status
+            />
+        }
+        .into_any()
+    } else {
+        view! {
+            <PinCard
+                number=number.clone()
+                tenant=tenant.clone()
+                can_write=can_write
+                current=current
+                status=status
+            />
+        }
+        .into_any()
+    };
     let side = view! {
         <div class="flex flex-col gap-3 xl:col-start-2 xl:row-span-2 xl:row-start-1">
             <StatusCard status=status initial=detail.clone() />
+            {devices_side}
             <SipCard detail=detail.clone() tenant=tenant.clone() can_write=can_write />
         </div>
     };
@@ -555,13 +628,16 @@ pub fn ExtensionEditor(
         return view! {
             <PageHeader title=format!("Interno {number}") description=detail.display_name.clone() />
             <div class=EDIT_LAYOUT>
-                <ExtensionReadCard detail=detail.clone() />
+                <div class="flex flex-col gap-3">
+                    <ExtensionReadCard detail=detail.clone() />
+                    <DevicesReadCard devices=detail.devices.clone() current=current />
+                </div>
                 {side}
             </div>
         }
         .into_any();
     }
-    let update = ServerAction::<ExtensionUpdate>::new();
+    let update = ServerAction::<ExtensionSave>::new();
     let hydrated = use_hydrated();
     // Il nome accanto al titolo segue l'ultimo salvataggio.
     let name = RwSignal::new(detail.display_name.clone());
@@ -575,7 +651,15 @@ pub fn ExtensionEditor(
             disabled=Signal::derive(move || !hydrated.get())
         />
         <div class=EDIT_LAYOUT>
-            <ExtensionEditCard detail=detail.clone() tenant=tenant.clone() name=name update=update />
+            <ExtensionEditCard
+                detail=detail.clone()
+                tenant=tenant.clone()
+                name=name
+                update=update
+                classes=options.classes
+                current=current
+                status=status
+            />
             {side}
             <div class="xl:col-start-1">
                 <ExtensionDeleteCard number=number.clone() tenant=tenant.clone() blockers=blockers />
@@ -648,35 +732,49 @@ fn ExtensionReadCard(detail: ExtensionDetail) -> impl IntoView {
     .into_any()
 }
 
-/// Modulo di modifica di nome e CallerID (inviato dal pulsante "Salva"
-/// dell'intestazione).
+/// Modulo della pagina dell'interno (inviato dal pulsante "Salva"
+/// dell'intestazione): nome e CallerID, poi dispositivi e reperibilità.
 #[component]
 fn ExtensionEditCard(
     detail: ExtensionDetail,
     tenant: String,
     name: RwSignal<String>,
-    update: ServerAction<ExtensionUpdate>,
+    update: ServerAction<ExtensionSave>,
+    /// Classi di servizio da proporre.
+    classes: Vec<String>,
+    current: Signal<ExtensionDevices>,
+    status: Polled<Option<ExtensionDetail>>,
 ) -> impl IntoView {
     let pending = update.pending();
-    // Nome inviato, applicato al sottotitolo quando il salvataggio riesce.
-    let sent: StoredValue<Option<String>> = StoredValue::new(None);
+    // Nome e postazione inviati, applicati quando il salvataggio riesce.
+    let sent: StoredValue<Option<(String, bool)>> = StoredValue::new(None);
+    let was_desk = detail.devices.hot_desk;
     Effect::new(move |_| {
         if let Some(input) = update.input().get() {
-            sent.set_value(Some(input.display_name));
+            sent.set_value(Some((input.display_name, input.hot_desk == "true")));
         }
     });
     Effect::new(move |_| {
         if matches!(update.value().get(), Some(Ok(())))
-            && let Some(saved) = sent.get_value()
+            && let Some((saved, desk)) = sent.get_value()
         {
             name.set(saved);
+            if desk != was_desk {
+                // La colonna di destra cambia (postazione o PIN): la pagina
+                // si ricarica con la parte giusta.
+                reload_page();
+            } else {
+                status.resource.refetch();
+            }
         }
     });
     let error = Signal::derive(move || update.value().get().and_then(Result::err));
     let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
     let alert_tenant = tenant.clone();
+    let devices = detail.devices.clone();
     view! {
         <ActionForm action=update attr:id=FORM>
+            <div class="flex flex-col gap-3">
             <SectionCard title="Dati dell'interno">
                 <div class=FORM_GRID>
                     <input type="hidden" name="tenant" value=tenant />
@@ -692,7 +790,7 @@ fn ExtensionEditCard(
                             })
                     }}
                     {move || {
-                        general_error(error.get(), FIELDS)
+                        general_error(error.get(), EDIT_FIELDS)
                             .map(|error| {
                                 view! {
                                     <div class="md:col-span-2">
@@ -725,10 +823,19 @@ fn ExtensionEditCard(
                     />
                 </div>
             </SectionCard>
+            <DevicesCard devices=devices classes=classes current=current error=error />
+            </div>
             <NoScriptNotice />
         </ActionForm>
     }
     .into_any()
+}
+
+/// Ricarica la pagina (solo nel browser).
+fn reload_page() {
+    if let Some(window) = web_sys::window() {
+        let _ = window.location().reload();
+    }
 }
 
 /// Credenziali SIP senza la password (che non si rilegge) e, con
@@ -894,6 +1001,597 @@ fn ExtensionDeleteCard(
             confirm=confirm
             error=error
         />
+    }
+    .into_any()
+}
+
+// --- Dispositivi e reperibilità (Fase 2) ---------------------------------------
+
+pub const CLASS_HINT: &str =
+    "Quali rotte in uscita può usare l'interno. Senza classe le usa tutte.";
+pub const DEVICES_HINT: &str =
+    "Quanti telefoni possono registrarsi insieme con le stesse credenziali SIP: squillano tutti.";
+pub const MOBILE_HINT: &str = "Squilla anche questo numero esterno per le chiamate rivolte all'interno (non per quelle delle code). Esce con le rotte permesse dalla classe e con il CallerID dell'interno.";
+pub const MOBILE_DELAY_HINT: &str =
+    "Da 5 a 60 secondi, solo con «Dopo un ritardo». I telefoni squillano subito.";
+pub const HOT_DESK_DESCRIPTION: &str = "Telefono condiviso: un interno con PIN entra con *11, il suo numero e il PIN, ed esce con *12; da qui lo si fa entrare anche senza PIN. Una postazione ha un solo telefono, nessun PIN e nessun cellulare.";
+
+/// "dopo 15 secondi" o "insieme ai telefoni".
+pub fn mobile_mode_label(delay: Option<u8>) -> String {
+    match delay {
+        Some(seconds) => format!("dopo {seconds} secondi"),
+        None => "insieme ai telefoni".to_string(),
+    }
+}
+
+/// Avviso del cellulare che non squilla (Review Focus 2), se serve.
+#[component]
+fn MobileWarning(current: Signal<ExtensionDevices>) -> impl IntoView {
+    move || {
+        let devices = current.get();
+        let number = devices
+            .mobile_number
+            .filter(|_| devices.mobile_unreachable)?;
+        let routes = match devices.class_of_service {
+            Some(class) => format!("nessuna rotta in uscita permessa dalla classe {class}"),
+            None => "nessuna rotta in uscita".to_string(),
+        };
+        Some(view! {
+            <div data-name="MobileWarning">
+                <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert">
+                    <AlertDescription>
+                        {format!(
+                            "Il cellulare {number} non squilla: {routes} raggiunge questo numero, oppure è il numero di un interno o di una coda. Scegli un'altra classe o aggiungi una rotta alla classe.",
+                        )}
+                    </AlertDescription>
+                </Alert>
+            </div>
+        })
+    }
+}
+
+/// Errore del server accanto a un `SelectField` (che lo riceve solo una
+/// volta, al rendering).
+fn select_error(error: Signal<Option<ManageError>>, field: &'static str) -> impl IntoView {
+    move || {
+        field_error(error.get(), field).map(|message| view! { <FieldError>{message}</FieldError> })
+    }
+}
+
+/// Campi della sezione "Dispositivi e reperibilità", nello stesso modulo
+/// dei dati dell'interno: classe, telefoni, cellulare con modalità e
+/// ritardo, postazione condivisa.
+#[component]
+fn DevicesCard(
+    devices: ExtensionDevices,
+    classes: Vec<String>,
+    current: Signal<ExtensionDevices>,
+    error: Signal<Option<ManageError>>,
+) -> impl IntoView {
+    let selected_class = devices.class_of_service.clone().unwrap_or_default();
+    let mut class_options = vec![(String::new(), "Nessuna: tutte le rotte".to_string())];
+    class_options.extend(classes.iter().map(|class| (class.clone(), class.clone())));
+    // Una classe assegnata resta fra le scelte anche se l'elenco non la
+    // contiene (non letto).
+    if !selected_class.is_empty() && !classes.contains(&selected_class) {
+        class_options.push((selected_class.clone(), selected_class.clone()));
+    }
+    let device_options: Vec<(String, String)> = (1..=5u8)
+        .map(|count| {
+            let text = if count == 1 {
+                "1 telefono".to_string()
+            } else {
+                format!("{count} telefoni")
+            };
+            (count.to_string(), text)
+        })
+        .collect();
+    let mode_options = vec![
+        (
+            MOBILE_TOGETHER.to_string(),
+            "Insieme ai telefoni".to_string(),
+        ),
+        (MOBILE_AFTER.to_string(), "Dopo un ritardo".to_string()),
+    ];
+    let mode = if devices.mobile_delay.is_some() {
+        MOBILE_AFTER
+    } else {
+        MOBILE_TOGETHER
+    };
+    view! {
+        <div data-name="DevicesCard">
+            <SectionCard
+                title="Dispositivi e reperibilità"
+                description="Telefoni, cellulare, classe di servizio e postazione condivisa. Si salvano con «Salva», insieme ai dati."
+            >
+                <div class="flex flex-col gap-4">
+                    <MobileWarning current=current />
+                    <div class=FORM_GRID>
+                        <div class="flex flex-col gap-2">
+                            <SelectField
+                                name="class_of_service"
+                                label="Classe di servizio"
+                                options=class_options
+                                selected=selected_class
+                                hint=CLASS_HINT
+                            />
+                            {select_error(error, "class_of_service")}
+                        </div>
+                        <div class="flex flex-col gap-2">
+                            <SelectField
+                                name="max_devices"
+                                label="Telefoni"
+                                options=device_options
+                                selected=devices.max_devices.to_string()
+                                hint=DEVICES_HINT
+                            />
+                            {select_error(error, "max_devices")}
+                        </div>
+                        <TextField
+                            name="mobile_number"
+                            label="Cellulare"
+                            value=devices.mobile_number.clone().unwrap_or_default()
+                            pattern="[0-9*#+]{1,40}"
+                            maxlength=40
+                            placeholder="0331234567"
+                            hint=MOBILE_HINT
+                            input_type=InputType::Tel
+                            error=error
+                        />
+                        <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_10rem]">
+                            <div class="flex flex-col gap-2">
+                                <SelectField
+                                    name="mobile_mode"
+                                    label="Quando squilla"
+                                    options=mode_options
+                                    selected=mode
+                                />
+                                {select_error(error, "mobile_mode")}
+                            </div>
+                            <TextField
+                                name="mobile_delay"
+                                label="Ritardo"
+                                value=devices.mobile_delay.map(|seconds| seconds.to_string()).unwrap_or_default()
+                                input_type=InputType::Number
+                                min="5"
+                                max="60"
+                                placeholder="15"
+                                hint=MOBILE_DELAY_HINT
+                                error=error
+                            />
+                        </div>
+                        <div class="flex flex-col gap-2 md:col-span-2">
+                            <CheckField
+                                name="hot_desk"
+                                label="Postazione condivisa"
+                                description=HOT_DESK_DESCRIPTION
+                                checked=devices.hot_desk
+                            />
+                            {select_error(error, "hot_desk")}
+                        </div>
+                    </div>
+                </div>
+            </SectionCard>
+        </div>
+    }
+    .into_any()
+}
+
+/// Dispositivi e reperibilità in sola lettura (senza `Scrittura`).
+#[component]
+fn DevicesReadCard(devices: ExtensionDevices, current: Signal<ExtensionDevices>) -> impl IntoView {
+    let mobile = match &devices.mobile_number {
+        Some(number) => view! {
+            <span class="font-mono">{number.clone()}</span>
+            <span class="block text-xs text-muted-foreground">{mobile_mode_label(devices.mobile_delay)}</span>
+        }
+        .into_any(),
+        None => view! { <span class="text-muted-foreground">"Nessuno"</span> }.into_any(),
+    };
+    let phones = if devices.max_devices == 1 {
+        "1 telefono".to_string()
+    } else {
+        format!("{} telefoni", devices.max_devices)
+    };
+    view! {
+        <SectionCard title="Dispositivi e reperibilità">
+            <div class="flex flex-col gap-3">
+                <MobileWarning current=current />
+                <dl class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                    <DetailItem label="Classe di servizio">
+                        {devices.class_of_service.clone().unwrap_or_else(|| "Nessuna: tutte le rotte".to_string())}
+                    </DetailItem>
+                    <DetailItem label="Telefoni">{phones}</DetailItem>
+                    <DetailItem label="Cellulare">{mobile}</DetailItem>
+                    <DetailItem label="Postazione condivisa">{if devices.hot_desk { "Sì" } else { "No" }}</DetailItem>
+                </dl>
+            </div>
+        </SectionCard>
+    }
+    .into_any()
+}
+
+/// Dove si trova l'interno (la postazione in cui è entrato), se è entrato.
+#[component]
+fn DeskLocation(current: Signal<ExtensionDevices>, tenant: String) -> impl IntoView {
+    let link = current_permissions().extensions >= AccessLevel::Lettura;
+    move || {
+        current.get().located_at.map(|desk| {
+            let href = format!("/{tenant}/admin/extensions/{desk}");
+            let desk_view = if link {
+                view! {
+                    <a class="font-mono underline underline-offset-4" href=href rel="external">{desk.clone()}</a>
+                }
+                .into_any()
+            } else {
+                view! { <span class="font-mono">{desk.clone()}</span> }.into_any()
+            };
+            view! {
+                <p data-name="DeskLocation" class="text-sm">
+                    "Nella postazione "
+                    {desk_view}
+                </p>
+            }
+        })
+    }
+}
+
+/// PIN di accesso alle postazioni: se è impostato (mai il valore), dove si
+/// trova l'interno e, con `Scrittura`, "Imposta PIN" (o "Cambia PIN") e
+/// "Togli PIN". Il campo del PIN è sempre vuoto e si svuota dopo il
+/// salvataggio.
+#[component]
+fn PinCard(
+    number: String,
+    tenant: String,
+    can_write: bool,
+    current: Signal<ExtensionDevices>,
+    status: Polled<Option<ExtensionDetail>>,
+) -> impl IntoView {
+    let has_pin = Signal::derive(move || current.get().has_pin);
+    let badge = move || {
+        if has_pin.get() {
+            view! { <Badge variant=BadgeVariant::Default class="font-medium">"PIN impostato"</Badge> }
+                .into_any()
+        } else {
+            view! { <Badge variant=BadgeVariant::Muted class="font-medium">"Nessun PIN"</Badge> }
+                .into_any()
+        }
+    };
+    let commands = can_write.then(|| {
+        view! { <PinCommands number=number.clone() tenant=tenant.clone() has_pin=has_pin status=status /> }
+    });
+    view! {
+        <div data-name="PinCard">
+            <SectionCard
+                title="Accesso alle postazioni"
+                description="Con il PIN l'interno entra in una postazione condivisa dal telefono (*11). Il PIN non viene mai mostrato."
+            >
+                <div class="flex flex-col gap-3">
+                    <div class="flex flex-wrap items-center gap-3">
+                        {badge}
+                        <DeskLocation current=current tenant=tenant.clone() />
+                    </div>
+                    {commands}
+                </div>
+            </SectionCard>
+        </div>
+    }
+    .into_any()
+}
+
+/// Comandi del PIN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PinCommand {
+    Set,
+    Clear,
+}
+
+/// Comandi della postazione.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeskCommand {
+    Login,
+    Logout,
+}
+
+/// Modulo del PIN e "Togli PIN" (con `Scrittura`).
+#[component]
+fn PinCommands(
+    number: String,
+    tenant: String,
+    has_pin: Signal<bool>,
+    status: Polled<Option<ExtensionDetail>>,
+) -> impl IntoView {
+    let set = ServerAction::<ExtensionSetPin>::new();
+    let clear = ServerAction::<ExtensionClearPin>::new();
+    let hydrated = use_hydrated();
+    let form = NodeRef::<leptos::html::Form>::new();
+    // Ultimo comando inviato (dal clic sul suo pulsante): l'avviso (e il
+    // toast) è il suo, derivato dall'esito dell'azione.
+    let last = RwSignal::new(PinCommand::Set);
+    Effect::new(move |_| {
+        if matches!(set.value().get(), Some(Ok(()))) {
+            // Il PIN non resta nel campo.
+            if let Some(form) = form.get() {
+                form.reset();
+            }
+            status.resource.refetch();
+        }
+    });
+    Effect::new(move |_| {
+        if matches!(clear.value().get(), Some(Ok(()))) {
+            status.resource.refetch();
+        }
+    });
+    let done = move || match last.get() {
+        PinCommand::Set => (!set.pending().get() && matches!(set.value().get(), Some(Ok(()))))
+            .then_some("PIN impostato."),
+        PinCommand::Clear => (!clear.pending().get()
+            && matches!(clear.value().get(), Some(Ok(()))))
+        .then_some("PIN tolto."),
+    };
+    let set_error = Signal::derive(move || set.value().get().and_then(Result::err));
+    let clear_error = move || clear.value().get().and_then(Result::err);
+    let busy = move || !hydrated.get() || set.pending().get() || clear.pending().get();
+    let (clear_tenant, clear_number) = (tenant.clone(), number.clone());
+    let alert_tenant = tenant.clone();
+    view! {
+        <div class="flex flex-col gap-3">
+            {move || done().map(|message| view! { <SuccessNotice message=message /> })}
+            <ActionForm action=set node_ref=form>
+                <input type="hidden" name="tenant" value=tenant.clone() />
+                <input type="hidden" name="number" value=number.clone() />
+                <div class="flex flex-col gap-2">
+                    <TextField
+                        name="pin"
+                        label="Nuovo PIN"
+                        required=true
+                        input_type=InputType::Password
+                        autocomplete="new-password"
+                        pattern="[0-9]{4,8}"
+                        maxlength=8
+                        hint="Da 4 a 8 cifre."
+                        error=set_error
+                    />
+                    <Button
+                        size=ButtonSize::Sm
+                        class="w-fit"
+                        attr:r#type="submit"
+                        attr:disabled=busy
+                        on:click=move |_| last.set(PinCommand::Set)
+                    >
+                        {move || if has_pin.get() { "Cambia PIN" } else { "Imposta PIN" }}
+                    </Button>
+                </div>
+            </ActionForm>
+            {move || {
+                has_pin
+                    .get()
+                    .then(|| {
+                        let (tenant, number) = (clear_tenant.clone(), clear_number.clone());
+                        view! {
+                            <ActionForm action=clear>
+                                <input type="hidden" name="tenant" value=tenant />
+                                <input type="hidden" name="number" value=number />
+                                <Button
+                                    variant=ButtonVariant::Outline
+                                    size=ButtonSize::Sm
+                                    class="w-fit"
+                                    attr:r#type="submit"
+                                    attr:disabled=busy
+                                    on:click=move |_| last.set(PinCommand::Clear)
+                                >
+                                    "Togli PIN"
+                                </Button>
+                            </ActionForm>
+                        }
+                    })
+            }}
+            {move || {
+                general_error(set_error.get(), &["pin"])
+                    .or_else(clear_error)
+                    .map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })
+            }}
+        </div>
+    }
+    .into_any()
+}
+
+/// Postazione condivisa: chi la occupa (aggiornato periodicamente) e, con
+/// `Scrittura`, "Fai entrare" un interno e "Libera postazione", con l'esito
+/// in un toast. Con Asterisk giù l'errore lo dice.
+#[component]
+fn DeskCard(
+    desk: String,
+    tenant: String,
+    can_write: bool,
+    /// Interni che possono entrare.
+    users: Vec<crate::server::MemberOption>,
+    current: Signal<ExtensionDevices>,
+    status: Polled<Option<ExtensionDetail>>,
+) -> impl IntoView {
+    let occupied = Signal::derive(move || current.get().occupant.is_some());
+    let link = current_permissions().extensions >= AccessLevel::Lettura;
+    let occupant_tenant = tenant.clone();
+    let occupant = move || {
+        let devices = current.get();
+        match devices.occupant {
+            Some(number) => {
+                let href = format!("/{occupant_tenant}/admin/extensions/{number}");
+                let number_view = if link {
+                    view! {
+                        <a class="font-mono underline underline-offset-4" href=href rel="external">{number.clone()}</a>
+                    }
+                    .into_any()
+                } else {
+                    view! { <span class="font-mono">{number.clone()}</span> }.into_any()
+                };
+                view! {
+                    <Badge variant=BadgeVariant::Default class="font-medium">"Occupata"</Badge>
+                    <p data-name="DeskOccupant" class="text-sm">
+                        "Occupata da "
+                        {number_view}
+                        {devices.occupant_name.map(|name| view! { <span class="text-muted-foreground">{format!(" · {name}")}</span> })}
+                    </p>
+                }
+                .into_any()
+            }
+            None => view! {
+                <Badge variant=BadgeVariant::Muted class="font-medium">"Libera"</Badge>
+                <p class="text-sm text-muted-foreground">"Nessuno è entrato in questa postazione."</p>
+            }
+            .into_any(),
+        }
+    };
+    let commands = can_write.then(|| {
+        view! { <DeskCommands desk=desk.clone() tenant=tenant.clone() users=users occupied=occupied status=status /> }
+    });
+    view! {
+        <div data-name="DeskCard">
+            <SectionCard
+                title="Postazione condivisa"
+                description="Chi è dentro la postazione: le sue chiamate squillano qui e quelle fatte da qui escono come sue. Si aggiorna da solo."
+            >
+                <div class="flex flex-col gap-3">
+                    <div class="flex flex-wrap items-center gap-2">{occupant}</div>
+                    {commands}
+                </div>
+            </SectionCard>
+        </div>
+    }
+    .into_any()
+}
+
+/// "Fai entrare" e "Libera postazione" (con `Scrittura`).
+#[component]
+fn DeskCommands(
+    desk: String,
+    tenant: String,
+    users: Vec<crate::server::MemberOption>,
+    occupied: Signal<bool>,
+    status: Polled<Option<ExtensionDetail>>,
+) -> impl IntoView {
+    let login = ServerAction::<DeskLogin>::new();
+    let logout = ServerAction::<DeskLogout>::new();
+    let hydrated = use_hydrated();
+    let last = RwSignal::new(DeskCommand::Login);
+    let entering: StoredValue<Option<String>> = StoredValue::new(None);
+    Effect::new(move |_| {
+        if let Some(input) = login.input().get() {
+            entering.set_value(Some(input.user));
+        }
+    });
+    Effect::new(move |_| {
+        if matches!(login.value().get(), Some(Ok(()))) {
+            status.resource.refetch();
+        }
+    });
+    Effect::new(move |_| {
+        if matches!(logout.value().get(), Some(Ok(()))) {
+            status.resource.refetch();
+        }
+    });
+    // L'avviso (e il toast) dell'ultimo comando, derivato dal suo esito.
+    let done_desk = desk.clone();
+    let done = move || match last.get() {
+        DeskCommand::Login => {
+            (!login.pending().get() && matches!(login.value().get(), Some(Ok(())))).then(|| {
+                let user = entering.get_value().unwrap_or_default();
+                format!("Interno {user} entrato nella postazione {done_desk}.")
+            })
+        }
+        DeskCommand::Logout => (!logout.pending().get()
+            && matches!(logout.value().get(), Some(Ok(()))))
+        .then(|| format!("Postazione {done_desk} liberata.")),
+    };
+    let login_error = Signal::derive(move || login.value().get().and_then(Result::err));
+    let logout_error = move || logout.value().get().and_then(Result::err);
+    let busy = move || !hydrated.get() || login.pending().get() || logout.pending().get();
+    let options: Vec<(String, String)> = users
+        .into_iter()
+        .map(|user| {
+            let text = if user.display_name.is_empty() {
+                user.number.clone()
+            } else {
+                format!("{} · {}", user.number, user.display_name)
+            };
+            (user.number, text)
+        })
+        .collect();
+    let first = options
+        .first()
+        .map(|(number, _)| number.clone())
+        .unwrap_or_default();
+    let has_users = !options.is_empty();
+    let (logout_tenant, logout_desk) = (tenant.clone(), desk.clone());
+    let alert_tenant = tenant.clone();
+    view! {
+        <div class="flex flex-col gap-3">
+            {move || done().map(|message| view! { <SuccessNotice message=message /> })}
+            {if has_users {
+                view! {
+                    <ActionForm action=login>
+                        <input type="hidden" name="tenant" value=tenant.clone() />
+                        <input type="hidden" name="desk" value=desk.clone() />
+                        <div class="flex flex-col gap-2">
+                            <SelectField
+                                name="user"
+                                label="Fai entrare"
+                                options=options
+                                selected=first
+                                hint="L'interno entra senza PIN; chi era dentro esce."
+                            />
+                            {select_error(login_error, "user")}
+                            <Button
+                                size=ButtonSize::Sm
+                                class="w-fit"
+                                attr:r#type="submit"
+                                attr:disabled=busy
+                                on:click=move |_| last.set(DeskCommand::Login)
+                            >
+                                "Fai entrare"
+                            </Button>
+                        </div>
+                    </ActionForm>
+                }
+                    .into_any()
+            } else {
+                view! {
+                    <p class="text-sm text-muted-foreground">
+                        "Fai entrare: nessun interno può entrare (serve un numero di sole cifre e non essere una postazione)."
+                    </p>
+                }
+                    .into_any()
+            }}
+            {move || {
+                occupied
+                    .get()
+                    .then(|| {
+                        let (tenant, desk) = (logout_tenant.clone(), logout_desk.clone());
+                        view! {
+                            <ActionForm action=logout>
+                                <input type="hidden" name="tenant" value=tenant />
+                                <input type="hidden" name="desk" value=desk />
+                                <Button
+                                    variant=ButtonVariant::Outline
+                                    size=ButtonSize::Sm
+                                    class="w-fit"
+                                    attr:r#type="submit"
+                                    attr:disabled=busy
+                                    on:click=move |_| last.set(DeskCommand::Logout)
+                                >
+                                    "Libera postazione"
+                                </Button>
+                            </ActionForm>
+                        }
+                    })
+            }}
+            {move || {
+                general_error(login_error.get(), &["user"])
+                    .or_else(logout_error)
+                    .map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })
+            }}
+        </div>
     }
     .into_any()
 }

@@ -471,8 +471,9 @@ fn inbound_trunk_context(
 /// (`validate_pattern`) come lo confronta Asterisk: senza `_` il pattern è
 /// un numero esatto; con `_`, `X` = 0-9, `Z` = 1-9, `N` = 2-9, `[…]` un
 /// insieme di cifre con intervalli, `.` uno o più caratteri qualsiasi e `!`
-/// zero o più (Asterisk ignora il resto del pattern dopo `.` e `!`).
-fn pattern_matches(pattern: &str, number: &str) -> bool {
+/// zero o più (Asterisk ignora il resto del pattern dopo `.` e `!`). La usa
+/// anche la pagina dell'interno per l'avviso del cellulare non raggiungibile.
+pub fn pattern_matches(pattern: &str, number: &str) -> bool {
     let Some(pattern) = pattern.strip_prefix('_') else {
         return pattern == number;
     };

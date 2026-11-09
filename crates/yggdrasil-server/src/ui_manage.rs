@@ -29,6 +29,18 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     extension_update: crate::ui_extensions::extension_update,
     extension_delete: crate::ui_extensions::extension_delete,
     extension_regenerate_password: crate::ui_extensions::extension_regenerate_password,
+    extension_form_options: crate::ui_extensions::extension_form_options,
+    extension_save: crate::ui_extensions::extension_save,
+    extension_set_pin: crate::ui_extensions::extension_set_pin,
+    extension_clear_pin: crate::ui_extensions::extension_clear_pin,
+    desk_login: crate::ui_extensions::desk_login,
+    desk_logout: crate::ui_extensions::desk_logout,
+    classes_list: crate::ui_classes::classes_list,
+    class_get: crate::ui_classes::class_get,
+    class_route_options: crate::ui_classes::class_route_options,
+    class_create: crate::ui_classes::class_create,
+    class_update: crate::ui_classes::class_update,
+    class_delete: crate::ui_classes::class_delete,
     queues_list: crate::ui_queues::queues_list,
     queue_get: crate::ui_queues::queue_get,
     queue_blockers: crate::ui_queues::queue_blockers,
@@ -86,6 +98,8 @@ pub enum Entity {
     PlatformTrunk,
     /// Registro chiamate e impostazioni del tenant.
     Settings,
+    /// Classe di servizio.
+    Class,
 }
 
 /// Stato HTTP e [`ManageError`] di un esito dello strato di servizio.
@@ -102,6 +116,9 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         ServiceError::ReferenceMissing { field, .. } => match field {
             "trunk" => ManageError::at(field, ui::MISSING_TRUNK),
             "destination_number" => ManageError::at(field, ui::MISSING_DESTINATION),
+            "allowed_routes" => ManageError::at(field, ui::MISSING_ROUTE),
+            "class_of_service" => ManageError::at(field, ui::MISSING_CLASS),
+            "user" => ManageError::at(field, ui::MISSING_DESK_USER),
             _ => ManageError::at(field, ui::INVALID_VALUE),
         },
         ServiceError::Duplicate { field } => ManageError::at(field, duplicate(field, entity)),
@@ -110,6 +127,7 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
                 Entity::Extension => ui::IN_USE_BY_EXTENSION,
                 Entity::Queue => ui::IN_USE_BY_QUEUE,
                 Entity::Trunk | Entity::PlatformTrunk => ui::IN_USE_BY_TRUNK,
+                Entity::Class => ui::IN_USE_BY_CLASS,
                 Entity::OutboundRoute | Entity::InboundRoute | Entity::Settings => ui::IN_USE,
             };
             let names: Vec<&str> = by.iter().map(String::as_str).collect();
@@ -133,9 +151,9 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
             ManageError::general(ui::TRUNK_MODIFIED)
         }
         ServiceError::Modified => ManageError::general(ui::MODIFIED),
-        ServiceError::Unavailable { .. } | ServiceError::Internal => {
-            ManageError::general(ui::SERVICE_UNAVAILABLE)
-        }
+        // Solo le postazioni (AstDB) restituiscono `Unavailable`.
+        ServiceError::Unavailable { .. } => ManageError::general(ui::ASTERISK_DOWN),
+        ServiceError::Internal => ManageError::general(ui::SERVICE_UNAVAILABLE),
     };
     (status, error)
 }
@@ -151,7 +169,7 @@ pub fn fail(error: ServiceError, entity: Entity) -> ManageError {
 
 /// `error` con lo stato HTTP `status` sulla risposta, solo nelle chiamate
 /// `/api/…` (vedi [`fail`]).
-fn with_status(status: StatusCode, error: ManageError) -> ManageError {
+pub fn with_status(status: StatusCode, error: ManageError) -> ManageError {
     if !serving_server_fn() {
         return error;
     }
@@ -336,6 +354,16 @@ fn invalid(field: &'static str, entity: Entity) -> ManageError {
         "retention_months" => ui::INVALID_RETENTION,
         "default_country" => ui::INVALID_COUNTRY,
         "from" | "to" => ui::INVALID_DATE,
+        "allowed_routes" => ui::INVALID_ROUTES,
+        "class_of_service" => ui::INVALID_CLASS,
+        "max_devices" => ui::INVALID_MAX_DEVICES,
+        "mobile_number" => ui::INVALID_MOBILE,
+        "mobile_delay" => ui::INVALID_MOBILE_DELAY,
+        "mobile_mode" => ui::INVALID_MOBILE_MODE,
+        "hot_desk" => ui::INVALID_HOT_DESK,
+        "pin" => ui::INVALID_PIN,
+        "user" => ui::INVALID_DESK_USER,
+        "desk" => ui::NOT_A_DESK,
         "reason" => {
             return ManageError::with_params(
                 Some(field),
@@ -356,6 +384,7 @@ fn duplicate(field: &str, entity: Entity) -> &'static str {
         ("number", Entity::Queue) => ui::DUPLICATE_QUEUE,
         ("name", Entity::Trunk | Entity::PlatformTrunk) => ui::DUPLICATE_TRUNK,
         ("name", Entity::OutboundRoute | Entity::InboundRoute) => ui::DUPLICATE_ROUTE,
+        ("name", Entity::Class) => ui::DUPLICATE_CLASS,
         ("priority", _) => ui::DUPLICATE_PRIORITY,
         ("did", _) => ui::DUPLICATE_DID,
         _ => ui::DUPLICATE_VALUE,
@@ -467,6 +496,70 @@ mod tests {
             Entity::PlatformTrunk,
         );
         assert_eq!(approval.message, ui::APPROVAL_STATE);
+    }
+
+    /// Campi delle classi di servizio, dei dispositivi e delle postazioni
+    /// (Fase 2): un messaggio fisso ciascuno, mai il valore (il PIN).
+    #[test]
+    fn phase_two_outcomes_have_fixed_messages() {
+        for (field, message) in [
+            ("allowed_routes", ui::INVALID_ROUTES),
+            ("class_of_service", ui::INVALID_CLASS),
+            ("max_devices", ui::INVALID_MAX_DEVICES),
+            ("mobile_number", ui::INVALID_MOBILE),
+            ("mobile_delay", ui::INVALID_MOBILE_DELAY),
+            ("mobile_mode", ui::INVALID_MOBILE_MODE),
+            ("hot_desk", ui::INVALID_HOT_DESK),
+            ("pin", ui::INVALID_PIN),
+            ("user", ui::INVALID_DESK_USER),
+            ("desk", ui::NOT_A_DESK),
+        ] {
+            let produced = error(
+                ServiceError::Malformed {
+                    field,
+                    message: "PIN '1234' non valido".to_string(),
+                },
+                Entity::Extension,
+            );
+            assert_eq!(produced, ManageError::at(field, message), "{field}");
+            assert!(!produced.message.contains("1234"), "{produced:?}");
+            assert_sanitized(&produced);
+        }
+        for (field, message) in [
+            ("allowed_routes", ui::MISSING_ROUTE),
+            ("class_of_service", ui::MISSING_CLASS),
+            ("user", ui::MISSING_DESK_USER),
+        ] {
+            let produced = error(
+                ServiceError::ReferenceMissing {
+                    field,
+                    message: "inesistente".to_string(),
+                },
+                Entity::Extension,
+            );
+            assert_eq!(produced, ManageError::at(field, message), "{field}");
+        }
+        let (status, produced) = manage_error(
+            ServiceError::Unavailable {
+                message: "Asterisk non raggiungibile".to_string(),
+            },
+            Entity::Extension,
+        );
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(produced, ManageError::general(ui::ASTERISK_DOWN));
+        let produced = error(
+            ServiceError::InUse {
+                by: vec!["100".to_string(), "101".to_string()],
+            },
+            Entity::Class,
+        );
+        assert_eq!(
+            produced.message,
+            "La classe è usata dagli interni: 100, 101"
+        );
+        assert_sanitized(&produced);
+        let produced = error(ServiceError::Duplicate { field: "name" }, Entity::Class);
+        assert_eq!(produced, ManageError::at("name", ui::DUPLICATE_CLASS));
     }
 
     #[test]

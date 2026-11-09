@@ -4,6 +4,7 @@
 pub mod calls;
 pub mod cdr;
 pub mod cdr_path;
+pub mod classes;
 pub mod dashboard;
 pub mod errors;
 pub mod extensions;

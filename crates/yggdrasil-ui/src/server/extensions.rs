@@ -91,6 +91,88 @@ pub struct ExtensionDetail {
     /// raggiunge la UI), se noto.
     pub sip_server: Option<String>,
     pub sip_port: u16,
+    /// Classe di servizio, dispositivi, cellulare e postazione condivisa
+    /// (Fase 2). Assente nelle risposte di prima: i valori predefiniti.
+    #[serde(default)]
+    pub devices: ExtensionDevices,
+}
+
+/// Dispositivi e reperibilità di un interno (sezione della pagina
+/// dell'interno): mai il PIN né il suo hash, solo se è impostato.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionDevices {
+    /// Assente: tutte le rotte in uscita.
+    pub class_of_service: Option<String>,
+    /// Telefoni registrabili insieme (1-5).
+    pub max_devices: u8,
+    /// Cellulare (numero unico); assente: nessuno.
+    pub mobile_number: Option<String>,
+    /// Secondi prima che squilli il cellulare; assente: insieme ai telefoni.
+    pub mobile_delay: Option<u8>,
+    /// Il cellulare non squilla: nessuna rotta in uscita permessa
+    /// all'interno (dalla sua classe) raggiunge quel numero, oppure il
+    /// numero è di un interno o di una coda.
+    pub mobile_unreachable: bool,
+    /// Postazione condivisa.
+    pub hot_desk: bool,
+    /// Il PIN di accesso alle postazioni è impostato.
+    pub has_pin: bool,
+    /// Solo per le postazioni: l'interno che la occupa e il suo nome.
+    pub occupant: Option<String>,
+    pub occupant_name: Option<String>,
+    /// Solo per gli altri interni: la postazione in cui l'interno è entrato.
+    pub located_at: Option<String>,
+}
+
+impl Default for ExtensionDevices {
+    fn default() -> Self {
+        Self {
+            class_of_service: None,
+            max_devices: 1,
+            mobile_number: None,
+            mobile_delay: None,
+            mobile_unreachable: false,
+            hot_desk: false,
+            has_pin: false,
+            occupant: None,
+            occupant_name: None,
+            located_at: None,
+        }
+    }
+}
+
+/// Scelte del modulo dell'interno (risposta di [`extension_form_options`]):
+/// i nomi delle classi di servizio e gli interni che possono entrare in una
+/// postazione (non postazioni, numero di sole cifre).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionChoices {
+    pub classes: Vec<String>,
+    pub desk_users: Vec<super::MemberOption>,
+}
+
+/// Modalità del cellulare nel modulo (`mobile_mode`): insieme ai telefoni.
+pub const MOBILE_TOGETHER: &str = "together";
+/// Modalità del cellulare nel modulo (`mobile_mode`): dopo `mobile_delay`
+/// secondi.
+pub const MOBILE_AFTER: &str = "after";
+
+/// Dati del modulo completo della pagina dell'interno ([`extension_save`]):
+/// nome e CallerID come [`ExtensionInput`], più classe (vuota: nessuna),
+/// dispositivi, cellulare (numero vuoto: nessuno; `mobile_mode`
+/// [`MOBILE_TOGETHER`] o [`MOBILE_AFTER`] con `mobile_delay` secondi) e
+/// postazione condivisa (`true`/`false`). I numeri arrivano come testo: il
+/// server li controlla con il loro campo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionSettingsInput {
+    pub number: String,
+    pub display_name: String,
+    pub outbound_caller_id: String,
+    pub class_of_service: String,
+    pub max_devices: String,
+    pub mobile_number: String,
+    pub mobile_mode: String,
+    pub mobile_delay: String,
+    pub hot_desk: String,
 }
 
 /// Credenziali SIP di un interno appena creato o con la password appena
@@ -224,4 +306,92 @@ pub async fn extension_regenerate_password(
     number: String,
 ) -> Result<SipCredentials, ManageError> {
     (super::manage::manage_backend()?.extension_regenerate_password)(tenant, number).await
+}
+
+/// Classi di servizio e interni da proporre nel modulo dell'interno.
+/// Accesso dichiarato: `Extensions: Scrittura` (i nomi delle classi si
+/// mostrano a chi può scrivere l'interno).
+#[server(prefix = "/api", endpoint = "extension_form_options")]
+pub async fn extension_form_options(tenant: String) -> Result<ExtensionChoices, ManageError> {
+    (super::manage::manage_backend()?.extension_form_options)(tenant).await
+}
+
+/// Salva tutto il modulo della pagina dell'interno: nome, CallerID, classe
+/// di servizio, dispositivi, cellulare e postazione condivisa. Accesso
+/// dichiarato: `Extensions: Scrittura`.
+#[allow(clippy::too_many_arguments)]
+#[server(prefix = "/api", endpoint = "extension_save")]
+pub async fn extension_save(
+    tenant: String,
+    number: String,
+    display_name: String,
+    outbound_caller_id: String,
+    class_of_service: String,
+    max_devices: String,
+    mobile_number: String,
+    mobile_mode: String,
+    mobile_delay: String,
+    hot_desk: String,
+) -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.extension_save)(
+        tenant,
+        ExtensionSettingsInput {
+            number,
+            display_name,
+            outbound_caller_id,
+            class_of_service,
+            max_devices,
+            mobile_number,
+            mobile_mode,
+            mobile_delay,
+            hot_desk,
+        },
+    )
+    .await
+}
+
+/// PIN di accesso alle postazioni come argomento di
+/// [`extension_set_pin`]: le struct generate da `#[server]` derivano sempre
+/// `Debug`, questo campo lo oscura. Nel modulo e in JSON è una stringa.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Pin(pub String);
+
+impl std::fmt::Debug for Pin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("\"<oscurato>\"")
+    }
+}
+
+/// Imposta (o cambia) il PIN di accesso alle postazioni: il server conserva
+/// solo l'hash e il PIN non torna mai indietro. Accesso dichiarato:
+/// `Extensions: Scrittura`.
+#[server(prefix = "/api", endpoint = "extension_set_pin")]
+pub async fn extension_set_pin(
+    tenant: String,
+    number: String,
+    pin: Pin,
+) -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.extension_set_pin)(tenant, number, pin.0).await
+}
+
+/// Toglie il PIN: l'interno non entra più nelle postazioni dal telefono
+/// (dal pannello sì). Accesso dichiarato: `Extensions: Scrittura`.
+#[server(prefix = "/api", endpoint = "extension_clear_pin")]
+pub async fn extension_clear_pin(tenant: String, number: String) -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.extension_clear_pin)(tenant, number).await
+}
+
+/// Fa entrare l'interno `user` nella postazione `desk` dal pannello, senza
+/// PIN. Accesso dichiarato: `Extensions: Scrittura`.
+#[server(prefix = "/api", endpoint = "desk_login")]
+pub async fn desk_login(tenant: String, desk: String, user: String) -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.desk_login)(tenant, desk, user).await
+}
+
+/// Libera la postazione `desk` (l'occupante esce). Accesso dichiarato:
+/// `Extensions: Scrittura`.
+#[server(prefix = "/api", endpoint = "desk_logout")]
+pub async fn desk_logout(tenant: String, desk: String) -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.desk_logout)(tenant, desk).await
 }

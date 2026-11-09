@@ -38,6 +38,7 @@ const tenantPages = [
   ['trunk', `/${tenant}/admin/trunks`],
   ['rotte-uscita', `/${tenant}/admin/outbound-routes`],
   ['rotte-entrata', `/${tenant}/admin/inbound-routes`],
+  ['classi', `/${tenant}/admin/classes`],
   ['chiamate-attive', `/${tenant}/admin/calls`],
   ['registro', `/${tenant}/admin/cdr`],
   ['impostazioni', `/${tenant}/admin/settings`],
@@ -46,6 +47,7 @@ const tenantPages = [
   ['trunk-nuovo', `/${tenant}/admin/trunks/new`],
   ['rotte-uscita-nuova', `/${tenant}/admin/outbound-routes/new`],
   ['rotte-entrata-nuova', `/${tenant}/admin/inbound-routes/new`],
+  ['classi-nuova', `/${tenant}/admin/classes/new`],
 ];
 const platformPages = [
   ['piattaforma-dashboard', '/platform/'],
