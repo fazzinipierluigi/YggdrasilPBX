@@ -79,6 +79,17 @@ pub async fn get_settings(db: &Database) -> Result<TenantSettings, TelephonyErro
     Ok(stored.map(|s| s.settings).unwrap_or_default())
 }
 
+/// Nome IANA canonico del fuso (`europe/rome` diventa `Europe/Rome`):
+/// la ricerca di `jiff` ignora le maiuscole, Asterisk no. Rifiuta i fusi
+/// sconosciuti e quelli senza nome IANA (`Etc/Unknown`, fusi fissi).
+fn canonical_timezone(name: &str) -> Result<String, TelephonyError> {
+    jiff::tz::TimeZone::get(name)
+        .ok()
+        .and_then(|zone| zone.iana_name().map(str::to_string))
+        .filter(|canonical| canonical != "Etc/Unknown")
+        .ok_or_else(|| TelephonyError::InvalidValue(format!("fuso orario sconosciuto: '{name}'")))
+}
+
 /// Valida, salva e applica la nuova conservazione all'indice TTL.
 pub async fn update_settings(
     db: &Database,
@@ -96,15 +107,13 @@ pub async fn update_settings(
             "Paese predefinito sconosciuto".to_string(),
         ));
     }
-    if jiff::tz::TimeZone::get(&settings.timezone).is_err() {
-        return Err(TelephonyError::InvalidValue(format!(
-            "fuso orario sconosciuto: '{}'",
-            settings.timezone
-        )));
-    }
+    let timezone = canonical_timezone(&settings.timezone)?;
     let stored = StoredSettings {
         id: SETTINGS_ID.to_string(),
-        settings: settings.clone(),
+        settings: TenantSettings {
+            timezone,
+            ..settings.clone()
+        },
     };
     db.collection::<StoredSettings>(SETTINGS_COLLECTION)
         .replace_one(doc! { "_id": SETTINGS_ID }, &stored)

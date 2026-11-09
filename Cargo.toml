@@ -51,7 +51,9 @@ phonenumber = "0.3.10"
 sha1 = "0.10.7"
 # Ora locale del registro chiamate e giorni dei filtri nel fuso di sistema:
 # `cargo info jiff` (stessa versione già nel Cargo.lock).
-jiff = "0.2.37"
+# `tzdb-bundle-always`: copia del database dei fusi nel binario, usata solo
+# se manca quella del sistema (che resta prioritaria).
+jiff = { version = "0.2.37", features = ["tzdb-bundle-always"] }
 # TUI di amministrazione: `cargo info ratatui`, crossterm della stessa major
 # usata da ratatui (feature `crossterm_0_29`).
 ratatui = "0.30.2"

@@ -106,6 +106,10 @@ fn italian_holidays_match() {
     }
     assert!(!schedule_matches("f", &all, at(2026, 4, 7, 12, 0)));
     assert!(!schedule_matches("f", &all, at(2026, 11, 10, 12, 0)));
+    // Il 4 ottobre è festa nazionale solo dal 2026.
+    assert!(!schedule_matches("f", &all, at(2025, 10, 4, 12, 0)));
+    assert!(schedule_matches("f", &all, at(2030, 10, 4, 12, 0)));
+    validate_rules(&italian_holidays()).unwrap();
 }
 
 #[test]
@@ -287,6 +291,109 @@ fn cyclic_map_does_not_loop() {
         ),
     ]);
     assert!(!schedule_matches("a", &all, at(2026, 11, 10, 10, 0)));
+}
+
+/// Un ciclo trovato durante la valutazione rende falso l'orario di partenza,
+/// anche quando passa per un'esclusione (che altrimenti, non corrispondendo,
+/// renderebbe vero l'orario).
+#[test]
+fn cycle_through_exclusion_is_false() {
+    let all = map(vec![
+        schedule(
+            "a",
+            vec![
+                ScheduleRule::default(),
+                ScheduleRule {
+                    exclude: true,
+                    schedule_ref: Some("b".into()),
+                    ..ScheduleRule::default()
+                },
+            ],
+        ),
+        schedule(
+            "b",
+            vec![ScheduleRule {
+                schedule_ref: Some("a".into()),
+                ..ScheduleRule::default()
+            }],
+        ),
+        schedule(
+            "c",
+            vec![ScheduleRule {
+                schedule_ref: Some("a".into()),
+                ..ScheduleRule::default()
+            }],
+        ),
+    ]);
+    for name in ["a", "b", "c"] {
+        assert!(
+            !schedule_matches(name, &all, at(2026, 11, 10, 10, 0)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn extreme_ordinal_does_not_overflow() {
+    // Valore che la validazione rifiuta ma un documento modificato a mano può avere.
+    let all = one(ScheduleRule {
+        weekdays: vec![WeekdaySpec {
+            ordinal: Some(i8::MIN),
+            day: Day::Mon,
+        }],
+        ..ScheduleRule::default()
+    });
+    assert!(!schedule_matches("s", &all, at(2026, 11, 9, 10, 0)));
+}
+
+#[test]
+fn overnight_tail_uses_previous_day_calendar() {
+    let new_year_eve = one(ScheduleRule {
+        times: vec![range("22:00", "02:00")],
+        dates: vec![spec(None, 12, 31)],
+        ..ScheduleRule::default()
+    });
+    assert!(schedule_matches(
+        "s",
+        &new_year_eve,
+        at(2026, 12, 31, 23, 0)
+    ));
+    assert!(schedule_matches("s", &new_year_eve, at(2027, 1, 1, 1, 0)));
+    assert!(!schedule_matches(
+        "s",
+        &new_year_eve,
+        at(2026, 12, 31, 1, 0)
+    ));
+    assert!(!schedule_matches("s", &new_year_eve, at(2027, 1, 1, 23, 0)));
+
+    let month_end = one(ScheduleRule {
+        times: vec![range("22:00", "02:00")],
+        monthdays: vec![-1],
+        ..ScheduleRule::default()
+    });
+    assert!(schedule_matches("s", &month_end, at(2026, 2, 28, 23, 0)));
+    assert!(schedule_matches("s", &month_end, at(2026, 3, 1, 1, 0)));
+    assert!(!schedule_matches("s", &month_end, at(2026, 2, 28, 1, 0)));
+    assert!(!schedule_matches("s", &month_end, at(2026, 3, 1, 2, 0)));
+}
+
+/// Fascia notturna sabato 22:00–03:00 nelle notti del cambio d'ora.
+#[test]
+fn overnight_range_on_dst_change_days() {
+    let all = one(ScheduleRule {
+        times: vec![range("22:00", "03:00")],
+        weekdays: vec![day(Day::Sat)],
+        ..ScheduleRule::default()
+    });
+    // 28→29 marzo 2026: 01:59 CET e poi subito 03:00 CEST.
+    assert!(schedule_matches("s", &all, utc("2026-03-28T21:00:00Z"))); // sab 22:00 CET
+    assert!(schedule_matches("s", &all, utc("2026-03-29T00:59:00Z"))); // dom 01:59 CET
+    assert!(!schedule_matches("s", &all, utc("2026-03-29T01:00:00Z"))); // dom 03:00 CEST
+    // 24→25 ottobre 2026: l'ora 02:xx si ripete, tutte e due dentro.
+    assert!(schedule_matches("s", &all, utc("2026-10-24T20:00:00Z"))); // sab 22:00 CEST
+    assert!(schedule_matches("s", &all, utc("2026-10-25T00:30:00Z"))); // dom 02:30 CEST
+    assert!(schedule_matches("s", &all, utc("2026-10-25T01:30:00Z"))); // dom 02:30 CET
+    assert!(!schedule_matches("s", &all, utc("2026-10-25T02:00:00Z"))); // dom 03:00 CET
 }
 
 /// Review Focus 1: giorni del cambio d'ora in `Europe/Rome`.
@@ -594,6 +701,48 @@ async fn schedule_crud_cycles_and_in_use() {
     assert!(!delete_schedule(&db, "Festivita").await.unwrap());
 }
 
+/// Catene di riferimenti lunghe al massimo 16 passaggi, in tutte e due le
+/// direzioni a partire dall'orario scritto.
+#[tokio::test]
+async fn reference_depth_is_limited() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    let refers = |name: String| ScheduleRule {
+        schedule_ref: Some(name),
+        ..ScheduleRule::default()
+    };
+    // s0 → s1 → … → s16: 16 passaggi, ammessi.
+    create_schedule(&db, "s16", None, &[]).await.unwrap();
+    for i in (0..16).rev() {
+        create_schedule(
+            &db,
+            &format!("s{i}"),
+            None,
+            &[refers(format!("s{}", i + 1))],
+        )
+        .await
+        .unwrap();
+    }
+    // Un orario sopra s0 porta la catena a 17.
+    assert!(matches!(
+        create_schedule(&db, "top", None, &[refers("s0".into())]).await,
+        Err(TelephonyError::InvalidValue(_))
+    ));
+    // Un orario sotto s16 anche.
+    create_schedule(&db, "leaf", None, &[]).await.unwrap();
+    assert!(matches!(
+        update_schedule(&db, "s16", None, &[refers("leaf".into())]).await,
+        Err(TelephonyError::InvalidValue(_))
+    ));
+    // Accorciata la catena, lo stesso riferimento passa.
+    assert!(update_schedule(&db, "s0", None, &[]).await.unwrap());
+    assert!(
+        update_schedule(&db, "s16", None, &[refers("leaf".into())])
+            .await
+            .unwrap()
+    );
+}
+
 #[tokio::test]
 async fn tenant_timezone_default_and_validation() {
     let mongo = common::start().await;
@@ -621,7 +770,16 @@ async fn tenant_timezone_default_and_validation() {
     update_settings(&db, &changed).await.unwrap();
     assert_eq!(get_settings(&db).await.unwrap(), changed);
 
-    for bad in ["Europe/Atlantide", "", "../etc/passwd"] {
+    // Il nome si salva nella forma canonica: Asterisk distingue le maiuscole.
+    let lower = TenantSettings {
+        timezone: "europe/rome".to_string(),
+        ..TenantSettings::default()
+    };
+    update_settings(&db, &lower).await.unwrap();
+    assert_eq!(get_settings(&db).await.unwrap().timezone, ROME);
+    update_settings(&db, &changed).await.unwrap();
+
+    for bad in ["Europe/Atlantide", "", "../etc/passwd", "Etc/Unknown"] {
         let s = TenantSettings {
             timezone: bad.to_string(),
             ..TenantSettings::default()

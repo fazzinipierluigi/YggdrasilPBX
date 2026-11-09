@@ -259,7 +259,8 @@ fn dated(spec: &DateSpec) -> (i16, u8, u8) {
 }
 
 /// Domenica di Pasqua (calendario gregoriano, algoritmo anonimo di
-/// Meeus/Jones/Butcher).
+/// Meeus/Jones/Butcher). Vale per gli anni dal 1583, il primo intero del
+/// calendario gregoriano; per quelli prima il risultato non ha significato.
 pub fn easter(year: i16) -> Date {
     let y = i32::from(year);
     let a = y % 19;
@@ -280,9 +281,10 @@ pub fn easter(year: i16) -> Date {
     Date::new(year, month as i8, day as i8).unwrap_or_default()
 }
 
-/// Festività nazionali italiane secondo la legge in vigore (compreso il
-/// 4 ottobre, festa nazionale dal 2026), con Pasqua e Pasquetta. Due regole:
-/// le date fisse e le distanze dalla Pasqua starebbero in AND nella stessa.
+/// Festività nazionali italiane secondo la legge in vigore, con Pasqua e
+/// Pasquetta. Tre regole, perché i campi di una regola stanno in AND: le
+/// date fisse, le distanze dalla Pasqua e il 4 ottobre (San Francesco
+/// d'Assisi, patrono d'Italia), festa nazionale solo dal 2026.
 pub fn italian_holidays() -> Vec<ScheduleRule> {
     let fixed = [
         (1, 1),   // Capodanno
@@ -291,7 +293,6 @@ pub fn italian_holidays() -> Vec<ScheduleRule> {
         (5, 1),   // Festa del lavoro
         (6, 2),   // Festa della Repubblica
         (8, 15),  // Ferragosto
-        (10, 4),  // San Francesco e Santa Caterina
         (11, 1),  // Ognissanti
         (12, 8),  // Immacolata
         (12, 25), // Natale
@@ -313,6 +314,26 @@ pub fn italian_holidays() -> Vec<ScheduleRule> {
             easter_offsets: vec![0, 1],
             ..ScheduleRule::default()
         },
+        ScheduleRule {
+            dates: vec![DateSpec {
+                year: None,
+                month: 10,
+                day: 4,
+            }],
+            date_range: Some(DateRange {
+                from: DateSpec {
+                    year: Some(2026),
+                    month: 1,
+                    day: 1,
+                },
+                to: DateSpec {
+                    year: Some(9999),
+                    month: 12,
+                    day: 31,
+                },
+            }),
+            ..ScheduleRule::default()
+        },
     ]
 }
 
@@ -323,7 +344,8 @@ fn weekday_matches(spec: &WeekdaySpec, date: Date) -> bool {
     match spec.ordinal {
         None => true,
         Some(n) if n > 0 => (date.day() - 1) / 7 + 1 == n,
-        Some(n) => (date.days_in_month() - date.day()) / 7 + 1 == -n,
+        // In i16: `-n` su `i8::MIN` andrebbe fuori intervallo.
+        Some(n) => i16::from((date.days_in_month() - date.day()) / 7 + 1) == -i16::from(n),
     }
 }
 
@@ -414,51 +436,62 @@ fn time_and_day_match(rule: &ScheduleRule, at: &Zoned) -> bool {
     })
 }
 
+/// Stato di una valutazione: gli orari aperti e se si è incontrato un ciclo
+/// (che la scrittura rifiuta, ma un documento modificato a mano può
+/// contenere).
+#[derive(Default)]
+struct Evaluation<'a> {
+    stack: Vec<&'a str>,
+    cycle: bool,
+}
+
 fn rule_matches<'a>(
     rule: &'a ScheduleRule,
     all: &'a HashMap<String, Schedule>,
     at: &Zoned,
-    stack: &mut Vec<&'a str>,
+    eval: &mut Evaluation<'a>,
 ) -> bool {
     time_and_day_match(rule, at)
         && rule
             .schedule_ref
             .as_deref()
-            .is_none_or(|name| matches_in(name, all, at, stack))
+            .is_none_or(|name| matches_in(name, all, at, eval))
 }
 
-/// `stack` tiene gli orari in valutazione: un ciclo (che la scrittura
-/// rifiuta, ma un documento modificato a mano può contenere) non corrisponde
-/// invece di non finire.
 fn matches_in<'a>(
     name: &'a str,
     all: &'a HashMap<String, Schedule>,
     at: &Zoned,
-    stack: &mut Vec<&'a str>,
+    eval: &mut Evaluation<'a>,
 ) -> bool {
-    if stack.contains(&name) {
+    if eval.cycle || eval.stack.contains(&name) {
+        eval.cycle = true;
         return false;
     }
     let Some(schedule) = all.get(name) else {
         return false;
     };
-    stack.push(name);
+    eval.stack.push(name);
     let (excludes, includes): (Vec<_>, Vec<_>) = schedule.rules.iter().partition(|r| r.exclude);
     let result = includes
         .into_iter()
-        .any(|rule| rule_matches(rule, all, at, stack))
+        .any(|rule| rule_matches(rule, all, at, eval))
         && !excludes
             .into_iter()
-            .any(|rule| rule_matches(rule, all, at, stack));
-    stack.pop();
+            .any(|rule| rule_matches(rule, all, at, eval));
+    eval.stack.pop();
     result
 }
 
 /// Se l'orario `name` corrisponde nell'istante `at`, letto nell'ora locale
 /// del suo fuso (quello del tenant). `all` contiene gli orari del tenant per
-/// nome, per i riferimenti; un orario assente non corrisponde.
+/// nome, per i riferimenti; un orario assente non corrisponde. Un ciclo
+/// incontrato nella valutazione la rende falsa tutta: un'esclusione che
+/// finisse nel ciclo, non corrispondendo, renderebbe vero l'orario.
 pub fn schedule_matches(name: &str, all: &HashMap<String, Schedule>, at: Zoned) -> bool {
-    matches_in(name, all, &at, &mut Vec::new())
+    let mut eval = Evaluation::default();
+    let result = matches_in(name, all, &at, &mut eval);
+    result && !eval.cycle
 }
 
 fn references(schedule: &Schedule) -> impl Iterator<Item = &str> {
@@ -502,8 +535,59 @@ fn cycle_from(start: &str, all: &HashMap<String, Schedule>) -> Option<Vec<String
         .then(|| path.into_iter().map(str::to_string).collect())
 }
 
+/// Passaggi massimi di una catena di riferimenti fra orari (A → B è un
+/// passaggio).
+pub const MAX_REFERENCE_DEPTH: usize = 16;
+
+/// Passaggi della catena più lunga che parte da `name` seguendo `edges`.
+/// `open` tiene il percorso in corso: un ciclo fra altri orari (solo in un
+/// documento modificato a mano) si interrompe invece di non finire.
+fn longest_chain<'a>(
+    name: &'a str,
+    edges: &HashMap<&'a str, Vec<&'a str>>,
+    memo: &mut HashMap<&'a str, usize>,
+    open: &mut HashSet<&'a str>,
+) -> usize {
+    if let Some(&depth) = memo.get(name) {
+        return depth;
+    }
+    if !open.insert(name) {
+        return 0;
+    }
+    let depth = edges.get(name).map_or(0, |next| {
+        next.iter()
+            .map(|&n| 1 + longest_chain(n, edges, memo, open))
+            .max()
+            .unwrap_or(0)
+    });
+    open.remove(name);
+    memo.insert(name, depth);
+    depth
+}
+
+/// Passaggi della catena più lunga che attraversa `name`: quella dei suoi
+/// richiamanti più quella dei suoi richiamati.
+fn chain_through(name: &str, all: &HashMap<String, Schedule>) -> usize {
+    let mut down: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut up: HashMap<&str, Vec<&str>> = HashMap::new();
+    for schedule in all.values() {
+        for reference in references(schedule) {
+            down.entry(schedule.name.as_str())
+                .or_default()
+                .push(reference);
+            up.entry(reference)
+                .or_default()
+                .push(schedule.name.as_str());
+        }
+    }
+    let below = longest_chain(name, &down, &mut HashMap::new(), &mut HashSet::new());
+    let above = longest_chain(name, &up, &mut HashMap::new(), &mut HashSet::new());
+    below + above
+}
+
 /// Gli orari richiamati da `rules` esistono e, con `name` che diventa
-/// `rules`, nessun riferimento torna a `name`.
+/// `rules`, nessun riferimento torna a `name` e nessuna catena che lo
+/// attraversa supera [`MAX_REFERENCE_DEPTH`] passaggi.
 async fn check_references(
     db: &Database,
     name: &str,
@@ -532,10 +616,16 @@ async fn check_references(
         }
     }
     all.insert(name.to_string(), candidate);
-    match cycle_from(name, &all) {
-        Some(path) => Err(TelephonyError::ScheduleCycle(path)),
-        None => Ok(()),
+    if let Some(path) = cycle_from(name, &all) {
+        return Err(TelephonyError::ScheduleCycle(path));
     }
+    let depth = chain_through(name, &all);
+    if depth > MAX_REFERENCE_DEPTH {
+        return Err(invalid(format!(
+            "catena di riferimenti fra orari troppo lunga: {depth} passaggi (al massimo {MAX_REFERENCE_DEPTH})"
+        )));
+    }
+    Ok(())
 }
 
 /// Crea l'orario. `NotFound` se richiama un orario inesistente,
