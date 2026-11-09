@@ -332,11 +332,11 @@ pub fn step_columns(step: &CdrStepRow) -> [String; 5] {
         "inbound_route" => ("Rotta in entrata", subject, outcome),
         "hotdesk" => (
             "Postazione condivisa",
-            format!("postazione {subject}"),
-            step.detail
-                .as_ref()
-                .map(|user| format!("occupata da {user}"))
-                .unwrap_or_default(),
+            match &step.detail {
+                Some(user) => format!("postazione {subject}, occupata da {user}"),
+                None => format!("postazione {subject}"),
+            },
+            outcome,
         ),
         "outbound_route" => ("Rotta in uscita", subject, outcome),
         "outbound_trunk" => ("Uscita dal trunk", subject, outcome),

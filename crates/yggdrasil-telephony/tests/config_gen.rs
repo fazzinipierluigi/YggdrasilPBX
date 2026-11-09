@@ -2476,6 +2476,7 @@ async fn desk_endpoint_follows_the_occupant_from_astdb() {
          exten => _[+0-9a-zA-Z*#]!,1,Set(YGG_EXTEN=${FILTER(0-9a-zA-Z+*#,${EXTEN})})\n\
          same => n,GotoIf($[\"${YGG_EXTEN}\"=\"\" | \"${YGG_EXTEN}\"=\"s\"]?end)\n\
          same => n,GotoIf($[${LEN(${EXTEN})} != ${LEN(${YGG_EXTEN})}]?end)\n\
+         same => n,GotoIf($[\"${CHANNEL(endpoint)}\"!=\"acme-200\"]?free)\n\
          same => n,Set(YGG_DESK=200)\n\
          same => n,Set(YGG_USER=${FILTER(0-9a-zA-Z_,${DB(ygg/acme/hotdesk/200)})})\n\
          same => n,GotoIf($[\"${YGG_USER}\"=\"\"]?free)\n\

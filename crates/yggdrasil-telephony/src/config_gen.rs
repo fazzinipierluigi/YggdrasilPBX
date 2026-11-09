@@ -826,8 +826,8 @@ fn occupant_context(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Op
 /// (`ygg/{slug}/hotdesk/{postazione}`) e l'occupante ha un context `as_`
 /// (cioè può occupare una postazione), la chiamata esce come l'occupante: marcatore
 /// `kind: hotdesk` per il registro chiamate, CallerID dell'occupante e
-/// `Goto` nel suo context `as_`. Altrimenti esce come la postazione.
-/// `YGG_DESK` dice a `*11`/`*12` da quale postazione si chiama.
+/// `Goto` nel suo context `as_`. Altrimenti, o se il canale non viene
+/// dall'endpoint della postazione, esce come la postazione. `YGG_DESK` dice a `*11`/`*12` da quale postazione si chiama.
 ///
 /// Il ramo prende ogni numero (`!`), quindi anche `h` e `s`: hanno un
 /// `exten` proprio che chiude. Il numero composto arriva al `Goto` filtrato
@@ -845,6 +845,11 @@ fn desk_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
         // Il filtro ha tolto caratteri: quello che resta potrebbe essere
         // un'estensione speciale (`h`, `i`, `t`, `e`, `o`, `a`).
         "GotoIf($[${LEN(${EXTEN})} != ${LEN(${YGG_EXTEN})}]?end)".to_string(),
+        // Solo il telefono della postazione esce come l'occupante: una
+        // parte trasferita dalla postazione (REFER) passa anch'essa da
+        // questo context, ma con un altro endpoint, e prosegue come la
+        // postazione libera, senza occupante né `YGG_DESK`.
+        format!("GotoIf($[\"${{CHANNEL(endpoint)}}\"!=\"{slug}-{desk}\"]?free)"),
         format!("Set(YGG_DESK={desk})"),
         format!("Set(YGG_USER=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/{desk})}})}})"),
         "GotoIf($[\"${YGG_USER}\"=\"\"]?free)".to_string(),

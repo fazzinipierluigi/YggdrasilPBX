@@ -163,7 +163,17 @@ dell'utente del 2026-11-01: la TUI le riceve in questo pezzo), con il percorso d
   l'occupante (il dialplan emette all'inizio un `UserEvent(YggStep,kind: hotdesk, …)` con
   postazione e occupante, e il collettore lo usa); lo squillo del cellulare compare come
   passaggio `ring` della stessa chiamata, senza un secondo record per il canale `Local`
-  (mia scelta).
+  (mia scelta). Revisione del Task 4:
+  - il ramo "occupata" del context della postazione vale solo se `CHANNEL(endpoint)` è la
+    postazione stessa: una parte trasferita dalla postazione (REFER) passa dallo stesso
+    context, ma prosegue come la postazione libera, senza CallerID né classe
+    dell'occupante;
+  - il collettore accetta il marcatore `hotdesk` solo dal primo canale, se è la postazione,
+    prima di ogni `Dial` e di ogni trasferimento;
+  - `answered_by`: se risponde la postazione occupata, l'occupante; se risponde il
+    cellulare, l'interno proprietario;
+  - l'esito considera tutti gli squilli: basta uno squillo senza risposta (CANCEL o
+    NOANSWER) per "nessuna risposta", e "occupato" vale solo se tutti erano occupati.
 - **Cellulare "dopo N secondi"**: il ritardo vale solo per il cellulare; telefoni
   dell'interno e postazione occupata squillano subito (mia scelta).
 

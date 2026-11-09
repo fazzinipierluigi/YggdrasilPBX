@@ -19,3 +19,4 @@ serde_json = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time"] }
 axum = { workspace = true, features = ["ws"] }
+tracing-subscriber = { workspace = true }

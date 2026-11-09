@@ -41,6 +41,13 @@ struct Event {
     channel: Option<AriChannel>,
 }
 
+/// Solo il tipo di un evento, per il log degli eventi non interpretabili.
+#[derive(Deserialize)]
+struct EventKind {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
 /// Osserva i canali di Asterisk e pubblica lo stato su `tx` fino a
 /// `shutdown`.
 ///
@@ -207,7 +214,19 @@ fn apply(calls: &mut BTreeMap<String, ActiveCall>, text: &str) -> bool {
     let event: Event = match serde_json::from_str(text) {
         Ok(event) => event,
         Err(e) => {
-            tracing::debug!(error = %e, "evento ARI non interpretabile, ignorato");
+            // Il messaggio di serde riporta il valore sbagliato (un numero,
+            // un nome): nel log vanno solo il tipo dell'evento e la
+            // posizione dell'errore.
+            let kind = serde_json::from_str::<EventKind>(text)
+                .map(|event| event.kind)
+                .unwrap_or_default();
+            tracing::debug!(
+                kind = kind.as_str(),
+                category = ?e.classify(),
+                line = e.line(),
+                column = e.column(),
+                "evento ARI non interpretabile, ignorato"
+            );
             return false;
         }
     };
@@ -272,6 +291,55 @@ mod tests {
         assert_eq!(calls["1.1"].caller, "0612345678");
         // Lo stesso evento ripetuto non cambia lo stato.
         assert!(!apply(&mut calls, &event("ChannelCallerId", "0612345678")));
+    }
+
+    /// Scrittura dei log in memoria, per i test.
+    #[derive(Clone, Default)]
+    struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Logs {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+        type Writer = Logs;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// Revisione del Task 4: un evento che serde non interpreta lascia nel
+    /// log solo il tipo e la posizione dell'errore, mai frammenti dei
+    /// valori (l'errore di serde riporta il valore sbagliato).
+    #[test]
+    fn unreadable_events_log_no_values() {
+        let text = serde_json::json!({
+            "type": "ChannelCreated",
+            "channel": { "id": 3_331_234_567_u64, "name": "PJSIP/acme-0612345678-1" }
+        })
+        .to_string();
+        let logs = Logs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(!apply(&mut BTreeMap::new(), &text));
+        });
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("evento ARI non interpretabile"), "{logs}");
+        assert!(logs.contains("ChannelCreated"), "{logs}");
+        assert!(!logs.contains("3331234567"), "{logs}");
+        assert!(!logs.contains("0612345678"), "{logs}");
     }
 
     /// L'inoltro non tocca `apply` e arriva al ricevitore.

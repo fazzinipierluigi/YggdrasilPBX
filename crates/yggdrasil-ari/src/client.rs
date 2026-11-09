@@ -114,6 +114,9 @@ pub struct DialplanCep {
     pub context: String,
     pub exten: String,
     pub priority: i64,
+    /// Applicazione in esecuzione (`Dial`, `Queue`, …); vuota se assente.
+    #[serde(default)]
+    pub app_name: String,
 }
 
 /// Endpoint PJSIP (modello `Endpoint` di `rest-api/endpoints.json`), come lo

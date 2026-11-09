@@ -1254,8 +1254,8 @@ fn hotdesk_and_mobile_steps() {
         [
             "+0s",
             "Postazione condivisa",
-            "postazione 200",
-            "occupata da 100",
+            "postazione 200, occupata da 100",
+            "",
             ""
         ]
         .map(str::to_string)
