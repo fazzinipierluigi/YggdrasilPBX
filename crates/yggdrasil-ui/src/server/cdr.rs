@@ -231,9 +231,16 @@ fn transfer_failed(step: &CdrStepRow) -> bool {
         .is_some_and(|outcome| outcome != "Success")
 }
 
-/// Chi ha squillato: `interno 201` o `il numero …`.
+/// Lo squillo è verso il cellulare di un interno (`detail` = `cellulare`).
+fn is_mobile_ring(step: &CdrStepRow) -> bool {
+    step.external && step.detail.as_deref() == Some("cellulare")
+}
+
+/// Chi ha squillato: `interno 201`, `il numero …` o `il cellulare …`.
 fn ring_target(step: &CdrStepRow) -> String {
-    if step.external {
+    if is_mobile_ring(step) {
+        format!("il cellulare {}", step.subject)
+    } else if step.external {
         format!("il numero {}", step.subject)
     } else {
         format!("interno {}", step.subject)
@@ -251,6 +258,10 @@ pub fn step_sentence(step: &CdrStepRow) -> String {
             None => format!("Entrata dal trunk {subject}"),
         },
         "inbound_route" => format!("Rotta in entrata {subject}"),
+        "hotdesk" => match &step.detail {
+            Some(user) => format!("Dalla postazione {subject}, occupata da {user}"),
+            None => format!("Dalla postazione {subject}"),
+        },
         "outbound_route" => format!("Rotta in uscita {subject}"),
         "outbound_trunk" => format!("Uscita dal trunk {subject}"),
         "queue_enter" => format!("Coda {subject}: in attesa"),
@@ -319,13 +330,23 @@ pub fn step_columns(step: &CdrStepRow) -> [String; 5] {
             outcome,
         ),
         "inbound_route" => ("Rotta in entrata", subject, outcome),
+        "hotdesk" => (
+            "Postazione condivisa",
+            format!("postazione {subject}"),
+            step.detail
+                .as_ref()
+                .map(|user| format!("occupata da {user}"))
+                .unwrap_or_default(),
+        ),
         "outbound_route" => ("Rotta in uscita", subject, outcome),
         "outbound_trunk" => ("Uscita dal trunk", subject, outcome),
         "queue_enter" => ("Ingresso in coda", subject, outcome),
         "queue_leave" => ("Uscita dalla coda", subject, outcome),
         "ring" => (
             "Squillo",
-            if step.external {
+            if is_mobile_ring(step) {
+                format!("cellulare {subject}")
+            } else if step.external {
                 subject
             } else {
                 format!("interno {subject}")

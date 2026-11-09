@@ -20,6 +20,8 @@ const INBOUND_QUEUE: &str =
     include_str!("fixtures/cdr/inbound_queue_first_member_no_answer_second_answers.jsonl");
 const INTERNAL: &str = include_str!("fixtures/cdr/internal_answered.jsonl");
 const BLIND: &str = include_str!("fixtures/cdr/blind_transfer.jsonl");
+const DESK: &str = include_str!("fixtures/cdr/hotdesk_occupied_call.jsonl");
+const MOBILE: &str = include_str!("fixtures/cdr/mobile_answers.jsonl");
 
 fn events(fixture: &str) -> Vec<CallEvent> {
     fixture
@@ -336,4 +338,86 @@ async fn snapshot_opened_call_does_not_index_the_external_caller() {
             .any(|n| n.contains("3331234567"))
     );
     assert_eq!(record.search_extensions, ["201"]);
+}
+
+/// Chiamata da una postazione occupata: il chiamante è l'occupante, con il
+/// suo nome; la postazione è nel percorso e nella ricerca per interno.
+#[tokio::test]
+async fn occupied_desk_call_has_the_occupant_as_caller() {
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    let db = ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "200", "Sala riunioni", "acme")
+        .await
+        .unwrap();
+    run(&ctx, events(DESK)).await;
+
+    let records = records(&ctx).await;
+    assert_eq!(records.len(), 1);
+    let record = &records[0];
+    assert_eq!(record.direction, Direction::Internal);
+    assert_eq!(record.caller.kind, PartyKind::Extension);
+    assert_eq!(record.caller.number, "100");
+    assert_eq!(record.caller.name.as_deref(), Some("Mario"));
+    assert_eq!(record.callee.number, "101");
+    let desk = &record.steps[0];
+    assert_eq!(desk.kind, "hotdesk");
+    assert_eq!(desk.subject, "200");
+    assert_eq!(desk.subject_kind, PartyKind::Extension);
+    assert_eq!(desk.detail.as_deref(), Some("100"));
+    for number in ["100", "101", "200"] {
+        assert!(
+            record.search_extensions.contains(&number.to_string()),
+            "{number} in {:?}",
+            record.search_extensions
+        );
+    }
+}
+
+/// Il numero del cellulare è un numero esterno: censurato per chi non ha
+/// `PersonalData`, completo per chi lo ha. Un solo record per la chiamata.
+#[tokio::test]
+async fn mobile_number_is_censored_like_other_external_numbers() {
+    use yggdrasil_server::services::cdr::censor;
+    use yggdrasil_telephony::cdr::number::{display_number, mask_number, normalize};
+    use yggdrasil_telephony::settings::TenantSettings;
+
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    run(&ctx, events(MOBILE)).await;
+
+    let records = records(&ctx).await;
+    assert_eq!(records.len(), 1);
+    let record = records[0].clone();
+    assert_eq!(record.direction, Direction::Internal);
+    assert_eq!(record.caller.number, "101");
+    assert_eq!(record.callee.number, "100");
+    assert_eq!(record.callee.kind, PartyKind::Extension);
+    let rings: Vec<_> = record.steps.iter().filter(|s| s.kind == "ring").collect();
+    assert_eq!(rings.len(), 2, "{:?}", record.steps);
+    assert_eq!(rings[1].subject, "0331234567");
+    assert_eq!(rings[1].subject_kind, PartyKind::External);
+    assert_eq!(rings[1].detail.as_deref(), Some("cellulare"));
+    assert!(!record.steps.iter().any(|s| s.kind == "outbound_route"));
+
+    let settings = TenantSettings::default();
+    let normalized = normalize("0331234567", &settings.default_country);
+    let hidden = censor(record.clone(), &settings, false);
+    let ring = hidden
+        .steps
+        .iter()
+        .find(|s| s.kind == "ring" && s.subject_kind == PartyKind::External)
+        .unwrap();
+    assert_eq!(ring.subject, mask_number(&normalized));
+    let text = format!("{hidden:?}");
+    assert!(!text.contains("0331234567"), "{text}");
+    assert!(!text.contains("331234567"), "{text}");
+
+    let shown = censor(record, &settings, true);
+    let ring = shown
+        .steps
+        .iter()
+        .find(|s| s.kind == "ring" && s.subject_kind == PartyKind::External)
+        .unwrap();
+    assert_eq!(ring.subject, display_number(&normalized));
 }

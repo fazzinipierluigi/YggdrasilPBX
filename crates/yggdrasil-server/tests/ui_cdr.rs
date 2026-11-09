@@ -1236,6 +1236,72 @@ fn step_columns_fill_the_table_view() {
     );
 }
 
+/// Fase 2: postazione occupata e squillo del cellulare. Gli altri
+/// passaggi restano come prima (test qui sopra).
+#[test]
+fn hotdesk_and_mobile_steps() {
+    let desk = CdrStepRow {
+        offset_ms: 10,
+        detail: Some("100".to_string()),
+        ..row("hotdesk", "200")
+    };
+    assert_eq!(
+        step_sentence(&desk),
+        "Dalla postazione 200, occupata da 100"
+    );
+    assert_eq!(
+        step_columns(&desk),
+        [
+            "+0s",
+            "Postazione condivisa",
+            "postazione 200",
+            "occupata da 100",
+            ""
+        ]
+        .map(str::to_string)
+    );
+    // Senza occupante (record scritto male): solo la postazione.
+    let bare = row("hotdesk", "200");
+    assert_eq!(step_sentence(&bare), "Dalla postazione 200");
+    assert_eq!(
+        step_columns(&bare),
+        ["+0s", "Postazione condivisa", "postazione 200", "", ""].map(str::to_string)
+    );
+
+    let mobile = CdrStepRow {
+        offset_ms: 5_040,
+        external: true,
+        outcome: Some("risposto".to_string()),
+        duration_ms: Some(6_970),
+        detail: Some("cellulare".to_string()),
+        ..row("ring", "+39 0331 ••• •567")
+    };
+    assert_eq!(
+        step_sentence(&mobile),
+        "Squilla il cellulare +39 0331 ••• •567 → risposto"
+    );
+    assert_eq!(
+        step_columns(&mobile),
+        [
+            "+5s",
+            "Squillo",
+            "cellulare +39 0331 ••• •567",
+            "risposto",
+            "0:06"
+        ]
+        .map(str::to_string)
+    );
+    let missed = CdrStepRow {
+        outcome: Some("nessuna risposta".to_string()),
+        duration_ms: Some(2_970),
+        ..mobile
+    };
+    assert_eq!(
+        step_sentence(&missed),
+        "Squilla il cellulare +39 0331 ••• •567 → nessuna risposta dopo 2s"
+    );
+}
+
 #[test]
 fn offsets_and_durations() {
     assert_eq!(format_offset(0), "+0s");

@@ -36,6 +36,21 @@
 //! l'esito di ripiego dello squillo; gli eventi tardivi dei canali delle
 //! ultime chiamate chiuse si ignorano.
 //!
+//! **Postazioni condivise.** Il marcatore `hotdesk` del primo canale (la
+//! postazione occupata che chiama) fa dell'occupante il chiamante; nel
+//! percorso resta un passaggio `hotdesk` con la postazione (`subject`) e
+//! l'occupante (`detail`).
+//!
+//! **Cellulare.** Il canale `Local/{numero}@tenant-{slug}-mob_{interno}`
+//! fa parte della chiamata all'interno (stesso `linkedid`; senza, le due
+//! gambe stanno insieme). Lo squillo del cellulare è un solo passaggio
+//! `ring` con il numero esterno e `detail` = `cellulare`: comincia con il
+//! marcatore `ring` della gamba `;2` (dopo il ritardo) e si chiude con il
+//! `Dial` dell'interno verso la gamba `;1`. Gli altri marcatori della gamba
+//! (rotta e trunk in uscita) e il suo `Dial` verso il trunk non entrano nel
+//! percorso e non rendono la chiamata `Outbound`; se il cellulare risponde,
+//! a chiudere la chiamata è il suo canale verso il trunk.
+//!
 //! I log riportano solo id dei canali e `linkedid`: mai numeri né nomi.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -45,6 +60,8 @@ use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
 
 /// Nome dei `UserEvent` scritti nel dialplan generato.
 const MARKER_EVENT: &str = "YggStep";
+/// `detail` del passaggio `ring` verso il cellulare di un interno.
+const MOBILE_DETAIL: &str = "cellulare";
 /// Prefisso del context in cui nasce una chiamata in entrata da un trunk.
 const TRUNK_CONTEXT_PREFIX: &str = "from-trunk-";
 /// Stati intermedi di un `Dial`: lo squillo resta aperto.
@@ -191,6 +208,9 @@ struct OpenCall {
     transferers: HashSet<String>,
     /// C'è stato un trasferimento: la direzione resta quella di prima.
     transferred: bool,
+    /// Occupante della postazione da cui parte la chiamata (marcatore
+    /// `hotdesk` del primo canale): è lui il chiamante.
+    desk_user: Option<String>,
 }
 
 /// Accumulatore delle chiamate aperte.
@@ -478,7 +498,11 @@ impl Collector {
         if let Some(caller_key) = caller_key
             && caller_key != key
             && self.calls.get(&key).is_some_and(|c| {
-                c.without_linkedid && c.linkedid == peer.id && c.channels.len() == 1
+                // Il peer da solo, o con l'altra gamba del suo canale `Local`.
+                c.without_linkedid
+                    && c.channels
+                        .iter()
+                        .all(|s| s.info.id == peer.id || local_siblings(&s.info.name, &peer.name))
             })
         {
             self.merge(&caller_key, &key, true);
@@ -489,11 +513,34 @@ impl Collector {
             return;
         };
         call.any_dial = true;
+        // `Dial` della gamba `;2` del cellulare verso il trunk: nessun
+        // passaggio (lo squillo è quello della gamba `;1`); il canale del
+        // trunk è esterno e, se risponde, è lui a chiudere la chiamata.
+        if caller.is_some_and(|c| is_mobile_leg(&c.name)) {
+            if dialstatus.is_empty()
+                && let Some(state) = call.channel_mut(&peer.id)
+            {
+                state.trunk = true;
+            } else if dialstatus == "ANSWER" && !call.answered_peers.contains(&peer.id) {
+                call.answered_peers.push(peer.id.clone());
+            }
+            return;
+        }
+        let mobile = is_mobile_leg(&peer.name);
         if dialstatus.is_empty() {
             if call.rings.contains_key(&peer.id) {
                 return;
             }
             let (subject, external) = ring_subject(&peer.name, dialstring);
+            if mobile {
+                // Lo squillo comincia con il marcatore `ring` della gamba
+                // `;2`, dopo il ritardo del cellulare.
+                if let Some(state) = call.channel_mut(&peer.id) {
+                    state.trunk = true;
+                }
+                call.ring_subjects.insert(peer.id.clone(), (subject, true));
+                return;
+            }
             if external && let Some(state) = call.channel_mut(&peer.id) {
                 state.trunk = true;
             }
@@ -541,7 +588,11 @@ impl Collector {
             if call.answered_by.is_none() && !trunk {
                 call.answered_by = Some(identifier(&endpoint_of(&peer.name)).to_string());
             }
-            call.answered_peers.push(peer.id.clone());
+            // La gamba `;1` del cellulare sparisce quando Asterisk ottimizza
+            // il canale `Local`: chi chiude è il canale verso il trunk.
+            if !mobile {
+                call.answered_peers.push(peer.id.clone());
+            }
             if let Some(queue) = call.queue.take() {
                 call.steps.push(queue_leave(queue, at_ms, "risposta"));
             }
@@ -652,6 +703,7 @@ impl Collector {
             Some(linkedid) => self.resolve_alias(linkedid).to_string(),
             None => fallback
                 .filter(|k| self.calls.contains_key(k))
+                .or_else(|| self.local_sibling_key(&channel.name))
                 .unwrap_or_else(|| channel.id.clone()),
         };
         let call = self.calls.entry(key.clone()).or_insert_with(|| {
@@ -665,6 +717,18 @@ impl Collector {
         call.attach(channel);
         self.channel_call.insert(channel.id.clone(), key.clone());
         key
+    }
+
+    /// Chiave della chiamata dell'altra gamba dello stesso canale `Local`,
+    /// se già vista: senza `linkedid` le due gambe restano insieme.
+    fn local_sibling_key(&self, name: &str) -> Option<String> {
+        local_leg(name)?;
+        self.calls.iter().find_map(|(key, call)| {
+            call.channels
+                .iter()
+                .any(|c| local_siblings(&c.info.name, name))
+                .then(|| key.clone())
+        })
     }
 
     fn touch(&mut self, key: &str, at_ms: i64) {
@@ -766,6 +830,7 @@ impl OpenCall {
             answered_peers: Vec::new(),
             transferers: HashSet::new(),
             transferred: false,
+            desk_user: None,
         }
     }
 
@@ -832,7 +897,30 @@ impl OpenCall {
             detail: None,
             from: None,
         };
+        let name = self
+            .channels
+            .iter()
+            .find(|c| c.info.id == channel)
+            .map(|c| c.info.name.clone())
+            .unwrap_or_default();
+        if is_mobile_leg(&name) {
+            if kind == "ring" {
+                self.mobile_ring(at_ms, &name, get("number"));
+            }
+            return;
+        }
         match kind {
+            "hotdesk" => {
+                let (desk, user) = (get("desk"), get("user"));
+                let first = self.channels.first().is_some_and(|c| c.info.id == channel);
+                if first && !user.is_empty() && self.desk_user.is_none() {
+                    self.desk_user = Some(user.clone());
+                }
+                self.steps.push(RawStep {
+                    detail: non_empty(user),
+                    ..step("hotdesk", desk)
+                });
+            }
             "inbound_route" => {
                 let (route, trunk, did) = (get("route"), get("trunk"), get("did"));
                 if !did.is_empty() {
@@ -871,6 +959,51 @@ impl OpenCall {
             }
             _ => {}
         }
+    }
+
+    /// Il cellulare comincia a squillare (marcatore `ring` della gamba `;2`
+    /// di `leg`): passaggio `ring` legato alla gamba `;1`, che il `Dial`
+    /// dell'interno chiude.
+    fn mobile_ring(&mut self, at_ms: i64, leg: &str, number: String) {
+        let Some(first_leg) = self
+            .channels
+            .iter()
+            .find(|c| local_siblings(&c.info.name, leg))
+            .map(|c| c.info.id.clone())
+        else {
+            return;
+        };
+        if self.rings.contains_key(&first_leg) {
+            return;
+        }
+        let subject = match non_empty(number) {
+            Some(number) => number,
+            None => self
+                .ring_subjects
+                .get(&first_leg)
+                .map(|(subject, _)| subject.clone())
+                .unwrap_or_default(),
+        };
+        self.ring_subjects
+            .insert(first_leg.clone(), (subject.clone(), true));
+        self.rings.insert(
+            first_leg.clone(),
+            Ring {
+                step: self.steps.len(),
+                state: RingState::Open,
+            },
+        );
+        self.last_ring_peer = Some(first_leg);
+        self.steps.push(RawStep {
+            at_ms,
+            kind: "ring".to_string(),
+            subject,
+            subject_external: true,
+            outcome: None,
+            duration_ms: None,
+            detail: Some(MOBILE_DETAIL.to_string()),
+            from: None,
+        });
     }
 
     /// Il chiamante in coda se ne va senza risposta (riaggancio o
@@ -1051,10 +1184,19 @@ impl OpenCall {
             (first_exten, String::new())
         };
 
+        // Da una postazione occupata il chiamante è l'occupante: il nome lo
+        // risolve chi conosce gli interni del tenant.
+        let (caller_number, caller_name) = match self.desk_user.take() {
+            Some(user) => (user, String::new()),
+            None => (
+                first.map(|c| c.caller_number.clone()).unwrap_or_default(),
+                first.map(|c| c.caller_name.clone()).unwrap_or_default(),
+            ),
+        };
         CompletedCall {
             linkedid: self.linkedid,
-            caller_number: first.map(|c| c.caller_number.clone()).unwrap_or_default(),
-            caller_name: first.map(|c| c.caller_name.clone()).unwrap_or_default(),
+            caller_number,
+            caller_name,
             channels: self.channels.into_iter().map(|c| c.info).collect(),
             started_ms: self.started_ms,
             answered_ms: self.answered_ms,
@@ -1166,6 +1308,32 @@ fn identifier(endpoint: &str) -> &str {
     endpoint.rsplit_once('-').map_or(endpoint, |(_, id)| id)
 }
 
+/// Gamba di un canale `Local`: `Local/{exten}@{context}-{seq};{n}` →
+/// (`Local/{exten}@{context}-{seq}`, `n`).
+fn local_leg(name: &str) -> Option<(&str, &str)> {
+    name.rsplit_once(';')
+        .filter(|(base, leg)| base.starts_with("Local/") && matches!(*leg, "1" | "2"))
+}
+
+/// Le due gambe (diverse) dello stesso canale `Local`.
+fn local_siblings(a: &str, b: &str) -> bool {
+    match (local_leg(a), local_leg(b)) {
+        (Some((base_a, leg_a)), Some((base_b, leg_b))) => base_a == base_b && leg_a != leg_b,
+        _ => false,
+    }
+}
+
+/// Gamba del canale `Local` verso il cellulare di un interno
+/// (`Local/{numero}@tenant-{slug}-mob_{interno}-{seq};{n}`).
+fn is_mobile_leg(name: &str) -> bool {
+    local_leg(name)
+        .and_then(|(base, _)| base.split_once('@'))
+        .and_then(|(_, context)| context.rsplit_once('-'))
+        .and_then(|(context, _)| context.strip_prefix("tenant-"))
+        .and_then(|rest| rest.rsplit_once("-mob_"))
+        .is_some_and(|(slug, extension)| !slug.is_empty() && !extension.is_empty())
+}
+
 /// Context `tenant-{slug}-out_{priorità}` di una rotta in uscita.
 fn is_outbound_route_context(context: &str) -> bool {
     context.strip_prefix("tenant-").is_some_and(|rest| {
@@ -1223,6 +1391,19 @@ mod tests {
         include_str!("../../tests/fixtures/cdr/caller_cancel_asterisk22.jsonl");
     const REAL_LOST: &str =
         include_str!("../../tests/fixtures/cdr/lost_in_queue_cancel_asterisk22.jsonl");
+    // Postazioni condivise e cellulare (Fase 2): eventi sintetici con i
+    // marcatori del dialplan generato (`config_gen.rs`) e i nomi dei canali
+    // `Local` di Asterisk 22.
+    const DESK: &str = include_str!("../../tests/fixtures/cdr/hotdesk_occupied_call.jsonl");
+    const DESK_OUT: &str = include_str!("../../tests/fixtures/cdr/hotdesk_outbound_call.jsonl");
+    const MOBILE: &str = include_str!("../../tests/fixtures/cdr/mobile_answers.jsonl");
+    const MOBILE_INBOUND: &str =
+        include_str!("../../tests/fixtures/cdr/mobile_answers_inbound.jsonl");
+    const MOBILE_MISSED: &str =
+        include_str!("../../tests/fixtures/cdr/mobile_no_answer_phone_answers.jsonl");
+
+    /// 2026-11-09T10:00:00+0100 in millisecondi Unix.
+    const TEN: i64 = 1_794_214_800_000;
 
     /// 2026-10-30T09:00:00+0100 in millisecondi Unix.
     const NINE: i64 = 1_793_347_200_000;
@@ -2204,5 +2385,216 @@ mod tests {
             ["inbound_trunk", "inbound_route", "queue_enter", "ring"]
         );
         assert!(collector.shutdown().is_empty());
+    }
+
+    /// Chiamata da una postazione occupata: il chiamante è l'occupante, il
+    /// percorso comincia con la postazione.
+    #[test]
+    fn occupied_desk_calls_as_the_occupant() {
+        let call = one(DESK);
+        assert_eq!(call.started_ms, TEN);
+        assert_eq!(call.direction, Direction::Internal);
+        assert_eq!(call.caller_number, "100");
+        assert_eq!(call.caller_name, "");
+        assert_eq!(call.callee_number, "101");
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by.as_deref(), Some("101"));
+        // Il canale resta quello della postazione.
+        assert_eq!(call.channels[0].endpoint, "acme-200");
+        assert_eq!(call.channels[0].caller_number, "200");
+        assert_eq!(
+            steps(&call),
+            [
+                (10, "hotdesk", "200", false, None, None, Some("100")),
+                (30, "ring", "101", false, Some("risposto"), Some(5000), None),
+                (
+                    65_030,
+                    "hangup",
+                    "chiamato",
+                    false,
+                    None,
+                    None,
+                    Some("16 Normal Clearing")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn occupied_desk_outbound_call_is_the_occupant() {
+        let call = one(DESK_OUT);
+        assert_eq!(call.direction, Direction::Outbound);
+        assert_eq!(call.caller_number, "100");
+        assert_eq!(call.callee_number, "0612345678");
+        let kinds: Vec<&str> = call.steps.iter().map(|s| s.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "hotdesk",
+                "outbound_route",
+                "outbound_trunk",
+                "ring",
+                "hangup"
+            ]
+        );
+    }
+
+    /// Un marcatore `hotdesk` che non viene dal primo canale (per esempio
+    /// da una parte trasferita) non cambia il chiamante.
+    #[test]
+    fn hotdesk_marker_of_another_channel_keeps_the_caller() {
+        let all = lines(DESK);
+        let marker = index_of(&all, "\"kind\":\"hotdesk\"");
+        let moved = all[marker].replace(
+            r#""channel":{"id":"1793955600.1","name":"PJSIP/acme-200-00000001""#,
+            r#""channel":{"id":"1793955600.2","name":"PJSIP/acme-101-00000002""#,
+        );
+        assert_ne!(moved, all[marker]);
+        let mut events: Vec<&str> = all.clone();
+        events.remove(marker);
+        let peer_created = index_of(&events, "\"ChannelCreated\"") + 1;
+        let peer_created = peer_created
+            + events[peer_created..]
+                .iter()
+                .position(|l| l.contains("\"ChannelCreated\""))
+                .unwrap();
+        events.insert(peer_created + 1, &moved);
+        let mut collector = Collector::new();
+        let mut calls = feed(&mut collector, &events);
+        assert_eq!(calls.len(), 1);
+        let call = calls.remove(0);
+        assert_eq!(call.caller_number, "200");
+        assert!(call.steps.iter().any(|s| s.kind == "hotdesk"));
+    }
+
+    /// Chiamata interna all'interno 100 con cellulare: risponde il
+    /// cellulare. Un solo record, interno, con lo squillo del cellulare
+    /// come passaggio `ring` della stessa chiamata e nessuna rotta in uscita.
+    #[test]
+    fn mobile_answers_inside_the_same_call() {
+        let call = one(MOBILE);
+        assert_eq!(call.direction, Direction::Internal);
+        assert_eq!(call.caller_number, "101");
+        assert_eq!(call.callee_number, "100");
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_ms, Some(TEN + 12_010));
+        // Il cellulare non è un interno.
+        assert_eq!(call.answered_by, None);
+        assert_eq!(call.channels.len(), 5);
+        assert_eq!(
+            steps(&call),
+            [
+                (
+                    30,
+                    "ring",
+                    "100",
+                    false,
+                    Some("nessuna risposta"),
+                    Some(11_990),
+                    None
+                ),
+                (
+                    5_040,
+                    "ring",
+                    "0331234567",
+                    true,
+                    Some("risposto"),
+                    Some(6_970),
+                    Some("cellulare")
+                ),
+                (
+                    72_000,
+                    "hangup",
+                    "chiamato",
+                    false,
+                    None,
+                    None,
+                    Some("16 Normal Clearing")
+                ),
+            ]
+        );
+    }
+
+    /// Da una rotta in entrata la chiamata resta in entrata.
+    #[test]
+    fn mobile_answers_an_inbound_call() {
+        let call = one(MOBILE_INBOUND);
+        assert_eq!(call.direction, Direction::Inbound);
+        assert_eq!(call.caller_number, "+393471112222");
+        assert_eq!(call.callee_number, "111");
+        assert_eq!(call.callee_name, "Diretta");
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        let kinds: Vec<(&str, &str)> = call
+            .steps
+            .iter()
+            .map(|s| (s.kind.as_str(), s.subject.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("inbound_trunk", "prov"),
+                ("inbound_route", "Diretta"),
+                ("ring", "100"),
+                ("ring", "0331234567"),
+                ("hangup", "chiamato"),
+            ]
+        );
+    }
+
+    /// Il cellulare squilla, ma risponde il telefono dell'interno.
+    #[test]
+    fn phone_answers_while_the_mobile_rings() {
+        let call = one(MOBILE_MISSED);
+        assert_eq!(call.direction, Direction::Internal);
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by.as_deref(), Some("100"));
+        assert_eq!(call.answered_ms, Some(TEN + 8_000));
+        assert_eq!(
+            steps(&call),
+            [
+                (
+                    30,
+                    "ring",
+                    "100",
+                    false,
+                    Some("risposto"),
+                    Some(7_970),
+                    None
+                ),
+                (
+                    5_040,
+                    "ring",
+                    "0331234567",
+                    true,
+                    Some("nessuna risposta"),
+                    Some(2_970),
+                    Some("cellulare")
+                ),
+                (
+                    60_000,
+                    "hangup",
+                    "chiamato",
+                    false,
+                    None,
+                    None,
+                    Some("16 Normal Clearing")
+                ),
+            ]
+        );
+    }
+
+    /// Senza `linkedid` le due gambe del canale `Local` e il trunk del
+    /// cellulare restano nella chiamata dell'interno: un solo record.
+    #[test]
+    fn mobile_without_linkedid_is_one_record() {
+        let fixture = MOBILE.replace(
+            r#""channelvars":{"CHANNEL(linkedid)":"1793955600.1"}"#,
+            r#""channelvars":{}"#,
+        );
+        assert!(!fixture.contains("CHANNEL(linkedid)"));
+        let call = one(&fixture);
+        assert_eq!(call.linkedid, "1793955600.1");
+        assert_eq!(call.channels.len(), 5);
+        assert_eq!(steps(&call), steps(&one(MOBILE)));
     }
 }

@@ -71,8 +71,10 @@ pub struct Party {
 
 /// Passaggio del percorso della chiamata. `kind` è aperto: in questo pezzo
 /// vale `inbound_trunk`, `inbound_route`, `outbound_route`, `outbound_trunk`,
-/// `queue_enter`, `queue_leave`, `ring`, `transfer`, `hangup`. `subject_kind`
-/// dice se `subject` è un numero esterno da censurare.
+/// `queue_enter`, `queue_leave`, `ring`, `transfer`, `hangup`; dalla Fase 2
+/// anche `hotdesk` (postazione in `subject`, occupante in `detail`) e il
+/// `ring` verso il cellulare (numero esterno, `detail` = `cellulare`).
+/// `subject_kind` dice se `subject` è un numero esterno da censurare.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub offset_ms: i64,
