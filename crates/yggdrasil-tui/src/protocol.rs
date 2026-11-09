@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use yggdrasil_ui::server::{
-    CdrQuery, ExtensionInput, InboundRouteInput, OutboundRouteInput, PathViewChoice,
-    PlatformTrunkTarget, QueueInput, TenantSettingsForm, TrunkInput,
+    CdrQuery, ClassInput, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
+    OutboundRouteInput, PathViewChoice, Pin, PlatformTrunkTarget, QueueInput, TenantSettingsForm,
+    TrunkInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 
@@ -152,6 +153,43 @@ pub enum Op {
     ExtensionRegeneratePassword {
         number: String,
     },
+    /// Classi e interni da proporre nel modulo completo dell'interno.
+    ExtensionFormOptions,
+    /// Modulo completo dell'interno: dati, classe, dispositivi, cellulare
+    /// e postazione condivisa.
+    ExtensionSave {
+        input: ExtensionSettingsInput,
+    },
+    /// `Pin` oscura il valore nel `Debug` (e quindi nel log).
+    ExtensionSetPin {
+        number: String,
+        pin: Pin,
+    },
+    ExtensionClearPin {
+        number: String,
+    },
+    /// Fa entrare `user` nella postazione `desk` (senza PIN).
+    DeskLogin {
+        desk: String,
+        user: String,
+    },
+    DeskLogout {
+        desk: String,
+    },
+    ClassesList,
+    ClassGet {
+        name: String,
+    },
+    ClassRouteOptions,
+    ClassCreate {
+        input: ClassInput,
+    },
+    ClassUpdate {
+        input: ClassInput,
+    },
+    ClassDelete {
+        name: String,
+    },
     QueuesList,
     QueueGet {
         number: String,
@@ -265,6 +303,18 @@ impl Op {
             Self::ExtensionUpdate { .. } => "extension_update",
             Self::ExtensionDelete { .. } => "extension_delete",
             Self::ExtensionRegeneratePassword { .. } => "extension_regenerate_password",
+            Self::ExtensionFormOptions => "extension_form_options",
+            Self::ExtensionSave { .. } => "extension_save",
+            Self::ExtensionSetPin { .. } => "extension_set_pin",
+            Self::ExtensionClearPin { .. } => "extension_clear_pin",
+            Self::DeskLogin { .. } => "desk_login",
+            Self::DeskLogout { .. } => "desk_logout",
+            Self::ClassesList => "classes_list",
+            Self::ClassGet { .. } => "class_get",
+            Self::ClassRouteOptions => "class_route_options",
+            Self::ClassCreate { .. } => "class_create",
+            Self::ClassUpdate { .. } => "class_update",
+            Self::ClassDelete { .. } => "class_delete",
             Self::QueuesList => "queues_list",
             Self::QueueGet { .. } => "queue_get",
             Self::QueueBlockers { .. } => "queue_blockers",
@@ -328,6 +378,18 @@ impl Op {
             | Self::ExtensionUpdate { .. }
             | Self::ExtensionDelete { .. }
             | Self::ExtensionRegeneratePassword { .. }
+            | Self::ExtensionFormOptions
+            | Self::ExtensionSave { .. }
+            | Self::ExtensionSetPin { .. }
+            | Self::ExtensionClearPin { .. }
+            | Self::DeskLogin { .. }
+            | Self::DeskLogout { .. }
+            | Self::ClassesList
+            | Self::ClassGet { .. }
+            | Self::ClassRouteOptions
+            | Self::ClassCreate { .. }
+            | Self::ClassUpdate { .. }
+            | Self::ClassDelete { .. }
             | Self::QueuesList
             | Self::QueueGet { .. }
             | Self::QueueBlockers { .. }
@@ -675,6 +737,22 @@ mod tests {
             trunk: s(),
             caller_id: s(),
         };
+        let settings = || ExtensionSettingsInput {
+            number: s(),
+            display_name: s(),
+            outbound_caller_id: s(),
+            class_of_service: s(),
+            max_devices: s(),
+            mobile_number: s(),
+            mobile_mode: s(),
+            mobile_delay: s(),
+            hot_desk: s(),
+        };
+        let class = || ClassInput {
+            name: s(),
+            description: s(),
+            allowed_routes: s(),
+        };
         let inbound = || InboundRouteInput {
             name: s(),
             trunk: s(),
@@ -694,6 +772,24 @@ mod tests {
             Op::ExtensionUpdate { input: ext() },
             Op::ExtensionDelete { number: s() },
             Op::ExtensionRegeneratePassword { number: s() },
+            Op::ExtensionFormOptions,
+            Op::ExtensionSave { input: settings() },
+            Op::ExtensionSetPin {
+                number: s(),
+                pin: Pin("4321".into()),
+            },
+            Op::ExtensionClearPin { number: s() },
+            Op::DeskLogin {
+                desk: s(),
+                user: s(),
+            },
+            Op::DeskLogout { desk: s() },
+            Op::ClassesList,
+            Op::ClassGet { name: s() },
+            Op::ClassRouteOptions,
+            Op::ClassCreate { input: class() },
+            Op::ClassUpdate { input: class() },
+            Op::ClassDelete { name: s() },
             Op::QueuesList,
             Op::QueueGet { number: s() },
             Op::QueueBlockers { number: s() },
@@ -759,7 +855,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 50);
+        assert_eq!(ops.len(), 62);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -805,6 +901,32 @@ mod tests {
             },
         };
         assert!(!format!("{c:?}").contains("segretissimo"));
+    }
+
+    /// Il PIN viaggia solo nel JSON verso il servizio: mai nel `Debug` del
+    /// messaggio né nel nome dell'operazione, che il servizio scrive nel
+    /// log (Review Focus 5).
+    #[test]
+    fn debug_and_log_name_hide_the_pin() {
+        let c = ClientMsg::Call {
+            id: 1,
+            op: Op::ExtensionSetPin {
+                number: "101".into(),
+                pin: Pin("97531".into()),
+            },
+        };
+        let debug = format!("{c:?}");
+        assert!(!debug.contains("97531"), "{debug}");
+        assert!(debug.contains("101"), "{debug}");
+        let ClientMsg::Call { op, .. } = &c else {
+            unreachable!()
+        };
+        assert_eq!(op.name(), "extension_set_pin");
+        let wire = serde_json::to_value(op).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"op": "extension_set_pin", "number": "101", "pin": "97531"})
+        );
     }
 
     #[test]

@@ -1168,3 +1168,217 @@ async fn cdr_search_over_the_socket_is_masked_for_the_seed_admin() {
     assert_eq!(result, denied());
     service.shutdown().await;
 }
+
+// --- Classi di servizio, dispositivi e postazioni (Fase 2) ------------------
+
+fn settings(
+    number: &str,
+    class: &str,
+    max_devices: &str,
+    hot_desk: bool,
+) -> ui::ExtensionSettingsInput {
+    ui::ExtensionSettingsInput {
+        number: number.into(),
+        display_name: format!("Interno {number}"),
+        outbound_caller_id: String::new(),
+        class_of_service: class.into(),
+        max_devices: max_devices.into(),
+        mobile_number: String::new(),
+        mobile_mode: ui::MOBILE_TOGETHER.into(),
+        mobile_delay: String::new(),
+        hot_desk: hot_desk.to_string(),
+    }
+}
+
+/// Le funzioni nuove della web attraverso il canale: classi, modulo
+/// completo dell'interno, PIN (mai nelle risposte) e postazioni (senza
+/// Asterisk: l'errore della web), con i permessi della web.
+#[tokio::test]
+async fn classes_devices_pin_and_desks_run_the_web_backend() {
+    let (_mongo, service) = seeded().await;
+    add_extension(&service.state, "acme", "101").await;
+    add_extension(&service.state, "acme", "103").await;
+    let (mut admin, _) = Client::connect(&service.socket).await;
+    let login = admin.login(Some("acme"), "admin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+
+    // Classi: crea, elenca, leggi, modifica.
+    assert_eq!(admin.call(Op::ClassesList).await, Ok(serde_json::json!([])));
+    assert_eq!(
+        admin.call(Op::ClassRouteOptions).await,
+        Ok(serde_json::json!([]))
+    );
+    admin
+        .call(Op::ClassCreate {
+            input: ui::ClassInput {
+                name: "italia".into(),
+                description: "Solo Italia".into(),
+                allowed_routes: String::new(),
+            },
+        })
+        .await
+        .unwrap();
+    let list = admin.call(Op::ClassesList).await.unwrap();
+    assert_eq!(list[0]["name"], "italia");
+    admin
+        .call(Op::ClassUpdate {
+            input: ui::ClassInput {
+                name: "italia".into(),
+                description: "Chiamate in Italia".into(),
+                allowed_routes: String::new(),
+            },
+        })
+        .await
+        .unwrap();
+    let class = admin
+        .call(Op::ClassGet {
+            name: "italia".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(class["description"], "Chiamate in Italia");
+
+    // Modulo completo dell'interno con la classe.
+    let choices = admin.call(Op::ExtensionFormOptions).await.unwrap();
+    assert_eq!(choices["classes"], serde_json::json!(["italia"]));
+    admin
+        .call(Op::ExtensionSave {
+            input: settings("101", "italia", "2", false),
+        })
+        .await
+        .unwrap();
+    let detail = admin
+        .call(Op::ExtensionGet {
+            number: "101".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail["devices"]["class_of_service"], "italia");
+    assert_eq!(detail["devices"]["max_devices"], 2);
+    let refused = admin
+        .call(Op::ExtensionSave {
+            input: settings("101", "italia", "9", false),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.field.as_deref(), Some("max_devices"));
+
+    // Una classe usata non si elimina.
+    assert!(
+        admin
+            .call(Op::ClassDelete {
+                name: "italia".into()
+            })
+            .await
+            .is_err()
+    );
+
+    // PIN: impostato e tolto, mai nelle risposte.
+    admin
+        .call(Op::ExtensionSetPin {
+            number: "101".into(),
+            pin: ui::Pin("97531".into()),
+        })
+        .await
+        .unwrap();
+    let detail = admin
+        .call(Op::ExtensionGet {
+            number: "101".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail["devices"]["has_pin"], true);
+    let text = detail.to_string();
+    assert!(!text.contains("97531"), "{text}");
+    assert!(!text.contains("pin_hash"), "{text}");
+    let invalid = admin
+        .call(Op::ExtensionSetPin {
+            number: "101".into(),
+            pin: ui::Pin("12".into()),
+        })
+        .await
+        .unwrap_err();
+    assert!(!invalid.message.contains("12"), "{invalid:?}");
+    admin
+        .call(Op::ExtensionClearPin {
+            number: "101".into(),
+        })
+        .await
+        .unwrap();
+    let detail = admin
+        .call(Op::ExtensionGet {
+            number: "101".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail["devices"]["has_pin"], false);
+
+    // Classe tolta all'interno: ora si elimina.
+    admin
+        .call(Op::ExtensionSave {
+            input: settings("101", "", "1", false),
+        })
+        .await
+        .unwrap();
+    admin
+        .call(Op::ClassDelete {
+            name: "italia".into(),
+        })
+        .await
+        .unwrap();
+
+    // Postazione: senza Asterisk (AMI assente) l'errore della web.
+    let slug = TenantSlug::parse("acme").unwrap();
+    service
+        .state
+        .mongo
+        .tenant(&slug)
+        .collection::<mongodb::bson::Document>("extensions")
+        .update_one(
+            mongodb::bson::doc! { "_id": "103" },
+            mongodb::bson::doc! { "$set": { "hot_desk": true } },
+        )
+        .await
+        .unwrap();
+    let down = Err(ManageError::general(ui::ASTERISK_DOWN));
+    assert_eq!(
+        admin
+            .call(Op::DeskLogin {
+                desk: "103".into(),
+                user: "101".into(),
+            })
+            .await,
+        down
+    );
+    assert_eq!(
+        admin.call(Op::DeskLogout { desk: "103".into() }).await,
+        down
+    );
+
+    // Senza `Routes` niente classi; senza `Extensions: Scrittura` niente
+    // PIN né postazioni.
+    let (mut lister, _) = Client::connect(&service.socket).await;
+    let login = lister.login(Some("acme"), "lister", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    assert_eq!(lister.call(Op::ClassesList).await, denied());
+    assert_eq!(lister.call(Op::ExtensionFormOptions).await, denied());
+    assert_eq!(
+        lister
+            .call(Op::ExtensionSetPin {
+                number: "101".into(),
+                pin: ui::Pin("4321".into()),
+            })
+            .await,
+        denied()
+    );
+    assert_eq!(
+        lister.call(Op::DeskLogout { desk: "103".into() }).await,
+        denied()
+    );
+    // Il tenant della sessione: `bob` di beta non vede le classi di acme.
+    let (mut bob, _) = Client::connect(&service.socket).await;
+    let login = bob.login(Some("beta"), "bob", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    assert_eq!(bob.call(Op::ClassesList).await, Ok(serde_json::json!([])));
+    service.shutdown().await;
+}

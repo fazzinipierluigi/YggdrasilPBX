@@ -102,6 +102,18 @@ async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::ExtensionRegeneratePassword { number } => {
             json((m.extension_regenerate_password)(t, number).await)
         }
+        Op::ExtensionFormOptions => json((m.extension_form_options)(t).await),
+        Op::ExtensionSave { input } => json((m.extension_save)(t, input).await),
+        Op::ExtensionSetPin { number, pin } => json((m.extension_set_pin)(t, number, pin.0).await),
+        Op::ExtensionClearPin { number } => json((m.extension_clear_pin)(t, number).await),
+        Op::DeskLogin { desk, user } => json((m.desk_login)(t, desk, user).await),
+        Op::DeskLogout { desk } => json((m.desk_logout)(t, desk).await),
+        Op::ClassesList => json((m.classes_list)(t).await),
+        Op::ClassGet { name } => json((m.class_get)(t, name).await),
+        Op::ClassRouteOptions => json((m.class_route_options)(t).await),
+        Op::ClassCreate { input } => json((m.class_create)(t, input).await),
+        Op::ClassUpdate { input } => json((m.class_update)(t, input).await),
+        Op::ClassDelete { name } => json((m.class_delete)(t, name).await),
         Op::QueuesList => json((m.queues_list)(t).await),
         Op::QueueGet { number } => json((m.queue_get)(t, number).await),
         Op::QueueBlockers { number } => json((m.queue_blockers)(t, number).await),

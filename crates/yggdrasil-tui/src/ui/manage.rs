@@ -25,6 +25,7 @@ use yggdrasil_ui::server::{
 
 use crate::protocol::{Identity, ManageError, Op};
 use crate::ui::app::{Action, Ctx, Effects, FormOverlay, Notice, Overlay, Poll, Purpose, decode};
+use crate::ui::classes::Classes;
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::extensions::Extensions;
 use crate::ui::form::Form;
@@ -52,6 +53,9 @@ pub enum Fetch {
     NewForm,
     /// Dati del modulo di modifica.
     EditForm,
+    /// Dati di un modulo aperto dal dettaglio (chi far entrare in una
+    /// postazione).
+    DetailForm,
 }
 
 /// Creazione o modifica (con la chiave dell'elemento) di un modulo.
@@ -228,6 +232,8 @@ pub trait Kind: Clone + fmt::Debug {
     const EMPTY_READ: &'static str;
 
     fn level(permissions: &Permissions) -> AccessLevel;
+    /// Livello che apre il dettaglio (le classi si vedono con `Elenco`).
+    const DETAIL_LEVEL: AccessLevel = AccessLevel::Lettura;
     fn list_op() -> Op;
     fn detail_op(key: &str) -> Op;
     fn rows(list: &Self::List) -> &[Self::Row];
@@ -258,11 +264,12 @@ pub trait Kind: Clone + fmt::Debug {
         None
     }
     fn new_form(fetched: Option<Value>) -> Result<FormOverlay, ManageError>;
-    /// Dati da chiedere prima del modulo di modifica.
-    fn edit_fetch(_key: &str) -> Option<Op> {
-        None
+    /// Dati da chiedere prima del modulo di modifica: le risposte arrivano
+    /// a [`Kind::edit_form`] nello stesso ordine.
+    fn edit_fetch(_key: &str) -> Vec<Op> {
+        Vec::new()
     }
-    fn edit_form(row: &Self::Row, fetched: Option<Value>) -> Result<FormOverlay, ManageError>;
+    fn edit_form(row: &Self::Row, fetched: Vec<Value>) -> Result<FormOverlay, ManageError>;
     /// Tasti propri della sezione sulla riga scelta (solo con `Scrittura`);
     /// `filtered`: è attiva una ricerca (l'elenco a video non è completo).
     fn extra_key(
@@ -275,6 +282,47 @@ pub trait Kind: Clone + fmt::Debug {
     }
     fn extra_hints(_row: &Self::Row, _list: &Self::List, _filtered: bool) -> Vec<KeyHint> {
         Vec::new()
+    }
+    /// Tasti del dettaglio letto, per l'elemento `key` (solo con
+    /// `Scrittura`).
+    fn detail_key(_code: KeyCode, _key: &str, _detail: &Self::Detail) -> Option<DetailKey> {
+        None
+    }
+    fn detail_hints(_detail: &Self::Detail) -> Vec<KeyHint> {
+        Vec::new()
+    }
+    /// Risposta della richiesta di un [`DetailKey::Fetch`].
+    fn detail_fetched(_key: &str, _detail: &Self::Detail, _fetched: Value) -> Effects {
+        Effects::default()
+    }
+}
+
+/// Esito di un tasto del dettaglio.
+pub enum DetailKey {
+    Effects(Box<Effects>),
+    /// Dati da chiedere prima di proseguire (con [`Kind::detail_fetched`]).
+    Fetch(Box<Op>),
+}
+
+/// Richiesta in attesa di risposta (dati di un modulo o blocchi), un tasto
+/// alla volta.
+#[derive(Debug, Clone)]
+struct Pending {
+    fetch: Fetch,
+    key: String,
+    /// Risposte attese in tutto e risposte arrivate, in ordine.
+    expected: usize,
+    got: Vec<Value>,
+}
+
+impl Pending {
+    fn new(fetch: Fetch, key: String, expected: usize) -> Self {
+        Self {
+            fetch,
+            key,
+            expected,
+            got: Vec::new(),
+        }
     }
 }
 
@@ -305,7 +353,7 @@ pub struct Manage<K: Kind> {
     detail: Option<Detail<K>>,
     /// Dati di un modulo o blocchi chiesti, con la chiave: un tasto alla
     /// volta.
-    pending: Option<(Fetch, String)>,
+    pending: Option<Pending>,
     /// Numero della prossima apertura di un dettaglio.
     next_detail: u32,
 }
@@ -423,7 +471,7 @@ impl<K: Kind> Manage<K> {
             return Effects::default();
         }
         let level = K::level(&permissions(ctx));
-        let can_read = level >= AccessLevel::Lettura;
+        let can_read = level >= K::DETAIL_LEVEL;
         let can_write = level >= AccessLevel::Scrittura;
         match key.code {
             KeyCode::Esc if self.detail.is_some() => {
@@ -448,6 +496,22 @@ impl<K: Kind> Manage<K> {
                     return Effects::default();
                 }
                 _ => {}
+            }
+            if can_write
+                && let Some(data) = &detail.data
+                && let Some(outcome) = K::detail_key(key.code, &detail.key, data)
+            {
+                return match outcome {
+                    DetailKey::Effects(effects) => *effects,
+                    DetailKey::Fetch(op) => {
+                        let op = *op;
+                        if self.pending.is_some() {
+                            return Effects::default();
+                        }
+                        self.pending = Some(Pending::new(Fetch::DetailForm, detail.key.clone(), 1));
+                        Effects::actions(vec![Self::call(Fetch::DetailForm, op)])
+                    }
+                };
             }
         }
         if self.detail.is_none() {
@@ -502,7 +566,7 @@ impl<K: Kind> Manage<K> {
                 }
                 match K::blockers_op(&row_key) {
                     Some(op) => {
-                        self.pending = Some((Fetch::Blockers, row_key));
+                        self.pending = Some(Pending::new(Fetch::Blockers, row_key, 1));
                         Effects::actions(vec![Self::call(Fetch::Blockers, op)])
                     }
                     None => Effects::overlay(Overlay::Confirm(K::delete_confirm(&row_key, None))),
@@ -529,7 +593,7 @@ impl<K: Kind> Manage<K> {
         }
         match K::new_fetch() {
             Some(op) => {
-                self.pending = Some((Fetch::NewForm, String::new()));
+                self.pending = Some(Pending::new(Fetch::NewForm, String::new(), 1));
                 Effects::actions(vec![Self::call(Fetch::NewForm, op)])
             }
             None => form_effects(K::new_form(None)),
@@ -540,13 +604,16 @@ impl<K: Kind> Manage<K> {
         if self.pending.is_some() {
             return Effects::default();
         }
-        match K::edit_fetch(&key) {
-            Some(op) => {
-                self.pending = Some((Fetch::EditForm, key));
-                Effects::actions(vec![Self::call(Fetch::EditForm, op)])
-            }
-            None => form_effects(K::edit_form(row, None)),
+        let ops = K::edit_fetch(&key);
+        if ops.is_empty() {
+            return form_effects(K::edit_form(row, Vec::new()));
         }
+        self.pending = Some(Pending::new(Fetch::EditForm, key, ops.len()));
+        Effects::actions(
+            ops.into_iter()
+                .map(|op| Self::call(Fetch::EditForm, op))
+                .collect(),
+        )
     }
 
     pub fn on_reply(&mut self, fetch: Fetch, result: Result<Value, ManageError>) -> Effects {
@@ -596,26 +663,49 @@ impl<K: Kind> Manage<K> {
                 }
                 Effects::default()
             }
-            Fetch::Blockers | Fetch::NewForm | Fetch::EditForm => {
-                let Some((pending, key)) = self.pending.take() else {
+            Fetch::Blockers | Fetch::NewForm | Fetch::EditForm | Fetch::DetailForm => {
+                let Some(mut pending) = self.pending.take() else {
                     return Effects::default();
                 };
-                if pending != fetch {
-                    self.pending = Some((pending, key));
+                if pending.fetch != fetch {
+                    self.pending = Some(pending);
                     return Effects::default();
                 }
+                if fetch == Fetch::Blockers {
+                    return Effects::overlay(Overlay::Confirm(K::delete_confirm(
+                        &pending.key,
+                        result.ok(),
+                    )));
+                }
+                // Al primo errore si smette: le risposte che seguono non
+                // trovano più la richiesta e si scartano.
+                let value = match result {
+                    Ok(value) => value,
+                    Err(error) => return Effects::notice(Notice::error(error.message)),
+                };
+                pending.got.push(value);
+                if pending.got.len() < pending.expected {
+                    self.pending = Some(pending);
+                    return Effects::default();
+                }
+                let Pending { key, got, .. } = pending;
                 match fetch {
-                    Fetch::Blockers => {
-                        Effects::overlay(Overlay::Confirm(K::delete_confirm(&key, result.ok())))
-                    }
-                    Fetch::NewForm => match result {
-                        Ok(value) => form_effects(K::new_form(Some(value))),
-                        Err(error) => Effects::notice(Notice::error(error.message)),
+                    Fetch::NewForm => form_effects(K::new_form(got.into_iter().next())),
+                    Fetch::EditForm => match self.row_by_key(&key) {
+                        Some(row) => form_effects(K::edit_form(&row, got)),
+                        None => Effects::default(),
                     },
-                    _ => match (result, self.row_by_key(&key)) {
-                        (Ok(value), Some(row)) => form_effects(K::edit_form(&row, Some(value))),
-                        (Err(error), _) => Effects::notice(Notice::error(error.message)),
-                        (Ok(_), None) => Effects::default(),
+                    _ => match self
+                        .detail
+                        .as_ref()
+                        .filter(|detail| detail.key == key)
+                        .and_then(|detail| detail.data.as_ref())
+                    {
+                        Some(data) => match got.into_iter().next() {
+                            Some(value) => K::detail_fetched(&key, data, value),
+                            None => Effects::default(),
+                        },
+                        None => Effects::default(),
                     },
                 }
             }
@@ -627,13 +717,17 @@ impl<K: Kind> Manage<K> {
             return vec![("Invio", "conferma la ricerca"), ("Esc", "cancella")];
         }
         let level = K::level(&permissions(ctx));
-        let can_read = level >= AccessLevel::Lettura;
+        let can_read = level >= K::DETAIL_LEVEL;
         let can_write = level >= AccessLevel::Scrittura;
         let current = self.current();
         let mut keys: Vec<KeyHint> = Vec::new();
-        if self.detail.is_some() {
+        if let Some(detail) = &self.detail {
             keys.push(("Esc", "elenco"));
             keys.push(("↑↓", "scorri"));
+            // Prima di quelli della riga: la barra in basso si taglia.
+            if can_write && let Some(data) = &detail.data {
+                keys.extend(K::detail_hints(data));
+            }
         } else {
             keys.push(("/", "cerca"));
             if can_read && current.is_some() {
@@ -774,6 +868,7 @@ pub enum ManageView {
     Trunks(Manage<Trunks>),
     OutboundRoutes(Manage<OutboundRoutes>),
     InboundRoutes(Manage<InboundRoutes>),
+    Classes(Manage<Classes>),
 }
 
 /// Lo stesso codice per ogni sezione.
@@ -785,6 +880,7 @@ macro_rules! each {
             ManageView::Trunks($inner) => $body,
             ManageView::OutboundRoutes($inner) => $body,
             ManageView::InboundRoutes($inner) => $body,
+            ManageView::Classes($inner) => $body,
         }
     };
 }
@@ -798,6 +894,7 @@ impl ManageView {
             Section::Trunks => Self::Trunks(Manage::new()),
             Section::OutboundRoutes => Self::OutboundRoutes(Manage::new()),
             Section::InboundRoutes => Self::InboundRoutes(Manage::new()),
+            Section::Classes => Self::Classes(Manage::new()),
             _ => return None,
         })
     }
@@ -809,6 +906,7 @@ impl ManageView {
             Self::Trunks(_) => Trunks::SECTION,
             Self::OutboundRoutes(_) => OutboundRoutes::SECTION,
             Self::InboundRoutes(_) => InboundRoutes::SECTION,
+            Self::Classes(_) => Classes::SECTION,
         }
     }
 

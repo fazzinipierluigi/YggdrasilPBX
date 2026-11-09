@@ -311,11 +311,12 @@ impl Kind for Trunks {
 
     /// In modifica servono i dati del dettaglio (nome utente, password
     /// impostata).
-    fn edit_fetch(key: &str) -> Option<Op> {
-        Some(Self::detail_op(key))
+    fn edit_fetch(key: &str) -> Vec<Op> {
+        vec![Self::detail_op(key)]
     }
 
-    fn edit_form(row: &TrunkRow, fetched: Option<Value>) -> Result<FormOverlay, ManageError> {
+    fn edit_form(row: &TrunkRow, fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
+        let fetched = fetched.into_iter().next();
         let detail: Option<TrunkDetail> = fetched.map(decode).transpose()?.flatten();
         let Some(detail) = detail else {
             return Err(ManageError::general(yggdrasil_ui::server::NOT_FOUND));

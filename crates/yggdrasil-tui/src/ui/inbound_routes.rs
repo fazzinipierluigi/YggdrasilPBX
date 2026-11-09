@@ -266,14 +266,12 @@ impl Kind for InboundRoutes {
         ))
     }
 
-    fn edit_fetch(_key: &str) -> Option<Op> {
-        Some(Op::InboundRouteOptions)
+    fn edit_fetch(_key: &str) -> Vec<Op> {
+        vec![Op::InboundRouteOptions]
     }
 
-    fn edit_form(
-        row: &InboundRouteRow,
-        fetched: Option<Value>,
-    ) -> Result<FormOverlay, ManageError> {
+    fn edit_form(row: &InboundRouteRow, fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
+        let fetched = fetched.into_iter().next();
         let options = options(fetched)?;
         Ok(form_overlay(
             Vec::new(),

@@ -3,6 +3,13 @@
 //! password SIP ed eliminazione, come le pagine `/{t}/admin/extensions`.
 //! Le credenziali SIP si vedono una sola volta, in una finestra che le
 //! dimentica alla chiusura.
+//!
+//! Il modulo di modifica è quello completo della pagina web (dati, classe
+//! di servizio, telefoni, cellulare e postazione condivisa) e si salva con
+//! `extension_save`. Dal dettaglio, con `Scrittura`: PIN di accesso alle
+//! postazioni (mai mostrato, il campo si svuota) oppure, per una
+//! postazione, chi far entrare e "libera". Le regole le applica il
+//! servizio: la TUI manda solo i valori del modulo.
 
 use crossterm::event::KeyCode;
 use ratatui::Frame;
@@ -11,22 +18,24 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 
 use yggdrasil_ui::pages::extensions::{
-    CALLER_ID_HINT, DELETE_DESCRIPTION, NAME_HINT, NUMBER_HINT, REGENERATE_DESCRIPTION,
-    delete_warning, registered_label, visible_extensions,
+    CALLER_ID_HINT, CLASS_HINT, DELETE_DESCRIPTION, DEVICES_HINT, HOT_DESK_DESCRIPTION,
+    MOBILE_DELAY_HINT, MOBILE_HINT, NAME_HINT, NUMBER_HINT, REGENERATE_DESCRIPTION, delete_warning,
+    mobile_mode_label, mobile_warning, registered_label, visible_extensions,
 };
 use yggdrasil_ui::pages::manage::{REGISTRATION_UNAVAILABLE, Sort};
 use yggdrasil_ui::server::{
-    AccessLevel, CallsAvailability, ExtensionDetail, ExtensionInput, ExtensionList, ExtensionRow,
-    ExtensionUsage, ManageError, Permissions, SipCredentials,
+    AccessLevel, CallsAvailability, ExtensionChoices, ExtensionDetail, ExtensionDevices,
+    ExtensionInput, ExtensionList, ExtensionRow, ExtensionSettingsInput, ExtensionUsage,
+    MOBILE_AFTER, MOBILE_TOGETHER, ManageError, NOT_FOUND, Permissions, Pin, SipCredentials,
 };
 
 use crate::protocol::Op;
-use crate::ui::app::{Ctx, Effects, FormOverlay, Overlay, Submit, decode};
+use crate::ui::app::{Ctx, Effects, FormOverlay, Notice, Overlay, Submit, decode};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, centered, error_style, hint_spans, muted_style, popup, wrapped};
 use crate::ui::manage::{
-    DeleteInfo, Kind, PERIOD, Save, delete_confirm, fit, form_overlay, heading, item,
+    DeleteInfo, DetailKey, Kind, PERIOD, Save, delete_confirm, fit, form_overlay, heading, item,
     registration_spans,
 };
 use crate::ui::shell::Section;
@@ -184,6 +193,8 @@ impl Kind for Extensions {
             "La password non viene mai mostrata dopo la creazione. Se l'hai persa o vuoi cambiarla, rigenerala.",
             muted_style(),
         ));
+        lines.push(Line::raw(""));
+        lines.extend(devices_lines(&detail.devices));
         lines
     }
 
@@ -232,24 +243,37 @@ impl Kind for Extensions {
         ))
     }
 
-    fn edit_form(row: &ExtensionRow, _fetched: Option<Value>) -> Result<FormOverlay, ManageError> {
+    /// Il dettaglio (dispositivi attuali) e le classi da proporre.
+    fn edit_fetch(key: &str) -> Vec<Op> {
+        vec![Self::detail_op(key), Op::ExtensionFormOptions]
+    }
+
+    fn edit_form(row: &ExtensionRow, fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
+        let mut fetched = fetched.into_iter();
+        let detail: Option<ExtensionDetail> = fetched.next().map(decode).transpose()?.flatten();
+        let Some(detail) = detail else {
+            return Err(ManageError::general(NOT_FOUND));
+        };
+        let choices: ExtensionChoices = fetched.next().map(decode).transpose()?.unwrap_or_default();
+        let devices = &detail.devices;
+        let mut intro = vec![
+            "Il numero non si può cambiare: per un numero diverso crea un nuovo interno."
+                .to_string(),
+        ];
+        intro.extend(mobile_warning(devices));
+        let mut fields = vec![
+            Field::text("display_name", "Nome")
+                .with_value(detail.display_name.clone())
+                .hint(NAME_HINT),
+            Field::text("outbound_caller_id", "CallerID in uscita")
+                .with_value(detail.outbound_caller_id.clone().unwrap_or_default())
+                .max_chars(20)
+                .hint(CALLER_ID_HINT),
+        ];
+        fields.extend(devices_fields(devices, &choices.classes));
         Ok(form_overlay(
-            vec![
-                "Il numero non si può cambiare: per un numero diverso crea un nuovo interno."
-                    .to_string(),
-            ],
-            Form::new(
-                &format!("Modifica interno {}", row.number),
-                vec![
-                    Field::text("display_name", "Nome")
-                        .with_value(row.display_name.clone())
-                        .hint(NAME_HINT),
-                    Field::text("outbound_caller_id", "CallerID in uscita")
-                        .with_value(row.outbound_caller_id.clone().unwrap_or_default())
-                        .max_chars(20)
-                        .hint(CALLER_ID_HINT),
-                ],
-            ),
+            intro,
+            Form::new(&format!("Modifica interno {}", row.number), fields),
             Submit::Extension(Save::Update(row.number.clone())),
         ))
     }
@@ -275,6 +299,268 @@ impl Kind for Extensions {
     fn extra_hints(_row: &ExtensionRow, _list: &ExtensionList, _filtered: bool) -> Vec<KeyHint> {
         vec![("r", "nuova password SIP")]
     }
+
+    /// PIN per un interno, chi far entrare e "libera" per una postazione.
+    fn detail_key(code: KeyCode, key: &str, detail: &ExtensionDetail) -> Option<DetailKey> {
+        let devices = &detail.devices;
+        let number = key.to_string();
+        match code {
+            KeyCode::Char('p') if !devices.hot_desk => Some(DetailKey::Effects(Box::new(
+                Effects::overlay(Overlay::Form(pin_form(key))),
+            ))),
+            KeyCode::Char('x') if !devices.hot_desk && devices.has_pin => {
+                Some(DetailKey::Effects(Box::new(Effects::command(
+                    Op::ExtensionClearPin { number },
+                    "PIN tolto",
+                ))))
+            }
+            KeyCode::Char('a') if devices.hot_desk => {
+                Some(DetailKey::Fetch(Box::new(Op::ExtensionFormOptions)))
+            }
+            KeyCode::Char('l') if devices.hot_desk && devices.occupant.is_some() => {
+                Some(DetailKey::Effects(Box::new(Effects::command(
+                    Op::DeskLogout { desk: number },
+                    format!("Postazione {key} liberata"),
+                ))))
+            }
+            _ => None,
+        }
+    }
+
+    fn detail_hints(detail: &ExtensionDetail) -> Vec<KeyHint> {
+        let devices = &detail.devices;
+        let mut hints = Vec::new();
+        if devices.hot_desk {
+            hints.push(("a", "fai entrare"));
+            if devices.occupant.is_some() {
+                hints.push(("l", "libera"));
+            }
+        } else if devices.has_pin {
+            hints.push(("p", "cambia PIN"));
+            hints.push(("x", "togli PIN"));
+        } else {
+            hints.push(("p", "imposta PIN"));
+        }
+        hints
+    }
+
+    /// Chi può entrare nella postazione `key` (mai la postazione stessa).
+    fn detail_fetched(key: &str, _detail: &ExtensionDetail, fetched: Value) -> Effects {
+        let choices: ExtensionChoices = match decode(fetched) {
+            Ok(choices) => choices,
+            Err(error) => return Effects::notice(Notice::error(error.message)),
+        };
+        let options: Vec<(String, String)> = choices
+            .desk_users
+            .into_iter()
+            .filter(|user| user.number != key)
+            .map(|user| {
+                let label = if user.display_name.is_empty() {
+                    user.number.clone()
+                } else {
+                    format!("{} · {}", user.number, user.display_name)
+                };
+                (user.number, label)
+            })
+            .collect();
+        if options.is_empty() {
+            return Effects::notice(Notice::error(NOBODY_MAY_ENTER));
+        }
+        Effects::overlay(Overlay::Form(form_overlay(
+            vec![DESK_LOGIN_INTRO.to_string()],
+            Form::new(
+                &format!("Fai entrare nella postazione {key}"),
+                vec![Field::select("user", "Interno", options).hint(DESK_USER_HINT)],
+            ),
+            Submit::DeskLogin(key.to_string()),
+        )))
+    }
+}
+
+const NOBODY_MAY_ENTER: &str = "Fai entrare: nessun interno può entrare (serve un numero di sole cifre e non essere una postazione).";
+const DESK_LOGIN_INTRO: &str =
+    "Entra senza PIN. Chi è dentro ora esce, e chi entra lascia la postazione in cui si trova.";
+const DESK_USER_HINT: &str = "←→ per scegliere l'interno che entra.";
+const PIN_INTRO: &str = "Con il PIN l'interno entra in una postazione condivisa dal telefono (*11). Il PIN non viene mai mostrato.";
+const PIN_HINT: &str = "Da 4 a 8 cifre.";
+const DESK_NOTE: &str =
+    "Una postazione ha un solo telefono e nessun cellulare: telefoni e cellulare non si salvano.";
+
+/// "2 telefoni".
+fn phones_label(count: u8) -> String {
+    if count == 1 {
+        "1 telefono".to_string()
+    } else {
+        format!("{count} telefoni")
+    }
+}
+
+/// Sezioni "Dispositivi e reperibilità" e "Accesso alle postazioni" (o
+/// "Postazione condivisa") del dettaglio: mai il PIN, solo se c'è.
+fn devices_lines(devices: &ExtensionDevices) -> Vec<Line<'static>> {
+    let mut lines = vec![heading("Dispositivi e reperibilità")];
+    lines.push(item(
+        "Classe di servizio",
+        devices
+            .class_of_service
+            .clone()
+            .unwrap_or_else(|| "Nessuna: tutte le rotte".to_string()),
+    ));
+    if !devices.hot_desk {
+        lines.push(item("Telefoni", phones_label(devices.max_devices)));
+        lines.push(item(
+            "Cellulare",
+            match &devices.mobile_number {
+                Some(number) => format!("{number} ({})", mobile_mode_label(devices.mobile_delay)),
+                None => "nessuno".to_string(),
+            },
+        ));
+    }
+    if let Some(warning) = mobile_warning(devices) {
+        lines.push(Line::styled(warning, error_style()));
+    }
+    lines.push(item(
+        "Postazione condivisa",
+        if devices.hot_desk { "sì" } else { "no" },
+    ));
+    lines.push(Line::raw(""));
+    if devices.hot_desk {
+        lines.push(heading("Postazione condivisa"));
+        lines.push(match &devices.occupant {
+            Some(number) => Line::raw(match &devices.occupant_name {
+                Some(name) => format!("Occupata da {number} · {name}"),
+                None => format!("Occupata da {number}"),
+            }),
+            None => Line::raw("Libera: nessuno è entrato in questa postazione."),
+        });
+        lines.push(Line::styled(
+            "Chi è dentro la postazione: le sue chiamate squillano qui e quelle fatte da qui escono come sue.",
+            muted_style(),
+        ));
+    } else {
+        lines.push(heading("Accesso alle postazioni"));
+        lines.push(item(
+            "PIN",
+            if devices.has_pin {
+                "impostato"
+            } else {
+                "non impostato"
+            },
+        ));
+        if let Some(desk) = &devices.located_at {
+            lines.push(Line::raw(format!("Nella postazione {desk}")));
+        }
+        lines.push(Line::styled(PIN_INTRO, muted_style()));
+    }
+    lines
+}
+
+/// Campi della sezione "Dispositivi e reperibilità" del modulo, con i
+/// valori attuali. Le classi sono quelle del tenant più quella assegnata,
+/// se l'elenco non la contiene.
+fn devices_fields(devices: &ExtensionDevices, classes: &[String]) -> Vec<Field> {
+    let selected = devices.class_of_service.clone().unwrap_or_default();
+    let mut class_options = vec![(String::new(), "Nessuna: tutte le rotte".to_string())];
+    class_options.extend(classes.iter().map(|class| (class.clone(), class.clone())));
+    if !selected.is_empty() && !classes.contains(&selected) {
+        class_options.push((selected.clone(), selected.clone()));
+    }
+    let phones = (1..=5u8)
+        .map(|count| (count.to_string(), phones_label(count)))
+        .collect();
+    let modes = vec![
+        (
+            MOBILE_TOGETHER.to_string(),
+            "Insieme ai telefoni".to_string(),
+        ),
+        (MOBILE_AFTER.to_string(), "Dopo un ritardo".to_string()),
+    ];
+    let mode = if devices.mobile_delay.is_some() {
+        MOBILE_AFTER
+    } else {
+        MOBILE_TOGETHER
+    };
+    vec![
+        Field::select("class_of_service", "Classe di servizio", class_options)
+            .with_value(selected)
+            .hint(CLASS_HINT),
+        Field::select("max_devices", "Telefoni", phones)
+            .with_value(devices.max_devices.to_string())
+            .hint(DEVICES_HINT),
+        Field::text("mobile_number", "Cellulare")
+            .with_value(devices.mobile_number.clone().unwrap_or_default())
+            .max_chars(40)
+            .hint(MOBILE_HINT),
+        Field::select("mobile_mode", "Quando squilla", modes).with_value(mode),
+        Field::text("mobile_delay", "Ritardo")
+            .with_value(
+                devices
+                    .mobile_delay
+                    .map(|seconds| seconds.to_string())
+                    .unwrap_or_default(),
+            )
+            .max_chars(2)
+            .hint(MOBILE_DELAY_HINT),
+        Field::select(
+            "hot_desk",
+            "Postazione condivisa",
+            vec![
+                ("false".to_string(), "No".to_string()),
+                ("true".to_string(), "Sì".to_string()),
+            ],
+        )
+        .with_value(if devices.hot_desk { "true" } else { "false" })
+        .hint(HOT_DESK_DESCRIPTION),
+    ]
+}
+
+/// Modulo del PIN: un campo mostrato come `•`, vuoto.
+fn pin_form(number: &str) -> FormOverlay {
+    form_overlay(
+        vec![PIN_INTRO.to_string()],
+        Form::new(
+            &format!("PIN dell'interno {number}"),
+            vec![
+                Field::password("pin", "Nuovo PIN")
+                    .max_chars(8)
+                    .hint(PIN_HINT),
+            ],
+        ),
+        Submit::Pin(number.to_string()),
+    )
+}
+
+/// Operazione del modulo del PIN.
+pub fn pin_op(number: &str, form: &Form) -> Op {
+    Op::ExtensionSetPin {
+        number: number.to_string(),
+        pin: Pin(form.value("pin").to_string()),
+    }
+}
+
+/// Operazione di "Fai entrare".
+pub fn desk_login_op(desk: &str, form: &Form) -> Op {
+    Op::DeskLogin {
+        desk: desk.to_string(),
+        user: form.value("user").to_string(),
+    }
+}
+
+pub fn desk_login_done(desk: &str, form: &Form) -> String {
+    format!(
+        "Interno {} entrato nella postazione {desk}",
+        form.value("user")
+    )
+}
+
+/// Sotto i campi del modulo completo: per una postazione telefoni e
+/// cellulare non contano.
+pub fn preview(form: &Form) -> Vec<String> {
+    if form.value("hot_desk") == "true" {
+        vec![DESK_NOTE.to_string()]
+    } else {
+        Vec::new()
+    }
 }
 
 fn server_label(server: &Option<String>) -> String {
@@ -294,10 +580,48 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
         Save::Create => Op::ExtensionCreate {
             input: input(form.value("number").trim().to_string()),
         },
-        Save::Update(number) => Op::ExtensionUpdate {
-            input: input(number.clone()),
+        Save::Update(number) => Op::ExtensionSave {
+            input: settings_input(number, form),
         },
     })
+}
+
+/// Valori del modulo completo, come li manda la web: per una postazione
+/// solo i valori fissi (un telefono, nessun cellulare), il ritardo solo
+/// con «Dopo un ritardo». Il resto lo controlla il servizio.
+fn settings_input(number: &str, form: &Form) -> ExtensionSettingsInput {
+    let desk = form.value("hot_desk") == "true";
+    let after = form.value("mobile_mode") == MOBILE_AFTER;
+    let (max_devices, mobile_number, mobile_mode, mobile_delay) = if desk {
+        (
+            "1".to_string(),
+            String::new(),
+            MOBILE_TOGETHER.to_string(),
+            String::new(),
+        )
+    } else {
+        (
+            form.value("max_devices").to_string(),
+            form.value("mobile_number").trim().to_string(),
+            form.value("mobile_mode").to_string(),
+            if after {
+                form.value("mobile_delay").trim().to_string()
+            } else {
+                String::new()
+            },
+        )
+    };
+    ExtensionSettingsInput {
+        number: number.to_string(),
+        display_name: form.value("display_name").trim().to_string(),
+        outbound_caller_id: form.value("outbound_caller_id").trim().to_string(),
+        class_of_service: form.value("class_of_service").to_string(),
+        max_devices,
+        mobile_number,
+        mobile_mode,
+        mobile_delay,
+        hot_desk: desk.to_string(),
+    }
 }
 
 /// Avviso dopo il salvataggio.

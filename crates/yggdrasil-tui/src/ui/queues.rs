@@ -205,11 +205,12 @@ impl Kind for Queues {
         ))
     }
 
-    fn edit_fetch(_key: &str) -> Option<Op> {
-        Some(Op::QueueMemberOptions)
+    fn edit_fetch(_key: &str) -> Vec<Op> {
+        vec![Op::QueueMemberOptions]
     }
 
-    fn edit_form(row: &QueueRow, fetched: Option<Value>) -> Result<FormOverlay, ManageError> {
+    fn edit_form(row: &QueueRow, fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
+        let fetched = fetched.into_iter().next();
         let options: Vec<MemberOption> = fetched.map(decode).transpose()?.unwrap_or_default();
         Ok(form_overlay(
             Vec::new(),

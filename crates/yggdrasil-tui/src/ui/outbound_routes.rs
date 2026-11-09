@@ -250,14 +250,12 @@ impl Kind for OutboundRoutes {
         ))
     }
 
-    fn edit_fetch(_key: &str) -> Option<Op> {
-        Some(Op::OutboundRouteOptions)
+    fn edit_fetch(_key: &str) -> Vec<Op> {
+        vec![Op::OutboundRouteOptions]
     }
 
-    fn edit_form(
-        row: &OutboundRouteRow,
-        fetched: Option<Value>,
-    ) -> Result<FormOverlay, ManageError> {
+    fn edit_form(row: &OutboundRouteRow, fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
+        let fetched = fetched.into_iter().next();
         let options: OutboundFormOptions = match fetched {
             Some(value) => decode(value)?,
             None => OutboundFormOptions {

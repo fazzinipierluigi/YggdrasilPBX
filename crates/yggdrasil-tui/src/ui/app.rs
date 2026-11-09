@@ -33,7 +33,7 @@ use crate::ui::login::Login;
 use crate::ui::manage::{Fetch, Save};
 use crate::ui::service_down::{DownReason, ServiceDown, SetupScreen};
 use crate::ui::status;
-use crate::ui::{extensions, inbound_routes, outbound_routes, queues, settings, trunks};
+use crate::ui::{classes, extensions, inbound_routes, outbound_routes, queues, settings, trunks};
 
 pub use crate::ui::poll::Poll;
 pub use crate::ui::shell::{Content, Ctx, Focus, Main, Section, SystemPanel};
@@ -202,6 +202,11 @@ pub enum Submit {
     Trunk(Save),
     OutboundRoute(Save),
     InboundRoute(Save),
+    Class(Save),
+    /// PIN di accesso alle postazioni dell'interno (il numero).
+    Pin(String),
+    /// Chi far entrare nella postazione (il numero della postazione).
+    DeskLogin(String),
     /// Impostazioni del tenant.
     Settings,
 }
@@ -225,6 +230,9 @@ impl Submit {
             Self::Trunk(save) => trunks::op(save, form),
             Self::OutboundRoute(save) => outbound_routes::op(save, form),
             Self::InboundRoute(save) => inbound_routes::op(save, form),
+            Self::Class(save) => classes::op(save, form),
+            Self::Pin(number) => Ok(extensions::pin_op(number, form)),
+            Self::DeskLogin(desk) => Ok(extensions::desk_login_op(desk, form)),
             Self::Settings => settings::op(form),
         }
     }
@@ -239,6 +247,9 @@ impl Submit {
             Self::Trunk(save) => trunks::done(save, form),
             Self::OutboundRoute(save) => outbound_routes::done(save, form),
             Self::InboundRoute(save) => inbound_routes::done(save, form),
+            Self::Class(save) => classes::done(save, form),
+            Self::Pin(_) => "PIN impostato".to_string(),
+            Self::DeskLogin(desk) => extensions::desk_login_done(desk, form),
             Self::Settings => settings::done(),
         }
     }
@@ -253,7 +264,17 @@ impl Submit {
     pub fn preview(&self, form: &Form) -> Vec<String> {
         match self {
             Self::OutboundRoute(_) => outbound_routes::preview(form),
+            Self::Extension(Save::Update(_)) => extensions::preview(form),
             _ => Vec::new(),
+        }
+    }
+
+    /// Campo segreto da svuotare dopo un errore (il PIN): non resta nel
+    /// modulo in attesa di un nuovo invio.
+    fn secret_field(&self) -> Option<&'static str> {
+        match self {
+            Self::Pin(_) => Some("pin"),
+            _ => None,
         }
     }
 }
@@ -690,6 +711,11 @@ impl App {
                     Err(error) => {
                         overlay.busy = false;
                         overlay.form.apply_error(&error);
+                        if let Some(name) = overlay.submit.secret_field()
+                            && let Some(field) = overlay.form.field_mut(name)
+                        {
+                            field.value.clear();
+                        }
                         Effects::default()
                     }
                 }

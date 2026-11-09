@@ -305,6 +305,7 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Trunk",
             "Rotte uscita",
             "Rotte entrata",
+            "Classi",
             "Chiamate",
             "CDR",
             "Impostazioni"
@@ -1515,8 +1516,31 @@ fn form_errors_without_a_field_go_on_top() {
     open(&mut app, "Interni");
     reply(&mut app, Section::Extensions, Fetch::List, ext_list());
     press(&mut app, KeyCode::Char('e'));
+    reply(
+        &mut app,
+        Section::Extensions,
+        Fetch::EditForm,
+        to_json(&Some(ExtensionDetail {
+            number: "100".into(),
+            display_name: "Mario Rossi".into(),
+            sip_username: "acme-100".into(),
+            outbound_caller_id: None,
+            registration: RegistrationState::Registered,
+            active_calls: Some(0),
+            calls: CallsAvailability::Known,
+            sip_server: None,
+            sip_port: 5060,
+            devices: Default::default(),
+        })),
+    );
+    reply(
+        &mut app,
+        Section::Extensions,
+        Fetch::EditForm,
+        json!({"classes": [], "desk_users": []}),
+    );
     let op = submitted(&press(&mut app, KeyCode::Enter));
-    assert!(matches!(op, Op::ExtensionUpdate { input } if input.number == "100"));
+    assert!(matches!(op, Op::ExtensionSave { input } if input.number == "100"));
     app.on_reply(
         Purpose::Submit,
         Err(ClientError::Manage(ManageError::general(
@@ -1897,5 +1921,717 @@ mod cdr {
         let actions = press(&mut app, KeyCode::Enter);
         assert!(actions.is_empty(), "{actions:?}");
         assert!(screen(&app).contains("Conservazione non valida"));
+    }
+}
+
+// --- Classi di servizio, dispositivi e postazioni (Fase 2) -------------------
+
+mod classes_devices {
+    use super::*;
+    use yggdrasil_ui::server::{
+        ASTERISK_DOWN, ClassDetail, ClassInput, ClassRow, ExtensionChoices, ExtensionDevices,
+        ExtensionSettingsInput, Pin, RouteOption,
+    };
+
+    fn class_list() -> Value {
+        to_json(&vec![
+            ClassRow {
+                name: "italia".into(),
+                description: Some("Solo chiamate in Italia".into()),
+                allowed_routes: vec!["nazionali".into(), "cellulari".into()],
+            },
+            ClassRow {
+                name: "interni".into(),
+                description: None,
+                allowed_routes: Vec::new(),
+            },
+        ])
+    }
+
+    fn route_options() -> Value {
+        to_json(&vec![
+            RouteOption {
+                name: "cellulari".into(),
+                pattern: "_3XXXXXXXX".into(),
+            },
+            RouteOption {
+                name: "nazionali".into(),
+                pattern: "_0X.".into(),
+            },
+        ])
+    }
+
+    fn detail(number: &str, devices: ExtensionDevices) -> Value {
+        to_json(&Some(ExtensionDetail {
+            number: number.into(),
+            display_name: format!("Interno {number}"),
+            sip_username: format!("acme-{number}"),
+            outbound_caller_id: None,
+            registration: RegistrationState::Registered,
+            active_calls: Some(0),
+            calls: CallsAvailability::Known,
+            sip_server: None,
+            sip_port: 5060,
+            devices,
+        }))
+    }
+
+    fn phone_devices() -> ExtensionDevices {
+        ExtensionDevices {
+            class_of_service: Some("italia".into()),
+            max_devices: 2,
+            mobile_number: Some("3331234567".into()),
+            mobile_delay: Some(10),
+            mobile_unreachable: true,
+            has_pin: true,
+            located_at: Some("103".into()),
+            ..ExtensionDevices::default()
+        }
+    }
+
+    fn desk_devices(occupant: Option<(&str, &str)>) -> ExtensionDevices {
+        ExtensionDevices {
+            hot_desk: true,
+            occupant: occupant.map(|(number, _)| number.to_string()),
+            occupant_name: occupant.map(|(_, name)| name.to_string()),
+            ..ExtensionDevices::default()
+        }
+    }
+
+    fn list_with_desk() -> Value {
+        to_json(&ExtensionList {
+            rows: vec![
+                ext_row("100", "Mario Rossi", RegistrationState::Registered),
+                ext_row("101", "Anna Bianchi", RegistrationState::NotRegistered),
+                ext_row("103", "Postazione", RegistrationState::Registered),
+            ],
+            registration_available: true,
+            calls: CallsAvailability::Known,
+        })
+    }
+
+    /// Apre il dettaglio della riga `index` degli interni e gli risponde.
+    fn open_detail(app: &mut App, index: usize, value: Value) {
+        open(app, "Interni");
+        reply(app, Section::Extensions, Fetch::List, list_with_desk());
+        for _ in 0..index {
+            press(app, KeyCode::Down);
+        }
+        let (purpose, _) = only_call(&press(app, KeyCode::Enter));
+        app.on_reply(purpose, Ok(value));
+    }
+
+    /// Scorre il dettaglio finché `text` è a video; lo schermo.
+    fn scroll_to(app: &mut App, text: &str) -> String {
+        for _ in 0..40 {
+            let out = screen(app);
+            if out.contains(text) {
+                return out;
+            }
+            press(app, KeyCode::Down);
+        }
+        panic!("«{text}» mai a video:\n{}", screen(app));
+    }
+
+    /// Tutti i tasti della sezione, dall'aiuto (la barra in basso si taglia).
+    fn help_keys(app: &mut App) -> String {
+        press(app, KeyCode::Char('?'));
+        let out = screen(app);
+        press(app, KeyCode::Esc);
+        out
+    }
+
+    fn form_value(app: &App, name: &str) -> String {
+        app.overlays
+            .iter()
+            .find_map(|overlay| match overlay {
+                Overlay::Form(form) => Some(form.form.value(name).to_string()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("nessun modulo con {name}"))
+    }
+
+    // --- Menu e permessi ---
+
+    #[test]
+    fn classes_are_in_the_menu_only_with_routes_permission() {
+        let app = tenant(Permissions {
+            routes: AccessLevel::Elenco,
+            ..Permissions::default()
+        });
+        assert_eq!(
+            app.menu_labels(),
+            vec!["Rotte uscita", "Rotte entrata", "Classi"]
+        );
+        let app = tenant(Permissions {
+            extensions: AccessLevel::Scrittura,
+            ..Permissions::default()
+        });
+        assert!(!app.menu_labels().contains(&"Classi"));
+    }
+
+    #[test]
+    fn list_only_routes_users_open_a_class_but_cannot_change_it() {
+        let mut app = tenant(Permissions {
+            routes: AccessLevel::Elenco,
+            ..Permissions::default()
+        });
+        open(&mut app, "Classi");
+        reply(&mut app, Section::Classes, Fetch::List, class_list());
+        let keys = key_bar(&app);
+        assert!(keys.contains("Invio apri"), "{keys}");
+        for hidden in ["n nuovo", "e modifica", "d elimina"] {
+            assert!(!keys.contains(hidden), "{hidden} in {keys}");
+        }
+        let (purpose, op) = only_call(&press(&mut app, KeyCode::Enter));
+        assert_eq!(
+            op,
+            Op::ClassGet {
+                name: "interni".into()
+            }
+        );
+        app.on_reply(
+            purpose,
+            Ok(to_json(&Some(ClassDetail {
+                name: "interni".into(),
+                description: None,
+                allowed_routes: Vec::new(),
+                extensions: Vec::new(),
+                hidden_extensions: 2,
+            }))),
+        );
+        let out = screen(&app);
+        assert!(out.contains("Classe interni"), "{out}");
+        assert!(
+            out.contains("Nessuna rotta: solo chiamate interne"),
+            "{out}"
+        );
+        assert!(out.contains("2 interni che non puoi vedere."), "{out}");
+        for code in [KeyCode::Char('e'), KeyCode::Char('d'), KeyCode::Char('n')] {
+            assert!(press(&mut app, code).is_empty(), "{code:?}");
+        }
+        assert!(app.overlays.is_empty());
+    }
+
+    // --- Classi ---
+
+    #[test]
+    fn classes_list_detail_create_edit_and_delete() {
+        let mut app = writer();
+        let actions = open(&mut app, "Classi");
+        assert!(
+            actions.contains(&call(Section::Classes, Fetch::List, Op::ClassesList)),
+            "{actions:?}"
+        );
+        reply(&mut app, Section::Classes, Fetch::List, class_list());
+        let out = screen(&app);
+        assert!(out.contains("Classi di servizio"), "{out}");
+        assert!(out.contains("2 classi"), "{out}");
+        assert!(out.contains("2 rotte: nazionali, cellulari"), "{out}");
+        assert!(out.contains("Solo chiamate in …"), "{out}");
+        // In ordine di nome: `interni` prima di `italia`.
+        press(&mut app, KeyCode::Down);
+        let (purpose, op) = only_call(&press(&mut app, KeyCode::Enter));
+        assert_eq!(
+            op,
+            Op::ClassGet {
+                name: "italia".into()
+            }
+        );
+        app.on_reply(
+            purpose,
+            Ok(to_json(&Some(ClassDetail {
+                name: "italia".into(),
+                description: Some("Solo chiamate in Italia".into()),
+                allowed_routes: vec!["nazionali".into(), "cellulari".into()],
+                extensions: vec!["100".into(), "101".into()],
+                hidden_extensions: 0,
+            }))),
+        );
+        let out = screen(&app);
+        assert!(out.contains("Rotte permesse (2)"), "{out}");
+        assert!(out.contains("• nazionali"), "{out}");
+        assert!(out.contains("Interni con questa classe (2)"), "{out}");
+        assert!(out.contains("• 101"), "{out}");
+        press(&mut app, KeyCode::Esc);
+
+        // Nuova classe: le rotte da scegliere vengono dal servizio.
+        let actions = press(&mut app, KeyCode::Char('n'));
+        assert_eq!(
+            actions,
+            vec![call(
+                Section::Classes,
+                Fetch::NewForm,
+                Op::ClassRouteOptions
+            )]
+        );
+        reply(&mut app, Section::Classes, Fetch::NewForm, route_options());
+        let out = screen(&app);
+        assert!(out.contains("Nuova classe"), "{out}");
+        assert!(out.contains("cellulari · _3XXXXXXXX"), "{out}");
+        type_text(&mut app, "estero");
+        press(&mut app, KeyCode::Tab);
+        type_text(&mut app, "Tutto");
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Char(' '));
+        let op = submitted(&press(&mut app, KeyCode::Enter));
+        assert_eq!(
+            op,
+            Op::ClassCreate {
+                input: ClassInput {
+                    name: "estero".into(),
+                    description: "Tutto".into(),
+                    allowed_routes: "nazionali".into(),
+                }
+            }
+        );
+        app.on_reply(
+            Purpose::Submit,
+            manage_error("name", "Esiste già una classe con questo nome"),
+        );
+        let out = screen(&app);
+        assert!(
+            out.contains("Esiste già una classe con questo nome"),
+            "{out}"
+        );
+        app.on_reply(Purpose::Submit, Ok(Value::Null));
+        assert!(screen(&app).contains("✓ Classe estero creata"));
+
+        // Modifica: descrizione e rotte, il nome resta.
+        let actions = press(&mut app, KeyCode::Char('e'));
+        assert_eq!(
+            actions,
+            vec![call(
+                Section::Classes,
+                Fetch::EditForm,
+                Op::ClassRouteOptions
+            )]
+        );
+        reply(&mut app, Section::Classes, Fetch::EditForm, route_options());
+        let out = screen(&app);
+        assert!(out.contains("Modifica classe italia"), "{out}");
+        assert!(out.contains("2 scelti"), "{out}");
+        let op = submitted(&press(&mut app, KeyCode::Enter));
+        assert_eq!(
+            op,
+            Op::ClassUpdate {
+                input: ClassInput {
+                    name: "italia".into(),
+                    description: "Solo chiamate in Italia".into(),
+                    allowed_routes: "nazionali,cellulari".into(),
+                }
+            }
+        );
+        app.on_reply(Purpose::Submit, Ok(Value::Null));
+        assert!(screen(&app).contains("✓ Classe italia: modifiche salvate"));
+
+        // Eliminazione: conferma, poi il rifiuto del servizio se è usata.
+        assert!(press(&mut app, KeyCode::Char('d')).is_empty());
+        let out = screen(&app);
+        assert!(out.contains("Eliminare la classe italia?"), "{out}");
+        assert!(
+            out.contains("Una classe assegnata a degli interni"),
+            "{out}"
+        );
+        let (purpose, op) = command(&press(&mut app, KeyCode::Enter));
+        assert_eq!(
+            op,
+            Op::ClassDelete {
+                name: "italia".into()
+            }
+        );
+        app.on_reply(
+            purpose,
+            Err(ClientError::Manage(ManageError::general(
+                "La classe è usata dagli interni: 100, 101",
+            ))),
+        );
+        assert!(screen(&app).contains("Errore: La classe è usata dagli interni: 100, 101"));
+    }
+
+    #[test]
+    fn empty_class_list_explains_what_to_do() {
+        let mut app = writer();
+        open(&mut app, "Classi");
+        reply(
+            &mut app,
+            Section::Classes,
+            Fetch::List,
+            to_json(&Vec::<ClassRow>::new()),
+        );
+        let out = screen(&app);
+        assert!(out.contains("Nessuna classe di servizio"), "{out}");
+        assert!(out.contains("Crea una classe"), "{out}");
+    }
+
+    #[test]
+    fn class_row_fits_the_content_width_with_long_texts() {
+        let mut app = writer();
+        open(&mut app, "Classi");
+        reply(
+            &mut app,
+            Section::Classes,
+            Fetch::List,
+            to_json(&vec![ClassRow {
+                name: "c".repeat(64),
+                description: Some("Descrizione lunghissima con accenti àèìòù ".repeat(4)),
+                allowed_routes: (0..7)
+                    .map(|i| format!("rotta_{i}_{}", "r".repeat(30)))
+                    .collect(),
+            }]),
+        );
+        assert_row_on_one_line(&screen(&app), "ccccc", "7 rotte");
+    }
+
+    // --- Interno: dispositivi, PIN e postazione ---
+
+    #[test]
+    fn extension_detail_shows_devices_warning_and_pin_state() {
+        let mut app = writer();
+        open_detail(&mut app, 0, detail("100", phone_devices()));
+        let out = scroll_to(&mut app, "Telefoni: 2 telefoni");
+        assert!(out.contains("Classe di servizio: italia"), "{out}");
+        let out = scroll_to(&mut app, "Cellulare: 3331234567 (dopo 10 secondi)");
+        assert!(!out.contains("PIN: 1"), "{out}");
+        scroll_to(&mut app, "Il cellulare 3331234567 non squilla");
+        let out = scroll_to(&mut app, "PIN: impostato");
+        assert!(out.contains("Postazione condivisa: no"), "{out}");
+        scroll_to(&mut app, "Nella postazione 103");
+        let help = help_keys(&mut app);
+        assert!(help.contains("cambia PIN"), "{help}");
+        assert!(help.contains("togli PIN"), "{help}");
+        assert!(!help.contains("fai entrare"), "{help}");
+    }
+
+    #[test]
+    fn pin_is_set_without_ever_showing_it_and_can_be_cleared() {
+        let mut app = writer();
+        open_detail(&mut app, 0, detail("100", phone_devices()));
+        assert!(press(&mut app, KeyCode::Char('p')).is_empty());
+        assert!(screen(&app).contains("PIN dell'interno 100"));
+        type_text(&mut app, "8642");
+        let out = screen(&app);
+        assert!(!out.contains("8642"), "{out}");
+        assert!(out.contains("••••"), "{out}");
+        let actions = press(&mut app, KeyCode::Enter);
+        let op = submitted(&actions);
+        assert_eq!(
+            op,
+            Op::ExtensionSetPin {
+                number: "100".into(),
+                pin: Pin("8642".into()),
+            }
+        );
+        // Né nel `Debug` delle azioni (il log della TUI) né nei frame.
+        let debug = format!("{actions:?} {:?}", app.overlays);
+        assert!(!debug.contains("8642"), "{debug}");
+        // Errore del servizio: il campo torna vuoto.
+        app.on_reply(
+            Purpose::Submit,
+            manage_error("pin", "Il PIN deve avere da 4 a 8 cifre"),
+        );
+        let out = screen(&app);
+        assert!(out.contains("Il PIN deve avere da 4 a 8 cifre"), "{out}");
+        assert_eq!(form_value(&app, "pin"), "");
+        type_text(&mut app, "97531");
+        submitted(&press(&mut app, KeyCode::Enter));
+        app.on_reply(Purpose::Submit, Ok(Value::Null));
+        let out = screen(&app);
+        assert!(out.contains("✓ PIN impostato"), "{out}");
+        assert!(!out.contains("97531"), "{out}");
+        assert!(app.overlays.is_empty());
+
+        let (purpose, op) = command(&press(&mut app, KeyCode::Char('x')));
+        assert_eq!(
+            op,
+            Op::ExtensionClearPin {
+                number: "100".into()
+            }
+        );
+        app.on_reply(purpose, Ok(Value::Null));
+        assert!(screen(&app).contains("✓ PIN tolto"));
+    }
+
+    #[test]
+    fn without_pin_there_is_nothing_to_clear() {
+        let mut app = writer();
+        open_detail(&mut app, 0, detail("100", ExtensionDevices::default()));
+        let out = scroll_to(&mut app, "PIN: non impostato");
+        assert!(!out.contains("non squilla"), "{out}");
+        assert!(press(&mut app, KeyCode::Char('x')).is_empty());
+        let help = help_keys(&mut app);
+        assert!(help.contains("imposta PIN"), "{help}");
+        assert!(!help.contains("togli PIN"), "{help}");
+    }
+
+    #[test]
+    fn desk_shows_the_occupant_lets_someone_in_and_frees_it() {
+        let mut app = writer();
+        open_detail(
+            &mut app,
+            2,
+            detail("103", desk_devices(Some(("101", "Anna Bianchi")))),
+        );
+        let out = scroll_to(&mut app, "Occupata da 101 · Anna Bianchi");
+        assert!(!out.contains("PIN:"), "{out}");
+        let help = help_keys(&mut app);
+        assert!(help.contains("fai entrare"), "{help}");
+        assert!(help.contains("libera"), "{help}");
+        assert!(!help.contains("PIN"), "{help}");
+        // Nessun PIN su una postazione.
+        assert!(press(&mut app, KeyCode::Char('p')).is_empty());
+        assert!(app.overlays.is_empty());
+
+        // Fai entrare: chi può entrare lo dice il servizio, mai la postazione.
+        let actions = press(&mut app, KeyCode::Char('a'));
+        assert_eq!(
+            actions,
+            vec![call(
+                Section::Extensions,
+                Fetch::DetailForm,
+                Op::ExtensionFormOptions
+            )]
+        );
+        let choices = ExtensionChoices {
+            classes: vec!["italia".into()],
+            desk_users: vec![
+                MemberOption {
+                    number: "100".into(),
+                    display_name: "Mario Rossi".into(),
+                },
+                MemberOption {
+                    number: "101".into(),
+                    display_name: "Anna Bianchi".into(),
+                },
+                MemberOption {
+                    number: "103".into(),
+                    display_name: "Postazione".into(),
+                },
+            ],
+        };
+        reply(
+            &mut app,
+            Section::Extensions,
+            Fetch::DetailForm,
+            to_json(&choices),
+        );
+        let out = screen(&app);
+        assert!(out.contains("Fai entrare nella postazione 103"), "{out}");
+        assert!(out.contains("100 · Mario Rossi"), "{out}");
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Right);
+            assert!(!screen(&app).contains("103 · Postazione"));
+        }
+        let op = submitted(&press(&mut app, KeyCode::Enter));
+        assert_eq!(
+            op,
+            Op::DeskLogin {
+                desk: "103".into(),
+                user: "101".into(),
+            }
+        );
+        app.on_reply(
+            Purpose::Submit,
+            Err(ClientError::Manage(ManageError::general(ASTERISK_DOWN))),
+        );
+        assert!(screen(&app).contains("Asterisk non raggiungibile"));
+        submitted(&press(&mut app, KeyCode::Enter));
+        app.on_reply(Purpose::Submit, Ok(Value::Null));
+        assert!(screen(&app).contains("✓ Interno 101 entrato nella postazione 103"));
+
+        let (purpose, op) = command(&press(&mut app, KeyCode::Char('l')));
+        assert_eq!(op, Op::DeskLogout { desk: "103".into() });
+        app.on_reply(purpose, Ok(Value::Null));
+        assert!(screen(&app).contains("✓ Postazione 103 liberata"));
+    }
+
+    #[test]
+    fn free_desk_has_nothing_to_free_and_nobody_may_be_missing() {
+        let mut app = writer();
+        open_detail(&mut app, 2, detail("103", desk_devices(None)));
+        scroll_to(&mut app, "Libera: nessuno è entrato");
+        assert!(press(&mut app, KeyCode::Char('l')).is_empty());
+        press(&mut app, KeyCode::Char('a'));
+        reply(
+            &mut app,
+            Section::Extensions,
+            Fetch::DetailForm,
+            to_json(&ExtensionChoices {
+                classes: Vec::new(),
+                desk_users: vec![MemberOption {
+                    number: "103".into(),
+                    display_name: "Postazione".into(),
+                }],
+            }),
+        );
+        assert!(app.overlays.is_empty());
+        assert!(screen(&app).contains("nessun interno può entrare"));
+    }
+
+    #[test]
+    fn desk_commands_need_write_permission() {
+        let mut app = tenant(Permissions::all(AccessLevel::Lettura));
+        open_detail(
+            &mut app,
+            2,
+            detail("103", desk_devices(Some(("101", "Anna")))),
+        );
+        scroll_to(&mut app, "Occupata da 101");
+        for code in [KeyCode::Char('a'), KeyCode::Char('l'), KeyCode::Char('p')] {
+            assert!(press(&mut app, code).is_empty(), "{code:?}");
+        }
+        let help = help_keys(&mut app);
+        assert!(!help.contains("fai entrare"), "{help}");
+    }
+
+    // --- Modulo completo dell'interno ---
+
+    /// `e` sull'interno 100: chiede dettaglio e scelte, poi il modulo.
+    fn open_edit(app: &mut App, devices: ExtensionDevices) {
+        open(app, "Interni");
+        reply(app, Section::Extensions, Fetch::List, list_with_desk());
+        let actions = press(app, KeyCode::Char('e'));
+        assert_eq!(
+            actions,
+            vec![
+                call(
+                    Section::Extensions,
+                    Fetch::EditForm,
+                    Op::ExtensionGet {
+                        number: "100".into()
+                    }
+                ),
+                call(
+                    Section::Extensions,
+                    Fetch::EditForm,
+                    Op::ExtensionFormOptions
+                ),
+            ]
+        );
+        reply(
+            app,
+            Section::Extensions,
+            Fetch::EditForm,
+            detail("100", devices),
+        );
+        reply(
+            app,
+            Section::Extensions,
+            Fetch::EditForm,
+            to_json(&ExtensionChoices {
+                classes: vec!["italia".into(), "interni".into()],
+                desk_users: Vec::new(),
+            }),
+        );
+    }
+
+    fn focus(app: &mut App, label: &str) {
+        for _ in 0..12 {
+            let out = screen(app);
+            if out.lines().any(|line| line.contains(&format!("› {label}"))) {
+                return;
+            }
+            press(app, KeyCode::Tab);
+        }
+        panic!("campo {label} mai col fuoco:\n{}", screen(app));
+    }
+
+    #[test]
+    fn extension_form_has_the_devices_and_saves_everything_at_once() {
+        let mut app = writer();
+        open_edit(&mut app, phone_devices());
+        let out = screen(&app);
+        assert!(out.contains("Modifica interno 100"), "{out}");
+        assert!(out.contains("non squilla"), "{out}");
+        assert_eq!(form_value(&app, "class_of_service"), "italia");
+        assert_eq!(form_value(&app, "max_devices"), "2");
+        assert_eq!(form_value(&app, "mobile_number"), "3331234567");
+        assert_eq!(form_value(&app, "mobile_mode"), "after");
+        assert_eq!(form_value(&app, "mobile_delay"), "10");
+        assert_eq!(form_value(&app, "hot_desk"), "false");
+        focus(&mut app, "Ritardo");
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        type_text(&mut app, "70");
+        let op = submitted(&press(&mut app, KeyCode::Enter));
+        assert_eq!(
+            op,
+            Op::ExtensionSave {
+                input: ExtensionSettingsInput {
+                    number: "100".into(),
+                    display_name: "Interno 100".into(),
+                    outbound_caller_id: String::new(),
+                    class_of_service: "italia".into(),
+                    max_devices: "2".into(),
+                    mobile_number: "3331234567".into(),
+                    mobile_mode: "after".into(),
+                    mobile_delay: "70".into(),
+                    hot_desk: "false".into(),
+                }
+            }
+        );
+        // L'errore del servizio accanto al suo campo.
+        app.on_reply(
+            Purpose::Submit,
+            manage_error("mobile_delay", "Il ritardo va da 5 a 60 secondi"),
+        );
+        let out = screen(&app);
+        assert!(out.contains("Il ritardo va da 5 a 60 secondi"), "{out}");
+        // Insieme ai telefoni: il ritardo non viaggia.
+        focus(&mut app, "Quando squilla");
+        press(&mut app, KeyCode::Right);
+        let op = submitted(&press(&mut app, KeyCode::Enter));
+        let Op::ExtensionSave { input } = op else {
+            panic!("atteso extension_save: {op:?}");
+        };
+        assert_eq!(input.mobile_mode, "together");
+        assert_eq!(input.mobile_delay, "");
+        app.on_reply(Purpose::Submit, Ok(Value::Null));
+        assert!(screen(&app).contains("✓ Interno 100: modifiche salvate"));
+    }
+
+    #[test]
+    fn a_desk_sends_only_one_phone_and_no_mobile() {
+        let mut app = writer();
+        open_edit(&mut app, phone_devices());
+        focus(&mut app, "Postazione condivisa");
+        press(&mut app, KeyCode::Right);
+        let out = screen(&app);
+        assert!(
+            out.contains("Una postazione ha un solo telefono e nessun cellulare"),
+            "{out}"
+        );
+        let op = submitted(&press(&mut app, KeyCode::Enter));
+        let Op::ExtensionSave { input } = op else {
+            panic!("atteso extension_save: {op:?}");
+        };
+        assert_eq!(input.hot_desk, "true");
+        assert_eq!(input.max_devices, "1");
+        assert_eq!(input.mobile_number, "");
+        assert_eq!(input.mobile_mode, "together");
+        assert_eq!(input.mobile_delay, "");
+        assert_eq!(input.class_of_service, "italia");
+    }
+
+    #[test]
+    fn class_choices_have_none_and_keep_a_missing_class() {
+        let mut app = writer();
+        open_edit(
+            &mut app,
+            ExtensionDevices {
+                class_of_service: Some("vecchia".into()),
+                ..ExtensionDevices::default()
+            },
+        );
+        focus(&mut app, "Classe di servizio");
+        assert!(screen(&app).contains("‹ vecchia ›"));
+        press(&mut app, KeyCode::Right);
+        assert!(screen(&app).contains("‹ Nessuna: tutte le rotte ›"));
+        let op = submitted(&press(&mut app, KeyCode::Enter));
+        let Op::ExtensionSave { input } = op else {
+            panic!("atteso extension_save: {op:?}");
+        };
+        assert_eq!(input.class_of_service, "");
     }
 }

@@ -37,6 +37,7 @@ pub enum Section {
     Trunks,
     OutboundRoutes,
     InboundRoutes,
+    Classes,
     Calls,
     PlatformTrunks,
     LogAsterisk,
@@ -54,6 +55,7 @@ impl Section {
             Self::Trunks => "Trunk",
             Self::OutboundRoutes => "Rotte uscita",
             Self::InboundRoutes => "Rotte entrata",
+            Self::Classes => "Classi",
             Self::Calls => "Chiamate",
             Self::PlatformTrunks => "Trunk IP",
             Self::LogAsterisk => "Log Asterisk",
@@ -69,6 +71,7 @@ impl Section {
         match self {
             Self::OutboundRoutes => "Rotte in uscita",
             Self::InboundRoutes => "Rotte in entrata",
+            Self::Classes => "Classi di servizio",
             other => other.label(),
         }
     }
@@ -83,6 +86,7 @@ const TENANT_SECTIONS: &[(&str, Section)] = &[
     ("admin/trunks", Section::Trunks),
     ("admin/outbound-routes", Section::OutboundRoutes),
     ("admin/inbound-routes", Section::InboundRoutes),
+    ("admin/classes", Section::Classes),
     ("admin/calls", Section::Calls),
 ];
 
@@ -184,7 +188,8 @@ impl Content {
             | Section::Queues
             | Section::Trunks
             | Section::OutboundRoutes
-            | Section::InboundRoutes => (Self::Empty, Vec::new()),
+            | Section::InboundRoutes
+            | Section::Classes => (Self::Empty, Vec::new()),
         }
     }
 

@@ -10,6 +10,7 @@
 pub mod app;
 pub mod calls;
 pub mod cdr;
+pub mod classes;
 pub mod confirm;
 pub mod extensions;
 pub mod form;
