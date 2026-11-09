@@ -37,6 +37,16 @@ pub enum TelephonyError {
     #[error("classe di servizio in uso dagli interni: {}", .0.join(", "))]
     ClassInUse(Vec<String>),
 
+    /// L'orario è richiamato da altri orari: la cancellazione lascerebbe
+    /// riferimenti a un orario inesistente. Porta i loro nomi.
+    #[error("orario in uso dagli orari: {}", .0.join(", "))]
+    ScheduleInUse(Vec<String>),
+
+    /// I riferimenti fra orari formerebbero un ciclo. Porta il percorso, dal
+    /// primo orario fino al suo ritorno.
+    #[error("riferimento circolare fra orari: {}", .0.join(" → "))]
+    ScheduleCycle(Vec<String>),
+
     /// L'entità è cambiata (o è sparita) fra la lettura e la scrittura:
     /// la modifica non è stata applicata, va riletta.
     #[error("modificato nel frattempo da un'altra operazione")]

@@ -197,8 +197,8 @@ pub fn tenant_settings_get(tenant: String) -> ManageFuture<TenantSettingsForm> {
 pub fn tenant_settings_update(tenant: String, form: TenantSettingsForm) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, CDR_SCRITTURA).await?;
-        // La vista predefinita non è nel modulo (usato anche dalla TUI): resta
-        // quella salvata.
+        // La vista predefinita e il fuso orario non sono nel modulo (usato
+        // anche dalla TUI): restano quelli salvati.
         let current = service::settings_get(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Settings))?;
@@ -207,6 +207,7 @@ pub fn tenant_settings_update(tenant: String, form: TenantSettingsForm) -> Manag
             mask_external_names: form.mask_external_names,
             default_country: form.default_country,
             cdr_default_path_view: current.cdr_default_path_view,
+            timezone: current.timezone,
         };
         service::settings_update(&state, &context, settings)
             .await

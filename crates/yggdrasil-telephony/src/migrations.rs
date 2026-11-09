@@ -5,6 +5,7 @@
 use crate::cdr::record::CDR_COLLECTION;
 use crate::cdr::store::ttl_index;
 use crate::route::{INBOUND_ROUTES_COLLECTION, OUTBOUND_ROUTES_COLLECTION};
+use crate::schedule::SCHEDULES_COLLECTION;
 use crate::trunk::TRUNKS_COLLECTION;
 use futures::future::BoxFuture;
 use mongodb::bson::{Document, doc};
@@ -140,6 +141,29 @@ fn cdr_indexes_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Indice dei riferimenti fra orari, per `schedules_using` alla
+/// cancellazione. Il nome è unico già per `_id`.
+const SCHEDULE_REF_INDEX: &str = "rules.schedule_ref_1";
+
+fn schedule_indexes_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(SCHEDULES_COLLECTION)
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "rules.schedule_ref": 1 })
+                    .build(),
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+fn schedule_indexes_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(
+        async move { drop_index_if_present(db, SCHEDULES_COLLECTION, SCHEDULE_REF_INDEX).await },
+    )
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -162,6 +186,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "indici del registro chiamate (TTL su ended_at di 3 mesi, started_at, numeri e interni di ricerca)",
             up: cdr_indexes_up,
             down: cdr_indexes_down,
+        },
+        MigrationStep {
+            version: 4,
+            description: "indice dei riferimenti fra orari (rules.schedule_ref)",
+            up: schedule_indexes_up,
+            down: schedule_indexes_down,
         },
     ],
 };

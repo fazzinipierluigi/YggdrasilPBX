@@ -168,6 +168,7 @@ async fn settings_default_when_absent() {
         mask_external_names: false,
         default_country: "DE".to_string(),
         cdr_default_path_view: DefaultPathView::Table,
+        timezone: "Europe/Rome".to_string(),
     };
     update_settings(&db, &changed).await.unwrap();
     assert_eq!(get_settings(&db).await.unwrap(), changed);

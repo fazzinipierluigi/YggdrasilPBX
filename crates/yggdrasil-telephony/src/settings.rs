@@ -37,6 +37,17 @@ pub struct TenantSettings {
     /// Assente nei documenti salvati prima che esistesse: linea del tempo.
     #[serde(default)]
     pub cdr_default_path_view: DefaultPathView,
+    /// Fuso orario IANA in cui si valutano gli orari. Assente nei documenti
+    /// salvati prima che esistesse: [`DEFAULT_TIMEZONE`].
+    #[serde(default = "default_timezone")]
+    pub timezone: String,
+}
+
+/// Fuso orario dei tenant esistenti e nuovi.
+pub const DEFAULT_TIMEZONE: &str = "Europe/Rome";
+
+fn default_timezone() -> String {
+    DEFAULT_TIMEZONE.to_string()
 }
 
 impl Default for TenantSettings {
@@ -46,6 +57,7 @@ impl Default for TenantSettings {
             mask_external_names: true,
             default_country: "IT".to_string(),
             cdr_default_path_view: DefaultPathView::Timeline,
+            timezone: default_timezone(),
         }
     }
 }
@@ -83,6 +95,12 @@ pub async fn update_settings(
         return Err(TelephonyError::InvalidValue(
             "Paese predefinito sconosciuto".to_string(),
         ));
+    }
+    if jiff::tz::TimeZone::get(&settings.timezone).is_err() {
+        return Err(TelephonyError::InvalidValue(format!(
+            "fuso orario sconosciuto: '{}'",
+            settings.timezone
+        )));
     }
     let stored = StoredSettings {
         id: SETTINGS_ID.to_string(),
