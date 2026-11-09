@@ -255,3 +255,7 @@ Raccolti alla chiusura del pezzo (Task 7, 2026-11-09); il dettaglio è nei repor
   `{slug}-{interno}/{uri}` del `Dial` è un interno, non un numero esterno.
 - **Prova end-to-end** (Task 7): DTMF RFC 2833 con `play_dtmf` di SIPp, che usa il payload 96
   per `telephone-event`.
+- **Revisione finale del branch**: la postazione risulta occupata solo se anche
+  `ygg/{slug}/at/{occupante}` indica la postazione (la regola del servizio); l'aor di ogni
+  interno ha `remove_existing = yes` (con `max_contacts` > 1 Asterisk 22 toglie solo il contatto
+  più vecchio, verificato).

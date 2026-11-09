@@ -641,11 +641,15 @@ lo decide sempre il dialplan generato; `yggdrasil` osserva via ARI.
   rotte (come prima).
 - **Più telefoni** (`max_devices` 1-5, `max_contacts` dell'aor): per le chiamate dirette
   all'interno, comprese quelle da una rotta in entrata, squillano tutti i telefoni registrati.
+  L'aor ha `remove_existing = yes`: un telefono che si registra con un Contact nuovo (dopo un
+  riavvio) prende il posto del contatto più vecchio invece di essere rifiutato (con
+  `max_contacts` > 1 Asterisk 22 toglie solo quello, verificato).
   Il dialplan legge i contatti con `PJSIP_AOR(…,contact)` e chiama
   `PJSIP/{slug}-{numero}/{uri}` per ciascuno (al massimo 5); senza contatti registrati resta
   `PJSIP/{slug}-{numero}`. `PJSIP/{slug}-{numero}` da solo chiamerebbe un solo contatto.
-  L'URI del Contact lo sceglie il telefono: passa da un `FILTER` che toglie `&`, `,`,
-  parentesi, `$`, `/` e virgolette, così non aggiunge destinazioni né opzioni al `Dial`
+  L'URI del Contact lo sceglie il telefono: passa da un `FILTER` che tiene solo lettere,
+  cifre e `-.:@_;=+[]` (toglie fra l'altro `&`, `,`, parentesi, `$`, `/`, `%`, `~`, `!`, `*`,
+  `'` e virgolette), così non aggiunge destinazioni né opzioni al `Dial`
   (`PJSIP_DIAL_CONTACTS` non si usa per questo). **Le code chiamano un solo telefono per
   membro** (l'interfaccia del membro è `PJSIP/{slug}-{numero}`).
 - **Cellulare**: squilla insieme ai telefoni o dopo 5-60 s, solo per le chiamate dirette
@@ -1148,8 +1152,9 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     (solo `nazionali`) assegnata a 100, 101 con `max_devices=2`, postazione 300, PIN di 8 cifre a
     102 (tutto con la REST). 100 chiama 3331234567: 404 e il provider non riceve nulla; 101
     (senza classe) lo chiama ed esce come `393331234567`; 100 chiama 0123456 ed esce. Il secondo
-    telefono di 101 registra il Contact sulla porta 5075: 100 chiama 101, il primo risponde e il
-    secondo riceve INVITE e CANCEL. Dalla postazione `*11`, `102#` e `PIN#` in DTMF RFC 2833
+    telefono di 101 registra il Contact sulla porta 5075 con `;transport=udp;ob`, come i telefoni
+    veri (`sipp/register-params.xml`): 100 chiama 101, il primo risponde e il secondo riceve
+    INVITE e CANCEL. Dalla postazione `*11`, `102#` e `PIN#` in DTMF RFC 2833
     (`sipp/call-desk-login.xml`, `play_dtmf` di SIPp con `telephone-event` sul payload 96): lo
     specchio (`GET /{tenant}/hot-desks`) mostra 102 dentro la 300; 100 chiama 102, risponde la
     postazione e il telefono di 102 riceve il CANCEL; `*12` (`sipp/call-closed-by-pbx.xml`): la

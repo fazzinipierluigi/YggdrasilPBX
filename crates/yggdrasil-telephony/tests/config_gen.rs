@@ -2204,6 +2204,13 @@ async fn max_devices_becomes_max_contacts() {
     assert!(aor.contains("max_contacts = 3\n"), "{aor}");
     let other = typed_section(&pjsip, "acme-101", "aor").unwrap();
     assert!(other.contains("max_contacts = 1\n"), "{other}");
+    // Un telefono che si registra di nuovo (per esempio dopo un riavvio, con
+    // un Contact diverso) prende il posto del contatto più vecchio invece di
+    // essere rifiutato: con `max_contacts` > 1 Asterisk 22 toglie solo
+    // quello (verificato nel Task 7).
+    for body in [&aor, &other] {
+        assert!(body.contains("remove_existing = yes\n"), "{body}");
+    }
 }
 
 /// Passi attesi che mettono in `YGG_DIAL` un canale per contatto
@@ -2618,12 +2625,14 @@ async fn desk_endpoint_follows_the_occupant_from_astdb() {
          same => n,Set(YGG_USER=${FILTER(0-9a-zA-Z_,${DB(ygg/acme/hotdesk/200)})})\n\
          same => n,GotoIf($[\"${YGG_USER}\"=\"\"]?free)\n\
          same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-acme-as_${YGG_USER})}]?free)\n\
+         same => n,GotoIf($[\"${FILTER(0-9a-zA-Z_,${DB(ygg/acme/at/${YGG_USER})})}\"!=\"200\"]?free)\n\
          same => n,UserEvent(YggStep,kind: hotdesk,desk: 200,user: ${YGG_USER})\n\
          same => n,Gosub(tenant-acme-as_${YGG_USER},s,1)\n\
          same => n,Goto(tenant-acme-as_${YGG_USER},${YGG_EXTEN},1)\n\
          same => n(moved),Set(YGG_USER=${FILTER(0-9a-zA-Z_,${DB(ygg/acme/hotdesk/200)})})\n\
          same => n,GotoIf($[\"${YGG_USER}\"=\"\"]?free)\n\
          same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-acme-as_${YGG_USER})}]?free)\n\
+         same => n,GotoIf($[\"${FILTER(0-9a-zA-Z_,${DB(ygg/acme/at/${YGG_USER})})}\"!=\"200\"]?free)\n\
          same => n,Goto(tenant-acme-as_${YGG_USER},${YGG_EXTEN},1)\n\
          same => n(free),Goto(tenant-acme-cos_interni,${YGG_EXTEN},1)\n\
          same => n(end),Hangup()\n\n"

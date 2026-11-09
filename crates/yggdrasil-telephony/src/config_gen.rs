@@ -165,7 +165,10 @@ fn extension_callerid(extension: &Extension) -> String {
 ///
 /// `context` e `max_contacts` vengono dal piano dell'interno
 /// ([`ExtensionPlan`]): la classe di servizio o la postazione, e i
-/// dispositivi registrabili insieme.
+/// dispositivi registrabili insieme. `remove_existing = yes`: un telefono
+/// che si registra con un Contact nuovo (dopo un riavvio) prende il posto
+/// del contatto più vecchio invece di essere rifiutato; con
+/// `max_contacts` > 1 Asterisk 22 toglie solo quello.
 fn pjsip_extension(slug: &str, extension: &Extension, context: &str, max_contacts: u8) -> String {
     let qualified = format!("{slug}-{}", extension.number);
     let mut set_var = String::new();
@@ -204,7 +207,8 @@ fn pjsip_extension(slug: &str, extension: &Extension, context: &str, max_contact
          password = {password}\n\n\
          [{qualified}]\n\
          type = aor\n\
-         max_contacts = {max_contacts}\n\n",
+         max_contacts = {max_contacts}\n\
+         remove_existing = yes\n\n",
         callerid = extension_callerid(extension),
         username = extension.sip_username,
         password = extension.sip_password,
@@ -1016,7 +1020,8 @@ fn occupant_context(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Op
 
 /// Context `tenant-{slug}-desk_{postazione}` dell'endpoint di una
 /// postazione. Se AstDB dice che è occupata
-/// (`ygg/{slug}/hotdesk/{postazione}`) e l'occupante ha un context `as_`
+/// (`ygg/{slug}/hotdesk/{postazione}`, confermato da
+/// `ygg/{slug}/at/{occupante}`) e l'occupante ha un context `as_`
 /// (cioè può occupare una postazione), la chiamata esce come l'occupante:
 /// marcatore `kind: hotdesk` per il registro chiamate, CallerID
 /// dell'occupante e `Goto` nel suo context `as_`. Altrimenti esce come la
@@ -1041,6 +1046,12 @@ fn desk_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
     let occupant =
         format!("Set(YGG_USER=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/{desk})}})}})");
     let known = format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-as_${{YGG_USER}})}}]?free)");
+    // Occupata solo se anche `at/{occupante}` indica questa postazione
+    // (stessa regola del servizio): un valore rimasto da un accesso a metà
+    // non fa uscire le chiamate come un altro interno.
+    let crossed = format!(
+        "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/${{YGG_USER}})}})}}\"!=\"{desk}\"]?free)"
+    );
     let steps = [
         "Set(YGG_EXTEN=${FILTER(0-9a-zA-Z+*#,${EXTEN})})".to_string(),
         "GotoIf($[\"${YGG_EXTEN}\"=\"\" | \"${YGG_EXTEN}\"=\"s\"]?end)".to_string(),
@@ -1054,6 +1065,7 @@ fn desk_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
         occupant.clone(),
         "GotoIf($[\"${YGG_USER}\"=\"\"]?free)".to_string(),
         known.clone(),
+        crossed.clone(),
         format!("UserEvent(YggStep,kind: hotdesk,desk: {desk},user: ${{YGG_USER}})"),
         format!("Gosub(tenant-{slug}-as_${{YGG_USER}},s,1)"),
         format!("Goto(tenant-{slug}-as_${{YGG_USER}},{exten},1)"),
@@ -1061,6 +1073,7 @@ fn desk_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
         format!("(moved){occupant}"),
         "GotoIf($[\"${YGG_USER}\"=\"\"]?free)".to_string(),
         known,
+        crossed,
         format!("Goto(tenant-{slug}-as_${{YGG_USER}},{exten},1)"),
         format!("(free)Goto({},{exten},1)", plan.outgoing),
         "(end)Hangup()".to_string(),

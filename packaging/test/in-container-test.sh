@@ -2716,7 +2716,8 @@ done
 echo "== 16g. interni avanzati con SIPp: classe di servizio, due telefoni sullo stesso interno, postazione condivisa (*11/*12, blocco dopo 5 PIN sbagliati)"
 # Dati nuovi (REST): rotta "cellulari" _3XXXXXXXXX (prepend 39) sul trunk
 # prov; classe "base" con la sola rotta nazionali, assegnata a 100; 101 con
-# due telefoni (max_devices 2: il secondo registra il Contact sulla 5075);
+# due telefoni (max_devices 2: il secondo registra il Contact sulla 5075,
+# con i parametri ;transport=udp;ob come i telefoni veri);
 # 300 postazione condivisa (Contact sulla 5076); 102 con un PIN. Il PIN è
 # di 8 cifre perché il controllo finale lo cerca nei log. Le cifre dopo *11
 # arrivano in DTMF RFC 2833 (play_dtmf di SIPp, call-desk-login.xml).
@@ -2800,8 +2801,8 @@ check "il provider ha risposto e ha ricevuto il BYE (SIPp del provider: codice 0
     sipp_relay prov wait uas-prov 15
 
 echo "-- 2. due telefoni sullo stesso interno: 100 chiama 101, squillano entrambi"
-check "REGISTER del secondo telefono di $user_101 (Contact sulla porta 5075) -> 200" \
-    sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_101" -au "$user_101" -ap "$password_101" \
+check "REGISTER del secondo telefono di $user_101 (Contact sulla porta 5075 con ;transport=udp;ob) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register-params.xml -s "$user_101" -au "$user_101" -ap "$password_101" \
     -key contact_port 5075 -p 5075 -m 1 "$pbx"
 check "primo telefono di 101 in ascolto sulla 5072 (risponde)" \
     sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 5072 -m 1

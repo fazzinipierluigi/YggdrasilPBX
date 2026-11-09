@@ -2402,4 +2402,16 @@ Minori rinviati alla Fase 11 (backlog):
 - riallineamento delle postazioni: lettura a pagine di `tree` per tenant con più di circa 800
   chiavi (oggi si ferma con `reason: size` nel log);
 - test mancanti del Task 1: risultato `Modified` e azzeramento di `occupant`;
-- code con un solo telefono per membro anche con `max_devices` > 1.
+- code con un solo telefono per membro anche con `max_devices` > 1;
+- `occupant` validato come identificatore (non come numero di interno di sole cifre);
+- il filtro dell'URI dei contatti toglie anche `%`, `~`, `!`, `*`, `'` e `/`: un Contact con
+  caratteri codificati o con questi caratteri diventa un URI diverso e quel telefono non squilla.
+
+Revisione finale del branch (correzioni prima del merge, commit `fix:` dopo i due del piano):
+`settle_ring` restituisce sempre "non raggiungibile" nell'ultimo ramo (prima dipendeva
+dall'ordine di una `HashMap`: un telefono occupato e uno non raggiungibile davano a caso
+"occupato"); la postazione è occupata solo se anche `ygg/{slug}/at/{occupante}` la indica (stessa
+regola del servizio); `remove_existing = yes` sull'aor di ogni interno (verificato su Asterisk
+22.11 con `max_contacts = 2` e tre registrazioni: toglie solo il contatto più vecchio); il secondo
+telefono della 16g registra il Contact con `;transport=udp;ob`, così il `\;` del filtro è provato
+su Asterisk vero.

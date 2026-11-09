@@ -1115,8 +1115,6 @@ impl OpenCall {
         });
     }
 
-    /// Il chiamante in coda se ne va senza risposta (riaggancio o
-    /// `QUEUESTATUS`): uscita dalla coda "persa".
     /// Esito e durata del passaggio `ring` numero `step` quando uno dei suoi
     /// squilli si chiude. Un passaggio può avere più squilli (i telefoni di
     /// un interno chiamati insieme): finché uno è aperto non cambia; poi
@@ -1148,9 +1146,7 @@ impl OpenCall {
         } else if !statuses.is_empty() && statuses.iter().all(|s| *s == "BUSY") {
             "occupato"
         } else {
-            statuses
-                .first()
-                .map_or("non raggiungibile", |s| ring_outcome(s))
+            "non raggiungibile"
         };
         if let Some(step) = self.steps.get_mut(step) {
             step.outcome = Some(outcome.to_string());
@@ -1158,6 +1154,8 @@ impl OpenCall {
         }
     }
 
+    /// Il chiamante in coda se ne va senza risposta (riaggancio o
+    /// `QUEUESTATUS`): uscita dalla coda "persa".
     fn caller_left_queue(&mut self, channel: &str, at_ms: i64) {
         if self.queue.as_ref().is_some_and(|q| q.channel == channel)
             && let Some(queue) = self.queue.take()
@@ -1429,16 +1427,6 @@ fn queue_leave(queue: OpenQueue, at_ms: i64, outcome: &str) -> RawStep {
         duration_ms: Some(at_ms - queue.entered_ms),
         detail: None,
         from: None,
-    }
-}
-
-/// Esito di uno squillo dallo stato finale del `Dial`.
-fn ring_outcome(dialstatus: &str) -> &'static str {
-    match dialstatus {
-        "ANSWER" => "risposto",
-        "NOANSWER" | "CANCEL" => "nessuna risposta",
-        "BUSY" => "occupato",
-        _ => "non raggiungibile",
     }
 }
 
@@ -3331,6 +3319,35 @@ mod tests {
         );
         assert_eq!(path(&call).iter().filter(|s| s.0 == "ring").count(), 1);
         assert_eq!(call.steps[0].duration_ms, Some(6005));
+    }
+
+    /// Due telefoni dello stesso interno, uno occupato e uno non
+    /// raggiungibile: "non raggiungibile", sempre (l'esito non dipende
+    /// dall'ordine in cui la mappa degli squilli restituisce i telefoni).
+    #[test]
+    fn busy_and_unreachable_phones_are_unreachable() {
+        let fixture = REAL_TWO_PHONES_NOBODY
+            .lines()
+            .map(|l| {
+                if l.contains("\"type\":\"Dial\"") && l.contains("\"CANCEL\"") {
+                    if l.contains("acme-100-0000000d") {
+                        l.replace("\"CANCEL\"", "\"BUSY\"")
+                    } else {
+                        l.replace("\"CANCEL\"", "\"CHANUNAVAIL\"")
+                    }
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for _ in 0..32 {
+            let call = one(&fixture);
+            assert_eq!(
+                path(&call)[0],
+                ("ring", "100", false, Some("non raggiungibile"), NO)
+            );
+        }
     }
 
     /// Due squilli allo stesso interno uno dopo l'altro (il secondo comincia
