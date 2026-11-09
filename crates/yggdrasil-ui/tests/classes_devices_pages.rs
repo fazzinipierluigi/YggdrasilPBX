@@ -478,12 +478,22 @@ async fn free_desk_offers_only_to_let_someone_in() {
 
 // --- Giro di correzioni ------------------------------------------------------
 
-/// Una postazione non sceglie telefoni né cellulare: valori fissi nascosti.
+/// Tag di apertura dell'elemento con `data-name="{name}"`.
+fn opening_tag<'a>(html: &'a str, name: &str) -> &'a str {
+    let element = from_marker(html, name);
+    &element[..element.find('>').unwrap()]
+}
+
+/// Una postazione non sceglie telefoni né cellulare: viaggiano solo i
+/// valori fissi. I campi del telefono restano montati (nascosti e
+/// disattivati, quindi non inviati): quello che si scrive non si perde se
+/// si cambia idea.
 #[tokio::test]
-async fn desk_has_fixed_hidden_devices() {
+async fn desk_sends_only_the_fixed_devices() {
     let html = editor(AccessLevel::Scrittura, desk(None));
-    let card = from_marker(&html, "DevicesCard");
-    let card = &card[..card.find("data-name=\"DeskCard\"").unwrap_or(card.len())];
+    let fixed = opening_tag(&html, "DeskDevices");
+    assert!(!fixed.contains("disabled"), "{fixed}");
+    let card = from_marker(&html, "DeskDevices");
     for expected in [
         "type=\"hidden\" name=\"max_devices\" value=\"1\"",
         "type=\"hidden\" name=\"mobile_number\" value=\"\"",
@@ -493,13 +503,22 @@ async fn desk_has_fixed_hidden_devices() {
     ] {
         assert!(card.contains(expected), "{expected}: {card}");
     }
-    for absent in ["Quando squilla", ">Telefoni<", "id=\"field-mobile_number\""] {
-        assert!(!card.contains(absent), "{absent}: {card}");
-    }
+    let phones = opening_tag(&html, "PhoneDevices");
+    assert!(phones.contains("disabled"), "{phones}");
+    assert!(phones.contains("hidden"), "{phones}");
+    // Per un interno qualunque è il contrario.
+    let html = editor(AccessLevel::Scrittura, detail("100", person()));
+    assert!(
+        opening_tag(&html, "DeskDevices").contains("disabled"),
+        "{html}"
+    );
+    let phones = opening_tag(&html, "PhoneDevices");
+    assert!(!phones.contains("disabled"), "{phones}");
+    assert!(html.contains("value=\"0331234567\""), "{html}");
 }
 
 /// L'esempio del cellulare sta nel suggerimento, non nel campo; il ritardo
-/// si chiede solo con «Dopo un ritardo» ed è obbligatorio.
+/// vale solo con «Dopo un ritardo» ed è obbligatorio.
 #[tokio::test]
 async fn mobile_example_is_a_hint_and_delay_only_after() {
     let html = editor(AccessLevel::Scrittura, detail("100", person()));
@@ -508,17 +527,53 @@ async fn mobile_example_is_a_hint_and_delay_only_after() {
     let label = &html[html.find("for=\"field-mobile_delay\"").expect("ritardo")..];
     let label = &label[..label.find("</label>").unwrap()];
     assert!(!label.contains("facoltativo"), "{label}");
+    assert!(
+        !opening_tag(&html, "MobileDelay").contains("disabled"),
+        "{html}"
+    );
     let together = ExtensionDevices {
         mobile_number: Some("0331234567".to_string()),
         ..ExtensionDevices::default()
     };
     let html = editor(AccessLevel::Scrittura, detail("100", together));
+    let delay = opening_tag(&html, "MobileDelay");
+    assert!(delay.contains("disabled"), "{delay}");
     assert!(
         html.contains("type=\"hidden\" name=\"mobile_delay\" value=\"\""),
         "{html}"
     );
-    assert!(!html.contains("for=\"field-mobile_delay\""), "{html}");
     assert!(html.contains("Dopo un ritardo"), "{html}");
+}
+
+/// Un interno appena diventato postazione (stato riletto dopo il
+/// salvataggio, elenco del modulo letto prima) non si propone per entrare
+/// in sé stesso.
+#[tokio::test]
+async fn desk_is_not_offered_to_itself() {
+    let html = with_level(AccessLevel::Scrittura, || {
+        let status = polled(|| async { Ok::<Option<ExtensionDetail>, ManageError>(None) });
+        status.last_valid.set(Some(Some(detail(
+            "100",
+            ExtensionDevices {
+                hot_desk: true,
+                ..ExtensionDevices::default()
+            },
+        ))));
+        view! {
+            <ExtensionEditor
+                detail=detail("100", ExtensionDevices::default())
+                blockers=Some(Ok(ExtensionUsage::default()))
+                tenant="acme".to_string()
+                can_write=true
+                status=status
+                form_options=Some(Ok(form_options()))
+            />
+        }
+        .into_any()
+    });
+    let card = from_marker(&html, "DeskCard");
+    assert!(!card.contains("<option value=\"100\""), "{card}");
+    assert!(card.contains("<option value=\"101\""), "{card}");
 }
 
 /// La colonna di destra segue lo stato riletto dal server, non quello

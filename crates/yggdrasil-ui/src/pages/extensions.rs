@@ -1100,43 +1100,51 @@ fn DevicesCard(
         }
         .to_string(),
     );
-    let initial = StoredValue::new(devices.clone());
-    let phones = move || {
-        if desk.get() {
-            return view! {
-                <input type="hidden" name="max_devices" value="1" />
-                <input type="hidden" name="mobile_number" value="" />
-                <input type="hidden" name="mobile_mode" value=MOBILE_TOGETHER />
-                <input type="hidden" name="mobile_delay" value="" />
-                <p data-name="DeskDevicesNote" class="text-sm text-muted-foreground md:col-span-2">
-                    "Una postazione ha un solo telefono e nessun cellulare."
-                </p>
-            }
-            .into_any();
-        }
-        let devices = initial.get_value();
-        let device_options: Vec<(String, String)> = (1..=5u8)
-            .map(|count| {
-                let text = if count == 1 {
-                    "1 telefono".to_string()
-                } else {
-                    format!("{count} telefoni")
-                };
-                (count.to_string(), text)
-            })
-            .collect();
-        let mode_options = vec![
-            (
-                MOBILE_TOGETHER.to_string(),
-                "Insieme ai telefoni".to_string(),
-            ),
-            (MOBILE_AFTER.to_string(), "Dopo un ritardo".to_string()),
-        ];
-        let delay = devices
-            .mobile_delay
-            .map(|seconds| seconds.to_string())
-            .unwrap_or_default();
-        view! {
+    let device_options: Vec<(String, String)> = (1..=5u8)
+        .map(|count| {
+            let text = if count == 1 {
+                "1 telefono".to_string()
+            } else {
+                format!("{count} telefoni")
+            };
+            (count.to_string(), text)
+        })
+        .collect();
+    let mode_options = vec![
+        (
+            MOBILE_TOGETHER.to_string(),
+            "Insieme ai telefoni".to_string(),
+        ),
+        (MOBILE_AFTER.to_string(), "Dopo un ritardo".to_string()),
+    ];
+    let delay = devices
+        .mobile_delay
+        .map(|seconds| seconds.to_string())
+        .unwrap_or_default();
+    // I campi restano montati (quello che si scrive non si perde quando si
+    // cambia idea): quelli che non valgono stanno in un `fieldset`
+    // disattivato e nascosto, e un controllo disattivato non viaggia con il
+    // modulo. Per una postazione viaggiano solo i valori fissi.
+    let after = move || mode.get() == MOBILE_AFTER;
+    let phones = view! {
+        <fieldset
+            data-name="DeskDevices"
+            class=move || if desk.get() { "contents" } else { "hidden" }
+            disabled=move || !desk.get()
+        >
+            <input type="hidden" name="max_devices" value="1" />
+            <input type="hidden" name="mobile_number" value="" />
+            <input type="hidden" name="mobile_mode" value=MOBILE_TOGETHER />
+            <input type="hidden" name="mobile_delay" value="" />
+            <p data-name="DeskDevicesNote" class="text-sm text-muted-foreground md:col-span-2">
+                "Una postazione ha un solo telefono e nessun cellulare."
+            </p>
+        </fieldset>
+        <fieldset
+            data-name="PhoneDevices"
+            class=move || if desk.get() { "hidden" } else { "contents" }
+            disabled=move || desk.get()
+        >
             <div class="flex flex-col gap-2">
                 <SelectField
                     name="max_devices"
@@ -1168,30 +1176,25 @@ fn DevicesCard(
                     />
                     {select_error(error, "mobile_mode")}
                 </div>
-                {move || {
-                    if mode.get() == MOBILE_AFTER {
-                        view! {
-                            <TextField
-                                name="mobile_delay"
-                                label="Ritardo"
-                                value=delay.clone()
-                                required=true
-                                input_type=InputType::Number
-                                min="5"
-                                max="60"
-                                placeholder="15"
-                                hint=MOBILE_DELAY_HINT
-                                error=error
-                            />
-                        }
-                        .into_any()
-                    } else {
-                        view! { <input type="hidden" name="mobile_delay" value="" /> }.into_any()
-                    }
-                }}
+                <fieldset data-name="MobileDelay" class:hidden=move || !after() disabled=move || !after()>
+                    <TextField
+                        name="mobile_delay"
+                        label="Ritardo"
+                        value=delay
+                        required=true
+                        input_type=InputType::Number
+                        min="5"
+                        max="60"
+                        placeholder="15"
+                        hint=MOBILE_DELAY_HINT
+                        error=error
+                    />
+                </fieldset>
+                <fieldset class="hidden" disabled=after>
+                    <input type="hidden" name="mobile_delay" value="" />
+                </fieldset>
             </div>
-        }
-        .into_any()
+        </fieldset>
     };
     view! {
         <div data-name="DevicesCard">
@@ -1561,8 +1564,11 @@ fn DeskCommands(
     let login_error = Signal::derive(move || login.value().get().and_then(Result::err));
     let logout_error = move || logout.value().get().and_then(Result::err);
     let busy = move || !hydrated.get() || login.pending().get() || logout.pending().get();
+    // La postazione stessa non entra in sé (l'elenco viene dal modulo, letto
+    // prima che l'interno diventasse postazione).
     let options: Vec<(String, String)> = users
         .into_iter()
+        .filter(|user| user.number != desk)
         .map(|user| {
             let text = if user.display_name.is_empty() {
                 user.number.clone()

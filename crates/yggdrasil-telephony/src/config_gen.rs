@@ -668,18 +668,20 @@ fn plan_extension<'a>(
     internal_numbers: &HashSet<&str>,
 ) -> ExtensionPlan<'a> {
     let number = extension.number.as_str();
-    let (outgoing, allowed): (String, &[&OutboundRoute]) = match &extension.class_of_service {
-        None => (format!("tenant-{slug}"), &routes.routes),
-        Some(class) => match routes.classes.get(class.as_str()) {
-            Some(allowed) => (format!("tenant-{slug}-cos_{class}"), allowed),
-            None => {
-                tracing::warn!(
-                    "tenant {slug}: l'interno {number} usa la classe di servizio {}, inesistente o non valida; nessuna rotta in uscita",
-                    class.escape_debug()
-                );
-                (format!("tenant-{slug}-sys_internal"), &[])
-            }
-        },
+    let class = extension.class_of_service.as_deref();
+    let (outgoing, allowed): (String, &[&OutboundRoute]) = match (
+        class,
+        allowed_routes(class, routes),
+    ) {
+        (None, Some(allowed)) => (format!("tenant-{slug}"), allowed),
+        (Some(class), Some(allowed)) => (format!("tenant-{slug}-cos_{class}"), allowed),
+        (class, None) => {
+            tracing::warn!(
+                "tenant {slug}: l'interno {number} usa la classe di servizio {}, inesistente o non valida; nessuna rotta in uscita",
+                class.unwrap_or_default().escape_debug()
+            );
+            (format!("tenant-{slug}-sys_internal"), &[])
+        }
     };
     let mut plan = ExtensionPlan {
         extension,
@@ -824,39 +826,66 @@ pub fn mobile_reach(extension: &Extension, tenant: &MobileContext<'_>) -> Option
         .iter()
         .filter(|route| route_check(route, &trunks).is_ok())
         .collect();
-    let allowed: Vec<&OutboundRoute> = match &extension.class_of_service {
-        None => usable,
-        Some(name) => match tenant
+    let plan = RoutePlan {
+        classes: tenant
             .classes
             .iter()
-            .find(|class| &class.name == name && validate_name(&class.name).is_ok())
-        {
-            Some(class) => usable
-                .into_iter()
-                .filter(|route| class.allowed_routes.contains(&route.name))
-                .collect(),
-            None => Vec::new(),
-        },
+            .filter(|class| validate_name(&class.name).is_ok())
+            .map(|class| (class.name.as_str(), class_routes(class, &usable)))
+            .collect(),
+        routes: usable,
     };
-    let mut internal_numbers: HashSet<&str> = tenant
-        .extensions
-        .iter()
-        .map(|other| other.number.as_str())
-        .chain(
-            tenant
-                .queues
-                .iter()
-                .filter(|queue| validate_identifier(&queue.number).is_ok())
-                .map(|queue| queue.number.as_str()),
-        )
-        .collect();
-    internal_numbers.extend(SERVICE_CODES);
-    Some(classify_mobile(mobile, &allowed, &internal_numbers))
+    let allowed = allowed_routes(extension.class_of_service.as_deref(), &plan).unwrap_or(&[]);
+    let internal_numbers = internal_numbers(tenant.extensions, tenant.queues);
+    Some(classify_mobile(mobile, allowed, &internal_numbers))
 }
 
 /// Codici di servizio del context interno (accesso e uscita dalle
 /// postazioni).
 const SERVICE_CODES: [&str; 2] = ["*11", "*12"];
+
+/// Rotte permesse dalla classe `class`, fra le rotte generate `usable` e
+/// nel loro ordine.
+fn class_routes<'r>(
+    class: &ClassOfService,
+    usable: &[&'r OutboundRoute],
+) -> Vec<&'r OutboundRoute> {
+    usable
+        .iter()
+        .copied()
+        .filter(|route| class.allowed_routes.contains(&route.name))
+        .collect()
+}
+
+/// Rotte da cui escono le chiamate di un interno con la classe `class`:
+/// tutte senza classe, quelle della classe, `None` se la classe non esiste
+/// (nessuna rotta). Lo stesso calcolo per la generazione e per
+/// [`mobile_reach`].
+fn allowed_routes<'p, 'r>(
+    class: Option<&str>,
+    plan: &'p RoutePlan<'r>,
+) -> Option<&'p [&'r OutboundRoute]> {
+    match class {
+        None => Some(&plan.routes),
+        Some(class) => plan.classes.get(class).map(Vec::as_slice),
+    }
+}
+
+/// Numeri del context interno (interni, code, codici di servizio): un
+/// cellulare con uno di questi numeri tornerebbe dentro il tenant.
+fn internal_numbers<'a>(extensions: &'a [Extension], queues: &'a [Queue]) -> HashSet<&'a str> {
+    extensions
+        .iter()
+        .map(|extension| extension.number.as_str())
+        .chain(
+            queues
+                .iter()
+                .filter(|queue| validate_identifier(&queue.number).is_ok())
+                .map(|queue| queue.number.as_str()),
+        )
+        .chain(SERVICE_CODES)
+        .collect()
+}
 
 /// `exten` di un interno nel context interno. Senza cellulare né postazione
 /// possibile, il `Dial` della Fase 1. Altrimenti il `Dial` aggiunge:
@@ -1446,12 +1475,7 @@ pub async fn generate_config(
                     );
                 }
             }
-            let allowed: Vec<&OutboundRoute> = routes
-                .routes
-                .iter()
-                .copied()
-                .filter(|route| class.allowed_routes.contains(&route.name))
-                .collect();
+            let allowed = class_routes(class, &routes.routes);
             class_contexts.push_str(&format!(
                 "[tenant-{slug_str}-cos_{name}]\ninclude => tenant-{slug_str}-sys_internal\n",
                 name = class.name
@@ -1466,9 +1490,7 @@ pub async fn generate_config(
             routes.classes.insert(class.name.as_str(), allowed);
         }
 
-        let mut internal_numbers: HashSet<&str> =
-            extension_numbers.union(&queue_numbers).copied().collect();
-        internal_numbers.extend(SERVICE_CODES);
+        let internal_numbers = internal_numbers(&tenant.extensions, &tenant.queues);
         let plans: Vec<ExtensionPlan<'_>> = tenant
             .extensions
             .iter()
