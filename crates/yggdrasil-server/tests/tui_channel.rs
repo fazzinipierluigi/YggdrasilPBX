@@ -1291,6 +1291,9 @@ async fn classes_devices_pin_and_desks_run_the_web_backend() {
     let text = detail.to_string();
     assert!(!text.contains("97531"), "{text}");
     assert!(!text.contains("pin_hash"), "{text}");
+    // Neanche l'hash che il servizio conserva.
+    let hash = yggdrasil_telephony::extension::pin_hash("acme", "101", "97531");
+    assert!(!text.contains(&hash), "{text}");
     let invalid = admin
         .call(Op::ExtensionSetPin {
             number: "101".into(),
@@ -1299,6 +1302,7 @@ async fn classes_devices_pin_and_desks_run_the_web_backend() {
         .await
         .unwrap_err();
     assert!(!invalid.message.contains("12"), "{invalid:?}");
+    assert!(!invalid.message.contains(&hash), "{invalid:?}");
     admin
         .call(Op::ExtensionClearPin {
             number: "101".into(),
@@ -1312,6 +1316,71 @@ async fn classes_devices_pin_and_desks_run_the_web_backend() {
         .await
         .unwrap();
     assert_eq!(detail["devices"]["has_pin"], false);
+
+    // Il tenant della sessione: `bob` di beta non vede né tocca le classi
+    // di acme (che esiste ancora).
+    let (mut bob, _) = Client::connect(&service.socket).await;
+    let login = bob.login(Some("beta"), "bob", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    assert_eq!(bob.call(Op::ClassesList).await, Ok(serde_json::json!([])));
+    assert_eq!(
+        bob.call(Op::ClassGet {
+            name: "italia".into()
+        })
+        .await,
+        Ok(serde_json::Value::Null)
+    );
+    for op in [
+        Op::ClassUpdate {
+            input: ui::ClassInput {
+                name: "italia".into(),
+                description: "Rubata".into(),
+                allowed_routes: String::new(),
+            },
+        },
+        Op::ClassDelete {
+            name: "italia".into(),
+        },
+    ] {
+        assert!(bob.call(op).await.is_err());
+    }
+
+    // `Routes: Elenco`: le classi si vedono (dettaglio compreso) ma non si
+    // toccano.
+    add_user(
+        &service.state,
+        "acme",
+        "router",
+        vec![(Module::Routes, Level::Elenco)],
+    )
+    .await;
+    let (mut router, _) = Client::connect(&service.socket).await;
+    let login = router.login(Some("acme"), "router", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    let list = router.call(Op::ClassesList).await.unwrap();
+    assert_eq!(list[0]["name"], "italia");
+    let class = router
+        .call(Op::ClassGet {
+            name: "italia".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(class["description"], "Chiamate in Italia");
+    let input = || ui::ClassInput {
+        name: "italia".into(),
+        description: "x".into(),
+        allowed_routes: String::new(),
+    };
+    for op in [
+        Op::ClassRouteOptions,
+        Op::ClassCreate { input: input() },
+        Op::ClassUpdate { input: input() },
+        Op::ClassDelete {
+            name: "italia".into(),
+        },
+    ] {
+        assert_eq!(router.call(op).await, denied());
+    }
 
     // Classe tolta all'interno: ora si elimina.
     admin
@@ -1327,7 +1396,7 @@ async fn classes_devices_pin_and_desks_run_the_web_backend() {
         .await
         .unwrap();
 
-    // Postazione: senza Asterisk (AMI assente) l'errore della web.
+    // Postazione: senza Asterisk (ARI assente) l'errore della web.
     let slug = TenantSlug::parse("acme").unwrap();
     service
         .state
@@ -1375,10 +1444,5 @@ async fn classes_devices_pin_and_desks_run_the_web_backend() {
         lister.call(Op::DeskLogout { desk: "103".into() }).await,
         denied()
     );
-    // Il tenant della sessione: `bob` di beta non vede le classi di acme.
-    let (mut bob, _) = Client::connect(&service.socket).await;
-    let login = bob.login(Some("beta"), "bob", "password123").await;
-    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
-    assert_eq!(bob.call(Op::ClassesList).await, Ok(serde_json::json!([])));
     service.shutdown().await;
 }

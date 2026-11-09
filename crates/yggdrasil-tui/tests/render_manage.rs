@@ -386,6 +386,11 @@ fn read_users_open_the_detail_but_cannot_edit() {
         "{out}"
     );
     assert!(out.contains("Chiamate in corso: 1"), "{out}");
+    // Le credenziali stanno in fondo: si scorre.
+    for _ in 0..30 {
+        press(&mut app, KeyCode::Down);
+    }
+    let out = screen(&app);
     assert!(out.contains("Password: Non visualizzabile"), "{out}");
     let keys = key_bar(&app);
     assert!(keys.contains("Esc elenco"), "{keys}");
@@ -1388,11 +1393,11 @@ fn late_detail_reply_of_another_item_is_dropped() {
     app.on_reply(first, Ok(detail("100", "Mario Rossi")));
     let out = screen(&app);
     assert!(out.contains("Interno 101"), "{out}");
-    assert!(!out.contains("acme-100"), "{out}");
+    assert!(!out.contains("Mario Rossi"), "{out}");
     app.on_reply(first, Ok(json!(null)));
     assert!(screen(&app).contains("Interno 101"));
     app.on_reply(second, Ok(detail("101", "Anna Bianchi")));
-    assert!(screen(&app).contains("acme-101"));
+    assert!(screen(&app).contains("Nome: Anna Bianchi"));
 }
 
 #[test]
@@ -2591,6 +2596,79 @@ mod classes_devices {
         assert!(screen(&app).contains("✓ Interno 100: modifiche salvate"));
     }
 
+    /// Dopo un errore della prima risposta, la seconda (in ritardo) si
+    /// scarta: un nuovo `e` aspetta che arrivi e poi riparte da capo.
+    #[test]
+    fn late_reply_after_a_failed_edit_fetch_is_discarded() {
+        let mut app = writer();
+        open(&mut app, "Interni");
+        reply(&mut app, Section::Extensions, Fetch::List, list_with_desk());
+        assert_eq!(press(&mut app, KeyCode::Char('e')).len(), 2);
+        app.on_reply(
+            Purpose::Manage(Section::Extensions, Fetch::EditForm),
+            Err(ClientError::Manage(ManageError::general(
+                "Database non raggiungibile",
+            ))),
+        );
+        assert!(screen(&app).contains("Errore: Database non raggiungibile"));
+        // Ancora in attesa della seconda risposta: niente nuove richieste.
+        assert!(press(&mut app, KeyCode::Char('e')).is_empty());
+        reply(
+            &mut app,
+            Section::Extensions,
+            Fetch::EditForm,
+            to_json(&ExtensionChoices::default()),
+        );
+        assert!(app.overlays.is_empty());
+        // Ora un nuovo `e` riparte e le sue risposte valgono.
+        open_edit_again(&mut app);
+        assert!(screen(&app).contains("Modifica interno 100"));
+    }
+
+    fn open_edit_again(app: &mut App) {
+        assert_eq!(press(app, KeyCode::Char('e')).len(), 2);
+        reply(
+            app,
+            Section::Extensions,
+            Fetch::EditForm,
+            detail("100", ExtensionDevices::default()),
+        );
+        reply(
+            app,
+            Section::Extensions,
+            Fetch::EditForm,
+            to_json(&ExtensionChoices::default()),
+        );
+    }
+
+    #[test]
+    fn detail_scroll_stops_at_the_last_line() {
+        let mut app = writer();
+        open_detail(&mut app, 0, detail("100", phone_devices()));
+        for _ in 0..60 {
+            press(&mut app, KeyCode::Down);
+        }
+        let out = screen(&app);
+        assert!(out.contains("rigenerala."), "{out}");
+        // Risalire parte subito (lo scorrimento non è andato oltre).
+        press(&mut app, KeyCode::Up);
+        assert!(screen(&app).contains("rigenerala."));
+    }
+
+    #[test]
+    fn devices_come_before_the_sip_credentials_and_a_desk_says_so_once() {
+        let mut app = writer();
+        open_detail(&mut app, 0, detail("100", phone_devices()));
+        let out = screen(&app);
+        assert!(out.contains("Dispositivi e reperibilità"), "{out}");
+        assert!(out.contains("Classe di servizio: italia"), "{out}");
+        assert!(!out.contains("Credenziali SIP"), "{out}");
+        let mut app = writer();
+        open_detail(&mut app, 2, detail("103", desk_devices(None)));
+        let out = scroll_to(&mut app, "Libera: nessuno è entrato");
+        assert!(!out.contains("Postazione condivisa: sì"), "{out}");
+    }
+
     #[test]
     fn a_desk_sends_only_one_phone_and_no_mobile() {
         let mut app = writer();
@@ -2599,7 +2677,7 @@ mod classes_devices {
         press(&mut app, KeyCode::Right);
         let out = screen(&app);
         assert!(
-            out.contains("Una postazione ha un solo telefono e nessun cellulare"),
+            out.contains("Telefoni e cellulare non si salvano."),
             "{out}"
         );
         let op = submitted(&press(&mut app, KeyCode::Enter));

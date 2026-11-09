@@ -19,7 +19,8 @@ use serde_json::Value;
 
 use yggdrasil_ui::pages::extensions::{
     CALLER_ID_HINT, CLASS_HINT, DELETE_DESCRIPTION, DEVICES_HINT, HOT_DESK_DESCRIPTION,
-    MOBILE_DELAY_HINT, MOBILE_HINT, NAME_HINT, NUMBER_HINT, REGENERATE_DESCRIPTION, delete_warning,
+    MOBILE_DELAY_HINT, MOBILE_HINT, NAME_HINT, NOBODY_MAY_ENTER, NUMBER_HINT, PIN_HINT, PIN_INTRO,
+    REGENERATE_DESCRIPTION, delete_warning, desk_device_value, desk_login_options,
     mobile_mode_label, mobile_warning, registered_label, visible_extensions,
 };
 use yggdrasil_ui::pages::manage::{REGISTRATION_UNAVAILABLE, Sort};
@@ -181,6 +182,8 @@ impl Kind for Extensions {
                 .unwrap_or_else(|| "—".to_string()),
         ));
         lines.push(Line::raw(""));
+        lines.extend(devices_lines(&detail.devices));
+        lines.push(Line::raw(""));
         lines.push(heading("Credenziali SIP"));
         lines.push(item("Nome utente", detail.sip_username.clone()));
         lines.push(item(
@@ -193,8 +196,6 @@ impl Kind for Extensions {
             "La password non viene mai mostrata dopo la creazione. Se l'hai persa o vuoi cambiarla, rigenerala.",
             muted_style(),
         ));
-        lines.push(Line::raw(""));
-        lines.extend(devices_lines(&detail.devices));
         lines
     }
 
@@ -350,19 +351,7 @@ impl Kind for Extensions {
             Ok(choices) => choices,
             Err(error) => return Effects::notice(Notice::error(error.message)),
         };
-        let options: Vec<(String, String)> = choices
-            .desk_users
-            .into_iter()
-            .filter(|user| user.number != key)
-            .map(|user| {
-                let label = if user.display_name.is_empty() {
-                    user.number.clone()
-                } else {
-                    format!("{} · {}", user.number, user.display_name)
-                };
-                (user.number, label)
-            })
-            .collect();
+        let options = desk_login_options(choices.desk_users, key);
         if options.is_empty() {
             return Effects::notice(Notice::error(NOBODY_MAY_ENTER));
         }
@@ -377,14 +366,10 @@ impl Kind for Extensions {
     }
 }
 
-const NOBODY_MAY_ENTER: &str = "Fai entrare: nessun interno può entrare (serve un numero di sole cifre e non essere una postazione).";
 const DESK_LOGIN_INTRO: &str =
     "Entra senza PIN. Chi è dentro ora esce, e chi entra lascia la postazione in cui si trova.";
 const DESK_USER_HINT: &str = "←→ per scegliere l'interno che entra.";
-const PIN_INTRO: &str = "Con il PIN l'interno entra in una postazione condivisa dal telefono (*11). Il PIN non viene mai mostrato.";
-const PIN_HINT: &str = "Da 4 a 8 cifre.";
-const DESK_NOTE: &str =
-    "Una postazione ha un solo telefono e nessun cellulare: telefoni e cellulare non si salvano.";
+const DESK_NOTE: &str = "Telefoni e cellulare non si salvano.";
 
 /// "2 telefoni".
 fn phones_label(count: u8) -> String {
@@ -419,10 +404,10 @@ fn devices_lines(devices: &ExtensionDevices) -> Vec<Line<'static>> {
     if let Some(warning) = mobile_warning(devices) {
         lines.push(Line::styled(warning, error_style()));
     }
-    lines.push(item(
-        "Postazione condivisa",
-        if devices.hot_desk { "sì" } else { "no" },
-    ));
+    // Per una postazione lo dice il titolo della sezione che segue.
+    if !devices.hot_desk {
+        lines.push(item("Postazione condivisa", "no"));
+    }
     lines.push(Line::raw(""));
     if devices.hot_desk {
         lines.push(heading("Postazione condivisa"));
@@ -592,25 +577,23 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
 fn settings_input(number: &str, form: &Form) -> ExtensionSettingsInput {
     let desk = form.value("hot_desk") == "true";
     let after = form.value("mobile_mode") == MOBILE_AFTER;
-    let (max_devices, mobile_number, mobile_mode, mobile_delay) = if desk {
-        (
-            "1".to_string(),
-            String::new(),
-            MOBILE_TOGETHER.to_string(),
-            String::new(),
-        )
-    } else {
-        (
-            form.value("max_devices").to_string(),
-            form.value("mobile_number").trim().to_string(),
-            form.value("mobile_mode").to_string(),
-            if after {
-                form.value("mobile_delay").trim().to_string()
-            } else {
-                String::new()
-            },
-        )
+    // Per una postazione i valori fissi, come i campi nascosti della web.
+    let device = |name: &str, typed: String| match desk_device_value(name) {
+        Some(fixed) if desk => fixed.to_string(),
+        _ => typed,
     };
+    let delay = if after {
+        form.value("mobile_delay").trim().to_string()
+    } else {
+        String::new()
+    };
+    let max_devices = device("max_devices", form.value("max_devices").to_string());
+    let mobile_number = device(
+        "mobile_number",
+        form.value("mobile_number").trim().to_string(),
+    );
+    let mobile_mode = device("mobile_mode", form.value("mobile_mode").to_string());
+    let mobile_delay = device("mobile_delay", delay);
     ExtensionSettingsInput {
         number: number.to_string(),
         display_name: form.value("display_name").trim().to_string(),

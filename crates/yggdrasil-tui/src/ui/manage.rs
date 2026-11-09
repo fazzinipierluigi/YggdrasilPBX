@@ -4,6 +4,7 @@
 //! modifica e conferma d'eliminazione con i blocchi (solo con
 //! `Scrittura`). Ogni sezione descrive i propri dati con un [`Kind`].
 
+use std::cell::Cell;
 use std::fmt;
 use std::time::Duration;
 
@@ -28,7 +29,7 @@ use crate::ui::app::{Action, Ctx, Effects, FormOverlay, Notice, Overlay, Poll, P
 use crate::ui::classes::Classes;
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::extensions::Extensions;
-use crate::ui::form::Form;
+use crate::ui::form::{Form, wrapped_rows};
 use crate::ui::inbound_routes::InboundRoutes;
 use crate::ui::layout::{KeyHint, error_style, muted_style, status_spans, wrapped};
 use crate::ui::outbound_routes::OutboundRoutes;
@@ -313,6 +314,10 @@ struct Pending {
     /// Risposte attese in tutto e risposte arrivate, in ordine.
     expected: usize,
     got: Vec<Value>,
+    /// Una risposta è stata un errore: le altre attese si scartano (la
+    /// richiesta resta finché non sono arrivate tutte, così non contano
+    /// per una richiesta nuova).
+    failed: usize,
 }
 
 impl Pending {
@@ -322,7 +327,12 @@ impl Pending {
             key,
             expected,
             got: Vec::new(),
+            failed: 0,
         }
+    }
+
+    fn received(&self) -> usize {
+        self.got.len() + self.failed
     }
 }
 
@@ -336,6 +346,9 @@ struct Detail<K: Kind> {
     poll: Poll,
     /// Righe scorse (il dettaglio può essere più alto dell'area).
     scroll: u16,
+    /// Righe che si possono scorrere, dall'ultimo disegno: l'ultima riga
+    /// resta in fondo all'area.
+    max_scroll: Cell<u16>,
 }
 
 /// Stato di una sezione di gestione.
@@ -492,7 +505,7 @@ impl<K: Kind> Manage<K> {
                     return Effects::default();
                 }
                 KeyCode::Down => {
-                    detail.scroll = detail.scroll.saturating_add(1).min(MAX_SCROLL);
+                    detail.scroll = detail.scroll.saturating_add(1).min(detail.max_scroll.get());
                     return Effects::default();
                 }
                 _ => {}
@@ -544,6 +557,7 @@ impl<K: Kind> Manage<K> {
                         error: None,
                         poll: poll_for(K::DETAIL_PERIOD),
                         scroll: 0,
+                        max_scroll: Cell::new(MAX_SCROLL),
                     });
                     return Effects::actions(self.tick(ctx));
                 }
@@ -677,16 +691,33 @@ impl<K: Kind> Manage<K> {
                         result.ok(),
                     )));
                 }
-                // Al primo errore si smette: le risposte che seguono non
-                // trovano più la richiesta e si scartano.
-                let value = match result {
-                    Ok(value) => value,
-                    Err(error) => return Effects::notice(Notice::error(error.message)),
+                // Dopo un errore le risposte che restano si scartano; la
+                // richiesta si chiude quando sono arrivate tutte.
+                let first_error = pending.failed == 0;
+                let effects = match result {
+                    Ok(value) if pending.failed == 0 => {
+                        pending.got.push(value);
+                        Effects::default()
+                    }
+                    Ok(_) => {
+                        pending.failed += 1;
+                        Effects::default()
+                    }
+                    Err(error) => {
+                        pending.failed += 1;
+                        if first_error {
+                            Effects::notice(Notice::error(error.message))
+                        } else {
+                            Effects::default()
+                        }
+                    }
                 };
-                pending.got.push(value);
-                if pending.got.len() < pending.expected {
+                if pending.received() < pending.expected {
                     self.pending = Some(pending);
-                    return Effects::default();
+                    return effects;
+                }
+                if pending.failed > 0 {
+                    return effects;
                 }
                 let Pending { key, got, .. } = pending;
                 match fetch {
@@ -766,7 +797,16 @@ impl<K: Kind> Manage<K> {
             }
             None => {}
         }
-        frame.render_widget(wrapped(lines).scroll((detail.scroll, 0)), area);
+        let width = usize::from(area.width);
+        let rows: usize = lines
+            .iter()
+            .map(|line| wrapped_rows(&line.to_string(), width))
+            .sum();
+        let max = rows.saturating_sub(usize::from(area.height));
+        let max = u16::try_from(max).unwrap_or(MAX_SCROLL).min(MAX_SCROLL);
+        detail.max_scroll.set(max);
+        let scroll = detail.scroll.min(max);
+        frame.render_widget(wrapped(lines).scroll((scroll, 0)), area);
     }
 
     fn render_list(&self, frame: &mut Frame, area: Rect, ctx: &Ctx) {

@@ -1015,6 +1015,51 @@ pub const MOBILE_DELAY_HINT: &str =
     "Richiesto con «Dopo un ritardo»: da 5 a 60 secondi. I telefoni squillano subito.";
 pub const HOT_DESK_DESCRIPTION: &str = "Telefono condiviso: un interno con PIN entra con *11, il suo numero e il PIN, ed esce con *12; da qui lo si fa entrare anche senza PIN. Una postazione ha un solo telefono, nessun PIN e nessun cellulare.";
 
+/// Spiegazione del PIN di accesso alle postazioni (pagina web e TUI).
+pub const PIN_INTRO: &str = "Con il PIN l'interno entra in una postazione condivisa dal telefono (*11). Il PIN non viene mai mostrato.";
+pub const PIN_HINT: &str = "Da 4 a 8 cifre.";
+/// "Fai entrare" senza nessun interno ammesso.
+pub const NOBODY_MAY_ENTER: &str = "Fai entrare: nessun interno può entrare (serve un numero di sole cifre e non essere una postazione).";
+
+/// Valori dei campi dei dispositivi che una postazione manda sempre: un
+/// telefono, nessun cellulare (il modulo web li ha nascosti, la TUI li usa
+/// al posto di quelli scritti).
+pub const DESK_DEVICES: [(&str, &str); 4] = [
+    ("max_devices", "1"),
+    ("mobile_number", ""),
+    ("mobile_mode", MOBILE_TOGETHER),
+    ("mobile_delay", ""),
+];
+
+/// Valore fisso del campo `name` per una postazione, se ne ha uno.
+pub fn desk_device_value(name: &str) -> Option<&'static str> {
+    DESK_DEVICES
+        .iter()
+        .find(|(field, _)| *field == name)
+        .map(|(_, value)| *value)
+}
+
+/// Interni che si possono far entrare nella postazione `desk`, come
+/// `(numero, "numero · nome")`: mai la postazione stessa (l'elenco può
+/// essere stato letto prima che l'interno diventasse postazione).
+pub fn desk_login_options(
+    users: Vec<crate::server::MemberOption>,
+    desk: &str,
+) -> Vec<(String, String)> {
+    users
+        .into_iter()
+        .filter(|user| user.number != desk)
+        .map(|user| {
+            let text = if user.display_name.is_empty() {
+                user.number.clone()
+            } else {
+                format!("{} · {}", user.number, user.display_name)
+            };
+            (user.number, text)
+        })
+        .collect()
+}
+
 /// "dopo 15 secondi" o "insieme ai telefoni".
 pub fn mobile_mode_label(delay: Option<u8>) -> String {
     match delay {
@@ -1132,10 +1177,10 @@ fn DevicesCard(
             class=move || if desk.get() { "contents" } else { "hidden" }
             disabled=move || !desk.get()
         >
-            <input type="hidden" name="max_devices" value="1" />
-            <input type="hidden" name="mobile_number" value="" />
-            <input type="hidden" name="mobile_mode" value=MOBILE_TOGETHER />
-            <input type="hidden" name="mobile_delay" value="" />
+            {DESK_DEVICES
+                .iter()
+                .map(|(name, value)| view! { <input type="hidden" name=*name value=*value /> })
+                .collect_view()}
             <p data-name="DeskDevicesNote" class="text-sm text-muted-foreground md:col-span-2">
                 "Una postazione ha un solo telefono e nessun cellulare."
             </p>
@@ -1322,7 +1367,7 @@ fn PinCard(
         <div data-name="PinCard">
             <SectionCard
                 title="Accesso alle postazioni"
-                description="Con il PIN l'interno entra in una postazione condivisa dal telefono (*11). Il PIN non viene mai mostrato."
+                description=PIN_INTRO
             >
                 <div class="flex flex-col gap-3">
                     <div class="flex flex-wrap items-center gap-3">
@@ -1407,7 +1452,7 @@ fn PinCommands(
                         autocomplete="new-password"
                         pattern="[0-9]{4,8}"
                         maxlength=8
-                        hint="Da 4 a 8 cifre."
+                        hint=PIN_HINT
                         error=set_error
                     />
                     <Button
@@ -1564,20 +1609,7 @@ fn DeskCommands(
     let login_error = Signal::derive(move || login.value().get().and_then(Result::err));
     let logout_error = move || logout.value().get().and_then(Result::err);
     let busy = move || !hydrated.get() || login.pending().get() || logout.pending().get();
-    // La postazione stessa non entra in sé (l'elenco viene dal modulo, letto
-    // prima che l'interno diventasse postazione).
-    let options: Vec<(String, String)> = users
-        .into_iter()
-        .filter(|user| user.number != desk)
-        .map(|user| {
-            let text = if user.display_name.is_empty() {
-                user.number.clone()
-            } else {
-                format!("{} · {}", user.number, user.display_name)
-            };
-            (user.number, text)
-        })
-        .collect();
+    let options = desk_login_options(users, &desk);
     let first = options
         .first()
         .map(|(number, _)| number.clone())
@@ -1617,9 +1649,7 @@ fn DeskCommands(
                     .into_any()
             } else {
                 view! {
-                    <p class="text-sm text-muted-foreground">
-                        "Fai entrare: nessun interno può entrare (serve un numero di sole cifre e non essere una postazione)."
-                    </p>
+                    <p class="text-sm text-muted-foreground">{NOBODY_MAY_ENTER}</p>
                 }
                     .into_any()
             }}
