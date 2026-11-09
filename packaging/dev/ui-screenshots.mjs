@@ -48,6 +48,12 @@ const tenantPages = [
   ['rotte-uscita-nuova', `/${tenant}/admin/outbound-routes/new`],
   ['rotte-entrata-nuova', `/${tenant}/admin/inbound-routes/new`],
   ['classi-nuova', `/${tenant}/admin/classes/new`],
+  // Pagine di modifica con i dati del seed: interno con due telefoni e
+  // cellulare, interno con PIN, postazione condivisa, classe di servizio.
+  ['interno-101', `/${tenant}/admin/extensions/101`],
+  ['interno-102', `/${tenant}/admin/extensions/102`],
+  ['postazione-104', `/${tenant}/admin/extensions/104`],
+  ['classe-italia', `/${tenant}/admin/classes/italia`],
 ];
 const platformPages = [
   ['piattaforma-dashboard', '/platform/'],

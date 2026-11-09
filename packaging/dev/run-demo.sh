@@ -16,7 +16,9 @@
 #   packaging/dev/run-demo.sh logs     log del servizio (journalctl -f)
 #   packaging/dev/run-demo.sh tui      apre la TUI nel container
 #   packaging/dev/run-demo.sh seed     dati d'esempio (interni, coda, trunk, rotte,
-#                                      12 chiamate nel registro); si può ripetere
+#                                      classe di servizio, postazione 104 e PIN
+#                                      2468 di 102, 12 chiamate nel registro);
+#                                      si può ripetere
 #   packaging/dev/run-demo.sh shots [dir]  screenshot di tutte le pagine (Node e
 #                                      chromium sull'host; default ./ui-shots;
 #                                      YGGDRASIL_DEMO_URL, default http://localhost:8090)

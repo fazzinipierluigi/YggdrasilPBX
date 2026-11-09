@@ -2561,6 +2561,16 @@ def check_full():
                     for r in rows))
 
 
+def check_desk():
+    # 16g: 100 chiama 102 mentre 102 è nella postazione 300; risponde la
+    # postazione, e il record dice che ha risposto 102 (l'occupante).
+    return any(r["direction"] == "Interna" and r["caller"]["number"] == "100"
+               and r["callee"]["number"] == "102" and r["outcome"] == "Risposta"
+               and r["answered_by"] == "102"
+               and ("300", "risposto") in [(s["subject"], s["outcome"]) for s in steps(r, "ring")]
+               for r in rows)
+
+
 ok = bool(globals()["check_" + name]())
 if not ok and name != "ready":
     print("   prova %s fallita su %d righe ricevute:" % (name, len(rows)))
@@ -2702,6 +2712,177 @@ for number in 0699887766 0123456 39123456 391100 $cdr_e164; do
     check "$number assente dal log del servizio e da quelli raccolti dall'init" \
         absent_from_logs "$number"
 done
+
+echo "== 16g. interni avanzati con SIPp: classe di servizio, due telefoni sullo stesso interno, postazione condivisa (*11/*12, blocco dopo 5 PIN sbagliati)"
+# Dati nuovi (REST): rotta "cellulari" _3XXXXXXXXX (prepend 39) sul trunk
+# prov; classe "base" con la sola rotta nazionali, assegnata a 100; 101 con
+# due telefoni (max_devices 2: il secondo registra il Contact sulla 5075);
+# 300 postazione condivisa (Contact sulla 5076); 102 con un PIN. Il PIN è
+# di 8 cifre perché il controllo finale lo cerca nei log. Le cifre dopo *11
+# arrivano in DTMF RFC 2833 (play_dtmf di SIPp, call-desk-login.xml).
+desk_pin=73915846
+# desk_occupant <postazione>: occupante nello specchio (GET /hot-desks),
+# "libera" se nessuno, nulla se la postazione manca o la richiesta fallisce.
+desk_occupant() {
+    api postazioni GET "/$tenant_slug/hot-desks" "$acme_cookie" >/dev/null
+    json_get /root/ui-postazioni.body \
+        '[x["occupant"] or "libera" for x in d if x["desk"] == "'"$1"'"][0]'
+}
+desk_occupant_is() {
+    [ "$(desk_occupant "$1")" = "$2" ]
+}
+# asterisk_log_has <testo>: riga del log di Asterisk (verbosità 0: solo
+# avvisi ed errori) che contiene il testo.
+asterisk_log_has() {
+    grep -qF -- "$1" /var/log/yggdrasil/asterisk.log
+}
+
+advanced_time=$(date +%s)
+ui_status=$(api rotta-cellulari POST "/$tenant_slug/outbound-routes" "$acme_cookie" \
+    'name=cellulari&priority=2&pattern=_3XXXXXXXXX&strip=0&prepend=39&trunk=prov')
+check "POST /$tenant_slug/outbound-routes cellulari _3XXXXXXXXX prepend 39 -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201"
+ui_status=$(api classe-base POST "/$tenant_slug/classes-of-service" "$acme_cookie" \
+    'name=base&description=Solo+nazionali&allowed_routes=nazionali')
+check "POST /$tenant_slug/classes-of-service base (solo la rotta nazionali) -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201"
+ui_status=$(api opzioni-100 PUT "/$tenant_slug/extensions/100/options" "$acme_cookie" 'class_of_service=base')
+check "PUT /$tenant_slug/extensions/100/options class_of_service=base -> 200 (stato $ui_status)" \
+    test "$ui_status" = "200"
+ui_status=$(api opzioni-101 PUT "/$tenant_slug/extensions/101/options" "$acme_cookie" 'max_devices=2')
+check "PUT /$tenant_slug/extensions/101/options max_devices=2 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api interno-300 POST "/$tenant_slug/extensions" "$acme_cookie" 'number=300&display_name=Postazione')
+check "POST /$tenant_slug/extensions 300 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+user_300=$(json_get /root/ui-interno-300.body 'd["sip_username"]')
+password_300=$(json_get /root/ui-interno-300.body 'd["sip_password"]')
+check "la creazione di 300 restituisce l'utente SIP $user_300 e una password" \
+    test "$user_300 $([ -n "$password_300" ] && echo password)" = "$tenant_slug-300 password"
+ui_status=$(api opzioni-300 PUT "/$tenant_slug/extensions/300/options" "$acme_cookie" 'hot_desk=true')
+check "PUT /$tenant_slug/extensions/300/options hot_desk=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api pin-102 PUT "/$tenant_slug/extensions/102/pin" "$acme_cookie" "pin=$desk_pin")
+check "PUT /$tenant_slug/extensions/102/pin -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la risposta del PIN non contiene il PIN" not grep -qF -- "$desk_pin" /root/ui-pin-102.body
+check "ultimo reload via ARI riuscito e successivo alle modifiche, entro 30 s" \
+    wait_for 30 reload_ok_since "$advanced_time"
+check "pjsip.conf: l'endpoint $tenant_slug-100 usa il context della classe base" \
+    grep -qxF "context = tenant-$tenant_slug-cos_base" /etc/yggdrasil/asterisk/pjsip.conf
+check "pjsip.conf: l'aor di $tenant_slug-101 accetta 2 contatti" \
+    grep -qx 'max_contacts = 2' /etc/yggdrasil/asterisk/pjsip.conf
+check "extensions.conf non contiene il PIN in chiaro" \
+    not grep -qF -- "$desk_pin" /etc/yggdrasil/asterisk/extensions.conf
+check "l'endpoint $tenant_slug-300 è caricato in Asterisk entro 30 s" \
+    wait_for 30 ari_endpoint_exists "$tenant_slug-300"
+check "GET /$tenant_slug/hot-desks: la postazione 300 è libera" desk_occupant_is 300 libera
+
+echo "-- 1. classe di servizio: 100 (classe base) chiama 3331234567, rifiutato; 101 (senza classe) esce"
+check "UAS del provider in ascolto sulla 5060 (per 100 non deve ricevere INVITE)" \
+    sipp_relay prov start uas-prov -sf /sipp/uas.xml -p 5060 -m 1
+check "100 chiama 3331234567: 404, la rotta cellulari non è nella classe base (SIPp: codice 0)" \
+    sipp_relay tel run 30 -sf /sipp/call-rejected.xml -s 3331234567 \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -m 1 "$pbx"
+sleep 2
+invites_prov=$(sipp_count prov uas-prov 'INVITE sip:')
+check "il provider non ha ricevuto nessun INVITE (ricevuti: ${invites_prov:-?})" test "$invites_prov" = "0"
+check "101 chiama 3331234567 e risponde il provider (SIPp di 101: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 3331234567 \
+    -key caller "$user_101" -au "$user_101" -ap "$password_101" -d 2000 -m 1 "$pbx"
+check "il provider ha risposto e ha ricevuto il BYE (SIPp del provider: codice 0)" \
+    sipp_relay prov wait uas-prov 15
+invites_mobile=$(sipp_count prov uas-prov 'INVITE sip:393331234567@')
+check "il provider ha ricevuto INVITE sip:393331234567@… (ricevuti: ${invites_mobile:-?})" \
+    test "$invites_mobile" -gt 0
+check "provider finto in ascolto (risponde a qualunque numero)" \
+    sipp_relay prov start uas-prov -sf /sipp/uas.xml -p 5060 -m 1
+check "100 chiama 0123456, permesso dalla classe base: risponde il provider (SIPp di 100: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 0123456 \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 2000 -m 1 "$pbx"
+check "il provider ha risposto e ha ricevuto il BYE (SIPp del provider: codice 0)" \
+    sipp_relay prov wait uas-prov 15
+
+echo "-- 2. due telefoni sullo stesso interno: 100 chiama 101, squillano entrambi"
+check "REGISTER del secondo telefono di $user_101 (Contact sulla porta 5075) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_101" -au "$user_101" -ap "$password_101" \
+    -key contact_port 5075 -p 5075 -m 1 "$pbx"
+check "primo telefono di 101 in ascolto sulla 5072 (risponde)" \
+    sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 5072 -m 1
+check "secondo telefono di 101 in ascolto sulla 5075 (squilla senza rispondere)" \
+    sipp_relay tel start uas-101b -sf /sipp/uas-ring.xml -p 5075 -m 1
+check "100 chiama 101 (SIPp di 100: codice 0)" sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 101 \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 2000 -m 1 "$pbx"
+check "il primo telefono ha risposto e ha ricevuto il BYE (SIPp: codice 0)" sipp_relay tel wait uas-101 15
+check "il secondo telefono ha squillato e ha ricevuto il CANCEL (SIPp: codice 0)" \
+    sipp_relay tel wait uas-101b 15
+invites_101b=$(sipp_count tel uas-101b 'INVITE sip:')
+check "il secondo telefono di 101 ha ricevuto l'INVITE (ricevuti: ${invites_101b:-?})" test "$invites_101b" -gt 0
+
+echo "-- 3. postazione 300: *11, interno 102 e PIN in DTMF; la chiamata a 102 squilla anche sulla postazione"
+check "REGISTER di $user_300 (Contact sulla porta 5076) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_300" -au "$user_300" -ap "$password_300" \
+    -key contact_port 5076 -p 5076 -m 1 "$pbx"
+check "la postazione 300 compone *11, poi 102# e il PIN# (SIPp: codice 0, chiude Asterisk)" \
+    sipp_relay tel run 40 -sf /sipp/call-desk-login.xml -s '*11' -key user 102 -key pin "$desk_pin" \
+    -key caller "$user_300" -au "$user_300" -ap "$password_300" -m 1 "$pbx"
+check "GET /$tenant_slug/hot-desks: la postazione 300 è occupata da 102 entro 10 s" \
+    wait_for 10 desk_occupant_is 300 102
+check "telefono di 102 in ascolto sulla 5074 (squilla senza rispondere)" \
+    sipp_relay tel start uas-102 -sf /sipp/uas-ring.xml -p 5074 -m 1
+check "postazione 300 in ascolto sulla 5076 (risponde)" \
+    sipp_relay tel start uas-300 -sf /sipp/uas.xml -p 5076 -m 1
+check "100 chiama 102 (SIPp di 100: codice 0)" sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 102 \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 2000 -m 1 "$pbx"
+check "la postazione ha risposto e ha ricevuto il BYE (SIPp della postazione: codice 0)" \
+    sipp_relay tel wait uas-300 15
+check "il telefono di 102 ha squillato e ha ricevuto il CANCEL (SIPp di 102: codice 0)" \
+    sipp_relay tel wait uas-102 15
+
+echo "-- 4. *12: la postazione esce, la chiamata a 102 non squilla più sulla postazione"
+check "la postazione 300 compone *12 (SIPp: codice 0, chiude Asterisk)" \
+    sipp_relay tel run 20 -sf /sipp/call-closed-by-pbx.xml -s '*12' \
+    -key caller "$user_300" -au "$user_300" -ap "$password_300" -m 1 "$pbx"
+check "GET /$tenant_slug/hot-desks: la postazione 300 è libera entro 10 s" \
+    wait_for 10 desk_occupant_is 300 libera
+check "postazione 300 in ascolto sulla 5076 (non deve ricevere INVITE)" \
+    sipp_relay tel start uas-300 -sf /sipp/uas.xml -p 5076 -m 1
+check "telefono di 102 in ascolto sulla 5074 (risponde)" sipp_relay tel start uas-102 -sf /sipp/uas.xml -p 5074 -m 1
+check "100 chiama 102 (SIPp di 100: codice 0)" sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 102 \
+    -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 2000 -m 1 "$pbx"
+check "102 ha risposto e ha ricevuto il BYE (SIPp di 102: codice 0)" sipp_relay tel wait uas-102 15
+sleep 2
+invites_300=$(sipp_count tel uas-300 'INVITE sip:')
+check "la postazione non ha ricevuto nessun INVITE (ricevuti: ${invites_300:-?})" test "$invites_300" = "0"
+check "postazione 300 fermata" sipp_relay tel stop uas-300
+
+echo "-- 5. cinque PIN sbagliati: postazione e interno bloccati, *11 rifiutato prima delle cifre"
+for attempt in 1 2 3 4 5; do
+    check "tentativo $attempt: *11, 102# e un PIN sbagliato (SIPp: codice 0, chiude Asterisk)" \
+        sipp_relay tel run 40 -sf /sipp/call-desk-login.xml -s '*11' -key user 102 -key pin 11112222 \
+        -key caller "$user_300" -au "$user_300" -ap "$password_300" -m 1 "$pbx"
+done
+check "il log di Asterisk riporta il blocco della postazione 300" \
+    asterisk_log_has "tenant $tenant_slug: postazione 300 bloccata per 15 minuti dopo 5 PIN sbagliati"
+check "il log di Asterisk riporta il blocco dell'interno 102" \
+    asterisk_log_has "tenant $tenant_slug: interno 102 bloccato per 15 minuti dopo 5 PIN sbagliati"
+# Bloccata, la postazione rifiuta subito, prima di leggere le cifre: il
+# BYE arriva in circa 3 s. Senza blocco *11 aspetterebbe le cifre (due
+# Read da 10 s) e SIPp non finirebbe entro i 10 s.
+check "*11 dalla postazione bloccata: Asterisk chiude entro 10 s senza leggere le cifre (SIPp: codice 0)" \
+    sipp_relay tel run 10 -sf /sipp/call-closed-by-pbx.xml -s '*11' \
+    -key caller "$user_300" -au "$user_300" -ap "$password_300" -m 1 "$pbx"
+check "GET /$tenant_slug/hot-desks: la postazione 300 è ancora libera" desk_occupant_is 300 libera
+check "nessun canale rimasto in Asterisk (GET /ari/channels) entro 10 s" wait_for 10 ari_channels_are_zero
+
+echo "-- 6. registro chiamate e log"
+# cdr_desk_ready: il record della chiamata di 16g, punto 3, è nella prima
+# pagina del registro (senza stampare le righe a ogni tentativo).
+cdr_desk_ready() {
+    [ "$(cdr_fetch cdr-postazione "$acme_cookie")" = "200" ] &&
+        cdr_check /root/ui-cdr-postazione.body desk >/dev/null
+}
+wait_for 10 cdr_desk_ready || true
+check "registro: 100 -> 102 risposta dalla postazione 300 (squillo 'risposto'), answered_by 102" \
+    cdr_check /root/ui-cdr-postazione.body desk
+check "il PIN non compare nel log di Asterisk" not grep -qF -- "$desk_pin" /var/log/yggdrasil/asterisk.log
+check "il PIN non compare nel log del servizio né in quelli raccolti dall'init" absent_from_logs "$desk_pin"
 
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione

@@ -4,7 +4,8 @@
 #                               install.sh, wizard di setup, configurazione
 #                               dietro proxy, avvio con Asterisk
 #   demo-provision.sh seed      dati d'esempio del tenant via API REST (interni,
-#                               coda, trunk, rotte); idempotente
+#                               coda, trunk, rotte, classe di servizio,
+#                               postazione condivisa e PIN); idempotente
 #   demo-provision.sh serve     solo il server HTTPS degli artefatti (a ogni
 #                               riavvio del container: lo usa yggdrasil se deve
 #                               riscaricare Asterisk)
@@ -152,6 +153,17 @@ seed_one() {
     say "$label: creato"
 }
 
+# seed_put <descrizione> <percorso> <dati...>: PUT di un modulo (opzioni
+# dell'interno, PIN), deve rispondere 200. Le opzioni sono una sostituzione
+# completa: ripeterla lascia lo stesso stato.
+seed_put() {
+    local label=$1 path=$2 code
+    shift 2
+    code=$(api PUT "$path" "$@")
+    [ "$code" = "200" ] || { echo "$label: PUT $path -> $code" >&2; exit 1; }
+    say "$label: impostato"
+}
+
 seed_demo() {
     health || { echo "il servizio non risponde su 127.0.0.1:$DEMO_PORT" >&2; exit 1; }
     seed_one "interno 101" extensions 101 -d number=101 --data-urlencode "display_name=Mario Rossi"
@@ -170,6 +182,16 @@ seed_demo() {
         --data-urlencode "pattern=_0X." -d strip=0 -d trunk=provider_demo
     seed_one "rotta in entrata" inbound-routes centralino -d name=centralino -d trunk=provider_demo \
         -d did=0212345678 -d destination_kind=queue -d destination_number=800
+    # Interni avanzati (Fase 2, pezzo 1): classe di servizio, 101 con due
+    # telefoni e il cellulare dopo 15 s, 104 postazione condivisa, 102 con
+    # il PIN 2468 per entrare nella postazione (*11, 102#, 2468#).
+    seed_one "classe italia" classes-of-service italia -d name=italia \
+        --data-urlencode "description=Solo chiamate in Italia" -d allowed_routes=esterne
+    seed_one "interno 104" extensions 104 -d number=104 --data-urlencode "display_name=Sala riunioni"
+    seed_put "101: classe italia, due telefoni, cellulare" /extensions/101/options \
+        -d class_of_service=italia -d max_devices=2 -d mobile_number=0331234567 -d mobile_delay=15
+    seed_put "104: postazione condivisa" /extensions/104/options -d hot_desk=true
+    seed_put "PIN di 102" /extensions/102/pin -d pin=2468
 }
 
 case "${1:-}" in
