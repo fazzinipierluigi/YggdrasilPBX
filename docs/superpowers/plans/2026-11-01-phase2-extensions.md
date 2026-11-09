@@ -93,11 +93,11 @@
 - Consumes: eventi di Task 2.
 - Produces: chiamata da postazione occupata → chiamante = occupante, passaggio `hotdesk` con postazione e occupante; squillo del cellulare = passaggio `ring` della stessa chiamata con il numero esterno (censurato come gli altri numeri esterni), nessun record separato per il canale `Local`.
 
-- [ ] **Step 1: Test (falliscono)** con sequenze di eventi ARI registrate/sintetiche come i test esistenti del collettore: chiamata da postazione occupata; chiamata all'interno con cellulare che risponde; con cellulare che non risponde e telefono che risponde; un solo record per chiamata; frase e colonne del passaggio `hotdesk`; censura del numero del cellulare senza `PersonalData`.
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa.**
-- [ ] **Step 4:** `cargo test --workspace` + clippy → PASS (TUI compresa: usa le stesse funzioni).
-- [ ] **Step 5: Commit** `feat: postazioni condivise e cellulare nel registro chiamate`.
+- [x] **Step 1: Test (falliscono)** con sequenze di eventi ARI registrate/sintetiche come i test esistenti del collettore: chiamata da postazione occupata; chiamata all'interno con cellulare che risponde; con cellulare che non risponde e telefono che risponde; un solo record per chiamata; frase e colonne del passaggio `hotdesk`; censura del numero del cellulare senza `PersonalData`.
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa.**
+- [x] **Step 4:** `cargo test --workspace` + clippy → PASS (TUI compresa: usa le stesse funzioni).
+- [x] **Step 5: Commit** `feat: postazioni condivise e cellulare nel registro chiamate`.
 
 ### Task 5: Pannello web
 
