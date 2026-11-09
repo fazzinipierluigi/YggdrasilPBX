@@ -109,11 +109,11 @@
 - Consumes: servizi di Task 3, kit della UI (`ListGrid`, `RowEditButton`, `EditPageHeader`, `PageHeader`, `SelectField`, `CheckField`, `TextField`, `Toast`, `DeleteCard`, `EmptyState`).
 - Produces: pagine `/{t}/admin/classes`, `/{t}/admin/classes/new`, `/{t}/admin/classes/{nome}`; nella pagina dell'interno la sezione "Dispositivi e reperibilità" (telefoni, cellulare con modalità e ritardo, classe di servizio, postazione condivisa, PIN impostabile e cancellabile senza mai mostrarlo) e, per le postazioni, lo stato con occupante, "Fai entrare…" e "Libera postazione"; per un interno con PIN, dove si trova.
 
-- [ ] **Step 1: Test (falliscono):** SSR delle pagine con `data-name` dei componenti; voce di menu solo con `Routes: Elenco`; scelta delle rotte permesse con componenti del registro (checkbox/switch con hidden input, nomi dei campi documentati); pagina dell'interno con la sezione nuova, avviso se il cellulare non è raggiungibile con la classe (Review Focus 2), campo PIN vuoto dopo il salvataggio e nessun hash nell'HTML (Review Focus 5); postazione occupata mostra l'occupante e i comandi solo con `Extensions: Scrittura`; test server delle server function con permessi e `assert_edit_page` per le pagine di modifica delle classi.
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa** con il kit; guardia `no_raw_controls` verde.
-- [ ] **Step 4:** build-site + `cargo test --workspace` + clippy → PASS; screenshot (chiaro/scuro, 1440/390) di lista e modifica classi e della pagina dell'interno e di una postazione, guardati e corretti; prova nel browser sulla demo: creare una classe, assegnarla, impostare PIN, far entrare e liberare una postazione, con i toast.
-- [ ] **Step 5: Commit** `feat: classi di servizio, dispositivi e postazioni condivise nel pannello web`.
+- [x] **Step 1: Test (falliscono):** SSR delle pagine con `data-name` dei componenti; voce di menu solo con `Routes: Elenco`; scelta delle rotte permesse con componenti del registro (checkbox/switch con hidden input, nomi dei campi documentati); pagina dell'interno con la sezione nuova, avviso se il cellulare non è raggiungibile con la classe (Review Focus 2), campo PIN vuoto dopo il salvataggio e nessun hash nell'HTML (Review Focus 5); postazione occupata mostra l'occupante e i comandi solo con `Extensions: Scrittura`; test server delle server function con permessi e `assert_edit_page` per le pagine di modifica delle classi.
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa** con il kit; guardia `no_raw_controls` verde.
+- [x] **Step 4:** build-site + `cargo test --workspace` + clippy → PASS; screenshot (chiaro/scuro, 1440/390) di lista e modifica classi e della pagina dell'interno e di una postazione, guardati e corretti; prova nel browser sulla demo: creare una classe, assegnarla, impostare PIN, far entrare e liberare una postazione, con i toast.
+- [x] **Step 5: Commit** `feat: classi di servizio, dispositivi e postazioni condivise nel pannello web`.
 
 ### Task 6: TUI
 
