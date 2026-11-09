@@ -38,7 +38,12 @@ const RUN: &str = "run";
 /// `UserEvent` di risposta (tutti gli eventi, per `tree`). In loopback la
 /// risposta arriva in millisecondi.
 pub const ASTDB_TIMEOUT: Duration = Duration::from_secs(3);
-/// Chiavi massime di `tree`: lo stesso limite del ciclo nel dialplan.
+/// Chiavi massime di `tree`: lo stesso limite del ciclo nel dialplan. Il
+/// dialplan ha anche un limite di lunghezza: l'elenco di `DB_KEYS` (chiavi
+/// separate da virgole) sotto i 4000 caratteri, perché `Set` tronca in
+/// silenzio a 4095 (VAR_BUF_SIZE). Con chiavi di 4 cifre il limite reale è
+/// quindi circa 800 chiavi (790 verificate su Asterisk 22.11, 900 rifiutate
+/// con `reason: size`).
 const MAX_TREE: usize = 1000;
 
 #[derive(Debug, thiserror::Error)]
@@ -57,6 +62,14 @@ pub enum AstDbError {
 
     #[error("risposta di AstDB non valida: {0}")]
     Protocol(String),
+
+    #[error("troppe chiavi in {family}: oltre 1000, o elenco da 4000 caratteri in su")]
+    TooLarge { family: String },
+
+    #[error(
+        "chiave non valida in {family} (filtrata: «{near}»): va cancellata a mano in Asterisk (database del)"
+    )]
+    InvalidKey { family: String, near: String },
 }
 
 /// `true` per i canali creati da [`AstDbClient`]
@@ -217,9 +230,29 @@ impl AstDbClient {
         }
     }
 
+    /// Cancella `family/key` solo se vale ancora `expected`, nella stessa
+    /// esecuzione del dialplan; `false` se la chiave manca o vale altro.
+    pub async fn del_if(
+        &self,
+        family: &str,
+        key: &str,
+        expected: &str,
+    ) -> Result<bool, AstDbError> {
+        let family = relative_family(family)?;
+        check_key(key)?;
+        check_value(expected)?;
+        let reply = self.single("delif", family, key, expected).await?;
+        match reply.get("found").map(String::as_str) {
+            Some("1") => Ok(true),
+            Some("0") => Ok(false),
+            _ => Err(AstDbError::Protocol("delif senza found".into())),
+        }
+    }
+
     /// Chiavi del primo livello sotto `family` (`DB_KEYS`) con i loro
     /// valori, nell'ordine di Asterisk; vuoto se la famiglia non ne ha.
     pub async fn tree(&self, family: &str) -> Result<Vec<(String, String)>, AstDbError> {
+        let full = family.to_string();
         let family = relative_family(family)?;
         let collect = async {
             let (_waiting, mut replies) = self.start("tree", family, "", "").await?;
@@ -247,9 +280,19 @@ impl AstDbClient {
                         }
                         return Ok(items);
                     }
-                    // Anche un elenco troncato dal dialplan (chiave non
-                    // valida, troppe chiavi): mai un elenco parziale.
-                    _ => return Err(AstDbError::Failed),
+                    // Elenco troncato dal dialplan: mai un elenco parziale.
+                    _ => {
+                        return Err(match reply.get("reason").map(String::as_str) {
+                            Some("size") => AstDbError::TooLarge {
+                                family: full.clone(),
+                            },
+                            Some("key") => AstDbError::InvalidKey {
+                                family: full.clone(),
+                                near: reply.get("key").cloned().unwrap_or_default(),
+                            },
+                            _ => AstDbError::Failed,
+                        });
+                    }
                 }
             }
         };

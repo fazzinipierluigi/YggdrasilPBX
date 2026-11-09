@@ -32,7 +32,7 @@ use super::astdb::{AstDb, AstDbError, HotDesk, Orphan};
 use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::{Bson, doc};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use yggdrasil_ari::{AriCallEvent, CallEvent};
@@ -348,7 +348,9 @@ async fn run_operation(
         },
     };
     match outcome {
-        Ok(()) => reconcile_tenant(&tenant.db, slug, db, &state.hotdesk).await,
+        Ok(()) => reconcile_tenant(&tenant.db, slug, db, &state.hotdesk)
+            .await
+            .map_err(ServiceError::from),
         Err(Failed { error, wrote }) => {
             tracing::warn!("AstDB: {error}");
             // AstDB può essere a metà: lo specchio segue AstDB, se Asterisk
@@ -508,32 +510,62 @@ fn is_desk(extensions: &[Extension], desk: &str) -> bool {
         .any(|extension| extension.number == desk && extension.hot_desk)
 }
 
+/// Errore di un riallineamento, con la causa per il log.
+#[derive(Debug)]
+enum ReconcileError {
+    AstDb(AstDbError),
+    Mongo(String),
+}
+
+impl std::fmt::Display for ReconcileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReconcileError::AstDb(error) => write!(f, "{error}"),
+            ReconcileError::Mongo(error) => write!(f, "MongoDB: {error}"),
+        }
+    }
+}
+
+impl From<ReconcileError> for ServiceError {
+    fn from(error: ReconcileError) -> Self {
+        match error {
+            ReconcileError::AstDb(error) => astdb_failed(error),
+            ReconcileError::Mongo(error) => ServiceError::internal(error),
+        }
+    }
+}
+
+fn mongo_failed(error: impl std::fmt::Display) -> ReconcileError {
+    ReconcileError::Mongo(error.to_string())
+}
+
 /// Riallinea il tenant `slug` da AstDB: legge `hotdesk` e `at`, porta lo
-/// specchio sulle coppie valide e cancella le chiavi orfane già viste
-/// orfane (con lo stesso valore) al riallineamento precedente del tenant.
-/// Lo specchio cambia solo se vale ancora quanto letto all'inizio: un
-/// evento arrivato nel frattempo non è sovrascritto.
+/// specchio sulle coppie valide e poi cancella le chiavi orfane già viste
+/// orfane, con lo stesso valore, da almeno [`HotDesk::orphan_min_age`]
+/// (con `delif`: solo se valgono ancora quel valore). Lo specchio cambia
+/// solo se vale ancora quanto letto all'inizio: un evento arrivato nel
+/// frattempo non è sovrascritto. Un `tree` che fallisce (anche un elenco
+/// troncato dal dialplan) ferma tutto prima di qualunque scrittura; la
+/// memoria degli orfani del tenant cambia solo a riallineamento riuscito.
 async fn reconcile_tenant(
     db: &mongodb::Database,
     slug: &str,
     astdb: &dyn AstDb,
     hotdesk: &HotDesk,
-) -> Result<(), ServiceError> {
-    let extensions = domain::list_extensions(db)
-        .await
-        .map_err(ServiceError::internal)?;
+) -> Result<(), ReconcileError> {
+    let extensions = domain::list_extensions(db).await.map_err(mongo_failed)?;
     let hotdesk_name = hotdesk_family(slug);
     let at_name = at_family(slug);
     let desks: BTreeMap<String, String> = astdb
         .tree(&hotdesk_name)
         .await
-        .map_err(astdb_failed)?
+        .map_err(ReconcileError::AstDb)?
         .into_iter()
         .collect();
     let users: BTreeMap<String, String> = astdb
         .tree(&at_name)
         .await
-        .map_err(astdb_failed)?
+        .map_err(ReconcileError::AstDb)?
         .into_iter()
         .collect();
 
@@ -571,71 +603,94 @@ async fn reconcile_tenant(
                     doc! { "$set": { "occupant": wanted } },
                 )
                 .await
-                .map_err(ServiceError::internal)?;
+                .map_err(mongo_failed)?;
         }
     }
 
-    // Seconda volta orfana con lo stesso valore: si cancella, dopo averla
-    // riletta (se il telefono l'ha appena cambiata resta). La prima volta si
-    // ricorda soltanto (un `*11` del telefono a metà la completerebbe subito
-    // dopo). La memoria del tenant cambia solo alla fine: un errore a metà
-    // lascia gli orfani già visti per la passata seguente.
-    let previous: HashSet<Orphan> = match hotdesk.orphans.lock() {
-        Ok(seen) => seen.iter().filter(|(s, ..)| s == slug).cloned().collect(),
-        Err(_) => HashSet::new(),
+    // Orfana già vista con lo stesso valore da almeno `orphan_min_age`: si
+    // cancella con `delif`. Prima no: un `*11` del telefono a metà la
+    // completerebbe subito dopo, e i tentativi ravvicinati dopo una
+    // connessione non devono bastare a farla maturare.
+    let now = std::time::Instant::now();
+    let previous: HashMap<Orphan, std::time::Instant> = match hotdesk.orphans.lock() {
+        Ok(seen) => seen
+            .iter()
+            .filter(|((s, ..), _)| s == slug)
+            .map(|(orphan, at)| (orphan.clone(), *at))
+            .collect(),
+        Err(_) => HashMap::new(),
     };
     let mut remember = Vec::new();
     for (family, key, value) in orphans {
         let entry = (slug.to_string(), family, key, value);
-        if !previous.contains(&entry) {
-            remember.push(entry);
-            continue;
-        }
-        let now = astdb.get(&entry.1, &entry.2).await.map_err(astdb_failed)?;
-        if now.as_deref() == Some(entry.3.as_str()) {
-            astdb.del(&entry.1, &entry.2).await.map_err(astdb_failed)?;
+        match previous.get(&entry) {
+            Some(first) if now.duration_since(*first) >= hotdesk.orphan_min_age => {
+                astdb
+                    .del_if(&entry.1, &entry.2, &entry.3)
+                    .await
+                    .map_err(ReconcileError::AstDb)?;
+            }
+            Some(first) => remember.push((entry, *first)),
+            None => remember.push((entry, now)),
         }
     }
     if let Ok(mut seen) = hotdesk.orphans.lock() {
-        seen.retain(|(s, ..)| s != slug);
+        seen.retain(|(s, ..), _| s != slug);
         seen.extend(remember);
     }
     Ok(())
 }
 
-/// Riallinea lo specchio di ogni tenant da AstDB, sotto il lucchetto. Si
-/// passano tutti i tenant, anche quelli senza postazioni (le loro chiavi
-/// rimaste in AstDB sono orfane e si puliscono con la stessa isteresi). Un
-/// tenant che fallisce va nel log e non ferma gli altri; l'esito è
-/// `Unavailable` se almeno uno è fallito. La memoria degli orfani perde i
+/// Riallinea i tenant indicati (tutti con `None`) sotto il lucchetto e
+/// restituisce quelli falliti. Si passano anche i tenant senza postazioni:
+/// le loro chiavi rimaste in AstDB sono orfane e si puliscono con la stessa
+/// isteresi. Un tenant che fallisce va nel log con la causa e non ferma gli
+/// altri. Solo una passata completa toglie dalla memoria degli orfani i
 /// tenant che non esistono più.
-pub async fn reconcile_hotdesk(
+async fn reconcile_tenants(
     mongo: &MongoContext,
     hotdesk: &HotDesk,
-) -> Result<(), ServiceError> {
+    only: Option<&BTreeSet<String>>,
+) -> Result<BTreeSet<String>, ServiceError> {
     let astdb = backend(hotdesk)?;
     let _guard = hotdesk.lock.lock().await;
     let slugs = yggdrasil_db::list_tenant_slugs(mongo)
         .await
         .map_err(ServiceError::internal)?;
-    let mut result = Ok(());
+    let mut failed = BTreeSet::new();
     for slug in &slugs {
-        let Ok(slug) = TenantSlug::parse(slug) else {
+        if only.is_some_and(|only| !only.contains(slug)) {
+            continue;
+        }
+        let Ok(parsed) = TenantSlug::parse(slug) else {
             continue;
         };
-        let db = mongo.tenant(&slug);
-        if let Err(error) = reconcile_tenant(&db, slug.as_str(), astdb, hotdesk).await {
-            tracing::warn!(
-                "postazioni: riallineamento del tenant {} non riuscito",
-                slug.as_str()
-            );
-            result = Err(error);
+        let db = mongo.tenant(&parsed);
+        if let Err(error) = reconcile_tenant(&db, slug, astdb, hotdesk).await {
+            tracing::warn!("postazioni: riallineamento del tenant {slug} non riuscito: {error}");
+            failed.insert(slug.clone());
         }
     }
-    if let Ok(mut seen) = hotdesk.orphans.lock() {
-        seen.retain(|(slug, ..)| slugs.contains(slug));
+    if only.is_none()
+        && let Ok(mut seen) = hotdesk.orphans.lock()
+    {
+        seen.retain(|(slug, ..), _| slugs.contains(slug));
     }
-    result
+    Ok(failed)
+}
+
+/// Riallinea lo specchio di tutti i tenant da AstDB (vedi
+/// [`reconcile_tenants`]); `Unavailable` se almeno un tenant è fallito.
+pub async fn reconcile_hotdesk(
+    mongo: &MongoContext,
+    hotdesk: &HotDesk,
+) -> Result<(), ServiceError> {
+    let failed = reconcile_tenants(mongo, hotdesk, None).await?;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(unavailable())
+    }
 }
 
 /// Slug dei tenant in cache per attribuire gli eventi: riletti solo quando
@@ -680,7 +735,8 @@ async fn apply_events(
 }
 
 /// Unico task del riallineamento: a ogni richiesta (connessione ad ARI) e
-/// ogni [`PERIODIC_RECONCILE`]. Le richieste ravvicinate si fondono.
+/// ogni [`PERIODIC_RECONCILE`]. Le richieste ravvicinate si fondono. Dopo
+/// una connessione i tentativi seguenti ripetono solo i tenant falliti.
 async fn reconcile_loop(
     mongo: Arc<MongoContext>,
     hotdesk: HotDesk,
@@ -697,17 +753,23 @@ async fn reconcile_loop(
             _ = periodic.tick() => false,
         };
         let attempts = if retry { RECONCILE_ATTEMPTS } else { 1 };
-        let mut done = false;
+        let mut pending: Option<BTreeSet<String>> = None;
         for attempt in 1..=attempts {
-            if reconcile_hotdesk(&mongo, &hotdesk).await.is_ok() {
-                done = true;
-                break;
+            match reconcile_tenants(&mongo, &hotdesk, pending.as_ref()).await {
+                Ok(failed) if failed.is_empty() => {
+                    pending = Some(failed);
+                    break;
+                }
+                Ok(failed) => pending = Some(failed),
+                Err(error) => {
+                    tracing::warn!("postazioni: riallineamento non riuscito: {error:?}");
+                }
             }
             if attempt < attempts {
                 tokio::time::sleep(RECONCILE_RETRY).await;
             }
         }
-        if !done {
+        if pending.as_ref().is_none_or(|failed| !failed.is_empty()) {
             tracing::warn!("postazioni: riallineamento da AstDB non riuscito");
         }
     }

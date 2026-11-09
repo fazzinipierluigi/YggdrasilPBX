@@ -106,6 +106,10 @@ async fn astdb_round_trip_on_a_real_asterisk() {
         assert!(client.del(family, key).await.unwrap());
     }
     assert_eq!(client.tree(at).await.unwrap(), vec![]);
+    client.put(at, "102", "202").await.unwrap();
+    assert!(!client.del_if(at, "102", "999").await.unwrap());
+    assert!(client.del_if(at, "102", "202").await.unwrap());
+    assert_eq!(client.get(at, "102").await.unwrap(), None);
     assert!(matches!(
         client.put("pbx", "UUID", "x").await,
         Err(AstDbError::InvalidInput(_))

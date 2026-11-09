@@ -1141,9 +1141,14 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
 /// `FILTER` (il `-` in testa è il trattino letterale degli slug) e le chiavi
 /// stanno sempre sotto `ygg/`. Ogni esito torna con
 /// `UserEvent(YggAstDb,req: …,status: …)`; `tree` manda un evento per chiave
-/// e poi il conteggio, ma con una chiave che il filtro cambierebbe o con più
-/// di 1000 chiavi chiude con `status: error`: mai un elenco parziale dato
-/// per completo. `YGG_OP` passa da `FILTER(a-z,…)`. Nel dialplan `DB()` e
+/// e poi il conteggio. `tree` non dà mai un elenco parziale per completo:
+/// `Set` tronca in silenzio a VAR_BUF_SIZE (4096 byte, quindi 4095
+/// caratteri) il risultato di `DB_KEYS`, perciò un elenco da 4000 caratteri
+/// in su, o più di 1000 chiavi, chiude con `status: error,reason: size`; una
+/// chiave che il filtro cambierebbe chiude con `reason: key` e la chiave
+/// filtrata, da cancellare a mano. `delif` cancella la chiave solo se il
+/// valore è ancora quello atteso (`YGG_VALUE`), nella stessa esecuzione del
+/// dialplan. `YGG_OP` passa da `FILTER(a-z,…)`. Nel dialplan `DB()` e
 /// `DB_DELETE()` non sono bloccate come "pericolose" (verificato su
 /// Asterisk 22.11).
 fn astdb_context() -> String {
@@ -1160,6 +1165,7 @@ fn astdb_context() -> String {
      same => n,GotoIf($[\"${YGG_O}\"=\"get\"]?get)\n\
      same => n,GotoIf($[\"${YGG_O}\"=\"put\"]?put)\n\
      same => n,GotoIf($[\"${YGG_O}\"=\"del\"]?del)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"delif\"]?delif)\n\
      same => n,GotoIf($[\"${YGG_O}\"=\"tree\"]?tree)\n\
      same => n(bad),UserEvent(YggAstDb,req: ${YGG_R},status: error)\n\
      same => n,Hangup()\n\
@@ -1176,17 +1182,33 @@ fn astdb_context() -> String {
      same => n,Set(YGG_D=${DB_DELETE(ygg/${YGG_F}/${YGG_K})})\n\
      same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: ${YGG_X})\n\
      same => n,Hangup()\n\
+     same => n(delif),GotoIf($[\"${YGG_K}\"=\"\"]?bad)\n\
+     same => n,Set(YGG_X=${DB_EXISTS(ygg/${YGG_F}/${YGG_K})})\n\
+     same => n,GotoIf($[${YGG_X} = 0]?keep)\n\
+     same => n,Set(YGG_E=${FILTER(-0-9a-zA-Z_,${DB_RESULT})})\n\
+     same => n,GotoIf($[${LEN(${YGG_E})} != ${LEN(${DB_RESULT})}]?keep)\n\
+     same => n,GotoIf($[\"${YGG_E}\"!=\"${YGG_V}\"]?keep)\n\
+     same => n,Set(YGG_D=${DB_DELETE(ygg/${YGG_F}/${YGG_K})})\n\
+     same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: 1)\n\
+     same => n,Hangup()\n\
+     same => n(keep),UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: 0)\n\
+     same => n,Hangup()\n\
      same => n(tree),Set(YGG_L=${DB_KEYS(ygg/${YGG_F})})\n\
+     same => n,GotoIf($[${LEN(${YGG_L})} >= 4000]?toolong)\n\
      same => n,Set(YGG_I=1)\n\
      same => n(next),Set(YGG_C=${CUT(YGG_L,\\,,${YGG_I})})\n\
      same => n,GotoIf($[${LEN(${YGG_C})} = 0]?done)\n\
-     same => n,GotoIf($[${YGG_I} > 1000]?bad)\n\
+     same => n,GotoIf($[${YGG_I} > 1000]?toolong)\n\
      same => n,Set(YGG_K=${FILTER(-0-9a-zA-Z_,${YGG_C})})\n\
-     same => n,GotoIf($[${LEN(${YGG_K})} != ${LEN(${YGG_C})}]?bad)\n\
+     same => n,GotoIf($[${LEN(${YGG_K})} != ${LEN(${YGG_C})}]?badkey)\n\
      same => n,UserEvent(YggAstDb,req: ${YGG_R},status: item,key: ${YGG_K},value: ${FILTER(-0-9a-zA-Z_,${DB(ygg/${YGG_F}/${YGG_K})})})\n\
      same => n,Set(YGG_I=$[${YGG_I} + 1])\n\
      same => n,Goto(next)\n\
      same => n(done),UserEvent(YggAstDb,req: ${YGG_R},status: ok,count: $[${YGG_I} - 1])\n\
+     same => n,Hangup()\n\
+     same => n(toolong),UserEvent(YggAstDb,req: ${YGG_R},status: error,reason: size)\n\
+     same => n,Hangup()\n\
+     same => n(badkey),UserEvent(YggAstDb,req: ${YGG_R},status: error,reason: key,key: ${YGG_K})\n\
      same => n,Hangup()\n"
         .to_string()
 }

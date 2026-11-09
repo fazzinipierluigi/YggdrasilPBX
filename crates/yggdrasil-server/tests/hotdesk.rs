@@ -69,9 +69,24 @@ struct Hooks {
     /// `tree` delle famiglie che iniziano così fallisce (come un elenco
     /// troncato dal dialplan, che risponde `status: error`).
     tree_fails: Arc<Mutex<Option<String>>>,
-    /// Alla prossima `get` di questa chiave completa, prima di leggerla, il
-    /// valore diventa questo (un `*11` del telefono nel frattempo).
+    /// Alla prossima `get` o `del_if` di questa chiave completa, prima di
+    /// leggerla, il valore diventa questo (un `*11` del telefono nel
+    /// frattempo).
     change_on_get: Arc<Mutex<Option<(String, String)>>>,
+    /// Famiglie lette con `tree`, nell'ordine.
+    trees: Arc<Mutex<Vec<String>>>,
+}
+
+impl Hooks {
+    fn apply_change(&self, db: &AstDbMap, full: &str) {
+        let change = self.change_on_get.lock().unwrap().take();
+        match change {
+            Some((target, value)) if target == full => {
+                db.lock().unwrap().insert(target, value);
+            }
+            other => *self.change_on_get.lock().unwrap() = other,
+        }
+    }
 }
 
 impl Memory {
@@ -88,13 +103,7 @@ impl AstDb for Memory {
         Box::pin(async move {
             self.check()?;
             let full = format!("/{family}/{key}");
-            let change = self.hooks.change_on_get.lock().unwrap().take();
-            match change {
-                Some((target, value)) if target == full => {
-                    self.db.lock().unwrap().insert(target, value);
-                }
-                other => *self.hooks.change_on_get.lock().unwrap() = other,
-            }
+            self.hooks.apply_change(&self.db, &full);
             Ok(self.db.lock().unwrap().get(&full).cloned())
         })
     }
@@ -122,9 +131,30 @@ impl AstDb for Memory {
         })
     }
 
+    fn del_if<'a>(
+        &'a self,
+        family: &'a str,
+        key: &'a str,
+        expected: &'a str,
+    ) -> AstDbFuture<'a, bool> {
+        Box::pin(async move {
+            self.check()?;
+            let full = format!("/{family}/{key}");
+            self.hooks.apply_change(&self.db, &full);
+            let mut db = self.db.lock().unwrap();
+            if db.get(&full).map(String::as_str) == Some(expected) {
+                db.remove(&full);
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })
+    }
+
     fn tree<'a>(&'a self, family: &'a str) -> AstDbFuture<'a, Vec<(String, String)>> {
         Box::pin(async move {
             self.check()?;
+            self.hooks.trees.lock().unwrap().push(family.to_string());
             if let Some(failing) = self.hooks.tree_fails.lock().unwrap().as_deref()
                 && family.starts_with(failing)
             {
@@ -197,7 +227,9 @@ async fn state(
         asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
-        hotdesk: HotDesk::new(astdb),
+        // Età minima degli orfani azzerata: i test fanno riallineamenti
+        // consecutivi; il valore vero è provato a parte.
+        hotdesk: HotDesk::new(astdb).with_orphan_min_age(std::time::Duration::ZERO),
         asterisk_config_dir: config_dir.to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     }
@@ -1695,9 +1727,8 @@ async fn an_error_mid_reconcile_keeps_the_seen_orphans() {
         .await
         .unwrap();
 
-    // Seconda passata: 1 tree hotdesk, 2 tree at, 3 get (rilettura),
-    // 4 del → fallisce.
-    failure.fail_at(4);
+    // Seconda passata: 1 tree hotdesk, 2 tree at, 3 delif → fallisce.
+    failure.fail_at(3);
     assert!(
         hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
             .await
@@ -1776,4 +1807,89 @@ async fn every_tenant_is_reconciled_even_after_an_error() {
         .await
         .unwrap();
     assert_eq!(state.hotdesk.remembered_orphans(), 0);
+}
+
+// --- Giro 4: età minima degli orfani, tentativi solo per i tenant falliti ---
+
+/// Con l'età minima vera (60 s) due riallineamenti ravvicinati non
+/// cancellano un orfano: solo il secondo dopo almeno 60 s lo farebbe.
+#[tokio::test]
+async fn close_reconciles_do_not_mature_orphans() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (backend, astdb_state) = start_astdb().await;
+    let mut state = state(&mongo, tmp.path(), Some(backend.clone())).await;
+    state.hotdesk = HotDesk::new(Some(backend.clone()));
+    assert_eq!(
+        state.hotdesk.orphan_min_age,
+        std::time::Duration::from_secs(60)
+    );
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    put_keys(&astdb_state, &[("/ygg/acme/hotdesk/201", "999")]);
+    for _ in 0..3 {
+        hotdesk::reconcile_hotdesk(&state.mongo, &state.hotdesk)
+            .await
+            .unwrap();
+    }
+    assert_eq!(astdb(&astdb_state).len(), 1);
+    assert_eq!(state.hotdesk.remembered_orphans(), 1);
+}
+
+/// Dopo una connessione ad ARI i tentativi ripetuti rifanno solo i tenant
+/// falliti: gli altri sono letti una volta sola.
+#[tokio::test]
+async fn retries_after_a_connection_redo_only_the_failed_tenants() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let (backend, _, _, hooks) = start_astdb_with_hooks().await;
+    let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
+    setup_tenant(&state, "acme", "user-1", write_extensions()).await;
+    create_desks_and_users(&state).await;
+    setup_tenant(&state, "beta", "user-2", write_extensions()).await;
+    *hooks.tree_fails.lock().unwrap() = Some("ygg/acme/".to_string());
+
+    let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (forward_tx, mut forward_rx) = tokio::sync::mpsc::unbounded_channel();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let stop = shutdown.clone();
+    let task = tokio::spawn(hotdesk::run_hotdesk_events(
+        state.mongo.clone(),
+        state.hotdesk.clone(),
+        events_rx,
+        forward_tx,
+        async move { stop.cancelled().await },
+    ));
+    events_tx
+        .send(yggdrasil_ari::CallEvent::Connected { channels: vec![] })
+        .unwrap();
+    forward_rx.recv().await.unwrap();
+    // Primo passaggio e un nuovo tentativo dopo 2 s.
+    let mut retried = false;
+    for _ in 0..80 {
+        let acme = hooks
+            .trees
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|family| family.starts_with("ygg/acme/"))
+            .count();
+        if acme >= 2 {
+            retried = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(retried, "{:?}", hooks.trees.lock().unwrap());
+    let trees = hooks.trees.lock().unwrap().clone();
+    assert_eq!(
+        trees
+            .iter()
+            .filter(|family| family.starts_with("ygg/beta/"))
+            .count(),
+        2,
+        "beta letto in una sola passata (hotdesk e at): {trees:?}"
+    );
+    shutdown.cancel();
+    task.await.unwrap();
 }

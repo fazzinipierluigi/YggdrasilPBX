@@ -40,6 +40,10 @@ enum Mode {
     SlowSilent,
     /// La risposta arriva da un canale che non è di `ygg-astdb`.
     WrongChannel,
+    /// `tree`: `status: error,reason: size` (elenco troppo lungo).
+    TooLarge,
+    /// `tree`: `status: error,reason: key` con la chiave filtrata.
+    BadKey,
 }
 
 /// Query e variabili di una richiesta ricevuta.
@@ -110,6 +114,16 @@ async fn channels(
                 db.insert(full(&get("YGG_KEY")), get("YGG_VALUE"));
                 replies.push(event(&[("req", &req), ("status", "ok")]));
             }
+            "delif" => {
+                let key = full(&get("YGG_KEY"));
+                let found = if db.get(&key) == Some(&get("YGG_VALUE")) {
+                    db.remove(&key);
+                    "1"
+                } else {
+                    "0"
+                };
+                replies.push(event(&[("req", &req), ("status", "ok"), ("found", found)]));
+            }
             "del" => {
                 let found = if db.remove(&full(&get("YGG_KEY"))).is_some() {
                     "1"
@@ -175,6 +189,25 @@ async fn channels(
                 for reply in replies {
                     client.deliver(CHANNEL, "YggAstDb", &reply);
                 }
+            }
+            Mode::TooLarge => {
+                client.deliver(
+                    CHANNEL,
+                    "YggAstDb",
+                    &event(&[("req", &req), ("status", "error"), ("reason", "size")]),
+                );
+            }
+            Mode::BadKey => {
+                client.deliver(
+                    CHANNEL,
+                    "YggAstDb",
+                    &event(&[
+                        ("req", &req),
+                        ("status", "error"),
+                        ("reason", "key"),
+                        ("key", "200"),
+                    ]),
+                );
             }
             Mode::WrongChannel => {
                 for reply in replies {
@@ -453,4 +486,69 @@ async fn originate_time_counts_in_the_single_timeout() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// `del_if` cancella solo se il valore è ancora quello atteso.
+#[tokio::test]
+async fn del_if_deletes_only_the_expected_value() {
+    let (fake, client) = start(Mode::Normal).await;
+    client.put("ygg/acme/hotdesk", "200", "100").await.unwrap();
+    assert!(
+        !client
+            .del_if("ygg/acme/hotdesk", "200", "999")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        client.get("ygg/acme/hotdesk", "200").await.unwrap(),
+        Some("100".to_string())
+    );
+    assert!(
+        client
+            .del_if("ygg/acme/hotdesk", "200", "100")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !client
+            .del_if("ygg/acme/hotdesk", "200", "100")
+            .await
+            .unwrap()
+    );
+    let last = fake.requests.lock().unwrap().last().unwrap().1.clone();
+    assert_eq!(last.get("YGG_OP").map(String::as_str), Some("delif"));
+    assert_eq!(last.get("YGG_VALUE").map(String::as_str), Some("100"));
+    assert!(matches!(
+        client.del_if("ygg/acme/hotdesk", "200", "1,0").await,
+        Err(AstDbError::InvalidInput(_))
+    ));
+}
+
+/// I motivi di `status: error` di `tree`: elenco troppo lungo o chiave non
+/// valida (con la chiave filtrata, da cancellare a mano).
+#[tokio::test]
+async fn tree_errors_carry_the_reason() {
+    let (_, client) = start(Mode::TooLarge).await;
+    let result = client.tree("ygg/acme/hotdesk").await;
+    assert!(
+        matches!(result, Err(AstDbError::TooLarge { .. })),
+        "{result:?}"
+    );
+    assert!(
+        result.unwrap_err().to_string().contains("ygg/acme/hotdesk"),
+        "il messaggio dice la famiglia"
+    );
+
+    let (_, client) = start(Mode::BadKey).await;
+    let result = client.tree("ygg/acme/hotdesk").await;
+    if let Err(error) = &result {
+        assert!(error.to_string().contains("a mano"), "{error}");
+    }
+    match result {
+        Err(AstDbError::InvalidKey { family, near }) => {
+            assert_eq!(family, "ygg/acme/hotdesk");
+            assert_eq!(near, "200");
+        }
+        other => panic!("atteso InvalidKey, ottenuto {other:?}"),
+    }
 }

@@ -3,7 +3,7 @@
 //! `ygg-astdb`), nei test un AstDB in memoria. Le operazioni sono quelle del
 //! client: `get`, `put`, `del`, `tree` su famiglie `ygg/…`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -21,6 +21,14 @@ pub trait AstDb: Send + Sync {
     fn put<'a>(&'a self, family: &'a str, key: &'a str, value: &'a str) -> AstDbFuture<'a, ()>;
     /// Cancella `family/key`; `false` se non esisteva.
     fn del<'a>(&'a self, family: &'a str, key: &'a str) -> AstDbFuture<'a, bool>;
+    /// Cancella `family/key` solo se vale ancora `expected`; `false` se
+    /// manca o vale altro.
+    fn del_if<'a>(
+        &'a self,
+        family: &'a str,
+        key: &'a str,
+        expected: &'a str,
+    ) -> AstDbFuture<'a, bool>;
     /// Chiavi del primo livello sotto `family`, con i valori.
     fn tree<'a>(&'a self, family: &'a str) -> AstDbFuture<'a, Vec<(String, String)>>;
     /// Consegna un `UserEvent` del canale `channel` (flusso ARI) al backend
@@ -49,6 +57,17 @@ impl AstDb for yggdrasil_ari::AstDbClient {
         Box::pin(yggdrasil_ari::AstDbClient::del(self, family, key))
     }
 
+    fn del_if<'a>(
+        &'a self,
+        family: &'a str,
+        key: &'a str,
+        expected: &'a str,
+    ) -> AstDbFuture<'a, bool> {
+        Box::pin(yggdrasil_ari::AstDbClient::del_if(
+            self, family, key, expected,
+        ))
+    }
+
     fn tree<'a>(&'a self, family: &'a str) -> AstDbFuture<'a, Vec<(String, String)>> {
         Box::pin(yggdrasil_ari::AstDbClient::tree(self, family))
     }
@@ -62,19 +81,38 @@ impl AstDb for yggdrasil_ari::AstDbClient {
 /// chiave e valore.
 pub(crate) type Orphan = (String, String, String, String);
 
+/// Età minima di una chiave orfana prima di cancellarla: deve essere stata
+/// vista orfana, con lo stesso valore, in riallineamenti distanti almeno
+/// tanto. I tentativi ravvicinati dopo una connessione ad ARI non bastano.
+pub const ORPHAN_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Stato condiviso delle postazioni: il backend di AstDB (`None` in
 /// modalità setup e nei test senza Asterisk: le operazioni che devono
 /// toccare AstDB rispondono che Asterisk non è raggiungibile), il lucchetto
 /// che serializza le operazioni su AstDB e le chiavi orfane viste
 /// dall'ultimo riallineamento. `Clone` condivide tutto.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct HotDesk {
     pub backend: Option<Arc<dyn AstDb>>,
     pub lock: Arc<tokio::sync::Mutex<()>>,
     /// Chiavi orfane (`slug`, famiglia, chiave, valore) viste dall'ultimo
-    /// riallineamento di ogni tenant: si cancellano solo se lo sono ancora
-    /// al riallineamento seguente.
-    pub(crate) orphans: Arc<Mutex<HashSet<Orphan>>>,
+    /// riallineamento di ogni tenant, con l'istante della prima volta: si
+    /// cancellano solo se lo sono ancora a un riallineamento seguente, ad
+    /// almeno `orphan_min_age` di distanza.
+    pub(crate) orphans: Arc<Mutex<HashMap<Orphan, std::time::Instant>>>,
+    /// Vedi [`ORPHAN_MIN_AGE`].
+    pub orphan_min_age: std::time::Duration,
+}
+
+impl Default for HotDesk {
+    fn default() -> Self {
+        Self {
+            backend: None,
+            lock: Arc::default(),
+            orphans: Arc::default(),
+            orphan_min_age: ORPHAN_MIN_AGE,
+        }
+    }
 }
 
 impl HotDesk {
@@ -83,6 +121,12 @@ impl HotDesk {
             backend,
             ..Self::default()
         }
+    }
+
+    /// Età minima degli orfani diversa da [`ORPHAN_MIN_AGE`] (nei test).
+    pub fn with_orphan_min_age(mut self, age: std::time::Duration) -> Self {
+        self.orphan_min_age = age;
+        self
     }
 
     /// Chiavi orfane ricordate in attesa della conferma (diagnostica e test).
