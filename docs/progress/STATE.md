@@ -1,13 +1,14 @@
 # STATE
 
 Aggiornato: 2026-11-09 (Fase 2, pezzo 1 — interni avanzati — chiuso sul branch
-`feat/phase2-extensions`, in attesa di merge in `develop`; la Fase 1 è chiusa dal 2026-10-30)
+`feat/phase2-extensions` e unito in `develop` con merge fast-forward il 2026-11-09; la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
 `docs/superpowers/specs/2026-11-01-phase2-extensions-design.md`). Pezzo 1 (interni avanzati:
 classi di servizio, più telefoni e cellulare, postazioni condivise; REST, web e TUI) completato
-sul branch `feat/phase2-extensions` il 2026-11-09, **in attesa di merge** in `develop` (dettaglio
+sul branch `feat/phase2-extensions` e chiuso con il merge fast-forward in `develop` il 2026-11-09
+(HEAD `3163c8d`; dettaglio
 nel JOURNAL del 2026-11-09).
 Fuori fase, chiesto dall'utente dopo aver visto la demo il 2026-10-30: rifacimento della UI web
 con i componenti e i blocchi del registro rust-ui (spec
