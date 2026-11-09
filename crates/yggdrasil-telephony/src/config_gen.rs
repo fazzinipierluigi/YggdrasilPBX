@@ -824,10 +824,16 @@ fn occupant_context(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Op
 /// Context `tenant-{slug}-desk_{postazione}` dell'endpoint di una
 /// postazione. Se AstDB dice che è occupata
 /// (`ygg/{slug}/hotdesk/{postazione}`) e l'occupante ha un context `as_`
-/// (cioè può occupare una postazione), la chiamata esce come l'occupante: marcatore
-/// `kind: hotdesk` per il registro chiamate, CallerID dell'occupante e
-/// `Goto` nel suo context `as_`. Altrimenti, o se il canale non viene
-/// dall'endpoint della postazione, esce come la postazione. `YGG_DESK` dice a `*11`/`*12` da quale postazione si chiama.
+/// (cioè può occupare una postazione), la chiamata esce come l'occupante:
+/// marcatore `kind: hotdesk` per il registro chiamate, CallerID
+/// dell'occupante e `Goto` nel suo context `as_`. Altrimenti esce come la
+/// postazione. `YGG_DESK` dice a `*11`/`*12` da quale postazione si chiama.
+///
+/// Una parte trasferita dalla postazione (REFER) passa anch'essa da qui, ma
+/// con un altro endpoint: con la postazione occupata va nel context `as_`
+/// dell'occupante (la sua classe) senza la subroutine, quindi con il suo
+/// CallerID e senza marcatore né `YGG_DESK`; con la postazione libera esce
+/// come la postazione.
 ///
 /// Il ramo prende ogni numero (`!`), quindi anche `h` e `s`: hanno un
 /// `exten` proprio che chiude. Il numero composto arriva al `Goto` filtrato
@@ -839,23 +845,29 @@ fn desk_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
     }
     let desk = plan.extension.number.as_str();
     let exten = "${YGG_EXTEN}";
+    let occupant =
+        format!("Set(YGG_USER=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/{desk})}})}})");
+    let known = format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-as_${{YGG_USER}})}}]?free)");
     let steps = [
         "Set(YGG_EXTEN=${FILTER(0-9a-zA-Z+*#,${EXTEN})})".to_string(),
         "GotoIf($[\"${YGG_EXTEN}\"=\"\" | \"${YGG_EXTEN}\"=\"s\"]?end)".to_string(),
         // Il filtro ha tolto caratteri: quello che resta potrebbe essere
         // un'estensione speciale (`h`, `i`, `t`, `e`, `o`, `a`).
         "GotoIf($[${LEN(${EXTEN})} != ${LEN(${YGG_EXTEN})}]?end)".to_string(),
-        // Solo il telefono della postazione esce come l'occupante: una
-        // parte trasferita dalla postazione (REFER) passa anch'essa da
-        // questo context, ma con un altro endpoint, e prosegue come la
-        // postazione libera, senza occupante né `YGG_DESK`.
-        format!("GotoIf($[\"${{CHANNEL(endpoint)}}\"!=\"{slug}-{desk}\"]?free)"),
+        // Solo il telefono della postazione esce come l'occupante; una
+        // parte trasferita (altro endpoint) va al ramo `moved`.
+        format!("GotoIf($[\"${{CHANNEL(endpoint)}}\"!=\"{slug}-{desk}\"]?moved)"),
         format!("Set(YGG_DESK={desk})"),
-        format!("Set(YGG_USER=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/{desk})}})}})"),
+        occupant.clone(),
         "GotoIf($[\"${YGG_USER}\"=\"\"]?free)".to_string(),
-        format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-as_${{YGG_USER}})}}]?free)"),
+        known.clone(),
         format!("UserEvent(YggStep,kind: hotdesk,desk: {desk},user: ${{YGG_USER}})"),
         format!("Gosub(tenant-{slug}-as_${{YGG_USER}},s,1)"),
+        format!("Goto(tenant-{slug}-as_${{YGG_USER}},{exten},1)"),
+        // Parte trasferita: classe dell'occupante, CallerID suo.
+        format!("(moved){occupant}"),
+        "GotoIf($[\"${YGG_USER}\"=\"\"]?free)".to_string(),
+        known,
         format!("Goto(tenant-{slug}-as_${{YGG_USER}},{exten},1)"),
         format!("(free)Goto({},{exten},1)", plan.outgoing),
         "(end)Hangup()".to_string(),

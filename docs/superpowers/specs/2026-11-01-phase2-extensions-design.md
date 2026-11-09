@@ -166,8 +166,8 @@ dell'utente del 2026-11-01: la TUI le riceve in questo pezzo), con il percorso d
   (mia scelta). Revisione del Task 4:
   - il ramo "occupata" del context della postazione vale solo se `CHANNEL(endpoint)` è la
     postazione stessa: una parte trasferita dalla postazione (REFER) passa dallo stesso
-    context, ma prosegue come la postazione libera, senza CallerID né classe
-    dell'occupante;
+    context e, con la postazione occupata, esce con la classe dell'occupante ma con il
+    proprio CallerID, senza marcatore (con la postazione libera esce come la postazione);
   - il collettore accetta il marcatore `hotdesk` solo dal primo canale, se è la postazione,
     prima di ogni `Dial` e di ogni trasferimento;
   - `answered_by`: se risponde la postazione occupata, l'occupante; se risponde il

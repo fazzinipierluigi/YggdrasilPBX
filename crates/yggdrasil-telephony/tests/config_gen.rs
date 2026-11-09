@@ -2476,13 +2476,17 @@ async fn desk_endpoint_follows_the_occupant_from_astdb() {
          exten => _[+0-9a-zA-Z*#]!,1,Set(YGG_EXTEN=${FILTER(0-9a-zA-Z+*#,${EXTEN})})\n\
          same => n,GotoIf($[\"${YGG_EXTEN}\"=\"\" | \"${YGG_EXTEN}\"=\"s\"]?end)\n\
          same => n,GotoIf($[${LEN(${EXTEN})} != ${LEN(${YGG_EXTEN})}]?end)\n\
-         same => n,GotoIf($[\"${CHANNEL(endpoint)}\"!=\"acme-200\"]?free)\n\
+         same => n,GotoIf($[\"${CHANNEL(endpoint)}\"!=\"acme-200\"]?moved)\n\
          same => n,Set(YGG_DESK=200)\n\
          same => n,Set(YGG_USER=${FILTER(0-9a-zA-Z_,${DB(ygg/acme/hotdesk/200)})})\n\
          same => n,GotoIf($[\"${YGG_USER}\"=\"\"]?free)\n\
          same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-acme-as_${YGG_USER})}]?free)\n\
          same => n,UserEvent(YggStep,kind: hotdesk,desk: 200,user: ${YGG_USER})\n\
          same => n,Gosub(tenant-acme-as_${YGG_USER},s,1)\n\
+         same => n,Goto(tenant-acme-as_${YGG_USER},${YGG_EXTEN},1)\n\
+         same => n(moved),Set(YGG_USER=${FILTER(0-9a-zA-Z_,${DB(ygg/acme/hotdesk/200)})})\n\
+         same => n,GotoIf($[\"${YGG_USER}\"=\"\"]?free)\n\
+         same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-acme-as_${YGG_USER})}]?free)\n\
          same => n,Goto(tenant-acme-as_${YGG_USER},${YGG_EXTEN},1)\n\
          same => n(free),Goto(tenant-acme-cos_interni,${YGG_EXTEN},1)\n\
          same => n(end),Hangup()\n\n"

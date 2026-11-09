@@ -194,6 +194,8 @@ struct OpenCall {
     rings: HashMap<String, Ring>,
     /// Soggetto di ogni squillo: peer → (soggetto, esterno).
     ring_subjects: HashMap<String, (String, bool)>,
+    /// Chi ha avviato ogni squillo: peer → canale del `Dial`.
+    ring_callers: HashMap<String, String>,
     /// Stato finale di ogni squillo chiuso dal `Dial`: peer → `dialstatus`.
     ring_status: HashMap<String, String>,
     /// Peer degli squilli, nell'ordine in cui sono iniziati.
@@ -565,6 +567,9 @@ impl Collector {
                 },
             );
             call.ring_order.push(peer.id.clone());
+            if let Some(caller) = caller {
+                call.ring_callers.insert(peer.id.clone(), caller.id.clone());
+            }
             call.steps.push(RawStep {
                 at_ms,
                 kind: "ring".to_string(),
@@ -617,9 +622,22 @@ impl Collector {
                 } else {
                     let answered = identifier(&endpoint_of(&peer.name)).to_string();
                     // Una postazione occupata squilla nel `Dial` del suo
-                    // occupante: risponde per lui.
+                    // occupante, insieme ai telefoni di lui: risponde per
+                    // lui. Senza uno squillo verso l'interno composto nello
+                    // stesso `Dial`, chi risponde risponde per sé.
+                    let rang_dialed = |dialed: &str| {
+                        caller.is_some_and(|caller| {
+                            call.ring_subjects
+                                .iter()
+                                .any(|(peer, (subject, external))| {
+                                    subject == dialed
+                                        && !external
+                                        && call.ring_callers.get(peer) == Some(&caller.id)
+                                })
+                        })
+                    };
                     Some(match dialed_extension(caller) {
-                        Some(dialed) if dialed != answered => dialed,
+                        Some(dialed) if dialed != answered && rang_dialed(&dialed) => dialed,
                         _ => answered,
                     })
                 };
@@ -795,6 +813,7 @@ impl Collector {
         call.incomplete |= other.incomplete;
         call.last_ms = call.last_ms.max(other.last_ms);
         call.ring_subjects.extend(other.ring_subjects);
+        call.ring_callers.extend(other.ring_callers);
         if keep_steps {
             // Il peer di un `Dial` non è un'entrata: un canale verso il
             // trunk nasce nel context `from-trunk-…` dell'endpoint, e da
@@ -860,6 +879,7 @@ impl OpenCall {
             steps: Vec::new(),
             rings: HashMap::new(),
             ring_subjects: HashMap::new(),
+            ring_callers: HashMap::new(),
             ring_status: HashMap::new(),
             ring_order: Vec::new(),
             mobile_rejected: HashSet::new(),
@@ -1522,6 +1542,8 @@ mod tests {
         include_str!("../../tests/fixtures/cdr/desk_blind_transfer_old_dialplan_asterisk22.jsonl");
     const REAL_DESK_TRANSFER: &str =
         include_str!("../../tests/fixtures/cdr/desk_blind_transfer_asterisk22.jsonl");
+    const REAL_DESK_TRANSFER_EXTERNAL: &str =
+        include_str!("../../tests/fixtures/cdr/desk_blind_transfer_external_asterisk22.jsonl");
     const REAL_DESK_CALL: &str =
         include_str!("../../tests/fixtures/cdr/desk_occupied_call_asterisk22.jsonl");
 
@@ -3128,5 +3150,61 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// `answered_by` va all'interno composto solo se nello stesso `Dial`
+    /// ha squillato anche quell'interno: senza lo squillo verso 100, chi
+    /// risponde (la postazione 200) risponde per sé.
+    #[test]
+    fn answered_by_needs_a_ring_to_the_dialed_extension() {
+        let events: Vec<&str> = lines(REAL_DESK_TRANSFER)
+            .into_iter()
+            .filter(|l| {
+                !(l.contains("\"type\":\"Dial\"") && l.contains("\"name\":\"PJSIP/acme-100-"))
+            })
+            .collect();
+        let mut collector = Collector::new();
+        let mut calls = feed(&mut collector, &events);
+        assert!(collector.shutdown().is_empty());
+        assert_eq!(calls.len(), 1);
+        let call = calls.remove(0);
+        assert!(
+            !call
+                .steps
+                .iter()
+                .any(|s| s.kind == "ring" && s.subject == "100")
+        );
+        assert_eq!(call.answered_by.as_deref(), Some("200"));
+    }
+
+    /// La postazione occupata da 100 trasferisce alla cieca un esterno
+    /// verso un numero esterno: la parte trasferita esce con la classe
+    /// dell'occupante e il suo CallerID; il registro resta una chiamata in
+    /// entrata dal suo numero, senza passaggio `hotdesk`.
+    #[test]
+    fn real_desk_blind_transfer_to_an_external_number() {
+        let call = one(REAL_DESK_TRANSFER_EXTERNAL);
+        assert_eq!(call.direction, Direction::Inbound);
+        assert_eq!(call.caller_number, "+393471112222");
+        assert_eq!(call.answered_by.as_deref(), Some("100"));
+        let kinds: Vec<(&str, &str, bool)> = call
+            .steps
+            .iter()
+            .map(|s| (s.kind.as_str(), s.subject.as_str(), s.subject_external))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("inbound_trunk", "prov", false),
+                ("inbound_route", "diretta", false),
+                ("ring", "100", false),
+                ("ring", "200", false),
+                ("transfer", "0612345678", true),
+                ("outbound_route", "nazionali", false),
+                ("outbound_trunk", "prov", false),
+                ("ring", "0612345678", true),
+                ("hangup", "chiamato", false),
+            ]
+        );
     }
 }
