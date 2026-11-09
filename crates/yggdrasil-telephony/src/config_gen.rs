@@ -415,8 +415,9 @@ fn queue_marker(number: &str) -> String {
 ///   prende qualunque carattere) arriva nel messaggio solo filtrato.
 ///
 /// Le rotte con destinazione inesistente o valori non validi sono saltate
-/// con un `warn`. Verso gli interni in `extended` (cellulare o postazione
-/// da aggiungere al `Dial`) si passa dal loro `exten` nel context interno.
+/// con un `warn`. Verso gli interni in `extended` (cellulare, postazione o
+/// altri telefoni da aggiungere al `Dial`) si passa dal loro `exten` nel
+/// context interno.
 fn inbound_trunk_context(
     slug: &str,
     trunk: &Trunk,
@@ -899,29 +900,76 @@ fn internal_numbers<'a>(extensions: &'a [Extension], queues: &'a [Queue]) -> Has
 /// I valori letti da AstDB passano da `FILTER` con i caratteri degli
 /// identificatori: niente `&` né `-`, quindi nessun altro endpoint e nessun
 /// altro tenant.
+///
+/// Con più telefoni (`max_contacts` > 1) il `Dial` chiama ogni contatto
+/// registrato (vedi [`contacts_steps`]): `PJSIP/{slug}-{numero}` da solo ne
+/// chiamerebbe uno. Un interno a un solo telefono resta come nella Fase 1.
 fn extension_exten(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> String {
     let number = plan.extension.number.as_str();
     let mobile = plan
         .mobile
         .map(|(target, _)| format!("&Local/{target}@tenant-{slug}-mob_{number}"))
         .unwrap_or_default();
-    if !(has_desks && plan.can_occupy) {
+    let desk = has_desks && plan.can_occupy;
+    let contacts = plan.max_contacts > 1;
+    if !desk && !contacts {
         return format!("exten => {number},1,Dial(PJSIP/{slug}-{number}{mobile})\n");
     }
-    exten_block(
-        number,
-        &[
-            format!("Set(YGG_DIAL=PJSIP/{slug}-{number})"),
-            format!("Set(YGG_AT=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/{number})}})}})"),
-            "GotoIf($[\"${YGG_AT}\"=\"\"]?dial)".to_string(),
-            format!(
-                "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/${{YGG_AT}})}})}}\"!=\"{number}\"]?dial)"
-            ),
-            format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-desk_${{YGG_AT}})}}]?dial)"),
-            format!("Set(YGG_DIAL=${{YGG_DIAL}}&PJSIP/{slug}-${{YGG_AT}})"),
-            format!("(dial)Dial(${{YGG_DIAL}}{mobile})"),
-        ],
-    )
+    let mut steps = if contacts {
+        contacts_steps(slug, number)
+    } else {
+        vec![format!("Set(YGG_DIAL=PJSIP/{slug}-{number})")]
+    };
+    if !desk {
+        steps.push(format!("Dial(${{YGG_DIAL}}{mobile})"));
+        return exten_block(number, &steps);
+    }
+    steps.extend([
+        format!("Set(YGG_AT=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/{number})}})}})"),
+        "GotoIf($[\"${YGG_AT}\"=\"\"]?dial)".to_string(),
+        format!(
+            "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/${{YGG_AT}})}})}}\"!=\"{number}\"]?dial)"
+        ),
+        format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-desk_${{YGG_AT}})}}]?dial)"),
+        format!("Set(YGG_DIAL=${{YGG_DIAL}}&PJSIP/{slug}-${{YGG_AT}})"),
+        format!("(dial)Dial(${{YGG_DIAL}}{mobile})"),
+    ]);
+    exten_block(number, &steps)
+}
+
+/// Passi che mettono in `YGG_DIAL` un canale per ogni contatto registrato
+/// dell'interno: `PJSIP/{slug}-{numero}/{uri}`, con i contatti letti da
+/// `PJSIP_AOR(…,contact)` (al massimo 5, come `max_devices`) e l'URI di
+/// ciascuno da `PJSIP_CONTACT(…,uri)`. Senza contatti `YGG_DIAL` resta
+/// `PJSIP/{slug}-{numero}`, come per un solo telefono (esito
+/// CHANUNAVAIL): il `Dial` non resta mai senza argomenti né comincia con
+/// `&`.
+///
+/// Non si usa `PJSIP_DIAL_CONTACTS`: restituisce gli URI così come li ha
+/// mandati il telefono nel Contact, e un `&` o una `,` nella parte utente
+/// aggiungerebbero destinazioni o opzioni al `Dial`. Qui l'URI passa da
+/// `FILTER` senza `&`, `,`, parentesi, `$` e virgolette, e ogni canale
+/// comincia con l'endpoint dell'interno (il `;` dei parametri dell'URI resta,
+/// scritto `\;` perché in `extensions.conf` comincerebbe un commento). Le
+/// espressioni non mettono mai
+/// l'URI fra virgolette (`LEN`), e nessun `ExecIf` lo contiene (i `:`
+/// dell'URI separerebbero i suoi rami).
+fn contacts_steps(slug: &str, number: &str) -> Vec<String> {
+    vec![
+        format!("Set(YGG_CL=${{PJSIP_AOR({slug}-{number},contact)}})"),
+        "Set(YGG_DIAL=)".to_string(),
+        "Set(YGG_CI=0)".to_string(),
+        "(contact)Set(YGG_CI=$[${YGG_CI} + 1])".to_string(),
+        "GotoIf($[${YGG_CI} > 5]?contacts)".to_string(),
+        "Set(YGG_CC=${CUT(YGG_CL,\\,,${YGG_CI})})".to_string(),
+        "GotoIf($[${LEN(${YGG_CC})} = 0]?contacts)".to_string(),
+        "Set(YGG_CU=${FILTER(-0-9a-zA-Z.:@_\\;=+[],${PJSIP_CONTACT(${YGG_CC},uri)})})".to_string(),
+        "GotoIf($[${LEN(${YGG_CU})} = 0]?contact)".to_string(),
+        format!("Set(YGG_DIAL=${{YGG_DIAL}}&PJSIP/{slug}-{number}/${{YGG_CU}})"),
+        "Goto(contact)".to_string(),
+        "(contacts)Set(YGG_DIAL=${YGG_DIAL:1})".to_string(),
+        format!("ExecIf($[${{LEN(${{YGG_DIAL}})}} = 0]?Set(YGG_DIAL=PJSIP/{slug}-{number}))"),
+    ]
 }
 
 /// Context `tenant-{slug}-mob_{interno}` del canale `Local` verso il
@@ -1497,11 +1545,13 @@ pub async fn generate_config(
             .map(|extension| plan_extension(slug_str, extension, &routes, &internal_numbers))
             .collect();
         let has_desks = plans.iter().any(|plan| plan.desk);
-        // Interni il cui `Dial` aggiunge cellulare o postazione: le rotte in
-        // entrata passano dal loro `exten`.
+        // Interni il cui `Dial` aggiunge cellulare, postazione o altri
+        // telefoni: le rotte in entrata passano dal loro `exten`.
         let extended: HashSet<&str> = plans
             .iter()
-            .filter(|plan| plan.mobile.is_some() || (has_desks && plan.can_occupy))
+            .filter(|plan| {
+                plan.mobile.is_some() || plan.max_contacts > 1 || (has_desks && plan.can_occupy)
+            })
             .map(|plan| plan.extension.number.as_str())
             .collect();
 

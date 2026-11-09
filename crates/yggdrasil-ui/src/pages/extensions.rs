@@ -1008,8 +1008,7 @@ fn ExtensionDeleteCard(
 
 pub const CLASS_HINT: &str =
     "Quali rotte in uscita può usare l'interno. Senza classe le usa tutte.";
-pub const DEVICES_HINT: &str =
-    "Quanti telefoni possono registrarsi insieme con le stesse credenziali SIP: squillano tutti.";
+pub const DEVICES_HINT: &str = "Quanti telefoni possono registrarsi insieme con le stesse credenziali SIP: squillano tutti per le chiamate dirette all'interno; nelle code squilla uno solo.";
 pub const MOBILE_HINT: &str = "Un numero esterno, per esempio 0331234567: squilla anche lui per le chiamate rivolte all'interno (non per quelle delle code). Esce con le rotte permesse dalla classe e con il CallerID dell'interno.";
 pub const MOBILE_DELAY_HINT: &str =
     "Richiesto con «Dopo un ritardo»: da 5 a 60 secondi. I telefoni squillano subito.";

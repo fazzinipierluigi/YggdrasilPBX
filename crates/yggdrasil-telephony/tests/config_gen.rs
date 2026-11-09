@@ -2206,6 +2206,142 @@ async fn max_devices_becomes_max_contacts() {
     assert!(other.contains("max_contacts = 1\n"), "{other}");
 }
 
+/// Passi attesi che mettono in `YGG_DIAL` un canale per contatto
+/// registrato di `acme-{number}` (vedi `contacts_steps` in `config_gen`).
+fn contacts_block(number: &str) -> String {
+    format!(
+        "exten => {number},1,Set(YGG_CL=${{PJSIP_AOR(acme-{number},contact)}})\n\
+         same => n,Set(YGG_DIAL=)\n\
+         same => n,Set(YGG_CI=0)\n\
+         same => n(contact),Set(YGG_CI=$[${{YGG_CI}} + 1])\n\
+         same => n,GotoIf($[${{YGG_CI}} > 5]?contacts)\n\
+         same => n,Set(YGG_CC=${{CUT(YGG_CL,\\,,${{YGG_CI}})}})\n\
+         same => n,GotoIf($[${{LEN(${{YGG_CC}})}} = 0]?contacts)\n\
+         same => n,Set(YGG_CU=${{FILTER(-0-9a-zA-Z.:@_\\;=+[],${{PJSIP_CONTACT(${{YGG_CC}},uri)}})}})\n\
+         same => n,GotoIf($[${{LEN(${{YGG_CU}})}} = 0]?contact)\n\
+         same => n,Set(YGG_DIAL=${{YGG_DIAL}}&PJSIP/acme-{number}/${{YGG_CU}})\n\
+         same => n,Goto(contact)\n\
+         same => n(contacts),Set(YGG_DIAL=${{YGG_DIAL:1}})\n\
+         same => n,ExecIf($[${{LEN(${{YGG_DIAL}})}} = 0]?Set(YGG_DIAL=PJSIP/acme-{number}))\n"
+    )
+}
+
+/// `exten` di `number` nel context interno: dalla sua prima riga alla
+/// prima riga di un altro `exten`.
+fn exten_of(internal: &str, number: &str) -> String {
+    let start = format!("exten => {number},1,");
+    let mut out = String::new();
+    let mut inside = false;
+    for line in internal.lines() {
+        if line.starts_with(&start) {
+            inside = true;
+        } else if line.starts_with("exten => ") || line.is_empty() {
+            inside = false;
+        }
+        if inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn several_phones_ring_every_registered_contact() {
+    let mongo = common::start().await;
+    let db = tenant_with_routes(&mongo, "acme").await;
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_extension(&db, "101", "Due", "acme").await.unwrap();
+    set_options(&db, "100", None, 3, None, false).await;
+    create_trunk(
+        &db,
+        "entrata",
+        "Entrata",
+        "sip.entrata.test",
+        5060,
+        "u",
+        "p",
+    )
+    .await
+    .unwrap();
+    for (name, did, number) in [("a", "0612345678", "100"), ("b", "0612345679", "101")] {
+        create_inbound_route(
+            &db,
+            name,
+            "entrata",
+            did,
+            &to(DestinationKind::Extension, number),
+        )
+        .await
+        .unwrap();
+    }
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let internal = context(&dialplan, "tenant-acme-sys_internal");
+    assert_eq!(
+        exten_of(&internal, "100"),
+        format!("{}same => n,Dial(${{YGG_DIAL}})\n", contacts_block("100")),
+        "{internal}"
+    );
+    // Un solo telefono: il `Dial` della Fase 1, invariato.
+    assert_eq!(
+        exten_of(&internal, "101"),
+        "exten => 101,1,Dial(PJSIP/acme-101)\n"
+    );
+    // La rotta in entrata verso 100 passa dal suo `exten`, quella verso
+    // 101 resta un `Dial` diretto.
+    let inbound = context(&dialplan, "from-trunk-acme-entrata");
+    assert!(
+        inbound.contains("same => n,Goto(tenant-acme-sys_internal,100,1)\n"),
+        "{inbound}"
+    );
+    assert!(
+        inbound.contains("same => n,Dial(PJSIP/acme-101)\n"),
+        "{inbound}"
+    );
+    assert!(!inbound.contains("PJSIP/acme-100"), "{inbound}");
+    // Mai PJSIP_DIAL_CONTACTS: restituirebbe gli URI non filtrati.
+    assert!(!dialplan.contains("PJSIP_DIAL_CONTACTS"), "{dialplan}");
+}
+
+#[tokio::test]
+async fn several_phones_with_desk_and_mobile_keep_one_dial() {
+    let mongo = common::start().await;
+    let db = tenant_with_routes(&mongo, "acme").await;
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_extension(&db, "200", "Sala", "acme").await.unwrap();
+    set_options(
+        &db,
+        "100",
+        Some("base"),
+        2,
+        mobile("0331234567", MobileMode::Together),
+        false,
+    )
+    .await;
+    set_options(&db, "200", None, 1, None, true).await;
+
+    let (_, dialplan) = generate(&mongo).await;
+
+    let internal = context(&dialplan, "tenant-acme-sys_internal");
+    let expected = format!(
+        "{}same => n,Set(YGG_AT=${{FILTER(0-9a-zA-Z_,${{DB(ygg/acme/at/100)}})}})\n\
+         same => n,GotoIf($[\"${{YGG_AT}}\"=\"\"]?dial)\n\
+         same => n,GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/acme/hotdesk/${{YGG_AT}})}})}}\"!=\"100\"]?dial)\n\
+         same => n,GotoIf($[! ${{DIALPLAN_EXISTS(tenant-acme-desk_${{YGG_AT}})}}]?dial)\n\
+         same => n,Set(YGG_DIAL=${{YGG_DIAL}}&PJSIP/acme-${{YGG_AT}})\n\
+         same => n(dial),Dial(${{YGG_DIAL}}&Local/0331234567@tenant-acme-mob_100)\n",
+        contacts_block("100")
+    );
+    assert_eq!(exten_of(&internal, "100"), expected, "{internal}");
+    // La postazione ha sempre un solo telefono.
+    assert_eq!(
+        exten_of(&internal, "200"),
+        "exten => 200,1,Dial(PJSIP/acme-200)\n"
+    );
+}
+
 #[tokio::test]
 async fn mobile_together_rings_with_the_phones_through_the_class() {
     let mongo = common::start().await;
@@ -2230,9 +2366,10 @@ async fn mobile_together_rings_with_the_phones_through_the_class() {
         .lines()
         .filter(|line| line.contains("Dial("))
         .collect();
+    // Due telefoni: `YGG_DIAL` ha un canale per contatto registrato.
     assert_eq!(
         dials,
-        ["exten => 100,1,Dial(PJSIP/acme-100&Local/0331234567@tenant-acme-mob_100)"],
+        ["same => n,Dial(${YGG_DIAL}&Local/0331234567@tenant-acme-mob_100)"],
         "{internal}"
     );
     let mobile = context(&dialplan, "tenant-acme-mob_100");

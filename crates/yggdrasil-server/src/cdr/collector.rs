@@ -482,13 +482,16 @@ impl Collector {
         call.caller_left_queue(&channel.id, at_ms);
         // Squillo senza `Dial` finale: il peer se n'è andato senza
         // rispondere.
-        if let Some(ring) = call.rings.get_mut(&channel.id)
-            && ring.state == RingState::Open
-            && let Some(step) = call.steps.get_mut(ring.step)
-        {
-            ring.state = RingState::DestroyFallback;
-            step.outcome = Some("nessuna risposta".to_string());
-            step.duration_ms = Some(at_ms - step.at_ms);
+        let fallback = call
+            .rings
+            .get_mut(&channel.id)
+            .filter(|ring| ring.state == RingState::Open)
+            .map(|ring| {
+                ring.state = RingState::DestroyFallback;
+                ring.step
+            });
+        if let Some(step) = fallback {
+            call.settle_ring(step, at_ms);
         }
         if call.channels.iter().any(|c| c.live) {
             return Vec::new();
@@ -557,18 +560,39 @@ impl Collector {
             if external && let Some(state) = call.channel_mut(&peer.id) {
                 state.trunk = true;
             }
+            // Più telefoni dello stesso interno chiamati insieme dallo
+            // stesso canale (un canale per contatto): un solo passaggio,
+            // chiuso dall'ultimo (vedi `settle_ring`).
+            let shared = (!external)
+                .then(|| {
+                    caller.and_then(|caller| {
+                        call.rings.iter().find_map(|(other, ring)| {
+                            (ring.state == RingState::Open
+                                && call.ring_callers.get(other) == Some(&caller.id)
+                                && call
+                                    .ring_subjects
+                                    .get(other)
+                                    .is_some_and(|(s, ext)| *s == subject && !ext))
+                            .then_some(ring.step)
+                        })
+                    })
+                })
+                .flatten();
             call.ring_subjects
                 .insert(peer.id.clone(), (subject.clone(), external));
             call.rings.insert(
                 peer.id.clone(),
                 Ring {
-                    step: call.steps.len(),
+                    step: shared.unwrap_or(call.steps.len()),
                     state: RingState::Open,
                 },
             );
             call.ring_order.push(peer.id.clone());
             if let Some(caller) = caller {
                 call.ring_callers.insert(peer.id.clone(), caller.id.clone());
+            }
+            if shared.is_some() {
+                return;
             }
             call.steps.push(RawStep {
                 at_ms,
@@ -600,16 +624,19 @@ impl Collector {
         // Lo stato del `Dial` vince anche sulla chiusura di ripiego fatta
         // alla distruzione del peer (Stasis non garantisce l'ordine fra i
         // canali); un secondo `Dial` finale non cambia nulla.
-        if let Some(ring) = call.rings.get_mut(&peer.id)
-            && ring.state != RingState::Closed
-            && let Some(step) = call.steps.get_mut(ring.step)
-        {
-            ring.state = RingState::Closed;
-            step.outcome = Some(ring_outcome(dialstatus).to_string());
-            step.duration_ms = Some(at_ms - step.at_ms);
-        }
+        let closing = call
+            .rings
+            .get_mut(&peer.id)
+            .filter(|ring| ring.state != RingState::Closed)
+            .map(|ring| {
+                ring.state = RingState::Closed;
+                ring.step
+            });
         call.ring_status
             .insert(peer.id.clone(), dialstatus.to_string());
+        if let Some(step) = closing {
+            call.settle_ring(step, at_ms);
+        }
         if dialstatus == "ANSWER" {
             call.answered_ms.get_or_insert(at_ms);
             let trunk = call.channel_mut(&peer.id).is_some_and(|c| c.trunk);
@@ -1090,6 +1117,47 @@ impl OpenCall {
 
     /// Il chiamante in coda se ne va senza risposta (riaggancio o
     /// `QUEUESTATUS`): uscita dalla coda "persa".
+    /// Esito e durata del passaggio `ring` numero `step` quando uno dei suoi
+    /// squilli si chiude. Un passaggio può avere più squilli (i telefoni di
+    /// un interno chiamati insieme): finché uno è aperto non cambia; poi
+    /// vale "risposto" se uno ha risposto, "nessuna risposta" se uno non ha
+    /// risposto (o è sparito senza `Dial` finale), "occupato" se lo erano
+    /// tutti, altrimenti "non raggiungibile". La durata va dal primo squillo
+    /// all'ultima chiusura. Con un solo squillo è l'esito del suo `Dial`.
+    fn settle_ring(&mut self, step: usize, at_ms: i64) {
+        let mut statuses = Vec::new();
+        for (peer, ring) in &self.rings {
+            if ring.step != step {
+                continue;
+            }
+            match ring.state {
+                RingState::Open => return,
+                RingState::DestroyFallback => statuses.push("NOANSWER"),
+                RingState::Closed => statuses.push(
+                    self.ring_status
+                        .get(peer)
+                        .map(String::as_str)
+                        .unwrap_or("NOANSWER"),
+                ),
+            }
+        }
+        let outcome = if statuses.contains(&"ANSWER") {
+            "risposto"
+        } else if statuses.iter().any(|s| matches!(*s, "NOANSWER" | "CANCEL")) {
+            "nessuna risposta"
+        } else if !statuses.is_empty() && statuses.iter().all(|s| *s == "BUSY") {
+            "occupato"
+        } else {
+            statuses
+                .first()
+                .map_or("non raggiungibile", |s| ring_outcome(s))
+        };
+        if let Some(step) = self.steps.get_mut(step) {
+            step.outcome = Some(outcome.to_string());
+            step.duration_ms = Some(at_ms - step.at_ms);
+        }
+    }
+
     fn caller_left_queue(&mut self, channel: &str, at_ms: i64) {
         if self.queue.as_ref().is_some_and(|q| q.channel == channel)
             && let Some(queue) = self.queue.take()
@@ -1375,8 +1443,19 @@ fn ring_outcome(dialstatus: &str) -> &'static str {
 }
 
 /// Oggetto di uno squillo: il numero composto (esterno) per un `Dial` verso
-/// `…@{slug}-{trunk}`, altrimenti l'interno del peer senza slug.
+/// `…@{slug}-{trunk}`, altrimenti l'interno del peer senza slug (anche per
+/// `{slug}-{interno}/{uri}`, un contatto di un interno con più telefoni).
 fn ring_subject(peer_name: &str, dialstring: &str) -> (String, bool) {
+    let endpoint = endpoint_of(peer_name);
+    // `{endpoint}/{uri}`: uno dei contatti di un interno con più telefoni
+    // (il dialplan chiama `PJSIP/{endpoint}/{uri}` per ogni contatto). L'URI
+    // contiene `@` ma non è un numero esterno.
+    if dialstring
+        .strip_prefix(endpoint.as_str())
+        .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return (identifier(&endpoint).to_string(), false);
+    }
     match dialstring.split_once('@') {
         Some((number, _)) => {
             let number = number.rsplit_once('/').map_or(number, |(_, n)| n);
@@ -1524,6 +1603,10 @@ mod tests {
     // PBX, l'altra da telefoni, cellulari e provider. Numeri finti.
     const REAL_MOBILE_ANSWERS: &str =
         include_str!("../../tests/fixtures/cdr/mobile_answers_asterisk22.jsonl");
+    const REAL_TWO_PHONES_ANSWER: &str =
+        include_str!("../../tests/fixtures/cdr/two_phones_second_answers_asterisk22.jsonl");
+    const REAL_TWO_PHONES_NOBODY: &str =
+        include_str!("../../tests/fixtures/cdr/two_phones_nobody_answers_asterisk22.jsonl");
     const REAL_MOBILE_PHONE: &str =
         include_str!("../../tests/fixtures/cdr/mobile_phone_answers_asterisk22.jsonl");
     const REAL_MOBILE_BUSY: &str =
@@ -3206,5 +3289,103 @@ mod tests {
                 ("hangup", "chiamato", false),
             ]
         );
+    }
+
+    /// Due telefoni registrati sullo stesso interno (Asterisk 22.11, un
+    /// canale per contatto, `Dial` verso `acme-100/sip:…`): un solo passaggio
+    /// `ring` per l'interno, dal primo squillo all'ultima chiusura;
+    /// risponde il secondo telefono, `answered_by` resta l'interno.
+    #[test]
+    fn real_two_phones_are_one_ring_answered_by_the_extension() {
+        for fixture in [
+            REAL_TWO_PHONES_ANSWER.to_string(),
+            // ANSWER prima del CANCEL dell'altro telefono.
+            swapped_dials(REAL_TWO_PHONES_ANSWER, "\"CANCEL\"", "\"ANSWER\""),
+            without_linkedid(REAL_TWO_PHONES_ANSWER),
+        ] {
+            let call = one(&fixture);
+            assert_eq!(call.direction, Direction::Internal);
+            assert_eq!(call.outcome, OutcomeKind::Answered);
+            assert_eq!(call.answered_by.as_deref(), Some("100"));
+            assert_eq!(
+                path(&call),
+                [
+                    ("ring", "100", false, Some("risposto"), NO),
+                    ("hangup", "chiamato", false, NO, Some("16 Normal Clearing")),
+                ]
+            );
+            assert_eq!(call.steps[0].duration_ms, Some(3005));
+        }
+    }
+
+    /// Due telefoni, nessuno risponde e il chiamante rinuncia: un solo
+    /// squillo "nessuna risposta" lungo quanto i due.
+    #[test]
+    fn real_two_phones_nobody_answers_is_one_ring() {
+        let call = one(REAL_TWO_PHONES_NOBODY);
+        assert_eq!(call.outcome, OutcomeKind::NoAnswer);
+        assert_eq!(call.answered_by, None);
+        assert_eq!(
+            path(&call)[0],
+            ("ring", "100", false, Some("nessuna risposta"), NO)
+        );
+        assert_eq!(path(&call).iter().filter(|s| s.0 == "ring").count(), 1);
+        assert_eq!(call.steps[0].duration_ms, Some(6005));
+    }
+
+    /// Due squilli allo stesso interno uno dopo l'altro (il secondo comincia
+    /// quando il primo è già chiuso, come una coda che riprova lo stesso
+    /// membro) restano due passaggi: si uniscono solo squilli aperti insieme
+    /// dallo stesso canale. Sequenza vera riordinata: gli eventi del secondo
+    /// telefono (`…-0000000e`) prima della chiusura passano dopo quella del
+    /// primo.
+    #[test]
+    fn sequential_rings_to_the_same_extension_stay_separate() {
+        let mut rows = lines(REAL_TWO_PHONES_NOBODY);
+        let second = |l: &&str| {
+            l.contains("\"type\":\"Dial\"")
+                && l.contains("acme-100-0000000e")
+                && !l.contains("CANCEL")
+        };
+        let moved: Vec<&str> = rows.iter().copied().filter(second).collect();
+        rows.retain(|l| !second(l));
+        let closed = rows
+            .iter()
+            .position(|l| {
+                l.contains("\"type\":\"Dial\"")
+                    && l.contains("acme-100-0000000d")
+                    && l.contains("CANCEL")
+            })
+            .unwrap();
+        for (offset, row) in moved.into_iter().enumerate() {
+            rows.insert(closed + 1 + offset, row);
+        }
+        let call = one(&rows.join("\n"));
+        let rings: Vec<_> = path(&call).into_iter().filter(|s| s.0 == "ring").collect();
+        assert_eq!(
+            rings,
+            [
+                ("ring", "100", false, Some("nessuna risposta"), NO),
+                ("ring", "100", false, Some("nessuna risposta"), NO),
+            ]
+        );
+    }
+
+    /// La riga del `Dial` finale con `first` viene spostata dopo quella con
+    /// `second` (stessa sequenza, ordine inverso delle due risposte).
+    fn swapped_dials(fixture: &str, first: &str, second: &str) -> String {
+        let mut rows: Vec<&str> = lines(fixture);
+        let a = rows
+            .iter()
+            .position(|l| l.contains("\"type\":\"Dial\"") && l.contains(first))
+            .unwrap();
+        let b = rows
+            .iter()
+            .position(|l| l.contains("\"type\":\"Dial\"") && l.contains(second))
+            .unwrap();
+        let row = rows.remove(a);
+        let b = if a < b { b } else { b + 1 };
+        rows.insert(b, row);
+        rows.join("\n")
     }
 }
