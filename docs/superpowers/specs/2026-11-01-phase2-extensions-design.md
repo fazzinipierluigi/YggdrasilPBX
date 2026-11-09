@@ -75,8 +75,10 @@ dell'utente del 2026-11-01: la TUI le riceve in questo pezzo), con il percorso d
 
 - **Più telefoni sullo stesso interno**: campo `max_devices` (1–5, default 1) che diventa
   `max_contacts` dell'aor; i telefoni si registrano con le stesse credenziali e squillano
-  insieme (`Dial(PJSIP/{slug}-{numero})` raggiunge tutti i contatti dell'aor). Le chiamate
-  attive e il registro chiamate continuano a riferirsi all'interno.
+  insieme per le chiamate dirette all'interno. Le chiamate attive e il registro chiamate
+  continuano a riferirsi all'interno. Correzione del Task 7 (vedi "Scostamenti decisi in
+  esecuzione"): `Dial(PJSIP/{slug}-{numero})` raggiunge un solo contatto, quindi il dialplan
+  chiama un canale per contatto; le code restano su un solo telefono per membro.
 - **Numero unico** (squillo anche sul cellulare): campo facoltativo `mobile` con numero
   esterno (stesse regole di validazione dei numeri composti) e modalità: `insieme`
   (squilla subito con i telefoni) oppure `dopo N secondi` (5–60). La chiamata al cellulare
@@ -218,3 +220,38 @@ dell'utente del 2026-11-01: la TUI le riceve in questo pezzo), con il percorso d
 Forma esatta dei documenti e delle API; come il dialplan attende l'esito dell'accesso;
 disposizione della pagina dell'interno; ordine dei passaggi nel registro chiamate per il
 cellulare; matrice dei test SIPp.
+
+## Scostamenti decisi in esecuzione
+
+Raccolti alla chiusura del pezzo (Task 7, 2026-11-09); il dettaglio è nei report dei task
+(`.superpowers/sdd/2026-11-01-phase2-extensions/`) e nel JOURNAL.
+
+- **AstDB via ARI, non AMI né `/asterisk/variable`** (decisione dell'utente del 2026-11-08,
+  decisione 3 sopra): canali `Local` verso il context `ygg-astdb`, `manager.conf` con
+  `enabled = no`. Il riallineamento cancella una chiave orfana solo se la vede due volte con lo
+  stesso valore a distanza di almeno 60 s, e la cancella con `delif` (solo se il valore è
+  ancora quello visto).
+- **PIN nel log verboso** (decisione dell'utente del 2026-11-08): con verbosità ≥ 3 `Read`
+  scrive le cifre; documentato in `packaging/README.md`.
+- **Ramo `moved` della postazione** (Task 4): una parte trasferita da una postazione occupata
+  esce con la classe dell'occupante e con il proprio CallerID, senza marcatore `hotdesk`.
+- **`answered_by`** (Task 4): l'occupante se risponde la postazione occupata, l'interno
+  proprietario se risponde il cellulare.
+- **Più telefoni** (Task 7, decisione del controllore): la prova SIPp ha mostrato che
+  `PJSIP/{slug}-{numero}` chiama solo il primo contatto. Per gli interni con
+  `max_devices` > 1 il dialplan legge i contatti con `PJSIP_AOR(…,contact)` e chiama
+  `PJSIP/{slug}-{numero}/{uri}` per ciascuno (al massimo 5), anche nel `Dial` con postazione e
+  cellulare; senza contatti `PJSIP/{slug}-{numero}`, come per un telefono solo. Gli interni a
+  un telefono restano come nella Fase 1. Non si usa `PJSIP_DIAL_CONTACTS`: restituisce l'URI
+  del Contact così come lo manda il telefono, e la prova su Asterisk 22.11 ha mostrato che un
+  Contact `sip:1003&PJSIP/acme-101@…` aggiunge `PJSIP/acme-101` al `Dial`; l'URI passa da un
+  `FILTER` senza `&`, `,`, `/`, parentesi, `$` e virgolette. Le rotte in entrata verso questi
+  interni passano dal loro `exten`.
+- **Code** (Task 7): restano con un solo telefono per membro; limite documentato, rinviato alla
+  Fase 11.
+- **Registro chiamate con più telefoni** (Task 7): gli squilli allo stesso interno aperti
+  insieme dallo stesso canale sono un solo passaggio `ring`, dal primo squillo all'ultima
+  chiusura ("risposto" se uno risponde); `answered_by` resta l'interno. La destinazione
+  `{slug}-{interno}/{uri}` del `Dial` è un interno, non un numero esterno.
+- **Prova end-to-end** (Task 7): DTMF RFC 2833 con `play_dtmf` di SIPp, che usa il payload 96
+  per `telephone-event`.

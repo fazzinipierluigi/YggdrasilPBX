@@ -34,7 +34,7 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 |---|---|---|
 | 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Chiusa** il 2026-10-16 (UI web, merge di `feat/phase0-ui` in `develop`). La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 (confermato dall'utente) |
 | 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) chiuso (merge in `develop` il 2026-10-30); pezzo 4 (registro chiamate, CDR) chiuso (merge in `develop` il 2026-10-30): la Fase 1 è chiusa |
-| 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | Da fare; esistono solo CRUD API di interni, trunk, code |
+| 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | In corso, in sette pezzi nell'ordine del catalogo. Pezzo 1 (interni avanzati: classi di servizio, più telefoni e cellulare, postazioni condivise; web e TUI) chiuso sul branch `feat/phase2-extensions` il 2026-11-09, merge in `develop` in attesa. Poi: instradamento (§2), applicazioni di chiamata (§3), voicemail e conferenze (§4), registrazioni ed esportazione del registro (§5), sicurezza (§9), backup (§11) |
 | 3 | Provisioning e rubriche | Da fare |
 | 4 | API/WebSocket/Web CTI | Da fare |
 | 5 | Instradamento dinamico e Attuatori (distinzione kickoff §0.1) | Da fare; `yggdrasil-heimdall` vuoto |
@@ -143,3 +143,14 @@ gruppi, liste con Data Grid, pagine di modifica dedicate, toast, registro chiama
 tempo e diagramma di Gantt, vista del percorso scelta dal tenant e dal singolo utente. Tema
 invariato, TUI intoccata, comportamento delle server function invariato. Scostamenti dalla spec
 nella sua ultima sezione.
+
+## Fase 2, pezzo 1: interni avanzati (branch `feat/phase2-extensions`, merge in attesa)
+
+Spec `docs/superpowers/specs/2026-11-01-phase2-extensions-design.md`, piano
+`docs/superpowers/plans/2026-11-01-phase2-extensions.md`. Classi di servizio (quali rotte in
+uscita usa un interno), più telefoni sullo stesso interno e cellulare (insieme o dopo un
+ritardo), postazioni condivise con accesso da telefono (`*11`, numero, PIN; `*12` per uscire),
+blocco dopo 5 PIN sbagliati e accesso dal pannello; tutto dalla REST, dalla UI web e dalla TUI.
+Occupazione delle postazioni in AstDB, letta e scritta via ARI (AMI spento), con uno specchio in
+MongoDB; registro chiamate con postazione, cellulare e più telefoni. Test di installazione con la
+sezione 16g nuova (SIPp, DTMF RFC 2833). Scostamenti dalla spec nella sua ultima sezione.

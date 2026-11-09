@@ -1,9 +1,14 @@
 # STATE
 
-Aggiornato: 2026-11-01 (rifacimento della UI web con rust-ui chiuso con il merge
-fast-forward di `feature/ui-rust-ui` in `develop` il 2026-11-01, HEAD `702def0`; la Fase 1 è chiusa dal 2026-10-30)
+Aggiornato: 2026-11-09 (Fase 2, pezzo 1 — interni avanzati — chiuso sul branch
+`feat/phase2-extensions`, in attesa di merge in `develop`; la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
+Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
+`docs/superpowers/specs/2026-11-01-phase2-extensions-design.md`). Pezzo 1 (interni avanzati:
+classi di servizio, più telefoni e cellulare, postazioni condivise; REST, web e TUI) completato
+sul branch `feat/phase2-extensions` il 2026-11-09, **in attesa di merge** in `develop` (dettaglio
+nel JOURNAL del 2026-11-09).
 Fuori fase, chiesto dall'utente dopo aver visto la demo il 2026-10-30: rifacimento della UI web
 con i componenti e i blocchi del registro rust-ui (spec
 `docs/superpowers/specs/2026-10-31-ui-rust-ui-design.md`), completato sul branch
@@ -618,6 +623,13 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
+Fase 2, pezzo 1 (interni avanzati) completato sul branch `feat/phase2-extensions` il 2026-11-09:
+sette task con review, prova end-to-end SIPp (sezione 16g) verde su debian-12 e alpine-3.22,
+demo aggiornata. Prossimo: review finale whole-branch e merge locale in `develop` (regola
+dell'utente), poi pezzo 2 (instradamento: condizioni orarie, festività, failover multi-trunk),
+dal brainstorming. Minori rinviati nel JOURNAL del 2026-11-09 (backlog della Fase 11).
+
+Storico (rifacimento UI):
 Rifacimento della UI web con rust-ui completato sul branch `feature/ui-rust-ui` (2026-11-01):
 verifica visiva, misure, test di installazione, review finale e correzioni fatti; merge
 fast-forward in `develop` il 2026-11-01 (HEAD `702def0`, nessun push). L'utente controlla la UI

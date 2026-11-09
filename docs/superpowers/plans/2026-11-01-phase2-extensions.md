@@ -136,8 +136,8 @@
 **Files:**
 - Modify: `packaging/test/in-container-test.sh`, `packaging/test/sipp/` (scenari nuovi), `packaging/dev/demo-provision.sh` (seed: una classe, un interno con due dispositivi e cellulare, una postazione e un interno con PIN), `packaging/README.md`, `docs/progress/{STATE,JOURNAL}.md`, `docs/roadmap.md`, spec (sezione "Scostamenti decisi in esecuzione")
 
-- [ ] **Step 1: Scenari SIPp** contro l'Asterisk installato: chiamata verso un numero escluso dalla classe → rifiutata; due telefoni registrati sullo stesso interno → la chiamata li fa squillare entrambi; postazione: `*11` + numero + PIN (DTMF RFC 2833) → la chiamata all'interno squilla sulla postazione; `*12` → non più; PIN sbagliato 5 volte → blocco.
-- [ ] **Step 2:** test di installazione explicit su debian-12 e alpine-3.22 → PASS.
-- [ ] **Step 3:** demo aggiornata (`run-demo.sh seed`), screenshot finali guardati.
-- [ ] **Step 4:** documenti (STATE: pezzo chiuso in attesa di merge; JOURNAL: decisioni, minori rinviati alla Fase 11; roadmap: Fase 2 in corso, pezzo 1).
-- [ ] **Step 5: Commit** `test: prova end-to-end di classi di servizio, dispositivi e hot desking` e `docs: Fase 2, pezzo 1 (interni avanzati)`.
+- [x] **Step 1: Scenari SIPp** contro l'Asterisk installato: chiamata verso un numero escluso dalla classe → rifiutata; due telefoni registrati sullo stesso interno → la chiamata li fa squillare entrambi; postazione: `*11` + numero + PIN (DTMF RFC 2833) → la chiamata all'interno squilla sulla postazione; `*12` → non più; PIN sbagliato 5 volte → blocco.
+- [x] **Step 2:** test di installazione explicit su debian-12 e alpine-3.22 → PASS.
+- [x] **Step 3:** demo aggiornata (`run-demo.sh seed`), screenshot finali guardati.
+- [x] **Step 4:** documenti (STATE: pezzo chiuso in attesa di merge; JOURNAL: decisioni, minori rinviati alla Fase 11; roadmap: Fase 2 in corso, pezzo 1).
+- [x] **Step 5: Commit** `test: prova end-to-end di classi di servizio, dispositivi e hot desking` e `docs: Fase 2, pezzo 1 (interni avanzati)`.

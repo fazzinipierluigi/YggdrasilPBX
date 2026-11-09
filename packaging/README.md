@@ -630,6 +630,49 @@ dashboard di piattaforma mostra i reload (`reloads`, `last_reload`) accanto ai r
 (`restarts`). I trasporti (porte, protocolli) non si ricaricano a caldo: cambiarli
 richiederebbe un riavvio, ma oggi non sono configurabili.
 
+### Interni avanzati (Fase 2, pezzo 1)
+
+Classi di servizio, più telefoni e cellulare, postazioni condivise. Il percorso delle chiamate
+lo decide sempre il dialplan generato; `yggdrasil` osserva via ARI.
+
+- **Classi di servizio** (`/{tenant}/classes-of-service`, permesso `Routes`): un interno con
+  una classe usa il context `tenant-{slug}-cos_{classe}`, che include solo le rotte permesse;
+  un numero di una rotta esclusa riceve 404 come un numero senza rotta. Senza classe, tutte le
+  rotte (come prima).
+- **Più telefoni** (`max_devices` 1-5, `max_contacts` dell'aor): per le chiamate dirette
+  all'interno, comprese quelle da una rotta in entrata, squillano tutti i telefoni registrati.
+  Il dialplan legge i contatti con `PJSIP_AOR(…,contact)` e chiama
+  `PJSIP/{slug}-{numero}/{uri}` per ciascuno (al massimo 5); senza contatti registrati resta
+  `PJSIP/{slug}-{numero}`. `PJSIP/{slug}-{numero}` da solo chiamerebbe un solo contatto.
+  L'URI del Contact lo sceglie il telefono: passa da un `FILTER` che toglie `&`, `,`,
+  parentesi, `$`, `/` e virgolette, così non aggiunge destinazioni né opzioni al `Dial`
+  (`PJSIP_DIAL_CONTACTS` non si usa per questo). **Le code chiamano un solo telefono per
+  membro** (l'interfaccia del membro è `PJSIP/{slug}-{numero}`).
+- **Cellulare**: squilla insieme ai telefoni o dopo 5-60 s, solo per le chiamate dirette
+  all'interno (non dalle code); esce dalle rotte della classe dell'interno, con il suo
+  CallerID.
+- **Postazioni condivise (hot desking)**. Dal telefono della postazione: `*11`, poi il numero
+  dell'interno e `#`, poi il PIN e `#` (cifre in DTMF; guida a toni, senza prompt vocali); `*12`
+  per uscire. Mentre l'interno è dentro, le chiamate a lui squillano anche sulla postazione e
+  quelle fatte dalla postazione escono come sue (CallerID e classe). Dopo 5 PIN sbagliati in
+  15 minuti la postazione rifiuta gli accessi per 15 minuti, e lo stesso vale per l'interno
+  (contato su qualunque postazione): un `WARNING` in `asterisk.log` lo dice ("postazione N
+  bloccata…", "interno N bloccato…"). Dal pannello web e dalla TUI chi ha `Extensions:
+  Scrittura` fa entrare e uscire senza PIN.
+- **Stato in AstDB, via ARI, AMI spento.** L'occupazione sta in AstDB
+  (`ygg/{slug}/hotdesk/{postazione}`, `ygg/{slug}/at/{interno}`), scritta dal dialplan; il
+  pannello la legge e la scrive creando via ARI canali `Local` verso il context generato
+  `ygg-astdb`, che usa `DB()` solo su chiavi sotto `ygg/` e risponde con un `UserEvent`.
+  `manager.conf` è generato con `enabled = no`: AMI è spento (le sue azioni sul database
+  richiedono permessi che concedono anche la lettura della configurazione con le password).
+  `/asterisk/variable` di ARI non serve: non scrive `DB()` senza `live_dangerously`. MongoDB
+  tiene uno specchio, riallineato da AstDB a ogni connessione ad ARI e ogni 5 minuti.
+- **PIN.** In MongoDB e in `extensions.conf` c'è solo l'hash (`SHA1` di slug, interno e PIN).
+  **Con la verbosità di Asterisk a 3 o più**, l'applicazione `Read` scrive nel log le cifre
+  digitate (`User entered '…'`), quindi anche il PIN: non esiste un `Read` che non lo faccia
+  (decisione dell'utente del 2026-11-08). Asterisk gira a verbosità 0; chi la alza dalla
+  console (`core set verbose`) o con un canale di log `verbose` vede i PIN.
+
 ## La unit (systemd)
 
 `After=network-online.target` (con `Wants=`); fino al pezzo 3 c'era anche `mongod.service`,
@@ -1101,6 +1144,20 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     `cdr_search` restituisce per `mrossi` le stesse righe della web; nessun numero esterno
     completo nel log del servizio, neanche nella forma E.164 (il log deve esistere e non essere
     vuoto, e un errore di `grep` è un fallimento). Su un fallimento la sezione stampa le righe ricevute;
+16g. interni avanzati con SIPp: rotta `cellulari` (`_3XXXXXXXXX`, prepend 39), classe `base`
+    (solo `nazionali`) assegnata a 100, 101 con `max_devices=2`, postazione 300, PIN di 8 cifre a
+    102 (tutto con la REST). 100 chiama 3331234567: 404 e il provider non riceve nulla; 101
+    (senza classe) lo chiama ed esce come `393331234567`; 100 chiama 0123456 ed esce. Il secondo
+    telefono di 101 registra il Contact sulla porta 5075: 100 chiama 101, il primo risponde e il
+    secondo riceve INVITE e CANCEL. Dalla postazione `*11`, `102#` e `PIN#` in DTMF RFC 2833
+    (`sipp/call-desk-login.xml`, `play_dtmf` di SIPp con `telephone-event` sul payload 96): lo
+    specchio (`GET /{tenant}/hot-desks`) mostra 102 dentro la 300; 100 chiama 102, risponde la
+    postazione e il telefono di 102 riceve il CANCEL; `*12` (`sipp/call-closed-by-pbx.xml`): la
+    postazione è libera e la chiamata seguente a 102 non le arriva. Cinque PIN sbagliati: i due
+    `WARNING` di blocco in `asterisk.log` e il `*11` seguente chiuso da Asterisk entro 10 s
+    senza leggere cifre. Il registro ha la chiamata risposta dalla postazione con
+    `answered_by` 102; il PIN non compare in `asterisk.log`, nel log del servizio né in quelli
+    dell'init;
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
@@ -1559,6 +1616,11 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
   stessa rete Docker: non l'audio (nessun RTP), non le chiamate su TCP (solo la porta in
   ascolto), non telefoni o provider dietro NAT, non le code. Il provider con registrazione è
   un registrar SIPp senza challenge.
+- Interni avanzati: le code chiamano un solo telefono per membro anche con `max_devices` > 1;
+  il test di installazione prova il DTMF solo in RFC 2833 (non SIP INFO né in banda) e il
+  cellulare solo con i test del registro chiamate (sequenze registrate su Asterisk 22), non con
+  SIPp; il riallineamento delle postazioni si ferma (con `reason: size` nel log) per un tenant
+  con più di circa 800 chiavi sotto una famiglia di AstDB. Backlog della Fase 11.
 - Con MongoDB non raggiungibile il servizio riprova all'infinito: con systemd il ciclo è di
   circa 32 s e il limite di avvii di default (5 in 10 s) non scatta; con OpenRC
   `respawn_max=0`. Per gli altri errori di avvio, con systemd quel limite vale e ferma la

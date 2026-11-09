@@ -2332,3 +2332,74 @@ branch):
 
 Rinviati alla Fase 11 (minori della review): lettura-poi-scrittura non atomica in
 `set_default_path_view`; sonner fuori dal lock del registro.
+
+## 2026-11-09 — Fase 2, pezzo 1: interni avanzati (merge NON eseguito)
+
+Spec `docs/superpowers/specs/2026-11-01-phase2-extensions-design.md` (con "Scostamenti decisi in
+esecuzione"), piano `docs/superpowers/plans/2026-11-01-phase2-extensions.md`; branch
+`feat/phase2-extensions`, base `eb82392`; sette task con subagent-driven-development, ognuno con
+review (ledger `.superpowers/sdd/2026-11-01-phase2-extensions/progress.md`).
+
+- Task 1 (`6438ab9`): dominio — classi di servizio (`classes_of_service`), campi nuovi
+  dell'interno (`class_of_service`, `max_devices`, `mobile`, `hot_desk`, `pin_hash`, `occupant`),
+  hash del PIN `SHA1("{slug}:{numero}:{pin}")`, regole di validazione.
+- Task 2 (`039c80b..cb98da0`): dialplan — context `cos_`, `as_`, `desk_`, `mob_`, `sys_internal`,
+  `sys_hotdesk`, `sys_pin`; `*11`/`*12` guidati da toni; blocco dopo 5 PIN sbagliati per
+  postazione e per interno; PIN e postazioni solo per numeri di sole cifre.
+- Task 3 (`de323f0..c62c109`): servizi, REST, AstDB e specchio delle postazioni. Strada
+  cambiata due volte su decisione dell'utente (2026-11-08): ARI `/asterisk/variable` non scrive
+  `DB()` senza `live_dangerously` e non lo legge; AMI scartato perché le azioni sul database
+  richiedono la classe `system`, che concede anche `GetConfig` (password in `pjsip.conf` e
+  `ari.conf`), `Hangup`, `ModuleLoad`, `Reload`. Scelta finale: canali `Local` creati via ARI
+  verso il context generato `ygg-astdb` (chiavi forzate sotto `ygg/`, filtrate, esito con
+  `UserEvent` correlato), `manager.conf` con `enabled = no`. Orfani cancellati con isteresi
+  (stesso valore visto due volte a ≥ 60 s, poi `delif`); `tree` rifiuta elenchi troncati
+  (`reason: size`).
+- Task 4 (`3ac60be..7cfd0a1`): registro chiamate — passaggio `hotdesk`, chiamante = occupante;
+  squillo del cellulare come `ring` della stessa chiamata; ramo `moved` della postazione per le
+  parti trasferite (escono con la classe dell'occupante e il proprio CallerID); `answered_by` =
+  occupante se risponde la postazione occupata, interno proprietario se risponde il cellulare;
+  fixture vere da Asterisk 22.11.
+- Task 5 (`78cd4ac..8e69b26`): pannello web — pagine delle classi, sezione "Dispositivi e
+  reperibilità", PIN, stato delle postazioni con "Fai entrare" e "Libera postazione".
+- Task 6 (`aca87be..06f47f4`): TUI — classi, campi nuovi dell'interno, PIN, postazioni.
+- Task 7: prova end-to-end (sezione 16g del test di installazione, SIPp con DTMF RFC 2833),
+  demo, documenti. La prova ha trovato un difetto del Task 2, corretto in un commit `fix:` a
+  parte su decisione del controllore:
+  - `Dial(PJSIP/{slug}-{numero})` chiama **un solo** contatto dell'aor (verificato su
+    Asterisk 22.11: due contatti, INVITE solo al primo). Per gli interni con `max_devices` > 1 il
+    dialplan legge `PJSIP_AOR(…,contact)` e chiama `PJSIP/{slug}-{numero}/{uri}` per ciascuno
+    (al massimo 5), anche nel `Dial` con postazione e cellulare; senza contatti ripiega su
+    `PJSIP/{slug}-{numero}`. Non `PJSIP_DIAL_CONTACTS`: provato che un Contact
+    `sip:1003&PJSIP/acme-101@…` aggiunge `PJSIP/acme-101` al `Dial`; l'URI passa da un `FILTER`
+    senza `&`, `,`, `/`, parentesi, `$`, virgolette (il `;` scritto `\;`, altrimenti in
+    `extensions.conf` è un commento). Rotte in entrata verso questi interni via il loro `exten`.
+  - Registro chiamate: la destinazione `{slug}-{interno}/sip:…@…` era letta come numero esterno
+    (`sip:1001`); ora è l'interno. Gli squilli allo stesso interno aperti insieme dallo stesso
+    canale sono un solo passaggio `ring` (dal primo all'ultima chiusura, "risposto" se uno
+    risponde); due squilli in sequenza restano due. Fixture vere
+    `two_phones_*_asterisk22.jsonl`.
+  - Code: un solo telefono per membro (limite documentato nella spec, in `packaging/README.md`
+    e nell'aiuto "Telefoni" della UI e della TUI).
+  - SIPp: `play_dtmf` manda `telephone-event` sul payload 96 (con 101 Asterisk ignorava le
+    cifre); un secondo `play_dtmf` interrompe il primo; un BYE durante una `pause` fa fallire lo
+    scenario (per questo `call-closed-by-pbx.xml` a parte per `*12` e per il rifiuto).
+
+Esiti alla chiusura (dopo la correzione, release ricostruita): `cargo test --workspace` 1288
+passati, 0 falliti, 8 ignorati; clippy e fmt puliti; test di installazione explicit verde su
+debian-12 (741 verifiche) e alpine-3.22 (742), sezione 16g compresa. Demo ricostruita
+(`run-demo.sh reset`, `start`, `seed`): classe `italia`, 101 con due telefoni e cellulare dopo
+15 s, postazione 104, PIN 2468 di 102; 102 è entrato nella 104 con `*11` da SIPp.
+
+Decisione dell'utente del 2026-11-08: con verbosità di Asterisk ≥ 3 `Read` scrive nel log il
+PIN digitato; accettato e documentato in `packaging/README.md`.
+
+Minori rinviati alla Fase 11 (backlog):
+- `validate_routes` ammette duplicati nell'elenco delle rotte di una classe;
+- una postazione accetta qualsiasi numero composto: un numero inesistente non riceve 404
+  all'INVITE (il canale nasce e si chiude);
+- `pattern_matches` copia il matching dei pattern di Asterisk (da tenere allineato);
+- riallineamento delle postazioni: lettura a pagine di `tree` per tenant con più di circa 800
+  chiavi (oggi si ferma con `reason: size` nel log);
+- test mancanti del Task 1: risultato `Modified` e azzeramento di `occupant`;
+- code con un solo telefono per membro anche con `max_devices` > 1.
