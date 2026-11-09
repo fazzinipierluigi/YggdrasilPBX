@@ -164,6 +164,54 @@ fn schedule_indexes_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     )
 }
 
+/// Rotte con regole (Fase 2, pezzo 2): una rotta in uscita col trunk unico
+/// diventa una rotta senza regole con il gruppo «altrimenti» `[trunk]` in
+/// ordine; una rotta in entrata riceve l'elenco vuoto delle regole. Solo i
+/// documenti ancora nella forma vecchia: ripetuta non cambia nulla.
+fn route_rules_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(OUTBOUND_ROUTES_COLLECTION)
+            .update_many(
+                doc! { "trunk": { "$exists": true }, "fallback": { "$exists": false } },
+                vec![
+                    doc! { "$set": {
+                        "fallback": { "trunks": ["$trunk"], "strategy": "ordered" },
+                        "rules": { "$ifNull": ["$rules", []] },
+                    } },
+                    doc! { "$unset": "trunk" },
+                ],
+            )
+            .await?;
+        db.collection::<Document>(INBOUND_ROUTES_COLLECTION)
+            .update_many(
+                doc! { "rules": { "$exists": false } },
+                doc! { "$set": { "rules": [] } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+/// Rimette il trunk unico (il primo di «altrimenti») e toglie regole e
+/// gruppi: le regole e gli altri trunk vanno persi.
+fn route_rules_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(OUTBOUND_ROUTES_COLLECTION)
+            .update_many(
+                doc! { "fallback": { "$exists": true } },
+                vec![
+                    doc! { "$set": { "trunk": { "$arrayElemAt": ["$fallback.trunks", 0] } } },
+                    doc! { "$unset": ["fallback", "rules"] },
+                ],
+            )
+            .await?;
+        db.collection::<Document>(INBOUND_ROUTES_COLLECTION)
+            .update_many(doc! {}, doc! { "$unset": { "rules": "" } })
+            .await?;
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -192,6 +240,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "indice dei riferimenti fra orari (rules.schedule_ref)",
             up: schedule_indexes_up,
             down: schedule_indexes_down,
+        },
+        MigrationStep {
+            version: 5,
+            description: "regole delle rotte: rotte in uscita col trunk unico nel gruppo «altrimenti» in ordine, regole vuote (down: torna il primo trunk, regole e altri trunk persi)",
+            up: route_rules_up,
+            down: route_rules_down,
         },
     ],
 };

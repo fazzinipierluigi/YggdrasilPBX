@@ -22,6 +22,8 @@ pub struct OutboundRouteInfo {
     pub pattern: String,
     pub strip: u8,
     pub prepend: String,
+    /// Primo trunk del gruppo «altrimenti»: per ora REST, pannello e TUI
+    /// vedono e modificano solo quello.
     pub trunk: String,
     pub caller_id: Option<String>,
 }
@@ -34,7 +36,7 @@ impl From<OutboundRoute> for OutboundRouteInfo {
             pattern: route.pattern,
             strip: route.strip,
             prepend: route.prepend,
-            trunk: route.trunk,
+            trunk: route.fallback.trunks.into_iter().next().unwrap_or_default(),
             caller_id: route.caller_id,
         }
     }

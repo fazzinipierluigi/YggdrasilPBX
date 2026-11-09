@@ -68,7 +68,7 @@ async fn outbound_routes_are_listed_by_priority() {
     assert_eq!(found.priority, 10);
     assert_eq!(found.pattern, "_00X.");
     assert_eq!(found.strip, 0);
-    assert_eq!(found.trunk, "prov");
+    assert_eq!(found.fallback.trunks, ["prov"]);
     assert_eq!(found.caller_id.as_deref(), Some("+390612345"));
 }
 

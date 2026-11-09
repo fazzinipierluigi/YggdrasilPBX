@@ -348,12 +348,18 @@ enum RouteSkip {
     Invalid,
 }
 
-/// La rotta entra nel dialplan con il suo trunk fra quelli utilizzabili
-/// (`trunks`, già filtrati con [`trunk_skip_reason`]), senza log.
+/// La rotta entra nel dialplan se almeno un trunk del gruppo «altrimenti»
+/// o di una regola è fra quelli utilizzabili (`trunks`, già filtrati con
+/// [`trunk_skip_reason`]), senza log. Restituisce il primo utilizzabile,
+/// prima in «altrimenti» e poi nelle regole in ordine: per ora il dialplan
+/// esce solo da quello (gruppi e regole nel dialplan arrivano dopo).
 fn route_check<'t>(route: &OutboundRoute, trunks: &'t [Trunk]) -> Result<&'t Trunk, RouteSkip> {
-    let trunk = trunks
+    let trunk = route
+        .fallback
+        .trunks
         .iter()
-        .find(|trunk| trunk.name == route.trunk)
+        .chain(route.rules.iter().flat_map(|rule| &rule.group.trunks))
+        .find_map(|name| trunks.iter().find(|trunk| &trunk.name == name))
         .ok_or(RouteSkip::Trunk)?;
     if validate_pattern(&route.pattern).is_err()
         || validate_prepend(&route.prepend).is_err()
@@ -369,9 +375,9 @@ fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -
         Ok(trunk) => trunk,
         Err(RouteSkip::Trunk) => {
             tracing::warn!(
-                "tenant {slug}: la rotta in uscita {} usa il trunk {}, inesistente, non valido o non approvato; saltata",
+                "tenant {slug}: la rotta in uscita {} non ha trunk utilizzabili ({}: inesistenti, non validi o non approvati); saltata",
                 route.name,
-                route.trunk
+                route.fallback.trunks.join(", ")
             );
             return None;
         }

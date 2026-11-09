@@ -114,10 +114,13 @@ async fn usage(
     context: &TenantContext,
     name: &str,
 ) -> Result<TrunkUsage, ServiceError> {
-    let mut outbound: Vec<String> = route_service::list_outbound_routes(state, context)
-        .await?
+    // Dal dominio: il trunk può essere in un punto qualunque del gruppo
+    // «altrimenti» o nel gruppo di una regola, non solo il primo.
+    let mut outbound: Vec<String> = yggdrasil_telephony::route::list_outbound_routes(&context.db)
+        .await
+        .map_err(ServiceError::internal)?
         .into_iter()
-        .filter(|route| route.trunk == name)
+        .filter(|route| route.uses_trunk(name))
         .map(|route| route.name)
         .collect();
     let mut inbound: Vec<String> = route_service::list_inbound_routes(state, context)

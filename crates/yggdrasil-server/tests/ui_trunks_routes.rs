@@ -1064,7 +1064,8 @@ async fn outbound_routes_reorder_and_offer_trunks_with_permission() {
             pattern: "_9X.".to_string(),
             strip: 0,
             prepend: String::new(),
-            trunk: "fantasma".to_string(),
+            rules: Vec::new(),
+            fallback: yggdrasil_telephony::route::TrunkGroup::single("fantasma"),
             caller_id: None,
             created_at: mongodb::bson::DateTime::now(),
         })
@@ -1733,6 +1734,7 @@ async fn a_missing_destination_is_marked_like_a_missing_trunk() {
                 kind: DestinationKind::Extension,
                 number: "102".to_string(),
             },
+            rules: Vec::new(),
             created_at: mongodb::bson::DateTime::now(),
         })
         .await

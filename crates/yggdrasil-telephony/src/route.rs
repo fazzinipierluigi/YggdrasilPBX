@@ -10,12 +10,12 @@
 
 use crate::error::TelephonyError;
 use crate::validation::{
-    validate_caller_id, validate_did, validate_identifier, validate_name, validate_pattern,
-    validate_prepend,
+    validate_caller_id, validate_did, validate_identifier, validate_name, validate_number_prefix,
+    validate_pattern, validate_prepend,
 };
 use futures::stream::TryStreamExt;
 use mongodb::Database;
-use mongodb::bson::{DateTime, doc};
+use mongodb::bson::{DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
 use yggdrasil_db::is_duplicate_key_error;
 
@@ -25,7 +25,79 @@ pub const INBOUND_ROUTES_COLLECTION: &str = "inbound_routes";
 /// Massimo di cifre tolte in testa al numero composto.
 const MAX_STRIP: u8 = 20;
 
+/// Come un gruppo sceglie l'ordine dei suoi trunk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrunkStrategy {
+    /// Nell'ordine dell'elenco.
+    #[default]
+    Ordered,
+    /// Dal più economico per il numero (prezzo al minuto, poi scatto, poi
+    /// ordine dell'elenco), vedi [`crate::trunk::order_by_cost`].
+    Cost,
+}
+
+impl TrunkStrategy {
+    /// Valore memorizzato su MongoDB, identico a quello di serde.
+    pub fn as_storage_str(self) -> &'static str {
+        match self {
+            TrunkStrategy::Ordered => "ordered",
+            TrunkStrategy::Cost => "cost",
+        }
+    }
+}
+
+/// Trunk da provare in ordine, con failover sul successivo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrunkGroup {
+    pub trunks: Vec<String>,
+    pub strategy: TrunkStrategy,
+}
+
+impl TrunkGroup {
+    /// Gruppo di un solo trunk, in ordine: quello di una rotta della Fase 1.
+    pub fn single(trunk: &str) -> Self {
+        Self {
+            trunks: vec![trunk.to_string()],
+            strategy: TrunkStrategy::Ordered,
+        }
+    }
+}
+
+/// Condizioni di una regola in uscita, tutte in AND; un campo vuoto non
+/// limita.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutboundConditions {
+    /// Orario che deve corrispondere.
+    pub schedule: Option<String>,
+    /// Classi di servizio del chiamante (una qualunque).
+    pub classes: Vec<String>,
+    /// Interni del chiamante (uno qualunque).
+    pub extensions: Vec<String>,
+    /// Prefissi del numero composto (uno qualunque), solo cifre.
+    pub prefixes: Vec<String>,
+}
+
+/// Regola di una rotta in uscita: se le condizioni corrispondono, la
+/// chiamata esce dal gruppo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboundRule {
+    #[serde(default)]
+    pub conditions: OutboundConditions,
+    pub group: TrunkGroup,
+}
+
+/// Regola di una rotta in entrata: se l'orario corrisponde, la chiamata va
+/// alla destinazione.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboundRule {
+    pub schedule: String,
+    pub destination: Destination,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "StoredOutboundRoute")]
 pub struct OutboundRoute {
     #[serde(rename = "_id")]
     pub name: String,
@@ -36,9 +108,67 @@ pub struct OutboundRoute {
     pub strip: u8,
     /// Cifre aggiunte in testa alle cifre rimaste.
     pub prepend: String,
-    pub trunk: String,
+    /// Regole in ordine: vince la prima le cui condizioni corrispondono.
+    pub rules: Vec<OutboundRule>,
+    /// Gruppo «altrimenti», se nessuna regola corrisponde.
+    pub fallback: TrunkGroup,
     pub caller_id: Option<String>,
     pub created_at: DateTime,
+}
+
+impl OutboundRoute {
+    /// Vero se il trunk è nel gruppo «altrimenti» o in quello di una regola.
+    pub fn uses_trunk(&self, trunk: &str) -> bool {
+        self.fallback.trunks.iter().any(|name| name == trunk)
+            || self
+                .rules
+                .iter()
+                .any(|rule| rule.group.trunks.iter().any(|name| name == trunk))
+    }
+}
+
+/// Forma letta da MongoDB: un documento della Fase 1 non ancora migrato
+/// (migrazione v5) ha `trunk` al posto di `fallback` e nessuna regola.
+#[derive(Deserialize)]
+struct StoredOutboundRoute {
+    #[serde(rename = "_id")]
+    name: String,
+    priority: u32,
+    pattern: String,
+    strip: u8,
+    prepend: String,
+    #[serde(default)]
+    rules: Vec<OutboundRule>,
+    #[serde(default)]
+    fallback: Option<TrunkGroup>,
+    #[serde(default)]
+    trunk: Option<String>,
+    #[serde(default)]
+    caller_id: Option<String>,
+    created_at: DateTime,
+}
+
+impl TryFrom<StoredOutboundRoute> for OutboundRoute {
+    type Error = String;
+
+    fn try_from(stored: StoredOutboundRoute) -> Result<Self, Self::Error> {
+        let fallback = match (stored.fallback, stored.trunk) {
+            (Some(fallback), _) => fallback,
+            (None, Some(trunk)) => TrunkGroup::single(&trunk),
+            (None, None) => return Err("rotta in uscita senza `fallback`".to_string()),
+        };
+        Ok(Self {
+            name: stored.name,
+            priority: stored.priority,
+            pattern: stored.pattern,
+            strip: stored.strip,
+            prepend: stored.prepend,
+            rules: stored.rules,
+            fallback,
+            caller_id: stored.caller_id,
+            created_at: stored.created_at,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,7 +201,12 @@ pub struct InboundRoute {
     pub trunk: String,
     /// Numero esatto oppure `any`.
     pub did: String,
+    /// Destinazione «altrimenti», se nessuna regola corrisponde.
     pub destination: Destination,
+    /// Regole in ordine: vince la prima il cui orario corrisponde. Assenti
+    /// nei documenti della Fase 1.
+    #[serde(default)]
+    pub rules: Vec<InboundRule>,
     pub created_at: DateTime,
 }
 
@@ -88,6 +223,155 @@ async fn ensure_trunk_exists(db: &Database, trunk: &str) -> Result<(), Telephony
         return Err(TelephonyError::NotFound(format!(
             "il trunk '{trunk}' non esiste"
         )));
+    }
+    Ok(())
+}
+
+async fn ensure_schedule_exists(db: &Database, schedule: &str) -> Result<(), TelephonyError> {
+    validate_identifier(schedule)?;
+    if crate::schedule::find_schedule(db, schedule)
+        .await?
+        .is_none()
+    {
+        return Err(TelephonyError::NotFound(format!(
+            "l'orario '{schedule}' non esiste"
+        )));
+    }
+    Ok(())
+}
+
+/// Un gruppo di trunk ha almeno un trunk, senza ripetizioni, e ognuno
+/// esiste. `label` dice quale gruppo nei messaggi.
+async fn check_group(db: &Database, group: &TrunkGroup, label: &str) -> Result<(), TelephonyError> {
+    if group.trunks.is_empty() {
+        return Err(TelephonyError::InvalidValue(format!(
+            "il gruppo di trunk {label} deve avere almeno un trunk"
+        )));
+    }
+    for (index, trunk) in group.trunks.iter().enumerate() {
+        validate_identifier(trunk)?;
+        if group.trunks[..index].contains(trunk) {
+            return Err(TelephonyError::InvalidValue(format!(
+                "il trunk '{trunk}' è ripetuto nel gruppo {label}"
+            )));
+        }
+    }
+    for trunk in &group.trunks {
+        ensure_trunk_exists(db, trunk).await?;
+    }
+    Ok(())
+}
+
+/// Condizioni e gruppo di ogni regola in uscita: prima i formati di tutte
+/// le regole, poi i riferimenti (orario, classi, interni, trunk).
+async fn check_outbound_rules(db: &Database, rules: &[OutboundRule]) -> Result<(), TelephonyError> {
+    for rule in rules {
+        let conditions = &rule.conditions;
+        if let Some(schedule) = &conditions.schedule {
+            validate_identifier(schedule)?;
+        }
+        for name in conditions.classes.iter().chain(&conditions.extensions) {
+            validate_identifier(name)?;
+        }
+        for prefix in &conditions.prefixes {
+            validate_number_prefix(prefix)?;
+        }
+    }
+    for (index, rule) in rules.iter().enumerate() {
+        let conditions = &rule.conditions;
+        if let Some(schedule) = &conditions.schedule {
+            ensure_schedule_exists(db, schedule).await?;
+        }
+        for class in &conditions.classes {
+            if crate::class_of_service::find_class_of_service(db, class)
+                .await?
+                .is_none()
+            {
+                return Err(TelephonyError::NotFound(format!(
+                    "la classe di servizio '{class}' non esiste"
+                )));
+            }
+        }
+        for number in &conditions.extensions {
+            if crate::extension::find_extension(db, number)
+                .await?
+                .is_none()
+            {
+                return Err(TelephonyError::NotFound(format!(
+                    "l'interno '{number}' non esiste"
+                )));
+            }
+        }
+        check_group(db, &rule.group, &format!("della regola {}", index + 1)).await?;
+    }
+    Ok(())
+}
+
+/// Orario e destinazione di ogni regola in entrata.
+async fn check_inbound_rules(db: &Database, rules: &[InboundRule]) -> Result<(), TelephonyError> {
+    for rule in rules {
+        validate_identifier(&rule.schedule)?;
+        validate_identifier(&rule.destination.number)?;
+    }
+    for rule in rules {
+        ensure_schedule_exists(db, &rule.schedule).await?;
+        ensure_destination_exists(db, &rule.destination).await?;
+    }
+    Ok(())
+}
+
+fn rules_to_bson<T: Serialize>(rules: &[T]) -> Result<mongodb::bson::Bson, TelephonyError> {
+    mongodb::bson::to_bson(rules).map_err(|error| {
+        TelephonyError::InvalidValue(format!("regole non serializzabili: {error}"))
+    })
+}
+
+/// Vero se `proposed` contiene esattamente le regole di `current`, ognuna
+/// tante volte quante ci sono, in un ordine qualunque.
+fn is_permutation<T: PartialEq>(current: &[T], proposed: &[T]) -> bool {
+    if current.len() != proposed.len() {
+        return false;
+    }
+    let mut used = vec![false; current.len()];
+    proposed.iter().all(|rule| {
+        let found = current
+            .iter()
+            .enumerate()
+            .find(|(index, candidate)| !used[*index] && *candidate == rule);
+        match found {
+            Some((index, _)) => {
+                used[index] = true;
+                true
+            }
+            None => false,
+        }
+    })
+}
+
+/// Sostituisce le regole della rotta `name` di `collection` con `proposed`
+/// se è una permutazione esatta di `current` (le regole lette), e solo se
+/// nel frattempo le regole salvate non sono cambiate: la scrittura vale
+/// solo con le regole ancora uguali a `current`, così due riordini
+/// concorrenti non si mescolano mai. Altrimenti `Modified`.
+async fn write_reorder<T: Serialize + PartialEq>(
+    db: &Database,
+    collection: &str,
+    name: &str,
+    current: &[T],
+    proposed: &[T],
+) -> Result<(), TelephonyError> {
+    if !is_permutation(current, proposed) {
+        return Err(TelephonyError::Modified);
+    }
+    let result = db
+        .collection::<Document>(collection)
+        .update_one(
+            doc! { "_id": name, "rules": rules_to_bson(current)? },
+            doc! { "$set": { "rules": rules_to_bson(proposed)? } },
+        )
+        .await?;
+    if result.matched_count == 0 {
+        return Err(TelephonyError::Modified);
     }
     Ok(())
 }
@@ -136,6 +420,13 @@ async fn check_inbound(
     validate_did(did)?;
     validate_identifier(&destination.number)?;
     ensure_trunk_exists(db, trunk).await?;
+    ensure_destination_exists(db, destination).await
+}
+
+async fn ensure_destination_exists(
+    db: &Database,
+    destination: &Destination,
+) -> Result<(), TelephonyError> {
     let exists = match destination.kind {
         DestinationKind::Extension => crate::extension::find_extension(db, &destination.number)
             .await?
@@ -177,7 +468,8 @@ pub async fn create_outbound_route(
         pattern: pattern.to_string(),
         strip,
         prepend: prepend.to_string(),
-        trunk: trunk.to_string(),
+        rules: Vec::new(),
+        fallback: TrunkGroup::single(trunk),
         caller_id: caller_id.map(str::to_string),
         created_at: DateTime::now(),
     };
@@ -226,23 +518,94 @@ pub async fn update_outbound_route(
     caller_id: Option<&str>,
 ) -> Result<bool, TelephonyError> {
     validate_outbound(pattern, strip, prepend, caller_id)?;
+    validate_identifier(trunk)?;
     ensure_trunk_exists(db, trunk).await?;
+    // `trunk` diventa il primo del gruppo «altrimenti» e sparisce dal resto
+    // dell'elenco; strategia e regole restano. Un documento della Fase 1
+    // non migrato (con `trunk`) passa alla forma nuova. I valori sono
+    // `$literal`: in una pipeline una stringa con `$` sarebbe un campo.
+    let rest = doc! { "$filter": {
+        "input": { "$slice": [{ "$ifNull": ["$fallback.trunks", []] }, 1, i32::MAX] },
+        "cond": { "$ne": ["$$this", { "$literal": trunk }] },
+    } };
+    let pipeline = vec![
+        doc! { "$set": {
+            "priority": i64::from(priority),
+            "pattern": { "$literal": pattern },
+            "strip": i32::from(strip),
+            "prepend": { "$literal": prepend },
+            "caller_id": { "$literal": caller_id },
+            "rules": { "$ifNull": ["$rules", []] },
+            "fallback": {
+                "trunks": { "$concatArrays": [[{ "$literal": trunk }], rest] },
+                "strategy": { "$ifNull": ["$fallback.strategy", TrunkStrategy::Ordered.as_storage_str()] },
+            },
+        } },
+        doc! { "$unset": "trunk" },
+    ];
     let result = db
-        .collection::<OutboundRoute>(OUTBOUND_ROUTES_COLLECTION)
-        .update_one(
-            doc! { "_id": name },
-            doc! { "$set": {
-                "priority": i64::from(priority),
-                "pattern": pattern,
-                "strip": i32::from(strip),
-                "prepend": prepend,
-                "trunk": trunk,
-                "caller_id": caller_id,
-            } },
-        )
+        .collection::<Document>(OUTBOUND_ROUTES_COLLECTION)
+        .update_one(doc! { "_id": name }, pipeline)
         .await
         .map_err(map_duplicate)?;
     Ok(result.matched_count > 0)
+}
+
+/// Sostituisce il gruppo «altrimenti» della rotta in uscita: almeno un
+/// trunk, senza ripetizioni, tutti esistenti. `false` se la rotta non
+/// esiste.
+pub async fn set_outbound_fallback(
+    db: &Database,
+    name: &str,
+    fallback: &TrunkGroup,
+) -> Result<bool, TelephonyError> {
+    check_group(db, fallback, "«altrimenti»").await?;
+    let fallback = mongodb::bson::to_bson(fallback).map_err(|error| {
+        TelephonyError::InvalidValue(format!("gruppo non serializzabile: {error}"))
+    })?;
+    let result = db
+        .collection::<Document>(OUTBOUND_ROUTES_COLLECTION)
+        .update_one(
+            doc! { "_id": name },
+            doc! { "$set": { "fallback": fallback }, "$unset": { "trunk": "" } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
+/// Sostituisce le regole della rotta in uscita (l'ultima scrittura vince).
+/// Ogni riferimento (orario, classi, interni, trunk) deve esistere, i
+/// prefissi sono solo cifre e ogni gruppo ha almeno un trunk. `false` se
+/// la rotta non esiste.
+pub async fn set_outbound_rules(
+    db: &Database,
+    name: &str,
+    rules: &[OutboundRule],
+) -> Result<bool, TelephonyError> {
+    check_outbound_rules(db, rules).await?;
+    let result = db
+        .collection::<Document>(OUTBOUND_ROUTES_COLLECTION)
+        .update_one(
+            doc! { "_id": name },
+            doc! { "$set": { "rules": rules_to_bson(rules)? } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
+/// Riordina le regole della rotta in uscita: `rules` deve contenere
+/// esattamente le regole salvate in un altro ordine, altrimenti (o se
+/// cambiano nel frattempo) `Modified`. `false` se la rotta non esiste.
+pub async fn reorder_outbound_rules(
+    db: &Database,
+    name: &str,
+    rules: &[OutboundRule],
+) -> Result<bool, TelephonyError> {
+    let Some(route) = find_outbound_route(db, name).await? else {
+        return Ok(false);
+    };
+    write_reorder(db, OUTBOUND_ROUTES_COLLECTION, name, &route.rules, rules).await?;
+    Ok(true)
 }
 
 /// Verso dello spostamento di una rotta in uscita nell'ordine di
@@ -405,6 +768,7 @@ pub async fn create_inbound_route(
         trunk: trunk.to_string(),
         did: did.to_string(),
         destination: destination.clone(),
+        rules: Vec::new(),
         created_at: DateTime::now(),
     };
     db.collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
@@ -466,6 +830,39 @@ pub async fn update_inbound_route(
     Ok(result.matched_count > 0)
 }
 
+/// Sostituisce le regole della rotta in entrata (l'ultima scrittura vince).
+/// Ogni orario e ogni destinazione devono esistere; la destinazione
+/// «altrimenti» non cambia. `false` se la rotta non esiste.
+pub async fn set_inbound_rules(
+    db: &Database,
+    name: &str,
+    rules: &[InboundRule],
+) -> Result<bool, TelephonyError> {
+    check_inbound_rules(db, rules).await?;
+    let result = db
+        .collection::<Document>(INBOUND_ROUTES_COLLECTION)
+        .update_one(
+            doc! { "_id": name },
+            doc! { "$set": { "rules": rules_to_bson(rules)? } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
+/// Riordina le regole della rotta in entrata, come
+/// [`reorder_outbound_rules`].
+pub async fn reorder_inbound_rules(
+    db: &Database,
+    name: &str,
+    rules: &[InboundRule],
+) -> Result<bool, TelephonyError> {
+    let Some(route) = find_inbound_route(db, name).await? else {
+        return Ok(false);
+    };
+    write_reorder(db, INBOUND_ROUTES_COLLECTION, name, &route.rules, rules).await?;
+    Ok(true)
+}
+
 pub async fn delete_inbound_route(db: &Database, name: &str) -> Result<bool, TelephonyError> {
     let result = db
         .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
@@ -474,11 +871,34 @@ pub async fn delete_inbound_route(db: &Database, name: &str) -> Result<bool, Tel
     Ok(result.deleted_count > 0)
 }
 
+/// Filtro delle rotte in uscita che usano il trunk: nel gruppo
+/// «altrimenti», in quello di una regola o, nei documenti della Fase 1 non
+/// migrati, come trunk unico.
+fn outbound_trunk_filter(trunk: &str) -> Document {
+    doc! { "$or": [
+        { "fallback.trunks": trunk },
+        { "rules.group.trunks": trunk },
+        { "trunk": trunk },
+    ] }
+}
+
+/// Filtro delle rotte in entrata con l'interno o la coda come destinazione
+/// «altrimenti» o di una regola.
+fn destination_filter(kind: DestinationKind, number: &str) -> Document {
+    doc! { "$or": [
+        { "destination.kind": kind.as_storage_str(), "destination.number": number },
+        { "rules": { "$elemMatch": {
+            "destination.kind": kind.as_storage_str(),
+            "destination.number": number,
+        } } },
+    ] }
+}
+
 /// Vero se una rotta in uscita o in entrata usa il trunk.
 pub(crate) async fn trunk_in_use(db: &Database, trunk: &str) -> Result<bool, TelephonyError> {
     let outbound = db
         .collection::<OutboundRoute>(OUTBOUND_ROUTES_COLLECTION)
-        .count_documents(doc! { "trunk": trunk })
+        .count_documents(outbound_trunk_filter(trunk))
         .limit(1)
         .await?;
     if outbound > 0 {
@@ -492,7 +912,8 @@ pub(crate) async fn trunk_in_use(db: &Database, trunk: &str) -> Result<bool, Tel
     Ok(inbound > 0)
 }
 
-/// Vero se una rotta in entrata ha come destinazione l'interno o la coda.
+/// Vero se una rotta in entrata ha come destinazione l'interno o la coda
+/// («altrimenti» o di una regola).
 pub(crate) async fn destination_in_use(
     db: &Database,
     kind: DestinationKind,
@@ -500,10 +921,7 @@ pub(crate) async fn destination_in_use(
 ) -> Result<bool, TelephonyError> {
     let count = db
         .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
-        .count_documents(doc! {
-            "destination.kind": kind.as_storage_str(),
-            "destination.number": number,
-        })
+        .count_documents(destination_filter(kind, number))
         .limit(1)
         .await?;
     Ok(count > 0)
@@ -515,7 +933,7 @@ pub async fn routes_using_trunk(db: &Database, trunk: &str) -> Result<Vec<String
     let mut names = Vec::new();
     let mut outbound = db
         .collection::<OutboundRoute>(OUTBOUND_ROUTES_COLLECTION)
-        .find(doc! { "trunk": trunk })
+        .find(outbound_trunk_filter(trunk))
         .await?;
     while let Some(route) = outbound.try_next().await? {
         names.push(route.name);
@@ -533,7 +951,7 @@ pub async fn routes_using_trunk(db: &Database, trunk: &str) -> Result<Vec<String
 }
 
 /// Nomi (ordinati) delle rotte in entrata che hanno come destinazione
-/// l'interno o la coda: sono quelle che ne bloccano la cancellazione.
+/// («altrimenti» o di una regola) l'interno o la coda: sono quelle che ne bloccano la cancellazione.
 pub async fn routes_with_destination(
     db: &Database,
     kind: DestinationKind,
@@ -541,10 +959,7 @@ pub async fn routes_with_destination(
 ) -> Result<Vec<String>, TelephonyError> {
     let mut cursor = db
         .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
-        .find(doc! {
-            "destination.kind": kind.as_storage_str(),
-            "destination.number": number,
-        })
+        .find(destination_filter(kind, number))
         .sort(doc! { "_id": 1 })
         .await?;
     let mut names = Vec::new();

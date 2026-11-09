@@ -1,5 +1,7 @@
 use crate::error::TelephonyError;
-use crate::validation::{validate_caller_id, validate_config_value, validate_host, validate_name};
+use crate::validation::{
+    validate_caller_id, validate_config_value, validate_host, validate_name, validate_number_prefix,
+};
 use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, Document, doc};
@@ -82,7 +84,142 @@ pub struct Trunk {
     /// Motivo del rifiuto, se la piattaforma l'ha dato.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rejection_reason: Option<String>,
+    /// Listino inserito a mano; vuoto (o assente nei documenti di prima
+    /// della Fase 2) se il trunk non ne ha.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tariff: Vec<TariffLine>,
+    /// Limite facoltativo di chiamate contemporanee, entrata e uscita
+    /// insieme ([`MAX_CHANNELS_RANGE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_channels: Option<u32>,
     pub created_at: DateTime,
+}
+
+/// Riga del listino di un trunk: costo delle chiamate verso i numeri che
+/// cominciano con `prefix`. Gli importi sono interi in decimillesimi della
+/// valuta (nessuna valuta gestita: si confrontano solo fra loro).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TariffLine {
+    /// Solo cifre, confrontato col numero così come esce verso il trunk.
+    pub prefix: String,
+    /// Prezzo al minuto.
+    pub per_minute: u32,
+    /// Scatto alla risposta.
+    pub setup: u32,
+}
+
+/// Importo massimo di una riga del listino (1000 unità della valuta).
+pub const MAX_TARIFF_AMOUNT: u32 = 10_000_000;
+/// Limite di chiamate contemporanee ammesso per un trunk.
+pub const MAX_CHANNELS_RANGE: std::ops::RangeInclusive<u32> = 1..=1000;
+
+fn validate_tariff(tariff: &[TariffLine]) -> Result<(), TelephonyError> {
+    for (index, line) in tariff.iter().enumerate() {
+        validate_number_prefix(&line.prefix)?;
+        if tariff[..index]
+            .iter()
+            .any(|other| other.prefix == line.prefix)
+        {
+            return Err(TelephonyError::InvalidValue(format!(
+                "prefisso '{}' ripetuto nel listino",
+                line.prefix
+            )));
+        }
+        for (label, amount) in [
+            ("prezzo al minuto", line.per_minute),
+            ("scatto", line.setup),
+        ] {
+            if amount > MAX_TARIFF_AMOUNT {
+                return Err(TelephonyError::InvalidValue(format!(
+                    "{label} {amount} per il prefisso '{}': al massimo {MAX_TARIFF_AMOUNT}",
+                    line.prefix
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Sostituisce il listino del trunk (vuoto: nessun listino). `false` se il
+/// trunk non esiste.
+pub async fn set_trunk_tariff(
+    db: &Database,
+    name: &str,
+    tariff: &[TariffLine],
+) -> Result<bool, TelephonyError> {
+    validate_tariff(tariff)?;
+    let tariff = mongodb::bson::to_bson(tariff).map_err(|error| {
+        TelephonyError::InvalidValue(format!("listino non serializzabile: {error}"))
+    })?;
+    let result = db
+        .collection::<Trunk>(TRUNKS_COLLECTION)
+        .update_one(doc! { "_id": name }, doc! { "$set": { "tariff": tariff } })
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
+/// Imposta (1-1000) o toglie (`None`) il limite di chiamate contemporanee
+/// del trunk, in entrata e in uscita insieme. `false` se il trunk non
+/// esiste.
+pub async fn set_trunk_limit(
+    db: &Database,
+    name: &str,
+    limit: Option<u32>,
+) -> Result<bool, TelephonyError> {
+    let update = match limit {
+        Some(limit) if !MAX_CHANNELS_RANGE.contains(&limit) => {
+            return Err(TelephonyError::InvalidValue(format!(
+                "limite di canali {limit}: da {} a {}",
+                MAX_CHANNELS_RANGE.start(),
+                MAX_CHANNELS_RANGE.end()
+            )));
+        }
+        Some(limit) => doc! { "$set": { "max_channels": i64::from(limit) } },
+        None => doc! { "$unset": { "max_channels": "" } },
+    };
+    let result = db
+        .collection::<Trunk>(TRUNKS_COLLECTION)
+        .update_one(doc! { "_id": name }, update)
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
+/// Costo `(prezzo al minuto, scatto)` di una chiamata verso `number` (il
+/// numero come esce verso il trunk, dopo `strip`/`prepend`; un `+` in testa
+/// non conta) secondo la riga col prefisso più lungo. Senza listino o
+/// senza una riga che corrisponde: `(0, 0)`.
+pub fn trunk_cost(trunk: &Trunk, number: &str) -> (u32, u32) {
+    let digits = number.strip_prefix('+').unwrap_or(number);
+    trunk
+        .tariff
+        .iter()
+        .filter(|line| digits.starts_with(&line.prefix))
+        .max_by_key(|line| line.prefix.len())
+        .map_or((0, 0), |line| (line.per_minute, line.setup))
+}
+
+/// Trunk del gruppo dal più economico per `number` ([`trunk_cost`]: prezzo
+/// al minuto, poi scatto), a parità nell'ordine dell'elenco. La strategia
+/// del gruppo non conta. I trunk del gruppo che non sono in `trunks` (per
+/// esempio cancellati o non utilizzabili) sono tolti.
+pub fn order_by_cost(
+    group: &crate::route::TrunkGroup,
+    trunks: &[Trunk],
+    number: &str,
+) -> Vec<String> {
+    let mut found: Vec<(&String, (u32, u32))> = group
+        .trunks
+        .iter()
+        .filter_map(|name| {
+            trunks
+                .iter()
+                .find(|trunk| &trunk.name == name)
+                .map(|trunk| (name, trunk_cost(trunk, number)))
+        })
+        .collect();
+    // Ordinamento stabile: a parità resta l'ordine dell'elenco.
+    found.sort_by_key(|(_, cost)| *cost);
+    found.into_iter().map(|(name, _)| name.clone()).collect()
 }
 
 /// Campi del trunk introdotti in Fase 1. `TrunkOptions::default()` è il
@@ -184,6 +321,8 @@ pub async fn create_trunk_with_options(
         caller_id: options.caller_id.clone(),
         approval: (options.auth_mode == TrunkAuthMode::Ip).then_some(TrunkApproval::Pending),
         rejection_reason: None,
+        tariff: Vec::new(),
+        max_channels: None,
         created_at: DateTime::now(),
     };
     db.collection::<Trunk>(TRUNKS_COLLECTION)

@@ -130,6 +130,19 @@ pub fn validate_prepend(value: &str) -> Result<(), TelephonyError> {
     }
 }
 
+/// Prefisso di un numero (condizione di una regola in uscita, riga di un
+/// listino): solo cifre, 1-20.
+pub fn validate_number_prefix(value: &str) -> Result<(), TelephonyError> {
+    if (1..=20).contains(&value.len()) && value.chars().all(|c| c.is_ascii_digit()) {
+        Ok(())
+    } else {
+        Err(TelephonyError::InvalidValue(format!(
+            "prefisso del numero '{}': solo cifre, da 1 a 20",
+            value.escape_debug()
+        )))
+    }
+}
+
 /// DID di una rotta in entrata: `any` oppure `+?[0-9]{1,20}`.
 pub fn validate_did(value: &str) -> Result<(), TelephonyError> {
     let digits = value.strip_prefix('+').unwrap_or(value);
