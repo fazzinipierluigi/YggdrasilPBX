@@ -5,7 +5,7 @@
 use leptos::prelude::*;
 use yggdrasil_ui::layout::{NavIcon, tenant_nav, tenant_nav_groups};
 use yggdrasil_ui::pages::classes::{ClassEditor, ClassGrid, ClassNewForm};
-use yggdrasil_ui::pages::extensions::ExtensionEditor;
+use yggdrasil_ui::pages::extensions::{ExtensionEditor, mobile_warning};
 use yggdrasil_ui::pages::manage::{Sort, polled};
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, ClassDetail, ClassRow, ExtensionChoices, ExtensionDetail,
@@ -474,4 +474,115 @@ async fn free_desk_offers_only_to_let_someone_in() {
     assert!(card.contains("Libera"), "{card}");
     assert!(card.contains("Fai entrare"), "{card}");
     assert!(!card.contains("Libera postazione"), "{card}");
+}
+
+// --- Giro di correzioni ------------------------------------------------------
+
+/// Una postazione non sceglie telefoni né cellulare: valori fissi nascosti.
+#[tokio::test]
+async fn desk_has_fixed_hidden_devices() {
+    let html = editor(AccessLevel::Scrittura, desk(None));
+    let card = from_marker(&html, "DevicesCard");
+    let card = &card[..card.find("data-name=\"DeskCard\"").unwrap_or(card.len())];
+    for expected in [
+        "type=\"hidden\" name=\"max_devices\" value=\"1\"",
+        "type=\"hidden\" name=\"mobile_number\" value=\"\"",
+        "type=\"hidden\" name=\"mobile_mode\" value=\"together\"",
+        "type=\"hidden\" name=\"mobile_delay\" value=\"\"",
+        "Una postazione ha un solo telefono e nessun cellulare.",
+    ] {
+        assert!(card.contains(expected), "{expected}: {card}");
+    }
+    for absent in ["Quando squilla", ">Telefoni<", "id=\"field-mobile_number\""] {
+        assert!(!card.contains(absent), "{absent}: {card}");
+    }
+}
+
+/// L'esempio del cellulare sta nel suggerimento, non nel campo; il ritardo
+/// si chiede solo con «Dopo un ritardo» ed è obbligatorio.
+#[tokio::test]
+async fn mobile_example_is_a_hint_and_delay_only_after() {
+    let html = editor(AccessLevel::Scrittura, detail("100", person()));
+    assert!(!html.contains("placeholder=\"0331234567\""), "{html}");
+    assert!(html.contains("per esempio 0331234567"), "{html}");
+    let label = &html[html.find("for=\"field-mobile_delay\"").expect("ritardo")..];
+    let label = &label[..label.find("</label>").unwrap()];
+    assert!(!label.contains("facoltativo"), "{label}");
+    let together = ExtensionDevices {
+        mobile_number: Some("0331234567".to_string()),
+        ..ExtensionDevices::default()
+    };
+    let html = editor(AccessLevel::Scrittura, detail("100", together));
+    assert!(
+        html.contains("type=\"hidden\" name=\"mobile_delay\" value=\"\""),
+        "{html}"
+    );
+    assert!(!html.contains("for=\"field-mobile_delay\""), "{html}");
+    assert!(html.contains("Dopo un ritardo"), "{html}");
+}
+
+/// La colonna di destra segue lo stato riletto dal server, non quello
+/// della pagina: dopo un salvataggio che rende l'interno una postazione la
+/// scheda del PIN diventa quella della postazione, senza ricaricare.
+#[tokio::test]
+async fn side_column_follows_the_saved_state() {
+    let html = with_level(AccessLevel::Scrittura, || {
+        let status = polled(|| async { Ok::<Option<ExtensionDetail>, ManageError>(None) });
+        status.last_valid.set(Some(Some(desk(None))));
+        let initial = detail("200", ExtensionDevices::default());
+        view! {
+            <ExtensionEditor
+                detail=initial
+                blockers=Some(Ok(ExtensionUsage::default()))
+                tenant="acme".to_string()
+                can_write=true
+                status=status
+                form_options=Some(Ok(form_options()))
+            />
+        }
+        .into_any()
+    });
+    assert!(html.contains("data-name=\"DeskCard\""), "{html}");
+    assert!(!html.contains("data-name=\"PinCard\""), "{html}");
+}
+
+#[test]
+fn mobile_warning_names_the_cause() {
+    let base = ExtensionDevices {
+        mobile_number: Some("101".to_string()),
+        mobile_unreachable: true,
+        ..ExtensionDevices::default()
+    };
+    let internal = mobile_warning(&ExtensionDevices {
+        mobile_internal: true,
+        ..base.clone()
+    })
+    .unwrap();
+    assert!(
+        internal.contains("numero di un interno, di una coda"),
+        "{internal}"
+    );
+    assert!(!internal.contains("aggiungi una rotta"), "{internal}");
+    let with_class = mobile_warning(&ExtensionDevices {
+        class_of_service: Some("italia".to_string()),
+        ..base.clone()
+    })
+    .unwrap();
+    assert!(with_class.contains("classe italia"), "{with_class}");
+    assert!(
+        with_class.contains("aggiungi una rotta alla classe"),
+        "{with_class}"
+    );
+    let without_class = mobile_warning(&base).unwrap();
+    assert!(
+        !without_class.contains("aggiungi una rotta"),
+        "{without_class}"
+    );
+    assert!(
+        mobile_warning(&ExtensionDevices {
+            mobile_unreachable: false,
+            ..base
+        })
+        .is_none()
+    );
 }

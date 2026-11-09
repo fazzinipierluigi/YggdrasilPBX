@@ -786,8 +786,17 @@ pub fn SelectField(
     #[prop(into)] selected: String,
     #[prop(optional_no_strip)] error: Option<String>,
     #[prop(optional)] hint: Option<&'static str>,
+    /// Segnale aggiornato a ogni scelta (parti del modulo che dipendono
+    /// dalla scelta, nel client).
+    #[prop(optional)]
+    bind: Option<RwSignal<String>>,
 ) -> impl IntoView {
     let value = RwSignal::new(selected.clone()).read_only();
+    let on_change = Callback::new(move |event: leptos::ev::Event| {
+        if let Some(bind) = bind {
+            bind.set(event_target_value(&event));
+        }
+    });
     let invalid = if error.is_some() { "true" } else { "false" };
     let options = options
         .into_iter()
@@ -803,7 +812,7 @@ pub fn SelectField(
     view! {
         <Field class="gap-2" attr:data-invalid=invalid>
             <FieldLabel html_for=name>{label}</FieldLabel>
-            <SelectNative id=name name=name value=value>
+            <SelectNative id=name name=name value=value on_change=on_change>
                 {options}
             </SelectNative>
             {hint.map(|hint| view! { <FieldDescription class="text-xs">{hint}</FieldDescription> })}
@@ -822,9 +831,13 @@ pub fn CheckField(
     label: &'static str,
     #[prop(into)] description: String,
     checked: bool,
+    /// Segnale con il valore corrente (parti del modulo che ne dipendono,
+    /// nel client); senza, uno interno.
+    #[prop(optional)]
+    bind: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     let id = format!("field-{name}");
-    let value = RwSignal::new(checked);
+    let value = bind.unwrap_or_else(|| RwSignal::new(checked));
     let text = move |checked: bool| if checked { "true" } else { "false" };
     // Il clic sull'etichetta arriva al pulsante dello Switch e da lì a questo
     // contenitore: un solo cambio per clic.

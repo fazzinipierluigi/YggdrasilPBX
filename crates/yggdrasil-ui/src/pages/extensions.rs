@@ -593,29 +593,41 @@ pub fn ExtensionEditor(
         })
     };
     let options = form_options.and_then(Result::ok).unwrap_or_default();
-    let devices_side = if detail.devices.hot_desk {
-        view! {
-            <DeskCard
-                desk=number.clone()
-                tenant=tenant.clone()
-                can_write=can_write
-                users=options.desk_users.clone()
-                current=current
-                status=status
-            />
+    // Postazione o PIN secondo lo stato salvato: dopo un salvataggio che
+    // cambia "Postazione condivisa" la colonna si scambia da sola, senza
+    // ricaricare la pagina (e senza perdere il toast). Il `Memo` cambia solo
+    // con `hot_desk`: gli aggiornamenti periodici non ricreano le schede
+    // (e il campo del PIN in cui si sta scrivendo).
+    let is_desk = Memo::new(move |_| current.with(|devices| devices.hot_desk));
+    let devices_side = {
+        let (number, tenant) = (number.clone(), tenant.clone());
+        let users = options.desk_users.clone();
+        move || {
+            if is_desk.get() {
+                view! {
+                    <DeskCard
+                        desk=number.clone()
+                        tenant=tenant.clone()
+                        can_write=can_write
+                        users=users.clone()
+                        current=current
+                        status=status
+                    />
+                }
+                .into_any()
+            } else {
+                view! {
+                    <PinCard
+                        number=number.clone()
+                        tenant=tenant.clone()
+                        can_write=can_write
+                        current=current
+                        status=status
+                    />
+                }
+                .into_any()
+            }
         }
-        .into_any()
-    } else {
-        view! {
-            <PinCard
-                number=number.clone()
-                tenant=tenant.clone()
-                can_write=can_write
-                current=current
-                status=status
-            />
-        }
-        .into_any()
     };
     let side = view! {
         <div class="flex flex-col gap-3 xl:col-start-2 xl:row-span-2 xl:row-start-1">
@@ -746,26 +758,20 @@ fn ExtensionEditCard(
     status: Polled<Option<ExtensionDetail>>,
 ) -> impl IntoView {
     let pending = update.pending();
-    // Nome e postazione inviati, applicati quando il salvataggio riesce.
-    let sent: StoredValue<Option<(String, bool)>> = StoredValue::new(None);
-    let was_desk = detail.devices.hot_desk;
+    // Nome inviato, applicato al sottotitolo quando il salvataggio riesce;
+    // lo stato riletto aggiorna avvisi e colonna di destra.
+    let sent: StoredValue<Option<String>> = StoredValue::new(None);
     Effect::new(move |_| {
         if let Some(input) = update.input().get() {
-            sent.set_value(Some((input.display_name, input.hot_desk == "true")));
+            sent.set_value(Some(input.display_name));
         }
     });
     Effect::new(move |_| {
-        if matches!(update.value().get(), Some(Ok(())))
-            && let Some((saved, desk)) = sent.get_value()
-        {
-            name.set(saved);
-            if desk != was_desk {
-                // La colonna di destra cambia (postazione o PIN): la pagina
-                // si ricarica con la parte giusta.
-                reload_page();
-            } else {
-                status.resource.refetch();
+        if matches!(update.value().get(), Some(Ok(()))) {
+            if let Some(saved) = sent.get_value() {
+                name.set(saved);
             }
+            status.resource.refetch();
         }
     });
     let error = Signal::derive(move || update.value().get().and_then(Result::err));
@@ -829,13 +835,6 @@ fn ExtensionEditCard(
         </ActionForm>
     }
     .into_any()
-}
-
-/// Ricarica la pagina (solo nel browser).
-fn reload_page() {
-    if let Some(window) = web_sys::window() {
-        let _ = window.location().reload();
-    }
 }
 
 /// Credenziali SIP senza la password (che non si rilegge) e, con
@@ -1011,9 +1010,9 @@ pub const CLASS_HINT: &str =
     "Quali rotte in uscita può usare l'interno. Senza classe le usa tutte.";
 pub const DEVICES_HINT: &str =
     "Quanti telefoni possono registrarsi insieme con le stesse credenziali SIP: squillano tutti.";
-pub const MOBILE_HINT: &str = "Squilla anche questo numero esterno per le chiamate rivolte all'interno (non per quelle delle code). Esce con le rotte permesse dalla classe e con il CallerID dell'interno.";
+pub const MOBILE_HINT: &str = "Un numero esterno, per esempio 0331234567: squilla anche lui per le chiamate rivolte all'interno (non per quelle delle code). Esce con le rotte permesse dalla classe e con il CallerID dell'interno.";
 pub const MOBILE_DELAY_HINT: &str =
-    "Da 5 a 60 secondi, solo con «Dopo un ritardo». I telefoni squillano subito.";
+    "Richiesto con «Dopo un ritardo»: da 5 a 60 secondi. I telefoni squillano subito.";
 pub const HOT_DESK_DESCRIPTION: &str = "Telefono condiviso: un interno con PIN entra con *11, il suo numero e il PIN, ed esce con *12; da qui lo si fa entrare anche senza PIN. Una postazione ha un solo telefono, nessun PIN e nessun cellulare.";
 
 /// "dopo 15 secondi" o "insieme ai telefoni".
@@ -1024,28 +1023,41 @@ pub fn mobile_mode_label(delay: Option<u8>) -> String {
     }
 }
 
-/// Avviso del cellulare che non squilla (Review Focus 2), se serve.
+/// Testo dell'avviso del cellulare che non squilla (Review Focus 2), con la
+/// causa indicata dal server; `None` se il cellulare squilla (o non c'è).
+pub fn mobile_warning(devices: &ExtensionDevices) -> Option<String> {
+    let number = devices
+        .mobile_number
+        .as_ref()
+        .filter(|_| devices.mobile_unreachable)?;
+    Some(if devices.mobile_internal {
+        format!(
+            "Il cellulare {number} non squilla: è il numero di un interno, di una coda o di un codice di servizio. Indica un numero esterno."
+        )
+    } else {
+        match &devices.class_of_service {
+            Some(class) => format!(
+                "Il cellulare {number} non squilla: nessuna rotta in uscita permessa dalla classe {class} raggiunge questo numero. Scegli un'altra classe o aggiungi una rotta alla classe."
+            ),
+            None => format!(
+                "Il cellulare {number} non squilla: nessuna rotta in uscita utilizzabile raggiunge questo numero. Controlla le rotte in uscita e i loro trunk."
+            ),
+        }
+    })
+}
+
+/// Avviso del cellulare che non squilla, se serve.
 #[component]
 fn MobileWarning(current: Signal<ExtensionDevices>) -> impl IntoView {
     move || {
-        let devices = current.get();
-        let number = devices
-            .mobile_number
-            .filter(|_| devices.mobile_unreachable)?;
-        let routes = match devices.class_of_service {
-            Some(class) => format!("nessuna rotta in uscita permessa dalla classe {class}"),
-            None => "nessuna rotta in uscita".to_string(),
-        };
-        Some(view! {
-            <div data-name="MobileWarning">
-                <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert">
-                    <AlertDescription>
-                        {format!(
-                            "Il cellulare {number} non squilla: {routes} raggiunge questo numero, oppure è il numero di un interno o di una coda. Scegli un'altra classe o aggiungi una rotta alla classe.",
-                        )}
-                    </AlertDescription>
-                </Alert>
-            </div>
+        mobile_warning(&current.get()).map(|text| {
+            view! {
+                <div data-name="MobileWarning">
+                    <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert">
+                        <AlertDescription>{text}</AlertDescription>
+                    </Alert>
+                </div>
+            }
         })
     }
 }
@@ -1060,7 +1072,10 @@ fn select_error(error: Signal<Option<ManageError>>, field: &'static str) -> impl
 
 /// Campi della sezione "Dispositivi e reperibilità", nello stesso modulo
 /// dei dati dell'interno: classe, telefoni, cellulare con modalità e
-/// ritardo, postazione condivisa.
+/// ritardo, postazione condivisa. Per una postazione telefoni e cellulare
+/// non si scelgono: viaggiano nascosti con i soli valori ammessi (un
+/// telefono, nessun cellulare). Il ritardo si chiede solo con «Dopo un
+/// ritardo».
 #[component]
 fn DevicesCard(
     devices: ExtensionDevices,
@@ -1076,27 +1091,107 @@ fn DevicesCard(
     if !selected_class.is_empty() && !classes.contains(&selected_class) {
         class_options.push((selected_class.clone(), selected_class.clone()));
     }
-    let device_options: Vec<(String, String)> = (1..=5u8)
-        .map(|count| {
-            let text = if count == 1 {
-                "1 telefono".to_string()
-            } else {
-                format!("{count} telefoni")
-            };
-            (count.to_string(), text)
-        })
-        .collect();
-    let mode_options = vec![
-        (
-            MOBILE_TOGETHER.to_string(),
-            "Insieme ai telefoni".to_string(),
-        ),
-        (MOBILE_AFTER.to_string(), "Dopo un ritardo".to_string()),
-    ];
-    let mode = if devices.mobile_delay.is_some() {
-        MOBILE_AFTER
-    } else {
-        MOBILE_TOGETHER
+    let desk = RwSignal::new(devices.hot_desk);
+    let mode = RwSignal::new(
+        if devices.mobile_delay.is_some() {
+            MOBILE_AFTER
+        } else {
+            MOBILE_TOGETHER
+        }
+        .to_string(),
+    );
+    let initial = StoredValue::new(devices.clone());
+    let phones = move || {
+        if desk.get() {
+            return view! {
+                <input type="hidden" name="max_devices" value="1" />
+                <input type="hidden" name="mobile_number" value="" />
+                <input type="hidden" name="mobile_mode" value=MOBILE_TOGETHER />
+                <input type="hidden" name="mobile_delay" value="" />
+                <p data-name="DeskDevicesNote" class="text-sm text-muted-foreground md:col-span-2">
+                    "Una postazione ha un solo telefono e nessun cellulare."
+                </p>
+            }
+            .into_any();
+        }
+        let devices = initial.get_value();
+        let device_options: Vec<(String, String)> = (1..=5u8)
+            .map(|count| {
+                let text = if count == 1 {
+                    "1 telefono".to_string()
+                } else {
+                    format!("{count} telefoni")
+                };
+                (count.to_string(), text)
+            })
+            .collect();
+        let mode_options = vec![
+            (
+                MOBILE_TOGETHER.to_string(),
+                "Insieme ai telefoni".to_string(),
+            ),
+            (MOBILE_AFTER.to_string(), "Dopo un ritardo".to_string()),
+        ];
+        let delay = devices
+            .mobile_delay
+            .map(|seconds| seconds.to_string())
+            .unwrap_or_default();
+        view! {
+            <div class="flex flex-col gap-2">
+                <SelectField
+                    name="max_devices"
+                    label="Telefoni"
+                    options=device_options
+                    selected=devices.max_devices.to_string()
+                    hint=DEVICES_HINT
+                />
+                {select_error(error, "max_devices")}
+            </div>
+            <TextField
+                name="mobile_number"
+                label="Cellulare"
+                value=devices.mobile_number.clone().unwrap_or_default()
+                pattern="[0-9*#+]{1,40}"
+                maxlength=40
+                hint=MOBILE_HINT
+                input_type=InputType::Tel
+                error=error
+            />
+            <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_10rem]">
+                <div class="flex flex-col gap-2">
+                    <SelectField
+                        name="mobile_mode"
+                        label="Quando squilla"
+                        options=mode_options
+                        selected=mode.get_untracked()
+                        bind=mode
+                    />
+                    {select_error(error, "mobile_mode")}
+                </div>
+                {move || {
+                    if mode.get() == MOBILE_AFTER {
+                        view! {
+                            <TextField
+                                name="mobile_delay"
+                                label="Ritardo"
+                                value=delay.clone()
+                                required=true
+                                input_type=InputType::Number
+                                min="5"
+                                max="60"
+                                placeholder="15"
+                                hint=MOBILE_DELAY_HINT
+                                error=error
+                            />
+                        }
+                        .into_any()
+                    } else {
+                        view! { <input type="hidden" name="mobile_delay" value="" /> }.into_any()
+                    }
+                }}
+            </div>
+        }
+        .into_any()
     };
     view! {
         <div data-name="DevicesCard">
@@ -1117,55 +1212,14 @@ fn DevicesCard(
                             />
                             {select_error(error, "class_of_service")}
                         </div>
-                        <div class="flex flex-col gap-2">
-                            <SelectField
-                                name="max_devices"
-                                label="Telefoni"
-                                options=device_options
-                                selected=devices.max_devices.to_string()
-                                hint=DEVICES_HINT
-                            />
-                            {select_error(error, "max_devices")}
-                        </div>
-                        <TextField
-                            name="mobile_number"
-                            label="Cellulare"
-                            value=devices.mobile_number.clone().unwrap_or_default()
-                            pattern="[0-9*#+]{1,40}"
-                            maxlength=40
-                            placeholder="0331234567"
-                            hint=MOBILE_HINT
-                            input_type=InputType::Tel
-                            error=error
-                        />
-                        <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_10rem]">
-                            <div class="flex flex-col gap-2">
-                                <SelectField
-                                    name="mobile_mode"
-                                    label="Quando squilla"
-                                    options=mode_options
-                                    selected=mode
-                                />
-                                {select_error(error, "mobile_mode")}
-                            </div>
-                            <TextField
-                                name="mobile_delay"
-                                label="Ritardo"
-                                value=devices.mobile_delay.map(|seconds| seconds.to_string()).unwrap_or_default()
-                                input_type=InputType::Number
-                                min="5"
-                                max="60"
-                                placeholder="15"
-                                hint=MOBILE_DELAY_HINT
-                                error=error
-                            />
-                        </div>
+                        {phones}
                         <div class="flex flex-col gap-2 md:col-span-2">
                             <CheckField
                                 name="hot_desk"
                                 label="Postazione condivisa"
                                 description=HOT_DESK_DESCRIPTION
                                 checked=devices.hot_desk
+                                bind=desk
                             />
                             {select_error(error, "hot_desk")}
                         </div>

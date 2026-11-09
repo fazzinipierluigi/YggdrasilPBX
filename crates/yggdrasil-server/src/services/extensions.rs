@@ -175,6 +175,17 @@ pub async fn update_extension(
     number: &str,
     changes: ExtensionChanges,
 ) -> Result<(), ServiceError> {
+    apply_changes(tenant, number, changes).await?;
+    regenerate_and_reload(state).await
+}
+
+/// [`update_extension`] senza rigenerare la configurazione (chi la chiama
+/// la rigenera alla fine).
+pub(crate) async fn apply_changes(
+    tenant: &TenantContext,
+    number: &str,
+    changes: ExtensionChanges,
+) -> Result<(), ServiceError> {
     // Il CallerID si scrive per primo: se non è valido o l'interno non
     // esiste il nome resta com'era.
     if let Some(caller_id) = changes.outbound_caller_id {
@@ -192,7 +203,7 @@ pub async fn update_extension(
     if !updated {
         return Err(ServiceError::NotFound);
     }
-    regenerate_and_reload(state).await
+    Ok(())
 }
 
 /// `InUse` con i nomi delle rotte in entrata che hanno l'interno come
@@ -276,6 +287,18 @@ pub async fn set_options(
     number: &str,
     options: ExtensionOptions,
 ) -> Result<(), ServiceError> {
+    apply_options(state, tenant, number, options).await?;
+    regenerate_and_reload(state).await
+}
+
+/// [`set_options`] senza rigenerare la configurazione (chi la chiama la
+/// rigenera alla fine).
+pub(crate) async fn apply_options(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    options: ExtensionOptions,
+) -> Result<(), ServiceError> {
     let current = domain::find_extension(&tenant.db, number)
         .await
         .map_err(ServiceError::internal)?
@@ -353,7 +376,7 @@ pub async fn set_options(
     if !updated {
         return Err(ServiceError::NotFound);
     }
-    regenerate_and_reload(state).await
+    Ok(())
 }
 
 /// Imposta il PIN di accesso alle postazioni: si conserva solo l'hash, il

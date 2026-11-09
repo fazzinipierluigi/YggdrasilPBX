@@ -747,6 +747,7 @@ async fn extension_page_saves_devices_and_warns_about_the_mobile() {
             "mobile_number": "0331234567",
             "mobile_delay": 15,
             "mobile_unreachable": true,
+            "mobile_internal": false,
             "hot_desk": false,
             "has_pin": false,
             "occupant": null,
@@ -1119,5 +1120,121 @@ async fn desk_commands_explain_that_asterisk_is_down() {
         let reply = call(&router, function, body, &writer).await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{function}");
         assert_eq!(reply.error(), (None, ui_server::ASTERISK_DOWN.to_string()));
+    }
+}
+
+// --- Avviso del cellulare e dialplan generato (giro di correzioni) ------------
+
+/// `mobile_unreachable` (e la causa) dell'interno 100 e se il dialplan
+/// generato fa squillare il suo cellulare (`tenant-acme-mob_100`).
+async fn mobile_state(
+    fixture: &Fixture,
+    router: &axum::Router,
+    cookie: &str,
+) -> (bool, bool, bool) {
+    let reply = call(router, "extension_get", "tenant=acme&number=100", cookie).await;
+    let devices = &reply.json()["devices"];
+    let dialplan =
+        std::fs::read_to_string(fixture._config.0.join("extensions.conf")).unwrap_or_default();
+    (
+        devices["mobile_unreachable"].as_bool().unwrap(),
+        devices["mobile_internal"].as_bool().unwrap(),
+        dialplan.contains("tenant-acme-mob_100"),
+    )
+}
+
+/// Review Focus 2: la pagina usa la stessa regola della generazione. Una
+/// rotta con un trunk per IP non approvato è saltata dalla generazione e
+/// non conta; il numero di un interno o di una coda non squilla mai.
+#[tokio::test]
+async fn mobile_warning_matches_the_generated_dialplan() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    let context = tenant(state, "acme");
+    create_trunk(
+        state,
+        &context,
+        NewTrunk {
+            name: "ufficio".to_string(),
+            display_name: "Ufficio".to_string(),
+            host: "10.0.0.5".to_string(),
+            port: 5060,
+            username: None,
+            password: None,
+            auth_mode: Some(yggdrasil_telephony::trunk::TrunkAuthMode::Ip),
+            caller_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    create_outbound_route(
+        state,
+        &context,
+        NewOutboundRoute {
+            name: "via_ufficio".to_string(),
+            priority: 5,
+            pattern: "_0X.".to_string(),
+            strip: 0,
+            prepend: String::new(),
+            trunk: "ufficio".to_string(),
+            caller_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    add_extension(state, "100", "Reception").await;
+    add_extension(state, "101", "Magazzino").await;
+    yggdrasil_server::services::queues::create_queue(
+        state,
+        &context,
+        yggdrasil_server::services::queues::NewQueue {
+            number: "500".to_string(),
+            display_name: "Assistenza".to_string(),
+            strategy: yggdrasil_telephony::queue::QueueStrategy::RingAll,
+            members: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let router = ui::router(state.clone());
+    let reader = user_with(state, "lettore", vec![(Module::Extensions, Level::Lettura)]).await;
+
+    // Solo la rotta del trunk non approvato: il cellulare non squilla.
+    set_options(state, "100", options(None, Some("0331234567"), false)).await;
+    assert_eq!(
+        mobile_state(&fixture, &router, &reader).await,
+        (true, false, false)
+    );
+    let html = page(&router, "/acme/admin/extensions/100", &reader)
+        .await
+        .body;
+    assert!(html.contains("data-name=\"MobileWarning\""), "{html}");
+    assert!(
+        html.contains("nessuna rotta in uscita utilizzabile"),
+        "{html}"
+    );
+
+    // Con una rotta utilizzabile squilla, e la pagina non avvisa.
+    add_outbound_route(state, "nazionali", 10, "_0X.").await;
+    assert_eq!(
+        mobile_state(&fixture, &router, &reader).await,
+        (false, false, true)
+    );
+
+    // Il numero di un interno o di una coda: mai.
+    for internal in ["101", "500"] {
+        set_options(state, "100", options(None, Some(internal), false)).await;
+        assert_eq!(
+            mobile_state(&fixture, &router, &reader).await,
+            (true, true, false),
+            "{internal}"
+        );
+        let html = page(&router, "/acme/admin/extensions/100", &reader)
+            .await
+            .body;
+        assert!(
+            html.contains("è il numero di un interno, di una coda"),
+            "{html}"
+        );
     }
 }

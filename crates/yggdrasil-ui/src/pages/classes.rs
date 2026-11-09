@@ -623,6 +623,21 @@ pub fn ClassEditor(
     let update = ServerAction::<ClassUpdate>::new();
     let hydrated = use_hydrated();
     let pending = update.pending();
+    // La descrizione accanto al titolo segue l'ultimo salvataggio.
+    let subtitle = RwSignal::new(detail.description.clone().unwrap_or_default());
+    let sent: StoredValue<Option<String>> = StoredValue::new(None);
+    Effect::new(move |_| {
+        if let Some(input) = update.input().get() {
+            sent.set_value(Some(input.description));
+        }
+    });
+    Effect::new(move |_| {
+        if matches!(update.value().get(), Some(Ok(())))
+            && let Some(saved) = sent.get_value()
+        {
+            subtitle.set(saved.trim().to_string());
+        }
+    });
     let error = Signal::derive(move || update.value().get().and_then(Result::err));
     let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
     let alert_tenant = tenant.clone();
@@ -636,7 +651,7 @@ pub fn ClassEditor(
     view! {
         <EditPageHeader
             title=format!("Modifica classe {name}")
-            subtitle=Signal::stored(detail.description.clone().unwrap_or_default())
+            subtitle=Signal::derive(move || subtitle.get())
             form=FORM
             cancel_href=list_href
             pending=pending

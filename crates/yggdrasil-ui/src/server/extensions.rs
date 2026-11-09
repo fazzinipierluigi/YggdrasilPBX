@@ -113,6 +113,10 @@ pub struct ExtensionDevices {
     /// all'interno (dalla sua classe) raggiunge quel numero, oppure il
     /// numero è di un interno o di una coda.
     pub mobile_unreachable: bool,
+    /// Il cellulare non squilla perché è il numero di un interno, di una
+    /// coda o di un codice di servizio (con `mobile_unreachable`).
+    #[serde(default)]
+    pub mobile_internal: bool,
     /// Postazione condivisa.
     pub hot_desk: bool,
     /// Il PIN di accesso alle postazioni è impostato.
@@ -132,6 +136,7 @@ impl Default for ExtensionDevices {
             mobile_number: None,
             mobile_delay: None,
             mobile_unreachable: false,
+            mobile_internal: false,
             hot_desk: false,
             has_pin: false,
             occupant: None,

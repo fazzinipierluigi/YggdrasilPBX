@@ -152,7 +152,7 @@ pub fn extension_get(tenant: String, number: String) -> ManageFuture<Option<Exte
             Err(crate::services::ServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(fail(error, Entity::Extension)),
         };
-        let devices = devices(&state, &context, &extension)
+        let devices = devices(&context, &extension.number)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
         let live = LiveState::read(&state, context.slug.as_str()).await;
@@ -259,85 +259,75 @@ pub fn extension_regenerate_password(
     })
 }
 
-/// Sezione "Dispositivi e reperibilità" di `extension`: i suoi campi, chi
-/// occupa la postazione (o dove si trova l'interno) dallo specchio in
-/// MongoDB e se il cellulare è raggiungibile (Review Focus 2).
-async fn devices(
-    state: &AppState,
-    tenant: &TenantContext,
-    extension: &ExtensionInfo,
-) -> Result<ExtensionDevices, ServiceError> {
-    let all = service::list_extensions(state, tenant).await?;
-    let occupant_name = extension.occupant.as_deref().and_then(|occupant| {
-        all.iter()
+/// Sezione "Dispositivi e reperibilità" dell'interno `number`: i suoi
+/// campi, chi occupa la postazione (o dove si trova l'interno) dallo
+/// specchio in MongoDB e se il cellulare squilla, con la stessa funzione
+/// della generazione (`config_gen::mobile_reach`, Review Focus 2).
+async fn devices(tenant: &TenantContext, number: &str) -> Result<ExtensionDevices, ServiceError> {
+    use yggdrasil_telephony::config_gen::{MobileContext, MobileReach, mobile_reach};
+    let db = &tenant.db;
+    let extensions = yggdrasil_telephony::extension::list_extensions(db)
+        .await
+        .map_err(ServiceError::internal)?;
+    let extension = extensions
+        .iter()
+        .find(|extension| extension.number == number)
+        .ok_or(ServiceError::NotFound)?;
+    let info = ExtensionInfo::from(extension.clone());
+    let occupant_name = info.occupant.as_deref().and_then(|occupant| {
+        extensions
+            .iter()
             .find(|other| other.number == occupant)
             .map(|other| other.display_name.clone())
     });
-    let located_at = (!extension.hot_desk)
+    let located_at = (!info.hot_desk)
         .then(|| {
-            all.iter()
-                .find(|desk| desk.hot_desk && desk.occupant.as_deref() == Some(&extension.number))
+            extensions
+                .iter()
+                .find(|desk| desk.hot_desk && desk.occupant.as_deref() == Some(number))
                 .map(|desk| desk.number.clone())
         })
         .flatten();
-    let mobile_unreachable = match &extension.mobile_number {
-        Some(mobile) if !extension.hot_desk => {
-            !mobile_reachable(state, tenant, extension, mobile, &all).await?
+    let reach = match &extension.mobile {
+        Some(_) if !extension.hot_desk => {
+            let queues = yggdrasil_telephony::queue::list_queues(db)
+                .await
+                .map_err(ServiceError::internal)?;
+            let trunks = yggdrasil_telephony::trunk::list_trunks(db)
+                .await
+                .map_err(ServiceError::internal)?;
+            let outbound_routes = yggdrasil_telephony::route::list_outbound_routes(db)
+                .await
+                .map_err(ServiceError::internal)?;
+            let classes = yggdrasil_telephony::class_of_service::list_classes_of_service(db)
+                .await
+                .map_err(ServiceError::internal)?;
+            mobile_reach(
+                extension,
+                &MobileContext {
+                    extensions: &extensions,
+                    queues: &queues,
+                    trunks: &trunks,
+                    outbound_routes: &outbound_routes,
+                    classes: &classes,
+                },
+            )
         }
-        _ => false,
+        _ => None,
     };
     Ok(ExtensionDevices {
-        class_of_service: extension.class_of_service.clone(),
-        max_devices: extension.max_devices,
-        mobile_number: extension.mobile_number.clone(),
-        mobile_delay: extension.mobile_delay,
-        mobile_unreachable,
-        hot_desk: extension.hot_desk,
-        has_pin: extension.has_pin,
-        occupant: extension.occupant.clone(),
+        class_of_service: info.class_of_service,
+        max_devices: info.max_devices,
+        mobile_number: info.mobile_number,
+        mobile_delay: info.mobile_delay,
+        mobile_unreachable: reach.is_some_and(|reach| reach != MobileReach::Reachable),
+        mobile_internal: reach == Some(MobileReach::Internal),
+        hot_desk: info.hot_desk,
+        has_pin: info.has_pin,
+        occupant: info.occupant,
         occupant_name,
         located_at,
     })
-}
-
-/// La stessa regola della generazione (`config_gen`, piano dell'interno): il
-/// cellulare squilla se non è il numero di un interno o di una coda e se una
-/// delle rotte in uscita dell'interno (tutte senza classe, quelle permesse
-/// dalla classe, nessuna se la classe non esiste) ne accetta il numero.
-async fn mobile_reachable(
-    state: &AppState,
-    tenant: &TenantContext,
-    extension: &ExtensionInfo,
-    mobile: &str,
-    extensions: &[ExtensionInfo],
-) -> Result<bool, ServiceError> {
-    let queues = crate::services::queues::list_queues(state, tenant).await?;
-    if extensions.iter().any(|other| other.number == mobile)
-        || queues.iter().any(|queue| queue.number == mobile)
-    {
-        return Ok(false);
-    }
-    let routes = yggdrasil_telephony::route::list_outbound_routes(&tenant.db)
-        .await
-        .map_err(ServiceError::internal)?;
-    let allowed: Option<Vec<String>> = match &extension.class_of_service {
-        None => None,
-        Some(class) => Some(
-            yggdrasil_telephony::class_of_service::find_class_of_service(&tenant.db, class)
-                .await
-                .map_err(ServiceError::internal)?
-                .map(|class| class.allowed_routes)
-                .unwrap_or_default(),
-        ),
-    };
-    Ok(routes
-        .iter()
-        .filter(|route| {
-            allowed
-                .as_ref()
-                .is_none_or(|allowed| allowed.contains(&route.name))
-        })
-        .any(|route| yggdrasil_telephony::config_gen::pattern_matches(&route.pattern, mobile)))
 }
 
 pub fn extension_form_options(tenant: String) -> ManageFuture<ExtensionChoices> {
@@ -413,11 +403,12 @@ pub fn extension_save(tenant: String, input: ExtensionSettingsInput) -> ManageFu
             return Err(rejected_field("outbound_caller_id", INVALID_CALLER_ID));
         }
         let options = options_from_form(&input)?;
-        service::set_options(&state, &context, &input.number, options)
+        // Due scritture e una sola rigenerazione alla fine. Il CallerID è
+        // già controllato: fra le due resta solo un errore di MongoDB.
+        service::apply_options(&state, &context, &input.number, options)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
-        service::update_extension(
-            &state,
+        service::apply_changes(
             &context,
             &input.number,
             ExtensionChanges {
@@ -426,7 +417,10 @@ pub fn extension_save(tenant: String, input: ExtensionSettingsInput) -> ManageFu
             },
         )
         .await
-        .map_err(|error| fail(error, Entity::Extension))
+        .map_err(|error| fail(error, Entity::Extension))?;
+        crate::services::regenerate_and_reload(&state)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))
     })
 }
 

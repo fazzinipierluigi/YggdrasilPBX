@@ -336,25 +336,49 @@ fn caller_id_fallback(slug: &str, route: &OutboundRoute, trunk: &Trunk) -> Strin
 /// pattern come `_0X.` un interno che compone `01&PJSIP/altro-100` farebbe
 /// squillare anche un endpoint di un altro tenant (`&` separa le
 /// destinazioni di `Dial`).
-fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -> Option<String> {
-    let Some(trunk) = trunks.iter().find(|trunk| trunk.name == route.trunk) else {
-        tracing::warn!(
-            "tenant {slug}: la rotta in uscita {} usa il trunk {}, inesistente, non valido o non approvato; saltata",
-            route.name,
-            route.trunk
-        );
-        return None;
-    };
+/// Perché una rotta in uscita non entra nel dialplan.
+enum RouteSkip {
+    /// Trunk inesistente, non valido o non approvato (non fra `trunks`).
+    Trunk,
+    /// Nome, pattern o prefisso non validi.
+    Invalid,
+}
+
+/// La rotta entra nel dialplan con il suo trunk fra quelli utilizzabili
+/// (`trunks`, già filtrati con [`trunk_skip_reason`]), senza log.
+fn route_check<'t>(route: &OutboundRoute, trunks: &'t [Trunk]) -> Result<&'t Trunk, RouteSkip> {
+    let trunk = trunks
+        .iter()
+        .find(|trunk| trunk.name == route.trunk)
+        .ok_or(RouteSkip::Trunk)?;
     if validate_pattern(&route.pattern).is_err()
         || validate_prepend(&route.prepend).is_err()
         || validate_identifier(&route.name).is_err()
     {
-        tracing::warn!(
-            "tenant {slug}: la rotta in uscita {} ha nome, pattern o prefisso non validi; saltata",
-            route.name.escape_debug()
-        );
-        return None;
+        return Err(RouteSkip::Invalid);
     }
+    Ok(trunk)
+}
+
+fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -> Option<String> {
+    let trunk = match route_check(route, trunks) {
+        Ok(trunk) => trunk,
+        Err(RouteSkip::Trunk) => {
+            tracing::warn!(
+                "tenant {slug}: la rotta in uscita {} usa il trunk {}, inesistente, non valido o non approvato; saltata",
+                route.name,
+                route.trunk
+            );
+            return None;
+        }
+        Err(RouteSkip::Invalid) => {
+            tracing::warn!(
+                "tenant {slug}: la rotta in uscita {} ha nome, pattern o prefisso non validi; saltata",
+                route.name.escape_debug()
+            );
+            return None;
+        }
+    };
     let fallback = caller_id_fallback(slug, route, trunk);
     Some(format!(
         "[tenant-{slug}-out_{priority}]\n\
@@ -471,9 +495,8 @@ fn inbound_trunk_context(
 /// (`validate_pattern`) come lo confronta Asterisk: senza `_` il pattern è
 /// un numero esatto; con `_`, `X` = 0-9, `Z` = 1-9, `N` = 2-9, `[…]` un
 /// insieme di cifre con intervalli, `.` uno o più caratteri qualsiasi e `!`
-/// zero o più (Asterisk ignora il resto del pattern dopo `.` e `!`). La usa
-/// anche la pagina dell'interno per l'avviso del cellulare non raggiungibile.
-pub fn pattern_matches(pattern: &str, number: &str) -> bool {
+/// zero o più (Asterisk ignora il resto del pattern dopo `.` e `!`).
+fn pattern_matches(pattern: &str, number: &str) -> bool {
     let Some(pattern) = pattern.strip_prefix('_') else {
         return pattern == number;
     };
@@ -716,32 +739,124 @@ fn plan_extension<'a>(
         }
     }
     if let Some(mobile) = &extension.mobile {
-        let delay_ok = match mobile.mode {
-            MobileMode::Together => true,
-            MobileMode::After { seconds } => MOBILE_DELAY_RANGE.contains(&seconds),
-        };
         let target = mobile.number.as_str();
-        if validate_mobile_number(target).is_err() || !delay_ok {
-            tracing::warn!(
+        match classify_mobile(mobile, allowed, internal_numbers) {
+            MobileReach::Reachable => plan.mobile = Some((target, mobile.mode)),
+            MobileReach::Invalid => tracing::warn!(
                 "tenant {slug}: il cellulare dell'interno {number} ha numero o ritardo non validi; ignorato"
-            );
-        } else if internal_numbers.contains(target) {
-            tracing::warn!(
+            ),
+            MobileReach::Internal => tracing::warn!(
                 "tenant {slug}: il cellulare {target} dell'interno {number} è un numero interno; ignorato"
-            );
-        } else if allowed
-            .iter()
-            .any(|route| pattern_matches(&route.pattern, target))
-        {
-            plan.mobile = Some((target, mobile.mode));
-        } else {
-            tracing::warn!(
+            ),
+            MobileReach::NoRoute => tracing::warn!(
                 "tenant {slug}: nessuna rotta in uscita permessa all'interno {number} raggiunge il cellulare {target}; il cellulare non squilla"
-            );
+            ),
         }
     }
     plan
 }
+
+/// Se il cellulare di un interno squilla, secondo la generazione.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobileReach {
+    /// Squilla: una delle rotte permesse ne accetta il numero.
+    Reachable,
+    /// Numero o ritardo non validi.
+    Invalid,
+    /// È il numero di un interno, di una coda o di un codice di servizio:
+    /// tornerebbe dentro il tenant.
+    Internal,
+    /// Nessuna rotta in uscita permessa all'interno lo raggiunge.
+    NoRoute,
+}
+
+/// Il cellulare `mobile` rispetto alle rotte permesse `allowed` e ai numeri
+/// interni del tenant: la stessa decisione per la generazione
+/// ([`plan_extension`]) e per la pagina dell'interno ([`mobile_reach`]).
+fn classify_mobile(
+    mobile: &crate::extension::MobileForward,
+    allowed: &[&OutboundRoute],
+    internal_numbers: &HashSet<&str>,
+) -> MobileReach {
+    let delay_ok = match mobile.mode {
+        MobileMode::Together => true,
+        MobileMode::After { seconds } => MOBILE_DELAY_RANGE.contains(&seconds),
+    };
+    let target = mobile.number.as_str();
+    if validate_mobile_number(target).is_err() || !delay_ok {
+        MobileReach::Invalid
+    } else if internal_numbers.contains(target) {
+        MobileReach::Internal
+    } else if allowed
+        .iter()
+        .any(|route| pattern_matches(&route.pattern, target))
+    {
+        MobileReach::Reachable
+    } else {
+        MobileReach::NoRoute
+    }
+}
+
+/// Dati del tenant che decidono se il cellulare di un interno squilla: gli
+/// stessi documenti che legge la generazione.
+pub struct MobileContext<'a> {
+    pub extensions: &'a [Extension],
+    pub queues: &'a [Queue],
+    pub trunks: &'a [Trunk],
+    pub outbound_routes: &'a [OutboundRoute],
+    pub classes: &'a [ClassOfService],
+}
+
+/// Se il cellulare di `extension` squilla, con le stesse regole della
+/// generazione (trunk e rotte utilizzabili, rotte della classe, numeri
+/// interni) ma senza log; `None` se l'interno non ha cellulare o è una
+/// postazione (che non ne ha).
+pub fn mobile_reach(extension: &Extension, tenant: &MobileContext<'_>) -> Option<MobileReach> {
+    let mobile = extension.mobile.as_ref().filter(|_| !extension.hot_desk)?;
+    let trunks: Vec<Trunk> = tenant
+        .trunks
+        .iter()
+        .filter(|trunk| trunk_skip_reason(trunk).is_none())
+        .cloned()
+        .collect();
+    let usable: Vec<&OutboundRoute> = tenant
+        .outbound_routes
+        .iter()
+        .filter(|route| route_check(route, &trunks).is_ok())
+        .collect();
+    let allowed: Vec<&OutboundRoute> = match &extension.class_of_service {
+        None => usable,
+        Some(name) => match tenant
+            .classes
+            .iter()
+            .find(|class| &class.name == name && validate_name(&class.name).is_ok())
+        {
+            Some(class) => usable
+                .into_iter()
+                .filter(|route| class.allowed_routes.contains(&route.name))
+                .collect(),
+            None => Vec::new(),
+        },
+    };
+    let mut internal_numbers: HashSet<&str> = tenant
+        .extensions
+        .iter()
+        .map(|other| other.number.as_str())
+        .chain(
+            tenant
+                .queues
+                .iter()
+                .filter(|queue| validate_identifier(&queue.number).is_ok())
+                .map(|queue| queue.number.as_str()),
+        )
+        .collect();
+    internal_numbers.extend(SERVICE_CODES);
+    Some(classify_mobile(mobile, &allowed, &internal_numbers))
+}
+
+/// Codici di servizio del context interno (accesso e uscita dalle
+/// postazioni).
+const SERVICE_CODES: [&str; 2] = ["*11", "*12"];
 
 /// `exten` di un interno nel context interno. Senza cellulare né postazione
 /// possibile, il `Dial` della Fase 1. Altrimenti il `Dial` aggiunge:
@@ -1079,38 +1194,60 @@ struct TenantData {
     classes: Vec<ClassOfService>,
 }
 
+/// Perché un trunk non entra nella configurazione.
+enum TrunkSkip {
+    /// Il nome entra nei context, nelle sezioni e nei marcatori del registro
+    /// chiamate (`UserEvent`, dove `,` e `)` separano i parametri).
+    Name,
+    /// Trunk per IP non approvato dalla piattaforma.
+    NotApproved,
+    Host,
+}
+
+/// Il motivo per cui la generazione salta `trunk`, senza log.
+fn trunk_skip_reason(trunk: &Trunk) -> Option<TrunkSkip> {
+    if validate_identifier(&trunk.name).is_err() {
+        return Some(TrunkSkip::Name);
+    }
+    if trunk.auth_mode == TrunkAuthMode::Ip && trunk.approval != Some(TrunkApproval::Approved) {
+        return Some(TrunkSkip::NotApproved);
+    }
+    if crate::trunk::validate_trunk_host(&trunk.host, trunk.auth_mode).is_err() {
+        return Some(TrunkSkip::Host);
+    }
+    None
+}
+
 async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantData, TelephonyError> {
     let db = mongo.tenant(&slug);
     let mut trunks = list_trunks(&db).await?;
-    trunks.retain(|trunk| {
-        // Il nome entra nei context, nelle sezioni e nei marcatori del
-        // registro chiamate (`UserEvent`, dove `,` e `)` separano i parametri).
-        if validate_identifier(&trunk.name).is_err() {
+    trunks.retain(|trunk| match trunk_skip_reason(trunk) {
+        None => true,
+        Some(TrunkSkip::Name) => {
             tracing::warn!(
                 "tenant {}: il trunk {} ha un nome non valido; saltato",
                 slug.as_str(),
                 trunk.name.escape_debug()
             );
-            return false;
+            false
         }
-        if trunk.auth_mode == TrunkAuthMode::Ip && trunk.approval != Some(TrunkApproval::Approved) {
+        Some(TrunkSkip::NotApproved) => {
             tracing::warn!(
                 "tenant {}: il trunk per IP {} non è approvato dalla piattaforma; saltato",
                 slug.as_str(),
                 trunk.name
             );
-            return false;
+            false
         }
-        let valid = crate::trunk::validate_trunk_host(&trunk.host, trunk.auth_mode).is_ok();
-        if !valid {
+        Some(TrunkSkip::Host) => {
             tracing::warn!(
                 "tenant {}: il trunk {} ha un host non valido ('{}'); saltato",
                 slug.as_str(),
                 trunk.name,
                 trunk.host.escape_debug()
             );
+            false
         }
-        valid
     });
     // Il numero della coda entra in `queues.conf`, nel dialplan e nei
     // marcatori del registro chiamate.
@@ -1331,7 +1468,7 @@ pub async fn generate_config(
 
         let mut internal_numbers: HashSet<&str> =
             extension_numbers.union(&queue_numbers).copied().collect();
-        internal_numbers.extend(["*11", "*12"]);
+        internal_numbers.extend(SERVICE_CODES);
         let plans: Vec<ExtensionPlan<'_>> = tenant
             .extensions
             .iter()
