@@ -193,7 +193,10 @@ fn route_rules_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
 }
 
 /// Rimette il trunk unico (il primo di «altrimenti») e toglie regole e
-/// gruppi: le regole e gli altri trunk vanno persi.
+/// gruppi: le regole e gli altri trunk vanno persi. Con `fallback.trunks`
+/// vuoto `$arrayElemAt` non dà nulla e `trunk` non viene scritto (il
+/// documento resta senza trunk); dall'API non succede, perché «altrimenti»
+/// ha sempre almeno un trunk.
 fn route_rules_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     Box::pin(async move {
         db.collection::<Document>(OUTBOUND_ROUTES_COLLECTION)

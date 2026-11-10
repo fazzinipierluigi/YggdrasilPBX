@@ -430,9 +430,18 @@ async fn put_distinguishes_unknown_route_from_missing_trunk() {
     setup_tenant(&state, "acme", "user-1", all_write()).await;
     let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
     create_trunk(&db, "prov").await;
-    yggdrasil_telephony::route::create_outbound_route(&db, "r1", 10, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
+    yggdrasil_telephony::route::create_outbound_route(
+        &db,
+        "r1",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
     let router = app(state.clone());
 

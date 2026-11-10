@@ -519,7 +519,14 @@ async fn delete_trunk_used_by_route_returns_409_and_keeps_it() {
         .await
         .unwrap();
     yggdrasil_telephony::route::create_outbound_route(
-        &tenant_db, "uscita", 10, "_0X.", 1, "", "prov", None,
+        &tenant_db,
+        "uscita",
+        10,
+        "_0X.",
+        1,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
     )
     .await
     .unwrap();

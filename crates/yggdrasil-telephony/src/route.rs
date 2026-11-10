@@ -25,6 +25,16 @@ pub const INBOUND_ROUTES_COLLECTION: &str = "inbound_routes";
 /// Massimo di cifre tolte in testa al numero composto.
 const MAX_STRIP: u8 = 20;
 
+/// Massimo di regole di una rotta (in entrata o in uscita).
+pub const MAX_RULES: usize = 100;
+/// Massimo di trunk di un gruppo.
+pub const MAX_GROUP_TRUNKS: usize = 20;
+
+/// Messaggio di un riordino con un elenco che non è una permutazione esatta
+/// delle regole salvate.
+pub const NOT_A_PERMUTATION: &str =
+    "l'elenco non contiene esattamente le regole della rotta: rileggi la rotta e riprova";
+
 /// Come un gruppo sceglie l'ordine dei suoi trunk.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +70,25 @@ impl TrunkGroup {
         Self {
             trunks: vec![trunk.to_string()],
             strategy: TrunkStrategy::Ordered,
+        }
+    }
+
+    /// Lo stesso gruppo con `trunk` al primo posto: sostituisce il primo e
+    /// sparisce dal resto dell'elenco se c'era; la strategia resta. Serve a
+    /// chi modifica solo il primo trunk (servizi, REST, pannello e TUI della
+    /// Fase 1).
+    pub fn with_first(&self, trunk: &str) -> Self {
+        let mut trunks = vec![trunk.to_string()];
+        trunks.extend(
+            self.trunks
+                .iter()
+                .skip(1)
+                .filter(|name| *name != trunk)
+                .cloned(),
+        );
+        Self {
+            trunks,
+            strategy: self.strategy,
         }
     }
 }
@@ -248,6 +277,12 @@ async fn check_group(db: &Database, group: &TrunkGroup, label: &str) -> Result<(
             "il gruppo di trunk {label} deve avere almeno un trunk"
         )));
     }
+    if group.trunks.len() > MAX_GROUP_TRUNKS {
+        return Err(TelephonyError::InvalidValue(format!(
+            "il gruppo di trunk {label} ha {} trunk: al massimo {MAX_GROUP_TRUNKS}",
+            group.trunks.len()
+        )));
+    }
     for (index, trunk) in group.trunks.iter().enumerate() {
         validate_identifier(trunk)?;
         if group.trunks[..index].contains(trunk) {
@@ -262,9 +297,19 @@ async fn check_group(db: &Database, group: &TrunkGroup, label: &str) -> Result<(
     Ok(())
 }
 
+fn check_rule_count(count: usize) -> Result<(), TelephonyError> {
+    if count > MAX_RULES {
+        return Err(TelephonyError::InvalidValue(format!(
+            "{count} regole: al massimo {MAX_RULES} per rotta"
+        )));
+    }
+    Ok(())
+}
+
 /// Condizioni e gruppo di ogni regola in uscita: prima i formati di tutte
 /// le regole, poi i riferimenti (orario, classi, interni, trunk).
 async fn check_outbound_rules(db: &Database, rules: &[OutboundRule]) -> Result<(), TelephonyError> {
+    check_rule_count(rules.len())?;
     for rule in rules {
         let conditions = &rule.conditions;
         if let Some(schedule) = &conditions.schedule {
@@ -309,6 +354,7 @@ async fn check_outbound_rules(db: &Database, rules: &[OutboundRule]) -> Result<(
 
 /// Orario e destinazione di ogni regola in entrata.
 async fn check_inbound_rules(db: &Database, rules: &[InboundRule]) -> Result<(), TelephonyError> {
+    check_rule_count(rules.len())?;
     for rule in rules {
         validate_identifier(&rule.schedule)?;
         validate_identifier(&rule.destination.number)?;
@@ -349,20 +395,25 @@ fn is_permutation<T: PartialEq>(current: &[T], proposed: &[T]) -> bool {
 }
 
 /// Sostituisce le regole della rotta `name` di `collection` con `proposed`
-/// se è una permutazione esatta di `current` (le regole lette), e solo se
-/// nel frattempo le regole salvate non sono cambiate: la scrittura vale
-/// solo con le regole ancora uguali a `current`, così due riordini
-/// concorrenti non si mescolano mai. Altrimenti `Modified`.
+/// se è una permutazione esatta di `current` (le regole lette; altrimenti
+/// `InvalidValue` con [`NOT_A_PERMUTATION`]), e solo se nel frattempo le
+/// regole salvate non sono cambiate: la scrittura vale solo con le regole
+/// ancora uguali a `current`, così due riordini concorrenti non si
+/// mescolano mai. Altrimenti `Modified`. `between` è atteso prima della
+/// scrittura: in produzione non fa nulla, nei test simula una scrittura
+/// concorrente.
 async fn write_reorder<T: Serialize + PartialEq>(
     db: &Database,
     collection: &str,
     name: &str,
     current: &[T],
     proposed: &[T],
+    between: impl std::future::Future<Output = ()>,
 ) -> Result<(), TelephonyError> {
     if !is_permutation(current, proposed) {
-        return Err(TelephonyError::Modified);
+        return Err(TelephonyError::InvalidValue(NOT_A_PERMUTATION.to_string()));
     }
+    between.await;
     let result = db
         .collection::<Document>(collection)
         .update_one(
@@ -456,12 +507,12 @@ pub async fn create_outbound_route(
     pattern: &str,
     strip: u8,
     prepend: &str,
-    trunk: &str,
+    fallback: &TrunkGroup,
     caller_id: Option<&str>,
 ) -> Result<OutboundRoute, TelephonyError> {
     validate_name(name)?;
     validate_outbound(pattern, strip, prepend, caller_id)?;
-    ensure_trunk_exists(db, trunk).await?;
+    check_group(db, fallback, "«altrimenti»").await?;
     let route = OutboundRoute {
         name: name.to_string(),
         priority,
@@ -469,7 +520,7 @@ pub async fn create_outbound_route(
         strip,
         prepend: prepend.to_string(),
         rules: Vec::new(),
-        fallback: TrunkGroup::single(trunk),
+        fallback: fallback.clone(),
         caller_id: caller_id.map(str::to_string),
         created_at: DateTime::now(),
     };
@@ -514,52 +565,13 @@ pub async fn update_outbound_route(
     pattern: &str,
     strip: u8,
     prepend: &str,
-    trunk: &str,
+    fallback: &TrunkGroup,
     caller_id: Option<&str>,
 ) -> Result<bool, TelephonyError> {
     validate_outbound(pattern, strip, prepend, caller_id)?;
-    validate_identifier(trunk)?;
-    ensure_trunk_exists(db, trunk).await?;
-    // `trunk` diventa il primo del gruppo «altrimenti» e sparisce dal resto
-    // dell'elenco; strategia e regole restano. Un documento della Fase 1
-    // non migrato (con `trunk`) passa alla forma nuova. I valori sono
-    // `$literal`: in una pipeline una stringa con `$` sarebbe un campo.
-    let rest = doc! { "$filter": {
-        "input": { "$slice": [{ "$ifNull": ["$fallback.trunks", []] }, 1, i32::MAX] },
-        "cond": { "$ne": ["$$this", { "$literal": trunk }] },
-    } };
-    let pipeline = vec![
-        doc! { "$set": {
-            "priority": i64::from(priority),
-            "pattern": { "$literal": pattern },
-            "strip": i32::from(strip),
-            "prepend": { "$literal": prepend },
-            "caller_id": { "$literal": caller_id },
-            "rules": { "$ifNull": ["$rules", []] },
-            "fallback": {
-                "trunks": { "$concatArrays": [[{ "$literal": trunk }], rest] },
-                "strategy": { "$ifNull": ["$fallback.strategy", TrunkStrategy::Ordered.as_storage_str()] },
-            },
-        } },
-        doc! { "$unset": "trunk" },
-    ];
-    let result = db
-        .collection::<Document>(OUTBOUND_ROUTES_COLLECTION)
-        .update_one(doc! { "_id": name }, pipeline)
-        .await
-        .map_err(map_duplicate)?;
-    Ok(result.matched_count > 0)
-}
-
-/// Sostituisce il gruppo «altrimenti» della rotta in uscita: almeno un
-/// trunk, senza ripetizioni, tutti esistenti. `false` se la rotta non
-/// esiste.
-pub async fn set_outbound_fallback(
-    db: &Database,
-    name: &str,
-    fallback: &TrunkGroup,
-) -> Result<bool, TelephonyError> {
     check_group(db, fallback, "«altrimenti»").await?;
+    // Un documento della Fase 1 non migrato perde `trunk`: il gruppo lo
+    // sostituisce.
     let fallback = mongodb::bson::to_bson(fallback).map_err(|error| {
         TelephonyError::InvalidValue(format!("gruppo non serializzabile: {error}"))
     })?;
@@ -567,9 +579,20 @@ pub async fn set_outbound_fallback(
         .collection::<Document>(OUTBOUND_ROUTES_COLLECTION)
         .update_one(
             doc! { "_id": name },
-            doc! { "$set": { "fallback": fallback }, "$unset": { "trunk": "" } },
+            doc! {
+                "$set": {
+                    "priority": i64::from(priority),
+                    "pattern": pattern,
+                    "strip": i32::from(strip),
+                    "prepend": prepend,
+                    "fallback": fallback,
+                    "caller_id": caller_id,
+                },
+                "$unset": { "trunk": "" },
+            },
         )
-        .await?;
+        .await
+        .map_err(map_duplicate)?;
     Ok(result.matched_count > 0)
 }
 
@@ -594,8 +617,9 @@ pub async fn set_outbound_rules(
 }
 
 /// Riordina le regole della rotta in uscita: `rules` deve contenere
-/// esattamente le regole salvate in un altro ordine, altrimenti (o se
-/// cambiano nel frattempo) `Modified`. `false` se la rotta non esiste.
+/// esattamente le regole salvate in un altro ordine, altrimenti
+/// `InvalidValue` ([`NOT_A_PERMUTATION`]); se cambiano nel frattempo,
+/// `Modified`. `false` se la rotta non esiste.
 pub async fn reorder_outbound_rules(
     db: &Database,
     name: &str,
@@ -604,7 +628,15 @@ pub async fn reorder_outbound_rules(
     let Some(route) = find_outbound_route(db, name).await? else {
         return Ok(false);
     };
-    write_reorder(db, OUTBOUND_ROUTES_COLLECTION, name, &route.rules, rules).await?;
+    write_reorder(
+        db,
+        OUTBOUND_ROUTES_COLLECTION,
+        name,
+        &route.rules,
+        rules,
+        std::future::ready(()),
+    )
+    .await?;
     Ok(true)
 }
 
@@ -859,7 +891,15 @@ pub async fn reorder_inbound_rules(
     let Some(route) = find_inbound_route(db, name).await? else {
         return Ok(false);
     };
-    write_reorder(db, INBOUND_ROUTES_COLLECTION, name, &route.rules, rules).await?;
+    write_reorder(
+        db,
+        INBOUND_ROUTES_COLLECTION,
+        name,
+        &route.rules,
+        rules,
+        std::future::ready(()),
+    )
+    .await?;
     Ok(true)
 }
 
@@ -950,6 +990,32 @@ pub async fn routes_using_trunk(db: &Database, trunk: &str) -> Result<Vec<String
     Ok(names)
 }
 
+/// Nomi (ordinati, senza ripetizioni) delle rotte in uscita e in entrata
+/// con una regola che cita l'orario.
+pub async fn routes_using_schedule(
+    db: &Database,
+    schedule: &str,
+) -> Result<Vec<String>, TelephonyError> {
+    let mut names = Vec::new();
+    let mut outbound = db
+        .collection::<OutboundRoute>(OUTBOUND_ROUTES_COLLECTION)
+        .find(doc! { "rules.conditions.schedule": schedule })
+        .await?;
+    while let Some(route) = outbound.try_next().await? {
+        names.push(route.name);
+    }
+    let mut inbound = db
+        .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
+        .find(doc! { "rules.schedule": schedule })
+        .await?;
+    while let Some(route) = inbound.try_next().await? {
+        names.push(route.name);
+    }
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
 /// Nomi (ordinati) delle rotte in entrata che hanno come destinazione
 /// («altrimenti» o di una regola) l'interno o la coda: sono quelle che ne bloccano la cancellazione.
 pub async fn routes_with_destination(
@@ -1000,9 +1066,18 @@ mod tests {
             .await
             .unwrap();
         for (name, priority) in [("a", 10), ("b", 20), ("c", 30)] {
-            create_outbound_route(&db, name, priority, "_0X.", 0, "", "prov", None)
-                .await
-                .unwrap();
+            create_outbound_route(
+                &db,
+                name,
+                priority,
+                "_0X.",
+                0,
+                "",
+                &TrunkGroup::single("prov"),
+                None,
+            )
+            .await
+            .unwrap();
         }
         (container, db)
     }
@@ -1016,6 +1091,62 @@ mod tests {
             .collect()
     }
 
+    /// Le regole cambiano fra la lettura e la scrittura del riordino: la
+    /// scrittura condizionata non vale, restano le regole dell'altra
+    /// scrittura (mai un misto) ed è `Modified`.
+    #[tokio::test]
+    async fn reorder_after_a_concurrent_change_is_modified() {
+        let (_container, db) = swap_fixture().await;
+        crate::schedule::create_schedule(
+            &db,
+            "ufficio",
+            None,
+            &[crate::schedule::ScheduleRule::default()],
+        )
+        .await
+        .unwrap();
+        let rule = |prefix: &str| OutboundRule {
+            conditions: OutboundConditions {
+                prefixes: vec![prefix.to_string()],
+                ..OutboundConditions::default()
+            },
+            group: TrunkGroup::single("prov"),
+        };
+        let (x, y, z) = (rule("1"), rule("2"), rule("3"));
+        assert!(
+            set_outbound_rules(&db, "a", &[x.clone(), y.clone()])
+                .await
+                .unwrap()
+        );
+        let current = find_outbound_route(&db, "a").await.unwrap().unwrap().rules;
+
+        let concurrent = async {
+            assert!(
+                set_outbound_rules(&db, "a", std::slice::from_ref(&z))
+                    .await
+                    .unwrap()
+            );
+        };
+        let result = write_reorder(
+            &db,
+            OUTBOUND_ROUTES_COLLECTION,
+            "a",
+            &current,
+            &[y.clone(), x.clone()],
+            concurrent,
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(TelephonyError::Modified)),
+            "{result:?}"
+        );
+        assert_eq!(
+            find_outbound_route(&db, "a").await.unwrap().unwrap().rules,
+            [z]
+        );
+    }
+
     /// L'ultima scrittura fallisce perché la priorità di destinazione è
     /// stata occupata da un'altra rotta dopo la lettura: il ripristino della
     /// vicina non può riuscire, l'errore torna al chiamante.
@@ -1026,9 +1157,18 @@ mod tests {
         // Fra la seconda e la terza scrittura un'altra richiesta crea una
         // rotta sulla priorità 20, appena liberata da `b`.
         let concurrent = async {
-            create_outbound_route(&db, "d", 20, "_0X.", 0, "", "prov", None)
-                .await
-                .unwrap();
+            create_outbound_route(
+                &db,
+                "d",
+                20,
+                "_0X.",
+                0,
+                "",
+                &TrunkGroup::single("prov"),
+                None,
+            )
+            .await
+            .unwrap();
         };
         let result = swap_outbound_priorities(&db, ("a", 10), ("b", 20), 31, concurrent).await;
 

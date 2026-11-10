@@ -19,8 +19,8 @@ use yggdrasil_telephony::route::{
     Destination, DestinationKind, INBOUND_ROUTES_COLLECTION, InboundRule,
     OUTBOUND_ROUTES_COLLECTION, OutboundConditions, OutboundRule, TrunkGroup, TrunkStrategy,
     create_inbound_route, create_outbound_route, find_inbound_route, find_outbound_route,
-    list_outbound_routes, reorder_inbound_rules, reorder_outbound_rules, routes_using_trunk,
-    routes_with_destination, set_inbound_rules, set_outbound_fallback, set_outbound_rules,
+    list_outbound_routes, reorder_inbound_rules, reorder_outbound_rules, routes_using_schedule,
+    routes_using_trunk, routes_with_destination, set_inbound_rules, set_outbound_rules,
     update_outbound_route,
 };
 use yggdrasil_telephony::schedule::{ScheduleRule, create_schedule};
@@ -179,91 +179,149 @@ async fn phase1_document_without_migration_is_still_read() {
 }
 
 #[tokio::test]
-async fn new_route_has_a_single_trunk_fallback_and_update_changes_only_the_first() {
+async fn fallback_group_is_written_whole_by_create_and_update() {
     let mongo = common::start().await;
     let db = tenant_db(&mongo).await;
-    let route = create_outbound_route(&db, "naz", 10, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
-    assert_eq!(route.fallback, group(&["prov"], TrunkStrategy::Ordered));
+    let route = create_outbound_route(
+        &db,
+        "naz",
+        10,
+        "_0X.",
+        0,
+        "",
+        &group(&["prov", "alt"], TrunkStrategy::Cost),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(route.fallback, group(&["prov", "alt"], TrunkStrategy::Cost));
     assert!(route.rules.is_empty());
 
-    create_trunk(&db, "terzo", "Terzo", "sip.terzo.test", 5060, "u", "p")
+    assert!(
+        update_outbound_route(
+            &db,
+            "naz",
+            10,
+            "_0X.",
+            0,
+            "",
+            &group(&["alt"], TrunkStrategy::Ordered),
+            None,
+        )
         .await
-        .unwrap();
-    assert!(
-        set_outbound_fallback(&db, "naz", &group(&["prov", "alt"], TrunkStrategy::Cost))
-            .await
-            .unwrap()
-    );
-    assert!(
-        update_outbound_route(&db, "naz", 10, "_0X.", 0, "", "terzo", None)
-            .await
-            .unwrap()
+        .unwrap()
     );
     let route = find_outbound_route(&db, "naz").await.unwrap().unwrap();
+    assert_eq!(route.fallback, group(&["alt"], TrunkStrategy::Ordered));
+    let stored = db
+        .collection::<Document>(OUTBOUND_ROUTES_COLLECTION)
+        .find_one(doc! { "_id": "naz" })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!stored.contains_key("trunk"), "{stored}");
+}
+
+#[test]
+fn with_first_keeps_the_other_trunks_and_the_strategy() {
+    let current = group(&["prov", "alt", "terzo"], TrunkStrategy::Cost);
     assert_eq!(
-        route.fallback,
+        current.with_first("nuovo"),
+        group(&["nuovo", "alt", "terzo"], TrunkStrategy::Cost)
+    );
+    // Il primo che diventa uno dei successivi non si ripete.
+    assert_eq!(
+        current.with_first("terzo"),
         group(&["terzo", "alt"], TrunkStrategy::Cost)
     );
-
-    // Il primo che diventa uno dei successivi non lo ripete.
-    update_outbound_route(&db, "naz", 10, "_0X.", 0, "", "alt", None)
-        .await
-        .unwrap();
-    let route = find_outbound_route(&db, "naz").await.unwrap().unwrap();
-    assert_eq!(route.fallback, group(&["alt"], TrunkStrategy::Cost));
+    assert_eq!(
+        TrunkGroup::default().with_first("prov"),
+        TrunkGroup::single("prov")
+    );
 }
 
 #[tokio::test]
 async fn fallback_group_is_validated() {
     let mongo = common::start().await;
     let db = tenant_db(&mongo).await;
-    create_outbound_route(&db, "naz", 10, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
+    let write = |fallback: TrunkGroup| {
+        let db = db.clone();
+        async move { create_outbound_route(&db, "naz", 10, "_0X.", 0, "", &fallback, None).await }
+    };
 
-    let empty = set_outbound_fallback(&db, "naz", &group(&[], TrunkStrategy::Ordered)).await;
+    let empty = write(group(&[], TrunkStrategy::Ordered)).await;
     assert!(
         matches!(empty, Err(TelephonyError::InvalidValue(_))),
         "{empty:?}"
     );
-    let missing = set_outbound_fallback(
-        &db,
-        "naz",
-        &group(&["prov", "nessuno"], TrunkStrategy::Ordered),
-    )
-    .await;
+    let missing = write(group(&["prov", "nessuno"], TrunkStrategy::Ordered)).await;
     assert!(
         matches!(missing, Err(TelephonyError::NotFound(_))),
         "{missing:?}"
     );
-    let repeated = set_outbound_fallback(
-        &db,
-        "naz",
-        &group(&["prov", "prov"], TrunkStrategy::Ordered),
-    )
-    .await;
+    let repeated = write(group(&["prov", "prov"], TrunkStrategy::Ordered)).await;
     assert!(
         matches!(repeated, Err(TelephonyError::InvalidValue(_))),
         "{repeated:?}"
     );
+    let names: Vec<String> = (0..21).map(|index| format!("t{index}")).collect();
+    for name in &names {
+        create_trunk(&db, name, "T", "sip.t.test", 5060, "u", "p")
+            .await
+            .unwrap();
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let too_many = write(group(&names, TrunkStrategy::Ordered)).await;
     assert!(
-        !set_outbound_fallback(&db, "assente", &group(&["prov"], TrunkStrategy::Ordered))
+        matches!(too_many, Err(TelephonyError::InvalidValue(_))),
+        "{too_many:?}"
+    );
+    write(group(&names[..20], TrunkStrategy::Ordered))
+        .await
+        .unwrap();
+    let update = update_outbound_route(
+        &db,
+        "naz",
+        10,
+        "_0X.",
+        0,
+        "",
+        &group(&[], TrunkStrategy::Ordered),
+        None,
+    )
+    .await;
+    assert!(
+        matches!(update, Err(TelephonyError::InvalidValue(_))),
+        "{update:?}"
+    );
+    assert_eq!(
+        find_outbound_route(&db, "naz")
             .await
             .unwrap()
+            .unwrap()
+            .fallback
+            .trunks
+            .len(),
+        20
     );
-    let route = find_outbound_route(&db, "naz").await.unwrap().unwrap();
-    assert_eq!(route.fallback, group(&["prov"], TrunkStrategy::Ordered));
 }
 
 #[tokio::test]
 async fn outbound_rules_are_validated_and_saved() {
     let mongo = common::start().await;
     let db = tenant_db(&mongo).await;
-    create_outbound_route(&db, "naz", 10, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "naz",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
     create_extension(&db, "100", "Uno", "acme").await.unwrap();
     create_class_of_service(&db, "base", None, &[])
         .await
@@ -458,7 +516,7 @@ async fn reorder_accepts_only_an_exact_permutation() {
     ] {
         let result = reorder_inbound_rules(&db, "centralino", &wrong).await;
         assert!(
-            matches!(result, Err(TelephonyError::Modified)),
+            matches!(&result, Err(TelephonyError::InvalidValue(message)) if message == NOT_A_PERMUTATION),
             "{result:?}"
         );
     }
@@ -489,9 +547,18 @@ async fn reorder_accepts_only_an_exact_permutation() {
             .unwrap()
     );
 
-    create_outbound_route(&db, "naz", 10, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "naz",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
     let x = outbound_rule(None, &["3"], &["alt"]);
     let y = outbound_rule(Some("ufficio"), &[], &["prov"]);
     set_outbound_rules(&db, "naz", &[x.clone(), y.clone()])
@@ -499,7 +566,7 @@ async fn reorder_accepts_only_an_exact_permutation() {
         .unwrap();
     let result = reorder_outbound_rules(&db, "naz", &[y.clone(), y.clone()]).await;
     assert!(
-        matches!(result, Err(TelephonyError::Modified)),
+        matches!(&result, Err(TelephonyError::InvalidValue(message)) if message == NOT_A_PERMUTATION),
         "{result:?}"
     );
     assert!(
@@ -514,6 +581,134 @@ async fn reorder_accepts_only_an_exact_permutation() {
             .unwrap()
             .rules,
         [y, x]
+    );
+}
+
+const NOT_A_PERMUTATION: &str =
+    "l'elenco non contiene esattamente le regole della rotta: rileggi la rotta e riprova";
+
+#[tokio::test]
+async fn rules_per_route_are_limited() {
+    let mongo = common::start().await;
+    let db = tenant_db(&mongo).await;
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_inbound_route(&db, "centralino", "prov", "any", &to_extension("100"))
+        .await
+        .unwrap();
+    create_outbound_route(
+        &db,
+        "naz",
+        10,
+        "_0X.",
+        0,
+        "",
+        &TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
+    let inbound = InboundRule {
+        schedule: "ufficio".to_string(),
+        destination: to_extension("100"),
+    };
+    let outbound = outbound_rule(None, &[], &["prov"]);
+
+    let result = set_inbound_rules(&db, "centralino", &vec![inbound.clone(); 101]).await;
+    assert!(
+        matches!(result, Err(TelephonyError::InvalidValue(_))),
+        "{result:?}"
+    );
+    let result = set_outbound_rules(&db, "naz", &vec![outbound.clone(); 101]).await;
+    assert!(
+        matches!(result, Err(TelephonyError::InvalidValue(_))),
+        "{result:?}"
+    );
+    assert!(
+        set_inbound_rules(&db, "centralino", &vec![inbound; 100])
+            .await
+            .unwrap()
+    );
+    assert!(
+        set_outbound_rules(&db, "naz", &vec![outbound; 100])
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn routes_citing_a_schedule_are_listed() {
+    let mongo = common::start().await;
+    let db = tenant_db(&mongo).await;
+    create_schedule(&db, "sera", None, &[ScheduleRule::default()])
+        .await
+        .unwrap();
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    for name in ["zeta", "alfa"] {
+        create_inbound_route(
+            &db,
+            name,
+            "prov",
+            if name == "zeta" { "any" } else { "0612" },
+            &to_extension("100"),
+        )
+        .await
+        .unwrap();
+    }
+    set_inbound_rules(
+        &db,
+        "zeta",
+        &[InboundRule {
+            schedule: "ufficio".to_string(),
+            destination: to_extension("100"),
+        }],
+    )
+    .await
+    .unwrap();
+    create_outbound_route(
+        &db,
+        "naz",
+        10,
+        "_0X.",
+        0,
+        "",
+        &TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
+    create_outbound_route(
+        &db,
+        "cell",
+        20,
+        "_3X.",
+        0,
+        "",
+        &TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
+    set_outbound_rules(
+        &db,
+        "naz",
+        &[
+            outbound_rule(Some("sera"), &[], &["prov"]),
+            outbound_rule(Some("ufficio"), &[], &["alt"]),
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        routes_using_schedule(&db, "ufficio").await.unwrap(),
+        ["naz", "zeta"]
+    );
+    assert_eq!(routes_using_schedule(&db, "sera").await.unwrap(), ["naz"]);
+    assert!(
+        routes_using_schedule(&db, "altro")
+            .await
+            .unwrap()
+            .is_empty()
     );
 }
 
@@ -660,9 +855,18 @@ async fn mobile_is_reachable_through_a_rule_or_the_fallback() {
     )
     .await
     .unwrap();
-    create_outbound_route(&db, "cell", 10, "_3X.", 0, "", "ipt", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "cell",
+        10,
+        "_3X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("ipt"),
+        None,
+    )
+    .await
+    .unwrap();
     create_extension(&db, "100", "Uno", "acme").await.unwrap();
     set_extension_options(
         &db,
@@ -705,8 +909,17 @@ async fn mobile_is_reachable_through_a_rule_or_the_fallback() {
     assert_eq!(reach(&db).await, Some(MobileReach::Reachable));
     // E basta anche in «altrimenti».
     set_outbound_rules(&db, "cell", &[]).await.unwrap();
-    set_outbound_fallback(&db, "cell", &group(&["ipt", "alt"], TrunkStrategy::Ordered))
-        .await
-        .unwrap();
+    update_outbound_route(
+        &db,
+        "cell",
+        10,
+        "_3X.",
+        0,
+        "",
+        &group(&["ipt", "alt"], TrunkStrategy::Ordered),
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(reach(&db).await, Some(MobileReach::Reachable));
 }

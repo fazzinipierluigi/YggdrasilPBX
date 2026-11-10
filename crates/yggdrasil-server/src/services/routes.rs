@@ -8,7 +8,8 @@ use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::route::{
-    self as domain, Destination, InboundRoute, MoveDirection, OutboundRoute, validate_strip,
+    self as domain, Destination, InboundRoute, MoveDirection, OutboundRoute, TrunkGroup,
+    validate_strip,
 };
 use yggdrasil_telephony::validation::{
     validate_caller_id, validate_did, validate_identifier, validate_name, validate_pattern,
@@ -203,7 +204,7 @@ pub async fn create_outbound_route(
         &input.pattern,
         input.strip,
         &input.prepend,
-        &input.trunk,
+        &TrunkGroup::single(&input.trunk),
         caller_id.as_deref(),
     )
     .await;
@@ -230,9 +231,12 @@ pub async fn update_outbound_route(
     // Il dominio restituisce `NotFound` anche per il trunk mancante:
     // l'esistenza della rotta si controlla prima, così una rotta
     // inesistente è `NotFound` e un riferimento mancante `ReferenceMissing`.
-    if !outbound_exists(tenant, name).await? {
+    let Some(current) = domain::find_outbound_route(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+    else {
         return Err(ServiceError::NotFound);
-    }
+    };
     let caller_id = non_empty(changes.caller_id);
     check_outbound(
         &changes.pattern,
@@ -247,7 +251,9 @@ pub async fn update_outbound_route(
         &changes.pattern,
         changes.strip,
         &changes.prepend,
-        &changes.trunk,
+        // Qui si modifica solo il primo trunk di «altrimenti»: gli altri e la
+        // strategia restano quelli letti.
+        &current.fallback.with_first(&changes.trunk),
         caller_id.as_deref(),
     )
     .await;

@@ -232,9 +232,18 @@ async fn trunk_used_by_route_cannot_be_deleted() {
         .await
         .unwrap();
 
-    create_outbound_route(&db, "uscita", 10, "_0X.", 1, "", "prov", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "uscita",
+        10,
+        "_0X.",
+        1,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         delete_trunk(&db, "prov").await,
         Err(yggdrasil_telephony::TelephonyError::Conflict(_))

@@ -375,9 +375,8 @@ fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -
         Ok(trunk) => trunk,
         Err(RouteSkip::Trunk) => {
             tracing::warn!(
-                "tenant {slug}: la rotta in uscita {} non ha trunk utilizzabili ({}: inesistenti, non validi o non approvati); saltata",
-                route.name,
-                route.fallback.trunks.join(", ")
+                "tenant {slug}: la rotta in uscita {}: nessun trunk utilizzabile in altrimenti né nelle regole (inesistenti, non validi o non approvati); saltata",
+                route.name
             );
             return None;
         }

@@ -142,7 +142,14 @@ async fn create_routes(db: &mongodb::Database, names: &[(&str, u32, &str)]) {
         .unwrap();
     for (name, priority, pattern) in names {
         yggdrasil_telephony::route::create_outbound_route(
-            db, name, *priority, pattern, 0, "", "prov", None,
+            db,
+            name,
+            *priority,
+            pattern,
+            0,
+            "",
+            &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+            None,
         )
         .await
         .unwrap();

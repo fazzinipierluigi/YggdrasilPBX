@@ -37,9 +37,18 @@ async fn outbound_routes_are_listed_by_priority() {
     let mongo = common::start().await;
     let db = tenant_db(&mongo).await;
 
-    create_outbound_route(&db, "nazionali", 20, "_0X.", 1, "+39", "prov", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "nazionali",
+        20,
+        "_0X.",
+        1,
+        "+39",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
     create_outbound_route(
         &db,
         "internaz",
@@ -47,14 +56,23 @@ async fn outbound_routes_are_listed_by_priority() {
         "_00X.",
         0,
         "",
-        "prov",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
         Some("+390612345"),
     )
     .await
     .unwrap();
-    create_outbound_route(&db, "emergenza", 5, "112", 0, "", "prov", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "emergenza",
+        5,
+        "112",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
 
     let names: Vec<String> = list_outbound_routes(&db)
         .await
@@ -77,17 +95,55 @@ async fn duplicate_priority_is_rejected() {
     let mongo = common::start().await;
     let db = tenant_db(&mongo).await;
 
-    create_outbound_route(&db, "uno", 10, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
-    let second = create_outbound_route(&db, "due", 10, "_3X.", 0, "", "prov", None).await;
+    create_outbound_route(
+        &db,
+        "uno",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
+    let second = create_outbound_route(
+        &db,
+        "due",
+        10,
+        "_3X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await;
     assert!(matches!(second, Err(TelephonyError::AlreadyExists)));
 
     // Anche spostando una rotta esistente sulla priorità di un'altra.
-    create_outbound_route(&db, "tre", 30, "_3X.", 0, "", "prov", None)
-        .await
-        .unwrap();
-    let moved = update_outbound_route(&db, "tre", 10, "_3X.", 0, "", "prov", None).await;
+    create_outbound_route(
+        &db,
+        "tre",
+        30,
+        "_3X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
+    let moved = update_outbound_route(
+        &db,
+        "tre",
+        10,
+        "_3X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await;
     assert!(matches!(moved, Err(TelephonyError::AlreadyExists)));
 }
 
@@ -96,7 +152,17 @@ async fn route_with_missing_trunk_is_not_found() {
     let mongo = common::start().await;
     let db = tenant_db(&mongo).await;
 
-    let outbound = create_outbound_route(&db, "uno", 10, "_0X.", 0, "", "assente", None).await;
+    let outbound = create_outbound_route(
+        &db,
+        "uno",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("assente"),
+        None,
+    )
+    .await;
     assert!(matches!(outbound, Err(TelephonyError::NotFound(_))));
 
     create_extension(&db, "100", "Reception", "acme")
@@ -182,9 +248,18 @@ async fn inbound_routes_roundtrip_and_update() {
     assert!(delete_inbound_route(&db, "ingresso").await.unwrap());
     assert!(!delete_inbound_route(&db, "ingresso").await.unwrap());
 
-    create_outbound_route(&db, "uno", 10, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "uno",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(delete_outbound_route(&db, "uno").await.unwrap());
     assert!(find_outbound_route(&db, "uno").await.unwrap().is_none());
 }
@@ -223,23 +298,72 @@ async fn injection_characters_are_rejected() {
         .await
         .unwrap();
 
-    let pattern = create_outbound_route(&db, "uno", 10, "_0X.\n[evil]", 0, "", "prov", None).await;
+    let pattern = create_outbound_route(
+        &db,
+        "uno",
+        10,
+        "_0X.\n[evil]",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await;
     assert!(matches!(pattern, Err(TelephonyError::InvalidValue(_))));
 
-    let prepend = create_outbound_route(&db, "uno", 10, "_0X.", 0, "1;x", "prov", None).await;
+    let prepend = create_outbound_route(
+        &db,
+        "uno",
+        10,
+        "_0X.",
+        0,
+        "1;x",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await;
     assert!(matches!(prepend, Err(TelephonyError::InvalidValue(_))));
 
-    let caller_id =
-        create_outbound_route(&db, "uno", 10, "_0X.", 0, "", "prov", Some("1\n[x]")).await;
+    let caller_id = create_outbound_route(
+        &db,
+        "uno",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        Some("1\n[x]"),
+    )
+    .await;
     assert!(matches!(caller_id, Err(TelephonyError::InvalidValue(_))));
 
-    let strip = create_outbound_route(&db, "uno", 10, "_0X.", 21, "", "prov", None).await;
+    let strip = create_outbound_route(
+        &db,
+        "uno",
+        10,
+        "_0X.",
+        21,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await;
     assert!(matches!(strip, Err(TelephonyError::InvalidValue(_))));
 
     let did = create_inbound_route(&db, "ingresso", "prov", "1,2", &to_extension("100")).await;
     assert!(matches!(did, Err(TelephonyError::InvalidValue(_))));
 
-    let name = create_outbound_route(&db, "a-b", 10, "_0X.", 0, "", "prov", None).await;
+    let name = create_outbound_route(
+        &db,
+        "a-b",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await;
     assert!(matches!(name, Err(TelephonyError::InvalidIdentifier(_))));
 
     assert!(list_outbound_routes(&db).await.unwrap().is_empty());
@@ -281,12 +405,30 @@ async fn telephony_migration_down_removes_indexes_and_auth_mode() {
     }
     // Senza indice la priorità duplicata non è più rifiutata: è l'indice a
     // garantirla.
-    create_outbound_route(&db, "uno", 10, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
-    create_outbound_route(&db, "due", 10, "_3X.", 0, "", "prov", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "uno",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
+    create_outbound_route(
+        &db,
+        "due",
+        10,
+        "_3X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
     // Riapplicata, la migrazione fallisce sui duplicati invece di perderli.
     assert!(apply_pending(&db, &TELEPHONY_MIGRATIONS).await.is_err());
 }
@@ -314,9 +456,18 @@ async fn move_outbound_route_swaps_priorities_with_the_neighbour() {
     // Priorità non contigue e una rotta sulla priorità 0: la priorità
     // temporanea deve essere libera, non un valore fisso.
     for (name, priority) in [("a", 0), ("b", 1), ("c", 7), ("d", 30)] {
-        create_outbound_route(&db, name, priority, "_0X.", 0, "", "prov", None)
-            .await
-            .unwrap();
+        create_outbound_route(
+            &db,
+            name,
+            priority,
+            "_0X.",
+            0,
+            "",
+            &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+            None,
+        )
+        .await
+        .unwrap();
     }
 
     move_outbound_route(&db, "c", MoveDirection::Up)
@@ -365,9 +516,18 @@ async fn move_outbound_route_swaps_priorities_with_the_neighbour() {
 async fn move_outbound_route_with_a_single_route_is_a_no_op() {
     let mongo = common::start().await;
     let db = tenant_db(&mongo).await;
-    create_outbound_route(&db, "sola", 10, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "sola",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
 
     move_outbound_route(&db, "sola", MoveDirection::Up)
         .await
@@ -392,12 +552,30 @@ async fn references_list_the_names_of_the_blocking_routes() {
     create_queue(&db, "600", "Vendite", QueueStrategy::RingAll, vec![])
         .await
         .unwrap();
-    create_outbound_route(&db, "uscita_mobile", 10, "_3X.", 0, "", "prov", None)
-        .await
-        .unwrap();
-    create_outbound_route(&db, "uscita_altro", 20, "_0X.", 0, "", "altro", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "uscita_mobile",
+        10,
+        "_3X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
+    create_outbound_route(
+        &db,
+        "uscita_altro",
+        20,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("altro"),
+        None,
+    )
+    .await
+    .unwrap();
     create_inbound_route(&db, "entrata_sede", "prov", "any", &to_extension("100"))
         .await
         .unwrap();

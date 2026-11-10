@@ -661,12 +661,30 @@ async fn outbound_routes_are_included_in_priority_order() {
     create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
         .await
         .unwrap();
-    create_outbound_route(&db, "nazionali", 20, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
-    create_outbound_route(&db, "internaz", 10, "_00X.", 0, "", "prov", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "nazionali",
+        20,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
+    create_outbound_route(
+        &db,
+        "internaz",
+        10,
+        "_00X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
 
     let (_, dialplan) = generate(&mongo).await;
 
@@ -690,9 +708,18 @@ async fn outbound_dial_applies_strip_and_prepend() {
     create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
         .await
         .unwrap();
-    create_outbound_route(&db, "nazionali", 10, "_0X.", 1, "+39", "prov", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "nazionali",
+        10,
+        "_0X.",
+        1,
+        "+39",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
 
     let (_, dialplan) = generate(&mongo).await;
 
@@ -743,17 +770,35 @@ async fn caller_id_precedence() {
         "_00X.",
         0,
         "",
-        "prov",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
         Some("+390600000002"),
     )
     .await
     .unwrap();
-    create_outbound_route(&db, "contrunk", 20, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
-    create_outbound_route(&db, "senza", 30, "_1X.", 0, "", "prov2", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "contrunk",
+        20,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
+    create_outbound_route(
+        &db,
+        "senza",
+        30,
+        "_1X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov2"),
+        None,
+    )
+    .await
+    .unwrap();
     create_extension(&db, "100", "Uno", "acme").await.unwrap();
     create_extension(&db, "101", "Due", "acme").await.unwrap();
     assert!(
@@ -1067,9 +1112,18 @@ async fn tenants_never_include_each_other() {
         create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
             .await
             .unwrap();
-        create_outbound_route(&db, "nazionali", 10, "_0X.", 0, "", "prov", None)
-            .await
-            .unwrap();
+        create_outbound_route(
+            &db,
+            "nazionali",
+            10,
+            "_0X.",
+            0,
+            "",
+            &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+            None,
+        )
+        .await
+        .unwrap();
         create_inbound_route(
             &db,
             "tutto",
@@ -1134,12 +1188,30 @@ async fn orphan_routes_are_skipped_without_failing() {
     create_trunk(&db, "gone", "Sparito", "sip.gone.test", 5060, "u", "p")
         .await
         .unwrap();
-    create_outbound_route(&db, "buona", 10, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
-    create_outbound_route(&db, "orfana", 20, "_00X.", 0, "", "gone", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "buona",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
+    create_outbound_route(
+        &db,
+        "orfana",
+        20,
+        "_00X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("gone"),
+        None,
+    )
+    .await
+    .unwrap();
     create_inbound_route(
         &db,
         "buona",
@@ -1511,12 +1583,30 @@ async fn caller_data_in_application_arguments_is_always_filtered() {
     create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
         .await
         .unwrap();
-    create_outbound_route(&db, "tutto", 10, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
-    create_outbound_route(&db, "strip", 20, "_9X.", 1, "+39", "prov", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "tutto",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
+    create_outbound_route(
+        &db,
+        "strip",
+        20,
+        "_9X.",
+        1,
+        "+39",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
     create_inbound_route(
         &db,
         "ufficio",
@@ -1583,9 +1673,18 @@ async fn slugs_with_dashes_never_share_generated_names() {
         )
         .await
         .unwrap();
-        create_outbound_route(&db, "uscita", 1, "_0X.", 0, "", "prov", None)
-            .await
-            .unwrap();
+        create_outbound_route(
+            &db,
+            "uscita",
+            1,
+            "_0X.",
+            0,
+            "",
+            &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+            None,
+        )
+        .await
+        .unwrap();
         create_inbound_route(
             &db,
             "tutto",
@@ -1761,7 +1860,7 @@ async fn only_approved_ip_trunks_are_generated() {
             &format!("_{}X.", priority / 10),
             0,
             "",
-            trunk,
+            &yggdrasil_telephony::route::TrunkGroup::single(trunk),
             None,
         )
         .await
@@ -1840,9 +1939,18 @@ async fn cdr_markers_in_dialplan() {
     )
     .await
     .unwrap();
-    create_outbound_route(&db, "nazionali", 10, "_0X.", 0, "", "Telecom", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "nazionali",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("Telecom"),
+        None,
+    )
+    .await
+    .unwrap();
     create_inbound_route(
         &db,
         "Centralino",
@@ -2012,12 +2120,30 @@ async fn tenant_with_routes(mongo: &common::TestMongo, slug: &str) -> mongodb::D
     create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
         .await
         .unwrap();
-    create_outbound_route(&db, "nazionali", 10, "_0X.", 0, "", "prov", None)
-        .await
-        .unwrap();
-    create_outbound_route(&db, "internaz", 5, "_00X.", 0, "", "prov", None)
-        .await
-        .unwrap();
+    create_outbound_route(
+        &db,
+        "nazionali",
+        10,
+        "_0X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
+    create_outbound_route(
+        &db,
+        "internaz",
+        5,
+        "_00X.",
+        0,
+        "",
+        &yggdrasil_telephony::route::TrunkGroup::single("prov"),
+        None,
+    )
+    .await
+    .unwrap();
     create_class_of_service(&db, "base", None, &["nazionali".to_string()])
         .await
         .unwrap();
