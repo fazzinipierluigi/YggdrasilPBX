@@ -1,0 +1,97 @@
+//! Rigenerazione notturna della configurazione di Asterisk: ogni giorno alle
+//! 03:00 ora del server sposta in avanti l'orizzonte delle date espanse degli
+//! orari (`config_gen::SCHEDULE_HORIZON_DAYS`), che altrimenti
+//! resterebbe quello dell'ultima modifica. All'avvio la configurazione si
+//! rigenera già in `main`; qui gira un solo task, che rigenera una volta per
+//! notte con lo stesso percorso delle modifiche (`regenerate_and_reload`, la
+//! generazione è comunque serializzata nel processo) e si ferma con lo
+//! spegnimento del servizio.
+
+use crate::services::regenerate_and_reload;
+use crate::tenant::AppState;
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp, ToSpan, Zoned};
+
+/// Ora del giorno, nel fuso del server, della rigenerazione notturna.
+pub const NIGHTLY_HOUR: i8 = 3;
+
+/// Attesa massima fra due controlli dell'orologio: un orologio spostato o
+/// una sospensione del sistema ritardano la rigenerazione al più di tanto.
+const CHECK_EVERY: SignedDuration = SignedDuration::from_hours(1);
+
+/// Le prime [`NIGHTLY_HOUR`]:00 dopo `now`, nel fuso di `now`. Se quell'ora
+/// cade in un salto dell'ora legale vale l'istante subito dopo il salto.
+pub fn next_run(now: &Zoned) -> Zoned {
+    let at = |date: Date| {
+        date.at(NIGHTLY_HOUR, 0, 0, 0)
+            .to_zoned(now.time_zone().clone())
+            .ok()
+    };
+    at(now.date())
+        .filter(|run| run > now)
+        .or_else(|| now.date().tomorrow().ok().and_then(at))
+        .unwrap_or_else(|| now.saturating_add(24.hours()))
+}
+
+/// Rigenera ogni notte alle [`NIGHTLY_HOUR`]:00 finché il servizio non si
+/// spegne. Un errore della generazione resta nel log e non ferma il task.
+pub async fn run(state: AppState) {
+    loop {
+        let next = next_run(&Zoned::now()).timestamp();
+        loop {
+            let left = next.duration_since(Timestamp::now());
+            if left <= SignedDuration::ZERO {
+                break;
+            }
+            let wait = std::time::Duration::try_from(left.min(CHECK_EVERY))
+                .unwrap_or(std::time::Duration::from_secs(60));
+            tokio::select! {
+                () = state.shutdown.cancelled() => return,
+                () = tokio::time::sleep(wait) => {}
+            }
+        }
+        tracing::info!("rigenerazione notturna della configurazione di Asterisk");
+        // L'errore è già nel log.
+        let _ = regenerate_and_reload(&state).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_run;
+    use jiff::Zoned;
+
+    fn at(text: &str) -> Zoned {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn next_run_is_the_next_three_oclock() {
+        assert_eq!(
+            next_run(&at("2026-11-10T01:30:00+01:00[Europe/Rome]")),
+            at("2026-11-10T03:00:00+01:00[Europe/Rome]")
+        );
+        assert_eq!(
+            next_run(&at("2026-11-10T03:00:00+01:00[Europe/Rome]")),
+            at("2026-11-11T03:00:00+01:00[Europe/Rome]")
+        );
+        assert_eq!(
+            next_run(&at("2026-12-31T22:00:00+01:00[Europe/Rome]")),
+            at("2027-01-01T03:00:00+01:00[Europe/Rome]")
+        );
+        // Giorni del cambio d'ora: le 03:00 esistono una volta sola.
+        assert_eq!(
+            next_run(&at("2026-03-29T01:59:00+01:00[Europe/Rome]")),
+            at("2026-03-29T03:00:00+02:00[Europe/Rome]")
+        );
+        assert_eq!(
+            next_run(&at("2026-10-25T02:30:00+01:00[Europe/Rome]")),
+            at("2026-10-25T03:00:00+01:00[Europe/Rome]")
+        );
+        // Un altro fuso: l'ora è quella del server, qualunque sia.
+        assert_eq!(
+            next_run(&at("2027-03-14T01:00:00-05:00[America/New_York]")),
+            at("2027-03-14T03:00:00-04:00[America/New_York]")
+        );
+    }
+}

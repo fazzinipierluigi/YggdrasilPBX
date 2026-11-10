@@ -42,6 +42,7 @@ mod health;
 mod lifecycle;
 pub mod logging;
 pub mod login;
+pub mod nightly;
 pub mod platform_auth;
 mod proxy;
 pub mod queues;

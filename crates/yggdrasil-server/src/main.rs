@@ -464,6 +464,12 @@ async fn service_main() {
         );
         std::process::exit(1);
     }
+    // Prima di rigenerare: se il servizio è rimasto fermo oltre l'orizzonte
+    // degli orari, lo dice il log.
+    yggdrasil_telephony::config_gen::warn_if_horizon_expired(
+        &asterisk_config.config_dir,
+        jiff::Timestamp::now(),
+    );
     if let Err(error) =
         yggdrasil_telephony::config_gen::generate_config(&state.mongo, &asterisk_config.config_dir)
             .await
@@ -471,6 +477,9 @@ async fn service_main() {
         tracing::error!("errore nella generazione della configurazione telefonia: {error}");
         std::process::exit(1);
     }
+    // Ogni notte alle 03:00 la rigenerazione sposta l'orizzonte degli orari;
+    // il task non blocca l'avvio.
+    tokio::spawn(yggdrasil_server::nightly::run(state.clone()));
 
     let local_channel = yggdrasil_server::tui_channel::LocalChannel {
         path: config.tui_socket.clone(),

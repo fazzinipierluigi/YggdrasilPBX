@@ -140,7 +140,7 @@ fn invalid(message: String) -> TelephonyError {
 }
 
 /// Minuti dalla mezzanotte di un `HH:MM` (00:00–23:59, due cifre ciascuno).
-fn parse_hhmm(value: &str) -> Option<u16> {
+pub(crate) fn parse_hhmm(value: &str) -> Option<u16> {
     let bytes = value.as_bytes();
     if bytes.len() != 5 || bytes[2] != b':' {
         return None;
@@ -400,8 +400,9 @@ fn easter_matches(offset: i16, date: Date) -> bool {
 }
 
 /// Le condizioni di calendario della regola (tutto tranne fasce e
-/// riferimento) in un giorno.
-fn day_matches(rule: &ScheduleRule, date: Date) -> bool {
+/// riferimento) in un giorno. La generazione del dialplan la usa per
+/// espandere in date concrete quello che `GotoIfTime` non sa valutare.
+pub(crate) fn day_matches(rule: &ScheduleRule, date: Date) -> bool {
     (rule.weekdays.is_empty() || rule.weekdays.iter().any(|w| weekday_matches(w, date)))
         && (rule.monthdays.is_empty() || rule.monthdays.iter().any(|&m| monthday_matches(m, date)))
         && (rule.months.is_empty() || rule.months.iter().any(|&m| m == date.month() as u8))
@@ -488,10 +489,47 @@ fn matches_in<'a>(
 /// nome, per i riferimenti; un orario assente non corrisponde. Un ciclo
 /// incontrato nella valutazione la rende falsa tutta: un'esclusione che
 /// finisse nel ciclo, non corrispondendo, renderebbe vero l'orario.
+///
+/// Un orario da cui i riferimenti raggiungono un ciclo non corrisponde mai,
+/// in nessun istante ([`reaches_cycle`]): così il dialplan, che per lui non
+/// genera la subroutine, dà lo stesso esito anche quando la valutazione di
+/// un istante non attraverserebbe il ciclo.
 pub fn schedule_matches(name: &str, all: &HashMap<String, Schedule>, at: Zoned) -> bool {
+    if reaches_cycle(name, all) {
+        return false;
+    }
     let mut eval = Evaluation::default();
     let result = matches_in(name, all, &at, &mut eval);
     result && !eval.cycle
+}
+
+/// `true` se dai riferimenti di `name` (lui compreso) si arriva a un ciclo.
+/// La scrittura rifiuta i cicli: succede solo con documenti modificati a mano.
+pub fn reaches_cycle(name: &str, all: &HashMap<String, Schedule>) -> bool {
+    fn visit<'a>(
+        name: &'a str,
+        all: &'a HashMap<String, Schedule>,
+        open: &mut Vec<&'a str>,
+        done: &mut HashSet<&'a str>,
+    ) -> bool {
+        if open.contains(&name) {
+            return true;
+        }
+        if done.contains(name) {
+            return false;
+        }
+        let Some(schedule) = all.get(name) else {
+            return false;
+        };
+        open.push(name);
+        if references(schedule).any(|next| visit(next, all, open, done)) {
+            return true;
+        }
+        open.pop();
+        done.insert(name);
+        false
+    }
+    visit(name, all, &mut Vec::new(), &mut HashSet::new())
 }
 
 fn references(schedule: &Schedule) -> impl Iterator<Item = &str> {

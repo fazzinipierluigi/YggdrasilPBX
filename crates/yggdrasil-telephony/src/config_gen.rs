@@ -34,6 +34,11 @@
 //! non valido, rotte orfane (trunk o destinazione cancellati nel frattempo)
 //! o con valori non validi sono saltati con un `warn`, i CallerID non validi
 //! ignorati.
+//!
+//! Orari e regole delle rotte in entrata (Fase 2, pezzo 2): ogni orario è una
+//! subroutine `tenant-{slug}-sch_{nome}` (vedi [`schedule_dialplan`]) e una
+//! rotta in entrata con regole le chiama in ordine prima di «altrimenti».
+//! `sch_` e `in_` seguono la regola di `out_`: lo slug non contiene `_`.
 //! I tre file sono sostituiti in modo atomico (temporaneo + rename) e la generazione è serializzata nel processo; non c'è rollback tra i file.
 
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
@@ -44,13 +49,21 @@ use crate::extension::{
 };
 use crate::queue::{Queue, list_queues};
 use crate::route::{
-    DestinationKind, InboundRoute, OutboundRoute, list_inbound_routes, list_outbound_routes,
+    Destination, DestinationKind, InboundRoute, OutboundRoute, list_inbound_routes,
+    list_outbound_routes,
 };
+use crate::schedule::{
+    Schedule, ScheduleRule, day_matches, list_schedules, parse_hhmm, reaches_cycle,
+};
+use crate::settings::{DEFAULT_TIMEZONE, canonical_timezone, get_settings};
 use crate::trunk::{Trunk, TrunkApproval, TrunkAuthMode, list_trunks};
 use crate::validation::{
     validate_caller_id, validate_config_value, validate_did, validate_identifier,
     validate_mobile_number, validate_name, validate_pattern, validate_prepend,
 };
+use jiff::civil::{Date, Weekday};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, Timestamp};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use yggdrasil_db::{MongoContext, TenantSlug};
@@ -427,16 +440,24 @@ fn queue_marker(number: &str) -> String {
 /// con un `warn`. Verso gli interni in `extended` (cellulare, postazione o
 /// altri telefoni da aggiungere al `Dial`) si passa dal loro `exten` nel
 /// context interno.
+///
+/// Una rotta con regole (Fase 2) chiama in ordine la subroutine dell'orario
+/// di ogni regola, registra l'esito con `UserEvent(YggStep,kind: schedule,…)`
+/// e, se corrisponde, salta alla destinazione della regola nel context
+/// `tenant-{slug}-in_{rotta}` (secondo valore restituito, mai incluso da
+/// nessun context): lì il dialplan finisce dopo la destinazione, come per
+/// «altrimenti», che segue le regole. Una regola con un orario che non ha
+/// la subroutine (cancellato o saltato) o con una destinazione inesistente è
+/// saltata con un `warn`; senza regole valide il testo è quello della Fase 1.
 fn inbound_trunk_context(
     slug: &str,
     trunk: &Trunk,
     routes: &[InboundRoute],
-    extension_numbers: &HashSet<&str>,
-    extended: &HashSet<&str>,
-    queue_numbers: &HashSet<&str>,
-) -> String {
+    targets: &InboundTargets<'_>,
+) -> (String, String) {
     let mut exact = String::new();
     let mut any = String::new();
+    let mut rule_contexts = String::new();
     for route in routes.iter().filter(|route| route.trunk == trunk.name) {
         let number = route.destination.number.as_str();
         if validate_did(&route.did).is_err()
@@ -449,48 +470,75 @@ fn inbound_trunk_context(
             );
             continue;
         }
-        let (exists, target) = match route.destination.kind {
-            DestinationKind::Extension if extended.contains(number) => {
-                (true, format!("Goto(tenant-{slug}-sys_internal,{number},1)"))
-            }
-            DestinationKind::Extension => (
-                extension_numbers.contains(number),
-                format!("Dial(PJSIP/{slug}-{number})"),
-            ),
-            DestinationKind::Queue => (
-                queue_numbers.contains(number),
-                format!("{}\nsame => n,Queue({slug}-{number})", queue_marker(number)),
-            ),
-        };
-        if !exists {
+        let Some(target) = targets.steps(slug, &route.destination) else {
             tracing::warn!(
                 "tenant {slug}: la rotta in entrata {} punta a {} {number} inesistente; saltata",
                 route.name,
                 route.destination.kind.as_storage_str()
             );
             continue;
-        }
+        };
         // Marcatore del registro chiamate: il DID arriva filtrato, il resto
         // sono nomi già validati.
-        let marker = format!(
+        let mut steps = vec![format!(
             "UserEvent(YggStep,kind: inbound_route,route: {},trunk: {},did: ${{FILTER(0-9+,${{EXTEN}})}})",
             route.name, trunk.name
-        );
+        )];
+        let rule_context = format!("tenant-{slug}-in_{}", route.name);
+        let mut rule_targets = String::new();
+        for (index, rule) in route.rules.iter().enumerate() {
+            let position = index + 1;
+            let schedule = rule.schedule.as_str();
+            if validate_identifier(schedule).is_err() || !targets.schedules.contains(schedule) {
+                tracing::warn!(
+                    "tenant {slug}: la regola {position} della rotta in entrata {} cita l'orario {}, inesistente o saltato; saltata",
+                    route.name,
+                    schedule.escape_debug()
+                );
+                continue;
+            }
+            let destination = &rule.destination;
+            let found = validate_identifier(&destination.number)
+                .ok()
+                .and_then(|()| targets.steps(slug, destination));
+            let Some(rule_target) = found else {
+                tracing::warn!(
+                    "tenant {slug}: la regola {position} della rotta in entrata {} punta a {} {}, inesistente o non valido; saltata",
+                    route.name,
+                    destination.kind.as_storage_str(),
+                    destination.number.escape_debug()
+                );
+                continue;
+            };
+            steps.push(format!("Gosub({},s,1)", schedule_context(slug, schedule)));
+            steps.push(format!(
+                "UserEvent(YggStep,kind: schedule,route: {},schedule: {schedule},matched: ${{YGG_SCH}},destination: {},number: {})",
+                route.name,
+                destination.kind.as_storage_str(),
+                destination.number
+            ));
+            steps.push(format!(
+                "GotoIf($[${{YGG_SCH}}=1]?{rule_context},{position},1)"
+            ));
+            rule_targets.push_str(&exten_block(&position.to_string(), &rule_target));
+        }
+        if !rule_targets.is_empty() {
+            steps.push(format!(
+                "UserEvent(YggStep,kind: schedule,route: {},schedule: ,matched: 1,destination: {},number: {number})",
+                route.name,
+                route.destination.kind.as_storage_str()
+            ));
+            rule_contexts.push_str(&format!("[{rule_context}]\n{rule_targets}\n"));
+        }
+        steps.extend(target);
         if route.did == "any" {
-            any.push_str(&format!(
-                "exten => _[+0-9].,1,{marker}\n\
-                 same => n,{target}\n\
-                 exten => s,1,{marker}\n\
-                 same => n,{target}\n"
-            ));
+            any.push_str(&exten_block("_[+0-9].", &steps));
+            any.push_str(&exten_block("s", &steps));
         } else {
-            exact.push_str(&format!(
-                "exten => {},1,{marker}\nsame => n,{target}\n",
-                route.did
-            ));
+            exact.push_str(&exten_block(&route.did, &steps));
         }
     }
-    format!(
+    let context = format!(
         "[from-trunk-{slug}-{name}]\n\
          {exact}\
          {any}\
@@ -498,7 +546,38 @@ fn inbound_trunk_context(
          exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant {slug}: DID ${{FILTER(0-9a-zA-Z+*#,${{EXTEN}})}} senza rotta sul trunk {name})\n\
          same => n,Hangup(1)\n\n",
         name = trunk.name,
-    )
+    );
+    (context, rule_contexts)
+}
+
+/// Quello che serve per scrivere le destinazioni delle rotte in entrata:
+/// numeri esistenti e orari che hanno la subroutine.
+struct InboundTargets<'a> {
+    extension_numbers: &'a HashSet<&'a str>,
+    extended: &'a HashSet<&'a str>,
+    queue_numbers: &'a HashSet<&'a str>,
+    schedules: &'a HashSet<&'a str>,
+}
+
+impl InboundTargets<'_> {
+    /// Passi verso la destinazione (numero già validato); `None` se non
+    /// esiste.
+    fn steps(&self, slug: &str, destination: &Destination) -> Option<Vec<String>> {
+        let number = destination.number.as_str();
+        match destination.kind {
+            DestinationKind::Extension if self.extended.contains(number) => {
+                Some(vec![format!("Goto(tenant-{slug}-sys_internal,{number},1)")])
+            }
+            DestinationKind::Extension => self
+                .extension_numbers
+                .contains(number)
+                .then(|| vec![format!("Dial(PJSIP/{slug}-{number})")]),
+            DestinationKind::Queue => self
+                .queue_numbers
+                .contains(number)
+                .then(|| vec![queue_marker(number), format!("Queue({slug}-{number})")]),
+        }
+    }
 }
 
 /// `true` se il numero esatto `number` corrisponde al pattern di una rotta
@@ -1287,6 +1366,10 @@ struct TenantData {
     outbound_routes: Vec<OutboundRoute>,
     inbound_routes: Vec<InboundRoute>,
     classes: Vec<ClassOfService>,
+    /// Orari con un nome valido, per nome.
+    schedules: HashMap<String, Schedule>,
+    /// Fuso IANA canonico in cui si valutano gli orari.
+    timezone: String,
 }
 
 /// Perché un trunk non entra nella configurazione.
@@ -1311,6 +1394,38 @@ fn trunk_skip_reason(trunk: &Trunk) -> Option<TrunkSkip> {
         return Some(TrunkSkip::Host);
     }
     None
+}
+
+/// Fuso del tenant per il dialplan: il nome IANA canonico, solo con i
+/// caratteri dei nomi IANA (entra negli argomenti di `GotoIfTime` e
+/// `STRFTIME`). Un valore non valido (documento modificato a mano) o
+/// impostazioni illeggibili danno [`DEFAULT_TIMEZONE`] con un `warn`.
+async fn tenant_timezone(slug: &str, db: &mongodb::Database) -> String {
+    let configured = match get_settings(db).await {
+        Ok(settings) => settings.timezone,
+        Err(error) => {
+            tracing::warn!(
+                "tenant {slug}: impostazioni illeggibili ({error}); orari nel fuso {DEFAULT_TIMEZONE}"
+            );
+            return DEFAULT_TIMEZONE.to_string();
+        }
+    };
+    match canonical_timezone(&configured) {
+        Ok(name)
+            if name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c)) =>
+        {
+            name
+        }
+        _ => {
+            tracing::warn!(
+                "tenant {slug}: fuso orario {} non valido; orari nel fuso {DEFAULT_TIMEZONE}",
+                configured.escape_debug()
+            );
+            DEFAULT_TIMEZONE.to_string()
+        }
+    }
 }
 
 async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantData, TelephonyError> {
@@ -1371,8 +1486,24 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
         }
         valid
     });
+    // Il nome dell'orario entra nel nome del context.
+    let mut schedules = HashMap::new();
+    for schedule in list_schedules(&db).await? {
+        if validate_identifier(&schedule.name).is_ok() {
+            schedules.insert(schedule.name.clone(), schedule);
+        } else {
+            tracing::warn!(
+                "tenant {}: l'orario {} ha un nome non valido; saltato",
+                slug.as_str(),
+                schedule.name.escape_debug()
+            );
+        }
+    }
+    let timezone = tenant_timezone(slug.as_str(), &db).await;
     Ok(TenantData {
         classes,
+        schedules,
+        timezone,
         extensions: list_extensions(&db).await?,
         trunks,
         queues,
@@ -1463,9 +1594,398 @@ fn astdb_context() -> String {
         .to_string()
 }
 
+/// Giorni, da oggi nel fuso del tenant, per cui le regole degli orari che
+/// `GotoIfTime` non sa valutare sono espanse in date concrete. La
+/// configurazione si rigenera ogni notte: se `yggdrasil` resta fermo, gli
+/// orari restano giusti fino alla fine dell'orizzonte, poi quelle regole non
+/// corrispondono più (la chiamata passa alla regola successiva o ad
+/// «altrimenti»).
+pub const SCHEDULE_HORIZON_DAYS: u32 = 400;
+
+/// Nomi di `GotoIfTime` dei giorni della settimana (lunedì per primo) e dei
+/// mesi.
+const WEEKDAY_NAMES: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const MONTH_NAMES: [&str; 12] = [
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+
+/// Inizio della prima riga di `extensions.conf`, seguito dall'istante della
+/// generazione: all'avvio dice se l'orizzonte degli orari è scaduto.
+const GENERATED_PREFIX: &str = "; yggdrasil: generato il ";
+
+fn schedule_context(slug: &str, name: &str) -> String {
+    format!("tenant-{slug}-sch_{name}")
+}
+
+fn hhmm(minute: u16) -> String {
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+fn ymd(date: Date) -> String {
+    format!("{:04}{:02}{:02}", date.year(), date.month(), date.day())
+}
+
+/// Campo di `GotoIfTime`: `*` se vuoto, altrimenti i valori separati da `&`.
+fn time_field(values: impl IntoIterator<Item = String>) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    for value in values {
+        if !seen.contains(&value) {
+            seen.push(value);
+        }
+    }
+    if seen.is_empty() {
+        "*".to_string()
+    } else {
+        seen.join("&")
+    }
+}
+
+/// Fasce valide di una regola in minuti, `(inizio, fine)` semiaperte; una
+/// fine minore o uguale all'inizio passa la mezzanotte (00:00 vuol dire fino
+/// a fine giornata). Le fasce non valide (solo in documenti modificati a
+/// mano) non corrispondono mai, come nel valutatore.
+fn rule_ranges(rule: &ScheduleRule) -> Vec<(u16, u16)> {
+    rule.times
+        .iter()
+        .filter_map(|range| Some((parse_hhmm(&range.start)?, parse_hhmm(&range.end)?)))
+        .filter(|(start, end)| start != end)
+        .collect()
+}
+
+/// Esito di una regola senza il riferimento: sempre vera, oppure vera se
+/// uno dei controlli salta (nessun controllo: mai vera). Ogni controllo è
+/// un'applicazione a cui manca solo l'etichetta di destinazione e `)`.
+enum RuleTests {
+    Always,
+    Any(Vec<String>),
+}
+
+/// Controlli con `GotoIfTime`, se la regola usa solo fasce, giorni della
+/// settimana senza ordinale, giorni del mese positivi e mesi. Asterisk
+/// comprende il minuto finale della fascia (verificato su 22.11), quindi la
+/// fine si scrive un minuto prima. La parte dopo la mezzanotte appartiene al
+/// giorno prima: con i soli giorni della settimana basta spostarli di uno;
+/// con giorni del mese o mesi lo spostamento sbaglierebbe a fine mese e la
+/// regola si espande in date.
+fn native_tests(rule: &ScheduleRule, tz: &str) -> Option<RuleTests> {
+    let native = rule.weekdays.iter().all(|w| w.ordinal.is_none())
+        && rule.monthdays.iter().all(|d| (1..=31).contains(d))
+        && rule.months.iter().all(|m| (1..=12).contains(m))
+        && rule.date_range.is_none()
+        && rule.dates.is_empty()
+        && rule.easter_offsets.is_empty();
+    if !native {
+        return None;
+    }
+    let ranges = rule_ranges(rule);
+    let overnight = ranges.iter().any(|(start, end)| end < start);
+    if overnight && (!rule.monthdays.is_empty() || !rule.months.is_empty()) {
+        return None;
+    }
+    let weekday = |shift: usize| {
+        time_field(rule.weekdays.iter().map(|w| {
+            let index = Weekday::from(w.day).to_monday_zero_offset() as usize;
+            WEEKDAY_NAMES[(index + shift) % 7].to_string()
+        }))
+    };
+    let monthdays = time_field(rule.monthdays.iter().map(i8::to_string));
+    let months = time_field(
+        rule.months
+            .iter()
+            .map(|&m| MONTH_NAMES[usize::from(m) - 1].to_string()),
+    );
+    let test = |times: String, weekdays: String| {
+        format!("GotoIfTime({times},{weekdays},{monthdays},{months},{tz}?")
+    };
+    if rule.times.is_empty() {
+        let calendar = weekday(0);
+        if calendar == "*" && monthdays == "*" && months == "*" {
+            return Some(RuleTests::Always);
+        }
+        return Some(RuleTests::Any(vec![test("*".to_string(), calendar)]));
+    }
+    let mut tests = Vec::new();
+    for (start, end) in ranges {
+        if start < end {
+            tests.push(test(
+                format!("{}-{}", hhmm(start), hhmm(end - 1)),
+                weekday(0),
+            ));
+        } else {
+            tests.push(test(format!("{}-23:59", hhmm(start)), weekday(0)));
+            if end > 0 {
+                tests.push(test(format!("00:00-{}", hhmm(end - 1)), weekday(1)));
+            }
+        }
+    }
+    Some(RuleTests::Any(tests))
+}
+
+/// Intervalli di giorni consecutivi, dal primo all'ultimo compresi.
+fn date_runs(dates: &[Date]) -> Vec<(Date, Date)> {
+    let mut runs: Vec<(Date, Date)> = Vec::new();
+    for &date in dates {
+        match runs.last_mut() {
+            Some((_, last)) if last.tomorrow().ok() == Some(date) => *last = date,
+            _ => runs.push((date, date)),
+        }
+    }
+    runs
+}
+
+/// Controlli sulle date concrete dell'orizzonte `[from, from + days)`: la
+/// data e l'ora locali (`YGG_D` = `AAAAMMGG`, `YGG_HM` = `HHMM`) vengono
+/// dallo stesso istante, letto all'inizio della subroutine. Il calendario
+/// lo decide `schedule::day_matches`, la stessa funzione del valutatore.
+fn expanded_tests(rule: &ScheduleRule, from: Date, days: u32) -> RuleTests {
+    let horizon: Vec<Date> = (0..i64::from(days))
+        .map_while(|offset| from.checked_add(Span::new().days(offset)).ok())
+        .collect();
+    let matching: HashSet<Date> = horizon
+        .iter()
+        .copied()
+        .filter(|&date| day_matches(rule, date))
+        .collect();
+    let on = |dates: &[Date], time: &str| -> Vec<String> {
+        date_runs(dates)
+            .into_iter()
+            .map(|(first, last)| {
+                format!(
+                    "GotoIf($[${{LOCAL(YGG_D)}} >= {} & ${{LOCAL(YGG_D)}} <= {}{time}]?",
+                    ymd(first),
+                    ymd(last)
+                )
+            })
+            .collect()
+    };
+    let heads: Vec<Date> = horizon
+        .iter()
+        .copied()
+        .filter(|date| matching.contains(date))
+        .collect();
+    if rule.times.is_empty() {
+        return RuleTests::Any(on(&heads, ""));
+    }
+    // La coda dopo la mezzanotte cade nei giorni dopo quelli che
+    // corrispondono, `from` compreso se corrisponde il giorno prima.
+    let tails: Vec<Date> = horizon
+        .iter()
+        .copied()
+        .filter(|date| date.yesterday().is_ok_and(|d| day_matches(rule, d)))
+        .collect();
+    let minutes = |minute: u16| format!("{:02}{:02}", minute / 60, minute % 60);
+    let mut tests = Vec::new();
+    for (start, end) in rule_ranges(rule) {
+        if start < end {
+            tests.extend(on(
+                &heads,
+                &format!(
+                    " & ${{LOCAL(YGG_HM)}} >= {} & ${{LOCAL(YGG_HM)}} < {}",
+                    minutes(start),
+                    minutes(end)
+                ),
+            ));
+        } else {
+            tests.extend(on(
+                &heads,
+                &format!(" & ${{LOCAL(YGG_HM)}} >= {}", minutes(start)),
+            ));
+            if end > 0 {
+                tests.extend(on(
+                    &tails,
+                    &format!(" & ${{LOCAL(YGG_HM)}} < {}", minutes(end)),
+                ));
+            }
+        }
+    }
+    RuleTests::Any(tests)
+}
+
+/// Passi di una regola dell'orario: se corrisponde salta a `target`,
+/// altrimenti prosegue. `None` se non corrisponde mai.
+fn rule_steps(
+    slug: &str,
+    index: usize,
+    tests: RuleTests,
+    reference: Option<&str>,
+    target: &str,
+) -> Option<Vec<String>> {
+    let tests = match tests {
+        RuleTests::Any(tests) if tests.is_empty() => return None,
+        tests => tests,
+    };
+    let Some(reference) = reference else {
+        return Some(match tests {
+            RuleTests::Always => vec![format!("Goto({target})")],
+            RuleTests::Any(tests) => tests
+                .into_iter()
+                .map(|test| format!("{test}{target})"))
+                .collect(),
+        });
+    };
+    let check = [
+        format!("Gosub({},s,1)", schedule_context(slug, reference)),
+        format!("GotoIf($[${{YGG_SCH}}=1]?{target})"),
+    ];
+    Some(match tests {
+        RuleTests::Always => check.to_vec(),
+        RuleTests::Any(tests) => {
+            let mut steps: Vec<String> = tests
+                .into_iter()
+                .map(|test| format!("{test}ok{index})"))
+                .collect();
+            steps.push(format!("Goto(next{index})"));
+            steps.push(format!("(ok{index}){}", check[0]));
+            steps.push(check[1].clone());
+            steps.push(format!("(next{index})NoOp()"));
+            steps
+        }
+    })
+}
+
+/// Subroutine `[tenant-{slug}-sch_{nome}]` dell'orario: imposta `YGG_SCH` a
+/// `1` se l'orario corrisponde adesso nel fuso `tz`, a `0` altrimenti, e
+/// fa `Return`. Prima le regole di inclusione (la prima che corrisponde
+/// salta a `inc`), poi quelle di esclusione (la prima che corrisponde salta
+/// a `no`). Quello che `GotoIfTime` sa valutare resta così com'è; il resto
+/// è espanso in date concrete da `from` per `days` giorni, e oltre non
+/// corrisponde più. Un riferimento a un altro orario diventa un `Gosub` al
+/// suo context.
+///
+/// Stringa vuota, con un `warn`, per un orario con un nome non valido o da
+/// cui si arriva a un ciclo (non corrisponde mai, e un `Gosub` circolare non
+/// finirebbe). Una regola che cita un orario inesistente non corrisponde
+/// mai e non viene scritta.
+pub fn schedule_dialplan(
+    slug: &str,
+    schedule: &Schedule,
+    all: &HashMap<String, Schedule>,
+    tz: &str,
+    from: Date,
+    days: u32,
+) -> String {
+    let name = schedule.name.as_str();
+    if validate_identifier(name).is_err() {
+        tracing::warn!(
+            "tenant {slug}: l'orario {} ha un nome non valido; saltato",
+            name.escape_debug()
+        );
+        return String::new();
+    }
+    if reaches_cycle(name, all) {
+        tracing::warn!(
+            "tenant {slug}: l'orario {name} richiama un ciclo di orari, quindi non corrisponde mai; saltato"
+        );
+        return String::new();
+    }
+    let mut expanded = false;
+    let mut includes = Vec::new();
+    let mut excludes = Vec::new();
+    for (index, rule) in schedule.rules.iter().enumerate() {
+        let reference = rule.schedule_ref.as_deref();
+        if let Some(reference) = reference
+            && (validate_identifier(reference).is_err() || !all.contains_key(reference))
+        {
+            tracing::warn!(
+                "tenant {slug}: la regola {} dell'orario {name} richiama l'orario {}, inesistente o non valido; saltata",
+                index + 1,
+                reference.escape_debug()
+            );
+            continue;
+        }
+        let tests = native_tests(rule, tz).unwrap_or_else(|| {
+            expanded = true;
+            expanded_tests(rule, from, days)
+        });
+        let (target, list) = if rule.exclude {
+            ("no", &mut excludes)
+        } else {
+            ("inc", &mut includes)
+        };
+        if let Some(steps) = rule_steps(slug, index + 1, tests, reference, target) {
+            list.extend(steps);
+        }
+    }
+    let mut steps = Vec::new();
+    if expanded {
+        steps.push("Set(LOCAL(YGG_T)=${EPOCH})".to_string());
+        steps.push(format!(
+            "Set(LOCAL(YGG_D)=${{STRFTIME(${{LOCAL(YGG_T)}},{tz},%Y%m%d)}})"
+        ));
+        steps.push(format!(
+            "Set(LOCAL(YGG_HM)=${{STRFTIME(${{LOCAL(YGG_T)}},{tz},%H%M)}})"
+        ));
+    }
+    let matched = !includes.is_empty();
+    steps.extend(includes);
+    steps.push("Set(YGG_SCH=0)".to_string());
+    steps.push("Return()".to_string());
+    if matched {
+        steps.push("(inc)NoOp()".to_string());
+        steps.extend(excludes);
+        steps.push("Set(YGG_SCH=1)".to_string());
+        steps.push("Return()".to_string());
+        steps.push("(no)Set(YGG_SCH=0)".to_string());
+        steps.push("Return()".to_string());
+    }
+    format!(
+        "[{}]\n{}\n",
+        schedule_context(slug, name),
+        exten_block("s", &steps)
+    )
+}
+
+/// Istante dell'ultima generazione, dalla prima riga di `extensions.conf`.
+fn last_generation(config_dir: &Path) -> Option<Timestamp> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(config_dir.join("extensions.conf")).ok()?;
+    let mut first = String::new();
+    std::io::BufReader::new(file).read_line(&mut first).ok()?;
+    first
+        .strip_prefix(GENERATED_PREFIX)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Da chiamare all'avvio, prima di rigenerare: `true`, con un `warn`, se la
+/// configurazione in `config_dir` è stata generata più di
+/// [`SCHEDULE_HORIZON_DAYS`] giorni prima di `now`. Nel frattempo le regole
+/// degli orari espanse in date non corrispondevano più. Un file assente o
+/// senza l'istante (di una versione precedente) non dà avvisi.
+pub fn warn_if_horizon_expired(config_dir: &Path, now: Timestamp) -> bool {
+    let Some(generated) = last_generation(config_dir) else {
+        return false;
+    };
+    let horizon = SignedDuration::from_hours(24 * i64::from(SCHEDULE_HORIZON_DAYS));
+    let expired = now.duration_since(generated) > horizon;
+    if expired {
+        tracing::warn!(
+            "la configurazione di Asterisk è del {generated}, oltre l'orizzonte degli orari ({SCHEDULE_HORIZON_DAYS} giorni): fino a questa rigenerazione le regole espanse in date non corrispondevano più"
+        );
+    }
+    expired
+}
+
+/// Genera e scrive la configurazione di tutti i tenant attivi, con le date
+/// degli orari espanse da oggi ([`generate_config_at`] con l'istante
+/// corrente).
 pub async fn generate_config(
     mongo: &MongoContext,
     config_dir: &Path,
+) -> Result<(), TelephonyError> {
+    generate_config_at(mongo, config_dir, Timestamp::now()).await
+}
+
+/// Come [`generate_config`], con `now` come istante della generazione: da
+/// lì partono, nel fuso di ogni tenant, le date espanse degli orari, e la
+/// prima riga di `extensions.conf` lo registra per
+/// [`warn_if_horizon_expired`].
+pub async fn generate_config_at(
+    mongo: &MongoContext,
+    config_dir: &Path,
+    now: Timestamp,
 ) -> Result<(), TelephonyError> {
     let _guard = GENERATE_LOCK.lock().await;
     let mut tenants = Vec::new();
@@ -1487,7 +2007,9 @@ pub async fn generate_config(
     }
 
     let mut pjsip = pjsip_header();
-    let mut dialplan = String::new();
+    let mut dialplan = format!(
+        "{GENERATED_PREFIX}{now} (orizzonte degli orari: {SCHEDULE_HORIZON_DAYS} giorni)\n\n"
+    );
     let mut queues_conf = String::new();
 
     for tenant in &tenants {
@@ -1599,6 +2121,36 @@ pub async fn generate_config(
         tenant_contexts.push_str(&class_contexts);
         tenant_contexts.push_str(&route_contexts);
 
+        // Orari: una subroutine ciascuno, con le date espanse da oggi nel
+        // fuso del tenant.
+        let from = TimeZone::get(&tenant.timezone)
+            .map(|zone| now.to_zoned(zone).date())
+            .unwrap_or_else(|_| now.to_zoned(TimeZone::UTC).date());
+        let mut schedule_names: Vec<&String> = tenant.schedules.keys().collect();
+        schedule_names.sort();
+        let mut schedules: HashSet<&str> = HashSet::new();
+        let mut schedule_contexts = String::new();
+        for name in schedule_names {
+            let text = schedule_dialplan(
+                slug_str,
+                &tenant.schedules[name],
+                &tenant.schedules,
+                &tenant.timezone,
+                from,
+                SCHEDULE_HORIZON_DAYS,
+            );
+            if !text.is_empty() {
+                schedules.insert(name.as_str());
+                schedule_contexts.push_str(&text);
+            }
+        }
+        let targets = InboundTargets {
+            extension_numbers: &extension_numbers,
+            extended: &extended,
+            queue_numbers: &queue_numbers,
+            schedules: &schedules,
+        };
+
         for trunk in &tenant.trunks {
             let mut identify = false;
             if trunk.auth_mode == TrunkAuthMode::Ip {
@@ -1612,15 +2164,12 @@ pub async fn generate_config(
                 }
             }
             pjsip.push_str(&pjsip_trunk(slug_str, trunk, identify));
-            tenant_contexts.push_str(&inbound_trunk_context(
-                slug_str,
-                trunk,
-                &tenant.inbound_routes,
-                &extension_numbers,
-                &extended,
-                &queue_numbers,
-            ));
+            let (inbound, rules) =
+                inbound_trunk_context(slug_str, trunk, &tenant.inbound_routes, &targets);
+            tenant_contexts.push_str(&inbound);
+            tenant_contexts.push_str(&rules);
         }
+        tenant_contexts.push_str(&schedule_contexts);
 
         for queue in &tenant.queues {
             let qualified = format!("{slug_str}-{}", queue.number);

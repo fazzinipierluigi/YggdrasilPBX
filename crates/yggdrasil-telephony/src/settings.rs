@@ -82,7 +82,7 @@ pub async fn get_settings(db: &Database) -> Result<TenantSettings, TelephonyErro
 /// Nome IANA canonico del fuso (`europe/rome` diventa `Europe/Rome`):
 /// la ricerca di `jiff` ignora le maiuscole, Asterisk no. Rifiuta i fusi
 /// sconosciuti e quelli senza nome IANA (`Etc/Unknown`, fusi fissi).
-fn canonical_timezone(name: &str) -> Result<String, TelephonyError> {
+pub(crate) fn canonical_timezone(name: &str) -> Result<String, TelephonyError> {
     jiff::tz::TimeZone::get(name)
         .ok()
         .and_then(|zone| zone.iana_name().map(str::to_string))

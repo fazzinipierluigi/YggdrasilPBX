@@ -3199,3 +3199,1126 @@ async fn astdb_context_is_generated_and_unreachable_from_endpoints() {
         }
     }
 }
+
+// --- Fase 2, pezzo 2: orari e regole delle rotte in entrata ---
+
+mod schedules {
+    use super::{
+        DestinationKind, Logs, QueueStrategy, common, context, create_extension,
+        create_inbound_route, create_queue, create_trunk, generate, generate_logged,
+        make_active_tenant, to,
+    };
+    use jiff::civil::{Date, date};
+    use jiff::tz::TimeZone;
+    use jiff::{SignedDuration, Timestamp, ToSpan};
+    use std::collections::HashMap;
+    use yggdrasil_db::TenantSlug;
+    use yggdrasil_telephony::config_gen::{
+        SCHEDULE_HORIZON_DAYS, generate_config_at, schedule_dialplan, warn_if_horizon_expired,
+    };
+    use yggdrasil_telephony::route::{InboundRule, set_inbound_rules};
+    use yggdrasil_telephony::schedule::{
+        DateRange, DateSpec, Day, Schedule, ScheduleRule, TimeRange, WeekdaySpec, create_schedule,
+        delete_schedule, italian_holidays, schedule_matches,
+    };
+    use yggdrasil_telephony::settings::{get_settings, update_settings};
+
+    const TZ: &str = "Europe/Rome";
+
+    fn times(ranges: &[(&str, &str)]) -> Vec<TimeRange> {
+        ranges
+            .iter()
+            .map(|(start, end)| TimeRange {
+                start: start.to_string(),
+                end: end.to_string(),
+            })
+            .collect()
+    }
+
+    fn days(list: &[Day]) -> Vec<WeekdaySpec> {
+        list.iter()
+            .map(|&day| WeekdaySpec { ordinal: None, day })
+            .collect()
+    }
+
+    fn nth(ordinal: i8, day: Day) -> WeekdaySpec {
+        WeekdaySpec {
+            ordinal: Some(ordinal),
+            day,
+        }
+    }
+
+    fn on(year: Option<i16>, month: u8, day: u8) -> DateSpec {
+        DateSpec { year, month, day }
+    }
+
+    fn reference(name: &str, exclude: bool) -> ScheduleRule {
+        ScheduleRule {
+            exclude,
+            schedule_ref: Some(name.to_string()),
+            ..ScheduleRule::default()
+        }
+    }
+
+    fn schedule(name: &str, rules: Vec<ScheduleRule>) -> Schedule {
+        Schedule {
+            name: name.to_string(),
+            description: None,
+            rules,
+            created_at: mongodb::bson::DateTime::now(),
+        }
+    }
+
+    const WORKDAYS: [Day; 5] = [Day::Mon, Day::Tue, Day::Wed, Day::Thu, Day::Fri];
+
+    fn office() -> Schedule {
+        schedule(
+            "Ufficio",
+            vec![
+                ScheduleRule {
+                    weekdays: days(&WORKDAYS),
+                    times: times(&[("09:00", "13:00"), ("14:00", "18:00")]),
+                    ..ScheduleRule::default()
+                },
+                reference("Festivita", true),
+            ],
+        )
+    }
+
+    /// Orari che coprono ogni campo delle regole: fasce che passano la
+    /// mezzanotte con giorni della settimana, giorni del mese, mesi, date e
+    /// Pasqua; fasce sul cambio d'ora; riferimenti, esclusioni, cicli e un
+    /// riferimento a un orario che non c'è.
+    fn sample_schedules() -> HashMap<String, Schedule> {
+        let list = vec![
+            schedule("Festivita", italian_holidays()),
+            office(),
+            schedule(
+                "Notte",
+                vec![ScheduleRule {
+                    weekdays: days(&[Day::Fri, Day::Sun]),
+                    times: times(&[("22:00", "02:00")]),
+                    ..ScheduleRule::default()
+                }],
+            ),
+            schedule(
+                "FineMese",
+                vec![ScheduleRule {
+                    monthdays: vec![-1],
+                    times: times(&[("22:00", "03:00")]),
+                    ..ScheduleRule::default()
+                }],
+            ),
+            schedule(
+                "Capodanno",
+                vec![ScheduleRule {
+                    dates: vec![on(None, 12, 31)],
+                    times: times(&[("23:00", "01:00")]),
+                    ..ScheduleRule::default()
+                }],
+            ),
+            schedule(
+                "Ordinali",
+                vec![
+                    ScheduleRule {
+                        weekdays: vec![nth(2, Day::Mon)],
+                        times: times(&[("08:00", "18:00")]),
+                        ..ScheduleRule::default()
+                    },
+                    ScheduleRule {
+                        weekdays: vec![nth(-1, Day::Fri)],
+                        ..ScheduleRule::default()
+                    },
+                ],
+            ),
+            schedule(
+                "Estate",
+                vec![ScheduleRule {
+                    date_range: Some(DateRange {
+                        from: on(None, 7, 1),
+                        to: on(None, 8, 31),
+                    }),
+                    weekdays: days(&WORKDAYS),
+                    times: times(&[("08:00", "14:00")]),
+                    ..ScheduleRule::default()
+                }],
+            ),
+            schedule(
+                "Inverno",
+                vec![ScheduleRule {
+                    date_range: Some(DateRange {
+                        from: on(None, 12, 20),
+                        to: on(None, 1, 6),
+                    }),
+                    ..ScheduleRule::default()
+                }],
+            ),
+            schedule(
+                "CambioOra",
+                vec![
+                    ScheduleRule {
+                        times: times(&[("02:00", "03:00")]),
+                        ..ScheduleRule::default()
+                    },
+                    ScheduleRule {
+                        weekdays: days(&[Day::Sun]),
+                        times: times(&[("08:00", "18:00")]),
+                        ..ScheduleRule::default()
+                    },
+                ],
+            ),
+            schedule(
+                "MeseNativo",
+                vec![ScheduleRule {
+                    months: vec![8, 12],
+                    monthdays: vec![1, 15, 31],
+                    times: times(&[("10:00", "12:00")]),
+                    ..ScheduleRule::default()
+                }],
+            ),
+            schedule(
+                "MeseNotte",
+                vec![ScheduleRule {
+                    months: vec![12],
+                    weekdays: days(&[Day::Sat]),
+                    times: times(&[("23:00", "00:30")]),
+                    ..ScheduleRule::default()
+                }],
+            ),
+            schedule(
+                "FinoMezzanotte",
+                vec![ScheduleRule {
+                    times: times(&[("22:00", "00:00")]),
+                    ..ScheduleRule::default()
+                }],
+            ),
+            schedule(
+                "Pasqua",
+                vec![ScheduleRule {
+                    easter_offsets: vec![-2, 0, 1, 50],
+                    times: times(&[("10:00", "11:00")]),
+                    ..ScheduleRule::default()
+                }],
+            ),
+            schedule(
+                "Anno2027",
+                vec![ScheduleRule {
+                    dates: vec![on(Some(2027), 6, 24), on(Some(2028), 6, 24)],
+                    ..ScheduleRule::default()
+                }],
+            ),
+            schedule(
+                "Composto",
+                vec![
+                    ScheduleRule {
+                        times: times(&[("12:00", "15:00")]),
+                        schedule_ref: Some("Ufficio".to_string()),
+                        ..ScheduleRule::default()
+                    },
+                    reference("Inverno", false),
+                    reference("Pasqua", true),
+                ],
+            ),
+            schedule("Vuoto", vec![]),
+            schedule(
+                "SoloEsclusione",
+                vec![ScheduleRule {
+                    exclude: true,
+                    ..ScheduleRule::default()
+                }],
+            ),
+            schedule("Sempre", vec![ScheduleRule::default()]),
+            schedule(
+                "Mancante",
+                vec![
+                    reference("Fantasma", false),
+                    ScheduleRule {
+                        weekdays: days(&[Day::Wed]),
+                        ..ScheduleRule::default()
+                    },
+                ],
+            ),
+            schedule("CicloA", vec![reference("CicloB", false)]),
+            schedule(
+                "CicloB",
+                vec![ScheduleRule::default(), reference("CicloA", true)],
+            ),
+            // Raggiunge il ciclo solo alle 9: non corrisponde mai, nemmeno
+            // il mercoledì.
+            schedule(
+                "CondCiclo",
+                vec![
+                    ScheduleRule {
+                        times: times(&[("09:00", "10:00")]),
+                        schedule_ref: Some("CicloA".to_string()),
+                        ..ScheduleRule::default()
+                    },
+                    ScheduleRule {
+                        weekdays: days(&[Day::Wed]),
+                        ..ScheduleRule::default()
+                    },
+                ],
+            ),
+            schedule(
+                "VersoCiclo",
+                vec![ScheduleRule::default(), reference("CicloA", true)],
+            ),
+        ];
+        list.into_iter()
+            .map(|schedule| (schedule.name.clone(), schedule))
+            .collect()
+    }
+
+    fn all_dialplans(all: &HashMap<String, Schedule>, from: Date, days: u32) -> String {
+        let mut names: Vec<&String> = all.keys().collect();
+        names.sort();
+        names
+            .into_iter()
+            .map(|name| schedule_dialplan("acme", &all[name], all, TZ, from, days))
+            .collect()
+    }
+
+    // Interprete del sottoinsieme di dialplan che generano gli orari, con
+    // la semantica verificata su Asterisk 22.11: `GotoIfTime` comprende il
+    // minuto finale della fascia e non la fa passare la mezzanotte (non la
+    // genera mai così), `LOCAL()` vale nel frame del `Gosub`.
+
+    type Steps = Vec<(Option<String>, String)>;
+
+    /// Passi dell'exten `s` di ogni context.
+    fn parse_contexts(text: &str) -> HashMap<String, Steps> {
+        let mut contexts: HashMap<String, Steps> = HashMap::new();
+        let mut current: Option<String> = None;
+        for line in text.lines().filter(|line| !line.is_empty()) {
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                assert!(
+                    contexts.insert(name.to_string(), Vec::new()).is_none(),
+                    "context doppio {name}"
+                );
+                current = Some(name.to_string());
+                continue;
+            }
+            let steps = contexts
+                .get_mut(current.as_deref().expect("riga fuori da un context"))
+                .unwrap();
+            if let Some(app) = line.strip_prefix("exten => s,1,") {
+                assert!(steps.is_empty(), "{line}");
+                steps.push((None, app.to_string()));
+            } else if let Some(app) = line.strip_prefix("same => n,") {
+                steps.push((None, app.to_string()));
+            } else if let Some(rest) = line.strip_prefix("same => n(") {
+                let (label, app) = rest.split_once("),").unwrap();
+                steps.push((Some(label.to_string()), app.to_string()));
+            } else {
+                panic!("riga inattesa: {line}");
+            }
+        }
+        contexts
+    }
+
+    fn label(steps: &Steps, name: &str) -> usize {
+        let found: Vec<usize> = steps
+            .iter()
+            .enumerate()
+            .filter(|(_, (label, _))| label.as_deref() == Some(name))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(found.len(), 1, "etichetta {name}");
+        found[0]
+    }
+
+    fn zoned(at: Timestamp, tz: &str) -> jiff::Zoned {
+        at.to_zoned(TimeZone::get(tz).unwrap())
+    }
+
+    fn expand(value: &str, locals: &HashMap<String, String>, at: Timestamp) -> String {
+        if value == "${EPOCH}" {
+            return at.as_second().to_string();
+        }
+        if let Some(args) = value
+            .strip_prefix("${STRFTIME(")
+            .and_then(|v| v.strip_suffix(")}"))
+        {
+            let parts: Vec<&str> = args.split(',').collect();
+            assert_eq!(parts.len(), 3, "{value}");
+            let var = parts[0]
+                .strip_prefix("${LOCAL(")
+                .and_then(|v| v.strip_suffix(")}"))
+                .unwrap();
+            let seconds: i64 = locals[var].parse().unwrap();
+            let at = Timestamp::from_second(seconds).unwrap();
+            return zoned(at, parts[1]).strftime(parts[2]).to_string();
+        }
+        assert!(value.chars().all(|c| c.is_ascii_digit()), "{value}");
+        value.to_string()
+    }
+
+    fn eval_condition(
+        condition: &str,
+        locals: &HashMap<String, String>,
+        globals: &HashMap<String, String>,
+    ) -> bool {
+        let inner = condition
+            .strip_prefix("$[")
+            .and_then(|c| c.strip_suffix(']'))
+            .unwrap();
+        inner.split(" & ").all(|term| {
+            let (left, op, right) = ["${YGG_SCH}=", " >= ", " <= ", " < "]
+                .iter()
+                .find_map(|op| term.split_once(op).map(|(l, r)| (l, op.trim(), r)))
+                .unwrap_or_else(|| panic!("termine {term}"));
+            let left = if left.is_empty() {
+                globals["YGG_SCH"].clone()
+            } else {
+                let var = left
+                    .strip_prefix("${LOCAL(")
+                    .and_then(|v| v.strip_suffix(")}"))
+                    .unwrap();
+                locals[var].clone()
+            };
+            let (left, right): (i64, i64) = (left.parse().unwrap(), right.parse().unwrap());
+            match op {
+                "${YGG_SCH}=" => left == right,
+                ">=" => left >= right,
+                "<=" => left <= right,
+                "<" => left < right,
+                _ => unreachable!(),
+            }
+        })
+    }
+
+    const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+
+    fn eval_time(fields: &str, at: Timestamp) -> bool {
+        let parts: Vec<&str> = fields.split(',').collect();
+        assert_eq!(parts.len(), 5, "{fields}");
+        let local = zoned(at, parts[4]);
+        let minute = |hhmm: &str| {
+            let (h, m) = hhmm.split_once(':').unwrap();
+            h.parse::<i32>().unwrap() * 60 + m.parse::<i32>().unwrap()
+        };
+        let list = |field: &str, value: &str| {
+            assert!(!field.contains('-'), "intervallo inatteso {field}");
+            field == "*" || field.split('&').any(|item| item == value)
+        };
+        let time_ok = parts[0] == "*" || {
+            let (start, end) = parts[0].split_once('-').unwrap();
+            let (start, end) = (minute(start), minute(end));
+            assert!(start <= end, "fascia che avvolge {fields}");
+            let now = i32::from(local.hour()) * 60 + i32::from(local.minute());
+            start <= now && now <= end
+        };
+        let weekday = WEEKDAYS[local.weekday().to_monday_zero_offset() as usize];
+        time_ok
+            && list(parts[1], weekday)
+            && list(parts[2], &local.day().to_string())
+            && list(parts[3], MONTHS[local.month() as usize - 1])
+    }
+
+    fn call(
+        contexts: &HashMap<String, Steps>,
+        name: &str,
+        at: Timestamp,
+        globals: &mut HashMap<String, String>,
+        depth: usize,
+    ) {
+        assert!(depth < 40, "Gosub troppo profondi");
+        let steps = contexts
+            .get(name)
+            .unwrap_or_else(|| panic!("Gosub verso {name}, che non esiste"));
+        let mut locals = HashMap::new();
+        let mut pc = 0;
+        loop {
+            let (_, app) = steps
+                .get(pc)
+                .unwrap_or_else(|| panic!("{name}: fine del context senza Return"));
+            pc += 1;
+            let (app, args) = app.split_once('(').unwrap();
+            let args = args.strip_suffix(')').unwrap();
+            match app {
+                "NoOp" => {}
+                "Return" => return,
+                "Goto" => pc = label(steps, args),
+                "Set" => {
+                    let (var, value) = args.split_once('=').unwrap();
+                    let value = expand(value, &locals, at);
+                    match var.strip_prefix("LOCAL(").and_then(|v| v.strip_suffix(')')) {
+                        Some(local) => locals.insert(local.to_string(), value),
+                        None => globals.insert(var.to_string(), value),
+                    };
+                }
+                "Gosub" => {
+                    let target = args.strip_suffix(",s,1").unwrap();
+                    call(contexts, target, at, globals, depth + 1);
+                }
+                "GotoIf" => {
+                    let (condition, target) = args.rsplit_once('?').unwrap();
+                    if eval_condition(condition, &locals, globals) {
+                        pc = label(steps, target);
+                    }
+                }
+                "GotoIfTime" => {
+                    let (fields, target) = args.rsplit_once('?').unwrap();
+                    if eval_time(fields, at) {
+                        pc = label(steps, target);
+                    }
+                }
+                other => panic!("applicazione inattesa {other}"),
+            }
+        }
+    }
+
+    /// Esito della subroutine dell'orario: `YGG_SCH` dopo il `Return`.
+    fn run(contexts: &HashMap<String, Steps>, name: &str, at: Timestamp) -> bool {
+        let mut globals = HashMap::new();
+        call(
+            contexts,
+            &format!("tenant-acme-sch_{name}"),
+            at,
+            &mut globals,
+            0,
+        );
+        match globals.get("YGG_SCH").map(String::as_str) {
+            Some("1") => true,
+            Some("0") => false,
+            other => panic!("{name}: YGG_SCH = {other:?}"),
+        }
+    }
+
+    fn local(day: Date, hour: i8, minute: i8) -> Timestamp {
+        day.at(hour, minute, 0, 0)
+            .to_zoned(TimeZone::get(TZ).unwrap())
+            .unwrap()
+            .timestamp()
+    }
+
+    #[test]
+    fn times_and_weekdays_use_native_gotoiftime_with_the_tenant_timezone() {
+        let all = sample_schedules();
+        let from = date(2026, 11, 9);
+        let office = schedule_dialplan("acme", &all["Ufficio"], &all, TZ, from, 400);
+        assert!(
+            office.starts_with("[tenant-acme-sch_Ufficio]\n"),
+            "{office}"
+        );
+        // Asterisk comprende il minuto finale: la fascia 09:00–13:00 finisce
+        // alle 12:59.
+        for range in ["09:00-12:59", "14:00-17:59"] {
+            assert!(
+                office.contains(&format!(
+                    "GotoIfTime({range},mon&tue&wed&thu&fri,*,*,Europe/Rome?"
+                )),
+                "{office}"
+            );
+        }
+        assert!(
+            office.contains("Gosub(tenant-acme-sch_Festivita,s,1)"),
+            "{office}"
+        );
+        assert!(!office.contains("STRFTIME"), "{office}");
+
+        // Venerdì e domenica 22:00–02:00: la coda è del giorno dopo.
+        let night = schedule_dialplan("acme", &all["Notte"], &all, TZ, from, 400);
+        assert!(
+            night.contains("GotoIfTime(22:00-23:59,fri&sun,*,*,Europe/Rome?"),
+            "{night}"
+        );
+        assert!(
+            night.contains("GotoIfTime(00:00-01:59,sat&mon,*,*,Europe/Rome?"),
+            "{night}"
+        );
+        let midnight = schedule_dialplan("acme", &all["FinoMezzanotte"], &all, TZ, from, 400);
+        assert!(
+            midnight.contains("GotoIfTime(22:00-23:59,*,*,*,Europe/Rome?"),
+            "{midnight}"
+        );
+        assert!(!midnight.contains("GotoIfTime(00:00"), "{midnight}");
+        let months = schedule_dialplan("acme", &all["MeseNativo"], &all, TZ, from, 400);
+        assert!(
+            months.contains("GotoIfTime(10:00-11:59,*,1&15&31,aug&dec,Europe/Rome?"),
+            "{months}"
+        );
+        let other = schedule_dialplan("acme", &all["Ufficio"], &all, "America/New_York", from, 400);
+        assert!(other.contains(",America/New_York?"), "{other}");
+        assert!(!other.contains("Europe/Rome"), "{other}");
+
+        // Minuto di confine.
+        let contexts = parse_contexts(&all_dialplans(&all, from, 400));
+        let tuesday = date(2026, 11, 10);
+        assert!(run(&contexts, "Ufficio", local(tuesday, 12, 59)));
+        assert!(!run(&contexts, "Ufficio", local(tuesday, 13, 0)));
+        assert!(!run(&contexts, "Ufficio", local(tuesday, 8, 59)));
+        assert!(run(&contexts, "Ufficio", local(tuesday, 9, 0)));
+        assert!(run(&contexts, "Notte", local(date(2026, 11, 14), 1, 59)));
+        assert!(!run(&contexts, "Notte", local(date(2026, 11, 14), 2, 0)));
+        assert!(!run(&contexts, "Notte", local(date(2026, 11, 13), 1, 0)));
+    }
+
+    /// Le date di 8 cifre nelle condizioni del testo.
+    fn dates_in(text: &str) -> Vec<i64> {
+        text.split(|c: char| !c.is_ascii_digit())
+            .filter(|token| token.len() == 8)
+            .map(|token| token.parse().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn ordinals_years_ranges_dates_and_easter_are_expanded_over_the_horizon() {
+        let all = sample_schedules();
+        let from = date(2026, 11, 9);
+        let last = 20271213; // from + 399 giorni
+        let ordinals = schedule_dialplan("acme", &all["Ordinali"], &all, TZ, from, 400);
+        assert!(
+            ordinals.contains("Set(LOCAL(YGG_D)=${STRFTIME(${LOCAL(YGG_T)},Europe/Rome,%Y%m%d)})"),
+            "{ordinals}"
+        );
+        // Secondo lunedì: il primo è oggi, l'ultimo il 13 dicembre 2027.
+        assert!(
+            ordinals.contains(
+                "GotoIf($[${LOCAL(YGG_D)} >= 20261109 & ${LOCAL(YGG_D)} <= 20261109 & ${LOCAL(YGG_HM)} >= 0800 & ${LOCAL(YGG_HM)} < 1800]?"
+            ),
+            "{ordinals}"
+        );
+        assert!(ordinals.contains("<= 20271213 &"), "{ordinals}");
+        assert!(
+            ordinals.contains("${LOCAL(YGG_D)} >= 20261127 & ${LOCAL(YGG_D)} <= 20261127]?"),
+            "{ordinals}"
+        );
+        let easter = schedule_dialplan("acme", &all["Pasqua"], &all, TZ, from, 400);
+        assert!(
+            easter.contains("${LOCAL(YGG_D)} >= 20270326 & ${LOCAL(YGG_D)} <= 20270326 &"),
+            "{easter}"
+        );
+        assert!(
+            easter.contains("${LOCAL(YGG_D)} >= 20270328 & ${LOCAL(YGG_D)} <= 20270329 &"),
+            "{easter}"
+        );
+        assert!(
+            easter.contains("${LOCAL(YGG_D)} >= 20270517 & ${LOCAL(YGG_D)} <= 20270517 &"),
+            "{easter}"
+        );
+        let year = schedule_dialplan("acme", &all["Anno2027"], &all, TZ, from, 400);
+        assert_eq!(dates_in(&year), [20270624, 20270624], "{year}");
+        let winter = schedule_dialplan("acme", &all["Inverno"], &all, TZ, from, 400);
+        assert_eq!(dates_in(&winter), [20261220, 20270106], "{winter}");
+        // Nessuna data prima di `from` né oltre l'orizzonte.
+        let text = all_dialplans(&all, from, 400);
+        let found = dates_in(&text);
+        assert!(!found.is_empty());
+        for value in found {
+            assert!((20261109..=last).contains(&value), "{value}");
+        }
+        // Orizzonte di 30 giorni: il secondo lunedì di gennaio è fuori.
+        let short = schedule_dialplan("acme", &all["Ordinali"], &all, TZ, from, 30);
+        assert!(!short.contains("2027"), "{short}");
+        assert_eq!(SCHEDULE_HORIZON_DAYS, 400);
+    }
+
+    #[test]
+    fn exclusions_references_and_cycles() {
+        let all = sample_schedules();
+        let from = date(2026, 11, 9);
+        let composed = schedule_dialplan("acme", &all["Composto"], &all, TZ, from, 400);
+        for target in ["Ufficio", "Inverno", "Pasqua"] {
+            assert!(
+                composed.contains(&format!("Gosub(tenant-acme-sch_{target},s,1)")),
+                "{composed}"
+            );
+        }
+        // Un orario in un ciclo, o che ne raggiunge uno, non ha subroutine:
+        // nessun Gosub che non finisce.
+        for name in ["CicloA", "CicloB", "VersoCiclo", "CondCiclo"] {
+            assert_eq!(
+                schedule_dialplan("acme", &all[name], &all, TZ, from, 400),
+                ""
+            );
+        }
+        let text = all_dialplans(&all, from, 400);
+        assert!(!text.contains("sch_Ciclo"), "{text}");
+        assert!(!text.contains("sch_Fantasma"), "{text}");
+        assert!(!text.contains("sch_VersoCiclo"), "{text}");
+    }
+
+    /// Confronto incrociato (Review Focus 1): il valutatore e il testo
+    /// generato, interpretato, danno lo stesso esito su 2000 istanti
+    /// pseudo-casuali nell'orizzonte e, ogni dieci minuti e un minuto prima,
+    /// nei giorni del cambio d'ora, a fine anno e nelle notti di venerdì.
+    #[test]
+    fn generated_dialplan_agrees_with_the_evaluator() {
+        let all = sample_schedules();
+        let from = date(2026, 3, 1);
+        let contexts = parse_contexts(&all_dialplans(&all, from, SCHEDULE_HORIZON_DAYS));
+        let start = local(from, 0, 0);
+        let end = local(from + i64::from(SCHEDULE_HORIZON_DAYS).days(), 0, 0);
+        let span = end.duration_since(start).as_secs();
+        let mut instants = Vec::new();
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..2000 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let offset = (seed >> 11) % span as u64;
+            instants.push(start + SignedDuration::from_secs(offset as i64));
+        }
+        for day in [
+            date(2026, 3, 27),
+            date(2026, 3, 28),
+            date(2026, 3, 29),
+            date(2026, 3, 31),
+            date(2026, 10, 24),
+            date(2026, 10, 25),
+            date(2026, 10, 31),
+            date(2026, 12, 31),
+            date(2027, 1, 1),
+            date(2027, 2, 28),
+            date(2027, 3, 28),
+        ] {
+            let midnight = local(day, 0, 0);
+            for step in 0..(25 * 6) {
+                let at = midnight + SignedDuration::from_mins(step * 10);
+                instants.push(at);
+                instants.push(at - SignedDuration::from_mins(1));
+            }
+        }
+        let zone = TimeZone::get(TZ).unwrap();
+        let mut matched: HashMap<&str, usize> = HashMap::new();
+        for name in all.keys() {
+            let generated = contexts.contains_key(&format!("tenant-acme-sch_{name}"));
+            for &at in instants.iter().filter(|&&at| at >= start && at < end) {
+                let expected = schedule_matches(name, &all, at.to_zoned(zone.clone()));
+                let got = generated && run(&contexts, name, at);
+                assert_eq!(got, expected, "{name} {}", at.to_zoned(zone.clone()));
+                *matched.entry(name).or_default() += usize::from(got);
+            }
+        }
+        // Il confronto non è banale: gli orari corrispondono davvero.
+        for name in [
+            "Ufficio",
+            "Notte",
+            "FineMese",
+            "Capodanno",
+            "Ordinali",
+            "Inverno",
+            "CambioOra",
+            "Pasqua",
+            "Composto",
+            "Festivita",
+        ] {
+            assert!(matched[name] > 0, "{name} non corrisponde mai");
+        }
+    }
+
+    /// Review Focus 2: oltre l'orizzonte le regole espanse non corrispondono
+    /// più, quelle native sì.
+    #[test]
+    fn expanded_rules_stop_matching_after_the_horizon() {
+        let all = sample_schedules();
+        let from = date(2026, 11, 9);
+        let contexts = parse_contexts(&all_dialplans(&all, from, 400));
+        let christmas = local(date(2027, 12, 25), 10, 0);
+        let zone = TimeZone::get(TZ).unwrap();
+        assert!(schedule_matches(
+            "Festivita",
+            &all,
+            christmas.to_zoned(zone.clone())
+        ));
+        assert!(!run(&contexts, "Festivita", christmas));
+        let tuesday = local(date(2028, 1, 4), 10, 0);
+        assert!(run(&contexts, "Ufficio", tuesday));
+    }
+
+    async fn tenant_with_inbound(mongo: &common::TestMongo, slug: &str) -> mongodb::Database {
+        make_active_tenant(&mongo.ctx, slug, slug).await;
+        let db = mongo.ctx.tenant(&TenantSlug::parse(slug).unwrap());
+        for number in ["100", "101"] {
+            create_extension(&db, number, "Interno", slug)
+                .await
+                .unwrap();
+        }
+        create_queue(
+            &db,
+            "600",
+            "Vendite",
+            QueueStrategy::RingAll,
+            vec!["100".to_string()],
+        )
+        .await
+        .unwrap();
+        create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+            .await
+            .unwrap();
+        create_inbound_route(
+            &db,
+            "ufficio",
+            "prov",
+            "0612345678",
+            &to(DestinationKind::Extension, "100"),
+        )
+        .await
+        .unwrap();
+        db
+    }
+
+    fn rule_to(schedule: &str, kind: DestinationKind, number: &str) -> InboundRule {
+        InboundRule {
+            schedule: schedule.to_string(),
+            destination: to(kind, number),
+        }
+    }
+
+    const MARKER: &str = "UserEvent(YggStep,kind: inbound_route,route: ufficio,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})";
+
+    #[tokio::test]
+    async fn inbound_rules_call_each_schedule_in_order_then_otherwise() {
+        let mongo = common::start().await;
+        let db = tenant_with_inbound(&mongo, "acme").await;
+        create_schedule(&db, "Ufficio", None, &office().rules[..1])
+            .await
+            .unwrap();
+        create_schedule(
+            &db,
+            "Sera",
+            None,
+            &[ScheduleRule {
+                times: times(&[("18:00", "22:00")]),
+                ..ScheduleRule::default()
+            }],
+        )
+        .await
+        .unwrap();
+        assert!(
+            set_inbound_rules(
+                &db,
+                "ufficio",
+                &[
+                    rule_to("Ufficio", DestinationKind::Queue, "600"),
+                    rule_to("Sera", DestinationKind::Extension, "101"),
+                ]
+            )
+            .await
+            .unwrap()
+        );
+
+        let (_, dialplan) = generate(&mongo).await;
+
+        let inbound = context(&dialplan, "from-trunk-acme-prov");
+        let expected = format!(
+            "exten => 0612345678,1,{MARKER}\n\
+             same => n,Gosub(tenant-acme-sch_Ufficio,s,1)\n\
+             same => n,UserEvent(YggStep,kind: schedule,route: ufficio,schedule: Ufficio,matched: ${{YGG_SCH}},destination: queue,number: 600)\n\
+             same => n,GotoIf($[${{YGG_SCH}}=1]?tenant-acme-in_ufficio,1,1)\n\
+             same => n,Gosub(tenant-acme-sch_Sera,s,1)\n\
+             same => n,UserEvent(YggStep,kind: schedule,route: ufficio,schedule: Sera,matched: ${{YGG_SCH}},destination: extension,number: 101)\n\
+             same => n,GotoIf($[${{YGG_SCH}}=1]?tenant-acme-in_ufficio,2,1)\n\
+             same => n,UserEvent(YggStep,kind: schedule,route: ufficio,schedule: ,matched: 1,destination: extension,number: 100)\n\
+             same => n,Dial(PJSIP/acme-100)\n"
+        );
+        assert!(inbound.contains(&expected), "{inbound}");
+        let targets = context(&dialplan, "tenant-acme-in_ufficio");
+        assert!(
+            targets.starts_with(
+                "exten => 1,1,UserEvent(YggStep,kind: queue,queue: 600)\n\
+                 same => n,Queue(acme-600)\n\
+                 exten => 2,1,Dial(PJSIP/acme-101)\n"
+            ),
+            "{targets}"
+        );
+        let office = context(&dialplan, "tenant-acme-sch_Ufficio");
+        assert!(office.contains(",Europe/Rome?"), "{office}");
+        context(&dialplan, "tenant-acme-sch_Sera");
+        // Nessun context include le destinazioni delle regole o gli orari.
+        assert!(
+            !dialplan.contains("include => tenant-acme-in_"),
+            "{dialplan}"
+        );
+        assert!(
+            !dialplan.contains("include => tenant-acme-sch_"),
+            "{dialplan}"
+        );
+    }
+
+    #[tokio::test]
+    async fn inbound_route_without_rules_is_unchanged() {
+        let mongo = common::start().await;
+        let db = tenant_with_inbound(&mongo, "acme").await;
+        create_schedule(&db, "Ufficio", None, &office().rules[..1])
+            .await
+            .unwrap();
+
+        let (_, dialplan) = generate(&mongo).await;
+
+        let inbound = context(&dialplan, "from-trunk-acme-prov");
+        assert!(
+            inbound.starts_with(&format!(
+                "exten => 0612345678,1,{MARKER}\nsame => n,Dial(PJSIP/acme-100)\nexten => h,1,Hangup()\n"
+            )),
+            "{inbound}"
+        );
+        assert!(!dialplan.contains("tenant-acme-in_"), "{dialplan}");
+        assert!(!dialplan.contains("kind: schedule"), "{dialplan}");
+        // L'orario ha comunque la sua subroutine (servirà alle rotte in uscita).
+        context(&dialplan, "tenant-acme-sch_Ufficio");
+    }
+
+    /// Review Focus 3: una regola che cita un orario cancellato o una
+    /// destinazione cancellata è saltata con un `warn`; le altre regole e
+    /// «altrimenti» restano.
+    #[tokio::test]
+    async fn rules_with_missing_schedule_or_destination_are_skipped_with_a_warning() {
+        use mongodb::bson::doc;
+        let mongo = common::start().await;
+        let db = tenant_with_inbound(&mongo, "acme").await;
+        for name in ["Ufficio", "Sera", "Notte"] {
+            create_schedule(&db, name, None, &[ScheduleRule::default()])
+                .await
+                .unwrap();
+        }
+        assert!(
+            set_inbound_rules(
+                &db,
+                "ufficio",
+                &[
+                    rule_to("Sera", DestinationKind::Extension, "101"),
+                    rule_to("Notte", DestinationKind::Queue, "600"),
+                    rule_to("Ufficio", DestinationKind::Queue, "600"),
+                ]
+            )
+            .await
+            .unwrap()
+        );
+        assert!(delete_schedule(&db, "Sera").await.unwrap());
+        db.collection::<mongodb::bson::Document>("inbound_routes")
+            .update_one(
+                doc! { "_id": "ufficio" },
+                doc! { "$set": { "rules.1.destination.number": "699" } },
+            )
+            .await
+            .unwrap();
+
+        let (_, dialplan, logs) = generate_logged(&mongo).await;
+
+        let inbound = context(&dialplan, "from-trunk-acme-prov");
+        assert!(!inbound.contains("sch_Sera"), "{inbound}");
+        assert!(!inbound.contains("sch_Notte"), "{inbound}");
+        assert!(
+            inbound.contains("same => n,Gosub(tenant-acme-sch_Ufficio,s,1)\n"),
+            "{inbound}"
+        );
+        assert!(
+            inbound.contains("GotoIf($[${YGG_SCH}=1]?tenant-acme-in_ufficio,3,1)\n"),
+            "{inbound}"
+        );
+        assert!(inbound.contains("schedule: ,matched: 1,destination: extension,number: 100)\nsame => n,Dial(PJSIP/acme-100)\n"), "{inbound}");
+        assert!(logs.contains("WARN"), "{logs}");
+        assert!(logs.contains("Sera"), "{logs}");
+        assert!(logs.contains("699"), "{logs}");
+
+        // Tutte le regole saltate: lo stesso testo della Fase 1.
+        delete_schedule(&db, "Ufficio").await.unwrap();
+        let (_, dialplan) = generate(&mongo).await;
+        let inbound = context(&dialplan, "from-trunk-acme-prov");
+        assert!(
+            inbound.starts_with(&format!(
+                "exten => 0612345678,1,{MARKER}\nsame => n,Dial(PJSIP/acme-100)\n"
+            )),
+            "{inbound}"
+        );
+    }
+
+    #[tokio::test]
+    async fn schedules_of_two_tenants_stay_separate() {
+        let mongo = common::start().await;
+        let acme = tenant_with_inbound(&mongo, "acme").await;
+        let beta = tenant_with_inbound(&mongo, "beta").await;
+        create_schedule(
+            &acme,
+            "Ufficio",
+            None,
+            &[ScheduleRule {
+                times: times(&[("09:00", "10:00")]),
+                ..ScheduleRule::default()
+            }],
+        )
+        .await
+        .unwrap();
+        create_schedule(
+            &beta,
+            "Ufficio",
+            None,
+            &[ScheduleRule {
+                times: times(&[("15:00", "16:00")]),
+                ..ScheduleRule::default()
+            }],
+        )
+        .await
+        .unwrap();
+        let mut settings = get_settings(&beta).await.unwrap();
+        settings.timezone = "America/New_York".to_string();
+        update_settings(&beta, &settings).await.unwrap();
+        for db in [&acme, &beta] {
+            assert!(
+                set_inbound_rules(
+                    db,
+                    "ufficio",
+                    &[rule_to("Ufficio", DestinationKind::Queue, "600")]
+                )
+                .await
+                .unwrap()
+            );
+        }
+
+        let (_, dialplan) = generate(&mongo).await;
+
+        let a = context(&dialplan, "tenant-acme-sch_Ufficio");
+        let b = context(&dialplan, "tenant-beta-sch_Ufficio");
+        assert!(
+            a.contains("GotoIfTime(09:00-09:59,*,*,*,Europe/Rome?"),
+            "{a}"
+        );
+        assert!(
+            b.contains("GotoIfTime(15:00-15:59,*,*,*,America/New_York?"),
+            "{b}"
+        );
+        assert!(!a.contains("15:00") && !b.contains("09:00"));
+        let acme_in = context(&dialplan, "from-trunk-acme-prov");
+        let beta_in = context(&dialplan, "from-trunk-beta-prov");
+        assert!(
+            acme_in.contains("Gosub(tenant-acme-sch_Ufficio,s,1)")
+                && !acme_in.contains("tenant-beta"),
+            "{acme_in}"
+        );
+        assert!(
+            beta_in.contains("Gosub(tenant-beta-sch_Ufficio,s,1)")
+                && !beta_in.contains("tenant-acme"),
+            "{beta_in}"
+        );
+        assert!(context(&dialplan, "tenant-beta-in_ufficio").contains("Queue(beta-600)"));
+    }
+
+    /// Nei nomi dei context e negli argomenti finiscono solo valori
+    /// validati: un orario o un fuso modificati a mano non entrano.
+    #[tokio::test]
+    async fn only_validated_names_reach_the_contexts() {
+        use mongodb::bson::doc;
+        let mongo = common::start().await;
+        let db = tenant_with_inbound(&mongo, "acme").await;
+        create_schedule(&db, "Ufficio", None, &office().rules[..1])
+            .await
+            .unwrap();
+        assert!(
+            set_inbound_rules(
+                &db,
+                "ufficio",
+                &[rule_to("Ufficio", DestinationKind::Queue, "600")]
+            )
+            .await
+            .unwrap()
+        );
+        db.collection::<mongodb::bson::Document>("schedules")
+            .insert_one(doc! { "_id": "x-y,1)", "rules": [ {} ], "created_at": mongodb::bson::DateTime::now() })
+            .await
+            .unwrap();
+        db.collection::<mongodb::bson::Document>("inbound_routes")
+            .update_one(doc! { "_id": "ufficio" }, doc! { "$push": { "rules": { "schedule": "x-y,1)", "destination": { "kind": "extension", "number": "101" } } } })
+            .await
+            .unwrap();
+        db.collection::<mongodb::bson::Document>("tenant_settings")
+            .update_one(
+                doc! { "_id": "tenant" },
+                doc! { "$set": { "timezone": "Europe/Rome?x", "cdr_retention_months": 12, "mask_external_names": false, "default_country": "IT" } },
+            )
+            .upsert(true)
+            .await
+            .unwrap();
+
+        let (_, dialplan, logs) = generate_logged(&mongo).await;
+
+        assert!(!dialplan.contains("x-y"), "{dialplan}");
+        assert!(!dialplan.contains("?x"), "{dialplan}");
+        assert!(context(&dialplan, "tenant-acme-sch_Ufficio").contains("Europe/Rome?"));
+        assert!(logs.contains("x-y"), "{logs}");
+        assert!(logs.contains("Europe/Rome?x"), "{logs}");
+    }
+
+    /// La generazione espande le date dal giorno corrente nel fuso del
+    /// tenant: rigenerare sposta l'orizzonte.
+    #[tokio::test]
+    async fn generation_moves_the_horizon_from_today() {
+        let mongo = common::start().await;
+        let db = tenant_with_inbound(&mongo, "acme").await;
+        create_schedule(
+            &db,
+            "Lunedi",
+            None,
+            &[ScheduleRule {
+                weekdays: vec![nth(2, Day::Mon)],
+                ..ScheduleRule::default()
+            }],
+        )
+        .await
+        .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let read = || std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+
+        let now: Timestamp = "2026-11-08T23:30:00Z".parse().unwrap(); // 9 novembre a Roma
+        generate_config_at(&mongo.ctx, tmp.path(), now)
+            .await
+            .unwrap();
+        let first = context(&read(), "tenant-acme-sch_Lunedi");
+        assert_eq!(dates_in(&first).first(), Some(&20261109), "{first}");
+        assert_eq!(dates_in(&first).last(), Some(&20271213), "{first}");
+
+        generate_config_at(
+            &mongo.ctx,
+            tmp.path(),
+            now + SignedDuration::from_hours(24 * 30),
+        )
+        .await
+        .unwrap();
+        let later = context(&read(), "tenant-acme-sch_Lunedi");
+        assert_eq!(dates_in(&later).first(), Some(&20261214), "{later}");
+        assert_eq!(dates_in(&later).last(), Some(&20280110), "{later}");
+    }
+
+    /// Review Focus 2: all'avvio, se l'ultima generazione è più vecchia
+    /// dell'orizzonte, un `warn` lo dice.
+    #[tokio::test]
+    async fn expired_horizon_is_reported_at_startup() {
+        let mongo = common::start().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let logs = Logs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let now: Timestamp = "2026-11-10T03:00:00Z".parse().unwrap();
+
+        assert!(!warn_if_horizon_expired(tmp.path(), now), "nessun file");
+        generate_config_at(&mongo.ctx, tmp.path(), now)
+            .await
+            .unwrap();
+        assert!(!warn_if_horizon_expired(
+            tmp.path(),
+            now + SignedDuration::from_hours(24 * 399)
+        ));
+        assert!(
+            String::from_utf8(logs.0.lock().unwrap().clone())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(warn_if_horizon_expired(
+            tmp.path(),
+            now + SignedDuration::from_hours(24 * 401)
+        ));
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            text.contains("WARN") && text.contains("orizzonte"),
+            "{text}"
+        );
+    }
+}
