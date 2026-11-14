@@ -58,8 +58,44 @@ pub async fn run(state: AppState) {
 
 #[cfg(test)]
 mod tests {
-    use super::next_run;
+    use super::{next_run, run};
     use jiff::Zoned;
+
+    /// Stato senza MongoDB raggiungibile: il driver si collega solo alla
+    /// prima operazione, e il task in attesa non ne fa.
+    async fn state() -> crate::tenant::AppState {
+        let mongo = yggdrasil_db::MongoContext::connect("mongodb://127.0.0.1:1/")
+            .await
+            .unwrap();
+        crate::tenant::AppState {
+            mongo: std::sync::Arc::new(mongo),
+            key: axum_extra::extract::cookie::Key::generate(),
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+            asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+            active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+            ari: None,
+            hotdesk: Default::default(),
+            asterisk_config_dir: std::env::temp_dir(),
+            asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        }
+    }
+
+    /// Il task in attesa della notte si ferma subito quando lo stato viene
+    /// spento.
+    #[tokio::test]
+    async fn the_task_stops_with_the_shutdown_token() {
+        let state = state().await;
+        let token = state.shutdown.clone();
+        let task = tokio::spawn(run(state));
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+        token.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("il task non si è fermato")
+            .unwrap();
+    }
 
     fn at(text: &str) -> Zoned {
         text.parse().unwrap()

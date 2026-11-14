@@ -3428,6 +3428,21 @@ mod schedules {
                 }],
             ),
             schedule("Sempre", vec![ScheduleRule::default()]),
+            // Fascia con inizio uguale alla fine (solo a mano): mai.
+            schedule(
+                "FasciaVuota",
+                vec![
+                    ScheduleRule {
+                        times: times(&[("10:00", "10:00")]),
+                        ..ScheduleRule::default()
+                    },
+                    ScheduleRule {
+                        weekdays: days(&[Day::Wed]),
+                        times: times(&[("08:00", "09:00"), ("11:00", "11:00")]),
+                        ..ScheduleRule::default()
+                    },
+                ],
+            ),
             schedule(
                 "Mancante",
                 vec![
@@ -3563,7 +3578,7 @@ mod schedules {
             .and_then(|c| c.strip_suffix(']'))
             .unwrap();
         inner.split(" & ").all(|term| {
-            let (left, op, right) = ["${YGG_SCH}=", " >= ", " <= ", " < "]
+            let (left, op, right) = ["${YGG_SCH}=", " >= ", " <= ", " < ", " > "]
                 .iter()
                 .find_map(|op| term.split_once(op).map(|(l, r)| (l, op.trim(), r)))
                 .unwrap_or_else(|| panic!("termine {term}"));
@@ -3582,6 +3597,7 @@ mod schedules {
                 ">=" => left >= right,
                 "<=" => left <= right,
                 "<" => left < right,
+                ">" => left > right,
                 _ => unreachable!(),
             }
         })
@@ -3718,7 +3734,9 @@ mod schedules {
             office.contains("Gosub(tenant-acme-sch_Festivita,s,1)"),
             "{office}"
         );
-        assert!(!office.contains("STRFTIME"), "{office}");
+        // Le regole di Ufficio sono native; legge la data solo per il
+        // limite dell'orizzonte, perché Festività è espansa.
+        assert_eq!(office.matches("STRFTIME").count(), 2, "{office}");
 
         // Venerdì e domenica 22:00–02:00: la coda è del giorno dopo.
         let night = schedule_dialplan("acme", &all["Notte"], &all, TZ, from, 400);
@@ -3758,8 +3776,11 @@ mod schedules {
     }
 
     /// Le date di 8 cifre nelle condizioni del testo.
+    /// (Il limite dell'orizzonte, `> …]?off`, escluso.)
     fn dates_in(text: &str) -> Vec<i64> {
-        text.split(|c: char| !c.is_ascii_digit())
+        text.lines()
+            .filter(|line| !line.ends_with("?off)"))
+            .flat_map(|line| line.split(|c: char| !c.is_ascii_digit()))
             .filter(|token| token.len() == 8)
             .map(|token| token.parse().unwrap())
             .collect()
@@ -3926,8 +3947,27 @@ mod schedules {
             christmas.to_zoned(zone.clone())
         ));
         assert!(!run(&contexts, "Festivita", christmas));
-        let tuesday = local(date(2028, 1, 4), 10, 0);
-        assert!(run(&contexts, "Ufficio", tuesday));
+        // Ufficio è nativo ma esclude Festività, che è espansa: oltre
+        // l'orizzonte non corrisponde più nemmeno lui, invece di tornare
+        // aperto nei giorni di festa.
+        assert!(!run(&contexts, "Ufficio", local(date(2027, 12, 27), 10, 0)));
+        assert!(!run(&contexts, "Ufficio", local(date(2028, 1, 4), 10, 0)));
+        assert!(!run(&contexts, "Composto", local(date(2028, 1, 4), 12, 30)));
+        // Il 13 dicembre 2027, ultimo giorno dell'orizzonte, sì.
+        assert!(run(&contexts, "Ufficio", local(date(2027, 12, 13), 10, 0)));
+        // Solo nativo: corrisponde ancora.
+        assert!(run(&contexts, "Notte", local(date(2028, 1, 7), 23, 0)));
+        let office = schedule_dialplan("acme", &all["Ufficio"], &all, TZ, from, 400);
+        assert!(
+            office.contains("GotoIf($[${LOCAL(YGG_D)} > 20271213]?off)"),
+            "{office}"
+        );
+        assert!(
+            office.contains("same => n(off),Set(YGG_SCH=0)\nsame => n,Return()\n"),
+            "{office}"
+        );
+        let night = schedule_dialplan("acme", &all["Notte"], &all, TZ, from, 400);
+        assert!(!night.contains("off"), "{night}");
     }
 
     async fn tenant_with_inbound(mongo: &common::TestMongo, slug: &str) -> mongodb::Database {
@@ -4320,5 +4360,135 @@ mod schedules {
             text.contains("WARN") && text.contains("orizzonte"),
             "{text}"
         );
+        // La prima riga dice anche dove finisce l'orizzonte (senza tenant,
+        // da oggi in UTC), e il controllo usa quella.
+        let first = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+        let first = first.lines().next().unwrap().to_string();
+        assert!(first.contains("fino al 2027-12-15T00:00:00"), "{first}");
+        std::fs::write(
+            tmp.path().join("extensions.conf"),
+            "; yggdrasil: generato il 2026-11-10T03:00:00Z, orizzonte degli orari fino al 2026-11-20T00:00:00Z\n",
+        )
+        .unwrap();
+        assert!(!warn_if_horizon_expired(
+            tmp.path(),
+            "2026-11-19T23:00:00Z".parse().unwrap()
+        ));
+        assert!(warn_if_horizon_expired(
+            tmp.path(),
+            "2026-11-20T01:00:00Z".parse().unwrap()
+        ));
+        // Una prima riga enorme non si legge tutta.
+        std::fs::write(tmp.path().join("extensions.conf"), "x".repeat(1 << 20)).unwrap();
+        assert!(!warn_if_horizon_expired(tmp.path(), now));
+    }
+
+    /// Asterisk tronca i nomi dei context a 79 caratteri: oltre, il nome si
+    /// accorcia con un suffisso deterministico, diverso per nomi diversi.
+    #[tokio::test]
+    async fn long_context_names_are_shortened_without_collisions() {
+        let mongo = common::start().await;
+        let slug = "a".repeat(30) + "-b"; // 32 caratteri
+        make_active_tenant(&mongo.ctx, &slug, "Lungo").await;
+        let db = mongo.ctx.tenant(&TenantSlug::parse(&slug).unwrap());
+        create_extension(&db, "100", "Uno", &slug).await.unwrap();
+        let trunk = "t".repeat(64);
+        create_trunk(&db, &trunk, "Provider", "sip.provider.test", 5060, "u", "p")
+            .await
+            .unwrap();
+        let route = "r".repeat(64);
+        create_inbound_route(
+            &db,
+            &route,
+            &trunk,
+            "0612345678",
+            &to(DestinationKind::Extension, "100"),
+        )
+        .await
+        .unwrap();
+        let first = "s".repeat(63) + "1";
+        let second = "s".repeat(63) + "2";
+        for name in [&first, &second] {
+            create_schedule(
+                &db,
+                name,
+                None,
+                &[ScheduleRule {
+                    times: times(&[("09:00", "10:00")]),
+                    ..ScheduleRule::default()
+                }],
+            )
+            .await
+            .unwrap();
+        }
+        create_schedule(&db, "Rif", None, &[reference(&first, false)])
+            .await
+            .unwrap();
+        assert!(
+            set_inbound_rules(
+                &db,
+                &route,
+                &[
+                    rule_to(&first, DestinationKind::Extension, "100"),
+                    rule_to(&second, DestinationKind::Extension, "100")
+                ]
+            )
+            .await
+            .unwrap()
+        );
+
+        let (pjsip, dialplan) = generate(&mongo).await;
+
+        let names: Vec<&str> = dialplan
+            .lines()
+            .filter_map(|line| line.strip_prefix('[').and_then(|l| l.strip_suffix(']')))
+            .collect();
+        for name in &names {
+            assert!(name.len() <= 79, "{name}");
+        }
+        let unique: std::collections::HashSet<&&str> = names.iter().collect();
+        assert_eq!(unique.len(), names.len(), "{names:?}");
+        let schedules: Vec<&&str> = names.iter().filter(|n| n.contains("-sch_")).collect();
+        assert_eq!(schedules.len(), 3, "{names:?}");
+        assert!(
+            names
+                .iter()
+                .any(|n| n.starts_with(&format!("tenant-{slug}-in_"))),
+            "{names:?}"
+        );
+        let inbound = names.iter().find(|n| n.starts_with("from-trunk-")).unwrap();
+        assert!(pjsip.contains(&format!("context = {inbound}\n")), "{pjsip}");
+        // Ogni salto porta a un context che esiste.
+        for line in dialplan.lines() {
+            for (start, call) in [("Gosub(", ",s,1)"), ("?", ",1,1)")] {
+                if let Some(rest) = line.split_once(start).map(|(_, r)| r)
+                    && let Some((target, _)) = rest.split_once(call)
+                    && target.starts_with("tenant-")
+                {
+                    assert!(names.contains(&target), "{target} in {line}");
+                }
+            }
+        }
+        // Lo stesso nome dà sempre lo stesso context.
+        let (_, again) = generate(&mongo).await;
+        assert_eq!(
+            again.lines().skip(1).collect::<Vec<_>>(),
+            dialplan.lines().skip(1).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn missing_zoneinfo_is_detected() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("Europe")).unwrap();
+        std::fs::write(tmp.path().join("Europe/Rome"), "TZif").unwrap();
+        assert!(!yggdrasil_telephony::config_gen::zoneinfo_missing(
+            tmp.path(),
+            "Europe/Rome"
+        ));
+        assert!(yggdrasil_telephony::config_gen::zoneinfo_missing(
+            tmp.path(),
+            "America/New_York"
+        ));
     }
 }

@@ -428,6 +428,11 @@ fn time_and_day_match(rule: &ScheduleRule, at: &Zoned) -> bool {
             return false;
         };
         let (start, end) = (i32::from(start), i32::from(end));
+        // Inizio uguale alla fine: rifiutata in scrittura, mai vera in un
+        // documento modificato a mano (come nel dialplan).
+        if start == end {
+            return false;
+        }
         if start < end {
             start <= minute && minute < end && day_matches(rule, date)
         } else {

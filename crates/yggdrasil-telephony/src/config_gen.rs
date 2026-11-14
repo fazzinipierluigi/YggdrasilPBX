@@ -63,7 +63,7 @@ use crate::validation::{
 };
 use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Span, Timestamp};
+use jiff::{Span, Timestamp};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use yggdrasil_db::{MongoContext, TenantSlug};
@@ -298,7 +298,7 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
          contact = sip:{uri_host}:{port}\n\n\
          [{qualified}]\n\
          type = endpoint\n\
-         context = from-trunk-{slug}-{name}\n\
+         context = {context}\n\
          disallow = all\n\
          allow = alaw,ulaw\n\
          direct_media = no\n\
@@ -307,7 +307,7 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
          identify_by = ip\n\
          {endpoint_extra}\
          aors = {qualified}\n\n",
-        name = trunk.name,
+        context = trunk_context(slug, &trunk.name),
     ));
     if identify {
         out.push_str(&format!(
@@ -484,7 +484,7 @@ fn inbound_trunk_context(
             "UserEvent(YggStep,kind: inbound_route,route: {},trunk: {},did: ${{FILTER(0-9+,${{EXTEN}})}})",
             route.name, trunk.name
         )];
-        let rule_context = format!("tenant-{slug}-in_{}", route.name);
+        let rule_context = context_name(format!("tenant-{slug}-in_{}", route.name));
         let mut rule_targets = String::new();
         for (index, rule) in route.rules.iter().enumerate() {
             let position = index + 1;
@@ -539,13 +539,14 @@ fn inbound_trunk_context(
         }
     }
     let context = format!(
-        "[from-trunk-{slug}-{name}]\n\
+        "[{context}]\n\
          {exact}\
          {any}\
          exten => h,1,Hangup()\n\
          exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant {slug}: DID ${{FILTER(0-9a-zA-Z+*#,${{EXTEN}})}} senza rotta sul trunk {name})\n\
          same => n,Hangup(1)\n\n",
         name = trunk.name,
+        context = trunk_context(slug, &trunk.name),
     );
     (context, rule_contexts)
 }
@@ -1597,9 +1598,12 @@ fn astdb_context() -> String {
 /// Giorni, da oggi nel fuso del tenant, per cui le regole degli orari che
 /// `GotoIfTime` non sa valutare sono espanse in date concrete. La
 /// configurazione si rigenera ogni notte: se `yggdrasil` resta fermo, gli
-/// orari restano giusti fino alla fine dell'orizzonte, poi quelle regole non
-/// corrispondono più (la chiamata passa alla regola successiva o ad
-/// «altrimenti»).
+/// orari restano giusti fino alla fine dell'orizzonte. Oltre, un orario che
+/// usa parti espanse, sue o degli orari che richiama ([`uses_expansion`]),
+/// non corrisponde più del tutto: la chiamata passa alla regola successiva
+/// o ad «altrimenti». Così «Ufficio tranne Festività» non torna aperto nei
+/// giorni di festa quando l'esclusione espansa scade. Gli orari solo nativi
+/// continuano a valere.
 pub const SCHEDULE_HORIZON_DAYS: u32 = 400;
 
 /// Nomi di `GotoIfTime` dei giorni della settimana (lunedì per primo) e dei
@@ -1614,7 +1618,46 @@ const MONTH_NAMES: [&str; 12] = [
 const GENERATED_PREFIX: &str = "; yggdrasil: generato il ";
 
 fn schedule_context(slug: &str, name: &str) -> String {
-    format!("tenant-{slug}-sch_{name}")
+    context_name(format!("tenant-{slug}-sch_{name}"))
+}
+
+/// Lunghezza massima del nome di un context: Asterisk tronca i nomi più
+/// lunghi (`AST_MAX_CONTEXT`), e due nomi con lo stesso inizio finirebbero
+/// nello stesso context.
+const MAX_CONTEXT_LEN: usize = 79;
+/// Cifre esadecimali (di SHA-1) del suffisso dei nomi accorciati.
+const CONTEXT_HASH_LEN: usize = 20;
+
+/// Il nome del context, oppure, se supera [`MAX_CONTEXT_LEN`], i suoi primi
+/// caratteri, `-` e un suffisso deterministico (SHA-1 del nome intero). I
+/// primi 58 caratteri comprendono sempre `tenant-{slug}-sch_`, `…-in_` o
+/// `from-trunk-{slug}-` (slug di al più 32 caratteri): il tenant e il tipo
+/// restano nel nome. Un nome non accorciato non ha `-` dopo il tipo (gli
+/// identificatori non lo ammettono), quindi un nome accorciato non coincide
+/// mai con uno intero; due nomi accorciati diversi differiscono nel
+/// suffisso, salvo una collisione di SHA-1 su 80 bit.
+fn context_name(name: String) -> String {
+    use sha1::{Digest, Sha1};
+    if name.len() <= MAX_CONTEXT_LEN {
+        return name;
+    }
+    let hash: String = Sha1::digest(name.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+        .chars()
+        .take(CONTEXT_HASH_LEN)
+        .collect();
+    let prefix: String = name
+        .chars()
+        .take(MAX_CONTEXT_LEN - CONTEXT_HASH_LEN - 1)
+        .collect();
+    format!("{prefix}-{hash}")
+}
+
+/// Context `from-trunk-{slug}-{trunk}` del trunk.
+fn trunk_context(slug: &str, trunk: &str) -> String {
+    context_name(format!("from-trunk-{slug}-{trunk}"))
 }
 
 fn hhmm(minute: u16) -> String {
@@ -1668,20 +1711,10 @@ enum RuleTests {
 /// con giorni del mese o mesi lo spostamento sbaglierebbe a fine mese e la
 /// regola si espande in date.
 fn native_tests(rule: &ScheduleRule, tz: &str) -> Option<RuleTests> {
-    let native = rule.weekdays.iter().all(|w| w.ordinal.is_none())
-        && rule.monthdays.iter().all(|d| (1..=31).contains(d))
-        && rule.months.iter().all(|m| (1..=12).contains(m))
-        && rule.date_range.is_none()
-        && rule.dates.is_empty()
-        && rule.easter_offsets.is_empty();
-    if !native {
+    if !is_native(rule) {
         return None;
     }
     let ranges = rule_ranges(rule);
-    let overnight = ranges.iter().any(|(start, end)| end < start);
-    if overnight && (!rule.monthdays.is_empty() || !rule.months.is_empty()) {
-        return None;
-    }
     let weekday = |shift: usize| {
         time_field(rule.weekdays.iter().map(|w| {
             let index = Weekday::from(w.day).to_monday_zero_offset() as usize;
@@ -1719,6 +1752,56 @@ fn native_tests(rule: &ScheduleRule, tz: &str) -> Option<RuleTests> {
         }
     }
     Some(RuleTests::Any(tests))
+}
+
+/// `true` se `GotoIfTime` sa valutare la regola da solo (vedi
+/// [`native_tests`]); altrimenti la regola si espande in date.
+fn is_native(rule: &ScheduleRule) -> bool {
+    let calendar = rule.weekdays.iter().all(|w| w.ordinal.is_none())
+        && rule.monthdays.iter().all(|d| (1..=31).contains(d))
+        && rule.months.iter().all(|m| (1..=12).contains(m))
+        && rule.date_range.is_none()
+        && rule.dates.is_empty()
+        && rule.easter_offsets.is_empty();
+    let overnight = rule_ranges(rule).iter().any(|(start, end)| end < start);
+    calendar && !(overnight && (!rule.monthdays.is_empty() || !rule.months.is_empty()))
+}
+
+/// Regola scritta nel dialplan: quelle che richiamano un orario inesistente
+/// o con un nome non valido non corrispondono mai e si saltano.
+fn rule_written(rule: &ScheduleRule, all: &HashMap<String, Schedule>) -> bool {
+    rule.schedule_ref
+        .as_deref()
+        .is_none_or(|name| validate_identifier(name).is_ok() && all.contains_key(name))
+}
+
+/// `true` se l'orario `name`, o uno degli orari che richiama, ha una regola
+/// espansa in date: oltre l'orizzonte non corrisponde più.
+fn uses_expansion(name: &str, all: &HashMap<String, Schedule>) -> bool {
+    fn visit<'a>(
+        name: &'a str,
+        all: &'a HashMap<String, Schedule>,
+        seen: &mut HashSet<&'a str>,
+    ) -> bool {
+        if !seen.insert(name) {
+            return false;
+        }
+        let Some(schedule) = all.get(name) else {
+            return false;
+        };
+        schedule
+            .rules
+            .iter()
+            .filter(|rule| rule_written(rule, all))
+            .any(|rule| {
+                !is_native(rule)
+                    || rule
+                        .schedule_ref
+                        .as_deref()
+                        .is_some_and(|next| visit(next, all, seen))
+            })
+    }
+    visit(name, all, &mut HashSet::new())
 }
 
 /// Intervalli di giorni consecutivi, dal primo all'ultimo compresi.
@@ -1878,13 +1961,12 @@ pub fn schedule_dialplan(
         );
         return String::new();
     }
-    let mut expanded = false;
     let mut includes = Vec::new();
     let mut excludes = Vec::new();
     for (index, rule) in schedule.rules.iter().enumerate() {
         let reference = rule.schedule_ref.as_deref();
         if let Some(reference) = reference
-            && (validate_identifier(reference).is_err() || !all.contains_key(reference))
+            && !rule_written(rule, all)
         {
             tracing::warn!(
                 "tenant {slug}: la regola {} dell'orario {name} richiama l'orario {}, inesistente o non valido; saltata",
@@ -1893,10 +1975,7 @@ pub fn schedule_dialplan(
             );
             continue;
         }
-        let tests = native_tests(rule, tz).unwrap_or_else(|| {
-            expanded = true;
-            expanded_tests(rule, from, days)
-        });
+        let tests = native_tests(rule, tz).unwrap_or_else(|| expanded_tests(rule, from, days));
         let (target, list) = if rule.exclude {
             ("no", &mut excludes)
         } else {
@@ -1906,8 +1985,13 @@ pub fn schedule_dialplan(
             list.extend(steps);
         }
     }
+    let expanded = uses_expansion(name, all);
     let mut steps = Vec::new();
     if expanded {
+        // Ultimo giorno dell'orizzonte: dopo, l'orario non corrisponde più.
+        let last = from
+            .checked_add(Span::new().days(i64::from(days) - 1))
+            .unwrap_or(from);
         steps.push("Set(LOCAL(YGG_T)=${EPOCH})".to_string());
         steps.push(format!(
             "Set(LOCAL(YGG_D)=${{STRFTIME(${{LOCAL(YGG_T)}},{tz},%Y%m%d)}})"
@@ -1915,6 +1999,7 @@ pub fn schedule_dialplan(
         steps.push(format!(
             "Set(LOCAL(YGG_HM)=${{STRFTIME(${{LOCAL(YGG_T)}},{tz},%H%M)}})"
         ));
+        steps.push(format!("GotoIf($[${{LOCAL(YGG_D)}} > {}]?off)", ymd(last)));
     }
     let matched = !includes.is_empty();
     steps.extend(includes);
@@ -1928,6 +2013,10 @@ pub fn schedule_dialplan(
         steps.push("(no)Set(YGG_SCH=0)".to_string());
         steps.push("Return()".to_string());
     }
+    if expanded {
+        steps.push("(off)Set(YGG_SCH=0)".to_string());
+        steps.push("Return()".to_string());
+    }
     format!(
         "[{}]\n{}\n",
         schedule_context(slug, name),
@@ -1935,34 +2024,47 @@ pub fn schedule_dialplan(
     )
 }
 
-/// Istante dell'ultima generazione, dalla prima riga di `extensions.conf`.
-fn last_generation(config_dir: &Path) -> Option<Timestamp> {
-    use std::io::BufRead;
-    let file = std::fs::File::open(config_dir.join("extensions.conf")).ok()?;
-    let mut first = String::new();
-    std::io::BufReader::new(file).read_line(&mut first).ok()?;
-    first
-        .strip_prefix(GENERATED_PREFIX)?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+/// Directory del database dei fusi che legge Asterisk.
+const ZONEINFO_DIR: &str = "/usr/share/zoneinfo";
+
+/// `true` se in `base` (di solito `/usr/share/zoneinfo`) manca il file del
+/// fuso `tz`: Asterisk userebbe UTC senza dirlo (verificato su 22.11).
+pub fn zoneinfo_missing(base: &Path, tz: &str) -> bool {
+    !base.join(tz).is_file()
 }
 
-/// Da chiamare all'avvio, prima di rigenerare: `true`, con un `warn`, se la
-/// configurazione in `config_dir` è stata generata più di
-/// [`SCHEDULE_HORIZON_DAYS`] giorni prima di `now`. Nel frattempo le regole
-/// degli orari espanse in date non corrispondevano più. Un file assente o
-/// senza l'istante (di una versione precedente) non dà avvisi.
+/// Testo che, nella prima riga di `extensions.conf`, precede la fine
+/// dell'orizzonte.
+const HORIZON_END: &str = ", orizzonte degli orari fino al ";
+
+/// Fine dell'orizzonte degli orari, dalla prima riga di `extensions.conf`
+/// (letta al più per 256 byte).
+fn horizon_end(config_dir: &Path) -> Option<Timestamp> {
+    use std::io::{BufRead, Read};
+    let file = std::fs::File::open(config_dir.join("extensions.conf")).ok()?;
+    let mut first = String::new();
+    std::io::BufReader::new(file.take(256))
+        .read_line(&mut first)
+        .ok()?;
+    let (_, end) = first
+        .strip_prefix(GENERATED_PREFIX)?
+        .split_once(HORIZON_END)?;
+    end.split_whitespace().next()?.parse().ok()
+}
+
+/// Da chiamare all'avvio, prima di rigenerare: `true`, con un `warn`, se
+/// `now` è oltre la fine dell'orizzonte scritta dall'ultima generazione in
+/// `config_dir`. Nel frattempo gli orari con parti espanse in date non
+/// corrispondevano più. Un file assente o senza la fine dell'orizzonte (di
+/// una versione precedente) non dà avvisi.
 pub fn warn_if_horizon_expired(config_dir: &Path, now: Timestamp) -> bool {
-    let Some(generated) = last_generation(config_dir) else {
+    let Some(end) = horizon_end(config_dir) else {
         return false;
     };
-    let horizon = SignedDuration::from_hours(24 * i64::from(SCHEDULE_HORIZON_DAYS));
-    let expired = now.duration_since(generated) > horizon;
+    let expired = now >= end;
     if expired {
         tracing::warn!(
-            "la configurazione di Asterisk è del {generated}, oltre l'orizzonte degli orari ({SCHEDULE_HORIZON_DAYS} giorni): fino a questa rigenerazione le regole espanse in date non corrispondevano più"
+            "l'orizzonte degli orari della configurazione di Asterisk è finito il {end}: fino a questa rigenerazione gli orari con date espanse non corrispondevano più"
         );
     }
     expired
@@ -2007,9 +2109,22 @@ pub async fn generate_config_at(
     }
 
     let mut pjsip = pjsip_header();
-    let mut dialplan = format!(
-        "{GENERATED_PREFIX}{now} (orizzonte degli orari: {SCHEDULE_HORIZON_DAYS} giorni)\n\n"
-    );
+    let mut dialplan = String::new();
+    // Fine dell'orizzonte: la mezzanotte dopo l'ultimo giorno espanso, la
+    // prima fra i tenant (senza tenant, in UTC).
+    let horizon_after = |zone: TimeZone| {
+        now.to_zoned(zone.clone())
+            .date()
+            .checked_add(Span::new().days(i64::from(SCHEDULE_HORIZON_DAYS)))
+            .ok()
+            .and_then(|date| date.to_zoned(zone).ok())
+            .map(|end| end.timestamp())
+    };
+    let mut end = if tenants.is_empty() {
+        horizon_after(TimeZone::UTC).unwrap_or(Timestamp::MAX)
+    } else {
+        Timestamp::MAX
+    };
     let mut queues_conf = String::new();
 
     for tenant in &tenants {
@@ -2123,9 +2238,19 @@ pub async fn generate_config_at(
 
         // Orari: una subroutine ciascuno, con le date espanse da oggi nel
         // fuso del tenant.
-        let from = TimeZone::get(&tenant.timezone)
-            .map(|zone| now.to_zoned(zone).date())
-            .unwrap_or_else(|_| now.to_zoned(TimeZone::UTC).date());
+        let zone = TimeZone::get(&tenant.timezone).unwrap_or(TimeZone::UTC);
+        let from = now.to_zoned(zone.clone()).date();
+        if let Some(tenant_end) = horizon_after(zone) {
+            end = end.min(tenant_end);
+        }
+        if !tenant.schedules.is_empty()
+            && zoneinfo_missing(Path::new(ZONEINFO_DIR), &tenant.timezone)
+        {
+            tracing::warn!(
+                "tenant {slug_str}: manca {ZONEINFO_DIR}/{}: Asterisk valuterebbe gli orari in UTC (installare tzdata)",
+                tenant.timezone
+            );
+        }
         let mut schedule_names: Vec<&String> = tenant.schedules.keys().collect();
         schedule_names.sort();
         let mut schedules: HashSet<&str> = HashSet::new();
@@ -2222,6 +2347,9 @@ pub async fn generate_config_at(
     // Nessun rollback tra i tre file: se una scrittura fallisce, quelli già
     // sostituiti restano nuovi. Ogni singolo file è comunque sempre intero.
     write_atomic(&config_dir.join("pjsip.conf"), &pjsip, Some(0o600))?;
+    let dialplan = format!(
+        "{GENERATED_PREFIX}{now}{HORIZON_END}{end} ({SCHEDULE_HORIZON_DAYS} giorni)\n\n{dialplan}"
+    );
     write_atomic(&config_dir.join("extensions.conf"), &dialplan, None)?;
     write_atomic(&config_dir.join("queues.conf"), &queues_conf, Some(0o600))?;
     Ok(())

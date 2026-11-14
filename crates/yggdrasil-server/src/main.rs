@@ -478,8 +478,15 @@ async fn service_main() {
         std::process::exit(1);
     }
     // Ogni notte alle 03:00 la rigenerazione sposta l'orizzonte degli orari;
-    // il task non blocca l'avvio.
-    tokio::spawn(yggdrasil_server::nightly::run(state.clone()));
+    // il task non blocca l'avvio e si ferma con `shutdown_token`.
+    let nightly = tokio::spawn(yggdrasil_server::nightly::run(state.clone()));
+    // Il segnale cancella anche `shutdown_token` (cioè `state.shutdown`): i
+    // task che lo guardano, come quello notturno, si fermano con il servizio.
+    let signal_token = shutdown_token.clone();
+    let shutdown = async move {
+        shutdown_signal.await;
+        signal_token.cancel();
+    };
 
     let local_channel = yggdrasil_server::tui_channel::LocalChannel {
         path: config.tui_socket.clone(),
@@ -489,12 +496,12 @@ async fn service_main() {
 
     let cdr_mongo = state.mongo.clone();
     let hotdesk = state.hotdesk.clone();
-    if let Err(error) = run_with_asterisk(
+    let served = run_with_asterisk(
         config,
         placeholder_app(state),
         asterisk_config,
         None,
-        shutdown_signal,
+        shutdown,
         asterisk_reload,
         asterisk_status_tx,
         active_calls_tx,
@@ -503,8 +510,15 @@ async fn service_main() {
         Some(local_channel),
         hotdesk,
     )
-    .await
-    {
+    .await;
+    // Anche se il servizio è fallito: il task notturno si ferma e una
+    // generazione in corso finisce (sotto il lock della generazione) prima
+    // dell'uscita, senza lasciare file a metà.
+    shutdown_token.cancel();
+    if let Err(error) = nightly.await {
+        tracing::error!("rigenerazione notturna terminata in modo anomalo: {error}");
+    }
+    if let Err(error) = served {
         tracing::error!("errore del servizio: {error}");
         std::process::exit(1);
     }
