@@ -39,6 +39,11 @@
 //! subroutine `tenant-{slug}-sch_{nome}` (vedi [`schedule_dialplan`]) e una
 //! rotta in entrata con regole le chiama in ordine prima di «altrimenti».
 //! `sch_` e `in_` seguono la regola di `out_`: lo slug non contiene `_`.
+//! Le rotte in uscita valutano le loro regole in ordine (orario, chi chiama,
+//! prefisso) e provano i trunk del gruppo che vince, con il failover e
+//! l'ordine per costo calcolato qui (vedi [`outbound_route_context`]). Il
+//! limite di canali di un trunk si conta con `GROUP` (vedi
+//! [`channel_group`]).
 //! I tre file sono sostituiti in modo atomico (temporaneo + rename) e la generazione è serializzata nel processo; non c'è rollback tra i file.
 
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
@@ -49,17 +54,20 @@ use crate::extension::{
 };
 use crate::queue::{Queue, list_queues};
 use crate::route::{
-    Destination, DestinationKind, InboundRoute, OutboundRoute, list_inbound_routes,
-    list_outbound_routes,
+    Destination, DestinationKind, InboundRoute, OutboundRoute, OutboundRule, TrunkGroup,
+    TrunkStrategy, list_inbound_routes, list_outbound_routes,
 };
 use crate::schedule::{
     Schedule, ScheduleRule, day_matches, list_schedules, parse_hhmm, reaches_cycle,
 };
 use crate::settings::{DEFAULT_TIMEZONE, canonical_timezone, get_settings};
-use crate::trunk::{Trunk, TrunkApproval, TrunkAuthMode, list_trunks};
+use crate::trunk::{
+    MAX_CHANNELS_RANGE, Trunk, TrunkApproval, TrunkAuthMode, list_trunks, order_by_cost,
+};
 use crate::validation::{
     validate_caller_id, validate_config_value, validate_did, validate_identifier,
-    validate_mobile_number, validate_name, validate_pattern, validate_prepend,
+    validate_mobile_number, validate_name, validate_number_prefix, validate_pattern,
+    validate_prepend,
 };
 use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
@@ -342,20 +350,16 @@ fn caller_id_fallback(slug: &str, route: &OutboundRoute, trunk: &Trunk) -> Strin
             caller_id.escape_debug()
         );
     }
-    "${FILTER(0123456789+,${CALLERID(num)})}".to_string()
+    CALLER_NUMBER.to_string()
 }
 
-/// Context `tenant-{slug}-out_{priorità}` di una rotta in uscita, oppure
-/// `None` (con un `warn`) se la rotta è orfana o ha valori non validi.
-///
-/// Il numero composto è un dato del chiamante: nell'argomento di `Dial`
-/// passa da `FILTER` con le sole cifre, `*`, `#` e `+`. Senza, con un
-/// pattern come `_0X.` un interno che compone `01&PJSIP/altro-100` farebbe
-/// squillare anche un endpoint di un altro tenant (`&` separa le
-/// destinazioni di `Dial`).
+/// Ripiego finale del CallerID in uscita: il numero del chiamante ridotto a
+/// cifre e `+`.
+const CALLER_NUMBER: &str = "${FILTER(0123456789+,${CALLERID(num)})}";
+
 /// Perché una rotta in uscita non entra nel dialplan.
 enum RouteSkip {
-    /// Trunk inesistente, non valido o non approvato (non fra `trunks`).
+    /// Nessun trunk utilizzabile, né in «altrimenti» né nelle regole.
     Trunk,
     /// Nome, pattern o prefisso non validi.
     Invalid,
@@ -363,29 +367,456 @@ enum RouteSkip {
 
 /// La rotta entra nel dialplan se almeno un trunk del gruppo «altrimenti»
 /// o di una regola è fra quelli utilizzabili (`trunks`, già filtrati con
-/// [`trunk_skip_reason`]), senza log. Restituisce il primo utilizzabile,
-/// prima in «altrimenti» e poi nelle regole in ordine: per ora il dialplan
-/// esce solo da quello (gruppi e regole nel dialplan arrivano dopo).
-fn route_check<'t>(route: &OutboundRoute, trunks: &'t [Trunk]) -> Result<&'t Trunk, RouteSkip> {
-    let trunk = route
+/// [`trunk_skip_reason`]) e i suoi valori sono validi, senza log. La stessa
+/// decisione per la generazione e per [`mobile_reach`]; da quale trunk esce
+/// una chiamata lo decidono poi le regole ([`outbound_route_context`]).
+fn route_check(route: &OutboundRoute, trunks: &[Trunk]) -> Result<(), RouteSkip> {
+    let usable = route
         .fallback
         .trunks
         .iter()
         .chain(route.rules.iter().flat_map(|rule| &rule.group.trunks))
-        .find_map(|name| trunks.iter().find(|trunk| &trunk.name == name))
-        .ok_or(RouteSkip::Trunk)?;
+        .any(|name| trunks.iter().any(|trunk| &trunk.name == name));
+    if !usable {
+        return Err(RouteSkip::Trunk);
+    }
     if validate_pattern(&route.pattern).is_err()
         || validate_prepend(&route.prepend).is_err()
         || validate_identifier(&route.name).is_err()
     {
         return Err(RouteSkip::Invalid);
     }
-    Ok(trunk)
+    Ok(())
 }
 
-fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -> Option<String> {
-    let trunk = match route_check(route, trunks) {
-        Ok(trunk) => trunk,
+/// Quello che serve per scrivere le regole delle rotte in uscita: trunk
+/// utilizzabili, orari che hanno la subroutine, interni e classi del tenant.
+struct OutboundTargets<'a> {
+    trunks: &'a [Trunk],
+    schedules: &'a HashSet<&'a str>,
+    extensions: &'a [Extension],
+    classes: &'a [ClassOfService],
+}
+
+/// Regola in uscita pronta per il dialplan, con i riferimenti già
+/// controllati.
+struct PlannedRule<'a> {
+    /// Posizione nella rotta, 1 per la prima: resta stabile anche se si
+    /// salta una regola.
+    position: usize,
+    schedule: Option<&'a str>,
+    /// Endpoint (`{slug}-{numero}`) degli interni che chiamano; vuoto se la
+    /// regola non guarda chi chiama.
+    callers: Vec<String>,
+    prefixes: Vec<&'a str>,
+    trunks: Vec<&'a Trunk>,
+    strategy: TrunkStrategy,
+}
+
+/// I trunk utilizzabili del gruppo `names`, nel suo ordine; gli altri
+/// (cancellati, non validi, per IP non approvati) tolti con un `warn`.
+fn group_trunks<'t>(
+    slug: &str,
+    route: &OutboundRoute,
+    label: &str,
+    names: &[String],
+    trunks: &'t [Trunk],
+) -> Vec<&'t Trunk> {
+    names
+        .iter()
+        .filter_map(|name| {
+            let found = trunks.iter().find(|trunk| &trunk.name == name);
+            if found.is_none() {
+                tracing::warn!(
+                    "tenant {slug}: il trunk {} del gruppo {label} della rotta in uscita {} è inesistente o non utilizzabile (non valido o non approvato); tolto dal gruppo",
+                    name.escape_debug(),
+                    route.name
+                );
+            }
+            found
+        })
+        .collect()
+}
+
+/// La regola `rule` in posizione `position`, oppure `None` (con un `warn`)
+/// se non può mai corrispondere o non ha trunk: orario senza subroutine
+/// (cancellato o saltato), nessun interno fra chi chiama, nessun prefisso
+/// valido, nessun trunk utilizzabile. Classi e interni cancellati sono
+/// ignorati con un `warn`; una classe diventa i suoi interni.
+fn plan_outbound_rule<'a>(
+    slug: &str,
+    route: &OutboundRoute,
+    position: usize,
+    rule: &'a OutboundRule,
+    targets: &OutboundTargets<'a>,
+) -> Option<PlannedRule<'a>> {
+    let name = &route.name;
+    let conditions = &rule.conditions;
+    let skip = |why: &str| {
+        tracing::warn!(
+            "tenant {slug}: la regola {position} della rotta in uscita {name} {why}; saltata"
+        );
+    };
+    let trunks = group_trunks(
+        slug,
+        route,
+        &format!("della regola {position}"),
+        &rule.group.trunks,
+        targets.trunks,
+    );
+    if trunks.is_empty() {
+        skip("non ha trunk utilizzabili");
+        return None;
+    }
+    let schedule = conditions.schedule.as_deref();
+    if let Some(schedule) = schedule
+        && (validate_identifier(schedule).is_err() || !targets.schedules.contains(schedule))
+    {
+        skip(&format!(
+            "cita l'orario {}, inesistente o saltato",
+            schedule.escape_debug()
+        ));
+        return None;
+    }
+    let mut numbers: Vec<&str> = Vec::new();
+    for number in &conditions.extensions {
+        let exists = validate_identifier(number).is_ok()
+            && targets
+                .extensions
+                .iter()
+                .any(|extension| &extension.number == number);
+        if exists {
+            numbers.push(number);
+        } else {
+            tracing::warn!(
+                "tenant {slug}: la regola {position} della rotta in uscita {name} cita l'interno {}, inesistente; ignorato",
+                number.escape_debug()
+            );
+        }
+    }
+    for class in &conditions.classes {
+        if !targets.classes.iter().any(|known| &known.name == class) {
+            tracing::warn!(
+                "tenant {slug}: la regola {position} della rotta in uscita {name} cita la classe di servizio {}, inesistente; ignorata",
+                class.escape_debug()
+            );
+            continue;
+        }
+        numbers.extend(
+            targets
+                .extensions
+                .iter()
+                .filter(|extension| extension.class_of_service.as_ref() == Some(class))
+                .map(|extension| extension.number.as_str())
+                .filter(|number| validate_identifier(number).is_ok()),
+        );
+    }
+    let mut callers: Vec<String> = Vec::new();
+    for number in numbers {
+        let endpoint = format!("{slug}-{number}");
+        if !callers.contains(&endpoint) {
+            callers.push(endpoint);
+        }
+    }
+    if callers.is_empty() && !(conditions.extensions.is_empty() && conditions.classes.is_empty()) {
+        skip("non ha nessun interno fra chi chiama");
+        return None;
+    }
+    let mut prefixes: Vec<&str> = Vec::new();
+    for prefix in &conditions.prefixes {
+        if validate_number_prefix(prefix).is_ok() {
+            prefixes.push(prefix);
+        } else {
+            tracing::warn!(
+                "tenant {slug}: la regola {position} della rotta in uscita {name} ha il prefisso {} non valido; ignorato",
+                prefix.escape_debug()
+            );
+        }
+    }
+    if prefixes.is_empty() && !conditions.prefixes.is_empty() {
+        skip("non ha prefissi validi");
+        return None;
+    }
+    Some(PlannedRule {
+        position,
+        schedule,
+        callers,
+        prefixes,
+        trunks,
+        strategy: rule.group.strategy,
+    })
+}
+
+/// Categoria di `GROUP` per il limite di canali dei trunk. Nel gruppo del
+/// trunk entra sempre il canale del trunk: in entrata quello che arriva, in
+/// uscita quello creato dal `Dial`, con il gestore prima della chiamata
+/// ([`TRUNK_GROUP_CONTEXT`]). Così una chiamata trasferita resta contata
+/// finché il canale del trunk c'è, e un tentativo fallito smette di contare
+/// con il suo canale.
+const GROUP_CATEGORY: &str = "ygg_trunk";
+
+/// Subroutine `ygg-trunk-group` che mette il canale creato dal `Dial` nel
+/// gruppo `${ARG1}` (opzione `b()` di `Dial`, provata su Asterisk 22.11).
+/// Fuori da ogni `tenant-…` e mai inclusa: la raggiunge solo il `Dial`; il
+/// gruppo è un nome generato da [`channel_group`]. Si scrive solo se un
+/// trunk ha il limite.
+const TRUNK_GROUP_CONTEXT: &str = "ygg-trunk-group";
+
+fn trunk_group_context() -> String {
+    format!(
+        "[{TRUNK_GROUP_CONTEXT}]\n\
+         exten => s,1,Set(GROUP({GROUP_CATEGORY})=${{ARG1}})\n\
+         same => n,Return()\n\n"
+    )
+}
+
+/// Nome del gruppo di `GROUP` di un trunk: `{slug}_{trunk}`. Lo slug non
+/// contiene `_`, quindi due tenant non hanno mai lo stesso gruppo. Asterisk
+/// tronca i nomi dei gruppi a 79 caratteri e li confronta senza distinguere
+/// le maiuscole (provato su Asterisk 22.11): un nome più lungo, o con
+/// maiuscole, diventa come in [`context_name`] i suoi primi caratteri, `-`
+/// e un hash del nome intero. Un nome non accorciato non ha `-` dopo lo
+/// slug, quindi non coincide mai con uno accorciato.
+fn channel_group(slug: &str, trunk: &str) -> String {
+    let name = format!("{slug}_{trunk}");
+    if name.len() <= MAX_CONTEXT_LEN && !name.chars().any(|c| c.is_ascii_uppercase()) {
+        name
+    } else {
+        hashed_name(&name)
+    }
+}
+
+/// Condizione vera se il trunk ha meno di `limit` chiamate, in entrata e in
+/// uscita insieme.
+fn below_limit(group: &str, limit: u32) -> String {
+    format!("$[${{GROUP_COUNT({group}@{GROUP_CATEGORY})}} < {limit}]")
+}
+
+/// Passi di un exten con le etichette: [`Plan::label`] mette l'etichetta sul
+/// passo successivo (con un `NoOp()` se ce n'era già una in attesa).
+#[derive(Default)]
+struct Plan {
+    steps: Vec<String>,
+    label: Option<String>,
+}
+
+impl Plan {
+    fn label(&mut self, label: String) {
+        if let Some(previous) = self.label.replace(label) {
+            self.steps.push(format!("({previous})NoOp()"));
+        }
+    }
+
+    fn push(&mut self, step: String) {
+        match self.label.take() {
+            Some(label) => self.steps.push(format!("({label}){step}")),
+            None => self.steps.push(step),
+        }
+    }
+}
+
+/// Ordini dei trunk di un gruppo. Per `ordered` uno solo, quello
+/// dell'elenco. Per `cost` il primo è l'ordine per un numero che non
+/// corrisponde a nessun prefisso dei listini (tutti a costo 0: l'elenco),
+/// e ogni prefisso rilevante (uno di quelli dei listini dei trunk del
+/// gruppo) porta, se serve, all'ordine di [`order_by_cost`] per quel
+/// prefisso. È lo stesso ordine di qualunque numero il cui prefisso
+/// rilevante più lungo è quello: le righe dei listini che corrispondono al
+/// numero sono prefissi di quel prefisso.
+struct GroupOrders<'t> {
+    orders: Vec<Vec<&'t Trunk>>,
+    /// Prefisso e ordine, dal prefisso più lungo; senza i prefissi in coda
+    /// che portano al primo ordine (lo prende già chi non corrisponde).
+    branches: Vec<(&'t str, usize)>,
+}
+
+fn group_orders<'t>(trunks: &[&'t Trunk], strategy: TrunkStrategy) -> GroupOrders<'t> {
+    if strategy == TrunkStrategy::Ordered {
+        return GroupOrders {
+            orders: vec![trunks.to_vec()],
+            branches: Vec::new(),
+        };
+    }
+    let group = TrunkGroup {
+        trunks: trunks.iter().map(|trunk| trunk.name.clone()).collect(),
+        strategy,
+    };
+    let owned: Vec<Trunk> = trunks.iter().map(|trunk| (*trunk).clone()).collect();
+    let order = |number: &str| -> Vec<&'t Trunk> {
+        order_by_cost(&group, &owned, number)
+            .iter()
+            .filter_map(|name| trunks.iter().copied().find(|trunk| &trunk.name == name))
+            .collect()
+    };
+    let mut prefixes: Vec<&'t str> = trunks
+        .iter()
+        .flat_map(|trunk| &trunk.tariff)
+        .map(|line| line.prefix.as_str())
+        .filter(|prefix| validate_number_prefix(prefix).is_ok())
+        .collect();
+    prefixes.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+    prefixes.dedup();
+    let mut orders = vec![order("")];
+    let mut branches = Vec::new();
+    for prefix in prefixes {
+        let wanted = order(prefix);
+        let same = |known: &Vec<&Trunk>| {
+            known
+                .iter()
+                .map(|trunk| &trunk.name)
+                .eq(wanted.iter().map(|trunk| &trunk.name))
+        };
+        let index = match orders.iter().position(same) {
+            Some(index) => index,
+            None => {
+                orders.push(wanted);
+                orders.len() - 1
+            }
+        };
+        branches.push((prefix, index));
+    }
+    while branches.last().is_some_and(|(_, index)| *index == 0) {
+        branches.pop();
+    }
+    GroupOrders { orders, branches }
+}
+
+/// Valori che servono a scrivere i tentativi di una rotta.
+struct Attempts<'a> {
+    slug: &'a str,
+    route: &'a OutboundRoute,
+    /// CallerID di ripiego per trunk, se cambia da un trunk all'altro:
+    /// allora si imposta a ogni tentativo.
+    caller_ids: Option<HashMap<&'a str, String>>,
+    /// Qualche tentativo non è l'ultimo del suo gruppo: serve `done`.
+    done: bool,
+}
+
+impl Attempts<'_> {
+    /// Passi che provano `trunks` in ordine; etichette con `prefix`.
+    ///
+    /// Ogni tentativo, se il trunk ha un limite di canali, prima lo
+    /// controlla (pieno: marcatore `status: FULL` e trunk successivo, o
+    /// congestione se era l'ultimo) e fa entrare il canale del trunk nel suo
+    /// gruppo. Dopo il `Dial` (che con una risposta non torna) il marcatore
+    /// `trunk_try` registra `DIALSTATUS`; si prova il trunk successivo solo
+    /// con `CHANUNAVAIL` o `CONGESTION`, cioè se il trunk non ha portato la
+    /// chiamata. Altrimenti, o dopo l'ultimo, si chiude: la chiamata termina
+    /// con l'esito dell'ultimo tentativo.
+    fn chain(&mut self, plan: &mut Plan, prefix: &str, trunks: &[&Trunk]) {
+        let route = self.route;
+        let slug = self.slug;
+        for (index, trunk) in trunks.iter().enumerate() {
+            let number = index + 1;
+            let last = number == trunks.len();
+            let name = &trunk.name;
+            let group = channel_group(slug, name);
+            if let Some(limit) = trunk.max_channels {
+                plan.push(format!(
+                    "GotoIf({}?{prefix}u{number})",
+                    below_limit(&group, limit)
+                ));
+                plan.push(format!(
+                    "UserEvent(YggStep,kind: trunk_try,trunk: {name},status: FULL)"
+                ));
+                plan.push(if last {
+                    "Congestion()".to_string()
+                } else {
+                    format!("Goto({prefix}t{})", number + 1)
+                });
+                plan.label(format!("{prefix}u{number}"));
+            }
+            if let Some(caller_ids) = &self.caller_ids {
+                let fallback = caller_ids
+                    .get(name.as_str())
+                    .map_or("${YGG_CID}", String::as_str);
+                plan.push(format!(
+                    "Set(CALLERID(num)=${{IF($[\"${{YGG_OUT_CID}}\"!=\"\"]?${{YGG_OUT_CID}}:{fallback})}})"
+                ));
+            }
+            let options = match trunk.max_channels {
+                Some(_) => format!(",,b({TRUNK_GROUP_CONTEXT}^s^1({group}))"),
+                None => String::new(),
+            };
+            plan.push(format!(
+                "Dial(PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{name}{options})",
+                prepend = route.prepend,
+                strip = route.strip,
+            ));
+            plan.push(format!(
+                "UserEvent(YggStep,kind: trunk_try,trunk: {name},status: ${{DIALSTATUS}})"
+            ));
+            if last {
+                plan.push("Hangup()".to_string());
+                continue;
+            }
+            self.done = true;
+            plan.push(
+                "GotoIf($[\"${DIALSTATUS}\"!=\"CHANUNAVAIL\" & \"${DIALSTATUS}\"!=\"CONGESTION\"]?done)"
+                    .to_string(),
+            );
+            if trunk.max_channels.is_some() {
+                plan.label(format!("{prefix}t{}", number + 1));
+            }
+        }
+    }
+
+    /// Passi di un gruppo: per `cost`, un salto per prefisso rilevante
+    /// verso il suo ordine (sul numero come esce verso il trunk, in
+    /// `YGG_OUTNUM`; un `+` in testa non conta, come in
+    /// [`crate::trunk::trunk_cost`]), poi gli ordini.
+    fn group(&mut self, plan: &mut Plan, prefix: &str, orders: &GroupOrders<'_>) {
+        for (number, index) in &orders.branches {
+            plan.push(format!(
+                "GotoIf($[\"${{YGG_OUTNUM:0:{len}}}\"=\"{number}\" | \"${{YGG_OUTNUM:0:{plus}}}\"=\"+{number}\"]?{prefix}c{index})",
+                len = number.len(),
+                plus = number.len() + 1,
+            ));
+        }
+        for (index, trunks) in orders.orders.iter().enumerate() {
+            if orders.orders.len() == 1 {
+                self.chain(plan, prefix, trunks);
+                continue;
+            }
+            let chain = format!("{prefix}c{index}");
+            plan.label(chain.clone());
+            self.chain(plan, &chain, trunks);
+        }
+    }
+}
+
+/// Context `tenant-{slug}-out_{priorità}` di una rotta in uscita, oppure
+/// `None` (con un `warn`) se la rotta non ha trunk utilizzabili o ha valori
+/// non validi.
+///
+/// Il numero composto è un dato del chiamante: nell'argomento di `Dial`
+/// passa da `FILTER` con le sole cifre, `*`, `#` e `+`. Senza, con un
+/// pattern come `_0X.` un interno che compone `01&PJSIP/altro-100` farebbe
+/// squillare anche un endpoint di un altro tenant (`&` separa le
+/// destinazioni di `Dial`). Nei confronti dei prefissi passa da `FILTER`
+/// con le sole cifre.
+///
+/// Una rotta senza regole (o con le regole tutte saltate) e con un solo
+/// trunk senza limite di canali dà il testo della Fase 1. Altrimenti:
+/// - il marcatore `outbound_route` ha `trunk:` vuoto se la rotta può uscire
+///   da più trunk (lo dicono i marcatori `trunk_try`);
+/// - le regole si valutano in ordine e vince la prima le cui condizioni
+///   corrispondono tutte: l'orario con il `Gosub` alla sua subroutine
+///   (`YGG_SCH`); chi chiama con `YGG_FROM`, l'endpoint dell'interno che
+///   chiama (`YGG_CALLER` se c'è, impostato da [`caller_profile`] per il
+///   cellulare e la postazione occupata, altrimenti `CHANNEL(endpoint)`);
+///   i prefissi sul numero composto. Una condizione che non corrisponde
+///   salta alla regola successiva (`r{posizione}`) o ad «altrimenti» (`f`);
+/// - il gruppo della regola, o «altrimenti», prova i suoi trunk
+///   ([`Attempts::group`]); un «altrimenti» rimasto senza trunk termina in
+///   congestione con un `warn`.
+fn outbound_route_context(
+    slug: &str,
+    route: &OutboundRoute,
+    targets: &OutboundTargets<'_>,
+) -> Option<String> {
+    match route_check(route, targets.trunks) {
+        Ok(()) => {}
         Err(RouteSkip::Trunk) => {
             tracing::warn!(
                 "tenant {slug}: la rotta in uscita {}: nessun trunk utilizzabile in altrimenti né nelle regole (inesistenti, non validi o non approvati); saltata",
@@ -400,21 +831,170 @@ fn outbound_route_context(slug: &str, route: &OutboundRoute, trunks: &[Trunk]) -
             );
             return None;
         }
+    }
+    let rules: Vec<PlannedRule<'_>> = route
+        .rules
+        .iter()
+        .enumerate()
+        .filter_map(|(index, rule)| plan_outbound_rule(slug, route, index + 1, rule, targets))
+        .collect();
+    let fallback = group_trunks(
+        slug,
+        route,
+        "«altrimenti»",
+        &route.fallback.trunks,
+        targets.trunks,
+    );
+    if fallback.is_empty() {
+        tracing::warn!(
+            "tenant {slug}: il gruppo «altrimenti» della rotta in uscita {} non ha trunk utilizzabili: le chiamate che non corrispondono a nessuna regola terminano in congestione",
+            route.name
+        );
+    }
+    let header = format!("[tenant-{slug}-out_{}]\n", route.priority);
+    let pattern = &route.pattern;
+    let name = &route.name;
+    if let ([trunk], true) = (fallback.as_slice(), rules.is_empty())
+        && trunk.max_channels.is_none()
+    {
+        let fallback = caller_id_fallback(slug, route, trunk);
+        return Some(format!(
+            "{header}\
+             exten => {pattern},1,UserEvent(YggStep,kind: outbound_route,route: {name},trunk: {trunk})\n\
+             same => n,Set(CALLERID(num)=${{IF($[\"${{YGG_OUT_CID}}\"!=\"\"]?${{YGG_OUT_CID}}:{fallback})}})\n\
+             same => n,Dial(PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{trunk})\n\
+             same => n,Hangup()\n\n",
+            prepend = route.prepend,
+            strip = route.strip,
+            trunk = trunk.name,
+        ));
+    }
+
+    // Trunk che la rotta può usare, una volta ciascuno.
+    let mut used: Vec<&Trunk> = Vec::new();
+    for trunk in rules
+        .iter()
+        .flat_map(|rule| rule.trunks.iter().copied())
+        .chain(fallback.iter().copied())
+    {
+        if !used.iter().any(|known| known.name == trunk.name) {
+            used.push(trunk);
+        }
+    }
+    let marker_trunk = match used.as_slice() {
+        [trunk] => trunk.name.as_str(),
+        _ => "",
     };
-    let fallback = caller_id_fallback(slug, route, trunk);
-    Some(format!(
-        "[tenant-{slug}-out_{priority}]\n\
-         exten => {pattern},1,UserEvent(YggStep,kind: outbound_route,route: {name},trunk: {trunk})\n\
-         same => n,Set(CALLERID(num)=${{IF($[\"${{YGG_OUT_CID}}\"!=\"\"]?${{YGG_OUT_CID}}:{fallback})}})\n\
-         same => n,Dial(PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{trunk})\n\
-         same => n,Hangup()\n\n",
-        priority = route.priority,
-        pattern = route.pattern,
-        prepend = route.prepend,
-        strip = route.strip,
-        name = route.name,
-        trunk = trunk.name,
-    ))
+    let mut plan = Plan::default();
+    plan.push(format!(
+        "UserEvent(YggStep,kind: outbound_route,route: {name},trunk: {marker_trunk})"
+    ));
+    let caller_ids: HashMap<&str, String> = used
+        .iter()
+        .map(|trunk| (trunk.name.as_str(), caller_id_fallback(slug, route, trunk)))
+        .collect();
+    let mut values = caller_ids.values();
+    let shared = values
+        .next()
+        .filter(|first| values.all(|other| other == *first))
+        .cloned();
+    let caller_ids = match shared {
+        Some(fallback) => {
+            plan.push(format!(
+                "Set(CALLERID(num)=${{IF($[\"${{YGG_OUT_CID}}\"!=\"\"]?${{YGG_OUT_CID}}:{fallback})}})"
+            ));
+            None
+        }
+        None => {
+            // Il numero del chiamante prima che un tentativo lo cambi.
+            plan.push(format!("Set(YGG_CID={CALLER_NUMBER})"));
+            Some(
+                caller_ids
+                    .into_iter()
+                    .filter(|(_, fallback)| fallback != CALLER_NUMBER)
+                    .collect(),
+            )
+        }
+    };
+    if rules.iter().any(|rule| !rule.callers.is_empty()) {
+        // `CHANNEL(endpoint)` su un canale `Local` (il cellulare) è un
+        // errore nel log: lì c'è `YGG_CALLER`.
+        plan.push(format!(
+            "Set(YGG_FROM={slug}-${{FILTER(0-9a-zA-Z_,${{YGG_CALLER}})}})"
+        ));
+        plan.push("GotoIf($[\"${YGG_CALLER}\"!=\"\"]?from)".to_string());
+        plan.push("Set(YGG_FROM=${CHANNEL(endpoint)})".to_string());
+        plan.label("from".to_string());
+    }
+    let orders: Vec<GroupOrders<'_>> = rules
+        .iter()
+        .map(|rule| group_orders(&rule.trunks, rule.strategy))
+        .collect();
+    let fallback_orders = group_orders(&fallback, route.fallback.strategy);
+    if orders
+        .iter()
+        .chain([&fallback_orders])
+        .any(|orders| !orders.branches.is_empty())
+    {
+        plan.push(format!(
+            "Set(YGG_OUTNUM={prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}})",
+            prepend = route.prepend,
+            strip = route.strip,
+        ));
+    }
+    let mut attempts = Attempts {
+        slug,
+        route,
+        caller_ids,
+        done: false,
+    };
+    for (index, (rule, orders)) in rules.iter().zip(&orders).enumerate() {
+        let next = rules
+            .get(index + 1)
+            .map_or_else(|| "f".to_string(), |next| format!("r{}", next.position));
+        if index > 0 {
+            plan.label(format!("r{}", rule.position));
+        }
+        if let Some(schedule) = rule.schedule {
+            plan.push(format!("Gosub({},s,1)", schedule_context(slug, schedule)));
+            plan.push(format!("GotoIf($[${{YGG_SCH}}!=1]?{next})"));
+        }
+        if !rule.callers.is_empty() {
+            let any: Vec<String> = rule
+                .callers
+                .iter()
+                .map(|endpoint| format!("\"${{YGG_FROM}}\"=\"{endpoint}\""))
+                .collect();
+            plan.push(format!("GotoIf($[!({})]?{next})", any.join(" | ")));
+        }
+        if !rule.prefixes.is_empty() {
+            let any: Vec<String> = rule
+                .prefixes
+                .iter()
+                .map(|prefix| {
+                    format!(
+                        "\"${{FILTER(0-9,${{EXTEN:0:{}}})}}\"=\"{prefix}\"",
+                        prefix.len()
+                    )
+                })
+                .collect();
+            plan.push(format!("GotoIf($[!({})]?{next})", any.join(" | ")));
+        }
+        attempts.group(&mut plan, &format!("r{}", rule.position), orders);
+    }
+    if !rules.is_empty() {
+        plan.label("f".to_string());
+    }
+    if fallback.is_empty() {
+        plan.push("Congestion()".to_string());
+    } else {
+        attempts.group(&mut plan, "f", &fallback_orders);
+    }
+    if attempts.done {
+        plan.label("done".to_string());
+        plan.push("Hangup()".to_string());
+    }
+    Some(format!("{header}{}\n", exten_block(pattern, &plan.steps)))
 }
 
 /// Marcatore del registro chiamate prima di `Queue()`: `ChannelUserevent`
@@ -449,6 +1029,12 @@ fn queue_marker(number: &str) -> String {
 /// «altrimenti», che segue le regole. Una regola con un orario che non ha
 /// la subroutine (cancellato o saltato) o con una destinazione inesistente è
 /// saltata con un `warn`; senza regole valide il testo è quello della Fase 1.
+///
+/// Un trunk con il limite di canali comincia ogni rotta controllando le
+/// chiamate del trunk (entrata e uscita, vedi [`channel_group`]): al limite
+/// la chiamata nuova è rifiutata come occupato (`Busy()`, il provider riceve
+/// 486), con il marcatore `kind: trunk_full`; sotto, il canale entra nel
+/// gruppo del trunk e la rotta prosegue.
 fn inbound_trunk_context(
     slug: &str,
     trunk: &Trunk,
@@ -480,10 +1066,21 @@ fn inbound_trunk_context(
         };
         // Marcatore del registro chiamate: il DID arriva filtrato, il resto
         // sono nomi già validati.
-        let mut steps = vec![format!(
+        let mut steps = Vec::new();
+        if let Some(limit) = trunk.max_channels {
+            let group = channel_group(slug, &trunk.name);
+            steps.push(format!("GotoIf({}?in)", below_limit(&group, limit)));
+            steps.push(format!(
+                "UserEvent(YggStep,kind: trunk_full,trunk: {},did: ${{FILTER(0-9+,${{EXTEN}})}})",
+                trunk.name
+            ));
+            steps.push("Busy()".to_string());
+            steps.push(format!("(in)Set(GROUP({GROUP_CATEGORY})={group})"));
+        }
+        steps.push(format!(
             "UserEvent(YggStep,kind: inbound_route,route: {},trunk: {},did: ${{FILTER(0-9+,${{EXTEN}})}})",
             route.name, trunk.name
-        )];
+        ));
         let rule_context = context_name(format!("tenant-{slug}-in_{}", route.name));
         let mut rule_targets = String::new();
         for (index, rule) in route.rules.iter().enumerate() {
@@ -677,8 +1274,10 @@ fn dialplan_name(name: &str) -> &str {
 }
 
 /// Passi che fanno uscire una chiamata come l'interno: numero e nome del
-/// chiamante e `YGG_OUT_CID` (il CallerID in uscita dell'interno, o vuoto
-/// perché non resti quello del canale, per esempio della postazione).
+/// chiamante, `YGG_OUT_CID` (il CallerID in uscita dell'interno, o vuoto
+/// perché non resti quello del canale, per esempio della postazione) e
+/// `YGG_CALLER`, l'interno per le regole delle rotte in uscita che guardano
+/// chi chiama (il canale non è il suo endpoint).
 fn caller_profile(extension: &Extension) -> Vec<String> {
     let outbound = extension
         .outbound_caller_id
@@ -692,6 +1291,7 @@ fn caller_profile(extension: &Extension) -> Vec<String> {
             dialplan_name(&extension.display_name)
         ),
         format!("Set(YGG_OUT_CID={outbound})"),
+        format!("Set(YGG_CALLER={})", extension.number),
     ]
 }
 
@@ -1460,6 +2060,22 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
             false
         }
     });
+    // Il limite di canali entra nel dialplan: fuori intervallo (documento
+    // modificato a mano) vale come nessun limite.
+    for trunk in &mut trunks {
+        if let Some(limit) = trunk.max_channels
+            && !MAX_CHANNELS_RANGE.contains(&limit)
+        {
+            tracing::warn!(
+                "tenant {}: il trunk {} ha il limite di canali {limit}, fuori da {}-{}; nessun limite",
+                slug.as_str(),
+                trunk.name,
+                MAX_CHANNELS_RANGE.start(),
+                MAX_CHANNELS_RANGE.end()
+            );
+            trunk.max_channels = None;
+        }
+    }
     // Il numero della coda entra in `queues.conf`, nel dialplan e nei
     // marcatori del registro chiamate.
     let mut queues = list_queues(&db).await?;
@@ -1637,10 +2253,16 @@ const CONTEXT_HASH_LEN: usize = 20;
 /// mai con uno intero; due nomi accorciati diversi differiscono nel
 /// suffisso, salvo una collisione di SHA-1 su 80 bit.
 fn context_name(name: String) -> String {
-    use sha1::{Digest, Sha1};
     if name.len() <= MAX_CONTEXT_LEN {
         return name;
     }
+    hashed_name(&name)
+}
+
+/// I primi caratteri di `name`, `-` e 20 cifre esadecimali dello SHA-1 di
+/// `name`: [`MAX_CONTEXT_LEN`] caratteri in tutto.
+fn hashed_name(name: &str) -> String {
+    use sha1::{Digest, Sha1};
     let hash: String = Sha1::digest(name.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -2141,8 +2763,47 @@ pub async fn generate_config_at(
             .map(|queue| queue.number.as_str())
             .collect();
 
+        // Orari: una subroutine ciascuno, con le date espanse da oggi nel
+        // fuso del tenant.
+        let zone = TimeZone::get(&tenant.timezone).unwrap_or(TimeZone::UTC);
+        let from = now.to_zoned(zone.clone()).date();
+        if let Some(tenant_end) = horizon_after(zone) {
+            end = end.min(tenant_end);
+        }
+        if !tenant.schedules.is_empty()
+            && zoneinfo_missing(Path::new(ZONEINFO_DIR), &tenant.timezone)
+        {
+            tracing::warn!(
+                "tenant {slug_str}: manca {ZONEINFO_DIR}/{}: Asterisk valuterebbe gli orari in UTC (installare tzdata)",
+                tenant.timezone
+            );
+        }
+        let mut schedule_names: Vec<&String> = tenant.schedules.keys().collect();
+        schedule_names.sort();
+        let mut schedules: HashSet<&str> = HashSet::new();
+        let mut schedule_contexts = String::new();
+        for name in schedule_names {
+            let text = schedule_dialplan(
+                slug_str,
+                &tenant.schedules[name],
+                &tenant.schedules,
+                &tenant.timezone,
+                from,
+                SCHEDULE_HORIZON_DAYS,
+            );
+            if !text.is_empty() {
+                schedules.insert(name.as_str());
+                schedule_contexts.push_str(&text);
+            }
+        }
         // Rotte in uscita in ordine di priorità (`list_outbound_routes` è
         // ordinata): un context per rotta valida.
+        let outbound_targets = OutboundTargets {
+            trunks: &tenant.trunks,
+            schedules: &schedules,
+            extensions: &tenant.extensions,
+            classes: &tenant.classes,
+        };
         let mut tenant_contexts = String::new();
         let mut routes = RoutePlan {
             routes: Vec::new(),
@@ -2150,7 +2811,7 @@ pub async fn generate_config_at(
         };
         let mut route_contexts = String::new();
         for route in &tenant.outbound_routes {
-            if let Some(context) = outbound_route_context(slug_str, route, &tenant.trunks) {
+            if let Some(context) = outbound_route_context(slug_str, route, &outbound_targets) {
                 route_contexts.push_str(&context);
                 routes.routes.push(route);
             }
@@ -2236,39 +2897,6 @@ pub async fn generate_config_at(
         tenant_contexts.push_str(&class_contexts);
         tenant_contexts.push_str(&route_contexts);
 
-        // Orari: una subroutine ciascuno, con le date espanse da oggi nel
-        // fuso del tenant.
-        let zone = TimeZone::get(&tenant.timezone).unwrap_or(TimeZone::UTC);
-        let from = now.to_zoned(zone.clone()).date();
-        if let Some(tenant_end) = horizon_after(zone) {
-            end = end.min(tenant_end);
-        }
-        if !tenant.schedules.is_empty()
-            && zoneinfo_missing(Path::new(ZONEINFO_DIR), &tenant.timezone)
-        {
-            tracing::warn!(
-                "tenant {slug_str}: manca {ZONEINFO_DIR}/{}: Asterisk valuterebbe gli orari in UTC (installare tzdata)",
-                tenant.timezone
-            );
-        }
-        let mut schedule_names: Vec<&String> = tenant.schedules.keys().collect();
-        schedule_names.sort();
-        let mut schedules: HashSet<&str> = HashSet::new();
-        let mut schedule_contexts = String::new();
-        for name in schedule_names {
-            let text = schedule_dialplan(
-                slug_str,
-                &tenant.schedules[name],
-                &tenant.schedules,
-                &tenant.timezone,
-                from,
-                SCHEDULE_HORIZON_DAYS,
-            );
-            if !text.is_empty() {
-                schedules.insert(name.as_str());
-                schedule_contexts.push_str(&text);
-            }
-        }
         let targets = InboundTargets {
             extension_numbers: &extension_numbers,
             extended: &extended,
@@ -2342,6 +2970,14 @@ pub async fn generate_config_at(
         dialplan.push_str(&extension_contexts);
     }
 
+    if tenants.iter().any(|tenant| {
+        tenant
+            .trunks
+            .iter()
+            .any(|trunk| trunk.max_channels.is_some())
+    }) {
+        dialplan.push_str(&trunk_group_context());
+    }
     dialplan.push_str(&astdb_context());
 
     // Nessun rollback tra i tre file: se una scrittura fallisce, quelli già

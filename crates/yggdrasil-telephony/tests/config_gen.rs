@@ -2511,6 +2511,7 @@ async fn mobile_together_rings_with_the_phones_through_the_class() {
         "exten => 0331234567,1,Set(CALLERID(num)=100)\n\
          same => n,Set(CALLERID(name)=Mario Rossi)\n\
          same => n,Set(YGG_OUT_CID=+390612345678)\n\
+         same => n,Set(YGG_CALLER=100)\n\
          same => n,UserEvent(YggStep,kind: ring,extension: 100,number: 0331234567)\n\
          same => n,Goto(tenant-acme-cos_base,0331234567,1)\n\n"
     );
@@ -2771,6 +2772,7 @@ async fn desk_endpoint_follows_the_occupant_from_astdb() {
          exten => s,1,Set(CALLERID(num)=100)\n\
          same => n,Set(CALLERID(name)=Mario Rossi)\n\
          same => n,Set(YGG_OUT_CID=)\n\
+         same => n,Set(YGG_CALLER=100)\n\
          same => n,Return()\n\n"
     );
     // Anche chi non ha PIN ha un context `as_`: l'accesso dal pannello non
@@ -4490,5 +4492,1279 @@ mod schedules {
             tmp.path(),
             "America/New_York"
         ));
+    }
+}
+
+// --- Fase 2, pezzo 2: rotte in uscita con regole, failover, costo e limite
+// di canali ---
+
+mod outbound {
+    use super::{
+        DestinationKind, common, context, create_extension, create_inbound_route, create_trunk,
+        generate, generate_logged, ip_trunk, make_active_tenant, mobile, set_options, to,
+    };
+    use std::collections::HashMap;
+    use yggdrasil_db::TenantSlug;
+    use yggdrasil_telephony::class_of_service::create_class_of_service;
+    use yggdrasil_telephony::extension::MobileMode;
+    use yggdrasil_telephony::route::{
+        OutboundConditions, OutboundRule, TrunkGroup, TrunkStrategy, create_outbound_route,
+        set_outbound_rules,
+    };
+    use yggdrasil_telephony::schedule::{ScheduleRule, create_schedule};
+    use yggdrasil_telephony::trunk::{
+        TariffLine, create_trunk_with_options, list_trunks, order_by_cost, set_trunk_limit,
+        set_trunk_tariff,
+    };
+
+    // Interprete del sottoinsieme di dialplan che generano le rotte, con la
+    // semantica verificata su Asterisk 22.11 (vedi il report del Task 4):
+    // `GROUP(categoria)=gruppo` sostituisce il gruppo del canale nella
+    // categoria e il valore vuoto lo toglie; `GROUP_COUNT(gruppo@categoria)`
+    // conta i canali; l'opzione `b(ygg-trunk-group^s^1(gruppo))` di `Dial`
+    // mette in quel gruppo il canale del trunk, non quello che chiama; dopo
+    // un `Dial` con risposta il dialplan non prosegue; `CHANNEL(endpoint)`
+    // su un canale `Local` è un errore.
+
+    type Steps = Vec<(Option<String>, String)>;
+
+    /// Per ogni context, i passi di ogni exten.
+    fn parse_dialplan(text: &str) -> HashMap<String, HashMap<String, Steps>> {
+        let mut contexts: HashMap<String, HashMap<String, Steps>> = HashMap::new();
+        let mut current: Option<(String, String)> = None;
+        for line in text.lines() {
+            if line.is_empty() || line.starts_with(';') || line.starts_with("include => ") {
+                continue;
+            }
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                assert!(
+                    contexts.insert(name.to_string(), HashMap::new()).is_none(),
+                    "context doppio {name}"
+                );
+                current = Some((name.to_string(), String::new()));
+                continue;
+            }
+            let (context, exten) = current.as_mut().expect("riga fuori da un context");
+            let extens = contexts.get_mut(context.as_str()).unwrap();
+            if let Some(rest) = line.strip_prefix("exten => ") {
+                let (name, app) = rest.split_once(",1,").unwrap_or_else(|| panic!("{line}"));
+                *exten = name.to_string();
+                assert!(
+                    extens
+                        .insert(name.to_string(), vec![(None, app.to_string())])
+                        .is_none(),
+                    "exten doppio {name} in {context}"
+                );
+            } else if let Some(app) = line.strip_prefix("same => n,") {
+                extens
+                    .get_mut(exten.as_str())
+                    .unwrap()
+                    .push((None, app.to_string()));
+            } else if let Some(rest) = line.strip_prefix("same => n(") {
+                let (label, app) = rest.split_once("),").unwrap();
+                extens
+                    .get_mut(exten.as_str())
+                    .unwrap()
+                    .push((Some(label.to_string()), app.to_string()));
+            } else {
+                panic!("riga inattesa: {line}");
+            }
+        }
+        contexts
+    }
+
+    /// Una chiamata da far girare nell'interprete.
+    #[derive(Default)]
+    struct Call {
+        /// `${EXTEN}`.
+        number: String,
+        /// Variabili del canale (`YGG_CALLER`, `YGG_OUT_CID`,
+        /// `CALLERID(num)`…).
+        vars: HashMap<String, String>,
+        /// `CHANNEL(endpoint)`; `None` per un canale `Local`.
+        endpoint: Option<String>,
+        /// Esito di ogni subroutine degli orari, per context.
+        schedules: HashMap<String, bool>,
+        /// `DIALSTATUS` per endpoint; senza voce, `ANSWER`.
+        outcomes: HashMap<String, String>,
+        /// Canali (altri) di ogni `gruppo@categoria`.
+        counts: HashMap<String, i64>,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum End {
+        Hangup,
+        Congestion,
+        Busy,
+        Answered,
+    }
+
+    #[derive(Debug)]
+    struct Outcome {
+        /// Endpoint, numero, CallerID e gruppo del canale del trunk (opzione
+        /// `b()`) di ogni `Dial`.
+        dials: Vec<(String, String, String, Option<String>)>,
+        events: Vec<String>,
+        end: End,
+        /// `GROUP` del canale che chiama per categoria, alla fine.
+        groups: HashMap<String, String>,
+    }
+
+    impl Outcome {
+        fn endpoints(&self) -> Vec<&str> {
+            self.dials.iter().map(|(ep, ..)| ep.as_str()).collect()
+        }
+    }
+
+    struct Machine<'a> {
+        call: &'a Call,
+        vars: HashMap<String, String>,
+        groups: HashMap<String, String>,
+    }
+
+    fn matching(text: &str, start: usize, open: char, close: char) -> usize {
+        let mut depth = 0;
+        for (offset, c) in text[start..].char_indices() {
+            if c == open {
+                depth += 1;
+            } else if c == close {
+                depth -= 1;
+                if depth == 0 {
+                    return start + offset;
+                }
+            }
+        }
+        panic!("parentesi non chiusa in {text}");
+    }
+
+    fn filter(spec: &str, value: &str) -> String {
+        let spec: Vec<char> = spec.chars().collect();
+        let mut allowed: Vec<(char, char)> = Vec::new();
+        let mut index = 0;
+        while index < spec.len() {
+            if index + 2 < spec.len() && spec[index + 1] == '-' {
+                allowed.push((spec[index], spec[index + 2]));
+                index += 3;
+            } else {
+                allowed.push((spec[index], spec[index]));
+                index += 1;
+            }
+        }
+        value
+            .chars()
+            .filter(|c| allowed.iter().any(|(a, b)| (*a..=*b).contains(c)))
+            .collect()
+    }
+
+    fn substring(value: &str, spec: &str) -> String {
+        let mut parts = spec.split(':');
+        let offset: usize = parts.next().unwrap().parse().unwrap();
+        let chars: Vec<char> = value.chars().collect();
+        let start = offset.min(chars.len());
+        let end = match parts.next() {
+            Some(length) => (start + length.parse::<usize>().unwrap()).min(chars.len()),
+            None => chars.len(),
+        };
+        chars[start..end].iter().collect()
+    }
+
+    // Espressioni `$[…]`: `|`, `&`, confronti, `+`, `!` e parentesi, con
+    // le precedenze di Asterisk; numeri confrontati come numeri.
+    fn tokens(text: &str) -> Vec<String> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = Vec::new();
+        let mut index = 0;
+        while index < chars.len() {
+            let c = chars[index];
+            if c == ' ' {
+                index += 1;
+            } else if c == '"' {
+                let end = chars[index + 1..].iter().position(|c| *c == '"').unwrap();
+                out.push(format!(
+                    "\"{}",
+                    chars[index + 1..index + 1 + end].iter().collect::<String>()
+                ));
+                index += end + 2;
+            } else if index + 1 < chars.len()
+                && ["!=", "<=", ">="].contains(&format!("{c}{}", chars[index + 1]).as_str())
+            {
+                out.push(format!("{c}{}", chars[index + 1]));
+                index += 2;
+            } else if "=<>|&+!()".contains(c) {
+                out.push(c.to_string());
+                index += 1;
+            } else {
+                let start = index;
+                while index < chars.len() && !" \"=<>|&+!()".contains(chars[index]) {
+                    index += 1;
+                }
+                out.push(format!(
+                    "\"{}",
+                    chars[start..index].iter().collect::<String>()
+                ));
+            }
+        }
+        out
+    }
+
+    struct Expr {
+        tokens: Vec<String>,
+        pos: usize,
+    }
+
+    impl Expr {
+        fn peek(&self) -> Option<&str> {
+            self.tokens.get(self.pos).map(String::as_str)
+        }
+        fn next(&mut self) -> String {
+            self.pos += 1;
+            self.tokens[self.pos - 1].clone()
+        }
+        fn or(&mut self) -> String {
+            let mut left = self.and();
+            while self.peek() == Some("|") {
+                self.next();
+                let right = self.and();
+                left = bool_value(truthy(&left) || truthy(&right));
+            }
+            left
+        }
+        fn and(&mut self) -> String {
+            let mut left = self.compare();
+            while self.peek() == Some("&") {
+                self.next();
+                let right = self.compare();
+                left = bool_value(truthy(&left) && truthy(&right));
+            }
+            left
+        }
+        fn compare(&mut self) -> String {
+            let left = self.add();
+            let Some(op) = self
+                .peek()
+                .filter(|op| ["=", "!=", "<", "<=", ">", ">="].contains(op))
+                .map(str::to_string)
+            else {
+                return left;
+            };
+            self.next();
+            let right = self.add();
+            let ordering = match (left.parse::<i64>(), right.parse::<i64>()) {
+                (Ok(l), Ok(r)) => l.cmp(&r),
+                _ => left.cmp(&right),
+            };
+            bool_value(match op.as_str() {
+                "=" => ordering.is_eq(),
+                "!=" => !ordering.is_eq(),
+                "<" => ordering.is_lt(),
+                "<=" => ordering.is_le(),
+                ">" => ordering.is_gt(),
+                _ => ordering.is_ge(),
+            })
+        }
+        fn add(&mut self) -> String {
+            let mut left = self.unary();
+            while self.peek() == Some("+") {
+                self.next();
+                let right = self.unary();
+                left = (left.parse::<i64>().unwrap() + right.parse::<i64>().unwrap()).to_string();
+            }
+            left
+        }
+        fn unary(&mut self) -> String {
+            match self.peek() {
+                Some("!") => {
+                    self.next();
+                    bool_value(!truthy(&self.unary()))
+                }
+                Some("(") => {
+                    self.next();
+                    let value = self.or();
+                    assert_eq!(self.next(), ")");
+                    value
+                }
+                _ => {
+                    let token = self.next();
+                    token.strip_prefix('"').expect("operando").to_string()
+                }
+            }
+        }
+    }
+
+    fn truthy(value: &str) -> bool {
+        !(value.is_empty() || value == "0")
+    }
+
+    fn bool_value(value: bool) -> String {
+        if value { "1" } else { "0" }.to_string()
+    }
+
+    fn eval_expr(text: &str) -> String {
+        let mut expr = Expr {
+            tokens: tokens(text),
+            pos: 0,
+        };
+        let value = expr.or();
+        assert_eq!(expr.pos, expr.tokens.len(), "espressione {text}");
+        value
+    }
+
+    impl Machine<'_> {
+        fn subst(&self, text: &str) -> String {
+            let mut out = String::new();
+            let mut index = 0;
+            while index < text.len() {
+                let rest = &text[index..];
+                if rest.starts_with("${") {
+                    let end = matching(text, index + 1, '{', '}');
+                    let inner = self.subst(&text[index + 2..end]);
+                    out.push_str(&self.variable(&inner));
+                    index = end + 1;
+                } else if rest.starts_with("$[") {
+                    let end = matching(text, index + 1, '[', ']');
+                    let inner = self.subst(&text[index + 2..end]);
+                    out.push_str(&eval_expr(&inner));
+                    index = end + 1;
+                } else {
+                    let c = rest.chars().next().unwrap();
+                    out.push(c);
+                    index += c.len_utf8();
+                }
+            }
+            out
+        }
+
+        fn variable(&self, inner: &str) -> String {
+            let call = |name: &str| {
+                inner
+                    .strip_prefix(name)
+                    .and_then(|r| r.strip_prefix('('))
+                    .and_then(|r| r.strip_suffix(')'))
+            };
+            if let Some(args) = call("FILTER") {
+                let (spec, value) = args.split_once(',').unwrap();
+                return filter(spec, value);
+            }
+            if let Some(args) = call("IF") {
+                let (condition, branches) = args.split_once('?').unwrap();
+                let (yes, no) = branches.split_once(':').unwrap();
+                return if truthy(condition) { yes } else { no }.to_string();
+            }
+            if let Some(name) = call("GROUP_COUNT") {
+                let (group, category) = name.split_once('@').unwrap();
+                let own = self
+                    .groups
+                    .get(category)
+                    .is_some_and(|g| g.eq_ignore_ascii_case(group));
+                let others = self.call.counts.get(name).copied().unwrap_or(0);
+                return (others + i64::from(own)).to_string();
+            }
+            if inner == "CHANNEL(endpoint)" {
+                return self
+                    .call
+                    .endpoint
+                    .clone()
+                    .expect("CHANNEL(endpoint) su un canale Local");
+            }
+            let (name, spec) = match inner.split_once(':') {
+                Some((name, spec)) => (name, Some(spec)),
+                None => (inner, None),
+            };
+            let value = if name == "EXTEN" {
+                self.call.number.clone()
+            } else {
+                self.vars.get(name).cloned().unwrap_or_default()
+            };
+            match spec {
+                Some(spec) => substring(&value, spec),
+                None => value,
+            }
+        }
+    }
+
+    /// Fa girare `exten` di `context` (`EXTEN` = `call.number`).
+    fn run(
+        contexts: &HashMap<String, HashMap<String, Steps>>,
+        context: &str,
+        exten: &str,
+        call: &Call,
+    ) -> Outcome {
+        let mut machine = Machine {
+            call,
+            vars: call.vars.clone(),
+            groups: HashMap::new(),
+        };
+        let mut dials = Vec::new();
+        let mut events = Vec::new();
+        let mut steps: &Steps = contexts
+            .get(context)
+            .and_then(|extens| extens.get(exten))
+            .unwrap_or_else(|| panic!("exten {exten} assente in {context}"));
+        let label = |steps: &Steps, name: &str| {
+            let found: Vec<usize> = steps
+                .iter()
+                .enumerate()
+                .filter(|(_, (label, _))| label.as_deref() == Some(name))
+                .map(|(index, _)| index)
+                .collect();
+            assert_eq!(found.len(), 1, "etichetta {name}");
+            found[0]
+        };
+        let mut pc = 0;
+        for _ in 0..10_000 {
+            let (_, app) = steps
+                .get(pc)
+                .unwrap_or_else(|| panic!("fine dell'exten {exten} senza chiusura"));
+            pc += 1;
+            let (app, args) = app.split_once('(').unwrap();
+            let args = args.strip_suffix(')').unwrap();
+            let end = match app {
+                "NoOp" => None,
+                "Hangup" => Some(End::Hangup),
+                "Congestion" => Some(End::Congestion),
+                "Busy" => Some(End::Busy),
+                "Queue" => Some(End::Answered),
+                "UserEvent" => {
+                    events.push(machine.subst(args));
+                    None
+                }
+                "Set" => {
+                    let (var, value) = args.split_once('=').unwrap();
+                    let value = machine.subst(value);
+                    if let Some(category) =
+                        var.strip_prefix("GROUP(").and_then(|v| v.strip_suffix(')'))
+                    {
+                        if value.is_empty() {
+                            machine.groups.remove(category);
+                        } else {
+                            machine.groups.insert(category.to_string(), value);
+                        }
+                    } else {
+                        machine.vars.insert(var.to_string(), value);
+                    }
+                    None
+                }
+                "Gosub" => {
+                    let target = args.strip_suffix(",s,1").unwrap();
+                    assert!(contexts.contains_key(target), "Gosub verso {target}");
+                    let matched = call.schedules.get(target).copied().unwrap_or(false);
+                    machine
+                        .vars
+                        .insert("YGG_SCH".to_string(), bool_value(matched));
+                    None
+                }
+                "GotoIf" | "Goto" => {
+                    let args = machine.subst(args);
+                    let target = if app == "Goto" {
+                        Some(args.as_str())
+                    } else {
+                        let (condition, target) = args.rsplit_once('?').unwrap();
+                        truthy(condition).then_some(target)
+                    };
+                    match target.map(|t| t.split(',').collect::<Vec<_>>()) {
+                        Some(parts) if parts.len() == 3 => {
+                            steps = contexts
+                                .get(parts[0])
+                                .and_then(|extens| extens.get(parts[1]))
+                                .unwrap_or_else(|| panic!("salto verso {args}"));
+                            pc = 0;
+                        }
+                        Some(parts) => pc = label(steps, parts[0]),
+                        None => {}
+                    }
+                    None
+                }
+                "Dial" => {
+                    let args = machine.subst(args);
+                    let (target, options) = args.split_once(",,").unwrap_or((&args, ""));
+                    let group = (!options.is_empty()).then(|| {
+                        options
+                            .strip_prefix("b(ygg-trunk-group^s^1(")
+                            .and_then(|o| o.strip_suffix("))"))
+                            .unwrap_or_else(|| panic!("opzioni inattese {options}"))
+                            .to_string()
+                    });
+                    assert!(
+                        group.is_none() || contexts.contains_key("ygg-trunk-group"),
+                        "manca [ygg-trunk-group]"
+                    );
+                    let target = target.strip_prefix("PJSIP/").unwrap();
+                    let (number, endpoint) = match target.split_once('@') {
+                        Some((number, endpoint)) => (number.to_string(), endpoint.to_string()),
+                        None => (String::new(), target.to_string()),
+                    };
+                    let callerid = machine
+                        .vars
+                        .get("CALLERID(num)")
+                        .cloned()
+                        .unwrap_or_default();
+                    let status = call
+                        .outcomes
+                        .get(&endpoint)
+                        .cloned()
+                        .unwrap_or_else(|| "ANSWER".to_string());
+                    dials.push((endpoint, number, callerid, group));
+                    if status == "ANSWER" {
+                        Some(End::Answered)
+                    } else {
+                        machine.vars.insert("DIALSTATUS".to_string(), status);
+                        None
+                    }
+                }
+                other => panic!("applicazione inattesa {other}"),
+            };
+            if let Some(end) = end {
+                return Outcome {
+                    dials,
+                    events,
+                    end,
+                    groups: machine.groups,
+                };
+            }
+        }
+        panic!("ciclo nel dialplan");
+    }
+
+    fn call(number: &str, endpoint: &str) -> Call {
+        Call {
+            number: number.to_string(),
+            endpoint: Some(endpoint.to_string()),
+            vars: HashMap::from([("CALLERID(num)".to_string(), "100".to_string())]),
+            ..Call::default()
+        }
+    }
+
+    fn group(trunks: &[&str], strategy: TrunkStrategy) -> TrunkGroup {
+        TrunkGroup {
+            trunks: trunks.iter().map(|t| t.to_string()).collect(),
+            strategy,
+        }
+    }
+
+    fn rule(conditions: OutboundConditions, trunks: &[&str]) -> OutboundRule {
+        OutboundRule {
+            conditions,
+            group: group(trunks, TrunkStrategy::Ordered),
+        }
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    async fn tenant(mongo: &common::TestMongo, slug: &str, trunks: &[&str]) -> mongodb::Database {
+        make_active_tenant(&mongo.ctx, slug, slug).await;
+        let db = mongo.ctx.tenant(&TenantSlug::parse(slug).unwrap());
+        for (index, name) in trunks.iter().enumerate() {
+            create_trunk(
+                &db,
+                name,
+                name,
+                &format!("sip{index}.{slug}.test"),
+                5060,
+                "u",
+                "p",
+            )
+            .await
+            .unwrap();
+        }
+        db
+    }
+
+    async fn route(
+        db: &mongodb::Database,
+        name: &str,
+        priority: u32,
+        pattern: &str,
+        fallback: &TrunkGroup,
+    ) {
+        create_outbound_route(db, name, priority, pattern, 0, "", fallback, None)
+            .await
+            .unwrap();
+    }
+
+    const PHASE1: &str = "exten => _0X.,1,UserEvent(YggStep,kind: outbound_route,route: nazionali,trunk: prov)\n\
+         same => n,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:${FILTER(0123456789+,${CALLERID(num)})})})\n\
+         same => n,Dial(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-prov)\n\
+         same => n,Hangup()\n";
+
+    /// Una rotta della Fase 1 (documento con `trunk`, migrato a un gruppo
+    /// «altrimenti» di un solo trunk) dà lo stesso testo di prima; così
+    /// anche una rotta con le regole tutte saltate.
+    #[tokio::test]
+    async fn phase1_route_keeps_the_phase1_text() {
+        use mongodb::bson::doc;
+        let mongo = common::start().await;
+        let db = tenant(&mongo, "acme", &["prov", "altro"]).await;
+        db.collection::<mongodb::bson::Document>("outbound_routes")
+            .insert_one(doc! {
+                "_id": "nazionali", "priority": 10, "pattern": "_0X.", "strip": 0,
+                "prepend": "", "trunk": "prov", "created_at": mongodb::bson::DateTime::now(),
+            })
+            .await
+            .unwrap();
+
+        let (_, dialplan) = generate(&mongo).await;
+        assert_eq!(
+            context(&dialplan, "tenant-acme-out_10"),
+            format!("{PHASE1}\n")
+        );
+        assert!(!dialplan.contains("trunk_try"), "{dialplan}");
+        assert!(!dialplan.contains("GROUP"), "{dialplan}");
+
+        // Regola con un orario cancellato: saltata, testo invariato.
+        create_schedule(&db, "Ufficio", None, &[ScheduleRule::default()])
+            .await
+            .unwrap();
+        let conditions = OutboundConditions {
+            schedule: Some("Ufficio".to_string()),
+            ..OutboundConditions::default()
+        };
+        assert!(
+            set_outbound_rules(&db, "nazionali", &[rule(conditions, &["altro"])])
+                .await
+                .unwrap()
+        );
+        db.collection::<mongodb::bson::Document>("schedules")
+            .delete_one(doc! { "_id": "Ufficio" })
+            .await
+            .unwrap();
+        let (_, dialplan, logs) = generate_logged(&mongo).await;
+        assert_eq!(
+            context(&dialplan, "tenant-acme-out_10"),
+            format!("{PHASE1}\n")
+        );
+        assert!(logs.contains("WARN") && logs.contains("Ufficio"), "{logs}");
+    }
+
+    /// Le regole si valutano in ordine (orario, chi chiama per classe o
+    /// interno, prefisso), le condizioni di una regola in AND; poi
+    /// «altrimenti».
+    #[tokio::test]
+    async fn rules_are_evaluated_in_order_then_otherwise() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo, "acme", &["a", "b", "c", "d", "e"]).await;
+        for number in ["100", "101", "102"] {
+            create_extension(&db, number, "Interno", "acme")
+                .await
+                .unwrap();
+        }
+        route(
+            &db,
+            "nazionali",
+            10,
+            "_0X.",
+            &group(&["e"], TrunkStrategy::Ordered),
+        )
+        .await;
+        create_class_of_service(&db, "base", None, &["nazionali".to_string()])
+            .await
+            .unwrap();
+        set_options(&db, "100", Some("base"), 1, None, false).await;
+        let together = mobile("0333123456", MobileMode::Together);
+        set_options(&db, "101", None, 1, together, false).await;
+        create_schedule(&db, "Ufficio", None, &[ScheduleRule::default()])
+            .await
+            .unwrap();
+        let rules = [
+            rule(
+                OutboundConditions {
+                    schedule: Some("Ufficio".to_string()),
+                    prefixes: strings(&["02"]),
+                    ..OutboundConditions::default()
+                },
+                &["a"],
+            ),
+            rule(
+                OutboundConditions {
+                    classes: strings(&["base"]),
+                    ..OutboundConditions::default()
+                },
+                &["b"],
+            ),
+            rule(
+                OutboundConditions {
+                    extensions: strings(&["101"]),
+                    ..OutboundConditions::default()
+                },
+                &["c"],
+            ),
+            rule(
+                OutboundConditions {
+                    prefixes: strings(&["06", "07"]),
+                    ..OutboundConditions::default()
+                },
+                &["d"],
+            ),
+        ];
+        assert!(set_outbound_rules(&db, "nazionali", &rules).await.unwrap());
+
+        let (_, dialplan) = generate(&mongo).await;
+        let body = context(&dialplan, "tenant-acme-out_10");
+        // Rami nell'ordine delle regole.
+        let positions: Vec<usize> = [
+            "Gosub(tenant-acme-sch_Ufficio,s,1)",
+            "\"acme-100\"",
+            "\"acme-101\"",
+            "=\"06\"",
+            "@acme-e)",
+        ]
+        .iter()
+        .map(|needle| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("{needle}\n{body}"))
+        })
+        .collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "{body}");
+        assert!(
+            body.starts_with(
+                "exten => _0X.,1,UserEvent(YggStep,kind: outbound_route,route: nazionali,trunk: )\n"
+            ),
+            "{body}"
+        );
+
+        let contexts = parse_dialplan(&dialplan);
+        let ctx = "tenant-acme-out_10";
+        let office = |open: bool| HashMap::from([("tenant-acme-sch_Ufficio".to_string(), open)]);
+        let dial = |call: Call| run(&contexts, ctx, "_0X.", &call).endpoints().join(",");
+        // Orario e prefisso: tutte e due servono.
+        let mut open = call("0212345", "acme-102");
+        open.schedules = office(true);
+        assert_eq!(dial(open), "acme-a");
+        let mut closed = call("0212345", "acme-102");
+        closed.schedules = office(false);
+        assert_eq!(dial(closed), "acme-e");
+        let mut other = call("0312345", "acme-102");
+        other.schedules = office(true);
+        assert_eq!(dial(other), "acme-e");
+        // Classe del chiamante (100 è in `base`), poi l'interno 101.
+        assert_eq!(dial(call("0312345", "acme-100")), "acme-b");
+        assert_eq!(dial(call("0312345", "acme-101")), "acme-c");
+        // Dal cellulare (canale `Local`) chiama l'interno di `YGG_CALLER`.
+        let mut mobile = call("0312345", "x");
+        mobile.endpoint = None;
+        mobile
+            .vars
+            .insert("YGG_CALLER".to_string(), "101".to_string());
+        assert_eq!(dial(mobile), "acme-c");
+        // Prefissi del numero composto (uno qualunque).
+        assert_eq!(dial(call("0612345", "acme-102")), "acme-d");
+        assert_eq!(dial(call("0712345", "acme-102")), "acme-d");
+        assert_eq!(dial(call("0812345", "acme-102")), "acme-e");
+        // Il numero composto è un dato del chiamante: arriva filtrato.
+        assert_eq!(dial(call("0\"|1", "acme-102")), "acme-e");
+        assert!(!body.contains("\"${EXTEN"), "{body}");
+        // `YGG_CALLER` lo impostano il cellulare e la postazione occupata.
+        assert!(dialplan.contains("Set(YGG_CALLER=101)"), "{dialplan}");
+    }
+
+    /// Gruppo in ordine: il trunk successivo solo se il primo non ha
+    /// portato la chiamata (non disponibile, congestione), mai dopo
+    /// occupato, nessuna risposta o annullata. Ogni tentativo lascia un
+    /// marcatore con l'esito.
+    #[tokio::test]
+    async fn ordered_group_fails_over_only_when_the_trunk_cannot_carry_the_call() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo, "acme", &["a", "b"]).await;
+        route(
+            &db,
+            "nazionali",
+            10,
+            "_0X.",
+            &group(&["a", "b"], TrunkStrategy::Ordered),
+        )
+        .await;
+
+        let (_, dialplan) = generate(&mongo).await;
+        let body = context(&dialplan, "tenant-acme-out_10");
+        assert!(
+            body.contains(
+                "same => n,Dial(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-a)\n\
+                 same => n,UserEvent(YggStep,kind: trunk_try,trunk: a,status: ${DIALSTATUS})\n\
+                 same => n,GotoIf($[\"${DIALSTATUS}\"!=\"CHANUNAVAIL\" & \"${DIALSTATUS}\"!=\"CONGESTION\"]?done)\n\
+                 same => n,Dial(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-b)\n"
+            ),
+            "{body}"
+        );
+        let contexts = parse_dialplan(&dialplan);
+        for (status, expected) in [
+            ("CHANUNAVAIL", "acme-a,acme-b"),
+            ("CONGESTION", "acme-a,acme-b"),
+            ("BUSY", "acme-a"),
+            ("NOANSWER", "acme-a"),
+            ("CANCEL", "acme-a"),
+        ] {
+            let mut first = call("0612345", "acme-100");
+            first
+                .outcomes
+                .insert("acme-a".to_string(), status.to_string());
+            first
+                .outcomes
+                .insert("acme-b".to_string(), "CHANUNAVAIL".to_string());
+            let outcome = run(&contexts, "tenant-acme-out_10", "_0X.", &first);
+            assert_eq!(outcome.endpoints().join(","), expected, "{status}");
+            assert_eq!(outcome.end, End::Hangup, "{status}");
+            assert_eq!(
+                outcome.events[1],
+                format!("YggStep,kind: trunk_try,trunk: a,status: {status}")
+            );
+            assert_eq!(outcome.dials[0].1, "0612345");
+        }
+    }
+
+    async fn tariff(db: &mongodb::Database, trunk: &str, lines: &[(&str, u32, u32)]) {
+        let lines: Vec<TariffLine> = lines
+            .iter()
+            .map(|(prefix, per_minute, setup)| TariffLine {
+                prefix: prefix.to_string(),
+                per_minute: *per_minute,
+                setup: *setup,
+            })
+            .collect();
+        assert!(set_trunk_tariff(db, trunk, &lines).await.unwrap());
+    }
+
+    /// Gruppo per costo (Review Focus 4): l'ordine per ogni prefisso
+    /// rilevante è quello di `order_by_cost` sul numero come esce verso il
+    /// trunk; prefissi annidati, costi pari o assenti, numeri senza prefisso.
+    #[tokio::test]
+    async fn cost_group_orders_trunks_by_the_tariff_of_the_number() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo, "acme", &["A", "B", "C"]).await;
+        tariff(&db, "A", &[("39", 10, 0), ("393", 50, 0)]).await;
+        tariff(&db, "B", &[("39", 20, 0)]).await;
+        route(
+            &db,
+            "tutte",
+            10,
+            "_X.",
+            &group(&["A", "B"], TrunkStrategy::Cost),
+        )
+        .await;
+
+        let (_, dialplan) = generate(&mongo).await;
+        let contexts = parse_dialplan(&dialplan);
+        let order = |contexts: &HashMap<String, HashMap<String, Steps>>,
+                     ctx: &str,
+                     exten: &str,
+                     number: &str| {
+            let mut c = call(number, "acme-100");
+            for t in ["acme-A", "acme-B", "acme-C"] {
+                c.outcomes.insert(t.to_string(), "CHANUNAVAIL".to_string());
+            }
+            run(contexts, ctx, exten, &c).endpoints().join(",")
+        };
+        assert_eq!(
+            order(&contexts, "tenant-acme-out_10", "_X.", "39331234567"),
+            "acme-B,acme-A"
+        );
+        assert_eq!(
+            order(&contexts, "tenant-acme-out_10", "_X.", "3921234567"),
+            "acme-A,acme-B"
+        );
+        assert_eq!(
+            order(&contexts, "tenant-acme-out_10", "_X.", "441234567"),
+            "acme-A,acme-B"
+        );
+
+        // Prefissi annidati 39, 393, 3933, costi pari (ordine dell'elenco),
+        // un trunk senza listino (costo 0), strip e prepend.
+        tariff(
+            &db,
+            "A",
+            &[("39", 10, 0), ("393", 50, 0), ("3933", 5, 9), ("44", 7, 1)],
+        )
+        .await;
+        tariff(
+            &db,
+            "B",
+            &[("39", 20, 0), ("3933", 5, 3), ("44", 7, 1), ("1", 3, 0)],
+        )
+        .await;
+        let lists: [&[&str]; 3] = [&["A", "B"], &["B", "A"], &["A", "B", "C"]];
+        for (index, list) in lists.iter().enumerate() {
+            create_outbound_route(
+                &db,
+                &format!("costo{index}"),
+                20 + index as u32,
+                "_00X.",
+                2,
+                "+",
+                &group(list, TrunkStrategy::Cost),
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        // Le rotte con lo stesso pattern si sovrappongono: ognuna è provata
+        // nel suo context.
+        let (_, dialplan) = generate(&mongo).await;
+        let contexts = parse_dialplan(&dialplan);
+        let trunks = list_trunks(&db).await.unwrap();
+        let numbers = [
+            "0039331234",
+            "003933",
+            "0039391234",
+            "0039321234",
+            "00391",
+            "0044123",
+            "004",
+            "00123",
+            "00",
+            "001",
+            "0099",
+            "0039",
+            "00393",
+        ];
+        for (index, list) in lists.iter().enumerate() {
+            let ctx = format!("tenant-acme-out_{}", 20 + index);
+            for number in numbers {
+                let out = format!("+{}", &number[2..]);
+                let expected: Vec<String> =
+                    order_by_cost(&group(list, TrunkStrategy::Cost), &trunks, &out)
+                        .iter()
+                        .map(|t| format!("acme-{t}"))
+                        .collect();
+                assert_eq!(
+                    order(&contexts, &ctx, "_00X.", number),
+                    expected.join(","),
+                    "{ctx} {number}"
+                );
+            }
+        }
+        // Un caso scritto a mano: 3933 → B (5+3) prima di A (5+9).
+        assert_eq!(
+            order(&contexts, "tenant-acme-out_20", "_00X.", "00393312"),
+            "acme-B,acme-A"
+        );
+        assert_eq!(
+            order(&contexts, "tenant-acme-out_21", "_00X.", "0044123"),
+            "acme-B,acme-A"
+        );
+        assert_eq!(
+            order(&contexts, "tenant-acme-out_22", "_00X.", "0039212"),
+            "acme-C,acme-A,acme-B"
+        );
+    }
+
+    /// Limite di canali in uscita: oltre il limite (entrata + uscita) il
+    /// trunk è saltato con un marcatore e si passa al successivo; il canale
+    /// entra nel gruppo del trunk solo mentre lo prova.
+    #[tokio::test]
+    async fn channel_limit_skips_to_the_next_trunk() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo, "acme", &["a", "b"]).await;
+        assert!(set_trunk_limit(&db, "a", Some(2)).await.unwrap());
+        route(
+            &db,
+            "nazionali",
+            10,
+            "_0X.",
+            &group(&["a", "b"], TrunkStrategy::Ordered),
+        )
+        .await;
+        route(
+            &db,
+            "solo",
+            20,
+            "_1X.",
+            &group(&["a"], TrunkStrategy::Ordered),
+        )
+        .await;
+
+        let (_, dialplan) = generate(&mongo).await;
+        let body = context(&dialplan, "tenant-acme-out_10");
+        assert!(
+            body.contains("GotoIf($[${GROUP_COUNT(acme_a@ygg_trunk)} < 2]?"),
+            "{body}"
+        );
+        assert!(
+            body.contains("@acme-a,,b(ygg-trunk-group^s^1(acme_a)))\n"),
+            "{body}"
+        );
+        assert!(!body.contains("Set(GROUP"), "{body}");
+        assert_eq!(
+            context(&dialplan, "ygg-trunk-group"),
+            "exten => s,1,Set(GROUP(ygg_trunk)=${ARG1})\nsame => n,Return()\n\n"
+        );
+        assert!(
+            !body.contains("acme_b"),
+            "il trunk senza limite non conta: {body}"
+        );
+        let contexts = parse_dialplan(&dialplan);
+        let attempt = |inbound: i64, outbound: i64, status: &str, ctx: &str, exten: &str| {
+            let mut c = call("0612345", "acme-100");
+            c.number = if exten == "_1X." {
+                "1612345".to_string()
+            } else {
+                c.number
+            };
+            c.counts
+                .insert("acme_a@ygg_trunk".to_string(), inbound + outbound);
+            c.outcomes.insert("acme-a".to_string(), status.to_string());
+            c.outcomes.insert("acme-b".to_string(), "BUSY".to_string());
+            run(&contexts, ctx, exten, &c)
+        };
+        let ctx = "tenant-acme-out_10";
+        // Pieno (1 in entrata + 1 in uscita): solo b.
+        let full = attempt(1, 1, "ANSWER", ctx, "_0X.");
+        assert_eq!(full.endpoints(), ["acme-b"]);
+        assert!(
+            full.events
+                .contains(&"YggStep,kind: trunk_try,trunk: a,status: FULL".to_string()),
+            "{:?}",
+            full.events
+        );
+        assert!(full.groups.is_empty(), "{:?}", full.groups);
+        let full = attempt(2, 0, "ANSWER", ctx, "_0X.");
+        assert_eq!(full.endpoints(), ["acme-b"]);
+        // Sotto il limite: a, con il canale del trunk nel gruppo di a; chi
+        // chiama non entra in nessun gruppo.
+        let free = attempt(1, 0, "ANSWER", ctx, "_0X.");
+        assert_eq!(free.endpoints(), ["acme-a"]);
+        assert_eq!(free.dials[0].3.as_deref(), Some("acme_a"));
+        assert!(free.groups.is_empty(), "{:?}", free.groups);
+        // a non disponibile: b, il cui canale non conta (b senza limite).
+        let failover = attempt(0, 0, "CHANUNAVAIL", ctx, "_0X.");
+        assert_eq!(failover.endpoints(), ["acme-a", "acme-b"]);
+        assert_eq!(failover.dials[1].3, None);
+        assert!(failover.groups.is_empty(), "{:?}", failover.groups);
+        // L'unico trunk pieno: congestione.
+        let only = attempt(2, 0, "ANSWER", "tenant-acme-out_20", "_1X.");
+        assert!(only.dials.is_empty());
+        assert_eq!(only.end, End::Congestion);
+        // Il trunk con limite ha il suo marcatore anche da solo.
+        assert!(context(&dialplan, "tenant-acme-out_20").contains("trunk_try"));
+    }
+
+    /// Limite di canali in entrata: oltre il limite la chiamata è rifiutata
+    /// come occupato, con il marcatore `trunk_full`; sotto, il canale entra
+    /// nel gruppo del trunk e la rotta prosegue come prima.
+    #[tokio::test]
+    async fn inbound_call_over_the_limit_is_refused_as_busy() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo, "acme", &["prov", "free"]).await;
+        create_extension(&db, "100", "Uno", "acme").await.unwrap();
+        create_inbound_route(
+            &db,
+            "ufficio",
+            "prov",
+            "111",
+            &to(DestinationKind::Extension, "100"),
+        )
+        .await
+        .unwrap();
+        create_inbound_route(
+            &db,
+            "libero",
+            "free",
+            "222",
+            &to(DestinationKind::Extension, "100"),
+        )
+        .await
+        .unwrap();
+        assert!(set_trunk_limit(&db, "prov", Some(3)).await.unwrap());
+
+        let (_, dialplan) = generate(&mongo).await;
+        let contexts = parse_dialplan(&dialplan);
+        let inbound = |inbound: i64, outbound: i64| {
+            let mut c = call("111", "acme-prov");
+            c.counts
+                .insert("acme_prov@ygg_trunk".to_string(), inbound + outbound);
+            run(&contexts, "from-trunk-acme-prov", "111", &c)
+        };
+        let busy = inbound(2, 1);
+        assert_eq!(busy.end, End::Busy);
+        assert!(busy.dials.is_empty());
+        assert_eq!(
+            busy.events,
+            ["YggStep,kind: trunk_full,trunk: prov,did: 111"]
+        );
+        let ok = inbound(1, 1);
+        assert_eq!(ok.endpoints(), ["acme-100"]);
+        assert_eq!(
+            ok.groups.get("ygg_trunk").map(String::as_str),
+            Some("acme_prov")
+        );
+        assert!(ok.events[0].starts_with("YggStep,kind: inbound_route,route: ufficio"));
+        // Senza limite il trunk resta come prima.
+        let free = context(&dialplan, "from-trunk-acme-free");
+        assert!(
+            free.starts_with("exten => 222,1,UserEvent(YggStep,kind: inbound_route,route: libero,trunk: free,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Dial(PJSIP/acme-100)\n"),
+            "{free}"
+        );
+        assert!(!free.contains("GROUP"), "{free}");
+    }
+
+    /// Review Focus 3: un trunk cancellato o un trunk per IP non approvato
+    /// è tolto dal gruppo con un `warn`; una regola rimasta senza trunk è
+    /// saltata; un «altrimenti» rimasto vuoto termina in congestione con un
+    /// `warn`, anche se una regola ha ancora trunk (la rotta resta).
+    #[tokio::test]
+    async fn missing_trunks_are_removed_and_an_empty_otherwise_is_congestion() {
+        use mongodb::bson::doc;
+        let mongo = common::start().await;
+        let db = tenant(&mongo, "acme", &["a", "gone", "gone2"]).await;
+        create_trunk_with_options(
+            &db,
+            "pending",
+            "In attesa",
+            "203.0.113.9",
+            5060,
+            "",
+            "",
+            &ip_trunk(None),
+        )
+        .await
+        .unwrap();
+        create_extension(&db, "100", "Uno", "acme").await.unwrap();
+        route(
+            &db,
+            "nazionali",
+            10,
+            "_0X.",
+            &group(&["gone"], TrunkStrategy::Ordered),
+        )
+        .await;
+        let only = |prefix: &str| OutboundConditions {
+            prefixes: strings(&[prefix]),
+            ..OutboundConditions::default()
+        };
+        let rules = [
+            rule(only("02"), &["gone2"]),
+            rule(only("03"), &["pending", "gone", "a"]),
+        ];
+        assert!(set_outbound_rules(&db, "nazionali", &rules).await.unwrap());
+        for name in ["gone", "gone2"] {
+            db.collection::<mongodb::bson::Document>("trunks")
+                .delete_one(doc! { "_id": name })
+                .await
+                .unwrap();
+        }
+
+        let (_, dialplan, logs) = generate_logged(&mongo).await;
+        assert!(
+            context(&dialplan, "tenant-acme").contains("include => tenant-acme-out_10\n"),
+            "{dialplan}"
+        );
+        let body = context(&dialplan, "tenant-acme-out_10");
+        assert!(
+            !body.contains("gone") && !body.contains("pending"),
+            "{body}"
+        );
+        assert!(
+            !body.contains("\"02\""),
+            "regola senza trunk saltata: {body}"
+        );
+        let contexts = parse_dialplan(&dialplan);
+        let run_number = |number: &str| {
+            run(
+                &contexts,
+                "tenant-acme-out_10",
+                "_0X.",
+                &call(number, "acme-100"),
+            )
+        };
+        assert_eq!(run_number("0312345").endpoints(), ["acme-a"]);
+        let empty = run_number("0212345");
+        assert!(empty.dials.is_empty());
+        assert_eq!(empty.end, End::Congestion);
+        for needle in ["gone2", "pending", "«altrimenti»", "congestione"] {
+            assert!(logs.contains(needle), "{needle}: {logs}");
+        }
+        assert!(logs.contains("WARN"), "{logs}");
+    }
+
+    /// I nomi di `GROUP` sono `{slug}_{trunk}`: lo slug non ha `_`, quindi
+    /// due tenant non si contano mai a vicenda. Asterisk li tronca a 79
+    /// caratteri e non distingue le maiuscole: oltre, o con maiuscole, il
+    /// nome porta un hash del nome intero.
+    #[tokio::test]
+    async fn channel_groups_never_leak_between_tenants() {
+        let mongo = common::start().await;
+        let long = "t".repeat(63);
+        let long_a = format!("{long}a");
+        let long_b = format!("{long}b");
+        let slug = "s".repeat(32);
+        for (tenant_slug, names) in [
+            ("acme", vec!["x_y", "Prov", "prov"]),
+            ("acme-x", vec!["y"]),
+            (slug.as_str(), vec![long_a.as_str(), long_b.as_str()]),
+        ] {
+            let db = tenant(&mongo, tenant_slug, &names).await;
+            for name in &names {
+                assert!(set_trunk_limit(&db, name, Some(1)).await.unwrap());
+            }
+            route(
+                &db,
+                "tutte",
+                10,
+                "_0X.",
+                &group(&names, TrunkStrategy::Ordered),
+            )
+            .await;
+        }
+
+        let (_, dialplan) = generate(&mongo).await;
+        let mut seen: Vec<String> = Vec::new();
+        for (tenant_slug, count) in [("acme", 3), ("acme-x", 1), (slug.as_str(), 2)] {
+            let body = context(&dialplan, &format!("tenant-{tenant_slug}-out_10"));
+            let groups: Vec<String> = body
+                .lines()
+                .filter_map(|line| line.split(",,b(ygg-trunk-group^s^1(").nth(1))
+                .filter_map(|rest| rest.strip_suffix(")))"))
+                .map(str::to_string)
+                .collect();
+            assert_eq!(groups.len(), count, "{body}");
+            for name in groups {
+                assert!(name.len() <= 79, "{name}");
+                assert!(name.starts_with(&format!("{tenant_slug}_")), "{name}");
+                assert!(
+                    !seen.iter().any(|other| other.eq_ignore_ascii_case(&name)),
+                    "{name} doppio"
+                );
+                seen.push(name);
+            }
+        }
+        assert!(seen.contains(&"acme_x_y".to_string()), "{seen:?}");
+        assert!(seen.contains(&"acme-x_y".to_string()), "{seen:?}");
+        assert!(seen.contains(&"acme_prov".to_string()), "{seen:?}");
+        assert!(
+            seen.iter().any(|name| name.starts_with("acme_Prov-")),
+            "{seen:?}"
+        );
+
+        // In entrata lo stesso nome dell'uscita.
+        let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+        create_extension(&db, "100", "Uno", "acme").await.unwrap();
+        create_inbound_route(
+            &db,
+            "ufficio",
+            "Prov",
+            "111",
+            &to(DestinationKind::Extension, "100"),
+        )
+        .await
+        .unwrap();
+        let (_, dialplan) = generate(&mongo).await;
+        let outbound = context(&dialplan, "tenant-acme-out_10");
+        let name = outbound
+            .lines()
+            .find_map(|line| line.split("^s^1(acme_Prov-").nth(1))
+            .and_then(|rest| rest.strip_suffix(")))"))
+            .unwrap();
+        assert!(
+            outbound.contains(&format!("GROUP_COUNT(acme_Prov-{name}@ygg_trunk)")),
+            "{outbound}"
+        );
+        let inbound = context(&dialplan, "from-trunk-acme-Prov");
+        assert!(
+            inbound.contains(&format!("Set(GROUP(ygg_trunk)=acme_Prov-{name})\n")),
+            "{inbound}"
+        );
+        assert!(
+            inbound.contains(&format!("GROUP_COUNT(acme_Prov-{name}@ygg_trunk)")),
+            "{inbound}"
+        );
     }
 }
