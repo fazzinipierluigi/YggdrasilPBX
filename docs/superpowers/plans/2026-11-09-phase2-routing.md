@@ -92,11 +92,11 @@
 - Consumes: Task 2 (`OutboundRule`, `TrunkGroup`, `order_by_cost`, `Trunk.tariff`, `max_channels`), Task 3 (subroutine degli orari).
 - Produces: per ogni rotta in uscita un dialplan che valuta le regole in ordine (orario via `Gosub`, chiamante via `CHANNEL(endpoint)` / classe, prefisso via pattern), poi prova i trunk del gruppo: per `cost` un ramo per prefisso rilevante con l'ordine già calcolato; per ogni tentativo `GROUP({slug}_{trunk})`, salto se `GROUP_COUNT` ≥ `max_channels`; dopo `Dial` prosegue solo con `DIALSTATUS` in `CHANUNAVAIL|CONGESTION` (più il limite); `UserEvent(YggStep,kind: trunk_try,trunk: {t},status: {DIALSTATUS})`; in entrata, con `max_channels`, `GROUP` sul trunk e `Busy()` oltre il limite con `UserEvent(YggStep,kind: trunk_full,…)`.
 
-- [ ] **Step 1: Test (falliscono):** rotta della Fase 1 migrata → testo equivalente a prima (un solo trunk, nessun ramo di regole); regola con orario, con classe, con interni, con prefisso: rami nell'ordine; gruppo `ordered` di due trunk: il secondo `Dial` solo dopo `CHANUNAVAIL`/`CONGESTION`, mai dopo `BUSY`/`NOANSWER`/`CANCEL`; gruppo `cost` con listini `39`→10, `393`→50 su A e `39`→20 su B: numero `3933…` prova B poi A, numero `39 2…` prova A poi B, numero `44…` ordine dell'elenco (Review Focus 4); trunk con `max_channels` → `GROUP`/`GROUP_COUNT` e salto al successivo; entrata oltre il limite → `Busy()`; trunk cancellato o IP non approvato tolto dal gruppo con `warn`, regola vuota saltata, «altrimenti» vuoto → `Congestion()` con `warn` (Review Focus 3); nessuna fuga fra tenant nei nomi di `GROUP`.
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa;** verifica su Asterisk 22.11 usa e getta `GROUP_COUNT` e i valori di `DIALSTATUS` con un trunk irraggiungibile, e registra la prova nel report.
-- [ ] **Step 4:** `cargo test --workspace` + clippy → PASS.
-- [ ] **Step 5: Commit** `feat: regole, failover, costo e limite di canali delle rotte in uscita nel dialplan`.
+- [x] **Step 1: Test (falliscono):** rotta della Fase 1 migrata → testo equivalente a prima (un solo trunk, nessun ramo di regole); regola con orario, con classe, con interni, con prefisso: rami nell'ordine; gruppo `ordered` di due trunk: il secondo `Dial` solo dopo `CHANUNAVAIL`/`CONGESTION`, mai dopo `BUSY`/`NOANSWER`/`CANCEL`; gruppo `cost` con listini `39`→10, `393`→50 su A e `39`→20 su B: numero `3933…` prova B poi A, numero `39 2…` prova A poi B, numero `44…` ordine dell'elenco (Review Focus 4); trunk con `max_channels` → `GROUP`/`GROUP_COUNT` e salto al successivo; entrata oltre il limite → `Busy()`; trunk cancellato o IP non approvato tolto dal gruppo con `warn`, regola vuota saltata, «altrimenti» vuoto → `Congestion()` con `warn` (Review Focus 3); nessuna fuga fra tenant nei nomi di `GROUP`.
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa;** verifica su Asterisk 22.11 usa e getta `GROUP_COUNT` e i valori di `DIALSTATUS` con un trunk irraggiungibile, e registra la prova nel report.
+- [x] **Step 4:** `cargo test --workspace` + clippy → PASS.
+- [x] **Step 5: Commit** `feat: regole, failover, costo e limite di canali delle rotte in uscita nel dialplan`.
 
 ### Task 5: Servizi e REST
 
