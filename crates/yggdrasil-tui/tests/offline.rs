@@ -38,7 +38,8 @@ fn logs_picks_the_requested_file() {
     std::fs::write(&logs.yggdrasil, "ygg\n").unwrap();
     std::fs::write(&logs.asterisk, "ast\n").unwrap();
     let mut out = Vec::new();
-    run_logs(&logs, LogKind::Yggdrasil, 10, &mut out, &mut Vec::new());
+    let code = run_logs(&logs, LogKind::Yggdrasil, 10, &mut out, &mut Vec::new());
+    assert_eq!(code, ExitCode::SUCCESS);
     assert_eq!(String::from_utf8(out).unwrap(), "ygg\n");
 }
 
