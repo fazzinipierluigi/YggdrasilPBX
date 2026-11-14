@@ -4585,7 +4585,8 @@ mod outbound {
         endpoint: Option<String>,
         /// Esito di ogni subroutine degli orari, per context.
         schedules: HashMap<String, bool>,
-        /// `DIALSTATUS` per endpoint; senza voce, `ANSWER`.
+        /// `DIALSTATUS` per endpoint, eventualmente con `/HANGUPCAUSE`
+        /// (`CHANUNAVAIL/28`; senza, la causa è 0); senza voce, `ANSWER`.
         outcomes: HashMap<String, String>,
         /// Canali (altri) di ogni `gruppo@categoria`.
         counts: HashMap<String, i64>,
@@ -5007,7 +5008,13 @@ mod outbound {
                     if status == "ANSWER" {
                         Some(End::Answered)
                     } else {
-                        machine.vars.insert("DIALSTATUS".to_string(), status);
+                        let (status, cause) = status.split_once('/').unwrap_or((&status, "0"));
+                        machine
+                            .vars
+                            .insert("DIALSTATUS".to_string(), status.to_string());
+                        machine
+                            .vars
+                            .insert("HANGUPCAUSE".to_string(), cause.to_string());
                         None
                     }
                 }
@@ -5280,8 +5287,9 @@ mod outbound {
         assert!(
             body.contains(
                 "same => n,Dial(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-a)\n\
-                 same => n,UserEvent(YggStep,kind: trunk_try,trunk: a,status: ${DIALSTATUS})\n\
+                 same => n,UserEvent(YggStep,kind: trunk_try,trunk: a,status: ${DIALSTATUS},cause: ${HANGUPCAUSE})\n\
                  same => n,GotoIf($[\"${DIALSTATUS}\"!=\"CHANUNAVAIL\" & \"${DIALSTATUS}\"!=\"CONGESTION\"]?done)\n\
+                 same => n,GotoIf($[\"${DIALSTATUS}\"=\"CHANUNAVAIL\" & (\"${HANGUPCAUSE}\"=\"1\" | \"${HANGUPCAUSE}\"=\"3\" | \"${HANGUPCAUSE}\"=\"28\")]?done)\n\
                  same => n,Dial(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-b)\n"
             ),
             "{body}"
@@ -5289,8 +5297,16 @@ mod outbound {
         let contexts = parse_dialplan(&dialplan);
         for (status, expected) in [
             ("CHANUNAVAIL", "acme-a,acme-b"),
-            ("CONGESTION", "acme-a,acme-b"),
-            ("BUSY", "acme-a"),
+            ("CHANUNAVAIL/18", "acme-a,acme-b"),
+            ("CHANUNAVAIL/38", "acme-a,acme-b"),
+            ("CONGESTION/34", "acme-a,acme-b"),
+            ("CONGESTION/28", "acme-a,acme-b"),
+            // Numero rifiutato dal trunk (inesistente, nessuna rotta, formato
+            // non valido): un altro trunk non lo porterebbe.
+            ("CHANUNAVAIL/1", "acme-a"),
+            ("CHANUNAVAIL/3", "acme-a"),
+            ("CHANUNAVAIL/28", "acme-a"),
+            ("BUSY/17", "acme-a"),
             ("NOANSWER", "acme-a"),
             ("CANCEL", "acme-a"),
         ] {
@@ -5304,9 +5320,10 @@ mod outbound {
             let outcome = run(&contexts, "tenant-acme-out_10", "_0X.", &first);
             assert_eq!(outcome.endpoints().join(","), expected, "{status}");
             assert_eq!(outcome.end, End::Hangup, "{status}");
+            let (dialstatus, cause) = status.split_once('/').unwrap_or((status, "0"));
             assert_eq!(
                 outcome.events[1],
-                format!("YggStep,kind: trunk_try,trunk: a,status: {status}")
+                format!("YggStep,kind: trunk_try,trunk: a,status: {dialstatus},cause: {cause}")
             );
             assert_eq!(outcome.dials[0].1, "0612345");
         }

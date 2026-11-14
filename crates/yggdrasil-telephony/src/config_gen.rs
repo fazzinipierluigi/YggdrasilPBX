@@ -681,6 +681,12 @@ fn group_orders<'t>(trunks: &[&'t Trunk], strategy: TrunkStrategy) -> GroupOrder
     GroupOrders { orders, branches }
 }
 
+/// Cause (Q.850) con cui un trunk dà `CHANUNAVAIL` perché ha rifiutato il
+/// numero: 1 numero inesistente, 3 nessuna rotta verso la destinazione, 28
+/// formato non valido (su Asterisk 22.11 un 404 del provider dà 1, un 484
+/// dà 28). Con queste non si passa al trunk successivo.
+const REFUSED_NUMBER_CAUSES: [u8; 3] = [1, 3, 28];
+
 /// Valori che servono a scrivere i tentativi di una rotta.
 struct Attempts<'a> {
     slug: &'a str,
@@ -699,10 +705,12 @@ impl Attempts<'_> {
     /// controlla (pieno: marcatore `status: FULL` e trunk successivo, o
     /// congestione se era l'ultimo) e fa entrare il canale del trunk nel suo
     /// gruppo. Dopo il `Dial` (che con una risposta non torna) il marcatore
-    /// `trunk_try` registra `DIALSTATUS`; si prova il trunk successivo solo
-    /// con `CHANUNAVAIL` o `CONGESTION`, cioè se il trunk non ha portato la
-    /// chiamata. Altrimenti, o dopo l'ultimo, si chiude: la chiamata termina
-    /// con l'esito dell'ultimo tentativo.
+    /// `trunk_try` registra `DIALSTATUS` e `HANGUPCAUSE`; si prova il trunk
+    /// successivo solo con `CHANUNAVAIL` o `CONGESTION`, cioè se il trunk
+    /// non ha portato la chiamata, ma non con `CHANUNAVAIL` e una causa di
+    /// [`REFUSED_NUMBER_CAUSES`]: il numero è stato rifiutato e un altro
+    /// trunk non lo porterebbe. Altrimenti, o dopo l'ultimo, si chiude: la
+    /// chiamata termina con l'esito dell'ultimo tentativo.
     fn chain(&mut self, plan: &mut Plan, prefix: &str, trunks: &[&Trunk]) {
         let route = self.route;
         let slug = self.slug;
@@ -744,7 +752,7 @@ impl Attempts<'_> {
                 strip = route.strip,
             ));
             plan.push(format!(
-                "UserEvent(YggStep,kind: trunk_try,trunk: {name},status: ${{DIALSTATUS}})"
+                "UserEvent(YggStep,kind: trunk_try,trunk: {name},status: ${{DIALSTATUS}},cause: ${{HANGUPCAUSE}})"
             ));
             if last {
                 plan.push("Hangup()".to_string());
@@ -755,6 +763,14 @@ impl Attempts<'_> {
                 "GotoIf($[\"${DIALSTATUS}\"!=\"CHANUNAVAIL\" & \"${DIALSTATUS}\"!=\"CONGESTION\"]?done)"
                     .to_string(),
             );
+            let refused: Vec<String> = REFUSED_NUMBER_CAUSES
+                .iter()
+                .map(|cause| format!("\"${{HANGUPCAUSE}}\"=\"{cause}\""))
+                .collect();
+            plan.push(format!(
+                "GotoIf($[\"${{DIALSTATUS}}\"=\"CHANUNAVAIL\" & ({})]?done)",
+                refused.join(" | ")
+            ));
             if trunk.max_channels.is_some() {
                 plan.label(format!("{prefix}t{}", number + 1));
             }
