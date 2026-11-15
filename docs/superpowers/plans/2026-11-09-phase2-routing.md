@@ -155,11 +155,11 @@
 - Consumes: Task 7 (server function, costanti e helper condivisi in `yggdrasil_ui`).
 - Produces: `Op` nuove con lo stesso nome delle server function; sezione «Orari» con elenco, dettaglio (anteprima 14 giorni), crea, modifica, elimina, festività; regole delle rotte con riordino Shift+↑/Shift+↓; listino e limite del trunk; fuso orario.
 
-- [ ] **Step 1: Test (falliscono):** render 80×24 delle viste nuove, voce di menu solo con il permesso, riordino con i tasti che invia la permutazione intera, richieste del protocollo con i nomi giusti, permessi e isolamento nel test del canale.
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa** seguendo `ui/classes.rs` e `ui/queues.rs`; testi e regole condivisi con la web (stesso schema del pezzo 1).
-- [ ] **Step 4:** `cargo test --workspace` + clippy → PASS; prova nella demo con frame testuali.
-- [ ] **Step 5: Commit** `feat: orari, regole delle rotte, listini e limite nella TUI`.
+- [x] **Step 1: Test (falliscono):** render 80×24 delle viste nuove, voce di menu solo con il permesso, riordino con i tasti che invia la permutazione intera, richieste del protocollo con i nomi giusti, permessi e isolamento nel test del canale.
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa** seguendo `ui/classes.rs` e `ui/queues.rs`; testi e regole condivisi con la web (stesso schema del pezzo 1).
+- [x] **Step 4:** `cargo test --workspace` + clippy → PASS; prova nella demo con frame testuali.
+- [x] **Step 5: Commit** `feat: orari, regole delle rotte, listini e limite nella TUI`.
 
 ### Task 9: Prova end-to-end, demo e documenti
 
