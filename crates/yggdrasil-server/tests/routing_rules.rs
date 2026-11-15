@@ -890,6 +890,196 @@ async fn rules_cannot_reach_another_tenant() {
     assert!(route.rules.is_empty());
 }
 
+/// Gruppo «altrimenti» intero delle rotte in uscita: più trunk e strategia,
+/// con `Routes: Scrittura`; il `trunk` dell'aggiornamento della rotta
+/// sostituisce solo il primo trunk e lascia gli altri e la strategia.
+#[tokio::test]
+async fn outbound_fallback_group_is_set_and_validated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path()).await;
+    setup_tenant(
+        &state,
+        "acme",
+        "user-1",
+        vec![grant(Module::Routes, Level::Scrittura)],
+    )
+    .await;
+    add_user(
+        &state,
+        "acme",
+        "viewer",
+        vec![grant(Module::Routes, Level::Lettura)],
+    )
+    .await;
+    setup_tenant(
+        &state,
+        "beta",
+        "user-b",
+        vec![grant(Module::Routes, Level::Scrittura)],
+    )
+    .await;
+    let acme_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    fixture(&acme_db, "acme").await;
+    let beta_db = state.mongo.tenant(&TenantSlug::parse("beta").unwrap());
+    yggdrasil_telephony::trunk::create_trunk(&beta_db, "c", "c", "sip.c.beta.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    yggdrasil_telephony::route::create_outbound_route(
+        &beta_db,
+        "uscita",
+        10,
+        "_0X.",
+        0,
+        "",
+        &TrunkGroup::single("c"),
+        None,
+    )
+    .await
+    .unwrap();
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let viewer = login_session_cookie(&state, "acme", "viewer").await;
+    let beta = login_session_cookie(&state, "beta", "user-b").await;
+    let router = app(state.clone());
+    let put = |uri: &'static str, cookie: String, body: &'static str| {
+        let router = router.clone();
+        async move { send(&router, "PUT", uri, Some(&cookie), Some((JSON, body))).await }
+    };
+    const URI: &str = "/acme/outbound-routes/uscita/fallback";
+
+    let (status, body) = put(
+        URI,
+        cookie.clone(),
+        r#"{"trunks": ["b", "a"], "strategy": "cost"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        reload_notified(&state).await,
+        "il gruppo «altrimenti» rigenera"
+    );
+    let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
+    assert!(
+        dialplan.contains("acme-b"),
+        "trunk b nel dialplan: {dialplan}"
+    );
+    let (_, body) = send(
+        &router,
+        "GET",
+        "/acme/outbound-routes/uscita",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        json(&body)["fallback"],
+        serde_json::json!({"trunks": ["b", "a"], "strategy": "cost"}),
+        "{body}"
+    );
+    assert_eq!(json(&body)["trunk"], "b", "{body}");
+
+    for (bad, message) in [
+        (
+            r#"{"trunks": [], "strategy": "ordered"}"#,
+            "almeno un trunk",
+        ),
+        (
+            r#"{"trunks": ["a", "manca"], "strategy": "ordered"}"#,
+            "il trunk 'manca' non esiste",
+        ),
+        (
+            r#"{"trunks": ["a", "a"], "strategy": "ordered"}"#,
+            "ripetuto",
+        ),
+    ] {
+        let (status, reply) = put(URI, cookie.clone(), bad).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {reply}");
+        assert!(reply.contains(message), "{bad}: {reply}");
+    }
+    let (status, reply) = put(
+        URI,
+        cookie.clone(),
+        r#"{"trunks": ["a"], "strategy": "a caso"}"#,
+    )
+    .await;
+    assert!(status.is_client_error(), "{status}: {reply}");
+    let (status, _) = put(
+        "/acme/outbound-routes/manca/fallback",
+        cookie.clone(),
+        r#"{"trunks": ["a"], "strategy": "ordered"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, reply) = put(
+        URI,
+        viewer.clone(),
+        r#"{"trunks": ["a"], "strategy": "ordered"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(reply.is_empty(), "{reply}");
+    // Il trunk `a` di acme non esiste per beta.
+    let (status, reply) = put(
+        "/beta/outbound-routes/uscita/fallback",
+        beta.clone(),
+        r#"{"trunks": ["c", "a"], "strategy": "ordered"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+    assert!(reply.contains("il trunk 'a' non esiste"), "{reply}");
+
+    // Dal servizio: il campo responsabile è `fallback`.
+    let tenant = yggdrasil_server::TenantContext {
+        slug: TenantSlug::parse("acme").unwrap(),
+        db: acme_db.clone(),
+    };
+    use yggdrasil_server::services::{ServiceError, routes::set_outbound_fallback};
+    let empty = TrunkGroup {
+        trunks: vec![],
+        strategy: yggdrasil_telephony::route::TrunkStrategy::Ordered,
+    };
+    assert!(matches!(
+        set_outbound_fallback(&state, &tenant, "uscita", &empty).await,
+        Err(ServiceError::Invalid {
+            field: "fallback",
+            ..
+        })
+    ));
+    assert!(matches!(
+        set_outbound_fallback(&state, &tenant, "uscita", &TrunkGroup::single("manca")).await,
+        Err(ServiceError::ReferenceMissing {
+            field: "fallback",
+            ..
+        })
+    ));
+    assert_eq!(
+        set_outbound_fallback(&state, &tenant, "manca", &empty).await,
+        Err(ServiceError::NotFound)
+    );
+
+    // Il `trunk` dell'aggiornamento della rotta cambia solo il primo trunk.
+    let (status, reply) = send(
+        &router,
+        "PUT",
+        "/acme/outbound-routes/uscita",
+        Some(&cookie),
+        Some((FORM, "priority=10&pattern=_0X.&trunk=a")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let route = yggdrasil_telephony::route::find_outbound_route(&acme_db, "uscita")
+        .await
+        .unwrap()
+        .unwrap();
+    // `[b, a]` con `trunk=a`: `b` sostituito da `a`, il doppione tolto,
+    // la strategia resta.
+    assert_eq!(route.fallback.trunks, vec!["a".to_string()], "{route:?}");
+    assert_eq!(
+        route.fallback.strategy,
+        yggdrasil_telephony::route::TrunkStrategy::Cost
+    );
+}
+
 #[test]
 fn every_rules_endpoint_declares_its_permission() {
     for (route, module) in [
@@ -901,6 +1091,10 @@ fn every_rules_endpoint_declares_its_permission() {
         ("PUT /{tenant}/outbound-routes/{name}/rules", Module::Routes),
         (
             "PUT /{tenant}/outbound-routes/{name}/rules/order",
+            Module::Routes,
+        ),
+        (
+            "PUT /{tenant}/outbound-routes/{name}/fallback",
             Module::Routes,
         ),
         ("PUT /{tenant}/trunks/{name}/tariff", Module::Trunks),

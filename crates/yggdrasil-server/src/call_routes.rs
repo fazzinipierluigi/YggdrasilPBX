@@ -30,7 +30,9 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
-use yggdrasil_telephony::route::{Destination, DestinationKind, InboundRule, OutboundRule};
+use yggdrasil_telephony::route::{
+    Destination, DestinationKind, InboundRule, OutboundRule, TrunkGroup,
+};
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "outbound_routes.list", route: "GET /{tenant}/outbound-routes" }
@@ -70,6 +72,9 @@ inventory::submit! {
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "outbound_routes.rules.set", route: "PUT /{tenant}/outbound-routes/{name}/rules" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "outbound_routes.fallback.set", route: "PUT /{tenant}/outbound-routes/{name}/fallback" }
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "outbound_routes.rules.reorder", route: "PUT /{tenant}/outbound-routes/{name}/rules/order" }
@@ -319,6 +324,20 @@ async fn reorder_outbound_rules(
     Ok(StatusCode::OK.into_response())
 }
 
+/// Gruppo «altrimenti» intero in JSON: `{"trunks": [...], "strategy":
+/// "ordered" | "cost"}`. Il `trunk` del form di modifica della rotta ne
+/// sostituisce solo il primo.
+async fn set_outbound_fallback(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+    Json(group): Json<TrunkGroup>,
+) -> Result<Response, ServiceError> {
+    service::set_outbound_fallback(&state, &tenant_ctx, &name, &group).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
 fn with_permission(router: Router<AppState>, level: Level) -> Router<AppState> {
     router.route_layer(axum::Extension(RequiredPermission {
         module: Module::Routes,
@@ -352,6 +371,10 @@ pub fn router(state: AppState) -> Router {
                 put(update_inbound).delete(delete_inbound),
             )
             .route("/outbound-routes/{name}/rules", put(set_outbound_rules))
+            .route(
+                "/outbound-routes/{name}/fallback",
+                put(set_outbound_fallback),
+            )
             .route(
                 "/outbound-routes/{name}/rules/order",
                 put(reorder_outbound_rules),

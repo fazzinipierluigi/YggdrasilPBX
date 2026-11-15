@@ -616,6 +616,30 @@ pub async fn set_outbound_rules(
     Ok(result.matched_count > 0)
 }
 
+/// Sostituisce il gruppo «altrimenti» della rotta in uscita (l'ultima
+/// scrittura vince): almeno un trunk, al massimo [`MAX_GROUP_TRUNKS`],
+/// senza ripetizioni, ognuno esistente. `false` se la rotta non esiste.
+/// Un documento della Fase 1 non migrato perde `trunk`, come in
+/// [`update_outbound_route`].
+pub async fn set_outbound_fallback(
+    db: &Database,
+    name: &str,
+    fallback: &TrunkGroup,
+) -> Result<bool, TelephonyError> {
+    check_group(db, fallback, "«altrimenti»").await?;
+    let fallback = mongodb::bson::to_bson(fallback).map_err(|error| {
+        TelephonyError::InvalidValue(format!("gruppo non serializzabile: {error}"))
+    })?;
+    let result = db
+        .collection::<Document>(OUTBOUND_ROUTES_COLLECTION)
+        .update_one(
+            doc! { "_id": name },
+            doc! { "$set": { "fallback": fallback }, "$unset": { "trunk": "" } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
 /// Riordina le regole della rotta in uscita: `rules` deve contenere
 /// esattamente le regole salvate in un altro ordine, altrimenti
 /// `InvalidValue` ([`NOT_A_PERMUTATION`]); se cambiano nel frattempo,

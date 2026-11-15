@@ -515,6 +515,42 @@ pub async fn set_outbound_rules(
     regenerate_and_reload(state).await
 }
 
+/// Sostituisce il gruppo «altrimenti» intero della rotta in uscita (trunk
+/// e strategia; l'ultima scrittura vince). Gruppo vuoto, con più di 20
+/// trunk o con un trunk ripetuto: `Invalid`; trunk inesistente:
+/// `ReferenceMissing`; entrambi sul campo `fallback` (422).
+///
+/// Lo stesso dato lo scrive anche [`update_outbound_route`] con `trunk`:
+/// lì sostituisce solo il primo trunk del gruppo appena letto
+/// ([`TrunkGroup::with_first`]: gli altri e la strategia restano, un
+/// doppione del nuovo primo è tolto). Le due scritture non si mescolano
+/// dentro un documento, ma fra due scritture concorrenti vince l'ultima.
+pub async fn set_outbound_fallback(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    fallback: &TrunkGroup,
+) -> Result<(), ServiceError> {
+    // Prima l'esistenza: una rotta inesistente è 404 anche con un gruppo
+    // non valido.
+    if !outbound_exists(tenant, name).await? {
+        return Err(ServiceError::NotFound);
+    }
+    let updated = domain::set_outbound_fallback(&tenant.db, name, fallback)
+        .await
+        .map_err(|error| match error {
+            TelephonyError::NotFound(message) => ServiceError::ReferenceMissing {
+                field: "fallback",
+                message,
+            },
+            error => ServiceError::from_validation(error, "fallback", false),
+        })?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
 /// Riordina le regole della rotta in uscita, come
 /// [`reorder_inbound_rules`].
 pub async fn reorder_outbound_rules(
