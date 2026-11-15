@@ -123,11 +123,11 @@
 - Consumes: Task 3 e 4 (`YggStep` `schedule`, `trunk_try`, `trunk_full`).
 - Produces: passaggi nuovi nel percorso («Orario Ufficio: sì → coda vendite», «Altrimenti → interno 100», «Trunk A non disponibile → trunk B», «Trunk A pieno: rifiutata come occupato»); output dei passaggi esistenti invariato.
 
-- [ ] **Step 1: Test (falliscono)** con fixture vere registrate su Asterisk 22 (come nel pezzo 1): chiamata in entrata decisa dall'orario e da «altrimenti»; uscita con failover dal primo al secondo trunk, un solo record; entrata oltre il limite → esito occupato con il passaggio; frasi e colonne dei passaggi nuovi.
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa.**
-- [ ] **Step 4:** build-site + `cargo test --workspace` + clippy → PASS.
-- [ ] **Step 5: Commit** `feat: orari, failover e limite di canali nel registro chiamate`.
+- [x] **Step 1: Test (falliscono)** con fixture vere registrate su Asterisk 22 (come nel pezzo 1): chiamata in entrata decisa dall'orario e da «altrimenti»; uscita con failover dal primo al secondo trunk, un solo record; entrata oltre il limite → esito occupato con il passaggio; frasi e colonne dei passaggi nuovi.
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa.**
+- [x] **Step 4:** build-site + `cargo test --workspace` + clippy → PASS.
+- [x] **Step 5: Commit** `feat: orari, failover e limite di canali nel registro chiamate`.
 
 ### Task 7: Pannello web
 
