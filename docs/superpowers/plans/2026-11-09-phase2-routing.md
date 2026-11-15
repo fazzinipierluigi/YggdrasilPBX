@@ -108,11 +108,11 @@
 - Consumes: Task 1–4.
 - Produces: servizi `schedules::{list, get, create, update, delete, preview(tenant, name, days) -> Vec<(jiff::civil::Date, Vec<TimeRange>)>, create_italian_holidays(tenant, name)}`; `routes::{set_inbound_rules, reorder_inbound_rules, set_outbound_rules, reorder_outbound_rules}`; `trunks::{set_tariff, set_limit}`; impostazione `timezone`; REST sotto `/{tenant}/…` con i permessi dei Global Constraints (percorsi nel report). Ogni modifica rigenera come oggi.
 
-- [ ] **Step 1: Test (falliscono):** permessi (Elenco vede, Scrittura modifica, altrimenti 403; listini con `Trunks`); validazione con messaggi in italiano; `preview` di «Ufficio» per 7 giorni dal 2026-11-09 dà lun–ven con le due fasce; «Crea festività italiane» crea l'orario e rifiuta un nome già usato; cancellare un orario in uso → 409 con l'elenco degli utilizzatori; riordino concorrente: due richieste con permutazioni diverse → l'ordine finale è una delle due, intera (Review Focus 5); riordino con elenco incompleto → 422; cambio del fuso del tenant rigenera; isolamento fra tenant.
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa** seguendo `services/routes.rs` e `services/classes.rs`.
-- [ ] **Step 4:** `cargo test --workspace` + clippy → PASS.
-- [ ] **Step 5: Commit** `feat: API di orari, regole delle rotte, listini e limite dei trunk`.
+- [x] **Step 1: Test (falliscono):** permessi (Elenco vede, Scrittura modifica, altrimenti 403; listini con `Trunks`); validazione con messaggi in italiano; `preview` di «Ufficio» per 7 giorni dal 2026-11-09 dà lun–ven con le due fasce; «Crea festività italiane» crea l'orario e rifiuta un nome già usato; cancellare un orario in uso → 409 con l'elenco degli utilizzatori; riordino concorrente: due richieste con permutazioni diverse → l'ordine finale è una delle due, intera (Review Focus 5); riordino con elenco incompleto → 422; cambio del fuso del tenant rigenera; isolamento fra tenant.
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa** seguendo `services/routes.rs` e `services/classes.rs`.
+- [x] **Step 4:** `cargo test --workspace` + clippy → PASS.
+- [x] **Step 5: Commit** `feat: API di orari, regole delle rotte, listini e limite dei trunk`.
 
 ### Task 6: Registro chiamate
 
