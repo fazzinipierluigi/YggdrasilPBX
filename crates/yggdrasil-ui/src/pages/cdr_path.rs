@@ -19,6 +19,7 @@ use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::pages::manage::{GridColumn, ListGrid};
 use crate::server::{
     CdrPartyRow, CdrRow, CdrStepRow, PathViewChoice, format_duration, format_offset, step_columns,
+    step_sentence,
 };
 use icons::{
     ArrowRightLeft, BellRing, Check, ListOrdered, LogOut, MessageSquareText, PhoneIncoming,
@@ -200,6 +201,21 @@ fn sentence(before: &str, object: impl Into<String>, after: &str) -> (String, St
     (before.to_string(), object.into(), after.to_string())
 }
 
+/// La frase di [`step_sentence`] divisa intorno all'oggetto in grassetto:
+/// il soggetto del passaggio, o la destinazione (`detail`) se il soggetto
+/// manca (`Altrimenti → interno 100`).
+fn shared_sentence(step: &CdrStepRow) -> (String, String, String) {
+    let text = step_sentence(step);
+    let object = [Some(step.subject.as_str()), step.detail.as_deref()]
+        .into_iter()
+        .flatten()
+        .find(|object| !object.is_empty() && text.contains(*object));
+    match object.and_then(|object| text.split_once(object).map(|parts| (object, parts))) {
+        Some((object, (before, after))) => sentence(before, object, after),
+        None => (text, String::new(), String::new()),
+    }
+}
+
 /// Frase, icona, esito e corsia di un passaggio. `index` è la sua posizione
 /// in `steps` (l'attesa in coda finisce all'uscita dalla stessa coda che
 /// segue), `total_ms` la durata della chiamata.
@@ -256,6 +272,11 @@ fn entry(steps: &[CdrStepRow], index: usize, total_ms: i64) -> Option<Entry> {
                 mark,
             )
         }
+        // Passaggi della Fase 2: la frase è quella condivisa con la TUI.
+        "hotdesk" => (Icon::Route, Tone::Neutral, shared_sentence(step), mark),
+        "schedule" => (Icon::Split, Tone::Neutral, shared_sentence(step), mark),
+        "trunk_try" => (Icon::Outgoing, Tone::Ko, shared_sentence(step), mark),
+        "trunk_full" => (Icon::Incoming, Tone::Ko, shared_sentence(step), mark),
         "outbound_trunk" => {
             let result = outcome_detail(outcome, &["risposto"]);
             let tone = match &result {

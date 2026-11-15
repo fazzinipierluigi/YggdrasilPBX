@@ -572,3 +572,61 @@ fn gantt_scale_extremes() {
         (86_400_000, 31 * 86_400_000)
     );
 }
+
+/// Testo visibile dell'HTML: senza tag (né i commenti di Leptos).
+fn visible_text(html: &str) -> String {
+    let mut text = String::new();
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => text.push(ch),
+            _ => {}
+        }
+    }
+    text
+}
+
+/// Fase 2: orari, tentativi sui trunk, trunk pieno e postazione nella linea
+/// del tempo, con le frasi condivise con la TUI e l'oggetto in grassetto.
+#[test]
+fn timeline_shows_routing_and_desk_steps() {
+    let detailed =
+        |offset_ms, kind: &str, subject: &str, outcome: Option<&str>, detail| CdrStepRow {
+            outcome: outcome.map(str::to_string),
+            detail: Some(detail)
+                .filter(|d: &&str| !d.is_empty())
+                .map(str::to_string),
+            ..step(offset_ms, kind, subject)
+        };
+    let mut call = row(false);
+    call.steps = vec![
+        detailed(0, "hotdesk", "200", None, "100"),
+        detailed(10, "schedule", "Chiuso", Some("no"), "interno 101"),
+        detailed(20, "schedule", "Ufficio", Some("sì"), "coda 600"),
+        detailed(30, "schedule", "", Some("sì"), "interno 100"),
+        detailed(40, "trunk_try", "dead", Some("non disponibile"), "prov"),
+        detailed(50, "trunk_full", "prov", None, ""),
+    ];
+    let html = render_path(call, PathViewChoice::Timeline);
+    let text = visible_text(&html);
+    for sentence in [
+        "Dalla postazione 200, occupata da 100",
+        "Orario Chiuso: no",
+        "Orario Ufficio: sì → coda 600",
+        "Altrimenti → interno 100",
+        "Trunk dead non disponibile → trunk prov",
+        "Trunk prov pieno: rifiutata come occupato",
+    ] {
+        assert!(text.contains(sentence), "{sentence}: {text}");
+    }
+    for object in ["Ufficio", "interno 100", "dead", "prov"] {
+        let bold = format!("<strong class=\"font-semibold\">{object}</strong>");
+        assert!(html.contains(&bold), "{bold}: {html}");
+    }
+    // Nessun passaggio nel ramo generico `{kind}: …`.
+    for raw in ["schedule:", "trunk_try:", "trunk_full:", "hotdesk:"] {
+        assert!(!text.contains(raw), "{raw}: {text}");
+    }
+}

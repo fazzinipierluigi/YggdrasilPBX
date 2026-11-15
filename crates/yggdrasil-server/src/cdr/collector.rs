@@ -1107,10 +1107,11 @@ impl OpenCall {
                 self.steps.push(step("outbound_route", get("route")));
                 // Con più trunk il marcatore non ha il trunk: lo dicono i
                 // tentativi (vedi `trunk_dial`).
+                // Vale per la gamba di questa rotta: una gamba successiva
+                // (dopo un trasferimento) può avere un solo trunk.
                 let trunk = get("trunk");
-                if trunk.is_empty() {
-                    self.trunk_from_attempts = true;
-                } else {
+                self.trunk_from_attempts = trunk.is_empty();
+                if !trunk.is_empty() {
                     self.steps.push(step("outbound_trunk", trunk));
                 }
             }
@@ -3860,11 +3861,18 @@ mod tests {
         let call = one(&fixture.join("\n"));
         assert_eq!(call.outcome, OutcomeKind::Failed);
         assert_eq!(
-            path(&call)[..3],
+            path(&call),
             [
                 ("outbound_route", "nazionali", false, NO, NO),
                 ("outbound_trunk", "dead", false, NO, NO),
                 ("trunk_try", "dead", false, Some("pieno"), NO),
+                (
+                    "hangup",
+                    "chiamante",
+                    false,
+                    NO,
+                    Some("34 Circuit/channel congestion")
+                ),
             ]
         );
     }
@@ -3880,16 +3888,110 @@ mod tests {
             )
             .replace(r#""dialstatus":"BUSY""#, r#""dialstatus":"CHANUNAVAIL""#);
         let call = one(&fixture);
-        let kinds: Vec<_> = path(&call).into_iter().map(|s| (s.0, s.1)).collect();
         assert_eq!(
-            kinds[..4],
+            path(&call),
             [
-                ("outbound_route", "nazionali"),
-                ("trunk_try", "dead"),
-                ("outbound_trunk", "prov"),
-                ("ring", "0200126"),
+                ("outbound_route", "nazionali", false, NO, NO),
+                (
+                    "trunk_try",
+                    "dead",
+                    false,
+                    Some("congestionato"),
+                    Some("prov")
+                ),
+                ("outbound_trunk", "prov", false, NO, NO),
+                ("ring", "0200126", true, Some("non raggiungibile"), NO),
+                ("hangup", "chiamato", false, NO, Some("17 User busy")),
             ]
         );
         assert_eq!(call.outcome, OutcomeKind::Failed);
+    }
+
+    /// `CHANUNAVAIL` con una causa che non è di numero rifiutato fa
+    /// failover come la congestione: «non disponibile → prov».
+    #[test]
+    fn unavailable_trunk_fails_over() {
+        let fixture = REAL_FAILOVER
+            .replace(
+                r#""status":"CONGESTION","cause":"34""#,
+                r#""status":"CHANUNAVAIL","cause":"18""#,
+            )
+            .replace(
+                r#""dialstatus":"CONGESTION""#,
+                r#""dialstatus":"CHANUNAVAIL""#,
+            );
+        let call = one(&fixture);
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(
+            path(&call),
+            [
+                ("outbound_route", "nazionali", false, NO, NO),
+                (
+                    "trunk_try",
+                    "dead",
+                    false,
+                    Some("non disponibile"),
+                    Some("prov")
+                ),
+                ("outbound_trunk", "prov", false, NO, NO),
+                ("ring", "0200123", true, Some("risposto"), NO),
+                ("hangup", "chiamato", false, NO, Some("16 Normal Clearing")),
+            ]
+        );
+    }
+
+    /// Una seconda gamba in uscita nella stessa chiamata (come dopo un
+    /// trasferimento) da una rotta con un solo trunk: il marcatore ha il
+    /// trunk, il suo `Dial` non aggiunge un'altra uscita. Un'«Uscita dal
+    /// trunk» per gamba.
+    #[test]
+    fn single_trunk_leg_after_a_multi_trunk_leg_has_one_trunk_step() {
+        let rows = lines(REAL_FAILOVER);
+        let later = |line: &str, at: &str| {
+            let mut v: Value = serde_json::from_str(
+                &line
+                    .replace("1794712868.6", "1794712868.9")
+                    .replace("acme-prov-00000006", "acme-prov2-00000009")
+                    .replace("@acme-prov\"", "@acme-prov2\""),
+            )
+            .unwrap();
+            v["timestamp"] = json!(format!("2026-11-15T03:21:{at}+0000"));
+            v.to_string()
+        };
+        // Fino ai bridge della prima gamba, poi la seconda: marcatore con
+        // `trunk: prov2`, `Dial` e risposta; chiusura dopo la prima.
+        let mut fixture: Vec<String> = rows[..17].iter().map(|l| l.to_string()).collect();
+        let marker = later(rows[1], "12.000").replace(
+            r#""route":"nazionali","trunk":"""#,
+            r#""route":"altra","trunk":"prov2""#,
+        );
+        fixture.push(marker);
+        for (row, at) in [(8, "12.001"), (9, "12.002"), (11, "12.003"), (13, "12.500")] {
+            fixture.push(later(rows[row], at));
+        }
+        fixture.extend(rows[17..].iter().map(|l| l.to_string()));
+        for (row, at) in [(17, "14.390"), (20, "14.391")] {
+            fixture.push(later(rows[row], at));
+        }
+        let call = one(&fixture.join("\n"));
+        assert_eq!(
+            path(&call),
+            [
+                ("outbound_route", "nazionali", false, NO, NO),
+                (
+                    "trunk_try",
+                    "dead",
+                    false,
+                    Some("congestionato"),
+                    Some("prov")
+                ),
+                ("outbound_trunk", "prov", false, NO, NO),
+                ("ring", "0200123", true, Some("risposto"), NO),
+                ("outbound_route", "altra", false, NO, NO),
+                ("outbound_trunk", "prov2", false, NO, NO),
+                ("ring", "0200123", true, Some("risposto"), NO),
+                ("hangup", "chiamato", false, NO, Some("16 Normal Clearing")),
+            ]
+        );
     }
 }
