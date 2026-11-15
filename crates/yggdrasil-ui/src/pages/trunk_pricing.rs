@@ -10,7 +10,9 @@ use crate::components::ui::input::{Input, InputType};
 use crate::pages::manage::{
     DetailItem, ErrorAlert, NoScriptNotice, SectionCard, TextField, field_error, use_hydrated,
 };
-use crate::routing::{TariffDraft, format_amount, parse_max_channels, parse_tariff, to_json};
+use crate::routing::{
+    NO_LIMIT, NO_TARIFF, TariffDraft, format_amount, parse_max_channels, parse_tariff, to_json,
+};
 use crate::server::{TariffLine, TrunkLimitSet, TrunkPricingView, TrunkTariffSet};
 use icons::{Plus, Trash2};
 use leptos::form::ActionForm;
@@ -62,8 +64,7 @@ pub fn TrunkPricingCards(
 ) -> impl IntoView {
     if !can_write {
         let lines = if pricing.tariff.is_empty() {
-            view! { <p class="text-sm text-muted-foreground">"Nessun listino: le chiamate di questo trunk costano 0."</p> }
-                .into_any()
+            view! { <p class="text-sm text-muted-foreground">{NO_TARIFF}</p> }.into_any()
         } else {
             let items = pricing
                 .tariff
@@ -92,7 +93,7 @@ pub fn TrunkPricingCards(
         };
         let limit = pricing
             .max_channels
-            .map_or_else(|| "Nessun limite".to_string(), |limit| limit.to_string());
+            .map_or_else(|| NO_LIMIT.to_string(), |limit| limit.to_string());
         return view! {
             <div data-name="TrunkTariff">
                 <SectionCard title="Listino" description=TARIFF_DESCRIPTION>
@@ -167,7 +168,7 @@ fn TariffEditor(tariff: Vec<TariffLine>, trunk: String, tenant: String) -> impl 
                         <input type="hidden" name="name" value=trunk />
                         <input type="hidden" name="tariff" value=initial_json prop:value=json />
                         <Show when=move || rows.with(Vec::is_empty)>
-                            <p class="text-sm text-muted-foreground">"Nessun listino: le chiamate di questo trunk costano 0."</p>
+                            <p class="text-sm text-muted-foreground">{NO_TARIFF}</p>
                         </Show>
                         <For each=move || rows.get() key=|row| row.id let:row>
                             <TariffRow row=row rows=rows />
@@ -270,7 +271,7 @@ fn LimitEditor(max_channels: Option<u32>, trunk: String, tenant: String) -> impl
                                 input_type=InputType::Number
                                 min="1"
                                 max="1000"
-                                placeholder="Nessun limite"
+                                placeholder=NO_LIMIT
                                 hint=LIMIT_HINT
                                 bind=text
                                 error=error

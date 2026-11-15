@@ -1,7 +1,8 @@
 //! Sezione Impostazioni: conservazione del registro chiamate, censura dei
-//! nomi esterni e Paese predefinito del tenant, come la pagina web. Con
-//! `Cdr: Scrittura` `Invio` apre il modulo (che `Invio` salva); senza, i
-//! valori sono in sola lettura.
+//! nomi esterni, Paese predefinito e fuso orario del tenant, come la
+//! pagina web. Con `Cdr: Scrittura` `Invio` apre il modulo (che `Invio`
+//! salva) e `f` quello del fuso orario (`tenant_timezone_set`, come la sua
+//! scheda nella web); senza, i valori sono in sola lettura.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
@@ -9,7 +10,9 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use serde_json::Value;
 
-use yggdrasil_ui::pages::settings::{COUNTRY_HINT, MASK_HINT, RETENTION_HINT};
+use yggdrasil_ui::pages::settings::{
+    COUNTRY_HINT, MASK_HINT, RETENTION_HINT, TIMEZONE_DESCRIPTION, TIMEZONE_HINT,
+};
 use yggdrasil_ui::server::{
     ACCESS_DENIED, AccessLevel, INVALID_RETENTION, ManageError, TenantSettingsForm,
 };
@@ -24,6 +27,9 @@ use crate::ui::manage::{heading, item, permissions};
 pub struct SettingsView {
     settings: Option<TenantSettingsForm>,
     error: Option<String>,
+    /// Fuso orario IANA, letto a parte come nella web.
+    timezone: Option<String>,
+    timezone_error: Option<String>,
     load: bool,
 }
 
@@ -38,6 +44,8 @@ impl SettingsView {
         Self {
             settings: None,
             error: None,
+            timezone: None,
+            timezone_error: None,
             load: true,
         }
     }
@@ -46,10 +54,16 @@ impl SettingsView {
         if !std::mem::take(&mut self.load) {
             return Vec::new();
         }
-        vec![Action::Call {
-            purpose: Purpose::Settings,
-            op: Op::TenantSettingsGet,
-        }]
+        vec![
+            Action::Call {
+                purpose: Purpose::Settings,
+                op: Op::TenantSettingsGet,
+            },
+            Action::Call {
+                purpose: Purpose::Timezone,
+                op: Op::TenantTimezoneGet,
+            },
+        ]
     }
 
     pub fn refresh(&mut self) {
@@ -67,6 +81,21 @@ impl SettingsView {
                     self.settings = None;
                 }
                 self.error = Some(error.message);
+            }
+        }
+    }
+
+    pub fn on_timezone(&mut self, result: Result<Value, ManageError>) {
+        match result.and_then(decode::<String>) {
+            Ok(timezone) => {
+                self.timezone = Some(timezone);
+                self.timezone_error = None;
+            }
+            Err(error) => {
+                if error.message == ACCESS_DENIED {
+                    self.timezone = None;
+                }
+                self.timezone_error = Some(error.message);
             }
         }
     }
@@ -90,6 +119,23 @@ impl SettingsView {
                 })),
                 None => Effects::default(),
             },
+            KeyCode::Char('f') if Self::can_write(ctx) => match &self.timezone {
+                Some(timezone) => Effects::overlay(Overlay::Form(FormOverlay {
+                    intro: vec![TIMEZONE_DESCRIPTION.to_string()],
+                    form: Form::new(
+                        "Fuso orario",
+                        vec![
+                            Field::text("timezone", "Fuso orario")
+                                .with_value(timezone.clone())
+                                .max_chars(64)
+                                .hint(TIMEZONE_HINT),
+                        ],
+                    ),
+                    submit: Submit::Timezone,
+                    busy: false,
+                })),
+                None => Effects::default(),
+            },
             _ => Effects::default(),
         }
     }
@@ -98,6 +144,7 @@ impl SettingsView {
         let mut keys = Vec::new();
         if Self::can_write(ctx) {
             keys.push(("Invio", "modifica"));
+            keys.push(("f", "fuso orario"));
         }
         keys.push(("r", "ricarica"));
         keys
@@ -138,6 +185,15 @@ impl SettingsView {
             },
         ));
         lines.push(item("Paese predefinito", country_name(settings)));
+        lines.push(Line::raw(""));
+        lines.push(heading("Fuso orario"));
+        lines.push(Line::styled(TIMEZONE_DESCRIPTION, muted_style()));
+        if let Some(error) = &self.timezone_error {
+            lines.push(Line::styled(error.clone(), error_style()));
+        }
+        if let Some(timezone) = &self.timezone {
+            lines.push(item("Fuso orario", timezone.clone()));
+        }
         frame.render_widget(wrapped(lines), area);
     }
 }
@@ -212,6 +268,17 @@ pub fn op(form: &Form) -> Result<Op, ManageError> {
 
 pub fn done() -> String {
     "Impostazioni salvate".to_string()
+}
+
+/// Operazione del modulo del fuso orario (il servizio lo valida).
+pub fn timezone_op(form: &Form) -> Op {
+    Op::TenantTimezoneSet {
+        timezone: form.value("timezone").trim().to_string(),
+    }
+}
+
+pub fn timezone_done() -> String {
+    "Fuso orario salvato".to_string()
 }
 
 #[cfg(test)]

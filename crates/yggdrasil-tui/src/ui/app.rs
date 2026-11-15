@@ -31,9 +31,15 @@ use crate::ui::form::{Form, FormEvent};
 use crate::ui::layout::{self, KeyHint};
 use crate::ui::login::Login;
 use crate::ui::manage::{Fetch, Save};
+use crate::ui::route_rules::RuleSave;
+use crate::ui::schedules::ScheduleSave;
 use crate::ui::service_down::{DownReason, ServiceDown, SetupScreen};
 use crate::ui::status;
-use crate::ui::{classes, extensions, inbound_routes, outbound_routes, queues, settings, trunks};
+use crate::ui::trunk_pricing::PricingSave;
+use crate::ui::{
+    classes, extensions, inbound_routes, outbound_routes, queues, route_rules, schedules, settings,
+    trunk_pricing, trunks,
+};
 
 pub use crate::ui::poll::Poll;
 pub use crate::ui::shell::{Content, Ctx, Focus, Main, Section, SystemPanel};
@@ -143,6 +149,8 @@ pub enum Purpose {
     Cdr(CdrFetch),
     /// Lettura delle impostazioni del tenant.
     Settings,
+    /// Lettura del fuso orario del tenant.
+    Timezone,
 }
 
 /// Esito della connessione, senza il client (lo tiene il ciclo).
@@ -209,6 +217,14 @@ pub enum Submit {
     DeskLogin(String),
     /// Impostazioni del tenant.
     Settings,
+    /// Fuso orario del tenant.
+    Timezone,
+    /// Orari: nuovo, descrizione, una regola, festività.
+    Schedule(ScheduleSave),
+    /// Una regola di una rotta o il gruppo «altrimenti».
+    RouteRule(RuleSave),
+    /// Listino o limite di un trunk.
+    Pricing(PricingSave),
 }
 
 impl Submit {
@@ -234,6 +250,10 @@ impl Submit {
             Self::Pin(number) => Ok(extensions::pin_op(number, form)),
             Self::DeskLogin(desk) => Ok(extensions::desk_login_op(desk, form)),
             Self::Settings => settings::op(form),
+            Self::Timezone => Ok(settings::timezone_op(form)),
+            Self::Schedule(save) => schedules::op(save, form),
+            Self::RouteRule(save) => route_rules::op(save, form),
+            Self::Pricing(save) => trunk_pricing::op(save, form),
         }
     }
 
@@ -251,6 +271,10 @@ impl Submit {
             Self::Pin(_) => "PIN impostato".to_string(),
             Self::DeskLogin(desk) => extensions::desk_login_done(desk, form),
             Self::Settings => settings::done(),
+            Self::Timezone => settings::timezone_done(),
+            Self::Schedule(save) => schedules::done(save, form),
+            Self::RouteRule(save) => route_rules::done(save),
+            Self::Pricing(save) => trunk_pricing::done(save),
         }
     }
 
@@ -260,11 +284,13 @@ impl Submit {
     }
 
     /// Righe calcolate dai valori del modulo, sotto i campi (anteprima del
-    /// numero di una rotta in uscita).
+    /// numero di una rotta in uscita, regola a parole).
     pub fn preview(&self, form: &Form) -> Vec<String> {
         match self {
             Self::OutboundRoute(_) => outbound_routes::preview(form),
             Self::Extension(Save::Update(_)) => extensions::preview(form),
+            Self::Schedule(save) => schedules::preview(save, form),
+            Self::RouteRule(save) => route_rules::preview(save, form),
             _ => Vec::new(),
         }
     }
@@ -642,6 +668,7 @@ impl App {
             | Purpose::PlatformTrunks
             | Purpose::Cdr(..)
             | Purpose::Settings
+            | Purpose::Timezone
             | Purpose::Manage(..) => {
                 let ctx = Ctx {
                     identity: &main.identity,

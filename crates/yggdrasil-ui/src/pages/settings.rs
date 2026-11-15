@@ -35,6 +35,8 @@ pub const MASK_HINT: &str =
     "Mostra «•••» al posto del nome delle persone esterne a chi non può vedere i dati personali.";
 pub const COUNTRY_HINT: &str = "Il Paese dei numeri senza prefisso internazionale: serve a riconoscere il Paese di una chiamata.";
 pub const TIMEZONE_HINT: &str = "Il fuso orario IANA in cui valgono gli orari delle rotte, con l'ora legale, per esempio Europe/Rome.";
+/// Sotto il titolo «Fuso orario».
+pub const TIMEZONE_DESCRIPTION: &str = "Gli orari si valutano nell'ora locale del tenant.";
 pub const DEFAULT_VIEW_HINT: &str = "Come si apre il percorso di una chiamata nel registro per chi non ha scelto una vista dal proprio menu utente.";
 
 /// Valore del campo `view` del modulo: il nome della variante, come lo
@@ -349,7 +351,7 @@ pub fn TimezoneCard(tenant: String, timezone: String, can_write: bool) -> impl I
         <Card size=CardSize::Sm>
             <CardHeader>
                 <CardTitle>"Fuso orario"</CardTitle>
-                <CardDescription>"Gli orari si valutano nell'ora locale del tenant."</CardDescription>
+                <CardDescription>{TIMEZONE_DESCRIPTION}</CardDescription>
             </CardHeader>
             <CardContent>
                 <ActionForm action=update>

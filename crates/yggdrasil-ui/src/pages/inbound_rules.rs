@@ -13,7 +13,10 @@ use crate::pages::route_rules::{
     ChoiceSelect, MissingReferences, MoveButtons, RULE_ROW_CLASS, Reorder, RuleZone, flagged,
     order_hint, row_draggable, schedule_choices,
 };
-use crate::routing::{MAX_RULES, destination_text, inbound_rule_sentence, to_json};
+use crate::routing::{
+    INBOUND_RULE_INCOMPLETE, MAX_RULES, RULE_SENTENCE_LABEL, inbound_fallback_sentence,
+    inbound_rule_sentence, to_json,
+};
 use crate::server::{
     DestinationOption, DestinationType, InboundRule, InboundRulesReorder, InboundRulesSet,
     InboundRulesView, RuleDestination,
@@ -96,10 +99,7 @@ pub fn InboundRulesCard(
             )
         })
         .collect();
-    let fallback = format!(
-        "Altrimenti → {}",
-        destination_text(&rules.fallback.kind, &rules.fallback.number)
-    );
+    let fallback = inbound_fallback_sentence(&rules.fallback);
     let notice = view! { <MissingReferences schedules=missing.clone() trunks=Vec::new() /> };
     let Some(choices) = choices else {
         let items = sentences
@@ -344,7 +344,7 @@ fn InboundRuleRow(
     let sentence = move || {
         let rule = row.rule();
         if rule.schedule.is_empty() || rule.destination.number.is_empty() {
-            return "Scegli un orario e una destinazione.".to_string();
+            return INBOUND_RULE_INCOMPLETE.to_string();
         }
         let gone = missing.contains(&rule.schedule);
         flagged(inbound_rule_sentence(&rule), gone)
@@ -382,7 +382,7 @@ fn InboundRuleRow(
                 </Field>
             </div>
             <p data-name="RuleSentence" class="text-sm text-muted-foreground">
-                <span class="font-medium text-foreground">"Si legge: "</span>
+                <span class="font-medium text-foreground">{RULE_SENTENCE_LABEL}</span>
                 {sentence}
             </p>
         </div>

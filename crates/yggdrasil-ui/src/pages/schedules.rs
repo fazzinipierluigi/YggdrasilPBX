@@ -16,7 +16,9 @@ use crate::pages::manage::{
 };
 use crate::pages::schedule_rules::ScheduleRulesEditor;
 use crate::pages::{PageHeader, TenantShell, path_param};
-use crate::routing::{day_short, schedule_rule_sentence, times_label};
+use crate::routing::{
+    NO_SCHEDULE_RULES, PREVIEW_DESCRIPTION, day_short, schedule_rule_sentence, times_label,
+};
 use crate::server::{
     AccessLevel, HOLIDAYS_NAME, ManageError, PreviewDay, ScheduleCreate, ScheduleCreateHolidays,
     ScheduleDelete, ScheduleDetail, ScheduleRow, ScheduleUpdate, current_permissions, schedule_get,
@@ -591,8 +593,7 @@ pub fn ScheduleEditor(
 #[component]
 fn ScheduleReadCard(detail: ScheduleDetail) -> impl IntoView {
     let rules = if detail.rules.is_empty() {
-        view! { <p class="text-sm text-muted-foreground">"Nessuna regola: l'orario non vale mai."</p> }
-            .into_any()
+        view! { <p class="text-sm text-muted-foreground">{NO_SCHEDULE_RULES}</p> }.into_any()
     } else {
         let items = detail
             .rules
@@ -659,7 +660,7 @@ pub fn SchedulePreviewCard(
     view! {
         <SectionCard
             title="Prossimi 14 giorni"
-            description="Quando vale l'orario salvato, nel fuso orario del tenant."
+            description=PREVIEW_DESCRIPTION
         >
             <div data-name="SchedulePreview">{content}</div>
         </SectionCard>

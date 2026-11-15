@@ -55,6 +55,7 @@ impl Kind for Classes {
     type List = Vec<ClassRow>;
     type Row = ClassRow;
     type Detail = ClassDetail;
+    type Extra = ();
 
     const SECTION: Section = Section::Classes;
     const DETAIL_LEVEL: AccessLevel = AccessLevel::Elenco;

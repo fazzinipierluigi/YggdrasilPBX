@@ -15,7 +15,8 @@ use crate::components::ui::input::Input;
 use crate::pages::manage::field_error;
 use crate::pages::route_rules::{ChoiceSelect, schedule_choices};
 use crate::routing::{
-    RULE_FIELD_TEXTS, RuleDraft, SCHEDULE_REF_HINT, schedule_rule_sentence, to_json,
+    EXCLUDE_LABEL, FIX_RULE_FIELDS, NO_SCHEDULE_REF, RULE_FIELD_TEXTS, RULE_SENTENCE_LABEL,
+    RuleDraft, SCHEDULE_REF_HINT, SCHEDULE_REF_LABEL, schedule_rule_sentence, to_json,
 };
 use crate::server::{ManageError, ScheduleRule};
 use icons::{Plus, Trash2};
@@ -50,7 +51,7 @@ fn SyntaxGuide() -> impl IntoView {
         <ul data-name="RuleSyntax" class="grid gap-x-4 gap-y-0.5 text-xs text-muted-foreground lg:grid-cols-2">
             {items}
             <li>
-                <span class="font-medium text-foreground">"Orario richiamato"</span>
+                <span class="font-medium text-foreground">{SCHEDULE_REF_LABEL}</span>
                 ": "
                 {SCHEDULE_REF_HINT}
             </li>
@@ -200,7 +201,7 @@ fn RuleCard(row: DraftRow, rows: RwSignal<Vec<DraftRow>>, others: Vec<String>) -
     let outcome = Memo::new(move |_| row.draft().to_rule());
     let sentence = move || match outcome.get() {
         Ok(rule) => schedule_rule_sentence(&rule),
-        Err(_) => "Correggi i campi segnati per leggere la regola.".to_string(),
+        Err(_) => FIX_RULE_FIELDS.to_string(),
     };
     let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
     let fields = RULE_FIELD_TEXTS
@@ -248,7 +249,11 @@ fn RuleCard(row: DraftRow, rows: RwSignal<Vec<DraftRow>>, others: Vec<String>) -
             }
         })
         .collect_view();
-    let ref_choices = schedule_choices(&others, &row.schedule_ref.get_untracked(), Some("Nessuno"));
+    let ref_choices = schedule_choices(
+        &others,
+        &row.schedule_ref.get_untracked(),
+        Some(NO_SCHEDULE_REF),
+    );
     let ref_id = format!("rule-{id}-schedule_ref");
     let exclude_id = format!("rule-{id}-exclude");
     let exclude_label = exclude_id.clone();
@@ -265,7 +270,7 @@ fn RuleCard(row: DraftRow, rows: RwSignal<Vec<DraftRow>>, others: Vec<String>) -
                             checked=Signal::derive(move || row.exclude.get())
                             on_checked_change=Callback::new(move |on: bool| row.exclude.set(on))
                         />
-                        "Esclusione: quando vale, l'orario non vale"
+                        {EXCLUDE_LABEL}
                     </label>
                     <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
                         <Trash2 />
@@ -276,12 +281,12 @@ fn RuleCard(row: DraftRow, rows: RwSignal<Vec<DraftRow>>, others: Vec<String>) -
             <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 {fields}
                 <Field class="gap-1.5" attr:data-field="schedule_ref">
-                    <FieldLabel html_for=ref_id.clone()>"Orario richiamato"</FieldLabel>
+                    <FieldLabel html_for=ref_id.clone()>{SCHEDULE_REF_LABEL}</FieldLabel>
                     <ChoiceSelect id=ref_id choices=ref_choices value=row.schedule_ref />
                 </Field>
             </div>
             <p data-name="RuleSentence" class="text-sm text-muted-foreground">
-                <span class="font-medium text-foreground">"Si legge: "</span>
+                <span class="font-medium text-foreground">{RULE_SENTENCE_LABEL}</span>
                 {sentence}
             </p>
         </div>

@@ -305,6 +305,7 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Trunk",
             "Rotte uscita",
             "Rotte entrata",
+            "Orari",
             "Classi",
             "Chiamate",
             "CDR",
@@ -2066,7 +2067,7 @@ mod classes_devices {
         });
         assert_eq!(
             app.menu_labels(),
-            vec!["Rotte uscita", "Rotte entrata", "Classi"]
+            vec!["Rotte uscita", "Rotte entrata", "Orari", "Classi"]
         );
         let app = tenant(Permissions {
             extensions: AccessLevel::Scrittura,
@@ -2711,5 +2712,934 @@ mod classes_devices {
             panic!("atteso extension_save: {op:?}");
         };
         assert_eq!(input.class_of_service, "");
+    }
+}
+
+// --- Orari, regole delle rotte, listini e fuso orario (Fase 2, pezzo 2) ----
+
+mod routing {
+    use super::*;
+    use yggdrasil_ui::pages::schedules::DELETE_DESCRIPTION;
+    use yggdrasil_ui::routing::{
+        INVALID_AMOUNT, INVALID_PREFIXES, INVALID_TARIFF_PREFIX, INVALID_TIMES, group_error,
+        inbound_rule_sentence, outbound_rule_sentence, schedule_rule_sentence,
+    };
+    use yggdrasil_ui::server::{
+        Day, HOLIDAYS_NAME, INVALID_MAX_CHANNELS, INVALID_TIMEZONE, InboundRule, InboundRulesView,
+        LIST_CHANGED, OutboundConditions, OutboundRouteDetail, OutboundRule, OutboundRulesView,
+        PreviewDay, RuleDestination, ScheduleDetail, ScheduleInput, ScheduleRow, ScheduleRule,
+        TariffLine, TenantSettingsForm, TimeRange, TrunkGroup, TrunkPricingView, TrunkStrategy,
+        WeekdaySpec,
+    };
+
+    fn shift(app: &mut App, code: KeyCode) -> Vec<Action> {
+        app.handle_key(KeyEvent::new(code, KeyModifiers::SHIFT))
+    }
+
+    /// Tutti i tasti della sezione, dall'aiuto (la barra in basso si taglia).
+    fn help_keys(app: &mut App) -> String {
+        press(app, KeyCode::Char('?'));
+        let out = screen(app);
+        press(app, KeyCode::Esc);
+        out
+    }
+
+    fn form_value(app: &App, name: &str) -> String {
+        app.overlays
+            .iter()
+            .find_map(|overlay| match overlay {
+                Overlay::Form(form) => Some(form.form.value(name).to_string()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("nessun modulo con {name}"))
+    }
+
+    /// Porta il fuoco del modulo sul campo `name`.
+    fn focus(app: &mut App, name: &str) {
+        if let Some(Overlay::Form(overlay)) = app.overlays.last_mut() {
+            overlay.form.focus(name);
+        }
+    }
+
+    /// Svuota il campo con il fuoco e ci scrive `text`.
+    fn retype(app: &mut App, name: &str, text: &str) {
+        focus(app, name);
+        for _ in 0..form_value(app, name).chars().count() {
+            press(app, KeyCode::Backspace);
+        }
+        type_text(app, text);
+    }
+
+    fn field_error(app: &App, name: &str) -> Option<String> {
+        app.overlays.iter().find_map(|overlay| match overlay {
+            Overlay::Form(form) => form.form.field(name).and_then(|f| f.error.clone()),
+            _ => None,
+        })
+    }
+
+    /// Le chiamate dell'apertura di un dettaglio: dettaglio e dati in più,
+    /// con le risposte.
+    fn answer_detail(app: &mut App, actions: Vec<Action>, detail: Value, extra: Value) -> Vec<Op> {
+        let mut ops = Vec::new();
+        for action in actions {
+            let Action::Call { purpose, op } = action else {
+                panic!("attesa una chiamata, ottenuto {action:?}");
+            };
+            ops.push(op);
+            match purpose {
+                Purpose::Manage(_, Fetch::Detail(_)) => app.on_reply(purpose, Ok(detail.clone())),
+                Purpose::Manage(_, Fetch::Extra(_)) => app.on_reply(purpose, Ok(extra.clone())),
+                other => panic!("risposta inattesa: {other:?}"),
+            };
+        }
+        ops
+    }
+
+    /// Risponde alle chiamate (dati di un modulo) nell'ordine.
+    fn answer(app: &mut App, actions: Vec<Action>, values: Vec<Value>) -> Vec<Op> {
+        assert_eq!(actions.len(), values.len(), "{actions:?}");
+        let mut ops = Vec::new();
+        for (action, value) in actions.into_iter().zip(values) {
+            let Action::Call { purpose, op } = action else {
+                panic!("attesa una chiamata, ottenuto {action:?}");
+            };
+            ops.push(op);
+            app.on_reply(purpose, Ok(value));
+        }
+        ops
+    }
+
+    // --- Dati ---
+
+    fn office() -> ScheduleRule {
+        ScheduleRule {
+            times: vec![TimeRange {
+                start: "09:00".into(),
+                end: "18:00".into(),
+            }],
+            weekdays: [Day::Mon, Day::Tue, Day::Wed, Day::Thu, Day::Fri]
+                .into_iter()
+                .map(|day| WeekdaySpec { ordinal: None, day })
+                .collect(),
+            ..ScheduleRule::default()
+        }
+    }
+
+    fn schedule_rows() -> Vec<ScheduleRow> {
+        vec![
+            ScheduleRow {
+                name: "festivita".into(),
+                description: Some("Festività nazionali".into()),
+                rules: Vec::new(),
+            },
+            ScheduleRow {
+                name: "ufficio".into(),
+                description: Some("Lun–ven 9–18".into()),
+                rules: vec![office()],
+            },
+        ]
+    }
+
+    fn schedule_detail(used_by: &[&str]) -> Value {
+        to_json(&Some(ScheduleDetail {
+            name: "ufficio".into(),
+            description: Some("Lun–ven 9–18".into()),
+            rules: vec![office()],
+            used_by: used_by.iter().map(|name| name.to_string()).collect(),
+        }))
+    }
+
+    /// Due settimane da lunedì 16/11/2026: dalle 9 alle 18 nei giorni
+    /// feriali.
+    fn preview() -> Value {
+        let days = [
+            Day::Mon,
+            Day::Tue,
+            Day::Wed,
+            Day::Thu,
+            Day::Fri,
+            Day::Sat,
+            Day::Sun,
+        ];
+        to_json(
+            &(0..14)
+                .map(|offset| {
+                    let weekday = days[offset % 7];
+                    let ranges = if offset % 7 < 5 {
+                        vec![TimeRange {
+                            start: "09:00".into(),
+                            end: "18:00".into(),
+                        }]
+                    } else {
+                        Vec::new()
+                    };
+                    PreviewDay {
+                        date: format!("2026-11-{}", 16 + offset),
+                        weekday,
+                        ranges,
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn open_schedule(app: &mut App, used_by: &[&str]) -> Vec<Op> {
+        open(app, "Orari");
+        reply(
+            app,
+            Section::Schedules,
+            Fetch::List,
+            to_json(&schedule_rows()),
+        );
+        press(app, KeyCode::Down);
+        let actions = press(app, KeyCode::Enter);
+        answer_detail(app, actions, schedule_detail(used_by), preview())
+    }
+
+    fn inbound_rule(schedule: &str, kind: DestinationType, number: &str) -> InboundRule {
+        InboundRule {
+            schedule: schedule.into(),
+            destination: RuleDestination::new(kind, number),
+        }
+    }
+
+    fn inbound_rules() -> Vec<InboundRule> {
+        vec![
+            inbound_rule("ufficio", DestinationType::Queue, "600"),
+            inbound_rule("vecchio", DestinationType::Extension, "101"),
+        ]
+    }
+
+    fn inbound_view() -> Value {
+        to_json(&Some(InboundRulesView {
+            rules: inbound_rules(),
+            fallback: RuleDestination::new(DestinationType::Extension, "100"),
+            missing_schedules: vec!["vecchio".into()],
+        }))
+    }
+
+    fn inbound_detail() -> Value {
+        to_json(&Some(InboundRouteRow {
+            name: "principale".into(),
+            trunk: "sede".into(),
+            did: "any".into(),
+            destination_type: DestinationType::Extension,
+            destination_number: "100".into(),
+            trunk_state: Some(RouteTrunkState::Active),
+        }))
+    }
+
+    fn open_inbound(app: &mut App) -> Vec<Op> {
+        open(app, "Rotte entrata");
+        reply(app, Section::InboundRoutes, Fetch::List, inbound_list());
+        let actions = press(app, KeyCode::Enter);
+        answer_detail(app, actions, inbound_detail(), inbound_view())
+    }
+
+    fn outbound_rules() -> Vec<OutboundRule> {
+        let group = |trunks: &[&str], strategy| TrunkGroup {
+            trunks: trunks.iter().map(|t| t.to_string()).collect(),
+            strategy,
+        };
+        vec![
+            OutboundRule {
+                conditions: OutboundConditions {
+                    prefixes: vec!["3".into()],
+                    ..OutboundConditions::default()
+                },
+                group: group(&["sede", "backup"], TrunkStrategy::Cost),
+            },
+            OutboundRule {
+                conditions: OutboundConditions {
+                    schedule: Some("ufficio".into()),
+                    ..OutboundConditions::default()
+                },
+                group: group(&["sede"], TrunkStrategy::Ordered),
+            },
+        ]
+    }
+
+    fn outbound_view() -> Value {
+        to_json(&Some(OutboundRulesView {
+            rules: outbound_rules(),
+            fallback: TrunkGroup {
+                trunks: vec!["sede".into()],
+                strategy: TrunkStrategy::Ordered,
+            },
+            missing_schedules: Vec::new(),
+            missing_trunks: vec!["backup".into()],
+        }))
+    }
+
+    fn open_outbound(app: &mut App) -> Vec<Op> {
+        open(app, "Rotte uscita");
+        let row = outbound_row("r1", 10, RouteTrunkState::Active);
+        reply(
+            app,
+            Section::OutboundRoutes,
+            Fetch::List,
+            outbound_list(vec![row.clone()]),
+        );
+        let actions = press(app, KeyCode::Enter);
+        let detail = to_json(&Some(OutboundRouteDetail {
+            route: row,
+            position: 1,
+            total: 1,
+        }));
+        answer_detail(app, actions, detail, outbound_view())
+    }
+
+    fn pricing() -> TrunkPricingView {
+        TrunkPricingView {
+            tariff: vec![
+                TariffLine {
+                    prefix: "39".into(),
+                    per_minute: 150,
+                    setup: 0,
+                },
+                TariffLine {
+                    prefix: "393".into(),
+                    per_minute: 1000,
+                    setup: 500,
+                },
+            ],
+            max_channels: Some(4),
+        }
+    }
+
+    fn open_trunk(app: &mut App) -> Vec<Op> {
+        open(app, "Trunk");
+        reply(app, Section::Trunks, Fetch::List, trunk_list());
+        // In ordine di nome: ipt, provider, rifiutato.
+        press(app, KeyCode::Down);
+        let actions = press(app, KeyCode::Enter);
+        let detail = to_json(&Some(TrunkDetail {
+            name: "provider".into(),
+            display_name: "Provider".into(),
+            host: "sip.example.com".into(),
+            port: 5060,
+            auth_mode: TrunkMode::Registration,
+            username: "u1".into(),
+            caller_id: None,
+            status: TrunkStatus::Registration(RegistrationState::Registered),
+            rejection_reason: None,
+            password_set: true,
+            used_by: None,
+        }));
+        answer_detail(app, actions, detail, to_json(&Some(pricing())))
+    }
+
+    // --- Menu ---
+
+    #[test]
+    fn schedules_are_in_the_menu_only_with_routes_permission() {
+        let app = tenant(Permissions {
+            routes: AccessLevel::Elenco,
+            ..Permissions::default()
+        });
+        assert_eq!(
+            app.menu_labels(),
+            vec!["Rotte uscita", "Rotte entrata", "Orari", "Classi"]
+        );
+        let app = tenant(Permissions {
+            trunks: AccessLevel::Scrittura,
+            cdr: AccessLevel::Scrittura,
+            ..Permissions::default()
+        });
+        assert!(!app.menu_labels().contains(&"Orari"));
+    }
+
+    // --- Orari ---
+
+    #[test]
+    fn schedule_list_and_detail_with_preview_and_rules() {
+        let mut app = writer();
+        let actions = open(&mut app, "Orari");
+        assert!(actions.contains(&call(Section::Schedules, Fetch::List, Op::SchedulesList)));
+        reply(
+            &mut app,
+            Section::Schedules,
+            Fetch::List,
+            to_json(&schedule_rows()),
+        );
+        let out = screen(&app);
+        assert!(out.contains("2 orari"), "{out}");
+        assert!(out.contains("Nessuna regola: non vale mai"), "{out}");
+        assert!(out.contains("Lun–ven 9–18"), "{out}");
+        assert!(help_keys(&mut app).contains("festività italiane"));
+
+        let ops = open_schedule(&mut writer(), &["centralino"]);
+        assert_eq!(
+            ops,
+            vec![
+                Op::ScheduleGet {
+                    name: "ufficio".into()
+                },
+                Op::SchedulePreview {
+                    name: "ufficio".into()
+                }
+            ]
+        );
+        let mut app = writer();
+        open_schedule(&mut app, &["centralino"]);
+        let out = screen(&app);
+        // La regola scelta è l'ultima: il dettaglio scorre fino in fondo.
+        assert!(
+            out.contains(&format!("› 1. {}", schedule_rule_sentence(&office()))),
+            "{out}"
+        );
+        assert!(out.contains("Regole (1)"), "{out}");
+        assert!(out.contains("sab 21/11  —"), "{out}");
+        assert!(out.contains("ven 27/11  09:00–18:00"), "{out}");
+        let keys = help_keys(&mut app);
+        for hint in ["n nuova regola", "m modifica regola", "x togli regola"] {
+            assert!(keys.contains(hint), "{hint}: {keys}");
+        }
+        // ↑ sulla prima regola scorre fino all'inizio del dettaglio, ↓
+        // torna alla regola.
+        for _ in 0..30 {
+            press(&mut app, KeyCode::Up);
+        }
+        let out = screen(&app);
+        assert!(out.contains("Orario ufficio"), "{out}");
+        assert!(out.contains("Usato da (1)"), "{out}");
+        assert!(!out.contains("› 1."), "{out}");
+        for _ in 0..30 {
+            press(&mut app, KeyCode::Down);
+        }
+        let out = screen(&app);
+        assert!(out.contains("› 1."), "{out}");
+    }
+
+    #[test]
+    fn a_schedule_rule_is_checked_like_the_web_and_saves_the_whole_schedule() {
+        let mut app = writer();
+        open_schedule(&mut app, &[]);
+        let (purpose, op) = only_call(&press(&mut app, KeyCode::Char('n')));
+        assert_eq!(
+            purpose,
+            Purpose::Manage(Section::Schedules, Fetch::DetailForm)
+        );
+        assert_eq!(op, Op::SchedulesList);
+        app.on_reply(purpose, Ok(to_json(&schedule_rows())));
+        let out = screen(&app);
+        assert!(out.contains("Nuova regola dell'orario ufficio"), "{out}");
+
+        retype(&mut app, "times", "9-13");
+        assert!(screen(&app).contains("Correggi i campi segnati"));
+        assert!(press(&mut app, KeyCode::Enter).is_empty());
+        assert_eq!(field_error(&app, "times").as_deref(), Some(INVALID_TIMES));
+
+        retype(&mut app, "times", "09:00-13:00");
+        retype(&mut app, "weekdays", "sab");
+        let new_rule = ScheduleRule {
+            times: vec![TimeRange {
+                start: "09:00".into(),
+                end: "13:00".into(),
+            }],
+            weekdays: vec![WeekdaySpec {
+                ordinal: None,
+                day: Day::Sat,
+            }],
+            ..ScheduleRule::default()
+        };
+        let out = screen(&app);
+        assert!(
+            out.contains(&format!("Si legge: {}", schedule_rule_sentence(&new_rule))),
+            "{out}"
+        );
+        let expected = Op::ScheduleUpdate {
+            input: ScheduleInput {
+                name: "ufficio".into(),
+                description: "Lun–ven 9–18".into(),
+                rules: serde_json::to_string(&vec![office(), new_rule]).unwrap(),
+            },
+        };
+        let actions = press(&mut app, KeyCode::Enter);
+        assert_eq!(submitted(&actions), expected);
+        app.on_reply(Purpose::Submit, Ok(Value::Null));
+        assert!(screen(&app).contains("✓ Regola aggiunta all'orario ufficio"));
+    }
+
+    #[test]
+    fn removing_a_schedule_rule_asks_and_keeps_the_others() {
+        let mut app = writer();
+        open_schedule(&mut app, &[]);
+        assert!(press(&mut app, KeyCode::Char('x')).is_empty());
+        let out = screen(&app);
+        assert!(
+            out.contains("Togliere la regola 1 dall'orario ufficio?"),
+            "{out}"
+        );
+        let (_, op) = command(&press(&mut app, KeyCode::Char('s')));
+        assert_eq!(
+            op,
+            Op::ScheduleUpdate {
+                input: ScheduleInput {
+                    name: "ufficio".into(),
+                    description: "Lun–ven 9–18".into(),
+                    rules: "[]".into(),
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn italian_holidays_from_the_empty_list() {
+        let mut app = writer();
+        open(&mut app, "Orari");
+        reply(&mut app, Section::Schedules, Fetch::List, json!([]));
+        let out = screen(&app);
+        assert!(out.contains("Nessun orario"), "{out}");
+        assert!(out.contains("festività italiane (tasto f)"), "{out}");
+        assert!(press(&mut app, KeyCode::Char('f')).is_empty());
+        assert_eq!(form_value(&app, "name"), HOLIDAYS_NAME);
+        assert!(screen(&app).contains("Crea festività italiane"));
+        assert_eq!(
+            submitted(&press(&mut app, KeyCode::Enter)),
+            Op::ScheduleCreateHolidays {
+                name: HOLIDAYS_NAME.into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_used_schedule_is_not_deleted() {
+        let mut app = writer();
+        open(&mut app, "Orari");
+        reply(
+            &mut app,
+            Section::Schedules,
+            Fetch::List,
+            to_json(&schedule_rows()),
+        );
+        press(&mut app, KeyCode::Down);
+        let (purpose, op) = only_call(&press(&mut app, KeyCode::Char('d')));
+        assert_eq!(
+            purpose,
+            Purpose::Manage(Section::Schedules, Fetch::Blockers)
+        );
+        assert_eq!(
+            op,
+            Op::ScheduleGet {
+                name: "ufficio".into()
+            }
+        );
+        app.on_reply(purpose, Ok(schedule_detail(&["centralino"])));
+        let out = screen(&app);
+        assert!(out.contains("Eliminare l'orario ufficio?"), "{out}");
+        assert!(out.contains("• centralino"), "{out}");
+        assert!(out.contains(&DELETE_DESCRIPTION[..40]), "{out}");
+        // Solo "Chiudi": nessuna eliminazione.
+        assert!(press(&mut app, KeyCode::Char('s')).is_empty());
+        assert!(press(&mut app, KeyCode::Enter).is_empty());
+    }
+
+    #[test]
+    fn list_only_users_see_schedules_but_cannot_change_them() {
+        let mut app = tenant(Permissions {
+            routes: AccessLevel::Elenco,
+            ..Permissions::default()
+        });
+        open_schedule(&mut app, &[]);
+        let out = screen(&app);
+        assert!(out.contains("Orario ufficio"), "{out}");
+        assert!(!out.contains("› 1."), "{out}");
+        for code in [KeyCode::Char('n'), KeyCode::Char('m'), KeyCode::Char('x')] {
+            assert!(press(&mut app, code).is_empty(), "{code:?}");
+            assert!(app.overlays.is_empty(), "{code:?}");
+        }
+        let keys = key_bar(&app);
+        assert!(keys.contains("↑↓ scorri"), "{keys}");
+        assert!(!keys.contains("nuova regola"), "{keys}");
+        press(&mut app, KeyCode::Esc);
+        assert!(press(&mut app, KeyCode::Char('f')).is_empty());
+    }
+
+    // --- Rotte in entrata ---
+
+    #[test]
+    fn inbound_detail_shows_the_rules_and_the_missing_schedules() {
+        let mut app = writer();
+        let ops = open_inbound(&mut app);
+        assert_eq!(
+            ops,
+            vec![
+                Op::InboundRouteGet {
+                    name: "principale".into()
+                },
+                Op::InboundRouteRules {
+                    name: "principale".into()
+                }
+            ]
+        );
+        let out = screen(&app);
+        assert!(out.contains("Regole orarie (2)"), "{out}");
+        assert!(
+            out.contains("Questo orario non esiste più: vecchio"),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!(
+                "› 1. {}",
+                inbound_rule_sentence(&inbound_rules()[0])
+            )),
+            "{out}"
+        );
+        assert!(out.contains("riferimento inesistente"), "{out}");
+        assert!(out.contains("Altrimenti → Interno 100"), "{out}");
+        let keys = help_keys(&mut app);
+        assert!(keys.contains("Maiusc+↑↓ sposta"), "{keys}");
+    }
+
+    #[test]
+    fn shift_arrows_reorder_inbound_rules_with_the_whole_permutation() {
+        let mut app = writer();
+        open_inbound(&mut app);
+        // La prima non sale.
+        assert!(shift(&mut app, KeyCode::Up).is_empty());
+        let (purpose, op) = only_call(&shift(&mut app, KeyCode::Down));
+        assert!(
+            matches!(
+                purpose,
+                Purpose::Manage(Section::InboundRoutes, Fetch::DetailSave(_))
+            ),
+            "{purpose:?}"
+        );
+        let mut swapped = inbound_rules();
+        swapped.swap(0, 1);
+        assert_eq!(
+            op,
+            Op::InboundRulesReorder {
+                name: "principale".into(),
+                rules: serde_json::to_string(&swapped).unwrap(),
+            }
+        );
+        // Un riordino alla volta: il secondo aspetta la risposta.
+        assert!(shift(&mut app, KeyCode::Up).is_empty());
+        app.on_reply(purpose, Ok(Value::Null));
+        assert!(screen(&app).contains("✓ Ordine delle regole salvato"));
+        // Dettaglio e regole si rileggono; la regola spostata resta scelta.
+        let now = app.now;
+        let actions = app.on_tick(now);
+        let refreshed = answer_detail(
+            &mut app,
+            actions
+                .into_iter()
+                .filter(|action| {
+                    matches!(
+                        action,
+                        Action::Call {
+                            purpose: Purpose::Manage(_, Fetch::Detail(_) | Fetch::Extra(_)),
+                            ..
+                        }
+                    )
+                })
+                .collect(),
+            inbound_detail(),
+            to_json(&Some(InboundRulesView {
+                rules: swapped.clone(),
+                fallback: RuleDestination::new(DestinationType::Extension, "100"),
+                missing_schedules: Vec::new(),
+            })),
+        );
+        assert!(refreshed.contains(&Op::InboundRouteRules {
+            name: "principale".into()
+        }));
+        let (purpose, op) = only_call(&shift(&mut app, KeyCode::Up));
+        assert_eq!(
+            op,
+            Op::InboundRulesReorder {
+                name: "principale".into(),
+                rules: serde_json::to_string(&inbound_rules()).unwrap(),
+            }
+        );
+        // Elenco cambiato nel frattempo: l'errore e una nuova lettura.
+        app.on_reply(
+            purpose,
+            Err(ClientError::Manage(ManageError::general(LIST_CHANGED))),
+        );
+        assert!(screen(&app).contains("Errore: L'elenco è cambiato"));
+        let now = app.now;
+        assert!(app.on_tick(now).iter().any(|action| matches!(
+            action,
+            Action::Call {
+                op: Op::InboundRouteRules { .. },
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn a_new_inbound_rule_chooses_schedule_and_destination() {
+        let mut app = writer();
+        open_inbound(&mut app);
+        let actions = press(&mut app, KeyCode::Char('n'));
+        let ops = answer(
+            &mut app,
+            actions,
+            vec![to_json(&schedule_rows()), inbound_options(true)],
+        );
+        assert_eq!(ops, vec![Op::SchedulesList, Op::InboundRouteOptions]);
+        let out = screen(&app);
+        assert!(out.contains("Nuova regola della rotta principale"), "{out}");
+        focus(&mut app, "schedule");
+        press(&mut app, KeyCode::Right);
+        assert_eq!(form_value(&app, "schedule"), "ufficio");
+        let mut rules = inbound_rules();
+        rules.push(inbound_rule("ufficio", DestinationType::Extension, "100"));
+        assert_eq!(
+            submitted(&press(&mut app, KeyCode::Enter)),
+            Op::InboundRulesSet {
+                name: "principale".into(),
+                rules: serde_json::to_string(&rules).unwrap(),
+            }
+        );
+    }
+
+    #[test]
+    fn read_users_see_inbound_rules_but_cannot_move_them() {
+        let mut app = tenant(Permissions::all(AccessLevel::Lettura));
+        open_inbound(&mut app);
+        let out = screen(&app);
+        assert!(out.contains("Regole orarie (2)"), "{out}");
+        assert!(!out.contains("› 1."), "{out}");
+        assert!(shift(&mut app, KeyCode::Down).is_empty());
+        for code in [KeyCode::Char('n'), KeyCode::Char('m'), KeyCode::Char('x')] {
+            assert!(press(&mut app, code).is_empty(), "{code:?}");
+        }
+        assert!(app.overlays.is_empty());
+        assert!(key_bar(&app).contains("↑↓ scorri"));
+    }
+
+    // --- Rotte in uscita ---
+
+    #[test]
+    fn outbound_detail_has_the_fallback_group_and_the_rules() {
+        let mut app = writer();
+        let ops = open_outbound(&mut app);
+        assert!(ops.contains(&Op::OutboundRouteRules { name: "r1".into() }));
+        let out = screen(&app);
+        assert!(out.contains("Gruppo «altrimenti»"), "{out}");
+        assert!(out.contains("sede (in ordine)"), "{out}");
+        assert!(out.contains("Questo trunk non esiste più: backup"), "{out}");
+        assert!(
+            out.contains(&format!(
+                "› 1. {}",
+                outbound_rule_sentence(&outbound_rules()[0])
+            )),
+            "{out}"
+        );
+        press(&mut app, KeyCode::Down);
+        let (_, op) = only_call(&shift(&mut app, KeyCode::Up));
+        let mut swapped = outbound_rules();
+        swapped.swap(0, 1);
+        assert_eq!(
+            op,
+            Op::OutboundRulesReorder {
+                name: "r1".into(),
+                rules: serde_json::to_string(&swapped).unwrap(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_fallback_group_is_saved_whole_never_through_the_route_trunk() {
+        let mut app = writer();
+        open_outbound(&mut app);
+        let actions = press(&mut app, KeyCode::Char('g'));
+        let options = to_json(&OutboundFormOptions {
+            trunks: Some(vec![sede()]),
+            next_priority: 20,
+        });
+        assert_eq!(
+            answer(&mut app, actions, vec![options]),
+            vec![Op::OutboundRouteOptions]
+        );
+        assert_eq!(form_value(&app, "fallback"), "sede");
+        let out = screen(&app);
+        assert!(out.contains("Trunk del tenant:"), "{out}");
+        retype(&mut app, "fallback", "");
+        assert!(press(&mut app, KeyCode::Enter).is_empty());
+        assert_eq!(field_error(&app, "fallback"), group_error(&[]));
+        retype(&mut app, "fallback", "sede, backup");
+        focus(&mut app, "strategy");
+        press(&mut app, KeyCode::Right);
+        assert!(screen(&app).contains("più economico"));
+        assert_eq!(
+            submitted(&press(&mut app, KeyCode::Enter)),
+            Op::OutboundFallbackSet {
+                name: "r1".into(),
+                trunks: "sede,backup".into(),
+                strategy: "cost".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn an_outbound_rule_checks_prefixes_and_group() {
+        let mut app = writer();
+        open_outbound(&mut app);
+        press(&mut app, KeyCode::Down);
+        let actions = press(&mut app, KeyCode::Char('m'));
+        let options = to_json(&OutboundFormOptions {
+            trunks: None,
+            next_priority: 20,
+        });
+        answer(&mut app, actions, vec![to_json(&schedule_rows()), options]);
+        assert!(screen(&app).contains("Regola 2 della rotta r1"));
+        assert_eq!(form_value(&app, "schedule"), "ufficio");
+        assert_eq!(form_value(&app, "trunks"), "sede");
+        retype(&mut app, "prefixes", "3x");
+        assert!(press(&mut app, KeyCode::Enter).is_empty());
+        assert_eq!(
+            field_error(&app, "prefixes").as_deref(),
+            Some(INVALID_PREFIXES)
+        );
+        retype(&mut app, "prefixes", "00");
+        let mut rules = outbound_rules();
+        rules[1].conditions.prefixes = vec!["00".into()];
+        assert_eq!(
+            submitted(&press(&mut app, KeyCode::Enter)),
+            Op::OutboundRulesSet {
+                name: "r1".into(),
+                rules: serde_json::to_string(&rules).unwrap(),
+            }
+        );
+    }
+
+    // --- Trunk ---
+
+    #[test]
+    fn trunk_detail_shows_tariff_and_limit() {
+        let mut app = writer();
+        let ops = open_trunk(&mut app);
+        assert!(ops.contains(&Op::TrunkPricing {
+            name: "provider".into()
+        }));
+        let out = screen(&app);
+        assert!(out.contains("Chiamate contemporanee: 4"), "{out}");
+        assert!(out.contains("Listino (2)"), "{out}");
+        assert!(out.contains("› 39         0,0150     0,0000"), "{out}");
+        let keys = help_keys(&mut app);
+        for hint in [
+            "l limite",
+            "n nuova riga",
+            "m modifica riga",
+            "x togli riga",
+        ] {
+            assert!(keys.contains(hint), "{hint}: {keys}");
+        }
+    }
+
+    #[test]
+    fn the_trunk_limit_is_checked_like_the_web() {
+        let mut app = writer();
+        open_trunk(&mut app);
+        assert!(press(&mut app, KeyCode::Char('l')).is_empty());
+        assert_eq!(form_value(&app, "max_channels"), "4");
+        retype(&mut app, "max_channels", "2000");
+        assert!(press(&mut app, KeyCode::Enter).is_empty());
+        assert_eq!(
+            field_error(&app, "max_channels").as_deref(),
+            Some(INVALID_MAX_CHANNELS)
+        );
+        retype(&mut app, "max_channels", "");
+        assert_eq!(
+            submitted(&press(&mut app, KeyCode::Enter)),
+            Op::TrunkLimitSet {
+                name: "provider".into(),
+                max_channels: String::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_tariff_line_is_checked_and_the_whole_tariff_saved() {
+        let mut app = writer();
+        open_trunk(&mut app);
+        assert!(press(&mut app, KeyCode::Char('n')).is_empty());
+        retype(&mut app, "prefix", "39");
+        retype(&mut app, "per_minute", "abc");
+        retype(&mut app, "setup", "0");
+        assert!(press(&mut app, KeyCode::Enter).is_empty());
+        assert_eq!(
+            field_error(&app, "per_minute").as_deref(),
+            Some(INVALID_AMOUNT)
+        );
+        retype(&mut app, "per_minute", "0,02");
+        assert!(press(&mut app, KeyCode::Enter).is_empty());
+        assert_eq!(
+            field_error(&app, "prefix").as_deref(),
+            Some(INVALID_TARIFF_PREFIX)
+        );
+        retype(&mut app, "prefix", "44");
+        let mut tariff = pricing().tariff;
+        tariff.push(TariffLine {
+            prefix: "44".into(),
+            per_minute: 200,
+            setup: 0,
+        });
+        assert_eq!(
+            submitted(&press(&mut app, KeyCode::Enter)),
+            Op::TrunkTariffSet {
+                name: "provider".into(),
+                tariff: serde_json::to_string(&tariff).unwrap(),
+            }
+        );
+    }
+
+    #[test]
+    fn trunk_readers_see_the_tariff_without_keys() {
+        let mut app = tenant(Permissions::all(AccessLevel::Lettura));
+        open_trunk(&mut app);
+        let out = screen(&app);
+        assert!(out.contains("Chiamate contemporanee: 4"), "{out}");
+        for code in [KeyCode::Char('l'), KeyCode::Char('n'), KeyCode::Char('x')] {
+            assert!(press(&mut app, code).is_empty(), "{code:?}");
+        }
+        assert!(app.overlays.is_empty());
+    }
+
+    // --- Fuso orario ---
+
+    #[test]
+    fn the_timezone_is_shown_and_changed_from_the_settings() {
+        let mut app = writer();
+        let actions = open(&mut app, "Impostazioni");
+        let mut asked = Vec::new();
+        for action in actions {
+            if let Action::Call { purpose, op } = action {
+                asked.push(op.clone());
+                let value = match purpose {
+                    Purpose::Settings => to_json(&TenantSettingsForm {
+                        retention_months: 12,
+                        mask_external_names: false,
+                        default_country: "IT".into(),
+                        countries: vec![("IT".into(), "Italia".into())],
+                    }),
+                    Purpose::Timezone => json!("Europe/Rome"),
+                    _ => continue,
+                };
+                app.on_reply(purpose, Ok(value));
+            }
+        }
+        assert!(asked.contains(&Op::TenantTimezoneGet), "{asked:?}");
+        let out = screen(&app);
+        assert!(out.contains("Fuso orario: Europe/Rome"), "{out}");
+        assert!(key_bar(&app).contains("f fuso orario"));
+        assert!(press(&mut app, KeyCode::Char('f')).is_empty());
+        retype(&mut app, "timezone", "Marte/Base");
+        assert_eq!(
+            submitted(&press(&mut app, KeyCode::Enter)),
+            Op::TenantTimezoneSet {
+                timezone: "Marte/Base".into()
+            }
+        );
+        app.on_reply(Purpose::Submit, manage_error("timezone", INVALID_TIMEZONE));
+        assert_eq!(
+            field_error(&app, "timezone").as_deref(),
+            Some(INVALID_TIMEZONE)
+        );
     }
 }

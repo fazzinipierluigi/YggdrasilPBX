@@ -1,9 +1,10 @@
 //! Sezione Trunk del tenant: elenco con lo stato di registrazione o
-//! d'approvazione, dettaglio, creazione e modifica (password mai mostrata,
+//! d'approvazione, dettaglio con listino e limite di chiamate
+//! (`ui/trunk_pricing.rs`), creazione e modifica (password mai mostrata,
 //! vuota in modifica = invariata), richiesta di nuova approvazione ed
 //! eliminazione, come le pagine `/{t}/admin/trunks`.
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 
@@ -15,7 +16,7 @@ use yggdrasil_ui::pages::trunks::{
 };
 use yggdrasil_ui::server::{
     AccessLevel, DEFAULT_TRUNK_PORT, INVALID_PORT, ManageError, Permissions, TrunkDetail,
-    TrunkInput, TrunkList, TrunkMode, TrunkRow, TrunkStatus, TrunkUsage,
+    TrunkInput, TrunkList, TrunkMode, TrunkPricingView, TrunkRow, TrunkStatus, TrunkUsage,
 };
 
 use crate::protocol::Op;
@@ -24,10 +25,11 @@ use crate::ui::confirm::Confirm;
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, muted_style, status_spans};
 use crate::ui::manage::{
-    DeleteInfo, Kind, PERIOD, Save, delete_confirm, fit, form_overlay, heading, item, permissions,
-    registration_spans,
+    DeleteInfo, DetailKey, Kind, Opened, PERIOD, Save, delete_confirm, fit, form_overlay, heading,
+    item, permissions, registration_spans,
 };
 use crate::ui::shell::Section;
+use crate::ui::trunk_pricing;
 
 #[derive(Debug, Clone)]
 pub struct Trunks;
@@ -118,6 +120,8 @@ impl Kind for Trunks {
     type List = TrunkList;
     type Row = TrunkRow;
     type Detail = TrunkDetail;
+    /// Listino e limite (`None`: il trunk non esiste più).
+    type Extra = Option<TrunkPricingView>;
 
     const SECTION: Section = Section::Trunks;
     const LIST_PERIOD: Option<std::time::Duration> = Some(PERIOD);
@@ -264,6 +268,32 @@ impl Kind for Trunks {
         lines
     }
 
+    fn extra_op(key: &str) -> Option<Op> {
+        Some(Op::TrunkPricing {
+            name: key.to_string(),
+        })
+    }
+
+    fn extra_lines(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
+        trunk_pricing::lines(pricing(opened))
+    }
+
+    fn items(opened: &Opened<Self>) -> Vec<Line<'static>> {
+        trunk_pricing::items(pricing(opened))
+    }
+
+    fn detail_key(key: KeyEvent, opened: &Opened<Self>) -> Option<DetailKey> {
+        trunk_pricing::key(key, opened.key, pricing(opened)?, opened.cursor)
+    }
+
+    fn detail_hints(opened: &Opened<Self>) -> Vec<KeyHint> {
+        if pricing(opened).is_some() {
+            trunk_pricing::hints(opened.cursor)
+        } else {
+            Vec::new()
+        }
+    }
+
     fn blockers_op(key: &str) -> Option<Op> {
         Some(Op::TrunkBlockers {
             name: key.to_string(),
@@ -374,6 +404,11 @@ impl Kind for Trunks {
             Vec::new()
         }
     }
+}
+
+/// Listino e limite letti.
+fn pricing<'a>(opened: &Opened<'a, Trunks>) -> Option<&'a TrunkPricingView> {
+    opened.extra.and_then(Option::as_ref)
 }
 
 /// Porta del modulo: un intero da 1 a 65535 (come il campo numerico della

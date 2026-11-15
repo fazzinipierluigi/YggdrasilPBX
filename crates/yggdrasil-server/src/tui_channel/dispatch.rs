@@ -128,6 +128,18 @@ async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::TrunkUpdate { input } => json((m.trunk_update)(t, input).await),
         Op::TrunkDelete { name } => json((m.trunk_delete)(t, name).await),
         Op::TrunkRequestApproval { name } => json((m.trunk_request_approval)(t, name).await),
+        Op::TrunkPricing { name } => json((m.trunk_pricing)(t, name).await),
+        Op::TrunkTariffSet { name, tariff } => json((m.trunk_tariff_set)(t, name, tariff).await),
+        Op::TrunkLimitSet { name, max_channels } => {
+            json((m.trunk_limit_set)(t, name, max_channels).await)
+        }
+        Op::SchedulesList => json((m.schedules_list)(t).await),
+        Op::ScheduleGet { name } => json((m.schedule_get)(t, name).await),
+        Op::SchedulePreview { name } => json((m.schedule_preview)(t, name).await),
+        Op::ScheduleCreate { input } => json((m.schedule_create)(t, input).await),
+        Op::ScheduleUpdate { input } => json((m.schedule_update)(t, input).await),
+        Op::ScheduleDelete { name } => json((m.schedule_delete)(t, name).await),
+        Op::ScheduleCreateHolidays { name } => json((m.schedule_create_holidays)(t, name).await),
         Op::OutboundRoutesList => json((m.outbound_routes_list)(t).await),
         Op::OutboundRouteGet { name } => json((m.outbound_route_get)(t, name).await),
         Op::OutboundRouteOptions => json((m.outbound_route_options)(t).await),
@@ -143,6 +155,21 @@ async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::InboundRouteCreate { input } => json((m.inbound_route_create)(t, input).await),
         Op::InboundRouteUpdate { input } => json((m.inbound_route_update)(t, input).await),
         Op::InboundRouteDelete { name } => json((m.inbound_route_delete)(t, name).await),
+        Op::InboundRouteRules { name } => json((m.inbound_route_rules)(t, name).await),
+        Op::InboundRulesSet { name, rules } => json((m.inbound_rules_set)(t, name, rules).await),
+        Op::InboundRulesReorder { name, rules } => {
+            json((m.inbound_rules_reorder)(t, name, rules).await)
+        }
+        Op::OutboundRouteRules { name } => json((m.outbound_route_rules)(t, name).await),
+        Op::OutboundRulesSet { name, rules } => json((m.outbound_rules_set)(t, name, rules).await),
+        Op::OutboundRulesReorder { name, rules } => {
+            json((m.outbound_rules_reorder)(t, name, rules).await)
+        }
+        Op::OutboundFallbackSet {
+            name,
+            trunks,
+            strategy,
+        } => json((m.outbound_fallback_set)(t, name, trunks, strategy).await),
         Op::ActiveCallsList => json((m.active_calls_list)(t).await),
         Op::PlatformActiveCalls => json((m.platform_active_calls)().await),
         Op::TenantDashboardCounts => json((m.tenant_dashboard_counts)(t).await),
@@ -159,5 +186,7 @@ async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::CdrSetView { view } => json((m.cdr_set_view)(t, view).await),
         Op::TenantSettingsGet => json((m.tenant_settings_get)(t).await),
         Op::TenantSettingsUpdate { input } => json((m.tenant_settings_update)(t, input).await),
+        Op::TenantTimezoneGet => json((m.tenant_timezone_get)(t).await),
+        Op::TenantTimezoneSet { timezone } => json((m.tenant_timezone_set)(t, timezone).await),
     }
 }

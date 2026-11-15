@@ -10,7 +10,7 @@
 
 use crate::server::{
     DateRange, DateSpec, Day, DestinationType, INVALID_MAX_CHANNELS, InboundRule, OutboundRule,
-    ScheduleRule, TariffLine, TimeRange, TrunkStrategy, WeekdaySpec,
+    RuleDestination, ScheduleRule, TariffLine, TimeRange, TrunkStrategy, WeekdaySpec,
 };
 use std::ops::RangeInclusive;
 
@@ -823,4 +823,62 @@ pub fn parse_tariff(rows: &[TariffDraft]) -> ParseResult<Vec<TariffLine>> {
         });
     }
     Ok(lines)
+}
+
+/// Prima della frase di una regola nell'editor: "Si legge: …".
+pub const RULE_SENTENCE_LABEL: &str = "Si legge: ";
+/// Al posto della frase, se un campo della regola non si legge.
+pub const FIX_RULE_FIELDS: &str = "Correggi i campi segnati per leggere la regola.";
+/// Al posto della frase di una regola in entrata incompleta.
+pub const INBOUND_RULE_INCOMPLETE: &str = "Scegli un orario e una destinazione.";
+/// Scelta dell'orario di una regola in uscita senza orario.
+pub const ANY_SCHEDULE: &str = "Qualsiasi momento";
+/// Scelta dell'orario richiamato da una regola dell'orario: nessuno.
+pub const NO_SCHEDULE_REF: &str = "Nessuno";
+pub const SCHEDULE_REF_LABEL: &str = "Orario richiamato";
+/// L'esclusione di una regola dell'orario.
+pub const EXCLUDE_LABEL: &str = "Esclusione: quando vale, l'orario non vale";
+pub const NO_SCHEDULE_RULES: &str = "Nessuna regola: l'orario non vale mai.";
+pub const NO_OUTBOUND_RULES: &str = "Nessuna regola: le chiamate escono dal gruppo «altrimenti».";
+pub const NO_TARIFF: &str = "Nessun listino: le chiamate di questo trunk costano 0.";
+pub const NO_LIMIT: &str = "Nessun limite";
+/// Spiegazione dell'anteprima di un orario.
+pub const PREVIEW_DESCRIPTION: &str = "Quando vale l'orario salvato, nel fuso orario del tenant.";
+
+/// "Altrimenti → Interno 100": la destinazione «altrimenti» di una rotta in
+/// entrata.
+pub fn inbound_fallback_sentence(destination: &RuleDestination) -> String {
+    format!(
+        "Altrimenti → {}",
+        destination_text(&destination.kind, &destination.number)
+    )
+}
+
+/// Avvisi dei riferimenti spariti di una rotta: orari (la regola si salta)
+/// e trunk (si tolgono dal gruppo); vuoto se non ce ne sono.
+pub fn missing_references(schedules: &[String], trunks: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !schedules.is_empty() {
+        lines.push(format!(
+            "{} {}: le regole che lo citano vengono saltate.",
+            if schedules.len() == 1 {
+                "Questo orario non esiste più:"
+            } else {
+                "Questi orari non esistono più:"
+            },
+            schedules.join(", ")
+        ));
+    }
+    if !trunks.is_empty() {
+        lines.push(format!(
+            "{} {}: viene tolto dai gruppi, e una regola rimasta senza trunk viene saltata.",
+            if trunks.len() == 1 {
+                "Questo trunk non esiste più:"
+            } else {
+                "Questi trunk non esistono più:"
+            },
+            trunks.join(", ")
+        ));
+    }
+    lines
 }

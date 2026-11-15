@@ -10,8 +10,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use yggdrasil_ui::server::{
     CdrQuery, ClassInput, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
-    OutboundRouteInput, PathViewChoice, Pin, PlatformTrunkTarget, QueueInput, TenantSettingsForm,
-    TrunkInput,
+    OutboundRouteInput, PathViewChoice, Pin, PlatformTrunkTarget, QueueInput, ScheduleInput,
+    TenantSettingsForm, TrunkInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 
@@ -226,6 +226,41 @@ pub enum Op {
     TrunkRequestApproval {
         name: String,
     },
+    /// Listino e limite di chiamate del trunk.
+    TrunkPricing {
+        name: String,
+    },
+    /// `tariff`: JSON delle righe del listino (vuoto: nessun listino).
+    TrunkTariffSet {
+        name: String,
+        tariff: String,
+    },
+    /// `max_channels`: vuoto per nessun limite.
+    TrunkLimitSet {
+        name: String,
+        max_channels: String,
+    },
+    SchedulesList,
+    ScheduleGet {
+        name: String,
+    },
+    /// Quando vale l'orario nei prossimi giorni.
+    SchedulePreview {
+        name: String,
+    },
+    ScheduleCreate {
+        input: ScheduleInput,
+    },
+    ScheduleUpdate {
+        input: ScheduleInput,
+    },
+    ScheduleDelete {
+        name: String,
+    },
+    /// Orario `name` con le festività nazionali italiane.
+    ScheduleCreateHolidays {
+        name: String,
+    },
     OutboundRoutesList,
     OutboundRouteGet {
         name: String,
@@ -258,6 +293,37 @@ pub enum Op {
     InboundRouteDelete {
         name: String,
     },
+    InboundRouteRules {
+        name: String,
+    },
+    /// `rules`: JSON delle regole, al posto di quelle salvate.
+    InboundRulesSet {
+        name: String,
+        rules: String,
+    },
+    /// `rules`: JSON delle regole salvate nel nuovo ordine.
+    InboundRulesReorder {
+        name: String,
+        rules: String,
+    },
+    OutboundRouteRules {
+        name: String,
+    },
+    OutboundRulesSet {
+        name: String,
+        rules: String,
+    },
+    OutboundRulesReorder {
+        name: String,
+        rules: String,
+    },
+    /// Gruppo «altrimenti» intero: trunk in ordine separati da virgole e
+    /// strategia.
+    OutboundFallbackSet {
+        name: String,
+        trunks: String,
+        strategy: String,
+    },
     ActiveCallsList,
     PlatformActiveCalls,
     TenantDashboardCounts,
@@ -283,6 +349,10 @@ pub enum Op {
     TenantSettingsGet,
     TenantSettingsUpdate {
         input: TenantSettingsForm,
+    },
+    TenantTimezoneGet,
+    TenantTimezoneSet {
+        timezone: String,
     },
 }
 
@@ -329,6 +399,16 @@ impl Op {
             Self::TrunkUpdate { .. } => "trunk_update",
             Self::TrunkDelete { .. } => "trunk_delete",
             Self::TrunkRequestApproval { .. } => "trunk_request_approval",
+            Self::TrunkPricing { .. } => "trunk_pricing",
+            Self::TrunkTariffSet { .. } => "trunk_tariff_set",
+            Self::TrunkLimitSet { .. } => "trunk_limit_set",
+            Self::SchedulesList => "schedules_list",
+            Self::ScheduleGet { .. } => "schedule_get",
+            Self::SchedulePreview { .. } => "schedule_preview",
+            Self::ScheduleCreate { .. } => "schedule_create",
+            Self::ScheduleUpdate { .. } => "schedule_update",
+            Self::ScheduleDelete { .. } => "schedule_delete",
+            Self::ScheduleCreateHolidays { .. } => "schedule_create_holidays",
             Self::OutboundRoutesList => "outbound_routes_list",
             Self::OutboundRouteGet { .. } => "outbound_route_get",
             Self::OutboundRouteOptions => "outbound_route_options",
@@ -342,6 +422,13 @@ impl Op {
             Self::InboundRouteCreate { .. } => "inbound_route_create",
             Self::InboundRouteUpdate { .. } => "inbound_route_update",
             Self::InboundRouteDelete { .. } => "inbound_route_delete",
+            Self::InboundRouteRules { .. } => "inbound_route_rules",
+            Self::InboundRulesSet { .. } => "inbound_rules_set",
+            Self::InboundRulesReorder { .. } => "inbound_rules_reorder",
+            Self::OutboundRouteRules { .. } => "outbound_route_rules",
+            Self::OutboundRulesSet { .. } => "outbound_rules_set",
+            Self::OutboundRulesReorder { .. } => "outbound_rules_reorder",
+            Self::OutboundFallbackSet { .. } => "outbound_fallback_set",
             Self::ActiveCallsList => "active_calls_list",
             Self::PlatformActiveCalls => "platform_active_calls",
             Self::TenantDashboardCounts => "tenant_dashboard_counts",
@@ -354,6 +441,8 @@ impl Op {
             Self::CdrSetView { .. } => "cdr_set_view",
             Self::TenantSettingsGet => "tenant_settings_get",
             Self::TenantSettingsUpdate { .. } => "tenant_settings_update",
+            Self::TenantTimezoneGet => "tenant_timezone_get",
+            Self::TenantTimezoneSet { .. } => "tenant_timezone_set",
         }
     }
 
@@ -404,6 +493,16 @@ impl Op {
             | Self::TrunkUpdate { .. }
             | Self::TrunkDelete { .. }
             | Self::TrunkRequestApproval { .. }
+            | Self::TrunkPricing { .. }
+            | Self::TrunkTariffSet { .. }
+            | Self::TrunkLimitSet { .. }
+            | Self::SchedulesList
+            | Self::ScheduleGet { .. }
+            | Self::SchedulePreview { .. }
+            | Self::ScheduleCreate { .. }
+            | Self::ScheduleUpdate { .. }
+            | Self::ScheduleDelete { .. }
+            | Self::ScheduleCreateHolidays { .. }
             | Self::OutboundRoutesList
             | Self::OutboundRouteGet { .. }
             | Self::OutboundRouteOptions
@@ -417,12 +516,21 @@ impl Op {
             | Self::InboundRouteCreate { .. }
             | Self::InboundRouteUpdate { .. }
             | Self::InboundRouteDelete { .. }
+            | Self::InboundRouteRules { .. }
+            | Self::InboundRulesSet { .. }
+            | Self::InboundRulesReorder { .. }
+            | Self::OutboundRouteRules { .. }
+            | Self::OutboundRulesSet { .. }
+            | Self::OutboundRulesReorder { .. }
+            | Self::OutboundFallbackSet { .. }
             | Self::ActiveCallsList
             | Self::TenantDashboardCounts
             | Self::CdrSearch { .. }
             | Self::CdrSetView { .. }
             | Self::TenantSettingsGet
-            | Self::TenantSettingsUpdate { .. } => false,
+            | Self::TenantSettingsUpdate { .. }
+            | Self::TenantTimezoneGet
+            | Self::TenantTimezoneSet { .. } => false,
         }
     }
 }
@@ -698,6 +806,45 @@ mod tests {
         }
     }
 
+    /// Le operazioni di orari, regole, listini e fuso orario hanno il nome
+    /// della server function della web (il servizio esegue quella).
+    #[test]
+    fn routing_ops_have_the_names_of_the_web_functions() {
+        let wire = serde_json::to_value(Op::InboundRulesReorder {
+            name: "centralino".into(),
+            rules: "[]".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"op": "inbound_rules_reorder", "name": "centralino", "rules": "[]"})
+        );
+        let names: Vec<&str> = all_ops().iter().map(Op::name).collect();
+        for name in [
+            "schedules_list",
+            "schedule_get",
+            "schedule_preview",
+            "schedule_create",
+            "schedule_update",
+            "schedule_delete",
+            "schedule_create_holidays",
+            "inbound_route_rules",
+            "inbound_rules_set",
+            "inbound_rules_reorder",
+            "outbound_route_rules",
+            "outbound_rules_set",
+            "outbound_rules_reorder",
+            "outbound_fallback_set",
+            "trunk_pricing",
+            "trunk_tariff_set",
+            "trunk_limit_set",
+            "tenant_timezone_get",
+            "tenant_timezone_set",
+        ] {
+            assert!(names.contains(&name), "{name}");
+        }
+    }
+
     #[test]
     fn op_wire_format() {
         let v = serde_json::to_value(Op::ExtensionGet { number: "1".into() }).unwrap();
@@ -753,6 +900,11 @@ mod tests {
             description: s(),
             allowed_routes: s(),
         };
+        let schedule = || ScheduleInput {
+            name: s(),
+            description: s(),
+            rules: s(),
+        };
         let inbound = || InboundRouteInput {
             name: s(),
             trunk: s(),
@@ -804,6 +956,22 @@ mod tests {
             Op::TrunkUpdate { input: trunk() },
             Op::TrunkDelete { name: s() },
             Op::TrunkRequestApproval { name: s() },
+            Op::TrunkPricing { name: s() },
+            Op::TrunkTariffSet {
+                name: s(),
+                tariff: s(),
+            },
+            Op::TrunkLimitSet {
+                name: s(),
+                max_channels: s(),
+            },
+            Op::SchedulesList,
+            Op::ScheduleGet { name: s() },
+            Op::SchedulePreview { name: s() },
+            Op::ScheduleCreate { input: schedule() },
+            Op::ScheduleUpdate { input: schedule() },
+            Op::ScheduleDelete { name: s() },
+            Op::ScheduleCreateHolidays { name: s() },
             Op::OutboundRoutesList,
             Op::OutboundRouteGet { name: s() },
             Op::OutboundRouteOptions,
@@ -820,6 +988,29 @@ mod tests {
             Op::InboundRouteCreate { input: inbound() },
             Op::InboundRouteUpdate { input: inbound() },
             Op::InboundRouteDelete { name: s() },
+            Op::InboundRouteRules { name: s() },
+            Op::InboundRulesSet {
+                name: s(),
+                rules: s(),
+            },
+            Op::InboundRulesReorder {
+                name: s(),
+                rules: s(),
+            },
+            Op::OutboundRouteRules { name: s() },
+            Op::OutboundRulesSet {
+                name: s(),
+                rules: s(),
+            },
+            Op::OutboundRulesReorder {
+                name: s(),
+                rules: s(),
+            },
+            Op::OutboundFallbackSet {
+                name: s(),
+                trunks: s(),
+                strategy: s(),
+            },
             Op::ActiveCallsList,
             Op::PlatformActiveCalls,
             Op::TenantDashboardCounts,
@@ -849,13 +1040,15 @@ mod tests {
                     countries: Vec::new(),
                 },
             },
+            Op::TenantTimezoneGet,
+            Op::TenantTimezoneSet { timezone: s() },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 62);
+        assert_eq!(ops.len(), 81);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();

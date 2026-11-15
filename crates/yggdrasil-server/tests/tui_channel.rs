@@ -1446,3 +1446,508 @@ async fn classes_devices_pin_and_desks_run_the_web_backend() {
     );
     service.shutdown().await;
 }
+
+// --- Orari, regole delle rotte, listini e fuso orario (Fase 2, pezzo 2) -----
+
+/// Regole di un orario: lun-ven dalle 9 alle 18.
+const OFFICE_RULES: &str = r#"[{"times":[{"start":"09:00","end":"18:00"}],"weekdays":[{"day":"mon"},{"day":"tue"},{"day":"wed"},{"day":"thu"},{"day":"fri"}]}]"#;
+
+/// Le `Op` nuove hanno il nome della server function della web e il suo
+/// stesso permesso (spec, decisione 6): orari e regole `Routes`, listino e
+/// limite `Trunks`, fuso orario quello delle impostazioni (`Cdr`).
+#[test]
+fn routing_ops_are_the_web_functions_with_their_permissions() {
+    use yggdrasil_server::ui_auth::{UI_SERVER_FNS, UiAccess};
+    let s = String::new;
+    let input = || ui::ScheduleInput {
+        name: s(),
+        description: s(),
+        rules: s(),
+    };
+    let cases = [
+        (Op::SchedulesList, Module::Routes, Level::Elenco),
+        (Op::ScheduleGet { name: s() }, Module::Routes, Level::Elenco),
+        (
+            Op::SchedulePreview { name: s() },
+            Module::Routes,
+            Level::Elenco,
+        ),
+        (
+            Op::ScheduleCreate { input: input() },
+            Module::Routes,
+            Level::Scrittura,
+        ),
+        (
+            Op::ScheduleUpdate { input: input() },
+            Module::Routes,
+            Level::Scrittura,
+        ),
+        (
+            Op::ScheduleDelete { name: s() },
+            Module::Routes,
+            Level::Scrittura,
+        ),
+        (
+            Op::ScheduleCreateHolidays { name: s() },
+            Module::Routes,
+            Level::Scrittura,
+        ),
+        (
+            Op::InboundRouteRules { name: s() },
+            Module::Routes,
+            Level::Elenco,
+        ),
+        (
+            Op::InboundRulesSet {
+                name: s(),
+                rules: s(),
+            },
+            Module::Routes,
+            Level::Scrittura,
+        ),
+        (
+            Op::InboundRulesReorder {
+                name: s(),
+                rules: s(),
+            },
+            Module::Routes,
+            Level::Scrittura,
+        ),
+        (
+            Op::OutboundRouteRules { name: s() },
+            Module::Routes,
+            Level::Elenco,
+        ),
+        (
+            Op::OutboundRulesSet {
+                name: s(),
+                rules: s(),
+            },
+            Module::Routes,
+            Level::Scrittura,
+        ),
+        (
+            Op::OutboundRulesReorder {
+                name: s(),
+                rules: s(),
+            },
+            Module::Routes,
+            Level::Scrittura,
+        ),
+        (
+            Op::OutboundFallbackSet {
+                name: s(),
+                trunks: s(),
+                strategy: s(),
+            },
+            Module::Routes,
+            Level::Scrittura,
+        ),
+        (
+            Op::TrunkPricing { name: s() },
+            Module::Trunks,
+            Level::Lettura,
+        ),
+        (
+            Op::TrunkTariffSet {
+                name: s(),
+                tariff: s(),
+            },
+            Module::Trunks,
+            Level::Scrittura,
+        ),
+        (
+            Op::TrunkLimitSet {
+                name: s(),
+                max_channels: s(),
+            },
+            Module::Trunks,
+            Level::Scrittura,
+        ),
+        (Op::TenantTimezoneGet, Module::Cdr, Level::Lettura),
+        (
+            Op::TenantTimezoneSet { timezone: s() },
+            Module::Cdr,
+            Level::Scrittura,
+        ),
+    ];
+    for (op, module, level) in cases {
+        let path = format!("/api/{}", op.name());
+        let function = UI_SERVER_FNS
+            .iter()
+            .find(|function| function.path == path)
+            .unwrap_or_else(|| panic!("nessuna server function {path}"));
+        match function.access {
+            UiAccess::Tenant(required) => {
+                assert_eq!((required.module, required.level), (module, level), "{path}");
+            }
+            other => panic!("{path}: accesso {other:?}"),
+        }
+        assert!(!op.is_platform(), "{path}");
+    }
+}
+
+/// Orari, regole delle rotte (con il riordino), listino, limite e fuso
+/// orario attraverso il canale, con i permessi della web e il tenant della
+/// sessione.
+#[tokio::test]
+async fn schedules_rules_pricing_and_timezone_run_the_web_backend() {
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_extension(state, "acme", "101").await;
+    add_extension(state, "acme", "102").await;
+    let (mut admin, _) = Client::connect(&service.socket).await;
+    let login = admin.login(Some("acme"), "admin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+
+    // Orari: crea, elenca, leggi, anteprima, modifica, festività.
+    admin
+        .call(Op::ScheduleCreate {
+            input: ui::ScheduleInput {
+                name: "ufficio".into(),
+                description: "Lun–ven 9–18".into(),
+                rules: OFFICE_RULES.into(),
+            },
+        })
+        .await
+        .unwrap();
+    admin
+        .call(Op::ScheduleCreateHolidays {
+            name: ui::HOLIDAYS_NAME.into(),
+        })
+        .await
+        .unwrap();
+    let list = admin.call(Op::SchedulesList).await.unwrap();
+    let names: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["festivita", "ufficio"]);
+    let preview = admin
+        .call(Op::SchedulePreview {
+            name: "ufficio".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.as_array().map(Vec::len),
+        Some(usize::from(ui::PREVIEW_DAYS))
+    );
+    let refused = admin
+        .call(Op::ScheduleUpdate {
+            input: ui::ScheduleInput {
+                name: "ufficio".into(),
+                description: String::new(),
+                rules: r#"[{"times":[{"start":"25:00","end":"26:00"}]}]"#.into(),
+            },
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.field.as_deref(), Some("rules"));
+
+    // Trunk e rotte per le regole.
+    admin
+        .call(Op::TrunkCreate {
+            input: ui::TrunkInput {
+                name: "sede".into(),
+                display_name: "Sede".into(),
+                host: "sip.example.com".into(),
+                port: "5060".into(),
+                auth_mode: "registration".into(),
+                username: "utente".into(),
+                password: "segreto".into(),
+                caller_id: String::new(),
+            },
+        })
+        .await
+        .unwrap();
+    admin
+        .call(Op::InboundRouteCreate {
+            input: ui::InboundRouteInput {
+                name: "centralino".into(),
+                trunk: "sede".into(),
+                did: "0212345678".into(),
+                destination_type: "extension".into(),
+                destination_number: "101".into(),
+            },
+        })
+        .await
+        .unwrap();
+    admin
+        .call(Op::OutboundRouteCreate {
+            input: ui::OutboundRouteInput {
+                name: "esterne".into(),
+                priority: "10".into(),
+                pattern: "_0X.".into(),
+                strip: "0".into(),
+                prepend: String::new(),
+                trunk: "sede".into(),
+                caller_id: String::new(),
+            },
+        })
+        .await
+        .unwrap();
+
+    // Regole in entrata: due regole, riordino con la permutazione intera,
+    // riordino con un elenco che non è più quello salvato rifiutato.
+    let first = r#"{"schedule":"ufficio","destination":{"kind":"extension","number":"101"}}"#;
+    let second = r#"{"schedule":"festivita","destination":{"kind":"extension","number":"102"}}"#;
+    admin
+        .call(Op::InboundRulesSet {
+            name: "centralino".into(),
+            rules: format!("[{first},{second}]"),
+        })
+        .await
+        .unwrap();
+    admin
+        .call(Op::InboundRulesReorder {
+            name: "centralino".into(),
+            rules: format!("[{second},{first}]"),
+        })
+        .await
+        .unwrap();
+    let view = admin
+        .call(Op::InboundRouteRules {
+            name: "centralino".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(view["rules"][0]["schedule"], "festivita");
+    assert_eq!(view["rules"][1]["schedule"], "ufficio");
+    assert_eq!(view["fallback"]["number"], "101");
+    assert_eq!(
+        admin
+            .call(Op::InboundRulesReorder {
+                name: "centralino".into(),
+                rules: format!("[{first}]"),
+            })
+            .await,
+        Err(ManageError::general(ui::LIST_CHANGED))
+    );
+    // Un orario usato non si elimina.
+    assert!(
+        admin
+            .call(Op::ScheduleDelete {
+                name: "ufficio".into()
+            })
+            .await
+            .is_err()
+    );
+
+    // Regole in uscita, riordino e gruppo «altrimenti» intero.
+    let rule = |prefix: &str| {
+        format!(
+            r#"{{"conditions":{{"prefixes":["{prefix}"]}},"group":{{"trunks":["sede"],"strategy":"ordered"}}}}"#
+        )
+    };
+    admin
+        .call(Op::OutboundRulesSet {
+            name: "esterne".into(),
+            rules: format!("[{},{}]", rule("3"), rule("00")),
+        })
+        .await
+        .unwrap();
+    admin
+        .call(Op::OutboundRulesReorder {
+            name: "esterne".into(),
+            rules: format!("[{},{}]", rule("00"), rule("3")),
+        })
+        .await
+        .unwrap();
+    admin
+        .call(Op::OutboundFallbackSet {
+            name: "esterne".into(),
+            trunks: "sede".into(),
+            strategy: "cost".into(),
+        })
+        .await
+        .unwrap();
+    let view = admin
+        .call(Op::OutboundRouteRules {
+            name: "esterne".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(view["rules"][0]["conditions"]["prefixes"][0], "00");
+    assert_eq!(view["fallback"]["strategy"], "cost");
+    let refused = admin
+        .call(Op::OutboundFallbackSet {
+            name: "esterne".into(),
+            trunks: String::new(),
+            strategy: "ordered".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.field.as_deref(), Some("fallback"));
+
+    // Listino e limite del trunk.
+    admin
+        .call(Op::TrunkTariffSet {
+            name: "sede".into(),
+            tariff: r#"[{"prefix":"39","per_minute":150,"setup":0}]"#.into(),
+        })
+        .await
+        .unwrap();
+    admin
+        .call(Op::TrunkLimitSet {
+            name: "sede".into(),
+            max_channels: "4".into(),
+        })
+        .await
+        .unwrap();
+    let pricing = admin
+        .call(Op::TrunkPricing {
+            name: "sede".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(pricing["tariff"][0]["per_minute"], 150);
+    assert_eq!(pricing["max_channels"], 4);
+    let refused = admin
+        .call(Op::TrunkLimitSet {
+            name: "sede".into(),
+            max_channels: "0".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.field.as_deref(), Some("max_channels"));
+
+    // Fuso orario: con il permesso delle impostazioni (`Cdr`), che `admin`
+    // non ha.
+    assert_eq!(admin.call(Op::TenantTimezoneGet).await, denied());
+    add_user(state, "acme", "tz", vec![(Module::Cdr, Level::Scrittura)]).await;
+    let (mut tz, _) = Client::connect(&service.socket).await;
+    let login = tz.login(Some("acme"), "tz", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    assert_eq!(
+        tz.call(Op::TenantTimezoneGet).await,
+        Ok(serde_json::json!("Europe/Rome"))
+    );
+    let refused = tz
+        .call(Op::TenantTimezoneSet {
+            timezone: "Marte/Base".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.field.as_deref(), Some("timezone"));
+    tz.call(Op::TenantTimezoneSet {
+        timezone: "Europe/London".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        tz.call(Op::TenantTimezoneGet).await,
+        Ok(serde_json::json!("Europe/London"))
+    );
+    assert_eq!(tz.call(Op::SchedulesList).await, denied());
+
+    // Il tenant della sessione: `bob` di beta non vede né tocca nulla di
+    // acme.
+    let (mut bob, _) = Client::connect(&service.socket).await;
+    let login = bob.login(Some("beta"), "bob", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    assert_eq!(bob.call(Op::SchedulesList).await, Ok(serde_json::json!([])));
+    for op in [
+        Op::ScheduleGet {
+            name: "ufficio".into(),
+        },
+        Op::InboundRouteRules {
+            name: "centralino".into(),
+        },
+        Op::OutboundRouteRules {
+            name: "esterne".into(),
+        },
+        Op::TrunkPricing {
+            name: "sede".into(),
+        },
+    ] {
+        assert_eq!(bob.call(op).await, Ok(serde_json::Value::Null));
+    }
+    for op in [
+        Op::ScheduleDelete {
+            name: "festivita".into(),
+        },
+        Op::InboundRulesSet {
+            name: "centralino".into(),
+            rules: "[]".into(),
+        },
+        Op::OutboundFallbackSet {
+            name: "esterne".into(),
+            trunks: "sede".into(),
+            strategy: "ordered".into(),
+        },
+        Op::TrunkLimitSet {
+            name: "sede".into(),
+            max_channels: String::new(),
+        },
+    ] {
+        assert!(bob.call(op).await.is_err());
+    }
+    let view = admin
+        .call(Op::InboundRouteRules {
+            name: "centralino".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(view["rules"].as_array().map(Vec::len), Some(2));
+
+    // `Routes: Elenco`: orari e regole si vedono ma non si toccano; listino
+    // solo con `Trunks: Lettura`.
+    add_user(
+        state,
+        "acme",
+        "router",
+        vec![
+            (Module::Routes, Level::Elenco),
+            (Module::Trunks, Level::Elenco),
+        ],
+    )
+    .await;
+    let (mut router, _) = Client::connect(&service.socket).await;
+    let login = router.login(Some("acme"), "router", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    let detail = router
+        .call(Op::ScheduleGet {
+            name: "ufficio".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail["used_by"], serde_json::json!(["centralino"]));
+    assert!(
+        router
+            .call(Op::OutboundRouteRules {
+                name: "esterne".into()
+            })
+            .await
+            .is_ok()
+    );
+    for op in [
+        Op::ScheduleCreateHolidays {
+            name: "altre".into(),
+        },
+        Op::ScheduleDelete {
+            name: "festivita".into(),
+        },
+        Op::InboundRulesReorder {
+            name: "centralino".into(),
+            rules: "[]".into(),
+        },
+        Op::OutboundRulesSet {
+            name: "esterne".into(),
+            rules: "[]".into(),
+        },
+        Op::TrunkPricing {
+            name: "sede".into(),
+        },
+        Op::TrunkTariffSet {
+            name: "sede".into(),
+            tariff: "[]".into(),
+        },
+        Op::TenantTimezoneGet,
+    ] {
+        assert_eq!(router.call(op).await, denied());
+    }
+    service.shutdown().await;
+}

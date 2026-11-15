@@ -11,7 +11,7 @@
 //! postazione, chi far entrare e "libera". Le regole le applica il
 //! servizio: la TUI manda solo i valori del modulo.
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -36,8 +36,8 @@ use crate::ui::confirm::{Confirm, Then};
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, centered, error_style, hint_spans, muted_style, popup, wrapped};
 use crate::ui::manage::{
-    DeleteInfo, DetailKey, Kind, PERIOD, Save, delete_confirm, fit, form_overlay, heading, item,
-    registration_spans,
+    DeleteInfo, DetailKey, Kind, Opened, PERIOD, Save, delete_confirm, fit, form_overlay, heading,
+    item, registration_spans,
 };
 use crate::ui::shell::Section;
 
@@ -57,6 +57,7 @@ impl Kind for Extensions {
     type List = ExtensionList;
     type Row = ExtensionRow;
     type Detail = ExtensionDetail;
+    type Extra = ();
 
     const SECTION: Section = Section::Extensions;
     const LIST_PERIOD: Option<std::time::Duration> = Some(PERIOD);
@@ -302,10 +303,11 @@ impl Kind for Extensions {
     }
 
     /// PIN per un interno, chi far entrare e "libera" per una postazione.
-    fn detail_key(code: KeyCode, key: &str, detail: &ExtensionDetail) -> Option<DetailKey> {
+    fn detail_key(event: KeyEvent, opened: &Opened<Self>) -> Option<DetailKey> {
+        let (key, detail) = (opened.key, opened.detail);
         let devices = &detail.devices;
         let number = key.to_string();
-        match code {
+        match event.code {
             KeyCode::Char('p') if !devices.hot_desk => Some(DetailKey::Effects(Box::new(
                 Effects::overlay(Overlay::Form(pin_form(key))),
             ))),
@@ -315,9 +317,10 @@ impl Kind for Extensions {
                     "PIN tolto",
                 ))))
             }
-            KeyCode::Char('a') if devices.hot_desk => {
-                Some(DetailKey::Fetch(Box::new(Op::ExtensionFormOptions)))
-            }
+            KeyCode::Char('a') if devices.hot_desk => Some(DetailKey::Fetch {
+                code: event.code,
+                ops: vec![Op::ExtensionFormOptions],
+            }),
             KeyCode::Char('l') if devices.hot_desk && devices.occupant.is_some() => {
                 Some(DetailKey::Effects(Box::new(Effects::command(
                     Op::DeskLogout { desk: number },
@@ -328,8 +331,8 @@ impl Kind for Extensions {
         }
     }
 
-    fn detail_hints(detail: &ExtensionDetail) -> Vec<KeyHint> {
-        let devices = &detail.devices;
+    fn detail_hints(opened: &Opened<Self>) -> Vec<KeyHint> {
+        let devices = &opened.detail.devices;
         let mut hints = Vec::new();
         if devices.hot_desk {
             hints.push(("a", "fai entrare"));
@@ -346,7 +349,11 @@ impl Kind for Extensions {
     }
 
     /// Chi può entrare nella postazione `key` (mai la postazione stessa).
-    fn detail_fetched(key: &str, _detail: &ExtensionDetail, fetched: Value) -> Effects {
+    fn detail_fetched(_code: KeyCode, opened: &Opened<Self>, fetched: Vec<Value>) -> Effects {
+        let key = opened.key;
+        let Some(fetched) = fetched.into_iter().next() else {
+            return Effects::default();
+        };
         let choices: ExtensionChoices = match decode(fetched) {
             Ok(choices) => choices,
             Err(error) => return Effects::notice(Notice::error(error.message)),

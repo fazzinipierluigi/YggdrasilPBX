@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -34,6 +34,7 @@ use crate::ui::inbound_routes::InboundRoutes;
 use crate::ui::layout::{KeyHint, error_style, muted_style, status_spans, wrapped};
 use crate::ui::outbound_routes::OutboundRoutes;
 use crate::ui::queues::Queues;
+use crate::ui::schedules::Schedules;
 use crate::ui::shell::Section;
 use crate::ui::trunks::Trunks;
 
@@ -57,6 +58,12 @@ pub enum Fetch {
     /// Dati di un modulo aperto dal dettaglio (chi far entrare in una
     /// postazione).
     DetailForm,
+    /// Dati in più del dettaglio ([`Kind::extra_op`]), con il numero
+    /// dell'apertura.
+    Extra(u32),
+    /// Scrittura chiesta da un tasto del dettaglio ([`DetailKey::Save`]),
+    /// con il numero dell'apertura.
+    DetailSave(u32),
 }
 
 /// Creazione o modifica (con la chiave dell'elemento) di un modulo.
@@ -218,6 +225,10 @@ pub trait Kind: Clone + fmt::Debug {
     type List: Clone + fmt::Debug + DeserializeOwned;
     type Row: Clone + fmt::Debug;
     type Detail: Clone + fmt::Debug + DeserializeOwned;
+    /// Dati in più del dettaglio, chiesti insieme al dettaglio con
+    /// [`Kind::extra_op`] (regole di una rotta, listino di un trunk,
+    /// anteprima di un orario); `()` per chi non ne ha.
+    type Extra: Clone + fmt::Debug + DeserializeOwned;
 
     const SECTION: Section;
     /// L'elenco si aggiorna da solo (stato di registrazione).
@@ -284,25 +295,90 @@ pub trait Kind: Clone + fmt::Debug {
     fn extra_hints(_row: &Self::Row, _list: &Self::List, _filtered: bool) -> Vec<KeyHint> {
         Vec::new()
     }
-    /// Tasti del dettaglio letto, per l'elemento `key` (solo con
-    /// `Scrittura`).
-    fn detail_key(_code: KeyCode, _key: &str, _detail: &Self::Detail) -> Option<DetailKey> {
+    /// Tasti dell'elenco che non agiscono su una riga (solo con
+    /// `Scrittura`): valgono anche con l'elenco vuoto.
+    fn list_key(_code: KeyCode) -> Option<Effects> {
         None
     }
-    fn detail_hints(_detail: &Self::Detail) -> Vec<KeyHint> {
+    fn list_hints() -> Vec<KeyHint> {
         Vec::new()
     }
-    /// Risposta della richiesta di un [`DetailKey::Fetch`].
-    fn detail_fetched(_key: &str, _detail: &Self::Detail, _fetched: Value) -> Effects {
+    /// Richiesta dei dati in più del dettaglio `key`.
+    fn extra_op(_key: &str) -> Option<Op> {
+        None
+    }
+    /// Righe dopo [`Kind::detail_lines`], prima degli elementi.
+    fn extra_lines(_opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
+        Vec::new()
+    }
+    /// Elementi del dettaglio (regole, righe del listino), una riga
+    /// ciascuno in fondo al dettaglio: con `Scrittura` si sceglie con ↑↓
+    /// quello su cui agiscono i tasti del dettaglio.
+    fn items(_opened: &Opened<Self>) -> Vec<Line<'static>> {
+        Vec::new()
+    }
+    /// Righe dopo gli elementi.
+    fn after_items(_opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
+        Vec::new()
+    }
+    /// Tasti del dettaglio letto (solo con `Scrittura`), con i modificatori
+    /// (Maiusc+↑↓).
+    fn detail_key(_key: KeyEvent, _opened: &Opened<Self>) -> Option<DetailKey> {
+        None
+    }
+    fn detail_hints(_opened: &Opened<Self>) -> Vec<KeyHint> {
+        Vec::new()
+    }
+    /// Risposte della richiesta di un [`DetailKey::Fetch`] del tasto `code`,
+    /// nell'ordine delle operazioni; `opened.cursor` è l'elemento scelto
+    /// quando il tasto è stato premuto.
+    fn detail_fetched(_code: KeyCode, _opened: &Opened<Self>, _fetched: Vec<Value>) -> Effects {
         Effects::default()
+    }
+}
+
+/// Dettaglio letto, come lo vedono i metodi di [`Kind`].
+pub struct Opened<'a, K: Kind> {
+    /// Chiave dell'elemento ("100", "centralino").
+    pub key: &'a str,
+    pub detail: &'a K::Detail,
+    pub extra: Option<&'a K::Extra>,
+    /// Elemento scelto fra quelli di [`Kind::items`] (`None` se non ce ne
+    /// sono o senza `Scrittura`).
+    pub cursor: Option<usize>,
+}
+
+/// Maiusc+↑ (`Some(true)`) o Maiusc+↓ (`Some(false)`): lo spostamento di
+/// un elemento del dettaglio.
+pub fn shift_move(key: KeyEvent) -> Option<bool> {
+    if !key.modifiers.contains(KeyModifiers::SHIFT) {
+        return None;
+    }
+    match key.code {
+        KeyCode::Up => Some(true),
+        KeyCode::Down => Some(false),
+        _ => None,
     }
 }
 
 /// Esito di un tasto del dettaglio.
 pub enum DetailKey {
     Effects(Box<Effects>),
-    /// Dati da chiedere prima di proseguire (con [`Kind::detail_fetched`]).
-    Fetch(Box<Op>),
+    /// Dati da chiedere prima di proseguire (con [`Kind::detail_fetched`]
+    /// e il tasto `code`).
+    Fetch {
+        code: KeyCode,
+        ops: Vec<Op>,
+    },
+    /// Scrittura subito, con l'avviso `done` se riesce, poi il dettaglio si
+    /// rilegge (riuscita o no). Una alla volta: finché non arriva la
+    /// risposta i tasti che scrivono si ignorano. `cursor` è l'elemento da
+    /// scegliere (quello spostato).
+    Save {
+        op: Box<Op>,
+        done: String,
+        cursor: usize,
+    },
 }
 
 /// Richiesta in attesa di risposta (dati di un modulo o blocchi), un tasto
@@ -318,6 +394,10 @@ struct Pending {
     /// richiesta resta finché non sono arrivate tutte, così non contano
     /// per una richiesta nuova).
     failed: usize,
+    /// Tasto del dettaglio ed elemento scelto allora (per
+    /// [`Kind::detail_fetched`]).
+    code: KeyCode,
+    cursor: Option<usize>,
 }
 
 impl Pending {
@@ -328,6 +408,8 @@ impl Pending {
             expected,
             got: Vec::new(),
             failed: 0,
+            code: KeyCode::Null,
+            cursor: None,
         }
     }
 
@@ -343,12 +425,24 @@ struct Detail<K: Kind> {
     key: String,
     data: Option<K::Detail>,
     error: Option<String>,
+    extra: Option<K::Extra>,
+    extra_error: Option<String>,
+    /// Elemento scelto fra quelli di [`Kind::items`].
+    cursor: usize,
+    /// Scrittura di un [`DetailKey::Save`] in attesa, con il suo avviso.
+    saving: Option<String>,
     poll: Poll,
     /// Righe scorse (il dettaglio può essere più alto dell'area).
     scroll: u16,
     /// Righe che si possono scorrere, dall'ultimo disegno: l'ultima riga
     /// resta in fondo all'area.
     max_scroll: Cell<u16>,
+    /// Righe scorse nell'ultimo disegno (con un elemento scelto il
+    /// dettaglio scorre per mostrarlo).
+    shown: Cell<u16>,
+    /// L'elemento scelto può uscire dall'area: ↑ sul primo e ↓ sull'ultimo
+    /// scorrono il resto del dettaglio.
+    free: bool,
 }
 
 /// Stato di una sezione di gestione.
@@ -379,6 +473,24 @@ impl<K: Kind> Default for Manage<K> {
 
 /// Righe al più scorse in un dettaglio.
 const MAX_SCROLL: u16 = 200;
+
+impl<K: Kind> Detail<K> {
+    /// Il dettaglio letto con l'elemento scelto (solo con `write`).
+    fn opened(&self, write: bool) -> Option<Opened<'_, K>> {
+        let detail = self.data.as_ref()?;
+        let mut opened = Opened {
+            key: &self.key,
+            detail,
+            extra: self.extra.as_ref(),
+            cursor: None,
+        };
+        let len = K::items(&opened).len();
+        if write && len > 0 {
+            opened.cursor = Some(self.cursor.min(len - 1));
+        }
+        Some(opened)
+    }
+}
 
 fn poll_for(period: Option<Duration>) -> Poll {
     period.map_or_else(Poll::once, Poll::every)
@@ -441,6 +553,9 @@ impl<K: Kind> Manage<K> {
                 Fetch::Detail(detail.id),
                 K::detail_op(&detail.key),
             ));
+            if let Some(op) = K::extra_op(&detail.key) {
+                actions.push(Self::call(Fetch::Extra(detail.id), op));
+            }
         }
         actions
     }
@@ -499,32 +614,81 @@ impl<K: Kind> Manage<K> {
             _ => {}
         }
         if let Some(detail) = &mut self.detail {
-            match key.code {
-                KeyCode::Up => {
+            let opened = detail.opened(can_write);
+            let cursor = opened.as_ref().and_then(|opened| opened.cursor);
+            let outcome = opened
+                .filter(|_| can_write)
+                .and_then(|opened| K::detail_key(key, &opened));
+            if let Some(outcome) = outcome {
+                return match outcome {
+                    DetailKey::Effects(effects) => *effects,
+                    DetailKey::Fetch { code, ops } => {
+                        if self.pending.is_some() || ops.is_empty() {
+                            return Effects::default();
+                        }
+                        let mut pending =
+                            Pending::new(Fetch::DetailForm, detail.key.clone(), ops.len());
+                        pending.code = code;
+                        pending.cursor = cursor;
+                        self.pending = Some(pending);
+                        Effects::actions(
+                            ops.into_iter()
+                                .map(|op| Self::call(Fetch::DetailForm, op))
+                                .collect(),
+                        )
+                    }
+                    DetailKey::Save { op, done, cursor } => {
+                        if detail.saving.is_some() {
+                            return Effects::default();
+                        }
+                        detail.saving = Some(done);
+                        detail.cursor = cursor;
+                        Effects::actions(vec![Self::call(Fetch::DetailSave(detail.id), *op)])
+                    }
+                };
+            }
+            // Con elementi da scegliere ↑↓ sceglie (il dettaglio scorre per
+            // mostrarlo); oltre il primo e l'ultimo scorre il resto.
+            let last = detail
+                .opened(can_write)
+                .map_or(0, |opened| K::items(&opened).len().saturating_sub(1));
+            // Righe scorse ora: quelle del disegno, o quelle scelte se
+            // l'elemento è già fuori dall'area (più tasti senza disegno).
+            let shown = if detail.free {
+                detail.scroll
+            } else {
+                detail.shown.get()
+            };
+            match (key.code, cursor) {
+                (KeyCode::Up, Some(0)) => {
+                    detail.free = true;
+                    detail.scroll = shown.saturating_sub(1);
+                    return Effects::default();
+                }
+                (KeyCode::Up, Some(cursor)) => {
+                    detail.cursor = cursor - 1;
+                    detail.free = false;
+                    return Effects::default();
+                }
+                (KeyCode::Down, Some(cursor)) if cursor >= last => {
+                    detail.free = true;
+                    detail.scroll = shown.saturating_add(1).min(detail.max_scroll.get());
+                    return Effects::default();
+                }
+                (KeyCode::Down, Some(cursor)) => {
+                    detail.cursor = cursor + 1;
+                    detail.free = false;
+                    return Effects::default();
+                }
+                (KeyCode::Up, None) => {
                     detail.scroll = detail.scroll.saturating_sub(1);
                     return Effects::default();
                 }
-                KeyCode::Down => {
+                (KeyCode::Down, None) => {
                     detail.scroll = detail.scroll.saturating_add(1).min(detail.max_scroll.get());
                     return Effects::default();
                 }
                 _ => {}
-            }
-            if can_write
-                && let Some(data) = &detail.data
-                && let Some(outcome) = K::detail_key(key.code, &detail.key, data)
-            {
-                return match outcome {
-                    DetailKey::Effects(effects) => *effects,
-                    DetailKey::Fetch(op) => {
-                        let op = *op;
-                        if self.pending.is_some() {
-                            return Effects::default();
-                        }
-                        self.pending = Some(Pending::new(Fetch::DetailForm, detail.key.clone(), 1));
-                        Effects::actions(vec![Self::call(Fetch::DetailForm, op)])
-                    }
-                };
             }
         }
         if self.detail.is_none() {
@@ -555,13 +719,24 @@ impl<K: Kind> Manage<K> {
                         key: K::key(&row).to_string(),
                         data: None,
                         error: None,
+                        extra: None,
+                        extra_error: None,
+                        cursor: 0,
+                        saving: None,
                         poll: poll_for(K::DETAIL_PERIOD),
                         scroll: 0,
                         max_scroll: Cell::new(MAX_SCROLL),
+                        shown: Cell::new(0),
+                        free: false,
                     });
                     return Effects::actions(self.tick(ctx));
                 }
                 KeyCode::Char('n') if can_write => return self.open_new(),
+                code if can_write => {
+                    if let Some(effects) = K::list_key(code) {
+                        return effects;
+                    }
+                }
                 _ => {}
             }
         }
@@ -677,6 +852,35 @@ impl<K: Kind> Manage<K> {
                 }
                 Effects::default()
             }
+            Fetch::Extra(id) => {
+                let Some(detail) = self.detail.as_mut().filter(|detail| detail.id == id) else {
+                    return Effects::default();
+                };
+                match result.and_then(decode::<K::Extra>) {
+                    Ok(extra) => {
+                        detail.extra = Some(extra);
+                        detail.extra_error = None;
+                    }
+                    Err(error) => detail.extra_error = Some(error.message),
+                }
+                Effects::default()
+            }
+            Fetch::DetailSave(id) => {
+                // Riuscita o no, dettaglio ed elenco si rileggono: un errore
+                // (elenco cambiato nel frattempo) mostra lo stato salvato.
+                self.poll.force();
+                let done = match self.detail.as_mut().filter(|detail| detail.id == id) {
+                    Some(detail) => {
+                        detail.poll.force();
+                        detail.saving.take()
+                    }
+                    None => None,
+                };
+                match result {
+                    Ok(_) => Effects::notice(Notice::ok(done.unwrap_or_default())),
+                    Err(error) => Effects::notice(Notice::error(error.message)),
+                }
+            }
             Fetch::Blockers | Fetch::NewForm | Fetch::EditForm | Fetch::DetailForm => {
                 let Some(mut pending) = self.pending.take() else {
                     return Effects::default();
@@ -719,7 +923,13 @@ impl<K: Kind> Manage<K> {
                 if pending.failed > 0 {
                     return effects;
                 }
-                let Pending { key, got, .. } = pending;
+                let Pending {
+                    key,
+                    got,
+                    code,
+                    cursor,
+                    ..
+                } = pending;
                 match fetch {
                     Fetch::NewForm => form_effects(K::new_form(got.into_iter().next())),
                     Fetch::EditForm => match self.row_by_key(&key) {
@@ -730,12 +940,12 @@ impl<K: Kind> Manage<K> {
                         .detail
                         .as_ref()
                         .filter(|detail| detail.key == key)
-                        .and_then(|detail| detail.data.as_ref())
+                        .and_then(|detail| detail.opened(false))
                     {
-                        Some(data) => match got.into_iter().next() {
-                            Some(value) => K::detail_fetched(&key, data, value),
-                            None => Effects::default(),
-                        },
+                        Some(mut opened) => {
+                            opened.cursor = cursor;
+                            K::detail_fetched(code, &opened, got)
+                        }
                         None => Effects::default(),
                     },
                 }
@@ -754,10 +964,14 @@ impl<K: Kind> Manage<K> {
         let mut keys: Vec<KeyHint> = Vec::new();
         if let Some(detail) = &self.detail {
             keys.push(("Esc", "elenco"));
-            keys.push(("↑↓", "scorri"));
+            let opened = detail.opened(can_write);
+            let choosing = opened
+                .as_ref()
+                .is_some_and(|opened| opened.cursor.is_some());
+            keys.push(("↑↓", if choosing { "scegli" } else { "scorri" }));
             // Prima di quelli della riga: la barra in basso si taglia.
-            if can_write && let Some(data) = &detail.data {
-                keys.extend(K::detail_hints(data));
+            if can_write && let Some(opened) = &opened {
+                keys.extend(K::detail_hints(opened));
             }
         } else {
             keys.push(("/", "cerca"));
@@ -766,6 +980,7 @@ impl<K: Kind> Manage<K> {
             }
             if can_write {
                 keys.push(("n", "nuovo"));
+                keys.extend(K::list_hints());
             }
         }
         if can_write && let Some(row) = &current {
@@ -790,22 +1005,56 @@ impl<K: Kind> Manage<K> {
         if let Some(error) = &detail.error {
             lines.push(Line::styled(error.clone(), error_style()));
         }
-        match &detail.data {
-            Some(data) => lines.extend(K::detail_lines(data, ctx)),
+        let can_write = K::level(&permissions(ctx)) >= AccessLevel::Scrittura;
+        // Riga dell'elemento scelto.
+        let mut chosen: Option<usize> = None;
+        match detail.opened(can_write) {
+            Some(opened) => {
+                lines.extend(K::detail_lines(opened.detail, ctx));
+                if let Some(error) = &detail.extra_error {
+                    lines.push(Line::styled(error.clone(), error_style()));
+                }
+                lines.extend(K::extra_lines(&opened, ctx));
+                for (index, item) in K::items(&opened).into_iter().enumerate() {
+                    let selected = opened.cursor == Some(index);
+                    let mut spans = vec![Span::raw(if selected { "› " } else { "  " })];
+                    spans.extend(item.spans);
+                    let mut line = Line::from(spans);
+                    if selected {
+                        chosen = Some(lines.len());
+                        line = line.style(Style::new().add_modifier(Modifier::REVERSED));
+                    }
+                    lines.push(line);
+                }
+                lines.extend(K::after_items(&opened, ctx));
+            }
             None if detail.error.is_none() => {
                 lines.push(Line::styled("Lettura…", muted_style()));
             }
             None => {}
         }
         let width = usize::from(area.width);
-        let rows: usize = lines
-            .iter()
-            .map(|line| wrapped_rows(&line.to_string(), width))
-            .sum();
-        let max = rows.saturating_sub(usize::from(area.height));
+        let height = usize::from(area.height);
+        let rows_of = |lines: &[Line]| -> usize {
+            lines
+                .iter()
+                .map(|line| wrapped_rows(&line.to_string(), width))
+                .sum()
+        };
+        let rows = rows_of(&lines);
+        let max = rows.saturating_sub(height);
         let max = u16::try_from(max).unwrap_or(MAX_SCROLL).min(MAX_SCROLL);
         detail.max_scroll.set(max);
-        let scroll = detail.scroll.min(max);
+        // Con un elemento scelto il dettaglio mostra il fondo (gli elementi
+        // stanno lì), salvo che l'elemento resti sopra: allora è in cima.
+        // ↑ sul primo elemento scorre verso l'inizio (`free`).
+        let scroll = match chosen {
+            Some(index) if !detail.free => u16::try_from(rows_of(&lines[..index]))
+                .unwrap_or(MAX_SCROLL)
+                .min(max),
+            _ => detail.scroll.min(max),
+        };
+        detail.shown.set(scroll);
         frame.render_widget(wrapped(lines).scroll((scroll, 0)), area);
     }
 
@@ -908,6 +1157,7 @@ pub enum ManageView {
     Trunks(Manage<Trunks>),
     OutboundRoutes(Manage<OutboundRoutes>),
     InboundRoutes(Manage<InboundRoutes>),
+    Schedules(Manage<Schedules>),
     Classes(Manage<Classes>),
 }
 
@@ -920,6 +1170,7 @@ macro_rules! each {
             ManageView::Trunks($inner) => $body,
             ManageView::OutboundRoutes($inner) => $body,
             ManageView::InboundRoutes($inner) => $body,
+            ManageView::Schedules($inner) => $body,
             ManageView::Classes($inner) => $body,
         }
     };
@@ -934,6 +1185,7 @@ impl ManageView {
             Section::Trunks => Self::Trunks(Manage::new()),
             Section::OutboundRoutes => Self::OutboundRoutes(Manage::new()),
             Section::InboundRoutes => Self::InboundRoutes(Manage::new()),
+            Section::Schedules => Self::Schedules(Manage::new()),
             Section::Classes => Self::Classes(Manage::new()),
             _ => return None,
         })
@@ -946,6 +1198,7 @@ impl ManageView {
             Self::Trunks(_) => Trunks::SECTION,
             Self::OutboundRoutes(_) => OutboundRoutes::SECTION,
             Self::InboundRoutes(_) => InboundRoutes::SECTION,
+            Self::Schedules(_) => Schedules::SECTION,
             Self::Classes(_) => Classes::SECTION,
         }
     }

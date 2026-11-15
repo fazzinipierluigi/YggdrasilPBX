@@ -12,8 +12,8 @@ use crate::pages::route_rules::{
     TrunkGroupEditor, flagged, order_hint, outbound_rule_dangling, row_draggable, schedule_choices,
 };
 use crate::routing::{
-    CONDITION_FIELD_TEXTS, FieldText, MAX_RULES, group_error, outbound_rule_sentence, parse_names,
-    parse_prefixes, to_json,
+    ANY_SCHEDULE, CONDITION_FIELD_TEXTS, FIX_RULE_FIELDS, FieldText, MAX_RULES, NO_OUTBOUND_RULES,
+    RULE_SENTENCE_LABEL, group_error, outbound_rule_sentence, parse_names, parse_prefixes, to_json,
 };
 use crate::server::{
     OutboundConditions, OutboundFallbackSet, OutboundRule, OutboundRulesReorder, OutboundRulesSet,
@@ -175,7 +175,7 @@ pub fn OutboundRulesCard(
                     <div class="flex flex-col gap-2 text-sm">
                         {notice}
                         {if empty {
-                            view! { <p class="text-muted-foreground">"Nessuna regola: le chiamate escono dal gruppo «altrimenti»."</p> }.into_any()
+                            view! { <p class="text-muted-foreground">{NO_OUTBOUND_RULES}</p> }.into_any()
                         } else {
                             view! { <ol class="flex list-decimal flex-col gap-1 pl-5">{items}</ol> }.into_any()
                         }}
@@ -344,7 +344,7 @@ fn OutboundRuleRow(
     let schedules = schedule_choices(
         &choices.schedules,
         &row.schedule.get_untracked(),
-        Some("Qualsiasi momento"),
+        Some(ANY_SCHEDULE),
     );
     let text_fields = CONDITION_FIELD_TEXTS
         .iter()
@@ -379,7 +379,7 @@ fn OutboundRuleRow(
             let gone = outbound_rule_dangling(&rule, &missing_schedules, &missing_trunks);
             flagged(outbound_rule_sentence(&rule), gone)
         }
-        Err(_) => "Correggi i campi segnati per leggere la regola.".to_string(),
+        Err(_) => FIX_RULE_FIELDS.to_string(),
     };
     view! {
         <div
@@ -414,7 +414,7 @@ fn OutboundRuleRow(
                 </div>
             </div>
             <p data-name="RuleSentence" class="text-sm text-muted-foreground">
-                <span class="font-medium text-foreground">"Si legge: "</span>
+                <span class="font-medium text-foreground">{RULE_SENTENCE_LABEL}</span>
                 {sentence}
             </p>
         </div>

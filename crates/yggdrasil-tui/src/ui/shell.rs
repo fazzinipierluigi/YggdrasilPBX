@@ -37,6 +37,7 @@ pub enum Section {
     Trunks,
     OutboundRoutes,
     InboundRoutes,
+    Schedules,
     Classes,
     Calls,
     PlatformTrunks,
@@ -55,6 +56,7 @@ impl Section {
             Self::Trunks => "Trunk",
             Self::OutboundRoutes => "Rotte uscita",
             Self::InboundRoutes => "Rotte entrata",
+            Self::Schedules => "Orari",
             Self::Classes => "Classi",
             Self::Calls => "Chiamate",
             Self::PlatformTrunks => "Trunk IP",
@@ -86,6 +88,7 @@ const TENANT_SECTIONS: &[(&str, Section)] = &[
     ("admin/trunks", Section::Trunks),
     ("admin/outbound-routes", Section::OutboundRoutes),
     ("admin/inbound-routes", Section::InboundRoutes),
+    ("admin/schedules", Section::Schedules),
     ("admin/classes", Section::Classes),
     ("admin/calls", Section::Calls),
 ];
@@ -156,7 +159,7 @@ pub enum Content {
     Calls(CallsView),
     Log(LogKind, LogView),
     PlatformTrunks(TrunksView),
-    /// Interni, code, trunk e rotte del tenant.
+    /// Interni, code, trunk, rotte, orari e classi del tenant.
     Manage(Box<ManageView>),
     Cdr(Box<CdrView>),
     Settings(SettingsView),
@@ -189,6 +192,7 @@ impl Content {
             | Section::Trunks
             | Section::OutboundRoutes
             | Section::InboundRoutes
+            | Section::Schedules
             | Section::Classes => (Self::Empty, Vec::new()),
         }
     }
@@ -273,6 +277,7 @@ impl Content {
             (Self::PlatformTrunks(view), Purpose::PlatformTrunks) => view.on_reply(result),
             (Self::Cdr(view), Purpose::Cdr(fetch)) => return view.on_reply(fetch, result),
             (Self::Settings(view), Purpose::Settings) => view.on_reply(result),
+            (Self::Settings(view), Purpose::Timezone) => view.on_timezone(result),
             (Self::Manage(view), Purpose::Manage(section, fetch)) if view.section() == section => {
                 return view.on_reply(fetch, result);
             }

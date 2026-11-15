@@ -1,8 +1,9 @@
-//! Sezione Rotte in entrata del tenant: elenco, dettaglio, creazione e
-//! modifica (DID o "qualsiasi numero", destinazioni da
-//! `inbound_route_options`) ed eliminazione, come le pagine
-//! `/{t}/admin/inbound-routes`.
+//! Sezione Rotte in entrata del tenant: elenco, dettaglio con le regole
+//! orarie (`ui/route_rules.rs`), creazione e modifica (DID o "qualsiasi
+//! numero", destinazioni da `inbound_route_options`) ed eliminazione, come
+//! le pagine `/{t}/admin/inbound-routes`.
 
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::Line;
 use serde_json::Value;
 
@@ -14,17 +15,18 @@ use yggdrasil_ui::pages::manage::Sort;
 use yggdrasil_ui::pages::outbound_routes::trunk_choices;
 use yggdrasil_ui::server::{
     ANY_DID, AccessLevel, DestinationType, InboundFormOptions, InboundRouteInput, InboundRouteList,
-    InboundRouteRow, ManageError, Permissions, TrunkOption,
+    InboundRouteRow, InboundRulesView, ManageError, Permissions, TrunkOption,
 };
 
 use crate::protocol::Op;
-use crate::ui::app::{Ctx, FormOverlay, Submit, decode};
+use crate::ui::app::{Ctx, Effects, FormOverlay, Submit, decode};
 use crate::ui::confirm::Confirm;
 use crate::ui::form::{Field, Form};
-use crate::ui::layout::error_style;
+use crate::ui::layout::{KeyHint, error_style};
 use crate::ui::manage::{
-    DeleteInfo, Kind, Save, delete_confirm, fit, form_overlay, item, trunk_label,
+    DeleteInfo, DetailKey, Kind, Opened, Save, delete_confirm, fit, form_overlay, item, trunk_label,
 };
+use crate::ui::route_rules;
 use crate::ui::shell::Section;
 
 #[derive(Debug, Clone)]
@@ -64,8 +66,9 @@ fn destination_key(kind: DestinationType, number: &str) -> String {
 /// Campi della destinazione: con gli elenchi di interni e code una sola
 /// scelta ("Interno 100 · Reception", "Coda 500 · Assistenza"), con il
 /// numero attuale segnato se non esiste più; senza uno dei due elenchi il
-/// tipo e il numero da scrivere, come la web.
-fn destination_fields(
+/// tipo e il numero da scrivere, come la web. Servono anche alle regole
+/// orarie.
+pub(crate) fn destination_fields(
     options: &InboundFormOptions,
     kind: DestinationType,
     number: &str,
@@ -155,6 +158,8 @@ impl Kind for InboundRoutes {
     type List = InboundRouteList;
     type Row = InboundRouteRow;
     type Detail = InboundRouteRow;
+    /// Regole orarie (`None`: la rotta non esiste più).
+    type Extra = Option<InboundRulesView>;
 
     const SECTION: Section = Section::InboundRoutes;
     const NOUN: (&'static str, &'static str) = ("rotta", "rotte");
@@ -234,6 +239,45 @@ impl Kind for InboundRoutes {
         lines
     }
 
+    fn extra_op(key: &str) -> Option<Op> {
+        Some(Op::InboundRouteRules {
+            name: key.to_string(),
+        })
+    }
+
+    fn extra_lines(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
+        route_rules::inbound_lines(rules(opened))
+    }
+
+    fn items(opened: &Opened<Self>) -> Vec<Line<'static>> {
+        route_rules::inbound_items(rules(opened))
+    }
+
+    fn after_items(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
+        route_rules::inbound_after(rules(opened))
+    }
+
+    fn detail_key(key: KeyEvent, opened: &Opened<Self>) -> Option<DetailKey> {
+        route_rules::inbound_key(key, opened.key, rules(opened)?, opened.cursor)
+    }
+
+    fn detail_hints(opened: &Opened<Self>) -> Vec<KeyHint> {
+        if rules(opened).is_some() {
+            route_rules::rule_hints(opened.cursor)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn detail_fetched(code: KeyCode, opened: &Opened<Self>, fetched: Vec<Value>) -> Effects {
+        match rules(opened) {
+            Some(view) => {
+                route_rules::inbound_fetched(code, opened.key, view, opened.cursor, fetched)
+            }
+            None => Effects::default(),
+        }
+    }
+
     fn delete_confirm(key: &str, _blockers: Option<Value>) -> Confirm {
         delete_confirm(DeleteInfo {
             question: format!("Eliminare la rotta {key}?"),
@@ -284,6 +328,11 @@ impl Kind for InboundRoutes {
     }
 }
 
+/// Regole orarie lette.
+fn rules<'a>(opened: &Opened<'a, InboundRoutes>) -> Option<&'a InboundRulesView> {
+    opened.extra.and_then(Option::as_ref)
+}
+
 fn options(fetched: Option<Value>) -> Result<InboundFormOptions, ManageError> {
     match fetched {
         Some(value) => decode(value),
@@ -295,15 +344,10 @@ fn options(fetched: Option<Value>) -> Result<InboundFormOptions, ManageError> {
     }
 }
 
-/// Operazione del modulo di una rotta in entrata.
-pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
-    let did = if form.value("did_mode") == ANY_DID {
-        ANY_DID.to_string()
-    } else {
-        form.value("did").trim().to_string()
-    };
-    // Con la scelta unica "tipo:numero"; altrimenti tipo e numero scritto.
-    let (destination_type, destination_number) = match form.field("destination_type") {
+/// Tipo e numero della destinazione dei campi di [`destination_fields`]:
+/// con la scelta unica "tipo:numero", altrimenti tipo e numero scritto.
+pub(crate) fn destination_value(form: &Form) -> (String, String) {
+    match form.field("destination_type") {
         Some(_) => (
             form.value("destination_type").to_string(),
             form.value("destination_number").trim().to_string(),
@@ -315,7 +359,17 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
                 String::new(),
             ),
         },
+    }
+}
+
+/// Operazione del modulo di una rotta in entrata.
+pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
+    let did = if form.value("did_mode") == ANY_DID {
+        ANY_DID.to_string()
+    } else {
+        form.value("did").trim().to_string()
     };
+    let (destination_type, destination_number) = destination_value(form);
     let input = |name: String| InboundRouteInput {
         name,
         trunk: form.value("trunk").trim().to_string(),

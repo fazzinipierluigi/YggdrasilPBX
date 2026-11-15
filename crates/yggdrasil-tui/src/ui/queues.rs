@@ -74,6 +74,7 @@ impl Kind for Queues {
     type List = Vec<QueueRow>;
     type Row = QueueRow;
     type Detail = QueueDetail;
+    type Extra = ();
 
     const SECTION: Section = Section::Queues;
     const NOUN: (&'static str, &'static str) = ("coda", "code");

@@ -23,10 +23,13 @@ pub mod outbound_routes;
 pub mod platform_trunks;
 pub mod poll;
 pub mod queues;
+pub mod route_rules;
+pub mod schedules;
 pub mod service_down;
 pub mod settings;
 pub mod shell;
 pub mod status;
+pub mod trunk_pricing;
 pub mod trunks;
 
 pub use app::{Action, App, ConnectOutcome, Env, Overlay, Purpose, Section, Submit};

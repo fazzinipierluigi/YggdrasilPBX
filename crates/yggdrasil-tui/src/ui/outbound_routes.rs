@@ -1,9 +1,9 @@
 //! Sezione Rotte in uscita del tenant: elenco in ordine di valutazione con
-//! riordino (`K`/`J`), dettaglio, creazione e modifica con l'anteprima di
-//! un numero di prova ed eliminazione, come le pagine
-//! `/{t}/admin/outbound-routes`.
+//! riordino (`K`/`J`), dettaglio con il gruppo «altrimenti» e le regole
+//! (`ui/route_rules.rs`), creazione e modifica con l'anteprima di un numero
+//! di prova ed eliminazione, come le pagine `/{t}/admin/outbound-routes`.
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::Line;
 use serde_json::Value;
 
@@ -15,7 +15,7 @@ use yggdrasil_ui::route_preview::{describe_pattern, parse_strip, transformation_
 use yggdrasil_ui::server::{
     AccessLevel, INVALID_PRIORITY, INVALID_STRIP, MOVE_DOWN, MOVE_UP, ManageError,
     OutboundFormOptions, OutboundRouteDetail, OutboundRouteInput, OutboundRouteList,
-    OutboundRouteRow, Permissions,
+    OutboundRouteRow, OutboundRulesView, Permissions,
 };
 
 use crate::protocol::Op;
@@ -24,8 +24,9 @@ use crate::ui::confirm::Confirm;
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, error_style, muted_style};
 use crate::ui::manage::{
-    DeleteInfo, Kind, Save, delete_confirm, fit, form_overlay, item, trunk_label,
+    DeleteInfo, DetailKey, Kind, Opened, Save, delete_confirm, fit, form_overlay, item, trunk_label,
 };
+use crate::ui::route_rules;
 use crate::ui::shell::Section;
 
 #[derive(Debug, Clone)]
@@ -103,6 +104,8 @@ impl Kind for OutboundRoutes {
     type List = OutboundRouteList;
     type Row = OutboundRouteRow;
     type Detail = OutboundRouteDetail;
+    /// Regole e gruppo «altrimenti» (`None`: la rotta non esiste più).
+    type Extra = Option<OutboundRulesView>;
 
     const SECTION: Section = Section::OutboundRoutes;
     const NOUN: (&'static str, &'static str) = ("rotta", "rotte");
@@ -200,6 +203,41 @@ impl Kind for OutboundRoutes {
             route.caller_id.clone().unwrap_or_else(|| "—".to_string()),
         ));
         lines
+    }
+
+    fn extra_op(key: &str) -> Option<Op> {
+        Some(Op::OutboundRouteRules {
+            name: key.to_string(),
+        })
+    }
+
+    fn extra_lines(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
+        route_rules::outbound_lines(rules(opened))
+    }
+
+    fn items(opened: &Opened<Self>) -> Vec<Line<'static>> {
+        route_rules::outbound_items(rules(opened))
+    }
+
+    fn detail_key(key: KeyEvent, opened: &Opened<Self>) -> Option<DetailKey> {
+        route_rules::outbound_key(key, opened.key, rules(opened)?, opened.cursor)
+    }
+
+    fn detail_hints(opened: &Opened<Self>) -> Vec<KeyHint> {
+        if rules(opened).is_some() {
+            route_rules::outbound_hints(opened.cursor)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn detail_fetched(code: KeyCode, opened: &Opened<Self>, fetched: Vec<Value>) -> Effects {
+        match rules(opened) {
+            Some(view) => {
+                route_rules::outbound_fetched(code, opened.key, view, opened.cursor, fetched)
+            }
+            None => Effects::default(),
+        }
     }
 
     fn delete_confirm(key: &str, _blockers: Option<Value>) -> Confirm {
@@ -320,6 +358,11 @@ impl Kind for OutboundRoutes {
             vec![("K J", "sposta")]
         }
     }
+}
+
+/// Regole e gruppo «altrimenti» letti.
+fn rules<'a>(opened: &Opened<'a, OutboundRoutes>) -> Option<&'a OutboundRulesView> {
+    opened.extra.and_then(Option::as_ref)
 }
 
 /// Operazione del modulo di una rotta in uscita; priorità e cifre da

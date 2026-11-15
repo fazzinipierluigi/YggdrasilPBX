@@ -16,7 +16,9 @@ use crate::components::ui::drag_and_drop::{Draggable, DraggableZone};
 use crate::components::ui::field::{Field, FieldDescription, FieldLabel};
 use crate::components::ui::input::Input;
 use crate::components::ui::select_native::SelectNative;
-use crate::routing::{group_text, parse_names, strategy_description, strategy_label};
+use crate::routing::{
+    group_text, missing_references, parse_names, strategy_description, strategy_label,
+};
 use crate::server::{
     ManageError, NOT_FOUND, OutboundRule, ScheduleRow, TrunkGroup, TrunkOption, TrunkStrategy,
 };
@@ -183,29 +185,7 @@ pub fn MoveButtons(id: usize, reorder: Reorder) -> impl IntoView {
 /// tolgono dal gruppo).
 #[component]
 pub fn MissingReferences(schedules: Vec<String>, trunks: Vec<String>) -> impl IntoView {
-    let mut lines = Vec::new();
-    if !schedules.is_empty() {
-        lines.push(format!(
-            "{} {}: le regole che lo citano vengono saltate.",
-            if schedules.len() == 1 {
-                "Questo orario non esiste più:"
-            } else {
-                "Questi orari non esistono più:"
-            },
-            schedules.join(", ")
-        ));
-    }
-    if !trunks.is_empty() {
-        lines.push(format!(
-            "{} {}: viene tolto dai gruppi, e una regola rimasta senza trunk viene saltata.",
-            if trunks.len() == 1 {
-                "Questo trunk non esiste più:"
-            } else {
-                "Questi trunk non esistono più:"
-            },
-            trunks.join(", ")
-        ));
-    }
+    let lines = missing_references(&schedules, &trunks);
     (!lines.is_empty()).then(|| {
         let items = lines
             .into_iter()
