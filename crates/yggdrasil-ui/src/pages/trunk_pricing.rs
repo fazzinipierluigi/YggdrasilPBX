@@ -10,7 +10,7 @@ use crate::components::ui::input::{Input, InputType};
 use crate::pages::manage::{
     DetailItem, ErrorAlert, NoScriptNotice, SectionCard, TextField, field_error, use_hydrated,
 };
-use crate::routing::{format_amount, parse_amount, parse_max_channels, to_json};
+use crate::routing::{TariffDraft, format_amount, parse_max_channels, parse_tariff, to_json};
 use crate::server::{TariffLine, TrunkLimitSet, TrunkPricingView, TrunkTariffSet};
 use icons::{Plus, Trash2};
 use leptos::form::ActionForm;
@@ -31,36 +31,25 @@ struct LineRow {
 
 impl LineRow {
     fn new(id: usize, line: &TariffLine) -> Self {
+        let draft = TariffDraft::from_line(line);
         Self {
             id,
-            prefix: RwSignal::new(line.prefix.clone()),
-            per_minute: RwSignal::new(format_amount(line.per_minute)),
-            setup: RwSignal::new(format_amount(line.setup)),
+            prefix: RwSignal::new(draft.prefix),
+            per_minute: RwSignal::new(draft.per_minute),
+            setup: RwSignal::new(draft.setup),
         }
     }
 }
 
-/// Messaggio del prefisso di una riga.
-const INVALID_PREFIX: &str = "Prefisso non valido: solo cifre, diverso da quelli delle altre righe";
-
-/// Le righe del listino scritte, o il primo messaggio d'errore.
-fn parse_lines(rows: &[LineRow]) -> Result<Vec<TariffLine>, &'static str> {
-    let mut lines: Vec<TariffLine> = Vec::with_capacity(rows.len());
-    for row in rows {
-        let prefix = row.prefix.get().trim().to_string();
-        if prefix.is_empty()
-            || !prefix.chars().all(|c| c.is_ascii_digit())
-            || lines.iter().any(|line| line.prefix == prefix)
-        {
-            return Err(INVALID_PREFIX);
-        }
-        lines.push(TariffLine {
-            prefix,
-            per_minute: parse_amount(&row.per_minute.get())?,
-            setup: parse_amount(&row.setup.get())?,
-        });
-    }
-    Ok(lines)
+/// Le righe scritte nell'editor, come le legge [`parse_tariff`].
+fn drafts(rows: &[LineRow]) -> Vec<TariffDraft> {
+    rows.iter()
+        .map(|row| TariffDraft {
+            prefix: row.prefix.get(),
+            per_minute: row.per_minute.get(),
+            setup: row.setup.get(),
+        })
+        .collect()
 }
 
 /// Schede «Listino» e «Limite di chiamate».
@@ -144,7 +133,7 @@ fn TariffEditor(tariff: Vec<TariffLine>, trunk: String, tenant: String) -> impl 
             .map(|(id, line)| LineRow::new(id, line))
             .collect::<Vec<_>>(),
     );
-    let parsed = Memo::new(move |_| parse_lines(&rows.get()));
+    let parsed = Memo::new(move |_| parse_tariff(&drafts(&rows.get())));
     let json = move || {
         parsed.with(|lines| match lines {
             Ok(lines) => to_json(lines),

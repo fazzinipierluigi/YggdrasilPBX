@@ -65,6 +65,11 @@ pub fn visible_schedules(rows: &[ScheduleRow], query: &str, sort: Sort) -> Vec<S
         })
         .cloned()
         .collect();
+    // Nomi di testo: ordinamento alfabetico in ogni caso.
+    let sort = Sort {
+        column: SortColumn::Name,
+        ..sort
+    };
     visible.sort_by(|a, b| sort.compare((&a.name, &a.name), (&b.name, &b.name)));
     visible
 }
@@ -76,7 +81,14 @@ pub fn SchedulesPage() -> impl IntoView {
     let can_write = current_permissions().routes >= AccessLevel::Scrittura;
     let query = use_query_map().read_untracked();
     let search = RwSignal::new(query.get("q").unwrap_or_default());
-    let sort = RwSignal::new(Sort::from_query(query.get("ordine").as_deref()));
+    // Senza `ordine`: per nome crescente (l'unica colonna ordinabile).
+    let sort = RwSignal::new(match query.get("ordine") {
+        Some(value) => Sort::from_query(Some(&value)),
+        None => Sort {
+            column: SortColumn::Name,
+            descending: false,
+        },
+    });
     let deleted = notice_identifier(query.get("eliminato"));
     let data = {
         let tenant = tenant.clone();
@@ -165,7 +177,7 @@ pub fn ScheduleGrid(
         GridColumn::new("name", "Nome", 160)
             .primary()
             .pinned()
-            .sortable(grid_sort(sort, search, SortColumn::Number))
+            .sortable(grid_sort(sort, search, SortColumn::Name))
             .class("font-mono"),
         GridColumn::new("description", "Descrizione", 200)
             .grow()

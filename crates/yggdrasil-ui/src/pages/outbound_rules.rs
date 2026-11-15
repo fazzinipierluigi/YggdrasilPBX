@@ -8,11 +8,12 @@ use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLab
 use crate::components::ui::input::Input;
 use crate::pages::manage::{ErrorAlert, NoScriptNotice, SectionCard, field_error, use_hydrated};
 use crate::pages::route_rules::{
-    ChoiceSelect, GroupText, MissingReferences, RuleOrderList, TrunkGroupEditor, flagged,
-    schedule_choices,
+    ChoiceSelect, GroupText, MissingReferences, MoveButtons, RULE_ROW_CLASS, Reorder, RuleZone,
+    TrunkGroupEditor, flagged, order_hint, outbound_rule_dangling, row_draggable, schedule_choices,
 };
 use crate::routing::{
-    MAX_GROUP_TRUNKS, MAX_RULES, outbound_rule_sentence, parse_names, parse_prefixes, to_json,
+    CONDITION_FIELD_TEXTS, FieldText, MAX_RULES, group_error, outbound_rule_sentence, parse_names,
+    parse_prefixes, to_json,
 };
 use crate::server::{
     OutboundConditions, OutboundFallbackSet, OutboundRule, OutboundRulesReorder, OutboundRulesSet,
@@ -34,16 +35,6 @@ pub const FALLBACK_DESCRIPTION: &str = "I trunk da cui esce la chiamata se nessu
 pub struct OutboundRuleChoices {
     pub schedules: Vec<String>,
     pub trunks: Option<Vec<TrunkOption>>,
-}
-
-/// Un gruppo si può salvare: da 1 a [`MAX_GROUP_TRUNKS`] trunk diversi.
-pub fn group_complete(group: &TrunkGroup) -> bool {
-    let mut names = group.trunks.clone();
-    names.sort();
-    names.dedup();
-    !group.trunks.is_empty()
-        && group.trunks.len() <= MAX_GROUP_TRUNKS
-        && names.len() == group.trunks.len()
 }
 
 /// Scheda «Gruppo «altrimenti»».
@@ -95,7 +86,7 @@ pub fn FallbackCard(
                             <Button
                                 size=ButtonSize::Sm
                                 attr:r#type="submit"
-                                attr:disabled=move || !hydrated.get() || pending.get() || !group.with(group_complete)
+                                attr:disabled=move || !hydrated.get() || pending.get() || group.with(|group| group_error(&group.trunks).is_some())
                             >
                                 {move || if pending.get() { "Salvataggio…" } else { "Salva gruppo" }}
                             </Button>
@@ -134,18 +125,18 @@ impl RuleRow {
     }
 
     /// La regola, o il messaggio del primo campo che non va.
-    fn rule(&self) -> Result<OutboundRule, &'static str> {
+    fn rule(&self) -> Result<OutboundRule, String> {
         let schedule = self.schedule.get();
         let group = self.group.get();
-        if !group_complete(&group) {
-            return Err("Il gruppo vuole da 1 a 20 trunk diversi.");
+        if let Some(message) = group_error(&group.trunks) {
+            return Err(message);
         }
         Ok(OutboundRule {
             conditions: OutboundConditions {
                 schedule: (!schedule.is_empty()).then_some(schedule),
                 classes: parse_names(&self.classes.get()),
                 extensions: parse_names(&self.extensions.get()),
-                prefixes: parse_prefixes(&self.prefixes.get())?,
+                prefixes: parse_prefixes(&self.prefixes.get()).map_err(str::to_string)?,
             },
             group,
         })
@@ -167,20 +158,11 @@ pub fn OutboundRulesCard(
         .rules
         .iter()
         .map(|rule| {
-            let missing = rule
-                .conditions
-                .schedule
-                .as_ref()
-                .is_some_and(|schedule| missing_schedules.contains(schedule))
-                || rule
-                    .group
-                    .trunks
-                    .iter()
-                    .all(|trunk| missing_trunks.contains(trunk));
-            flagged(outbound_rule_sentence(rule), missing)
+            let gone = outbound_rule_dangling(rule, &missing_schedules, &missing_trunks);
+            flagged(outbound_rule_sentence(rule), gone)
         })
         .collect();
-    let notice = view! { <MissingReferences schedules=missing_schedules trunks=missing_trunks /> };
+    let notice = view! { <MissingReferences schedules=missing_schedules.clone() trunks=missing_trunks.clone() /> };
     let Some(choices) = choices else {
         let empty = rules.rules.is_empty();
         let items = sentences
@@ -203,35 +185,19 @@ pub fn OutboundRulesCard(
         }
         .into_any();
     };
-    let reorder = ServerAction::<OutboundRulesReorder>::new();
-    let saved_rules = StoredValue::new(rules.rules.clone());
-    let (reorder_tenant, reorder_route) = (tenant.clone(), route.clone());
-    let on_reorder = Callback::new(move |order: Vec<usize>| {
-        let rules: Vec<OutboundRule> = saved_rules.with_value(|rules| {
-            order
-                .iter()
-                .filter_map(|index| rules.get(*index).cloned())
-                .collect()
-        });
-        reorder.dispatch(OutboundRulesReorder {
-            tenant: reorder_tenant.clone(),
-            name: reorder_route.clone(),
-            rules: to_json(&rules),
-        });
-    });
-    let reorder_error = move || reorder.value().get().and_then(Result::err);
-    let order = (rules.rules.len() > 1).then(|| {
-        view! { <RuleOrderList sentences=sentences on_reorder=on_reorder pending=reorder.pending() /> }
-    });
-    let alert_tenant = tenant.clone();
     view! {
         <div data-name="OutboundRules">
             <SectionCard title="Regole" description=RULES_DESCRIPTION>
                 <div class="flex flex-col gap-3">
                     {notice}
-                    {order}
-                    {move || reorder_error().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
-                    <OutboundRulesForm initial=rules.rules route=route tenant=tenant choices=choices />
+                    <OutboundRulesForm
+                        initial=rules.rules
+                        route=route
+                        tenant=tenant
+                        choices=choices
+                        missing_schedules=missing_schedules
+                        missing_trunks=missing_trunks
+                    />
                 </div>
             </SectionCard>
         </div>
@@ -239,14 +205,18 @@ pub fn OutboundRulesCard(
     .into_any()
 }
 
-/// Modulo delle regole in uscita: una scheda per regola con le condizioni e
-/// il gruppo, «Aggiungi regola» e «Salva regole».
+/// Modulo delle regole in uscita: una scheda per regola con le condizioni,
+/// il gruppo, su/giù e «Rimuovi», poi «Aggiungi regola» e «Salva regole».
+/// Con le regole salvate invariate le schede si riordinano (frecce o
+/// trascinamento) e l'ordine si salva subito.
 #[component]
 fn OutboundRulesForm(
     initial: Vec<OutboundRule>,
     route: String,
     tenant: String,
     choices: OutboundRuleChoices,
+    missing_schedules: Vec<String>,
+    missing_trunks: Vec<String>,
 ) -> impl IntoView {
     let save = ServerAction::<OutboundRulesSet>::new();
     let hydrated = use_hydrated();
@@ -275,6 +245,31 @@ fn OutboundRulesForm(
             Err(_) => String::new(),
         })
     };
+    let saved = StoredValue::new(initial.clone());
+    let reorder_action = ServerAction::<OutboundRulesReorder>::new();
+    let (reorder_tenant, reorder_route) = (tenant.clone(), route.clone());
+    let reorder = Reorder {
+        ids: Signal::derive(move || rows.with(|rows| rows.iter().map(|row| row.id).collect())),
+        dirty: Signal::derive(move || {
+            parsed.with(|rules| saved.with_value(|saved| rules.as_ref() != Ok(saved)))
+        }),
+        pending: reorder_action.pending().into(),
+        run: Callback::new(move |order: Vec<usize>| {
+            let rules: Vec<OutboundRule> = saved.with_value(|rules| {
+                order
+                    .iter()
+                    .filter_map(|index| rules.get(*index).cloned())
+                    .collect()
+            });
+            reorder_action.dispatch(OutboundRulesReorder {
+                tenant: reorder_tenant.clone(),
+                name: reorder_route.clone(),
+                rules: to_json(&rules),
+            });
+        }),
+    };
+    let reorder_error = move || reorder_action.value().get().and_then(Result::err);
+    let missing = StoredValue::new((missing_schedules, missing_trunks));
     let choices = StoredValue::new(choices);
     let add = move |_| {
         let id = next.get_value();
@@ -288,15 +283,26 @@ fn OutboundRulesForm(
             .filter(|error| error.field.as_deref() != Some("rules"))
     };
     let alert_tenant = tenant.clone();
+    let reorder_tenant = tenant.clone();
     view! {
         <ActionForm action=save>
             <div class="flex flex-col gap-3" data-name="OutboundRulesEditor">
                 <input type="hidden" name="tenant" value=tenant />
                 <input type="hidden" name="name" value=route />
                 <input type="hidden" name="rules" value=initial_json prop:value=json />
-                <For each=move || rows.get() key=|row| row.id let:row>
-                    <OutboundRuleRow row=row rows=rows choices=choices.get_value() />
-                </For>
+                <p class="text-xs text-muted-foreground">{order_hint(reorder)}</p>
+                {move || reorder_error().map(|error| view! { <ErrorAlert error=error tenant=reorder_tenant.clone() /> })}
+                <RuleZone reorder=reorder>
+                    <For each=move || rows.get() key=|row| row.id let:row>
+                        <OutboundRuleRow
+                            row=row
+                            rows=rows
+                            choices=choices.get_value()
+                            reorder=reorder
+                            missing=missing.get_value()
+                        />
+                    </For>
+                </RuleZone>
                 {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
                 {move || general().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
                 <div class="flex flex-wrap gap-2">
@@ -319,35 +325,15 @@ fn OutboundRulesForm(
     .into_any()
 }
 
-/// Campi di testo delle condizioni: campo della regola, etichetta, esempio
-/// e spiegazione.
-const CONDITION_FIELDS: [(&str, &str, &str, &str); 3] = [
-    (
-        "classes",
-        "Classi di servizio di chi chiama",
-        "italia",
-        "Nomi separati da virgole: basta una delle classi.",
-    ),
-    (
-        "extensions",
-        "Interni che chiamano",
-        "100, 101",
-        "Numeri separati da virgole: basta uno degli interni.",
-    ),
-    (
-        "prefixes",
-        "Prefissi del numero composto",
-        "3, 00",
-        "Solo cifre, separati da virgole: basta uno dei prefissi.",
-    ),
-];
-
 /// Scheda di una regola in uscita: condizioni e gruppo di trunk.
 #[component]
 fn OutboundRuleRow(
     row: RuleRow,
     rows: RwSignal<Vec<RuleRow>>,
     choices: OutboundRuleChoices,
+    reorder: Reorder,
+    /// Orari e trunk citati che non esistono più.
+    missing: (Vec<String>, Vec<String>),
 ) -> impl IntoView {
     let id = row.id;
     let number = move || {
@@ -360,9 +346,9 @@ fn OutboundRuleRow(
         &row.schedule.get_untracked(),
         Some("Qualsiasi momento"),
     );
-    let text_fields = CONDITION_FIELDS
+    let text_fields = CONDITION_FIELD_TEXTS
         .iter()
-        .map(|(field, label, placeholder, hint)| {
+        .map(|FieldText { field, label, example, hint }| {
             let signal = match *field {
                 "classes" => row.classes,
                 "extensions" => row.extensions,
@@ -378,7 +364,7 @@ fn OutboundRuleRow(
             view! {
                 <Field class="gap-1.5" attr:data-field=*field>
                     <FieldLabel html_for=input_id.clone()>{*label}</FieldLabel>
-                    <Input id=input_id autocomplete="off" placeholder=*placeholder bind_value=signal attr:value=signal.get_untracked() />
+                    <Input id=input_id autocomplete="off" placeholder=format!("es. {example}") bind_value=signal attr:value=signal.get_untracked() />
                     <FieldDescription class="text-xs">{*hint}</FieldDescription>
                     {move || error().map(|message| view! { <FieldError>{message}</FieldError> })}
                 </Field>
@@ -386,17 +372,31 @@ fn OutboundRuleRow(
         })
         .collect_view();
     let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
-    let group_error = move || {
-        (!row.group.with(group_complete)).then_some("Il gruppo vuole da 1 a 20 trunk diversi.")
+    let group_message = move || row.group.with(|group| group_error(&group.trunks));
+    let (missing_schedules, missing_trunks) = missing;
+    let sentence = move || match row.rule() {
+        Ok(rule) => {
+            let gone = outbound_rule_dangling(&rule, &missing_schedules, &missing_trunks);
+            flagged(outbound_rule_sentence(&rule), gone)
+        }
+        Err(_) => "Correggi i campi segnati per leggere la regola.".to_string(),
     };
     view! {
-        <div data-name="OutboundRuleRow" class="flex flex-col gap-3 rounded-md border p-3">
+        <div
+            data-name="OutboundRuleRow"
+            data-key=id.to_string()
+            class=RULE_ROW_CLASS
+            draggable=row_draggable(reorder)
+        >
             <div class="flex items-center justify-between gap-2">
                 <span class="text-sm font-semibold">{move || format!("Regola {}", number())}</span>
-                <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
-                    <Trash2 />
-                    "Rimuovi"
-                </Button>
+                <span class="flex items-center gap-1">
+                    <MoveButtons id=id reorder=reorder />
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
+                        <Trash2 />
+                        "Rimuovi"
+                    </Button>
+                </span>
             </div>
             <div class="grid gap-3 md:grid-cols-2">
                 <div class="flex flex-col gap-3">
@@ -410,9 +410,13 @@ fn OutboundRuleRow(
                 <div class="flex flex-col gap-3" data-field="group">
                     <span class="text-sm font-medium">"Allora esce da"</span>
                     <TrunkGroupEditor id=format!("outbound-rule-{id}-group") group=row.group trunks=choices.trunks.clone() />
-                    {move || group_error().map(|message| view! { <FieldError>{message}</FieldError> })}
+                    {move || group_message().map(|message| view! { <FieldError>{message}</FieldError> })}
                 </div>
             </div>
+            <p data-name="RuleSentence" class="text-sm text-muted-foreground">
+                <span class="font-medium text-foreground">"Si legge: "</span>
+                {sentence}
+            </p>
         </div>
     }
     .into_any()

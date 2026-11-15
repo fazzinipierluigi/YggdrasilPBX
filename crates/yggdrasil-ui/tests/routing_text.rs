@@ -2,11 +2,11 @@
 //! e TUI per orari, regole delle rotte e listini (`yggdrasil_ui::routing`).
 
 use yggdrasil_ui::routing::{
-    RuleDraft, day_label, day_short, easter_label, format_amount, format_dates, format_months,
-    format_times, format_weekdays, inbound_rule_sentence, outbound_rule_sentence, parse_amount,
-    parse_date, parse_dates, parse_easter_offsets, parse_max_channels, parse_monthdays,
-    parse_months, parse_prefixes, parse_times, parse_weekdays, schedule_rule_sentence,
-    strategy_description, strategy_label,
+    MAX_GROUP_TRUNKS, RuleDraft, TariffDraft, day_label, day_short, easter_label, format_amount,
+    format_dates, format_months, format_times, format_weekdays, group_error, inbound_rule_sentence,
+    outbound_rule_sentence, parse_amount, parse_date, parse_dates, parse_easter_offsets,
+    parse_max_channels, parse_monthdays, parse_months, parse_prefixes, parse_tariff, parse_times,
+    parse_weekdays, schedule_rule_sentence, strategy_description, strategy_label,
 };
 use yggdrasil_ui::server::{
     DateRange, DateSpec, Day, DestinationType, InboundRule, OutboundConditions, OutboundRule,
@@ -40,6 +40,8 @@ fn time_ranges_round_trip_and_reject_bad_values() {
         vec![range("09:00", "13:00"), range("14:00", "18:00")]
     );
     assert_eq!(format_times(&ranges), "09:00-13:00, 14:00-18:00");
+    // Anche separate da spazi, come gli altri campi.
+    assert_eq!(parse_times("09:00-13:00 14:00-18:00").unwrap(), ranges);
     // A cavallo della mezzanotte è ammessa, vuota no.
     assert_eq!(
         parse_times("22:00-02:00").unwrap(),
@@ -264,4 +266,41 @@ fn limits_and_prefixes() {
         vec!["39".to_string(), "3".to_string(), "0039".to_string()]
     );
     assert!(parse_prefixes("+39").is_err());
+}
+
+#[test]
+fn groups_and_tariff_lines_are_checked_like_the_domain() {
+    let names = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(group_error(&names(&["a", "b"])), None);
+    let message = group_error(&[]).unwrap();
+    assert_eq!(
+        message,
+        format!("Il gruppo vuole da 1 a {MAX_GROUP_TRUNKS} trunk diversi.")
+    );
+    assert_eq!(group_error(&names(&["a", "a"])), Some(message.clone()));
+    let many: Vec<String> = (0..=MAX_GROUP_TRUNKS).map(|n| format!("t{n}")).collect();
+    assert_eq!(group_error(&many), Some(message));
+    let row = |prefix: &str, per_minute: &str, setup: &str| TariffDraft {
+        prefix: prefix.to_string(),
+        per_minute: per_minute.to_string(),
+        setup: setup.to_string(),
+    };
+    let lines = parse_tariff(&[row("39", "0,015", "0"), row("393", "0,09", "0,01")]).unwrap();
+    assert_eq!(lines[0].per_minute, 150);
+    assert_eq!(lines[1].setup, 100);
+    assert_eq!(
+        parse_tariff(&[row("39", "1", "0"), row("39", "2", "0")]),
+        Err(yggdrasil_ui::routing::INVALID_TARIFF_PREFIX)
+    );
+    assert!(parse_tariff(&[row("+39", "1", "0")]).is_err());
+    assert!(parse_tariff(&[row("39", "x", "0")]).is_err());
+    assert_eq!(
+        parse_max_channels("0"),
+        Err(yggdrasil_ui::server::INVALID_MAX_CHANNELS)
+    );
 }

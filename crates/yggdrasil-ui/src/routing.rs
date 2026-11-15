@@ -9,8 +9,8 @@
 //! campi per mostrare l'errore accanto al campo mentre si scrive.
 
 use crate::server::{
-    DateRange, DateSpec, Day, DestinationType, InboundRule, OutboundRule, ScheduleRule, TimeRange,
-    TrunkStrategy, WeekdaySpec,
+    DateRange, DateSpec, Day, DestinationType, INVALID_MAX_CHANNELS, InboundRule, OutboundRule,
+    ScheduleRule, TariffLine, TimeRange, TrunkStrategy, WeekdaySpec,
 };
 use std::ops::RangeInclusive;
 
@@ -35,7 +35,7 @@ pub const MAX_CHANNELS_RANGE: RangeInclusive<u32> = 1..=1000;
 /// Decimillesimi in un'unità della valuta.
 const AMOUNT_UNIT: u32 = 10_000;
 
-pub const INVALID_TIMES: &str = "Fasce non valide: HH:MM-HH:MM separate da virgole, per esempio 09:00-13:00, 14:00-18:00 (inizio e fine diversi)";
+pub const INVALID_TIMES: &str = "Fasce non valide: HH:MM-HH:MM separate da virgole o spazi, per esempio 09:00-13:00, 14:00-18:00 (inizio e fine diversi)";
 pub const INVALID_WEEKDAYS: &str = "Giorni non validi: lun, mar, mer, gio, ven, sab, dom, anche come intervallo (lun-ven) o con l'ordinale nel mese (2lun = secondo lunedì, -1ven = ultimo venerdì, da -5 a 5)";
 pub const INVALID_MONTHDAYS: &str =
     "Giorni del mese non validi: numeri da 1 a 31, o negativi dalla fine (-1 = ultimo giorno)";
@@ -47,8 +47,6 @@ pub const INVALID_EASTER: &str =
     "Distanze non valide: giorni da -100 a 100 (0 = Pasqua, 1 = Pasquetta)";
 pub const INVALID_AMOUNT: &str =
     "Importo non valido: da 0 a 1000, con al massimo quattro decimali (per esempio 0,0150)";
-pub const INVALID_LIMIT: &str =
-    "Limite non valido: un numero intero da 1 a 1000, oppure vuoto per nessun limite";
 pub const INVALID_PREFIXES: &str =
     "Prefissi non validi: solo cifre, separati da virgole (per esempio 39, 3)";
 
@@ -125,17 +123,15 @@ fn hhmm(value: &str) -> Option<u16> {
         .then_some(hour * 60 + minute)
 }
 
-/// Fasce `HH:MM-HH:MM` separate da virgole (anche con il trattino lungo).
+/// Fasce `HH:MM-HH:MM` separate da virgole o spazi (anche con il trattino
+/// lungo).
 pub fn parse_times(text: &str) -> ParseResult<Vec<TimeRange>> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(Vec::new());
-    }
-    text.split(',')
-        .map(|part| {
-            let part = part.trim().replace('–', "-");
-            let (start, end) = part.split_once('-').ok_or(INVALID_TIMES)?;
-            let (start, end) = (start.trim(), end.trim());
+    items(text)
+        .ok_or(INVALID_TIMES)?
+        .into_iter()
+        .map(|item| {
+            let item = item.replace('–', "-");
+            let (start, end) = item.split_once('-').ok_or(INVALID_TIMES)?;
             match (hhmm(start), hhmm(end)) {
                 (Some(a), Some(b)) if a != b => Ok(TimeRange {
                     start: start.to_string(),
@@ -655,7 +651,7 @@ pub fn parse_max_channels(text: &str) -> ParseResult<Option<u32>> {
         .ok()
         .filter(|limit| MAX_CHANNELS_RANGE.contains(limit))
         .map(Some)
-        .ok_or(INVALID_LIMIT)
+        .ok_or(INVALID_MAX_CHANNELS)
 }
 
 /// Prefissi di sole cifre separati da virgole o spazi.
@@ -684,4 +680,147 @@ pub fn parse_names(text: &str) -> Vec<String> {
 /// un modulo; vuoto se non si serializza (non succede con questi tipi).
 pub fn to_json<T: serde::Serialize>(values: &[T]) -> String {
     serde_json::to_string(values).unwrap_or_default()
+}
+
+/// Testi di un campo di testo di un editor (web e TUI): nome del campo,
+/// etichetta, esempio e spiegazione breve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldText {
+    pub field: &'static str,
+    pub label: &'static str,
+    pub example: &'static str,
+    pub hint: &'static str,
+}
+
+/// Campi di testo di una regola dell'orario, con i nomi di [`RuleDraft`]
+/// (`date_from` e `date_to` sono i due estremi di `date_range`).
+pub const RULE_FIELD_TEXTS: [FieldText; 8] = [
+    FieldText {
+        field: "times",
+        label: "Fasce orarie",
+        example: "09:00-13:00, 14:00-18:00",
+        hint: "HH:MM-HH:MM; una fascia come 22:00-02:00 passa la mezzanotte.",
+    },
+    FieldText {
+        field: "weekdays",
+        label: "Giorni della settimana",
+        example: "lun-ven",
+        hint: "lun … dom, intervalli (lun-ven), 2lun = secondo lunedì, -1ven = ultimo venerdì.",
+    },
+    FieldText {
+        field: "monthdays",
+        label: "Giorni del mese",
+        example: "1, 15, -1",
+        hint: "Da 1 a 31; -1 è l'ultimo giorno del mese.",
+    },
+    FieldText {
+        field: "months",
+        label: "Mesi",
+        example: "lug, ago",
+        hint: "Numeri o abbreviazioni: gen, feb, … dic.",
+    },
+    FieldText {
+        field: "date_from",
+        label: "Dal",
+        example: "01/07",
+        hint: "Intervallo di date compreso: GG/MM ogni anno oppure GG/MM/AAAA una volta.",
+    },
+    FieldText {
+        field: "date_to",
+        label: "Al",
+        example: "31/08",
+        hint: "Fine dell'intervallo, compresa, nella stessa forma dell'inizio.",
+    },
+    FieldText {
+        field: "dates",
+        label: "Date",
+        example: "25/12",
+        hint: "Date singole: senza anno ogni anno.",
+    },
+    FieldText {
+        field: "easter_offsets",
+        label: "Distanza dalla Pasqua",
+        example: "0, 1",
+        hint: "Giorni: 0 = Pasqua, 1 = Pasquetta, -2 = Venerdì santo.",
+    },
+];
+
+/// Spiegazione dell'orario richiamato da una regola.
+pub const SCHEDULE_REF_HINT: &str =
+    "Deve valere anche quest'altro orario, per esempio «tranne festività» con l'esclusione.";
+
+/// Campi di testo delle condizioni di una regola in uscita.
+pub const CONDITION_FIELD_TEXTS: [FieldText; 3] = [
+    FieldText {
+        field: "classes",
+        label: "Classi di servizio di chi chiama",
+        example: "italia",
+        hint: "Nomi separati da virgole: basta una delle classi.",
+    },
+    FieldText {
+        field: "extensions",
+        label: "Interni che chiamano",
+        example: "100, 101",
+        hint: "Numeri separati da virgole: basta uno degli interni.",
+    },
+    FieldText {
+        field: "prefixes",
+        label: "Prefissi del numero composto",
+        example: "3, 00",
+        hint: "Solo cifre, separati da virgole: basta uno dei prefissi.",
+    },
+];
+
+/// Perché un gruppo di trunk non si può salvare (vuoto, oltre
+/// [`MAX_GROUP_TRUNKS`] o con un trunk ripetuto); `None` se va bene.
+pub fn group_error(trunks: &[String]) -> Option<String> {
+    let mut names = trunks.to_vec();
+    names.sort();
+    names.dedup();
+    let valid =
+        !trunks.is_empty() && trunks.len() <= MAX_GROUP_TRUNKS && names.len() == trunks.len();
+    (!valid).then(|| format!("Il gruppo vuole da 1 a {MAX_GROUP_TRUNKS} trunk diversi."))
+}
+
+pub const INVALID_TARIFF_PREFIX: &str =
+    "Prefisso non valido: solo cifre, diverso da quelli delle altre righe";
+
+/// Una riga del listino come si scrive: prefisso e importi in unità della
+/// valuta (vedi [`parse_amount`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TariffDraft {
+    pub prefix: String,
+    pub per_minute: String,
+    pub setup: String,
+}
+
+impl TariffDraft {
+    pub fn from_line(line: &TariffLine) -> Self {
+        Self {
+            prefix: line.prefix.clone(),
+            per_minute: format_amount(line.per_minute),
+            setup: format_amount(line.setup),
+        }
+    }
+}
+
+/// Le righe del listino scritte, o il primo messaggio d'errore: prefissi di
+/// sole cifre e senza ripetizioni, importi leggibili.
+pub fn parse_tariff(rows: &[TariffDraft]) -> ParseResult<Vec<TariffLine>> {
+    let mut lines: Vec<TariffLine> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let prefix = row.prefix.trim().to_string();
+        if prefix.is_empty()
+            || !prefix.chars().all(|c| c.is_ascii_digit())
+            || lines.iter().any(|line| line.prefix == prefix)
+        {
+            return Err(INVALID_TARIFF_PREFIX);
+        }
+        lines.push(TariffLine {
+            prefix,
+            per_minute: parse_amount(&row.per_minute)?,
+            setup: parse_amount(&row.setup)?,
+        });
+    }
+    Ok(lines)
 }

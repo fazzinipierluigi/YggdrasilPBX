@@ -1,7 +1,7 @@
 //! Editor delle regole di un orario: una scheda per regola con i campi di
 //! testo letti da [`crate::routing::RuleDraft`] (gli stessi della TUI),
 //! l'esclusione con la `Checkbox` del registro, l'orario richiamato con
-//! `SelectNative` e la frase della regola che si aggiorna mentre si scrive.
+//! `ChoiceSelect` (`SelectNative`) e la frase della regola che si aggiorna mentre si scrive.
 //! Ogni campo porta in `data-field` il nome del campo della regola
 //! (`SCHEDULE_RULE_FIELDS`); le regole viaggiano come JSON nel campo
 //! nascosto `rules`.
@@ -12,9 +12,11 @@ use crate::components::ui::field::{
     Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldLegendVariant,
 };
 use crate::components::ui::input::Input;
-use crate::components::ui::select_native::SelectNative;
 use crate::pages::manage::field_error;
-use crate::routing::{RuleDraft, schedule_rule_sentence, to_json};
+use crate::pages::route_rules::{ChoiceSelect, schedule_choices};
+use crate::routing::{
+    RULE_FIELD_TEXTS, RuleDraft, SCHEDULE_REF_HINT, schedule_rule_sentence, to_json,
+};
 use crate::server::{ManageError, ScheduleRule};
 use icons::{Plus, Trash2};
 use leptos::prelude::*;
@@ -22,71 +24,11 @@ use leptos::prelude::*;
 /// Spiegazione dell'editor.
 pub const RULES_HINT: &str = "L'orario vale quando vale almeno una regola normale e nessuna regola di esclusione. In una regola i campi compilati valgono tutti insieme; un campo vuoto non limita.";
 
-/// Campo di testo di una regola: nome del campo della bozza
-/// ([`RuleDraft`]), etichetta, esempio e spiegazione breve.
-struct TextSpec {
-    field: &'static str,
-    label: &'static str,
-    placeholder: &'static str,
-    hint: &'static str,
-}
-
-const TEXT_FIELDS: [TextSpec; 8] = [
-    TextSpec {
-        field: "times",
-        label: "Fasce orarie",
-        placeholder: "09:00-13:00, 14:00-18:00",
-        hint: "HH:MM-HH:MM; una fascia come 22:00-02:00 passa la mezzanotte.",
-    },
-    TextSpec {
-        field: "weekdays",
-        label: "Giorni della settimana",
-        placeholder: "lun-ven",
-        hint: "lun … dom, intervalli (lun-ven), 2lun = secondo lunedì, -1ven = ultimo venerdì.",
-    },
-    TextSpec {
-        field: "monthdays",
-        label: "Giorni del mese",
-        placeholder: "1, 15, -1",
-        hint: "Da 1 a 31; -1 è l'ultimo giorno del mese.",
-    },
-    TextSpec {
-        field: "months",
-        label: "Mesi",
-        placeholder: "lug, ago",
-        hint: "Numeri o abbreviazioni: gen, feb, … dic.",
-    },
-    TextSpec {
-        field: "date_from",
-        label: "Dal",
-        placeholder: "01/07",
-        hint: "Intervallo di date compreso: GG/MM ogni anno oppure GG/MM/AAAA una volta.",
-    },
-    TextSpec {
-        field: "date_to",
-        label: "Al",
-        placeholder: "31/08",
-        hint: "Fine dell'intervallo, compresa, nella stessa forma dell'inizio.",
-    },
-    TextSpec {
-        field: "dates",
-        label: "Date",
-        placeholder: "25/12, 10/08/2027",
-        hint: "Date singole: senza anno ogni anno.",
-    },
-    TextSpec {
-        field: "easter_offsets",
-        label: "Distanza dalla Pasqua",
-        placeholder: "0, 1",
-        hint: "Giorni: 0 = Pasqua, 1 = Pasquetta, -2 = Venerdì santo.",
-    },
-];
-
 /// Come si scrivono i campi, una volta sola sopra le regole (in ogni campo
 /// resta nel `title`).
 #[component]
 fn SyntaxGuide() -> impl IntoView {
-    let items = TEXT_FIELDS
+    let items = RULE_FIELD_TEXTS
         .iter()
         .filter(|spec| spec.field != "date_to")
         .map(|spec| {
@@ -109,7 +51,8 @@ fn SyntaxGuide() -> impl IntoView {
             {items}
             <li>
                 <span class="font-medium text-foreground">"Orario richiamato"</span>
-                ": deve valere anche quest'altro orario, per esempio «tranne festività» con l'esclusione."
+                ": "
+                {SCHEDULE_REF_HINT}
             </li>
         </ul>
     }
@@ -150,7 +93,7 @@ impl DraftRow {
         }
     }
 
-    /// Il segnale del campo di testo `field` (vedi [`TEXT_FIELDS`]).
+    /// Il segnale del campo di testo `field` (vedi [`RULE_FIELD_TEXTS`]).
     fn text(&self, field: &str) -> RwSignal<String> {
         match field {
             "times" => self.times,
@@ -260,7 +203,7 @@ fn RuleCard(row: DraftRow, rows: RwSignal<Vec<DraftRow>>, others: Vec<String>) -
         Err(_) => "Correggi i campi segnati per leggere la regola.".to_string(),
     };
     let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
-    let fields = TEXT_FIELDS
+    let fields = RULE_FIELD_TEXTS
         .iter()
         .map(|spec| {
             let signal = row.text(spec.field);
@@ -289,7 +232,7 @@ fn RuleCard(row: DraftRow, rows: RwSignal<Vec<DraftRow>>, others: Vec<String>) -
                     <Input
                         id=input_id
                         autocomplete="off"
-                        placeholder=format!("es. {}", spec.placeholder)
+                        placeholder=format!("es. {}", spec.example)
                         attr:title=spec.hint
                         bind_value=signal
                         attr:value=signal.get_untracked()
@@ -305,27 +248,8 @@ fn RuleCard(row: DraftRow, rows: RwSignal<Vec<DraftRow>>, others: Vec<String>) -
             }
         })
         .collect_view();
-    let current = row.schedule_ref.get_untracked();
-    let missing = !current.is_empty() && !others.contains(&current);
-    let mut choices: Vec<(String, String)> = vec![(String::new(), "Nessuno".to_string())];
-    if missing {
-        choices.push((current.clone(), format!("{current} (non esiste)")));
-    }
-    choices.extend(others.iter().map(|name| (name.clone(), name.clone())));
-    let options = choices
-        .into_iter()
-        .map(|(value, label)| {
-            let selected = value == current;
-            view! { <option value=value selected=selected>{label}</option> }
-        })
-        .collect_view();
+    let ref_choices = schedule_choices(&others, &row.schedule_ref.get_untracked(), Some("Nessuno"));
     let ref_id = format!("rule-{id}-schedule_ref");
-    let ref_value = RwSignal::new(current);
-    let change_ref = Callback::new(move |event: leptos::ev::Event| {
-        let chosen = event_target_value(&event);
-        row.schedule_ref.set(chosen.clone());
-        ref_value.set(chosen);
-    });
     let exclude_id = format!("rule-{id}-exclude");
     let exclude_label = exclude_id.clone();
     view! {
@@ -353,9 +277,7 @@ fn RuleCard(row: DraftRow, rows: RwSignal<Vec<DraftRow>>, others: Vec<String>) -
                 {fields}
                 <Field class="gap-1.5" attr:data-field="schedule_ref">
                     <FieldLabel html_for=ref_id.clone()>"Orario richiamato"</FieldLabel>
-                    <SelectNative id=ref_id value=ref_value.read_only() on_change=change_ref>
-                        {options}
-                    </SelectNative>
+                    <ChoiceSelect id=ref_id choices=ref_choices value=row.schedule_ref />
                 </Field>
             </div>
             <p data-name="RuleSentence" class="text-sm text-muted-foreground">

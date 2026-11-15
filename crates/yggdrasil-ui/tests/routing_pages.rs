@@ -7,7 +7,7 @@ use yggdrasil_ui::layout::{NavIcon, tenant_nav, tenant_nav_groups};
 use yggdrasil_ui::pages::inbound_rules::{InboundRuleChoices, InboundRulesCard};
 use yggdrasil_ui::pages::manage::Sort;
 use yggdrasil_ui::pages::outbound_rules::{FallbackCard, OutboundRuleChoices, OutboundRulesCard};
-use yggdrasil_ui::pages::route_rules::is_new_order;
+use yggdrasil_ui::pages::route_rules::{is_new_order, moved};
 use yggdrasil_ui::pages::schedule_rules::ScheduleRulesEditor;
 use yggdrasil_ui::pages::schedules::{
     HolidaysCard, ScheduleEditor, ScheduleGrid, ScheduleNewForm, rules_summary,
@@ -328,26 +328,60 @@ fn inbound_card(level: AccessLevel) -> String {
     })
 }
 
-/// Con `Scrittura`: l'elenco che si trascina (un `DraggableItem` per regola
-/// con l'indice) e l'editor; la regola che cita un orario cancellato è
-/// segnalata.
+/// Le righe dell'editor dopo `marker` (`data-name` della riga), una per
+/// elemento: ognuna fino alla successiva.
+fn rows<'a>(html: &'a str, marker: &str) -> Vec<&'a str> {
+    html.split(&format!("data-name=\"{marker}\""))
+        .skip(1)
+        .collect()
+}
+
+/// Con `Scrittura`: le regole una volta sola, nelle righe dell'editor, che
+/// si riordinano con le frecce (la prima senza «su», l'ultima senza «giù»)
+/// o trascinando (righe `draggable` con l'indice in `data-key`, nella zona
+/// del componente `drag_and_drop`); la regola che cita un orario cancellato
+/// è segnalata.
 #[tokio::test]
-async fn inbound_rules_drag_and_flag_missing_schedules() {
+async fn inbound_rules_reorder_with_buttons_or_drag_and_flag_missing_schedules() {
     let html = inbound_card(AccessLevel::Scrittura);
     let card = from_marker(&html, "InboundRules");
-    let order = from_marker(card, "RuleOrderList");
-    assert!(order.contains("data-name=\"Draggable\""), "{order}");
-    assert!(order.contains("draggable=\"true\""), "{order}");
-    assert!(order.contains("data-key=\"0\""), "{order}");
-    assert!(order.contains("data-key=\"1\""), "{order}");
-    assert!(order.contains("Se vale ufficio → Coda 600"), "{order}");
+    assert!(!card.contains("RuleOrderList"), "{card}");
+    let editor = from_marker(card, "InboundRulesEditor");
+    assert!(editor.contains("data-name=\"Draggable\""), "{editor}");
+    assert!(editor.contains("data-name=\"DraggableZone\""), "{editor}");
     assert!(
-        order.contains("Se vale sparito → Interno 100 — riferimento inesistente: regola saltata"),
-        "{order}"
+        editor.contains("Cambia l'ordine con le frecce o trascinando"),
+        "{editor}"
+    );
+    let rows = rows(editor, "InboundRuleRow");
+    assert_eq!(rows.len(), 2, "{editor}");
+    for (index, row) in rows.iter().enumerate() {
+        assert!(row.contains(&format!("data-key=\"{index}\"")), "{row}");
+        assert!(row.contains("draggable=\"true\""), "{row}");
+        assert!(row.contains("class=\"draggable "), "{row}");
+    }
+    assert!(!rows[0].contains("Sposta su"), "{}", rows[0]);
+    assert!(rows[0].contains("aria-label=\"Sposta giù\""), "{}", rows[0]);
+    assert!(rows[1].contains("aria-label=\"Sposta su\""), "{}", rows[1]);
+    assert!(!rows[1].contains("Sposta giù"), "{}", rows[1]);
+    assert!(
+        rows[0].contains("Se vale ufficio → Coda 600"),
+        "{}",
+        rows[0]
+    );
+    assert!(
+        rows[1].contains("Se vale sparito → Interno 100 — riferimento inesistente: regola saltata"),
+        "{}",
+        rows[1]
+    );
+    // Ogni regola compare una volta sola.
+    assert_eq!(
+        card.matches("Se vale ufficio → Coda 600").count(),
+        1,
+        "{card}"
     );
     let missing = from_marker(card, "MissingReferences");
     assert!(missing.contains("sparito"), "{missing}");
-    let editor = from_marker(card, "InboundRulesEditor");
     assert!(editor.contains("name=\"rules\""), "{editor}");
     assert!(editor.contains("sparito (non esiste)"), "{editor}");
     assert!(editor.contains("100 · Reception"), "{editor}");
@@ -356,11 +390,29 @@ async fn inbound_rules_drag_and_flag_missing_schedules() {
     assert_no_native_controls(&html);
 }
 
+/// Le frecce spostano una riga di un posto, mai fuori dall'elenco: il
+/// nuovo ordine (gli indici delle regole salvate) va al riordino.
+#[test]
+fn the_arrows_move_a_rule_by_one_place() {
+    assert_eq!(moved(&[0, 1, 2], 0, false), Some(vec![1, 0, 2]));
+    assert_eq!(moved(&[0, 1, 2], 2, true), Some(vec![0, 2, 1]));
+    assert_eq!(moved(&[1, 0, 2], 1, true), Some(vec![0, 1, 2]));
+    assert_eq!(moved(&[0, 1, 2], 0, true), None);
+    assert_eq!(moved(&[0, 1, 2], 2, false), None);
+    assert_eq!(moved(&[0, 1, 2], 5, true), None);
+    // Ogni spostamento è un nuovo ordine che il riordino accetta.
+    for (index, up) in [(0, false), (1, true), (1, false), (2, true)] {
+        let order = moved(&[0, 1, 2], index, up).unwrap();
+        assert!(is_new_order(&order, 3), "{order:?}");
+    }
+}
+
 #[tokio::test]
 async fn inbound_rules_are_read_only_without_write() {
     let html = inbound_card(AccessLevel::Lettura);
     let card = from_marker(&html, "InboundRules");
-    assert!(!card.contains("data-name=\"RuleOrderList\""), "{card}");
+    assert!(!card.contains("data-name=\"Draggable\""), "{card}");
+    assert!(!card.contains("Sposta su"), "{card}");
     assert!(!card.contains("name=\"rules\""), "{card}");
     assert!(card.contains("Se vale ufficio → Coda 600"), "{card}");
     assert!(card.contains("data-name=\"MissingReferences\""), "{card}");
@@ -444,18 +496,34 @@ async fn outbound_rules_and_fallback_group_with_registry_controls() {
     );
     assert!(fallback.contains("Salva gruppo"), "{fallback}");
     // Il trunk da aggiungere mostrato è quello che «Aggiungi» aggiunge.
-    assert!(fallback.contains("<option value=\"sede_b\" selected"), "{fallback}");
+    assert!(
+        fallback.contains("<option value=\"sede_b\" selected"),
+        "{fallback}"
+    );
     let rules = from_marker(&html, "OutboundRules");
-    let order = from_marker(rules, "RuleOrderList");
-    assert!(
-        order.contains("Se prefisso 3 → sede_b, sede_a (per costo)"),
-        "{order}"
-    );
-    assert!(
-        order.contains("Se vale ufficio → sparito (in ordine) — riferimento inesistente"),
-        "{order}"
-    );
     let editor = from_marker(rules, "OutboundRulesEditor");
+    let rows = rows(editor, "OutboundRuleRow");
+    assert_eq!(rows.len(), 2, "{editor}");
+    assert!(
+        rows[0].contains("Se prefisso 3 → sede_b, sede_a (per costo)"),
+        "{}",
+        rows[0]
+    );
+    assert!(
+        rows[1].contains("Se vale ufficio → sparito (in ordine) — riferimento inesistente"),
+        "{}",
+        rows[1]
+    );
+    assert!(
+        !rows[0].contains("Sposta su") && rows[0].contains("Sposta giù"),
+        "{}",
+        rows[0]
+    );
+    assert!(
+        rows[1].contains("Sposta su") && !rows[1].contains("Sposta giù"),
+        "{}",
+        rows[1]
+    );
     for field in ["schedule", "classes", "extensions", "prefixes", "group"] {
         assert!(
             editor.contains(&format!("data-field=\"{field}\"")),

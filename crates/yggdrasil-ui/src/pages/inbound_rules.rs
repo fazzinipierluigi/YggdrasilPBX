@@ -1,16 +1,17 @@
 //! Regole orarie di una rotta in entrata (orario → destinazione), nella
 //! pagina della rotta: in sola lettura con `Routes: Elenco`; con
-//! `Scrittura` l'elenco che si riordina trascinando e l'editor delle regole
-//! (`inbound_rules_set`). La destinazione «altrimenti» è quella del modulo
+//! `Scrittura` l'editor delle regole (`inbound_rules_set`), le cui righe si
+//! riordinano con le frecce o trascinando (`inbound_rules_reorder`). La destinazione «altrimenti» è quella del modulo
 //! della rotta.
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
+use crate::components::ui::field::{Field, FieldError, FieldLabel};
 use crate::components::ui::input::Input;
 use crate::pages::inbound_routes::destination_choices;
 use crate::pages::manage::{ErrorAlert, NoScriptNotice, SectionCard, field_error, use_hydrated};
 use crate::pages::route_rules::{
-    ChoiceSelect, MissingReferences, RuleOrderList, flagged, schedule_choices,
+    ChoiceSelect, MissingReferences, MoveButtons, RULE_ROW_CLASS, Reorder, RuleZone, flagged,
+    order_hint, row_draggable, schedule_choices,
 };
 use crate::routing::{MAX_RULES, destination_text, inbound_rule_sentence, to_json};
 use crate::server::{
@@ -118,36 +119,12 @@ pub fn InboundRulesCard(
         }
         .into_any();
     };
-    let reorder = ServerAction::<InboundRulesReorder>::new();
-    let saved_rules = StoredValue::new(rules.rules.clone());
-    let reorder_tenant = tenant.clone();
-    let reorder_route = route.clone();
-    let on_reorder = Callback::new(move |order: Vec<usize>| {
-        let rules: Vec<InboundRule> = saved_rules.with_value(|rules| {
-            order
-                .iter()
-                .filter_map(|index| rules.get(*index).cloned())
-                .collect()
-        });
-        reorder.dispatch(InboundRulesReorder {
-            tenant: reorder_tenant.clone(),
-            name: reorder_route.clone(),
-            rules: to_json(&rules),
-        });
-    });
-    let reorder_error = move || reorder.value().get().and_then(Result::err);
-    let order = (rules.rules.len() > 1).then(|| {
-        view! { <RuleOrderList sentences=sentences on_reorder=on_reorder pending=reorder.pending() /> }
-    });
-    let alert_tenant = tenant.clone();
     view! {
         <div data-name="InboundRules">
             <SectionCard title="Regole orarie" description=RULES_DESCRIPTION>
                 <div class="flex flex-col gap-3">
                     {notice}
-                    {order}
-                    {move || reorder_error().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
-                    <InboundRulesForm initial=rules.rules route=route tenant=tenant choices=choices />
+                    <InboundRulesForm initial=rules.rules route=route tenant=tenant choices=choices missing=missing />
                     <p class="text-sm font-medium">{fallback}</p>
                 </div>
             </SectionCard>
@@ -157,13 +134,17 @@ pub fn InboundRulesCard(
 }
 
 /// Modulo delle regole: una riga per regola (orario, tipo e numero della
-/// destinazione, «Rimuovi»), «Aggiungi regola» e «Salva regole».
+/// destinazione, su/giù, «Rimuovi»), «Aggiungi regola» e «Salva regole».
+/// Con le regole salvate invariate le righe si riordinano (frecce o
+/// trascinamento) e l'ordine si salva subito.
 #[component]
 fn InboundRulesForm(
     initial: Vec<InboundRule>,
     route: String,
     tenant: String,
     choices: InboundRuleChoices,
+    /// Orari citati che non esistono più.
+    missing: Vec<String>,
 ) -> impl IntoView {
     let save = ServerAction::<InboundRulesSet>::new();
     let hydrated = use_hydrated();
@@ -179,6 +160,31 @@ fn InboundRulesForm(
             .collect::<Vec<_>>(),
     );
     let current = Memo::new(move |_| rows.get().iter().map(RuleRow::rule).collect::<Vec<_>>());
+    let saved = StoredValue::new(initial.clone());
+    let reorder_action = ServerAction::<InboundRulesReorder>::new();
+    let (reorder_tenant, reorder_route) = (tenant.clone(), route.clone());
+    let reorder = Reorder {
+        ids: Signal::derive(move || rows.with(|rows| rows.iter().map(|row| row.id).collect())),
+        dirty: Signal::derive(move || {
+            current.with(|rules| saved.with_value(|saved| rules != saved))
+        }),
+        pending: reorder_action.pending().into(),
+        run: Callback::new(move |order: Vec<usize>| {
+            let rules: Vec<InboundRule> = saved.with_value(|rules| {
+                order
+                    .iter()
+                    .filter_map(|index| rules.get(*index).cloned())
+                    .collect()
+            });
+            reorder_action.dispatch(InboundRulesReorder {
+                tenant: reorder_tenant.clone(),
+                name: reorder_route.clone(),
+                rules: to_json(&rules),
+            });
+        }),
+    };
+    let reorder_error = move || reorder_action.value().get().and_then(Result::err);
+    let missing = StoredValue::new(missing);
     let complete = move || current.with(|rules| inbound_rules_complete(rules));
     let json = move || current.with(|rules| to_json(rules));
     let choices = StoredValue::new(choices);
@@ -194,6 +200,7 @@ fn InboundRulesForm(
     };
     let message = move || field_error(error.get(), "rules");
     let alert_tenant = tenant.clone();
+    let reorder_tenant = tenant.clone();
     let general = move || {
         error
             .get()
@@ -219,9 +226,19 @@ fn InboundRulesForm(
                             </p>
                         }
                     })}
-                <For each=move || rows.get() key=|row| row.id let:row>
-                    <InboundRuleRow row=row rows=rows choices=choices.get_value() />
-                </For>
+                <p class="text-xs text-muted-foreground">{order_hint(reorder)}</p>
+                {move || reorder_error().map(|error| view! { <ErrorAlert error=error tenant=reorder_tenant.clone() /> })}
+                <RuleZone reorder=reorder>
+                    <For each=move || rows.get() key=|row| row.id let:row>
+                        <InboundRuleRow
+                            row=row
+                            rows=rows
+                            choices=choices.get_value()
+                            reorder=reorder
+                            missing=missing.get_value()
+                        />
+                    </For>
+                </RuleZone>
                 {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
                 {move || general().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
                 <div class="flex flex-wrap gap-2">
@@ -250,6 +267,8 @@ fn InboundRuleRow(
     row: RuleRow,
     rows: RwSignal<Vec<RuleRow>>,
     choices: InboundRuleChoices,
+    reorder: Reorder,
+    missing: Vec<String>,
 ) -> impl IntoView {
     let id = row.id;
     let number = move || {
@@ -322,19 +341,30 @@ fn InboundRuleRow(
         view! { <div class:hidden=move || DestinationType::from_value(&row.kind.get()) != Some(kind)>{field}</div> }
     };
     let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
-    let incomplete = move || {
+    let sentence = move || {
         let rule = row.rule();
-        (rule.schedule.is_empty() || rule.destination.number.is_empty())
-            .then_some("Scegli un orario e una destinazione.")
+        if rule.schedule.is_empty() || rule.destination.number.is_empty() {
+            return "Scegli un orario e una destinazione.".to_string();
+        }
+        let gone = missing.contains(&rule.schedule);
+        flagged(inbound_rule_sentence(&rule), gone)
     };
     view! {
-        <div data-name="InboundRuleRow" class="flex flex-col gap-2 rounded-md border p-3">
+        <div
+            data-name="InboundRuleRow"
+            data-key=id.to_string()
+            class=RULE_ROW_CLASS
+            draggable=row_draggable(reorder)
+        >
             <div class="flex items-center justify-between gap-2">
                 <span class="text-sm font-semibold">{move || format!("Regola {}", number())}</span>
-                <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
-                    <Trash2 />
-                    "Rimuovi"
-                </Button>
+                <span class="flex items-center gap-1">
+                    <MoveButtons id=id reorder=reorder />
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
+                        <Trash2 />
+                        "Rimuovi"
+                    </Button>
+                </span>
             </div>
             <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_9rem_minmax(0,1fr)]">
                 <Field class="gap-1.5" attr:data-field="schedule">
@@ -351,9 +381,10 @@ fn InboundRuleRow(
                     {chooser(DestinationType::Queue, queues)}
                 </Field>
             </div>
-            <FieldDescription class="text-xs">
-                {move || incomplete().unwrap_or("L'interno che squilla o la coda che riceve la chiamata quando vale l'orario.")}
-            </FieldDescription>
+            <p data-name="RuleSentence" class="text-sm text-muted-foreground">
+                <span class="font-medium text-foreground">"Si legge: "</span>
+                {sentence}
+            </p>
         </div>
     }
     .into_any()

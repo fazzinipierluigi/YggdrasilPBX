@@ -640,11 +640,12 @@ async fn inbound_rules_are_reordered_by_dragging_and_flag_deleted_schedules() {
         "/acme/admin/inbound-routes",
     );
     assert!(html.contains("Regole salvate."), "{html}");
-    let order = &html[html
-        .find("data-name=\"RuleOrderList\"")
-        .expect("RuleOrderList")..];
-    assert!(order.contains("data-name=\"DraggableItem\""), "{order}");
-    assert!(order.contains("data-key=\"1\""), "{order}");
+    let editor = &html[html
+        .find("data-name=\"InboundRulesEditor\"")
+        .expect("InboundRulesEditor")..];
+    assert!(editor.contains("data-name=\"DraggableZone\""), "{editor}");
+    assert!(editor.contains("data-key=\"1\""), "{editor}");
+    assert!(editor.contains("aria-label=\"Sposta giù\""), "{editor}");
     assert!(html.contains("data-name=\"InboundRulesEditor\""), "{html}");
     // Con `Lettura` le regole in sola lettura.
     let reply = page(&router, "/acme/admin/inbound-routes/principale", &reader).await;
@@ -654,7 +655,7 @@ async fn inbound_rules_are_reordered_by_dragging_and_flag_deleted_schedules() {
         reply.body
     );
     assert!(
-        !reply.body.contains("data-name=\"RuleOrderList\""),
+        !reply.body.contains("data-name=\"DraggableZone\""),
         "{}",
         reply.body
     );

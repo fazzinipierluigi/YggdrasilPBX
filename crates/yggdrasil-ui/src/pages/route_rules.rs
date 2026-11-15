@@ -1,35 +1,37 @@
-//! Parti comuni delle regole delle rotte: l'elenco ordinato che si
-//! riordina trascinando (`drag_and_drop` del registro rust-ui), l'avviso dei
-//! riferimenti spariti e l'editor di un gruppo di trunk (trunk in ordine e
-//! strategia). Le schede delle rotte in entrata e in uscita stanno in
+//! Parti comuni delle regole delle rotte: il riordino delle righe
+//! dell'editor (pulsanti su/giù e trascinamento col componente
+//! `drag_and_drop` del registro rust-ui), l'avviso dei riferimenti spariti,
+//! la scelta di un orario e l'editor di un gruppo di trunk (trunk in ordine
+//! e strategia). Le schede delle rotte in entrata e in uscita stanno in
 //! [`crate::pages::inbound_rules`] e [`crate::pages::outbound_rules`].
 //!
-//! Il trascinamento sposta gli elementi nel DOM (lo fa il componente del
-//! registro): l'elenco si disegna una volta sola e, al rilascio, l'ordine
-//! si legge dagli attributi `data-key`. Le regole intere nel nuovo ordine
-//! vanno alla funzione di riordino, che a riordino riuscito ricarica la
-//! pagina.
+//! Il trascinamento sposta le righe nel DOM (lo fa il componente del
+//! registro): al rilascio l'ordine si legge dagli attributi `data-key`.
+//! Pulsanti e trascinamento mandano le regole salvate nel nuovo ordine alla
+//! funzione di riordino, che a riordino riuscito ricarica la pagina; per
+//! questo le righe si spostano solo senza modifiche da salvare.
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::components::ui::drag_and_drop::{Draggable, DraggableItem, DraggableZone};
+use crate::components::ui::drag_and_drop::{Draggable, DraggableZone};
 use crate::components::ui::field::{Field, FieldDescription, FieldLabel};
 use crate::components::ui::input::Input;
 use crate::components::ui::select_native::SelectNative;
 use crate::routing::{group_text, parse_names, strategy_description, strategy_label};
-use crate::server::{ManageError, NOT_FOUND, ScheduleRow, TrunkGroup, TrunkOption, TrunkStrategy};
+use crate::server::{
+    ManageError, NOT_FOUND, OutboundRule, ScheduleRow, TrunkGroup, TrunkOption, TrunkStrategy,
+};
 use icons::{ArrowDown, ArrowUp, Plus, X};
 use leptos::prelude::*;
 
-/// Ordine degli elementi trascinabili dentro la zona su cui è arrivato
-/// l'evento: i loro `data-key` (gli indici delle regole come le ha
-/// disegnate la pagina).
+/// Ordine delle regole dentro la zona su cui è arrivato l'evento: i
+/// `data-key` delle righe trascinabili (gli indici delle regole salvate).
 fn dropped_order(event: &leptos::ev::DragEvent) -> Option<Vec<usize>> {
     use wasm_bindgen::JsCast;
     let zone = event
         .current_target()?
         .dyn_into::<web_sys::Element>()
         .ok()?;
-    let items = zone.query_selector_all("[data-name=DraggableItem]").ok()?;
+    let items = zone.query_selector_all(".draggable[data-key]").ok()?;
     (0..items.length())
         .map(|index| {
             items
@@ -51,47 +53,128 @@ pub fn is_new_order(order: &[usize], len: usize) -> bool {
     sorted == (0..len).collect::<Vec<_>>() && order.iter().enumerate().any(|(i, at)| i != *at)
 }
 
-/// Elenco delle regole che si riordina trascinando: una frase per regola;
-/// rilasciata una regola in un posto nuovo, `on_reorder` riceve gli indici
-/// nel nuovo ordine.
+/// `order` con l'elemento in posizione `index` spostato di un posto (su o
+/// giù); `None` se esce dall'elenco.
+pub fn moved(order: &[usize], index: usize, up: bool) -> Option<Vec<usize>> {
+    let other = if up { index.checked_sub(1)? } else { index + 1 };
+    if index >= order.len() || other >= order.len() {
+        return None;
+    }
+    let mut order = order.to_vec();
+    order.swap(index, other);
+    Some(order)
+}
+
+/// Classi di una riga dell'editor delle regole, trascinabile col mouse con
+/// il componente `drag_and_drop` (classe `draggable`, opaca mentre si
+/// trascina).
+pub const RULE_ROW_CLASS: &str =
+    "draggable flex flex-col gap-3 rounded-md border bg-card p-3 [&.dragging]:opacity-50";
+
+/// Riordino delle regole salvate, con i pulsanti su/giù o trascinando: le
+/// righe si spostano solo se non ci sono modifiche da salvare (`dirty`),
+/// e il nuovo ordine (gli id delle righe, cioè gli indici delle regole
+/// salvate) va subito alla funzione di riordino.
+#[derive(Clone, Copy)]
+pub struct Reorder {
+    /// Id delle righe nell'ordine mostrato.
+    pub ids: Signal<Vec<usize>>,
+    pub dirty: Signal<bool>,
+    pub pending: Signal<bool>,
+    pub run: Callback<Vec<usize>>,
+}
+
+/// Zona delle righe (`Draggable` e `DraggableZone` del registro): al
+/// rilascio di una riga in un posto nuovo, il riordino.
 #[component]
-pub fn RuleOrderList(
-    sentences: Vec<String>,
-    on_reorder: Callback<Vec<usize>>,
-    #[prop(into)] pending: Signal<bool>,
-) -> impl IntoView {
-    let len = sentences.len();
-    let items = sentences
-        .into_iter()
-        .enumerate()
-        .map(|(index, text)| view! { <DraggableItem text=text attr:data-key=index.to_string() /> })
-        .collect_view();
+pub fn RuleZone(reorder: Reorder, children: Children) -> impl IntoView {
     let dropped = move |event: leptos::ev::DragEvent| {
+        let len = reorder.ids.with_untracked(Vec::len);
         if let Some(order) = dropped_order(&event)
+            && !reorder.dirty.get_untracked()
             && is_new_order(&order, len)
         {
-            on_reorder.run(order);
+            reorder.run.run(order);
         }
     };
     view! {
-        <div data-name="RuleOrderList" class="flex flex-col gap-2">
-            <p class="text-xs text-muted-foreground">
-                {move || {
-                    if pending.get() {
-                        "Salvataggio dell'ordine…"
-                    } else {
-                        "Trascina una regola per cambiarne la posizione: vince la prima che corrisponde. L'ordine si salva al rilascio."
-                    }
-                }}
-            </p>
-            <Draggable class="max-w-none gap-0">
-                <div on:dragend=dropped>
-                    <DraggableZone class="mt-0 flex flex-col gap-2 rounded-md bg-transparent p-0">
-                        {items}
-                    </DraggableZone>
-                </div>
-            </Draggable>
-        </div>
+        <Draggable class="max-w-none gap-0">
+            <div on:dragend=dropped>
+                <DraggableZone class="mt-0 flex flex-col gap-3 rounded-md bg-transparent p-0">
+                    {children()}
+                </DraggableZone>
+            </div>
+        </Draggable>
+    }
+    .into_any()
+}
+
+/// Spiegazione dell'ordine sopra le righe.
+pub fn order_hint(reorder: Reorder) -> impl Fn() -> &'static str + Copy {
+    move || {
+        if reorder.pending.get() {
+            "Salvataggio dell'ordine…"
+        } else if reorder.dirty.get() {
+            "Salva le modifiche prima di cambiare l'ordine delle regole."
+        } else {
+            "Cambia l'ordine con le frecce o trascinando una regola: si salva subito."
+        }
+    }
+}
+
+/// Attributo `draggable` di una riga: trascinabile solo senza modifiche da
+/// salvare.
+pub fn row_draggable(reorder: Reorder) -> impl Fn() -> &'static str + Copy {
+    move || if reorder.dirty.get() { "false" } else { "true" }
+}
+
+/// «Sposta su» e «Sposta giù» della riga `id`: il primo manca alla prima
+/// riga, il secondo all'ultima; disattivati con modifiche da salvare.
+#[component]
+pub fn MoveButtons(id: usize, reorder: Reorder) -> impl IntoView {
+    let position = move || {
+        reorder
+            .ids
+            .with(|ids| ids.iter().position(|other| *other == id))
+    };
+    let last = move || reorder.ids.with(Vec::len).saturating_sub(1);
+    let blocked = move || reorder.dirty.get() || reorder.pending.get();
+    let shift = move |up: bool| {
+        if let Some(index) = position()
+            && let Some(order) = reorder.ids.with_untracked(|ids| moved(ids, index, up))
+        {
+            reorder.run.run(order);
+        }
+    };
+    view! {
+        <span class="flex items-center">
+            <Show when=move || position().is_some_and(|index| index > 0)>
+                <Button
+                    variant=ButtonVariant::Ghost
+                    size=ButtonSize::IconSm
+                    attr:r#type="button"
+                    attr:aria-label="Sposta su"
+                    attr:title="Sposta su"
+                    attr:disabled=blocked
+                    on:click=move |_| shift(true)
+                >
+                    <ArrowUp />
+                </Button>
+            </Show>
+            <Show when=move || position().is_some_and(|index| index < last())>
+                <Button
+                    variant=ButtonVariant::Ghost
+                    size=ButtonSize::IconSm
+                    attr:r#type="button"
+                    attr:aria-label="Sposta giù"
+                    attr:title="Sposta giù"
+                    attr:disabled=blocked
+                    on:click=move |_| shift(false)
+                >
+                    <ArrowDown />
+                </Button>
+            </Show>
+        </span>
     }
     .into_any()
 }
@@ -134,6 +217,20 @@ pub fn MissingReferences(schedules: Vec<String>, trunks: Vec<String>) -> impl In
             </ul>
         }
     })
+}
+
+/// La regola in uscita cita un orario sparito, oppure tutti i suoi trunk
+/// sono spariti: la generazione la salta.
+pub fn outbound_rule_dangling(
+    rule: &OutboundRule,
+    schedules: &[String],
+    trunks: &[String],
+) -> bool {
+    rule.conditions
+        .schedule
+        .as_ref()
+        .is_some_and(|schedule| schedules.contains(schedule))
+        || rule.group.trunks.iter().all(|trunk| trunks.contains(trunk))
 }
 
 /// Frase di una regola con l'avviso se cita un riferimento sparito.
@@ -311,7 +408,7 @@ fn TrunkPicker(
                                     variant=ButtonVariant::Ghost
                                     size=ButtonSize::Icon
                                     attr:r#type="button"
-                                    attr:aria-label="Sposta su"
+                                    attr:aria-label="Sposta il trunk su"
                                     attr:disabled=index == 0
                                     on:click=move |_| shift(index, true)
                                 >
@@ -321,7 +418,7 @@ fn TrunkPicker(
                                     variant=ButtonVariant::Ghost
                                     size=ButtonSize::Icon
                                     attr:r#type="button"
-                                    attr:aria-label="Sposta giù"
+                                    attr:aria-label="Sposta il trunk giù"
                                     attr:disabled=last
                                     on:click=move |_| shift(index, false)
                                 >
