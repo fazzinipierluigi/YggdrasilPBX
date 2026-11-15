@@ -12,12 +12,13 @@ use crate::pages::route_rules::{
     TrunkGroupEditor, flagged, order_hint, outbound_rule_dangling, row_draggable, schedule_choices,
 };
 use crate::routing::{
-    ANY_SCHEDULE, CONDITION_FIELD_TEXTS, FIX_RULE_FIELDS, FieldText, MAX_RULES, NO_OUTBOUND_RULES,
-    RULE_SENTENCE_LABEL, group_error, outbound_rule_sentence, parse_names, parse_prefixes, to_json,
+    ANY_SCHEDULE, CONDITION_FIELD_TEXTS, FALLBACK_GROUP_TITLE, FIX_RULE_FIELDS, FieldText,
+    MAX_RULES, NO_OUTBOUND_RULES, OutboundRuleDraft, RULE_SENTENCE_LABEL, group_error,
+    outbound_rule_sentence, parse_prefixes, to_json,
 };
 use crate::server::{
-    OutboundConditions, OutboundFallbackSet, OutboundRule, OutboundRulesReorder, OutboundRulesSet,
-    OutboundRulesView, TrunkGroup, TrunkOption,
+    OutboundFallbackSet, OutboundRule, OutboundRulesReorder, OutboundRulesSet, OutboundRulesView,
+    TrunkGroup, TrunkOption,
 };
 use icons::{Plus, Trash2};
 use leptos::form::ActionForm;
@@ -49,7 +50,7 @@ pub fn FallbackCard(
     let Some(trunks) = choices else {
         return view! {
             <div data-name="OutboundFallback">
-                <SectionCard title="Gruppo «altrimenti»" description=FALLBACK_DESCRIPTION>
+                <SectionCard title=FALLBACK_GROUP_TITLE description=FALLBACK_DESCRIPTION>
                     <p class="text-sm"><GroupText group=fallback /></p>
                 </SectionCard>
             </div>
@@ -72,7 +73,7 @@ pub fn FallbackCard(
     let alert_tenant = tenant.clone();
     view! {
         <div data-name="OutboundFallback">
-            <SectionCard title="Gruppo «altrimenti»" description=FALLBACK_DESCRIPTION>
+            <SectionCard title=FALLBACK_GROUP_TITLE description=FALLBACK_DESCRIPTION>
                 <ActionForm action=save>
                     <div class="flex flex-col gap-3">
                         <input type="hidden" name="tenant" value=tenant />
@@ -113,33 +114,29 @@ struct RuleRow {
 
 impl RuleRow {
     fn new(id: usize, rule: &OutboundRule) -> Self {
-        let conditions = &rule.conditions;
+        let draft = OutboundRuleDraft::from_rule(rule);
         Self {
             id,
-            schedule: RwSignal::new(conditions.schedule.clone().unwrap_or_default()),
-            classes: RwSignal::new(conditions.classes.join(", ")),
-            extensions: RwSignal::new(conditions.extensions.join(", ")),
-            prefixes: RwSignal::new(conditions.prefixes.join(", ")),
-            group: RwSignal::new(rule.group.clone()),
+            schedule: RwSignal::new(draft.schedule),
+            classes: RwSignal::new(draft.classes),
+            extensions: RwSignal::new(draft.extensions),
+            prefixes: RwSignal::new(draft.prefixes),
+            group: RwSignal::new(draft.group),
         }
     }
 
-    /// La regola, o il messaggio del primo campo che non va.
+    /// La regola, o il messaggio del primo campo che non va (la lettura
+    /// condivisa con la TUI, [`OutboundRuleDraft::to_rule`]).
     fn rule(&self) -> Result<OutboundRule, String> {
-        let schedule = self.schedule.get();
-        let group = self.group.get();
-        if let Some(message) = group_error(&group.trunks) {
-            return Err(message);
+        OutboundRuleDraft {
+            schedule: self.schedule.get(),
+            classes: self.classes.get(),
+            extensions: self.extensions.get(),
+            prefixes: self.prefixes.get(),
+            group: self.group.get(),
         }
-        Ok(OutboundRule {
-            conditions: OutboundConditions {
-                schedule: (!schedule.is_empty()).then_some(schedule),
-                classes: parse_names(&self.classes.get()),
-                extensions: parse_names(&self.extensions.get()),
-                prefixes: parse_prefixes(&self.prefixes.get()).map_err(str::to_string)?,
-            },
-            group,
-        })
+        .to_rule()
+        .map_err(|(_, message)| message)
     }
 }
 

@@ -1883,8 +1883,15 @@ async fn schedules_rules_pricing_and_timezone_run_the_web_backend() {
             max_channels: String::new(),
         },
     ] {
-        assert!(bob.call(op).await.is_err());
+        // Nel tenant di bob nessuno di questi esiste.
+        let name = op.name();
+        assert_eq!(
+            bob.call(op).await,
+            Err(ManageError::general(ui::NOT_FOUND)),
+            "{name}"
+        );
     }
+    // In acme nulla è cambiato.
     let view = admin
         .call(Op::InboundRouteRules {
             name: "centralino".into(),
@@ -1892,6 +1899,30 @@ async fn schedules_rules_pricing_and_timezone_run_the_web_backend() {
         .await
         .unwrap();
     assert_eq!(view["rules"].as_array().map(Vec::len), Some(2));
+    let detail = admin
+        .call(Op::ScheduleGet {
+            name: "festivita".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail["name"], "festivita");
+    let view = admin
+        .call(Op::OutboundRouteRules {
+            name: "esterne".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        view["fallback"],
+        serde_json::json!({"trunks": ["sede"], "strategy": "cost"})
+    );
+    let pricing = admin
+        .call(Op::TrunkPricing {
+            name: "sede".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(pricing["max_channels"], 4);
 
     // `Routes: Elenco`: orari e regole si vedono ma non si toccano; listino
     // solo con `Trunks: Lettura`.

@@ -17,7 +17,8 @@ use crate::pages::manage::{
 use crate::pages::schedule_rules::ScheduleRulesEditor;
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::routing::{
-    NO_SCHEDULE_RULES, PREVIEW_DESCRIPTION, day_short, schedule_rule_sentence, times_label,
+    NO_SCHEDULE_RULES, NO_SCHEDULE_USERS, PREVIEW_DESCRIPTION, day_short, schedule_rule_sentence,
+    times_label,
 };
 use crate::server::{
     AccessLevel, HOLIDAYS_NAME, ManageError, PreviewDay, ScheduleCreate, ScheduleCreateHolidays,
@@ -672,8 +673,7 @@ pub fn SchedulePreviewCard(
 #[component]
 fn ScheduleUsersCard(used_by: Vec<String>) -> impl IntoView {
     let content = if used_by.is_empty() {
-        view! { <p class="text-sm text-muted-foreground">"Nessuna rotta e nessun orario lo usano."</p> }
-            .into_any()
+        view! { <p class="text-sm text-muted-foreground">{NO_SCHEDULE_USERS}</p> }.into_any()
     } else {
         let items = used_by
             .into_iter()

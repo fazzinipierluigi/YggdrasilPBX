@@ -9,8 +9,9 @@
 //! campi per mostrare l'errore accanto al campo mentre si scrive.
 
 use crate::server::{
-    DateRange, DateSpec, Day, DestinationType, INVALID_MAX_CHANNELS, InboundRule, OutboundRule,
-    RuleDestination, ScheduleRule, TariffLine, TimeRange, TrunkStrategy, WeekdaySpec,
+    DateRange, DateSpec, Day, DestinationType, INVALID_MAX_CHANNELS, InboundRule,
+    OutboundConditions, OutboundRule, RuleDestination, ScheduleRule, TariffLine, TimeRange,
+    TrunkGroup, TrunkStrategy, WeekdaySpec,
 };
 use std::ops::RangeInclusive;
 
@@ -882,3 +883,69 @@ pub fn missing_references(schedules: &[String], trunks: &[String]) -> Vec<String
     }
     lines
 }
+
+/// Che cosa manca a una regola in entrata per salvarla: `"schedule"`
+/// (nessun orario) o `"number"` (nessun numero della destinazione); `None`
+/// se è completa. Il messaggio è [`INBOUND_RULE_INCOMPLETE`].
+pub fn inbound_rule_gap(rule: &InboundRule) -> Option<&'static str> {
+    if rule.schedule.trim().is_empty() {
+        Some("schedule")
+    } else if rule.destination.number.trim().is_empty() {
+        Some("number")
+    } else {
+        None
+    }
+}
+
+/// Campi di testo di una regola in uscita, come li mostra l'editor (web e
+/// TUI); il gruppo si sceglie a parte.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OutboundRuleDraft {
+    /// Vuoto: qualsiasi momento.
+    pub schedule: String,
+    pub classes: String,
+    pub extensions: String,
+    pub prefixes: String,
+    pub group: TrunkGroup,
+}
+
+impl OutboundRuleDraft {
+    pub fn from_rule(rule: &OutboundRule) -> Self {
+        let conditions = &rule.conditions;
+        Self {
+            schedule: conditions.schedule.clone().unwrap_or_default(),
+            classes: conditions.classes.join(", "),
+            extensions: conditions.extensions.join(", "),
+            prefixes: conditions.prefixes.join(", "),
+            group: rule.group.clone(),
+        }
+    }
+
+    /// La regola, o il primo campo che non va con il suo messaggio:
+    /// `"prefixes"` ([`parse_prefixes`]) o `"group"` ([`group_error`]).
+    pub fn to_rule(&self) -> Result<OutboundRule, (&'static str, String)> {
+        let prefixes =
+            parse_prefixes(&self.prefixes).map_err(|message| ("prefixes", message.to_string()))?;
+        if let Some(message) = group_error(&self.group.trunks) {
+            return Err(("group", message));
+        }
+        let schedule = self.schedule.trim();
+        Ok(OutboundRule {
+            conditions: OutboundConditions {
+                schedule: (!schedule.is_empty()).then(|| schedule.to_string()),
+                classes: parse_names(&self.classes),
+                extensions: parse_names(&self.extensions),
+                prefixes,
+            },
+            group: self.group.clone(),
+        })
+    }
+}
+
+/// Titoli e testi delle schede, gli stessi nella web e nella TUI.
+pub const INBOUND_RULES_TITLE: &str = "Regole orarie";
+pub const FALLBACK_GROUP_TITLE: &str = "Gruppo «altrimenti»";
+pub const LIMIT_TITLE: &str = "Limite di chiamate";
+pub const CONCURRENT_CALLS_LABEL: &str = "Chiamate contemporanee";
+pub const NO_SCHEDULE_USERS: &str = "Nessuna rotta e nessun orario lo usano.";
+pub const TIMEZONE_SAVED: &str = "Fuso orario salvato.";

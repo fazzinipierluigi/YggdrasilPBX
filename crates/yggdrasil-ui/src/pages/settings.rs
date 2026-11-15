@@ -19,6 +19,7 @@ use crate::pages::manage::{
     TextField, field_error, general_error, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::routing::TIMEZONE_SAVED;
 use crate::server::{
     AccessLevel, CdrSetDefaultView, PathViewChoice, TenantSettingsForm, TenantSettingsUpdate,
     TenantTimezoneSet, cdr_view_settings, current_permissions, tenant_settings_get,
@@ -357,7 +358,7 @@ pub fn TimezoneCard(tenant: String, timezone: String, can_write: bool) -> impl I
                 <ActionForm action=update>
                     <div class="flex flex-col gap-4">
                         <input type="hidden" name="tenant" value=tenant />
-                        {move || saved().then(|| view! { <SuccessNotice message="Fuso orario salvato." /> })}
+                        {move || saved().then(|| view! { <SuccessNotice message=TIMEZONE_SAVED /> })}
                         {move || {
                             general_error(error.get(), &["timezone"])
                                 .map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })

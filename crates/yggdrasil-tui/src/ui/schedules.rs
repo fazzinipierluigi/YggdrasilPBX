@@ -23,9 +23,9 @@ use yggdrasil_ui::pages::schedules::{
     rules_summary, visible_schedules,
 };
 use yggdrasil_ui::routing::{
-    EXCLUDE_LABEL, FIX_RULE_FIELDS, NO_SCHEDULE_REF, NO_SCHEDULE_RULES, PREVIEW_DESCRIPTION,
-    RULE_FIELD_TEXTS, RULE_SENTENCE_LABEL, RuleDraft, SCHEDULE_REF_HINT, SCHEDULE_REF_LABEL,
-    schedule_rule_sentence, times_label, to_json,
+    EXCLUDE_LABEL, FIX_RULE_FIELDS, NO_SCHEDULE_REF, NO_SCHEDULE_RULES, NO_SCHEDULE_USERS,
+    PREVIEW_DESCRIPTION, RULE_FIELD_TEXTS, RULE_SENTENCE_LABEL, RuleDraft, SCHEDULE_REF_HINT,
+    SCHEDULE_REF_LABEL, schedule_rule_sentence, times_label, to_json,
 };
 use yggdrasil_ui::server::{
     AccessLevel, HOLIDAYS_NAME, ManageError, PREVIEW_DAYS, Permissions, PreviewDay, ScheduleDetail,
@@ -313,7 +313,7 @@ impl Kind for Schedules {
             heading(&format!("Usato da ({})", detail.used_by.len())),
         ];
         if detail.used_by.is_empty() {
-            lines.push(Line::raw("  Nessuna rotta e nessun orario lo usano."));
+            lines.push(Line::raw(format!("  {NO_SCHEDULE_USERS}")));
         } else {
             lines.push(Line::raw(format!("  {}", detail.used_by.join(", "))));
         }
@@ -355,14 +355,26 @@ impl Kind for Schedules {
         Some(Self::detail_op(key))
     }
 
+    /// Senza la risposta su chi usa l'orario (errore, orario sparito) niente
+    /// conferma: direbbe che nulla blocca l'eliminazione.
     fn delete_confirm(key: &str, blockers: Option<Value>) -> Confirm {
-        let used_by = blockers
-            .and_then(|value| decode::<Option<ScheduleDetail>>(value).ok())
-            .flatten()
-            .map(|detail| detail.used_by)
-            .unwrap_or_default();
+        let question = format!("Eliminare l'orario {key}?");
+        let detail = match blockers.map(decode::<Option<ScheduleDetail>>) {
+            Some(Ok(Some(detail))) => detail,
+            Some(Ok(None)) => {
+                return Confirm::notice(question, vec![format!("L'orario {key} non esiste più.")]);
+            }
+            Some(Err(error)) => return Confirm::notice(question, vec![error.message]),
+            None => {
+                return Confirm::notice(
+                    question,
+                    vec!["Non è stato possibile leggere chi usa l'orario: riprova.".to_string()],
+                );
+            }
+        };
+        let used_by = detail.used_by;
         delete_confirm(DeleteInfo {
-            question: format!("Eliminare l'orario {key}?"),
+            question,
             description: DELETE_DESCRIPTION,
             subject: "l'orario",
             inbound: used_by,
@@ -395,7 +407,22 @@ impl Kind for Schedules {
         ))
     }
 
-    fn edit_form(row: &ScheduleRow, _fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
+    /// La descrizione si salva con le regole lette ora (l'elenco può
+    /// essere di prima di una modifica delle regole nel dettaglio).
+    fn edit_fetch(key: &str) -> Vec<Op> {
+        vec![Self::detail_op(key)]
+    }
+
+    fn edit_form(row: &ScheduleRow, fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
+        let detail: Option<ScheduleDetail> = fetched
+            .into_iter()
+            .next()
+            .map(decode)
+            .transpose()?
+            .flatten();
+        let Some(detail) = detail else {
+            return Err(ManageError::general(yggdrasil_ui::server::NOT_FOUND));
+        };
         Ok(form_overlay(
             vec![
                 "Il nome non si può cambiare: rotte e orari lo citano per nome. Le regole si cambiano dal dettaglio.".to_string(),
@@ -404,14 +431,14 @@ impl Kind for Schedules {
                 &format!("Modifica orario {}", row.name),
                 vec![
                     Field::text("description", "Descrizione")
-                        .with_value(row.description.clone().unwrap_or_default())
+                        .with_value(detail.description.unwrap_or_default())
                         .max_chars(200)
                         .hint(DESCRIPTION_HINT),
                 ],
             ),
             Submit::Schedule(ScheduleSave::Description {
                 name: row.name.clone(),
-                rules: row.rules.clone(),
+                rules: detail.rules,
             }),
         ))
     }

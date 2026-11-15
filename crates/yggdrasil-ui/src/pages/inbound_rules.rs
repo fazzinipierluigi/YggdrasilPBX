@@ -14,8 +14,8 @@ use crate::pages::route_rules::{
     order_hint, row_draggable, schedule_choices,
 };
 use crate::routing::{
-    INBOUND_RULE_INCOMPLETE, MAX_RULES, RULE_SENTENCE_LABEL, inbound_fallback_sentence,
-    inbound_rule_sentence, to_json,
+    INBOUND_RULE_INCOMPLETE, INBOUND_RULES_TITLE, MAX_RULES, RULE_SENTENCE_LABEL,
+    inbound_fallback_sentence, inbound_rule_gap, inbound_rule_sentence, to_json,
 };
 use crate::server::{
     DestinationOption, DestinationType, InboundRule, InboundRulesReorder, InboundRulesSet,
@@ -73,10 +73,7 @@ impl RuleRow {
 
 /// Regole complete: ogni regola ha un orario e un numero.
 pub fn inbound_rules_complete(rules: &[InboundRule]) -> bool {
-    rules.len() <= MAX_RULES
-        && rules
-            .iter()
-            .all(|rule| !rule.schedule.is_empty() && !rule.destination.number.is_empty())
+    rules.len() <= MAX_RULES && rules.iter().all(|rule| inbound_rule_gap(rule).is_none())
 }
 
 /// Scheda «Regole orarie».
@@ -108,7 +105,7 @@ pub fn InboundRulesCard(
             .collect_view();
         return view! {
             <div data-name="InboundRules">
-                <SectionCard title="Regole orarie" description=RULES_DESCRIPTION>
+                <SectionCard title=INBOUND_RULES_TITLE description=RULES_DESCRIPTION>
                     <div class="flex flex-col gap-2 text-sm">
                         {notice}
                         {(!rules.rules.is_empty()).then(|| view! { <ol class="flex list-decimal flex-col gap-1 pl-5">{items}</ol> })}
@@ -121,7 +118,7 @@ pub fn InboundRulesCard(
     };
     view! {
         <div data-name="InboundRules">
-            <SectionCard title="Regole orarie" description=RULES_DESCRIPTION>
+            <SectionCard title=INBOUND_RULES_TITLE description=RULES_DESCRIPTION>
                 <div class="flex flex-col gap-3">
                     {notice}
                     <InboundRulesForm initial=rules.rules route=route tenant=tenant choices=choices missing=missing />
@@ -343,7 +340,7 @@ fn InboundRuleRow(
     let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
     let sentence = move || {
         let rule = row.rule();
-        if rule.schedule.is_empty() || rule.destination.number.is_empty() {
+        if inbound_rule_gap(&rule).is_some() {
             return INBOUND_RULE_INCOMPLETE.to_string();
         }
         let gone = missing.contains(&rule.schedule);

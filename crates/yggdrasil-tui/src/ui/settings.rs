@@ -13,6 +13,7 @@ use serde_json::Value;
 use yggdrasil_ui::pages::settings::{
     COUNTRY_HINT, MASK_HINT, RETENTION_HINT, TIMEZONE_DESCRIPTION, TIMEZONE_HINT,
 };
+use yggdrasil_ui::routing::TIMEZONE_SAVED;
 use yggdrasil_ui::server::{
     ACCESS_DENIED, AccessLevel, INVALID_RETENTION, ManageError, TenantSettingsForm,
 };
@@ -278,7 +279,7 @@ pub fn timezone_op(form: &Form) -> Op {
 }
 
 pub fn timezone_done() -> String {
-    "Fuso orario salvato".to_string()
+    TIMEZONE_SAVED.to_string()
 }
 
 #[cfg(test)]

@@ -10,8 +10,8 @@ use ratatui::text::Line;
 
 use yggdrasil_ui::pages::trunk_pricing::{LIMIT_DESCRIPTION, LIMIT_HINT, TARIFF_DESCRIPTION};
 use yggdrasil_ui::routing::{
-    NO_LIMIT, NO_TARIFF, TariffDraft, format_amount, parse_amount, parse_max_channels,
-    parse_tariff, to_json,
+    CONCURRENT_CALLS_LABEL, LIMIT_TITLE, NO_LIMIT, NO_TARIFF, TariffDraft, format_amount,
+    parse_amount, parse_max_channels, parse_tariff, to_json,
 };
 use yggdrasil_ui::server::{ManageError, TariffLine, TrunkPricingView};
 
@@ -47,10 +47,10 @@ pub fn lines(pricing: Option<&TrunkPricingView>) -> Vec<Line<'static>> {
         lines.push(Line::styled("Lettura di listino e limite…", muted_style()));
         return lines;
     };
-    lines.push(heading("Limite di chiamate"));
+    lines.push(heading(LIMIT_TITLE));
     lines.push(Line::styled(LIMIT_DESCRIPTION, muted_style()));
     lines.push(item(
-        "  Chiamate contemporanee",
+        &format!("  {CONCURRENT_CALLS_LABEL}"),
         pricing
             .max_channels
             .map_or_else(|| NO_LIMIT.to_string(), |limit| limit.to_string()),
@@ -138,9 +138,9 @@ fn limit_form(trunk: &str, limit: Option<u32>) -> Overlay {
     Overlay::Form(form_overlay(
         vec![LIMIT_DESCRIPTION.to_string()],
         Form::new(
-            &format!("Limite di chiamate di {trunk}"),
+            &format!("{LIMIT_TITLE} di {trunk}"),
             vec![
-                Field::text("max_channels", "Chiamate contemporanee")
+                Field::text("max_channels", CONCURRENT_CALLS_LABEL)
                     .with_value(limit.map(|limit| limit.to_string()).unwrap_or_default())
                     .max_chars(4)
                     .hint(LIMIT_HINT),
@@ -234,6 +234,6 @@ pub fn op(save: &PricingSave, form: &Form) -> Result<Op, ManageError> {
 pub fn done(save: &PricingSave) -> String {
     match save {
         PricingSave::Tariff { trunk, .. } => format!("Listino di {trunk} salvato"),
-        PricingSave::Limit { trunk } => format!("Limite di chiamate di {trunk} salvato"),
+        PricingSave::Limit { trunk } => format!("{LIMIT_TITLE} di {trunk} salvato"),
     }
 }

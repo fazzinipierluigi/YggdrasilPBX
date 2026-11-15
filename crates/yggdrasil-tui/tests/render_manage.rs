@@ -3236,6 +3236,66 @@ mod routing {
     }
 
     #[test]
+    fn schedule_edit_and_delete_read_the_schedule_first() {
+        let mut app = writer();
+        open(&mut app, "Orari");
+        reply(
+            &mut app,
+            Section::Schedules,
+            Fetch::List,
+            to_json(&schedule_rows()),
+        );
+        press(&mut app, KeyCode::Down);
+        // La descrizione si salva con le regole lette ora, non con quelle
+        // dell'elenco.
+        let (purpose, op) = only_call(&press(&mut app, KeyCode::Char('e')));
+        assert_eq!(
+            purpose,
+            Purpose::Manage(Section::Schedules, Fetch::EditForm)
+        );
+        assert_eq!(
+            op,
+            Op::ScheduleGet {
+                name: "ufficio".into()
+            }
+        );
+        let mut newer = office();
+        newer.exclude = true;
+        app.on_reply(
+            purpose,
+            Ok(to_json(&Some(ScheduleDetail {
+                name: "ufficio".into(),
+                description: Some("Lun–ven 9–18".into()),
+                rules: vec![newer.clone()],
+                used_by: Vec::new(),
+            }))),
+        );
+        assert_eq!(
+            submitted(&press(&mut app, KeyCode::Enter)),
+            Op::ScheduleUpdate {
+                input: ScheduleInput {
+                    name: "ufficio".into(),
+                    description: "Lun–ven 9–18".into(),
+                    rules: serde_json::to_string(&vec![newer]).unwrap(),
+                }
+            }
+        );
+        app.on_reply(Purpose::Submit, Ok(Value::Null));
+        // Chi usa l'orario non si legge: nessuna conferma che dica «nulla
+        // blocca».
+        let (purpose, _) = only_call(&press(&mut app, KeyCode::Char('d')));
+        app.on_reply(
+            purpose,
+            Err(ClientError::Manage(ManageError::general(
+                "Servizio non disponibile",
+            ))),
+        );
+        let out = screen(&app);
+        assert!(out.contains("Non è stato possibile leggere"), "{out}");
+        assert!(press(&mut app, KeyCode::Char('s')).is_empty());
+    }
+
+    #[test]
     fn list_only_users_see_schedules_but_cannot_change_them() {
         let mut app = tenant(Permissions {
             routes: AccessLevel::Elenco,
@@ -3368,6 +3428,61 @@ mod routing {
                 ..
             }
         )));
+    }
+
+    /// Dopo un riordino le regole a video sono quelle di prima: nessun
+    /// tasto che scrive finché non si rileggono (scriverebbe l'ordine
+    /// vecchio, disfacendo il riordino).
+    #[test]
+    fn rule_writes_wait_for_the_reorder_and_the_re_read() {
+        let mut app = writer();
+        open_inbound(&mut app);
+        let (purpose, _) = only_call(&shift(&mut app, KeyCode::Down));
+        for code in [KeyCode::Char('x'), KeyCode::Char('n'), KeyCode::Char('m')] {
+            assert!(press(&mut app, code).is_empty(), "{code:?}");
+            assert!(app.overlays.is_empty(), "{code:?}");
+        }
+        app.on_reply(purpose, Ok(Value::Null));
+        // Riordino riuscito, regole non ancora rilette.
+        assert!(press(&mut app, KeyCode::Char('x')).is_empty());
+        assert!(app.overlays.is_empty());
+        assert!(press(&mut app, KeyCode::Char('n')).is_empty());
+        let mut swapped = inbound_rules();
+        swapped.swap(0, 1);
+        let now = app.now;
+        let actions = app.on_tick(now);
+        answer_detail(
+            &mut app,
+            actions
+                .into_iter()
+                .filter(|action| {
+                    matches!(
+                        action,
+                        Action::Call {
+                            purpose: Purpose::Manage(_, Fetch::Detail(_) | Fetch::Extra(_)),
+                            ..
+                        }
+                    )
+                })
+                .collect(),
+            inbound_detail(),
+            to_json(&Some(InboundRulesView {
+                rules: swapped.clone(),
+                fallback: RuleDestination::new(DestinationType::Extension, "100"),
+                missing_schedules: Vec::new(),
+            })),
+        );
+        // Rilette: `x` toglie la regola spostata (ora la seconda), dall'ordine
+        // nuovo.
+        assert!(press(&mut app, KeyCode::Char('x')).is_empty());
+        let (_, op) = command(&press(&mut app, KeyCode::Char('s')));
+        assert_eq!(
+            op,
+            Op::InboundRulesSet {
+                name: "principale".into(),
+                rules: serde_json::to_string(&swapped[..1]).unwrap(),
+            }
+        );
     }
 
     #[test]

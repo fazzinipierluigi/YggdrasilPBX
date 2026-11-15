@@ -11,7 +11,8 @@ use crate::pages::manage::{
     DetailItem, ErrorAlert, NoScriptNotice, SectionCard, TextField, field_error, use_hydrated,
 };
 use crate::routing::{
-    NO_LIMIT, NO_TARIFF, TariffDraft, format_amount, parse_max_channels, parse_tariff, to_json,
+    CONCURRENT_CALLS_LABEL, LIMIT_TITLE, NO_LIMIT, NO_TARIFF, TariffDraft, format_amount,
+    parse_max_channels, parse_tariff, to_json,
 };
 use crate::server::{TariffLine, TrunkLimitSet, TrunkPricingView, TrunkTariffSet};
 use icons::{Plus, Trash2};
@@ -101,9 +102,9 @@ pub fn TrunkPricingCards(
                 </SectionCard>
             </div>
             <div data-name="TrunkLimit">
-                <SectionCard title="Limite di chiamate" description=LIMIT_DESCRIPTION>
+                <SectionCard title=LIMIT_TITLE description=LIMIT_DESCRIPTION>
                     <dl>
-                        <DetailItem label="Chiamate contemporanee">{limit}</DetailItem>
+                        <DetailItem label=CONCURRENT_CALLS_LABEL>{limit}</DetailItem>
                     </dl>
                 </SectionCard>
             </div>
@@ -258,7 +259,7 @@ fn LimitEditor(max_channels: Option<u32>, trunk: String, tenant: String) -> impl
     let alert_tenant = tenant.clone();
     view! {
         <div data-name="TrunkLimit">
-            <SectionCard title="Limite di chiamate" description=LIMIT_DESCRIPTION>
+            <SectionCard title=LIMIT_TITLE description=LIMIT_DESCRIPTION>
                 <ActionForm action=save>
                     <div class="flex flex-col gap-3">
                         <input type="hidden" name="tenant" value=tenant />
@@ -266,7 +267,7 @@ fn LimitEditor(max_channels: Option<u32>, trunk: String, tenant: String) -> impl
                         <div class="sm:w-64">
                             <TextField
                                 name="max_channels"
-                                label="Chiamate contemporanee"
+                                label=CONCURRENT_CALLS_LABEL
                                 value=value
                                 input_type=InputType::Number
                                 min="1"

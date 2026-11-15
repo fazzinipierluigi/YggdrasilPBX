@@ -23,15 +23,16 @@ use serde_json::Value;
 use yggdrasil_ui::pages::route_rules::{flagged, moved, outbound_rule_dangling, schedule_choices};
 use yggdrasil_ui::pages::{inbound_rules, outbound_rules};
 use yggdrasil_ui::routing::{
-    ANY_SCHEDULE, CONDITION_FIELD_TEXTS, FIX_RULE_FIELDS, INBOUND_RULE_INCOMPLETE,
-    NO_OUTBOUND_RULES, RULE_SENTENCE_LABEL, group_error, group_text, inbound_fallback_sentence,
-    inbound_rule_sentence, missing_references, outbound_rule_sentence, parse_names, parse_prefixes,
+    ANY_SCHEDULE, CONDITION_FIELD_TEXTS, FALLBACK_GROUP_TITLE, FIX_RULE_FIELDS,
+    INBOUND_RULE_INCOMPLETE, INBOUND_RULES_TITLE, NO_OUTBOUND_RULES, OutboundRuleDraft,
+    RULE_SENTENCE_LABEL, group_error, group_text, inbound_fallback_sentence, inbound_rule_gap,
+    inbound_rule_sentence, missing_references, outbound_rule_sentence, parse_names,
     strategy_description, strategy_label, to_json,
 };
 use yggdrasil_ui::server::{
     DestinationType, InboundFormOptions, InboundRule, InboundRulesView, ManageError,
-    OutboundConditions, OutboundFormOptions, OutboundRule, OutboundRulesView, RuleDestination,
-    ScheduleRow, TrunkGroup, TrunkOption, TrunkStrategy,
+    OutboundFormOptions, OutboundRule, OutboundRulesView, RuleDestination, ScheduleRow, TrunkGroup,
+    TrunkOption, TrunkStrategy,
 };
 
 use crate::protocol::Op;
@@ -203,7 +204,10 @@ pub fn inbound_lines(view: Option<&InboundRulesView>) -> Vec<Line<'static>> {
         lines.push(Line::styled("Lettura delle regole…", muted_style()));
         return lines;
     };
-    lines.push(heading(&format!("Regole orarie ({})", view.rules.len())));
+    lines.push(heading(&format!(
+        "{INBOUND_RULES_TITLE} ({})",
+        view.rules.len()
+    )));
     lines.push(Line::styled(
         inbound_rules::RULES_DESCRIPTION,
         muted_style(),
@@ -320,22 +324,22 @@ pub fn inbound_fetched(
 }
 
 /// La regola in entrata del modulo: orario e numero scelti.
+/// La regola in entrata del modulo; incompleta ([`inbound_rule_gap`], come
+/// la web), l'errore sul campo che manca.
 fn inbound_rule(form: &Form) -> Result<InboundRule, ManageError> {
-    let schedule = form.value("schedule").trim().to_string();
-    if schedule.is_empty() {
-        return Err(ManageError::at("schedule", INBOUND_RULE_INCOMPLETE));
-    }
     let (kind, number) = destination_value(form);
-    if number.is_empty() {
-        return Err(ManageError::at(
+    let rule = InboundRule {
+        schedule: form.value("schedule").trim().to_string(),
+        destination: RuleDestination { kind, number },
+    };
+    match inbound_rule_gap(&rule) {
+        Some("schedule") => Err(ManageError::at("schedule", INBOUND_RULE_INCOMPLETE)),
+        Some(_) => Err(ManageError::at(
             "destination_number",
             INBOUND_RULE_INCOMPLETE,
-        ));
+        )),
+        None => Ok(rule),
     }
-    Ok(InboundRule {
-        schedule,
-        destination: RuleDestination { kind, number },
-    })
 }
 
 // --- Rotte in uscita -------------------------------------------------------
@@ -348,7 +352,7 @@ pub fn outbound_lines(view: Option<&OutboundRulesView>) -> Vec<Line<'static>> {
         lines.push(Line::styled("Lettura delle regole…", muted_style()));
         return lines;
     };
-    lines.push(heading("Gruppo «altrimenti»"));
+    lines.push(heading(FALLBACK_GROUP_TITLE));
     lines.push(Line::styled(
         outbound_rules::FALLBACK_DESCRIPTION,
         muted_style(),
@@ -491,7 +495,7 @@ pub fn outbound_fetched(
             return Ok(Overlay::Form(form_overlay(
                 vec![outbound_rules::FALLBACK_DESCRIPTION.to_string()],
                 Form::new(
-                    &format!("Gruppo «altrimenti» della rotta {route}"),
+                    &format!("{FALLBACK_GROUP_TITLE} della rotta {route}"),
                     group_fields("fallback", &view.fallback, trunks.as_deref()),
                 ),
                 Submit::RouteRule(RuleSave::Fallback {
@@ -508,8 +512,8 @@ pub fn outbound_fetched(
             .and_then(|index| view.rules.get(index))
             .cloned()
             .unwrap_or_default();
-        let conditions = &current.conditions;
-        let schedule = conditions.schedule.as_deref().unwrap_or_default();
+        let draft = OutboundRuleDraft::from_rule(&current);
+        let schedule = draft.schedule.as_str();
         let mut fields = vec![
             Field::select(
                 "schedule",
@@ -523,13 +527,13 @@ pub fn outbound_fetched(
             )),
         ];
         fields.extend(CONDITION_FIELD_TEXTS.iter().map(|spec| {
-            let values = match spec.field {
-                "classes" => &conditions.classes,
-                "extensions" => &conditions.extensions,
-                _ => &conditions.prefixes,
+            let value = match spec.field {
+                "classes" => &draft.classes,
+                "extensions" => &draft.extensions,
+                _ => &draft.prefixes,
             };
             Field::text(spec.field, spec.label)
-                .with_value(values.join(", "))
+                .with_value(value.clone())
                 .max_chars(400)
                 .hint(format!("{} Per esempio {}.", spec.hint, spec.example))
         }));
@@ -550,31 +554,39 @@ pub fn outbound_fetched(
     })())
 }
 
-/// Gruppo del modulo, con l'errore sul campo dei trunk.
-fn form_group(form: &Form, trunks_field: &str) -> Result<TrunkGroup, ManageError> {
-    let trunks = parse_names(form.value(trunks_field));
-    if let Some(message) = group_error(&trunks) {
-        return Err(ManageError::at(trunks_field, &message));
-    }
-    Ok(TrunkGroup {
-        trunks,
+/// Trunk e strategia scritti nel modulo (`trunks_field` è il campo dei
+/// trunk), senza controlli.
+fn written_group(form: &Form, trunks_field: &str) -> TrunkGroup {
+    TrunkGroup {
+        trunks: parse_names(form.value(trunks_field)),
         strategy: TrunkStrategy::from_value(form.value("strategy")).unwrap_or_default(),
-    })
+    }
 }
 
-/// La regola in uscita del modulo.
+/// Gruppo «altrimenti» del modulo, con l'errore sul suo campo.
+fn form_group(form: &Form, trunks_field: &str) -> Result<TrunkGroup, ManageError> {
+    let group = written_group(form, trunks_field);
+    match group_error(&group.trunks) {
+        Some(message) => Err(ManageError::at(trunks_field, &message)),
+        None => Ok(group),
+    }
+}
+
+/// La regola in uscita del modulo, letta come nella web
+/// ([`OutboundRuleDraft::to_rule`]); l'errore del gruppo va sul campo dei
+/// trunk.
 fn outbound_rule(form: &Form) -> Result<OutboundRule, ManageError> {
-    let schedule = form.value("schedule").trim();
-    let prefixes = parse_prefixes(form.value("prefixes"))
-        .map_err(|message| ManageError::at("prefixes", message))?;
-    Ok(OutboundRule {
-        conditions: OutboundConditions {
-            schedule: (!schedule.is_empty()).then(|| schedule.to_string()),
-            classes: parse_names(form.value("classes")),
-            extensions: parse_names(form.value("extensions")),
-            prefixes,
-        },
-        group: form_group(form, "trunks")?,
+    OutboundRuleDraft {
+        schedule: form.value("schedule").to_string(),
+        classes: form.value("classes").to_string(),
+        extensions: form.value("extensions").to_string(),
+        prefixes: form.value("prefixes").to_string(),
+        group: written_group(form, "trunks"),
+    }
+    .to_rule()
+    .map_err(|(field, message)| {
+        let field = if field == "group" { "trunks" } else { field };
+        ManageError::at(field, &message)
     })
 }
 

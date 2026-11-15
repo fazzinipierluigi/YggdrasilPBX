@@ -431,6 +431,10 @@ struct Detail<K: Kind> {
     cursor: usize,
     /// Scrittura di un [`DetailKey::Save`] in attesa, con il suo avviso.
     saving: Option<String>,
+    /// I dati in più sono di prima dell'ultima scrittura di un
+    /// [`DetailKey::Save`]: finché non si rileggono, i tasti del dettaglio
+    /// che scrivono si ignorano (scriverebbero l'ordine vecchio).
+    stale: bool,
     poll: Poll,
     /// Righe scorse (il dettaglio può essere più alto dell'area).
     scroll: u16,
@@ -616,9 +620,15 @@ impl<K: Kind> Manage<K> {
         if let Some(detail) = &mut self.detail {
             let opened = detail.opened(can_write);
             let cursor = opened.as_ref().and_then(|opened| opened.cursor);
+            // Tutti i tasti del dettaglio scrivono (o aprono un modulo che
+            // scrive): mai con una scrittura in attesa o dati da rileggere.
+            let busy = detail.saving.is_some() || detail.stale;
             let outcome = opened
                 .filter(|_| can_write)
                 .and_then(|opened| K::detail_key(key, &opened));
+            if busy && outcome.is_some() {
+                return Effects::default();
+            }
             if let Some(outcome) = outcome {
                 return match outcome {
                     DetailKey::Effects(effects) => *effects,
@@ -638,9 +648,6 @@ impl<K: Kind> Manage<K> {
                         )
                     }
                     DetailKey::Save { op, done, cursor } => {
-                        if detail.saving.is_some() {
-                            return Effects::default();
-                        }
                         detail.saving = Some(done);
                         detail.cursor = cursor;
                         Effects::actions(vec![Self::call(Fetch::DetailSave(detail.id), *op)])
@@ -723,6 +730,7 @@ impl<K: Kind> Manage<K> {
                         extra_error: None,
                         cursor: 0,
                         saving: None,
+                        stale: false,
                         poll: poll_for(K::DETAIL_PERIOD),
                         scroll: 0,
                         max_scroll: Cell::new(MAX_SCROLL),
@@ -860,8 +868,14 @@ impl<K: Kind> Manage<K> {
                     Ok(extra) => {
                         detail.extra = Some(extra);
                         detail.extra_error = None;
+                        detail.stale = false;
                     }
-                    Err(error) => detail.extra_error = Some(error.message),
+                    Err(error) => {
+                        if error.message == ACCESS_DENIED {
+                            detail.poll.stop();
+                        }
+                        detail.extra_error = Some(error.message);
+                    }
                 }
                 Effects::default()
             }
@@ -872,6 +886,7 @@ impl<K: Kind> Manage<K> {
                 let done = match self.detail.as_mut().filter(|detail| detail.id == id) {
                     Some(detail) => {
                         detail.poll.force();
+                        detail.stale = K::extra_op(&detail.key).is_some();
                         detail.saving.take()
                     }
                     None => None,
