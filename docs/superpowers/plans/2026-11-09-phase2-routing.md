@@ -139,11 +139,11 @@
 - Consumes: Task 5 (servizi), Task 1 (`ScheduleRule`).
 - Produces: voce «Orari» nel gruppo Telefonia (con `Routes: Elenco`); pagine elenco/crea/modifica orario con editor delle regole, anteprima dei prossimi 14 giorni e «Crea festività italiane»; regole nelle pagine delle rotte con trascinamento (`drag_and_drop`) e salvataggio dell'ordine; listino e limite nella pagina del trunk; fuso orario nelle impostazioni.
 
-- [ ] **Step 1: Test (falliscono):** SSR con `data-name` dei componenti; guardia `no_raw_controls` verde; voce di menu solo con `Routes: Elenco`; `assert_edit_page` per orario, rotta in entrata e in uscita; editor delle regole con nomi dei campi documentati; regola che cita un orario cancellato segnalata; listino visibile solo con `Trunks: Lettura`; server function con permessi.
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa** con il kit; il trascinamento salva l'ordine con la funzione di riordino del Task 5.
-- [ ] **Step 4:** build-site + `cargo test --workspace` + clippy → PASS; screenshot (chiaro/scuro, 1440/390) di elenco e modifica orario, rotte con regole, trunk con listino, guardati e corretti; prova nella demo: creare «Ufficio» e le festività, collegarli a una rotta in entrata, riordinare trascinando, impostare un listino, con i toast.
-- [ ] **Step 5: Commit** `feat: orari, regole delle rotte, listini e limite nel pannello web`.
+- [x] **Step 1: Test (falliscono):** SSR con `data-name` dei componenti; guardia `no_raw_controls` verde; voce di menu solo con `Routes: Elenco`; `assert_edit_page` per orario, rotta in entrata e in uscita; editor delle regole con nomi dei campi documentati; regola che cita un orario cancellato segnalata; listino visibile solo con `Trunks: Lettura`; server function con permessi.
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa** con il kit; il trascinamento salva l'ordine con la funzione di riordino del Task 5.
+- [x] **Step 4:** build-site + `cargo test --workspace` + clippy → PASS; screenshot (chiaro/scuro, 1440/390) di elenco e modifica orario, rotte con regole, trunk con listino, guardati e corretti; prova nella demo: creare «Ufficio» e le festività, collegarli a una rotta in entrata, riordinare trascinando, impostare un listino, con i toast.
+- [x] **Step 5: Commit** `feat: orari, regole delle rotte, listini e limite nel pannello web`.
 
 ### Task 8: TUI
 
