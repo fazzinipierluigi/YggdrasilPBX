@@ -247,6 +247,21 @@ fn ring_target(step: &CdrStepRow) -> String {
     }
 }
 
+/// La regola oraria ha deciso la destinazione (`outcome` = `sì`).
+fn schedule_matched(step: &CdrStepRow) -> bool {
+    step.outcome.as_deref() == Some("sì")
+}
+
+/// Esito di un tentativo sul trunk, con il trunk provato dopo se c'è:
+/// `non disponibile → trunk B`.
+fn trunk_try_result(step: &CdrStepRow) -> String {
+    let outcome = step.outcome.clone().unwrap_or_default();
+    match &step.detail {
+        Some(next) => format!("{outcome} → trunk {next}"),
+        None => outcome,
+    }
+}
+
 /// Frase della linea del tempo per un passaggio (senza il tempo, che si
 /// mostra con [`format_offset`]). Un `kind` sconosciuto (aggiunto da una
 /// versione successiva) diventa `"{kind}: {subject}"`.
@@ -262,8 +277,20 @@ pub fn step_sentence(step: &CdrStepRow) -> String {
             Some(user) => format!("Dalla postazione {subject}, occupata da {user}"),
             None => format!("Dalla postazione {subject}"),
         },
+        "schedule" => {
+            let destination = step.detail.as_deref().unwrap_or_default();
+            if subject.is_empty() {
+                format!("Altrimenti → {destination}")
+            } else if schedule_matched(step) {
+                format!("Orario {subject}: sì → {destination}")
+            } else {
+                format!("Orario {subject}: no")
+            }
+        }
         "outbound_route" => format!("Rotta in uscita {subject}"),
         "outbound_trunk" => format!("Uscita dal trunk {subject}"),
+        "trunk_try" => format!("Trunk {subject} {}", trunk_try_result(step)),
+        "trunk_full" => format!("Trunk {subject} pieno: rifiutata come occupato"),
         "queue_enter" => format!("Coda {subject}: in attesa"),
         "queue_leave" => {
             let start = match step.outcome.as_deref() {
@@ -338,8 +365,28 @@ pub fn step_columns(step: &CdrStepRow) -> [String; 5] {
             },
             outcome,
         ),
+        "schedule" => {
+            let destination = step.detail.clone().unwrap_or_default();
+            if subject.is_empty() {
+                (
+                    "Orario",
+                    "altrimenti".to_string(),
+                    format!("→ {destination}"),
+                )
+            } else if schedule_matched(step) {
+                ("Orario", subject, format!("sì → {destination}"))
+            } else {
+                ("Orario", subject, outcome)
+            }
+        }
         "outbound_route" => ("Rotta in uscita", subject, outcome),
         "outbound_trunk" => ("Uscita dal trunk", subject, outcome),
+        "trunk_try" => ("Tentativo sul trunk", subject, trunk_try_result(step)),
+        "trunk_full" => (
+            "Trunk pieno",
+            subject,
+            "rifiutata come occupato".to_string(),
+        ),
         "queue_enter" => ("Ingresso in coda", subject, outcome),
         "queue_leave" => ("Uscita dalla coda", subject, outcome),
         "ring" => (

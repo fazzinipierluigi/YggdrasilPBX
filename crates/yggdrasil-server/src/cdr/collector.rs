@@ -57,6 +57,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent, parse_ari_time_ms};
 use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
+use yggdrasil_telephony::config_gen::REFUSED_NUMBER_CAUSES;
 
 /// Nome dei `UserEvent` scritti nel dialplan generato.
 const MARKER_EVENT: &str = "YggStep";
@@ -168,6 +169,30 @@ enum RingState {
     Closed,
 }
 
+/// Tentativo in corso su un trunk di una rotta in uscita: il canale del
+/// trunk e gli indici dei passaggi che produce (`outbound_trunk` con più
+/// trunk, e lo squillo).
+#[derive(Debug)]
+struct TrunkAttempt {
+    trunk: String,
+    peer: String,
+    steps: Vec<usize>,
+}
+
+/// Tentativo su un trunk che non ha portato la chiamata (marcatore
+/// `trunk_try` non disponibile, congestionato o pieno): diventa un
+/// passaggio `trunk_try` se segue un tentativo su un altro trunk.
+#[derive(Debug)]
+struct FailedAttempt {
+    at_ms: i64,
+    trunk: String,
+    outcome: &'static str,
+    /// Canale e passaggi del tentativo, se il `Dial` c'è stato (un trunk
+    /// pieno non viene chiamato).
+    peer: Option<String>,
+    steps: Vec<usize>,
+}
+
 /// Coda in cui il chiamante sta aspettando.
 #[derive(Debug)]
 struct OpenQueue {
@@ -219,6 +244,20 @@ struct OpenCall {
     /// Occupante della postazione da cui parte la chiamata (marcatore
     /// `hotdesk` del primo canale): è lui il chiamante.
     desk_user: Option<String>,
+    /// La chiamata è passata da una rotta in uscita.
+    routed_out: bool,
+    /// Il marcatore della rotta in uscita non ha il trunk (rotta con più
+    /// trunk): `outbound_trunk` viene dai tentativi.
+    trunk_from_attempts: bool,
+    attempt: Option<TrunkAttempt>,
+    failed_attempt: Option<FailedAttempt>,
+    /// Passaggi tolti alla chiusura: squilli (e uscite dal trunk) dei
+    /// tentativi seguiti da un tentativo su un altro trunk.
+    dropped_steps: HashSet<usize>,
+    /// Peer di quei tentativi: non contano per l'esito né per la chiusura.
+    superseded: HashSet<String>,
+    /// Trunk pieno in entrata: la chiamata è rifiutata come occupato.
+    refused_busy: bool,
 }
 
 /// Accumulatore delle chiamate aperte.
@@ -559,6 +598,10 @@ impl Collector {
             }
             if external && let Some(state) = call.channel_mut(&peer.id) {
                 state.trunk = true;
+            }
+            if external && call.routed_out {
+                let trunk = identifier(&endpoint_of(&peer.name)).to_string();
+                call.trunk_dial(at_ms, &trunk, &peer.id);
             }
             // Più telefoni dello stesso interno chiamati insieme dallo
             // stesso canale (un canale per contatto): un solo passaggio,
@@ -920,6 +963,13 @@ impl OpenCall {
             transferers: HashSet::new(),
             transferred: false,
             desk_user: None,
+            routed_out: false,
+            trunk_from_attempts: false,
+            attempt: None,
+            failed_attempt: None,
+            dropped_steps: HashSet::new(),
+            superseded: HashSet::new(),
+            refused_busy: false,
         }
     }
 
@@ -1026,30 +1076,47 @@ impl OpenCall {
                 });
             }
             "inbound_route" => {
-                let (route, trunk, did) = (get("route"), get("trunk"), get("did"));
-                if !did.is_empty() {
-                    self.did = Some(did.clone());
-                }
-                match self.steps.iter_mut().find(|s| s.kind == "inbound_trunk") {
-                    Some(entry) => {
-                        if !did.is_empty() {
-                            entry.detail = Some(did);
-                        }
-                    }
-                    None => self.steps.push(RawStep {
-                        detail: non_empty(did),
-                        ..step("inbound_trunk", trunk)
-                    }),
-                }
+                let route = get("route");
+                self.inbound_entry(at_ms, get("trunk"), get("did"));
                 self.inbound_route = Some(route.clone());
                 self.steps.push(step("inbound_route", route));
+            }
+            "trunk_full" => {
+                // Trunk al limite di canali: il dialplan rifiuta la chiamata
+                // come occupato (`Busy()`), senza rotta.
+                let trunk = get("trunk");
+                self.inbound_entry(at_ms, trunk.clone(), get("did"));
+                self.refused_busy = true;
+                self.steps.push(step("trunk_full", trunk));
+            }
+            "schedule" => {
+                // Una regola oraria della rotta in entrata (`schedule` vuoto:
+                // «altrimenti»): corrisponde o no, e dove manda.
+                let matched = get("matched") == "1";
+                self.steps.push(RawStep {
+                    outcome: Some(if matched { "sì" } else { "no" }.to_string()),
+                    detail: non_empty(destination_label(&get("destination"), &get("number"))),
+                    ..step("schedule", get("schedule"))
+                });
             }
             "outbound_route" => {
                 // Dopo un trasferimento la rotta in uscita è un passaggio
                 // del percorso, non cambia la direzione della chiamata.
                 self.outbound |= !self.transferred;
+                self.routed_out = true;
                 self.steps.push(step("outbound_route", get("route")));
-                self.steps.push(step("outbound_trunk", get("trunk")));
+                // Con più trunk il marcatore non ha il trunk: lo dicono i
+                // tentativi (vedi `trunk_dial`).
+                let trunk = get("trunk");
+                if trunk.is_empty() {
+                    self.trunk_from_attempts = true;
+                } else {
+                    self.steps.push(step("outbound_trunk", trunk));
+                }
+            }
+            "trunk_try" => {
+                let trunk = get("trunk");
+                self.trunk_try(at_ms, trunk, &get("status"), &get("cause"));
             }
             "queue" => {
                 let number = get("queue");
@@ -1063,6 +1130,110 @@ impl OpenCall {
             }
             _ => {}
         }
+    }
+
+    /// Entrata dal trunk `trunk` con il DID `did` del marcatore: il DID
+    /// passa nel passaggio `inbound_trunk`, che nasce qui se manca.
+    fn inbound_entry(&mut self, at_ms: i64, trunk: String, did: String) {
+        if !did.is_empty() {
+            self.did = Some(did.clone());
+        }
+        match self.steps.iter_mut().find(|s| s.kind == "inbound_trunk") {
+            Some(entry) => {
+                if !did.is_empty() {
+                    entry.detail = Some(did);
+                }
+            }
+            None => self.steps.push(RawStep {
+                at_ms,
+                kind: "inbound_trunk".to_string(),
+                subject: trunk,
+                subject_external: false,
+                outcome: None,
+                duration_ms: None,
+                detail: non_empty(did),
+                from: None,
+            }),
+        }
+    }
+
+    /// Marcatore `trunk_try` dopo un tentativo su `trunk`. Solo un trunk che
+    /// non ha portato la chiamata (come nel dialplan: `CHANUNAVAIL` salvo
+    /// numero rifiutato, `CONGESTION`, `FULL` del limite di canali) apre un
+    /// tentativo fallito; occupato, nessuna risposta e annullata sono
+    /// l'esito dello squillo.
+    fn trunk_try(&mut self, at_ms: i64, trunk: String, status: &str, cause: &str) {
+        let refused = cause
+            .parse::<u8>()
+            .is_ok_and(|cause| REFUSED_NUMBER_CAUSES.contains(&cause));
+        let outcome = match status {
+            "FULL" => "pieno",
+            "CONGESTION" => "congestionato",
+            "CHANUNAVAIL" if !refused => "non disponibile",
+            _ => return,
+        };
+        self.next_attempt(&trunk);
+        let (peer, steps) = match self.attempt.take() {
+            Some(attempt) if attempt.trunk == trunk => (Some(attempt.peer), attempt.steps),
+            other => {
+                self.attempt = other;
+                (None, Vec::new())
+            }
+        };
+        self.failed_attempt = Some(FailedAttempt {
+            at_ms,
+            trunk,
+            outcome,
+            peer,
+            steps,
+        });
+    }
+
+    /// Comincia un tentativo su `trunk`: il tentativo fallito su un altro
+    /// trunk diventa il passaggio `trunk_try` verso questo, e il suo squillo
+    /// esce dal percorso e dall'esito.
+    fn next_attempt(&mut self, trunk: &str) {
+        if self
+            .failed_attempt
+            .as_ref()
+            .is_none_or(|failed| failed.trunk == trunk)
+        {
+            return;
+        }
+        if let Some(mut failed) = self.failed_attempt.take() {
+            self.dropped_steps.extend(std::mem::take(&mut failed.steps));
+            self.superseded.extend(failed.peer.clone());
+            self.steps
+                .push(failed_step(failed, Some(trunk.to_string())));
+        }
+    }
+
+    /// `Dial` di una rotta in uscita verso il canale `peer` del trunk
+    /// `trunk`, prima del suo passaggio `ring`. Con più trunk nella rotta
+    /// il trunk usato è un passaggio `outbound_trunk` del tentativo.
+    fn trunk_dial(&mut self, at_ms: i64, trunk: &str, peer: &str) {
+        self.next_attempt(trunk);
+        let mut steps = Vec::new();
+        if self.trunk_from_attempts {
+            steps.push(self.steps.len());
+            self.steps.push(RawStep {
+                at_ms,
+                kind: "outbound_trunk".to_string(),
+                subject: trunk.to_string(),
+                subject_external: false,
+                outcome: None,
+                duration_ms: None,
+                detail: None,
+                from: None,
+            });
+        }
+        // Il passaggio `ring` che segue.
+        steps.push(self.steps.len());
+        self.attempt = Some(TrunkAttempt {
+            trunk: trunk.to_string(),
+            peer: peer.to_string(),
+            steps,
+        });
     }
 
     /// Il cellulare comincia a squillare (marcatore `ring` della gamba `;2`
@@ -1186,11 +1357,9 @@ impl OpenCall {
         let mut relevant: Vec<&str> = vec![first.info.id.as_str()];
         relevant.extend(self.answered_peers.iter().map(String::as_str));
         if self.answered_ms.is_none()
-            && let Some(peer) = self
-                .ring_order
-                .iter()
-                .rev()
-                .find(|peer| !self.mobile_rejected.contains(*peer))
+            && let Some(peer) = self.ring_order.iter().rev().find(|peer| {
+                !self.mobile_rejected.contains(*peer) && !self.superseded.contains(*peer)
+            })
             && self
                 .ring_status
                 .get(peer)
@@ -1222,6 +1391,20 @@ impl OpenCall {
     }
 
     fn finish(mut self, interrupted: bool) -> CompletedCall {
+        // Ultimo tentativo fallito, senza un trunk dopo: se il trunk ha
+        // squillato l'esito è nello squillo, se era pieno resta il passaggio.
+        if let Some(failed) = self.failed_attempt.take()
+            && failed.peer.is_none()
+        {
+            self.steps.push(failed_step(failed, None));
+        }
+        if !self.dropped_steps.is_empty() {
+            let mut index = 0;
+            self.steps.retain(|_| {
+                index += 1;
+                !self.dropped_steps.contains(&(index - 1))
+            });
+        }
         let ended_ms = if interrupted {
             self.last_ms
         } else {
@@ -1282,6 +1465,7 @@ impl OpenCall {
         let statuses: Vec<&str> = self
             .ring_order
             .iter()
+            .filter(|peer| !self.superseded.contains(*peer))
             .filter_map(|peer| self.ring_status.get(peer))
             .map(String::as_str)
             .collect();
@@ -1289,6 +1473,8 @@ impl OpenCall {
             OutcomeKind::Interrupted
         } else if self.answered_ms.is_some() {
             OutcomeKind::Answered
+        } else if self.refused_busy {
+            OutcomeKind::Busy
         } else if self.queue_entered {
             OutcomeKind::LostInQueue
         } else if statuses.iter().any(|s| matches!(*s, "CANCEL" | "NOANSWER")) {
@@ -1415,6 +1601,32 @@ fn late_channel(event: &AriCallEvent) -> Option<&str> {
             ..
         } => Some(&transferer_first_leg.id),
     }
+}
+
+/// Passaggio `trunk_try` di un tentativo fallito; `next` è il trunk
+/// provato dopo.
+fn failed_step(failed: FailedAttempt, next: Option<String>) -> RawStep {
+    RawStep {
+        at_ms: failed.at_ms,
+        kind: "trunk_try".to_string(),
+        subject: failed.trunk,
+        subject_external: false,
+        outcome: Some(failed.outcome.to_string()),
+        duration_ms: None,
+        detail: next,
+        from: None,
+    }
+}
+
+/// Destinazione di una regola oraria come si legge nel percorso:
+/// `interno 100`, `coda 600`; un tipo sconosciuto resta com'è.
+fn destination_label(kind: &str, number: &str) -> String {
+    let kind = match kind {
+        "extension" => "interno",
+        "queue" => "coda",
+        other => other,
+    };
+    format!("{kind} {number}").trim().to_string()
 }
 
 fn queue_leave(queue: OpenQueue, at_ms: i64, outcome: &str) -> RawStep {
@@ -1617,6 +1829,19 @@ mod tests {
         include_str!("../../tests/fixtures/cdr/desk_blind_transfer_external_asterisk22.jsonl");
     const REAL_DESK_CALL: &str =
         include_str!("../../tests/fixtures/cdr/desk_occupied_call_asterisk22.jsonl");
+    // Fase 2, instradamento: registrazioni vere da Asterisk 22.11.
+    const REAL_SCHEDULE_QUEUE: &str =
+        include_str!("../../tests/fixtures/cdr/schedule_matches_queue_asterisk22.jsonl");
+    const REAL_SCHEDULE_OTHERWISE: &str =
+        include_str!("../../tests/fixtures/cdr/schedule_otherwise_extension_asterisk22.jsonl");
+    const REAL_FAILOVER: &str =
+        include_str!("../../tests/fixtures/cdr/failover_answered_asterisk22.jsonl");
+    const REAL_FAILOVER_BUSY: &str =
+        include_str!("../../tests/fixtures/cdr/failover_busy_asterisk22.jsonl");
+    const REAL_FAILOVER_CONGESTED: &str =
+        include_str!("../../tests/fixtures/cdr/failover_all_congested_asterisk22.jsonl");
+    const REAL_TRUNK_LIMIT: &str =
+        include_str!("../../tests/fixtures/cdr/trunk_limit_asterisk22.jsonl");
 
     /// 2026-11-09T10:00:00+0100 in millisecondi Unix.
     const TEN: i64 = 1_794_214_800_000;
@@ -3404,5 +3629,267 @@ mod tests {
         let b = if a < b { b } else { b + 1 };
         rows.insert(b, row);
         rows.join("\n")
+    }
+
+    // --- Fase 2, instradamento: orari, failover, limite di canali ----------
+
+    /// Entrata con regole: «Chiuso» non corrisponde, «Ufficio» sì e manda
+    /// alla coda 600, dove risponde 101.
+    #[test]
+    fn real_schedule_decides_the_inbound_destination() {
+        let call = one(REAL_SCHEDULE_QUEUE);
+        assert_eq!(call.direction, Direction::Inbound);
+        assert_eq!(call.callee_number, "555100");
+        assert_eq!(call.callee_name, "centralino");
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by.as_deref(), Some("101"));
+        assert_eq!(
+            path(&call),
+            [
+                ("inbound_trunk", "prov", false, NO, Some("555100")),
+                ("inbound_route", "centralino", false, NO, NO),
+                ("schedule", "Chiuso", false, Some("no"), Some("interno 101")),
+                ("schedule", "Ufficio", false, Some("sì"), Some("coda 600")),
+                ("queue_enter", "600", false, NO, NO),
+                ("ring", "101", false, Some("risposto"), NO),
+                ("queue_leave", "600", false, Some("risposta"), NO),
+                ("hangup", "chiamato", false, NO, Some("16 Normal Clearing")),
+            ]
+        );
+    }
+
+    /// Nessun orario corrisponde: «altrimenti» (marcatore con `schedule`
+    /// vuoto, arrivato da ARI come stringa vuota) verso l'interno 100.
+    #[test]
+    fn real_otherwise_decides_the_inbound_destination() {
+        assert!(REAL_SCHEDULE_OTHERWISE.contains(r#""schedule":"","matched":"1""#));
+        let call = one(REAL_SCHEDULE_OTHERWISE);
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by.as_deref(), Some("100"));
+        assert_eq!(
+            path(&call),
+            [
+                ("inbound_trunk", "prov", false, NO, Some("555200")),
+                ("inbound_route", "notte", false, NO, NO),
+                ("schedule", "Chiuso", false, Some("no"), Some("coda 600")),
+                ("schedule", "", false, Some("sì"), Some("interno 100")),
+                ("ring", "100", false, Some("risposto"), NO),
+                ("hangup", "chiamato", false, NO, Some("16 Normal Clearing")),
+            ]
+        );
+    }
+
+    /// Failover: il trunk `dead` dà congestione, la chiamata esce da `prov`.
+    /// Un solo record; il tentativo fallito è un passaggio `trunk_try` con
+    /// il trunk successivo, non uno squillo.
+    #[test]
+    fn real_failover_to_the_second_trunk_is_one_record() {
+        let call = one(REAL_FAILOVER);
+        assert_eq!(call.direction, Direction::Outbound);
+        assert_eq!(call.callee_number, "0200123");
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by, None);
+        assert_eq!(
+            path(&call),
+            [
+                ("outbound_route", "nazionali", false, NO, NO),
+                (
+                    "trunk_try",
+                    "dead",
+                    false,
+                    Some("congestionato"),
+                    Some("prov")
+                ),
+                ("outbound_trunk", "prov", false, NO, NO),
+                ("ring", "0200123", true, Some("risposto"), NO),
+                ("hangup", "chiamato", false, NO, Some("16 Normal Clearing")),
+            ]
+        );
+    }
+
+    /// Dopo il failover il secondo trunk dà occupato: si chiude lì e
+    /// l'esito è quello dell'ultimo tentativo.
+    #[test]
+    fn real_failover_then_busy_is_busy() {
+        let call = one(REAL_FAILOVER_BUSY);
+        assert_eq!(call.outcome, OutcomeKind::Busy);
+        assert_eq!(
+            path(&call),
+            [
+                ("outbound_route", "nazionali", false, NO, NO),
+                (
+                    "trunk_try",
+                    "dead",
+                    false,
+                    Some("congestionato"),
+                    Some("prov")
+                ),
+                ("outbound_trunk", "prov", false, NO, NO),
+                ("ring", "0200126", true, Some("occupato"), NO),
+                ("hangup", "chiamato", false, NO, Some("17 User busy")),
+            ]
+        );
+    }
+
+    /// Tutti i trunk in congestione: l'ultimo tentativo resta lo squillo
+    /// non raggiungibile, la chiamata è fallita.
+    #[test]
+    fn real_all_trunks_congested_is_failed() {
+        let call = one(REAL_FAILOVER_CONGESTED);
+        assert_eq!(call.outcome, OutcomeKind::Failed);
+        assert_eq!(call.callee_number, "0200125");
+        assert_eq!(
+            path(&call)[..5],
+            [
+                ("outbound_route", "nazionali", false, NO, NO),
+                (
+                    "trunk_try",
+                    "dead",
+                    false,
+                    Some("congestionato"),
+                    Some("prov")
+                ),
+                (
+                    "trunk_try",
+                    "prov",
+                    false,
+                    Some("congestionato"),
+                    Some("prov2")
+                ),
+                ("outbound_trunk", "prov2", false, NO, NO),
+                ("ring", "0200125", true, Some("non raggiungibile"), NO),
+            ]
+        );
+        assert_eq!(call.steps.len(), 6, "{:#?}", call.steps);
+        assert_eq!(call.steps[5].kind, "hangup");
+    }
+
+    /// Limite di un canale su `prov`, occupato da una chiamata in uscita:
+    /// un'entrata su `prov` è rifiutata come occupato, un'uscita salta
+    /// `prov` (pieno) ed esce da `prov2`.
+    #[test]
+    fn real_trunk_limit_refuses_inbound_and_skips_outbound() {
+        let calls = run(REAL_TRUNK_LIMIT);
+        assert_eq!(calls.len(), 3, "{calls:#?}");
+        let by_id = |id: &str| {
+            calls
+                .iter()
+                .find(|c| c.linkedid == id)
+                .unwrap_or_else(|| panic!("nessuna chiamata {id}"))
+        };
+        let holding = by_id("1794712883.14");
+        assert_eq!(holding.outcome, OutcomeKind::Answered);
+        assert_eq!(
+            path(holding)[..3],
+            [
+                ("outbound_route", "nazionali", false, NO, NO),
+                (
+                    "trunk_try",
+                    "dead",
+                    false,
+                    Some("congestionato"),
+                    Some("prov")
+                ),
+                ("outbound_trunk", "prov", false, NO, NO),
+            ]
+        );
+
+        let refused = by_id("1794712888.17");
+        assert_eq!(refused.direction, Direction::Inbound);
+        assert_eq!(refused.outcome, OutcomeKind::Busy);
+        assert_eq!(refused.callee_number, "555100");
+        assert_eq!(refused.callee_name, "");
+        assert_eq!(
+            path(refused),
+            [
+                ("inbound_trunk", "prov", false, NO, Some("555100")),
+                ("trunk_full", "prov", false, NO, NO),
+                ("hangup", "chiamante", false, NO, Some("17 User busy")),
+            ]
+        );
+
+        let skipped = by_id("1794712892.18");
+        assert_eq!(skipped.outcome, OutcomeKind::Answered);
+        assert_eq!(
+            path(skipped),
+            [
+                ("outbound_route", "nazionali", false, NO, NO),
+                (
+                    "trunk_try",
+                    "dead",
+                    false,
+                    Some("congestionato"),
+                    Some("prov")
+                ),
+                ("trunk_try", "prov", false, Some("pieno"), Some("prov2")),
+                ("outbound_trunk", "prov2", false, NO, NO),
+                ("ring", "0200125", true, Some("risposto"), NO),
+                ("hangup", "chiamato", false, NO, Some("16 Normal Clearing")),
+            ]
+        );
+    }
+
+    /// Rotta con un solo trunk e il limite (il marcatore della rotta ha il
+    /// trunk): pieno, la chiamata finisce in congestione e il percorso lo
+    /// dice dopo l'uscita dal trunk della Fase 1.
+    #[test]
+    fn single_trunk_full_keeps_the_phase1_steps() {
+        let mut rows = lines(REAL_FAILOVER_CONGESTED);
+        // Solo il chiamante: rotta con `trunk: dead`, poi `dead` pieno.
+        rows.retain(|l| l.contains("acme-101-0000000a") && !l.contains("\"type\":\"Dial\""));
+        let fixture = rows
+            .iter()
+            .filter(|l| !l.contains("trunk_try"))
+            .map(|l| {
+                l.replace(
+                    r#""route":"nazionali","trunk":"""#,
+                    r#""route":"nazionali","trunk":"dead""#,
+                )
+            })
+            .collect::<Vec<_>>();
+        let marker = fixture
+            .iter()
+            .position(|l| l.contains("outbound_route"))
+            .unwrap();
+        let mut fixture = fixture;
+        let full = fixture[marker].replace(
+            r#""kind":"outbound_route","route":"nazionali","trunk":"dead""#,
+            r#""kind":"trunk_try","trunk":"dead","status":"FULL""#,
+        );
+        fixture.insert(marker + 1, full);
+        let call = one(&fixture.join("\n"));
+        assert_eq!(call.outcome, OutcomeKind::Failed);
+        assert_eq!(
+            path(&call)[..3],
+            [
+                ("outbound_route", "nazionali", false, NO, NO),
+                ("outbound_trunk", "dead", false, NO, NO),
+                ("trunk_try", "dead", false, Some("pieno"), NO),
+            ]
+        );
+    }
+
+    /// `CHANUNAVAIL` con una causa di numero rifiutato (1, 3, 28) non fa
+    /// failover: nessun passaggio `trunk_try`, resta lo squillo.
+    #[test]
+    fn refused_number_is_not_a_failover() {
+        let fixture = REAL_FAILOVER_BUSY
+            .replace(
+                r#""status":"BUSY","cause":"17""#,
+                r#""status":"CHANUNAVAIL","cause":"28""#,
+            )
+            .replace(r#""dialstatus":"BUSY""#, r#""dialstatus":"CHANUNAVAIL""#);
+        let call = one(&fixture);
+        let kinds: Vec<_> = path(&call).into_iter().map(|s| (s.0, s.1)).collect();
+        assert_eq!(
+            kinds[..4],
+            [
+                ("outbound_route", "nazionali"),
+                ("trunk_try", "dead"),
+                ("outbound_trunk", "prov"),
+                ("ring", "0200126"),
+            ]
+        );
+        assert_eq!(call.outcome, OutcomeKind::Failed);
     }
 }

@@ -684,8 +684,9 @@ fn group_orders<'t>(trunks: &[&'t Trunk], strategy: TrunkStrategy) -> GroupOrder
 /// Cause (Q.850) con cui un trunk dà `CHANUNAVAIL` perché ha rifiutato il
 /// numero: 1 numero inesistente, 3 nessuna rotta verso la destinazione, 28
 /// formato non valido (su Asterisk 22.11 un 404 del provider dà 1, un 484
-/// dà 28). Con queste non si passa al trunk successivo.
-const REFUSED_NUMBER_CAUSES: [u8; 3] = [1, 3, 28];
+/// dà 28). Con queste non si passa al trunk successivo (anche il registro
+/// chiamate le usa per riconoscere un failover).
+pub const REFUSED_NUMBER_CAUSES: [u8; 3] = [1, 3, 28];
 
 /// Valori che servono a scrivere i tentativi di una rotta.
 struct Attempts<'a> {

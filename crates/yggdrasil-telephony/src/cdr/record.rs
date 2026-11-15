@@ -73,7 +73,13 @@ pub struct Party {
 /// vale `inbound_trunk`, `inbound_route`, `outbound_route`, `outbound_trunk`,
 /// `queue_enter`, `queue_leave`, `ring`, `transfer`, `hangup`; dalla Fase 2
 /// anche `hotdesk` (postazione in `subject`, occupante in `detail`) e il
-/// `ring` verso il cellulare (numero esterno, `detail` = `cellulare`).
+/// `ring` verso il cellulare (numero esterno, `detail` = `cellulare`); con
+/// l'instradamento `schedule` (orario in `subject`, vuoto per «altrimenti»;
+/// `outcome` `sì`/`no`; destinazione in `detail`, come `coda 600`),
+/// `trunk_try` (trunk che non ha portato la chiamata in `subject`, `outcome`
+/// `non disponibile`/`congestionato`/`pieno`, trunk provato dopo in
+/// `detail`) e `trunk_full` (trunk pieno in entrata: rifiutata come
+/// occupato).
 /// `subject_kind` dice se `subject` è un numero esterno da censurare.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {

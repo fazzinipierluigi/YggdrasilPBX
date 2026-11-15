@@ -1316,3 +1316,81 @@ fn offsets_and_durations() {
     assert_eq!(format_duration(3_723_000), "1:02:03");
     assert_eq!(format_duration(-1), "0:00");
 }
+
+/// Fase 2, instradamento: orari delle rotte in entrata, tentativi sui trunk
+/// in uscita e trunk pieno in entrata.
+#[test]
+fn schedule_failover_and_channel_limit_steps() {
+    let office = CdrStepRow {
+        offset_ms: 10,
+        outcome: Some("sì".to_string()),
+        detail: Some("coda vendite".to_string()),
+        ..row("schedule", "Ufficio")
+    };
+    assert_eq!(step_sentence(&office), "Orario Ufficio: sì → coda vendite");
+    assert_eq!(
+        step_columns(&office),
+        ["+0s", "Orario", "Ufficio", "sì → coda vendite", ""].map(str::to_string)
+    );
+    let closed = CdrStepRow {
+        outcome: Some("no".to_string()),
+        detail: Some("interno 101".to_string()),
+        ..row("schedule", "Chiuso")
+    };
+    assert_eq!(step_sentence(&closed), "Orario Chiuso: no");
+    assert_eq!(
+        step_columns(&closed),
+        ["+0s", "Orario", "Chiuso", "no", ""].map(str::to_string)
+    );
+    let otherwise = CdrStepRow {
+        outcome: Some("sì".to_string()),
+        detail: Some("interno 100".to_string()),
+        ..row("schedule", "")
+    };
+    assert_eq!(step_sentence(&otherwise), "Altrimenti → interno 100");
+    assert_eq!(
+        step_columns(&otherwise),
+        ["+0s", "Orario", "altrimenti", "→ interno 100", ""].map(str::to_string)
+    );
+
+    let unavailable = CdrStepRow {
+        outcome: Some("non disponibile".to_string()),
+        detail: Some("B".to_string()),
+        ..row("trunk_try", "A")
+    };
+    assert_eq!(
+        step_sentence(&unavailable),
+        "Trunk A non disponibile → trunk B"
+    );
+    assert_eq!(
+        step_columns(&unavailable),
+        [
+            "+0s",
+            "Tentativo sul trunk",
+            "A",
+            "non disponibile → trunk B",
+            ""
+        ]
+        .map(str::to_string)
+    );
+    // L'ultimo tentativo, senza un trunk successivo.
+    let full = CdrStepRow {
+        outcome: Some("pieno".to_string()),
+        ..row("trunk_try", "A")
+    };
+    assert_eq!(step_sentence(&full), "Trunk A pieno");
+    assert_eq!(
+        step_columns(&full),
+        ["+0s", "Tentativo sul trunk", "A", "pieno", ""].map(str::to_string)
+    );
+
+    let refused = row("trunk_full", "A");
+    assert_eq!(
+        step_sentence(&refused),
+        "Trunk A pieno: rifiutata come occupato"
+    );
+    assert_eq!(
+        step_columns(&refused),
+        ["+0s", "Trunk pieno", "A", "rifiutata come occupato", ""].map(str::to_string)
+    );
+}
