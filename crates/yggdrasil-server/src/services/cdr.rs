@@ -191,9 +191,11 @@ pub async fn set_default_path_view(
 
 /// Valida e salva le impostazioni, poi aggiorna la conservazione dei
 /// record. Il Paese si accetta anche minuscolo. Errori di validazione:
-/// `Invalid` sul campo `retention_months` o `default_country`.
+/// `Invalid` sul campo `retention_months`, `default_country` o `timezone`.
+/// Se il fuso orario cambia, rigenera la configurazione: gli orari del
+/// dialplan si valutano in quel fuso.
 pub async fn settings_update(
-    _state: &AppState,
+    state: &AppState,
     tenant: &TenantContext,
     mut new: TenantSettings,
 ) -> Result<(), ServiceError> {
@@ -214,6 +216,9 @@ pub async fn settings_update(
             message: "Paese predefinito sconosciuto".to_string(),
         });
     }
+    new.timezone = settings::canonical_timezone(&new.timezone)
+        .map_err(|error| ServiceError::from_validation(error, "timezone", false))?;
+    let previous = settings_get(state, tenant).await?.timezone;
     settings::update_settings(&tenant.db, &new)
         .await
         .map_err(|error| match error {
@@ -222,7 +227,32 @@ pub async fn settings_update(
                 message,
             },
             error => ServiceError::internal(error),
-        })
+        })?;
+    if new.timezone != previous {
+        super::regenerate_and_reload(state).await?;
+    }
+    Ok(())
+}
+
+/// Cambia solo il fuso orario del tenant (nome IANA, anche minuscolo:
+/// si salva canonico); le altre impostazioni restano quelle salvate. Un
+/// fuso sconosciuto è `Invalid` sul campo `timezone`; il cambio rigenera la
+/// configurazione (vedi [`settings_update`]).
+pub async fn set_timezone(
+    state: &AppState,
+    tenant: &TenantContext,
+    timezone: &str,
+) -> Result<(), ServiceError> {
+    let current = settings_get(state, tenant).await?;
+    settings_update(
+        state,
+        tenant,
+        TenantSettings {
+            timezone: timezone.to_string(),
+            ..current
+        },
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -177,6 +177,8 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::queues::router(state.clone()))
         .merge(yggdrasil_server::call_routes::router(state.clone()))
         .merge(yggdrasil_server::classes::router(state.clone()))
+        .merge(yggdrasil_server::schedules::router(state.clone()))
+        .merge(yggdrasil_server::settings::router(state.clone()))
         .merge(yggdrasil_server::active_calls::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state))
 }

@@ -1,15 +1,15 @@
 //! Rotte in uscita e in entrata: elenco, lettura, creazione, modifica,
-//! cancellazione e riordino delle rotte in uscita. Per le rotte ogni valore
-//! non valido è 422 (`Invalid`), anche un identificatore, come nelle API di
-//! Fase 1.
+//! cancellazione e riordino delle rotte in uscita; regole ordinate delle
+//! rotte (sostituzione e riordino). Per le rotte ogni valore non valido è
+//! 422 (`Invalid`), anche un identificatore, come nelle API di Fase 1.
 
 use super::{ServiceError, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::route::{
-    self as domain, Destination, InboundRoute, MoveDirection, OutboundRoute, TrunkGroup,
-    validate_strip,
+    self as domain, Destination, InboundRoute, InboundRule, MoveDirection, OutboundRoute,
+    OutboundRule, TrunkGroup, validate_strip,
 };
 use yggdrasil_telephony::validation::{
     validate_caller_id, validate_did, validate_identifier, validate_name, validate_pattern,
@@ -27,6 +27,10 @@ pub struct OutboundRouteInfo {
     /// vedono e modificano solo quello.
     pub trunk: String,
     pub caller_id: Option<String>,
+    /// Regole in ordine di valutazione: vince la prima che corrisponde.
+    pub rules: Vec<OutboundRule>,
+    /// Gruppo «altrimenti» intero (`trunk` ne è il primo).
+    pub fallback: TrunkGroup,
 }
 
 impl From<OutboundRoute> for OutboundRouteInfo {
@@ -37,8 +41,10 @@ impl From<OutboundRoute> for OutboundRouteInfo {
             pattern: route.pattern,
             strip: route.strip,
             prepend: route.prepend,
-            trunk: route.fallback.trunks.into_iter().next().unwrap_or_default(),
+            trunk: route.fallback.trunks.first().cloned().unwrap_or_default(),
             caller_id: route.caller_id,
+            rules: route.rules,
+            fallback: route.fallback,
         }
     }
 }
@@ -48,7 +54,10 @@ pub struct InboundRouteInfo {
     pub name: String,
     pub trunk: String,
     pub did: String,
+    /// Destinazione «altrimenti».
     pub destination: Destination,
+    /// Regole in ordine di valutazione: vince la prima che corrisponde.
+    pub rules: Vec<InboundRule>,
 }
 
 impl From<InboundRoute> for InboundRouteInfo {
@@ -58,6 +67,7 @@ impl From<InboundRoute> for InboundRouteInfo {
             trunk: route.trunk,
             did: route.did,
             destination: route.destination,
+            rules: route.rules,
         }
     }
 }
@@ -418,6 +428,110 @@ async fn inbound_exists(tenant: &TenantContext, name: &str) -> Result<bool, Serv
         .is_some())
 }
 
+// --- Regole delle rotte ---
+
+/// Errore di scrittura delle regole: formato e numero di regole sono
+/// `Invalid`, un riferimento inesistente (orario, destinazione, classe,
+/// interno, trunk) `ReferenceMissing`, tutti sul campo `rules` (422).
+fn rules_error(error: TelephonyError) -> ServiceError {
+    match error {
+        TelephonyError::NotFound(message) => ServiceError::ReferenceMissing {
+            field: "rules",
+            message,
+        },
+        error => ServiceError::from_validation(error, "rules", false),
+    }
+}
+
+/// Esito di un riordino delle regole fallito: un elenco che non è una
+/// permutazione esatta delle regole salvate è `Invalid` (422, con il
+/// messaggio del dominio); regole cambiate fra la lettura e la scrittura,
+/// per esempio da un riordino concorrente, `Modified` (409, da rileggere).
+fn reorder_error(error: TelephonyError) -> ServiceError {
+    match error {
+        TelephonyError::Modified => ServiceError::Modified,
+        error => ServiceError::from_validation(error, "rules", false),
+    }
+}
+
+/// Sostituisce le regole della rotta in entrata (l'ultima scrittura vince);
+/// la destinazione «altrimenti» non cambia.
+pub async fn set_inbound_rules(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    rules: &[InboundRule],
+) -> Result<(), ServiceError> {
+    // Prima l'esistenza: una rotta inesistente è 404 anche con regole non
+    // valide.
+    if !inbound_exists(tenant, name).await? {
+        return Err(ServiceError::NotFound);
+    }
+    let updated = domain::set_inbound_rules(&tenant.db, name, rules)
+        .await
+        .map_err(rules_error)?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// Riordina le regole della rotta in entrata: `rules` contiene esattamente
+/// le regole salvate in un altro ordine. La scrittura è condizionata alle
+/// regole lette dal dominio: due riordini concorrenti non si mescolano mai,
+/// quello che arriva dopo l'altro riceve `Modified`.
+pub async fn reorder_inbound_rules(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    rules: &[InboundRule],
+) -> Result<(), ServiceError> {
+    let reordered = domain::reorder_inbound_rules(&tenant.db, name, rules)
+        .await
+        .map_err(reorder_error)?;
+    if !reordered {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// Sostituisce le regole della rotta in uscita (l'ultima scrittura vince);
+/// il gruppo «altrimenti» non cambia.
+pub async fn set_outbound_rules(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    rules: &[OutboundRule],
+) -> Result<(), ServiceError> {
+    if !outbound_exists(tenant, name).await? {
+        return Err(ServiceError::NotFound);
+    }
+    let updated = domain::set_outbound_rules(&tenant.db, name, rules)
+        .await
+        .map_err(rules_error)?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// Riordina le regole della rotta in uscita, come
+/// [`reorder_inbound_rules`].
+pub async fn reorder_outbound_rules(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    rules: &[OutboundRule],
+) -> Result<(), ServiceError> {
+    let reordered = domain::reorder_outbound_rules(&tenant.db, name, rules)
+        .await
+        .map_err(reorder_error)?;
+    if !reordered {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,6 +554,25 @@ mod tests {
         assert_eq!(
             move_error(TelephonyError::NotFound("x".to_string())),
             ServiceError::NotFound
+        );
+    }
+
+    /// Un riordino delle regole superato da un altro è da rileggere (409);
+    /// un elenco che non è una permutazione è un valore non valido (422).
+    #[test]
+    fn a_stale_rule_reorder_asks_to_reload() {
+        assert_eq!(
+            reorder_error(TelephonyError::Modified),
+            ServiceError::Modified
+        );
+        assert_eq!(
+            reorder_error(TelephonyError::InvalidValue(
+                domain::NOT_A_PERMUTATION.to_string()
+            )),
+            ServiceError::Invalid {
+                field: "rules",
+                message: domain::NOT_A_PERMUTATION.to_string()
+            }
         );
     }
 }

@@ -1,5 +1,6 @@
 //! Trunk: elenco, lettura, creazione, modifica e cancellazione, con il
-//! controllo dell'host condiviso sulla piattaforma.
+//! controllo dell'host condiviso sulla piattaforma; listino e limite di
+//! chiamate contemporanee.
 
 use super::{ServiceError, delete_unless_in_use, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
@@ -8,7 +9,7 @@ use yggdrasil_db::TenantSlug;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::route::routes_using_trunk;
 use yggdrasil_telephony::trunk::{
-    self as domain, HostScope, Trunk, TrunkApproval, TrunkAuthMode, TrunkOptions,
+    self as domain, HostScope, TariffLine, Trunk, TrunkApproval, TrunkAuthMode, TrunkOptions,
     ensure_host_available, host_unavailable_message, validate_trunk_host,
 };
 use yggdrasil_telephony::validation::{
@@ -30,6 +31,10 @@ pub struct TrunkInfo {
     pub caller_id: Option<String>,
     pub approval: Option<TrunkApproval>,
     pub rejection_reason: Option<String>,
+    /// Listino (vuoto: nessuno, costo 0).
+    pub tariff: Vec<TariffLine>,
+    /// Limite di chiamate contemporanee, in entrata e in uscita insieme.
+    pub max_channels: Option<u32>,
 }
 
 impl From<Trunk> for TrunkInfo {
@@ -44,6 +49,8 @@ impl From<Trunk> for TrunkInfo {
             caller_id: trunk.caller_id,
             approval: trunk.approval,
             rejection_reason: trunk.rejection_reason,
+            tariff: trunk.tariff,
+            max_channels: trunk.max_channels,
         }
     }
 }
@@ -345,6 +352,41 @@ pub async fn delete_trunk(
     )
     .await?;
     if !deleted {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// Sostituisce il listino del trunk (vuoto: nessun listino). Prefisso non
+/// valido o ripetuto, importo oltre il massimo: `Invalid` sul campo
+/// `tariff` (422, come per i campi nuovi di rotte e orari).
+pub async fn set_tariff(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    tariff: &[TariffLine],
+) -> Result<(), ServiceError> {
+    let updated = domain::set_trunk_tariff(&tenant.db, name, tariff)
+        .await
+        .map_err(|error| ServiceError::from_validation(error, "tariff", false))?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// Imposta (1–1000) o toglie (`None`) il limite di chiamate contemporanee
+/// del trunk. Fuori intervallo: `Invalid` sul campo `max_channels` (422).
+pub async fn set_limit(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    limit: Option<u32>,
+) -> Result<(), ServiceError> {
+    let updated = domain::set_trunk_limit(&tenant.db, name, limit)
+        .await
+        .map_err(|error| ServiceError::from_validation(error, "max_channels", false))?;
+    if !updated {
         return Err(ServiceError::NotFound);
     }
     regenerate_and_reload(state).await

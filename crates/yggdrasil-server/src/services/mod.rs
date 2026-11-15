@@ -21,6 +21,7 @@ pub mod platform_trunks;
 pub mod queues;
 pub mod registration;
 pub mod routes;
+pub mod schedules;
 pub mod trunks;
 
 pub use error::ServiceError;

@@ -17,7 +17,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
-use yggdrasil_telephony::trunk::TrunkAuthMode;
+use yggdrasil_telephony::trunk::{TariffLine, TrunkAuthMode};
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Trunks, level: Level::Elenco, operation: "trunks.list", route: "GET /{tenant}/trunks" }
@@ -33,6 +33,12 @@ inventory::submit! {
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "trunks.delete", route: "DELETE /{tenant}/trunks/{name}" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "trunks.tariff.set", route: "PUT /{tenant}/trunks/{name}/tariff" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "trunks.limit.set", route: "PUT /{tenant}/trunks/{name}/limit" }
 }
 
 // Gli handler sono adattatori sottili su `services::trunks` (vedi la nota
@@ -195,6 +201,52 @@ async fn delete_handler(
     Ok(StatusCode::OK.into_response())
 }
 
+// --- Listino e limite di canali ---
+//
+// Si vedono nel dettaglio del trunk (`TrunkInfo`); il listino è in JSON
+// (`{"tariff": [{"prefix", "per_minute", "setup"}]}`, importi interi in
+// decimillesimi), il limite in un form (`max_channels`, vuoto o assente:
+// nessun limite). Valori non validi → 422 con il messaggio di dominio.
+
+#[derive(Debug, Deserialize)]
+struct TariffBody {
+    tariff: Vec<TariffLine>,
+}
+
+async fn set_tariff_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+    Json(body): Json<TariffBody>,
+) -> Result<Response, ServiceError> {
+    service::set_tariff(&state, &tenant_ctx, &name, &body.tariff).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct LimitForm {
+    max_channels: Option<String>,
+}
+
+async fn set_limit_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+    Form(form): Form<LimitForm>,
+) -> Result<Response, ServiceError> {
+    let limit = match form.max_channels.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(value) => Some(value.parse::<u32>().map_err(|_| ServiceError::Invalid {
+            field: "max_channels",
+            message: format!("limite di canali non valido: '{value}' (un numero intero)"),
+        })?),
+    };
+    service::set_limit(&state, &tenant_ctx, &name, limit).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
 pub fn router(state: AppState) -> Router {
     let list = Router::new()
         .route("/trunks", get(list_handler))
@@ -213,6 +265,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/trunks/{name}",
             axum::routing::put(update_handler).delete(delete_handler),
+        )
+        .route(
+            "/trunks/{name}/tariff",
+            axum::routing::put(set_tariff_handler),
+        )
+        .route(
+            "/trunks/{name}/limit",
+            axum::routing::put(set_limit_handler),
         )
         .route_layer(axum::Extension(RequiredPermission {
             module: Module::Trunks,

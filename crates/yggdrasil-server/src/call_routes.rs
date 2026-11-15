@@ -9,6 +9,14 @@
 //! Errori: valori non validi e riferimenti mancanti (trunk, interno, coda)
 //! → 422 con il messaggio di dominio; nome, priorità o `(trunk, DID)` già
 //! usati → 409; rotta inesistente → 404.
+//!
+//! Regole ordinate (spec `2026-11-09-phase2-routing-design.md`, decisioni
+//! 2, 3 e 6): si vedono nell'elenco e nel dettaglio della rotta e si
+//! modificano con `Scrittura` su `…/{name}/rules` (sostituzione) e
+//! `…/{name}/rules/order` (riordino), in JSON `{"rules": [...]}` perché le
+//! regole sono annidate. Un riordino con un elenco che non contiene
+//! esattamente le regole salvate → 422; regole cambiate nel frattempo (un
+//! altro riordino) → 409, da rileggere.
 
 use crate::services::ServiceError;
 use crate::services::routes::{
@@ -22,7 +30,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
-use yggdrasil_telephony::route::{Destination, DestinationKind};
+use yggdrasil_telephony::route::{Destination, DestinationKind, InboundRule, OutboundRule};
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "outbound_routes.list", route: "GET /{tenant}/outbound-routes" }
@@ -53,6 +61,18 @@ inventory::submit! {
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "inbound_routes.delete", route: "DELETE /{tenant}/inbound-routes/{name}" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "inbound_routes.rules.set", route: "PUT /{tenant}/inbound-routes/{name}/rules" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "inbound_routes.rules.reorder", route: "PUT /{tenant}/inbound-routes/{name}/rules/order" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "outbound_routes.rules.set", route: "PUT /{tenant}/outbound-routes/{name}/rules" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "outbound_routes.rules.reorder", route: "PUT /{tenant}/outbound-routes/{name}/rules/order" }
 }
 
 // Gli handler sono adattatori sottili su `services::routes` (vedi la nota
@@ -247,6 +267,58 @@ async fn delete_inbound(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+// --- Regole ---
+
+/// Corpo JSON di sostituzione e riordino delle regole.
+#[derive(Debug, Deserialize)]
+struct RulesBody<Rule> {
+    rules: Vec<Rule>,
+}
+
+async fn set_inbound_rules(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+    Json(body): Json<RulesBody<InboundRule>>,
+) -> Result<Response, ServiceError> {
+    service::set_inbound_rules(&state, &tenant_ctx, &name, &body.rules).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn reorder_inbound_rules(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+    Json(body): Json<RulesBody<InboundRule>>,
+) -> Result<Response, ServiceError> {
+    service::reorder_inbound_rules(&state, &tenant_ctx, &name, &body.rules).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn set_outbound_rules(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+    Json(body): Json<RulesBody<OutboundRule>>,
+) -> Result<Response, ServiceError> {
+    service::set_outbound_rules(&state, &tenant_ctx, &name, &body.rules).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn reorder_outbound_rules(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+    Json(body): Json<RulesBody<OutboundRule>>,
+) -> Result<Response, ServiceError> {
+    service::reorder_outbound_rules(&state, &tenant_ctx, &name, &body.rules).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
 fn with_permission(router: Router<AppState>, level: Level) -> Router<AppState> {
     router.route_layer(axum::Extension(RequiredPermission {
         module: Module::Routes,
@@ -278,6 +350,16 @@ pub fn router(state: AppState) -> Router {
             .route(
                 "/inbound-routes/{name}",
                 put(update_inbound).delete(delete_inbound),
+            )
+            .route("/outbound-routes/{name}/rules", put(set_outbound_rules))
+            .route(
+                "/outbound-routes/{name}/rules/order",
+                put(reorder_outbound_rules),
+            )
+            .route("/inbound-routes/{name}/rules", put(set_inbound_rules))
+            .route(
+                "/inbound-routes/{name}/rules/order",
+                put(reorder_inbound_rules),
             ),
         Level::Scrittura,
     );
