@@ -15,6 +15,7 @@ use crate::pages::outbound_routes::{
 };
 use crate::pages::platform_trunks::PlatformTrunksPage;
 use crate::pages::queues::{QueueDetailPage, QueueNewPage, QueuesPage};
+use crate::pages::schedules::{ScheduleDetailPage, ScheduleNewPage, SchedulesPage};
 use crate::pages::settings::TenantSettingsPage;
 use crate::pages::setup::SetupPage;
 use crate::pages::trunks::{TrunkDetailPage, TrunkNewPage, TrunksPage};
@@ -91,6 +92,9 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/queues") view=QueuesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues/new") view=QueueNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues/:number") view=QueueDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/schedules") view=SchedulesPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/schedules/new") view=ScheduleNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/schedules/:name") view=ScheduleDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/classes") view=ClassesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/classes/new") view=ClassNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/classes/:name") view=ClassDetailPage ssr=SsrMode::Async />

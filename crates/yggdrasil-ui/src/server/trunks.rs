@@ -298,3 +298,61 @@ pub async fn trunk_delete(tenant: String, name: String) -> Result<(), ManageErro
 pub async fn trunk_request_approval(tenant: String, name: String) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.trunk_request_approval)(tenant, name).await
 }
+
+// --- Listino e limite di canali (Fase 2) ------------------------------------
+
+/// Riga del listino di un trunk, come `yggdrasil_telephony::trunk::TariffLine`
+/// (stessa forma JSON): importi interi in decimillesimi della valuta (vedi
+/// [`crate::routing::format_amount`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TariffLine {
+    /// Solo cifre, confrontato col numero come esce verso il trunk.
+    pub prefix: String,
+    /// Prezzo al minuto.
+    pub per_minute: u32,
+    /// Scatto alla risposta.
+    pub setup: u32,
+}
+
+/// Listino e limite di chiamate contemporanee di un trunk (risposta di
+/// [`trunk_pricing`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrunkPricingView {
+    pub tariff: Vec<TariffLine>,
+    /// `None`: nessun limite.
+    pub max_channels: Option<u32>,
+}
+
+/// Listino e limite del trunk `name`; `None` se non esiste. Accesso
+/// dichiarato: `Trunks: Lettura`.
+#[server(prefix = "/api", endpoint = "trunk_pricing")]
+pub async fn trunk_pricing(
+    tenant: String,
+    name: String,
+) -> Result<Option<TrunkPricingView>, ManageError> {
+    (super::manage::manage_backend()?.trunk_pricing)(tenant, name).await
+}
+
+/// Sostituisce il listino del trunk (`tariff`: JSON di `Vec<TariffLine>`,
+/// vuoto: nessun listino) e ricarica la pagina. Accesso dichiarato:
+/// `Trunks: Scrittura`.
+#[server(prefix = "/api", endpoint = "trunk_tariff_set")]
+pub async fn trunk_tariff_set(
+    tenant: String,
+    name: String,
+    tariff: String,
+) -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.trunk_tariff_set)(tenant, name, tariff).await
+}
+
+/// Imposta il limite di chiamate contemporanee del trunk (`max_channels`:
+/// da 1 a 1000, vuoto: nessun limite) e ricarica la pagina. Accesso
+/// dichiarato: `Trunks: Scrittura`.
+#[server(prefix = "/api", endpoint = "trunk_limit_set")]
+pub async fn trunk_limit_set(
+    tenant: String,
+    name: String,
+    max_channels: String,
+) -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.trunk_limit_set)(tenant, name, max_channels).await
+}

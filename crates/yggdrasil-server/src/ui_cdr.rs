@@ -215,6 +215,25 @@ pub fn tenant_settings_update(tenant: String, form: TenantSettingsForm) -> Manag
     })
 }
 
+pub fn tenant_timezone_get(tenant: String) -> ManageFuture<String> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, CDR_LETTURA).await?;
+        Ok(service::settings_get(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::Settings))?
+            .timezone)
+    })
+}
+
+pub fn tenant_timezone_set(tenant: String, timezone: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, CDR_SCRITTURA).await?;
+        service::set_timezone(&state, &context, timezone.trim())
+            .await
+            .map_err(|error| fail(error, Entity::Settings))
+    })
+}
+
 /// Filtro del servizio dai campi del modulo. Il Paese predefinito e il
 /// permesso sui numeri esterni li mette lo strato di servizio.
 fn filter(query: &CdrQuery) -> Result<CdrFilter, ManageError> {

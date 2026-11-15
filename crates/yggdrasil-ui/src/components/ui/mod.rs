@@ -11,6 +11,7 @@ pub mod data_grid;
 pub mod date_picker;
 pub mod date_picker_state;
 pub mod dialog;
+pub mod drag_and_drop;
 pub mod dropdown_menu;
 pub mod empty;
 pub mod field;

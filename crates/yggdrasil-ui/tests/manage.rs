@@ -112,6 +112,7 @@ const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/admin/trunks", "Trunk"),
     ("/acme/admin/outbound-routes", "Rotte in uscita"),
     ("/acme/admin/inbound-routes", "Rotte in entrata"),
+    ("/acme/admin/schedules", "Orari"),
     ("/acme/admin/classes", "Classi di servizio"),
     ("/acme/admin/settings", "Impostazioni"),
 ];
@@ -190,6 +191,7 @@ fn flat_tenant_nav_keeps_its_order() {
         ("/acme/admin/trunks", "Trunk"),
         ("/acme/admin/outbound-routes", "Rotte in uscita"),
         ("/acme/admin/inbound-routes", "Rotte in entrata"),
+        ("/acme/admin/schedules", "Orari"),
         ("/acme/admin/classes", "Classi di servizio"),
         ("/acme/admin/calls", "Chiamate attive"),
         ("/acme/admin/cdr", "Registro chiamate"),
@@ -236,6 +238,7 @@ fn tenant_entries_are_grouped() {
                     "Trunk",
                     "Rotte in uscita",
                     "Rotte in entrata",
+                    "Orari",
                     "Classi di servizio"
                 ]
             ),
@@ -265,6 +268,7 @@ fn tenant_entries_are_grouped() {
             NavIcon::Trunks,
             NavIcon::OutboundRoutes,
             NavIcon::InboundRoutes,
+            NavIcon::Schedules,
             NavIcon::Classes,
             NavIcon::Settings,
         ]
@@ -286,7 +290,12 @@ fn every_module_maps_to_its_entries() {
                 routes: AccessLevel::Lettura,
                 ..Permissions::default()
             },
-            vec!["Rotte in uscita", "Rotte in entrata", "Classi di servizio"],
+            vec![
+                "Rotte in uscita",
+                "Rotte in entrata",
+                "Orari",
+                "Classi di servizio",
+            ],
         ),
         (
             Permissions {
@@ -401,6 +410,7 @@ async fn every_management_page_renders_its_title_in_the_shell() {
         ("/acme/admin/trunks/new", "Nuovo trunk"),
         ("/acme/admin/outbound-routes", "Rotte in uscita"),
         ("/acme/admin/inbound-routes", "Rotte in entrata"),
+        ("/acme/admin/schedules", "Orari"),
         ("/acme/admin/classes", "Classi di servizio"),
         ("/acme/admin/calls", "Chiamate attive"),
         ("/acme/admin/cdr", "Registro chiamate"),

@@ -21,7 +21,8 @@ use crate::pages::manage::{
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
     AccessLevel, CdrSetDefaultView, PathViewChoice, TenantSettingsForm, TenantSettingsUpdate,
-    cdr_view_settings, current_permissions, tenant_settings_get,
+    TenantTimezoneSet, cdr_view_settings, current_permissions, tenant_settings_get,
+    tenant_timezone_get,
 };
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -33,6 +34,7 @@ pub const RETENTION_HINT: &str = "Per quanti mesi si conservano le chiamate nel 
 pub const MASK_HINT: &str =
     "Mostra «•••» al posto del nome delle persone esterne a chi non può vedere i dati personali.";
 pub const COUNTRY_HINT: &str = "Il Paese dei numeri senza prefisso internazionale: serve a riconoscere il Paese di una chiamata.";
+pub const TIMEZONE_HINT: &str = "Il fuso orario IANA in cui valgono gli orari delle rotte, con l'ora legale, per esempio Europe/Rome.";
 pub const DEFAULT_VIEW_HINT: &str = "Come si apre il percorso di una chiamata nel registro per chi non ha scelto una vista dal proprio menu utente.";
 
 /// Valore del campo `view` del modulo: il nome della variante, come lo
@@ -58,12 +60,17 @@ pub fn TenantSettingsPage() -> impl IntoView {
         Resource::new(|| (), move |_| cdr_view_settings(tenant.clone()))
     };
     let view_tenant = tenant.clone();
+    let timezone = {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| tenant_timezone_get(tenant.clone()))
+    };
+    let timezone_tenant = tenant.clone();
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
                 <PageHeader
                     title="Impostazioni"
-                    description="Registro chiamate del tenant: conservazione, dati personali e vista del percorso."
+                    description="Registro chiamate del tenant (conservazione, dati personali e vista del percorso) e fuso orario degli orari."
                 />
                 <div class="grid items-start gap-3 lg:grid-cols-2">
                     <Transition fallback=Loading>
@@ -94,6 +101,20 @@ pub fn TenantSettingsPage() -> impl IntoView {
                                                 can_write=can_write
                                             />
                                         }
+                                            .into_any()
+                                    }
+                                    Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
+                                })
+                        }}
+                    </Transition>
+                    <Transition fallback=Loading>
+                        {move || {
+                            let tenant = timezone_tenant.clone();
+                            timezone
+                                .get()
+                                .map(|outcome| match outcome {
+                                    Ok(timezone) => {
+                                        view! { <TimezoneCard tenant=tenant timezone=timezone can_write=can_write /> }
                                             .into_any()
                                     }
                                     Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
@@ -284,6 +305,75 @@ pub fn DefaultViewCard(
                         <div>
                             <Button attr:r#type="submit" attr:disabled=move || !hydrated.get() || pending.get()>
                                 {move || if pending.get() { "Salvataggio…" } else { "Salva vista" }}
+                            </Button>
+                        </div>
+                    </div>
+                </ActionForm>
+            </CardContent>
+        </Card>
+    }
+    .into_any()
+}
+
+/// Scheda del fuso orario del tenant (in cui si valutano gli orari delle
+/// rotte), salvato con `tenant_timezone_set`; un fuso sconosciuto è
+/// l'errore del campo `timezone`. Senza `can_write`, il valore in sola
+/// lettura.
+#[component]
+pub fn TimezoneCard(tenant: String, timezone: String, can_write: bool) -> impl IntoView {
+    if !can_write {
+        return view! {
+            <Card size=CardSize::Sm>
+                <CardHeader>
+                    <CardTitle>"Fuso orario"</CardTitle>
+                    <CardDescription>{TIMEZONE_HINT}</CardDescription>
+                </CardHeader>
+                <CardContent>
+                    <dl>
+                        <DetailItem label="Fuso orario">
+                            <span class="font-mono">{timezone}</span>
+                        </DetailItem>
+                    </dl>
+                </CardContent>
+            </Card>
+        }
+        .into_any();
+    }
+    let update = ServerAction::<TenantTimezoneSet>::new();
+    let hydrated = use_hydrated();
+    let pending = update.pending();
+    let error = Signal::derive(move || update.value().get().and_then(Result::err));
+    let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
+    let alert_tenant = tenant.clone();
+    view! {
+        <Card size=CardSize::Sm>
+            <CardHeader>
+                <CardTitle>"Fuso orario"</CardTitle>
+                <CardDescription>"Gli orari si valutano nell'ora locale del tenant."</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <ActionForm action=update>
+                    <div class="flex flex-col gap-4">
+                        <input type="hidden" name="tenant" value=tenant />
+                        {move || saved().then(|| view! { <SuccessNotice message="Fuso orario salvato." /> })}
+                        {move || {
+                            general_error(error.get(), &["timezone"])
+                                .map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })
+                        }}
+                        <TextField
+                            name="timezone"
+                            label="Fuso orario"
+                            value=timezone
+                            required=true
+                            maxlength=64
+                            placeholder="Europe/Rome"
+                            hint=TIMEZONE_HINT
+                            error=error
+                        />
+                        <NoScriptNotice />
+                        <div>
+                            <Button attr:r#type="submit" attr:disabled=move || !hydrated.get() || pending.get()>
+                                {move || if pending.get() { "Salvataggio…" } else { "Salva fuso orario" }}
                             </Button>
                         </div>
                     </div>

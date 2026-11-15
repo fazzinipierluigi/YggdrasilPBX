@@ -517,3 +517,18 @@ pub async fn tenant_settings_update(
     };
     (super::manage::manage_backend()?.tenant_settings_update)(tenant, form).await
 }
+
+/// Fuso orario IANA del tenant, in cui si valutano gli orari (fuori da
+/// [`TenantSettingsForm`], che usa anche la TUI). Accesso dichiarato:
+/// `Cdr: Lettura`, come le altre impostazioni.
+#[server(prefix = "/api", endpoint = "tenant_timezone_get")]
+pub async fn tenant_timezone_get(tenant: String) -> Result<String, ManageError> {
+    (super::manage::manage_backend()?.tenant_timezone_get)(tenant).await
+}
+
+/// Cambia solo il fuso orario del tenant; un fuso sconosciuto è l'errore
+/// del campo `timezone`. Accesso dichiarato: `Cdr: Scrittura`.
+#[server(prefix = "/api", endpoint = "tenant_timezone_set")]
+pub async fn tenant_timezone_set(tenant: String, timezone: String) -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.tenant_timezone_set)(tenant, timezone).await
+}

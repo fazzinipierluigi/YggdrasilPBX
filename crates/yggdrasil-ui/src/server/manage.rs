@@ -367,6 +367,25 @@ pub const INVALID_PIN: &str = "PIN non valido: da 4 a 8 cifre, solo per un inter
 pub const INVALID_DESK_USER: &str = "Interno non valido: sceglierne uno dell'elenco (con un numero di sole cifre, non una postazione condivisa)";
 pub const MISSING_DESK_USER: &str = "L'interno scelto non esiste";
 pub const NOT_A_DESK: &str = "L'interno non è una postazione condivisa";
+/// Orari e regole delle rotte, listini e limite dei trunk, fuso orario
+/// (Fase 2, pezzo 2).
+pub const DUPLICATE_SCHEDULE: &str = "Esiste già un orario con questo nome";
+pub const INVALID_SCHEDULE_RULES: &str = "Regole non valide: controlla fasce orarie, giorni e date, e che gli orari non si richiamino a vicenda";
+pub const MISSING_SCHEDULE_REF: &str =
+    "Un orario richiamato dalle regole non esiste: sceglierne uno dell'elenco";
+/// Cancellazione bloccata (`{}`: rotte e orari che usano l'orario).
+pub const IN_USE_BY_SCHEDULE: &str = "L'orario è usato da: {}";
+pub const INVALID_ROUTE_RULES: &str = "Regole non valide: al massimo 100, con prefissi di sole cifre e gruppi da 1 a 20 trunk diversi";
+pub const MISSING_RULE_REFERENCE: &str = "Una regola cita un orario, una destinazione, una classe, un interno o un trunk che non esiste più: ricaricare la pagina";
+pub const INVALID_FALLBACK: &str =
+    "Gruppo «altrimenti» non valido: da 1 a 20 trunk diversi e una strategia dell'elenco";
+pub const INVALID_TARIFF: &str =
+    "Listino non valido: prefissi di sole cifre senza ripetizioni, importi da 0 a 1000";
+pub const INVALID_MAX_CHANNELS: &str =
+    "Limite non valido: un numero intero da 1 a 1000, oppure vuoto per nessun limite";
+pub const INVALID_TIMEZONE: &str =
+    "Fuso orario non valido: un nome IANA come Europe/Rome o America/New_York";
+
 /// Asterisk non risponde a un'operazione sulle postazioni (AstDB).
 pub const ASTERISK_DOWN: &str = "Asterisk non raggiungibile: l'operazione sulle postazioni non è stata completata. Riprova tra poco";
 
@@ -441,6 +460,16 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     MISSING_DESK_USER,
     NOT_A_DESK,
     ASTERISK_DOWN,
+    DUPLICATE_SCHEDULE,
+    INVALID_SCHEDULE_RULES,
+    MISSING_SCHEDULE_REF,
+    IN_USE_BY_SCHEDULE,
+    INVALID_ROUTE_RULES,
+    MISSING_RULE_REFERENCE,
+    INVALID_FALLBACK,
+    INVALID_TARIFF,
+    INVALID_MAX_CHANNELS,
+    INVALID_TIMEZONE,
 ];
 
 /// Campi dei moduli di gestione (gli stessi nomi dei form REST e di
@@ -485,6 +514,11 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "pin",
     "desk",
     "user",
+    "rules",
+    "fallback",
+    "tariff",
+    "max_channels",
+    "timezone",
 ];
 
 // --- Backend --------------------------------------------------------------
@@ -511,7 +545,9 @@ mod backend {
         InboundFormOptions, InboundRouteInput, InboundRouteList, InboundRouteRow,
         OutboundFormOptions, OutboundRouteDetail, OutboundRouteInput, OutboundRouteList,
     };
-    use crate::server::trunks::{TrunkDetail, TrunkInput, TrunkList, TrunkUsage};
+    use crate::server::rules::{InboundRulesView, OutboundRulesView};
+    use crate::server::schedules::{PreviewDay, ScheduleDetail, ScheduleInput, ScheduleRow};
+    use crate::server::trunks::{TrunkDetail, TrunkInput, TrunkList, TrunkPricingView, TrunkUsage};
     use std::future::Future;
     use std::pin::Pin;
 
@@ -563,6 +599,18 @@ mod backend {
         pub trunk_update: fn(String, TrunkInput) -> ManageFuture<()>,
         pub trunk_delete: fn(String, String) -> ManageFuture<()>,
         pub trunk_request_approval: fn(String, String) -> ManageFuture<()>,
+        pub trunk_pricing: fn(String, String) -> ManageFuture<Option<TrunkPricingView>>,
+        /// Tenant, trunk e JSON del listino.
+        pub trunk_tariff_set: fn(String, String, String) -> ManageFuture<()>,
+        /// Tenant, trunk e testo del limite (vuoto: nessuno).
+        pub trunk_limit_set: fn(String, String, String) -> ManageFuture<()>,
+        pub schedules_list: fn(String) -> ManageFuture<Vec<ScheduleRow>>,
+        pub schedule_get: fn(String, String) -> ManageFuture<Option<ScheduleDetail>>,
+        pub schedule_preview: fn(String, String) -> ManageFuture<Vec<PreviewDay>>,
+        pub schedule_create: fn(String, ScheduleInput) -> ManageFuture<()>,
+        pub schedule_update: fn(String, ScheduleInput) -> ManageFuture<()>,
+        pub schedule_delete: fn(String, String) -> ManageFuture<()>,
+        pub schedule_create_holidays: fn(String, String) -> ManageFuture<()>,
         pub outbound_routes_list: fn(String) -> ManageFuture<OutboundRouteList>,
         pub outbound_route_get: fn(String, String) -> ManageFuture<Option<OutboundRouteDetail>>,
         pub outbound_route_options: fn(String) -> ManageFuture<OutboundFormOptions>,
@@ -576,6 +624,15 @@ mod backend {
         pub inbound_route_create: fn(String, InboundRouteInput) -> ManageFuture<()>,
         pub inbound_route_update: fn(String, InboundRouteInput) -> ManageFuture<()>,
         pub inbound_route_delete: fn(String, String) -> ManageFuture<()>,
+        pub inbound_route_rules: fn(String, String) -> ManageFuture<Option<InboundRulesView>>,
+        /// Tenant, rotta e JSON delle regole.
+        pub inbound_rules_set: fn(String, String, String) -> ManageFuture<()>,
+        pub inbound_rules_reorder: fn(String, String, String) -> ManageFuture<()>,
+        pub outbound_route_rules: fn(String, String) -> ManageFuture<Option<OutboundRulesView>>,
+        pub outbound_rules_set: fn(String, String, String) -> ManageFuture<()>,
+        pub outbound_rules_reorder: fn(String, String, String) -> ManageFuture<()>,
+        /// Tenant, rotta, trunk separati da virgole e strategia.
+        pub outbound_fallback_set: fn(String, String, String, String) -> ManageFuture<()>,
         pub active_calls_list: fn(String) -> ManageFuture<CallsSnapshot>,
         pub platform_active_calls: fn() -> ManageFuture<CallsSnapshot>,
         pub tenant_dashboard_counts: fn(String) -> ManageFuture<TenantCounts>,
@@ -591,6 +648,8 @@ mod backend {
         pub cdr_set_default_view: fn(String, PathViewChoice) -> ManageFuture<()>,
         pub tenant_settings_get: fn(String) -> ManageFuture<TenantSettingsForm>,
         pub tenant_settings_update: fn(String, TenantSettingsForm) -> ManageFuture<()>,
+        pub tenant_timezone_get: fn(String) -> ManageFuture<String>,
+        pub tenant_timezone_set: fn(String, String) -> ManageFuture<()>,
     }
 
     /// Backend dal contesto; se manca (configurazione sbagliata del server)

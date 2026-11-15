@@ -20,10 +20,12 @@ use crate::ui_manage::{
 use crate::ui_routes::ROUTES_ELENCO;
 use std::collections::HashMap;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
-use yggdrasil_telephony::trunk::{TrunkApproval, TrunkAuthMode, find_trunk};
+use yggdrasil_telephony::trunk::{TariffLine, TrunkApproval, TrunkAuthMode, find_trunk};
+use yggdrasil_ui::routing::parse_max_channels;
 use yggdrasil_ui::server::{
-    INVALID_AUTH_MODE, INVALID_PORT, ManageError, ManageFuture, RegistrationState, TrunkDetail,
-    TrunkInput, TrunkList, TrunkMode, TrunkRow, TrunkStatus, TrunkUsage,
+    self as ui, INVALID_AUTH_MODE, INVALID_PORT, ManageError, ManageFuture, RegistrationState,
+    TrunkDetail, TrunkInput, TrunkList, TrunkMode, TrunkPricingView, TrunkRow, TrunkStatus,
+    TrunkUsage,
 };
 
 pub const TRUNKS_ELENCO: RequiredPermission = RequiredPermission {
@@ -328,6 +330,56 @@ pub fn trunk_request_approval(tenant: String, name: String) -> ManageFuture<()> 
             .map_err(|error| fail(error, Entity::Trunk))?;
         redirect_to(&format!(
             "/{}/admin/trunks/{name}?richiesta=1",
+            context.slug.as_str()
+        ));
+        Ok(())
+    })
+}
+
+// --- Listino e limite di canali (Fase 2) ------------------------------------
+
+pub fn trunk_pricing(tenant: String, name: String) -> ManageFuture<Option<TrunkPricingView>> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, TRUNKS_LETTURA).await?;
+        let trunk = match service::get_trunk(&state, &context, &name).await {
+            Ok(trunk) => trunk,
+            Err(ServiceError::NotFound) => return Ok(None),
+            Err(error) => return Err(fail(error, Entity::Trunk)),
+        };
+        Ok(Some(TrunkPricingView {
+            tariff: crate::ui_schedules::convert(&trunk.tariff)?,
+            max_channels: trunk.max_channels,
+        }))
+    })
+}
+
+pub fn trunk_tariff_set(tenant: String, name: String, tariff: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
+        let tariff: Vec<TariffLine> =
+            crate::ui_schedules::from_form(&tariff, "tariff", ui::INVALID_TARIFF)?;
+        service::set_tariff(&state, &context, &name, &tariff)
+            .await
+            .map_err(|error| fail(error, Entity::Trunk))?;
+        // Il trunk esiste con questo nome (appena modificato).
+        redirect_to(&format!(
+            "/{}/admin/trunks/{name}?listino=1",
+            context.slug.as_str()
+        ));
+        Ok(())
+    })
+}
+
+pub fn trunk_limit_set(tenant: String, name: String, max_channels: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
+        let limit = parse_max_channels(&max_channels)
+            .map_err(|_| rejected_field("max_channels", ui::INVALID_MAX_CHANNELS))?;
+        service::set_limit(&state, &context, &name, limit)
+            .await
+            .map_err(|error| fail(error, Entity::Trunk))?;
+        redirect_to(&format!(
+            "/{}/admin/trunks/{name}?limite=1",
             context.slug.as_str()
         ));
         Ok(())

@@ -22,11 +22,13 @@ use crate::pages::manage::{
     clear_search_href, field_error, general_error, grid_sort, matches_search, notice_identifier,
     polled, shown_label, use_hydrated,
 };
+use crate::pages::trunk_pricing::TrunkPricingCards;
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
     AccessLevel, DEFAULT_TRUNK_PORT, ManageError, RegistrationState, TrunkCreate, TrunkDelete,
-    TrunkDetail, TrunkList, TrunkMode, TrunkRequestApproval, TrunkRow, TrunkStatus, TrunkUpdate,
-    TrunkUsage, current_permissions, trunk_blockers, trunk_get, trunks_list,
+    TrunkDetail, TrunkList, TrunkMode, TrunkPricingView, TrunkRequestApproval, TrunkRow,
+    TrunkStatus, TrunkUpdate, TrunkUsage, current_permissions, trunk_blockers, trunk_get,
+    trunk_pricing, trunks_list,
 };
 use icons::Network;
 use leptos::form::ActionForm;
@@ -619,6 +621,10 @@ pub fn TrunkDetailPage() -> impl IntoView {
         Some("Modifiche salvate.")
     } else if query.get("richiesta").is_some() {
         Some("Richiesta inviata: il trunk è di nuovo in attesa di approvazione.")
+    } else if query.get("listino").is_some() {
+        Some("Listino salvato.")
+    } else if query.get("limite").is_some() {
+        Some("Limite di chiamate salvato.")
     } else {
         None
     };
@@ -631,6 +637,10 @@ pub fn TrunkDetailPage() -> impl IntoView {
         let (tenant, name) = (tenant.clone(), name.clone());
         Resource::new(|| (), move |_| trunk_blockers(tenant.clone(), name.clone()))
     });
+    let pricing = {
+        let (tenant, name) = (tenant.clone(), name.clone());
+        Resource::new(|| (), move |_| trunk_pricing(tenant.clone(), name.clone()))
+    };
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -645,9 +655,14 @@ pub fn TrunkDetailPage() -> impl IntoView {
                                 Some(blockers) => Some(blockers.await),
                                 None => None,
                             };
+                            // Il trunk esiste (dettaglio letto): il listino
+                            // di un trunk sparito nel frattempo è vuoto.
+                            let pricing = Some(pricing.await.map(Option::unwrap_or_default));
                             match detail {
                                 Ok(Some(detail)) => {
-                                    view! { <TrunkEditor detail=detail blockers=blockers tenant=tenant notice=notice /> }
+                                    view! {
+                                        <TrunkEditor detail=detail blockers=blockers tenant=tenant notice=notice pricing=pricing />
+                                    }
                                         .into_any()
                                 }
                                 Ok(None) => {
@@ -688,11 +703,23 @@ pub fn TrunkEditor(
     /// `Some` solo con `Scrittura`.
     blockers: Option<Result<TrunkUsage, ManageError>>,
     tenant: String,
-    /// Esito dall'URL (creato, salvato, richiesta inviata).
+    /// Esito dall'URL (creato, salvato, richiesta inviata, listino o limite
+    /// salvati).
     #[prop(optional_no_strip)]
     notice: Option<&'static str>,
+    /// Listino e limite di chiamate (`trunk_pricing`); senza, le schede non
+    /// compaiono.
+    #[prop(optional_no_strip)]
+    pricing: Option<Result<TrunkPricingView, ManageError>>,
 ) -> impl IntoView {
     let can_write = blockers.is_some();
+    let pricing = pricing.map(|pricing| match pricing {
+        Ok(pricing) => view! {
+            <TrunkPricingCards pricing=pricing trunk=detail.name.clone() tenant=tenant.clone() can_write=can_write />
+        }
+        .into_any(),
+        Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
+    });
     let name = detail.name.clone();
     let usage = detail.used_by.clone().map(|usage| {
         view! { <TrunkUsageCard usage=usage active=detail.status.is_active() tenant=tenant.clone() /> }
@@ -711,6 +738,7 @@ pub fn TrunkEditor(
             <div class=EDIT_LAYOUT>
                 <TrunkReadCard detail=detail.clone() />
                 {side}
+                <div class="flex flex-col gap-3 xl:col-start-1">{pricing}</div>
             </div>
         }
         .into_any();
@@ -767,7 +795,8 @@ pub fn TrunkEditor(
                 <NoScriptNotice />
             </ActionForm>
             {side}
-            <div class="xl:col-start-1">
+            <div class="flex flex-col gap-3 xl:col-start-1">
+                {pricing}
                 <TrunkDeleteCard name=name.clone() tenant=tenant.clone() blockers=blockers />
             </div>
         </div>

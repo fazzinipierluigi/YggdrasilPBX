@@ -16,6 +16,9 @@ pub mod pages;
 #[cfg(feature = "ssr")]
 pub mod render;
 pub mod route_preview;
+/// Testi e conversioni di orari, regole delle rotte e listini, condivisi
+/// con la TUI.
+pub mod routing;
 pub mod server;
 pub mod theme_toggle;
 /// Utilità rust-ui (`query`, richiesta da `use_pagination`) copiate dal

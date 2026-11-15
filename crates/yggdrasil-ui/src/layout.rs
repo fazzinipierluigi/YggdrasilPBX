@@ -30,9 +30,9 @@ use crate::server::{
 };
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
-    ChartNoAxesGantt, ChevronsUpDown, History, LayoutDashboard, ListOrdered, Moon, Network,
-    PanelLeft, Phone, PhoneCall, PhoneIncoming, PhoneOutgoing, Server, Settings, ShieldCheck, Sun,
-    Table as TableIcon, Users,
+    CalendarClock, ChartNoAxesGantt, ChevronsUpDown, History, LayoutDashboard, ListOrdered, Moon,
+    Network, PanelLeft, Phone, PhoneCall, PhoneIncoming, PhoneOutgoing, Server, Settings,
+    ShieldCheck, Sun, Table as TableIcon, Users,
 };
 use leptos::prelude::*;
 
@@ -109,6 +109,7 @@ pub enum NavIcon {
     Trunks,
     OutboundRoutes,
     InboundRoutes,
+    Schedules,
     Classes,
     Settings,
     IpTrunks,
@@ -124,6 +125,7 @@ impl NavIcon {
             | Self::Trunks
             | Self::OutboundRoutes
             | Self::InboundRoutes
+            | Self::Schedules
             | Self::Classes => "Telefonia",
             Self::Settings => "Sistema",
             Self::IpTrunks => "Piattaforma",
@@ -141,6 +143,7 @@ impl NavIcon {
             Self::Trunks => view! { <Network /> }.into_any(),
             Self::OutboundRoutes => view! { <PhoneOutgoing /> }.into_any(),
             Self::InboundRoutes => view! { <PhoneIncoming /> }.into_any(),
+            Self::Schedules => view! { <CalendarClock /> }.into_any(),
             Self::Classes => view! { <ShieldCheck /> }.into_any(),
             Self::Settings => view! { <Settings /> }.into_any(),
             Self::IpTrunks => view! { <Server /> }.into_any(),
@@ -183,7 +186,7 @@ pub struct NavGroup {
 /// negato". Eccezione voluta: "Impostazioni" richiede `Cdr: Scrittura` nella
 /// barra, mentre la pagina si apre già con `Cdr: Lettura` (in sola lettura).
 pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
-    let entries: [(&str, &'static str, NavIcon, AccessLevel, AccessLevel); 10] = [
+    let entries: [(&str, &'static str, NavIcon, AccessLevel, AccessLevel); 11] = [
         (
             "",
             "Dashboard",
@@ -223,6 +226,13 @@ pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
             "admin/inbound-routes",
             "Rotte in entrata",
             NavIcon::InboundRoutes,
+            permissions.routes,
+            AccessLevel::Elenco,
+        ),
+        (
+            "admin/schedules",
+            "Orari",
+            NavIcon::Schedules,
             permissions.routes,
             AccessLevel::Elenco,
         ),

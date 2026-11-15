@@ -8,7 +8,8 @@ use tw_merge::*;
 #[component]
 pub fn SelectNative(
     children: Children,
-    #[prop(into)] id: &'static str,
+    // yggdrasil: `id` come `String` (nel registro `&'static str`) per le scelte ripetute in ogni riga degli editor delle regole.
+    #[prop(into)] id: String,
     #[prop(optional, into)] class: String,
     // yggdrasil: `name` per il form senza JavaScript; `attr:` dato a `SelectNative` finirebbe sul <div> esterno.
     #[prop(optional, into)] name: Option<String>,

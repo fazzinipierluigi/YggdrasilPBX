@@ -55,6 +55,16 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     trunk_update: crate::ui_trunks::trunk_update,
     trunk_delete: crate::ui_trunks::trunk_delete,
     trunk_request_approval: crate::ui_trunks::trunk_request_approval,
+    trunk_pricing: crate::ui_trunks::trunk_pricing,
+    trunk_tariff_set: crate::ui_trunks::trunk_tariff_set,
+    trunk_limit_set: crate::ui_trunks::trunk_limit_set,
+    schedules_list: crate::ui_schedules::schedules_list,
+    schedule_get: crate::ui_schedules::schedule_get,
+    schedule_preview: crate::ui_schedules::schedule_preview,
+    schedule_create: crate::ui_schedules::schedule_create,
+    schedule_update: crate::ui_schedules::schedule_update,
+    schedule_delete: crate::ui_schedules::schedule_delete,
+    schedule_create_holidays: crate::ui_schedules::schedule_create_holidays,
     outbound_routes_list: crate::ui_routes::outbound_routes_list,
     outbound_route_get: crate::ui_routes::outbound_route_get,
     outbound_route_options: crate::ui_routes::outbound_route_options,
@@ -68,6 +78,13 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     inbound_route_create: crate::ui_routes::inbound_route_create,
     inbound_route_update: crate::ui_routes::inbound_route_update,
     inbound_route_delete: crate::ui_routes::inbound_route_delete,
+    inbound_route_rules: crate::ui_rules::inbound_route_rules,
+    inbound_rules_set: crate::ui_rules::inbound_rules_set,
+    inbound_rules_reorder: crate::ui_rules::inbound_rules_reorder,
+    outbound_route_rules: crate::ui_rules::outbound_route_rules,
+    outbound_rules_set: crate::ui_rules::outbound_rules_set,
+    outbound_rules_reorder: crate::ui_rules::outbound_rules_reorder,
+    outbound_fallback_set: crate::ui_rules::outbound_fallback_set,
     active_calls_list: crate::ui_calls::active_calls_list,
     platform_active_calls: crate::ui_calls::platform_active_calls,
     tenant_dashboard_counts: crate::ui_dashboard::tenant_dashboard_counts,
@@ -83,6 +100,8 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     cdr_set_default_view: crate::ui_cdr::cdr_set_default_view,
     tenant_settings_get: crate::ui_cdr::tenant_settings_get,
     tenant_settings_update: crate::ui_cdr::tenant_settings_update,
+    tenant_timezone_get: crate::ui_cdr::tenant_timezone_get,
+    tenant_timezone_set: crate::ui_cdr::tenant_timezone_set,
 };
 
 /// Entità dell'operazione: sceglie il messaggio dei duplicati, delle
@@ -100,6 +119,8 @@ pub enum Entity {
     Settings,
     /// Classe di servizio.
     Class,
+    /// Orario (Fase 2, pezzo 2).
+    Schedule,
 }
 
 /// Stato HTTP e [`ManageError`] di un esito dello strato di servizio.
@@ -117,6 +138,11 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
             "trunk" => ManageError::at(field, ui::MISSING_TRUNK),
             "destination_number" => ManageError::at(field, ui::MISSING_DESTINATION),
             "allowed_routes" => ManageError::at(field, ui::MISSING_ROUTE),
+            "rules" if entity == Entity::Schedule => {
+                ManageError::at(field, ui::MISSING_SCHEDULE_REF)
+            }
+            "rules" => ManageError::at(field, ui::MISSING_RULE_REFERENCE),
+            "fallback" => ManageError::at(field, ui::MISSING_TRUNK),
             "class_of_service" => ManageError::at(field, ui::MISSING_CLASS),
             "user" => ManageError::at(field, ui::MISSING_DESK_USER),
             _ => ManageError::at(field, ui::INVALID_VALUE),
@@ -128,6 +154,7 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
                 Entity::Queue => ui::IN_USE_BY_QUEUE,
                 Entity::Trunk | Entity::PlatformTrunk => ui::IN_USE_BY_TRUNK,
                 Entity::Class => ui::IN_USE_BY_CLASS,
+                Entity::Schedule => ui::IN_USE_BY_SCHEDULE,
                 Entity::OutboundRoute | Entity::InboundRoute | Entity::Settings => ui::IN_USE,
             };
             let names: Vec<&str> = by.iter().map(String::as_str).collect();
@@ -364,6 +391,12 @@ fn invalid(field: &'static str, entity: Entity) -> ManageError {
         "pin" => ui::INVALID_PIN,
         "user" => ui::INVALID_DESK_USER,
         "desk" => ui::NOT_A_DESK,
+        "rules" if entity == Entity::Schedule => ui::INVALID_SCHEDULE_RULES,
+        "rules" => ui::INVALID_ROUTE_RULES,
+        "fallback" => ui::INVALID_FALLBACK,
+        "tariff" => ui::INVALID_TARIFF,
+        "max_channels" => ui::INVALID_MAX_CHANNELS,
+        "timezone" => ui::INVALID_TIMEZONE,
         "reason" => {
             return ManageError::with_params(
                 Some(field),
@@ -385,6 +418,7 @@ fn duplicate(field: &str, entity: Entity) -> &'static str {
         ("name", Entity::Trunk | Entity::PlatformTrunk) => ui::DUPLICATE_TRUNK,
         ("name", Entity::OutboundRoute | Entity::InboundRoute) => ui::DUPLICATE_ROUTE,
         ("name", Entity::Class) => ui::DUPLICATE_CLASS,
+        ("name", Entity::Schedule) => ui::DUPLICATE_SCHEDULE,
         ("priority", _) => ui::DUPLICATE_PRIORITY,
         ("did", _) => ui::DUPLICATE_DID,
         _ => ui::DUPLICATE_VALUE,

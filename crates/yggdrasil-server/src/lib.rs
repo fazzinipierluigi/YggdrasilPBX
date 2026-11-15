@@ -69,6 +69,8 @@ pub mod ui_manage;
 pub mod ui_platform;
 pub mod ui_queues;
 pub mod ui_routes;
+pub mod ui_rules;
+pub mod ui_schedules;
 pub mod ui_status;
 pub mod ui_trunks;
 

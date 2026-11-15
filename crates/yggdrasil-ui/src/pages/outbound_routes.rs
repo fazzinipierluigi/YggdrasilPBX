@@ -19,6 +19,8 @@ use crate::pages::manage::{
     SearchBox, SectionCard, SuccessNotice, TextField, field_error, general_error, matches_search,
     notice_identifier, shown_label, use_hydrated,
 };
+use crate::pages::outbound_rules::{FallbackCard, OutboundRuleChoices, OutboundRulesCard};
+use crate::pages::route_rules::{rules_outcome, schedule_names};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::route_preview::{
     MAX_STRIP, describe_pattern, parse_strip, route_preview, transformation_label,
@@ -26,8 +28,9 @@ use crate::route_preview::{
 use crate::server::{
     AccessLevel, DestinationType, MOVE_DOWN, MOVE_UP, ManageError, OutboundFormOptions,
     OutboundRouteCreate, OutboundRouteDelete, OutboundRouteDetail, OutboundRouteList,
-    OutboundRouteMove, OutboundRouteRow, OutboundRouteUpdate, RouteTrunkState, TrunkOption,
-    current_permissions, outbound_route_get, outbound_route_options, outbound_routes_list,
+    OutboundRouteMove, OutboundRouteRow, OutboundRouteUpdate, OutboundRulesView, RouteTrunkState,
+    TrunkOption, current_permissions, outbound_route_get, outbound_route_options,
+    outbound_route_rules, outbound_routes_list, schedules_list,
 };
 use icons::{ArrowDown, ArrowUp, ChevronRight, PhoneOutgoing, TriangleAlert};
 use leptos::form::ActionForm;
@@ -1343,6 +1346,12 @@ pub fn OutboundRouteDetailPage() -> impl IntoView {
         Some("Rotta creata.")
     } else if query.get("salvata").is_some() {
         Some("Modifiche salvate.")
+    } else if query.get("regole").is_some() {
+        Some("Regole salvate.")
+    } else if query.get("ordine").is_some() {
+        Some("Ordine delle regole salvato.")
+    } else if query.get("gruppo").is_some() {
+        Some("Gruppo «altrimenti» salvato.")
     } else {
         None
     };
@@ -1358,6 +1367,17 @@ pub fn OutboundRouteDetailPage() -> impl IntoView {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| outbound_route_options(tenant.clone()))
     });
+    let rules = {
+        let (tenant, name) = (tenant.clone(), name.clone());
+        Resource::new(
+            || (),
+            move |_| outbound_route_rules(tenant.clone(), name.clone()),
+        )
+    };
+    let schedules = can_write.then(|| {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| schedules_list(tenant.clone()))
+    });
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -1372,10 +1392,22 @@ pub fn OutboundRouteDetailPage() -> impl IntoView {
                                 Some(options) => Some(options.await),
                                 None => None,
                             };
+                            let rules = rules_outcome(rules.await);
+                            let schedules = match schedules {
+                                Some(schedules) => schedule_names(schedules.await),
+                                None => None,
+                            };
                             match detail {
                                 Ok(Some(detail)) => {
                                     view! {
-                                        <OutboundRouteEditor detail=detail options=options tenant=tenant notice=notice />
+                                        <OutboundRouteEditor
+                                            detail=detail
+                                            options=options
+                                            tenant=tenant
+                                            notice=notice
+                                            rules=rules
+                                            schedules=schedules
+                                        />
                                     }
                                         .into_any()
                                 }
@@ -1418,11 +1450,33 @@ pub fn OutboundRouteEditor(
     /// Opzioni del modulo: `Some` solo con `Scrittura`.
     options: Option<Result<OutboundFormOptions, ManageError>>,
     tenant: String,
-    /// Esito dall'URL (creata, salvata).
+    /// Esito dall'URL (creata, salvata, regole, ordine o gruppo salvati).
     #[prop(optional_no_strip)]
     notice: Option<&'static str>,
+    /// Regole e gruppo «altrimenti» (`outbound_route_rules`); senza, le
+    /// schede non compaiono.
+    #[prop(optional_no_strip)]
+    rules: Option<Result<OutboundRulesView, ManageError>>,
+    /// Orari da scegliere nelle regole: solo con `Scrittura`.
+    #[prop(optional_no_strip)]
+    schedules: Option<Vec<String>>,
 ) -> impl IntoView {
     let route = detail.route.clone();
+    let routing_cards = move |choices: Option<OutboundRuleChoices>,
+                              tenant: String,
+                              route: String| {
+        rules.map(|rules| match rules {
+            Ok(rules) => {
+                let trunks = choices.as_ref().map(|choices| choices.trunks.clone());
+                view! {
+                    <FallbackCard fallback=rules.fallback.clone() route=route.clone() tenant=tenant.clone() choices=trunks />
+                    <OutboundRulesCard rules=rules route=route tenant=tenant choices=choices />
+                }
+                .into_any()
+            }
+            Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
+        })
+    };
     let name = route.name.clone();
     let position = format!(
         "Posizione {} di {} nell'ordine di valutazione (priorità {}).",
@@ -1447,11 +1501,19 @@ pub fn OutboundRouteEditor(
                     <div class=SIDE_COLUMN>
                         <PreviewCard pattern=pattern strip=strip prepend=prepend />
                     </div>
+                    <div class="flex flex-col gap-3 xl:col-start-1">
+                        {routing_cards(None, tenant.clone(), name.clone())}
+                    </div>
                 </div>
             }
             .into_any();
         }
     };
+    let choices = schedules.map(|schedules| OutboundRuleChoices {
+        schedules,
+        trunks: options.trunks.clone(),
+    });
+    let routing_cards = routing_cards(choices, tenant.clone(), name.clone());
     let update = ServerAction::<OutboundRouteUpdate>::new();
     let hydrated = use_hydrated();
     let error = Signal::derive(move || update.value().get().and_then(Result::err));
@@ -1508,7 +1570,8 @@ pub fn OutboundRouteEditor(
             <div class=SIDE_COLUMN>
                 <PreviewCard pattern=inputs.pattern.into() strip=inputs.strip.into() prepend=inputs.prepend.into() />
             </div>
-            <div class="xl:col-start-1">
+            <div class="flex flex-col gap-3 xl:col-start-1">
+                {routing_cards}
                 <OutboundDeleteCard name=name.clone() tenant=tenant.clone() />
             </div>
         </div>

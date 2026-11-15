@@ -18,6 +18,8 @@ pub mod manage;
 pub mod platform_trunks;
 pub mod queues;
 pub mod routes;
+pub mod rules;
+pub mod schedules;
 pub mod session;
 pub mod setup;
 pub mod status;
@@ -32,6 +34,8 @@ pub use manage::*;
 pub use platform_trunks::*;
 pub use queues::*;
 pub use routes::*;
+pub use rules::*;
+pub use schedules::*;
 pub use session::{PlatformLogin, PlatformLogout, TenantLogin, TenantLogout};
 pub use setup::{
     NewPlatformAdmin, NewTenant, SETUP_DONE_MANUAL, SETUP_DONE_RESTART, SetupCreatePlatformAdmin,

@@ -168,6 +168,23 @@ pub const UI_PAGES: &[UiPage] = &[
         }),
         operation: "ui.queue_detail",
     },
+    // Orari: elenco e dettaglio `Routes: Elenco`, creazione `Scrittura`
+    // (spec Fase 2 pezzo 2, decisione 6).
+    UiPage {
+        path: "/{tenant}/admin/schedules",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.schedules_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/schedules/new",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.schedule_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/schedules/{name}",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.schedule_detail",
+    },
     UiPage {
         path: "/{tenant}/admin/classes",
         access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
@@ -729,7 +746,212 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.manage.tenant_settings_update",
         probe_body: "tenant=acme&retention_months=3&mask_external_names=on&default_country=IT",
     },
+    // Orari, regole delle rotte, listini e limite dei trunk, fuso orario
+    // (Fase 2, pezzo 2): vedere con `Elenco` (listino `Trunks: Lettura`,
+    // fuso `Cdr: Lettura`), modificare con `Scrittura`.
+    UiServerFn {
+        path: "/api/schedules_list",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.manage.schedules_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/schedule_get",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.manage.schedule_get",
+        probe_body: "tenant=acme&name=ufficio",
+    },
+    UiServerFn {
+        path: "/api/schedule_preview",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.manage.schedule_preview",
+        probe_body: "tenant=acme&name=ufficio",
+    },
+    UiServerFn {
+        path: "/api/schedule_create",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.schedule_create",
+        probe_body: "tenant=acme&name=ufficio&description=&rules=%5B%5D",
+    },
+    UiServerFn {
+        path: "/api/schedule_update",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.schedule_update",
+        probe_body: "tenant=acme&name=ufficio&description=&rules=%5B%5D",
+    },
+    UiServerFn {
+        path: "/api/schedule_delete",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.schedule_delete",
+        probe_body: "tenant=acme&name=ufficio",
+    },
+    UiServerFn {
+        path: "/api/schedule_create_holidays",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.schedule_create_holidays",
+        probe_body: "tenant=acme&name=festivita",
+    },
+    UiServerFn {
+        path: "/api/inbound_route_rules",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.manage.inbound_route_rules",
+        probe_body: "tenant=acme&name=principale",
+    },
+    UiServerFn {
+        path: "/api/inbound_rules_set",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.inbound_rules_set",
+        probe_body: "tenant=acme&name=principale&rules=%5B%5D",
+    },
+    UiServerFn {
+        path: "/api/inbound_rules_reorder",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.inbound_rules_reorder",
+        probe_body: "tenant=acme&name=principale&rules=%5B%5D",
+    },
+    UiServerFn {
+        path: "/api/outbound_route_rules",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
+        operation: "ui.manage.outbound_route_rules",
+        probe_body: "tenant=acme&name=nazionali",
+    },
+    UiServerFn {
+        path: "/api/outbound_rules_set",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.outbound_rules_set",
+        probe_body: "tenant=acme&name=nazionali&rules=%5B%5D",
+    },
+    UiServerFn {
+        path: "/api/outbound_rules_reorder",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.outbound_rules_reorder",
+        probe_body: "tenant=acme&name=nazionali&rules=%5B%5D",
+    },
+    UiServerFn {
+        path: "/api/outbound_fallback_set",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.outbound_fallback_set",
+        probe_body: "tenant=acme&name=nazionali&trunks=sede&strategy=ordered",
+    },
+    UiServerFn {
+        path: "/api/trunk_pricing",
+        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_LETTURA),
+        operation: "ui.manage.trunk_pricing",
+        probe_body: "tenant=acme&name=sede",
+    },
+    UiServerFn {
+        path: "/api/trunk_tariff_set",
+        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+        operation: "ui.manage.trunk_tariff_set",
+        probe_body: "tenant=acme&name=sede&tariff=%5B%5D",
+    },
+    UiServerFn {
+        path: "/api/trunk_limit_set",
+        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+        operation: "ui.manage.trunk_limit_set",
+        probe_body: "tenant=acme&name=sede&max_channels=",
+    },
+    UiServerFn {
+        path: "/api/tenant_timezone_get",
+        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
+        operation: "ui.manage.tenant_timezone_get",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/tenant_timezone_set",
+        access: UiAccess::Tenant(crate::ui_cdr::CDR_SCRITTURA),
+        operation: "ui.manage.tenant_timezone_set",
+        probe_body: "tenant=acme&timezone=Europe%2FRome",
+    },
 ];
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.schedules_list", route: "POST /api/schedules_list" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.schedule_get", route: "POST /api/schedule_get" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.schedule_preview", route: "POST /api/schedule_preview" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.schedule_create", route: "POST /api/schedule_create" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.schedule_update", route: "POST /api/schedule_update" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.schedule_delete", route: "POST /api/schedule_delete" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.schedule_create_holidays", route: "POST /api/schedule_create_holidays" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.inbound_route_rules", route: "POST /api/inbound_route_rules" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.inbound_rules_set", route: "POST /api/inbound_rules_set" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.inbound_rules_reorder", route: "POST /api/inbound_rules_reorder" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.outbound_route_rules", route: "POST /api/outbound_route_rules" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_rules_set", route: "POST /api/outbound_rules_set" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_rules_reorder", route: "POST /api/outbound_rules_reorder" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_fallback_set", route: "POST /api/outbound_fallback_set" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Lettura, operation: "ui.manage.trunk_pricing", route: "POST /api/trunk_pricing" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_tariff_set", route: "POST /api/trunk_tariff_set" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_limit_set", route: "POST /api/trunk_limit_set" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.tenant_timezone_get", route: "POST /api/tenant_timezone_get" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Scrittura, operation: "ui.manage.tenant_timezone_set", route: "POST /api/tenant_timezone_set" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.schedules_list", route: "GET /{tenant}/admin/schedules" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.schedule_new", route: "GET /{tenant}/admin/schedules/new" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.schedule_detail", route: "GET /{tenant}/admin/schedules/{name}" }
+}
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.cdr_search", route: "POST /api/cdr_search" }

@@ -38,6 +38,7 @@ const tenantPages = [
   ['trunk', `/${tenant}/admin/trunks`],
   ['rotte-uscita', `/${tenant}/admin/outbound-routes`],
   ['rotte-entrata', `/${tenant}/admin/inbound-routes`],
+  ['orari', `/${tenant}/admin/schedules`],
   ['classi', `/${tenant}/admin/classes`],
   ['chiamate-attive', `/${tenant}/admin/calls`],
   ['registro', `/${tenant}/admin/cdr`],
@@ -48,12 +49,20 @@ const tenantPages = [
   ['rotte-uscita-nuova', `/${tenant}/admin/outbound-routes/new`],
   ['rotte-entrata-nuova', `/${tenant}/admin/inbound-routes/new`],
   ['classi-nuova', `/${tenant}/admin/classes/new`],
+  ['orari-nuovo', `/${tenant}/admin/schedules/new`],
   // Pagine di modifica con i dati del seed: interno con due telefoni e
   // cellulare, interno con PIN, postazione condivisa, classe di servizio.
   ['interno-101', `/${tenant}/admin/extensions/101`],
   ['interno-102', `/${tenant}/admin/extensions/102`],
   ['postazione-104', `/${tenant}/admin/extensions/104`],
   ['classe-italia', `/${tenant}/admin/classes/italia`],
+  // Instradamento (Fase 2, pezzo 2): rotte del seed con regole e gruppo,
+  // trunk con listino e limite, orario «ufficio» (si crea dal pannello o
+  // dalla REST: il seed non lo crea).
+  ['rotta-entrata-centralino', `/${tenant}/admin/inbound-routes/centralino`],
+  ['rotta-uscita-esterne', `/${tenant}/admin/outbound-routes/esterne`],
+  ['trunk-provider_demo', `/${tenant}/admin/trunks/provider_demo`],
+  ['orario-ufficio', `/${tenant}/admin/schedules/ufficio`],
 ];
 const platformPages = [
   ['piattaforma-dashboard', '/platform/'],

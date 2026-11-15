@@ -13,6 +13,7 @@ use crate::components::ui::field::{
 use crate::components::ui::input::{Input, InputType};
 use crate::components::ui::select_native::SelectNative;
 use crate::components::ui::switch::Switch;
+use crate::pages::inbound_rules::{InboundRuleChoices, InboundRulesCard};
 use crate::pages::manage::{
     DeleteCard, DetailItem, EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn,
     InfoNotice, ListGrid, Loading, NewButton, NoScriptNotice, ReadOnlyField, RowEditButton,
@@ -23,12 +24,13 @@ use crate::pages::manage::{
 use crate::pages::outbound_routes::{
     TrunkField, TrunkWarning, inactive_trunks_notice, trunk_cell, trunk_inactive,
 };
+use crate::pages::route_rules::{rules_outcome, schedule_names};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
     ANY_DID, AccessLevel, DestinationOption, DestinationType, InboundFormOptions,
     InboundRouteCreate, InboundRouteDelete, InboundRouteList, InboundRouteRow, InboundRouteUpdate,
-    ManageError, Permissions, current_permissions, inbound_route_get, inbound_route_options,
-    inbound_routes_list,
+    InboundRulesView, ManageError, Permissions, current_permissions, inbound_route_get,
+    inbound_route_options, inbound_route_rules, inbound_routes_list, schedules_list,
 };
 use icons::PhoneIncoming;
 use leptos::form::ActionForm;
@@ -777,6 +779,10 @@ pub fn InboundRouteDetailPage() -> impl IntoView {
         Some("Rotta creata.")
     } else if query.get("salvata").is_some() {
         Some("Modifiche salvate.")
+    } else if query.get("regole").is_some() {
+        Some("Regole salvate.")
+    } else if query.get("ordine").is_some() {
+        Some("Ordine delle regole salvato.")
     } else {
         None
     };
@@ -792,6 +798,17 @@ pub fn InboundRouteDetailPage() -> impl IntoView {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| inbound_route_options(tenant.clone()))
     });
+    let rules = {
+        let (tenant, name) = (tenant.clone(), name.clone());
+        Resource::new(
+            || (),
+            move |_| inbound_route_rules(tenant.clone(), name.clone()),
+        )
+    };
+    let schedules = can_write.then(|| {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| schedules_list(tenant.clone()))
+    });
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -806,10 +823,22 @@ pub fn InboundRouteDetailPage() -> impl IntoView {
                                 Some(options) => Some(options.await),
                                 None => None,
                             };
+                            let rules = rules_outcome(rules.await);
+                            let schedules = match schedules {
+                                Some(schedules) => schedule_names(schedules.await),
+                                None => None,
+                            };
                             match detail {
                                 Ok(Some(route)) => {
                                     view! {
-                                        <InboundRouteEditor route=route options=options tenant=tenant notice=notice />
+                                        <InboundRouteEditor
+                                            route=route
+                                            options=options
+                                            tenant=tenant
+                                            notice=notice
+                                            rules=rules
+                                            schedules=schedules
+                                        />
                                     }
                                         .into_any()
                                 }
@@ -851,13 +880,28 @@ pub fn InboundRouteEditor(
     /// Opzioni del modulo: `Some` solo con `Scrittura`.
     options: Option<Result<InboundFormOptions, ManageError>>,
     tenant: String,
-    /// Esito dall'URL (creata, salvata).
+    /// Esito dall'URL (creata, salvata, regole salvate, ordine salvato).
     #[prop(optional_no_strip)]
     notice: Option<&'static str>,
+    /// Regole orarie (`inbound_route_rules`); senza, la scheda non compare.
+    #[prop(optional_no_strip)]
+    rules: Option<Result<InboundRulesView, ManageError>>,
+    /// Orari da scegliere nelle regole: solo con `Scrittura`.
+    #[prop(optional_no_strip)]
+    schedules: Option<Vec<String>>,
 ) -> impl IntoView {
     let name = route.name.clone();
     let notice = notice.map(|message| view! { <SuccessNotice message=message /> });
     let warning = view! { <TrunkWarning state=route.trunk_state trunk=route.trunk.clone() /> };
+    let rules_card = move |choices: Option<InboundRuleChoices>, tenant: String, route: String| {
+        rules.map(|rules| match rules {
+            Ok(rules) => {
+                view! { <InboundRulesCard rules=rules route=route tenant=tenant choices=choices /> }
+                    .into_any()
+            }
+            Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
+        })
+    };
     let options = match options {
         Some(Ok(options)) => options,
         other => {
@@ -868,10 +912,17 @@ pub fn InboundRouteEditor(
                 {error.map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })}
                 {warning}
                 <InboundReadCard route=route.clone() tenant=tenant.clone() />
+                {rules_card(None, tenant.clone(), name.clone())}
             }
             .into_any();
         }
     };
+    let choices = schedules.map(|schedules| InboundRuleChoices {
+        schedules,
+        extensions: options.extensions.clone(),
+        queues: options.queues.clone(),
+    });
+    let rules_card = rules_card(choices, tenant.clone(), name.clone());
     let update = ServerAction::<InboundRouteUpdate>::new();
     let hydrated = use_hydrated();
     let error = Signal::derive(move || update.value().get().and_then(Result::err));
@@ -913,6 +964,7 @@ pub fn InboundRouteEditor(
             </SectionCard>
             <NoScriptNotice />
         </ActionForm>
+        {rules_card}
         <InboundDeleteCard name=name.clone() tenant=tenant.clone() />
     }
     .into_any()
