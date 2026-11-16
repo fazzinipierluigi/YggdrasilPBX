@@ -17,8 +17,9 @@
 #   packaging/dev/run-demo.sh tui      apre la TUI nel container
 #   packaging/dev/run-demo.sh seed     dati d'esempio (interni, coda, trunk, rotte,
 #                                      classe di servizio, postazione 104 e PIN
-#                                      2468 di 102, 12 chiamate nel registro);
-#                                      si può ripetere
+#                                      2468 di 102, orari, regole delle rotte,
+#                                      listini e limite, 15 chiamate nel
+#                                      registro); si può ripetere
 #   packaging/dev/run-demo.sh shots [dir]  screenshot di tutte le pagine (Node e
 #                                      chromium sull'host; default ./ui-shots;
 #                                      YGGDRASIL_DEMO_URL, default http://localhost:8090)
@@ -103,7 +104,7 @@ demo_exec() {
         "$@"
 }
 
-# seed_cdr: 12 chiamate in tenant_demo.cdr (forma di cdr/record.rs), scritte
+# seed_cdr: 15 chiamate in tenant_demo.cdr (forma di cdr/record.rs), scritte
 # con mongosh del container MongoDB. _id fissi e $setOnInsert: ripetibile.
 seed_cdr() {
     docker exec -i "$mongo_name" mongosh --quiet tenant_demo --file /dev/stdin <<'JSEOF'
@@ -164,6 +165,20 @@ const calls = [
   [1500, "outbound", rec, out("0645678901", "+390645678901", "IT"), "answered", null, 1180, 1166, [
     step(0, "outbound_route", "esterne", "tenant_number", null, null, "_0X."),
     step(200, "outbound_trunk", "provider_demo", "tenant_number", "risposto", 1179000, null)]],
+  // Instradamento (Fase 2, pezzo 2): regole orarie, failover, trunk pieno.
+  [12, "inbound", out("0698123456", "+390698123456", "IT"), did("0212345678"), "answered", "102", 75, 70, [
+    step(0, "inbound_trunk", "provider_demo", "tenant_number", null, null, null),
+    step(100, "inbound_route", "centralino", "tenant_number", null, null, null),
+    step(150, "schedule", "ufficio", "tenant_number", "no", null, "coda 800"),
+    step(200, "schedule", "pranzo", "tenant_number", "sì", null, "interno 102"),
+    step(300, "ring", "102", "extension", "risposto", 4000, null)]],
+  [35, "outbound", mario, out("00493012345678", "+493012345678", "DE"), "answered", null, 140, 131, [
+    step(0, "outbound_route", "esterne", "tenant_number", null, null, "_0X."),
+    step(150, "trunk_try", "provider_due", "tenant_number", "congestionato", null, "provider_demo"),
+    step(400, "outbound_trunk", "provider_demo", "tenant_number", "risposto", 139000, null)]],
+  [55, "inbound", out("0233344455", "+390233344455", "IT"), did("0212345678"), "busy", null, 1, 0, [
+    step(0, "inbound_trunk", "provider_demo", "tenant_number", null, null, null),
+    step(50, "trunk_full", "provider_demo", "tenant_number", null, null, null)]],
 ];
 let created = 0;
 calls.forEach((c, i) => {

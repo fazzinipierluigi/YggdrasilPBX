@@ -5,7 +5,8 @@
 #                               dietro proxy, avvio con Asterisk
 #   demo-provision.sh seed      dati d'esempio del tenant via API REST (interni,
 #                               coda, trunk, rotte, classe di servizio,
-#                               postazione condivisa e PIN); idempotente
+#                               postazione condivisa e PIN, orari, regole delle
+#                               rotte, listini e limite); idempotente
 #   demo-provision.sh serve     solo il server HTTPS degli artefatti (a ogni
 #                               riavvio del container: lo usa yggdrasil se deve
 #                               riscaricare Asterisk)
@@ -192,6 +193,41 @@ seed_demo() {
         -d class_of_service=italia -d max_devices=2 -d mobile_number=0331234567 -d mobile_delay=15
     seed_put "104: postazione condivisa" /extensions/104/options -d hot_desk=true
     seed_put "PIN di 102" /extensions/102/pin -d pin=2468
+    # Instradamento (Fase 2, pezzo 2): festività italiane, orario «ufficio»
+    # (lun-ven 9-13 e 14-18, festività escluse) e «pranzo» (lun-ven 13-14);
+    # centralino: ufficio -> coda 800, pranzo -> 102, altrimenti 103;
+    # esterne: 00 -> secondo provider poi provider_demo, altrimenti i due
+    # trunk per costo; listini su entrambi, limite di 4 canali su
+    # provider_demo. Importi in decimillesimi al minuto (150 = 0,0150).
+    seed_one "trunk provider_due" trunks provider_due -d name=provider_due \
+        --data-urlencode "display_name=Secondo provider" -d host=sip.secondo.example -d port=5060 \
+        -d username=demo-due -d password=demo-due-secret
+    local code weekdays
+    if [ "$(api GET /schedules/festivita)" = "200" ]; then
+        say "orario festivita: già presente"
+    else
+        code=$(api POST /schedules/italian-holidays -d name=festivita)
+        [ "$code" = "201" ] || { echo "festività italiane: POST /schedules/italian-holidays -> $code" >&2; exit 1; }
+        say "orario festivita: creato"
+    fi
+    weekdays='[{"day":"mon"},{"day":"tue"},{"day":"wed"},{"day":"thu"},{"day":"fri"}]'
+    seed_one "orario ufficio" schedules ufficio -H 'Content-Type: application/json' --data \
+        '{"name":"ufficio","description":"Lun-ven 9-13 e 14-18, festività escluse","rules":[{"weekdays":'"$weekdays"',"times":[{"start":"09:00","end":"13:00"},{"start":"14:00","end":"18:00"}]},{"exclude":true,"schedule_ref":"festivita"}]}'
+    seed_one "orario pranzo" schedules pranzo -H 'Content-Type: application/json' --data \
+        '{"name":"pranzo","description":"Pausa pranzo","rules":[{"weekdays":'"$weekdays"',"times":[{"start":"13:00","end":"14:00"}]},{"exclude":true,"schedule_ref":"festivita"}]}'
+    seed_put "centralino: altrimenti 103" /inbound-routes/centralino -d trunk=provider_demo \
+        -d did=0212345678 -d destination_kind=extension -d destination_number=103
+    seed_put "centralino: regole" /inbound-routes/centralino/rules -H 'Content-Type: application/json' --data \
+        '{"rules":[{"schedule":"ufficio","destination":{"kind":"queue","number":"800"}},{"schedule":"pranzo","destination":{"kind":"extension","number":"102"}}]}'
+    seed_put "listino provider_demo" /trunks/provider_demo/tariff -H 'Content-Type: application/json' --data \
+        '{"tariff":[{"prefix":"0","per_minute":150,"setup":0},{"prefix":"00","per_minute":2500,"setup":0}]}'
+    seed_put "listino provider_due" /trunks/provider_due/tariff -H 'Content-Type: application/json' --data \
+        '{"tariff":[{"prefix":"0","per_minute":180,"setup":100},{"prefix":"02","per_minute":90,"setup":100},{"prefix":"00","per_minute":900,"setup":100}]}'
+    seed_put "limite provider_demo" /trunks/provider_demo/limit -d max_channels=4
+    seed_put "esterne: altrimenti per costo" /outbound-routes/esterne/fallback -H 'Content-Type: application/json' --data \
+        '{"trunks":["provider_demo","provider_due"],"strategy":"cost"}'
+    seed_put "esterne: regole" /outbound-routes/esterne/rules -H 'Content-Type: application/json' --data \
+        '{"rules":[{"conditions":{"prefixes":["00"]},"group":{"trunks":["provider_due","provider_demo"],"strategy":"ordered"}}]}'
 }
 
 case "${1:-}" in

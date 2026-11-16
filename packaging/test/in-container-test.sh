@@ -11,8 +11,8 @@
 # /artifacts/install-rendered.sh, l'install.sh generato con i default.
 # /relay è il canale verso MongoDB (vedi mongo_platform_config) e verso i
 # container SIPp (vedi sipp_relay): PBX_IP è l'indirizzo di questo container
-# sulla rete del test, SIPP_PROVIDER_IP e SIPP_PHONE_IP quelli dei container
-# SIPp del provider finto e dei telefoni.
+# sulla rete del test, SIPP_PROVIDER_IP, SIPP_PHONE_IP e SIPP_ALT_IP quelli
+# dei container SIPp del provider finto, dei telefoni e del secondo provider.
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # Gli script passati a `sh -c` tra apici singoli usano $1 e $2 della shell che
@@ -248,9 +248,9 @@ mongo_create_cdr_user() {
     return 1
 }
 
-# sipp_relay <prov|tel> <argomenti di run.sh…>: install-test.sh esegue
+# sipp_relay <prov|tel|alt> <argomenti di run.sh…>: install-test.sh esegue
 # /sipp/run.sh con quegli argomenti nel container SIPp indicato (provider
-# finto o telefoni) e restituisce il codice d'uscita; l'output (indentato)
+# finto, telefoni o secondo provider) e restituisce il codice d'uscita; l'output (indentato)
 # finisce nel log del test. Vedi packaging/test/sipp/run.sh.
 sipp_relay() {
     local deadline=$((SECONDS + 200)) status
@@ -331,6 +331,7 @@ fi
 : "${PBX_IP:?variabile mancante}"
 : "${SIPP_PROVIDER_IP:?variabile mancante}"
 : "${SIPP_PHONE_IP:?variabile mancante}"
+: "${SIPP_ALT_IP:?variabile mancante}"
 # L'URI resta in una variabile di shell non esportata: lo ricevono solo le
 # esecuzioni di install.sh che lo devono avere, dall'ambiente.
 mongodb_uri="$MONGODB_URI"
@@ -1768,7 +1769,7 @@ echo "== 16c. chiamate end-to-end con SIPp: interni, trunk per IP e con registra
 # rewrite_contact = yes e Asterisk registra l'indirizzo da cui arriva. Il
 # provider finto (container "prov") ascolta sulla 5060. Asterisk è
 # $PBX_IP:5060.
-# sipp_count <prov|tel> <nome> <testo>: righe dei messaggi del sipp <nome>
+# sipp_count <prov|tel|alt> <nome> <testo>: righe dei messaggi del sipp <nome>
 # che contengono <testo>; un messaggio d'errore (non un numero) se il file
 # dei messaggi manca.
 pbx="$PBX_IP:5060"
@@ -2585,6 +2586,78 @@ def check_desk():
                for r in rows)
 
 
+# 16h: instradamento. Le chiamate in entrata arrivano al DID 0612345678
+# della rotta reception (altrimenti 100, regola "finestra" -> 102); quelle in
+# uscita passano dalla rotta instradamento, riconosciute dal numero chiamato
+# (vista completa dell'utente registro: sole cifre in coda al numero).
+def digits(n):
+    return "".join(c for c in n if c.isdigit())
+
+
+def inbound_did(r):
+    return r["direction"] == "Entrata" and r["callee"]["number"] == "0612345678"
+
+
+def schedule_path(r):
+    return [(s["subject"], s["outcome"], s["detail"]) for s in steps(r, "schedule")]
+
+
+def check_schedule_in():
+    return any(inbound_did(r) and r["outcome"] == "Risposta" and r["answered_by"] == "102"
+               and schedule_path(r) == [("finestra", "sì", "interno 102")]
+               and ordered(r, "inbound_trunk", "inbound_route", "schedule", "ring")
+               for r in rows)
+
+
+def check_schedule_out():
+    return any(inbound_did(r) and r["outcome"] == "Risposta" and r["answered_by"] == "100"
+               and schedule_path(r) == [("finestra", "no", "interno 102"), ("", "sì", "interno 100")]
+               for r in rows)
+
+
+def check_inbound_full():
+    return any(inbound_did(r) and r["outcome"] == "Occupato" and r["answered_by"] is None
+               and [s["subject"] for s in steps(r, "trunk_full")] == ["prov"]
+               and not steps(r, "inbound_route") and not steps(r, "ring")
+               for r in rows)
+
+
+def outbound_to(number):
+    return [r for r in rows if r["direction"] == "Uscita"
+            and digits(r["callee"]["number"]).endswith(number)
+            and [s["subject"] for s in steps(r, "outbound_route")] == ["instradamento"]]
+
+
+def trunk_path(r):
+    return ([(s["subject"], s["outcome"], s["detail"]) for s in steps(r, "trunk_try")],
+            [s["subject"] for s in steps(r, "outbound_trunk")])
+
+
+def answered_via(number, *paths):
+    return any(r["outcome"] == "Risposta" and trunk_path(r) in paths for r in outbound_to(number))
+
+
+def check_failover():
+    return answered_via("711111", ([("alt", "congestionato", "prov")], ["prov"]),
+                        ([("alt", "non disponibile", "prov")], ["prov"]))
+
+
+def check_cost_cheap():
+    return answered_via("721234", ([], ["alt"]))
+
+
+def check_cost_longest():
+    return answered_via("729123", ([], ["prov"]))
+
+
+def check_limit_first():
+    return answered_via("741111", ([], ["prov"]))
+
+
+def check_limit_next():
+    return answered_via("742222", ([("prov", "pieno", "alt")], ["alt"]))
+
+
 ok = bool(globals()["check_" + name]())
 if not ok and name != "ready":
     print("   prova %s fallita su %d righe ricevute:" % (name, len(rows)))
@@ -2898,6 +2971,248 @@ check "registro: 100 -> 102 risposta dalla postazione 300 (squillo 'risposto'), 
     cdr_check /root/ui-cdr-postazione.body desk
 check "il PIN non compare nel log di Asterisk" not grep -qF -- "$desk_pin" /var/log/yggdrasil/asterisk.log
 check "il PIN non compare nel log del servizio né in quelli raccolti dall'init" absent_from_logs "$desk_pin"
+
+echo "== 16h. instradamento con SIPp: orario della rotta in entrata nel fuso del tenant, failover, trunk più economico per prefisso, limite di canali"
+# Dati nuovi (REST, JSON per orari, regole e listini):
+#   orario "finestra": una fascia di 3 ore (4 se finirebbe a mezzanotte)
+#     che comincia all'ora intera corrente di Tokyo, tutti i giorni;
+#   rotta in entrata reception (DID 0612345678, altrimenti 100): regola
+#     finestra -> 102;
+#   trunk "alt" per IP verso il secondo provider ($SIPP_ALT_IP), approvato
+#     dalla piattaforma; listini: prov 72 a 500 e 729 a 50, alt 72 a 100
+#     (decimillesimi al minuto);
+#   rotta in uscita instradamento _7XXXXX (altrimenti prov) con le regole
+#     71 -> [alt, prov] ordered, 72 -> [prov, alt] cost, 74 -> [prov, alt]
+#     ordered;
+#   limite di 1 canale su prov (punti 3 e 6).
+# Il fuso del tenant fa cadere l'istante dentro (Asia/Tokyo, UTC+9) o fuori
+# (Pacific/Honolulu, UTC-10) dalla fascia; nessuno dei due ha l'ora legale,
+# così l'ora di Tokyo si calcola da quella UTC senza tzdata. In UTC l'istante
+# è fuori dalla fascia: se ad Asterisk mancasse il file del fuso
+# (/usr/share/zoneinfo, pacchetto tzdata) il punto 1 fallirebbe.
+# Il provider congestionato risponde 503 (uas-congested.xml): un trunk UDP
+# irraggiungibile farebbe aspettare circa 32 s prima del failover.
+# I record del registro si leggono con l'utente registro di 16f (numeri
+# completi): le chiamate in uscita si riconoscono dal numero chiamato.
+# api_json <nome> <metodo> <percorso> <cookie> <JSON>: come api, corpo JSON.
+api_json() {
+    ui_request "$1" -X "$2" -H "Cookie: $4" -H 'Content-Type: application/json' --data "$5" "$ui_base$3"
+}
+# cdr_seen <nome> <prova>: il record della prova è nella prima pagina del
+# registro letta dall'utente registro (senza stampare le righe).
+cdr_seen() {
+    [ "$(cdr_fetch "$1" "$registro_cookie")" = "200" ] && cdr_check "/root/ui-$1.body" "$2" >/dev/null
+}
+# cdr_wait <nome> <prova>: aspetta il record (al massimo 15 s), poi lo
+# verifica stampando le righe se manca.
+cdr_wait() {
+    wait_for 15 cdr_seen "$1" "$2" || true
+    cdr_check "/root/ui-$1.body" "$2"
+}
+ari_channels_are() {
+    [ "$(ari_channel_count)" = "$1" ]
+}
+# set_timezone <fuso>: PUT /{tenant}/settings/timezone, poi reload riuscito.
+set_timezone() {
+    local since status
+    since=$(date +%s)
+    status=$(api fuso PUT "/$tenant_slug/settings/timezone" "$acme_cookie" "timezone=$1")
+    if [ "$status" != "200" ]; then
+        echo "   PUT /$tenant_slug/settings/timezone -> $status: $(head -c 300 /root/ui-fuso.body)"
+        return 1
+    fi
+    wait_for 30 reload_ok_since "$since"
+}
+
+check "fusi orari del sistema presenti (/usr/share/zoneinfo/Asia/Tokyo e Pacific/Honolulu)" \
+    test -f /usr/share/zoneinfo/Asia/Tokyo -a -f /usr/share/zoneinfo/Pacific/Honolulu
+# PID di Asterisk a inizio sezione: le modifiche si applicano con un reload.
+routing_ast_pid=$(asterisk_pid)
+tokyo_hour=$(((10#$(date -u +%H) + 9) % 24))
+window_end=$(((tokyo_hour + 3) % 24))
+[ "$window_end" -eq 0 ] && window_end=1
+window=$(printf '%02d:00-%02d:00' "$tokyo_hour" "$window_end")
+echo "   fascia dell'orario finestra (ora di Tokyo): $window"
+ui_status=$(api_json orario-finestra POST "/$tenant_slug/schedules" "$acme_cookie" \
+    "{\"name\":\"finestra\",\"rules\":[{\"times\":[{\"start\":\"${window%-*}\",\"end\":\"${window#*-}\"}]}]}")
+check "POST /$tenant_slug/schedules finestra ($window, tutti i giorni) -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201"
+ui_status=$(api_json regole-reception PUT "/$tenant_slug/inbound-routes/reception/rules" "$acme_cookie" \
+    '{"rules":[{"schedule":"finestra","destination":{"kind":"extension","number":"102"}}]}')
+check "PUT /$tenant_slug/inbound-routes/reception/rules: finestra -> 102 -> 200 (stato $ui_status)" \
+    test "$ui_status" = "200"
+check "PUT /$tenant_slug/settings/timezone Asia/Tokyo -> 200, poi reload riuscito entro 30 s" \
+    set_timezone Asia/Tokyo
+check "extensions.conf: GotoIfTime nel fuso Asia/Tokyo presente" \
+    grep -qF ',*,*,*,Asia/Tokyo?' /etc/yggdrasil/asterisk/extensions.conf
+check "extensions.conf: context tenant-$tenant_slug-sch_finestra presente" \
+    grep -qxF "[tenant-$tenant_slug-sch_finestra]" /etc/yggdrasil/asterisk/extensions.conf
+
+echo "-- 1. dentro la fascia (Asia/Tokyo): il provider chiama 0612345678, risponde 102"
+check "telefono di 102 in ascolto sulla 5074 (risponde)" sipp_relay tel start uas-102 -sf /sipp/uas.xml -p 5074 -m 1
+check "UAS di 100 in ascolto sulla 5071 (non deve ricevere INVITE)" \
+    sipp_relay tel start uas-100 -sf /sipp/uas.xml -p 5071 -m 1
+check "il provider chiama 0612345678 (SIPp del provider: codice 0)" \
+    sipp_relay prov run 40 -sf /sipp/call-noauth.xml -s 0612345678 -d 2000 -m 1 "$pbx"
+check "102 ha risposto e ha ricevuto il BYE (SIPp di 102: codice 0)" sipp_relay tel wait uas-102 15
+sleep 2
+invites_100=$(sipp_count tel uas-100 'INVITE sip:')
+check "100 non ha ricevuto nessun INVITE (ricevuti: ${invites_100:-?})" test "$invites_100" = "0"
+check "UAS di 100 fermato" sipp_relay tel stop uas-100
+check "registro: entrata dal DID, orario finestra sì -> interno 102, risponde 102" \
+    cdr_wait cdr-orario-dentro schedule_in
+
+echo "-- 2. fuori dalla fascia (Pacific/Honolulu): la stessa chiamata va ad «altrimenti», risponde 100"
+check "PUT /$tenant_slug/settings/timezone Pacific/Honolulu -> 200, poi reload riuscito entro 30 s" \
+    set_timezone Pacific/Honolulu
+check "extensions.conf: GotoIfTime nel fuso Pacific/Honolulu" \
+    grep -qF ',*,*,*,Pacific/Honolulu?' /etc/yggdrasil/asterisk/extensions.conf
+check "UAS di 100 in ascolto sulla 5071 (risponde)" sipp_relay tel start uas-100 -sf /sipp/uas.xml -p 5071 -m 1
+check "telefono di 102 in ascolto sulla 5074 (non deve ricevere INVITE)" \
+    sipp_relay tel start uas-102 -sf /sipp/uas.xml -p 5074 -m 1
+check "il provider chiama 0612345678 (SIPp del provider: codice 0)" \
+    sipp_relay prov run 40 -sf /sipp/call-noauth.xml -s 0612345678 -d 2000 -m 1 "$pbx"
+check "100 ha risposto e ha ricevuto il BYE (SIPp di 100: codice 0)" sipp_relay tel wait uas-100 15
+sleep 2
+invites_102=$(sipp_count tel uas-102 'INVITE sip:')
+check "102 non ha ricevuto nessun INVITE (ricevuti: ${invites_102:-?})" test "$invites_102" = "0"
+check "telefono di 102 fermato" sipp_relay tel stop uas-102
+check "registro: orario finestra no -> interno 102, poi «altrimenti» sì -> interno 100, risponde 100" \
+    cdr_wait cdr-orario-fuori schedule_out
+
+echo "-- 3. limite di 1 canale su prov: con una chiamata in corso la seconda in entrata è rifiutata come occupato"
+limit_time=$(date +%s)
+ui_status=$(api limite-prov PUT "/$tenant_slug/trunks/prov/limit" "$acme_cookie" 'max_channels=1')
+check "PUT /$tenant_slug/trunks/prov/limit max_channels=1 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "ultimo reload via ARI riuscito e successivo al limite, entro 30 s" wait_for 30 reload_ok_since "$limit_time"
+check "UAS di 100 in ascolto sulla 5071 (risponde alla prima chiamata)" \
+    sipp_relay tel start uas-100 -sf /sipp/uas.xml -p 5071 -m 1
+check "prima chiamata del provider a 0612345678, 15 s, dalla porta 5062" \
+    sipp_relay prov start entrata-lunga -sf /sipp/call-noauth.xml -s 0612345678 -d 15000 -p 5062 -m 1 "$pbx"
+check "la prima chiamata è in corso: 2 canali in Asterisk entro 10 s" \
+    wait_for 10 ari_channels_are 2
+check "seconda chiamata del provider a 0612345678 dalla porta 5063: 486 Occupato (SIPp: codice 0)" \
+    sipp_relay prov run 30 -sf /sipp/call-noauth-busy.xml -s 0612345678 -p 5063 -m 1 "$pbx"
+check "la prima chiamata finisce normalmente (SIPp del provider: codice 0)" sipp_relay prov wait entrata-lunga 30
+check "100 ha risposto alla prima e ha ricevuto il BYE (SIPp di 100: codice 0)" sipp_relay tel wait uas-100 15
+check "registro: entrata dal DID rifiutata come occupato, passaggio trunk_full di prov, nessuna rotta" \
+    cdr_wait cdr-entrata-piena inbound_full
+
+echo "-- 4. secondo provider: trunk alt per IP approvato, listini, rotta instradamento con tre regole"
+ui_status=$(api trunk-alt POST "/$tenant_slug/trunks" "$acme_cookie" \
+    "name=alt&display_name=Secondo+provider&host=$SIPP_ALT_IP&port=5060&auth_mode=ip")
+check "POST /$tenant_slug/trunks alt (auth_mode=ip, host $SIPP_ALT_IP) -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201"
+ui_status=$(ui_request approva-alt -X POST -H "Cookie: $platform_cookie" \
+    -H 'Content-Type: application/x-www-form-urlencoded' -H "Origin: $ui_base" -H 'Sec-Fetch-Site: same-origin' \
+    --data "tenant=$tenant_slug&name=alt&host=$SIPP_ALT_IP&port=5060" "$ui_base/api/platform_trunk_approve")
+check "POST /api/platform_trunk_approve $tenant_slug/alt -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api_json listino-prov PUT "/$tenant_slug/trunks/prov/tariff" "$acme_cookie" \
+    '{"tariff":[{"prefix":"72","per_minute":500,"setup":0},{"prefix":"729","per_minute":50,"setup":0}]}')
+check "PUT /$tenant_slug/trunks/prov/tariff (72 a 500, 729 a 50) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api_json listino-alt PUT "/$tenant_slug/trunks/alt/tariff" "$acme_cookie" \
+    '{"tariff":[{"prefix":"72","per_minute":100,"setup":0}]}')
+check "PUT /$tenant_slug/trunks/alt/tariff (72 a 100) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api rotta-instradamento POST "/$tenant_slug/outbound-routes" "$acme_cookie" \
+    'name=instradamento&priority=3&pattern=_7XXXXX&strip=0&prepend=&trunk=prov')
+check "POST /$tenant_slug/outbound-routes instradamento _7XXXXX (altrimenti prov) -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201"
+outbound_time=$(date +%s)
+ui_status=$(api_json regole-instradamento PUT "/$tenant_slug/outbound-routes/instradamento/rules" "$acme_cookie" \
+    '{"rules":[{"conditions":{"prefixes":["71"]},"group":{"trunks":["alt","prov"],"strategy":"ordered"}},{"conditions":{"prefixes":["72"]},"group":{"trunks":["prov","alt"],"strategy":"cost"}},{"conditions":{"prefixes":["74"]},"group":{"trunks":["prov","alt"],"strategy":"ordered"}}]}')
+check "PUT /$tenant_slug/outbound-routes/instradamento/rules (71 failover, 72 costo, 74 limite) -> 200 (stato $ui_status)" \
+    test "$ui_status" = "200"
+check "ultimo reload via ARI riuscito e successivo alle regole, entro 30 s" \
+    wait_for 30 reload_ok_since "$outbound_time"
+check "pjsip.conf: identify del trunk alt con match = $SIPP_ALT_IP" \
+    grep -qxF "match = $SIPP_ALT_IP" /etc/yggdrasil/asterisk/pjsip.conf
+check "pjsip.conf: identify del trunk prov ancora presente (match = $SIPP_PROVIDER_IP)" \
+    grep -qxF "match = $SIPP_PROVIDER_IP" /etc/yggdrasil/asterisk/pjsip.conf
+check "l'endpoint $tenant_slug-alt è caricato in Asterisk entro 30 s" \
+    wait_for 30 ari_endpoint_exists "$tenant_slug-alt"
+
+echo "-- 5. failover: 101 chiama 711111, alt risponde 503, la chiamata passa a prov"
+check "secondo provider congestionato sulla 5060 (503)" \
+    sipp_relay alt start uas-alt -sf /sipp/uas-congested.xml -p 5060 -m 1
+check "provider in ascolto sulla 5060 (risponde)" sipp_relay prov start uas-prov -sf /sipp/uas.xml -p 5060 -m 1
+check "101 chiama 711111 e risponde prov (SIPp di 101: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 711111 \
+    -key caller "$user_101" -au "$user_101" -ap "$password_101" -d 2000 -m 1 "$pbx"
+check "il secondo provider ha ricevuto l'INVITE e ha risposto 503 (SIPp di alt: codice 0)" \
+    sipp_relay alt wait uas-alt 15
+check "prov ha risposto e ha ricevuto il BYE (SIPp del provider: codice 0)" sipp_relay prov wait uas-prov 15
+invites_alt=$(sipp_count alt uas-alt 'INVITE sip:711111@')
+invites_prov=$(sipp_count prov uas-prov 'INVITE sip:711111@')
+check "alt e prov hanno ricevuto INVITE sip:711111@… (alt: ${invites_alt:-?}, prov: ${invites_prov:-?})" \
+    test "${invites_alt:-0}" -gt 0 -a "${invites_prov:-0}" -gt 0
+check "registro: trunk alt congestionato (o non disponibile) -> trunk prov, risposta" \
+    cdr_wait cdr-failover failover
+
+echo "-- 6. costo: 72 sceglie il trunk più economico, 729 il prefisso più lungo del listino di prov"
+check "secondo provider in ascolto sulla 5060 (risponde)" sipp_relay alt start uas-alt -sf /sipp/uas.xml -p 5060 -m 1
+check "provider in ascolto sulla 5060 (non deve ricevere INVITE)" \
+    sipp_relay prov start uas-prov -sf /sipp/uas.xml -p 5060 -m 1
+check "101 chiama 721234 e risponde alt, 100 contro 500 (SIPp di 101: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 721234 \
+    -key caller "$user_101" -au "$user_101" -ap "$password_101" -d 2000 -m 1 "$pbx"
+check "alt ha risposto e ha ricevuto il BYE (SIPp di alt: codice 0)" sipp_relay alt wait uas-alt 15
+sleep 2
+invites_prov=$(sipp_count prov uas-prov 'INVITE sip:')
+check "prov non ha ricevuto nessun INVITE per 721234 (ricevuti: ${invites_prov:-?})" test "$invites_prov" = "0"
+check "provider fermato" sipp_relay prov stop uas-prov
+check "provider in ascolto sulla 5060 (risponde)" sipp_relay prov start uas-prov -sf /sipp/uas.xml -p 5060 -m 1
+check "secondo provider in ascolto sulla 5060 (non deve ricevere INVITE)" \
+    sipp_relay alt start uas-alt -sf /sipp/uas.xml -p 5060 -m 1
+check "101 chiama 729123 e risponde prov, 50 (prefisso 729) contro 100 (SIPp di 101: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 729123 \
+    -key caller "$user_101" -au "$user_101" -ap "$password_101" -d 2000 -m 1 "$pbx"
+check "prov ha risposto e ha ricevuto il BYE (SIPp del provider: codice 0)" sipp_relay prov wait uas-prov 15
+sleep 2
+invites_alt=$(sipp_count alt uas-alt 'INVITE sip:')
+check "alt non ha ricevuto nessun INVITE per 729123 (ricevuti: ${invites_alt:-?})" test "$invites_alt" = "0"
+check "secondo provider fermato" sipp_relay alt stop uas-alt
+check "registro: 721234 uscita da alt, senza tentativi falliti" cdr_wait cdr-costo-alt cost_cheap
+check "registro: 729123 uscita da prov, senza tentativi falliti" cdr_wait cdr-costo-prov cost_longest
+
+echo "-- 7. limite in uscita: con prov occupato da una chiamata, la seconda passa ad alt"
+check "provider in ascolto sulla 5060 (risponde alla prima chiamata)" \
+    sipp_relay prov start uas-prov -sf /sipp/uas.xml -p 5060 -m 1
+check "secondo provider in ascolto sulla 5060 (risponde alla seconda)" \
+    sipp_relay alt start uas-alt -sf /sipp/uas.xml -p 5060 -m 1
+check "102 chiama 741111 per 15 s, dalla porta 5090" \
+    sipp_relay tel start uscita-lunga -sf /sipp/call-auth.xml -s 741111 \
+    -key caller "$user_102" -au "$user_102" -ap "$password_102" -d 15000 -p 5090 -m 1 "$pbx"
+check "la prima chiamata è in corso: 2 canali in Asterisk entro 10 s" \
+    wait_for 10 ari_channels_are 2
+check "101 chiama 742222 e risponde alt (SIPp di 101: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 742222 \
+    -key caller "$user_101" -au "$user_101" -ap "$password_101" -d 2000 -m 1 "$pbx"
+check "alt ha risposto e ha ricevuto il BYE (SIPp di alt: codice 0)" sipp_relay alt wait uas-alt 15
+check "la prima chiamata finisce normalmente (SIPp di 102: codice 0)" sipp_relay tel wait uscita-lunga 30
+check "prov ha risposto alla prima e ha ricevuto il BYE (SIPp del provider: codice 0)" \
+    sipp_relay prov wait uas-prov 15
+invites_alt=$(sipp_count alt uas-alt 'INVITE sip:742222@')
+invites_prov=$(sipp_count prov uas-prov 'INVITE sip:742222@')
+check "742222 è uscito da alt e non da prov (alt: ${invites_alt:-?}, prov: ${invites_prov:-?})" \
+    test "${invites_alt:-0}" -gt 0 -a "$invites_prov" = "0"
+check "registro: 741111 uscita da prov" cdr_wait cdr-limite-prima limit_first
+check "registro: 742222 trunk prov pieno -> trunk alt, risposta" cdr_wait cdr-limite-seconda limit_next
+
+echo "-- 8. pulizia: limite tolto, rotta instradamento e trunk alt cancellati, fuso Europe/Rome"
+cleanup_time=$(date +%s)
+ui_status=$(api limite-prov-tolto PUT "/$tenant_slug/trunks/prov/limit" "$acme_cookie" 'max_channels=')
+check "PUT /$tenant_slug/trunks/prov/limit vuoto (nessun limite) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api rotta-instradamento-cancellata DELETE "/$tenant_slug/outbound-routes/instradamento" "$acme_cookie")
+check "DELETE /$tenant_slug/outbound-routes/instradamento -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(api trunk-alt-cancellato DELETE "/$tenant_slug/trunks/alt" "$acme_cookie")
+check "DELETE /$tenant_slug/trunks/alt -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PUT /$tenant_slug/settings/timezone Europe/Rome -> 200, poi reload riuscito entro 30 s" \
+    set_timezone Europe/Rome
+check "ultimo reload via ARI riuscito e successivo alla pulizia, entro 30 s" wait_for 30 reload_ok_since "$cleanup_time"
+check "pjsip.conf non ha più il trunk alt" not grep -qxF "[$tenant_slug-alt]" /etc/yggdrasil/asterisk/pjsip.conf
+check "nessun canale rimasto in Asterisk (GET /ari/channels) entro 10 s" wait_for 10 ari_channels_are_zero
+check "a fine sezione il PID di asterisk è ancora $routing_ast_pid (solo reload)" \
+    test "$(asterisk_pid)" = "$routing_ast_pid"
 
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione

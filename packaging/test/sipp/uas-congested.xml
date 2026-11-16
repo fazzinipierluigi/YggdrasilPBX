@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!-- Provider congestionato: riceve l'INVITE e risponde subito 503, poi
+     riceve l'ACK. Per Asterisk il trunk non ha portato la chiamata
+     (DIALSTATUS CONGESTION): la rotta prova il trunk successivo del gruppo.
+     Un trunk irraggiungibile in UDP farebbe aspettare circa 32 s (Timer B)
+     prima del failover. -->
+<scenario name="provider-congestionato">
+  <recv request="INVITE" crlf="true"/>
+  <send>
+    <![CDATA[
+
+      SIP/2.0 503 Service Unavailable
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTag01[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+
+    ]]>
+  </send>
+  <recv request="ACK"/>
+</scenario>

@@ -29,11 +29,13 @@
 #   NON viene rimossa a fine script: un'esecuzione successiva per lo stesso
 #   sistema la ritrova e non reinstalla i pacchetti dalla rete. La rimuove chi
 #   l'ha chiesta (lo fa install-test-matrix.sh).
-# Chiamate end-to-end (sezione 16c del test nel container): due container
+# Chiamate end-to-end (sezione 16c del test nel container): tre container
 # SIPp (immagine di packaging/test/sipp/Dockerfile, costruita e rimossa da
 # questo script) sulla rete del test, "prov" (il provider finto del trunk per
-# IP) e "tel" (i telefoni degli interni). Il test nel container li comanda
-# attraverso /relay (vedi relay_loop).
+# IP), "tel" (i telefoni degli interni) e "alt" (un secondo provider, con un
+# indirizzo suo: due trunk dello stesso tenant non possono condividere
+# l'host; serve al failover e alla scelta per costo della sezione 16h). Il
+# test nel container li comanda attraverso /relay (vedi relay_loop).
 # Richiede Docker (container --privileged, solo quello con l'init), rete (i
 # pacchetti delle immagini di test) e una CPU con AVX (MongoDB). Non tocca
 # l'host: container, rete e immagini di test vengono rimossi a fine script.
@@ -231,6 +233,7 @@ network="yggdrasil-test-$$"
 # costruisce in poche decine di secondi).
 sipp_prov_name="yggdrasil-test-sipp-prov-$$"
 sipp_tel_name="yggdrasil-test-sipp-tel-$$"
+sipp_alt_name="yggdrasil-test-sipp-alt-$$"
 sipp_image="yggdrasil-install-test-sipp-$$:latest"
 keep_image="${YGGDRASIL_INSTALL_TEST_KEEP_IMAGE:-0}"
 case "$keep_image" in
@@ -245,7 +248,7 @@ esac
 # shellcheck disable=SC2329
 remove_docker_objects() {
     # -v: anche i volumi anonimi (i dati di MongoDB).
-    timeout -k 10 60 docker rm -f -v "$name" "$mongo_name" "$sipp_prov_name" "$sipp_tel_name" >/dev/null 2>&1 || true
+    timeout -k 10 60 docker rm -f -v "$name" "$mongo_name" "$sipp_prov_name" "$sipp_tel_name" "$sipp_alt_name" >/dev/null 2>&1 || true
     timeout -k 10 60 docker network rm "$network" >/dev/null 2>&1 || true
     timeout -k 10 60 docker image rm "$sipp_image" >/dev/null 2>&1 || true
     if [ "$keep_image" != "1" ]; then
@@ -366,19 +369,21 @@ run timeout -k 10 60 docker network create "$network" >/dev/null
 container_ip() {
     timeout -k 5 30 docker inspect -f "{{(index .NetworkSettings.Networks \"$network\").IPAddress}}" "$1"
 }
-echo "==> container SIPp: $sipp_prov_name (provider), $sipp_tel_name (telefoni)"
+echo "==> container SIPp: $sipp_prov_name (provider), $sipp_tel_name (telefoni), $sipp_alt_name (secondo provider)"
 # Non privilegiati; scenari e run.sh in sola lettura.
-for sipp_name in "$sipp_prov_name" "$sipp_tel_name"; do
+for sipp_name in "$sipp_prov_name" "$sipp_tel_name" "$sipp_alt_name"; do
     run timeout -k 10 120 docker run -d --name "$sipp_name" --network "$network" \
         -v "$here/test/sipp:/sipp:ro" --tmpfs /work "$sipp_image" >/dev/null
 done
 sipp_prov_ip=$(container_ip "$sipp_prov_name")
 sipp_tel_ip=$(container_ip "$sipp_tel_name")
-if ! [[ "$sipp_prov_ip" =~ ^[0-9.]+$ ]] || ! [[ "$sipp_tel_ip" =~ ^[0-9.]+$ ]]; then
-    echo "indirizzi dei container SIPp non validi: '$sipp_prov_ip' '$sipp_tel_ip'" >&2
+sipp_alt_ip=$(container_ip "$sipp_alt_name")
+if ! [[ "$sipp_prov_ip" =~ ^[0-9.]+$ ]] || ! [[ "$sipp_tel_ip" =~ ^[0-9.]+$ ]] ||
+    ! [[ "$sipp_alt_ip" =~ ^[0-9.]+$ ]]; then
+    echo "indirizzi dei container SIPp non validi: '$sipp_prov_ip' '$sipp_tel_ip' '$sipp_alt_ip'" >&2
     exit 1
 fi
-echo "==> SIPp: provider $sipp_prov_ip, telefoni $sipp_tel_ip"
+echo "==> SIPp: provider $sipp_prov_ip, telefoni $sipp_tel_ip, secondo provider $sipp_alt_ip"
 
 echo "==> container MongoDB ($mongo_image), con autenticazione: $mongo_name"
 # Non privilegiato. Raggiungibile dagli altri container della rete con il
@@ -527,7 +532,7 @@ db.role_assignments.insertOne({_id: id, role_slugs: ["tenant-admin"]});
 print("tenant-beta-creato");
 '
 # Comandi SIPp chiesti dal test nel container: /relay/sipp-richiesta ha un
-# argomento per riga, il primo è il container ("prov" o "tel"), gli altri
+# argomento per riga, il primo è il container ("prov", "tel" o "alt"), gli altri
 # vanno a /sipp/run.sh in quel container. Risposta in /relay/sipp-risposta:
 # il codice d'uscita sulla prima riga, poi l'output.
 # shellcheck disable=SC2329
@@ -538,6 +543,7 @@ sipp_relay() {
     case "${args[0]:-}" in
     prov) container="$sipp_prov_name" ;;
     tel) container="$sipp_tel_name" ;;
+    alt) container="$sipp_alt_name" ;;
     *) container="" ;;
     esac
     status=0
@@ -663,6 +669,7 @@ MONGODB_URI="$mongodb_uri" MONGO_APP_PASSWORD="$mongo_app_password" \
     -e YGGDRASIL_VERSION="$version" \
     -e INSTALL_TEST_MODE="$mode" \
     -e PBX_IP="$pbx_ip" -e SIPP_PROVIDER_IP="$sipp_prov_ip" -e SIPP_PHONE_IP="$sipp_tel_ip" \
+    -e SIPP_ALT_IP="$sipp_alt_ip" \
     "$name" bash /artifacts/in-container-test.sh || status=$?
 
 if [ "$status" -ne 0 ]; then

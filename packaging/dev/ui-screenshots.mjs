@@ -56,13 +56,14 @@ const tenantPages = [
   ['interno-102', `/${tenant}/admin/extensions/102`],
   ['postazione-104', `/${tenant}/admin/extensions/104`],
   ['classe-italia', `/${tenant}/admin/classes/italia`],
-  // Instradamento (Fase 2, pezzo 2): rotte del seed con regole e gruppo,
-  // trunk con listino e limite, orario «ufficio» (si crea dal pannello o
-  // dalla REST: il seed non lo crea).
+  // Instradamento (Fase 2, pezzo 2), dati del seed: rotte con regole e
+  // gruppo, trunk con listino e limite, orari «ufficio» e festività.
   ['rotta-entrata-centralino', `/${tenant}/admin/inbound-routes/centralino`],
   ['rotta-uscita-esterne', `/${tenant}/admin/outbound-routes/esterne`],
   ['trunk-provider_demo', `/${tenant}/admin/trunks/provider_demo`],
+  ['trunk-provider_due', `/${tenant}/admin/trunks/provider_due`],
   ['orario-ufficio', `/${tenant}/admin/schedules/ufficio`],
+  ['orario-festivita', `/${tenant}/admin/schedules/festivita`],
 ];
 const platformPages = [
   ['piattaforma-dashboard', '/platform/'],
