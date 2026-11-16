@@ -4,8 +4,9 @@ FROM ${BASE}
 # - l'init: openrc (con /sbin/init di BusyBox come PID 1);
 # - ciò che install.sh pretende di trovare già (non installa nulla): bash,
 #   curl, ca-certificates, runuser e util-linux (il setsid di BusyBox non ha
-#   -w), tzdata (fusi orari di Asterisk). Utente e gruppo si creano con addgroup/adduser di BusyBox: niente
-#   shadow, niente coreutils, è il caso reale di Alpine;
+#   -w), tzdata (fusi orari di Asterisk). Utente e gruppo si creano con
+#   addgroup/adduser di BusyBox: niente shadow, niente coreutils, è il caso
+#   reale di Alpine;
 # - ciò che serve solo al test: openssl (CA locale di HTTPS), python3 (server
 #   degli artefatti), procps (pgrep -u, ps -o), iproute2 (ss), findutils
 #   (find -printf, che il find di BusyBox non ha).

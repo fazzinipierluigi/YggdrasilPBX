@@ -403,6 +403,10 @@ applicato se `/etc/yggdrasil/yggdrasil.env` esiste già (lo script lo dice); se 
 creato con l'URI indicato e una chiave di sessione nuova. Il passaggio da una versione a un'altra non è stato provato: il test
 riesegue lo script con la stessa versione (vedi "Limiti noti").
 
+Dalla Fase 2, pezzo 2 `install.sh` pretende i fusi orari del sistema (pacchetto `tzdata`, vedi
+"Requisiti"): un aggiornamento su un sistema senza tzdata si ferma prima di toccare qualunque
+cosa e dice che cosa installare.
+
 Nuova release di Asterisk dopo il setup: oggi si ottiene solo modificando a mano
 `download_url`, `version` e `public_keys` nel documento `_id: "asterisk"` della collezione
 `platform_config` (database `yggdrasil_control`) e riavviando il servizio. Non c'è un comando
@@ -704,8 +708,10 @@ dipende da `yggdrasil` acceso.
 - **Orizzonte e rigenerazione notturna.** Le date espanse coprono almeno 400 giorni. La
   configurazione si rigenera all'avvio, a ogni modifica e ogni notte alle 03:00 ora del server,
   che sposta l'orizzonte in avanti; la prima riga di `extensions.conf` ne riporta la fine. Con
-  `yggdrasil` fermo gli orari restano giusti fino alla fine dell'orizzonte; dopo, le regole
-  espanse smettono di corrispondere (la chiamata passa alla regola successiva o ad
+  `yggdrasil` fermo gli orari restano giusti fino alla fine dell'orizzonte; dopo, un orario che
+  usa date espanse (direttamente o tramite un orario richiamato) smette di corrispondere del
+  tutto, anche nelle fasce native: «ufficio tranne festività» resta chiuso invece di riaprire
+  nei giorni di festa (la chiamata passa alla regola successiva o ad
   «altrimenti», mai bloccata) e all'avvio un `warn` segnala l'orizzonte scaduto.
 - **Rotte in entrata**: elenco ordinato di regole `orario → destinazione` (interno o coda), vince
   la prima che corrisponde; altrimenti la destinazione di sempre. Senza regole nulla cambia.

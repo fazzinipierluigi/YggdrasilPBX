@@ -2519,8 +2519,28 @@ Minori rinviati alla Fase 11 (backlog, dal ledger):
   testo separato da virgole (la web ha un selettore); barra dei tasti tagliata a 80 colonne nei
   dettagli di rotte e trunk; `ui/manage.rs` (circa 1270 righe) e `tests/render_manage.rs` (circa
   3650) da dividere; `to_rule` controlla i prefissi prima del gruppo (precedenza dei messaggi
-  diversa dalla web); possibile corsa di `Fetch::Extra` partito prima di `DetailSave`; `stale`
-  acceso se `Extra` riceve `ACCESS_DENIED`; doc comment doppio in `route_rules.rs`.
+  diversa dalla web); `stale` acceso se `Extra` riceve `ACCESS_DENIED`; doc comment doppio in
+  `route_rules.rs`. La «possibile corsa di `Fetch::Extra` partito prima di `DetailSave`» del
+  ledger è chiusa: non è raggiungibile (un solo worker con coda FIFO,
+  `crates/yggdrasil-tui/src/ui/mod.rs:154`, sessione servita in serie; un riordino su dati
+  vecchi è comunque rifiutato con 409 o 422).
+- TTL del registro: cambiare la conservazione cancella e ricrea l'indice; due salvataggi
+  simultanei possono dare un 500 transitorio, e un errore fra le due operazioni lascia l'indice
+  assente fino al riallineamento all'avvio (aggiunto nella correzione finale).
+- `check_failover` della 16h accetta sia «congestionato» sia «non disponibile» (l'esito
+  registrato ora si stampa nel log anche quando la prova passa).
+- Task 2: l'update del servizio delle rotte è leggi-poi-scrivi, vince l'ultima scrittura.
+- Task 7: RED registrato solo su `routing_text`; Task 8: test di render scritti dopo il codice
+  (prova a mutazione nel report).
+- Aggiornamento bloccato senza tzdata (voluto, scritto in `packaging/README.md`).
 - Warning «unused workspace dependency» di clippy dal manifest, preesistenti; `yggdrasil-acl
   --test assignment` instabile sotto carico (timeout all'avvio del container MongoDB, verde da
   solo).
+
+Revisione finale del branch (correzioni prima del merge, commit `a036032`): all'avvio il servizio
+riallinea su ogni tenant l'indice TTL del registro alla conservazione salvata (`warn` per tenant
+in caso di errore, avvio mai bloccato); le condizioni sui prefissi delle regole in uscita
+accettano un `+` in testa, come il costo; i prefissi si confrontano come stringhe (una `x`
+davanti) nelle condizioni e nei salti per costo, perché `$[…]` di Asterisk confronta come
+numeri due operandi di sole cifre e «+6» o «6» risultavano uguali a «06»; nota sulla non
+atomicità nel doc comment di `below_limit`; la 16h stampa l'esito registrato del failover.

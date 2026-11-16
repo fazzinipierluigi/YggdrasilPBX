@@ -238,14 +238,16 @@ Raccolti alla chiusura del pezzo (Task 9, 2026-11-16); il dettaglio è nei repor
 - **jiff con tzdb incorporato** (`tzdb-bundle-always`, Task 1): validazione dei fusi e anteprima
   non dipendono da `/usr/share/zoneinfo`. Asterisk invece sì: senza tzdata `GotoIfTime` usa UTC
   senza dirlo (provato su Asterisk 22.11, Task 3), quindi `install.sh` pretende
-  `/usr/share/zoneinfo/Europe/Rome` e `yggdrasil` scrive un `warn` se manca il fuso di un
-  tenant (Task 9).
+  `/usr/share/zoneinfo/Europe/Rome` (Task 9) e `yggdrasil` scrive un `warn` se manca il fuso
+  di un tenant (`zoneinfo_missing`, Task 3).
 - **Fasce e `GotoIfTime`**: le fasce sono semiaperte (`09:00–13:00` comprende 12:59, non
   13:00); `GotoIfTime` include il minuto finale, quindi il dialplan scrive fine−1 (23:59 per una
   fine alle 00:00). Una fascia che passa la mezzanotte usa il calendario del giorno di inizio.
   Inizio uguale alla fine è rifiutato (Task 1 e 3).
-- **Oltre l'orizzonte** (Task 3): le parti espanse di un orario non corrispondono più, comprese
-  le esclusioni; i nomi di context più lunghi del limite di Asterisk si accorciano con un hash;
+- **Oltre l'orizzonte** (Task 3): un orario che usa un'espansione, direttamente o tramite un
+  orario richiamato, smette di corrispondere tutto, anche nelle sue regole native, comprese le
+  esclusioni. È voluto (Task 3, I1): «Ufficio tranne Festività» dà 0 invece di riaprire a
+  Natale perché le festività espanse non corrispondono più. I nomi di context più lunghi del limite di Asterisk si accorciano con un hash;
   il `warn` dell'orizzonte all'avvio usa il minimo fra i tenant.
 - **Riordino come permutazione esatta** (Task 2 e 5): un riordino con un elenco che non contiene
   esattamente le regole salvate è un valore non valido (422); la scrittura vale solo se le
