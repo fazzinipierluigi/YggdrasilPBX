@@ -1,5 +1,5 @@
-//! Impostazioni del tenant (registro chiamate): un solo documento
-//! `_id: "tenant"`.
+//! Impostazioni del tenant (registro chiamate, fuso orario, lingua dei
+//! messaggi di sistema): un solo documento `_id: "tenant"`.
 
 use crate::cdr::country::is_known_country;
 use crate::cdr::store::set_retention;
@@ -28,6 +28,19 @@ pub enum DefaultPathView {
     Table,
 }
 
+/// Lingua dei messaggi di sistema (core sounds di Asterisk) per le chiamate
+/// del tenant: è il codice della cartella `sounds/{lingua}` del tarball di
+/// Asterisk. Una lingua sconosciuta nel documento è un errore di lettura.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SystemLanguage {
+    /// Italiano (predefinita).
+    #[default]
+    It,
+    /// Inglese.
+    En,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TenantSettings {
     pub cdr_retention_months: u8,
@@ -41,6 +54,9 @@ pub struct TenantSettings {
     /// salvati prima che esistesse: [`DEFAULT_TIMEZONE`].
     #[serde(default = "default_timezone")]
     pub timezone: String,
+    /// Assente nei documenti salvati prima che esistesse: italiano.
+    #[serde(default)]
+    pub language: SystemLanguage,
 }
 
 /// Fuso orario dei tenant esistenti e nuovi.
@@ -58,6 +74,7 @@ impl Default for TenantSettings {
             default_country: "IT".to_string(),
             cdr_default_path_view: DefaultPathView::Timeline,
             timezone: default_timezone(),
+            language: SystemLanguage::It,
         }
     }
 }

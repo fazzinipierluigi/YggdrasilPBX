@@ -128,10 +128,14 @@ if [ ! -d "$install_dir/modules" ]; then
     echo "estrazione incompleta: $install_dir/modules assente" >&2
     exit 1
 fi
-if [ ! -f "$install_dir/data/documentation/core-en_US.xml" ]; then
-    echo "estrazione incompleta: $install_dir/data/documentation/core-en_US.xml assente" >&2
-    exit 1
-fi
+for required in data/documentation/core-en_US.xml data/sounds/it/hello-world.wav \
+    data/sounds/it/hello-world.g722 data/sounds/en/hello-world.wav \
+    data/sounds/en/hello-world.g722 data/moh/macroform-cold_day.wav; do
+    if [ ! -f "$install_dir/$required" ]; then
+        echo "estrazione incompleta: $install_dir/$required assente" >&2
+        exit 1
+    fi
+done
 
 ari_port=8088
 # Asterisk ascolta solo sul loopback del container (come in produzione): un

@@ -1,5 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
-use yggdrasil_asterisk_supervisor::{BackoffConfig, SupervisorConfig, generate_minimal_config};
+use yggdrasil_asterisk_supervisor::{
+    BackoffConfig, SupervisorConfig, TENANT_MOH_CONF, generate_minimal_config, sounds_base_dir,
+};
 
 fn test_config(config_dir: std::path::PathBuf) -> SupervisorConfig {
     SupervisorConfig {
@@ -307,4 +309,73 @@ fn manager_conf_disables_ami() {
         .filter(|line| !line.starts_with(';') && !line.trim().is_empty())
         .collect();
     assert_eq!(lines, vec!["[general]", "enabled = no"], "{content}");
+}
+
+/// Righe significative di `musiconhold.conf` (senza commenti né righe vuote).
+fn musiconhold_lines(config_dir: &std::path::Path) -> Vec<String> {
+    let content = std::fs::read_to_string(config_dir.join("musiconhold.conf")).unwrap();
+    content
+        .lines()
+        .filter(|line| !line.starts_with(';') && !line.trim().is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// La classe `default` suona la musica d'attesa di sistema, che sta nel
+/// tarball (`<astdatadir>/moh`); le classi dei tenant arrivano dal file
+/// generato dalla telefonia, incluso solo se c'è.
+#[test]
+fn musiconhold_conf_has_default_class_on_system_files_and_includes_tenant_classes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+
+    let moh_dir = tmp
+        .path()
+        .join("versions")
+        .join("asterisk")
+        .join("22.0.1")
+        .join("data")
+        .join("moh");
+    let lines = musiconhold_lines(&config_dir);
+    assert_eq!(
+        lines,
+        vec![
+            "[default]".to_string(),
+            "mode = files".to_string(),
+            format!("directory = {}", moh_dir.display()),
+            format!("#tryinclude {TENANT_MOH_CONF}"),
+        ],
+    );
+    assert_eq!(TENANT_MOH_CONF, "musiconhold-tenants.conf");
+}
+
+/// Gli audio dei tenant stanno fuori dalla cartella della versione di
+/// Asterisk, che sparisce a ogni aggiornamento.
+#[test]
+fn sounds_base_dir_is_persistent_outside_versions() {
+    let data_dir = std::path::Path::new("/var/lib/yggdrasil/asterisk");
+    let base = sounds_base_dir(data_dir);
+    assert_eq!(base, data_dir.join("sounds"));
+    assert!(!base.starts_with(data_dir.join("versions")));
+}
+
+#[test]
+fn sounds_base_dir_is_created_and_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = test_config(tmp.path().join("etc"));
+    let base = sounds_base_dir(&config.data_dir);
+    std::fs::create_dir_all(base.join("acme")).unwrap();
+    std::fs::write(base.join("acme").join("benvenuto.wav"), b"RIFF").unwrap();
+
+    generate_minimal_config(&config).unwrap();
+    generate_minimal_config(&config).unwrap();
+
+    assert!(base.is_dir());
+    assert_eq!(
+        std::fs::read(base.join("acme").join("benvenuto.wav")).unwrap(),
+        b"RIFF"
+    );
 }

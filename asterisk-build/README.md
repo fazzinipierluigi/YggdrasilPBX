@@ -34,7 +34,9 @@ radice:
   moduli e librerie ausiliarie come `libJIS.so`), che glibc cercherebbe in un percorso assoluto
   del sistema: il wrapper li indica con `GCONV_PATH`;
 - `modules/`: moduli `.so`;
-- `data/`: documentazione XML e definizioni REST di ARI, usate come `astdatadir`;
+- `data/`: documentazione XML e definizioni REST di ARI, suoni di sistema in `data/sounds/it` e
+  `data/sounds/en` e musica d'attesa in `data/moh` (vedi «Suoni di sistema e musica d'attesa»),
+  usate come `astdatadir`;
 - `LIBRARIES.txt`: per ogni file di `lib/` non costruito da Asterisk (anche quelli di
   `lib/gconv/`, come `gconv/FILE`), pacchetto Debian d'origine e versione, ricavati nella
   build con `dpkg -S` e `dpkg-query -W` (385 righe, 93 pacchetti, con la versione corrente).
@@ -61,11 +63,52 @@ percorso in `GCONV_PATH`, un elenco separato da `:`: un `:` lo spezzerebbe). Il 
 (`crates/yggdrasil-server/src/setup.rs`), quindi di norma
 `/var/lib/yggdrasil/asterisk/versions/asterisk/VERSIONE`
 (`crates/yggdrasil-asterisk-supervisor/src/install.rs`). Un `data_dir` cambiato a mano non deve
-contenere `:`. Con la versione corrente (22.11.0) pesa 133319292 byte
-(291 MB estratto, 1347 file); prima di includere le librerie pesava 83006042 byte.
+contenere `:`. Con la versione corrente (22.11.0) pesa 200430193 byte
+(368 MB estratto, 3121 file); prima dei suoni di sistema pesava 133319292 byte (con i soli
+suoni inglesi GSM e la musica WAV che `make install` scaricava da sé), prima di includere le
+librerie 83006042 byte.
 
 Il sorgente viene scaricato e verificato con SHA-256 dentro il container e non viene copiato
 in `dist/`.
+
+## Suoni di sistema e musica d'attesa
+
+Il tarball include i pacchetti ufficiali di Asterisk, scaricati da
+`https://downloads.asterisk.org/pub/telephony/sounds/releases/` nel container di build e
+verificati con lo SHA-256 fissato in `versions.env` (lo SHA-1 dei file scaricati coincide con
+il `.sha1` pubblicato accanto):
+
+| Pacchetto | Cartella | SHA-256 |
+| --- | --- | --- |
+| `asterisk-core-sounds-it-wav-1.6.1` | `data/sounds/it` | `5dd007716a64f9599e47a9ce51ec6decb93221846d2d5b694120ae85f891ed13` |
+| `asterisk-core-sounds-it-g722-1.6.1` | `data/sounds/it` | `44a7fd7b067ff7f71df7fec31f9a8c960e13d35ca30c31878913c4020bfc00b6` |
+| `asterisk-core-sounds-en-wav-1.6.1` | `data/sounds/en` | `07ad543764567ea235d3a96dcd15ecce4521855efc295de6f5443299c331ec0b` |
+| `asterisk-core-sounds-en-g722-1.6.1` | `data/sounds/en` | `59891033e764d9dffc5ccdd78e845a1c8ea6bed0b434128bb0199c63ef591770` |
+| `asterisk-moh-opsound-wav-2.03` | `data/moh` | `449fb810d16502c3052fedf02f7e77b36206ac5a145f3dacf4177843a2fcb538` |
+| `asterisk-moh-opsound-g722-2.03` | `data/moh` | `05d206cebfb3433e1bd7fddcf8886cc043e1b21b42ba80a762302e5cf90377ad` |
+
+Sono le versioni che Asterisk 22.11.0 scaricherebbe da sé (`CORE_SOUNDS_VERSION` e
+`MOH_VERSION` in `sounds/Makefile` del sorgente). `make install` non ne scarica più: la build
+spegne in menuselect i pacchetti predefiniti (`CORE-SOUNDS-EN-GSM`, `MOH-OPSOUND-WAV`), che
+Asterisk scaricherebbe senza verificarli, e si ferma se ne trova comunque. Con la lingua del
+canale (`CHANNEL(language)`, `it` o `en`) `Playback()` prende il file da `sounds/<lingua>`.
+
+Licenze, lette nei file dei pacchetti scaricati, che restano nel tarball accanto ai suoni
+(`LICENSE-*` e `CREDITS-*`):
+
+- core sounds italiani: voce di Carlo Flora, Copyright (C) 2012 Carlo Flora, testo tradotto da
+  Silvia Petrin; licenza Creative Commons Attribution-ShareAlike 3.0 Unported (CC BY-SA 3.0)
+  (`data/sounds/it/LICENSE-asterisk-core-it-1.6.1`, `CREDITS-asterisk-core-it-1.6.1`);
+- core sounds inglesi: voce di Allison Smith, Copyright (C) 2003-2008 Allison Smith; licenza
+  CC BY-SA 3.0 (`data/sounds/en/LICENSE-asterisk-core-en-1.6.1`);
+- musica d'attesa opsound: brani di Paul Shuler (Macroform), Manolo Camp e Reno Project
+  (`data/moh/CREDITS-asterisk-moh-opsound-wav`), distribuiti con licenza CC BY-SA 3.0 per
+  permesso esplicito degli autori (`data/moh/LICENSE-asterisk-moh-opsound-wav`, stesso testo
+  nel pacchetto `g722`).
+
+CC BY-SA 3.0 permette la ridistribuzione, anche commerciale, a patto di citare gli autori e di
+ridistribuire con la stessa licenza i suoni modificati: i file `LICENSE-*` e `CREDITS-*` vanno
+lasciati nel tarball, e i suoni non si modificano.
 
 ## Aggiornamenti di sicurezza delle librerie
 
@@ -159,8 +202,12 @@ PJSIP e jansson inclusi, abilita i moduli richiesti (`chan_pjsip`, `res_pjsip`,
 `res_ari_endpoints`, `res_ari_applications`, `res_ari_events`, `res_http_websocket`,
 `res_stasis`, `app_dial`, `app_queue`, `pbx_config`, e per le chiamate della Fase 1
 `res_pjsip_endpoint_identifier_ip`, `res_pjsip_outbound_authenticator_digest`, `codec_alaw`,
-`codec_ulaw`, `func_logic`, `func_callerid`, `func_strings` (`FILTER`), `app_verbose` (`Log`):
-la build fallisce se uno manca), imposta
+`codec_ulaw`, `func_logic`, `func_callerid`, `func_strings` (`FILTER`), `app_verbose` (`Log`),
+e per le applicazioni di chiamata della Fase 2 `app_playback`, `app_record`, `app_read`,
+`app_stack`, `app_exec`, `res_musiconhold`, `format_wav`, `format_sln`, `format_pcm` (file `.g722`),
+`codec_g722`, `func_db`, `res_stasis_playback`, `res_stasis_recording`, `res_ari_playbacks`,
+`res_ari_recordings`: la build fallisce se uno manca), scarica e verifica i suoni di sistema,
+imposta
 l'rpath di ciò che Asterisk costruisce, copia in `lib/` il loader e la chiusura delle librerie
 (`ldd` file per file, ripetuto finché non compaiono librerie nuove: un `ldd` fallito o una
 dipendenza non risolta fermano la build con il nome del file), aggiunge i plugin aperti con
@@ -194,7 +241,8 @@ loader e non devono entrare nel processo. Verifica, in sequenza:
    avviare qualunque container);
 2. l'estrazione nella struttura `versions/asterisk/<versione>` usata dal supervisor (un errore
    di `tar` fa fallire il test; devono esserci `asterisk`, `asterisk.bin`, il loader in `lib/`,
-   `LIBRARIES.txt`, `modules/` e `data/documentation/core-en_US.xml`);
+   `LIBRARIES.txt`, `modules/`, `data/documentation/core-en_US.xml` e i suoni di sistema
+   `hello-world` in `it` ed `en`, `wav` e `g722`);
 3. su Alpine, che nel sistema non ci sia alcun loader glibc;
 4. la chiusura con `check-closure.sh`, sul sistema di prova;
 5. la generazione della configurazione minima con il codice reale del supervisor
@@ -236,14 +284,19 @@ loader e non devono entrare nel processo. Verifica, in sequenza:
     da registrare, un processo figlio lanciato da Asterisk con `System()` (un dialplan minimo
     caricato solo a quel punto) esegue l'`iconv` del sistema con `GCONV_PATH` ereditata e
     senza: fa fallire la prova solo la caduta di Asterisk;
-14. `core restart now`: Asterisk si riavvia ripassando dal wrapper, con lo stesso PID, e ARI
+14. suoni di sistema e musica d'attesa: nello stesso dialplan minimo, `Playback()` con la
+    lingua del canale `it` riesce per `hello-world` e per `vm-nuovi` (che c'è solo in
+    italiano); con `en` riesce `hello-world` e `vm-nuovi` no. `moh show files` elenca la
+    classe `default` di `musiconhold.conf` (scritto dal supervisor) con i cinque brani di
+    `data/moh`;
+15. `core restart now`: Asterisk si riavvia ripassando dal wrapper, con lo stesso PID, e ARI
     risponde di nuovo 200;
-15. il client ARI reale legge la risposta: `yggdrasil-ari-ping` (bin di `yggdrasil-tools`)
+16. il client ARI reale legge la risposta: `yggdrasil-ari-ping` (bin di `yggdrasil-tools`)
     chiama `AriClient::ping`, lo stesso codice dell'health check del supervisor, e deve
     restituire la versione di `versions.env`. Il bin gira sull'host: ARI ascolta solo sul
     loopback del container, quindi un relay TCP (`socat`) lo espone su una porta pubblicata su
     `127.0.0.1` dell'host, scelta libera da Docker;
-16. `SIGTERM` al PID avviato: Asterisk termina con codice 0 e non resta alcun processo del
+17. `SIGTERM` al PID avviato: Asterisk termina con codice 0 e non resta alcun processo del
     tarball.
 
 Il container ha un nome univoco e viene rimosso, insieme alla rete Docker e alla directory di
@@ -264,18 +317,24 @@ errato. La password non viene mai stampata.
 
 ## Aggiornare la versione
 
-In `versions.env` vanno aggiornati insieme i cinque valori (le immagini degli altri sistemi
+In `versions.env` vanno aggiornati insieme i cinque valori di Asterisk e quelli dei suoni (le immagini degli altri sistemi
 dello smoke test, `ALPINE_IMAGE`, `ALMALINUX_IMAGE`, `DEBIAN13_IMAGE` e `UBUNTU_IMAGE`, si
 aggiornano allo stesso modo di `DEBIAN_IMAGE`):
 
 - `ASTERISK_VERSION`: la versione 22.x.y non rc elencata in
   `https://downloads.asterisk.org/pub/telephony/asterisk/`
   (`curl -s https://downloads.asterisk.org/pub/telephony/asterisk/ | grep -o 'asterisk-22\.[0-9]*\.[0-9]*\.tar\.gz'`).
-- `ASTERISK_SOURCE_URL`: normalmente invariato (usa `ASTERISK_VERSION`).
+- `ASTERISK_SOURCE_URL`: normalmente invariato (usa `ASTERISK_VERSION`). Una versione superata
+  passa da `…/asterisk/` a `…/asterisk/old-releases/` (è successo a 22.11.0): l'URL punta lì,
+  dove il file resta identico; per una versione corrente va tolto `old-releases/`.
 - `ASTERISK_SOURCE_SHA256`: il valore in
   `https://downloads.asterisk.org/pub/telephony/asterisk/asterisk-<versione>.sha256`.
 - `DEBIAN_IMAGE`: `docker pull debian:12 && docker inspect --format '{{index .RepoDigests 0}}' debian:12`.
 - `DEBIAN_SLIM_IMAGE`: `docker pull debian:12-slim && docker inspect --format '{{index .RepoDigests 0}}' debian:12-slim`.
+
+I suoni (`CORE_SOUNDS_VERSION`, `MOH_VERSION` e i sei SHA-256) seguono `CORE_SOUNDS_VERSION` e
+`MOH_VERSION` di `sounds/Makefile` del sorgente nuovo; lo SHA-256 si calcola sul file
+scaricato dopo averne controllato il `.sha1` pubblicato, e la licenza va riletta nel pacchetto.
 
 Poi rieseguire build e smoke test.
 
@@ -290,11 +349,12 @@ Poi rieseguire build e smoke test.
 ## Limiti noti
 
 - Whitelist dei moduli non ristretta: `install_prereq` abilita molti moduli opzionali, per
-  questo le librerie incluse vengono da 93 pacchetti Debian e il tarball pesa 133 MB. Si riduce
+  questo le librerie incluse vengono da 93 pacchetti Debian e il tarball pesa 200 MB (di cui circa 84 MB di suoni compressi). Si riduce
   con la whitelist (punto aperto di ADR-0001).
 - Solo x86_64; ARM64 non coperto.
-- Dimensione: 133319292 byte, scaricati dall'updater di `yggdrasil` con un timeout di 300 s
-  (servono almeno circa 0,45 MB/s). Prima del pezzo 4 erano 83 MB. La whitelist dei moduli li
+- Dimensione: 200430193 byte, scaricati dall'updater di `yggdrasil` con un timeout di 300 s
+  (servono almeno circa 0,67 MB/s). Prima dei suoni di sistema erano 133 MB, prima del pezzo 4
+  83 MB. La whitelist dei moduli li
   ridurrebbe.
 - Moduli NSS del sistema mai usati. Con `DF_1_NODEFLIB` e `--inhibit-cache` la glibc inclusa
   carica solo i moduli NSS del tarball (`files`, `dns`, `compat`, `hesiod`). Un modulo nominato

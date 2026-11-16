@@ -492,6 +492,15 @@ exten => con,1,Answer()
 exten => senza,1,Answer()
  same => n,System($WORK/child-iconv.sh senza $WORK/child-senza.txt)
  same => n,Hangup()
+; Suoni di sistema: \${EXTEN} è la lingua del canale. hello-world esiste in
+; entrambe le lingue, vm-nuovi solo in italiano.
+exten => _[ie][tn],1,Answer()
+ same => n,Set(CHANNEL(language)=\${EXTEN})
+ same => n,Playback(hello-world)
+ same => n,Set(HELLO=\${PLAYBACKSTATUS})
+ same => n,Playback(vm-nuovi)
+ same => n,System(echo "\${CHANNEL(language)} \${HELLO} \${PLAYBACKSTATUS}" > $WORK/playback-\${EXTEN}.txt)
+ same => n,Hangup()
 DIALPLAN
 chown "$HOST_UID:$HOST_GID" "$WORK/etc/extensions.conf"
 asterisk_cli 'module load pbx_config.so' > "$WORK/pbx-config-load.txt" 2>&1 || true
@@ -542,6 +551,46 @@ report_child() {
 }
 report_child con
 report_child senza
+
+# Suoni di sistema del tarball: Playback con la lingua del canale. In
+# italiano riescono hello-world e vm-nuovi (che c'è solo in italiano); in
+# inglese hello-world riesce e vm-nuovi no: la lingua sceglie la cartella.
+check_playback() {
+    local language=$1 expected=$2 result="$WORK/playback-$1.txt"
+    rm -f "$result"
+    asterisk_cli "channel originate Local/$language@yggdrasil-smoke application Wait 20" > /dev/null 2>&1 || true
+    for _ in $(seq 1 20); do
+        [ -s "$result" ] && break
+        sleep 1
+    done
+    if ! is_running "$asterisk_pid"; then
+        fail "Asterisk è terminato riproducendo i suoni di sistema ($language)"
+    fi
+    if [ ! -s "$result" ]; then
+        fail "il dialplan di prova non ha scritto l'esito della riproduzione in $language"
+    fi
+    if [ "$(cat "$result")" != "$expected" ]; then
+        fail "Playback in $language: esito '$(cat "$result")', atteso '$expected' (lingua, hello-world, vm-nuovi)"
+    fi
+    echo "suoni di sistema: Playback in $language riuscito come atteso ($expected)"
+}
+check_playback it "it SUCCESS SUCCESS"
+check_playback en "en SUCCESS FAILED"
+
+# Musica d'attesa: la classe `default` di musiconhold.conf (generato dal
+# supervisor) suona i file di data/moh del tarball.
+moh_files=$(asterisk_cli 'moh show files' 2>&1 || true)
+for track in macroform-cold_day macroform-robot_dity macroform-the_simplicity manolo_camp-morning_coffee reno_project-system; do
+    if ! printf '%s\n' "$moh_files" | grep -F "$install_dir/data/moh/$track" > /dev/null; then
+        printf '%s\n' "$moh_files" >&2
+        fail "la classe di musica d'attesa non elenca $install_dir/data/moh/$track"
+    fi
+done
+if ! printf '%s\n' "$moh_files" | grep -x 'Class: default' > /dev/null; then
+    printf '%s\n' "$moh_files" >&2
+    fail "nessuna classe di musica d'attesa 'default'"
+fi
+echo "musica d'attesa: classe default con i 5 brani di data/moh"
 
 # Riavvio chiesto ad Asterisk (`core restart now`): Asterisk riesegue il
 # proprio argv[0], che deve essere il wrapper. Stesso PID, di nuovo il loader

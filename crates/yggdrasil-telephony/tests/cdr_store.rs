@@ -7,7 +7,8 @@ use yggdrasil_telephony::cdr::record::{
 };
 use yggdrasil_telephony::cdr::store::{CdrFilter, PAGE_SIZE, insert_record, search, set_retention};
 use yggdrasil_telephony::settings::{
-    DefaultPathView, SETTINGS_COLLECTION, TenantSettings, get_settings, update_settings,
+    DefaultPathView, SETTINGS_COLLECTION, SystemLanguage, TenantSettings, get_settings,
+    update_settings,
 };
 use yggdrasil_telephony::{TELEPHONY_MIGRATIONS, TelephonyError};
 
@@ -169,6 +170,7 @@ async fn settings_default_when_absent() {
         default_country: "DE".to_string(),
         cdr_default_path_view: DefaultPathView::Table,
         timezone: "Europe/Rome".to_string(),
+        language: SystemLanguage::En,
     };
     update_settings(&db, &changed).await.unwrap();
     assert_eq!(get_settings(&db).await.unwrap(), changed);

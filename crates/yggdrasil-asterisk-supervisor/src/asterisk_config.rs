@@ -1,5 +1,19 @@
 use crate::{config::SupervisorConfig, error::SupervisorError};
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+/// File delle classi di musica d'attesa dei tenant, generato dalla telefonia
+/// nella cartella di configurazione di Asterisk e incluso da
+/// `musiconhold.conf` solo se esiste.
+pub const TENANT_MOH_CONF: &str = "musiconhold-tenants.conf";
+
+/// Cartella persistente degli audio dei tenant: `<data_dir>/sounds`, con una
+/// sottocartella per tenant (`yggdrasil_telephony::sound::sound_dir` con
+/// `data_dir` come base). Sta fuori da `<data_dir>/versions/`, che cambia a
+/// ogni aggiornamento di Asterisk.
+pub fn sounds_base_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("sounds")
+}
 
 pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), SupervisorError> {
     std::fs::create_dir_all(&config.config_dir)?;
@@ -29,16 +43,22 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
     }
 
-    // I dati statici (documentazione XML, definizioni rest-api di ARI) sono
-    // nel tarball, accanto ai moduli.
-    let astdatadir = config
+    // Gli audio dei tenant: creata qui perché Asterisk e la telefonia la
+    // trovino; mai svuotata.
+    let sounds = sounds_base_dir(&config.data_dir);
+    std::fs::create_dir_all(&sounds)?;
+    std::fs::set_permissions(&sounds, std::fs::Permissions::from_mode(0o700))?;
+
+    // I dati statici (documentazione XML, definizioni rest-api di ARI, suoni
+    // di sistema in `sounds/`, musica d'attesa in `moh/`) sono nel tarball,
+    // accanto ai moduli.
+    let datadir = config
         .data_dir
         .join("versions")
         .join("asterisk")
         .join(&config.version)
-        .join("data")
-        .display()
-        .to_string();
+        .join("data");
+    let astdatadir = datadir.display().to_string();
 
     std::fs::write(
         config.config_dir.join("asterisk.conf"),
@@ -109,6 +129,23 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
         "; Generato da yggdrasil-asterisk-supervisor — AMI spento.\n\
          [general]\n\
          enabled = no\n",
+    )?;
+
+    // Classe `default`: la musica d'attesa di sistema del tarball. Le classi
+    // dei tenant (audio della libreria) le scrive la telefonia in
+    // TENANT_MOH_CONF; `#tryinclude` non fallisce finché il file non c'è.
+    std::fs::write(
+        config.config_dir.join("musiconhold.conf"),
+        format!(
+            "; Generato da yggdrasil-asterisk-supervisor — musica d'attesa di sistema\n\
+             ; e classi dei tenant.\n\
+             [default]\n\
+             mode = files\n\
+             directory = {}\n\
+             \n\
+             #tryinclude {TENANT_MOH_CONF}\n",
+            datadir.join("moh").display()
+        ),
     )?;
 
     if let Some(log_file) = &config.log_file {

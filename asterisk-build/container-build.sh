@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Eseguito DENTRO il container di build (debian:12), come root.
 # Variabili attese: ASTERISK_VERSION, ASTERISK_SOURCE_URL,
-# ASTERISK_SOURCE_SHA256, ARTIFACT_NAME, HOST_UID, HOST_GID. Output in /out.
+# ASTERISK_SOURCE_SHA256, SOUNDS_BASE_URL, CORE_SOUNDS_VERSION, MOH_VERSION,
+# gli SHA-256 dei pacchetti di suoni (CORE_SOUNDS_{IT,EN}_{WAV,G722}_SHA256,
+# MOH_OPSOUND_{WAV,G722}_SHA256), ARTIFACT_NAME, HOST_UID, HOST_GID. Output
+# in /out.
 # File attesi: /asterisk-wrapper.sh (wrapper di avvio) e /check-closure.sh
 # (verifica di chiusura), montati da build.sh.
 set -euo pipefail
@@ -20,7 +23,21 @@ give_output_to_host_user() {
 }
 trap give_output_to_host_user EXIT
 
-REQUIRED_MODULES="chan_pjsip res_pjsip res_pjsip_session res_ari res_ari_asterisk res_http_websocket res_stasis app_dial app_queue pbx_config res_ari_channels res_ari_bridges res_ari_endpoints res_ari_applications res_ari_events res_pjsip_registrar res_pjsip_outbound_registration res_pjsip_authenticator_digest res_pjsip_endpoint_identifier_user res_pjsip_sdp_rtp res_rtp_asterisk res_pjsip_endpoint_identifier_ip res_pjsip_outbound_authenticator_digest codec_alaw codec_ulaw func_logic func_callerid func_strings app_verbose"
+# Applicazioni di chiamata (Fase 2 pezzo 3): riproduzione e registrazione di
+# audio (app_playback, app_record, ARI playbacks e recordings con i rispettivi
+# res_stasis_*), menu IVR (app_read; Background, WaitExten e SayNumber sono nel
+# core), salti con ritorno e condizioni (app_stack, app_exec), musica d'attesa
+# (res_musiconhold), formati dei file (format_wav, format_sln per `.sln16`,
+# format_pcm per `.g722`) e codec G.722, stato in AstDB (func_db).
+REQUIRED_MODULES="chan_pjsip res_pjsip res_pjsip_session res_ari res_ari_asterisk res_http_websocket res_stasis app_dial app_queue pbx_config res_ari_channels res_ari_bridges res_ari_endpoints res_ari_applications res_ari_events res_pjsip_registrar res_pjsip_outbound_registration res_pjsip_authenticator_digest res_pjsip_endpoint_identifier_user res_pjsip_sdp_rtp res_rtp_asterisk res_pjsip_endpoint_identifier_ip res_pjsip_outbound_authenticator_digest codec_alaw codec_ulaw func_logic func_callerid func_strings app_verbose app_playback app_record app_read app_stack app_exec res_musiconhold format_wav format_sln format_pcm codec_g722 func_db res_stasis_playback res_stasis_recording res_ari_playbacks res_ari_recordings"
+
+# Pacchetti di suoni ufficiali: `nome<TAB>SHA-256<TAB>cartella sotto data/`.
+SOUND_PACKAGES="asterisk-core-sounds-it-wav-$CORE_SOUNDS_VERSION	$CORE_SOUNDS_IT_WAV_SHA256	sounds/it
+asterisk-core-sounds-it-g722-$CORE_SOUNDS_VERSION	$CORE_SOUNDS_IT_G722_SHA256	sounds/it
+asterisk-core-sounds-en-wav-$CORE_SOUNDS_VERSION	$CORE_SOUNDS_EN_WAV_SHA256	sounds/en
+asterisk-core-sounds-en-g722-$CORE_SOUNDS_VERSION	$CORE_SOUNDS_EN_G722_SHA256	sounds/en
+asterisk-moh-opsound-wav-$MOH_VERSION	$MOH_OPSOUND_WAV_SHA256	moh
+asterisk-moh-opsound-g722-$MOH_VERSION	$MOH_OPSOUND_G722_SHA256	moh"
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -31,6 +48,14 @@ cd /work
 curl -fsSL -o asterisk.tar.gz "$ASTERISK_SOURCE_URL"
 echo "$ASTERISK_SOURCE_SHA256  asterisk.tar.gz" | sha256sum -c -
 tar -xzf asterisk.tar.gz -C src --strip-components=1
+
+# Suoni scaricati qui, con lo SHA-256 fissato: `make install` non ne scarica
+# più (vedi menuselect sotto), perché lo farebbe senza verifica.
+mkdir -p /work/sounds
+while IFS=$'\t' read -r package sha256 _; do
+    curl -fsSL -o "/work/sounds/$package.tar.gz" "$SOUNDS_BASE_URL/$package.tar.gz"
+    echo "$sha256  /work/sounds/$package.tar.gz" | sha256sum -c -
+done <<< "$SOUND_PACKAGES"
 cd src
 
 contrib/scripts/install_prereq install
@@ -40,8 +65,11 @@ enable_args=""
 for module in $REQUIRED_MODULES; do
     enable_args="$enable_args --enable $module"
 done
+# I pacchetti di suoni attivi in menuselect per impostazione predefinita
+# (inglese GSM, musica d'attesa WAV) si spengono: i suoni entrano più avanti,
+# dai file verificati.
 # shellcheck disable=SC2086
-menuselect/menuselect $enable_args menuselect.makeopts
+menuselect/menuselect $enable_args --disable CORE-SOUNDS-EN-GSM --disable MOH-OPSOUND-WAV menuselect.makeopts
 make -j"$(nproc)"
 make install DESTDIR=/stage
 
@@ -56,12 +84,32 @@ cp -a /stage/opt/asterisk/lib/libasterisk*.so* "$pkg/lib/"
 cp /stage/opt/asterisk/lib/asterisk/modules/*.so "$pkg/modules/"
 # Dati statici (astdatadir): documentazione XML e definizioni rest-api di ARI.
 cp -a /stage/opt/asterisk/var/lib/asterisk "$pkg/data"
-for required in data/documentation/core-en_US.xml data/rest-api/resources.json; do
+# Suoni di sistema in data/sounds/<lingua> e musica d'attesa in data/moh
+# (come li installa Asterisk), con i file LICENSE e CREDITS di ogni pacchetto.
+# Nient'altro: un suono rimasto da `make install` sarebbe non verificato.
+for leftover in "$pkg/data/sounds" "$pkg/data/moh"; do
+    if [ -n "$(find "$leftover" -type f 2> /dev/null)" ]; then
+        echo "suoni installati da make install nonostante menuselect: $leftover" >&2
+        exit 1
+    fi
+done
+while IFS=$'\t' read -r package _ target; do
+    mkdir -p "$pkg/data/$target"
+    tar -xzf "/work/sounds/$package.tar.gz" -C "$pkg/data/$target" --no-same-owner
+done <<< "$SOUND_PACKAGES"
+for required in data/documentation/core-en_US.xml data/rest-api/resources.json \
+    data/sounds/it/hello-world.wav data/sounds/it/hello-world.g722 \
+    data/sounds/en/hello-world.wav data/sounds/en/hello-world.g722 \
+    "data/sounds/it/LICENSE-asterisk-core-it-$CORE_SOUNDS_VERSION" \
+    "data/sounds/en/LICENSE-asterisk-core-en-$CORE_SOUNDS_VERSION" \
+    data/moh/macroform-cold_day.wav data/moh/macroform-cold_day.g722 \
+    data/moh/LICENSE-asterisk-moh-opsound-wav; do
     if [ ! -f "$pkg/$required" ]; then
         echo "dato statico richiesto assente: $required" >&2
         exit 1
     fi
 done
+echo "suoni di sistema: $(find "$pkg/data/sounds" -type f | wc -l) file in data/sounds, $(find "$pkg/data/moh" -type f | wc -l) in data/moh"
 
 for module in $REQUIRED_MODULES; do
     if [ ! -f "$pkg/modules/$module.so" ]; then

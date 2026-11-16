@@ -24,7 +24,7 @@ mod platform_config;
 mod status;
 mod supervisor;
 
-pub use asterisk_config::generate_minimal_config;
+pub use asterisk_config::{TENANT_MOH_CONF, generate_minimal_config, sounds_base_dir};
 pub use config::{BackoffConfig, SupervisorConfig, next_delay};
 pub use control::{AsteriskDesired, control_channel};
 pub use error::SupervisorError;
