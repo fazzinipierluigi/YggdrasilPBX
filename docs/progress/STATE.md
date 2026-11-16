@@ -1,7 +1,7 @@
 # STATE
 
 Aggiornato: 2026-11-16 (Fase 2, pezzo 2 — instradamento — chiuso sul branch
-`feat/phase2-routing`, in attesa di merge in `develop`; la Fase 1 è chiusa dal 2026-10-30)
+`feat/phase2-routing` e unito in `develop` con merge fast-forward il 2026-11-16; la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
@@ -12,7 +12,8 @@ sul branch `feat/phase2-extensions` e chiuso con il merge fast-forward in `devel
 nel JOURNAL del 2026-11-09). Pezzo 2 (instradamento: orari e fuso del tenant, regole delle
 rotte in entrata e in uscita, gruppi di trunk con failover e costo, listini e limite di canali;
 REST, web e TUI; spec `docs/superpowers/specs/2026-11-09-phase2-routing-design.md`) completato
-sul branch `feat/phase2-routing` il 2026-11-16, **in attesa di merge** in `develop` (dettaglio
+sul branch `feat/phase2-routing` e chiuso con il merge fast-forward in `develop` il 2026-11-16
+(HEAD `c1bba41`; dettaglio
 nel JOURNAL del 2026-11-16).
 Fuori fase, chiesto dall'utente dopo aver visto la demo il 2026-10-30: rifacimento della UI web
 con i componenti e i blocchi del registro rust-ui (spec
