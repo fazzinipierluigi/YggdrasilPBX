@@ -8,7 +8,7 @@ use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::{
-    self as domain, Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileForward, MobileMode,
+    self as domain, Extension, MAX_DEVICES_RANGE, MobileForward, MobileMode,
 };
 use yggdrasil_telephony::route::DestinationKind;
 
@@ -322,16 +322,12 @@ pub(crate) async fn apply_options(
     if let Some(mobile) = &options.mobile {
         yggdrasil_telephony::validation::validate_mobile_number(&mobile.number)
             .map_err(|error| malformed("mobile_number", error))?;
-        if let MobileMode::After { seconds } = mobile.mode
-            && !MOBILE_DELAY_RANGE.contains(&seconds)
-        {
-            return Err(ServiceError::Malformed {
+        // Il «dopo» è diventato un follow-me (migrazione 8): un valore che
+        // c'era nel pezzo 1, rifiutato con un errore del chiamante (422).
+        if let MobileMode::After { .. } = mobile.mode {
+            return Err(ServiceError::Invalid {
                 field: "mobile_delay",
-                message: format!(
-                    "ritardo del cellulare: da {} a {} secondi",
-                    MOBILE_DELAY_RANGE.start(),
-                    MOBILE_DELAY_RANGE.end()
-                ),
+                message: domain::MOBILE_AFTER_RETIRED.to_string(),
             });
         }
     }

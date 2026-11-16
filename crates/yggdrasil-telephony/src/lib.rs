@@ -10,6 +10,7 @@ pub mod class_of_service;
 pub mod config_gen;
 mod error;
 pub mod extension;
+pub mod follow_me;
 pub mod ivr;
 mod migrations;
 pub mod queue;

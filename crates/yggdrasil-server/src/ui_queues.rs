@@ -36,6 +36,10 @@ fn to_ui(strategy: QueueStrategy) -> Strategy {
         QueueStrategy::RingAll => Strategy::RingAll,
         QueueStrategy::LeastRecent => Strategy::LeastRecent,
         QueueStrategy::Random => Strategy::Random,
+        QueueStrategy::RrMemory => Strategy::RrMemory,
+        QueueStrategy::Linear => Strategy::Linear,
+        QueueStrategy::FewestCalls => Strategy::FewestCalls,
+        QueueStrategy::WRandom => Strategy::WRandom,
     }
 }
 
@@ -46,6 +50,10 @@ fn from_form(value: &str) -> Result<QueueStrategy, ManageError> {
         Some(Strategy::RingAll) => Ok(QueueStrategy::RingAll),
         Some(Strategy::LeastRecent) => Ok(QueueStrategy::LeastRecent),
         Some(Strategy::Random) => Ok(QueueStrategy::Random),
+        Some(Strategy::RrMemory) => Ok(QueueStrategy::RrMemory),
+        Some(Strategy::Linear) => Ok(QueueStrategy::Linear),
+        Some(Strategy::FewestCalls) => Ok(QueueStrategy::FewestCalls),
+        Some(Strategy::WRandom) => Ok(QueueStrategy::WRandom),
         None => {
             if let Some(options) = leptos::prelude::use_context::<leptos_axum::ResponseOptions>() {
                 options.set_status(axum::http::StatusCode::BAD_REQUEST);

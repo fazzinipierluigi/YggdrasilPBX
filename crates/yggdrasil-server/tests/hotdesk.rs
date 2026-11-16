@@ -413,7 +413,7 @@ async fn options_and_pin_are_set_and_never_returned() {
         "PUT",
         "/acme/extensions/100/options",
         Some(&cookie),
-        Some("class_of_service=&max_devices=3&mobile_number=0331234567&mobile_delay=10&hot_desk=false"),
+        Some("class_of_service=&max_devices=3&mobile_number=0331234567&mobile_delay=0&hot_desk=false"),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -443,7 +443,7 @@ async fn options_and_pin_are_set_and_never_returned() {
     let detail_json = json(&detail);
     assert_eq!(detail_json["max_devices"], 3);
     assert_eq!(detail_json["mobile_number"], "0331234567");
-    assert_eq!(detail_json["mobile_delay"], 10);
+    assert_eq!(detail_json["mobile_delay"], serde_json::Value::Null);
     assert!(detail_json.get("mobile").is_none(), "{detail}");
     assert_eq!(detail_json["has_pin"], true);
     assert_eq!(detail_json["hot_desk"], false);
@@ -523,10 +523,17 @@ async fn options_and_pin_validation_messages() {
     for (body, status, needle) in [
         ("max_devices=9", StatusCode::BAD_REQUEST, "dispositivi"),
         ("max_devices=tanti", StatusCode::BAD_REQUEST, "dispositivi"),
+        // Il «dopo» è un follow-me dalla migrazione 8: ogni ritardo è
+        // rifiutato con un errore del chiamante.
         (
             "max_devices=1&mobile_number=0331234567&mobile_delay=3",
-            StatusCode::BAD_REQUEST,
-            "ritardo",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "follow-me",
+        ),
+        (
+            "max_devices=1&mobile_number=0331234567&mobile_delay=20",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "follow-me",
         ),
         (
             "max_devices=1&mobile_number=0331234567&mobile_delay=presto",

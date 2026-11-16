@@ -164,8 +164,8 @@ async fn delete_handler(
 /// - `class_of_service`: vuoto o assente = nessuna classe (tutte le rotte);
 /// - `max_devices`: 1-5, assente = 1;
 /// - `mobile_number`: vuoto o assente = nessun cellulare;
-/// - `mobile_delay`: secondi (5-60) prima che squilli il cellulare; vuoto,
-///   assente o `0` = insieme ai telefoni;
+/// - `mobile_delay`: vuoto, assente o `0` = insieme ai telefoni; un ritardo
+///   è rifiutato (422): il «dopo» è un follow-me dalla migrazione 8;
 /// - `hot_desk`: `true` o `false`, assente = `false`.
 #[derive(Debug, Deserialize)]
 struct OptionsForm {
@@ -200,7 +200,7 @@ impl OptionsForm {
                         seconds: raw.parse::<u8>().map_err(|_| {
                             malformed(
                                 "mobile_delay",
-                                "ritardo del cellulare: un numero di secondi da 5 a 60",
+                                "ritardo del cellulare: vuoto o 0 (insieme ai telefoni); per un ritardo usa il follow-me",
                             )
                         })?,
                     },

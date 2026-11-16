@@ -3,14 +3,16 @@
 //! (rifiutati in scrittura con `Cycle`) e lo spazio dei numeri interni
 //! condiviso da interni, code, IVR e ring group.
 //!
-//! I nodi del percorso di una chiamata sono, per ora, IVR e ring group: un
-//! interno, una coda, un audio, `hangup` ed `external` chiudono il percorso.
-//! Code e follow-me entrano nel grafo con il Task 4. Per i giri contano solo
-//! i passi automatici ([`StepKind`]): quelli scelti da chi chiama con i
-//! tasti si fermano quando smette di premere.
+//! I nodi del percorso di una chiamata sono IVR, ring group, code (le loro
+//! uscite) e interni con un follow-me (i suoi passi finali, vedi
+//! [`crate::follow_me`]); un audio, `hangup` ed `external` chiudono il
+//! percorso, come un interno senza follow-me. Per i giri contano solo i
+//! passi automatici ([`StepKind`]): quelli scelti da chi chiama con i tasti
+//! si fermano quando smette di premere.
 //!
-//! I membri di un ring group non sono riferimenti che bloccano: un interno
-//! membro si cancella come un membro di coda, e la generazione lo salta.
+//! I membri di un ring group e gli operatori di una coda (fissi o
+//! autorizzati) non sono riferimenti che bloccano: un interno si cancella e
+//! la generazione lo salta.
 
 use crate::error::TelephonyError;
 use crate::ivr::{IVRS_COLLECTION, Ivr, list_ivrs};
@@ -59,7 +61,10 @@ impl fmt::Display for Ref {
 impl Ref {
     /// Nodo del percorso di una chiamata (può portare altrove).
     fn is_call_step(&self) -> bool {
-        matches!(self, Ref::Ivr(_) | Ref::RingGroup(_))
+        matches!(
+            self,
+            Ref::Ivr(_) | Ref::RingGroup(_) | Ref::Queue(_) | Ref::Extension(_)
+        )
     }
 }
 
@@ -109,18 +114,17 @@ pub async fn uses(db: &Database, target: &Ref) -> Result<Vec<Ref>, TelephonyErro
                 ));
             }
         }
-        Ref::Class(_) => {
-            for extension in crate::extension::list_extensions(db).await? {
-                let references = extension.class_of_service.map(Ref::Class);
-                holders.push((
-                    Ref::Extension(extension.number),
-                    references.into_iter().collect(),
-                ));
-            }
-        }
         _ => {}
     }
     if !matches!(target, Ref::Schedule(_)) {
+        for extension in crate::extension::list_extensions(db).await? {
+            let references = extension.references();
+            holders.push((Ref::Extension(extension.number), references));
+        }
+        for queue in crate::queue::list_queues(db).await? {
+            let references = queue.references();
+            holders.push((Ref::Queue(queue.number), references));
+        }
         for ivr in list_ivrs(db).await? {
             holders.push((Ref::Ivr(ivr.name.clone()), ivr.references()));
         }
@@ -144,14 +148,14 @@ pub async fn uses(db: &Database, target: &Ref) -> Result<Vec<Ref>, TelephonyErro
     Ok(users)
 }
 
-/// Testo (`"ivr menu"`) degli IVR e dei ring group che hanno `target` come
-/// destinazione, in ordine: le rotte in entrata sono escluse perché i
-/// chiamanti le elencano già per nome.
+/// Testo (`"ivr menu"`) di chi usa `target` (IVR, ring group, code con le
+/// loro uscite, interni con i passi del follow-me), in ordine: le rotte in
+/// entrata sono escluse perché i chiamanti le elencano già per nome.
 pub async fn destination_users(db: &Database, target: &Ref) -> Result<Vec<String>, TelephonyError> {
     Ok(uses(db, target)
         .await?
         .iter()
-        .filter(|user| matches!(user, Ref::Ivr(_) | Ref::RingGroup(_)))
+        .filter(|user| !matches!(user, Ref::InboundRoute(_)))
         .map(ToString::to_string)
         .collect())
 }
@@ -161,8 +165,8 @@ pub async fn destination_users(db: &Database, target: &Ref) -> Result<Vec<String
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
     /// Senza che chi chiama faccia nulla: «nessuna scelta» dell'IVR,
-    /// «nessuno risponde» del ring group (il Task 4 aggiunge le uscite delle
-    /// code e i passi del follow-me). Un giro fatto solo di questi passi gira
+    /// «nessuno risponde» del ring group, le uscite delle code, i passi
+    /// finali del follow-me. Un giro fatto solo di questi passi gira
     /// per sempre: è rifiutato.
     Automatic,
     /// Scelto da chi chiama con i tasti: le opzioni dell'IVR e «non valida»
@@ -202,6 +206,16 @@ async fn call_steps(db: &Database) -> Result<HashMap<Ref, Vec<Ref>>, TelephonyEr
     for group in list_ring_groups(db).await? {
         let next = loop_steps(group.steps());
         graph.insert(Ref::RingGroup(group.name), next);
+    }
+    for queue in crate::queue::list_queues(db).await? {
+        let next = loop_steps(queue.steps());
+        graph.insert(Ref::Queue(queue.number), next);
+    }
+    for extension in crate::extension::list_extensions(db).await? {
+        if let Some(follow_me) = &extension.follow_me {
+            let next = loop_steps(follow_me.steps());
+            graph.insert(Ref::Extension(extension.number), next);
+        }
     }
     Ok(graph)
 }

@@ -39,7 +39,8 @@ pub enum TelephonyError {
     #[error("in uso da: {}", .0.join(", "))]
     InUse(Vec<String>),
 
-    /// Le destinazioni formerebbero un giro chiuso fra IVR e ring group.
+    /// Le destinazioni formerebbero un giro chiuso fra IVR, ring group, code
+    /// e follow-me.
     /// Porta il percorso dall'elemento scritto fino al ritorno su di lui
     /// (`["ivr A", "ring_group B", "ivr A"]`).
     #[error("giro chiuso fra le destinazioni: {}", .0.join(" → "))]

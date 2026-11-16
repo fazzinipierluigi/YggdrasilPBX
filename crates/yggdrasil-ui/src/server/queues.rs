@@ -16,11 +16,23 @@ pub enum Strategy {
     RingAll,
     LeastRecent,
     Random,
+    RrMemory,
+    Linear,
+    FewestCalls,
+    WRandom,
 }
 
 impl Strategy {
     /// Tutte, nell'ordine in cui la pagina le propone.
-    pub const ALL: [Strategy; 3] = [Strategy::RingAll, Strategy::LeastRecent, Strategy::Random];
+    pub const ALL: [Strategy; 7] = [
+        Strategy::RingAll,
+        Strategy::LeastRecent,
+        Strategy::Random,
+        Strategy::RrMemory,
+        Strategy::Linear,
+        Strategy::FewestCalls,
+        Strategy::WRandom,
+    ];
 
     /// Valore nel modulo e nelle API REST.
     pub fn value(self) -> &'static str {
@@ -28,6 +40,10 @@ impl Strategy {
             Strategy::RingAll => "ring_all",
             Strategy::LeastRecent => "least_recent",
             Strategy::Random => "random",
+            Strategy::RrMemory => "rr_memory",
+            Strategy::Linear => "linear",
+            Strategy::FewestCalls => "fewest_calls",
+            Strategy::WRandom => "w_random",
         }
     }
 
@@ -44,6 +60,10 @@ impl Strategy {
             Strategy::RingAll => "Squillano tutti",
             Strategy::LeastRecent => "Il meno recente",
             Strategy::Random => "Casuale",
+            Strategy::RrMemory => "A turno",
+            Strategy::Linear => "In ordine",
+            Strategy::FewestCalls => "Meno chiamate",
+            Strategy::WRandom => "Casuale pesata",
         }
     }
 
@@ -58,6 +78,18 @@ impl Strategy {
             }
             Strategy::Random => {
                 "Squilla un membro scelto a caso: nel tempo le chiamate si dividono in modo simile fra tutti."
+            }
+            Strategy::RrMemory => {
+                "Squilla un membro alla volta, a turno: ogni chiamata riparte dal membro dopo quello che ha risposto l'ultima volta."
+            }
+            Strategy::Linear => {
+                "Squilla un membro alla volta, sempre nello stesso ordine dell'elenco: risponde per primo chi è in cima."
+            }
+            Strategy::FewestCalls => {
+                "Squilla per primo il membro che ha risposto a meno chiamate di questa coda."
+            }
+            Strategy::WRandom => {
+                "Squilla un membro scelto a caso pesando la penalità di ciascuno; senza penalità sui membri si comporta come «Casuale»."
             }
         }
     }

@@ -731,7 +731,7 @@ async fn extension_page_saves_devices_and_warns_about_the_mobile() {
     let reply = call(
         &router,
         "extension_save",
-        &save("class_of_service=interne&max_devices=2&mobile_number=0331234567&mobile_mode=after&mobile_delay=15&hot_desk=false"),
+        &save("class_of_service=interne&max_devices=2&mobile_number=0331234567&mobile_mode=together&mobile_delay=&hot_desk=false"),
         &writer,
     )
     .await;
@@ -745,7 +745,7 @@ async fn extension_page_saves_devices_and_warns_about_the_mobile() {
             "class_of_service": "interne",
             "max_devices": 2,
             "mobile_number": "0331234567",
-            "mobile_delay": 15,
+            "mobile_delay": null,
             "mobile_unreachable": true,
             "mobile_internal": false,
             "hot_desk": false,
@@ -764,8 +764,7 @@ async fn extension_page_saves_devices_and_warns_about_the_mobile() {
         "<option value=\"interne\" selected",
         "<option value=\"2\" selected",
         "value=\"0331234567\"",
-        "<option value=\"after\" selected",
-        "value=\"15\"",
+        "<option value=\"together\" selected",
     ] {
         assert!(html.contains(expected), "{expected}: {html}");
     }
@@ -827,8 +826,15 @@ async fn extension_page_saves_devices_and_warns_about_the_mobile() {
             ui_server::INVALID_MOBILE,
         ),
         (
-            "class_of_service=&max_devices=1&mobile_number=0331234567&mobile_mode=after&mobile_delay=3&hot_desk=false",
+            "class_of_service=&max_devices=1&mobile_number=0331234567&mobile_mode=after&mobile_delay=x&hot_desk=false",
             StatusCode::BAD_REQUEST,
+            "mobile_delay",
+            ui_server::INVALID_MOBILE_DELAY,
+        ),
+        // Il «dopo» è un follow-me dalla migrazione 8 (422).
+        (
+            "class_of_service=&max_devices=1&mobile_number=0331234567&mobile_mode=after&mobile_delay=15&hot_desk=false",
+            StatusCode::UNPROCESSABLE_ENTITY,
             "mobile_delay",
             ui_server::INVALID_MOBILE_DELAY,
         ),

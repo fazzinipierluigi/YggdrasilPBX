@@ -4,7 +4,9 @@
 
 use crate::cdr::record::CDR_COLLECTION;
 use crate::cdr::store::ttl_index;
+use crate::extension::EXTENSIONS_COLLECTION;
 use crate::ivr::IVRS_COLLECTION;
+use crate::queue::QUEUE_AGENTS_COLLECTION;
 use crate::ring_group::RING_GROUPS_COLLECTION;
 use crate::route::{INBOUND_ROUTES_COLLECTION, OUTBOUND_ROUTES_COLLECTION};
 use crate::schedule::SCHEDULES_COLLECTION;
@@ -293,6 +295,74 @@ fn call_apps_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Nome predefinito di MongoDB per l'indice unico delle copie degli
+/// operatori entrati.
+const QUEUE_AGENT_INDEX: &str = "queue_1_extension_1";
+/// Squillo del passo verso il cellulare migrato (scelta del piano: il
+/// pezzo 1 non aveva un limite).
+const MIGRATED_MOBILE_RING_S: i32 = 30;
+
+/// Il cellulare «dopo `seconds`» diventa un follow-me attivo: squillo
+/// iniziale `seconds`, poi un passo esterno verso il cellulare senza
+/// conferma (come prima), e il cellulare sparisce. Il cellulare «insieme»
+/// resta. Solo i documenti ancora nella forma vecchia: ripetuta non cambia
+/// nulla. Indice unico delle copie degli operatori entrati.
+fn follow_me_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(EXTENSIONS_COLLECTION)
+            .update_many(
+                doc! { "mobile.mode.mode": "after" },
+                vec![doc! { "$set": {
+                    "follow_me": {
+                        "initial_ring_s": "$mobile.mode.seconds",
+                        "steps": [{
+                            "destination": { "kind": "external", "number": "$mobile.number" },
+                            "ring_s": MIGRATED_MOBILE_RING_S,
+                        }],
+                        "confirm_external": false,
+                        "active_copy": true,
+                    },
+                    "mobile": null,
+                } }],
+            )
+            .await?;
+        db.collection::<Document>(QUEUE_AGENTS_COLLECTION)
+            .create_index(unique_index(doc! { "queue": 1, "extension": 1 }))
+            .await?;
+        Ok(())
+    })
+}
+
+/// Rimette il cellulare «dopo» (ritardo riportato in 5-60) dove il
+/// follow-me ha la forma della migrazione (un solo passo esterno senza
+/// conferma) e non c'è un cellulare; gli altri follow-me restano, ignorati
+/// dalle versioni precedenti. Toglie l'indice.
+fn follow_me_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(EXTENSIONS_COLLECTION)
+            .update_many(
+                doc! {
+                    "mobile": null,
+                    "follow_me.confirm_external": false,
+                    "follow_me.steps": { "$size": 1 },
+                    "follow_me.steps.0.destination.kind": "external",
+                },
+                vec![
+                    doc! { "$set": { "mobile": {
+                        "number": { "$arrayElemAt": ["$follow_me.steps.destination.number", 0] },
+                        "mode": {
+                            "mode": "after",
+                            "seconds": { "$min": [{ "$max": ["$follow_me.initial_ring_s", 5] }, 60] },
+                        },
+                    } } },
+                    doc! { "$unset": "follow_me" },
+                ],
+            )
+            .await?;
+        drop_index_if_present(db, QUEUE_AGENTS_COLLECTION, QUEUE_AGENT_INDEX).await
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -339,6 +409,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "trunk senza «accetta numeri non miei» a false, indici unici dei numeri di IVR e ring group (solo dove c'è; down toglie gli indici e lascia il campo)",
             up: call_apps_up,
             down: call_apps_down,
+        },
+        MigrationStep {
+            version: 8,
+            description: "cellulare «dopo» diventato follow-me attivo (squillo iniziale = ritardo, un passo esterno di 30 s senza conferma), indice unico delle copie degli operatori entrati (down: torna il cellulare dai follow-me con quella forma)",
+            up: follow_me_up,
+            down: follow_me_down,
         },
     ],
 };

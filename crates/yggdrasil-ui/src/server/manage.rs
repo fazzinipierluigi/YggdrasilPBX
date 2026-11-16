@@ -363,8 +363,7 @@ pub const MISSING_CLASS: &str = "La classe di servizio scelta non esiste";
 pub const INVALID_MAX_DEVICES: &str = "Telefoni non validi: un numero intero da 1 a 5";
 pub const INVALID_MOBILE: &str =
     "Cellulare non valido: un numero esatto (cifre, *, # e +), da 1 a 40 caratteri";
-pub const INVALID_MOBILE_DELAY: &str =
-    "Ritardo del cellulare non valido: un numero intero di secondi da 5 a 60";
+pub const INVALID_MOBILE_DELAY: &str = "Il cellulare squilla solo insieme ai telefoni: per farlo squillare dopo un ritardo usa il follow-me";
 pub const INVALID_MOBILE_MODE: &str =
     "Modalità del cellulare non valida: sceglierne una dell'elenco";
 pub const INVALID_HOT_DESK: &str = "Una postazione condivisa ha un numero di sole cifre, un solo telefono, nessun PIN e nessun cellulare";

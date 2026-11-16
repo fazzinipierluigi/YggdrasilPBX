@@ -1,4 +1,6 @@
 use crate::error::TelephonyError;
+use crate::follow_me::FollowMe;
+use crate::references::Ref;
 use crate::validation::{
     validate_caller_id, validate_identifier, validate_mobile_number, validate_name, validate_pin,
 };
@@ -16,7 +18,9 @@ pub const EXTENSIONS_COLLECTION: &str = "extensions";
 
 /// Dispositivi registrabili sullo stesso interno: 1-5.
 pub const MAX_DEVICES_RANGE: std::ops::RangeInclusive<u8> = 1..=5;
-/// Ritardo (secondi) del cellulare in modalità `After`: 5-60.
+/// Ritardo (secondi) del cellulare in modalità `After`: 5-60. `After` non
+/// si scrive più (migrazione 8: è diventato un follow-me); resta per la
+/// generazione dei documenti non ancora migrati.
 pub const MOBILE_DELAY_RANGE: std::ops::RangeInclusive<u8> = 5..=60;
 
 fn default_max_devices() -> u8 {
@@ -30,7 +34,10 @@ fn default_max_devices() -> u8 {
 pub enum MobileMode {
     /// Subito, insieme ai telefoni.
     Together,
-    /// Dopo `seconds` secondi (5-60).
+    /// Dopo `seconds` secondi (5-60). Solo nei documenti del pezzo 1 non
+    /// ancora migrati: in scrittura è rifiutato, il «dopo» è un follow-me
+    /// (migrazione 8). Resta nell'enum perché un «dopo» in arrivo dalle API
+    /// abbia un errore chiaro invece di un errore di formato.
     After { seconds: u8 },
 }
 
@@ -72,7 +79,26 @@ pub struct Extension {
     /// le postazioni.
     #[serde(default)]
     pub occupant: Option<String>,
+    /// Catena del follow-me ([`crate::follow_me`]).
+    #[serde(default)]
+    pub follow_me: Option<FollowMe>,
+    /// Può registrare gli audio della libreria dal telefono (`*77`).
+    #[serde(default)]
+    pub can_record_sounds: bool,
     pub created_at: DateTime,
+}
+
+impl Extension {
+    /// Elementi citati che ne bloccano la cancellazione: la classe di
+    /// servizio e i passi del follow-me.
+    pub fn references(&self) -> Vec<Ref> {
+        self.class_of_service
+            .iter()
+            .cloned()
+            .map(Ref::Class)
+            .chain(self.follow_me.iter().flat_map(FollowMe::references))
+            .collect()
+    }
 }
 
 /// Hash del PIN come lo calcola `${SHA1(slug:numero:pin)}` di Asterisk:
@@ -98,10 +124,14 @@ fn ensure_numeric(number: &str, what: &str) -> Result<(), TelephonyError> {
     }
 }
 
+/// Messaggio del cellulare «dopo» rifiutato in scrittura.
+pub const MOBILE_AFTER_RETIRED: &str = "il cellulare squilla solo insieme ai telefoni: per farlo squillare dopo un ritardo usa il follow-me";
+
 /// Regole sui campi avanzati dell'interno (spec, Fase 2): dispositivi 1-5;
-/// cellulare con numero valido e ritardo 5-60; una postazione ha un solo
-/// dispositivo, nessun PIN e nessun cellulare. PIN e postazione solo per
-/// interni con un numero di sole cifre.
+/// cellulare con numero valido, solo insieme ai telefoni (il «dopo» è un
+/// follow-me); una postazione ha un solo dispositivo, nessun PIN, nessun
+/// cellulare e nessun follow-me. PIN e postazione solo per interni con un
+/// numero di sole cifre.
 pub fn validate_extension_options(extension: &Extension) -> Result<(), TelephonyError> {
     if let Some(class) = &extension.class_of_service {
         validate_name(class)?;
@@ -115,14 +145,10 @@ pub fn validate_extension_options(extension: &Extension) -> Result<(), Telephony
     }
     if let Some(mobile) = &extension.mobile {
         validate_mobile_number(&mobile.number)?;
-        if let MobileMode::After { seconds } = mobile.mode
-            && !MOBILE_DELAY_RANGE.contains(&seconds)
-        {
-            return Err(TelephonyError::InvalidValue(format!(
-                "ritardo del cellulare: da {} a {} secondi",
-                MOBILE_DELAY_RANGE.start(),
-                MOBILE_DELAY_RANGE.end()
-            )));
+        if let MobileMode::After { .. } = mobile.mode {
+            return Err(TelephonyError::InvalidValue(
+                MOBILE_AFTER_RETIRED.to_string(),
+            ));
         }
     }
     if let Some(occupant) = &extension.occupant {
@@ -137,6 +163,8 @@ pub fn validate_extension_options(extension: &Extension) -> Result<(), Telephony
             Some("ha un PIN")
         } else if extension.mobile.is_some() {
             Some("ha un cellulare")
+        } else if extension.follow_me.is_some() {
+            Some("ha un follow-me")
         } else if extension.max_devices != 1 {
             Some("ha più di un dispositivo")
         } else {
@@ -144,7 +172,7 @@ pub fn validate_extension_options(extension: &Extension) -> Result<(), Telephony
         };
         if let Some(reason) = conflict {
             return Err(TelephonyError::InvalidValue(format!(
-                "una postazione condivisa non può avere altro che un dispositivo, senza PIN né cellulare: {reason}"
+                "una postazione condivisa non può avere altro che un dispositivo, senza PIN, cellulare né follow-me: {reason}"
             )));
         }
     }
@@ -198,6 +226,8 @@ pub async fn create_extension_with_caller_id(
         hot_desk: false,
         pin_hash: None,
         occupant: None,
+        follow_me: None,
+        can_record_sounds: false,
         created_at: DateTime::now(),
     };
     db.collection::<Extension>(EXTENSIONS_COLLECTION)
@@ -270,11 +300,13 @@ pub async fn set_outbound_caller_id(
     Ok(result.matched_count > 0)
 }
 
-/// Cancella l'interno. `Conflict` se è la destinazione di una rotta in
-/// entrata: il dialplan generato punterebbe a un interno inesistente;
-/// `InUse` se è la destinazione di un IVR o di un ring group
-/// ([`crate::references::destination_users`]). Essere membro di un ring
-/// group o di una coda non blocca.
+/// Cancella l'interno e le copie delle code in cui è entrato. `Conflict` se
+/// è la destinazione di una rotta in entrata: il dialplan generato
+/// punterebbe a un interno inesistente; `InUse` se è la destinazione di un
+/// IVR, di un ring group, dell'uscita di una coda o un passo del follow-me
+/// di un altro interno ([`crate::references::destination_users`]). Essere
+/// membro di un ring group o operatore (fisso o autorizzato) di una coda
+/// non blocca.
 pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, TelephonyError> {
     if crate::route::destination_in_use(db, crate::route::DestinationKind::Extension, number)
         .await?
@@ -294,6 +326,9 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
     let result = db
         .collection::<Extension>(EXTENSIONS_COLLECTION)
         .delete_one(doc! { "_id": number })
+        .await?;
+    db.collection::<crate::queue::QueueAgentCopy>(crate::queue::QUEUE_AGENTS_COLLECTION)
+        .delete_many(doc! { "extension": number })
         .await?;
     Ok(result.deleted_count > 0)
 }
@@ -416,6 +451,23 @@ pub async fn clear_extension_pin(db: &Database, number: &str) -> Result<bool, Te
         .update_one(
             doc! { "_id": number },
             doc! { "$set": { "pin_hash": mongodb::bson::Bson::Null } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
+/// Concede o toglie la registrazione degli audio dal telefono (`*77`).
+/// `false` se l'interno non esiste.
+pub async fn set_can_record_sounds(
+    db: &Database,
+    number: &str,
+    allowed: bool,
+) -> Result<bool, TelephonyError> {
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": number },
+            doc! { "$set": { "can_record_sounds": allowed } },
         )
         .await?;
     Ok(result.matched_count > 0)

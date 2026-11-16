@@ -281,13 +281,12 @@ async fn generate_config_keeps_only_the_extension_when_a_queue_shares_its_number
     db.collection::<yggdrasil_telephony::queue::Queue>(
         yggdrasil_telephony::queue::QUEUES_COLLECTION,
     )
-    .insert_one(yggdrasil_telephony::queue::Queue {
-        number: "100".to_string(),
-        display_name: "Doppione".to_string(),
-        strategy: QueueStrategy::RingAll,
-        members: vec![],
-        created_at: mongodb::bson::DateTime::now(),
-    })
+    .insert_one(yggdrasil_telephony::queue::Queue::new(
+        "100",
+        "Doppione",
+        QueueStrategy::RingAll,
+        vec![],
+    ))
     .await
     .unwrap();
     let tmp = tempfile::tempdir().unwrap();
@@ -2042,11 +2041,13 @@ async fn invalid_trunk_names_and_queue_numbers_never_reach_the_markers() {
         .unwrap();
     db.collection::<yggdrasil_telephony::queue::Queue>("queues")
         .insert_one(yggdrasil_telephony::queue::Queue {
-            number: "6,kind: x)".to_string(),
-            display_name: "Rotta".to_string(),
-            strategy: QueueStrategy::RingAll,
-            members: vec!["100".to_string()],
             created_at: now,
+            ..yggdrasil_telephony::queue::Queue::new(
+                "6,kind: x)",
+                "Rotta",
+                QueueStrategy::RingAll,
+                vec!["100".to_string()],
+            )
         })
         .await
         .unwrap();
@@ -2523,15 +2524,18 @@ async fn mobile_after_rings_later_and_phones_at_once() {
     let mongo = common::start().await;
     let db = tenant_with_routes(&mongo, "acme").await;
     create_extension(&db, "100", "Uno", "acme").await.unwrap();
-    set_options(
-        &db,
-        "100",
-        None,
-        1,
-        mobile("0331234567", MobileMode::After { seconds: 20 }),
-        false,
-    )
-    .await;
+    // Il «dopo» non si scrive più (migrazione 8 lo fa diventare un
+    // follow-me): il documento è scritto direttamente, come uno del pezzo 1
+    // non ancora migrato, che la generazione deve ancora saper leggere.
+    let after =
+        mongodb::bson::to_bson(&mobile("0331234567", MobileMode::After { seconds: 20 })).unwrap();
+    db.collection::<mongodb::bson::Document>("extensions")
+        .update_one(
+            mongodb::bson::doc! { "_id": "100" },
+            mongodb::bson::doc! { "$set": { "mobile": after } },
+        )
+        .await
+        .unwrap();
 
     let (_, dialplan) = generate(&mongo).await;
 

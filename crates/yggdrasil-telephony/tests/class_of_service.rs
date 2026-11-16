@@ -30,6 +30,8 @@ fn base_extension() -> Extension {
         hot_desk: false,
         pin_hash: None,
         occupant: None,
+        follow_me: None,
+        can_record_sounds: false,
         created_at: DateTime::now(),
     }
 }
@@ -172,7 +174,7 @@ async fn set_options_roundtrips_and_validates() {
 
     let mobile = MobileForward {
         number: "+393331234567".into(),
-        mode: MobileMode::After { seconds: 20 },
+        mode: MobileMode::Together,
     };
     assert!(
         set_extension_options(&db, "100", Some("base"), 3, Some(&mobile), false)
@@ -292,12 +294,8 @@ fn validate_options_checks_devices_delay_and_mobile_number() {
         number: number.into(),
         mode,
     };
-    for seconds in [5, 60] {
-        let mut e = base_extension();
-        e.mobile = Some(mobile("3331234567", MobileMode::After { seconds }));
-        assert!(validate_extension_options(&e).is_ok(), "{seconds}");
-    }
-    for seconds in [4, 61] {
+    // Il «dopo» è un follow-me dalla migrazione 8: rifiutato a ogni ritardo.
+    for seconds in [4, 5, 20, 60, 61] {
         let mut e = base_extension();
         e.mobile = Some(mobile("3331234567", MobileMode::After { seconds }));
         assert!(validate_extension_options(&e).is_err(), "{seconds}");
