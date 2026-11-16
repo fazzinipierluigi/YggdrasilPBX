@@ -129,12 +129,21 @@ pub async fn update_queue(
 }
 
 /// Cancella la coda. `Conflict` se è la destinazione di una rotta in
-/// entrata (vedi `delete_extension`).
+/// entrata, `InUse` se lo è di un IVR o di un ring group (vedi
+/// `delete_extension`).
 pub async fn delete_queue(db: &Database, number: &str) -> Result<bool, TelephonyError> {
     if crate::route::destination_in_use(db, crate::route::DestinationKind::Queue, number).await? {
         return Err(TelephonyError::Conflict(format!(
             "la coda '{number}' è la destinazione di una rotta in entrata"
         )));
+    }
+    let users = crate::references::destination_users(
+        db,
+        &crate::references::Ref::Queue(number.to_string()),
+    )
+    .await?;
+    if !users.is_empty() {
+        return Err(TelephonyError::InUse(users));
     }
     let result = db
         .collection::<Queue>(QUEUES_COLLECTION)

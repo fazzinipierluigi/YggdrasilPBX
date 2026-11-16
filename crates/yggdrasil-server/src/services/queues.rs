@@ -5,7 +5,7 @@ use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::queue::{self as domain, Queue, QueueStrategy};
-use yggdrasil_telephony::route::{DestinationKind, routes_with_destination};
+use yggdrasil_telephony::route::DestinationKind;
 use yggdrasil_telephony::validation::{validate_identifier, validate_name};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -122,14 +122,15 @@ pub async fn update_queue(
     regenerate_and_reload(state).await
 }
 
-/// Nomi delle rotte in entrata che hanno la coda come destinazione (e ne
-/// bloccano la cancellazione), per la conferma della UI.
+/// Nomi delle rotte in entrata, poi IVR e ring group, che hanno la coda
+/// come destinazione (e ne bloccano la cancellazione), per la conferma
+/// della UI.
 pub async fn queue_references(
     _state: &AppState,
     tenant: &TenantContext,
     number: &str,
 ) -> Result<Vec<String>, ServiceError> {
-    routes_with_destination(&tenant.db, DestinationKind::Queue, number)
+    super::destination_blockers(&tenant.db, DestinationKind::Queue, number)
         .await
         .map_err(ServiceError::internal)
 }
@@ -149,8 +150,8 @@ pub async fn queues_with_member(
         .collect())
 }
 
-/// `InUse` con i nomi delle rotte in entrata che hanno la coda come
-/// destinazione.
+/// `InUse` con le rotte in entrata, gli IVR e i ring group che hanno la
+/// coda come destinazione ([`super::destination_blockers`]).
 pub async fn delete_queue(
     state: &AppState,
     tenant: &TenantContext,
@@ -158,7 +159,7 @@ pub async fn delete_queue(
 ) -> Result<(), ServiceError> {
     let deleted = delete_unless_in_use(
         || domain::delete_queue(&tenant.db, number),
-        || routes_with_destination(&tenant.db, DestinationKind::Queue, number),
+        || super::destination_blockers(&tenant.db, DestinationKind::Queue, number),
     )
     .await?;
     if !deleted {

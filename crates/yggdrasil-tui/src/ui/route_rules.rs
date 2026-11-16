@@ -330,7 +330,11 @@ fn inbound_rule(form: &Form) -> Result<InboundRule, ManageError> {
     let (kind, number) = destination_value(form);
     let rule = InboundRule {
         schedule: form.value("schedule").trim().to_string(),
-        destination: RuleDestination { kind, number },
+        destination: RuleDestination {
+            kind,
+            number,
+            priority: None,
+        },
     };
     match inbound_rule_gap(&rule) {
         Some("schedule") => Err(ManageError::at("schedule", INBOUND_RULE_INCOMPLETE)),
@@ -600,6 +604,23 @@ fn with_rule<T: Clone>(rules: &[T], index: Option<usize>, rule: T) -> Vec<T> {
     rules
 }
 
+/// La regola modificata tiene la priorità in coda di quella che sostituisce
+/// finché la destinazione resta una coda: la TUI non la mostra ancora.
+fn kept_priority(
+    rules: &[InboundRule],
+    index: Option<usize>,
+    mut rule: InboundRule,
+) -> InboundRule {
+    let old = index.and_then(|index| rules.get(index));
+    if let Some(old) = old
+        && rule.destination.kind == DestinationType::Queue.value()
+        && old.destination.kind == rule.destination.kind
+    {
+        rule.destination.priority = old.destination.priority;
+    }
+    rule
+}
+
 // --- Moduli ----------------------------------------------------------------
 
 pub fn op(save: &RuleSave, form: &Form) -> Result<Op, ManageError> {
@@ -610,7 +631,11 @@ pub fn op(save: &RuleSave, form: &Form) -> Result<Op, ManageError> {
             index,
         } => Op::InboundRulesSet {
             name: route.clone(),
-            rules: to_json(&with_rule(rules, *index, inbound_rule(form)?)),
+            rules: to_json(&with_rule(
+                rules,
+                *index,
+                kept_priority(rules, *index, inbound_rule(form)?),
+            )),
         },
         RuleSave::Outbound {
             route,

@@ -250,6 +250,10 @@ pub async fn outbound_route_move(
 pub enum DestinationType {
     Extension,
     Queue,
+    /// Destinazione del dominio che il pannello non gestisce ancora (IVR,
+    /// ring group, audio, riaggancio, numero esterno): mostrata come tale,
+    /// mai fra le scelte ([`DestinationType::ALL`]) né riscritta.
+    Unsupported,
 }
 
 impl DestinationType {
@@ -260,6 +264,7 @@ impl DestinationType {
         match self {
             DestinationType::Extension => "extension",
             DestinationType::Queue => "queue",
+            DestinationType::Unsupported => "unsupported",
         }
     }
 
@@ -273,6 +278,7 @@ impl DestinationType {
         match self {
             DestinationType::Extension => "Interno",
             DestinationType::Queue => "Coda",
+            DestinationType::Unsupported => "Non gestita dal pannello",
         }
     }
 
@@ -281,6 +287,7 @@ impl DestinationType {
         match self {
             DestinationType::Extension => format!("/{tenant}/admin/extensions/{number}"),
             DestinationType::Queue => format!("/{tenant}/admin/queues/{number}"),
+            DestinationType::Unsupported => format!("/{tenant}/admin/inbound-routes"),
         }
     }
 }

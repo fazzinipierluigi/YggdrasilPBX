@@ -10,7 +10,7 @@ use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::{
     self as domain, Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileForward, MobileMode,
 };
-use yggdrasil_telephony::route::{DestinationKind, routes_with_destination};
+use yggdrasil_telephony::route::DestinationKind;
 
 /// Interno come appare in elenco e in dettaglio: mai la password SIP, mai
 /// il PIN né il suo hash (solo se è impostato).
@@ -206,10 +206,10 @@ pub(crate) async fn apply_changes(
     Ok(())
 }
 
-/// `InUse` con i nomi delle rotte in entrata che hanno l'interno come
-/// destinazione. Prima della cancellazione l'interno esce da ogni
-/// postazione (e, se è una postazione, la libera) in AstDB e nello
-/// specchio: con Asterisk irraggiungibile `Unavailable` e nulla è cancellato.
+/// `InUse` con le rotte in entrata, gli IVR e i ring group che hanno
+/// l'interno come destinazione ([`super::destination_blockers`]). Prima
+/// della cancellazione l'interno esce da ogni postazione (e, se è una
+/// postazione, la libera) in AstDB e nello specchio: con Asterisk irraggiungibile `Unavailable` e nulla è cancellato.
 pub async fn delete_extension(
     state: &AppState,
     tenant: &TenantContext,
@@ -219,7 +219,7 @@ pub async fn delete_extension(
         .await
         .map_err(ServiceError::internal)?
         .ok_or(ServiceError::NotFound)?;
-    let by = routes_with_destination(&tenant.db, DestinationKind::Extension, number)
+    let by = super::destination_blockers(&tenant.db, DestinationKind::Extension, number)
         .await
         .map_err(ServiceError::internal)?;
     if !by.is_empty() {
@@ -228,7 +228,7 @@ pub async fn delete_extension(
     super::hotdesk::release_extension(state, tenant, &extension).await?;
     let deleted = delete_unless_in_use(
         || domain::delete_extension(&tenant.db, number),
-        || routes_with_destination(&tenant.db, DestinationKind::Extension, number),
+        || super::destination_blockers(&tenant.db, DestinationKind::Extension, number),
     )
     .await?;
     if !deleted {
@@ -237,14 +237,15 @@ pub async fn delete_extension(
     regenerate_and_reload(state).await
 }
 
-/// Nomi delle rotte in entrata che hanno l'interno come destinazione (e ne
-/// bloccano la cancellazione), per la conferma della UI.
+/// Nomi delle rotte in entrata, poi IVR e ring group, che hanno l'interno
+/// come destinazione (e ne bloccano la cancellazione), per la conferma
+/// della UI. Essere membro di una coda o di un ring group non blocca.
 pub async fn extension_references(
     _state: &AppState,
     tenant: &TenantContext,
     number: &str,
 ) -> Result<Vec<String>, ServiceError> {
-    routes_with_destination(&tenant.db, DestinationKind::Extension, number)
+    super::destination_blockers(&tenant.db, DestinationKind::Extension, number)
         .await
         .map_err(ServiceError::internal)
 }

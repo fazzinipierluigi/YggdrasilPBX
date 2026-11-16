@@ -81,7 +81,8 @@ impl ServiceError {
 
     /// Errore di formato del dominio attribuito a `field`: `InvalidIdentifier`
     /// diventa `malformed` (400 per le entità di Fase 0, 422 per le rotte),
-    /// `InvalidValue` sempre `Invalid`; il resto è interno.
+    /// `InvalidValue`, `ExternalClassRequired` e `Cycle` sempre `Invalid`
+    /// (422), `InUse` resta `InUse` (409); il resto è interno.
     pub(crate) fn from_validation(
         error: TelephonyError,
         field: &'static str,
@@ -94,6 +95,13 @@ impl ServiceError {
             TelephonyError::InvalidIdentifier(message) | TelephonyError::InvalidValue(message) => {
                 ServiceError::Invalid { field, message }
             }
+            error @ (TelephonyError::ExternalClassRequired | TelephonyError::Cycle(_)) => {
+                ServiceError::Invalid {
+                    field,
+                    message: error.to_string(),
+                }
+            }
+            TelephonyError::InUse(by) => ServiceError::InUse { by },
             error => ServiceError::internal(error),
         }
     }
@@ -120,6 +128,38 @@ impl IntoResponse for ServiceError {
             | ServiceError::HostHeld { .. }
             | ServiceError::Modified
             | ServiceError::Internal => status.into_response(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Errori delle applicazioni di chiamata: errori del chiamante (422 o
+    /// 409), mai 500.
+    #[test]
+    fn call_app_errors_are_client_errors() {
+        let by = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let cases = [
+            (
+                TelephonyError::ExternalClassRequired,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                TelephonyError::Cycle(by(&["ivr A", "ivr A"])),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                TelephonyError::InUse(by(&["ivr menu"])),
+                StatusCode::CONFLICT,
+            ),
+        ];
+        for (error, status) in cases {
+            assert_eq!(
+                ServiceError::from_validation(error, "rules", false).status(),
+                status
+            );
         }
     }
 }

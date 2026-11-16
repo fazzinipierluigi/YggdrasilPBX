@@ -74,6 +74,7 @@ fn can_open(permissions: &Permissions, kind: DestinationType) -> bool {
     let level = match kind {
         DestinationType::Extension => permissions.extensions,
         DestinationType::Queue => permissions.queues,
+        DestinationType::Unsupported => return false,
     };
     level >= AccessLevel::Lettura
 }
@@ -104,6 +105,7 @@ pub fn destination_value(kind: DestinationType, extension: &str, queue: &str) ->
     match kind {
         DestinationType::Extension => extension.trim().to_string(),
         DestinationType::Queue => queue.trim().to_string(),
+        DestinationType::Unsupported => String::new(),
     }
 }
 
@@ -439,6 +441,7 @@ fn destination_field_id(kind: DestinationType) -> &'static str {
     match kind {
         DestinationType::Extension => "field-destination-extension",
         DestinationType::Queue => "field-destination-queue",
+        DestinationType::Unsupported => "field-destination-unsupported",
     }
 }
 
@@ -484,8 +487,8 @@ fn DestinationField(
     let extension_number = RwSignal::new(initial_of(DestinationType::Extension, &extensions));
     let queue_number = RwSignal::new(initial_of(DestinationType::Queue, &queues));
     let signal_of = move |choice: DestinationType| match choice {
-        DestinationType::Extension => extension_number,
         DestinationType::Queue => queue_number,
+        DestinationType::Extension | DestinationType::Unsupported => extension_number,
     };
     let sent = move || destination_value(kind.get(), &extension_number.get(), &queue_number.get());
     let initial_sent = destination_value(
@@ -498,6 +501,7 @@ fn DestinationField(
     let options_of = move |kind: DestinationType| match kind {
         DestinationType::Extension => extensions.get_value(),
         DestinationType::Queue => queues.get_value(),
+        DestinationType::Unsupported => None,
     };
     let type_message = move || field_error(error.get(), "destination_type");
     let number_message = move || field_error(error.get(), "destination_number");
@@ -534,8 +538,10 @@ fn DestinationField(
             let chooser = match options_of(choice) {
                 Some(options) if options.is_empty() => {
                     let (what, section) = match choice {
-                        DestinationType::Extension => ("interni", "extensions"),
                         DestinationType::Queue => ("code", "queues"),
+                        DestinationType::Extension | DestinationType::Unsupported => {
+                            ("interni", "extensions")
+                        }
                     };
                     let href = format!("/{tenant}/admin/{section}/new");
                     view! {
@@ -581,8 +587,10 @@ fn DestinationField(
                 }
                 None => {
                     let what = match choice {
-                        DestinationType::Extension => "degli interni: scrivi il numero dell'interno",
                         DestinationType::Queue => "delle code: scrivi il numero della coda",
+                        DestinationType::Extension | DestinationType::Unsupported => {
+                            "degli interni: scrivi il numero dell'interno"
+                        }
                     };
                     view! {
                         <Field class="gap-2">

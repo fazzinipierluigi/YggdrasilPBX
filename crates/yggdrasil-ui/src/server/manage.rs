@@ -279,6 +279,11 @@ pub const INVALID_AUTH_MODE: &str =
 pub const INVALID_PRIORITY: &str =
     "Priorità non valida: un numero intero da 0 a 4294967295 (più bassa = provata prima)";
 pub const INVALID_DESTINATION_TYPE: &str = "Tipo di destinazione non valido: interno oppure coda";
+/// La rotta porta a una destinazione che il pannello non gestisce ancora
+/// (IVR, ring group, audio, riaggancio, numero esterno): non si salva da qui,
+/// così non viene riscritta.
+pub const UNSUPPORTED_DESTINATION: &str =
+    "La destinazione di questa rotta non è ancora gestita dal pannello: la modifica non è salvata";
 /// Il riordino delle rotte in uscita non è riuscito perché l'elenco è
 /// cambiato nel frattempo.
 pub const LIST_CHANGED: &str = "L'elenco è cambiato nel frattempo: ricaricare la pagina";
@@ -412,6 +417,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     INVALID_AUTH_MODE,
     INVALID_PRIORITY,
     INVALID_DESTINATION_TYPE,
+    UNSUPPORTED_DESTINATION,
     INVALID_DIRECTION,
     LIST_CHANGED,
     REASON_TOO_LONG,

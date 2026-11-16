@@ -137,25 +137,34 @@ fn check_outbound(
 /// Campi di una rotta in entrata nello stesso ordine del dominio
 /// (`check_inbound` in `yggdrasil-telephony/src/route.rs`, dopo il nome): va
 /// cambiato in entrambi.
-///
-/// Le pagine e la REST delle rotte in entrata offrono per ora solo interni e
-/// code: gli altri tipi del dominio (IVR, ring group, audio, riaggancio,
-/// numero esterno) arrivano con le pagine delle applicazioni di chiamata.
 fn check_inbound(did: &str, destination: &Destination) -> Result<(), ServiceError> {
     validate_did(did).map_err(at("did"))?;
-    if !matches!(
+    supported_destination(destination, "destination_kind")?;
+    validate_destination(destination).map_err(at("destination_number"))?;
+    Ok(())
+}
+
+/// Le rotte in entrata del pannello, della TUI e della REST portano per ora
+/// solo a interni e code (destinazione «altrimenti» e regole): gli altri
+/// tipi del dominio (IVR, ring group, audio, riaggancio, numero esterno)
+/// arrivano con le pagine delle applicazioni di chiamata.
+fn supported_destination(
+    destination: &Destination,
+    field: &'static str,
+) -> Result<(), ServiceError> {
+    if matches!(
         destination.kind,
         DestinationKind::Extension | DestinationKind::Queue
     ) {
-        return Err(at("destination_kind")(TelephonyError::InvalidValue(
-            format!(
-                "destinazione {}: per ora solo interno o coda",
-                destination.kind.as_storage_str()
-            ),
-        )));
+        return Ok(());
     }
-    validate_destination(destination).map_err(at("destination_number"))?;
-    Ok(())
+    Err(ServiceError::Invalid {
+        field,
+        message: format!(
+            "destinazione {}: per ora solo interno o coda",
+            destination.kind.as_storage_str()
+        ),
+    })
 }
 
 /// Errore di scrittura del dominio dopo i controlli di formato, escluso il
@@ -480,6 +489,9 @@ pub async fn set_inbound_rules(
     // valide.
     if !inbound_exists(tenant, name).await? {
         return Err(ServiceError::NotFound);
+    }
+    for rule in rules {
+        supported_destination(&rule.destination, "rules")?;
     }
     let updated = domain::set_inbound_rules(&tenant.db, name, rules)
         .await

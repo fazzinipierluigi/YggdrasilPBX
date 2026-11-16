@@ -9,9 +9,9 @@ use yggdrasil_db::{TenantSlug, apply_pending, rollback_to};
 use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::class_of_service::{create_class_of_service, delete_class_of_service};
-use yggdrasil_telephony::extension::{create_extension, set_extension_options};
+use yggdrasil_telephony::extension::{create_extension, delete_extension, set_extension_options};
 use yggdrasil_telephony::ivr::{Ivr, create_ivr, delete_ivr, find_ivr, list_ivrs, update_ivr};
-use yggdrasil_telephony::queue::{QueueStrategy, create_queue};
+use yggdrasil_telephony::queue::{QueueStrategy, create_queue, delete_queue};
 use yggdrasil_telephony::references::{Ref, number_taken, uses, would_cycle};
 use yggdrasil_telephony::ring_group::{
     RingGroup, RingMember, RingStrategy, create_ring_group, delete_ring_group, find_ring_group,
@@ -431,7 +431,7 @@ async fn ring_group_external_no_answer_needs_a_class() {
     );
 }
 
-// --- Giri chiusi ---
+// --- Giri chiusi (solo passi automatici) ---
 
 #[tokio::test]
 async fn ivr_ring_group_ivr_loop_is_rejected() {
@@ -445,14 +445,18 @@ async fn ivr_ring_group_ivr_loop_is_rejected() {
     );
     create_ring_group(&db, &group).await.unwrap();
 
-    let mut a = ivr("A");
-    a.options
-        .insert("1".to_string(), to(DestinationKind::RingGroup, "B"));
+    let a = Ivr::new(
+        "A",
+        "benvenuto",
+        to(DestinationKind::RingGroup, "B"),
+        hangup(),
+    );
     match update_ivr(&db, &a).await {
         Err(TelephonyError::Cycle(path)) => assert_eq!(path, ["ivr A", "ring_group B", "ivr A"]),
         other => panic!("atteso Cycle, ottenuto {other:?}"),
     }
-    let path = would_cycle(&db, Ref::Ivr("A".to_string()), &[a.options["1"].clone()])
+    let steps: Vec<_> = a.steps().collect();
+    let path = would_cycle(&db, Ref::Ivr("A".to_string()), &steps)
         .await
         .unwrap();
     assert_eq!(
@@ -464,18 +468,47 @@ async fn ivr_ring_group_ivr_loop_is_rejected() {
         ])
     );
     // L'IVR salvato non è cambiato.
-    assert!(
-        find_ivr(&db, "A")
-            .await
-            .unwrap()
-            .unwrap()
-            .options
-            .is_empty()
+    assert_eq!(
+        find_ivr(&db, "A").await.unwrap().unwrap().no_input,
+        hangup()
     );
 }
 
 #[tokio::test]
-async fn ivr_pointing_to_itself_is_a_loop() {
+async fn no_input_loop_between_ivrs_is_rejected() {
+    let mongo = common::start().await;
+    let db = furnished(&mongo).await;
+    create_ivr(&db, &ivr("A")).await.unwrap();
+    let b = Ivr::new("B", "benvenuto", to(DestinationKind::Ivr, "A"), hangup());
+    create_ivr(&db, &b).await.unwrap();
+    let a = Ivr::new("A", "benvenuto", to(DestinationKind::Ivr, "B"), hangup());
+    match update_ivr(&db, &a).await {
+        Err(TelephonyError::Cycle(path)) => assert_eq!(path, ["ivr A", "ivr B", "ivr A"]),
+        other => panic!("atteso Cycle, ottenuto {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn no_answer_loop_between_ring_groups_is_rejected() {
+    let mongo = common::start().await;
+    let db = furnished(&mongo).await;
+    let member = || vec![RingMember::Extension("100".to_string())];
+    create_ring_group(&db, &ring_group("X", member()))
+        .await
+        .unwrap();
+    let y = RingGroup::new("Y", member(), to(DestinationKind::RingGroup, "X"));
+    create_ring_group(&db, &y).await.unwrap();
+    let x = RingGroup::new("X", member(), to(DestinationKind::RingGroup, "Y"));
+    match update_ring_group(&db, &x).await {
+        Err(TelephonyError::Cycle(path)) => {
+            assert_eq!(path, ["ring_group X", "ring_group Y", "ring_group X"])
+        }
+        other => panic!("atteso Cycle, ottenuto {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn ivr_no_input_to_itself_is_a_loop() {
     let mongo = common::start().await;
     let db = furnished(&mongo).await;
     let menu = Ivr::new("A", "benvenuto", to(DestinationKind::Ivr, "A"), hangup());
@@ -485,25 +518,54 @@ async fn ivr_pointing_to_itself_is_a_loop() {
     }
 }
 
+/// Le opzioni e «non valida» nascono dai tasti di chi chiama: «torna al
+/// menu principale» e «riprova» non sono giri chiusi.
+#[tokio::test]
+async fn back_to_main_menu_is_accepted() {
+    let mongo = common::start().await;
+    let db = furnished(&mongo).await;
+    create_ivr(&db, &ivr("principale")).await.unwrap();
+    let mut sotto = ivr("sotto");
+    sotto
+        .options
+        .insert("0".to_string(), to(DestinationKind::Ivr, "principale"));
+    create_ivr(&db, &sotto).await.unwrap();
+    let mut main = Ivr::new(
+        "principale",
+        "benvenuto",
+        hangup(),
+        to(DestinationKind::Ivr, "sotto"),
+    );
+    main.options
+        .insert("1".to_string(), to(DestinationKind::Ivr, "sotto"));
+    assert!(update_ivr(&db, &main).await.unwrap());
+
+    let retry = Ivr::new(
+        "riprova",
+        "benvenuto",
+        hangup(),
+        to(DestinationKind::Ivr, "riprova"),
+    );
+    create_ivr(&db, &retry).await.unwrap();
+}
+
 #[tokio::test]
 async fn submenus_without_loops_are_accepted() {
     let mongo = common::start().await;
     let db = furnished(&mongo).await;
     create_ivr(&db, &ivr("sotto")).await.unwrap();
-    let mut main = ivr("principale");
-    main.options
-        .insert("1".to_string(), to(DestinationKind::Ivr, "sotto"));
-    main.options
-        .insert("2".to_string(), to(DestinationKind::Ivr, "sotto"));
+    let main = Ivr::new(
+        "principale",
+        "benvenuto",
+        to(DestinationKind::Ivr, "sotto"),
+        hangup(),
+    );
     create_ivr(&db, &main).await.unwrap();
+    let steps: Vec<_> = main.steps().collect();
     assert_eq!(
-        would_cycle(
-            &db,
-            Ref::Ivr("principale".to_string()),
-            &[to(DestinationKind::Ivr, "sotto")]
-        )
-        .await
-        .unwrap(),
+        would_cycle(&db, Ref::Ivr("principale".to_string()), &steps)
+            .await
+            .unwrap(),
         None
     );
 }
@@ -632,6 +694,74 @@ async fn deleting_used_elements_lists_the_users() {
     assert!(delete_ivr(&db, "menu").await.unwrap());
     assert!(delete_ring_group(&db, "vendite").await.unwrap());
     assert!(delete_sound(&db, "benvenuto").await.unwrap());
+}
+
+/// Un interno o una coda destinazione di un IVR o di un ring group non si
+/// cancella; un interno solo membro di un ring group sì.
+#[tokio::test]
+async fn extensions_and_queues_used_as_destinations_are_kept() {
+    let mongo = common::start().await;
+    let db = furnished(&mongo).await;
+    create_extension(&db, "101", "Luigi", "acme").await.unwrap();
+    create_extension(&db, "102", "Anna", "acme").await.unwrap();
+    let mut menu = Ivr::new(
+        "menu",
+        "benvenuto",
+        hangup(),
+        to(DestinationKind::Queue, "600"),
+    );
+    menu.options
+        .insert("1".to_string(), to(DestinationKind::Extension, "100"));
+    create_ivr(&db, &menu).await.unwrap();
+    let group = RingGroup::new(
+        "vendite",
+        vec![RingMember::Extension("102".to_string())],
+        to(DestinationKind::Extension, "101"),
+    );
+    create_ring_group(&db, &group).await.unwrap();
+
+    let in_use = |result: Result<bool, TelephonyError>| match result {
+        Err(TelephonyError::InUse(by)) => by,
+        other => panic!("atteso InUse, ottenuto {other:?}"),
+    };
+    assert_eq!(in_use(delete_extension(&db, "100").await), ["ivr menu"]);
+    assert_eq!(
+        in_use(delete_extension(&db, "101").await),
+        ["ring_group vendite"]
+    );
+    assert_eq!(in_use(delete_queue(&db, "600").await), ["ivr menu"]);
+    assert!(delete_extension(&db, "102").await.unwrap());
+}
+
+#[tokio::test]
+async fn clearing_the_external_class_removes_the_field() {
+    let mongo = common::start().await;
+    let db = furnished(&mongo).await;
+    create_trunk(&db, "prov", "Provider", "sip.prov.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_inbound_route_with_class(
+        &db,
+        "entrata",
+        "prov",
+        "any",
+        &to(DestinationKind::Extension, "100"),
+        Some("locali"),
+    )
+    .await
+    .unwrap();
+    assert!(
+        set_inbound_external_class(&db, "entrata", None)
+            .await
+            .unwrap()
+    );
+    let raw = db
+        .collection::<Document>(INBOUND_ROUTES_COLLECTION)
+        .find_one(doc! { "_id": "entrata" })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!raw.contains_key("external_class"), "{raw:?}");
 }
 
 // --- Migrazione 7 ---

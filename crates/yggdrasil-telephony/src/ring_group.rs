@@ -8,7 +8,7 @@
 //! l'indice unico parziale su `number` viene dalla migrazione 7.
 
 use crate::error::TelephonyError;
-use crate::references::{Ref, ensure_number_free, reject_cycle};
+use crate::references::{CallStep, Ref, StepKind, ensure_number_free, reject_cycle};
 use crate::route::{Destination, check_destinations, validate_destination};
 use crate::validation::{
     validate_cid_prefix, validate_external_number, validate_identifier, validate_name,
@@ -98,17 +98,28 @@ impl RingGroup {
         }
     }
 
-    /// Elementi citati: interni membri, destinazione, classe.
+    /// Passo verso la destinazione: «nessuno risponde», automatico.
+    pub fn steps(&self) -> impl Iterator<Item = CallStep<'_>> {
+        std::iter::once((StepKind::Automatic, &self.no_answer))
+    }
+
+    /// Elementi citati che ne bloccano la cancellazione: destinazione e
+    /// classe. Gli interni membri no: si cancellano come i membri di una
+    /// coda e la generazione li salta (vedi [`RingGroup::member_extensions`]).
     pub fn references(&self) -> Vec<Ref> {
-        self.members
-            .iter()
-            .filter_map(|member| match member {
-                RingMember::Extension(number) => Some(Ref::Extension(number.clone())),
-                RingMember::External(_) => None,
-            })
-            .chain(self.no_answer.target())
+        self.no_answer
+            .target()
+            .into_iter()
             .chain(self.external_class.iter().cloned().map(Ref::Class))
             .collect()
+    }
+
+    /// Numeri degli interni membri.
+    pub fn member_extensions(&self) -> impl Iterator<Item = &str> {
+        self.members.iter().filter_map(|member| match member {
+            RingMember::Extension(number) => Some(number.as_str()),
+            RingMember::External(_) => None,
+        })
     }
 }
 
@@ -161,7 +172,8 @@ async fn check_ring_group(db: &Database, group: &RingGroup) -> Result<(), Teleph
         }
     }
     validate_destination(&group.no_answer)?;
-    reject_cycle(db, own, std::slice::from_ref(&group.no_answer)).await?;
+    let steps: Vec<CallStep<'_>> = group.steps().collect();
+    reject_cycle(db, own, &steps).await?;
     check_destinations(db, &[&group.no_answer], group.external_class.as_deref()).await?;
     let external_member = group
         .members

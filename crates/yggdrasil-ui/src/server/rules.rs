@@ -59,6 +59,11 @@ pub struct TrunkGroup {
 pub struct RuleDestination {
     pub kind: String,
     pub number: String,
+    /// Priorità in coda (solo `queue`), come
+    /// `yggdrasil_telephony::route::Destination::priority`: viaggia intatta
+    /// fra lettura e salvataggio anche se il pannello non la mostra ancora.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
 }
 
 impl RuleDestination {
@@ -66,6 +71,7 @@ impl RuleDestination {
         Self {
             kind: kind.value().to_string(),
             number: number.to_string(),
+            priority: None,
         }
     }
 

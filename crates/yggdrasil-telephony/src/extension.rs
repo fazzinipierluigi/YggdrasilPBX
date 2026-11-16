@@ -271,7 +271,10 @@ pub async fn set_outbound_caller_id(
 }
 
 /// Cancella l'interno. `Conflict` se è la destinazione di una rotta in
-/// entrata: il dialplan generato punterebbe a un interno inesistente.
+/// entrata: il dialplan generato punterebbe a un interno inesistente;
+/// `InUse` se è la destinazione di un IVR o di un ring group
+/// ([`crate::references::destination_users`]). Essere membro di un ring
+/// group o di una coda non blocca.
 pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, TelephonyError> {
     if crate::route::destination_in_use(db, crate::route::DestinationKind::Extension, number)
         .await?
@@ -279,6 +282,14 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
         return Err(TelephonyError::Conflict(format!(
             "l'interno '{number}' è la destinazione di una rotta in entrata"
         )));
+    }
+    let users = crate::references::destination_users(
+        db,
+        &crate::references::Ref::Extension(number.to_string()),
+    )
+    .await?;
+    if !users.is_empty() {
+        return Err(TelephonyError::InUse(users));
     }
     let result = db
         .collection::<Extension>(EXTENSIONS_COLLECTION)

@@ -5,7 +5,12 @@
 //!
 //! I nodi del percorso di una chiamata sono, per ora, IVR e ring group: un
 //! interno, una coda, un audio, `hangup` ed `external` chiudono il percorso.
-//! Code e follow-me entrano nel grafo con il Task 4.
+//! Code e follow-me entrano nel grafo con il Task 4. Per i giri contano solo
+//! i passi automatici ([`StepKind`]): quelli scelti da chi chiama con i
+//! tasti si fermano quando smette di premere.
+//!
+//! I membri di un ring group non sono riferimenti che bloccano: un interno
+//! membro si cancella come un membro di coda, e la generazione lo salta.
 
 use crate::error::TelephonyError;
 use crate::ivr::{IVRS_COLLECTION, Ivr, list_ivrs};
@@ -139,33 +144,76 @@ pub async fn uses(db: &Database, target: &Ref) -> Result<Vec<Ref>, TelephonyErro
     Ok(users)
 }
 
-/// Passi successivi di ogni nodo del percorso salvato.
-async fn call_steps(db: &Database) -> Result<HashMap<Ref, Vec<Ref>>, TelephonyError> {
-    fn steps<'a>(destinations: impl Iterator<Item = &'a Destination>) -> Vec<Ref> {
-        destinations
-            .filter_map(Destination::target)
-            .filter(Ref::is_call_step)
-            .collect()
+/// Testo (`"ivr menu"`) degli IVR e dei ring group che hanno `target` come
+/// destinazione, in ordine: le rotte in entrata sono escluse perché i
+/// chiamanti le elencano già per nome.
+pub async fn destination_users(db: &Database, target: &Ref) -> Result<Vec<String>, TelephonyError> {
+    Ok(uses(db, target)
+        .await?
+        .iter()
+        .filter(|user| matches!(user, Ref::Ivr(_) | Ref::RingGroup(_)))
+        .map(ToString::to_string)
+        .collect())
+}
+
+/// Come nasce un passo del percorso di una chiamata da un nodo a una
+/// destinazione.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepKind {
+    /// Senza che chi chiama faccia nulla: «nessuna scelta» dell'IVR,
+    /// «nessuno risponde» del ring group (il Task 4 aggiunge le uscite delle
+    /// code e i passi del follow-me). Un giro fatto solo di questi passi gira
+    /// per sempre: è rifiutato.
+    Automatic,
+    /// Scelto da chi chiama con i tasti: le opzioni dell'IVR e «non valida»
+    /// (che nasce da tasti premuti). Un giro che li attraversa si ferma
+    /// quando chi chiama smette di premere («torna al menu principale»): è
+    /// ammesso.
+    CallerChoice,
+}
+
+impl StepKind {
+    /// Il passo conta per i giri chiusi.
+    pub fn closes_loops(self) -> bool {
+        self == StepKind::Automatic
     }
+}
+
+/// Passo del percorso di una chiamata: da un nodo a una destinazione.
+pub type CallStep<'a> = (StepKind, &'a Destination);
+
+/// Nodi raggiunti dai passi che contano per i giri.
+fn loop_steps<'a>(steps: impl IntoIterator<Item = CallStep<'a>>) -> Vec<Ref> {
+    steps
+        .into_iter()
+        .filter(|(kind, _)| kind.closes_loops())
+        .filter_map(|(_, destination)| destination.target())
+        .filter(Ref::is_call_step)
+        .collect()
+}
+
+/// Passi automatici di ogni nodo del percorso salvato.
+async fn call_steps(db: &Database) -> Result<HashMap<Ref, Vec<Ref>>, TelephonyError> {
     let mut graph = HashMap::new();
     for ivr in list_ivrs(db).await? {
-        let next = steps(ivr.destinations());
+        let next = loop_steps(ivr.steps());
         graph.insert(Ref::Ivr(ivr.name), next);
     }
     for group in list_ring_groups(db).await? {
-        let next = steps(std::iter::once(&group.no_answer));
+        let next = loop_steps(group.steps());
         graph.insert(Ref::RingGroup(group.name), next);
     }
     Ok(graph)
 }
 
-/// Percorso da `from` di nuovo a `from` se le sue destinazioni diventano
-/// `to` (le altre restano quelle salvate): `[from, …, from]`, il primo
-/// trovato seguendo le destinazioni nell'ordine. `None` senza giro.
+/// Percorso da `from` di nuovo a `from` se i suoi passi diventano `steps`
+/// (gli altri nodi restano quelli salvati), seguendo solo i passi
+/// [`StepKind::Automatic`]: `[from, …, from]`, il primo trovato nell'ordine
+/// dei passi. `None` senza giro.
 pub async fn would_cycle(
     db: &Database,
     from: Ref,
-    to: &[Destination],
+    steps: &[CallStep<'_>],
 ) -> Result<Option<Vec<Ref>>, TelephonyError> {
     fn walk(
         current: &Ref,
@@ -193,12 +241,7 @@ pub async fn would_cycle(
         false
     }
     let mut graph = call_steps(db).await?;
-    let next = to
-        .iter()
-        .filter_map(Destination::target)
-        .filter(Ref::is_call_step)
-        .collect();
-    graph.insert(from.clone(), next);
+    graph.insert(from.clone(), loop_steps(steps.iter().copied()));
     let mut path = vec![from.clone()];
     let found = walk(&from, &from, &graph, &mut path, &mut HashSet::new());
     Ok(found.then_some(path))
@@ -208,9 +251,9 @@ pub async fn would_cycle(
 pub(crate) async fn reject_cycle(
     db: &Database,
     from: Ref,
-    to: &[Destination],
+    steps: &[CallStep<'_>],
 ) -> Result<(), TelephonyError> {
-    match would_cycle(db, from, to).await? {
+    match would_cycle(db, from, steps).await? {
         Some(path) => Err(TelephonyError::Cycle(
             path.iter().map(ToString::to_string).collect(),
         )),

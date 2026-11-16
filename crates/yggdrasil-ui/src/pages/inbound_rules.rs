@@ -48,6 +48,9 @@ struct RuleRow {
     schedule: RwSignal<String>,
     kind: RwSignal<String>,
     number: RwSignal<String>,
+    /// Priorità letta (solo per una coda): torna al salvataggio finché la
+    /// destinazione resta una coda (il pannello non la mostra ancora).
+    priority: Option<u8>,
 }
 
 impl RuleRow {
@@ -57,6 +60,7 @@ impl RuleRow {
             schedule: RwSignal::new(rule.schedule.clone()),
             kind: RwSignal::new(rule.destination.kind.clone()),
             number: RwSignal::new(rule.destination.number.clone()),
+            priority: rule.destination.priority,
         }
     }
 
@@ -64,6 +68,9 @@ impl RuleRow {
         InboundRule {
             schedule: self.schedule.get(),
             destination: RuleDestination {
+                priority: self
+                    .priority
+                    .filter(|_| self.kind.get() == DestinationType::Queue.value()),
                 kind: self.kind.get(),
                 number: self.number.get().trim().to_string(),
             },
@@ -316,8 +323,8 @@ fn InboundRuleRow(
     });
     let chooser = move |kind: DestinationType, options: Option<Vec<(String, String)>>| {
         let signal = match kind {
-            DestinationType::Extension => extension_number,
             DestinationType::Queue => queue_number,
+            DestinationType::Extension | DestinationType::Unsupported => extension_number,
         };
         let field = match options {
             Some(options) => {

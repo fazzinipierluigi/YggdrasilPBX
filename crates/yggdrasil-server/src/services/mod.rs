@@ -48,6 +48,22 @@ pub(crate) fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.is_empty())
 }
 
+/// Chi blocca la cancellazione dell'interno o della coda perché lo ha come
+/// destinazione: i nomi delle rotte in entrata, poi IVR e ring group come
+/// testo del dominio (`"ivr menu"`). I membri di un ring group non bloccano,
+/// come i membri di una coda.
+pub(crate) async fn destination_blockers(
+    db: &mongodb::Database,
+    kind: yggdrasil_telephony::route::DestinationKind,
+    number: &str,
+) -> Result<Vec<String>, TelephonyError> {
+    let mut by = yggdrasil_telephony::route::routes_with_destination(db, kind, number).await?;
+    if let Some(target) = yggdrasil_telephony::route::Destination::new(kind, number).target() {
+        by.extend(yggdrasil_telephony::references::destination_users(db, &target).await?);
+    }
+    Ok(by)
+}
+
 /// Cancellazione che il dominio può rifiutare con `Conflict` perché l'entità
 /// è usata da rotte: in quel caso `InUse` con i nomi letti da `references`.
 /// Se le rotte sono sparite fra il rifiuto e la lettura (`by` vuoto) la

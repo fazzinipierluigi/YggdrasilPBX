@@ -1024,3 +1024,182 @@ async fn move_outbound_route_reorders_and_regenerates() {
         .unwrap_err();
     assert!(matches!(error, ServiceError::NotFound));
 }
+
+// --- Applicazioni di chiamata (Fase 2 pezzo 3) ---
+
+/// Tenant con l'interno 100, la coda 600, l'audio `benvenuto`, la classe
+/// `locali` e il trunk `prov`.
+async fn call_apps_tenant(state: &AppState) -> TenantContext {
+    let acme = tenant(state, "acme").await;
+    create_extension(state, &acme, new_extension("100"))
+        .await
+        .unwrap();
+    create_queue(
+        state,
+        &acme,
+        NewQueue {
+            number: "600".to_string(),
+            display_name: "Supporto".to_string(),
+            strategy: QueueStrategy::RingAll,
+            members: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    yggdrasil_telephony::sound::create_sound(
+        &acme.db,
+        "benvenuto",
+        None,
+        yggdrasil_telephony::sound::SoundOrigin::Uploaded,
+        1000,
+        None,
+    )
+    .await
+    .unwrap();
+    yggdrasil_telephony::class_of_service::create_class_of_service(&acme.db, "locali", None, &[])
+        .await
+        .unwrap();
+    create_trunk(state, &acme, registration_trunk("prov", "sip.prov.test"))
+        .await
+        .unwrap();
+    acme
+}
+
+fn hangup() -> Destination {
+    Destination::new(DestinationKind::Hangup, "")
+}
+
+/// Le regole in entrata della REST e del pannello portano per ora solo a
+/// interni e code: gli altri tipi sono 422 su `rules`, mai salvati né 500.
+#[tokio::test]
+async fn inbound_rules_accept_only_extensions_and_queues_for_now() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = state(&mongo, tmp.path()).await;
+    let acme = call_apps_tenant(&state).await;
+    yggdrasil_telephony::schedule::create_schedule(
+        &acme.db,
+        "ufficio",
+        None,
+        &[yggdrasil_telephony::schedule::ScheduleRule::default()],
+    )
+    .await
+    .unwrap();
+    yggdrasil_telephony::ivr::create_ivr(
+        &acme.db,
+        &yggdrasil_telephony::ivr::Ivr::new("menu", "benvenuto", hangup(), hangup()),
+    )
+    .await
+    .unwrap();
+    create_inbound_route(
+        &state,
+        &acme,
+        inbound("entrata", "prov", "any", to_extension("100")),
+    )
+    .await
+    .unwrap();
+    for destination in [
+        Destination::new(DestinationKind::Ivr, "menu"),
+        hangup(),
+        Destination::new(DestinationKind::External, "3331234567"),
+    ] {
+        let rules = [yggdrasil_telephony::route::InboundRule {
+            schedule: "ufficio".to_string(),
+            destination,
+        }];
+        let error =
+            yggdrasil_server::services::routes::set_inbound_rules(&state, &acme, "entrata", &rules)
+                .await
+                .unwrap_err();
+        assert!(
+            matches!(&error, ServiceError::Invalid { field: "rules", .. }),
+            "{error:?}"
+        );
+        assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let route = yggdrasil_telephony::route::find_inbound_route(&acme.db, "entrata")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(route.rules.is_empty());
+
+    let error = create_inbound_route(
+        &state,
+        &acme,
+        inbound(
+            "menu",
+            "prov",
+            "0612",
+            Destination::new(DestinationKind::Ivr, "menu"),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ServiceError::Invalid {
+                field: "destination_kind",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+/// Un interno o una coda destinazione di un IVR o di un ring group non si
+/// cancellano (`InUse` con il loro nome); un interno solo membro di un ring
+/// group sì, come il membro di una coda.
+#[tokio::test]
+async fn extensions_and_queues_used_by_call_apps_are_not_deleted() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = state(&mongo, tmp.path()).await;
+    let acme = call_apps_tenant(&state).await;
+    create_extension(&state, &acme, new_extension("101"))
+        .await
+        .unwrap();
+    create_extension(&state, &acme, new_extension("102"))
+        .await
+        .unwrap();
+    let mut menu = yggdrasil_telephony::ivr::Ivr::new(
+        "menu",
+        "benvenuto",
+        Destination::new(DestinationKind::Queue, "600"),
+        hangup(),
+    );
+    menu.options.insert("1".to_string(), to_extension("100"));
+    yggdrasil_telephony::ivr::create_ivr(&acme.db, &menu)
+        .await
+        .unwrap();
+    yggdrasil_telephony::ring_group::create_ring_group(
+        &acme.db,
+        &yggdrasil_telephony::ring_group::RingGroup::new(
+            "vendite",
+            vec![yggdrasil_telephony::ring_group::RingMember::Extension(
+                "102".to_string(),
+            )],
+            to_extension("101"),
+        ),
+    )
+    .await
+    .unwrap();
+
+    for (number, by) in [("100", "ivr menu"), ("101", "ring_group vendite")] {
+        match delete_extension(&state, &acme, number).await {
+            Err(ServiceError::InUse { by: found }) => assert_eq!(found, names(&[by])),
+            other => panic!("{number}: atteso InUse, ottenuto {other:?}"),
+        }
+    }
+    match delete_queue(&state, &acme, "600").await {
+        Err(ServiceError::InUse { by }) => assert_eq!(by, names(&["ivr menu"])),
+        other => panic!("atteso InUse, ottenuto {other:?}"),
+    }
+    assert_eq!(
+        yggdrasil_server::services::extensions::extension_references(&state, &acme, "100")
+            .await
+            .unwrap(),
+        names(&["ivr menu"])
+    );
+    delete_extension(&state, &acme, "102").await.unwrap();
+}

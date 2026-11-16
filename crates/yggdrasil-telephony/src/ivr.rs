@@ -10,7 +10,7 @@
 //! su `number` viene da [`crate::TELEPHONY_MIGRATIONS`] (versione 7).
 
 use crate::error::TelephonyError;
-use crate::references::{Ref, ensure_number_free, reject_cycle};
+use crate::references::{CallStep, Ref, StepKind, ensure_number_free, reject_cycle};
 use crate::route::{Destination, check_destinations, validate_destination};
 use crate::validation::{validate_identifier, validate_name};
 use futures::stream::TryStreamExt;
@@ -107,6 +107,18 @@ impl Ivr {
         self.options.values().chain([&self.no_input, &self.invalid])
     }
 
+    /// Passi verso le destinazioni: opzioni e «non valida» scelti da chi
+    /// chiama, «nessuna scelta» automatico.
+    pub fn steps(&self) -> impl Iterator<Item = CallStep<'_>> {
+        self.options
+            .values()
+            .map(|destination| (StepKind::CallerChoice, destination))
+            .chain([
+                (StepKind::Automatic, &self.no_input),
+                (StepKind::CallerChoice, &self.invalid),
+            ])
+    }
+
     /// Elementi citati: audio, destinazioni, classe.
     pub fn references(&self) -> Vec<Ref> {
         std::iter::once(Ref::Sound(self.greeting.clone()))
@@ -177,9 +189,14 @@ async fn check_ivr(db: &Database, ivr: &Ivr) -> Result<(), TelephonyError> {
     }
     // Il giro prima dell'esistenza: un IVR nuovo che torna su sé stesso è
     // un giro, non una destinazione mancante.
-    let targets: Vec<Destination> = ivr.destinations().cloned().collect();
-    reject_cycle(db, own, &targets).await?;
-    let destinations: Vec<&Destination> = ivr.destinations().collect();
+    let steps: Vec<CallStep<'_>> = ivr.steps().collect();
+    reject_cycle(db, own.clone(), &steps).await?;
+    // Un'opzione che torna sullo stesso IVR («ripeti il menu») esiste già
+    // anche quando l'IVR è nuovo.
+    let destinations: Vec<&Destination> = ivr
+        .destinations()
+        .filter(|destination| destination.target().as_ref() != Some(&own))
+        .collect();
     check_destinations(db, &destinations, ivr.external_class.as_deref()).await
 }
 

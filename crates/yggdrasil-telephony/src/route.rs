@@ -1074,12 +1074,14 @@ pub async fn set_inbound_external_class(
         .destinations()
         .any(|destination| destination.kind == DestinationKind::External);
     crate::class_of_service::check_external_class(db, external_class, external).await?;
+    // Senza classe il campo sparisce, come nei documenti del pezzo 2.
+    let update = match external_class {
+        Some(class) => doc! { "$set": { "external_class": class } },
+        None => doc! { "$unset": { "external_class": "" } },
+    };
     let result = db
         .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
-        .update_one(
-            doc! { "_id": name },
-            doc! { "$set": { "external_class": external_class } },
-        )
+        .update_one(doc! { "_id": name }, update)
         .await?;
     Ok(result.matched_count > 0)
 }

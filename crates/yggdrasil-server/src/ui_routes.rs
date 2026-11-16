@@ -32,7 +32,7 @@ use yggdrasil_ui::server::{
     INVALID_PRIORITY, INVALID_STRIP, InboundFormOptions, InboundRouteInput, InboundRouteList,
     InboundRouteRow, LIST_CHANGED, MOVE_DOWN, MOVE_UP, ManageError, ManageFuture,
     OutboundFormOptions, OutboundRouteDetail, OutboundRouteInput, OutboundRouteList,
-    OutboundRouteRow, RouteTrunkState, TrunkOption,
+    OutboundRouteRow, RouteTrunkState, TrunkOption, UNSUPPORTED_DESTINATION,
 };
 
 pub const ROUTES_ELENCO: RequiredPermission = RequiredPermission {
@@ -176,19 +176,18 @@ fn outbound_row(
     }
 }
 
+/// Tipo della destinazione per il pannello: i tipi che non gestisce ancora
+/// sono [`DestinationType::Unsupported`], mostrati come tali e mai salvati
+/// (vedi [`inbound_route_update`]).
 fn kind_to_ui(kind: DestinationKind) -> DestinationType {
     match kind {
+        DestinationKind::Extension => DestinationType::Extension,
         DestinationKind::Queue => DestinationType::Queue,
-        // I servizi accettano per ora solo interni e code
-        // (`services::routes::check_inbound`): gli altri tipi arrivano solo
-        // da documenti scritti fuori dal pannello, finché le pagine delle
-        // applicazioni di chiamata non li mostrano.
-        DestinationKind::Extension
-        | DestinationKind::Ivr
+        DestinationKind::Ivr
         | DestinationKind::RingGroup
         | DestinationKind::Sound
         | DestinationKind::Hangup
-        | DestinationKind::External => DestinationType::Extension,
+        | DestinationKind::External => DestinationType::Unsupported,
     }
 }
 
@@ -224,7 +223,7 @@ fn destination_from_form(kind: &str, number: String) -> Result<Destination, Mana
     let kind = match DestinationType::from_value(kind) {
         Some(DestinationType::Extension) => DestinationKind::Extension,
         Some(DestinationType::Queue) => DestinationKind::Queue,
-        None => {
+        Some(DestinationType::Unsupported) | None => {
             return Err(rejected_field("destination_type", INVALID_DESTINATION_TYPE));
         }
     };
@@ -504,6 +503,13 @@ pub fn inbound_route_create(tenant: String, input: InboundRouteInput) -> ManageF
 pub fn inbound_route_update(tenant: String, input: InboundRouteInput) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        // Una destinazione che il pannello non gestisce non si riscrive.
+        let current = service::get_inbound_route(&state, &context, &input.name)
+            .await
+            .map_err(|error| fail(error, Entity::InboundRoute))?;
+        if kind_to_ui(current.destination.kind) == DestinationType::Unsupported {
+            return Err(rejected_field("destination_type", UNSUPPORTED_DESTINATION));
+        }
         let destination = destination_from_form(&input.destination_type, input.destination_number)?;
         service::update_inbound_route(
             &state,
@@ -543,6 +549,27 @@ pub fn inbound_route_delete(tenant: String, name: String) -> ManageFuture<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// I tipi che il pannello non gestisce ancora non diventano «Interno».
+    #[test]
+    fn unsupported_kinds_are_not_shown_as_extensions() {
+        assert_eq!(
+            kind_to_ui(DestinationKind::Extension),
+            DestinationType::Extension
+        );
+        assert_eq!(kind_to_ui(DestinationKind::Queue), DestinationType::Queue);
+        for kind in [
+            DestinationKind::Ivr,
+            DestinationKind::RingGroup,
+            DestinationKind::Sound,
+            DestinationKind::Hangup,
+            DestinationKind::External,
+        ] {
+            assert_eq!(kind_to_ui(kind), DestinationType::Unsupported);
+        }
+        assert_eq!(DestinationType::from_value("unsupported"), None);
+        assert!(!DestinationType::ALL.contains(&DestinationType::Unsupported));
+    }
 
     #[test]
     fn the_proposed_priority_follows_the_last_or_takes_the_first_free() {
