@@ -54,6 +54,7 @@ async fn login_with_correct_credentials_sets_cookie() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user(&state).await;
@@ -98,6 +99,7 @@ async fn login_with_wrong_password_returns_401() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user(&state).await;
@@ -130,6 +132,7 @@ async fn login_with_unknown_username_returns_same_401_as_wrong_password() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user(&state).await;
@@ -194,6 +197,7 @@ async fn cross_site_login_post_is_rejected() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user(&state).await;

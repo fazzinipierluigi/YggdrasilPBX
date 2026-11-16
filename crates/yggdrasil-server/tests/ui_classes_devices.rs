@@ -173,6 +173,7 @@ async fn fixture_with(astdb: Option<Arc<dyn AstDb>>) -> Fixture {
         ari: None,
         hotdesk: HotDesk::new(astdb).with_orphan_min_age(std::time::Duration::ZERO),
         asterisk_config_dir: config.0.clone(),
+        asterisk_data_dir: config.0.clone(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     for slug in ["acme", "beta"] {

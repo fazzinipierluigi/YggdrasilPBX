@@ -1,4 +1,5 @@
 mod common;
+mod dialplan;
 
 use yggdrasil_db::{MigrationSet, TenantSlug, provision_tenant};
 use yggdrasil_telephony::class_of_service::{create_class_of_service, update_class_of_service};
@@ -38,7 +39,9 @@ async fn generate_config_with_no_tenants_writes_empty_valid_files() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     assert!(tmp.path().join("pjsip.conf").is_file());
     assert!(tmp.path().join("extensions.conf").is_file());
@@ -54,7 +57,9 @@ async fn generate_config_always_writes_transport_section_even_with_no_tenants() 
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
     assert!(pjsip.contains("type = transport"));
@@ -70,7 +75,9 @@ async fn generate_config_writes_qualified_pjsip_sections_for_extension() {
         .unwrap();
     let tmp = tempfile::tempdir().unwrap();
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
     assert!(pjsip.contains("[acme-100]"));
@@ -96,7 +103,9 @@ async fn generate_config_isolates_same_extension_number_across_tenants() {
         .unwrap();
     let tmp = tempfile::tempdir().unwrap();
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
     assert!(pjsip.contains("[acme-100]"));
@@ -121,7 +130,9 @@ async fn generate_config_writes_trunk_registration_sections() {
     .unwrap();
     let tmp = tempfile::tempdir().unwrap();
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
     assert!(pjsip.contains("[acme-provider1]"));
@@ -145,7 +156,9 @@ async fn generate_config_writes_queue_section_and_dialplan_entry() {
     .unwrap();
     let tmp = tempfile::tempdir().unwrap();
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
     assert!(queues.contains("[acme-600]"));
@@ -178,7 +191,9 @@ async fn generate_config_produces_distinct_sections_for_adversarial_tenant_exten
         .unwrap();
     let tmp = tempfile::tempdir().unwrap();
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
     assert!(pjsip.contains("[acme-corp100]"));
@@ -204,7 +219,9 @@ async fn generate_config_writes_distinct_qualified_usernames_for_same_number_acr
         .unwrap();
     let tmp = tempfile::tempdir().unwrap();
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
     assert!(pjsip.contains("username = acme-100"));
@@ -217,7 +234,9 @@ async fn pjsip_and_queues_conf_are_not_readable_by_group_or_other() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     let pjsip_mode = std::fs::metadata(tmp.path().join("pjsip.conf"))
         .unwrap()
@@ -256,7 +275,9 @@ async fn regenerating_corrects_permissions_set_wrong_by_a_previous_process() {
     )
     .unwrap();
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     let pjsip_mode = std::fs::metadata(tmp.path().join("pjsip.conf"))
         .unwrap()
@@ -291,7 +312,9 @@ async fn generate_config_keeps_only_the_extension_when_a_queue_shares_its_number
     .unwrap();
     let tmp = tempfile::tempdir().unwrap();
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert!(dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100)"));
@@ -330,7 +353,9 @@ async fn regeneration_replaces_files_atomically_for_an_open_reader() {
         readers.push((name, std::fs::File::open(&path).unwrap()));
     }
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     for (name, mut reader) in readers {
         let mut seen = String::new();
@@ -353,7 +378,9 @@ async fn successful_generation_leaves_no_temporary_files() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     assert_eq!(temporary_leftovers(tmp.path()), Vec::<String>::new());
 }
@@ -368,7 +395,7 @@ async fn failed_generation_reports_the_error_and_leaves_no_temporary_files() {
     std::fs::create_dir(tmp.path().join("queues.conf")).unwrap();
     std::fs::write(tmp.path().join("queues.conf").join("occupato"), "x").unwrap();
 
-    let result = generate_config(&mongo.ctx, tmp.path()).await;
+    let result = generate_config(&mongo.ctx, tmp.path(), tmp.path()).await;
 
     assert!(result.is_err(), "la generazione deve fallire");
     assert_eq!(temporary_leftovers(tmp.path()), Vec::<String>::new());
@@ -405,9 +432,9 @@ async fn concurrent_generations_all_succeed_with_complete_files() {
     for _ in 0..16 {
         let ctx = ctx.clone();
         let dir = tmp.path().to_path_buf();
-        handles.push(tokio::spawn(
-            async move { generate_config(&ctx, &dir).await },
-        ));
+        handles.push(tokio::spawn(async move {
+            generate_config(&ctx, &dir, &dir).await
+        }));
     }
     for handle in handles {
         handle
@@ -440,7 +467,9 @@ async fn leftover_temporary_with_wide_permissions_does_not_widen_the_final_file(
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
 
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     for name in ["pjsip.conf", "queues.conf"] {
         let mode = std::fs::metadata(tmp.path().join(name))
@@ -514,7 +543,9 @@ async fn generate(mongo: &common::TestMongo) -> (String, String) {
 /// Come [`generate`], con il context `ygg-astdb`.
 async fn generate_full(mongo: &common::TestMongo) -> (String, String) {
     let tmp = tempfile::tempdir().unwrap();
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
     (
         std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap(),
         std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap(),
@@ -1697,7 +1728,9 @@ async fn slugs_with_dashes_never_share_generated_names() {
     }
 
     let tmp = tempfile::tempdir().unwrap();
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
     let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
@@ -2053,7 +2086,9 @@ async fn invalid_trunk_names_and_queue_numbers_never_reach_the_markers() {
         .unwrap();
 
     let tmp = tempfile::tempdir().unwrap();
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
 
     for file in ["pjsip.conf", "extensions.conf", "queues.conf"] {
         let body = std::fs::read_to_string(tmp.path().join(file)).unwrap();
@@ -2635,7 +2670,9 @@ async fn queues_never_ring_the_members_mobile() {
     .unwrap();
 
     let tmp = tempfile::tempdir().unwrap();
-    generate_config(&mongo.ctx, tmp.path()).await.unwrap();
+    generate_config(&mongo.ctx, tmp.path(), tmp.path())
+        .await
+        .unwrap();
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
 
@@ -4311,7 +4348,7 @@ mod schedules {
         let read = || std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
 
         let now: Timestamp = "2026-11-08T23:30:00Z".parse().unwrap(); // 9 novembre a Roma
-        generate_config_at(&mongo.ctx, tmp.path(), now)
+        generate_config_at(&mongo.ctx, tmp.path(), tmp.path(), now)
             .await
             .unwrap();
         let first = context(&read(), "tenant-acme-sch_Lunedi");
@@ -4320,6 +4357,7 @@ mod schedules {
 
         generate_config_at(
             &mongo.ctx,
+            tmp.path(),
             tmp.path(),
             now + SignedDuration::from_hours(24 * 30),
         )
@@ -4346,7 +4384,7 @@ mod schedules {
         let now: Timestamp = "2026-11-10T03:00:00Z".parse().unwrap();
 
         assert!(!warn_if_horizon_expired(tmp.path(), now), "nessun file");
-        generate_config_at(&mongo.ctx, tmp.path(), now)
+        generate_config_at(&mongo.ctx, tmp.path(), tmp.path(), now)
             .await
             .unwrap();
         assert!(!warn_if_horizon_expired(
@@ -4522,520 +4560,8 @@ mod outbound {
         set_trunk_tariff,
     };
 
-    // Interprete del sottoinsieme di dialplan che generano le rotte, con la
-    // semantica verificata su Asterisk 22.11 (vedi il report del Task 4):
-    // `GROUP(categoria)=gruppo` sostituisce il gruppo del canale nella
-    // categoria e il valore vuoto lo toglie; `GROUP_COUNT(gruppo@categoria)`
-    // conta i canali; l'opzione `b(ygg-trunk-group^s^1(gruppo))` di `Dial`
-    // mette in quel gruppo il canale del trunk, non quello che chiama; dopo
-    // un `Dial` con risposta il dialplan non prosegue; `CHANNEL(endpoint)`
-    // su un canale `Local` è un errore.
-
-    type Steps = Vec<(Option<String>, String)>;
-
-    /// Per ogni context, i passi di ogni exten.
-    fn parse_dialplan(text: &str) -> HashMap<String, HashMap<String, Steps>> {
-        let mut contexts: HashMap<String, HashMap<String, Steps>> = HashMap::new();
-        let mut current: Option<(String, String)> = None;
-        for line in text.lines() {
-            if line.is_empty() || line.starts_with(';') || line.starts_with("include => ") {
-                continue;
-            }
-            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-                assert!(
-                    contexts.insert(name.to_string(), HashMap::new()).is_none(),
-                    "context doppio {name}"
-                );
-                current = Some((name.to_string(), String::new()));
-                continue;
-            }
-            let (context, exten) = current.as_mut().expect("riga fuori da un context");
-            let extens = contexts.get_mut(context.as_str()).unwrap();
-            if let Some(rest) = line.strip_prefix("exten => ") {
-                let (name, app) = rest.split_once(",1,").unwrap_or_else(|| panic!("{line}"));
-                *exten = name.to_string();
-                assert!(
-                    extens
-                        .insert(name.to_string(), vec![(None, app.to_string())])
-                        .is_none(),
-                    "exten doppio {name} in {context}"
-                );
-            } else if let Some(app) = line.strip_prefix("same => n,") {
-                extens
-                    .get_mut(exten.as_str())
-                    .unwrap()
-                    .push((None, app.to_string()));
-            } else if let Some(rest) = line.strip_prefix("same => n(") {
-                let (label, app) = rest.split_once("),").unwrap();
-                extens
-                    .get_mut(exten.as_str())
-                    .unwrap()
-                    .push((Some(label.to_string()), app.to_string()));
-            } else {
-                panic!("riga inattesa: {line}");
-            }
-        }
-        contexts
-    }
-
-    /// Una chiamata da far girare nell'interprete.
-    #[derive(Default)]
-    struct Call {
-        /// `${EXTEN}`.
-        number: String,
-        /// Variabili del canale (`YGG_CALLER`, `YGG_OUT_CID`,
-        /// `CALLERID(num)`…).
-        vars: HashMap<String, String>,
-        /// `CHANNEL(endpoint)`; `None` per un canale `Local`.
-        endpoint: Option<String>,
-        /// Esito di ogni subroutine degli orari, per context.
-        schedules: HashMap<String, bool>,
-        /// `DIALSTATUS` per endpoint, eventualmente con `/HANGUPCAUSE`
-        /// (`CHANUNAVAIL/28`; senza, la causa è 0); senza voce, `ANSWER`.
-        outcomes: HashMap<String, String>,
-        /// Canali (altri) di ogni `gruppo@categoria`.
-        counts: HashMap<String, i64>,
-    }
-
-    #[derive(Debug, PartialEq, Eq)]
-    enum End {
-        Hangup,
-        Congestion,
-        Busy,
-        Answered,
-    }
-
-    #[derive(Debug)]
-    struct Outcome {
-        /// Endpoint, numero, CallerID e gruppo del canale del trunk (opzione
-        /// `b()`) di ogni `Dial`.
-        dials: Vec<(String, String, String, Option<String>)>,
-        events: Vec<String>,
-        end: End,
-        /// `GROUP` del canale che chiama per categoria, alla fine.
-        groups: HashMap<String, String>,
-    }
-
-    impl Outcome {
-        fn endpoints(&self) -> Vec<&str> {
-            self.dials.iter().map(|(ep, ..)| ep.as_str()).collect()
-        }
-    }
-
-    struct Machine<'a> {
-        call: &'a Call,
-        vars: HashMap<String, String>,
-        groups: HashMap<String, String>,
-    }
-
-    fn matching(text: &str, start: usize, open: char, close: char) -> usize {
-        let mut depth = 0;
-        for (offset, c) in text[start..].char_indices() {
-            if c == open {
-                depth += 1;
-            } else if c == close {
-                depth -= 1;
-                if depth == 0 {
-                    return start + offset;
-                }
-            }
-        }
-        panic!("parentesi non chiusa in {text}");
-    }
-
-    fn filter(spec: &str, value: &str) -> String {
-        let spec: Vec<char> = spec.chars().collect();
-        let mut allowed: Vec<(char, char)> = Vec::new();
-        let mut index = 0;
-        while index < spec.len() {
-            if index + 2 < spec.len() && spec[index + 1] == '-' {
-                allowed.push((spec[index], spec[index + 2]));
-                index += 3;
-            } else {
-                allowed.push((spec[index], spec[index]));
-                index += 1;
-            }
-        }
-        value
-            .chars()
-            .filter(|c| allowed.iter().any(|(a, b)| (*a..=*b).contains(c)))
-            .collect()
-    }
-
-    fn substring(value: &str, spec: &str) -> String {
-        let mut parts = spec.split(':');
-        let offset: usize = parts.next().unwrap().parse().unwrap();
-        let chars: Vec<char> = value.chars().collect();
-        let start = offset.min(chars.len());
-        let end = match parts.next() {
-            Some(length) => (start + length.parse::<usize>().unwrap()).min(chars.len()),
-            None => chars.len(),
-        };
-        chars[start..end].iter().collect()
-    }
-
-    // Espressioni `$[…]`: `|`, `&`, confronti, `+`, `!` e parentesi, con
-    // le precedenze di Asterisk; numeri confrontati come numeri.
-    fn tokens(text: &str) -> Vec<String> {
-        let chars: Vec<char> = text.chars().collect();
-        let mut out = Vec::new();
-        let mut index = 0;
-        while index < chars.len() {
-            let c = chars[index];
-            if c == ' ' {
-                index += 1;
-            } else if c == '"' {
-                let end = chars[index + 1..].iter().position(|c| *c == '"').unwrap();
-                out.push(format!(
-                    "\"{}",
-                    chars[index + 1..index + 1 + end].iter().collect::<String>()
-                ));
-                index += end + 2;
-            } else if index + 1 < chars.len()
-                && ["!=", "<=", ">="].contains(&format!("{c}{}", chars[index + 1]).as_str())
-            {
-                out.push(format!("{c}{}", chars[index + 1]));
-                index += 2;
-            } else if "=<>|&+!()".contains(c) {
-                out.push(c.to_string());
-                index += 1;
-            } else {
-                let start = index;
-                while index < chars.len() && !" \"=<>|&+!()".contains(chars[index]) {
-                    index += 1;
-                }
-                out.push(format!(
-                    "\"{}",
-                    chars[start..index].iter().collect::<String>()
-                ));
-            }
-        }
-        out
-    }
-
-    struct Expr {
-        tokens: Vec<String>,
-        pos: usize,
-    }
-
-    impl Expr {
-        fn peek(&self) -> Option<&str> {
-            self.tokens.get(self.pos).map(String::as_str)
-        }
-        fn next(&mut self) -> String {
-            self.pos += 1;
-            self.tokens[self.pos - 1].clone()
-        }
-        fn or(&mut self) -> String {
-            let mut left = self.and();
-            while self.peek() == Some("|") {
-                self.next();
-                let right = self.and();
-                left = bool_value(truthy(&left) || truthy(&right));
-            }
-            left
-        }
-        fn and(&mut self) -> String {
-            let mut left = self.compare();
-            while self.peek() == Some("&") {
-                self.next();
-                let right = self.compare();
-                left = bool_value(truthy(&left) && truthy(&right));
-            }
-            left
-        }
-        fn compare(&mut self) -> String {
-            let left = self.add();
-            let Some(op) = self
-                .peek()
-                .filter(|op| ["=", "!=", "<", "<=", ">", ">="].contains(op))
-                .map(str::to_string)
-            else {
-                return left;
-            };
-            self.next();
-            let right = self.add();
-            let ordering = match (left.parse::<i64>(), right.parse::<i64>()) {
-                (Ok(l), Ok(r)) => l.cmp(&r),
-                _ => left.cmp(&right),
-            };
-            bool_value(match op.as_str() {
-                "=" => ordering.is_eq(),
-                "!=" => !ordering.is_eq(),
-                "<" => ordering.is_lt(),
-                "<=" => ordering.is_le(),
-                ">" => ordering.is_gt(),
-                _ => ordering.is_ge(),
-            })
-        }
-        fn add(&mut self) -> String {
-            let mut left = self.unary();
-            while self.peek() == Some("+") {
-                self.next();
-                let right = self.unary();
-                left = (left.parse::<i64>().unwrap() + right.parse::<i64>().unwrap()).to_string();
-            }
-            left
-        }
-        fn unary(&mut self) -> String {
-            match self.peek() {
-                Some("!") => {
-                    self.next();
-                    bool_value(!truthy(&self.unary()))
-                }
-                Some("(") => {
-                    self.next();
-                    let value = self.or();
-                    assert_eq!(self.next(), ")");
-                    value
-                }
-                _ => {
-                    let token = self.next();
-                    token.strip_prefix('"').expect("operando").to_string()
-                }
-            }
-        }
-    }
-
-    fn truthy(value: &str) -> bool {
-        !(value.is_empty() || value == "0")
-    }
-
-    fn bool_value(value: bool) -> String {
-        if value { "1" } else { "0" }.to_string()
-    }
-
-    fn eval_expr(text: &str) -> String {
-        let mut expr = Expr {
-            tokens: tokens(text),
-            pos: 0,
-        };
-        let value = expr.or();
-        assert_eq!(expr.pos, expr.tokens.len(), "espressione {text}");
-        value
-    }
-
-    impl Machine<'_> {
-        fn subst(&self, text: &str) -> String {
-            let mut out = String::new();
-            let mut index = 0;
-            while index < text.len() {
-                let rest = &text[index..];
-                if rest.starts_with("${") {
-                    let end = matching(text, index + 1, '{', '}');
-                    let inner = self.subst(&text[index + 2..end]);
-                    out.push_str(&self.variable(&inner));
-                    index = end + 1;
-                } else if rest.starts_with("$[") {
-                    let end = matching(text, index + 1, '[', ']');
-                    let inner = self.subst(&text[index + 2..end]);
-                    out.push_str(&eval_expr(&inner));
-                    index = end + 1;
-                } else {
-                    let c = rest.chars().next().unwrap();
-                    out.push(c);
-                    index += c.len_utf8();
-                }
-            }
-            out
-        }
-
-        fn variable(&self, inner: &str) -> String {
-            let call = |name: &str| {
-                inner
-                    .strip_prefix(name)
-                    .and_then(|r| r.strip_prefix('('))
-                    .and_then(|r| r.strip_suffix(')'))
-            };
-            if let Some(args) = call("FILTER") {
-                let (spec, value) = args.split_once(',').unwrap();
-                return filter(spec, value);
-            }
-            if let Some(args) = call("IF") {
-                let (condition, branches) = args.split_once('?').unwrap();
-                let (yes, no) = branches.split_once(':').unwrap();
-                return if truthy(condition) { yes } else { no }.to_string();
-            }
-            if let Some(name) = call("GROUP_COUNT") {
-                let (group, category) = name.split_once('@').unwrap();
-                let own = self
-                    .groups
-                    .get(category)
-                    .is_some_and(|g| g.eq_ignore_ascii_case(group));
-                let others = self.call.counts.get(name).copied().unwrap_or(0);
-                return (others + i64::from(own)).to_string();
-            }
-            if inner == "CHANNEL(endpoint)" {
-                return self
-                    .call
-                    .endpoint
-                    .clone()
-                    .expect("CHANNEL(endpoint) su un canale Local");
-            }
-            let (name, spec) = match inner.split_once(':') {
-                Some((name, spec)) => (name, Some(spec)),
-                None => (inner, None),
-            };
-            let value = if name == "EXTEN" {
-                self.call.number.clone()
-            } else {
-                self.vars.get(name).cloned().unwrap_or_default()
-            };
-            match spec {
-                Some(spec) => substring(&value, spec),
-                None => value,
-            }
-        }
-    }
-
-    /// Fa girare `exten` di `context` (`EXTEN` = `call.number`).
-    fn run(
-        contexts: &HashMap<String, HashMap<String, Steps>>,
-        context: &str,
-        exten: &str,
-        call: &Call,
-    ) -> Outcome {
-        let mut machine = Machine {
-            call,
-            vars: call.vars.clone(),
-            groups: HashMap::new(),
-        };
-        let mut dials = Vec::new();
-        let mut events = Vec::new();
-        let mut steps: &Steps = contexts
-            .get(context)
-            .and_then(|extens| extens.get(exten))
-            .unwrap_or_else(|| panic!("exten {exten} assente in {context}"));
-        let label = |steps: &Steps, name: &str| {
-            let found: Vec<usize> = steps
-                .iter()
-                .enumerate()
-                .filter(|(_, (label, _))| label.as_deref() == Some(name))
-                .map(|(index, _)| index)
-                .collect();
-            assert_eq!(found.len(), 1, "etichetta {name}");
-            found[0]
-        };
-        let mut pc = 0;
-        for _ in 0..10_000 {
-            let (_, app) = steps
-                .get(pc)
-                .unwrap_or_else(|| panic!("fine dell'exten {exten} senza chiusura"));
-            pc += 1;
-            let (app, args) = app.split_once('(').unwrap();
-            let args = args.strip_suffix(')').unwrap();
-            let end = match app {
-                "NoOp" => None,
-                "Hangup" => Some(End::Hangup),
-                "Congestion" => Some(End::Congestion),
-                "Busy" => Some(End::Busy),
-                "Queue" => Some(End::Answered),
-                "UserEvent" => {
-                    events.push(machine.subst(args));
-                    None
-                }
-                "Set" => {
-                    let (var, value) = args.split_once('=').unwrap();
-                    let value = machine.subst(value);
-                    if let Some(category) =
-                        var.strip_prefix("GROUP(").and_then(|v| v.strip_suffix(')'))
-                    {
-                        if value.is_empty() {
-                            machine.groups.remove(category);
-                        } else {
-                            machine.groups.insert(category.to_string(), value);
-                        }
-                    } else {
-                        machine.vars.insert(var.to_string(), value);
-                    }
-                    None
-                }
-                "Gosub" => {
-                    let target = args.strip_suffix(",s,1").unwrap();
-                    assert!(contexts.contains_key(target), "Gosub verso {target}");
-                    let matched = call.schedules.get(target).copied().unwrap_or(false);
-                    machine
-                        .vars
-                        .insert("YGG_SCH".to_string(), bool_value(matched));
-                    None
-                }
-                "GotoIf" | "Goto" => {
-                    let args = machine.subst(args);
-                    let target = if app == "Goto" {
-                        Some(args.as_str())
-                    } else {
-                        let (condition, target) = args.rsplit_once('?').unwrap();
-                        truthy(condition).then_some(target)
-                    };
-                    match target.map(|t| t.split(',').collect::<Vec<_>>()) {
-                        Some(parts) if parts.len() == 3 => {
-                            steps = contexts
-                                .get(parts[0])
-                                .and_then(|extens| extens.get(parts[1]))
-                                .unwrap_or_else(|| panic!("salto verso {args}"));
-                            pc = 0;
-                        }
-                        Some(parts) => pc = label(steps, parts[0]),
-                        None => {}
-                    }
-                    None
-                }
-                "Dial" => {
-                    let args = machine.subst(args);
-                    let (target, options) = args.split_once(",,").unwrap_or((&args, ""));
-                    let group = (!options.is_empty()).then(|| {
-                        options
-                            .strip_prefix("b(ygg-trunk-group^s^1(")
-                            .and_then(|o| o.strip_suffix("))"))
-                            .unwrap_or_else(|| panic!("opzioni inattese {options}"))
-                            .to_string()
-                    });
-                    assert!(
-                        group.is_none() || contexts.contains_key("ygg-trunk-group"),
-                        "manca [ygg-trunk-group]"
-                    );
-                    let target = target.strip_prefix("PJSIP/").unwrap();
-                    let (number, endpoint) = match target.split_once('@') {
-                        Some((number, endpoint)) => (number.to_string(), endpoint.to_string()),
-                        None => (String::new(), target.to_string()),
-                    };
-                    let callerid = machine
-                        .vars
-                        .get("CALLERID(num)")
-                        .cloned()
-                        .unwrap_or_default();
-                    let status = call
-                        .outcomes
-                        .get(&endpoint)
-                        .cloned()
-                        .unwrap_or_else(|| "ANSWER".to_string());
-                    dials.push((endpoint, number, callerid, group));
-                    if status == "ANSWER" {
-                        Some(End::Answered)
-                    } else {
-                        let (status, cause) = status.split_once('/').unwrap_or((&status, "0"));
-                        machine
-                            .vars
-                            .insert("DIALSTATUS".to_string(), status.to_string());
-                        machine
-                            .vars
-                            .insert("HANGUPCAUSE".to_string(), cause.to_string());
-                        None
-                    }
-                }
-                other => panic!("applicazione inattesa {other}"),
-            };
-            if let Some(end) = end {
-                return Outcome {
-                    dials,
-                    events,
-                    end,
-                    groups: machine.groups,
-                };
-            }
-        }
-        panic!("ciclo nel dialplan");
-    }
+    // Interprete del dialplan: `tests/dialplan/mod.rs`.
+    use super::dialplan::{Call, End, Steps, parse_dialplan, run};
 
     fn call(number: &str, endpoint: &str) -> Call {
         Call {

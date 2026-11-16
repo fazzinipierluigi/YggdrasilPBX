@@ -44,6 +44,7 @@ async fn step1_creates_platform_admin() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state.clone());
@@ -74,6 +75,7 @@ async fn step1_twice_with_same_username_is_rejected_by_step_guard() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state.clone());
@@ -120,6 +122,7 @@ async fn step1_twice_with_different_username_is_still_rejected() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state.clone());
@@ -177,6 +180,7 @@ async fn step1_empty_email_field_is_stored_as_none() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state.clone());
@@ -223,6 +227,7 @@ async fn step2_creates_tenant_admin_with_tenant_admin_role() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     create_platform_admin_directly(&state).await;
@@ -263,6 +268,7 @@ async fn step2_twice_fails_the_second_time() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     create_platform_admin_directly(&state).await;
@@ -307,6 +313,7 @@ async fn step2_rejects_slug_of_tenant_already_active_created_outside_the_wizard(
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     create_platform_admin_directly(&state).await;
@@ -364,6 +371,7 @@ async fn step2_with_weak_password_returns_400_not_500() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     create_platform_admin_directly(&state).await;
@@ -398,6 +406,7 @@ async fn step2_recovers_after_weak_password_on_same_slug() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     create_platform_admin_directly(&state).await;
@@ -447,6 +456,7 @@ async fn get_setup_resumes_at_step2_when_step1_already_done() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     create_platform_admin_directly(&state).await;
@@ -503,6 +513,7 @@ async fn step3_writes_placeholder_platform_config_and_cancels_shutdown_token() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = wizard_router(state.clone());
@@ -544,6 +555,7 @@ async fn step3_with_release_writes_real_values_and_plain_restart_message() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let release = AsteriskRelease {
@@ -606,6 +618,7 @@ async fn step3_without_release_still_asks_for_the_manual_update() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = wizard_router_with_release(state, None);
@@ -635,6 +648,7 @@ async fn step3_twice_is_idempotent_not_a_500() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = wizard_router(state.clone());
@@ -693,6 +707,7 @@ async fn historic_step_pages_redirect_to_the_leptos_wizard() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = wizard_router(state.clone());
@@ -778,6 +793,7 @@ async fn cross_site_wizard_posts_are_rejected() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state.clone());

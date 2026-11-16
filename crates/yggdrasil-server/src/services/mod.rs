@@ -32,9 +32,12 @@ use yggdrasil_telephony::TelephonyError;
 /// Rigenera la configurazione di Asterisk per tutti i tenant e notifica il
 /// reload. Un errore resta nel log: verso il chiamante è `Internal`.
 pub(crate) async fn regenerate_and_reload(state: &AppState) -> Result<(), ServiceError> {
-    if let Err(error) =
-        yggdrasil_telephony::config_gen::generate_config(&state.mongo, &state.asterisk_config_dir)
-            .await
+    if let Err(error) = yggdrasil_telephony::config_gen::generate_config(
+        &state.mongo,
+        &state.asterisk_config_dir,
+        &state.asterisk_data_dir,
+    )
+    .await
     {
         tracing::error!("errore rigenerazione configurazione telefonia: {error}");
         return Err(ServiceError::Internal);

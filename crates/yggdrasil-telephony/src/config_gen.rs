@@ -46,13 +46,19 @@
 //! [`channel_group`]).
 //! I tre file sono sostituiti in modo atomico (temporaneo + rename) e la generazione è serializzata nel processo; non c'è rollback tra i file.
 
+#[path = "config_gen_apps.rs"]
+mod apps;
+
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
 use crate::error::TelephonyError;
 use crate::extension::{
     Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileMode, is_numeric_number,
     list_extensions,
 };
+use crate::ivr::{Ivr, list_ivrs};
 use crate::queue::{Queue, list_queues};
+use crate::ring_group::{RingGroup, list_ring_groups};
+use crate::route::validate_destination;
 use crate::route::{
     Destination, DestinationKind, InboundRoute, OutboundRoute, OutboundRule, TrunkGroup,
     TrunkStrategy, list_inbound_routes, list_outbound_routes,
@@ -60,7 +66,8 @@ use crate::route::{
 use crate::schedule::{
     Schedule, ScheduleRule, day_matches, list_schedules, parse_hhmm, reaches_cycle,
 };
-use crate::settings::{DEFAULT_TIMEZONE, canonical_timezone, get_settings};
+use crate::settings::{DEFAULT_TIMEZONE, SystemLanguage, canonical_timezone, get_settings};
+use crate::sound::{Sound, list_sounds};
 use crate::trunk::{
     MAX_CHANNELS_RANGE, Trunk, TrunkApproval, TrunkAuthMode, list_trunks, order_by_cost,
 };
@@ -1072,7 +1079,7 @@ fn inbound_trunk_context(
     for route in routes.iter().filter(|route| route.trunk == trunk.name) {
         let number = route.destination.number.as_str();
         if validate_did(&route.did).is_err()
-            || validate_identifier(number).is_err()
+            || validate_destination(&route.destination).is_err()
             || validate_identifier(&route.name).is_err()
         {
             tracing::warn!(
@@ -1081,7 +1088,9 @@ fn inbound_trunk_context(
             );
             continue;
         }
-        let Some(target) = targets.steps(slug, &route.destination) else {
+        let owner = format!("la rotta in entrata {}", route.name);
+        let class = route.external_class.as_deref();
+        let Some(target) = targets.steps(slug, &owner, &route.destination, class) else {
             tracing::warn!(
                 "tenant {slug}: la rotta in entrata {} punta a {} {number} inesistente; saltata",
                 route.name,
@@ -1120,9 +1129,9 @@ fn inbound_trunk_context(
                 continue;
             }
             let destination = &rule.destination;
-            let found = validate_identifier(&destination.number)
+            let found = validate_destination(destination)
                 .ok()
-                .and_then(|()| targets.steps(slug, destination));
+                .and_then(|()| targets.steps(slug, &owner, destination, class));
             let Some(rule_target) = found else {
                 tracing::warn!(
                     "tenant {slug}: la regola {position} della rotta in entrata {} punta a {} {}, inesistente o non valido; saltata",
@@ -1174,18 +1183,28 @@ fn inbound_trunk_context(
 }
 
 /// Quello che serve per scrivere le destinazioni delle rotte in entrata:
-/// numeri esistenti e orari che hanno la subroutine.
+/// numeri esistenti, orari che hanno la subroutine e applicazioni di
+/// chiamata.
 struct InboundTargets<'a> {
     extension_numbers: &'a HashSet<&'a str>,
     extended: &'a HashSet<&'a str>,
     queue_numbers: &'a HashSet<&'a str>,
     schedules: &'a HashSet<&'a str>,
+    apps: &'a apps::AppTargets<'a>,
 }
 
 impl InboundTargets<'_> {
-    /// Passi verso la destinazione (numero già validato); `None` se non
-    /// esiste.
-    fn steps(&self, slug: &str, destination: &Destination) -> Option<Vec<String>> {
+    /// Passi verso la destinazione (già validata) della rotta `owner`, con
+    /// la classe per le uscite esterne `class`; `None` se non esiste.
+    /// Interni e code restano come nel pezzo 2; gli altri tipi passano da
+    /// [`apps::destination_goto`].
+    fn steps(
+        &self,
+        slug: &str,
+        owner: &str,
+        destination: &Destination,
+        class: Option<&str>,
+    ) -> Option<Vec<String>> {
         let number = destination.number.as_str();
         match destination.kind {
             DestinationKind::Extension if self.extended.contains(number) => {
@@ -1199,14 +1218,14 @@ impl InboundTargets<'_> {
                 .queue_numbers
                 .contains(number)
                 .then(|| vec![queue_marker(number), format!("Queue({slug}-{number})")]),
-            // Generati dal Task 5 (applicazioni di chiamata): fino ad allora
-            // la rotta o la regola è saltata con `warn`, come un riferimento
-            // sparito.
             DestinationKind::Ivr
             | DestinationKind::RingGroup
             | DestinationKind::Sound
             | DestinationKind::Hangup
-            | DestinationKind::External => None,
+            | DestinationKind::External => self
+                .apps
+                .exists(destination)
+                .then(|| self.apps.steps(owner, destination, class)),
         }
     }
 }
@@ -2004,6 +2023,12 @@ struct TenantData {
     schedules: HashMap<String, Schedule>,
     /// Fuso IANA canonico in cui si valutano gli orari.
     timezone: String,
+    /// Lingua dei messaggi di sistema.
+    language: SystemLanguage,
+    /// IVR e ring group con un nome valido.
+    ivrs: Vec<Ivr>,
+    ring_groups: Vec<RingGroup>,
+    sounds: Vec<Sound>,
 }
 
 /// Perché un trunk non entra nella configurazione.
@@ -2030,21 +2055,26 @@ fn trunk_skip_reason(trunk: &Trunk) -> Option<TrunkSkip> {
     None
 }
 
-/// Fuso del tenant per il dialplan: il nome IANA canonico, solo con i
-/// caratteri dei nomi IANA (entra negli argomenti di `GotoIfTime` e
-/// `STRFTIME`). Un valore non valido (documento modificato a mano) o
-/// impostazioni illeggibili danno [`DEFAULT_TIMEZONE`] con un `warn`.
-async fn tenant_timezone(slug: &str, db: &mongodb::Database) -> String {
-    let configured = match get_settings(db).await {
-        Ok(settings) => settings.timezone,
+/// Fuso e lingua dei messaggi di sistema del tenant; impostazioni
+/// illeggibili danno i valori predefiniti con un `warn`.
+async fn tenant_settings(slug: &str, db: &mongodb::Database) -> (String, SystemLanguage) {
+    match get_settings(db).await {
+        Ok(settings) => (tenant_timezone(slug, &settings.timezone), settings.language),
         Err(error) => {
             tracing::warn!(
-                "tenant {slug}: impostazioni illeggibili ({error}); orari nel fuso {DEFAULT_TIMEZONE}"
+                "tenant {slug}: impostazioni illeggibili ({error}); orari nel fuso {DEFAULT_TIMEZONE}, messaggi in italiano"
             );
-            return DEFAULT_TIMEZONE.to_string();
+            (DEFAULT_TIMEZONE.to_string(), SystemLanguage::default())
         }
-    };
-    match canonical_timezone(&configured) {
+    }
+}
+
+/// Fuso del tenant per il dialplan: il nome IANA canonico, solo con i
+/// caratteri dei nomi IANA (entra negli argomenti di `GotoIfTime` e
+/// `STRFTIME`). Un valore non valido (documento modificato a mano) dà
+/// [`DEFAULT_TIMEZONE`] con un `warn`.
+fn tenant_timezone(slug: &str, configured: &str) -> String {
+    match canonical_timezone(configured) {
         Ok(name)
             if name
                 .chars()
@@ -2149,11 +2179,32 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
             );
         }
     }
-    let timezone = tenant_timezone(slug.as_str(), &db).await;
+    let (timezone, language) = tenant_settings(slug.as_str(), &db).await;
+    // I nomi di IVR e ring group entrano nei nomi dei context e nei
+    // marcatori.
+    let valid_name = |kind: &str, name: &str| {
+        let valid = validate_identifier(name).is_ok();
+        if !valid {
+            tracing::warn!(
+                "tenant {}: {kind} {} ha un nome non valido; saltato",
+                slug.as_str(),
+                name.escape_debug()
+            );
+        }
+        valid
+    };
+    let mut ivrs = list_ivrs(&db).await?;
+    ivrs.retain(|ivr| valid_name("l'IVR", &ivr.name));
+    let mut ring_groups = list_ring_groups(&db).await?;
+    ring_groups.retain(|group| valid_name("il ring group", &group.name));
     Ok(TenantData {
         classes,
         schedules,
         timezone,
+        language,
+        ivrs,
+        ring_groups,
+        sounds: list_sounds(&db).await?,
         extensions: list_extensions(&db).await?,
         trunks,
         queues,
@@ -2731,8 +2782,9 @@ pub fn warn_if_horizon_expired(config_dir: &Path, now: Timestamp) -> bool {
 pub async fn generate_config(
     mongo: &MongoContext,
     config_dir: &Path,
+    data_dir: &Path,
 ) -> Result<(), TelephonyError> {
-    generate_config_at(mongo, config_dir, Timestamp::now()).await
+    generate_config_at(mongo, config_dir, data_dir, Timestamp::now()).await
 }
 
 /// Come [`generate_config`], con `now` come istante della generazione: da
@@ -2742,6 +2794,7 @@ pub async fn generate_config(
 pub async fn generate_config_at(
     mongo: &MongoContext,
     config_dir: &Path,
+    data_dir: &Path,
     now: Timestamp,
 ) -> Result<(), TelephonyError> {
     let _guard = GENERATE_LOCK.lock().await;
@@ -2930,11 +2983,42 @@ pub async fn generate_config_at(
         tenant_contexts.push_str(&class_contexts);
         tenant_contexts.push_str(&route_contexts);
 
+        // Applicazioni di chiamata (vedi `config_gen_apps.rs`).
+        let multi_contact: HashSet<&str> = plans
+            .iter()
+            .filter(|plan| plan.max_contacts > 1)
+            .map(|plan| plan.extension.number.as_str())
+            .collect();
+        let apps = apps::AppTargets::new(
+            slug_str,
+            tenant.language,
+            &extension_numbers,
+            &multi_contact,
+            &queue_numbers,
+            &tenant.ivrs,
+            &tenant.ring_groups,
+            apps::playable_sounds(slug_str, data_dir, &tenant.sounds),
+            tenant
+                .classes
+                .iter()
+                .map(|class| class.name.as_str())
+                .collect(),
+        );
+        apps.warn_loops();
+        let mut app_contexts = String::new();
+        for ivr in &tenant.ivrs {
+            app_contexts.push_str(&apps.ivr_dialplan(ivr));
+        }
+        for group in &tenant.ring_groups {
+            app_contexts.push_str(&apps.ring_group_dialplan(group));
+        }
+
         let targets = InboundTargets {
             extension_numbers: &extension_numbers,
             extended: &extended,
             queue_numbers: &queue_numbers,
             schedules: &schedules,
+            apps: &apps,
         };
 
         for trunk in &tenant.trunks {
@@ -2956,6 +3040,7 @@ pub async fn generate_config_at(
             tenant_contexts.push_str(&rules);
         }
         tenant_contexts.push_str(&schedule_contexts);
+        tenant_contexts.push_str(&app_contexts);
 
         for queue in &tenant.queues {
             let qualified = format!("{slug_str}-{}", queue.number);
@@ -2984,6 +3069,48 @@ pub async fn generate_config_at(
                 ));
             }
         }
+
+        // Numeri interni di IVR e ring group: la scrittura li vuole unici fra
+        // interni, code, IVR e ring group; un numero già preso (dati
+        // preesistenti) resta a chi lo aveva, con un `warn`.
+        let mut taken: HashSet<&str> = extension_numbers
+            .iter()
+            .chain(queue_numbers.iter())
+            .copied()
+            .collect();
+        let app_numbers = tenant
+            .ivrs
+            .iter()
+            .filter_map(|ivr| {
+                let goto = format!("Goto({},s,1)", apps::ivr_context(slug_str, &ivr.name));
+                ivr.number
+                    .as_deref()
+                    .map(|number| (number, goto, &ivr.name))
+            })
+            .chain(tenant.ring_groups.iter().filter_map(|group| {
+                let goto = format!(
+                    "Goto({},s,1)",
+                    apps::ring_group_context(slug_str, &group.name)
+                );
+                group
+                    .number
+                    .as_deref()
+                    .map(|number| (number, goto, &group.name))
+            }));
+        for (number, goto, name) in app_numbers {
+            if validate_identifier(number).is_err() || !taken.insert(number) {
+                tracing::warn!(
+                    "tenant {slug_str}: il numero {} di {name} è già usato o non valido; ignorato",
+                    number.escape_debug()
+                );
+                continue;
+            }
+            internal_context.push_str(&format!("exten => {number},1,{goto}\n"));
+        }
+        // Un numero esterno che è anche interno (interni, code, IVR, ring
+        // group, codici di servizio) tornerebbe dentro il tenant: rifiutato.
+        taken.extend(internal_numbers.iter().copied());
+        tenant_contexts.push_str(&apps.final_contexts(&routes, &taken, &tenant.trunks));
 
         // Accesso e uscita dalle postazioni, solo se il tenant ne ha.
         if has_desks {

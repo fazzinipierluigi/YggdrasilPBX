@@ -93,6 +93,7 @@ async fn list_with_elenco_permission_returns_200() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Elenco).await;
@@ -122,6 +123,7 @@ async fn list_without_sufficient_permission_returns_403() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Nessuno).await;
@@ -152,6 +154,7 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
+        asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
@@ -191,6 +194,7 @@ async fn create_with_duplicate_name_returns_409() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
+        asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
@@ -242,6 +246,7 @@ async fn get_unknown_name_returns_404() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Lettura).await;
@@ -272,6 +277,7 @@ async fn delete_with_scrittura_permission_removes_trunk() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
+        asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
@@ -317,6 +323,7 @@ async fn put_valid_trunk_updates_and_regenerates_config() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
+        asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
@@ -396,6 +403,7 @@ async fn put_unknown_trunk_returns_404_and_does_not_regenerate_config() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
+        asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
@@ -456,6 +464,7 @@ async fn delete_unknown_trunk_returns_404_and_does_not_regenerate_config() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
+        asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
@@ -510,6 +519,7 @@ async fn delete_trunk_used_by_route_returns_409_and_keeps_it() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
+        asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;

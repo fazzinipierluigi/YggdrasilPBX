@@ -81,6 +81,7 @@ async fn fixture() -> Fixture {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: config.0.clone(),
+        asterisk_data_dir: config.0.clone(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     for slug in ["acme", "beta", "acme-sud"] {

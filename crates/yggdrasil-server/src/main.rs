@@ -351,6 +351,7 @@ async fn service_main() {
             // Extensions/Trunks/Queues è raggiungibile, il valore non verrà
             // mai letto.
             asterisk_config_dir: std::path::PathBuf::new(),
+            asterisk_data_dir: std::path::PathBuf::new(),
             asterisk_control: asterisk_control_tx.clone(),
         };
 
@@ -460,6 +461,7 @@ async fn service_main() {
             )),
         ))),
         asterisk_config_dir: asterisk_config.config_dir.clone(),
+        asterisk_data_dir: asterisk_config.data_dir.clone(),
         asterisk_control: asterisk_control_tx,
     };
 
@@ -475,9 +477,12 @@ async fn service_main() {
         &asterisk_config.config_dir,
         jiff::Timestamp::now(),
     );
-    if let Err(error) =
-        yggdrasil_telephony::config_gen::generate_config(&state.mongo, &asterisk_config.config_dir)
-            .await
+    if let Err(error) = yggdrasil_telephony::config_gen::generate_config(
+        &state.mongo,
+        &asterisk_config.config_dir,
+        &asterisk_config.data_dir,
+    )
+    .await
     {
         tracing::error!("errore nella generazione della configurazione telefonia: {error}");
         std::process::exit(1);
@@ -554,6 +559,7 @@ mod tests {
             ari: None,
             hotdesk: Default::default(),
             asterisk_config_dir: std::env::temp_dir(),
+            asterisk_data_dir: std::env::temp_dir(),
             asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         }
     }

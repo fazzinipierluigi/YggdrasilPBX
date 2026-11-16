@@ -67,6 +67,10 @@ pub struct AppState {
     pub shutdown: tokio_util::sync::CancellationToken,
     pub asterisk_reload: std::sync::Arc<tokio::sync::Notify>,
     pub asterisk_config_dir: std::path::PathBuf,
+    /// Cartella dei dati di Asterisk (`SupervisorConfig::data_dir`): gli
+    /// audio dei tenant stanno in `sounds/{slug}` (vedi
+    /// `yggdrasil_telephony::sound::sound_dir`).
+    pub asterisk_data_dir: std::path::PathBuf,
     /// Comando dell'operatore sul processo Asterisk (avvio/arresto). In
     /// modalità setup il ricevitore è lasciato cadere: i comandi non hanno
     /// effetto.

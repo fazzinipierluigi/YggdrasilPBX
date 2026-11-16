@@ -45,6 +45,7 @@ async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppSt
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: config_dir.to_path_buf(),
+        asterisk_data_dir: config_dir.to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     }
 }

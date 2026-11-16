@@ -57,6 +57,7 @@ async fn resolves_tenant_from_path_segment() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state);
@@ -92,6 +93,7 @@ async fn resolves_default_tenant_when_path_segment_absent() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state);
@@ -118,6 +120,7 @@ async fn unknown_tenant_slug_returns_404() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state);
@@ -149,6 +152,7 @@ async fn suspended_tenant_returns_403() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state);
@@ -180,6 +184,7 @@ async fn provisioning_tenant_returns_403() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state);
@@ -202,6 +207,7 @@ async fn no_active_tenants_at_all_returns_503_on_root_request() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let router = test_router(state);
@@ -233,6 +239,7 @@ async fn same_routes_respond_both_prefixed_and_at_root() {
         ari: None,
         hotdesk: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
     };
     let routes = Router::new().route("/whoami", get(echo_tenant_slug));
