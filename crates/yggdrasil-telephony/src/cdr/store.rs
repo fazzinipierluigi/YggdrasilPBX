@@ -94,8 +94,12 @@ pub async fn search(
     Ok((records, has_more))
 }
 
-/// Porta la conservazione a `months` mesi: modifica l'indice TTL se c'è,
-/// altrimenti lo crea (anche se la collezione non esiste ancora).
+/// Porta la conservazione a `months` mesi: se l'indice TTL ha già quella
+/// durata non fa nulla, altrimenti lo ricrea (anche se la collezione non
+/// esiste ancora). Non usa `collMod`: richiede `dbAdmin`, che il ruolo
+/// `readWriteAnyDatabase` prescritto da `docs/mongodb.md` non concede;
+/// cancellare e creare un indice sì. Fra le due operazioni i record non
+/// scadono, il che non toglie nulla.
 pub async fn set_retention(db: &Database, months: u8) -> Result<(), TelephonyError> {
     let seconds = u64::from(months) * SECONDS_PER_MONTH;
     let collection = db.collection::<Document>(CDR_COLLECTION);
@@ -104,23 +108,32 @@ pub async fn set_retention(db: &Database, months: u8) -> Result<(), TelephonyErr
         .await?
         .iter()
         .any(|name| name == CDR_COLLECTION);
-    let has_index = exists
-        && collection
-            .list_index_names()
-            .await?
-            .iter()
-            .any(|name| name == TTL_INDEX);
-    if has_index {
-        db.run_command(doc! {
-            "collMod": CDR_COLLECTION,
-            "index": { "name": TTL_INDEX, "expireAfterSeconds": seconds as i64 },
-        })
-        .await?;
-    } else {
+    let current = if exists {
         collection
-            .create_index(ttl_index(Duration::from_secs(seconds)))
-            .await?;
+            .list_indexes()
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?
+            .into_iter()
+            .find(|index| {
+                index
+                    .options
+                    .as_ref()
+                    .and_then(|options| options.name.as_deref())
+                    == Some(TTL_INDEX)
+            })
+            .map(|index| index.options.and_then(|options| options.expire_after))
+    } else {
+        None
+    };
+    match current {
+        Some(Some(expire)) if expire.as_secs() == seconds => return Ok(()),
+        Some(_) => collection.drop_index(TTL_INDEX).await?,
+        None => {}
     }
+    collection
+        .create_index(ttl_index(Duration::from_secs(seconds)))
+        .await?;
     Ok(())
 }
 

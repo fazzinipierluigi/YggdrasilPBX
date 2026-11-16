@@ -104,7 +104,7 @@ fn ip_trunk_approval_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
 }
 
 /// Conservazione iniziale del registro chiamate (3 mesi); le impostazioni del
-/// tenant la cambiano poi con `collMod`.
+/// tenant la cambiano poi ricreando l'indice (`cdr::store::set_retention`).
 const CDR_DEFAULT_RETENTION: Duration = Duration::from_secs(3 * 30 * 86_400);
 const CDR_STARTED_INDEX: &str = "started_at_-1";
 const CDR_NUMBERS_INDEX: &str = "search_numbers_1_started_at_-1";

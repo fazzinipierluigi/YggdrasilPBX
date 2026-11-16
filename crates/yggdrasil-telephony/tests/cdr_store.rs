@@ -252,6 +252,72 @@ async fn retention_update_creates_or_modifies_ttl() {
     assert_eq!(ttl_seconds(&db).await, Some(12 * 30 * 86_400));
 }
 
+/// Con l'utente che `docs/mongodb.md` prescrive (ruolo
+/// `readWriteAnyDatabase`, MongoDB con autenticazione) la conservazione si
+/// cambia e si riscrive uguale: `collMod` richiede `dbAdmin`, che quel ruolo
+/// non ha, quindi non va usato. Il salvataggio delle impostazioni del tenant
+/// (anche solo il fuso orario) passa sempre di qui.
+#[tokio::test]
+async fn retention_update_works_with_the_documented_mongodb_role() {
+    use testcontainers_modules::{
+        mongo::Mongo,
+        testcontainers::{ImageExt, runners::AsyncRunner},
+    };
+    let container = Mongo::default()
+        .with_env_var("MONGO_INITDB_ROOT_USERNAME", "root")
+        .with_env_var("MONGO_INITDB_ROOT_PASSWORD", "radice")
+        .start()
+        .await
+        .unwrap();
+    let host = container.get_host().await.unwrap();
+    let port = container.get_host_port_ipv4(27017).await.unwrap();
+    // Con l'utente iniziale l'immagine avvia prima un mongod temporaneo solo
+    // su localhost: si riprova finché risponde quello vero.
+    let root = mongodb::Client::with_uri_str(format!(
+        "mongodb://root:radice@{host}:{port}/?authSource=admin"
+    ))
+    .await
+    .unwrap();
+    let mut created = None;
+    for _ in 0..60 {
+        created = Some(
+            root.database("admin")
+                .run_command(doc! {
+                    "createUser": "yggdrasil",
+                    "pwd": "segreta",
+                    "roles": [{ "role": "readWriteAnyDatabase", "db": "admin" }],
+                })
+                .await,
+        );
+        if matches!(created, Some(Ok(_))) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    created.unwrap().unwrap();
+    let app = mongodb::Client::with_uri_str(format!(
+        "mongodb://yggdrasil:segreta@{host}:{port}/?authSource=admin"
+    ))
+    .await
+    .unwrap();
+    let db = app.database("tenant_acme");
+    apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
+    assert_eq!(ttl_seconds(&db).await, Some(3 * 30 * 86_400));
+    set_retention(&db, 3).await.unwrap();
+    set_retention(&db, 12).await.unwrap();
+    assert_eq!(ttl_seconds(&db).await, Some(12 * 30 * 86_400));
+    update_settings(
+        &db,
+        &TenantSettings {
+            timezone: "Asia/Tokyo".to_string(),
+            ..TenantSettings::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ttl_seconds(&db).await, Some(3 * 30 * 86_400));
+}
+
 #[tokio::test]
 async fn migration_creates_ttl_of_three_months() {
     let mongo = common::start().await;
