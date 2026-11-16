@@ -411,6 +411,9 @@ async fn service_main() {
             std::process::exit(1);
         }
     }
+    // Indice TTL del registro chiamate allineato alla conservazione salvata
+    // (un cambio interrotto può averlo lasciato assente); mai bloccante.
+    yggdrasil_server::reconcile_cdr_retention(&mongo).await;
 
     let asterisk_config = match load_asterisk_config(&mongo.control()).await {
         Ok(mut supervisor_config) => {

@@ -50,3 +50,44 @@ pub async fn migrate_tenants(mongo: &MongoContext) -> Result<usize, DbError> {
     }
     Ok(slugs.len())
 }
+
+/// Riallinea all'avvio l'indice TTL del registro chiamate di ogni tenant
+/// alla conservazione salvata nelle impostazioni. Cambiare la conservazione
+/// cancella e ricrea l'indice ([`yggdrasil_telephony::cdr::store::set_retention`]):
+/// se la creazione fallisce, l'indice manca finché qualcuno non salva di
+/// nuovo. Qui lo si ricrea; un indice già giusto resta com'è. Un errore è un
+/// `warn` per quel tenant e non ferma l'avvio: senza indice nessun record
+/// scade, e il registro resta utilizzabile.
+pub async fn reconcile_cdr_retention(mongo: &MongoContext) {
+    let slugs = match mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .distinct("_id", doc! {})
+        .await
+    {
+        Ok(slugs) => slugs,
+        Err(error) => {
+            tracing::warn!("conservazione del registro chiamate non riallineata: {error}");
+            return;
+        }
+    };
+    for value in &slugs {
+        let Some(slug) = value.as_str().and_then(|raw| TenantSlug::parse(raw).ok()) else {
+            continue;
+        };
+        let db = mongo.tenant(&slug);
+        let result = match yggdrasil_telephony::settings::get_settings(&db).await {
+            Ok(settings) => {
+                yggdrasil_telephony::cdr::store::set_retention(&db, settings.cdr_retention_months)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            tracing::warn!(
+                "tenant {}: conservazione del registro chiamate non riallineata: {error}",
+                slug.as_str()
+            );
+        }
+    }
+}

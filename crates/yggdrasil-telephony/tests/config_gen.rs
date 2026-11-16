@@ -5213,7 +5213,7 @@ mod outbound {
             "Gosub(tenant-acme-sch_Ufficio,s,1)",
             "\"acme-100\"",
             "\"acme-101\"",
-            "=\"06\"",
+            "=\"x06\"",
             "@acme-e)",
         ]
         .iter()
@@ -5258,6 +5258,10 @@ mod outbound {
         assert_eq!(dial(call("0612345", "acme-102")), "acme-d");
         assert_eq!(dial(call("0712345", "acme-102")), "acme-d");
         assert_eq!(dial(call("0812345", "acme-102")), "acme-e");
+        // Un `+` in testa non conta, come per il costo (`trunk_cost`).
+        assert_eq!(dial(call("+0612345", "acme-102")), "acme-d");
+        assert_eq!(dial(call("+0812345", "acme-102")), "acme-e");
+        assert_eq!(dial(call("+6012345", "acme-102")), "acme-e");
         // Il numero composto è un dato del chiamante: arriva filtrato.
         assert_eq!(dial(call("0\"|1", "acme-102")), "acme-e");
         assert!(!body.contains("\"${EXTEN"), "{body}");
@@ -5467,6 +5471,43 @@ mod outbound {
     /// Limite di canali in uscita: oltre il limite (entrata + uscita) il
     /// trunk è saltato con un marcatore e si passa al successivo; il canale
     /// entra nel gruppo del trunk solo mentre lo prova.
+    /// Prefissi con lo zero in testa: `$[…]` di Asterisk confronta come
+    /// numeri due stringhe di cifre (anche con un `+`), quindi «+6» e «06»
+    /// sarebbero uguali. Il confronto dei prefissi è sempre fra stringhe,
+    /// nel gruppo per costo come nelle condizioni delle regole.
+    #[tokio::test]
+    async fn prefixes_with_a_leading_zero_are_compared_as_strings() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo, "acme", &["A", "B"]).await;
+        tariff(&db, "A", &[("06", 50, 0)]).await;
+        tariff(&db, "B", &[("06", 10, 0)]).await;
+        route(
+            &db,
+            "tutte",
+            10,
+            "_X.",
+            &group(&["A", "B"], TrunkStrategy::Cost),
+        )
+        .await;
+
+        let (_, dialplan) = generate(&mongo).await;
+        let contexts = parse_dialplan(&dialplan);
+        let order = |number: &str| {
+            let mut c = call(number, "acme-100");
+            for t in ["acme-A", "acme-B"] {
+                c.outcomes.insert(t.to_string(), "CHANUNAVAIL".to_string());
+            }
+            run(&contexts, "tenant-acme-out_10", "_X.", &c)
+                .endpoints()
+                .join(",")
+        };
+        assert_eq!(order("0612345"), "acme-B,acme-A");
+        assert_eq!(order("+0612345"), "acme-B,acme-A");
+        // Nessuna riga del listino corrisponde: costo 0, ordine dell'elenco.
+        assert_eq!(order("+6012345"), "acme-A,acme-B");
+        assert_eq!(order("6"), "acme-A,acme-B");
+    }
+
     #[tokio::test]
     async fn channel_limit_skips_to_the_next_trunk() {
         let mongo = common::start().await;

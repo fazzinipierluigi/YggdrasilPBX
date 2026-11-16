@@ -207,3 +207,63 @@ async fn startup_migration_reports_an_unreachable_mongodb() {
             .unwrap();
     assert!(yggdrasil_server::migrate_tenants(&ctx).await.is_err());
 }
+
+/// Indice TTL del registro chiamate: durata in secondi, `None` se manca.
+async fn ttl_seconds(db: &mongodb::Database) -> Option<u64> {
+    use futures::TryStreamExt;
+    db.collection::<mongodb::bson::Document>("cdr")
+        .list_indexes()
+        .await
+        .unwrap()
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|index| index.options.as_ref().and_then(|o| o.name.as_deref()) == Some("ended_at_1"))
+        .and_then(|index| index.options.and_then(|o| o.expire_after))
+        .map(|expire| expire.as_secs())
+}
+
+/// Cambiare la conservazione cancella e ricrea l'indice TTL: se la
+/// creazione fallisce l'indice resta assente. All'avvio la conservazione
+/// salvata nelle impostazioni si riallinea su ogni tenant; un indice già
+/// giusto resta com'è.
+#[tokio::test]
+async fn startup_restores_a_missing_cdr_ttl_index() {
+    let mongo = common::start().await;
+    let ctx = &mongo.ctx;
+    let empty = MigrationSet {
+        owner: "nessuna",
+        steps: &[],
+    };
+    let slug = TenantSlug::parse("acme").unwrap();
+    yggdrasil_db::provision_tenant(
+        ctx,
+        slug.clone(),
+        "acme",
+        &empty,
+        &[&yggdrasil_telephony::TELEPHONY_MIGRATIONS],
+    )
+    .await
+    .unwrap();
+    let db = ctx.tenant(&slug);
+    yggdrasil_telephony::settings::update_settings(
+        &db,
+        &yggdrasil_telephony::settings::TenantSettings {
+            cdr_retention_months: 6,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    db.collection::<mongodb::bson::Document>("cdr")
+        .drop_index("ended_at_1")
+        .await
+        .unwrap();
+    assert_eq!(ttl_seconds(&db).await, None);
+
+    for _ in 0..2 {
+        yggdrasil_server::reconcile_cdr_retention(ctx).await;
+        assert_eq!(ttl_seconds(&db).await, Some(6 * 30 * 86_400));
+    }
+}

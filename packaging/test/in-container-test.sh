@@ -2638,6 +2638,11 @@ def answered_via(number, *paths):
 
 
 def check_failover():
+    # Esito registrato del tentativo su alt (il 503 di uas-congested.xml):
+    # stampato anche quando la prova passa, per sapere quale dei due è.
+    for r in outbound_to("711111"):
+        for s in steps(r, "trunk_try"):
+            print("   tentativo su %s registrato come «%s»" % (s["subject"], s["outcome"]))
     return answered_via("711111", ([("alt", "congestionato", "prov")], ["prov"]),
                         ([("alt", "non disponibile", "prov")], ["prov"]))
 

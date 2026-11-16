@@ -587,7 +587,9 @@ fn channel_group(slug: &str, trunk: &str) -> String {
 }
 
 /// Condizione vera se il trunk ha meno di `limit` chiamate, in entrata e in
-/// uscita insieme.
+/// uscita insieme. Il controllo non è atomico: `GROUP_COUNT` e il `GROUP`
+/// che segue sono due passi, quindi con chiamate quasi simultanee il limite
+/// può essere superato di una.
 fn below_limit(group: &str, limit: u32) -> String {
     format!("$[${{GROUP_COUNT({group}@{GROUP_CATEGORY})}} < {limit}]")
 }
@@ -781,11 +783,12 @@ impl Attempts<'_> {
     /// Passi di un gruppo: per `cost`, un salto per prefisso rilevante
     /// verso il suo ordine (sul numero come esce verso il trunk, in
     /// `YGG_OUTNUM`; un `+` in testa non conta, come in
-    /// [`crate::trunk::trunk_cost`]), poi gli ordini.
+    /// [`crate::trunk::trunk_cost`]; confronto fra stringhe con una `x`
+    /// davanti, vedi le condizioni sui prefissi), poi gli ordini.
     fn group(&mut self, plan: &mut Plan, prefix: &str, orders: &GroupOrders<'_>) {
         for (number, index) in &orders.branches {
             plan.push(format!(
-                "GotoIf($[\"${{YGG_OUTNUM:0:{len}}}\"=\"{number}\" | \"${{YGG_OUTNUM:0:{plus}}}\"=\"+{number}\"]?{prefix}c{index})",
+                "GotoIf($[\"x${{YGG_OUTNUM:0:{len}}}\"=\"x{number}\" | \"x${{YGG_OUTNUM:0:{plus}}}\"=\"x+{number}\"]?{prefix}c{index})",
                 len = number.len(),
                 plus = number.len() + 1,
             ));
@@ -985,13 +988,18 @@ fn outbound_route_context(
             plan.push(format!("GotoIf($[!({})]?{next})", any.join(" | ")));
         }
         if !rule.prefixes.is_empty() {
+            // Il prefisso vale anche dopo un `+` in testa, come per il costo
+            // (`trunk::trunk_cost` e il salto per prefisso di `Attempts::group`).
+            // La `x` davanti fa confrontare stringhe: `$[…]` confronterebbe
+            // come numeri due operandi di sole cifre, e «6» sarebbe «06».
             let any: Vec<String> = rule
                 .prefixes
                 .iter()
                 .map(|prefix| {
                     format!(
-                        "\"${{FILTER(0-9,${{EXTEN:0:{}}})}}\"=\"{prefix}\"",
-                        prefix.len()
+                        "\"x${{FILTER(0-9,${{EXTEN:0:{len}}})}}\"=\"x{prefix}\" | \"x${{FILTER(0-9+,${{EXTEN:0:{plus}}})}}\"=\"x+{prefix}\"",
+                        len = prefix.len(),
+                        plus = prefix.len() + 1,
                     )
                 })
                 .collect();
