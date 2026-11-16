@@ -18,6 +18,8 @@ tokio = { workspace = true, features = ["sync"] }
 phonenumber = { workspace = true }
 sha1 = { workspace = true }
 jiff = { workspace = true }
+symphonia = { workspace = true }
+rubato = { workspace = true }
 
 [dev-dependencies]
 testcontainers-modules = { version = "0.15.0", features = ["mongo"] }

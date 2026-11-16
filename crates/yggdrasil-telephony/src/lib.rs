@@ -15,6 +15,8 @@ pub mod queue;
 pub mod route;
 pub mod schedule;
 pub mod settings;
+pub mod sound;
+pub mod sound_convert;
 pub mod trunk;
 pub mod validation;
 

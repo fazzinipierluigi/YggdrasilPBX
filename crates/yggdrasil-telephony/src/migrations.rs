@@ -6,6 +6,7 @@ use crate::cdr::record::CDR_COLLECTION;
 use crate::cdr::store::ttl_index;
 use crate::route::{INBOUND_ROUTES_COLLECTION, OUTBOUND_ROUTES_COLLECTION};
 use crate::schedule::SCHEDULES_COLLECTION;
+use crate::sound::{PHONE_CODE_INDEX, SOUNDS_COLLECTION};
 use crate::trunk::TRUNKS_COLLECTION;
 use futures::future::BoxFuture;
 use mongodb::bson::{Document, doc};
@@ -215,6 +216,32 @@ fn route_rules_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Indice unico del codice telefono degli audio, solo sui documenti che ce
+/// l'hanno: più audio senza codice convivono. Il nome è unico già per `_id`.
+fn sound_indexes_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(SOUNDS_COLLECTION)
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "phone_code": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name(PHONE_CODE_INDEX.to_string())
+                            .unique(true)
+                            .partial_filter_expression(doc! { "phone_code": { "$type": "string" } })
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+fn sound_indexes_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move { drop_index_if_present(db, SOUNDS_COLLECTION, PHONE_CODE_INDEX).await })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -249,6 +276,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "regole delle rotte: rotte in uscita col trunk unico nel gruppo «altrimenti» in ordine, regole vuote (down: torna il primo trunk, regole e altri trunk persi)",
             up: route_rules_up,
             down: route_rules_down,
+        },
+        MigrationStep {
+            version: 6,
+            description: "indice unico del codice telefono degli audio (solo dove c'è)",
+            up: sound_indexes_up,
+            down: sound_indexes_down,
         },
     ],
 };

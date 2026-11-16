@@ -106,6 +106,13 @@ js-sys = "0.3.106"
 # Asset della UI incorporati nel binario: `cargo search rust-embed`,
 # `cargo info rust-embed@8.13.0`.
 rust-embed = "8.13.0"
+# Decodifica degli audio caricati (WAV PCM e MP3), Rust puro, MPL-2.0:
+# `cargo info symphonia@0.6.1`. Solo i formati ammessi (WAV e MP3) e
+# nessuna ottimizzazione SIMD: per audio di pochi minuti non serve.
+symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm", "mp3"] }
+# Ricampionamento degli audio a 8 e 16 kHz, Rust puro, MIT OR Apache-2.0:
+# `cargo info rubato@5.1.0`.
+rubato = "5.1.0"
 
 # Profilo del WASM della UI (lib-profile-release di cargo-leptos): dimensione
 # minima, il WASM è incluso nel binario.
