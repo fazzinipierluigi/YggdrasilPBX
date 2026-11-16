@@ -5,12 +5,13 @@ ENV DEBIAN_FRONTEND=noninteractive
 # - l'init: systemd (con libnss-systemd, che un'installazione reale ha e che
 #   mette "systemd" in nsswitch.conf);
 # - ciò che install.sh pretende di trovare già (non installa più nulla):
-#   curl, ca-certificates, util-linux (runuser, setsid), bash;
+#   curl, ca-certificates, util-linux (runuser, setsid), bash, tzdata (fusi
+#   orari di Asterisk);
 # - ciò che serve solo al test: openssl (CA locale di HTTPS), python3 (server
 #   degli artefatti), procps (pgrep, ps), iproute2 (ss).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd systemd-sysv dbus libnss-systemd \
-        curl ca-certificates util-linux bash \
+        curl ca-certificates util-linux bash tzdata \
         openssl python3 procps iproute2 \
     && rm -rf /var/lib/apt/lists/* \
     && systemctl mask getty.target console-getty.service

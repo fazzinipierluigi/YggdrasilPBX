@@ -324,6 +324,14 @@ check_requirements() {
         problems+=("archivio dei certificati CA non trovato (cercato in: $CA_BUNDLES): installare i certificati CA del sistema")
     fi
 
+    # Fusi orari del sistema: Asterisk valuta gli orari delle rotte
+    # (GotoIfTime) con i file di /usr/share/zoneinfo e, se il fuso del
+    # tenant manca, usa UTC senza dirlo. Europe/Rome è il fuso predefinito
+    # dei tenant; il pacchetto tzdata porta tutti gli altri.
+    if [ ! -f /usr/share/zoneinfo/Europe/Rome ]; then
+        problems+=("fusi orari non trovati (/usr/share/zoneinfo/Europe/Rome): installare il pacchetto tzdata")
+    fi
+
     if [ ${#problems[@]} -gt 0 ]; then
         # Un comando che manca dal PATH ma esiste in una directory di sistema
         # di root: il PATH è incompleto (succede con `su` senza `-`).

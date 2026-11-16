@@ -1123,6 +1123,20 @@ check "certificati CA assenti: il messaggio dice di installarli, ed è l'unica m
     = "1 1"
 system_untouched "certificati CA assenti"
 
+# Fusi orari assenti: /usr/share/zoneinfo viene spostata per la sola durata
+# di install.sh e rimessa a posto (senza, Asterisk valuterebbe gli orari
+# delle rotte in UTC; la sezione 16h lo prova con le chiamate).
+mv /usr/share/zoneinfo /root/zoneinfo.spostato
+zoneinfo_status=0
+run_install "$PUBLIC_KEY_B64" /root/install-senza-zoneinfo.log || zoneinfo_status=$?
+mv /root/zoneinfo.spostato /usr/share/zoneinfo
+check "/usr/share/zoneinfo rimessa a posto (c'è Europe/Rome)" test -f /usr/share/zoneinfo/Europe/Rome
+check "senza fusi orari install.sh esce con codice 1 (codice $zoneinfo_status)" test "$zoneinfo_status" -eq 1
+check "fusi orari assenti: il messaggio dice di installare tzdata, ed è l'unica mancanza" \
+    test "$(grep -cxF '  - fusi orari non trovati (/usr/share/zoneinfo/Europe/Rome): installare il pacchetto tzdata' /root/install-senza-zoneinfo.log) $(requirement_lines /root/install-senza-zoneinfo.log)" \
+    = "1 1"
+system_untouched "fusi orari assenti"
+
 echo "== 4. HTTPS: CA locale nello store di sistema, artefatti serviti su https://localhost"
 tls_dir=/root/tls
 mkdir "$tls_dir"

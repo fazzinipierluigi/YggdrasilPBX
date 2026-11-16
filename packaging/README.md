@@ -216,6 +216,9 @@ al sistema:`, una riga per mancanza) ed esce con 1. Serve:
 - un archivio di certificati CA non vuoto fra `/etc/ssl/certs/ca-certificates.crt`,
   `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/cert.pem`, `/etc/ssl/ca-bundle.pem` (serve a
   `curl` e, a runtime, a `yggdrasil` che scarica Asterisk in HTTPS);
+- i fusi orari del sistema (`/usr/share/zoneinfo/Europe/Rome`, pacchetto `tzdata`): Asterisk
+  valuta gli orari delle rotte con i file di `/usr/share/zoneinfo` e, se il fuso del tenant
+  manca, usa UTC senza dirlo;
 - un MongoDB raggiungibile dalla macchina, con autenticazione e un utente dedicato, indicato
   con un URI: `docs/mongodb.md`. Lo script non contatta MongoDB.
 
@@ -836,7 +839,7 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 
 Immagini: una per famiglia (`test/Dockerfile.deb`, `.rpm`, `.apk`, `.pacman`), costruite
 sull'immagine di base indicata in `systems.txt`. Contengono l'init, ciò che `install.sh`
-pretende di trovare già (`bash`, `curl`, certificati CA, `runuser` e `setsid` di util-linux)
+pretende di trovare già (`bash`, `curl`, certificati CA, `runuser` e `setsid` di util-linux, `tzdata`)
 e ciò che serve solo al test (`openssl`, `python3`, `procps`, `iproute2`; `findutils` su
 Alpine; su AlmaLinux 8 `python3.11` con il nome `python3`, perché Python 3.6 non ha ciò che
 il server degli artefatti usa). Sulla famiglia Debian c'è anche `libnss-systemd`, come in
@@ -985,7 +988,7 @@ differenze dell'init isolate nelle funzioni `svc_*`):
 3b. prove negative sui requisiti, ognuna con uscita, testo esatto e sistema intatto: URI di
    MongoDB assente (uscita 2) o vuoto; `PATH` senza `curl` e `sha256sum` (li nomina entrambi, e
    solo loro); init non riconosciuto; `runuser` assente; `setsid` senza `-w`; archivio CA
-   assente; la nota sui comandi presenti in una directory `sbin` ma non nel `PATH`, attesa
+   assente; fusi orari assenti (`/usr/share/zoneinfo` spostata); la nota sui comandi presenti in una directory `sbin` ma non nel `PATH`, attesa
    esatta ricavata dal filesystem del sistema; con systemd, `systemctl` nel `PATH` e
    `/run/systemd/system` nascosta;
 4. HTTPS: una CA locale generata con `openssl` viene aggiunta allo store di sistema
