@@ -89,7 +89,7 @@ impl Strategy {
                 "Squilla per primo il membro che ha risposto a meno chiamate di questa coda."
             }
             Strategy::WRandom => {
-                "Squilla un membro scelto a caso pesando la penalità di ciascuno; senza penalità sui membri si comporta come «Casuale»."
+                "Squilla un membro scelto a caso. Asterisk sceglierebbe in base alla penalità dei membri, ma le code di Yggdrasil non hanno penalità: per ora si comporta esattamente come «Casuale»."
             }
         }
     }

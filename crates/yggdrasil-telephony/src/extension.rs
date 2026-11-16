@@ -124,9 +124,6 @@ fn ensure_numeric(number: &str, what: &str) -> Result<(), TelephonyError> {
     }
 }
 
-/// Messaggio del cellulare «dopo» rifiutato in scrittura.
-pub const MOBILE_AFTER_RETIRED: &str = "il cellulare squilla solo insieme ai telefoni: per farlo squillare dopo un ritardo usa il follow-me";
-
 /// Regole sui campi avanzati dell'interno (spec, Fase 2): dispositivi 1-5;
 /// cellulare con numero valido, solo insieme ai telefoni (il «dopo» è un
 /// follow-me); una postazione ha un solo dispositivo, nessun PIN, nessun
@@ -146,8 +143,10 @@ pub fn validate_extension_options(extension: &Extension) -> Result<(), Telephony
     if let Some(mobile) = &extension.mobile {
         validate_mobile_number(&mobile.number)?;
         if let MobileMode::After { .. } = mobile.mode {
+            // Il testo per chi usa pannello, TUI e REST è uno solo,
+            // `yggdrasil_ui::server::INVALID_MOBILE_DELAY`.
             return Err(TelephonyError::InvalidValue(
-                MOBILE_AFTER_RETIRED.to_string(),
+                "cellulare «dopo» non più ammesso: è un follow-me (migrazione 8)".to_string(),
             ));
         }
     }

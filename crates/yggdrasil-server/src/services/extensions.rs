@@ -327,7 +327,8 @@ pub(crate) async fn apply_options(
         if let MobileMode::After { .. } = mobile.mode {
             return Err(ServiceError::Invalid {
                 field: "mobile_delay",
-                message: domain::MOBILE_AFTER_RETIRED.to_string(),
+                // Lo stesso testo del pannello e della TUI.
+                message: yggdrasil_ui::server::INVALID_MOBILE_DELAY.to_string(),
             });
         }
     }

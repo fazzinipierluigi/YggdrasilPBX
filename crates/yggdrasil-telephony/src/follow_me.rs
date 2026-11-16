@@ -8,6 +8,16 @@
 //! per seminare la chiave dove manca. Un passo `ring_group` o `queue` è
 //! finale: la chiamata passa a quell'elemento e la catena finisce lì.
 //!
+//! **Rotte dei passi esterni (contratto per la generazione).** Il follow-me
+//! usa la classe dell'interno, cioè esce dalle stesse rotte che l'interno
+//! può comporre con le sue chiamate (come il cellulare «insieme»): un
+//! interno con una classe usa solo le rotte di quella classe; un interno
+//! **senza** classe usa tutte le rotte, esattamente come le sue chiamate.
+//! In scrittura un passo esterno non richiede quindi una classe: è rifiutato
+//! solo se l'interno ne cita una che non esiste. Un follow-me migrato da un
+//! interno senza classe è valido e modificabile, e togliere la classe a un
+//! interno con un follow-me è ammesso.
+//!
 //! Nel grafo dei giri ([`crate::references`]) l'interno con un follow-me è
 //! un nodo e i passi finali sono archi automatici. I passi `extension` ed
 //! `external` no: fanno squillare i telefoni dell'interno o il numero
@@ -43,8 +53,9 @@ fn default_confirm_external() -> bool {
 pub struct FollowMeStep {
     /// `extension`, `external`, `ring_group` o `queue`.
     pub destination: Destination,
-    /// Secondi di squillo; non si applica a un passo finale (`ring_group`,
-    /// `queue`).
+    /// Secondi di squillo ([`STEP_RING_RANGE`]). Su un passo finale
+    /// (`ring_group`, `queue`) non si applica: è accettato qualunque valore
+    /// e ignorato, perché lì decidono i tempi del ring group o della coda.
     pub ring_s: u8,
 }
 
@@ -119,7 +130,7 @@ fn check_range(value: u8, range: &RangeInclusive<u8>, what: &str) -> Result<(), 
 }
 
 /// Formati del follow-me dell'interno `owner`, senza guardare il database:
-/// squilli nei limiti, da 1 a [`MAX_FOLLOW_ME_STEPS`] passi senza
+/// squilli nei limiti (non sui passi finali, dove lo squillo è ignorato), da 1 a [`MAX_FOLLOW_ME_STEPS`] passi senza
 /// ripetizioni, solo i tipi ammessi, un passo finale solo per ultimo, mai
 /// l'interno stesso.
 pub fn validate_follow_me(owner: &str, follow_me: &FollowMe) -> Result<(), TelephonyError> {
@@ -149,7 +160,9 @@ pub fn validate_follow_me(owner: &str, follow_me: &FollowMe) -> Result<(), Telep
             }
         }
         validate_destination(destination)?;
-        check_range(step.ring_s, &STEP_RING_RANGE, "squillo del passo")?;
+        if !is_final(destination.kind) {
+            check_range(step.ring_s, &STEP_RING_RANGE, "squillo del passo")?;
+        }
         if is_final(destination.kind) && index + 1 != count {
             return Err(TelephonyError::InvalidValue(
                 "un passo verso un ring group o una coda chiude la catena: va per ultimo"
@@ -173,9 +186,9 @@ pub fn validate_follow_me(owner: &str, follow_me: &FollowMe) -> Result<(), Telep
     Ok(())
 }
 
-/// Formati, esistenza dei passi, classe dell'interno per i passi esterni
-/// (obbligatoria: senza, l'uscita non saprebbe da quali rotte passare) e
-/// giri chiusi.
+/// Formati, esistenza dei passi, classe dell'interno (se ne cita una deve
+/// esistere; senza classe i passi esterni usano tutte le rotte, vedi la nota
+/// del modulo) e giri chiusi.
 async fn check_follow_me(
     db: &Database,
     extension: &Extension,
@@ -185,19 +198,24 @@ async fn check_follow_me(
     for destination in follow_me.destinations() {
         ensure_destination_exists(db, destination).await?;
     }
-    crate::class_of_service::check_external_class(
-        db,
-        extension.class_of_service.as_deref(),
-        follow_me.has_external(),
-    )
-    .await?;
+    if let Some(class) = &extension.class_of_service
+        && follow_me.has_external()
+        && crate::class_of_service::find_class_of_service(db, class)
+            .await?
+            .is_none()
+    {
+        return Err(TelephonyError::NotFound(format!(
+            "la classe di servizio '{class}' non esiste"
+        )));
+    }
     let steps: Vec<CallStep<'_>> = follow_me.steps().collect();
     reject_cycle(db, Ref::Extension(extension.number.clone()), &steps).await
 }
 
 /// Imposta (o toglie, con `None`) il follow-me dell'interno, `active_copy`
 /// compreso. `false` se l'interno non esiste; `InvalidValue` per una
-/// postazione condivisa; `NotFound`, `ExternalClassRequired` e `Cycle` come
+/// postazione condivisa; `NotFound` (anche per la classe dell'interno, se
+/// non esiste e c'è un passo esterno) e `Cycle` come
 /// le altre applicazioni di chiamata.
 pub async fn set_follow_me(
     db: &Database,

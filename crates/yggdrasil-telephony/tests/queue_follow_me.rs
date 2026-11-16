@@ -245,7 +245,8 @@ async fn queue_exits_to_missing_destinations_are_rejected() {
             ..base.clone()
         },
         Queue {
-            on_no_agents: Some(to(DestinationKind::External, "3331234567")),
+            on_no_agents: Some(to(DestinationKind::Extension, "100")),
+            agent_ring_s: 2,
             ..base.clone()
         },
         Queue {
@@ -268,6 +269,13 @@ async fn queue_exits_to_missing_destinations_are_rejected() {
     for queue in cases {
         invalid(insert_queue(&db, &queue).await);
     }
+    // Un'uscita esterna: rifiutata, con il ring group come via d'uscita.
+    let external = Queue {
+        on_no_agents: Some(to(DestinationKind::External, "3331234567")),
+        ..base
+    };
+    let message = invalid(insert_queue(&db, &external).await);
+    assert!(message.contains("ring group"), "{message}");
 }
 
 #[tokio::test]
@@ -541,16 +549,75 @@ async fn follow_me_steps_are_checked() {
         )
         .await,
     );
-    // Passo esterno senza la classe dell'interno.
-    assert!(matches!(
+    // Lo squillo di un passo finale non si applica: qualunque valore è
+    // accettato; su un passo non finale vale il limite.
+    for kind in [
+        to(DestinationKind::Queue, "600"),
+        to(DestinationKind::RingGroup, "vendite"),
+    ] {
+        let follow_me = chain(vec![FollowMeStep {
+            destination: kind,
+            ring_s: 0,
+        }]);
+        assert!(set_follow_me(&db, "100", Some(&follow_me)).await.unwrap());
+    }
+    invalid(
         set_follow_me(
             &db,
-            "101",
-            Some(&chain(vec![step(DestinationKind::External, "3331234567")])),
+            "100",
+            Some(&chain(vec![FollowMeStep {
+                destination: to(DestinationKind::Extension, "101"),
+                ring_s: 0,
+            }])),
         )
         .await,
-        Err(TelephonyError::ExternalClassRequired)
-    ));
+    );
+}
+
+/// Il follow-me usa la classe dell'interno: senza classe tutte le rotte
+/// (come le sue chiamate), con una classe le rotte di quella classe, che
+/// deve esistere.
+#[tokio::test]
+async fn external_steps_use_the_extension_class() {
+    let mongo = common::start().await;
+    let db = furnished(&mongo).await;
+    let external = FollowMe::new(vec![step(DestinationKind::External, "3331234567")]);
+
+    // Senza classe: ammesso.
+    assert!(set_follow_me(&db, "101", Some(&external)).await.unwrap());
+    // Con una classe esistente: ammesso, e la classe resta quella
+    // dell'interno.
+    assert!(
+        set_extension_options(&db, "100", Some("locali"), 1, None, false)
+            .await
+            .unwrap()
+    );
+    assert!(set_follow_me(&db, "100", Some(&external)).await.unwrap());
+    assert_eq!(
+        find_extension(&db, "100")
+            .await
+            .unwrap()
+            .unwrap()
+            .class_of_service
+            .as_deref(),
+        Some("locali")
+    );
+    // Togliere la classe a un interno con un passo esterno è ammesso.
+    assert!(
+        set_extension_options(&db, "100", None, 1, None, false)
+            .await
+            .unwrap()
+    );
+    // Una classe citata che non esiste (documento scritto a mano): rifiutato.
+    db.collection::<Document>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": "100" },
+            doc! { "$set": { "class_of_service": "sparita" } },
+        )
+        .await
+        .unwrap();
+    let message = not_found(set_follow_me(&db, "100", Some(&external)).await);
+    assert!(message.contains("sparita"), "{message}");
 }
 
 #[tokio::test]
@@ -758,6 +825,10 @@ async fn migration_8_turns_mobile_after_into_follow_me() {
             assert_eq!((none.mobile, none.follow_me), (None, None));
         }
     };
+    check(db.clone()).await;
+    // Il follow-me migrato (interno senza classe, passo esterno) è valido:
+    // riscritto così com'è, non cambia.
+    assert!(set_follow_me(&db, "100", Some(&migrated)).await.unwrap());
     check(db.clone()).await;
 
     // Di nuovo su: nulla cambia. Giù rimette il cellulare «dopo», su lo

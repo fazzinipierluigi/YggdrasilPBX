@@ -10,7 +10,7 @@
 //! chiuso che le attraversa è rifiutato in scrittura.
 
 use crate::error::TelephonyError;
-use crate::references::{CallStep, Ref, StepKind, ensure_number_free, reject_cycle};
+use crate::references::{CallStep, Ref, StepKind, reject_cycle};
 use crate::route::{Destination, DestinationKind, check_destinations, validate_destination};
 use crate::validation::{validate_identifier, validate_name};
 use futures::stream::TryStreamExt;
@@ -328,18 +328,18 @@ fn validate_queue(queue: &Queue) -> Result<(), TelephonyError> {
         // esterno uscirebbe da rotte non scelte da nessuno.
         if exit.kind == DestinationKind::External {
             return Err(TelephonyError::InvalidValue(
-                "le uscite della coda non possono essere numeri esterni".to_string(),
+                "le uscite della coda non possono essere numeri esterni: per uscire verso un numero esterno usa un ring group con quel numero come membro"
+                    .to_string(),
             ));
         }
     }
     Ok(())
 }
 
-/// Formati, poi numero, audio, operatori autorizzati, giri e uscite.
-async fn check_queue(db: &Database, queue: &Queue) -> Result<(), TelephonyError> {
-    validate_queue(queue)?;
+/// Riferimenti della coda (formati già validati): audio, operatori
+/// autorizzati, giri e uscite.
+async fn check_queue_references(db: &Database, queue: &Queue) -> Result<(), TelephonyError> {
     let own = Ref::Queue(queue.number.clone());
-    ensure_number_free(db, &queue.number, &own).await?;
     for name in queue.sounds() {
         if crate::sound::find_sound(db, name).await?.is_none() {
             return Err(TelephonyError::NotFound(format!(
@@ -394,7 +394,7 @@ pub async fn insert_queue(db: &Database, queue: &Queue) -> Result<Queue, Telepho
     {
         return Err(TelephonyError::AlreadyExists);
     }
-    check_queue(db, queue).await?;
+    check_queue_references(db, queue).await?;
     let queue = Queue {
         created_at: DateTime::now(),
         ..queue.clone()
@@ -455,7 +455,9 @@ pub async fn update_queue(
 /// `created_at`, con i controlli di [`insert_queue`]. `false` se non
 /// esiste.
 pub async fn replace_queue(db: &Database, queue: &Queue) -> Result<bool, TelephonyError> {
-    check_queue(db, queue).await?;
+    // Il numero è la chiave del documento: non cambia, resta libero.
+    validate_queue(queue)?;
+    check_queue_references(db, queue).await?;
     let Some(current) = find_queue(db, &queue.number).await? else {
         return Ok(false);
     };
