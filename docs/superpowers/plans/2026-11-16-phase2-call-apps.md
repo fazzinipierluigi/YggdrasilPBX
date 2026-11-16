@@ -65,11 +65,11 @@
 **Interfaces:**
 - Produces: tarball di Asterisk con core sounds `it` ed `en` (`wav`, `g722`) e musica d'attesa standard; moduli aggiunti a `REQUIRED_MODULES` (almeno `app_playback`, `app_record`, `res_musiconhold`, `format_wav`, `format_sln`, `codec_g722`, `func_db`, `app_queue` già presente, `res_ari_recordings`, `res_ari_playbacks`, più quelli che servono a IVR/`Read`/`SayNumber` nei task 5-6, verificati con `check-closure.sh`); `TenantSettings.language: SystemLanguage::{It, En}` (default `It`); `sounds_base_dir(data_dir) -> PathBuf` persistente fuori dalla cartella della versione.
 
-- [ ] **Step 1: Test (falliscono):** `TenantSettings` senza `language` letto come `It`; valore sconosciuto rifiutato; `asterisk_config` scrive `musiconhold.conf` con la classe `default` sui file di sistema e include il file per-tenant generato dal Task 6; `manager.conf` resta `enabled = no` (test esistente invariato); `sounds_base_dir` non sta sotto `versions/`.
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa:** scarica le release ufficiali dei core sounds (`it`, `en`) e della musica d'attesa da `downloads.asterisk.org` con checksum fissati in `versions.env`, verifica la licenza nei file scaricati e riportala in `asterisk-build/README.md`; aggiungi i moduli.
-- [ ] **Step 4:** build di Asterisk (`asterisk-build/build.sh`) e smoke test (`asterisk-build/smoke-test.sh`) con un `Playback(it/…)` di un suono di sistema → PASS; `cargo test -p yggdrasil-asterisk-supervisor -p yggdrasil-telephony` + clippy → PASS.
-- [ ] **Step 5: Commit** `feat: suoni di sistema in italiano e inglese e musica d'attesa nella build di Asterisk`.
+- [x] **Step 1: Test (falliscono):** `TenantSettings` senza `language` letto come `It`; valore sconosciuto rifiutato; `asterisk_config` scrive `musiconhold.conf` con la classe `default` sui file di sistema e include il file per-tenant generato dal Task 6; `manager.conf` resta `enabled = no` (test esistente invariato); `sounds_base_dir` non sta sotto `versions/`.
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa:** scarica le release ufficiali dei core sounds (`it`, `en`) e della musica d'attesa da `downloads.asterisk.org` con checksum fissati in `versions.env`, verifica la licenza nei file scaricati e riportala in `asterisk-build/README.md`; aggiungi i moduli.
+- [x] **Step 4:** build di Asterisk (`asterisk-build/build.sh`) e smoke test (`asterisk-build/smoke-test.sh`) con un `Playback(it/…)` di un suono di sistema → PASS; `cargo test -p yggdrasil-asterisk-supervisor -p yggdrasil-telephony` + clippy → PASS.
+- [x] **Step 5: Commit** `feat: suoni di sistema in italiano e inglese e musica d'attesa nella build di Asterisk`.
 
 ### Task 3: Dominio — destinazioni, IVR, ring group, grafo dei riferimenti
 
