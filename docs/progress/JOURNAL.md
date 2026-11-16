@@ -2415,3 +2415,112 @@ regola del servizio); `remove_existing = yes` sull'aor di ogni interno (verifica
 22.11 con `max_contacts = 2` e tre registrazioni: toglie solo il contatto più vecchio); il secondo
 telefono della 16g registra il Contact con `;transport=udp;ob`, così il `\;` del filtro è provato
 su Asterisk vero.
+
+## 2026-11-16 — Fase 2, pezzo 2: instradamento (merge NON eseguito)
+
+Spec `docs/superpowers/specs/2026-11-09-phase2-routing-design.md` (con "Scostamenti decisi in
+esecuzione"), piano `docs/superpowers/plans/2026-11-09-phase2-routing.md`; branch
+`feat/phase2-routing`, base `17798f2` (develop `8f8b1a9` più spec e piano); nove task con
+subagent-driven-development, ognuno con review (ledger
+`.superpowers/sdd/2026-11-09-phase2-routing/progress.md`).
+
+- Task 1 (`024d5d8..78d17a5`): orari con regole ispirate alle RRULE (fasce semiaperte, giorni
+  con ordinale, giorni del mese, mesi, intervalli, date, Pasqua, riferimenti ed esclusioni),
+  festività italiane (4 ottobre dal 2026), fuso orario del tenant canonico; `jiff` con tzdb
+  incorporato; cicli e profondità dei riferimenti rifiutati in scrittura.
+- Task 2 (`f9a0c8c..5b1fdf6`): dominio delle regole delle rotte, gruppi di trunk (`ordered`,
+  `cost`), listini, limite di canali; migrazione v5 (rotta in uscita esistente → «altrimenti» =
+  `[trunk]`); riordino come permutazione esatta con scrittura condizionata.
+- Task 3 (`ef73502..23e5d0f`): orari nel dialplan (`GotoIfTime` nativo con il fuso, fine fascia
+  −1 minuto perché Asterisk include il minuto finale; resto espanso su 400 giorni), regole in
+  entrata, rigenerazione notturna alle 03:00 fermata allo spegnimento, `warn` dell'orizzonte e
+  dei fusi mancanti, nomi lunghi dei context accorciati con hash. Provato su Asterisk 22.11:
+  senza tzdata `GotoIfTime` usa UTC senza dirlo.
+- Task 4 (`c6a9c91..60c77f3`, più `0b92097` per un lint di rustc 1.100): regole in uscita,
+  failover con `DIALSTATUS` (`CHANUNAVAIL`, `CONGESTION`) ma non con `HANGUPCAUSE` 1, 3, 28,
+  ordine per costo precalcolato per prefisso, limite di canali con `GROUP` (entrata: `Busy()`).
+- Task 5 (`8c0036c..de2845c`): REST di orari, regole, listini, limite e fuso; `PUT
+  …/outbound-routes/{name}/fallback` aggiunto (il piano lo ometteva).
+- Task 6 (`8e42054..29a41e9`): registro chiamate con i passaggi `schedule`, `trunk_try`,
+  `trunk_full`, anche nella linea del tempo web.
+- Task 7 (`56eb84e..096c2b0`): pannello web (orari con editor e anteprima, regole con
+  trascinamento e pulsanti su/giù, listino e limite, fuso); `drag_and_drop` dal registro.
+- Task 8 (`d93e419..876615c`): TUI (Maiusc+↑/↓, una scrittura alla volta fino alla rilettura).
+- Task 9: prova end-to-end (sezione 16h del test di installazione), demo, documenti.
+
+Task 9 nel dettaglio:
+- Sezione 16h del test di installazione (SIPp): orario `finestra` di 3 ore costruito sull'ora
+  corrente di Tokyo, regola `finestra → 102` sulla rotta `reception`; con il fuso del tenant
+  `Asia/Tokyo` la chiamata dal DID va a 102, con `Pacific/Honolulu` ad «altrimenti» (100). In
+  UTC l'istante è fuori dalla fascia: senza tzdata la prova fallisce. Limite di 1 canale su
+  `prov`: la seconda chiamata in entrata riceve 486. Terzo container SIPp `alt` come secondo
+  provider (due trunk dello stesso tenant non possono condividere l'host; due trunk `ip` sullo
+  stesso host perderebbero anche la `identify`), approvato dalla piattaforma: failover da `alt`
+  che risponde 503 a `prov`; per costo 721234 esce da `alt` (100 contro 500) e 729123 da `prov`
+  (prefisso più lungo 729 a 50); con `prov` occupato la seconda chiamata in uscita esce da
+  `alt`. Registro chiamate verificato su ogni chiamata (passaggi `schedule`, `trunk_full`,
+  `trunk_try`, `outbound_trunk`), pulizia finale e PID di Asterisk invariato. Scenari nuovi
+  `sipp/uas-congested.xml` e `sipp/call-noauth-busy.xml`.
+- Difetti trovati dalla prova, corretti in due commit `fix:` a parte, ognuno con il test rosso
+  prima:
+  - `4244dd6`: tzdata fra i requisiti di `install.sh` (`/usr/share/zoneinfo/Europe/Rome`; senza,
+    Asterisk valuta gli orari in UTC senza dirlo, provato nel Task 3). Prova negativa nella 3b
+    (zoneinfo spostata: uscita 1, unica mancanza, sistema intatto); `tzdata` nelle quattro
+    immagini di test. RED: `install.sh` di prima su Alpine senza tzdata non lo segnala.
+  - `307348f`: cambiare la conservazione del registro usava `collMod`, che richiede `dbAdmin`:
+    con l'utente di `docs/mongodb.md` (`readWriteAnyDatabase`) **ogni salvataggio delle
+    impostazioni del tenant falliva con 500** (anche dalla Fase 1, pezzo 4: nessuna prova con
+    MongoDB autenticato lo copriva), e dal pezzo 2 anche il cambio del fuso. Ora l'indice TTL si
+    lascia com'è se la durata non cambia, altrimenti si cancella e si ricrea. Test nuovo con
+    MongoDB autenticato e un utente `readWriteAnyDatabase` (RED: `Unauthorized` su `collMod`).
+- Demo: seed con il trunk `provider_due`, festività italiane, orari `ufficio` (lun-ven 9-13 e
+  14-18, festività escluse) e `pranzo`, `centralino` con due regole (ufficio → coda 800, pranzo
+  → 102, altrimenti 103), `esterne` con «altrimenti» per costo sui due trunk e la regola `00`,
+  listini su entrambi i trunk, limite di 4 canali su `provider_demo`; tre chiamate nuove nel
+  registro d'esempio (regole orarie, failover, trunk pieno).
+
+Esiti alla chiusura: test di installazione explicit verde su debian-12 (834 verifiche) e
+alpine-3.22 (835), sezioni 3b (tzdata) e 16h comprese, dopo una prima esecuzione su debian-12
+fallita sul cambio del fuso (il difetto di `collMod` sopra); release ricostruita prima della
+seconda. `cargo test --workspace --no-fail-fast` 1439
+passati, 0 falliti, 8 ignorati; clippy con `-D warnings` e fmt puliti; shellcheck pulito sui
+file toccati. Demo ricostruita (`run-demo.sh build`, `reset`, `start`, `seed`
+due volte: la seconda non crea nulla di nuovo), 132 screenshot (`shots/task9/shots/`), guardati
+quelli delle pagine nuove; demo fermata.
+
+Decisioni: le righe "Ruling" del ledger e le scelte dei task sono nella spec, sezione
+"Scostamenti decisi in esecuzione".
+
+Minori rinviati alla Fase 11 (backlog, dal ledger):
+- `warn` di zoneinfo con il percorso fisso `/usr/share/zoneinfo`; `warn` dell'orizzonte
+  all'avvio con il minimo fra i tenant (può avvisare prima del limite del singolo tenant).
+- Limite di canali non atomico (+1 con chiamate quasi simultanee): da scrivere nel doc comment.
+- Trunk UDP irraggiungibile → failover dopo circa 32 s (Timer B); `qualify` sui trunk.
+- `Set(CALLERID(num)=…YGG_OUT_CID…)` ripetuto e `Dial` della Fase 1 duplicato rispetto a
+  `chain` (helper); `Set(YGG_CID)` superfluo prima di `Congestion()`; `config_gen.rs` di circa
+  3000 righe, il blocco dell'uscita va in un modulo suo; test del CANCEL nel failover poco
+  significativo.
+- `set_tariff`/`set_limit` non controllano prima l'esistenza del trunk (422 invece di 404);
+  `set_timezone` e `settings_update` leggi-modifica-scrivi non atomici; un fuso salvato non
+  valido blocca il salvataggio del modulo «Registro chiamate».
+- Anteprima fino a circa 89 000 `schedule_matches` sul runtime async (`spawn_blocking`);
+  `days=abc` → 400 di axum in inglese invece di 422 in italiano.
+- Controllo degli utilizzatori dell'orario sia nel servizio sia nel dominio; cancellazione
+  dell'orario non transazionale; riordino che confronta il BSON esatto (documenti scritti a mano
+  → sempre 409); circa 150 righe di helper di test duplicate in `routing_rules.rs` e
+  `schedules.rs`; tetto di 20 trunk dell'«altrimenti» senza test HTTP dedicato.
+- Registro chiamate: una rotta a un trunk pieno mostra «Uscita dal trunk A» e poi «Trunk A
+  pieno» (coerente con la Fase 1); `shared_sentence` di `cdr_path.rs` mette il grassetto sulla
+  prima occorrenza dell'oggetto, sbagliato se il soggetto compare prima nel testo.
+- Web: `SelectNative` con `id` `String`, modifica dichiarata al componente del registro (da
+  seguire negli aggiornamenti); primo trunk in uscita modificabile in due posti (modulo della
+  rotta e gruppo); `visible_schedules` forza `SortColumn::Name`.
+- TUI: testi solo TUI (`AMOUNT_HINT`, `trunks_hint`, `schedule_hint`…); trunk del gruppo come
+  testo separato da virgole (la web ha un selettore); barra dei tasti tagliata a 80 colonne nei
+  dettagli di rotte e trunk; `ui/manage.rs` (circa 1270 righe) e `tests/render_manage.rs` (circa
+  3650) da dividere; `to_rule` controlla i prefissi prima del gruppo (precedenza dei messaggi
+  diversa dalla web); possibile corsa di `Fetch::Extra` partito prima di `DetailSave`; `stale`
+  acceso se `Extra` riceve `ACCESS_DENIED`; doc comment doppio in `route_rules.rs`.
+- Warning «unused workspace dependency» di clippy dal manifest, preesistenti; `yggdrasil-acl
+  --test assignment` instabile sotto carico (timeout all'avvio del container MongoDB, verde da
+  solo).

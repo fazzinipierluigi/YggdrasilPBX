@@ -680,6 +680,64 @@ lo decide sempre il dialplan generato; `yggdrasil` osserva via ARI.
   (decisione dell'utente del 2026-11-08). Asterisk gira a verbosità 0; chi la alza dalla
   console (`core set verbose`) o con un canale di log `verbose` vede i PIN.
 
+### Instradamento (Fase 2, pezzo 2)
+
+Orari, regole delle rotte in entrata e in uscita, gruppi di trunk con failover e costo, listini
+e limite di canali. Anche qui la decisione sta tutta nel dialplan generato: nessuna chiamata
+dipende da `yggdrasil` acceso.
+
+- **Orari** (`/{tenant}/schedules`, permesso `Routes`): regole di inclusione ed esclusione con
+  fasce orarie, giorni della settimana (anche «secondo lunedì», «ultimo venerdì»), giorni del
+  mese, mesi, intervalli di date, date singole, distanza dalla Pasqua e riferimento a un altro
+  orario («ufficio, tranne festività»; i cicli sono rifiutati in scrittura).
+  `POST /{tenant}/schedules/italian-holidays` crea le festività nazionali (4 ottobre compreso,
+  dal 2026; Pasqua e Pasquetta calcolate). Ogni orario diventa la subroutine
+  `tenant-{slug}-sch_{nome}`: fasce, giorni della settimana, del mese e mesi vanno in
+  `GotoIfTime` così come sono (la fine di una fascia, che in `GotoIfTime` è inclusa, è scritta
+  un minuto prima); tutto il resto è espanso in date concrete.
+- **Fuso orario del tenant** (`PUT /{tenant}/settings/timezone`, nome IANA, default
+  `Europe/Rome`, con l'ora legale): `GotoIfTime` lo riceve come argomento e Asterisk lo legge
+  da `/usr/share/zoneinfo`. **Senza tzdata Asterisk usa UTC senza dirlo**: per questo
+  `install.sh` pretende `/usr/share/zoneinfo/Europe/Rome` (vedi "Requisiti") e `yggdrasil`
+  scrive un `warn` se manca il file del fuso di un tenant. `yggdrasil` porta il suo database
+  dei fusi (jiff con tzdb incorporato): l'anteprima degli orari non dipende dal sistema.
+- **Orizzonte e rigenerazione notturna.** Le date espanse coprono almeno 400 giorni. La
+  configurazione si rigenera all'avvio, a ogni modifica e ogni notte alle 03:00 ora del server,
+  che sposta l'orizzonte in avanti; la prima riga di `extensions.conf` ne riporta la fine. Con
+  `yggdrasil` fermo gli orari restano giusti fino alla fine dell'orizzonte; dopo, le regole
+  espanse smettono di corrispondere (la chiamata passa alla regola successiva o ad
+  «altrimenti», mai bloccata) e all'avvio un `warn` segnala l'orizzonte scaduto.
+- **Rotte in entrata**: elenco ordinato di regole `orario → destinazione` (interno o coda), vince
+  la prima che corrisponde; altrimenti la destinazione di sempre. Senza regole nulla cambia.
+- **Rotte in uscita**: pattern, `strip`, `prepend` e CallerID come prima; regole ordinate con
+  condizioni in AND (orario; chi chiama, cioè classi di servizio oppure interni; prefissi del
+  numero composto) e un gruppo di trunk, più il gruppo «altrimenti» obbligatorio
+  (`PUT /{tenant}/outbound-routes/{name}/fallback`). Una rotta esistente diventa una rotta senza
+  regole con «altrimenti» = il suo trunk.
+- **Failover**: si passa al trunk successivo del gruppo solo se il trunk non ha portato la
+  chiamata (`DIALSTATUS` `CHANUNAVAIL` o `CONGESTION`, oppure limite di canali raggiunto); mai
+  su occupato, nessuna risposta o chiamata annullata, e nemmeno su `CHANUNAVAIL` con
+  `HANGUPCAUSE` 1, 3 o 28 (numero rifiutato dal trunk). Esauriti i trunk, la chiamata termina
+  con l'esito dell'ultimo tentativo. Un trunk UDP che non risponde affatto passa al successivo
+  solo dopo il Timer B di circa 32 s (`qualify` non è configurato: backlog).
+- **Costo** (strategia `cost` del gruppo): listino del trunk a mano (`PUT
+  /{tenant}/trunks/{name}/tariff`, permesso `Trunks`), righe prefisso → prezzo al minuto e
+  scatto alla risposta, interi in decimillesimi della valuta (150 = 0,0150). Vale il prefisso
+  più lungo sul numero come esce verso il trunk (dopo `strip`/`prepend`); senza listino o senza
+  riga corrispondente il costo è 0; l'ordine è prezzo al minuto, poi scatto, poi ordine
+  dell'elenco. L'ordine è calcolato in generazione, un ramo per prefisso.
+- **Limite di canali** del trunk (`PUT /{tenant}/trunks/{name}/limit`, facoltativo): conta le
+  chiamate in entrata e in uscita insieme con `GROUP`. In uscita un trunk pieno è saltato come
+  non disponibile; in entrata la chiamata nuova è rifiutata come occupato (486). Il controllo
+  non è atomico: con chiamate quasi simultanee il limite può essere superato di una.
+- **Riferimenti spariti** (orario, trunk o destinazione cancellati, trunk IP non approvato): la
+  regola o il trunk sono saltati con un `warn` in generazione; un gruppo «altrimenti» rimasto
+  vuoto termina in congestione.
+- **Registro chiamate**: passaggi `schedule` (orario, sì/no, destinazione; «altrimenti» con
+  l'orario vuoto), `trunk_try` (trunk non disponibile, congestionato o pieno, e il trunk
+  provato dopo) e `trunk_full` (rifiutata come occupato in entrata). Le code compaiono col
+  numero («coda 600»).
+
 ## La unit (systemd)
 
 `After=network-online.target` (con `Wants=`); fino al pezzo 3 c'era anche `mongod.service`,
@@ -825,7 +883,7 @@ con `--cgroupns=host` e `/sys/fs/cgroup` in lettura e scrittura; OpenRC con
 `--cgroupns=private`, perché OpenRC crea il cgroup del servizio direttamente sotto
 `/sys/fs/cgroup`, e con il namespace dell'host lo creerebbe nella radice dei cgroup
 dell'host). È l'unico container privilegiato, con nome univoco, rimosso a fine script, su
-errore e su INT/TERM insieme al container di MongoDB, ai due container SIPp (non
+errore e su INT/TERM insieme al container di MongoDB, ai tre container SIPp (non
 privilegiati), alla rete Docker e alle immagini di test (quella del sistema e quella di SIPp,
 che si ricostruisce a ogni esecuzione); ogni comando `docker` ha un `timeout`. Non viene
 toccato l'host.
@@ -1166,6 +1224,22 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     senza leggere cifre. Il registro ha la chiamata risposta dalla postazione con
     `answered_by` 102; il PIN non compare in `asterisk.log`, nel log del servizio né in quelli
     dell'init;
+16h. instradamento con SIPp. Un terzo container SIPp, `alt`, fa da secondo provider con un
+    indirizzo suo (due trunk dello stesso tenant non possono condividere l'host). Orario
+    `finestra` di 3 ore che comincia all'ora intera corrente di Tokyo, regola `finestra → 102`
+    sulla rotta `reception` (altrimenti 100). Con il fuso del tenant `Asia/Tokyo` la chiamata
+    del provider al DID va a 102, con `Pacific/Honolulu` a 100: in UTC l'istante è fuori dalla
+    fascia, quindi senza tzdata la prima prova fallirebbe. Limite di 1 canale su `prov`: con una
+    chiamata in entrata in corso la seconda riceve 486 (`sipp/call-noauth-busy.xml`). Trunk
+    `alt` approvato dalla piattaforma, listini (`prov` 72 a 500 e 729 a 50, `alt` 72 a 100) e
+    rotta `instradamento` `_7XXXXX` con tre regole: `71 → [alt, prov]` in ordine, con `alt` che
+    risponde 503 (`sipp/uas-congested.xml`), esce da `prov`; `72 → [prov, alt]` per costo:
+    721234 esce da `alt`, 729123 (prefisso più lungo) da `prov`; `74 → [prov, alt]`: con `prov`
+    occupato da una chiamata la seconda esce da `alt`. Ogni chiamata ha il suo record nel
+    registro (letto con numeri completi): passaggi `schedule` sì/no e «altrimenti»,
+    `trunk_full`, `trunk_try` congestionato o pieno con il trunk provato dopo, `outbound_trunk`
+    usato. Poi limite tolto, rotta e trunk cancellati, fuso `Europe/Rome`; PID di Asterisk
+    invariato in tutta la sezione;
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
@@ -1624,6 +1698,11 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
   stessa rete Docker: non l'audio (nessun RTP), non le chiamate su TCP (solo la porta in
   ascolto), non telefoni o provider dietro NAT, non le code. Il provider con registrazione è
   un registrar SIPp senza challenge.
+- Instradamento: il test di installazione prova il failover solo con un provider che risponde
+  503 (non con un trunk irraggiungibile, che passa al successivo dopo circa 32 s), il limite di
+  canali con due chiamate in sequenza (non simultanee: il controllo non è atomico), gli orari
+  solo con fasce e fuso (le date espanse, la Pasqua e il cambio d'ora sono provati
+  dall'interprete del dialplan nei test di `config_gen`, confrontato con il valutatore).
 - Interni avanzati: le code chiamano un solo telefono per membro anche con `max_devices` > 1;
   il test di installazione prova il DTMF solo in RFC 2833 (non SIP INFO né in banda) e il
   cellulare solo con i test del registro chiamate (sequenze registrate su Asterisk 22), non con

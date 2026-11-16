@@ -166,8 +166,8 @@
 **Files:**
 - Modify: `packaging/test/in-container-test.sh`, `packaging/test/sipp/` (scenari nuovi), `packaging/dev/demo-provision.sh` (seed: orario «Ufficio», festività italiane, rotta in entrata con regola, rotta in uscita con due trunk e listini), `packaging/README.md`, `docs/progress/{STATE,JOURNAL}.md`, `docs/roadmap.md`, spec (sezione «Scostamenti decisi in esecuzione»)
 
-- [ ] **Step 1: Scenari SIPp** (sezione nuova del test di installazione): chiamata in entrata che cambia destinazione secondo l'orario (fuso del tenant scelto per far cadere l'istante dentro o fuori); failover dal primo trunk non disponibile al secondo; scelta del trunk più economico per prefisso; limite di canali (uscita → trunk successivo, entrata → occupato); registro chiamate verificato su ognuno.
-- [ ] **Step 2:** test di installazione explicit su debian-12 e alpine-3.22 → PASS.
-- [ ] **Step 3:** demo aggiornata (`run-demo.sh seed`), screenshot finali guardati.
-- [ ] **Step 4:** documenti (STATE: pezzo chiuso in attesa di merge; JOURNAL: decisioni e minori rinviati alla Fase 11; roadmap: Fase 2 pezzo 2; README: orari, rigenerazione notturna e orizzonte, failover, costo, limite).
-- [ ] **Step 5: Commit** `test: prova end-to-end dell'instradamento` e `docs: Fase 2, pezzo 2 (instradamento)`.
+- [x] **Step 1: Scenari SIPp** (sezione nuova del test di installazione): chiamata in entrata che cambia destinazione secondo l'orario (fuso del tenant scelto per far cadere l'istante dentro o fuori); failover dal primo trunk non disponibile al secondo; scelta del trunk più economico per prefisso; limite di canali (uscita → trunk successivo, entrata → occupato); registro chiamate verificato su ognuno.
+- [x] **Step 2:** test di installazione explicit su debian-12 e alpine-3.22 → PASS.
+- [x] **Step 3:** demo aggiornata (`run-demo.sh seed`), screenshot finali guardati.
+- [x] **Step 4:** documenti (STATE: pezzo chiuso in attesa di merge; JOURNAL: decisioni e minori rinviati alla Fase 11; roadmap: Fase 2 pezzo 2; README: orari, rigenerazione notturna e orizzonte, failover, costo, limite).
+- [x] **Step 5: Commit** `test: prova end-to-end dell'instradamento` e `docs: Fase 2, pezzo 2 (instradamento)`.

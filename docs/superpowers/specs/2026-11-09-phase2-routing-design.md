@@ -213,3 +213,50 @@ configurabile (in ordine, per costo, per orario o altra condizione utile).
 - Nomi dei context di supporto, con le regole anti-collisione di `config_gen.rs`.
 - Forma dei documenti MongoDB, purché i documenti esistenti restino validi o siano migrati.
 - Divisione in task del piano.
+
+## Scostamenti decisi in esecuzione
+
+Raccolti alla chiusura del pezzo (Task 9, 2026-11-16); il dettaglio è nei report dei task
+(`.superpowers/sdd/2026-11-09-phase2-routing/`) e nel JOURNAL.
+
+- **«Chi chiama» = classi di servizio OPPURE interni dentro la condizione, AND fra le
+  condizioni** (Task 4, decisione 3): una regola con classi e interni si applica a chi ha una di
+  quelle classi o è uno di quegli interni, e insieme deve valere l'orario e il prefisso.
+- **Nessun failover su `CHANUNAVAIL` con `HANGUPCAUSE` 1, 3 o 28** (Task 4, decisione 3: la
+  spec chiede `DIALSTATUS` e `HANGUPCAUSE`): numero inesistente, nessuna via o formato non
+  valido sono un rifiuto del numero, che un altro trunk non porterebbe.
+- **Gruppo «altrimenti» intero modificabile via REST** con `PUT
+  /{tenant}/outbound-routes/{name}/fallback` (servizio `routes::set_outbound_fallback`, `Routes:
+  Scrittura`; Task 5): il piano lo ometteva, la decisione 6 chiede le stesse funzioni nella
+  REST. `PUT /{tenant}/outbound-routes/{name}` con `trunk` cambia ancora solo il primo trunk.
+- **Nel registro la coda compare col numero** («coda 600»), non col nome (Task 6): il
+  marcatore del dialplan porta solo il numero.
+- **Riordino nella TUI: una scrittura alla volta, fino alla rilettura** (Task 8): la TUI non ha
+  bozze, ogni Maiusc+↑/↓ scrive subito; finché la risposta non arriva e dettaglio ed elenco non
+  sono riletti, i tasti che scrivono sono ignorati. Nel pannello web, oltre al trascinamento,
+  pulsanti su/giù per riordinare senza mouse (Task 7).
+- **jiff con tzdb incorporato** (`tzdb-bundle-always`, Task 1): validazione dei fusi e anteprima
+  non dipendono da `/usr/share/zoneinfo`. Asterisk invece sì: senza tzdata `GotoIfTime` usa UTC
+  senza dirlo (provato su Asterisk 22.11, Task 3), quindi `install.sh` pretende
+  `/usr/share/zoneinfo/Europe/Rome` e `yggdrasil` scrive un `warn` se manca il fuso di un
+  tenant (Task 9).
+- **Fasce e `GotoIfTime`**: le fasce sono semiaperte (`09:00–13:00` comprende 12:59, non
+  13:00); `GotoIfTime` include il minuto finale, quindi il dialplan scrive fine−1 (23:59 per una
+  fine alle 00:00). Una fascia che passa la mezzanotte usa il calendario del giorno di inizio.
+  Inizio uguale alla fine è rifiutato (Task 1 e 3).
+- **Oltre l'orizzonte** (Task 3): le parti espanse di un orario non corrispondono più, comprese
+  le esclusioni; i nomi di context più lunghi del limite di Asterisk si accorciano con un hash;
+  il `warn` dell'orizzonte all'avvio usa il minimo fra i tenant.
+- **Riordino come permutazione esatta** (Task 2 e 5): un riordino con un elenco che non contiene
+  esattamente le regole salvate è un valore non valido (422); la scrittura vale solo se le
+  regole sono ancora quelle lette, altrimenti 409 (mai un ordine misto). Tetti: 100 regole per rotta, 20 trunk per
+  gruppo.
+- **Anteprima** dell'orario anche da una data scelta (`preview_from`, Task 5).
+- **Limite di canali non atomico** (Task 4): `GROUP_COUNT` e `GROUP` non sono una sola
+  operazione, con chiamate quasi simultanee il limite può essere superato di una.
+- **Prova end-to-end** (Task 9, decisione 7): l'orario si prova con il fuso del tenant
+  (Asia/Tokyo dentro la fascia, Pacific/Honolulu fuori; in UTC l'istante è fuori, quindi senza
+  tzdata la prova fallisce); il trunk «non disponibile» del failover è un provider che risponde
+  503 (`CONGESTION`), perché un trunk UDP irraggiungibile passa al successivo solo dopo circa 32
+  s; il secondo trunk è un terzo container SIPp, perché due trunk dello stesso tenant non
+  possono condividere l'host.

@@ -1,7 +1,7 @@
 # STATE
 
-Aggiornato: 2026-11-09 (Fase 2, pezzo 1 — interni avanzati — chiuso sul branch
-`feat/phase2-extensions` e unito in `develop` con merge fast-forward il 2026-11-09; la Fase 1 è chiusa dal 2026-10-30)
+Aggiornato: 2026-11-16 (Fase 2, pezzo 2 — instradamento — chiuso sul branch
+`feat/phase2-routing`, in attesa di merge in `develop`; la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
@@ -9,7 +9,11 @@ Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del 
 classi di servizio, più telefoni e cellulare, postazioni condivise; REST, web e TUI) completato
 sul branch `feat/phase2-extensions` e chiuso con il merge fast-forward in `develop` il 2026-11-09
 (HEAD `3163c8d`; dettaglio
-nel JOURNAL del 2026-11-09).
+nel JOURNAL del 2026-11-09). Pezzo 2 (instradamento: orari e fuso del tenant, regole delle
+rotte in entrata e in uscita, gruppi di trunk con failover e costo, listini e limite di canali;
+REST, web e TUI; spec `docs/superpowers/specs/2026-11-09-phase2-routing-design.md`) completato
+sul branch `feat/phase2-routing` il 2026-11-16, **in attesa di merge** in `develop` (dettaglio
+nel JOURNAL del 2026-11-16).
 Fuori fase, chiesto dall'utente dopo aver visto la demo il 2026-10-30: rifacimento della UI web
 con i componenti e i blocchi del registro rust-ui (spec
 `docs/superpowers/specs/2026-10-31-ui-rust-ui-design.md`), completato sul branch
@@ -624,6 +628,15 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
+Fase 2, pezzo 2 (instradamento) completato sul branch `feat/phase2-routing` il 2026-11-16: nove
+task con review, prova end-to-end SIPp (sezione 16h, terzo container SIPp) verde su debian-12 e
+alpine-3.22, due difetti corretti dalla prova (tzdata fra i requisiti di `install.sh`;
+conservazione del registro senza `collMod`, che con l'utente `readWriteAnyDatabase` faceva
+fallire ogni salvataggio delle impostazioni), demo aggiornata. Prossimo: review finale
+whole-branch e merge locale in `develop` (regola dell'utente), poi pezzo 3 (applicazioni di
+chiamata), dal brainstorming. Minori rinviati nel JOURNAL del 2026-11-16 (backlog della Fase 11).
+
+Storico (pezzo 1 della Fase 2):
 Fase 2, pezzo 1 (interni avanzati) completato sul branch `feat/phase2-extensions` il 2026-11-09:
 sette task con review, prova end-to-end SIPp (sezione 16g) verde su debian-12 e alpine-3.22,
 demo aggiornata. Prossimo: review finale whole-branch e merge locale in `develop` (regola
