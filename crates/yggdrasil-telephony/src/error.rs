@@ -32,10 +32,24 @@ pub enum TelephonyError {
     #[error("operazione in conflitto: {0}")]
     Conflict(String),
 
-    /// La classe di servizio è assegnata a degli interni: la cancellazione
-    /// lascerebbe interni con una classe inesistente. Porta i loro numeri.
-    #[error("classe di servizio in uso dagli interni: {}", .0.join(", "))]
-    ClassInUse(Vec<String>),
+    /// L'elemento (audio, IVR, ring group, classe di servizio) è usato da
+    /// altri: la cancellazione lascerebbe riferimenti a un elemento
+    /// inesistente. Porta chi lo usa, come [`crate::references::Ref`] in
+    /// testo (`"ivr menu"`, `"extension 100"`), in ordine.
+    #[error("in uso da: {}", .0.join(", "))]
+    InUse(Vec<String>),
+
+    /// Le destinazioni formerebbero un giro chiuso fra IVR e ring group.
+    /// Porta il percorso dall'elemento scritto fino al ritorno su di lui
+    /// (`["ivr A", "ring_group B", "ivr A"]`).
+    #[error("giro chiuso fra le destinazioni: {}", .0.join(" → "))]
+    Cycle(Vec<String>),
+
+    /// Un elemento con un'uscita esterna (destinazione `external` o membro
+    /// esterno) non ha la classe per le uscite esterne: senza, la chiamata
+    /// non saprebbe da quali rotte uscire.
+    #[error("serve la classe di servizio per le uscite esterne")]
+    ExternalClassRequired,
 
     /// L'orario è richiamato da altri orari: la cancellazione lascerebbe
     /// riferimenti a un orario inesistente. Porta i loro nomi.

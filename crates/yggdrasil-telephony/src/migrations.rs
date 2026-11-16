@@ -4,6 +4,8 @@
 
 use crate::cdr::record::CDR_COLLECTION;
 use crate::cdr::store::ttl_index;
+use crate::ivr::IVRS_COLLECTION;
+use crate::ring_group::RING_GROUPS_COLLECTION;
 use crate::route::{INBOUND_ROUTES_COLLECTION, OUTBOUND_ROUTES_COLLECTION};
 use crate::schedule::SCHEDULES_COLLECTION;
 use crate::sound::{PHONE_CODE_INDEX, SOUNDS_COLLECTION};
@@ -242,6 +244,55 @@ fn sound_indexes_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     Box::pin(async move { drop_index_if_present(db, SOUNDS_COLLECTION, PHONE_CODE_INDEX).await })
 }
 
+/// Nome predefinito di MongoDB per l'indice su `number` di IVR e ring group.
+const NUMBER_INDEX: &str = "number_1";
+
+/// Indice unico sul numero interno, solo dove c'è: più elementi senza numero
+/// convivono.
+fn unique_number_index() -> IndexModel {
+    IndexModel::builder()
+        .keys(doc! { "number": 1 })
+        .options(
+            IndexOptions::builder()
+                .name(NUMBER_INDEX.to_string())
+                .unique(true)
+                .partial_filter_expression(doc! { "number": { "$type": "string" } })
+                .build(),
+        )
+        .build()
+}
+
+/// Trunk esistenti con `accepts_foreign_cli: false` (solo dove manca: un
+/// valore già scritto resta), indici unici dei numeri di IVR e ring group.
+fn call_apps_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(TRUNKS_COLLECTION)
+            .update_many(
+                doc! { "accepts_foreign_cli": { "$exists": false } },
+                doc! { "$set": { "accepts_foreign_cli": false } },
+            )
+            .await?;
+        for collection in [IVRS_COLLECTION, RING_GROUPS_COLLECTION] {
+            db.collection::<Document>(collection)
+                .create_index(unique_number_index())
+                .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie gli indici; `accepts_foreign_cli` resta sui trunk (letto come
+/// `false` se manca, ignorato dalle versioni precedenti), così un `up`
+/// successivo non perde i valori `true`.
+fn call_apps_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        for collection in [IVRS_COLLECTION, RING_GROUPS_COLLECTION] {
+            drop_index_if_present(db, collection, NUMBER_INDEX).await?;
+        }
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -282,6 +333,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "indice unico del codice telefono degli audio (solo dove c'è)",
             up: sound_indexes_up,
             down: sound_indexes_down,
+        },
+        MigrationStep {
+            version: 7,
+            description: "trunk senza «accetta numeri non miei» a false, indici unici dei numeri di IVR e ring group (solo dove c'è; down toglie gli indici e lascia il campo)",
+            up: call_apps_up,
+            down: call_apps_down,
         },
     ],
 };

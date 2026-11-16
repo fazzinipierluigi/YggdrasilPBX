@@ -9,14 +9,16 @@
 //! rotta e cancellano il trunk possono ancora intrecciarsi).
 
 use crate::error::TelephonyError;
+use crate::references::Ref;
 use crate::validation::{
-    validate_caller_id, validate_did, validate_identifier, validate_name, validate_number_prefix,
-    validate_pattern, validate_prepend,
+    validate_caller_id, validate_did, validate_external_number, validate_identifier, validate_name,
+    validate_number_prefix, validate_pattern, validate_prepend,
 };
 use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 use yggdrasil_db::is_duplicate_key_error;
 
 pub const OUTBOUND_ROUTES_COLLECTION: &str = "outbound_routes";
@@ -200,11 +202,24 @@ impl TryFrom<StoredOutboundRoute> for OutboundRoute {
     }
 }
 
+/// Tipo di destinazione. `number` di [`Destination`] porta il numero o il
+/// nome dell'elemento; i valori su MongoDB sono quelli di serde, in
+/// snake_case, e un tipo nuovo (per esempio `voicemail`) si aggiunge senza
+/// migrare i documenti.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DestinationKind {
     Extension,
     Queue,
+    Ivr,
+    RingGroup,
+    /// Riproduce l'audio della libreria e riaggancia.
+    Sound,
+    /// Riaggancia; `number` vuoto.
+    Hangup,
+    /// Numero esterno, chiamato con la classe per le uscite esterne
+    /// dell'elemento.
+    External,
 }
 
 impl DestinationKind {
@@ -213,14 +228,102 @@ impl DestinationKind {
         match self {
             DestinationKind::Extension => "extension",
             DestinationKind::Queue => "queue",
+            DestinationKind::Ivr => "ivr",
+            DestinationKind::RingGroup => "ring_group",
+            DestinationKind::Sound => "sound",
+            DestinationKind::Hangup => "hangup",
+            DestinationKind::External => "external",
         }
     }
 }
+
+/// Priorità di chi entra in coda da una destinazione `queue`: più alta passa
+/// avanti.
+pub const QUEUE_PRIORITY_RANGE: RangeInclusive<u8> = 0..=10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Destination {
     pub kind: DestinationKind,
     pub number: String,
+    /// Solo per `queue` ([`QUEUE_PRIORITY_RANGE`]). Assente nei documenti
+    /// del pezzo 2 e non scritto quando manca: il documento resta uguale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
+}
+
+impl Destination {
+    /// Destinazione senza priorità.
+    pub fn new(kind: DestinationKind, number: &str) -> Self {
+        Self {
+            kind,
+            number: number.to_string(),
+            priority: None,
+        }
+    }
+
+    /// L'elemento a cui porta, se è un elemento del tenant (non per
+    /// `hangup` ed `external`).
+    pub fn target(&self) -> Option<Ref> {
+        let name = self.number.clone();
+        match self.kind {
+            DestinationKind::Extension => Some(Ref::Extension(name)),
+            DestinationKind::Queue => Some(Ref::Queue(name)),
+            DestinationKind::Ivr => Some(Ref::Ivr(name)),
+            DestinationKind::RingGroup => Some(Ref::RingGroup(name)),
+            DestinationKind::Sound => Some(Ref::Sound(name)),
+            DestinationKind::Hangup | DestinationKind::External => None,
+        }
+    }
+}
+
+/// Formato della destinazione, senza guardare il database: `hangup` con
+/// `number` vuoto, `external` con un numero esatto (come il cellulare), gli
+/// altri tipi con un identificatore; la priorità solo per `queue` e in
+/// [`QUEUE_PRIORITY_RANGE`].
+pub fn validate_destination(destination: &Destination) -> Result<(), TelephonyError> {
+    match destination.kind {
+        DestinationKind::Hangup if !destination.number.is_empty() => {
+            return Err(TelephonyError::InvalidValue(
+                "la destinazione «riaggancia» non ha un numero".to_string(),
+            ));
+        }
+        DestinationKind::Hangup => {}
+        DestinationKind::External => validate_external_number(&destination.number)?,
+        _ => validate_identifier(&destination.number)?,
+    }
+    match destination.priority {
+        Some(_) if destination.kind != DestinationKind::Queue => Err(TelephonyError::InvalidValue(
+            "la priorità vale solo per una destinazione coda".to_string(),
+        )),
+        Some(priority) if !QUEUE_PRIORITY_RANGE.contains(&priority) => {
+            Err(TelephonyError::InvalidValue(format!(
+                "priorità {priority}: da {} a {}",
+                QUEUE_PRIORITY_RANGE.start(),
+                QUEUE_PRIORITY_RANGE.end()
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Formato ed esistenza di ogni destinazione (prima i formati di tutte, poi
+/// i riferimenti), poi la classe per le uscite esterne: obbligatoria se una
+/// destinazione è `external`, e se c'è deve esistere.
+pub(crate) async fn check_destinations(
+    db: &Database,
+    destinations: &[&Destination],
+    external_class: Option<&str>,
+) -> Result<(), TelephonyError> {
+    for destination in destinations {
+        validate_destination(destination)?;
+    }
+    for destination in destinations {
+        ensure_destination_exists(db, destination).await?;
+    }
+    let external = destinations
+        .iter()
+        .any(|destination| destination.kind == DestinationKind::External);
+    crate::class_of_service::check_external_class(db, external_class, external).await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,7 +339,19 @@ pub struct InboundRoute {
     /// nei documenti della Fase 1.
     #[serde(default)]
     pub rules: Vec<InboundRule>,
+    /// Classe di servizio per le uscite esterne: obbligatoria se una
+    /// destinazione è `external`, senza predefinito. Assente nei documenti
+    /// del pezzo 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_class: Option<String>,
     pub created_at: DateTime,
+}
+
+impl InboundRoute {
+    /// Destinazione «altrimenti» e quelle delle regole.
+    pub fn destinations(&self) -> impl Iterator<Item = &Destination> {
+        std::iter::once(&self.destination).chain(self.rules.iter().map(|rule| &rule.destination))
+    }
 }
 
 fn map_duplicate(error: mongodb::error::Error) -> TelephonyError {
@@ -352,18 +467,26 @@ async fn check_outbound_rules(db: &Database, rules: &[OutboundRule]) -> Result<(
     Ok(())
 }
 
-/// Orario e destinazione di ogni regola in entrata.
-async fn check_inbound_rules(db: &Database, rules: &[InboundRule]) -> Result<(), TelephonyError> {
+/// Orario di ogni regola in entrata e tutte le destinazioni della rotta
+/// («altrimenti» e regole) con la sua classe per le uscite esterne.
+async fn check_inbound_rules(
+    db: &Database,
+    destination: &Destination,
+    rules: &[InboundRule],
+    external_class: Option<&str>,
+) -> Result<(), TelephonyError> {
     check_rule_count(rules.len())?;
     for rule in rules {
         validate_identifier(&rule.schedule)?;
-        validate_identifier(&rule.destination.number)?;
+        validate_destination(&rule.destination)?;
     }
     for rule in rules {
         ensure_schedule_exists(db, &rule.schedule).await?;
-        ensure_destination_exists(db, &rule.destination).await?;
     }
-    Ok(())
+    let destinations: Vec<&Destination> = std::iter::once(destination)
+        .chain(rules.iter().map(|rule| &rule.destination))
+        .collect();
+    check_destinations(db, &destinations, external_class).await
 }
 
 fn rules_to_bson<T: Serialize>(rules: &[T]) -> Result<mongodb::bson::Bson, TelephonyError> {
@@ -457,43 +580,60 @@ fn validate_outbound(
 }
 
 /// Valida i campi di una rotta in entrata e verifica che trunk e
-/// destinazione esistano.
+/// destinazioni (quella data e quelle delle regole) esistano, con la classe
+/// per le uscite esterne.
 ///
-/// L'ordine dei controlli di formato (DID, numero di destinazione, dopo il
-/// nome) è ripetuto in `yggdrasil-server/src/services/routes.rs`
-/// (`check_inbound`): va cambiato in entrambi.
+/// L'ordine dei controlli di formato (DID, destinazione, dopo il nome) è
+/// ripetuto in `yggdrasil-server/src/services/routes.rs` (`check_inbound`):
+/// va cambiato in entrambi.
 async fn check_inbound(
     db: &Database,
     trunk: &str,
     did: &str,
     destination: &Destination,
+    rules: &[InboundRule],
+    external_class: Option<&str>,
 ) -> Result<(), TelephonyError> {
     validate_did(did)?;
-    validate_identifier(&destination.number)?;
+    validate_destination(destination)?;
     ensure_trunk_exists(db, trunk).await?;
-    ensure_destination_exists(db, destination).await
+    check_inbound_rules(db, destination, rules, external_class).await
 }
 
-async fn ensure_destination_exists(
+/// L'elemento della destinazione esiste (`hangup` ed `external` non ne
+/// hanno). Formato già validato.
+pub(crate) async fn ensure_destination_exists(
     db: &Database,
     destination: &Destination,
 ) -> Result<(), TelephonyError> {
-    let exists = match destination.kind {
-        DestinationKind::Extension => crate::extension::find_extension(db, &destination.number)
-            .await?
-            .is_some(),
-        DestinationKind::Queue => crate::queue::find_queue(db, &destination.number)
-            .await?
-            .is_some(),
+    let number = destination.number.as_str();
+    let (exists, label) = match destination.kind {
+        DestinationKind::Extension => (
+            crate::extension::find_extension(db, number)
+                .await?
+                .is_some(),
+            "l'interno",
+        ),
+        DestinationKind::Queue => (
+            crate::queue::find_queue(db, number).await?.is_some(),
+            "la coda",
+        ),
+        DestinationKind::Ivr => (crate::ivr::find_ivr(db, number).await?.is_some(), "l'IVR"),
+        DestinationKind::RingGroup => (
+            crate::ring_group::find_ring_group(db, number)
+                .await?
+                .is_some(),
+            "il ring group",
+        ),
+        DestinationKind::Sound => (
+            crate::sound::find_sound(db, number).await?.is_some(),
+            "l'audio",
+        ),
+        DestinationKind::Hangup | DestinationKind::External => (true, ""),
     };
     if !exists {
-        let label = match destination.kind {
-            DestinationKind::Extension => "l'interno",
-            DestinationKind::Queue => "la coda",
-        };
         return Err(TelephonyError::NotFound(format!(
-            "{label} '{}' non esiste",
-            destination.number
+            "{label} '{number}' non esiste"
         )));
     }
     Ok(())
@@ -810,6 +950,8 @@ pub async fn delete_outbound_route(db: &Database, name: &str) -> Result<bool, Te
     Ok(result.deleted_count > 0)
 }
 
+/// Crea la rotta in entrata senza classe per le uscite esterne: una
+/// destinazione `external` è rifiutata con `ExternalClassRequired`.
 pub async fn create_inbound_route(
     db: &Database,
     name: &str,
@@ -817,14 +959,27 @@ pub async fn create_inbound_route(
     did: &str,
     destination: &Destination,
 ) -> Result<InboundRoute, TelephonyError> {
+    create_inbound_route_with_class(db, name, trunk, did, destination, None).await
+}
+
+/// Come [`create_inbound_route`], con la classe per le uscite esterne.
+pub async fn create_inbound_route_with_class(
+    db: &Database,
+    name: &str,
+    trunk: &str,
+    did: &str,
+    destination: &Destination,
+    external_class: Option<&str>,
+) -> Result<InboundRoute, TelephonyError> {
     validate_name(name)?;
-    check_inbound(db, trunk, did, destination).await?;
+    check_inbound(db, trunk, did, destination, &[], external_class).await?;
     let route = InboundRoute {
         name: name.to_string(),
         trunk: trunk.to_string(),
         did: did.to_string(),
         destination: destination.clone(),
         rules: Vec::new(),
+        external_class: external_class.map(str::to_string),
         created_at: DateTime::now(),
     };
     db.collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
@@ -858,8 +1013,15 @@ pub async fn list_inbound_routes(db: &Database) -> Result<Vec<InboundRoute>, Tel
     Ok(result)
 }
 
+fn destination_to_bson(destination: &Destination) -> Result<mongodb::bson::Bson, TelephonyError> {
+    mongodb::bson::to_bson(destination).map_err(|error| {
+        TelephonyError::InvalidValue(format!("destinazione non serializzabile: {error}"))
+    })
+}
+
 /// `false` se la rotta non esiste. `(trunk, did)` già usati da un'altra
-/// rotta → `AlreadyExists`.
+/// rotta → `AlreadyExists`. Regole e classe per le uscite esterne non
+/// cambiano e valgono nei controlli.
 pub async fn update_inbound_route(
     db: &Database,
     name: &str,
@@ -867,7 +1029,20 @@ pub async fn update_inbound_route(
     did: &str,
     destination: &Destination,
 ) -> Result<bool, TelephonyError> {
-    check_inbound(db, trunk, did, destination).await?;
+    validate_did(did)?;
+    validate_destination(destination)?;
+    let Some(current) = find_inbound_route(db, name).await? else {
+        return Ok(false);
+    };
+    check_inbound(
+        db,
+        trunk,
+        did,
+        destination,
+        &current.rules,
+        current.external_class.as_deref(),
+    )
+    .await?;
     let result = db
         .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
         .update_one(
@@ -875,10 +1050,7 @@ pub async fn update_inbound_route(
             doc! { "$set": {
                 "trunk": trunk,
                 "did": did,
-                "destination": {
-                    "kind": destination.kind.as_storage_str(),
-                    "number": &destination.number,
-                },
+                "destination": destination_to_bson(destination)?,
             } },
         )
         .await
@@ -886,15 +1058,56 @@ pub async fn update_inbound_route(
     Ok(result.matched_count > 0)
 }
 
+/// Imposta (o toglie, con `None`) la classe per le uscite esterne della
+/// rotta in entrata. Toglierla quando una destinazione è `external` è
+/// `ExternalClassRequired`; una classe inesistente è `NotFound`. `false` se
+/// la rotta non esiste.
+pub async fn set_inbound_external_class(
+    db: &Database,
+    name: &str,
+    external_class: Option<&str>,
+) -> Result<bool, TelephonyError> {
+    let Some(route) = find_inbound_route(db, name).await? else {
+        return Ok(false);
+    };
+    let external = route
+        .destinations()
+        .any(|destination| destination.kind == DestinationKind::External);
+    crate::class_of_service::check_external_class(db, external_class, external).await?;
+    let result = db
+        .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
+        .update_one(
+            doc! { "_id": name },
+            doc! { "$set": { "external_class": external_class } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
 /// Sostituisce le regole della rotta in entrata (l'ultima scrittura vince).
-/// Ogni orario e ogni destinazione devono esistere; la destinazione
-/// «altrimenti» non cambia. `false` se la rotta non esiste.
+/// Ogni orario e ogni destinazione devono esistere, con la classe per le
+/// uscite esterne della rotta; la destinazione «altrimenti» non cambia.
+/// `false` se la rotta non esiste.
 pub async fn set_inbound_rules(
     db: &Database,
     name: &str,
     rules: &[InboundRule],
 ) -> Result<bool, TelephonyError> {
-    check_inbound_rules(db, rules).await?;
+    check_rule_count(rules.len())?;
+    for rule in rules {
+        validate_identifier(&rule.schedule)?;
+        validate_destination(&rule.destination)?;
+    }
+    let Some(route) = find_inbound_route(db, name).await? else {
+        return Ok(false);
+    };
+    check_inbound_rules(
+        db,
+        &route.destination,
+        rules,
+        route.external_class.as_deref(),
+    )
+    .await?;
     let result = db
         .collection::<Document>(INBOUND_ROUTES_COLLECTION)
         .update_one(
@@ -946,7 +1159,7 @@ fn outbound_trunk_filter(trunk: &str) -> Document {
     ] }
 }
 
-/// Filtro delle rotte in entrata con l'interno o la coda come destinazione
+/// Filtro delle rotte in entrata con l'elemento come destinazione
 /// «altrimenti» o di una regola.
 fn destination_filter(kind: DestinationKind, number: &str) -> Document {
     doc! { "$or": [

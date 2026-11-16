@@ -575,6 +575,7 @@ fn to(kind: DestinationKind, number: &str) -> Destination {
     Destination {
         kind,
         number: number.to_string(),
+        priority: None,
     }
 }
 

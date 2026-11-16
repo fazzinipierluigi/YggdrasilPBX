@@ -193,8 +193,20 @@ pub async fn update_sound(
     Ok(result.matched_count > 0)
 }
 
-/// Cancella la voce dell'audio (non i file). `false` se non esiste.
+/// Chi usa l'audio (IVR, ring group, rotte in entrata), in ordine.
+pub async fn sounds_using(db: &Database, name: &str) -> Result<Vec<String>, TelephonyError> {
+    let users =
+        crate::references::uses(db, &crate::references::Ref::Sound(name.to_string())).await?;
+    Ok(users.iter().map(ToString::to_string).collect())
+}
+
+/// Cancella la voce dell'audio (non i file). `InUse` con chi lo usa
+/// ([`sounds_using`]); `false` se non esiste.
 pub async fn delete_sound(db: &Database, name: &str) -> Result<bool, TelephonyError> {
+    let users = sounds_using(db, name).await?;
+    if !users.is_empty() {
+        return Err(TelephonyError::InUse(users));
+    }
     let result = db
         .collection::<Sound>(SOUNDS_COLLECTION)
         .delete_one(doc! { "_id": name })

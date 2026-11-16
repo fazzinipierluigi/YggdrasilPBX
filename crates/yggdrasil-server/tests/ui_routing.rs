@@ -510,6 +510,7 @@ async fn schedule_pages_and_functions_follow_the_routes_permissions() {
             destination: Destination {
                 kind: DestinationKind::Extension,
                 number: "100".to_string(),
+                priority: None,
             },
         },
     )
@@ -581,6 +582,7 @@ async fn inbound_rules_are_reordered_by_dragging_and_flag_deleted_schedules() {
             destination: Destination {
                 kind: DestinationKind::Extension,
                 number: "101".to_string(),
+                priority: None,
             },
         },
     )
@@ -1130,6 +1132,7 @@ fn ui_types_have_the_json_shape_of_the_domain() {
         destination: Destination {
             kind: DestinationKind::Queue,
             number: "600".to_string(),
+            priority: None,
         },
     });
     round_trip::<_, ui_server::OutboundRule>(&OutboundRule {

@@ -237,6 +237,7 @@ async fn create_inbound(
         destination: Destination {
             kind: form.destination_kind,
             number: form.destination_number,
+            priority: None,
         },
     };
     let route = service::create_inbound_route(&state, &tenant_ctx, input).await?;
@@ -256,6 +257,7 @@ async fn update_inbound(
         destination: Destination {
             kind: form.destination_kind,
             number: form.destination_number,
+            priority: None,
         },
     };
     service::update_inbound_route(&state, &tenant_ctx, &name, changes).await?;

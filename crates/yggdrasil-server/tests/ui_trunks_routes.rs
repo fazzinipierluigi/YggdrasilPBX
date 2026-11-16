@@ -1398,6 +1398,7 @@ async fn trunk_deletion_lists_the_routes_of_both_directions() {
             destination: Destination {
                 kind: DestinationKind::Extension,
                 number: "100".to_string(),
+                priority: None,
             },
         },
     )
@@ -1533,6 +1534,7 @@ async fn lists_link_to_details_only_with_read_permission() {
             destination: Destination {
                 kind: DestinationKind::Extension,
                 number: "100".to_string(),
+                priority: None,
             },
         },
     )
@@ -1663,6 +1665,7 @@ async fn the_name_new_is_reserved_for_trunks_and_routes() {
             destination: Destination {
                 kind: DestinationKind::Extension,
                 number: "100".to_string(),
+                priority: None,
             },
         },
     )
@@ -1733,8 +1736,10 @@ async fn a_missing_destination_is_marked_like_a_missing_trunk() {
             destination: Destination {
                 kind: DestinationKind::Extension,
                 number: "102".to_string(),
+                priority: None,
             },
             rules: Vec::new(),
+            external_class: None,
             created_at: mongodb::bson::DateTime::now(),
         })
         .await

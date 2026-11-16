@@ -158,16 +158,24 @@ pub async fn update(
     regenerate_and_reload(state).await
 }
 
-/// `InUse` con i numeri degli interni che usano la classe.
+/// `InUse` con i numeri degli interni che usano la classe; se nessun
+/// interno la usa, con gli altri elementi che la usano come classe per le
+/// uscite esterne (`"ivr menu"`, dal dominio).
 pub async fn delete(
     state: &AppState,
     tenant: &TenantContext,
     name: &str,
 ) -> Result<(), ServiceError> {
+    let by = domain::extensions_using_class(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?;
+    if !by.is_empty() {
+        return Err(ServiceError::InUse { by });
+    }
     let deleted = domain::delete_class_of_service(&tenant.db, name)
         .await
         .map_err(|error| match error {
-            TelephonyError::ClassInUse(by) => ServiceError::InUse { by },
+            TelephonyError::InUse(by) => ServiceError::InUse { by },
             error => ServiceError::internal(error),
         })?;
     if !deleted {

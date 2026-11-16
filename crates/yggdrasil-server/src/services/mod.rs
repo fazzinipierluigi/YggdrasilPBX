@@ -72,6 +72,7 @@ where
                     return Err(ServiceError::InUse { by });
                 }
             }
+            Err(TelephonyError::InUse(by)) => return Err(ServiceError::InUse { by }),
             Err(error) => return Err(ServiceError::internal(error)),
         }
     }

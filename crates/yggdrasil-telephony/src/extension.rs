@@ -180,10 +180,10 @@ pub async fn create_extension_with_caller_id(
     if let Some(caller_id) = outbound_caller_id {
         validate_caller_id(caller_id)?;
     }
-    // Interni e code condividono il context dialplan `tenant-{slug}`: lo
-    // stesso numero in entrambe produrrebbe due `exten` e Asterisk terrebbe
-    // solo il primo, in silenzio.
-    if crate::queue::find_queue(db, number).await?.is_some() {
+    // Interni, code, IVR e ring group condividono il context dialplan
+    // `tenant-{slug}`: lo stesso numero in due di loro produrrebbe due
+    // `exten` e Asterisk terrebbe solo il primo, in silenzio.
+    if crate::references::number_taken(db, number).await?.is_some() {
         return Err(TelephonyError::AlreadyExists);
     }
     let extension = Extension {

@@ -8,12 +8,11 @@ use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::route::{
-    self as domain, Destination, InboundRoute, InboundRule, MoveDirection, OutboundRoute,
-    OutboundRule, TrunkGroup, validate_strip,
+    self as domain, Destination, DestinationKind, InboundRoute, InboundRule, MoveDirection,
+    OutboundRoute, OutboundRule, TrunkGroup, validate_destination, validate_strip,
 };
 use yggdrasil_telephony::validation::{
-    validate_caller_id, validate_did, validate_identifier, validate_name, validate_pattern,
-    validate_prepend,
+    validate_caller_id, validate_did, validate_name, validate_pattern, validate_prepend,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -138,9 +137,24 @@ fn check_outbound(
 /// Campi di una rotta in entrata nello stesso ordine del dominio
 /// (`check_inbound` in `yggdrasil-telephony/src/route.rs`, dopo il nome): va
 /// cambiato in entrambi.
+///
+/// Le pagine e la REST delle rotte in entrata offrono per ora solo interni e
+/// code: gli altri tipi del dominio (IVR, ring group, audio, riaggancio,
+/// numero esterno) arrivano con le pagine delle applicazioni di chiamata.
 fn check_inbound(did: &str, destination: &Destination) -> Result<(), ServiceError> {
     validate_did(did).map_err(at("did"))?;
-    validate_identifier(&destination.number).map_err(at("destination_number"))?;
+    if !matches!(
+        destination.kind,
+        DestinationKind::Extension | DestinationKind::Queue
+    ) {
+        return Err(at("destination_kind")(TelephonyError::InvalidValue(
+            format!(
+                "destinazione {}: per ora solo interno o coda",
+                destination.kind.as_storage_str()
+            ),
+        )));
+    }
+    validate_destination(destination).map_err(at("destination_number"))?;
     Ok(())
 }
 

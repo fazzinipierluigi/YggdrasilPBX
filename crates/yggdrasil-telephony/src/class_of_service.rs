@@ -124,12 +124,40 @@ pub async fn extensions_using_class(
     Ok(numbers)
 }
 
-/// Cancella la classe. `ClassInUse` (con i numeri degli interni) se qualche
-/// interno la usa; `false` se non esiste.
+/// Classe per le uscite esterne di un IVR, di un ring group o di una rotta
+/// in entrata: obbligatoria se l'elemento ha un'uscita esterna (`external`
+/// vero), senza predefinito (`ExternalClassRequired`); se c'è, deve
+/// esistere (`NotFound`) anche quando non serve.
+pub(crate) async fn check_external_class(
+    db: &Database,
+    external_class: Option<&str>,
+    external: bool,
+) -> Result<(), TelephonyError> {
+    match external_class {
+        Some(class) => {
+            validate_identifier(class)?;
+            if find_class_of_service(db, class).await?.is_none() {
+                return Err(TelephonyError::NotFound(format!(
+                    "la classe di servizio '{class}' non esiste"
+                )));
+            }
+            Ok(())
+        }
+        None if external => Err(TelephonyError::ExternalClassRequired),
+        None => Ok(()),
+    }
+}
+
+/// Cancella la classe. `InUse` (con chi la usa: interni, e IVR, ring group
+/// e rotte in entrata che la hanno come classe per le uscite esterne) se è
+/// usata; `false` se non esiste.
 pub async fn delete_class_of_service(db: &Database, name: &str) -> Result<bool, TelephonyError> {
-    let users = extensions_using_class(db, name).await?;
+    let users =
+        crate::references::uses(db, &crate::references::Ref::Class(name.to_string())).await?;
     if !users.is_empty() {
-        return Err(TelephonyError::ClassInUse(users));
+        return Err(TelephonyError::InUse(
+            users.iter().map(ToString::to_string).collect(),
+        ));
     }
     let result = db
         .collection::<ClassOfService>(CLASSES_OF_SERVICE_COLLECTION)

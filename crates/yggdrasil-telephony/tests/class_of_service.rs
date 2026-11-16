@@ -121,8 +121,10 @@ async fn delete_class_in_use_lists_extensions() {
     }
 
     match delete_class_of_service(&db, "base").await {
-        Err(TelephonyError::ClassInUse(numbers)) => assert_eq!(numbers, ["100", "102"]),
-        other => panic!("atteso ClassInUse, ottenuto {other:?}"),
+        Err(TelephonyError::InUse(users)) => {
+            assert_eq!(users, ["extension 100", "extension 102"])
+        }
+        other => panic!("atteso InUse, ottenuto {other:?}"),
     }
     assert!(find_class_of_service(&db, "base").await.unwrap().is_some());
 

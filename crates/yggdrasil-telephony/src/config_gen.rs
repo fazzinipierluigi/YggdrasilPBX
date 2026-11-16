@@ -1199,6 +1199,14 @@ impl InboundTargets<'_> {
                 .queue_numbers
                 .contains(number)
                 .then(|| vec![queue_marker(number), format!("Queue({slug}-{number})")]),
+            // Generati dal Task 5 (applicazioni di chiamata): fino ad allora
+            // la rotta o la regola è saltata con `warn`, come un riferimento
+            // sparito.
+            DestinationKind::Ivr
+            | DestinationKind::RingGroup
+            | DestinationKind::Sound
+            | DestinationKind::Hangup
+            | DestinationKind::External => None,
         }
     }
 }

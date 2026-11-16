@@ -202,6 +202,38 @@ pub fn validate_mobile_number(value: &str) -> Result<(), TelephonyError> {
     })
 }
 
+/// Numero esterno di una destinazione `external` o di un membro esterno di
+/// un ring group: le regole del cellulare ([`validate_mobile_number`]).
+pub fn validate_external_number(value: &str) -> Result<(), TelephonyError> {
+    validate_mobile_number(value).map_err(|_| {
+        TelephonyError::InvalidValue(format!(
+            "numero esterno '{}': un numero esatto (cifre, '*', '#', '+'), 1-40 caratteri",
+            value.escape_debug()
+        ))
+    })
+}
+
+/// Lunghezza massima del prefisso del nome chiamante di un ring group.
+pub const MAX_CID_PREFIX_CHARS: usize = 20;
+
+/// Prefisso del nome chiamante («Vendite: »): finisce nel dialplan dentro
+/// `CALLERID(name)`, quindi solo lettere, cifre, spazi e `:` `-` `.` `_`,
+/// da 1 a [`MAX_CID_PREFIX_CHARS`] caratteri.
+pub fn validate_cid_prefix(value: &str) -> Result<(), TelephonyError> {
+    let length = value.chars().count();
+    let allowed = value
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, ' ' | ':' | '-' | '.' | '_'));
+    if (1..=MAX_CID_PREFIX_CHARS).contains(&length) && allowed {
+        Ok(())
+    } else {
+        Err(TelephonyError::InvalidValue(format!(
+            "prefisso del nome '{}': da 1 a {MAX_CID_PREFIX_CHARS} caratteri fra lettere, cifre, spazi e ':' '-' '.' '_'",
+            value.escape_debug()
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

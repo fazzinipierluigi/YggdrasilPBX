@@ -29,6 +29,7 @@ fn to_extension(number: &str) -> Destination {
     Destination {
         kind: DestinationKind::Extension,
         number: number.to_string(),
+        priority: None,
     }
 }
 
@@ -206,6 +207,7 @@ async fn inbound_route_with_missing_destination_is_not_found() {
         &Destination {
             kind: DestinationKind::Queue,
             number: "600".to_string(),
+            priority: None,
         },
     )
     .await;
@@ -230,6 +232,7 @@ async fn inbound_routes_roundtrip_and_update() {
     let queue = Destination {
         kind: DestinationKind::Queue,
         number: "600".to_string(),
+        priority: None,
     };
     assert!(
         update_inbound_route(&db, "ingresso", "prov", "any", &queue)
@@ -591,6 +594,7 @@ async fn references_list_the_names_of_the_blocking_routes() {
     let to_queue = Destination {
         kind: DestinationKind::Queue,
         number: "600".to_string(),
+        priority: None,
     };
     create_inbound_route(&db, "entrata_vendite", "altro", "0613", &to_queue)
         .await

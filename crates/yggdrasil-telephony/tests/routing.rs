@@ -57,6 +57,7 @@ fn to_extension(number: &str) -> Destination {
     Destination {
         kind: DestinationKind::Extension,
         number: number.to_string(),
+        priority: None,
     }
 }
 
@@ -786,6 +787,7 @@ fn trunk_with(name: &str, tariff: Vec<TariffLine>) -> Trunk {
         rejection_reason: None,
         tariff,
         max_channels: None,
+        accepts_foreign_cli: false,
         created_at: DateTime::now(),
     }
 }

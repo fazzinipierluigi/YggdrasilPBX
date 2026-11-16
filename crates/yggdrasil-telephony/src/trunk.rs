@@ -92,6 +92,12 @@ pub struct Trunk {
     /// insieme ([`MAX_CHANNELS_RANGE`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_channels: Option<u32>,
+    /// «Accetta numeri non miei»: sulle uscite esterne rinviate (IVR, ring
+    /// group, follow-me) presenta il numero di chi chiama davvero; altrimenti
+    /// quello dell'interno o della rotta. Predefinito `false`, scritto sui
+    /// trunk esistenti dalla migrazione 7.
+    #[serde(default)]
+    pub accepts_foreign_cli: bool,
     pub created_at: DateTime,
 }
 
@@ -323,6 +329,7 @@ pub async fn create_trunk_with_options(
         rejection_reason: None,
         tariff: Vec::new(),
         max_channels: None,
+        accepts_foreign_cli: false,
         created_at: DateTime::now(),
     };
     db.collection::<Trunk>(TRUNKS_COLLECTION)

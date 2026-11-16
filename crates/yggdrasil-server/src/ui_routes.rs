@@ -178,8 +178,17 @@ fn outbound_row(
 
 fn kind_to_ui(kind: DestinationKind) -> DestinationType {
     match kind {
-        DestinationKind::Extension => DestinationType::Extension,
         DestinationKind::Queue => DestinationType::Queue,
+        // I servizi accettano per ora solo interni e code
+        // (`services::routes::check_inbound`): gli altri tipi arrivano solo
+        // da documenti scritti fuori dal pannello, finché le pagine delle
+        // applicazioni di chiamata non li mostrano.
+        DestinationKind::Extension
+        | DestinationKind::Ivr
+        | DestinationKind::RingGroup
+        | DestinationKind::Sound
+        | DestinationKind::Hangup
+        | DestinationKind::External => DestinationType::Extension,
     }
 }
 
@@ -222,6 +231,7 @@ fn destination_from_form(kind: &str, number: String) -> Result<Destination, Mana
     Ok(Destination {
         kind,
         number: number.trim().to_string(),
+        priority: None,
     })
 }
 

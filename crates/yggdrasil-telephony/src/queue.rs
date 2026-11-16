@@ -62,10 +62,7 @@ pub async fn create_queue(
         validate_identifier(member)?;
     }
     // Vedi nota analoga in `create_extension`: stesso context dialplan.
-    if crate::extension::find_extension(db, number)
-        .await?
-        .is_some()
-    {
+    if crate::references::number_taken(db, number).await?.is_some() {
         return Err(TelephonyError::AlreadyExists);
     }
     let queue = Queue {
