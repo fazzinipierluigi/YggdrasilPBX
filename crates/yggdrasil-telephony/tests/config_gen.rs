@@ -5468,9 +5468,6 @@ mod outbound {
         );
     }
 
-    /// Limite di canali in uscita: oltre il limite (entrata + uscita) il
-    /// trunk è saltato con un marcatore e si passa al successivo; il canale
-    /// entra nel gruppo del trunk solo mentre lo prova.
     /// Prefissi con lo zero in testa: `$[…]` di Asterisk confronta come
     /// numeri due stringhe di cifre (anche con un `+`), quindi «+6» e «06»
     /// sarebbero uguali. Il confronto dei prefissi è sempre fra stringhe,
@@ -5508,6 +5505,9 @@ mod outbound {
         assert_eq!(order("6"), "acme-A,acme-B");
     }
 
+    /// Limite di canali in uscita: oltre il limite (entrata + uscita) il
+    /// trunk è saltato con un marcatore e si passa al successivo; il canale
+    /// entra nel gruppo del trunk solo mentre lo prova.
     #[tokio::test]
     async fn channel_limit_skips_to_the_next_trunk() {
         let mongo = common::start().await;

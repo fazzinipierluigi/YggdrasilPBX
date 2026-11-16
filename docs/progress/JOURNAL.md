@@ -2536,6 +2536,9 @@ Minori rinviati alla Fase 11 (backlog, dal ledger):
 - Warning «unused workspace dependency» di clippy dal manifest, preesistenti; `yggdrasil-acl
   --test assignment` instabile sotto carico (timeout all'avvio del container MongoDB, verde da
   solo).
+- Hot desk (preesistente, `config_gen.rs`): i confronti `FILTER(…)!="{numero}"` e
+  `"${YGG_OLD}"="${YGG_USER}"` sono numerici in Asterisk quando i due lati sono di sole cifre,
+  quindi «0100» e «100» risultano uguali; da portare al confronto fra stringhe con la `x`.
 
 Revisione finale del branch (correzioni prima del merge, commit `a036032`): all'avvio il servizio
 riallinea su ogni tenant l'indice TTL del registro alla conservazione salvata (`warn` per tenant
