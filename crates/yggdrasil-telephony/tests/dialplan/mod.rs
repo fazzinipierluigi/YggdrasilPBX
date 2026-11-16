@@ -229,6 +229,8 @@ struct Shared {
     db: HashMap<String, String>,
     inputs: VecDeque<Option<String>>,
     steps: usize,
+    /// Context del dialplan, per `DIALPLAN_EXISTS`.
+    context_names: HashSet<String>,
 }
 
 struct Machine<'a> {
@@ -489,6 +491,9 @@ impl Machine<'_> {
             let others = self.call.counts.get(name).copied().unwrap_or(0);
             return (others + i64::from(own)).to_string();
         }
+        if let Some(context) = call("DIALPLAN_EXISTS") {
+            return bool_value(shared.context_names.contains(context));
+        }
         if let Some(key) = call("DB") {
             return shared.db.get(key).cloned().unwrap_or_default();
         }
@@ -531,6 +536,7 @@ pub fn run(contexts: &Dialplan, context: &str, exten: &str, call: &Call) -> Outc
     let mut shared = Shared {
         db: call.db.clone(),
         inputs: call.inputs.iter().cloned().collect(),
+        context_names: contexts.keys().cloned().collect(),
         ..Shared::default()
     };
     let mut machine = Machine {

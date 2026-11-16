@@ -1665,7 +1665,16 @@ fn extension_exten(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Str
         steps.push(format!("Dial(${{YGG_DIAL}}{mobile})"));
         return exten_block(number, &steps);
     }
-    steps.extend([
+    steps.extend(desk_steps(slug, number));
+    steps.push(format!("(dial)Dial(${{YGG_DIAL}}{mobile})"));
+    exten_block(number, &steps)
+}
+
+/// Passi che aggiungono a `YGG_DIAL` la postazione occupata dall'interno
+/// `number` (vedi [`extension_exten`]), poi saltano all'etichetta `dial`, che
+/// il chiamante mette sul `Dial`. Usati anche dai membri dei ring group.
+fn desk_steps(slug: &str, number: &str) -> Vec<String> {
+    vec![
         format!("Set(YGG_AT=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/{number})}})}})"),
         "GotoIf($[\"${YGG_AT}\"=\"\"]?dial)".to_string(),
         format!(
@@ -1673,9 +1682,7 @@ fn extension_exten(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Str
         ),
         format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-desk_${{YGG_AT}})}}]?dial)"),
         format!("Set(YGG_DIAL=${{YGG_DIAL}}&PJSIP/{slug}-${{YGG_AT}})"),
-        format!("(dial)Dial(${{YGG_DIAL}}{mobile})"),
-    ]);
-    exten_block(number, &steps)
+    ]
 }
 
 /// Passi che mettono in `YGG_DIAL` un canale per ogni contatto registrato
@@ -2989,11 +2996,18 @@ pub async fn generate_config_at(
             .filter(|plan| plan.max_contacts > 1)
             .map(|plan| plan.extension.number.as_str())
             .collect();
+        // Interni la cui postazione occupata squilla con loro (Ruling 8).
+        let desk_occupants: HashSet<&str> = plans
+            .iter()
+            .filter(|plan| has_desks && plan.can_occupy)
+            .map(|plan| plan.extension.number.as_str())
+            .collect();
         let apps = apps::AppTargets::new(
             slug_str,
             tenant.language,
             &extension_numbers,
             &multi_contact,
+            &desk_occupants,
             &queue_numbers,
             &tenant.ivrs,
             &tenant.ring_groups,

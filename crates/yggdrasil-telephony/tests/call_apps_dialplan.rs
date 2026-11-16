@@ -12,7 +12,7 @@ use std::path::Path;
 use yggdrasil_db::{MigrationSet, TenantSlug, provision_tenant};
 use yggdrasil_telephony::class_of_service::create_class_of_service;
 use yggdrasil_telephony::config_gen::generate_config;
-use yggdrasil_telephony::extension::create_extension;
+use yggdrasil_telephony::extension::{create_extension, set_extension_options};
 use yggdrasil_telephony::ivr::{Ivr, create_ivr};
 use yggdrasil_telephony::queue::{QueueStrategy, create_queue};
 use yggdrasil_telephony::ring_group::{RingGroup, RingMember, RingStrategy, create_ring_group};
@@ -753,7 +753,7 @@ async fn loops_left_in_the_database_stop_after_twenty_hops() {
     assert_eq!(outcome.end, End::Hangup);
     assert_eq!(
         steps(&outcome, "hop_limit"),
-        ["YggStep,kind: hop_limit,element: ivr,name: primo,hops: 20"]
+        ["YggStep,kind: hop_limit,element: ivr,name: primo,number: ,hops: 20"]
     );
     assert_eq!(
         steps(&outcome, "ivr")
@@ -843,4 +843,131 @@ async fn generated_names_follow_the_anti_collision_rules() {
         steps(&internal, "ivr")[0],
         format!("YggStep,kind: ivr,ivr: {long},number: 800,result: enter")
     );
+}
+
+/// Ruling 7: un trunk che non accetta numeri non suoi, senza CallerID né
+/// sulla rotta né sul trunk, chiude l'uscita esterna con il passaggio e un
+/// `warn` (uscirebbe il numero di chi chiama); con un CallerID esce quello,
+/// con un trunk che accetta numeri non suoi il numero originale. Se chi
+/// chiama è un interno con un CallerID in uscita, esce quello.
+#[tokio::test]
+async fn external_exits_without_an_allowed_identity_are_refused() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    let options = [
+        ("1", to(DestinationKind::External, "00441234567")),
+        ("2", to(DestinationKind::External, "0611111111")),
+    ];
+    let mut ivr = menu(&options, hangup(), hangup());
+    ivr.number = Some("800".to_string());
+    ivr.external_class = Some("mondo".to_string());
+    create_ivr(&db, &ivr).await.unwrap();
+    inbound(&db, to(DestinationKind::Ivr, "menu"), None).await;
+    let data = tempfile::tempdir().unwrap();
+    let generated = generate(&mongo, data.path()).await;
+
+    // `internaz` e `prov` senza CallerID, `prov` non accetta numeri non suoi.
+    let abroad = from_trunk(&generated, &incoming(&[Some("1")]));
+    assert!(abroad.dials.is_empty(), "{abroad:?}");
+    assert_eq!(
+        steps(&abroad, "external"),
+        ["YggStep,kind: external,number: 00441234567,class: mondo,status: refused"]
+    );
+    assert!(
+        generated.logs.contains("WARN")
+            && generated.logs.contains("tenant acme")
+            && generated.logs.contains("internaz")
+            && generated.logs.contains("trunk prov"),
+        "{}",
+        generated.logs
+    );
+    // `nazionali` ha il CallerID: esce quello.
+    let national = from_trunk(&generated, &incoming(&[Some("2")]));
+    assert_eq!(national.endpoints(), ["acme-prov"]);
+    assert_eq!(national.dials[0].2, "0699999999");
+
+    db.collection::<mongodb::bson::Document>("trunks")
+        .update_one(
+            doc! { "_id": "prov" },
+            doc! { "$set": { "accepts_foreign_cli": true } },
+        )
+        .await
+        .unwrap();
+    let generated = generate(&mongo, data.path()).await;
+    let abroad = from_trunk(&generated, &incoming(&[Some("1")]));
+    assert_eq!(abroad.endpoints(), ["acme-prov"], "{abroad:?}");
+    assert_eq!(abroad.dials[0].2, CALLER);
+
+    // Un interno che compone l'IVR: esce il suo CallerID in uscita.
+    let from_extension = Call {
+        number: "800".to_string(),
+        endpoint: Some("acme-100".to_string()),
+        vars: HashMap::from([
+            ("CALLERID(num)".to_string(), "100".to_string()),
+            ("YGG_OUT_CID".to_string(), "0655555555".to_string()),
+        ]),
+        inputs: vec![Some("1".to_string())],
+        ..Call::default()
+    };
+    let outcome = run(
+        &generated.contexts,
+        "tenant-acme-sys_internal",
+        "800",
+        &from_extension,
+    );
+    assert_eq!(outcome.dials[0].2, "0655555555", "{outcome:?}");
+}
+
+/// Ruling 8: un interno membro di un ring group fa squillare anche la
+/// postazione condivisa che occupa.
+#[tokio::test]
+async fn ring_group_members_also_ring_their_occupied_desk() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    create_extension(&db, "200", "Postazione", "acme")
+        .await
+        .unwrap();
+    assert!(
+        set_extension_options(&db, "200", None, 1, None, true)
+            .await
+            .unwrap()
+    );
+    let mut group = RingGroup::new("banco", members(&["100", "101"]), hangup());
+    group.strategy = RingStrategy::All;
+    ring_group(&db, group).await;
+    let data = tempfile::tempdir().unwrap();
+    let generated = generate(&mongo, data.path()).await;
+
+    let mut call = incoming(&[]);
+    call.outcomes
+        .insert("acme-100".to_string(), "NOANSWER".to_string());
+    call.outcomes
+        .insert("acme-101".to_string(), "NOANSWER".to_string());
+    call.outcomes
+        .insert("acme-200".to_string(), "NOANSWER".to_string());
+    let free = from_trunk(&generated, &call);
+    assert_eq!(free.endpoints(), ["acme-100", "acme-101"], "{free:?}");
+
+    call.db = HashMap::from([
+        ("ygg/acme/at/100".to_string(), "200".to_string()),
+        ("ygg/acme/hotdesk/200".to_string(), "100".to_string()),
+    ]);
+    let occupied = from_trunk(&generated, &call);
+    assert_eq!(
+        occupied.endpoints(),
+        ["acme-100", "acme-200", "acme-101"],
+        "{occupied:?}"
+    );
+    assert!(
+        occupied
+            .dial_args
+            .iter()
+            .any(|args| args.starts_with("PJSIP/acme-100&PJSIP/acme-200,,U(")),
+        "{occupied:?}"
+    );
+    // Una postazione che non conferma l'interno non squilla.
+    call.db
+        .insert("ygg/acme/hotdesk/200".to_string(), "101".to_string());
+    let stale = from_trunk(&generated, &call);
+    assert_eq!(stale.endpoints(), ["acme-100", "acme-101"]);
 }

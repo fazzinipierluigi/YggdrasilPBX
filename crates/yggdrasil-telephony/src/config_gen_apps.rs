@@ -36,7 +36,7 @@
 //! - `kind: sound,sound: {nome}`; `kind: hangup`;
 //! - `kind: external,number: {numero},class: {classe},route: {rotta},status: ok`
 //!   o `…,class: {classe},status: refused`;
-//! - `kind: hop_limit,element: {ivr|ring_group},name: {nome},hops: 20`.
+//! - `kind: hop_limit,element: {ivr|ring_group},name: {nome},number: {numero},hops: 20`.
 //!
 //! Salti: `YGG_HOPS` cresce all'ingresso di ogni IVR e ring group; oltre
 //! [`MAX_HOPS`] la chiamata si chiude con `kind: hop_limit`. Ogni scelta
@@ -49,7 +49,8 @@
 //! verso un elemento inesistente riagganciano; sempre con un `warn`.
 
 use super::{
-    RoutePlan, allowed_routes, contacts_steps, context_name, exten_block, pattern_matches,
+    RoutePlan, allowed_routes, contacts_steps, context_name, desk_steps, exten_block,
+    pattern_matches,
 };
 use crate::ivr::{IVR_ATTEMPTS_RANGE, IVR_OPTION_KEYS, IVR_REPEATS_RANGE, IVR_TIMEOUT_RANGE, Ivr};
 use crate::ring_group::{RING_SECONDS_RANGE, RingGroup, RingMember, RingStrategy};
@@ -57,8 +58,10 @@ use crate::route::{Destination, DestinationKind, OutboundRoute, validate_destina
 use crate::settings::SystemLanguage;
 use crate::sound::{Sound, SoundOrigin, sound_dir};
 use crate::trunk::Trunk;
-use crate::validation::{validate_cid_prefix, validate_external_number, validate_identifier};
-use std::cell::RefCell;
+use crate::validation::{
+    validate_caller_id, validate_cid_prefix, validate_external_number, validate_identifier,
+};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -104,7 +107,9 @@ pub(super) fn external_context(slug: &str) -> String {
 /// entrata, regole orarie, IVR, ring group, code e follow-me. Interni e
 /// code passano dal loro exten nel context interno; `external` dall'exten
 /// del numero in `tenant-{slug}-ext_out`, che legge la classe da
-/// `YGG_XCLASS` (vedi [`AppTargets::steps`]).
+/// `YGG_XCLASS` (vedi [`AppTargets::steps`]). La priorità di una
+/// destinazione `queue` (`Destination::priority`) non entra qui: la
+/// aggiunge il Task 6 con `Set(QUEUE_PRIO=…)` prima del `Goto`.
 pub(super) fn destination_goto(slug: &str, destination: &Destination) -> String {
     let number = destination.number.as_str();
     match destination.kind {
@@ -131,12 +136,12 @@ pub(super) fn language_code(language: SystemLanguage) -> &'static str {
 /// [`MAX_HOPS`], chiude con il passaggio. `0${YGG_HOPS}` vale 0 se la
 /// variabile manca (provato su Asterisk 22.11: `$[0 + 1]` = 1, `$[012 + 1]`
 /// = 13).
-fn hop_guard(element: &str, name: &str) -> Vec<String> {
+fn hop_guard(element: &str, name: &str, number: &str) -> Vec<String> {
     vec![
         "Set(YGG_HOPS=$[0${YGG_HOPS} + 1])".to_string(),
         format!("GotoIf($[${{YGG_HOPS}} <= {MAX_HOPS}]?go)"),
         format!(
-            "UserEvent(YggStep,kind: hop_limit,element: {element},name: {name},hops: {MAX_HOPS})"
+            "UserEvent(YggStep,kind: hop_limit,element: {element},name: {name},number: {number},hops: {MAX_HOPS})"
         ),
         "Hangup()".to_string(),
     ]
@@ -151,13 +156,20 @@ pub(super) struct AppTargets<'a> {
     pub extension_numbers: &'a HashSet<&'a str>,
     /// Interni con più telefoni: i ring group chiamano ogni contatto.
     pub multi_contact: &'a HashSet<&'a str>,
+    /// Interni che possono occupare una postazione (il tenant ne ha): nei
+    /// ring group squilla anche la postazione occupata (Ruling 8).
+    pub desk_occupants: &'a HashSet<&'a str>,
     pub queue_numbers: &'a HashSet<&'a str>,
     pub ivrs: BTreeMap<&'a str, &'a Ivr>,
     pub ring_groups: BTreeMap<&'a str, &'a RingGroup>,
     /// Audio con un file, e il suo percorso assoluto senza estensione.
     pub sounds: HashMap<&'a str, String>,
     pub classes: HashSet<&'a str>,
+    /// Quello che le destinazioni scritte chiedono. [`AppTargets::steps`]
+    /// lo riempie, [`AppTargets::final_contexts`] lo legge: va chiamata dopo
+    /// tutte le destinazioni (`finished` lo controlla nei build di debug).
     used: RefCell<Used>,
+    finished: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -221,6 +233,7 @@ impl<'a> AppTargets<'a> {
         language: SystemLanguage,
         extension_numbers: &'a HashSet<&'a str>,
         multi_contact: &'a HashSet<&'a str>,
+        desk_occupants: &'a HashSet<&'a str>,
         queue_numbers: &'a HashSet<&'a str>,
         ivrs: &'a [Ivr],
         ring_groups: &'a [RingGroup],
@@ -232,6 +245,7 @@ impl<'a> AppTargets<'a> {
             language: language_code(language),
             extension_numbers,
             multi_contact,
+            desk_occupants,
             queue_numbers,
             ivrs: ivrs.iter().map(|ivr| (ivr.name.as_str(), ivr)).collect(),
             ring_groups: ring_groups
@@ -241,6 +255,7 @@ impl<'a> AppTargets<'a> {
             sounds,
             classes,
             used: RefCell::new(Used::default()),
+            finished: Cell::new(false),
         }
     }
 
@@ -295,6 +310,10 @@ impl<'a> AppTargets<'a> {
     /// Registra un'uscita esterna verso `number` con `class` chiesta da
     /// `owner`, per l'exten di `tenant-{slug}-ext_out`.
     fn want_external(&self, number: &str, class: &str, owner: &str) {
+        debug_assert!(
+            !self.finished.get(),
+            "destinazione scritta dopo final_contexts"
+        );
         self.used
             .borrow_mut()
             .external
@@ -313,6 +332,10 @@ impl<'a> AppTargets<'a> {
         destination: &Destination,
         class: Option<&str>,
     ) -> Vec<String> {
+        debug_assert!(
+            !self.finished.get(),
+            "destinazione scritta dopo final_contexts"
+        );
         let slug = self.slug;
         match destination.kind {
             DestinationKind::External => {
@@ -426,7 +449,7 @@ impl<'a> AppTargets<'a> {
             )
         };
 
-        let mut start = hop_guard("ivr", name);
+        let mut start = hop_guard("ivr", name, number);
         start.push("(go)Answer()".to_string());
         start.push(format!("Set(CHANNEL(language)={})", self.language));
         start.push(format!("Set(TIMEOUT(digit)={DIGIT_TIMEOUT_S})"));
@@ -542,7 +565,8 @@ impl<'a> AppTargets<'a> {
     /// commento del modulo). Ogni membro è un canale `Local/m{n}@…`: così la
     /// subroutine sa chi ha risposto anche con `all`, e la conferma vale
     /// solo per i membri esterni. Il membro interno fa squillare i telefoni
-    /// dell'interno, mai il suo cellulare né il follow-me; il membro esterno
+    /// dell'interno e la postazione che occupa (Ruling 8), mai il suo
+    /// cellulare né il follow-me; il membro esterno
     /// esce da `tenant-{slug}-ext_out` con la classe del ring group (la
     /// conferma la chiede il canale `Local` verso `ext_out`, dopo la
     /// risposta del numero esterno: provato su Asterisk 22.11).
@@ -577,9 +601,19 @@ impl<'a> AppTargets<'a> {
                         && self.extension_numbers.contains(extension.as_str()) =>
                 {
                     let gosub = format!("U({answer}^{extension}^{index}^0)");
+                    let desk = self.desk_occupants.contains(extension.as_str());
                     let mut steps = Vec::new();
                     if self.multi_contact.contains(extension.as_str()) {
                         steps.extend(contacts_steps(slug, extension));
+                    } else if desk {
+                        steps.push(format!("Set(YGG_DIAL=PJSIP/{slug}-{extension})"));
+                    }
+                    if desk {
+                        // La postazione occupata, come in `extension_exten`
+                        // ma senza cellulare né follow-me.
+                        steps.extend(desk_steps(slug, extension));
+                        steps.push(format!("(dial)Dial(${{YGG_DIAL}},,{gosub})"));
+                    } else if self.multi_contact.contains(extension.as_str()) {
                         steps.push(format!("Dial(${{YGG_DIAL}},,{gosub})"));
                     } else {
                         steps.push(format!("Dial(PJSIP/{slug}-{extension},,{gosub})"));
@@ -610,7 +644,7 @@ impl<'a> AppTargets<'a> {
             }
         }
 
-        let mut steps = hop_guard("ring_group", name);
+        let mut steps = hop_guard("ring_group", name, number);
         steps.push(format!("(go){marker},result: enter)"));
         let prefix = group.cid_prefix.as_deref().filter(|prefix| {
             let valid = validate_cid_prefix(prefix).is_ok();
@@ -708,6 +742,7 @@ impl<'a> AppTargets<'a> {
         trunks: &[Trunk],
     ) -> String {
         let slug = self.slug;
+        self.finished.set(true);
         let used = self.used.borrow();
         let mut text = String::new();
         for name in &used.sounds {
@@ -766,7 +801,10 @@ impl<'a> AppTargets<'a> {
         let internal = internal_numbers.contains(number);
         let mut sorted: Vec<&str> = self.classes.iter().copied().collect();
         sorted.sort_unstable();
-        let mut branches: Vec<(&str, String, &OutboundRoute)> = Vec::new();
+        let mut branches: Vec<(&str, String, &OutboundRoute, bool)> = Vec::new();
+        // Classe → rotta e trunk che la chiudono perché non c'è un'identità
+        // ammessa (Ruling 7).
+        let mut no_identity: HashMap<&str, (&str, &str)> = HashMap::new();
         if !internal {
             for class in sorted.into_iter().map(Some).chain([None]) {
                 let Some(allowed) = allowed_routes(class, routes) else {
@@ -779,11 +817,20 @@ impl<'a> AppTargets<'a> {
                 else {
                     continue;
                 };
+                let key = class.unwrap_or(ALL_ROUTES);
+                let foreign = match identity(route, trunks) {
+                    Identity::Foreign => true,
+                    Identity::Fallback => false,
+                    Identity::Missing(trunk) => {
+                        no_identity.insert(key, (route.name.as_str(), trunk));
+                        continue;
+                    }
+                };
                 let context = match class {
                     Some(class) => format!("tenant-{slug}-cos_{class}"),
                     None => format!("tenant-{slug}"),
                 };
-                branches.push((class.unwrap_or(ALL_ROUTES), context, route));
+                branches.push((key, context, route, foreign));
             }
         }
         for (class, owners) in requests {
@@ -792,6 +839,10 @@ impl<'a> AppTargets<'a> {
             }
             let why = if internal {
                 "è un numero interno".to_string()
+            } else if let Some((route, trunk)) = no_identity.get(class.as_str()) {
+                format!(
+                    "il trunk {trunk} della rotta in uscita {route} non accetta numeri non suoi e né la rotta né il trunk hanno un CallerID (uscirebbe il numero di chi chiama)"
+                )
             } else if class.is_empty() {
                 "manca la classe per le uscite esterne".to_string()
             } else {
@@ -814,7 +865,7 @@ impl<'a> AppTargets<'a> {
             "UserEvent(YggStep,kind: external,number: {number},class: ${{FILTER(0-9a-zA-Z_*,${{YGG_XCLASS}})}},status: refused)"
         ));
         steps.push("Hangup()".to_string());
-        for (index, (class, context, route)) in branches.iter().enumerate() {
+        for (index, (class, context, route, foreign)) in branches.iter().enumerate() {
             steps.push(format!(
                 "(c{}){}",
                 index + 1,
@@ -827,8 +878,11 @@ impl<'a> AppTargets<'a> {
             // valgono, e `CHANNEL(endpoint)` su un canale `Local` è un
             // errore (vedi `outbound_route_context`).
             steps.push("Set(YGG_CALLER=-)".to_string());
-            steps.push(if foreign_cli(route, trunks) {
-                "Set(YGG_OUT_CID=${FILTER(0-9+,${CALLERID(num)})})".to_string()
+            // Con un trunk che accetta numeri non suoi esce chi chiama: il
+            // CallerID in uscita dell'interno se c'è (`YGG_OUT_CID` del suo
+            // endpoint), altrimenti il numero del chiamante.
+            steps.push(if *foreign {
+                "Set(YGG_OUT_CID=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:${FILTER(0-9+,${CALLERID(num)})})})".to_string()
             } else {
                 "Set(YGG_OUT_CID=)".to_string()
             });
@@ -838,16 +892,40 @@ impl<'a> AppTargets<'a> {
     }
 }
 
-/// `true` se ogni trunk utilizzabile della rotta accetta numeri non suoi:
-/// allora esce il numero di chi chiama davvero; altrimenti il CallerID di
-/// ripiego della rotta (quello della rotta, poi del trunk).
-fn foreign_cli(route: &OutboundRoute, trunks: &[Trunk]) -> bool {
-    let mut used = route
+/// Con quale numero esce una chiamata rinviata fuori dalla rotta `route`.
+enum Identity<'t> {
+    /// Ogni trunk utilizzabile della rotta accetta numeri non suoi: esce il
+    /// numero di chi chiama davvero.
+    Foreign,
+    /// Esce il CallerID di ripiego della rotta (quello della rotta, poi del
+    /// trunk); i trunk senza ripiego accettano numeri non loro.
+    Fallback,
+    /// Il trunk non accetta numeri non suoi e né la rotta né il trunk hanno
+    /// un CallerID: il ripiego del pezzo 1 sarebbe il numero di chi chiama,
+    /// quindi l'uscita è rifiutata (Ruling 7).
+    Missing(&'t str),
+}
+
+fn identity<'t>(route: &OutboundRoute, trunks: &'t [Trunk]) -> Identity<'t> {
+    let used: Vec<&Trunk> = route
         .fallback
         .trunks
         .iter()
         .chain(route.rules.iter().flat_map(|rule| &rule.group.trunks))
         .filter_map(|name| trunks.iter().find(|trunk| &trunk.name == name))
-        .peekable();
-    used.peek().is_some() && used.all(|trunk| trunk.accepts_foreign_cli)
+        .collect();
+    if !used.is_empty() && used.iter().all(|trunk| trunk.accepts_foreign_cli) {
+        return Identity::Foreign;
+    }
+    let valid = |caller_id: &Option<String>| {
+        caller_id
+            .as_deref()
+            .is_some_and(|caller_id| validate_caller_id(caller_id).is_ok())
+    };
+    match used.iter().find(|trunk| {
+        !trunk.accepts_foreign_cli && !valid(&route.caller_id) && !valid(&trunk.caller_id)
+    }) {
+        Some(trunk) => Identity::Missing(trunk.name.as_str()),
+        None => Identity::Fallback,
+    }
 }
