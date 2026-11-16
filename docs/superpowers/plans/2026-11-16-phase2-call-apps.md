@@ -50,12 +50,12 @@
 **Interfaces:**
 - Produces: `Sound {name, description, duration_ms: u32, origin: SoundOrigin::{Uploaded, Recorded, Pending}, phone_code: Option<String>, created_at, updated_at}` in collezione `sounds` (indice unico su `phone_code` quando presente); `create_sound`, `find_sound`, `list_sounds`, `update_sound` (descrizione, codice), `delete_sound`; `convert(bytes: &[u8]) -> Result<Converted{wav8k: Vec<u8>, sln16: Vec<u8>, duration_ms: u32}, TelephonyError>`; `store_sound_files(dir: &Path, name: &str, converted: &Converted) -> Result<(), TelephonyError>` (scrittura atomica di entrambi, mai uno solo); `sound_dir(base: &Path, slug: &str) -> PathBuf`; costanti `MAX_SOUND_BYTES = 20 * 1024 * 1024`, `MAX_SOUND_MS = 600_000`; errore `SoundInUse(Vec<String>)` (riempito dal Task 3).
 
-- [ ] **Step 1: Scegli le crate** di decodifica (WAV, MP3) e ricampionamento: licenze compatibili con il progetto, Rust puro, compilano con la build statica di `packaging/build-release.sh`; annota la scelta nel report.
-- [ ] **Step 2: Test (falliscono):** WAV 44.1 kHz stereo 16 bit e MP3 44.1 kHz → `wav8k` con header RIFF PCM 8000 Hz mono 16 bit e `sln16` grezzo 16 kHz, durata ±20 ms; WAV 8 kHz mono già nel formato giusto → campioni invariati; WAV 24 bit accettato; rifiutati: file non audio, MP3 troncato a metà (errore, non panico), WAV float 32 bit, più di 2 canali, 0 campioni, oltre `MAX_SOUND_MS`, oltre `MAX_SOUND_BYTES` (Review Focus 1); nome con `../` o `/` rifiutato da `validate_identifier`; `store_sound_files` con errore di scrittura simulato non lascia file `.tmp` né sostituisce i file esistenti; CRUD con codice telefono duplicato rifiutato; codice solo 1-4 cifre.
-- [ ] **Step 3:** FAIL.
-- [ ] **Step 4: Implementa** (decodifica in streaming con limite di campioni prima di allocare tutto; mixaggio in mono per media dei canali; scrittura atomica con file temporaneo nella stessa cartella e `rename`).
-- [ ] **Step 5:** `cargo test -p yggdrasil-telephony --test sound` + clippy → PASS; build di rilascio statica di prova (`packaging/build-release.sh` o il controllo equivalente già usato) → PASS.
-- [ ] **Step 6: Commit** `feat: libreria di audio con conversione in Rust`.
+- [x] **Step 1: Scegli le crate** di decodifica (WAV, MP3) e ricampionamento: licenze compatibili con il progetto, Rust puro, compilano con la build statica di `packaging/build-release.sh`; annota la scelta nel report.
+- [x] **Step 2: Test (falliscono):** WAV 44.1 kHz stereo 16 bit e MP3 44.1 kHz → `wav8k` con header RIFF PCM 8000 Hz mono 16 bit e `sln16` grezzo 16 kHz, durata ±20 ms; WAV 8 kHz mono già nel formato giusto → campioni invariati; WAV 24 bit accettato; rifiutati: file non audio, MP3 troncato a metà (errore, non panico), WAV float 32 bit, più di 2 canali, 0 campioni, oltre `MAX_SOUND_MS`, oltre `MAX_SOUND_BYTES` (Review Focus 1); nome con `../` o `/` rifiutato da `validate_identifier`; `store_sound_files` con errore di scrittura simulato non lascia file `.tmp` né sostituisce i file esistenti; CRUD con codice telefono duplicato rifiutato; codice solo 1-4 cifre.
+- [x] **Step 3:** FAIL.
+- [x] **Step 4: Implementa** (decodifica in streaming con limite di campioni prima di allocare tutto; mixaggio in mono per media dei canali; scrittura atomica con file temporaneo nella stessa cartella e `rename`).
+- [x] **Step 5:** `cargo test -p yggdrasil-telephony --test sound` + clippy → PASS; build di rilascio statica di prova (`packaging/build-release.sh` o il controllo equivalente già usato) → PASS.
+- [x] **Step 6: Commit** `feat: libreria di audio con conversione in Rust`.
 
 ### Task 2: Asterisk — suoni di sistema, musica d'attesa, moduli e lingua
 
