@@ -55,6 +55,11 @@ pub trait AstDb: Send + Sync {
     ) -> AstDbFuture<'a, bool> {
         Box::pin(async { Err(AstDbError::Failed) })
     }
+    /// Scrive `1` solo se la chiave del follow-me manca, nella stessa
+    /// esecuzione del dialplan; restituisce lo stato che resta in AstDB.
+    fn follow_me_seed<'a>(&'a self, _slug: &'a str, _extension: &'a str) -> AstDbFuture<'a, bool> {
+        Box::pin(async { Err(AstDbError::Failed) })
+    }
     /// Consegna un `UserEvent` del canale `channel` (flusso ARI) al backend
     /// che aspetta le sue risposte; `true` se era suo. Il backend in memoria
     /// non ne aspetta.
@@ -120,6 +125,12 @@ impl AstDb for yggdrasil_ari::AstDbClient {
     ) -> AstDbFuture<'a, bool> {
         Box::pin(yggdrasil_ari::AstDbClient::follow_me(
             self, slug, extension, active,
+        ))
+    }
+
+    fn follow_me_seed<'a>(&'a self, slug: &'a str, extension: &'a str) -> AstDbFuture<'a, bool> {
+        Box::pin(yggdrasil_ari::AstDbClient::follow_me_seed(
+            self, slug, extension,
         ))
     }
 

@@ -478,12 +478,25 @@ impl AstDbClient {
         extension: &str,
         active: bool,
     ) -> Result<bool, AstDbError> {
+        self.follow_me_op(if active { "on" } else { "off" }, slug, extension)
+            .await
+    }
+
+    /// Scrive `1` solo se la chiave del follow-me manca, nella stessa
+    /// esecuzione del dialplan; restituisce lo stato che resta in AstDB.
+    pub async fn follow_me_seed(&self, slug: &str, extension: &str) -> Result<bool, AstDbError> {
+        self.follow_me_op("seed", slug, extension).await
+    }
+
+    async fn follow_me_op(
+        &self,
+        op: &str,
+        slug: &str,
+        extension: &str,
+    ) -> Result<bool, AstDbError> {
         check_slug(slug)?;
         check_identifier(extension)?;
-        let variables = control_variables(
-            if active { "on" } else { "off" },
-            &[("YGG_SLUG", slug), ("YGG_EXT", extension)],
-        );
+        let variables = control_variables(op, &[("YGG_SLUG", slug), ("YGG_EXT", extension)]);
         let answer = async {
             let (_waiting, mut replies) = self.start_on(FOLLOW_ME_CONTEXT, variables).await?;
             let reply = next_reply(&mut replies).await?;

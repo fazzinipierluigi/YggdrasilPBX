@@ -57,7 +57,7 @@ inventory::submit! {
 }
 
 inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Lettura, operation: "extensions.follow_me.read", route: "GET /{tenant}/extensions/{number}/follow-me" }
+    PermissionDeclaration { module: Module::Extensions, level: Level::Elenco, operation: "extensions.follow_me.read", route: "GET /{tenant}/extensions/{number}/follow-me" }
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.follow_me.update", route: "PUT /{tenant}/extensions/{number}/follow-me" }
@@ -66,7 +66,7 @@ inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.follow_me.delete", route: "DELETE /{tenant}/extensions/{number}/follow-me" }
 }
 inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Lettura, operation: "extensions.follow_me.active.read", route: "GET /{tenant}/extensions/{number}/follow-me/active" }
+    PermissionDeclaration { module: Module::Extensions, level: Level::Elenco, operation: "extensions.follow_me.active.read", route: "GET /{tenant}/extensions/{number}/follow-me/active" }
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.follow_me.active.update", route: "PUT /{tenant}/extensions/{number}/follow-me/active" }
@@ -393,17 +393,17 @@ pub fn router(state: AppState) -> Router {
     let list = Router::new()
         .route("/extensions", get(list_handler))
         .route("/hot-desks", get(desks_handler))
+        .route("/extensions/{number}/follow-me", get(get_follow_me))
+        .route(
+            "/extensions/{number}/follow-me/active",
+            get(get_follow_me_active),
+        )
         .route_layer(axum::Extension(RequiredPermission {
             module: Module::Extensions,
             level: Level::Elenco,
         }));
     let read = Router::new()
         .route("/extensions/{number}", get(get_handler))
-        .route("/extensions/{number}/follow-me", get(get_follow_me))
-        .route(
-            "/extensions/{number}/follow-me/active",
-            get(get_follow_me_active),
-        )
         .route_layer(axum::Extension(RequiredPermission {
             module: Module::Extensions,
             level: Level::Lettura,

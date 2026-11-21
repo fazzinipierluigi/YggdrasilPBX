@@ -299,7 +299,8 @@ pub async fn set_outbound_caller_id(
     Ok(result.matched_count > 0)
 }
 
-/// Cancella l'interno e le copie delle code in cui è entrato. `Conflict` se
+/// Cancella l'interno, lo toglie da operatori fissi e autorizzati delle code
+/// e cancella le copie delle code in cui è entrato. `Conflict` se
 /// è la destinazione di una rotta in entrata: il dialplan generato
 /// punterebbe a un interno inesistente; `InUse` se è la destinazione di un
 /// IVR, di un ring group, dell'uscita di una coda o un passo del follow-me
@@ -325,6 +326,12 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
     let result = db
         .collection::<Extension>(EXTENSIONS_COLLECTION)
         .delete_one(doc! { "_id": number })
+        .await?;
+    db.collection::<crate::queue::Queue>(crate::queue::QUEUES_COLLECTION)
+        .update_many(
+            doc! { "$or": [{ "members": number }, { "dynamic_agents": number }] },
+            doc! { "$pull": { "members": number, "dynamic_agents": number } },
+        )
         .await?;
     db.collection::<crate::queue::QueueAgentCopy>(crate::queue::QUEUE_AGENTS_COLLECTION)
         .delete_many(doc! { "extension": number })

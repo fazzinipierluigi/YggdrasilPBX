@@ -1660,7 +1660,7 @@ fn extension_exten(
     slug: &str,
     plan: &ExtensionPlan<'_>,
     has_desks: bool,
-    follow_me: bool,
+    follow_me: Option<bool>,
 ) -> String {
     let number = plan.extension.number.as_str();
     let mobile = plan
@@ -1669,13 +1669,12 @@ fn extension_exten(
         .unwrap_or_default();
     let desk = has_desks && plan.can_occupy;
     let contacts = plan.max_contacts > 1;
-    let check: Vec<String> = if follow_me {
-        vec![apps::follow_me_check(slug, number)]
-    } else {
-        Vec::new()
-    };
+    let check: Vec<String> = follow_me
+        .map(|active_copy| apps::follow_me_check(slug, number, active_copy))
+        .into_iter()
+        .collect();
     if !desk && !contacts {
-        if follow_me {
+        if follow_me.is_some() {
             let mut steps = check;
             steps.push(format!("Dial(PJSIP/{slug}-{number}{mobile})"));
             return exten_block(number, &steps);
@@ -3037,7 +3036,9 @@ pub async fn generate_config_at(
                 slug_str,
                 plan,
                 has_desks,
-                follow_me.contains_key(plan.extension.number.as_str()),
+                follow_me
+                    .get(plan.extension.number.as_str())
+                    .map(|chain| chain.active_copy),
             ));
             for context in [
                 occupant_context(slug_str, plan, has_desks),

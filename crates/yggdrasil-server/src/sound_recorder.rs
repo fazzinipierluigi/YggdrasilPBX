@@ -8,7 +8,7 @@
 //! ripete. Un codice che non corrisponde a nessun audio sente un messaggio e
 //! viene chiuso. Un riaggancio in qualunque momento scarta la registrazione.
 
-use crate::services::sounds::convert_and_store;
+use crate::services::sounds::replace_content;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
@@ -51,7 +51,7 @@ impl RecorderAri for AriClient {
     }
 
     fn record<'a>(&'a self, channel: &'a str, name: &'a str) -> AriFuture<'a, ()> {
-        Box::pin(AriClient::record(self, channel, name, MAX_SOUND_MS / 1000))
+        Box::pin(AriClient::record(self, channel, name, MAX_RECORD_S))
     }
 
     fn recording<'a>(&'a self, name: &'a str) -> AriFuture<'a, Vec<u8>> {
@@ -75,6 +75,12 @@ pub struct RecorderContext {
     pub data_dir: PathBuf,
     pub reload: Arc<tokio::sync::Notify>,
 }
+
+/// Durata massima di una registrazione: Asterisk taglia solo dopo questo
+/// tempo, e [`yggdrasil_telephony::sound_convert::convert`] rifiuta ciò che
+/// supera [`MAX_SOUND_MS`]. Il margine evita di perdere una registrazione
+/// arrivata al limite.
+const MAX_RECORD_S: u32 = MAX_SOUND_MS / 1000 - 2;
 
 /// Messaggio per un codice senza audio.
 const NO_SOUND: &str = "sound:ss-noservice";
@@ -224,13 +230,17 @@ async fn save(
         .recording(recording)
         .await
         .map_err(|error| format!("registrazione non scaricata: {error}"))?;
-    let duration = convert_and_store(&context.data_dir, slug, target, bytes)
-        .await
-        .map_err(|error| format!("conversione non riuscita: {error:?}"))?;
     let db = context.mongo.tenant(slug);
-    sound::set_sound_content(&db, target, duration, SoundOrigin::Recorded)
-        .await
-        .map_err(|error| format!("audio non aggiornato: {error}"))?;
+    replace_content(
+        &db,
+        &context.data_dir,
+        slug,
+        target,
+        bytes,
+        SoundOrigin::Recorded,
+    )
+    .await
+    .map_err(|error| format!("audio non salvato: {error:?}"))?;
     yggdrasil_telephony::config_gen::generate_config(
         &context.mongo,
         &context.config_dir,

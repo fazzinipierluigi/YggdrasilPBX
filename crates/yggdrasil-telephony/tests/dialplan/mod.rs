@@ -575,6 +575,9 @@ impl Machine<'_> {
         if let Some(value) = call("LEN") {
             return value.chars().count().to_string();
         }
+        if let Some(key) = call("DB_EXISTS") {
+            return u8::from(shared.db.contains_key(key)).to_string();
+        }
         if let Some(key) = call("DB") {
             return shared.db.get(key).cloned().unwrap_or_default();
         }

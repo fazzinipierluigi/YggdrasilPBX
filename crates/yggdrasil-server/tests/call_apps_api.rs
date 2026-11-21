@@ -56,6 +56,10 @@ struct Fake {
     members: Mutex<BTreeMap<String, BTreeMap<String, bool>>>,
     missing_queues: Mutex<BTreeSet<String>>,
     ops: Mutex<Vec<String>>,
+    /// Interni per cui `Remove` fallisce.
+    failing_removes: Mutex<BTreeSet<String>>,
+    /// Scrittura che avviene subito dopo una lettura di `tree` (un `*21`).
+    after_tree: Mutex<Option<(String, String)>>,
 }
 
 impl Fake {
@@ -135,7 +139,7 @@ impl AstDb for Fake {
     fn tree<'a>(&'a self, family: &'a str) -> AstDbFuture<'a, Vec<(String, String)>> {
         Box::pin(async move {
             let prefix = format!("{family}/");
-            Ok(self
+            let items: Vec<(String, String)> = self
                 .db
                 .lock()
                 .unwrap()
@@ -144,7 +148,11 @@ impl AstDb for Fake {
                     let key = key.strip_prefix(&prefix)?;
                     (!key.contains('/')).then(|| (key.to_string(), value.clone()))
                 })
-                .collect())
+                .collect();
+            if let Some((key, value)) = self.after_tree.lock().unwrap().take() {
+                self.set(&key, &value);
+            }
+            Ok(items)
         })
     }
 
@@ -156,6 +164,9 @@ impl AstDb for Fake {
         extension: &'a str,
     ) -> AstDbFuture<'a, String> {
         Box::pin(async move {
+            if op == QueueOp::Remove && self.failing_removes.lock().unwrap().contains(extension) {
+                return Err(yggdrasil_ari::AstDbError::Failed);
+            }
             self.ops
                 .lock()
                 .unwrap()
@@ -238,6 +249,19 @@ impl AstDb for Fake {
                 if active { "1" } else { "0" },
             );
             Ok(active)
+        })
+    }
+
+    fn follow_me_seed<'a>(&'a self, slug: &'a str, extension: &'a str) -> AstDbFuture<'a, bool> {
+        Box::pin(async move {
+            let key = format!("ygg/{slug}/followme/{extension}");
+            match self.value(&key) {
+                Some(value) => Ok(value == "1"),
+                None => {
+                    self.set(&key, "1");
+                    Ok(true)
+                }
+            }
         })
     }
 }
@@ -1476,6 +1500,180 @@ async fn the_follow_me_is_set_and_toggled_through_the_api() {
     assert_eq!(f.fake.value("ygg/acme/followme/100"), None);
 }
 
+/// Fix round 1, I5: un `*21` arrivato fra la lettura e la semina non si
+/// sovrascrive.
+#[tokio::test]
+async fn the_seed_never_overwrites_a_key_written_meanwhile() {
+    let f = fixture().await;
+    add_extension(&f.tenant, "100").await;
+    set_follow_me(&f.tenant.db, "100", Some(&external_follow_me(true)))
+        .await
+        .unwrap();
+    *f.fake.after_tree.lock().unwrap() =
+        Some(("ygg/acme/followme/100".to_string(), "0".to_string()));
+
+    queue_agents::sync_tenant(&f.tenant.db, f.tenant.slug.as_str(), f.fake.as_ref())
+        .await
+        .unwrap();
+
+    assert_eq!(f.fake.value("ygg/acme/followme/100").as_deref(), Some("0"));
+    let stored = follow_me::get(&f.state, &f.tenant, "100")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!stored.active_copy);
+}
+
+/// Fix round 1, I6 (Ruling R9): il follow-me si legge con `Extensions: Elenco`.
+#[tokio::test]
+async fn the_follow_me_is_readable_with_elenco() {
+    let f = fixture().await;
+    add_extension(&f.tenant, "100").await;
+    let reader = cookie_for(
+        &f.state,
+        "acme",
+        "r",
+        &[(Module::Extensions, Level::Elenco)],
+    )
+    .await;
+    let app = app(&f.state);
+    for uri in [
+        "/acme/extensions/100/follow-me",
+        "/acme/extensions/100/follow-me/active",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request("GET", uri, &reader))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+    }
+}
+
+/// Fix round 1, I1: un client che chiude durante il caricamento non lascia
+/// file scritti con MongoDB fermo alla voce precedente.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_finishes_after_the_client_disconnects() {
+    let f = fixture().await;
+    create_sound(&f.tenant.db, "base", None, SoundOrigin::Pending, 0, None)
+        .await
+        .unwrap();
+    let dropped = tokio::time::timeout(
+        std::time::Duration::ZERO,
+        sounds::upload(&f.state, &f.tenant, "base", wav(8000, 8000)),
+    )
+    .await;
+    assert!(dropped.is_err());
+    let created = tokio::time::timeout(
+        std::time::Duration::ZERO,
+        sounds::create_with_file(
+            &f.state,
+            &f.tenant,
+            sounds::NewSound {
+                name: "nuovo".to_string(),
+                description: None,
+                phone_code: None,
+            },
+            wav(8000, 8000),
+        ),
+    )
+    .await;
+    assert!(created.is_err());
+    for _ in 0..500 {
+        let base = find_sound(&f.tenant.db, "base").await.unwrap().unwrap();
+        let new = find_sound(&f.tenant.db, "nuovo").await.unwrap();
+        if base.origin == SoundOrigin::Uploaded
+            && new.is_some_and(|sound| sound.origin == SoundOrigin::Uploaded)
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("caricamento interrotto dalla chiusura del client");
+}
+
+/// Fix round 1, I2: l'interno cancellato esce da code e autorizzati.
+#[tokio::test]
+async fn deleting_an_extension_removes_it_from_the_queues() {
+    let f = fixture().await;
+    queue_with_agents(&f).await;
+    queues::agent_login(&f.state, &f.tenant, "600", "101")
+        .await
+        .unwrap();
+
+    for number in ["100", "101"] {
+        yggdrasil_server::services::extensions::delete_extension(&f.state, &f.tenant, number)
+            .await
+            .unwrap();
+    }
+
+    let queue = queue_domain::find_queue(&f.tenant.db, "600")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(queue.members.is_empty());
+    assert_eq!(queue.dynamic_agents, ["102"]);
+    assert_eq!(f.fake.member("600", "101"), None);
+}
+
+/// Fix round 1, I2: un `Remove` fallito non ferma il resto della coda.
+#[tokio::test]
+async fn a_failed_remove_does_not_stop_the_queue_sync() {
+    let f = fixture().await;
+    queue_with_agents(&f).await;
+    f.fake.join("600", "103", false);
+    f.fake.join("600", "104", false);
+    f.fake
+        .failing_removes
+        .lock()
+        .unwrap()
+        .insert("103".to_string());
+    f.fake.set("ygg/acme/qpause/600/105", "1");
+
+    queue_agents::sync_tenant(&f.tenant.db, f.tenant.slug.as_str(), f.fake.as_ref())
+        .await
+        .unwrap();
+
+    assert_eq!(f.fake.member("600", "103"), Some(false));
+    assert_eq!(f.fake.member("600", "104"), None);
+    assert_eq!(f.fake.value("ygg/acme/qpause/600/105"), None);
+}
+
+/// Fix round 1, I3: la registrazione si ferma prima del limite di `convert`.
+#[tokio::test]
+async fn the_recording_stops_before_the_conversion_limit() {
+    let seen: Arc<Mutex<Option<String>>> = Arc::default();
+    let captured = seen.clone();
+    let server = Router::new().route(
+        "/ari/channels/{id}/record",
+        axum::routing::post(
+            move |axum::extract::RawQuery(query): axum::extract::RawQuery| {
+                let captured = captured.clone();
+                async move {
+                    *captured.lock().unwrap() = query;
+                    StatusCode::CREATED
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, server).await });
+    let client = yggdrasil_ari::AriClient::new(format!("http://{address}/ari"), "u", "p");
+
+    RecorderAri::record(&client, "c1", "r1").await.unwrap();
+
+    let query = seen.lock().unwrap().clone().unwrap();
+    let seconds: u32 = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("maxDurationSeconds="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let limit = yggdrasil_telephony::sound_convert::MAX_SOUND_MS / 1000;
+    assert_eq!(seconds, limit - 2);
+}
+
 // --- Registrazione dal telefono ---
 
 /// ARI finta del registratore: registra le azioni e risponde agli eventi
@@ -1709,6 +1907,66 @@ async fn an_unknown_code_plays_a_message_and_hangs_up() {
             .iter()
             .any(|action| action.starts_with("record"))
     );
+}
+
+/// Fix round 1, I7: un audio cancellato durante la chiamata non è «salvato».
+#[tokio::test]
+async fn a_sound_deleted_during_the_call_is_not_saved() {
+    let f = fixture().await;
+    create_sound(
+        &f.tenant.db,
+        "annuncio",
+        None,
+        SoundOrigin::Pending,
+        0,
+        Some("12"),
+    )
+    .await
+    .unwrap();
+    let ari = Arc::new(FakeRecorder {
+        wav: wav(8000, 16_000),
+        ..FakeRecorder::default()
+    });
+    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let session = tokio::spawn({
+        let ari = ari.clone();
+        let context = recorder_context(&f);
+        async move {
+            sound_recorder::record_session(
+                &context,
+                ari.as_ref(),
+                "chan1",
+                &["acme".to_string(), "12".to_string()],
+                receiver,
+            )
+            .await;
+        }
+    });
+    let name = word(&wait_action(&ari, "record", 0).await, 2);
+    events
+        .send(StasisEvent::RecordingFinished { name })
+        .unwrap();
+    wait_action(&ari, "play", 0).await;
+    yggdrasil_telephony::sound::delete_sound(&f.tenant.db, "annuncio")
+        .await
+        .unwrap();
+    events
+        .send(StasisEvent::Dtmf {
+            channel: "chan1".to_string(),
+            digit: "1".to_string(),
+        })
+        .unwrap();
+    let message = wait_action(&ari, "play", 1).await;
+    assert!(message.contains("sound:ss-noservice"), "{message}");
+    events
+        .send(StasisEvent::PlaybackFinished {
+            id: word(&message, 2),
+        })
+        .unwrap();
+    session.await.unwrap();
+    let dir = f.state.asterisk_data_dir.join("sounds/acme");
+    assert!(!dir.join("annuncio.wav").exists());
+    assert!(!dir.join("annuncio.sln16").exists());
 }
 
 #[tokio::test]

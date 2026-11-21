@@ -278,6 +278,30 @@ pub(crate) async fn remove_revoked(
     }
 }
 
+/// Dopo la cancellazione di un interno: esce subito dalle code in cui era
+/// autorizzato. Se Asterisk non risponde lo fa il prossimo allineamento.
+pub(crate) async fn remove_deleted(
+    state: &AppState,
+    tenant: &TenantContext,
+    extension: &str,
+    queues: &[String],
+) {
+    let Some(astdb) = state.hotdesk.backend.as_deref() else {
+        return;
+    };
+    for queue in queues {
+        if let Err(error) = astdb
+            .queue_op(QueueOp::Remove, tenant.slug.as_str(), queue, extension)
+            .await
+        {
+            tracing::warn!(
+                "tenant {}: interno cancellato {extension} non tolto dalla coda {queue}: {error}",
+                tenant.slug.as_str()
+            );
+        }
+    }
+}
+
 /// Errore di un allineamento: Asterisk o MongoDB.
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
@@ -317,9 +341,16 @@ async fn sync_queue(
     for member in &read.members {
         let extension = member.extension.as_str();
         if !in_config(extension) {
-            astdb
+            // Un `Remove` fallito non ferma il resto della coda: ci riprova
+            // il prossimo giro.
+            if let Err(error) = astdb
                 .queue_op(QueueOp::Remove, slug, number, extension)
-                .await?;
+                .await
+            {
+                tracing::warn!(
+                    "tenant {slug}: operatore {extension} non tolto dalla coda {number}: {error}"
+                );
+            }
             domain::remove_queue_agent_copy(db, number, extension).await?;
             continue;
         }

@@ -32,9 +32,9 @@
 //!   (vedi [`AppTargets::service_codes`]);
 //! - `tenant-{slug}-fm_{interno}` e `tenant-{slug}-fma_{interno}`: follow-me
 //!   e subroutine sul canale che risponde, con la chiave AstDB
-//!   `ygg/{slug}/followme/{interno}` (`1` attivo, `0` spento, assente = non
-//!   attivo; si scrive `0` e non si cancella, perché la generazione semina
-//!   solo le chiavi che mancano);
+//!   `ygg/{slug}/followme/{interno}` (`1` attivo, `0` spento; assente = vale la
+//!   copia scritta nel dialplan; si scrive `0` e non si cancella, perché la
+//!   semina tocca solo le chiavi che mancano);
 //! - `ygg-queue` e `ygg-followme`: context di controllo per `yggdrasil` via
 //!   ARI, come `ygg-astdb`.
 //!
@@ -1398,7 +1398,10 @@ impl<'a> AppTargets<'a> {
                 let key = format!("ygg/{slug}/followme/{number}");
                 let mut steps = prologue();
                 steps.extend([
-                    format!("GotoIf($[\"${{DB({key})}}\"=\"1\"]?off)"),
+                    format!(
+                        "GotoIf($[{}]?off)",
+                        follow_me_on_test(&key, follow_me[number].active_copy)
+                    ),
                     format!("Set(DB({key})=1)"),
                     format!("Playback({FOLLOW_ME_ON_SOUND})"),
                     "Hangup()".to_string(),
@@ -1427,7 +1430,8 @@ impl<'a> AppTargets<'a> {
                 "GotoIf($[${LEN(${YGG_CODE})} > 4]?refuse)".to_string(),
                 format!("GotoIf($[${{DIALPLAN_EXISTS({context},${{YGG_AGENT}},1)}}]?record)"),
                 format!("(refuse){denied}"),
-                format!("(record)Stasis({RECORD_APP},{slug},${{YGG_CODE}})"),
+                format!("(record)Set(CHANNEL(language)={})", self.language),
+                format!("Stasis({RECORD_APP},{slug},${{YGG_CODE}})"),
                 "Hangup()".to_string(),
             ]);
             internal.push_str(&exten_block("_*77X!", &steps));
@@ -1991,11 +1995,23 @@ pub(super) fn together_mobile(mobile: Option<(&str, MobileMode)>) -> Option<&str
     }
 }
 
-/// Passo prima del `Dial` dell'interno: con la chiave AstDB a `1` la chiamata
-/// passa al context del follow-me.
-pub(super) fn follow_me_check(slug: &str, number: &str) -> String {
+/// Espressione «il follow-me è attivo»: decide la chiave di AstDB (`1` o
+/// `0`); a chiave assente vale la copia scritta nel dialplan, così un
+/// follow-me migrato funziona anche prima della semina (Ruling R10).
+fn follow_me_on_test(key: &str, active_copy: bool) -> String {
+    if active_copy {
+        format!("\"${{DB({key})}}\"!=\"0\"")
+    } else {
+        format!("\"${{DB({key})}}\"=\"1\"")
+    }
+}
+
+/// Passo prima del `Dial` dell'interno: con il follow-me attivo (vedi
+/// [`follow_me_on_test`]) la chiamata passa al suo context.
+pub(super) fn follow_me_check(slug: &str, number: &str, active_copy: bool) -> String {
     format!(
-        "GotoIf($[\"${{DB(ygg/{slug}/followme/{number})}}\"=\"1\"]?{},s,1)",
+        "GotoIf($[{}]?{},s,1)",
+        follow_me_on_test(&format!("ygg/{slug}/followme/{number}"), active_copy),
         follow_me_context(slug, number)
     )
 }
@@ -2005,7 +2021,8 @@ pub(super) fn follow_me_check(slug: &str, number: &str) -> String {
 /// canale `Local/answer@ygg-queue` creato via ARI, la cui parte `;1` esegue
 /// `run` con le variabili). Richiesta: `YGG_REQ`, `YGG_OP` (`add`, `remove`,
 /// `pause`, `resume`, `read`), `YGG_SLUG`, `YGG_QUEUE` (numero) e `YGG_EXT`
-/// (interno, che deve avere il suo exten in `sys_agent`). Risposta:
+/// (interno, che deve avere il suo exten in `sys_agent`, tranne per `remove`:
+/// un interno cancellato deve poter uscire). Risposta:
 /// `UserEvent(YggQueue,req: …,status: ok,result: …)` con l'esito di Asterisk
 /// o `status: error`; `read` manda un evento `status: item` per membro
 /// (interno, pausa, stato del telefono) e chiude con il conteggio, le
@@ -2024,10 +2041,10 @@ pub(super) fn queue_control_context() -> String {
      same => n,GotoIf($[\"${YGG_R}\"=\"\" | \"${YGG_S}\"=\"\" | \"${YGG_Q}\"=\"\"]?bad)\n\
      same => n,GotoIf($[\"${YGG_O}\"=\"read\"]?read)\n\
      same => n,GotoIf($[\"${YGG_X}\"=\"\"]?bad)\n\
-     same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-${YGG_S}-sys_agent,${YGG_X},1)}]?bad)\n\
      same => n,Set(YGG_I=Local/${YGG_X}@tenant-${YGG_S}-sys_agent/n)\n\
-     same => n,GotoIf($[\"${YGG_O}\"=\"add\"]?add)\n\
      same => n,GotoIf($[\"${YGG_O}\"=\"remove\"]?remove)\n\
+     same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-${YGG_S}-sys_agent,${YGG_X},1)}]?bad)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"add\"]?add)\n\
      same => n,GotoIf($[\"${YGG_O}\"=\"pause\"]?pause)\n\
      same => n,GotoIf($[\"${YGG_O}\"=\"resume\"]?resume)\n\
      same => n(bad),UserEvent(YggQueue,req: ${YGG_R},status: error)\n\
@@ -2079,9 +2096,10 @@ pub(super) fn queue_control_context() -> String {
         .to_string()
 }
 
-/// Context `ygg-followme`: attiva (`YGG_OP=on`) o disattiva (`off`) il
+/// Context `ygg-followme`: attiva (`YGG_OP=on`), disattiva (`off`) o semina
+/// (`seed`: scrive `1` solo se la chiave manca, nella stessa esecuzione) il
 /// follow-me dell'interno `YGG_EXT` del tenant `YGG_SLUG` per `yggdrasil`
-/// via ARI, come `ygg-astdb`. Risponde con
+/// via ARI, come `ygg-astdb`. Risponde con lo stato che resta in AstDB:
 /// `UserEvent(YggFollowMe,req: …,status: ok,active: 0|1)` o `status: error`.
 pub(super) fn follow_me_control_context() -> String {
     "[ygg-followme]\n\
@@ -2096,6 +2114,7 @@ pub(super) fn follow_me_control_context() -> String {
      same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-${YGG_S}-sys_internal,${YGG_X},1)}]?bad)\n\
      same => n,GotoIf($[\"${YGG_O}\"=\"on\"]?on)\n\
      same => n,GotoIf($[\"${YGG_O}\"=\"off\"]?off)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"seed\"]?seed)\n\
      same => n(bad),UserEvent(YggFollowMe,req: ${YGG_R},status: error)\n\
      same => n,Hangup()\n\
      same => n(on),Set(DB(ygg/${YGG_S}/followme/${YGG_X})=1)\n\
@@ -2103,6 +2122,10 @@ pub(super) fn follow_me_control_context() -> String {
      same => n,Hangup()\n\
      same => n(off),Set(DB(ygg/${YGG_S}/followme/${YGG_X})=0)\n\
      same => n,UserEvent(YggFollowMe,req: ${YGG_R},status: ok,active: 0)\n\
+     same => n,Hangup()\n\
+     same => n(seed),GotoIf($[${DB_EXISTS(ygg/${YGG_S}/followme/${YGG_X})}]?seeded)\n\
+     same => n,Set(DB(ygg/${YGG_S}/followme/${YGG_X})=1)\n\
+     same => n(seeded),UserEvent(YggFollowMe,req: ${YGG_R},status: ok,active: ${DB(ygg/${YGG_S}/followme/${YGG_X})})\n\
      same => n,Hangup()\n\n"
         .to_string()
 }

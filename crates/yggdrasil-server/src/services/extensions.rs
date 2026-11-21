@@ -226,6 +226,13 @@ pub async fn delete_extension(
         return Err(ServiceError::InUse { by });
     }
     super::hotdesk::release_extension(state, tenant, &extension).await?;
+    let agent_of: Vec<String> = yggdrasil_telephony::queue::list_queues(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?
+        .into_iter()
+        .filter(|queue| queue.dynamic_agents.iter().any(|agent| agent == number))
+        .map(|queue| queue.number)
+        .collect();
     let deleted = delete_unless_in_use(
         || domain::delete_extension(&tenant.db, number),
         || super::destination_blockers(&tenant.db, DestinationKind::Extension, number),
@@ -234,6 +241,7 @@ pub async fn delete_extension(
     if !deleted {
         return Err(ServiceError::NotFound);
     }
+    super::queue_agents::remove_deleted(state, tenant, number, &agent_of).await;
     super::follow_me::forget(state, tenant, number).await;
     regenerate_and_reload(state).await
 }

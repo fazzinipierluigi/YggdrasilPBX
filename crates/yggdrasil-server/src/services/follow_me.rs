@@ -1,7 +1,8 @@
 //! Follow-me dell'interno: la catena sta in MongoDB, lo stato «attivo» in
 //! AstDB (`ygg/{slug}/followme/{interno}`: `1` attivo, `0` spento) con una
-//! copia in MongoDB. La copia semina la chiave solo dove manca: uno `0`
-//! scritto da `*21` non si sovrascrive mai.
+//! copia in MongoDB. La copia semina la chiave solo dove manca, con
+//! l'operazione `seed` di `ygg-followme`: uno `0` scritto da `*21` non si
+//! sovrascrive mai. A chiave assente il dialplan usa la copia generata.
 
 use super::astdb::{AstDb, AstDbError};
 use super::queue_agents::SyncError;
@@ -207,7 +208,19 @@ pub(crate) async fn sync_tenant(
                     domain::set_follow_me_active_copy(db, number, active).await?;
                 }
             }
-            None if *copy => astdb.put(&family, number, "1").await?,
+            // Scrive solo se la chiave manca ancora: un `*21` arrivato dopo
+            // la lettura resta. Se l'exten non è ancora caricato ci riprova
+            // il prossimo giro, e intanto il dialplan usa la copia.
+            None if *copy => match astdb.follow_me_seed(slug, number).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    domain::set_follow_me_active_copy(db, number, false).await?;
+                }
+                Err(AstDbError::Failed) => {
+                    tracing::debug!("tenant {slug}: follow-me di {number} non ancora seminato");
+                }
+                Err(error) => return Err(error.into()),
+            },
             None => {}
         }
     }

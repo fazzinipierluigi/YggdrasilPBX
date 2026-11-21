@@ -7,6 +7,7 @@
 
 use super::{ServiceError, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
+use mongodb::Database;
 use serde::Serialize;
 use std::path::Path;
 use tokio::sync::Semaphore;
@@ -138,13 +139,16 @@ pub(crate) async fn convert_and_store(
     name: &str,
     bytes: Vec<u8>,
 ) -> Result<u32, ServiceError> {
-    let _slot = CONVERSIONS
+    let slot = CONVERSIONS
         .acquire()
         .await
         .map_err(ServiceError::internal)?;
     let dir = sound_dir(data_dir, slug.as_str());
     let name = name.to_string();
     tokio::task::spawn_blocking(move || {
+        // Nella closure: se chi ha chiesto la conversione sparisce, il
+        // permesso resta occupato finché la conversione gira.
+        let _slot = slot;
         let converted = convert(&bytes).map_err(|error| match error {
             TelephonyError::InvalidValue(message) => ServiceError::Invalid {
                 field: "file",
@@ -160,10 +164,55 @@ pub(crate) async fn convert_and_store(
     .map_err(ServiceError::internal)?
 }
 
+/// Converte `bytes`, scrive i file e aggiorna durata e origine dell'audio
+/// esistente. Se la voce è sparita nel frattempo toglie i file e risponde
+/// `NotFound`: chi chiama non deve dire «salvato».
+pub(crate) async fn replace_content(
+    db: &Database,
+    data_dir: &Path,
+    slug: &TenantSlug,
+    name: &str,
+    bytes: Vec<u8>,
+    origin: SoundOrigin,
+) -> Result<u32, ServiceError> {
+    let duration = convert_and_store(data_dir, slug, name, bytes).await?;
+    let updated = set_sound_content(db, name, duration, origin)
+        .await
+        .map_err(ServiceError::internal)?;
+    if !updated {
+        let dir = sound_dir(data_dir, slug.as_str());
+        let owned = name.to_string();
+        let removed = tokio::task::spawn_blocking(move || remove_sound_files(&dir, &owned)).await;
+        if !matches!(removed, Ok(Ok(()))) {
+            tracing::warn!("file dell'audio cancellato {name} non tolti");
+        }
+        return Err(ServiceError::NotFound);
+    }
+    Ok(duration)
+}
+
+/// Esegue `work` in un task proprio: se il client chiude, file e MongoDB
+/// arrivano comunque in fondo insieme.
+async fn detached<T: Send + 'static>(
+    work: impl Future<Output = Result<T, ServiceError>> + Send + 'static,
+) -> Result<T, ServiceError> {
+    tokio::spawn(work).await.map_err(ServiceError::internal)?
+}
+
 /// Carica il contenuto di un audio (WAV o MP3): lo crea se non esiste,
 /// altrimenti ne sostituisce i file senza cambiare nome, descrizione e
-/// codice.
+/// codice. Prosegue anche se il chiamante sparisce.
 pub async fn upload(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    bytes: Vec<u8>,
+) -> Result<SoundInfo, ServiceError> {
+    let (state, tenant, name) = (state.clone(), tenant.clone(), name.to_string());
+    detached(async move { upload_now(&state, &tenant, &name, bytes).await }).await
+}
+
+async fn upload_now(
     state: &AppState,
     tenant: &TenantContext,
     name: &str,
@@ -181,12 +230,19 @@ pub async fn upload(
     }
     validate_identifier(name)
         .map_err(|error| ServiceError::from_validation(error, "name", false))?;
-    let duration = convert_and_store(&state.asterisk_data_dir, &tenant.slug, name, bytes).await?;
     if known {
-        set_sound_content(&tenant.db, name, duration, SoundOrigin::Uploaded)
-            .await
-            .map_err(ServiceError::internal)?;
+        replace_content(
+            &tenant.db,
+            &state.asterisk_data_dir,
+            &tenant.slug,
+            name,
+            bytes,
+            SoundOrigin::Uploaded,
+        )
+        .await?;
     } else {
+        let duration =
+            convert_and_store(&state.asterisk_data_dir, &tenant.slug, name, bytes).await?;
         domain::create_sound(
             &tenant.db,
             name,
@@ -200,6 +256,31 @@ pub async fn upload(
     }
     regenerate_and_reload(state).await?;
     get(state, tenant, name).await
+}
+
+/// Crea la voce e ne carica il contenuto; se il file non è valido la voce
+/// non resta. Prosegue anche se il chiamante sparisce.
+pub async fn create_with_file(
+    state: &AppState,
+    tenant: &TenantContext,
+    input: NewSound,
+    bytes: Vec<u8>,
+) -> Result<SoundInfo, ServiceError> {
+    let (state, tenant) = (state.clone(), tenant.clone());
+    detached(async move {
+        let name = input.name.clone();
+        create_pending(&state, &tenant, input).await?;
+        match upload_now(&state, &tenant, &name, bytes).await {
+            Ok(sound) => Ok(sound),
+            Err(error) => {
+                if let Err(cleanup) = delete(&state, &tenant, &name).await {
+                    tracing::warn!("voce dell'audio {name} non tolta: {cleanup:?}");
+                }
+                Err(error)
+            }
+        }
+    })
+    .await
 }
 
 /// File oltre il limite di dimensione.
@@ -281,5 +362,54 @@ pub async fn file(
         Ok(bytes) => Ok(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(ServiceError::NotFound),
         Err(error) => Err(ServiceError::internal(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WAV PCM 16 bit mono a 48 kHz: abbastanza lungo da tenere occupata la
+    /// conversione mentre il chiamante sparisce.
+    fn long_wav(seconds: u32) -> Vec<u8> {
+        let rate = 48_000u32;
+        let data: Vec<u8> = (0..rate * seconds)
+            .flat_map(|i| (((i % 64) as i16 - 32) * 256).to_le_bytes())
+            .collect();
+        let mut out = Vec::with_capacity(data.len() + 44);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&rate.to_le_bytes());
+        out.extend_from_slice(&(rate * 2).to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&data);
+        out
+    }
+
+    /// Il permesso segue la conversione, non il future di chi l'ha chiesta:
+    /// un client che chiude non fa superare il limite di conversioni.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_caller_keeps_the_conversion_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let slug = TenantSlug::parse("acme").unwrap();
+        let bytes = long_wav(100);
+        let conversion = convert_and_store(dir.path(), &slug, "lungo", bytes);
+        let dropped = tokio::time::timeout(std::time::Duration::from_millis(30), conversion).await;
+        assert!(dropped.is_err(), "conversione finita troppo presto");
+        assert_eq!(CONVERSIONS.available_permits(), 1);
+        for _ in 0..3000 {
+            if CONVERSIONS.available_permits() == 2 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("permesso non restituito");
     }
 }

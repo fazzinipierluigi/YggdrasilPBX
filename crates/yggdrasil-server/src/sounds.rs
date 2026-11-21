@@ -180,29 +180,16 @@ async fn create_handler(
         field: "name",
         message: "il nome è obbligatorio".to_string(),
     })?;
-    let created = service::create_pending(
-        &state,
-        &tenant_ctx,
-        NewSound {
-            name: name.clone(),
-            description: form.description,
-            phone_code: form.phone_code,
-        },
-    )
-    .await?;
-    let Some(file) = form.file else {
-        return Ok((StatusCode::CREATED, Json(created)).into_response());
+    let input = NewSound {
+        name,
+        description: form.description,
+        phone_code: form.phone_code,
     };
-    match service::upload(&state, &tenant_ctx, &name, file).await {
-        Ok(sound) => Ok((StatusCode::CREATED, Json(sound)).into_response()),
-        Err(error) => {
-            // Il file non è valido: la voce appena creata non resta a metà.
-            if let Err(cleanup) = service::delete(&state, &tenant_ctx, &name).await {
-                tracing::warn!("voce dell'audio {name} non tolta: {cleanup:?}");
-            }
-            Err(error)
-        }
-    }
+    let created = match form.file {
+        Some(file) => service::create_with_file(&state, &tenant_ctx, input, file).await?,
+        None => service::create_pending(&state, &tenant_ctx, input).await?,
+    };
+    Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 
 async fn upload_handler(

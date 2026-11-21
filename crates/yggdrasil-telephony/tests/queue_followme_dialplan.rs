@@ -470,7 +470,7 @@ async fn star46_pauses_and_resumes_every_queue() {
     assert_eq!(outcome.played, ["ss-noservice"]);
 }
 
-/// Follow-me: 15 s di squillo, poi `steps`.
+/// Follow-me non attivo: 15 s di squillo, poi `steps`.
 async fn follow(db: &mongodb::Database, number: &str, steps: Vec<(Destination, u8)>) {
     let mut follow_me = FollowMe::new(
         steps
@@ -481,6 +481,16 @@ async fn follow(db: &mongodb::Database, number: &str, steps: Vec<(Destination, u
             })
             .collect(),
     );
+    follow_me.active_copy = false;
+    assert!(set_follow_me(db, number, Some(&follow_me)).await.unwrap());
+}
+
+/// Come [`follow`], con la copia «attivo» (un follow-me migrato).
+async fn follow_active(db: &mongodb::Database, number: &str) {
+    let mut follow_me = FollowMe::new(vec![FollowMeStep {
+        destination: to(DestinationKind::External, MOBILE),
+        ring_s: 20,
+    }]);
     follow_me.active_copy = true;
     assert!(set_follow_me(db, number, Some(&follow_me)).await.unwrap());
 }
@@ -825,6 +835,129 @@ async fn star77_starts_the_recording_only_for_allowed_extensions() {
     let long = dial_code(&generated, &from_phone("100", "*7712345"));
     assert!(long.stasis.is_empty());
     assert_eq!(long.played, ["ss-noservice"]);
+}
+
+/// Ruling R10: a chiave assente decide la copia generata, così un follow-me
+/// migrato funziona anche prima della semina; uno `0` resta spento.
+#[tokio::test]
+async fn a_migrated_follow_me_fires_before_the_seed() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    follow_active(&db, "100").await;
+    let generated = generate(&mongo).await;
+    let key = "ygg/acme/followme/100";
+
+    let absent = dial_code(&generated, &from_phone("101", "100"));
+    assert_eq!(
+        events(&absent, "kind: follow_me,extension: 100,result: enter").len(),
+        1
+    );
+
+    let mut off = from_phone("101", "100");
+    off.db.insert(key.to_string(), "0".to_string());
+    let off = dial_code(&generated, &off);
+    assert!(events(&off, "kind: follow_me").is_empty());
+    assert_eq!(off.endpoints(), ["acme-100"]);
+}
+
+/// `*21` a chiave assente inverte lo stato effettivo della copia.
+#[tokio::test]
+async fn star21_on_a_missing_key_inverts_the_copy() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    follow_active(&db, "100").await;
+    follow(
+        &db,
+        "101",
+        vec![(to(DestinationKind::External, MOBILE), 20)],
+    )
+    .await;
+    let generated = generate(&mongo).await;
+
+    let was_on = dial_code(&generated, &from_phone("100", "*21"));
+    assert_eq!(was_on.db["ygg/acme/followme/100"], "0");
+    assert_eq!(was_on.played, ["de-activated"]);
+
+    let was_off = dial_code(&generated, &from_phone("101", "*21"));
+    assert_eq!(was_off.db["ygg/acme/followme/101"], "1");
+    assert_eq!(was_off.played, ["activated"]);
+}
+
+/// Ruling R10: `seed` scrive `1` solo se la chiave manca.
+#[tokio::test]
+async fn follow_me_seed_writes_only_a_missing_key() {
+    let mongo = common::start().await;
+    tenant(&mongo).await;
+    let generated = generate(&mongo).await;
+    let key = "ygg/acme/followme/100";
+    let call = |stored: Option<&str>| Call {
+        number: "run".to_string(),
+        vars: HashMap::from([
+            ("YGG_REQ".to_string(), "r1".to_string()),
+            ("YGG_OP".to_string(), "seed".to_string()),
+            ("YGG_SLUG".to_string(), "acme".to_string()),
+            ("YGG_EXT".to_string(), "100".to_string()),
+        ]),
+        db: stored
+            .map(|value| HashMap::from([(key.to_string(), value.to_string())]))
+            .unwrap_or_default(),
+        ..Call::default()
+    };
+    let missing = run(&generated.contexts, "ygg-followme", "run", &call(None));
+    assert_eq!(missing.db[key], "1");
+    assert_eq!(events(&missing, "status: ok,active: 1").len(), 1);
+    let off = run(&generated.contexts, "ygg-followme", "run", &call(Some("0")));
+    assert_eq!(off.db[key], "0");
+    assert_eq!(events(&off, "status: ok,active: 0").len(), 1);
+}
+
+/// I messaggi di `*77` escono nella lingua del tenant.
+#[tokio::test]
+async fn star77_sets_the_language_before_stasis() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    set_can_record_sounds(&db, "100", true).await.unwrap();
+    let mut settings = yggdrasil_telephony::settings::get_settings(&db)
+        .await
+        .unwrap();
+    settings.language = yggdrasil_telephony::settings::SystemLanguage::En;
+    yggdrasil_telephony::settings::update_settings(&db, &settings)
+        .await
+        .unwrap();
+    let generated = generate(&mongo).await;
+    let allowed = dial_code(&generated, &from_phone("100", "*7712"));
+    assert_eq!(allowed.stasis, ["yggdrasil-record,acme,12"]);
+    assert_eq!(
+        allowed.vars.get("CHANNEL(language)").map(String::as_str),
+        Some("en")
+    );
+}
+
+/// Un interno cancellato (exten sparito da `sys_agent`) deve poter uscire.
+#[tokio::test]
+async fn control_context_removes_a_member_without_exten() {
+    let mongo = common::start().await;
+    tenant(&mongo).await;
+    let generated = generate(&mongo).await;
+    let orphan = "Local/999@tenant-acme-sys_agent/n";
+    let call = |op: &str| Call {
+        number: "run".to_string(),
+        vars: HashMap::from([
+            ("YGG_REQ".to_string(), "r1".to_string()),
+            ("YGG_OP".to_string(), op.to_string()),
+            ("YGG_SLUG".to_string(), "acme".to_string()),
+            ("YGG_QUEUE".to_string(), "600".to_string()),
+            ("YGG_EXT".to_string(), "999".to_string()),
+        ]),
+        queue_members: HashMap::from([("acme-600".to_string(), vec![orphan.to_string()])]),
+        ..Call::default()
+    };
+    let removed = run(&generated.contexts, "ygg-queue", "run", &call("remove"));
+    assert!(removed.queue_members["acme-600"].is_empty());
+    assert!(events(&removed, "status: error").is_empty());
+    // `pause` resta vietata su un interno sconosciuto.
+    let paused = run(&generated.contexts, "ygg-queue", "run", &call("pause"));
+    assert_eq!(events(&paused, "status: error").len(), 1);
 }
 
 #[tokio::test]
