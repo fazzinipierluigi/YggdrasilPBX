@@ -115,6 +115,9 @@ const RESUMED_SOUND: &str = "enabled";
 const FOLLOW_ME_ON_SOUND: &str = "activated";
 const FOLLOW_ME_OFF_SOUND: &str = "de-activated";
 const DENIED_SOUND: &str = "ss-noservice";
+/// Secondi in più del `Dial` del follow-me per la conferma di un passo
+/// esterno: due ascolti di `followme/options` (circa 4 s) con 5 s per il tasto.
+const CONFIRM_MARGIN_S: u32 = 30;
 /// Applicazione ARI della registrazione dal telefono (`*77`).
 pub const RECORD_APP: &str = "yggdrasil-record";
 
@@ -165,12 +168,35 @@ fn agent_interface(slug: &str, extension: &str) -> String {
     format!("Local/{extension}@tenant-{slug}-sys_agent/n")
 }
 
-/// `AddQueueMember` dell'operatore, con lo stato letto dal suo endpoint
-/// (`state_interface`): un operatore al telefono non squilla (`ringinuse = no`).
+/// `state_interface` dell'operatore: l'hint del suo exten in `sys_agent`.
+/// Il valore, salvato nei membri persistenti, non cambia con la postazione.
+/// L'hint unisce il suo endpoint e [`desk_device`]: raggiungibile se lo è
+/// almeno uno dei due (provato su Asterisk 22.11).
+fn agent_state(slug: &str, extension: &str) -> String {
+    format!("hint:{extension}@tenant-{slug}-sys_agent")
+}
+
+/// Device `Custom:` che dice se la postazione occupata dall'interno è
+/// raggiungibile. Lo slug non contiene `_` né gli interni `-`: un nome per
+/// tenant e interno. `extension` può essere una variabile del dialplan.
+pub(super) fn desk_device(slug: &str, extension: &str) -> String {
+    format!("Custom:yggat-{slug}-{extension}")
+}
+
+/// Chiave AstDB della pausa di un operatore in una coda. Asterisk conserva
+/// la pausa dei soli membri dinamici: per i fissi si perde al riavvio
+/// (provato su 22.11) e torna da qui.
+fn pause_key(slug: &str, queue: &str, extension: &str) -> String {
+    format!("ygg/{slug}/qpause/{queue}/{extension}")
+}
+
+/// `AddQueueMember` dell'operatore con il suo [`agent_state`]: un operatore
+/// al telefono non squilla (`ringinuse = no`).
 fn add_member(slug: &str, queue: &str, extension: &str) -> String {
     format!(
-        "AddQueueMember({slug}-{queue},{},0,,{extension},PJSIP/{slug}-{extension})",
-        agent_interface(slug, extension)
+        "AddQueueMember({slug}-{queue},{},0,,{extension},{})",
+        agent_interface(slug, extension),
+        agent_state(slug, extension)
     )
 }
 
@@ -1011,8 +1037,9 @@ impl<'a> AppTargets<'a> {
                 && self.extension_numbers.contains(member.as_str())
             {
                 text.push_str(&format!(
-                    "member => {},0,{member},PJSIP/{slug}-{member}\n",
-                    agent_interface(slug, member)
+                    "member => {},0,{member},{}\n",
+                    agent_interface(slug, member),
+                    agent_state(slug, member)
                 ));
             } else {
                 tracing::warn!(
@@ -1062,6 +1089,7 @@ impl<'a> AppTargets<'a> {
                 300,
             )
         });
+        steps.extend(self.queue_sync_steps(queue));
         steps.push(match max_wait {
             Some(seconds) => format!("Queue({slug}-{number},,,,{seconds})"),
             None => format!("Queue({slug}-{number})"),
@@ -1114,6 +1142,59 @@ impl<'a> AppTargets<'a> {
             queue_context(slug, number),
             exten_block("s", &steps)
         )
+    }
+
+    /// Passi prima di `Queue`, così `joinempty` decide sullo stato vero:
+    /// - per ogni operatore che può occupare una postazione, [`desk_device`]
+    ///   diventa `NOT_INUSE` se la postazione confermata in AstDB è
+    ///   raggiungibile, altrimenti `UNAVAILABLE`. Vale anche dopo un riavvio
+    ///   e per chi è entrato prima. L'occupato non passa da qui, perché un
+    ///   valore scritto ora resterebbe vecchio: lo controlla `sys_agent`;
+    /// - per ogni membro fisso, la pausa salvata in AstDB ([`pause_key`]).
+    fn queue_sync_steps(&self, queue: &Queue) -> Vec<String> {
+        let slug = self.slug;
+        let number = queue.number.as_str();
+        let known = |agent: &&String| {
+            validate_identifier(agent).is_ok() && self.extension_numbers.contains(agent.as_str())
+        };
+        let agents: BTreeSet<&String> = queue
+            .members
+            .iter()
+            .chain(&queue.dynamic_agents)
+            .filter(known)
+            .filter(|agent| self.desk_occupants.contains(agent.as_str()))
+            .collect();
+        let mut steps = Vec::new();
+        for (index, agent) in agents.into_iter().enumerate() {
+            steps.extend([
+                format!("Set(YGG_AT=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/{agent})}})}})"),
+                "Set(YGG_DS=UNAVAILABLE)".to_string(),
+                format!("GotoIf($[\"${{YGG_AT}}\"=\"\"]?d{index})"),
+                format!(
+                    "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/${{YGG_AT}})}})}}\"!=\"{agent}\"]?d{index})"
+                ),
+                format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-desk_${{YGG_AT}})}}]?d{index})"),
+                format!("Set(YGG_DS=${{DEVICE_STATE(PJSIP/{slug}-${{YGG_AT}})}})"),
+                format!(
+                    "(d{index})Set(DEVICE_STATE({})=${{IF($[\"${{YGG_DS}}\"=\"UNAVAILABLE\" | \"${{YGG_DS}}\"=\"INVALID\" | \"${{YGG_DS}}\"=\"UNKNOWN\"]?UNAVAILABLE:NOT_INUSE)}})",
+                    desk_device(slug, agent)
+                ),
+            ]);
+        }
+        for (index, member) in queue.members.iter().filter(known).enumerate() {
+            steps.extend([
+                format!(
+                    "GotoIf($[\"${{DB({})}}\"!=\"1\"]?r{index})",
+                    pause_key(slug, number, member)
+                ),
+                format!(
+                    "PauseQueueMember({slug}-{number},{})",
+                    agent_interface(slug, member)
+                ),
+                format!("(r{index})NoOp()"),
+            ]);
+        }
+        steps
     }
 
     /// Codici del telefono: restituisce gli `exten` per il context interno e
@@ -1202,12 +1283,14 @@ impl<'a> AppTargets<'a> {
                 steps.push(read_list(number));
                 steps.push(format!("GotoIf($[{} > 0]?out)", member_test(agent)));
                 steps.push(add_member(slug, number, agent));
+                steps.push(format!("Set(DB({})=0)", pause_key(slug, number, agent)));
                 steps.push(format!("Playback({AGENT_IN_SOUND})"));
                 steps.push("Hangup()".to_string());
                 steps.push(format!(
                     "(out)RemoveQueueMember({slug}-{number},{})",
                     agent_interface(slug, agent)
                 ));
+                steps.push(format!("Set(DB({})=0)", pause_key(slug, number, agent)));
                 steps.push(format!("Playback({AGENT_OUT_SOUND})"));
                 steps.push("Hangup()".to_string());
                 text.push_str(&exten_block(agent, &steps));
@@ -1235,6 +1318,7 @@ impl<'a> AppTargets<'a> {
                     steps.push(read_list(queue));
                     steps.push(format!("GotoIf($[{} > 0]?a{index})", member_test(agent)));
                     steps.push(add_member(slug, queue, agent));
+                    steps.push(format!("Set(DB({})=0)", pause_key(slug, queue, agent)));
                     steps.push(format!("(a{index})NoOp()"));
                 }
                 steps.push(format!("Playback({AGENT_IN_SOUND})"));
@@ -1249,6 +1333,7 @@ impl<'a> AppTargets<'a> {
                     } else {
                         step
                     });
+                    steps.push(format!("Set(DB({})=0)", pause_key(slug, queue, agent)));
                 }
                 steps.push(format!("Playback({AGENT_OUT_SOUND})"));
                 steps.push("Hangup()".to_string());
@@ -1270,6 +1355,11 @@ impl<'a> AppTargets<'a> {
                     steps.push(read_list(queue));
                     steps.push(format!("GotoIf($[{} = 0]?n{index})", member_test(agent)));
                     steps.push("Set(YGG_T=$[${YGG_T} + 1])".to_string());
+                    // La pausa di un fisso dopo un riavvio di Asterisk.
+                    let key = pause_key(slug, queue, agent);
+                    steps.push(format!("GotoIf($[\"${{DB({key})}}\"!=\"1\"]?k{index})"));
+                    steps.push(format!("PauseQueueMember({slug}-{queue},{interface})"));
+                    steps.push(format!("(k{index})NoOp()"));
                     steps.push(format!(
                         "Set(YGG_N=$[${{YGG_N}} + !${{QUEUE_MEMBER({slug}-{queue},paused,{interface})}}])"
                     ));
@@ -1278,9 +1368,15 @@ impl<'a> AppTargets<'a> {
                 steps.push(format!("GotoIf($[${{YGG_T}} = 0]?{codes},denied,1)"));
                 steps.push("GotoIf($[${YGG_N} > 0]?pause)".to_string());
                 steps.push(format!("UnpauseQueueMember(,{interface})"));
+                for queue in queues {
+                    steps.push(format!("Set(DB({})=0)", pause_key(slug, queue, agent)));
+                }
                 steps.push(format!("Playback({RESUMED_SOUND})"));
                 steps.push("Hangup()".to_string());
                 steps.push(format!("(pause)PauseQueueMember(,{interface})"));
+                for queue in queues {
+                    steps.push(format!("Set(DB({})=1)", pause_key(slug, queue, agent)));
+                }
                 steps.push(format!("Playback({PAUSED_SOUND})"));
                 steps.push("Hangup()".to_string());
                 text.push_str(&exten_block(agent, &steps));
@@ -1353,8 +1449,10 @@ impl<'a> AppTargets<'a> {
     }
 
     /// Context `tenant-{slug}-sys_agent`: per ogni interno, i suoi telefoni
-    /// e la postazione occupata, senza cellulare né follow-me. Solo se il
-    /// tenant ha code.
+    /// e la postazione occupata, senza cellulare né follow-me, e l'hint che
+    /// la coda legge come stato ([`agent_state`]). Con la postazione al
+    /// telefono risponde `Busy`: il device della postazione dice solo se è
+    /// raggiungibile. Solo se il tenant ha code.
     pub(super) fn agent_context(&self) -> String {
         if self.queues.is_empty() {
             return String::new();
@@ -1369,8 +1467,31 @@ impl<'a> AppTargets<'a> {
         let mut text = format!("[tenant-{}-sys_agent]\n", self.slug);
         for number in numbers {
             let mut steps = self.phone_steps(number, "", "", "");
+            let desk = self.desk_occupants.contains(number);
+            if desk && let Some(dial) = steps.pop() {
+                // Si arriva qui solo con una postazione confermata: gli
+                // altri casi saltano all'etichetta `dial`.
+                steps.push(format!(
+                    "Set(YGG_DS=${{DEVICE_STATE(PJSIP/{}-${{YGG_AT}})}})",
+                    self.slug
+                ));
+                steps.push("GotoIf($[\"${YGG_DS}\"=\"INUSE\" | \"${YGG_DS}\"=\"BUSY\" | \"${YGG_DS}\"=\"ONHOLD\" | \"${YGG_DS}\"=\"RINGINUSE\"]?busy)".to_string());
+                steps.push(dial);
+            }
             steps.push("Hangup()".to_string());
+            if desk {
+                steps.push("(busy)Busy()".to_string());
+            }
             text.push_str(&exten_block(number, &steps));
+            let device = if desk {
+                format!("&{}", desk_device(self.slug, number))
+            } else {
+                String::new()
+            };
+            text.push_str(&format!(
+                "exten => {number},hint,PJSIP/{}-{number}{device}\n",
+                self.slug
+            ));
         }
         text.push('\n');
         text
@@ -1423,17 +1544,6 @@ impl<'a> AppTargets<'a> {
             .unwrap_or_default();
 
         let mut legs: Vec<(String, Vec<String>)> = Vec::new();
-        let mut phones = self.phone_steps(
-            number,
-            &mobile_together
-                .map(|target| format!("&Local/{target}@tenant-{slug}-mob_{number}"))
-                .unwrap_or_default(),
-            "",
-            &format!("U({answer}^0^0)"),
-        );
-        phones.push("Hangup()".to_string());
-        legs.push(("phones".to_string(), phones));
-
         let mut delay = u32::from(initial);
         let mut final_step: Option<&Destination> = None;
         let mut position = 0;
@@ -1496,13 +1606,33 @@ impl<'a> AppTargets<'a> {
             delay += u32::from(ring);
         }
 
+        // I telefoni si fermano allo scadere della catena. La subroutine
+        // `U()` gira prima che la gamba risulti risposta: il `Dial` esterno
+        // resta aperto oltre, per chi risponde agli ultimi secondi e deve
+        // ascoltare e confermare, e finisce appena tutte le gambe sono chiuse.
+        let mut phones = self.phone_steps(
+            number,
+            &mobile_together
+                .map(|target| format!("&Local/{target}@tenant-{slug}-mob_{number}"))
+                .unwrap_or_default(),
+            &delay.to_string(),
+            &format!("U({answer}^0^0)"),
+        );
+        phones.push("Hangup()".to_string());
+        let confirms = follow_me.confirm_external
+            && legs
+                .iter()
+                .any(|(_, leg)| leg.iter().any(|step| step.starts_with("Set(__YGG_FM_EXT=")));
+        legs.insert(0, ("phones".to_string(), phones));
+        let total = delay + if confirms { CONFIRM_MARGIN_S } else { 0 };
+
         let mut steps = hop_guard("follow_me", number, number);
         steps.push(format!("(go){marker},result: enter)"));
         let targets: Vec<String> = legs
             .iter()
             .map(|(leg, _)| format!("Local/{leg}@{context}"))
             .collect();
-        steps.push(format!("Dial({},{delay})", targets.join("&")));
+        steps.push(format!("Dial({},{total})", targets.join("&")));
         steps.push(format!("{marker},result: no_answer)"));
         match final_step {
             Some(destination) if self.exists(destination) => {
@@ -1885,17 +2015,25 @@ pub(super) fn queue_control_context() -> String {
      same => n,GotoIf($[\"${YGG_O}\"=\"resume\"]?resume)\n\
      same => n(bad),UserEvent(YggQueue,req: ${YGG_R},status: error)\n\
      same => n,Hangup()\n\
-     same => n(add),AddQueueMember(${YGG_S}-${YGG_Q},${YGG_I},0,,${YGG_X},PJSIP/${YGG_S}-${YGG_X})\n\
-     same => n,UserEvent(YggQueue,req: ${YGG_R},status: ok,result: ${AQMSTATUS})\n\
+     same => n(add),AddQueueMember(${YGG_S}-${YGG_Q},${YGG_I},0,,${YGG_X},hint:${YGG_X}@tenant-${YGG_S}-sys_agent)\n\
+     same => n,GotoIf($[\"${AQMSTATUS}\"!=\"ADDED\"]?added)\n\
+     same => n,Set(DB(ygg/${YGG_S}/qpause/${YGG_Q}/${YGG_X})=0)\n\
+     same => n(added),UserEvent(YggQueue,req: ${YGG_R},status: ok,result: ${AQMSTATUS})\n\
      same => n,Hangup()\n\
      same => n(remove),RemoveQueueMember(${YGG_S}-${YGG_Q},${YGG_I})\n\
-     same => n,UserEvent(YggQueue,req: ${YGG_R},status: ok,result: ${RQMSTATUS})\n\
+     same => n,GotoIf($[\"${RQMSTATUS}\"!=\"REMOVED\"]?removed)\n\
+     same => n,Set(DB(ygg/${YGG_S}/qpause/${YGG_Q}/${YGG_X})=0)\n\
+     same => n(removed),UserEvent(YggQueue,req: ${YGG_R},status: ok,result: ${RQMSTATUS})\n\
      same => n,Hangup()\n\
      same => n(pause),PauseQueueMember(${YGG_S}-${YGG_Q},${YGG_I})\n\
-     same => n,UserEvent(YggQueue,req: ${YGG_R},status: ok,result: ${PQMSTATUS})\n\
+     same => n,GotoIf($[\"${PQMSTATUS}\"!=\"PAUSED\"]?paused)\n\
+     same => n,Set(DB(ygg/${YGG_S}/qpause/${YGG_Q}/${YGG_X})=1)\n\
+     same => n(paused),UserEvent(YggQueue,req: ${YGG_R},status: ok,result: ${PQMSTATUS})\n\
      same => n,Hangup()\n\
      same => n(resume),UnpauseQueueMember(${YGG_S}-${YGG_Q},${YGG_I})\n\
-     same => n,UserEvent(YggQueue,req: ${YGG_R},status: ok,result: ${UPQMSTATUS})\n\
+     same => n,GotoIf($[\"${UPQMSTATUS}\"!=\"UNPAUSED\"]?resumed)\n\
+     same => n,Set(DB(ygg/${YGG_S}/qpause/${YGG_Q}/${YGG_X})=0)\n\
+     same => n(resumed),UserEvent(YggQueue,req: ${YGG_R},status: ok,result: ${UPQMSTATUS})\n\
      same => n,Hangup()\n\
      same => n(read),Set(YGG_L=${QUEUE_MEMBER_LIST(${YGG_S}-${YGG_Q})})\n\
      same => n,GotoIf($[${LEN(${YGG_L})} >= 4000]?toolong)\n\
@@ -1904,7 +2042,17 @@ pub(super) fn queue_control_context() -> String {
      same => n,GotoIf($[${LEN(${YGG_C})} = 0]?done)\n\
      same => n,Set(YGG_E=${CUT(YGG_C,@,1)})\n\
      same => n,Set(YGG_E=${FILTER(0-9a-zA-Z_,${YGG_E:6})})\n\
-     same => n,UserEvent(YggQueue,req: ${YGG_R},status: item,member: ${YGG_E},paused: ${QUEUE_MEMBER(${YGG_S}-${YGG_Q},paused,${YGG_C})},state: ${DEVICE_STATE(PJSIP/${YGG_S}-${YGG_E})})\n\
+     same => n,GotoIf($[\"${DB(ygg/${YGG_S}/qpause/${YGG_Q}/${YGG_E})}\"!=\"1\"]?state)\n\
+     same => n,PauseQueueMember(${YGG_S}-${YGG_Q},${YGG_C})\n\
+     same => n(state),Set(YGG_T=${EXTENSION_STATE(${YGG_E}@tenant-${YGG_S}-sys_agent)})\n\
+     same => n,Set(YGG_A=${FILTER(0-9a-zA-Z_,${DB(ygg/${YGG_S}/at/${YGG_E})})})\n\
+     same => n,GotoIf($[\"${YGG_A}\"=\"\"]?item)\n\
+     same => n,GotoIf($[\"${FILTER(0-9a-zA-Z_,${DB(ygg/${YGG_S}/hotdesk/${YGG_A})})}\"!=\"${YGG_E}\"]?item)\n\
+     same => n,Set(YGG_DS=${DEVICE_STATE(PJSIP/${YGG_S}-${YGG_A})})\n\
+     same => n,GotoIf($[\"${YGG_DS}\"=\"INUSE\" | \"${YGG_DS}\"=\"BUSY\" | \"${YGG_DS}\"=\"ONHOLD\" | \"${YGG_DS}\"=\"RINGINUSE\"]?deskbusy)\n\
+     same => n,Goto(item)\n\
+     same => n(deskbusy),Set(YGG_T=INUSE)\n\
+     same => n(item),UserEvent(YggQueue,req: ${YGG_R},status: item,member: ${YGG_E},paused: ${QUEUE_MEMBER(${YGG_S}-${YGG_Q},paused,${YGG_C})},state: ${YGG_T})\n\
      same => n,Set(YGG_N=$[${YGG_N} + 1])\n\
      same => n,Goto(next)\n\
      same => n(done),UserEvent(YggQueue,req: ${YGG_R},status: ok,count: $[${YGG_N} - 1],waiting: ${QUEUE_WAITING_COUNT(${YGG_S}-${YGG_Q})})\n\

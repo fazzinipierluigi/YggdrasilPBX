@@ -1936,6 +1936,10 @@ fn hotdesk_context(slug: &str) -> String {
             db("at", "YGG_OLD")
         ),
         format!("Set(YGG_N=${{DB_DELETE({})}})", db("at", "YGG_OLD")),
+        format!(
+            "Set(DEVICE_STATE({})=UNAVAILABLE)",
+            apps::desk_device(slug, "${YGG_OLD}")
+        ),
         "(oldevent)UserEvent(YggHotDesk,action: logout,desk: ${YGG_DESK},user: ${YGG_OLD})"
             .to_string(),
         format!("(move)Set(YGG_PREV=${{FILTER(0-9a-zA-Z_,${{DB({})}})}})", db("at", "YGG_USER")),
@@ -1948,6 +1952,10 @@ fn hotdesk_context(slug: &str) -> String {
         "UserEvent(YggHotDesk,action: logout,desk: ${YGG_PREV},user: ${YGG_USER})".to_string(),
         format!("(store)Set(DB({})=${{YGG_USER}})", db("hotdesk", "YGG_DESK")),
         format!("Set(DB({})=${{YGG_DESK}})", db("at", "YGG_USER")),
+        format!(
+            "Set(DEVICE_STATE({})=NOT_INUSE)",
+            apps::desk_device(slug, "${YGG_USER}")
+        ),
         "UserEvent(YggHotDesk,action: login,desk: ${YGG_DESK},user: ${YGG_USER})".to_string(),
         "Playtones(!523/150,!659/150,!784/300)".to_string(),
         "Wait(1)".to_string(),
@@ -2006,6 +2014,10 @@ fn hotdesk_context(slug: &str) -> String {
             db("at", "YGG_OLD")
         ),
         format!("Set(YGG_N=${{DB_DELETE({})}})", db("at", "YGG_OLD")),
+        format!(
+            "Set(DEVICE_STATE({})=UNAVAILABLE)",
+            apps::desk_device(slug, "${YGG_OLD}")
+        ),
         "(event)UserEvent(YggHotDesk,action: logout,desk: ${YGG_DESK},user: ${YGG_OLD})"
             .to_string(),
         "(done)Playtones(!784/150,!659/150,!523/300)".to_string(),
@@ -2266,7 +2278,8 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
 /// valore è ancora quello atteso (`YGG_VALUE`), nella stessa esecuzione del
 /// dialplan. `YGG_OP` passa da `FILTER(a-z,…)`. Nel dialplan `DB()` e
 /// `DB_DELETE()` non sono bloccate come "pericolose" (verificato su
-/// Asterisk 22.11).
+/// Asterisk 22.11). Scrivere o cancellare una chiave `{slug}/at` aggiorna
+/// anche il device della postazione dell'operatore (`apps::desk_device`).
 fn astdb_context() -> String {
     "[ygg-astdb]\n\
      exten => answer,1,Answer()\n\
@@ -2291,12 +2304,16 @@ fn astdb_context() -> String {
      same => n,Hangup()\n\
      same => n(put),GotoIf($[\"${YGG_K}\"=\"\"]?bad)\n\
      same => n,Set(DB(ygg/${YGG_F}/${YGG_K})=${YGG_V})\n\
-     same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok)\n\
+     same => n,GotoIf($[\"${YGG_F:-3}\"!=\"/at\"]?putok)\n\
+     same => n,Set(DEVICE_STATE(Custom:yggat-${YGG_F:0:-3}-${YGG_K})=NOT_INUSE)\n\
+     same => n(putok),UserEvent(YggAstDb,req: ${YGG_R},status: ok)\n\
      same => n,Hangup()\n\
      same => n(del),GotoIf($[\"${YGG_K}\"=\"\"]?bad)\n\
      same => n,Set(YGG_X=${DB_EXISTS(ygg/${YGG_F}/${YGG_K})})\n\
      same => n,Set(YGG_D=${DB_DELETE(ygg/${YGG_F}/${YGG_K})})\n\
-     same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: ${YGG_X})\n\
+     same => n,GotoIf($[\"${YGG_F:-3}\"!=\"/at\"]?delok)\n\
+     same => n,Set(DEVICE_STATE(Custom:yggat-${YGG_F:0:-3}-${YGG_K})=UNAVAILABLE)\n\
+     same => n(delok),UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: ${YGG_X})\n\
      same => n,Hangup()\n\
      same => n(delif),GotoIf($[\"${YGG_K}\"=\"\"]?bad)\n\
      same => n,Set(YGG_X=${DB_EXISTS(ygg/${YGG_F}/${YGG_K})})\n\
@@ -2305,7 +2322,9 @@ fn astdb_context() -> String {
      same => n,GotoIf($[${LEN(${YGG_E})} != ${LEN(${DB_RESULT})}]?keep)\n\
      same => n,GotoIf($[\"${YGG_E}\"!=\"${YGG_V}\"]?keep)\n\
      same => n,Set(YGG_D=${DB_DELETE(ygg/${YGG_F}/${YGG_K})})\n\
-     same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: 1)\n\
+     same => n,GotoIf($[\"${YGG_F:-3}\"!=\"/at\"]?delifok)\n\
+     same => n,Set(DEVICE_STATE(Custom:yggat-${YGG_F:0:-3}-${YGG_K})=UNAVAILABLE)\n\
+     same => n(delifok),UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: 1)\n\
      same => n,Hangup()\n\
      same => n(keep),UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: 0)\n\
      same => n,Hangup()\n\

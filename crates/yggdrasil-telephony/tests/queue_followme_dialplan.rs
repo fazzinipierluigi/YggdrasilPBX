@@ -216,7 +216,7 @@ async fn queues_conf_has_the_queue_options_and_persistent_members() {
         "maxlen = 7",
         "joinempty = paused,unavailable,invalid",
         "leavewhenempty = paused,unavailable,invalid",
-        "member => Local/102@tenant-acme-sys_agent/n,0,102,PJSIP/acme-102",
+        "member => Local/102@tenant-acme-sys_agent/n,0,102,hint:102@tenant-acme-sys_agent",
     ] {
         assert!(
             queue.lines().any(|known| known == line),
@@ -374,7 +374,7 @@ async fn star45_queue_toggles_an_authorized_agent() {
     // Il membro entra con l'interfaccia dello stato del suo telefono.
     assert!(
         generated.text.contains(
-            "AddQueueMember(acme-600,Local/100@tenant-acme-sys_agent/n,0,,100,PJSIP/acme-100)"
+            "AddQueueMember(acme-600,Local/100@tenant-acme-sys_agent/n,0,,100,hint:100@tenant-acme-sys_agent)"
         ),
         "{}",
         generated.text
@@ -522,7 +522,7 @@ async fn follow_me_keeps_the_extension_ringing_during_external_steps() {
     let outcome = dial_code(&generated, &call);
     assert_eq!(
         outcome.dial_args[0],
-        format!("Local/phones@{context}&Local/x1@{context}&Local/x2@{context},45")
+        format!("Local/phones@{context}&Local/x1@{context}&Local/x2@{context},75")
     );
     assert_eq!(outcome.endpoints(), ["acme-100", "acme-prov", "acme-101"]);
     let block = section(&generated.text, context);
@@ -592,7 +592,7 @@ async fn follow_me_final_queue_step_stops_the_extension_ringing() {
     let context = "tenant-acme-fm_100";
     assert_eq!(
         outcome.dial_args[0],
-        format!("Local/phones@{context}&Local/x1@{context},35")
+        format!("Local/phones@{context}&Local/x1@{context},65")
     );
     assert_eq!(outcome.queues.len(), 1);
     assert_eq!(outcome.queues[0].0, "acme-600");
@@ -870,4 +870,229 @@ async fn control_context_adds_a_member_only_for_a_known_extension() {
     let unknown = run(&generated.contexts, "ygg-queue", "run", &call("999"));
     assert!(unknown.queue_members.is_empty());
     assert_eq!(events(&unknown, "status: error").len(), 1);
+}
+
+/// Tenant con la postazione 200 e l'operatore 100 autorizzato sulla coda 600.
+async fn tenant_with_desk(mongo: &common::TestMongo) -> mongodb::Database {
+    let db = tenant(mongo).await;
+    create_extension(&db, "200", "Postazione", "acme")
+        .await
+        .unwrap();
+    set_extension_options(&db, "200", None, 1, None, true)
+        .await
+        .unwrap();
+    edit_queue(&db, |queue| {
+        queue.dynamic_agents = vec!["100".to_string()];
+        queue.on_no_agents = Some(to(DestinationKind::Sound, "chiusura"));
+    })
+    .await;
+    db
+}
+
+fn occupied(mut call: Call) -> Call {
+    call.db
+        .insert("ygg/acme/at/100".to_string(), "200".to_string());
+    call.db
+        .insert("ygg/acme/hotdesk/200".to_string(), "100".to_string());
+    call
+}
+
+/// `state_interface` non cambia con la postazione: è l'hint dell'operatore,
+/// che unisce il suo endpoint e il device della postazione che occupa.
+#[tokio::test]
+async fn desk_agents_use_a_stable_hint_as_state_interface() {
+    let mongo = common::start().await;
+    let db = tenant_with_desk(&mongo).await;
+    edit_queue(&db, |queue| queue.members = vec!["102".to_string()]).await;
+    let generated = generate(&mongo).await;
+    assert!(
+        generated.queues.contains(
+            "member => Local/102@tenant-acme-sys_agent/n,0,102,hint:102@tenant-acme-sys_agent\n"
+        ),
+        "{}",
+        generated.queues
+    );
+    let agents = section(&generated.text, "tenant-acme-sys_agent");
+    assert!(
+        agents.contains("exten => 100,hint,PJSIP/acme-100&Custom:yggat-acme-100\n"),
+        "{agents}"
+    );
+    // La postazione non occupa nessuno: il suo hint è solo il suo endpoint.
+    assert!(
+        agents.contains("exten => 200,hint,PJSIP/acme-200\n"),
+        "{agents}"
+    );
+}
+
+/// Prima di entrare in coda il device segue la postazione: raggiungibile se
+/// la postazione confermata lo è, così `joinempty` non fa uscire la chiamata.
+#[tokio::test]
+async fn queue_entry_syncs_the_desk_reachability() {
+    let mongo = common::start().await;
+    let db = tenant_with_desk(&mongo).await;
+    create_inbound_route(
+        &db,
+        "ufficio",
+        "prov",
+        DID,
+        &to(DestinationKind::Queue, "600"),
+    )
+    .await
+    .unwrap();
+    let generated = generate(&mongo).await;
+    let device = "Custom:yggat-acme-100";
+
+    let mut call = occupied(incoming());
+    call.device_states = HashMap::from([
+        ("PJSIP/acme-100".to_string(), "UNAVAILABLE".to_string()),
+        ("PJSIP/acme-200".to_string(), "NOT_INUSE".to_string()),
+    ]);
+    let free = run(&generated.contexts, TRUNK_CONTEXT, DID, &call);
+    assert_eq!(free.device_states[device], "NOT_INUSE");
+
+    // Anche al telefono dalla postazione resta raggiungibile: l'occupato lo
+    // decide `sys_agent`, e la chiamata attende invece di uscire.
+    call.device_states
+        .insert("PJSIP/acme-200".to_string(), "INUSE".to_string());
+    let busy = run(&generated.contexts, TRUNK_CONTEXT, DID, &call);
+    assert_eq!(busy.device_states[device], "NOT_INUSE");
+
+    call.device_states
+        .insert("PJSIP/acme-200".to_string(), "UNAVAILABLE".to_string());
+    let off = run(&generated.contexts, TRUNK_CONTEXT, DID, &call);
+    assert_eq!(off.device_states[device], "UNAVAILABLE");
+
+    // Un valore rimasto in AstDB che la postazione non conferma non conta.
+    let mut stale = occupied(incoming());
+    stale
+        .db
+        .insert("ygg/acme/hotdesk/200".to_string(), "101".to_string());
+    let outcome = run(&generated.contexts, TRUNK_CONTEXT, DID, &stale);
+    assert_eq!(outcome.device_states[device], "UNAVAILABLE");
+}
+
+#[tokio::test]
+async fn an_agent_busy_on_the_desk_is_not_rung() {
+    let mongo = common::start().await;
+    tenant_with_desk(&mongo).await;
+    let generated = generate(&mongo).await;
+    let context = "tenant-acme-sys_agent";
+
+    let mut call = occupied(Call {
+        number: "100".to_string(),
+        ..Call::default()
+    });
+    let free = run(&generated.contexts, context, "100", &call);
+    assert_eq!(free.dial_args, ["PJSIP/acme-100&PJSIP/acme-200"]);
+
+    for state in ["INUSE", "BUSY", "ONHOLD", "RINGINUSE"] {
+        call.device_states = HashMap::from([("PJSIP/acme-200".to_string(), state.to_string())]);
+        let busy = run(&generated.contexts, context, "100", &call);
+        assert_eq!(busy.end, End::Busy, "{state}");
+        assert!(busy.dials.is_empty(), "{state}");
+    }
+}
+
+#[tokio::test]
+async fn desk_login_and_logout_update_the_agent_device() {
+    let mongo = common::start().await;
+    tenant_with_desk(&mongo).await;
+    let generated = generate(&mongo).await;
+    let hotdesk = section(&generated.text, "tenant-acme-sys_hotdesk");
+    assert!(
+        hotdesk.contains("Set(DEVICE_STATE(Custom:yggat-acme-${YGG_USER})=NOT_INUSE)"),
+        "{hotdesk}"
+    );
+    assert!(
+        hotdesk.contains("Set(DEVICE_STATE(Custom:yggat-acme-${YGG_OLD})=UNAVAILABLE)"),
+        "{hotdesk}"
+    );
+    let astdb = section(&generated.text, "ygg-astdb");
+    assert!(astdb.contains("=NOT_INUSE)"), "{astdb}");
+    assert!(astdb.contains("=UNAVAILABLE)"), "{astdb}");
+}
+
+/// Il `Dial` del follow-me lascia il tempo della conferma: i telefoni si
+/// fermano allo scadere, la gamba esterna che ha risposto no.
+#[tokio::test]
+async fn follow_me_leaves_time_for_the_confirmation() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    follow(
+        &db,
+        "100",
+        vec![(to(DestinationKind::External, MOBILE), 20)],
+    )
+    .await;
+    let generated = generate(&mongo).await;
+    let block = section(&generated.text, "tenant-acme-fm_100");
+    assert!(
+        block.contains("Dial(PJSIP/acme-100,35,U(tenant-acme-fma_100^0^0))"),
+        "{block}"
+    );
+    assert!(
+        block.contains("Dial(Local/phones@tenant-acme-fm_100&Local/x1@tenant-acme-fm_100,65)"),
+        "{block}"
+    );
+
+    // Senza conferma nessun margine.
+    let mut plain = FollowMe::new(vec![FollowMeStep {
+        destination: to(DestinationKind::External, MOBILE),
+        ring_s: 20,
+    }]);
+    plain.confirm_external = false;
+    set_follow_me(&db, "100", Some(&plain)).await.unwrap();
+    let generated = generate(&mongo).await;
+    let block = section(&generated.text, "tenant-acme-fm_100");
+    assert!(
+        block.contains("Dial(Local/phones@tenant-acme-fm_100&Local/x1@tenant-acme-fm_100,35)"),
+        "{block}"
+    );
+}
+
+/// La pausa di un membro fisso non sopravvive da sola al riavvio di
+/// Asterisk (provato su 22.11): sta in AstDB e torna prima della chiamata.
+#[tokio::test]
+async fn a_fixed_member_pause_survives_a_restart() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    create_inbound_route(
+        &db,
+        "ufficio",
+        "prov",
+        DID,
+        &to(DestinationKind::Queue, "600"),
+    )
+    .await
+    .unwrap();
+    let generated = generate(&mongo).await;
+    let agent = "Local/102@tenant-acme-sys_agent/n";
+    let key = "ygg/acme/qpause/600/102";
+    let members = HashMap::from([("acme-600".to_string(), vec![agent.to_string()])]);
+
+    let mut call = from_phone("102", "*46");
+    call.queue_members = members.clone();
+    let paused = dial_code(&generated, &call);
+    assert_eq!(paused.db[key], "1");
+    assert_eq!(paused.played, ["disabled"]);
+
+    // Dopo il riavvio la coda non ha la pausa, AstDB sì.
+    let mut entering = incoming();
+    entering.queue_members = members.clone();
+    entering.db = paused.db.clone();
+    let restored = run(&generated.contexts, TRUNK_CONTEXT, DID, &entering);
+    assert!(
+        restored
+            .paused
+            .contains(&("acme-600".to_string(), agent.to_string())),
+        "{:?}",
+        restored.paused
+    );
+
+    // `*46` dopo il riavvio vede la pausa e riprende.
+    call.db = paused.db;
+    let resumed = dial_code(&generated, &call);
+    assert_eq!(resumed.played, ["enabled"]);
+    assert!(resumed.paused.is_empty());
+    assert_eq!(resumed.db[key], "0");
 }

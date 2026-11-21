@@ -185,9 +185,9 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
     assert_eq!(response.status(), StatusCode::CREATED);
     let queues_conf = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
     assert!(queues_conf.contains("[acme-600]"));
-    assert!(
-        queues_conf.contains("member => Local/100@tenant-acme-sys_agent/n,0,100,PJSIP/acme-100")
-    );
+    assert!(queues_conf.contains(
+        "member => Local/100@tenant-acme-sys_agent/n,0,100,hint:100@tenant-acme-sys_agent"
+    ));
 }
 
 #[tokio::test]
@@ -331,9 +331,9 @@ async fn update_with_scrittura_permission_replaces_members() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let queues_conf = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
-    assert!(
-        queues_conf.contains("member => Local/102@tenant-acme-sys_agent/n,0,102,PJSIP/acme-102")
-    );
+    assert!(queues_conf.contains(
+        "member => Local/102@tenant-acme-sys_agent/n,0,102,hint:102@tenant-acme-sys_agent"
+    ));
     assert!(!queues_conf.contains("member => Local/100@"));
 }
 

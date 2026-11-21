@@ -133,6 +133,10 @@ pub fn parse_dialplan(text: &str) -> Dialplan {
         let (context, exten) = current.as_mut().expect("riga fuori da un context");
         let extens = contexts.get_mut(context.as_str()).unwrap();
         if let Some(rest) = line.strip_prefix("exten => ") {
+            // Un hint non è una priorità: non entra nei passi.
+            if rest.split(',').nth(1) == Some("hint") {
+                continue;
+            }
             let (name, app) = rest.split_once(",1,").unwrap_or_else(|| panic!("{line}"));
             *exten = name.to_string();
             assert!(
@@ -190,6 +194,8 @@ pub struct Call {
     pub queue_members: HashMap<String, Vec<String>>,
     /// `(coda, interfaccia)` in pausa all'inizio.
     pub paused: HashSet<(String, String)>,
+    /// Stato dei device (`PJSIP/…`, `Custom:…`); senza voce `NOT_INUSE`.
+    pub device_states: HashMap<String, String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -228,6 +234,8 @@ pub struct Outcome {
     pub paused: HashSet<(String, String)>,
     /// Argomenti di ogni `Stasis`.
     pub stasis: Vec<String>,
+    /// Stato dei device alla fine.
+    pub device_states: HashMap<String, String>,
 }
 
 impl Outcome {
@@ -255,6 +263,7 @@ struct Shared {
     queue_members: HashMap<String, Vec<String>>,
     paused: HashSet<(String, String)>,
     stasis: Vec<String>,
+    device_states: HashMap<String, String>,
 }
 
 struct Machine<'a> {
@@ -550,6 +559,13 @@ impl Machine<'_> {
                     .contains(&(queue.to_string(), interface.to_string())),
             );
         }
+        if let Some(device) = call("DEVICE_STATE") {
+            return shared
+                .device_states
+                .get(device)
+                .cloned()
+                .unwrap_or_else(|| "NOT_INUSE".to_string());
+        }
         if let Some(args) = call("FIELDNUM") {
             let (name, value) = args.split_once(",\\,,").expect("FIELDNUM con la virgola");
             let list = self.vars.get(name).cloned().unwrap_or_default();
@@ -610,6 +626,7 @@ pub fn run(contexts: &Dialplan, context: &str, exten: &str, call: &Call) -> Outc
             .collect(),
         queue_members: call.queue_members.clone(),
         paused: call.paused.clone(),
+        device_states: call.device_states.clone(),
         ..Shared::default()
     };
     let mut machine = Machine {
@@ -636,6 +653,7 @@ pub fn run(contexts: &Dialplan, context: &str, exten: &str, call: &Call) -> Outc
         queue_members: shared.queue_members,
         paused: shared.paused,
         stasis: shared.stasis,
+        device_states: shared.device_states,
     }
 }
 
@@ -818,6 +836,11 @@ fn execute(
                 } else if let Some(key) = var.strip_prefix("DB(").and_then(|v| v.strip_suffix(')'))
                 {
                     shared.db.insert(key.to_string(), value);
+                } else if let Some(device) = var
+                    .strip_prefix("DEVICE_STATE(")
+                    .and_then(|v| v.strip_suffix(')'))
+                {
+                    shared.device_states.insert(device.to_string(), value);
                 } else if let Some(name) = var.strip_prefix("__") {
                     machine.inherit.insert(name.to_string());
                     machine.vars.insert(name.to_string(), value);

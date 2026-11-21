@@ -163,7 +163,9 @@ async fn generate_config_writes_queue_section_and_dialplan_entry() {
     let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
     assert!(queues.contains("[acme-600]"));
     assert!(queues.contains("strategy = ringall"));
-    assert!(queues.contains("member => Local/100@tenant-acme-sys_agent/n,0,100,PJSIP/acme-100"));
+    assert!(queues.contains(
+        "member => Local/100@tenant-acme-sys_agent/n,0,100,hint:100@tenant-acme-sys_agent"
+    ));
 
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert!(dialplan.contains("same => n,Queue(acme-600)"));
@@ -2688,7 +2690,9 @@ async fn queues_never_ring_the_members_mobile() {
     let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
 
     assert!(
-        queues.contains("member => Local/100@tenant-acme-sys_agent/n,0,100,PJSIP/acme-100\n"),
+        queues.contains(
+            "member => Local/100@tenant-acme-sys_agent/n,0,100,hint:100@tenant-acme-sys_agent\n"
+        ),
         "{queues}"
     );
     // Il canale dell'operatore fa squillare i telefoni, mai il cellulare.
@@ -3202,12 +3206,16 @@ same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: ${YGG_X},value: ${F
 same => n,Hangup()
 same => n(put),GotoIf($[\"${YGG_K}\"=\"\"]?bad)
 same => n,Set(DB(ygg/${YGG_F}/${YGG_K})=${YGG_V})
-same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok)
+same => n,GotoIf($[\"${YGG_F:-3}\"!=\"/at\"]?putok)
+same => n,Set(DEVICE_STATE(Custom:yggat-${YGG_F:0:-3}-${YGG_K})=NOT_INUSE)
+same => n(putok),UserEvent(YggAstDb,req: ${YGG_R},status: ok)
 same => n,Hangup()
 same => n(del),GotoIf($[\"${YGG_K}\"=\"\"]?bad)
 same => n,Set(YGG_X=${DB_EXISTS(ygg/${YGG_F}/${YGG_K})})
 same => n,Set(YGG_D=${DB_DELETE(ygg/${YGG_F}/${YGG_K})})
-same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: ${YGG_X})
+same => n,GotoIf($[\"${YGG_F:-3}\"!=\"/at\"]?delok)
+same => n,Set(DEVICE_STATE(Custom:yggat-${YGG_F:0:-3}-${YGG_K})=UNAVAILABLE)
+same => n(delok),UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: ${YGG_X})
 same => n,Hangup()
 same => n(delif),GotoIf($[\"${YGG_K}\"=\"\"]?bad)
 same => n,Set(YGG_X=${DB_EXISTS(ygg/${YGG_F}/${YGG_K})})
@@ -3216,7 +3224,9 @@ same => n,Set(YGG_E=${FILTER(-0-9a-zA-Z_,${DB_RESULT})})
 same => n,GotoIf($[${LEN(${YGG_E})} != ${LEN(${DB_RESULT})}]?keep)
 same => n,GotoIf($[\"${YGG_E}\"!=\"${YGG_V}\"]?keep)
 same => n,Set(YGG_D=${DB_DELETE(ygg/${YGG_F}/${YGG_K})})
-same => n,UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: 1)
+same => n,GotoIf($[\"${YGG_F:-3}\"!=\"/at\"]?delifok)
+same => n,Set(DEVICE_STATE(Custom:yggat-${YGG_F:0:-3}-${YGG_K})=UNAVAILABLE)
+same => n(delifok),UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: 1)
 same => n,Hangup()
 same => n(keep),UserEvent(YggAstDb,req: ${YGG_R},status: ok,found: 0)
 same => n,Hangup()
