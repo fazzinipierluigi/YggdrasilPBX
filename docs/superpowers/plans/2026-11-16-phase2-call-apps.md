@@ -159,11 +159,11 @@
 - Consumes: marcatori dei Task 5 e 6.
 - Produces: passaggi nuovi con le frasi della spec §7 («IVR Benvenuto: premuto 2 → coda Vendite», «IVR Benvenuto: nessuna scelta → …», «IVR Benvenuto: opzione non valida → …», «Ring group Commerciale: risposto da interno 101», «… nessuna risposta → …», «Coda Vendite: attesa 45 s → risposto da interno 102», «… tempo massimo → …», «… nessun operatore → …», «Follow-me di 100: passo 2 (cellulare) → risposto», «Audio Chiusura e riaggancio», uscita esterna rifiutata, limite di salti); coda con nome e numero; un solo record per chiamata.
 
-- [ ] **Step 1: Test (falliscono)** con fixture vere registrate su Asterisk 22 (come nei pezzi precedenti) per IVR con scelta, ring group con secondo membro, coda con attesa e risposta, follow-me con passo esterno; frasi e colonne; la linea del tempo web mostra i passaggi nuovi con icona e frase da `step_sentence` (non il ramo generico); passaggi esistenti invariati.
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa.**
-- [ ] **Step 4:** build-site + `cargo test --workspace` + clippy → PASS.
-- [ ] **Step 5: Commit** `feat: IVR, ring group, code e follow-me nel registro chiamate`.
+- [x] **Step 1: Test (falliscono)** con fixture vere registrate su Asterisk 22 (come nei pezzi precedenti) per IVR con scelta, ring group con secondo membro, coda con attesa e risposta, follow-me con passo esterno; frasi e colonne; la linea del tempo web mostra i passaggi nuovi con icona e frase da `step_sentence` (non il ramo generico); passaggi esistenti invariati.
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa.**
+- [x] **Step 4:** build-site + `cargo test --workspace` + clippy → PASS.
+- [x] **Step 5: Commit** `feat: IVR, ring group, code e follow-me nel registro chiamate`.
 
 ### Task 9: Pannello web
 
