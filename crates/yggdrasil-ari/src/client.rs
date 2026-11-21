@@ -17,6 +17,10 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// reload lento e limitano l'attesa con un Asterisk bloccato.
 const RELOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Timeout dello scaricamento di una registrazione (fino a 10 minuti a
+/// 8 kHz, circa 10 MB, in loopback).
+const RECORDING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Risposta di `GET /ari/asterisk/info`, nella forma di un Asterisk reale
 /// (modello `AsteriskInfo` di `rest-api/asterisk.json`). Si leggono solo i
 /// campi usati: gli altri (`config`, `status`) vengono ignorati.
@@ -241,6 +245,164 @@ impl AriClient {
             reqwest::StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
             other => Err(AriError::UnexpectedStatus(other.as_u16())),
         }
+    }
+
+    /// Esito di una richiesta di controllo su un canale o una registrazione.
+    async fn expect_success(
+        response: Result<reqwest::Response, reqwest::Error>,
+    ) -> Result<(), AriError> {
+        let response = response?;
+        let status = response.status();
+        if status.is_success() {
+            Ok(())
+        } else if status == reqwest::StatusCode::UNAUTHORIZED {
+            Err(AriError::Unauthorized)
+        } else {
+            Err(AriError::UnexpectedStatus(status.as_u16()))
+        }
+    }
+
+    /// Risponde al canale (`POST /channels/{id}/answer`).
+    pub async fn answer(&self, channel: &str) -> Result<(), AriError> {
+        let url = format!("{}/channels/{channel}/answer", self.base_url);
+        let response = self
+            .http
+            .post(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await;
+        Self::expect_success(response).await
+    }
+
+    /// Riproduce `media` in ordine sul canale, con l'id `playback`
+    /// (`POST /channels/{id}/play/{playbackId}`).
+    pub async fn play(
+        &self,
+        channel: &str,
+        playback: &str,
+        media: &[String],
+    ) -> Result<(), AriError> {
+        let url = format!("{}/channels/{channel}/play/{playback}", self.base_url);
+        let query: Vec<(&str, &str)> = media.iter().map(|item| ("media", item.as_str())).collect();
+        let response = self
+            .http
+            .post(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .query(&query)
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await;
+        Self::expect_success(response).await
+    }
+
+    /// Ferma una riproduzione; una già finita (404) non è un errore.
+    pub async fn stop_playback(&self, playback: &str) -> Result<(), AriError> {
+        let url = format!("{}/playbacks/{playback}", self.base_url);
+        let response = self
+            .http
+            .delete(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Self::expect_success(Ok(response)).await
+    }
+
+    /// Registra il canale in `{name}.wav`: bip iniziale, chiusura con `#`,
+    /// al massimo `max_seconds`.
+    pub async fn record(
+        &self,
+        channel: &str,
+        name: &str,
+        max_seconds: u32,
+    ) -> Result<(), AriError> {
+        let url = format!("{}/channels/{channel}/record", self.base_url);
+        let max_seconds = max_seconds.to_string();
+        let response = self
+            .http
+            .post(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .query(&[
+                ("name", name),
+                ("format", "wav"),
+                ("maxDurationSeconds", max_seconds.as_str()),
+                ("beep", "true"),
+                ("terminateOn", "#"),
+                ("ifExists", "overwrite"),
+            ])
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await;
+        Self::expect_success(response).await
+    }
+
+    /// Contenuto della registrazione salvata, al massimo `max_bytes`
+    /// (`GET /recordings/stored/{name}/file`).
+    pub async fn stored_recording(
+        &self,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, AriError> {
+        let url = format!("{}/recordings/stored/{name}/file", self.base_url);
+        let mut response = self
+            .http
+            .get(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .timeout(RECORDING_TIMEOUT)
+            .send()
+            .await?;
+        match response.status() {
+            reqwest::StatusCode::OK => {}
+            reqwest::StatusCode::UNAUTHORIZED => return Err(AriError::Unauthorized),
+            other => return Err(AriError::UnexpectedStatus(other.as_u16())),
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if bytes.len() + chunk.len() > max_bytes {
+                return Err(AriError::UnexpectedStatus(
+                    reqwest::StatusCode::PAYLOAD_TOO_LARGE.as_u16(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
+    /// Cancella la registrazione salvata; una già sparita (404) non è un
+    /// errore.
+    pub async fn delete_stored_recording(&self, name: &str) -> Result<(), AriError> {
+        let url = format!("{}/recordings/stored/{name}", self.base_url);
+        let response = self
+            .http
+            .delete(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Self::expect_success(Ok(response)).await
+    }
+
+    /// Chiude il canale; uno già chiuso (404) non è un errore.
+    pub async fn hangup(&self, channel: &str) -> Result<(), AriError> {
+        let url = format!("{}/channels/{channel}", self.base_url);
+        let response = self
+            .http
+            .delete(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Self::expect_success(Ok(response)).await
     }
 
     /// Valore dell'header `Authorization` (basic) per la connessione

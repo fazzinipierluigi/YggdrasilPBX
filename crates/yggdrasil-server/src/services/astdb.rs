@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-pub use yggdrasil_ari::AstDbError;
+pub use yggdrasil_ari::{AstDbError, QueueMemberState, QueueOp, QueueState};
 
 /// Futuro di un'operazione su AstDB.
 pub type AstDbFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AstDbError>> + Send + 'a>>;
@@ -31,6 +31,30 @@ pub trait AstDb: Send + Sync {
     ) -> AstDbFuture<'a, bool>;
     /// Chiavi del primo livello sotto `family`, con i valori.
     fn tree<'a>(&'a self, family: &'a str) -> AstDbFuture<'a, Vec<(String, String)>>;
+    /// Azione su un operatore via `ygg-queue`, con l'esito di Asterisk. Un
+    /// backend senza code risponde `Failed`.
+    fn queue_op<'a>(
+        &'a self,
+        _op: QueueOp,
+        _slug: &'a str,
+        _queue: &'a str,
+        _extension: &'a str,
+    ) -> AstDbFuture<'a, String> {
+        Box::pin(async { Err(AstDbError::Failed) })
+    }
+    /// Membri e attese della coda via `ygg-queue`.
+    fn queue_read<'a>(&'a self, _slug: &'a str, _queue: &'a str) -> AstDbFuture<'a, QueueState> {
+        Box::pin(async { Err(AstDbError::Failed) })
+    }
+    /// Attiva o disattiva il follow-me via `ygg-followme`.
+    fn follow_me<'a>(
+        &'a self,
+        _slug: &'a str,
+        _extension: &'a str,
+        _active: bool,
+    ) -> AstDbFuture<'a, bool> {
+        Box::pin(async { Err(AstDbError::Failed) })
+    }
     /// Consegna un `UserEvent` del canale `channel` (flusso ARI) al backend
     /// che aspetta le sue risposte; `true` se era suo. Il backend in memoria
     /// non ne aspetta.
@@ -72,6 +96,33 @@ impl AstDb for yggdrasil_ari::AstDbClient {
         Box::pin(yggdrasil_ari::AstDbClient::tree(self, family))
     }
 
+    fn queue_op<'a>(
+        &'a self,
+        op: QueueOp,
+        slug: &'a str,
+        queue: &'a str,
+        extension: &'a str,
+    ) -> AstDbFuture<'a, String> {
+        Box::pin(yggdrasil_ari::AstDbClient::queue_op(
+            self, op, slug, queue, extension,
+        ))
+    }
+
+    fn queue_read<'a>(&'a self, slug: &'a str, queue: &'a str) -> AstDbFuture<'a, QueueState> {
+        Box::pin(yggdrasil_ari::AstDbClient::queue_read(self, slug, queue))
+    }
+
+    fn follow_me<'a>(
+        &'a self,
+        slug: &'a str,
+        extension: &'a str,
+        active: bool,
+    ) -> AstDbFuture<'a, bool> {
+        Box::pin(yggdrasil_ari::AstDbClient::follow_me(
+            self, slug, extension, active,
+        ))
+    }
+
     fn deliver(&self, channel: &str, eventname: &str, fields: &BTreeMap<String, String>) -> bool {
         yggdrasil_ari::AstDbClient::deliver(self, channel, eventname, fields)
     }
@@ -102,6 +153,10 @@ pub struct HotDesk {
     pub(crate) orphans: Arc<Mutex<HashMap<Orphan, std::time::Instant>>>,
     /// Vedi [`ORPHAN_MIN_AGE`].
     pub orphan_min_age: std::time::Duration,
+    /// Chiede un allineamento di follow-me e operatori fra AstDB e MongoDB
+    /// (vedi `queue_agents::run_state_sync`): a ogni generazione e a ogni
+    /// connessione ad ARI.
+    pub state_sync: Arc<tokio::sync::Notify>,
 }
 
 impl Default for HotDesk {
@@ -111,6 +166,7 @@ impl Default for HotDesk {
             lock: Arc::default(),
             orphans: Arc::default(),
             orphan_min_age: ORPHAN_MIN_AGE,
+            state_sync: Arc::default(),
         }
     }
 }

@@ -80,6 +80,13 @@ inventory::submit! {
     PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "outbound_routes.rules.reorder", route: "PUT /{tenant}/outbound-routes/{name}/rules/order" }
 }
 
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "outbound_routes.refused_identity", route: "GET /{tenant}/outbound-routes-refused-identity" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "inbound_routes.external_class.set", route: "PUT /{tenant}/inbound-routes/{name}/external-class" }
+}
+
 // Gli handler sono adattatori sottili su `services::routes` (vedi la nota
 // in `extensions.rs`).
 
@@ -213,7 +220,13 @@ struct InboundForm {
     trunk: String,
     did: String,
     destination_kind: DestinationKind,
+    /// Vuoto per `hangup`.
+    #[serde(default)]
     destination_number: String,
+    /// Solo per una coda.
+    destination_priority: Option<u8>,
+    /// Obbligatoria con una destinazione `external`.
+    external_class: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,7 +234,11 @@ struct UpdateInboundForm {
     trunk: String,
     did: String,
     destination_kind: DestinationKind,
+    /// Vuoto per `hangup`.
+    #[serde(default)]
     destination_number: String,
+    /// Solo per una coda.
+    destination_priority: Option<u8>,
 }
 
 async fn create_inbound(
@@ -237,8 +254,9 @@ async fn create_inbound(
         destination: Destination {
             kind: form.destination_kind,
             number: form.destination_number,
-            priority: None,
+            priority: form.destination_priority,
         },
+        external_class: form.external_class,
     };
     let route = service::create_inbound_route(&state, &tenant_ctx, input).await?;
     Ok((StatusCode::CREATED, Json(route)).into_response())
@@ -257,7 +275,7 @@ async fn update_inbound(
         destination: Destination {
             kind: form.destination_kind,
             number: form.destination_number,
-            priority: None,
+            priority: form.destination_priority,
         },
     };
     service::update_inbound_route(&state, &tenant_ctx, &name, changes).await?;
@@ -272,6 +290,34 @@ async fn delete_inbound(
 ) -> Result<Response, ServiceError> {
     service::delete_inbound_route(&state, &tenant_ctx, &name).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct ExternalClassForm {
+    external_class: Option<String>,
+}
+
+/// Classe per le uscite esterne della rotta; vuota o assente la toglie.
+async fn set_inbound_external_class(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+    Form(form): Form<ExternalClassForm>,
+) -> Result<Response, ServiceError> {
+    service::set_inbound_external_class(&state, &tenant_ctx, &name, form.external_class).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+/// Rotte in uscita da cui le chiamate rinviate fuori sono rifiutate per
+/// mancanza di un'identità (Ruling 7).
+async fn refused_identities(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+) -> Result<Response, ServiceError> {
+    let refused = service::refused_identities(&state, &tenant_ctx).await?;
+    Ok(Json(refused).into_response())
 }
 
 // --- Regole ---
@@ -351,6 +397,7 @@ pub fn router(state: AppState) -> Router {
     let list = with_permission(
         Router::new()
             .route("/outbound-routes", get(list_outbound))
+            .route("/outbound-routes-refused-identity", get(refused_identities))
             .route("/inbound-routes", get(list_inbound)),
         Level::Elenco,
     );
@@ -380,6 +427,10 @@ pub fn router(state: AppState) -> Router {
             .route(
                 "/outbound-routes/{name}/rules/order",
                 put(reorder_outbound_rules),
+            )
+            .route(
+                "/inbound-routes/{name}/external-class",
+                put(set_inbound_external_class),
             )
             .route("/inbound-routes/{name}/rules", put(set_inbound_rules))
             .route(

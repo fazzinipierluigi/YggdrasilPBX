@@ -37,7 +37,9 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
 
     // Asterisk non crea da sé le directory di lavoro dichiarate qui sotto.
     // Ospitano chiavi e database: solo il proprietario, anche se esistevano già.
-    for dir in ["", "spool", "run", "log"] {
+    // `spool/recording` serve alle registrazioni ARI (`*77`): senza, Asterisk
+    // le rifiuta con «No such file or directory».
+    for dir in ["", "spool", "spool/recording", "run", "log"] {
         let path = config.data_dir.join("asterisk-var").join(dir);
         std::fs::create_dir_all(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;

@@ -1401,6 +1401,7 @@ async fn trunk_deletion_lists_the_routes_of_both_directions() {
                 number: "100".to_string(),
                 priority: None,
             },
+            external_class: None,
         },
     )
     .await
@@ -1537,6 +1538,7 @@ async fn lists_link_to_details_only_with_read_permission() {
                 number: "100".to_string(),
                 priority: None,
             },
+            external_class: None,
         },
     )
     .await
@@ -1668,6 +1670,7 @@ async fn the_name_new_is_reserved_for_trunks_and_routes() {
                 number: "100".to_string(),
                 priority: None,
             },
+            external_class: None,
         },
     )
     .await;

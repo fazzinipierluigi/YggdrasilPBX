@@ -8,8 +8,8 @@ use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::route::{
-    self as domain, Destination, DestinationKind, InboundRoute, InboundRule, MoveDirection,
-    OutboundRoute, OutboundRule, TrunkGroup, validate_destination, validate_strip,
+    self as domain, Destination, InboundRoute, InboundRule, MoveDirection, OutboundRoute,
+    OutboundRule, TrunkGroup, validate_destination, validate_strip,
 };
 use yggdrasil_telephony::validation::{
     validate_caller_id, validate_did, validate_name, validate_pattern, validate_prepend,
@@ -57,6 +57,9 @@ pub struct InboundRouteInfo {
     pub destination: Destination,
     /// Regole in ordine di valutazione: vince la prima che corrisponde.
     pub rules: Vec<InboundRule>,
+    /// Classe per le uscite esterne: obbligatoria con una destinazione
+    /// `external`.
+    pub external_class: Option<String>,
 }
 
 impl From<InboundRoute> for InboundRouteInfo {
@@ -67,6 +70,7 @@ impl From<InboundRoute> for InboundRouteInfo {
             did: route.did,
             destination: route.destination,
             rules: route.rules,
+            external_class: route.external_class,
         }
     }
 }
@@ -102,6 +106,8 @@ pub struct NewInboundRoute {
     /// Numero esatto oppure `any`.
     pub did: String,
     pub destination: Destination,
+    /// Classe per le uscite esterne; vuota equivale ad assente.
+    pub external_class: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,32 +145,8 @@ fn check_outbound(
 /// cambiato in entrambi.
 fn check_inbound(did: &str, destination: &Destination) -> Result<(), ServiceError> {
     validate_did(did).map_err(at("did"))?;
-    supported_destination(destination, "destination_kind")?;
     validate_destination(destination).map_err(at("destination_number"))?;
     Ok(())
-}
-
-/// Le rotte in entrata del pannello, della TUI e della REST portano per ora
-/// solo a interni e code (destinazione «altrimenti» e regole): gli altri
-/// tipi del dominio (IVR, ring group, audio, riaggancio, numero esterno)
-/// arrivano con le pagine delle applicazioni di chiamata.
-fn supported_destination(
-    destination: &Destination,
-    field: &'static str,
-) -> Result<(), ServiceError> {
-    if matches!(
-        destination.kind,
-        DestinationKind::Extension | DestinationKind::Queue
-    ) {
-        return Ok(());
-    }
-    Err(ServiceError::Invalid {
-        field,
-        message: format!(
-            "destinazione {}: per ora solo interno o coda",
-            destination.kind.as_storage_str()
-        ),
-    })
 }
 
 /// Errore di scrittura del dominio dopo i controlli di formato, escluso il
@@ -179,6 +161,12 @@ async fn write_error(tenant: &TenantContext, error: TelephonyError, trunk: &str)
                 Err(error) => return ServiceError::internal(error),
             };
             ServiceError::ReferenceMissing { field, message }
+        }
+        error @ TelephonyError::ExternalClassRequired => {
+            ServiceError::from_validation(error, "external_class", false)
+        }
+        error @ TelephonyError::Cycle(_) => {
+            ServiceError::from_validation(error, "destination_number", false)
         }
         error => ServiceError::from_validation(error, "name", false),
     }
@@ -380,12 +368,14 @@ pub async fn create_inbound_route(
 ) -> Result<InboundRouteInfo, ServiceError> {
     validate_name(&input.name).map_err(at("name"))?;
     check_inbound(&input.did, &input.destination)?;
-    let result = domain::create_inbound_route(
+    let external_class = non_empty(input.external_class);
+    let result = domain::create_inbound_route_with_class(
         &tenant.db,
         &input.name,
         &input.trunk,
         &input.did,
         &input.destination,
+        external_class.as_deref(),
     )
     .await;
     let route = match result {
@@ -444,6 +434,59 @@ pub async fn delete_inbound_route(
     regenerate_and_reload(state).await
 }
 
+/// Imposta (o toglie, vuota o `None`) la classe per le uscite esterne della
+/// rotta in entrata. Toglierla con una destinazione `external` è `Invalid`;
+/// una classe inesistente `ReferenceMissing`.
+pub async fn set_inbound_external_class(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    external_class: Option<String>,
+) -> Result<(), ServiceError> {
+    let external_class = non_empty(external_class);
+    let updated = domain::set_inbound_external_class(&tenant.db, name, external_class.as_deref())
+        .await
+        .map_err(|error| match error {
+            TelephonyError::NotFound(message) => ServiceError::ReferenceMissing {
+                field: "external_class",
+                message,
+            },
+            error => ServiceError::from_validation(error, "external_class", false),
+        })?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// Rotta in uscita da cui una chiamata rinviata fuori è rifiutata: il trunk
+/// non accetta numeri non suoi e manca un CallerID di ripiego (Ruling 7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RefusedIdentity {
+    pub route: String,
+    pub trunk: String,
+}
+
+/// Le rotte in uscita che rifiutano le chiamate rinviate fuori, per
+/// l'avviso del pannello.
+pub async fn refused_identities(
+    _state: &AppState,
+    tenant: &TenantContext,
+) -> Result<Vec<RefusedIdentity>, ServiceError> {
+    let routes = domain::list_outbound_routes(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?;
+    let trunks = yggdrasil_telephony::trunk::list_trunks(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?;
+    Ok(
+        yggdrasil_telephony::config_gen::refused_external_identities(&routes, &trunks)
+            .into_iter()
+            .map(|(route, trunk)| RefusedIdentity { route, trunk })
+            .collect(),
+    )
+}
+
 async fn inbound_exists(tenant: &TenantContext, name: &str) -> Result<bool, ServiceError> {
     Ok(domain::find_inbound_route(&tenant.db, name)
         .await
@@ -489,9 +532,6 @@ pub async fn set_inbound_rules(
     // valide.
     if !inbound_exists(tenant, name).await? {
         return Err(ServiceError::NotFound);
-    }
-    for rule in rules {
-        supported_destination(&rule.destination, "rules")?;
     }
     let updated = domain::set_inbound_rules(&tenant.db, name, rules)
         .await

@@ -820,6 +820,7 @@ pub async fn run_hotdesk_events(
         }
         if matches!(event, CallEvent::Connected { .. }) {
             requested.notify_one();
+            hotdesk.state_sync.notify_one();
         }
         // Il registro chiamate riceve l'evento per primo.
         let _ = forward.send(event);

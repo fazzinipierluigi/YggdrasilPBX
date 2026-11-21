@@ -234,6 +234,7 @@ pub async fn delete_extension(
     if !deleted {
         return Err(ServiceError::NotFound);
     }
+    super::follow_me::forget(state, tenant, number).await;
     regenerate_and_reload(state).await
 }
 

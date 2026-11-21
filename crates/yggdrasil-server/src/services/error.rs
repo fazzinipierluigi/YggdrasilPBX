@@ -50,6 +50,11 @@ pub enum ServiceError {
     /// Asterisk non raggiungibile per un'operazione che deve scrivere
     /// o leggere AstDB: nulla è stato cambiato nello specchio (503).
     Unavailable { message: String },
+    /// File oltre il limite di dimensione (413).
+    TooLarge {
+        field: &'static str,
+        message: String,
+    },
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -69,6 +74,7 @@ impl ServiceError {
             | ServiceError::HostHeld { .. }
             | ServiceError::Modified => StatusCode::CONFLICT,
             ServiceError::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            ServiceError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             ServiceError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -109,7 +115,8 @@ impl ServiceError {
 
 /// Risposta REST: lo stesso codice e lo stesso corpo di prima dello strato
 /// di servizio (il messaggio del dominio per valori non validi, riferimenti
-/// mancanti e host non disponibile; corpo vuoto per il resto).
+/// mancanti e host non disponibile; corpo vuoto per il resto), tranne `InUse`
+/// che porta l'elenco di chi usa l'elemento in `{"in_use_by": […]}`.
 impl IntoResponse for ServiceError {
     fn into_response(self) -> Response {
         let status = self.status();
@@ -118,10 +125,11 @@ impl IntoResponse for ServiceError {
             | ServiceError::Malformed { message, .. }
             | ServiceError::ReferenceMissing { message, .. }
             | ServiceError::HostUnavailable { message }
+            | ServiceError::TooLarge { message, .. }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
             ServiceError::InUse { by } => {
                 tracing::info!("cancellazione rifiutata: in uso da {}", by.join(", "));
-                status.into_response()
+                (status, axum::Json(serde_json::json!({ "in_use_by": by }))).into_response()
             }
             ServiceError::NotFound
             | ServiceError::Duplicate { .. }

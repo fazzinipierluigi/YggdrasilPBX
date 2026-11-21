@@ -53,7 +53,7 @@
 #[path = "config_gen_apps.rs"]
 mod apps;
 
-pub use apps::RECORD_APP;
+pub use apps::{RECORD_APP, refused_external_identities};
 
 /// File delle classi di musica d'attesa dei tenant, nella cartella di
 /// configurazione di Asterisk: lo include il `musiconhold.conf` del

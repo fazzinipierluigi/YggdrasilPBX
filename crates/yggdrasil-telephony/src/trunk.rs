@@ -190,6 +190,23 @@ pub async fn set_trunk_limit(
     Ok(result.matched_count > 0)
 }
 
+/// Imposta l'opzione «accetta numeri non miei». `false` se il trunk non
+/// esiste.
+pub async fn set_trunk_foreign_cli(
+    db: &Database,
+    name: &str,
+    accepts: bool,
+) -> Result<bool, TelephonyError> {
+    let result = db
+        .collection::<Trunk>(TRUNKS_COLLECTION)
+        .update_one(
+            doc! { "_id": name },
+            doc! { "$set": { "accepts_foreign_cli": accepts } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
 /// Costo `(prezzo al minuto, scatto)` di una chiamata verso `number` (il
 /// numero come esce verso il trunk, dopo `strip`/`prepend`; un `+` in testa
 /// non conta) secondo la riga col prefisso più lungo. Senza listino o

@@ -180,7 +180,11 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         ServiceError::Modified => ManageError::general(ui::MODIFIED),
         // Solo le postazioni (AstDB) restituiscono `Unavailable`.
         ServiceError::Unavailable { .. } => ManageError::general(ui::ASTERISK_DOWN),
-        ServiceError::Internal => ManageError::general(ui::SERVICE_UNAVAILABLE),
+        // Solo il caricamento degli audio, che il pannello limita prima di
+        // inviare (Task 9).
+        ServiceError::TooLarge { .. } | ServiceError::Internal => {
+            ManageError::general(ui::SERVICE_UNAVAILABLE)
+        }
     };
     (status, error)
 }

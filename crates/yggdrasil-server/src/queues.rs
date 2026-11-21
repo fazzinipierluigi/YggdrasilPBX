@@ -36,6 +36,25 @@ inventory::submit! {
     PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "queues.delete", route: "DELETE /{tenant}/queues/{number}" }
 }
 
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "queues.settings.update", route: "PUT /{tenant}/queues/{number}/settings" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Elenco, operation: "queues.live", route: "GET /{tenant}/queues/{number}/live" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "queues.agents.login", route: "POST /{tenant}/queues/{number}/agents/{extension}/login" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "queues.agents.logout", route: "POST /{tenant}/queues/{number}/agents/{extension}/logout" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "queues.agents.pause", route: "POST /{tenant}/queues/{number}/agents/{extension}/pause" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "queues.agents.resume", route: "POST /{tenant}/queues/{number}/agents/{extension}/resume" }
+}
+
 fn parse_members(raw: &str) -> Vec<String> {
     raw.split(',')
         .map(str::trim)
@@ -136,9 +155,77 @@ async fn delete_handler(
     Ok(StatusCode::OK.into_response())
 }
 
+async fn settings_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+    Json(settings): Json<service::QueueSettings>,
+) -> Result<Response, ServiceError> {
+    service::update_queue_settings(&state, &tenant_ctx, &number, settings).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn live_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+) -> Result<Response, ServiceError> {
+    let live = service::live(&state, &tenant_ctx, &number).await?;
+    Ok(Json(live).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct AgentPath {
+    number: String,
+    extension: String,
+}
+
+async fn login_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(AgentPath { number, extension }): Path<AgentPath>,
+) -> Result<Response, ServiceError> {
+    service::agent_login(&state, &tenant_ctx, &number, &extension).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn logout_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(AgentPath { number, extension }): Path<AgentPath>,
+) -> Result<Response, ServiceError> {
+    service::agent_logout(&state, &tenant_ctx, &number, &extension).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn pause_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(AgentPath { number, extension }): Path<AgentPath>,
+) -> Result<Response, ServiceError> {
+    service::agent_pause(&state, &tenant_ctx, &number, &extension).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn resume_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(AgentPath { number, extension }): Path<AgentPath>,
+) -> Result<Response, ServiceError> {
+    service::agent_resume(&state, &tenant_ctx, &number, &extension).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
 pub fn router(state: AppState) -> Router {
     let list = Router::new()
         .route("/queues", get(list_handler))
+        .route("/queues/{number}/live", get(live_handler))
         .route_layer(axum::Extension(RequiredPermission {
             module: Module::Queues,
             level: Level::Elenco,
@@ -154,6 +241,26 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/queues/{number}",
             axum::routing::put(update_handler).delete(delete_handler),
+        )
+        .route(
+            "/queues/{number}/settings",
+            axum::routing::put(settings_handler),
+        )
+        .route(
+            "/queues/{number}/agents/{extension}/login",
+            axum::routing::post(login_handler),
+        )
+        .route(
+            "/queues/{number}/agents/{extension}/logout",
+            axum::routing::post(logout_handler),
+        )
+        .route(
+            "/queues/{number}/agents/{extension}/pause",
+            axum::routing::post(pause_handler),
+        )
+        .route(
+            "/queues/{number}/agents/{extension}/resume",
+            axum::routing::post(resume_handler),
         )
         .route_layer(axum::Extension(RequiredPermission {
             module: Module::Queues,

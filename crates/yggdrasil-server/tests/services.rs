@@ -149,6 +149,7 @@ fn inbound(name: &str, trunk: &str, did: &str, destination: Destination) -> NewI
         trunk: trunk.to_string(),
         did: did.to_string(),
         destination,
+        external_class: None,
     }
 }
 
@@ -1070,10 +1071,10 @@ fn hangup() -> Destination {
     Destination::new(DestinationKind::Hangup, "")
 }
 
-/// Le regole in entrata della REST e del pannello portano per ora solo a
-/// interni e code: gli altri tipi sono 422 su `rules`, mai salvati né 500.
+/// Le regole e le rotte in entrata accettano i tipi nuovi di destinazione;
+/// un'uscita esterna senza classe è 422 su `rules`, mai salvata né 500.
 #[tokio::test]
-async fn inbound_rules_accept_only_extensions_and_queues_for_now() {
+async fn inbound_rules_accept_the_new_destinations() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = state(&mongo, tmp.path()).await;
@@ -1099,32 +1100,38 @@ async fn inbound_rules_accept_only_extensions_and_queues_for_now() {
     )
     .await
     .unwrap();
-    for destination in [
-        Destination::new(DestinationKind::Ivr, "menu"),
-        hangup(),
-        Destination::new(DestinationKind::External, "3331234567"),
-    ] {
-        let rules = [yggdrasil_telephony::route::InboundRule {
-            schedule: "ufficio".to_string(),
-            destination,
-        }];
-        let error =
-            yggdrasil_server::services::routes::set_inbound_rules(&state, &acme, "entrata", &rules)
-                .await
-                .unwrap_err();
-        assert!(
-            matches!(&error, ServiceError::Invalid { field: "rules", .. }),
-            "{error:?}"
-        );
-        assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    }
+    let rule = |destination| yggdrasil_telephony::route::InboundRule {
+        schedule: "ufficio".to_string(),
+        destination,
+    };
+    let accepted = [
+        rule(Destination::new(DestinationKind::Ivr, "menu")),
+        rule(hangup()),
+    ];
+    yggdrasil_server::services::routes::set_inbound_rules(&state, &acme, "entrata", &accepted)
+        .await
+        .unwrap();
+
+    let refused = [rule(Destination::new(
+        DestinationKind::External,
+        "3331234567",
+    ))];
+    let error =
+        yggdrasil_server::services::routes::set_inbound_rules(&state, &acme, "entrata", &refused)
+            .await
+            .unwrap_err();
+    assert!(
+        matches!(&error, ServiceError::Invalid { field: "rules", .. }),
+        "{error:?}"
+    );
+    assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let route = yggdrasil_telephony::route::find_inbound_route(&acme.db, "entrata")
         .await
         .unwrap()
         .unwrap();
-    assert!(route.rules.is_empty());
+    assert_eq!(route.rules, accepted);
 
-    let error = create_inbound_route(
+    create_inbound_route(
         &state,
         &acme,
         inbound(
@@ -1135,17 +1142,7 @@ async fn inbound_rules_accept_only_extensions_and_queues_for_now() {
         ),
     )
     .await
-    .unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            ServiceError::Invalid {
-                field: "destination_kind",
-                ..
-            }
-        ),
-        "{error:?}"
-    );
+    .unwrap();
 }
 
 /// Un interno o una coda destinazione di un IVR o di un ring group non si

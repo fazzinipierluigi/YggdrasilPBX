@@ -16,12 +16,17 @@ pub mod cdr;
 pub mod classes;
 mod error;
 pub mod extensions;
+pub mod follow_me;
 pub mod hotdesk;
+pub mod ivrs;
 pub mod platform_trunks;
+pub mod queue_agents;
 pub mod queues;
 pub mod registration;
+pub mod ring_groups;
 pub mod routes;
 pub mod schedules;
+pub mod sounds;
 pub mod trunks;
 
 pub use error::ServiceError;
@@ -43,6 +48,8 @@ pub(crate) async fn regenerate_and_reload(state: &AppState) -> Result<(), Servic
         return Err(ServiceError::Internal);
     }
     state.asterisk_reload.notify_one();
+    // Follow-me e operatori: la semina di AstDB segue ogni generazione.
+    state.hotdesk.state_sync.notify_one();
     Ok(())
 }
 

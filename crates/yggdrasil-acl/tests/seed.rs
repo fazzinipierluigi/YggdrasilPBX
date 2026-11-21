@@ -96,7 +96,7 @@ async fn fresh_seed_grants_stato_lettura_to_tenant_admin_only() {
     let db = mongo.ctx.tenant(&TenantSlug::parse("gamma").unwrap());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![1, 2, 3]);
+    assert_eq!(applied, vec![1, 2, 3, 4]);
 
     let tenant_admin = role(&db, "tenant-admin").await;
     assert_eq!(stato_grants(&tenant_admin), vec![Level::Lettura]);
@@ -258,7 +258,7 @@ async fn v3_grants_routes_and_active_calls_and_down_removes_them() {
     assert_eq!(before.level_for(Module::Routes), Level::Nessuno);
     assert_eq!(before.level_for(Module::ActiveCalls), Level::Nessuno);
 
-    let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    let applied = apply_pending(&db, &seed_up_to(3)).await.unwrap();
     assert_eq!(applied, vec![3]);
     let tenant_admin = role(&db, "tenant-admin").await;
     assert_eq!(
@@ -335,4 +335,35 @@ async fn v3_grants_routes_and_active_calls_and_down_removes_them() {
         stato_grants(&role(&db, "tenant-admin").await),
         vec![Level::Lettura]
     );
+}
+
+/// Versione 4: i moduli delle applicazioni di chiamata ai ruoli built-in; il
+/// down li toglie da ogni ruolo.
+#[tokio::test]
+async fn v4_grants_call_apps_and_down_removes_them() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("iota").unwrap());
+
+    apply_pending(&db, &seed_up_to(3)).await.unwrap();
+    assert_eq!(
+        role(&db, "tenant-admin").await.level_for(Module::Sounds),
+        Level::Nessuno
+    );
+
+    let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    assert_eq!(applied, vec![4]);
+    let tenant_admin = role(&db, "tenant-admin").await;
+    let privacy_admin = role(&db, "privacy-admin").await;
+    for module in [Module::Sounds, Module::Ivr, Module::RingGroups] {
+        assert_eq!(level_entries(&tenant_admin, module), vec![Level::Scrittura]);
+        assert_eq!(level_entries(&privacy_admin, module), vec![Level::Nessuno]);
+    }
+
+    yggdrasil_db::rollback_to(&db, &SEED_MIGRATIONS, 3)
+        .await
+        .unwrap();
+    let tenant_admin = role(&db, "tenant-admin").await;
+    for module in [Module::Sounds, Module::Ivr, Module::RingGroups] {
+        assert!(level_entries(&tenant_admin, module).is_empty());
+    }
 }

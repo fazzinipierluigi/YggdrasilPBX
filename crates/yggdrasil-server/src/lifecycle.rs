@@ -11,7 +11,10 @@
 //! ([`crate::services::hotdesk::run_hotdesk_events`]): gli eventi
 //! `YggHotDesk` aggiornano lo specchio di AstDB in MongoDB, le risposte di
 //! `ygg-astdb` tornano al client di AstDB, e a ogni connessione ad ARI lo
-//! specchio si riallinea da AstDB.
+//! specchio si riallinea da AstDB. Con lo stesso token girano l'allineamento
+//! di follow-me e operatori fra AstDB e MongoDB
+//! ([`crate::services::queue_agents::run_state_sync`]) e l'applicazione ARI
+//! che registra gli audio dal telefono ([`crate::sound_recorder`]).
 //! Con lo stesso token gira anche il canale
 //! locale della TUI ([`crate::tui_channel`]), che non ferma mai il servizio:
 //! se non può creare il socket lo segnala nel log e il resto continua. Vedi
@@ -91,6 +94,41 @@ pub async fn run_with_asterisk(
         Ok::<(), String>(())
     };
 
+    let sync_cancel = cancel.clone();
+    let sync_mongo = mongo.clone();
+    let sync_hotdesk = hotdesk.clone();
+    let state_sync_fut = async move {
+        crate::services::queue_agents::run_state_sync(sync_mongo, sync_hotdesk, async move {
+            sync_cancel.cancelled().await
+        })
+        .await;
+        Ok::<(), String>(())
+    };
+
+    let recorder_cancel = cancel.clone();
+    let recorder_client = yggdrasil_ari::AriClient::new(
+        format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
+        asterisk_config.ari_username.clone(),
+        asterisk_config.ari_password.clone(),
+    );
+    let recorder_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
+    let recorder_context = crate::sound_recorder::RecorderContext {
+        mongo: mongo.clone(),
+        config_dir: asterisk_config.config_dir.clone(),
+        data_dir: asterisk_config.data_dir.clone(),
+        reload: asterisk_reload.clone(),
+    };
+    let recorder_fut = async move {
+        crate::sound_recorder::run_recorder(
+            recorder_client,
+            recorder_url,
+            recorder_context,
+            async move { recorder_cancel.cancelled().await },
+        )
+        .await;
+        Ok::<(), String>(())
+    };
+
     let hotdesk_cancel = cancel.clone();
     let hotdesk_mongo = mongo.clone();
     let hotdesk_fut = async move {
@@ -149,7 +187,9 @@ pub async fn run_with_asterisk(
         events_fut,
         hotdesk_fut,
         cdr_fut,
-        tui_fut
+        tui_fut,
+        state_sync_fut,
+        recorder_fut
     )?;
     Ok(())
 }

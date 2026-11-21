@@ -35,6 +35,8 @@ pub struct TrunkInfo {
     pub tariff: Vec<TariffLine>,
     /// Limite di chiamate contemporanee, in entrata e in uscita insieme.
     pub max_channels: Option<u32>,
+    /// Il trunk accetta in uscita numeri che non sono suoi.
+    pub accepts_foreign_cli: bool,
 }
 
 impl From<Trunk> for TrunkInfo {
@@ -51,6 +53,7 @@ impl From<Trunk> for TrunkInfo {
             rejection_reason: trunk.rejection_reason,
             tariff: trunk.tariff,
             max_channels: trunk.max_channels,
+            accepts_foreign_cli: trunk.accepts_foreign_cli,
         }
     }
 }
@@ -386,6 +389,23 @@ pub async fn set_limit(
     let updated = domain::set_trunk_limit(&tenant.db, name, limit)
         .await
         .map_err(|error| ServiceError::from_validation(error, "max_channels", false))?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// Imposta l'opzione «accetta numeri non miei»: decide con quale numero
+/// escono le chiamate rinviate fuori.
+pub async fn set_foreign_cli(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    accepts: bool,
+) -> Result<(), ServiceError> {
+    let updated = domain::set_trunk_foreign_cli(&tenant.db, name, accepts)
+        .await
+        .map_err(ServiceError::internal)?;
     if !updated {
         return Err(ServiceError::NotFound);
     }

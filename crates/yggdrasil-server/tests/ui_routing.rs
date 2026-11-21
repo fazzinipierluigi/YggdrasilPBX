@@ -513,6 +513,7 @@ async fn schedule_pages_and_functions_follow_the_routes_permissions() {
                 number: "100".to_string(),
                 priority: None,
             },
+            external_class: None,
         },
     )
     .await
@@ -585,6 +586,7 @@ async fn inbound_rules_are_reordered_by_dragging_and_flag_deleted_schedules() {
                 number: "101".to_string(),
                 priority: None,
             },
+            external_class: None,
         },
     )
     .await

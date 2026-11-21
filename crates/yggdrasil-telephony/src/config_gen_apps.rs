@@ -1943,6 +1943,23 @@ fn identity<'t>(route: &OutboundRoute, trunks: &'t [Trunk]) -> Identity<'t> {
     }
 }
 
+/// Coppie (rotta, trunk) su cui una chiamata rinviata fuori da un IVR, un
+/// ring group o una rotta in entrata è rifiutata (Ruling 7): il trunk non
+/// accetta numeri non suoi e né la rotta né il trunk hanno un CallerID. Il
+/// pannello le segnala.
+pub fn refused_external_identities(
+    routes: &[OutboundRoute],
+    trunks: &[Trunk],
+) -> Vec<(String, String)> {
+    routes
+        .iter()
+        .filter_map(|route| match identity(route, trunks) {
+            Identity::Missing(trunk) => Some((route.name.clone(), trunk.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Il follow-me di `extension` se la generazione può usarlo: non su una
 /// postazione, con un numero e una catena validi. Altrimenti `None` con un
 /// `warn`, e l'interno squilla come senza follow-me.
@@ -1991,8 +2008,8 @@ pub(super) fn follow_me_check(slug: &str, number: &str) -> String {
 /// (interno, che deve avere il suo exten in `sys_agent`). Risposta:
 /// `UserEvent(YggQueue,req: …,status: ok,result: …)` con l'esito di Asterisk
 /// o `status: error`; `read` manda un evento `status: item` per membro
-/// (interno, pausa, stato del telefono) e chiude con il conteggio e le
-/// chiamate in attesa. Un elenco che `Set` troncherebbe (vedi `ygg-astdb`)
+/// (interno, pausa, stato del telefono) e chiude con il conteggio, le
+/// chiamate in attesa e `exists` (0 se Asterisk non ha caricato la coda). Un elenco che `Set` troncherebbe (vedi `ygg-astdb`)
 /// chiude con `reason: size`.
 pub(super) fn queue_control_context() -> String {
     "[ygg-queue]\n\
@@ -2055,7 +2072,7 @@ pub(super) fn queue_control_context() -> String {
      same => n(item),UserEvent(YggQueue,req: ${YGG_R},status: item,member: ${YGG_E},paused: ${QUEUE_MEMBER(${YGG_S}-${YGG_Q},paused,${YGG_C})},state: ${YGG_T})\n\
      same => n,Set(YGG_N=$[${YGG_N} + 1])\n\
      same => n,Goto(next)\n\
-     same => n(done),UserEvent(YggQueue,req: ${YGG_R},status: ok,count: $[${YGG_N} - 1],waiting: ${QUEUE_WAITING_COUNT(${YGG_S}-${YGG_Q})})\n\
+     same => n(done),UserEvent(YggQueue,req: ${YGG_R},status: ok,count: $[${YGG_N} - 1],waiting: ${QUEUE_WAITING_COUNT(${YGG_S}-${YGG_Q})},exists: ${QUEUE_EXISTS(${YGG_S}-${YGG_Q})})\n\
      same => n,Hangup()\n\
      same => n(toolong),UserEvent(YggQueue,req: ${YGG_R},status: error,reason: size)\n\
      same => n,Hangup()\n\n"

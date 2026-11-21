@@ -218,6 +218,55 @@ fn revoke_calls_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbErro
     })
 }
 
+/// Grant dei moduli delle applicazioni di chiamata per ciascun ruolo
+/// built-in, aggiunte dalla versione 4 del seed. Come per `CALLS_GRANTS`,
+/// `privacy-admin` ha `Nessuno` esplicito (separazione dei compiti).
+const CALL_APPS_GRANTS: [(&str, Module, Level); 6] = [
+    ("tenant-admin", Module::Sounds, Level::Scrittura),
+    ("tenant-admin", Module::Ivr, Level::Scrittura),
+    ("tenant-admin", Module::RingGroups, Level::Scrittura),
+    ("privacy-admin", Module::Sounds, Level::Nessuno),
+    ("privacy-admin", Module::Ivr, Level::Nessuno),
+    ("privacy-admin", Module::RingGroups, Level::Nessuno),
+];
+
+/// Moduli introdotti dalla versione 4, come sono salvati su MongoDB.
+const CALL_APPS_MODULES: [&str; 3] = ["Sounds", "Ivr", "RingGroups"];
+
+/// Aggiunge le grant dei moduli nuovi ai ruoli built-in che non ne hanno una
+/// per quel modulo; una grant già presente resta com'è (idempotente).
+fn grant_call_apps_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, module, level) in CALL_APPS_GRANTS {
+            let module_name = mongodb::bson::to_bson(&module)
+                .map_err(|error| DbError::Connection(error.into()))?;
+            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
+                .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie le grant dei moduli nuovi da TUTTI i ruoli del tenant (stesso
+/// motivo di `revoke_stato_from_all_roles`).
+fn revoke_call_apps_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Role>("roles")
+            .update_many(
+                mongodb::bson::doc! { "grants.module": { "$in": CALL_APPS_MODULES.to_vec() } },
+                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": CALL_APPS_MODULES.to_vec() } } } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -238,6 +287,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "moduli Routes e ActiveCalls: Scrittura e Lettura a tenant-admin, Nessuno a privacy-admin",
             up: grant_calls_to_builtin_roles,
             down: revoke_calls_from_all_roles,
+        },
+        MigrationStep {
+            version: 4,
+            description: "moduli Sounds, Ivr e RingGroups: Scrittura a tenant-admin, Nessuno a privacy-admin",
+            up: grant_call_apps_to_builtin_roles,
+            down: revoke_call_apps_from_all_roles,
         },
     ],
 };

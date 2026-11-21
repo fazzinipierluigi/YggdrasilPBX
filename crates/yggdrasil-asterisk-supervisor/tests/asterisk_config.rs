@@ -379,3 +379,13 @@ fn sounds_base_dir_is_created_and_kept() {
         b"RIFF"
     );
 }
+
+/// Le registrazioni ARI di `*77` scrivono in `spool/recording`, che Asterisk
+/// non crea da sé.
+#[test]
+fn the_recording_spool_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().join("config"));
+    generate_minimal_config(&config).unwrap();
+    assert!(dir.path().join("asterisk-var/spool/recording").is_dir());
+}

@@ -2,10 +2,10 @@
 
 use super::{ServiceError, delete_unless_in_use, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use yggdrasil_telephony::TelephonyError;
-use yggdrasil_telephony::queue::{self as domain, Queue, QueueStrategy};
-use yggdrasil_telephony::route::DestinationKind;
+use yggdrasil_telephony::queue::{self as domain, MusicOnHold, Queue, QueueStrategy};
+use yggdrasil_telephony::route::{Destination, DestinationKind};
 use yggdrasil_telephony::validation::{validate_identifier, validate_name};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -41,6 +41,123 @@ pub struct QueueChanges {
     pub display_name: String,
     pub strategy: QueueStrategy,
     pub members: Vec<String>,
+}
+
+pub use super::queue_agents::{
+    AgentLive, QueueLive, live, login as agent_login, logout as agent_logout, pause as agent_pause,
+    resume as agent_resume,
+};
+
+/// Tutti i campi modificabili di una coda (`PUT …/settings`, in JSON perché
+/// musica e uscite sono annidate). Il numero non cambia.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueSettings {
+    pub display_name: String,
+    pub strategy: QueueStrategy,
+    #[serde(default)]
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub moh: MusicOnHold,
+    #[serde(default)]
+    pub join_sound: Option<String>,
+    pub announce_every_s: u16,
+    #[serde(default)]
+    pub announce_position: bool,
+    #[serde(default)]
+    pub announce_holdtime: bool,
+    #[serde(default)]
+    pub periodic_sound: Option<String>,
+    #[serde(default)]
+    pub max_wait_s: Option<u32>,
+    #[serde(default)]
+    pub on_timeout: Option<Destination>,
+    #[serde(default)]
+    pub max_len: Option<u16>,
+    #[serde(default)]
+    pub on_full: Option<Destination>,
+    #[serde(default)]
+    pub on_no_agents: Option<Destination>,
+    pub agent_ring_s: u8,
+    pub retry_s: u8,
+    #[serde(default)]
+    pub wrapup_s: u16,
+    #[serde(default)]
+    pub dynamic_agents: Vec<String>,
+}
+
+impl From<Queue> for QueueSettings {
+    fn from(queue: Queue) -> Self {
+        Self {
+            display_name: queue.display_name,
+            strategy: queue.strategy,
+            members: queue.members,
+            moh: queue.moh,
+            join_sound: queue.join_sound,
+            announce_every_s: queue.announce_every_s,
+            announce_position: queue.announce_position,
+            announce_holdtime: queue.announce_holdtime,
+            periodic_sound: queue.periodic_sound,
+            max_wait_s: queue.max_wait_s,
+            on_timeout: queue.on_timeout,
+            max_len: queue.max_len,
+            on_full: queue.on_full,
+            on_no_agents: queue.on_no_agents,
+            agent_ring_s: queue.agent_ring_s,
+            retry_s: queue.retry_s,
+            wrapup_s: queue.wrapup_s,
+            dynamic_agents: queue.dynamic_agents,
+        }
+    }
+}
+
+/// Tutti i campi della coda, con i controlli del dominio. Gli operatori
+/// tolti dagli autorizzati escono subito dalla coda.
+pub async fn update_queue_settings(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    settings: QueueSettings,
+) -> Result<(), ServiceError> {
+    let current = domain::find_queue(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let queue = Queue {
+        number: current.number.clone(),
+        display_name: settings.display_name,
+        strategy: settings.strategy,
+        members: settings.members,
+        moh: settings.moh,
+        join_sound: settings.join_sound,
+        announce_every_s: settings.announce_every_s,
+        announce_position: settings.announce_position,
+        announce_holdtime: settings.announce_holdtime,
+        periodic_sound: settings.periodic_sound,
+        max_wait_s: settings.max_wait_s,
+        on_timeout: settings.on_timeout,
+        max_len: settings.max_len,
+        on_full: settings.on_full,
+        on_no_agents: settings.on_no_agents,
+        agent_ring_s: settings.agent_ring_s,
+        retry_s: settings.retry_s,
+        wrapup_s: settings.wrapup_s,
+        dynamic_agents: settings.dynamic_agents,
+        created_at: current.created_at,
+    };
+    let updated = domain::replace_queue(&tenant.db, &queue)
+        .await
+        .map_err(|error| match error {
+            TelephonyError::NotFound(message) => ServiceError::ReferenceMissing {
+                field: "settings",
+                message,
+            },
+            error => ServiceError::from_validation(error, "settings", false),
+        })?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    super::queue_agents::remove_revoked(state, tenant, &current, &queue).await;
+    regenerate_and_reload(state).await
 }
 
 /// Membri validi come identificatori (400 come oggi, campo `members`).

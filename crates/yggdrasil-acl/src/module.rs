@@ -14,6 +14,12 @@ pub enum Module {
     Routes,
     /// Chiamate attive del tenant (osservazione via ARI).
     ActiveCalls,
+    /// Libreria di audio del tenant.
+    Sounds,
+    /// Menu vocali (IVR).
+    Ivr,
+    /// Gruppi di squillo.
+    RingGroups,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -89,6 +95,9 @@ mod tests {
             (Module::Stato, "Stato"),
             (Module::Routes, "Routes"),
             (Module::ActiveCalls, "ActiveCalls"),
+            (Module::Sounds, "Sounds"),
+            (Module::Ivr, "Ivr"),
+            (Module::RingGroups, "RingGroups"),
         ] {
             let value = mongodb::bson::to_bson(&module).unwrap();
             assert_eq!(value, mongodb::bson::Bson::String(name.to_string()));

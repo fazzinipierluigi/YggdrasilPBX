@@ -192,8 +192,9 @@ pub async fn set_default_path_view(
 /// Valida e salva le impostazioni, poi aggiorna la conservazione dei
 /// record. Il Paese si accetta anche minuscolo. Errori di validazione:
 /// `Invalid` sul campo `retention_months`, `default_country` o `timezone`.
-/// Se il fuso orario cambia, rigenera la configurazione: gli orari del
-/// dialplan si valutano in quel fuso.
+/// Se cambia il fuso orario o la lingua, rigenera la configurazione: gli
+/// orari del dialplan si valutano in quel fuso e la lingua è scritta nei
+/// context del tenant.
 pub async fn settings_update(
     state: &AppState,
     tenant: &TenantContext,
@@ -218,7 +219,7 @@ pub async fn settings_update(
     }
     new.timezone = settings::canonical_timezone(&new.timezone)
         .map_err(|error| ServiceError::from_validation(error, "timezone", false))?;
-    let previous = settings_get(state, tenant).await?.timezone;
+    let previous = settings_get(state, tenant).await?;
     settings::update_settings(&tenant.db, &new)
         .await
         .map_err(|error| match error {
@@ -228,10 +229,30 @@ pub async fn settings_update(
             },
             error => ServiceError::internal(error),
         })?;
-    if new.timezone != previous {
+    if new.timezone != previous.timezone || new.language != previous.language {
         super::regenerate_and_reload(state).await?;
     }
     Ok(())
+}
+
+/// Cambia solo la lingua dei messaggi di sistema; le altre impostazioni
+/// restano quelle salvate. Il cambio rigenera la configurazione (vedi
+/// [`settings_update`]).
+pub async fn set_language(
+    state: &AppState,
+    tenant: &TenantContext,
+    language: settings::SystemLanguage,
+) -> Result<(), ServiceError> {
+    let current = settings_get(state, tenant).await?;
+    settings_update(
+        state,
+        tenant,
+        TenantSettings {
+            language,
+            ..current
+        },
+    )
+    .await
 }
 
 /// Cambia solo il fuso orario del tenant (nome IANA, anche minuscolo:

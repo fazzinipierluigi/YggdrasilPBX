@@ -11,14 +11,14 @@ use crate::services::ServiceError;
 use crate::services::extensions::{
     self as service, ExtensionChanges, ExtensionOptions, NewExtension,
 };
-use crate::services::hotdesk;
+use crate::services::{follow_me, hotdesk};
 use crate::tenant::{AppState, TenantContext};
 use axum::extract::{Extension, Form, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
 use yggdrasil_telephony::extension::{MobileForward, MobileMode};
 
@@ -54,6 +54,22 @@ inventory::submit! {
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "hot_desks.logout", route: "DELETE /{tenant}/hot-desks/{desk}" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Lettura, operation: "extensions.follow_me.read", route: "GET /{tenant}/extensions/{number}/follow-me" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.follow_me.update", route: "PUT /{tenant}/extensions/{number}/follow-me" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.follow_me.delete", route: "DELETE /{tenant}/extensions/{number}/follow-me" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Lettura, operation: "extensions.follow_me.active.read", route: "GET /{tenant}/extensions/{number}/follow-me/active" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.follow_me.active.update", route: "PUT /{tenant}/extensions/{number}/follow-me/active" }
 }
 
 // Nota: la password SIP esce dal server SOLO nella risposta di creazione
@@ -315,6 +331,64 @@ async fn desk_logout_handler(
     Ok(StatusCode::OK.into_response())
 }
 
+async fn get_follow_me(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+) -> Result<Response, ServiceError> {
+    let follow_me = follow_me::get(&state, &tenant_ctx, &number).await?;
+    Ok(Json(follow_me).into_response())
+}
+
+async fn put_follow_me(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+    Json(input): Json<follow_me::FollowMeInput>,
+) -> Result<Response, ServiceError> {
+    follow_me::set(&state, &tenant_ctx, &number, Some(input)).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn delete_follow_me(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+) -> Result<Response, ServiceError> {
+    follow_me::set(&state, &tenant_ctx, &number, None).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+/// Corpo della lettura e campo del form della modifica.
+#[derive(Debug, Serialize, Deserialize)]
+struct FollowMeActive {
+    active: bool,
+}
+
+async fn get_follow_me_active(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+) -> Result<Response, ServiceError> {
+    let active = follow_me::active(&state, &tenant_ctx, &number).await?;
+    Ok(Json(FollowMeActive { active }).into_response())
+}
+
+async fn put_follow_me_active(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+    Form(form): Form<FollowMeActive>,
+) -> Result<Response, ServiceError> {
+    follow_me::set_active(&state, &tenant_ctx, &number, form.active).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
 pub fn router(state: AppState) -> Router {
     let list = Router::new()
         .route("/extensions", get(list_handler))
@@ -325,6 +399,11 @@ pub fn router(state: AppState) -> Router {
         }));
     let read = Router::new()
         .route("/extensions/{number}", get(get_handler))
+        .route("/extensions/{number}/follow-me", get(get_follow_me))
+        .route(
+            "/extensions/{number}/follow-me/active",
+            get(get_follow_me_active),
+        )
         .route_layer(axum::Extension(RequiredPermission {
             module: Module::Extensions,
             level: Level::Lettura,
@@ -342,6 +421,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/extensions/{number}/pin",
             axum::routing::put(set_pin_handler).delete(clear_pin_handler),
+        )
+        .route(
+            "/extensions/{number}/follow-me",
+            axum::routing::put(put_follow_me).delete(delete_follow_me),
+        )
+        .route(
+            "/extensions/{number}/follow-me/active",
+            axum::routing::put(put_follow_me_active),
         )
         .route(
             "/hot-desks/{desk}",

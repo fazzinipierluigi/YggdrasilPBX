@@ -247,6 +247,26 @@ async fn set_limit_handler(
     Ok(StatusCode::OK.into_response())
 }
 
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "trunks.foreign_cli.set", route: "PUT /{tenant}/trunks/{name}/foreign-cli" }
+}
+
+#[derive(Debug, Deserialize)]
+struct ForeignCliForm {
+    accepts_foreign_cli: bool,
+}
+
+async fn set_foreign_cli_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+    Form(form): Form<ForeignCliForm>,
+) -> Result<Response, ServiceError> {
+    service::set_foreign_cli(&state, &tenant_ctx, &name, form.accepts_foreign_cli).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
 pub fn router(state: AppState) -> Router {
     let list = Router::new()
         .route("/trunks", get(list_handler))
@@ -273,6 +293,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/trunks/{name}/limit",
             axum::routing::put(set_limit_handler),
+        )
+        .route(
+            "/trunks/{name}/foreign-cli",
+            axum::routing::put(set_foreign_cli_handler),
         )
         .route_layer(axum::Extension(RequiredPermission {
             module: Module::Trunks,

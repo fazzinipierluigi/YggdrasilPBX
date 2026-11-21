@@ -22,8 +22,12 @@ mod calls;
 mod client;
 mod error;
 mod events;
+mod stasis;
 
-pub use astdb::{ASTDB_CONTEXT, ASTDB_EVENT, AstDbClient, AstDbError, is_astdb_channel};
+pub use astdb::{
+    ASTDB_CONTEXT, ASTDB_EVENT, AstDbClient, AstDbError, FOLLOW_ME_CONTEXT, FOLLOW_ME_EVENT,
+    QUEUE_CONTEXT, QUEUE_EVENT, QueueMemberState, QueueOp, QueueState, is_astdb_channel,
+};
 pub use call_events::{AriCallEvent, CallEvent, parse_call_event};
 pub use calls::{ActiveCall, ActiveCalls, endpoint_identifier, parse_ari_time_ms, tenant_of};
 pub use client::{
@@ -31,3 +35,4 @@ pub use client::{
 };
 pub use error::AriError;
 pub use events::run_events;
+pub use stasis::{StasisEvent, StasisMessage, parse_stasis_event, run_stasis_app};

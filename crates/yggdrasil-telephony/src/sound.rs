@@ -193,6 +193,44 @@ pub async fn update_sound(
     Ok(result.matched_count > 0)
 }
 
+/// Registra il contenuto nuovo dell'audio (file già scritti): durata e
+/// origine. Nome, descrizione e codice restano. `false` se non esiste.
+pub async fn set_sound_content(
+    db: &Database,
+    name: &str,
+    duration_ms: u32,
+    origin: SoundOrigin,
+) -> Result<bool, TelephonyError> {
+    if duration_ms > MAX_SOUND_MS {
+        return Err(TelephonyError::InvalidValue(format!(
+            "durata {duration_ms} ms oltre il massimo di {MAX_SOUND_MS} ms"
+        )));
+    }
+    let origin = mongodb::bson::to_bson(&origin)
+        .map_err(|error| TelephonyError::InvalidValue(error.to_string()))?;
+    let result = db
+        .collection::<Sound>(SOUNDS_COLLECTION)
+        .update_one(
+            doc! { "_id": name },
+            doc! { "$set": {
+                "duration_ms": i64::from(duration_ms),
+                "origin": origin,
+                "updated_at": DateTime::now(),
+            } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
+/// Toglie i due file dell'audio; quelli già assenti non sono un errore.
+pub fn remove_sound_files(dir: &Path, name: &str) -> Result<(), TelephonyError> {
+    validate_identifier(name)?;
+    for extension in [WAV_EXTENSION, SLN16_EXTENSION] {
+        remove_if_present(&dir.join(format!("{name}.{extension}")))?;
+    }
+    Ok(())
+}
+
 /// Chi usa l'audio (IVR, ring group, rotte in entrata), in ordine.
 pub async fn sounds_using(db: &Database, name: &str) -> Result<Vec<String>, TelephonyError> {
     let users =

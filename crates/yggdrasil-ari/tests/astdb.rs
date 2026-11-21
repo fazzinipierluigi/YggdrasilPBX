@@ -400,6 +400,10 @@ async fn keys_outside_ygg_or_with_odd_characters_are_refused() {
 fn astdb_channels_are_recognised() {
     assert!(is_astdb_channel("Local/answer@ygg-astdb-00000001;1"));
     assert!(is_astdb_channel("Local/answer@ygg-astdb-0000000a;2"));
+    // Anche i canali di controllo di code e follow-me non sono chiamate.
+    assert!(is_astdb_channel("Local/answer@ygg-queue-00000001;1"));
+    assert!(is_astdb_channel("Local/answer@ygg-followme-00000001;2"));
+    assert!(!is_astdb_channel("Local/answer@ygg-queuex-00000001;1"));
     assert!(!is_astdb_channel("PJSIP/acme-100-00000001"));
     assert!(!is_astdb_channel(
         "Local/0331234567@tenant-acme-mob_100-00000001;1"

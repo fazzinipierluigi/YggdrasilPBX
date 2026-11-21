@@ -30,8 +30,16 @@ use crate::{AriClient, AriError};
 pub const ASTDB_CONTEXT: &str = "ygg-astdb";
 /// Nome dell'evento di risposta del context.
 pub const ASTDB_EVENT: &str = "YggAstDb";
-/// Endpoint del canale creato per ogni operazione.
-const ENDPOINT: &str = "Local/answer@ygg-astdb";
+/// Context generato che controlla gli operatori e legge lo stato delle code.
+pub const QUEUE_CONTEXT: &str = "ygg-queue";
+/// Nome dell'evento di risposta di [`QUEUE_CONTEXT`].
+pub const QUEUE_EVENT: &str = "YggQueue";
+/// Context generato che attiva e disattiva il follow-me.
+pub const FOLLOW_ME_CONTEXT: &str = "ygg-followme";
+/// Nome dell'evento di risposta di [`FOLLOW_ME_CONTEXT`].
+pub const FOLLOW_ME_EVENT: &str = "YggFollowMe";
+/// Context che creano canali di controllo: non sono chiamate.
+const CONTROL_CONTEXTS: [&str; 3] = [ASTDB_CONTEXT, QUEUE_CONTEXT, FOLLOW_ME_CONTEXT];
 /// Estensione eseguita dalla parte `;1` del canale.
 const RUN: &str = "run";
 /// Tempo massimo di un'operazione intera: creazione del canale e
@@ -73,13 +81,57 @@ pub enum AstDbError {
 }
 
 /// `true` per i canali creati da [`AstDbClient`]
-/// (`Local/answer@ygg-astdb-0000000a;1`): non sono chiamate, e registro
-/// chiamate e chiamate attive li ignorano.
+/// (`Local/answer@ygg-astdb-0000000a;1`, e così per `ygg-queue` e
+/// `ygg-followme`): non sono chiamate, e registro chiamate e chiamate attive
+/// li ignorano.
 pub fn is_astdb_channel(name: &str) -> bool {
     name.strip_prefix("Local/")
         .and_then(|rest| rest.split_once('@'))
-        .and_then(|(_, rest)| rest.strip_prefix(ASTDB_CONTEXT))
-        .is_some_and(|rest| rest.starts_with('-'))
+        .is_some_and(|(_, rest)| {
+            CONTROL_CONTEXTS.iter().any(|context| {
+                rest.strip_prefix(context)
+                    .is_some_and(|rest| rest.starts_with('-'))
+            })
+        })
+}
+
+/// Azione su un operatore di coda, eseguita da [`QUEUE_CONTEXT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueOp {
+    Add,
+    Remove,
+    Pause,
+    Resume,
+}
+
+impl QueueOp {
+    fn as_str(self) -> &'static str {
+        match self {
+            QueueOp::Add => "add",
+            QueueOp::Remove => "remove",
+            QueueOp::Pause => "pause",
+            QueueOp::Resume => "resume",
+        }
+    }
+}
+
+/// Un membro della coda come lo vede Asterisk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueMemberState {
+    pub extension: String,
+    pub paused: bool,
+    /// Stato del telefono (`NOT_INUSE`, `INUSE`, `RINGING`, …).
+    pub state: String,
+}
+
+/// Stato di una coda letto da Asterisk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueueState {
+    /// `false` se Asterisk non ha (ancora) caricato la coda: l'elenco vuoto
+    /// non vuol dire che gli operatori siano usciti.
+    pub exists: bool,
+    pub members: Vec<QueueMemberState>,
+    pub waiting: u32,
 }
 
 /// Caratteri di chiavi e valori: quelli del filtro del dialplan.
@@ -113,6 +165,26 @@ fn check_key(key: &str) -> Result<(), AstDbError> {
 fn check_value(value: &str) -> Result<(), AstDbError> {
     if !value.chars().all(is_value_char) {
         return Err(AstDbError::InvalidInput("valore"));
+    }
+    Ok(())
+}
+
+/// Slug: lo stesso insieme del filtro di `ygg-queue` e `ygg-followme`.
+fn check_slug(slug: &str) -> Result<(), AstDbError> {
+    if slug.is_empty()
+        || !slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(AstDbError::InvalidInput("slug"));
+    }
+    Ok(())
+}
+
+/// Numero di coda o interno: lo stesso insieme del filtro del dialplan.
+fn check_identifier(value: &str) -> Result<(), AstDbError> {
+    if value.is_empty() || !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(AstDbError::InvalidInput("identificatore"));
     }
     Ok(())
 }
@@ -184,7 +256,9 @@ impl AstDbClient {
     ) -> bool {
         // Solo dai canali creati da questo client: un `UserEvent` uguale da
         // un altro canale (un dialplan qualsiasi) non è una risposta.
-        if eventname != ASTDB_EVENT || !is_astdb_channel(channel) {
+        if ![ASTDB_EVENT, QUEUE_EVENT, FOLLOW_ME_EVENT].contains(&eventname)
+            || !is_astdb_channel(channel)
+        {
             return false;
         }
         let Some(id) = fields.get("req") else {
@@ -301,6 +375,133 @@ impl AstDbClient {
             .map_err(|_| AstDbError::Timeout)?
     }
 
+    /// Esegue `op` sull'operatore `extension` della coda `queue` e
+    /// restituisce l'esito di Asterisk (`ADDED`, `MEMBERALREADY`, `REMOVED`,
+    /// `NOTINQUEUE`, `PAUSED`, `UNPAUSED`, `NOTFOUND`, …).
+    pub async fn queue_op(
+        &self,
+        op: QueueOp,
+        slug: &str,
+        queue: &str,
+        extension: &str,
+    ) -> Result<String, AstDbError> {
+        check_slug(slug)?;
+        check_identifier(queue)?;
+        check_identifier(extension)?;
+        let variables = control_variables(
+            op.as_str(),
+            &[
+                ("YGG_SLUG", slug),
+                ("YGG_QUEUE", queue),
+                ("YGG_EXT", extension),
+            ],
+        );
+        let answer = async {
+            let (_waiting, mut replies) = self.start_on(QUEUE_CONTEXT, variables).await?;
+            let reply = next_reply(&mut replies).await?;
+            match reply.get("status").map(String::as_str) {
+                Some("ok") => reply
+                    .get("result")
+                    .cloned()
+                    .ok_or_else(|| AstDbError::Protocol("coda senza result".into())),
+                _ => Err(AstDbError::Failed),
+            }
+        };
+        tokio::time::timeout(self.timeout, answer)
+            .await
+            .map_err(|_| AstDbError::Timeout)?
+    }
+
+    /// Membri della coda e chiamate in attesa.
+    pub async fn queue_read(&self, slug: &str, queue: &str) -> Result<QueueState, AstDbError> {
+        check_slug(slug)?;
+        check_identifier(queue)?;
+        let variables = control_variables("read", &[("YGG_SLUG", slug), ("YGG_QUEUE", queue)]);
+        let collect = async {
+            let (_waiting, mut replies) = self.start_on(QUEUE_CONTEXT, variables).await?;
+            let mut members = Vec::new();
+            loop {
+                let reply = next_reply(&mut replies).await?;
+                match reply.get("status").map(String::as_str) {
+                    Some("item") => {
+                        if members.len() >= MAX_TREE {
+                            return Err(AstDbError::Protocol("troppi membri".into()));
+                        }
+                        let extension = reply
+                            .get("member")
+                            .filter(|member| !member.is_empty())
+                            .cloned()
+                            .ok_or_else(|| AstDbError::Protocol("membro senza nome".into()))?;
+                        members.push(QueueMemberState {
+                            extension,
+                            paused: reply.get("paused").map(String::as_str) == Some("1"),
+                            state: reply.get("state").cloned().unwrap_or_default(),
+                        });
+                    }
+                    Some("ok") => {
+                        let count = reply
+                            .get("count")
+                            .and_then(|count| count.parse::<usize>().ok());
+                        if count != Some(members.len()) {
+                            return Err(AstDbError::Protocol("conteggio diverso".into()));
+                        }
+                        return Ok(QueueState {
+                            exists: reply.get("exists").map(String::as_str) == Some("1"),
+                            members,
+                            waiting: reply
+                                .get("waiting")
+                                .and_then(|waiting| waiting.parse().ok())
+                                .unwrap_or(0),
+                        });
+                    }
+                    _ => {
+                        return Err(match reply.get("reason").map(String::as_str) {
+                            Some("size") => AstDbError::TooLarge {
+                                family: format!("coda {queue}"),
+                            },
+                            _ => AstDbError::Failed,
+                        });
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(self.timeout, collect)
+            .await
+            .map_err(|_| AstDbError::Timeout)?
+    }
+
+    /// Attiva o disattiva il follow-me dell'interno; restituisce lo stato
+    /// scritto da Asterisk.
+    pub async fn follow_me(
+        &self,
+        slug: &str,
+        extension: &str,
+        active: bool,
+    ) -> Result<bool, AstDbError> {
+        check_slug(slug)?;
+        check_identifier(extension)?;
+        let variables = control_variables(
+            if active { "on" } else { "off" },
+            &[("YGG_SLUG", slug), ("YGG_EXT", extension)],
+        );
+        let answer = async {
+            let (_waiting, mut replies) = self.start_on(FOLLOW_ME_CONTEXT, variables).await?;
+            let reply = next_reply(&mut replies).await?;
+            match (
+                reply.get("status").map(String::as_str),
+                reply.get("active").map(String::as_str),
+            ) {
+                (Some("ok"), Some("1")) => Ok(true),
+                (Some("ok"), Some("0")) => Ok(false),
+                (Some("ok"), _) => Err(AstDbError::Protocol("follow-me senza active".into())),
+                _ => Err(AstDbError::Failed),
+            }
+        };
+        tokio::time::timeout(self.timeout, answer)
+            .await
+            .map_err(|_| AstDbError::Timeout)?
+    }
+
     /// Operazione con una sola risposta (`status: ok`).
     async fn single(
         &self,
@@ -311,10 +512,7 @@ impl AstDbClient {
     ) -> Result<BTreeMap<String, String>, AstDbError> {
         let answer = async {
             let (_waiting, mut replies) = self.start(op, family, key, value).await?;
-            let reply = replies
-                .recv()
-                .await
-                .ok_or_else(|| AstDbError::Protocol("risposte interrotte".into()))?;
+            let reply = next_reply(&mut replies).await?;
             match reply.get("status").map(String::as_str) {
                 Some("ok") => Ok(reply),
                 _ => Err(AstDbError::Failed),
@@ -335,6 +533,24 @@ impl AstDbClient {
         key: &str,
         value: &str,
     ) -> Result<(Waiting, UnboundedReceiver<BTreeMap<String, String>>), AstDbError> {
+        let variables = control_variables(
+            op,
+            &[
+                ("YGG_FAMILY", family),
+                ("YGG_KEY", key),
+                ("YGG_VALUE", value),
+            ],
+        );
+        self.start_on(ASTDB_CONTEXT, variables).await
+    }
+
+    /// Registra l'attesa e crea il canale `Local/answer@{context}`, che esegue
+    /// `run@{context}` con `variables` e l'identificativo della richiesta.
+    async fn start_on(
+        &self,
+        context: &str,
+        mut variables: BTreeMap<String, String>,
+    ) -> Result<(Waiting, UnboundedReceiver<BTreeMap<String, String>>), AstDbError> {
         let id = request_id();
         let (sender, receiver) = unbounded_channel();
         self.pending
@@ -345,16 +561,29 @@ impl AstDbClient {
             pending: self.pending.clone(),
             id: id.clone(),
         };
-        let variables = BTreeMap::from([
-            ("YGG_REQ".to_string(), id),
-            ("YGG_OP".to_string(), op.to_string()),
-            ("YGG_FAMILY".to_string(), family.to_string()),
-            ("YGG_KEY".to_string(), key.to_string()),
-            ("YGG_VALUE".to_string(), value.to_string()),
-        ]);
+        variables.insert("YGG_REQ".to_string(), id);
+        let endpoint = format!("Local/answer@{context}");
         self.ari
-            .originate(ENDPOINT, ASTDB_CONTEXT, RUN, &variables)
+            .originate(&endpoint, context, RUN, &variables)
             .await?;
         Ok((waiting, receiver))
     }
+}
+
+/// Variabili di una richiesta di controllo, senza `YGG_REQ`.
+fn control_variables(op: &str, fields: &[(&str, &str)]) -> BTreeMap<String, String> {
+    fields
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .chain([("YGG_OP".to_string(), op.to_string())])
+        .collect()
+}
+
+async fn next_reply(
+    replies: &mut UnboundedReceiver<BTreeMap<String, String>>,
+) -> Result<BTreeMap<String, String>, AstDbError> {
+    replies
+        .recv()
+        .await
+        .ok_or_else(|| AstDbError::Protocol("risposte interrotte".into()))
 }

@@ -273,6 +273,7 @@ async fn add_inbound_route(state: &AppState, name: &str, did: &str, destination:
             trunk: "sede".to_string(),
             did: did.to_string(),
             destination,
+            external_class: None,
         },
     )
     .await

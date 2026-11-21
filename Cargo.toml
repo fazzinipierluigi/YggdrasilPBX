@@ -58,7 +58,7 @@ jiff = { version = "0.2.37", features = ["tzdb-bundle-always"] }
 # usata da ratatui (feature `crossterm_0_29`).
 ratatui = "0.30.2"
 crossterm = "0.29.0"
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["multipart"] }
 reqwest = "0.13"
 tar = "0.4"
 flate2 = "1"

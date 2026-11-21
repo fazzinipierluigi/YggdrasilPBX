@@ -487,6 +487,7 @@ pub fn inbound_route_create(tenant: String, input: InboundRouteInput) -> ManageF
                 trunk: input.trunk,
                 did: input.did.trim().to_string(),
                 destination,
+                external_class: None,
             },
         )
         .await

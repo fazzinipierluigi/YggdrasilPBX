@@ -17,12 +17,48 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
+use yggdrasil_telephony::settings::SystemLanguage;
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "settings.timezone.read", route: "GET /{tenant}/settings/timezone" }
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Cdr, level: Level::Scrittura, operation: "settings.timezone.update", route: "PUT /{tenant}/settings/timezone" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "settings.language.read", route: "GET /{tenant}/settings/language" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Cdr, level: Level::Scrittura, operation: "settings.language.update", route: "PUT /{tenant}/settings/language" }
+}
+
+/// Corpo della lettura e campo del form della modifica: `it` o `en`.
+#[derive(Debug, Serialize, Deserialize)]
+struct Language {
+    language: SystemLanguage,
+}
+
+async fn get_language(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+) -> Result<Response, ServiceError> {
+    let settings = service::settings_get(&state, &tenant_ctx).await?;
+    Ok(Json(Language {
+        language: settings.language,
+    })
+    .into_response())
+}
+
+async fn put_language(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Form(form): Form<Language>,
+) -> Result<Response, ServiceError> {
+    service::set_language(&state, &tenant_ctx, form.language).await?;
+    Ok(StatusCode::OK.into_response())
 }
 
 /// Corpo della lettura e campo del form della modifica: nome IANA.
@@ -62,11 +98,15 @@ fn with_permission(router: Router<AppState>, level: Level) -> Router<AppState> {
 
 pub fn router(state: AppState) -> Router {
     let read = with_permission(
-        Router::new().route("/settings/timezone", get(get_timezone)),
+        Router::new()
+            .route("/settings/timezone", get(get_timezone))
+            .route("/settings/language", get(get_language)),
         Level::Lettura,
     );
     let write = with_permission(
-        Router::new().route("/settings/timezone", axum::routing::put(put_timezone)),
+        Router::new()
+            .route("/settings/timezone", axum::routing::put(put_timezone))
+            .route("/settings/language", axum::routing::put(put_language)),
         Level::Scrittura,
     );
 
