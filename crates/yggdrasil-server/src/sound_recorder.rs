@@ -173,7 +173,7 @@ async fn wait_recording(
         .unwrap_or(Ok(Recorded::Failed))
 }
 
-/// Primo `1` o `2` premuto, anche durante il riascolto `playback`; `None`
+/// Primo `1` o `9` (salva) o `2` (ripete) premuto, anche durante il riascolto `playback`; `None`
 /// se non arriva entro [`CHOICE_WAIT`] dalla sua fine.
 async fn wait_choice(
     events: &mut UnboundedReceiver<StasisEvent>,
@@ -186,7 +186,10 @@ async fn wait_choice(
             Err(_) => return Ok(None),
         };
         match event {
-            Some(StasisEvent::Dtmf { digit, .. }) if digit == "1" => return Ok(Some('1')),
+            // `vm-savemessage` annuncia «o 9 per salvare»: `9` vale come `1`.
+            Some(StasisEvent::Dtmf { digit, .. }) if digit == "1" || digit == "9" => {
+                return Ok(Some('1'));
+            }
             Some(StasisEvent::Dtmf { digit, .. }) if digit == "2" => return Ok(Some('2')),
             Some(StasisEvent::PlaybackFinished { id }) if id == playback => {
                 deadline = tokio::time::Instant::now() + CHOICE_WAIT;

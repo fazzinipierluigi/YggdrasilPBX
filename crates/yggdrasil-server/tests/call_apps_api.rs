@@ -1969,6 +1969,63 @@ async fn a_sound_deleted_during_the_call_is_not_saved() {
     assert!(!dir.join("annuncio.sln16").exists());
 }
 
+/// Ruling R11: `vm-savemessage` annuncia «o 9 per salvare», quindi `9` salva
+/// come `1`.
+#[tokio::test]
+async fn the_nine_key_saves_the_recording() {
+    let f = fixture().await;
+    create_sound(
+        &f.tenant.db,
+        "annuncio",
+        None,
+        SoundOrigin::Pending,
+        0,
+        Some("12"),
+    )
+    .await
+    .unwrap();
+    let ari = Arc::new(FakeRecorder {
+        wav: wav(8000, 16_000),
+        ..FakeRecorder::default()
+    });
+    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let session = tokio::spawn({
+        let ari = ari.clone();
+        let context = recorder_context(&f);
+        async move {
+            sound_recorder::record_session(
+                &context,
+                ari.as_ref(),
+                "chan1",
+                &["acme".to_string(), "12".to_string()],
+                receiver,
+            )
+            .await;
+        }
+    });
+    let name = word(&wait_action(&ari, "record", 0).await, 2);
+    events
+        .send(StasisEvent::RecordingFinished { name })
+        .unwrap();
+    wait_action(&ari, "play", 0).await;
+    events
+        .send(StasisEvent::Dtmf {
+            channel: "chan1".to_string(),
+            digit: "9".to_string(),
+        })
+        .unwrap();
+    let saved = wait_action(&ari, "play", 1).await;
+    assert!(saved.contains("sound:vm-msgsaved"), "{saved}");
+    events
+        .send(StasisEvent::PlaybackFinished {
+            id: word(&saved, 2),
+        })
+        .unwrap();
+    session.await.unwrap();
+    let sound = find_sound(&f.tenant.db, "annuncio").await.unwrap().unwrap();
+    assert_eq!(sound.origin, SoundOrigin::Recorded);
+}
+
 #[tokio::test]
 async fn hanging_up_during_the_review_discards_the_recording() {
     let f = fixture().await;
