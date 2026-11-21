@@ -207,6 +207,10 @@ pub async fn to_record(
         .iter()
         .map(|e| (e.number.as_str(), e.display_name.as_str()))
         .collect();
+    let queue_names: HashMap<&str, &str> = queues
+        .iter()
+        .map(|q| (q.number.as_str(), q.display_name.as_str()))
+        .collect();
     let country = settings.default_country.as_str();
 
     // Numeri propri del tenant: code, DID delle rotte in entrata, CallerID
@@ -300,7 +304,7 @@ pub async fn to_record(
     let steps: Vec<Step> = call
         .steps
         .iter()
-        .map(|step| to_step(step, call.started_ms, &names))
+        .map(|step| to_step(step, call.started_ms, &names, &queue_names))
         .collect();
 
     let mut search_numbers = Vec::new();
@@ -387,7 +391,12 @@ fn is_numeric(subject: &str) -> bool {
 /// Passaggio del record. Per i `transfer` la stima `subject_external` del
 /// collettore si corregge con gli interni del tenant: un interno non è
 /// esterno, ogni altro numero sì.
-fn to_step(step: &RawStep, started_ms: i64, names: &HashMap<&str, &str>) -> Step {
+fn to_step(
+    step: &RawStep,
+    started_ms: i64,
+    names: &HashMap<&str, &str>,
+    queues: &HashMap<&str, &str>,
+) -> Step {
     let is_extension = names.contains_key(step.subject.as_str());
     let external = if step.kind == "transfer" {
         !is_extension && is_numeric(&step.subject)
@@ -408,9 +417,27 @@ fn to_step(step: &RawStep, started_ms: i64, names: &HashMap<&str, &str>) -> Step
         subject_kind,
         outcome: step.outcome.clone(),
         duration_ms: step.duration_ms,
-        detail: step.detail.clone(),
+        detail: step
+            .detail
+            .as_deref()
+            .map(|detail| named_destination(&step.kind, detail, queues)),
         from: step.from.clone(),
+        name: step.name.clone(),
     }
+}
+
+/// Nei passaggi delle applicazioni la destinazione `coda 600` si legge con
+/// il nome della coda; una coda sparita resta con il numero. Gli orari
+/// mantengono il formato di prima.
+fn named_destination(kind: &str, detail: &str, queues: &HashMap<&str, &str>) -> String {
+    if matches!(kind, "ivr" | "ring_group" | "queue_leave" | "follow_me")
+        && let Some(name) = detail
+            .strip_prefix("coda ")
+            .and_then(|number| queues.get(number))
+    {
+        return format!("coda {name}");
+    }
+    detail.to_string()
 }
 
 #[cfg(test)]
@@ -420,6 +447,39 @@ mod tests {
     use yggdrasil_ari::parse_call_event;
 
     use super::*;
+
+    fn raw(kind: &str, detail: &str) -> RawStep {
+        RawStep {
+            at_ms: 5,
+            kind: kind.to_string(),
+            subject: "menu".to_string(),
+            subject_external: false,
+            outcome: None,
+            duration_ms: None,
+            detail: Some(detail.to_string()),
+            from: None,
+            name: None,
+        }
+    }
+
+    /// La destinazione verso una coda si legge con il suo nome; gli orari
+    /// restano nel formato di prima, una coda sparita con il numero.
+    #[test]
+    fn queue_destinations_show_the_queue_name() {
+        let names = HashMap::new();
+        let queues = HashMap::from([("600", "Vendite")]);
+        let detail = |kind: &str, text: &str| {
+            to_step(&raw(kind, text), 0, &names, &queues)
+                .detail
+                .unwrap()
+        };
+        for kind in ["ivr", "ring_group", "queue_leave", "follow_me"] {
+            assert_eq!(detail(kind, "coda 600"), "coda Vendite", "{kind}");
+        }
+        assert_eq!(detail("ivr", "coda 601"), "coda 601");
+        assert_eq!(detail("ivr", "interno 600"), "interno 600");
+        assert_eq!(detail("schedule", "coda 600"), "coda 600");
+    }
 
     /// `ChannelCreated` di una chiamata interna a sé, con `linkedid` = `id`.
     fn created(id: &str) -> CallEvent {

@@ -1585,6 +1585,7 @@ mod cdr {
             duration_ms: None,
             detail: None,
             from: None,
+            name: None,
         }
     }
 

@@ -6,7 +6,9 @@
 use leptos::prelude::*;
 use yggdrasil_ui::pages::cdr::{CdrPanel, CdrPath, gantt_scale};
 use yggdrasil_ui::pages::manage::DateField;
-use yggdrasil_ui::server::{CdrPage, CdrPartyRow, CdrQuery, CdrRow, CdrStepRow, PathViewChoice};
+use yggdrasil_ui::server::{
+    CdrPage, CdrPartyRow, CdrQuery, CdrRow, CdrStepRow, PathViewChoice, step_columns, step_sentence,
+};
 
 fn step(offset_ms: i64, kind: &str, subject: &str) -> CdrStepRow {
     CdrStepRow {
@@ -18,6 +20,7 @@ fn step(offset_ms: i64, kind: &str, subject: &str) -> CdrStepRow {
         duration_ms: None,
         detail: None,
         from: None,
+        name: None,
     }
 }
 
@@ -629,4 +632,226 @@ fn timeline_shows_routing_and_desk_steps() {
     for raw in ["schedule:", "trunk_try:", "trunk_full:", "hotdesk:"] {
         assert!(!text.contains(raw), "{raw}: {text}");
     }
+}
+
+fn app_step(kind: &str, subject: &str, outcome: Option<&str>, detail: Option<&str>) -> CdrStepRow {
+    CdrStepRow {
+        outcome: outcome.map(str::to_string),
+        detail: detail.map(str::to_string),
+        ..step(1_000, kind, subject)
+    }
+}
+
+fn named(mut step: CdrStepRow, name: &str) -> CdrStepRow {
+    step.name = Some(name.to_string());
+    step
+}
+
+/// Passaggi delle applicazioni di chiamata con la frase attesa (spec §7).
+fn app_steps() -> Vec<(CdrStepRow, &'static str)> {
+    let waited = CdrStepRow {
+        duration_ms: Some(45_000),
+        ..named(
+            app_step("queue_leave", "600", Some("risposta"), Some("interno 102")),
+            "Vendite",
+        )
+    };
+    vec![
+        (
+            app_step("ivr", "Benvenuto", Some("premuto 2"), Some("coda Vendite")),
+            "IVR Benvenuto: premuto 2 → coda Vendite",
+        ),
+        (
+            app_step(
+                "ivr",
+                "Benvenuto",
+                Some("nessuna scelta"),
+                Some("interno 100"),
+            ),
+            "IVR Benvenuto: nessuna scelta → interno 100",
+        ),
+        (
+            app_step(
+                "ivr",
+                "Benvenuto",
+                Some("opzione non valida"),
+                Some("riaggancio"),
+            ),
+            "IVR Benvenuto: opzione non valida → riaggancio",
+        ),
+        (
+            app_step(
+                "ring_group",
+                "Commerciale",
+                Some("risposto"),
+                Some("interno 101"),
+            ),
+            "Ring group Commerciale: risposto da interno 101",
+        ),
+        (
+            app_step(
+                "ring_group",
+                "Commerciale",
+                Some("nessuna risposta"),
+                Some("coda Vendite"),
+            ),
+            "Ring group Commerciale: nessuna risposta → coda Vendite",
+        ),
+        (
+            named(app_step("queue_enter", "600", None, None), "Vendite"),
+            "Coda Vendite: in attesa",
+        ),
+        (
+            waited,
+            "Coda Vendite: attesa 45 s → risposto da interno 102",
+        ),
+        (
+            named(
+                app_step(
+                    "queue_leave",
+                    "600",
+                    Some("tempo massimo"),
+                    Some("riaggancio"),
+                ),
+                "Vendite",
+            ),
+            "Coda Vendite: tempo massimo → riaggancio",
+        ),
+        (
+            named(
+                app_step(
+                    "queue_leave",
+                    "600",
+                    Some("nessun operatore"),
+                    Some("interno 100"),
+                ),
+                "Vendite",
+            ),
+            "Coda Vendite: nessun operatore → interno 100",
+        ),
+        (
+            named(
+                app_step(
+                    "follow_me",
+                    "100",
+                    Some("risposto"),
+                    Some("numero 333 ••• •567"),
+                ),
+                "passo 2",
+            ),
+            "Follow-me di 100: passo 2 (cellulare) → risposto",
+        ),
+        (
+            named(
+                app_step("follow_me", "100", None, Some("interno 102")),
+                "passo 1",
+            ),
+            "Follow-me di 100: passo 1 (interno 102)",
+        ),
+        (
+            app_step("follow_me", "100", Some("nessuna risposta"), None),
+            "Follow-me di 100: nessuna risposta",
+        ),
+        (
+            app_step("sound", "Chiusura", None, None),
+            "Audio Chiusura e riaggancio",
+        ),
+        (
+            CdrStepRow {
+                external: true,
+                ..app_step("external_refused", "333 ••• •567", None, Some("base"))
+            },
+            "Uscita esterna verso 333 ••• •567 rifiutata (classe base)",
+        ),
+        (
+            app_step("hop_limit", "Vendite", None, Some("queue")),
+            "Limite di salti raggiunto: coda Vendite",
+        ),
+    ]
+}
+
+#[test]
+fn app_steps_have_the_spec_sentences() {
+    for (step, expected) in app_steps() {
+        assert_eq!(step_sentence(&step), expected);
+    }
+}
+
+#[test]
+fn app_steps_have_named_columns() {
+    let columns = |step: &CdrStepRow| {
+        let [_, kind, object, result, _] = step_columns(step);
+        (kind, object, result)
+    };
+    let expected = [
+        ("IVR", "Benvenuto", "premuto 2 → coda Vendite"),
+        ("IVR", "Benvenuto", "nessuna scelta → interno 100"),
+        ("IVR", "Benvenuto", "opzione non valida → riaggancio"),
+        ("Ring group", "Commerciale", "risposto da interno 101"),
+        (
+            "Ring group",
+            "Commerciale",
+            "nessuna risposta → coda Vendite",
+        ),
+        ("Ingresso in coda", "Vendite (600)", ""),
+        (
+            "Uscita dalla coda",
+            "Vendite (600)",
+            "risposto da interno 102",
+        ),
+        (
+            "Uscita dalla coda",
+            "Vendite (600)",
+            "tempo massimo → riaggancio",
+        ),
+        (
+            "Uscita dalla coda",
+            "Vendite (600)",
+            "nessun operatore → interno 100",
+        ),
+        ("Follow-me", "100, passo 2 (cellulare)", "risposto"),
+        ("Follow-me", "100, passo 1 (interno 102)", ""),
+        ("Follow-me", "100", "nessuna risposta"),
+        ("Audio", "Chiusura", "riaggancio"),
+        ("Uscita esterna rifiutata", "333 ••• •567", "classe base"),
+        ("Limite di salti", "coda Vendite", ""),
+    ];
+    let steps = app_steps();
+    assert_eq!(steps.len(), expected.len());
+    for ((step, _), (kind, object, result)) in steps.iter().zip(expected) {
+        assert_eq!(
+            columns(step),
+            (kind.to_string(), object.to_string(), result.to_string())
+        );
+    }
+}
+
+/// La linea del tempo usa la frase condivisa, non il ramo generico
+/// `kind: subject`.
+#[test]
+fn timeline_shows_app_steps_with_their_sentence() {
+    for (step, expected) in app_steps() {
+        let kind = step.kind.clone();
+        let mut call = row(false);
+        call.steps = vec![step];
+        let html = render_path(call, PathViewChoice::Timeline);
+        let text = visible_text(&html);
+        assert!(text.contains(expected), "{expected}: {text}");
+        assert!(!text.contains(&format!("{kind}:")), "{kind}: {text}");
+    }
+}
+
+/// Un record precedente, senza nome della coda, si legge come prima.
+#[test]
+fn queue_steps_without_a_name_are_unchanged() {
+    let enter = step(0, "queue_enter", "600");
+    assert_eq!(step_sentence(&enter), "Coda 600: in attesa");
+    let leave = CdrStepRow {
+        outcome: Some("risposta".to_string()),
+        duration_ms: Some(9_000),
+        ..step(9_000, "queue_leave", "600")
+    };
+    assert_eq!(step_sentence(&leave), "Uscita dalla coda: attesa totale 9s");
+    assert_eq!(step_columns(&leave)[2], "600");
+    assert_eq!(step_columns(&leave)[3], "risposta");
 }

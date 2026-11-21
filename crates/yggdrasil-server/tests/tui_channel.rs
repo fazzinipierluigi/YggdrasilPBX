@@ -1115,6 +1115,7 @@ async fn cdr_search_over_the_socket_is_masked_for_the_seed_admin() {
                 duration_ms: Some(5_000),
                 detail: None,
                 from: None,
+                name: None,
             }],
             search_numbers: vec![NUMBER.to_string()],
             search_extensions: vec!["202".to_string()],

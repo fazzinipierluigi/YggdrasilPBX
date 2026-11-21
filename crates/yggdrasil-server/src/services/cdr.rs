@@ -150,6 +150,18 @@ fn censor_step(step: &mut Step, country: &str, numbers_visible: bool, extensions
     if step.subject_kind == PartyKind::External {
         step.subject = shown_number(&normalize(&step.subject, country), numbers_visible);
     }
+    // Destinazione esterna di un'applicazione o di un orario.
+    if matches!(
+        step.kind.as_str(),
+        "ivr" | "ring_group" | "queue_leave" | "follow_me" | "schedule"
+    ) && let Some(detail) = step.detail.as_mut()
+        && let Some(number) = detail.strip_prefix("numero ")
+    {
+        *detail = format!(
+            "numero {}",
+            shown_number(&normalize(number, country), numbers_visible)
+        );
+    }
     // Chi trasferisce è un interno; per prudenza un valore che non è fra gli
     // interni della chiamata si tratta come un numero esterno.
     if !numbers_visible
@@ -315,6 +327,7 @@ mod tests {
                 duration_ms: None,
                 detail: None,
                 from: Some("+393339999888".to_string()),
+                name: None,
             }],
             search_numbers: vec!["+393331234567".to_string()],
             search_extensions: vec!["201".to_string()],
@@ -333,6 +346,46 @@ mod tests {
         assert_eq!(censored.callee.number, "201");
         assert_eq!(censored.callee.name.as_deref(), Some("Anna"));
         assert!(censored.search_numbers.is_empty());
+    }
+
+    /// Il numero esterno di una destinazione sta in `detail`: va censurato
+    /// come quello in `subject`, e solo nei passaggi con una destinazione.
+    #[test]
+    fn external_destinations_in_detail_are_censored() {
+        let mut call = record();
+        for kind in ["ivr", "ring_group", "queue_leave", "follow_me", "schedule"] {
+            call.steps.push(Step {
+                kind: kind.to_string(),
+                subject: "menu".to_string(),
+                subject_kind: PartyKind::TenantNumber,
+                detail: Some("numero 3331234567".to_string()),
+                from: None,
+                ..call.steps[0].clone()
+            });
+        }
+        call.steps.push(Step {
+            kind: "trunk_try".to_string(),
+            subject: "a".to_string(),
+            subject_kind: PartyKind::TenantNumber,
+            detail: Some("numero 1".to_string()),
+            from: None,
+            ..call.steps[0].clone()
+        });
+        let shown = censor(call.clone(), &TenantSettings::default(), true);
+        assert_eq!(
+            shown.steps[1].detail.as_deref(),
+            Some("numero +39 3331234567")
+        );
+        let hidden = censor(call, &TenantSettings::default(), false);
+        for step in &hidden.steps[1..6] {
+            assert_eq!(
+                step.detail.as_deref(),
+                Some("numero +39 333 ••• •567"),
+                "{}",
+                step.kind
+            );
+        }
+        assert_eq!(hidden.steps[6].detail.as_deref(), Some("numero 1"));
     }
 
     #[test]

@@ -72,6 +72,9 @@ pub struct CdrStepRow {
     pub detail: Option<String>,
     /// Solo per `transfer`: l'interno che ha trasferito.
     pub from: Option<String>,
+    /// Nome della coda o passo del follow-me (`passo 2`).
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// Una chiamata del registro.
@@ -262,6 +265,80 @@ fn trunk_try_result(step: &CdrStepRow) -> String {
     }
 }
 
+/// Attesa nella frase della coda: `45 s` sotto il minuto, poi `m:ss`.
+fn spaced_wait(ms: i64) -> String {
+    let seconds = whole_seconds(ms);
+    if seconds < 60 {
+        format!("{seconds} s")
+    } else {
+        clock(seconds)
+    }
+}
+
+/// `esito → destinazione`, o il solo esito.
+fn outcome_to(step: &CdrStepRow) -> String {
+    let outcome = step.outcome.as_deref().unwrap_or_default();
+    match &step.detail {
+        Some(detail) => format!("{outcome} → {detail}"),
+        None => outcome.to_string(),
+    }
+}
+
+/// Esito del ring group: `risposto da interno 101` o `nessuna risposta → …`.
+fn ring_group_result(step: &CdrStepRow) -> String {
+    match (step.outcome.as_deref(), &step.detail) {
+        (Some("risposto"), Some(who)) => format!("risposto da {who}"),
+        _ => outcome_to(step),
+    }
+}
+
+/// Esito dell'uscita da una coda con il nome.
+fn queue_exit_result(step: &CdrStepRow) -> String {
+    match (step.outcome.as_deref(), &step.detail) {
+        (Some("risposta"), Some(who)) => format!("risposto da {who}"),
+        _ => outcome_to(step),
+    }
+}
+
+/// Destinazione di un passo del follow-me: un numero esterno è il cellulare.
+fn follow_me_target(detail: &str) -> &str {
+    if detail.starts_with("numero ") {
+        "cellulare"
+    } else {
+        detail
+    }
+}
+
+/// `passo 2 (cellulare)`, se il passaggio è un passo del follow-me.
+fn follow_me_step(step: &CdrStepRow) -> Option<String> {
+    let position = step.name.as_deref()?;
+    Some(match step.detail.as_deref() {
+        Some(detail) => format!("{position} ({})", follow_me_target(detail)),
+        None => position.to_string(),
+    })
+}
+
+/// Elemento fermato dal limite di salti: `coda Vendite`.
+fn hop_element(step: &CdrStepRow) -> String {
+    let element = match step.detail.as_deref() {
+        Some("ivr") => "IVR",
+        Some("ring_group") => "ring group",
+        Some("queue") => "coda",
+        Some("follow_me") => "follow-me di",
+        Some(other) => other,
+        None => return step.subject.clone(),
+    };
+    format!("{element} {}", step.subject)
+}
+
+/// Classe dell'uscita rifiutata: `classe base`.
+fn refused_class(step: &CdrStepRow) -> String {
+    step.detail
+        .as_deref()
+        .map(|class| format!("classe {class}"))
+        .unwrap_or_default()
+}
+
 /// Frase della linea del tempo per un passaggio (senza il tempo, che si
 /// mostra con [`format_offset`]). Un `kind` sconosciuto (aggiunto da una
 /// versione successiva) diventa `"{kind}: {subject}"`.
@@ -291,7 +368,42 @@ pub fn step_sentence(step: &CdrStepRow) -> String {
         "outbound_trunk" => format!("Uscita dal trunk {subject}"),
         "trunk_try" => format!("Trunk {subject} {}", trunk_try_result(step)),
         "trunk_full" => format!("Trunk {subject} pieno: rifiutata come occupato"),
-        "queue_enter" => format!("Coda {subject}: in attesa"),
+        "queue_enter" => match &step.name {
+            Some(name) => format!("Coda {name}: in attesa"),
+            None => format!("Coda {subject}: in attesa"),
+        },
+        "queue_leave" if step.name.is_some() => {
+            let name = step.name.as_deref().unwrap_or_default();
+            let result = queue_exit_result(step);
+            match (step.outcome.as_deref(), step.duration_ms) {
+                (Some("risposta" | "persa"), Some(wait)) => {
+                    format!("Coda {name}: attesa {} → {result}", spaced_wait(wait))
+                }
+                _ => format!("Coda {name}: {result}"),
+            }
+        }
+        "ivr" => match step.outcome {
+            Some(_) => format!("IVR {subject}: {}", outcome_to(step)),
+            None => format!("IVR {subject}"),
+        },
+        "ring_group" => match step.outcome {
+            Some(_) => format!("Ring group {subject}: {}", ring_group_result(step)),
+            None => format!("Ring group {subject}"),
+        },
+        "follow_me" => match (follow_me_step(step), step.outcome.as_deref()) {
+            (Some(position), Some(outcome)) => {
+                format!("Follow-me di {subject}: {position} → {outcome}")
+            }
+            (Some(position), None) => format!("Follow-me di {subject}: {position}"),
+            (None, Some(outcome)) => format!("Follow-me di {subject}: {outcome}"),
+            (None, None) => format!("Follow-me di {subject}"),
+        },
+        "sound" => format!("Audio {subject} e riaggancio"),
+        "external_refused" => match &step.detail {
+            Some(class) => format!("Uscita esterna verso {subject} rifiutata (classe {class})"),
+            None => format!("Uscita esterna verso {subject} rifiutata"),
+        },
+        "hop_limit" => format!("Limite di salti raggiunto: {}", hop_element(step)),
         "queue_leave" => {
             let start = match step.outcome.as_deref() {
                 Some("persa") => "Uscita dalla coda senza risposta",
@@ -341,6 +453,14 @@ pub fn step_sentence(step: &CdrStepRow) -> String {
     }
 }
 
+/// Coda nella tabella: `Vendite (600)`, o il numero nei record precedenti.
+fn queue_object(step: &CdrStepRow) -> String {
+    match &step.name {
+        Some(name) => format!("{name} ({})", step.subject),
+        None => step.subject.clone(),
+    }
+}
+
 /// Colonne della tabella dei passaggi: Tempo, Passaggio, Oggetto, Esito,
 /// Durata (vuote se non pertinenti). Un `kind` sconosciuto mostra il suo
 /// nome come passaggio.
@@ -387,8 +507,26 @@ pub fn step_columns(step: &CdrStepRow) -> [String; 5] {
             subject,
             "rifiutata come occupato".to_string(),
         ),
-        "queue_enter" => ("Ingresso in coda", subject, outcome),
+        "queue_enter" => ("Ingresso in coda", queue_object(step), outcome),
+        "queue_leave" if step.name.is_some() => (
+            "Uscita dalla coda",
+            queue_object(step),
+            queue_exit_result(step),
+        ),
         "queue_leave" => ("Uscita dalla coda", subject, outcome),
+        "ivr" => ("IVR", subject, outcome_to(step)),
+        "ring_group" => ("Ring group", subject, ring_group_result(step)),
+        "follow_me" => (
+            "Follow-me",
+            match follow_me_step(step) {
+                Some(position) => format!("{subject}, {position}"),
+                None => subject,
+            },
+            outcome,
+        ),
+        "sound" => ("Audio", subject, "riaggancio".to_string()),
+        "external_refused" => ("Uscita esterna rifiutata", subject, refused_class(step)),
+        "hop_limit" => ("Limite di salti", hop_element(step), outcome),
         "ring" => (
             "Squillo",
             if is_mobile_ring(step) {

@@ -79,7 +79,17 @@ pub struct Party {
 /// `trunk_try` (trunk che non ha portato la chiamata in `subject`, `outcome`
 /// `non disponibile`/`congestionato`/`pieno`, trunk provato dopo in
 /// `detail`) e `trunk_full` (trunk pieno in entrata: rifiutata come
-/// occupato).
+/// occupato). Con le applicazioni di chiamata: `ivr` (nome in `subject`,
+/// `outcome` `premuto 2`/`composto 101`/`nessuna scelta`/`opzione non valida`,
+/// destinazione in `detail`), `ring_group` (`outcome` `risposto`/`nessuna
+/// risposta`, chi ha risposto o la destinazione in `detail`), `follow_me`
+/// (interno in `subject`, passo in `name`, destinazione in `detail`), `sound`,
+/// `external_refused` (numero in `subject`, classe in `detail`) e `hop_limit`
+/// (elemento in `subject`, tipo in `detail`); `queue_enter`/`queue_leave`
+/// hanno il nome della coda in `name`, e `queue_leave` anche `outcome`
+/// `tempo massimo`/`coda piena`/`nessun operatore` e chi ha risposto o la
+/// destinazione in `detail`. Una destinazione esterna in `detail` è
+/// `numero …`, censurata come `subject`.
 /// `subject_kind` dice se `subject` è un numero esterno da censurare.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
@@ -94,6 +104,11 @@ pub struct Step {
     /// precedenti.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// Etichetta dell'elemento quando `subject` è il suo numero: il nome
+    /// della coda, o il passo del follow-me (`passo 2`). Assente nei record
+    /// precedenti.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

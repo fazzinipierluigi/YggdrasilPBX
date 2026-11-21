@@ -51,6 +51,18 @@
 //! percorso e non rendono la chiamata `Outbound`; se il cellulare risponde,
 //! a chiudere la chiamata è il suo canale verso il trunk.
 //!
+//! **Applicazioni di chiamata.** IVR, ring group, code e follow-me sono
+//! passaggi dai loro marcatori, che restano dati non fidati: campi limitati
+//! a [`MAX_MARKER_FIELD`] caratteri, senza caratteri di controllo, al massimo
+//! [`MAX_APP_STEPS`] passaggi per chiamata; un marcatore senza i campi
+//! necessari si ignora. I canali `Local` interni di queste applicazioni
+//! (`rg_…`, `fm_…`, `ext_out`, `sys_agent`) non sono squilli: lo squillo è il
+//! `Dial` che fanno verso il telefono o il trunk. Il marcatore `answered`
+//! del ring group e del follow-me viene dal canale che risponde, nella
+//! stessa chiamata per `linkedid`. Un'uscita esterna non rende `Outbound` la
+//! chiamata. Il numero di una destinazione esterna sta in `detail` come
+//! `numero …`, e il servizio del registro lo censura.
+//!
 //! I log riportano solo id dei canali e `linkedid`: mai numeri né nomi.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -73,6 +85,10 @@ const DIAL_PROGRESS: [&str; 3] = ["RINGING", "PROGRESS", "PROCEEDING"];
 const REGULAR_CAUSES: [i32; 4] = [16, 17, 19, 21];
 /// Canali delle chiamate chiuse ricordati per ignorarne gli eventi tardivi.
 const RECENTLY_CLOSED: usize = 1024;
+/// Lunghezza massima, in caratteri, di un campo di un marcatore.
+const MAX_MARKER_FIELD: usize = 80;
+/// Passaggi delle applicazioni di chiamata tenuti per ogni chiamata.
+const MAX_APP_STEPS: usize = 200;
 
 /// Dati grezzi di un canale della chiamata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +124,8 @@ pub struct RawStep {
     pub detail: Option<String>,
     /// Solo per `transfer`: l'interno (senza slug) che ha trasferito.
     pub from: Option<String>,
+    /// Nome della coda o passo del follow-me (vedi `Step::name`).
+    pub name: Option<String>,
 }
 
 /// Chiamata conclusa, pronta per diventare un record.
@@ -197,6 +215,8 @@ struct FailedAttempt {
 #[derive(Debug)]
 struct OpenQueue {
     number: String,
+    /// Nome della coda, dal marcatore (assente nei dialplan precedenti).
+    name: Option<String>,
     entered_ms: i64,
     /// Canale che ha incontrato il marcatore (il chiamante in coda).
     channel: String,
@@ -258,6 +278,9 @@ struct OpenCall {
     superseded: HashSet<String>,
     /// Trunk pieno in entrata: la chiamata è rifiutata come occupato.
     refused_busy: bool,
+    /// Passaggi delle applicazioni di chiamata (al massimo
+    /// [`MAX_APP_STEPS`]).
+    app_steps: usize,
 }
 
 /// Accumulatore delle chiamate aperte.
@@ -468,6 +491,7 @@ impl Collector {
                         duration_ms: None,
                         detail: Some("cieco".to_string()),
                         from: Some(identifier(&endpoint_of(&channel.name)).to_string()),
+                        name: None,
                     });
                 }
             }
@@ -581,6 +605,11 @@ impl Collector {
             }
             return;
         }
+        // Gamba interna di un'applicazione: lo squillo è il suo `Dial` verso
+        // il telefono o il trunk.
+        if is_app_leg(&peer.name) {
+            return;
+        }
         let mobile = is_mobile_leg(&peer.name);
         if dialstatus.is_empty() {
             if call.rings.contains_key(&peer.id) {
@@ -646,6 +675,7 @@ impl Collector {
                 duration_ms: None,
                 detail: None,
                 from: None,
+                name: None,
             });
             return;
         }
@@ -718,7 +748,14 @@ impl Collector {
                 call.answered_peers.push(peer.id.clone());
             }
             if let Some(queue) = call.queue.take() {
-                call.steps.push(queue_leave(queue, at_ms, "risposta"));
+                // Chi ha risposto, solo con il nome: i passaggi dei dialplan
+                // precedenti restano come sono.
+                let who = (queue.name.is_some() && !trunk && !mobile)
+                    .then(|| format!("interno {}", identifier(&endpoint_of(&peer.name))));
+                call.steps.push(RawStep {
+                    detail: who,
+                    ..queue_leave(queue, at_ms, "risposta")
+                });
             }
         }
     }
@@ -794,6 +831,7 @@ impl Collector {
             duration_ms: None,
             detail: Some("con consultazione".to_string()),
             from: Some(identifier(&endpoint_of(&first_leg.name)).to_string()),
+            name: None,
         });
     }
 
@@ -970,6 +1008,7 @@ impl OpenCall {
             dropped_steps: HashSet::new(),
             superseded: HashSet::new(),
             refused_busy: false,
+            app_steps: 0,
         }
     }
 
@@ -1002,6 +1041,7 @@ impl OpenCall {
                 duration_ms: None,
                 detail: non_empty(filter_did(&exten)),
                 from: None,
+                name: None,
             });
         }
         self.channels.push(ChannelState {
@@ -1036,6 +1076,7 @@ impl OpenCall {
             duration_ms: None,
             detail: None,
             from: None,
+            name: None,
         };
         let name = self
             .channels
@@ -1049,7 +1090,41 @@ impl OpenCall {
             }
             return;
         }
+        // Rotta e tentativi di un'uscita esterna di un'applicazione: non
+        // rendono `Outbound` la chiamata, lo squillo verso il trunk basta.
+        if is_external_leg(&name) && matches!(kind, "outbound_route" | "trunk_try") {
+            return;
+        }
         match kind {
+            "ivr" => self.ivr_marker(at_ms, &get),
+            "ring_group" => self.ring_group_marker(at_ms, &name, &get),
+            "queue_exit" => self.queue_exit_marker(at_ms, channel, &get),
+            "follow_me" => self.follow_me_marker(at_ms, &name, &get),
+            "sound" => {
+                let sound = bounded(&get("sound"));
+                if !sound.is_empty() {
+                    self.push_app(step("sound", sound));
+                }
+            }
+            "external" if get("status") == "refused" => {
+                let number = bounded(&get("number"));
+                if !number.is_empty() {
+                    self.push_app(RawStep {
+                        subject_external: true,
+                        detail: non_empty(bounded(&get("class"))),
+                        ..step("external_refused", number)
+                    });
+                }
+            }
+            "hop_limit" => {
+                let element = bounded(&get("name"));
+                if !element.is_empty() {
+                    self.push_app(RawStep {
+                        detail: non_empty(bounded(&get("element"))),
+                        ..step("hop_limit", element)
+                    });
+                }
+            }
             "hotdesk" => {
                 // Vale solo all'inizio di una chiamata fatta dal telefono
                 // della postazione: una parte trasferita dalla postazione
@@ -1120,14 +1195,218 @@ impl OpenCall {
                 self.trunk_try(at_ms, trunk, &get("status"), &get("cause"));
             }
             "queue" => {
-                let number = get("queue");
+                let number = bounded(&get("queue"));
+                let queue_name = non_empty(bounded(&get("name")));
                 self.queue_entered = true;
                 self.queue = Some(OpenQueue {
                     number: number.clone(),
+                    name: queue_name.clone(),
                     entered_ms: at_ms,
                     channel: channel.to_string(),
                 });
-                self.steps.push(step("queue_enter", number));
+                self.steps.push(RawStep {
+                    name: queue_name,
+                    ..step("queue_enter", number)
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Aggiunge un passaggio di un'applicazione, se la chiamata non ne ha
+    /// già [`MAX_APP_STEPS`].
+    fn push_app(&mut self, step: RawStep) {
+        if self.app_steps < MAX_APP_STEPS {
+            self.app_steps += 1;
+            self.steps.push(step);
+        }
+    }
+
+    /// Ultimo passaggio `kind` di `subject` ancora senza esito.
+    fn open_app_step(&mut self, kind: &str, subject: &str) -> Option<&mut RawStep> {
+        self.steps
+            .iter_mut()
+            .rev()
+            .find(|s| s.kind == kind && s.subject == subject && s.outcome.is_none())
+    }
+
+    /// Dà esito e destinazione al passaggio aperto di `subject`, o ne apre
+    /// uno se manca (ingresso perso con la sessione ARI).
+    fn settle_app_step(
+        &mut self,
+        at_ms: i64,
+        kind: &str,
+        subject: String,
+        outcome: String,
+        detail: Option<String>,
+    ) {
+        if let Some(open) = self.open_app_step(kind, &subject) {
+            open.outcome = Some(outcome);
+            open.detail = detail;
+            return;
+        }
+        self.push_app(RawStep {
+            at_ms,
+            kind: kind.to_string(),
+            subject,
+            subject_external: false,
+            outcome: Some(outcome),
+            duration_ms: None,
+            detail,
+            from: None,
+            name: None,
+        });
+    }
+
+    /// Marcatore `ivr`: l'ingresso apre il passaggio, scelta o uscita lo
+    /// chiudono con la destinazione.
+    fn ivr_marker(&mut self, at_ms: i64, get: &impl Fn(&str) -> String) {
+        let ivr = bounded(&get("ivr"));
+        if ivr.is_empty() {
+            return;
+        }
+        let key = || {
+            bounded(&get("key"))
+                .chars()
+                .filter(|c| c.is_ascii_digit() || matches!(c, '*' | '#'))
+                .collect::<String>()
+        };
+        let outcome = match get("result").as_str() {
+            "enter" => {
+                self.push_app(app_step(at_ms, "ivr", ivr));
+                return;
+            }
+            "choice" => format!("premuto {}", key()),
+            "direct" => format!("composto {}", key()),
+            "no_input" => "nessuna scelta".to_string(),
+            "invalid" => "opzione non valida".to_string(),
+            _ => return,
+        };
+        let destination = marker_destination(get);
+        self.settle_app_step(at_ms, "ivr", ivr, outcome, destination);
+    }
+
+    /// Marcatore `ring_group`. `answered` arriva dal canale che risponde: un
+    /// canale `ext_out` è un membro esterno, ogni altro un interno.
+    fn ring_group_marker(&mut self, at_ms: i64, channel: &str, get: &impl Fn(&str) -> String) {
+        let group = bounded(&get("ring_group"));
+        if group.is_empty() {
+            return;
+        }
+        match get("result").as_str() {
+            "enter" => self.push_app(app_step(at_ms, "ring_group", group)),
+            "answered" => {
+                let member = bounded(&get("member"));
+                if member.is_empty() {
+                    return;
+                }
+                let who = if is_external_leg(channel) {
+                    format!("numero {member}")
+                } else {
+                    format!("interno {member}")
+                };
+                self.settle_app_step(
+                    at_ms,
+                    "ring_group",
+                    group,
+                    "risposto".to_string(),
+                    Some(who),
+                );
+            }
+            "no_answer" => {
+                let destination = marker_destination(get);
+                self.settle_app_step(
+                    at_ms,
+                    "ring_group",
+                    group,
+                    "nessuna risposta".to_string(),
+                    destination,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Marcatore `queue_exit`: l'uscita dalla coda (già chiusa da
+    /// `QUEUESTATUS`) prende il motivo e la destinazione.
+    fn queue_exit_marker(&mut self, at_ms: i64, channel: &str, get: &impl Fn(&str) -> String) {
+        let number = bounded(&get("queue"));
+        let reason = match get("reason").as_str() {
+            "timeout" => "tempo massimo",
+            "full" => "coda piena",
+            "no_agents" => "nessun operatore",
+            _ => return,
+        };
+        if number.is_empty() {
+            return;
+        }
+        self.caller_left_queue(channel, at_ms);
+        let destination = marker_destination(get);
+        let leave = self.steps.iter_mut().rev().find(|s| {
+            s.kind == "queue_leave"
+                && s.subject == number
+                && s.detail.is_none()
+                && s.outcome.as_deref() == Some("persa")
+        });
+        match leave {
+            Some(leave) => {
+                leave.outcome = Some(reason.to_string());
+                leave.detail = destination;
+            }
+            None => self.push_app(RawStep {
+                outcome: Some(reason.to_string()),
+                detail: destination,
+                name: non_empty(bounded(&get("name"))),
+                ..app_step(at_ms, "queue_leave", number)
+            }),
+        }
+    }
+
+    /// Marcatore `follow_me`: un passaggio per l'ingresso (i telefoni
+    /// dell'interno, passo 0) e uno per ogni passo. Se risponde un passo
+    /// esterno, la chiamata è risposta per l'interno, come con il cellulare.
+    fn follow_me_marker(&mut self, at_ms: i64, channel: &str, get: &impl Fn(&str) -> String) {
+        let extension = bounded(&get("extension"));
+        if extension.is_empty() {
+            return;
+        }
+        match get("result").as_str() {
+            "enter" => self.push_app(app_step(at_ms, "follow_me", extension)),
+            "step" => {
+                let Ok(position) = get("step").parse::<u16>() else {
+                    return;
+                };
+                self.push_app(RawStep {
+                    detail: marker_destination(get),
+                    name: Some(format!("passo {position}")),
+                    ..app_step(at_ms, "follow_me", extension)
+                });
+            }
+            "answered" => {
+                let Ok(position) = get("step").parse::<u16>() else {
+                    return;
+                };
+                let label = (position > 0).then(|| format!("passo {position}"));
+                if let Some(open) = self.steps.iter_mut().rev().find(|s| {
+                    s.kind == "follow_me"
+                        && s.subject == extension
+                        && s.outcome.is_none()
+                        && s.name == label
+                }) {
+                    open.outcome = Some("risposto".to_string());
+                }
+                if is_external_leg(channel) {
+                    self.answered_by.get_or_insert(extension);
+                }
+            }
+            "no_answer" => {
+                if let Some(open) =
+                    self.steps.iter_mut().rev().find(|s| {
+                        s.kind == "follow_me" && s.subject == extension && s.name.is_none()
+                    })
+                {
+                    open.outcome = Some("nessuna risposta".to_string());
+                }
             }
             _ => {}
         }
@@ -1154,6 +1433,7 @@ impl OpenCall {
                 duration_ms: None,
                 detail: non_empty(did),
                 from: None,
+                name: None,
             }),
         }
     }
@@ -1226,6 +1506,7 @@ impl OpenCall {
                 duration_ms: None,
                 detail: None,
                 from: None,
+                name: None,
             });
         }
         // Il passaggio `ring` che segue.
@@ -1284,6 +1565,7 @@ impl OpenCall {
             duration_ms: None,
             detail: Some(MOBILE_DETAIL.to_string()),
             from: None,
+            name: None,
         });
     }
 
@@ -1391,6 +1673,15 @@ impl OpenCall {
             .or_else(|| earliest(|c| c.destroyed.as_ref().map(|(t, _, _)| (*t, 0))))
     }
 
+    /// Un'applicazione ha preso la chiamata senza farla squillare (chi
+    /// chiama riaggancia nell'IVR o dopo un audio): non è un guasto, salvo
+    /// un'uscita rifiutata o il limite di salti.
+    fn served_by_app(&self) -> bool {
+        let has = |kinds: &[&str]| self.steps.iter().any(|s| kinds.contains(&s.kind.as_str()));
+        has(&["ivr", "ring_group", "follow_me", "sound"])
+            && !has(&["external_refused", "hop_limit"])
+    }
+
     fn finish(mut self, interrupted: bool) -> CompletedCall {
         // Ultimo tentativo fallito, senza un trunk dopo: se il trunk ha
         // squillato l'esito è nello squillo, se era pieno resta il passaggio.
@@ -1452,6 +1743,7 @@ impl OpenCall {
                     }
                 }),
                 from: None,
+                name: None,
             });
         }
         // Ordine per istante, stabile: a pari istante resta l'ordine di
@@ -1488,7 +1780,7 @@ impl OpenCall {
         } else if statuses
             .iter()
             .any(|s| matches!(*s, "CONGESTION" | "CHANUNAVAIL"))
-            || !self.any_dial
+            || (!self.any_dial && !self.served_by_app())
             || closing_cause.is_some_and(|c| !REGULAR_CAUSES.contains(&c))
         {
             OutcomeKind::Failed
@@ -1616,15 +1908,56 @@ fn failed_step(failed: FailedAttempt, next: Option<String>) -> RawStep {
         duration_ms: None,
         detail: next,
         from: None,
+        name: None,
     }
 }
 
-/// Destinazione di una regola oraria come si legge nel percorso:
-/// `interno 100`, `coda 600`; un tipo sconosciuto resta com'è.
+/// Passaggio di un'applicazione appena aperto, senza esito.
+fn app_step(at_ms: i64, kind: &str, subject: String) -> RawStep {
+    RawStep {
+        at_ms,
+        kind: kind.to_string(),
+        subject,
+        subject_external: false,
+        outcome: None,
+        duration_ms: None,
+        detail: None,
+        from: None,
+        name: None,
+    }
+}
+
+/// Campo di un marcatore: senza caratteri di controllo e al massimo
+/// [`MAX_MARKER_FIELD`] caratteri.
+fn bounded(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_MARKER_FIELD)
+        .collect()
+}
+
+/// Destinazione di un marcatore (`destination`, `target`) come si legge nel
+/// percorso; `None` se il marcatore non la porta.
+fn marker_destination(get: &impl Fn(&str) -> String) -> Option<String> {
+    non_empty(destination_label(
+        &bounded(&get("destination")),
+        &bounded(&get("target")),
+    ))
+}
+
+/// Destinazione come si legge nel percorso: `interno 100`, `coda 600`,
+/// `numero 0612345` (censurato dal servizio del registro); un tipo
+/// sconosciuto resta com'è.
 fn destination_label(kind: &str, number: &str) -> String {
     let kind = match kind {
         "extension" => "interno",
         "queue" => "coda",
+        "ivr" => "IVR",
+        "ring_group" => "ring group",
+        "sound" => "audio",
+        "external" => "numero",
+        "hangup" => return "riaggancio".to_string(),
         other => other,
     };
     format!("{kind} {number}").trim().to_string()
@@ -1640,6 +1973,7 @@ fn queue_leave(queue: OpenQueue, at_ms: i64, outcome: &str) -> RawStep {
         duration_ms: Some(at_ms - queue.entered_ms),
         detail: None,
         from: None,
+        name: queue.name,
     }
 }
 
@@ -1694,6 +2028,30 @@ fn local_siblings(a: &str, b: &str) -> bool {
         (Some((base_a, leg_a)), Some((base_b, leg_b))) => base_a == base_b && leg_a != leg_b,
         _ => false,
     }
+}
+
+/// Ultimo pezzo del context di un canale `Local` di un tenant:
+/// `Local/m1@tenant-acme-rg_vendite-00000001;1` → `rg_vendite`.
+fn local_app_context(name: &str) -> Option<&str> {
+    local_leg(name)
+        .and_then(|(base, _)| base.split_once('@'))
+        .and_then(|(_, context)| context.rsplit_once('-'))
+        .and_then(|(context, _)| context.strip_prefix("tenant-"))
+        .and_then(|rest| rest.rsplit_once('-'))
+        .map(|(_, app)| app)
+}
+
+/// Gamba interna di ring group, follow-me, uscita esterna o operatore di
+/// coda: non è uno squillo.
+fn is_app_leg(name: &str) -> bool {
+    local_app_context(name).is_some_and(|app| {
+        app.starts_with("rg_") || app.starts_with("fm_") || matches!(app, "ext_out" | "sys_agent")
+    })
+}
+
+/// Gamba del context delle uscite esterne.
+fn is_external_leg(name: &str) -> bool {
+    local_app_context(name) == Some("ext_out")
 }
 
 /// Interno proprietario della gamba del canale `Local` verso il cellulare
@@ -1843,6 +2201,18 @@ mod tests {
         include_str!("../../tests/fixtures/cdr/failover_all_congested_asterisk22.jsonl");
     const REAL_TRUNK_LIMIT: &str =
         include_str!("../../tests/fixtures/cdr/trunk_limit_asterisk22.jsonl");
+
+    // Fase 2, applicazioni di chiamata: registrazioni vere da Asterisk 22.11.
+    const REAL_IVR_QUEUE: &str =
+        include_str!("../../tests/fixtures/cdr/ivr_choice_queue_asterisk22.jsonl");
+    const REAL_RING_GROUP: &str =
+        include_str!("../../tests/fixtures/cdr/ring_group_second_member_asterisk22.jsonl");
+    const REAL_QUEUE_WAIT: &str =
+        include_str!("../../tests/fixtures/cdr/queue_wait_answered_asterisk22.jsonl");
+    const REAL_QUEUE_TIMEOUT: &str =
+        include_str!("../../tests/fixtures/cdr/queue_timeout_asterisk22.jsonl");
+    const REAL_FOLLOW_ME: &str =
+        include_str!("../../tests/fixtures/cdr/follow_me_external_asterisk22.jsonl");
 
     /// 2026-11-09T10:00:00+0100 in millisecondi Unix.
     const TEN: i64 = 1_794_214_800_000;
@@ -3993,5 +4363,326 @@ mod tests {
                 ("hangup", "chiamato", false, NO, Some("16 Normal Clearing")),
             ]
         );
+    }
+
+    /// I passaggi senza entrata e chiusura, già provate altrove.
+    fn app_path(call: &CompletedCall) -> Vec<PathStep<'_>> {
+        path(call)
+            .into_iter()
+            .filter(|(kind, ..)| !matches!(*kind, "inbound_trunk" | "inbound_route" | "hangup"))
+            .collect()
+    }
+
+    fn step_named<'a>(call: &'a CompletedCall, kind: &str) -> &'a RawStep {
+        call.steps.iter().find(|s| s.kind == kind).unwrap()
+    }
+
+    /// Un marcatore con i campi dati, sul canale del marcatore `line`.
+    fn marker_line(line: &str, fields: &[(&str, &str)]) -> String {
+        let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
+        let mut event = serde_json::Map::new();
+        event.insert("eventname".to_string(), "YggStep".into());
+        for (key, field) in fields {
+            event.insert((*key).to_string(), (*field).into());
+        }
+        value["userevent"] = serde_json::Value::Object(event);
+        value.to_string()
+    }
+
+    /// La chiamata vera dell'IVR con i marcatori dati al posto della scelta.
+    fn ivr_call_with(markers: &[&[(&str, &str)]]) -> CompletedCall {
+        let all = lines(REAL_IVR_QUEUE);
+        let at = index_of(&all, "\"result\":\"choice\"");
+        let extra: Vec<String> = markers.iter().map(|m| marker_line(all[at], m)).collect();
+        let mut fed: Vec<&str> = all[..at].to_vec();
+        fed.extend(extra.iter().map(String::as_str));
+        fed.extend(
+            all[at + 1..]
+                .iter()
+                .filter(|line| !line.contains("\"kind\":\"queue\"")),
+        );
+        let mut collector = Collector::new();
+        let mut done = feed(&mut collector, &fed);
+        assert_eq!(done.len(), 1);
+        done.remove(0)
+    }
+
+    #[test]
+    fn real_ivr_choice_then_queue() {
+        let call = one(REAL_IVR_QUEUE);
+        assert_eq!(call.direction, Direction::Inbound);
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by.as_deref(), Some("102"));
+        assert_eq!(
+            app_path(&call),
+            [
+                (
+                    "ivr",
+                    "benvenuto",
+                    false,
+                    Some("premuto 2"),
+                    Some("coda 600")
+                ),
+                ("queue_enter", "600", false, NO, NO),
+                ("ring", "102", false, Some("risposto"), NO),
+                (
+                    "queue_leave",
+                    "600",
+                    false,
+                    Some("risposta"),
+                    Some("interno 102")
+                ),
+            ]
+        );
+        assert_eq!(
+            step_named(&call, "queue_enter").name.as_deref(),
+            Some("Vendite")
+        );
+    }
+
+    /// Il marcatore `answered` viene dal canale di chi risponde: sta nella
+    /// stessa chiamata per `linkedid`.
+    #[test]
+    fn real_ring_group_second_member_answers() {
+        let call = one(REAL_RING_GROUP);
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by.as_deref(), Some("101"));
+        assert_eq!(
+            app_path(&call),
+            [
+                (
+                    "ring_group",
+                    "commerciale",
+                    false,
+                    Some("risposto"),
+                    Some("interno 101")
+                ),
+                ("ring", "100", false, Some("nessuna risposta"), NO),
+                ("ring", "101", false, Some("risposto"), NO),
+            ]
+        );
+    }
+
+    #[test]
+    fn real_queue_wait_then_answer_has_name_and_wait() {
+        let call = one(REAL_QUEUE_WAIT);
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by.as_deref(), Some("102"));
+        assert_eq!(
+            app_path(&call),
+            [
+                ("queue_enter", "600", false, NO, NO),
+                ("ring", "102", false, Some("risposto"), NO),
+                (
+                    "queue_leave",
+                    "600",
+                    false,
+                    Some("risposta"),
+                    Some("interno 102")
+                ),
+            ]
+        );
+        let leave = step_named(&call, "queue_leave");
+        assert_eq!(leave.name.as_deref(), Some("Vendite"));
+        assert!(
+            (2_900..3_200).contains(&leave.duration_ms.unwrap()),
+            "{leave:?}"
+        );
+    }
+
+    #[test]
+    fn real_queue_timeout_goes_to_its_exit() {
+        let call = one(REAL_QUEUE_TIMEOUT);
+        assert_eq!(call.outcome, OutcomeKind::LostInQueue);
+        assert_eq!(
+            app_path(&call),
+            [
+                ("queue_enter", "601", false, NO, NO),
+                ("ring", "102", false, Some("nessuna risposta"), NO),
+                (
+                    "queue_leave",
+                    "601",
+                    false,
+                    Some("tempo massimo"),
+                    Some("riaggancio")
+                ),
+            ]
+        );
+        assert_eq!(
+            step_named(&call, "queue_leave").name.as_deref(),
+            Some("Assistenza")
+        );
+    }
+
+    /// Il passo esterno risponde: un solo record, il numero resta esterno
+    /// (da censurare) e la chiamata non diventa in uscita.
+    #[test]
+    fn real_follow_me_external_step_answers() {
+        let call = one(REAL_FOLLOW_ME);
+        assert_eq!(call.direction, Direction::Inbound);
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by.as_deref(), Some("103"));
+        assert_eq!(
+            app_path(&call),
+            [
+                ("follow_me", "103", false, NO, NO),
+                ("ring", "103", false, Some("nessuna risposta"), NO),
+                (
+                    "follow_me",
+                    "103",
+                    false,
+                    Some("risposto"),
+                    Some("numero 0612300000")
+                ),
+                ("ring", "0612300000", true, Some("risposto"), NO),
+            ]
+        );
+        let passo = call
+            .steps
+            .iter()
+            .filter(|s| s.kind == "follow_me")
+            .nth(1)
+            .unwrap();
+        assert_eq!(passo.name.as_deref(), Some("passo 1"));
+    }
+
+    #[test]
+    fn ivr_exits_sound_refusal_and_hop_limit_are_steps() {
+        let ivr = ("ivr", "benvenuto");
+        let call = ivr_call_with(&[
+            &[
+                ("kind", "ivr"),
+                ivr,
+                ("result", "no_input"),
+                ("destination", "ring_group"),
+                ("target", "commerciale"),
+            ],
+            &[("kind", "ivr"), ivr, ("result", "enter")],
+            &[
+                ("kind", "ivr"),
+                ivr,
+                ("result", "invalid"),
+                ("destination", "hangup"),
+                ("target", ""),
+            ],
+            &[("kind", "ivr"), ivr, ("result", "enter")],
+            &[
+                ("kind", "ivr"),
+                ivr,
+                ("result", "direct"),
+                ("key", "101"),
+                ("destination", "extension"),
+                ("target", "101"),
+            ],
+            &[("kind", "sound"), ("sound", "chiusura")],
+            &[
+                ("kind", "external"),
+                ("number", "0612345"),
+                ("class", "base"),
+                ("status", "refused"),
+            ],
+            &[
+                ("kind", "external"),
+                ("number", "0612345"),
+                ("class", "base"),
+                ("route", "r"),
+                ("status", "ok"),
+            ],
+            &[
+                ("kind", "hop_limit"),
+                ("element", "queue"),
+                ("name", "Vendite"),
+                ("number", "600"),
+                ("hops", "20"),
+            ],
+            &[("kind", "hangup")],
+        ]);
+        let found: Vec<PathStep<'_>> = app_path(&call)
+            .into_iter()
+            .filter(|(kind, ..)| *kind != "ring" && *kind != "queue_leave")
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "ivr",
+                    "benvenuto",
+                    false,
+                    Some("nessuna scelta"),
+                    Some("ring group commerciale")
+                ),
+                (
+                    "ivr",
+                    "benvenuto",
+                    false,
+                    Some("opzione non valida"),
+                    Some("riaggancio")
+                ),
+                (
+                    "ivr",
+                    "benvenuto",
+                    false,
+                    Some("composto 101"),
+                    Some("interno 101")
+                ),
+                ("sound", "chiusura", false, NO, NO),
+                ("external_refused", "0612345", true, NO, Some("base")),
+                ("hop_limit", "Vendite", false, NO, Some("queue")),
+            ]
+        );
+    }
+
+    /// I marcatori sono dati non fidati: lunghezze limitate, mai un panico,
+    /// un marcatore senza i campi necessari non fa passaggi.
+    #[test]
+    fn malformed_markers_are_bounded_and_never_panic() {
+        let long = "è".repeat(5_000);
+        let call = ivr_call_with(&[
+            &[("kind", "ivr"), ("ivr", &long), ("result", "enter")],
+            &[("kind", "ivr"), ("result", "choice")],
+            &[("kind", "ivr"), ("ivr", "x"), ("result", "boh")],
+            &[("kind", "ring_group"), ("result", "answered")],
+            &[("kind", "queue_exit"), ("reason", "boh")],
+            &[
+                ("kind", "follow_me"),
+                ("extension", "100"),
+                ("result", "answered"),
+                ("step", "molti"),
+            ],
+            &[("kind", "follow_me"), ("result", "enter")],
+            &[("kind", "sound")],
+            &[("kind", "external"), ("status", "refused")],
+            &[("kind", "hop_limit")],
+        ]);
+        let long_step = call
+            .steps
+            .iter()
+            .find(|s| s.kind == "ivr" && s.subject.starts_with('è'))
+            .unwrap();
+        assert_eq!(long_step.subject.chars().count(), MAX_MARKER_FIELD);
+        assert!(call.steps.iter().all(|s| !s.subject.contains('\n')));
+        for kind in [
+            "ring_group",
+            "follow_me",
+            "sound",
+            "external_refused",
+            "hop_limit",
+        ] {
+            assert!(
+                call.steps.iter().all(|s| s.kind != kind),
+                "{kind}: {:?}",
+                call.steps
+            );
+        }
+    }
+
+    /// Chi preme tasti all'infinito non fa crescere il record senza limite.
+    #[test]
+    fn app_steps_of_a_call_are_bounded() {
+        let enter: &[(&str, &str)] = &[("kind", "ivr"), ("ivr", "menu"), ("result", "enter")];
+        let markers = vec![enter; MAX_APP_STEPS + 50];
+        let call = ivr_call_with(&markers);
+        let count = call.steps.iter().filter(|s| s.kind == "ivr").count();
+        assert!(count <= MAX_APP_STEPS, "{count}");
     }
 }

@@ -202,14 +202,20 @@ fn sentence(before: &str, object: impl Into<String>, after: &str) -> (String, St
 }
 
 /// La frase di [`step_sentence`] divisa intorno all'oggetto in grassetto:
-/// il soggetto del passaggio, o la destinazione (`detail`) se il soggetto
-/// manca (`Altrimenti → interno 100`).
+/// il nome della coda, il soggetto del passaggio, o la destinazione
+/// (`detail`) se il soggetto manca (`Altrimenti → interno 100`).
 fn shared_sentence(step: &CdrStepRow) -> (String, String, String) {
     let text = step_sentence(step);
-    let object = [Some(step.subject.as_str()), step.detail.as_deref()]
-        .into_iter()
-        .flatten()
-        .find(|object| !object.is_empty() && text.contains(*object));
+    let object = [
+        step.name
+            .as_deref()
+            .filter(|_| step.kind.starts_with("queue")),
+        Some(step.subject.as_str()),
+        step.detail.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|object| !object.is_empty() && text.contains(*object));
     match object.and_then(|object| text.split_once(object).map(|parts| (object, parts))) {
         Some((object, (before, after))) => sentence(before, object, after),
         None => (text, String::new(), String::new()),
@@ -277,6 +283,18 @@ fn entry(steps: &[CdrStepRow], index: usize, total_ms: i64) -> Option<Entry> {
         "schedule" => (Icon::Split, Tone::Neutral, shared_sentence(step), mark),
         "trunk_try" => (Icon::Outgoing, Tone::Ko, shared_sentence(step), mark),
         "trunk_full" => (Icon::Incoming, Tone::Ko, shared_sentence(step), mark),
+        // Applicazioni di chiamata: frase condivisa con la TUI.
+        "ivr" => (Icon::Split, Tone::Neutral, shared_sentence(step), mark),
+        "ring_group" | "follow_me" => {
+            let (icon, tone) = match outcome {
+                Some("risposto") => (Icon::Answered, Tone::Ok),
+                Some(_) => (Icon::Failed, Tone::Ko),
+                None => (Icon::Ring, Tone::Neutral),
+            };
+            (icon, tone, shared_sentence(step), mark)
+        }
+        "sound" => (Icon::Talk, Tone::Neutral, shared_sentence(step), mark),
+        "external_refused" | "hop_limit" => (Icon::Failed, Tone::Ko, shared_sentence(step), mark),
         "outbound_trunk" => {
             let result = outcome_detail(outcome, &["risposto"]);
             let tone = match &result {
@@ -315,29 +333,28 @@ fn entry(steps: &[CdrStepRow], index: usize, total_ms: i64) -> Option<Entry> {
                 kind: Segment::Wait,
                 label: short(wait),
             };
-            (
-                Icon::Queue,
-                Tone::Neutral,
-                sentence("In coda ", subject, ""),
-                bar,
-            )
+            let text = if step.name.is_some() {
+                shared_sentence(step)
+            } else {
+                sentence("In coda ", subject, "")
+            };
+            (Icon::Queue, Tone::Neutral, text, bar)
         }
         "queue_leave" => {
             details.extend(outcome_detail(outcome, &["risposta"]));
             if let Some(wait) = step.duration_ms {
                 details.push(Detail::Text(format!("attesa totale {}", short(wait))));
             }
-            let tone = if outcome == Some("persa") {
-                Tone::Ko
+            // Con il nome l'esito può essere anche un'uscita della coda.
+            let lost =
+                outcome == Some("persa") || (step.name.is_some() && outcome != Some("risposta"));
+            let tone = if lost { Tone::Ko } else { Tone::Neutral };
+            let text = if step.name.is_some() {
+                shared_sentence(step)
             } else {
-                Tone::Neutral
+                sentence("Uscita dalla coda ", subject, "")
             };
-            (
-                Icon::QueueLeave,
-                tone,
-                sentence("Uscita dalla coda ", subject, ""),
-                mark,
-            )
+            (Icon::QueueLeave, tone, text, mark)
         }
         "ring" => {
             let target = if step.external {

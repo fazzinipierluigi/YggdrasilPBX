@@ -347,6 +347,7 @@ fn step(step: Step) -> CdrStepRow {
         duration_ms: step.duration_ms,
         detail: step.detail,
         from: step.from,
+        name: step.name,
     }
 }
 

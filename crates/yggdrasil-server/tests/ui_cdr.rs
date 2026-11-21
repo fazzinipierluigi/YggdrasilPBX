@@ -271,6 +271,7 @@ fn step(offset_ms: i64, kind: &str, subject: &str, subject_kind: PartyKind) -> S
         duration_ms: None,
         detail: None,
         from: None,
+        name: None,
     }
 }
 
@@ -1059,6 +1060,7 @@ fn row(kind: &str, subject: &str) -> CdrStepRow {
         duration_ms: None,
         detail: None,
         from: None,
+        name: None,
     }
 }
 
