@@ -159,6 +159,13 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    // La generazione salta gli operatori che non sono interni del tenant.
+    let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    for number in ["100", "101"] {
+        yggdrasil_telephony::extension::create_extension(&tenant_db, number, "Interno", "acme")
+            .await
+            .unwrap();
+    }
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
@@ -178,7 +185,9 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
     assert_eq!(response.status(), StatusCode::CREATED);
     let queues_conf = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
     assert!(queues_conf.contains("[acme-600]"));
-    assert!(queues_conf.contains("member => PJSIP/acme-100"));
+    assert!(
+        queues_conf.contains("member => Local/100@tenant-acme-sys_agent/n,0,100,PJSIP/acme-100")
+    );
 }
 
 #[tokio::test]
@@ -283,6 +292,13 @@ async fn update_with_scrittura_permission_replaces_members() {
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    // La generazione salta gli operatori che non sono interni del tenant.
+    let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    for number in ["100", "101", "102"] {
+        yggdrasil_telephony::extension::create_extension(&tenant_db, number, "Interno", "acme")
+            .await
+            .unwrap();
+    }
     let router = test_router(state);
 
     let create = axum::http::Request::builder()
@@ -315,8 +331,10 @@ async fn update_with_scrittura_permission_replaces_members() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let queues_conf = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
-    assert!(queues_conf.contains("member => PJSIP/acme-102"));
-    assert!(!queues_conf.contains("member => PJSIP/acme-100"));
+    assert!(
+        queues_conf.contains("member => Local/102@tenant-acme-sys_agent/n,0,102,PJSIP/acme-102")
+    );
+    assert!(!queues_conf.contains("member => Local/100@"));
 }
 
 #[tokio::test]
@@ -456,4 +474,15 @@ async fn create_with_reserved_number_new_returns_400_and_does_not_touch_config()
     let message = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(message.contains("riservato"), "{message}");
     assert!(!tmp.path().join("queues.conf").exists());
+}
+
+/// La telefonia scrive le classi di musica d'attesa dei tenant nel file che
+/// il `musiconhold.conf` del supervisore include: i due crate non dipendono
+/// l'uno dall'altro, quindi il nome è controllato qui.
+#[test]
+fn tenant_moh_file_name_matches_the_supervisor_include() {
+    assert_eq!(
+        yggdrasil_telephony::config_gen::TENANT_MOH_CONF,
+        yggdrasil_asterisk_supervisor::TENANT_MOH_CONF
+    );
 }

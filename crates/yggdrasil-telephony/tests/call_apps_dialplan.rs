@@ -252,7 +252,10 @@ async fn ivr_option_reaches_a_queue_with_the_tenant_language() {
             "YggStep,kind: ivr,ivr: menu,number: ,result: choice,key: 2,destination: queue,target: 600",
         ]
     );
-    assert_eq!(steps(&outcome, "queue"), ["YggStep,kind: queue,queue: 600"]);
+    assert_eq!(
+        steps(&outcome, "queue"),
+        ["YggStep,kind: queue,queue: 600,name: Vendite"]
+    );
     assert_eq!(outcome.played, [sound_path(data.path(), "benvenuto")]);
     assert_eq!(
         outcome.vars.get("CHANNEL(language)").map(String::as_str),
@@ -378,7 +381,10 @@ async fn direct_dial_waits_two_seconds_between_digits() {
 
     let option = from_trunk(&generated, &incoming(&[Some("1")]));
     assert_eq!(option.digit_waits, [("1".to_string(), "2".to_string())]);
-    assert_eq!(steps(&option, "queue"), ["YggStep,kind: queue,queue: 600"]);
+    assert_eq!(
+        steps(&option, "queue"),
+        ["YggStep,kind: queue,queue: 600,name: Vendite"]
+    );
 
     // Cifre che non sono né un'opzione né un interno: non valide.
     let unknown = from_trunk(&generated, &incoming(&[Some("10"), None, None]));

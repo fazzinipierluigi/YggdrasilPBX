@@ -14,7 +14,12 @@ use yggdrasil_asterisk_supervisor::{
 const WAIT: Duration = Duration::from_secs(10);
 
 /// Moduli ricaricati, nell'ordine richiesto.
-const EXPECTED_RELOADS: [&str; 3] = ["res_pjsip.so", "pbx_config.so", "app_queue.so"];
+const EXPECTED_RELOADS: [&str; 4] = [
+    "res_pjsip.so",
+    "pbx_config.so",
+    "res_musiconhold.so",
+    "app_queue.so",
+];
 
 fn free_port() -> u16 {
     static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());

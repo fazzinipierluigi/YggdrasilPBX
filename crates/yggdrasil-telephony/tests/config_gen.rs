@@ -163,7 +163,7 @@ async fn generate_config_writes_queue_section_and_dialplan_entry() {
     let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
     assert!(queues.contains("[acme-600]"));
     assert!(queues.contains("strategy = ringall"));
-    assert!(queues.contains("member => PJSIP/acme-100"));
+    assert!(queues.contains("member => Local/100@tenant-acme-sys_agent/n,0,100,PJSIP/acme-100"));
 
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert!(dialplan.contains("same => n,Queue(acme-600)"));
@@ -552,16 +552,21 @@ async fn generate_full(mongo: &common::TestMongo) -> (String, String) {
     )
 }
 
-/// Il dialplan senza `[ygg-astdb]`, che non appartiene a nessun tenant e ha
-/// un test suo: i test sui context dei tenant non lo vedono.
+/// Il dialplan senza i context di controllo via ARI (`[ygg-astdb]`,
+/// `[ygg-queue]`, `[ygg-followme]`), che non appartengono a nessun tenant e
+/// hanno test loro: i test sui context dei tenant non li vedono.
 fn without_astdb(dialplan: &str) -> String {
-    let Some(start) = dialplan.find("[ygg-astdb]\n") else {
-        return dialplan.to_string();
-    };
-    let end = dialplan[start + 1..]
-        .find("\n[")
-        .map_or(dialplan.len(), |offset| start + 1 + offset + 1);
-    format!("{}{}", &dialplan[..start], &dialplan[end..])
+    let mut text = dialplan.to_string();
+    for header in ["[ygg-astdb]\n", "[ygg-queue]\n", "[ygg-followme]\n"] {
+        let Some(start) = text.find(header) else {
+            continue;
+        };
+        let end = text[start + 1..]
+            .find("\n[")
+            .map_or(text.len(), |offset| start + 1 + offset + 1);
+        text = format!("{}{}", &text[..start], &text[end..]);
+    }
+    text
 }
 
 /// Crea il trunk e, se è `ip`, lo approva come farebbe la piattaforma: solo
@@ -1112,10 +1117,10 @@ async fn inbound_routes_generate_from_trunk_context() {
         .find("exten => 0612345678,1,UserEvent(YggStep,kind: inbound_route,route: ufficio,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Dial(PJSIP/acme-100)\n")
         .expect("DID esatto");
     let any = inbound
-        .find("exten => _[+0-9].,1,UserEvent(YggStep,kind: inbound_route,route: tutto,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,UserEvent(YggStep,kind: queue,queue: 600)\nsame => n,Queue(acme-600)\n")
+        .find("exten => _[+0-9].,1,UserEvent(YggStep,kind: inbound_route,route: tutto,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Goto(tenant-acme-q_600,s,1)\n")
         .expect("ramo any");
     let s = inbound
-        .find("exten => s,1,UserEvent(YggStep,kind: inbound_route,route: tutto,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,UserEvent(YggStep,kind: queue,queue: 600)\nsame => n,Queue(acme-600)\n")
+        .find("exten => s,1,UserEvent(YggStep,kind: inbound_route,route: tutto,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Goto(tenant-acme-q_600,s,1)\n")
         .expect("Request-URI senza numero (registrazione) verso la rotta any");
     let unrouted = inbound
         .find("exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,")
@@ -1753,7 +1758,11 @@ async fn slugs_with_dashes_never_share_generated_names() {
     typed.sort();
     typed.dedup();
     assert_eq!(typed.len(), total, "sezioni doppie:\n{pjsip}");
-    let queue_names: Vec<String> = sections(&queues).into_iter().map(|(n, _)| n).collect();
+    let queue_names: Vec<String> = sections(&queues)
+        .into_iter()
+        .map(|(n, _)| n)
+        .filter(|name| name != "general")
+        .collect();
     assert_eq!(queue_names, ["acme-200", "acme-out-1-200"], "{queues}");
 
     let acme = context(&dialplan, "tenant-acme");
@@ -2010,8 +2019,7 @@ async fn cdr_markers_in_dialplan() {
     assert!(
         inbound.contains(&format!(
             "exten => 0612345678,1,UserEvent(YggStep,kind: inbound_route,route: Centralino,trunk: Telecom,did: {did})\n\
-             same => n,UserEvent(YggStep,kind: queue,queue: 600)\n\
-             same => n,Queue(acme-600)\n"
+             same => n,Goto(tenant-acme-q_600,s,1)\n"
         )),
         "{inbound}"
     );
@@ -2034,12 +2042,15 @@ async fn cdr_markers_in_dialplan() {
     );
     let tenant = context(&dialplan, "tenant-acme-sys_internal");
     assert!(
-        tenant.contains(
-            "exten => 600,1,UserEvent(YggStep,kind: queue,queue: 600)\n\
-             same => n,Queue(acme-600)\n"
-        ),
+        tenant.contains("exten => 600,1,Goto(tenant-acme-q_600,s,1)\n"),
         "{tenant}"
     );
+    let queue = context(&dialplan, "tenant-acme-q_600");
+    assert!(
+        queue.contains("same => n(go),UserEvent(YggStep,kind: queue,queue: 600,name: "),
+        "{queue}"
+    );
+    assert!(queue.contains("same => n,Queue(acme-600)\n"), "{queue}");
     // Nessun dato libero nei parametri: l'unica espansione è il DID filtrato.
     let markers: Vec<&str> = dialplan
         .lines()
@@ -2676,13 +2687,20 @@ async fn queues_never_ring_the_members_mobile() {
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
 
-    assert!(queues.contains("member => PJSIP/acme-100\n"), "{queues}");
-    assert!(!queues.contains("Local"), "{queues}");
+    assert!(
+        queues.contains("member => Local/100@tenant-acme-sys_agent/n,0,100,PJSIP/acme-100\n"),
+        "{queues}"
+    );
+    // Il canale dell'operatore fa squillare i telefoni, mai il cellulare.
+    let agents = context(&dialplan, "tenant-acme-sys_agent");
+    assert!(
+        agents.contains("exten => 100,1,Dial(PJSIP/acme-100)\n"),
+        "{agents}"
+    );
+    assert!(!agents.contains("mob_"), "{agents}");
     let internal = context(&dialplan, "tenant-acme-sys_internal");
     assert!(
-        internal.contains(
-            "exten => 600,1,UserEvent(YggStep,kind: queue,queue: 600)\nsame => n,Queue(acme-600)\n"
-        ),
+        internal.contains("exten => 600,1,Goto(tenant-acme-q_600,s,1)\n"),
         "{internal}"
     );
     // La rotta in entrata passa dall'exten dell'interno, che fa squillare
@@ -4104,8 +4122,7 @@ mod schedules {
         let targets = context(&dialplan, "tenant-acme-in_ufficio");
         assert!(
             targets.starts_with(
-                "exten => 1,1,UserEvent(YggStep,kind: queue,queue: 600)\n\
-                 same => n,Queue(acme-600)\n\
+                "exten => 1,1,Goto(tenant-acme-q_600,s,1)\n\
                  exten => 2,1,Dial(PJSIP/acme-101)\n"
             ),
             "{targets}"
@@ -4279,7 +4296,10 @@ mod schedules {
                 && !beta_in.contains("tenant-acme"),
             "{beta_in}"
         );
-        assert!(context(&dialplan, "tenant-beta-in_ufficio").contains("Queue(beta-600)"));
+        assert!(
+            context(&dialplan, "tenant-beta-in_ufficio").contains("Goto(tenant-beta-q_600,s,1)")
+        );
+        assert!(context(&dialplan, "tenant-beta-q_600").contains("Queue(beta-600)"));
     }
 
     /// Nei nomi dei context e negli argomenti finiscono solo valori

@@ -14,8 +14,14 @@ use tokio::sync::{Notify, watch};
 use yggdrasil_ari::{AriClient, AriError};
 
 /// Moduli ricaricati via ARI dopo una rigenerazione della configurazione, in
-/// quest'ordine: endpoint e trunk, dialplan, code.
-const RELOAD_MODULES: [&str; 3] = ["res_pjsip.so", "pbx_config.so", "app_queue.so"];
+/// quest'ordine: endpoint e trunk, dialplan, musica d'attesa (le classi dei
+/// tenant, che le code citano), code.
+const RELOAD_MODULES: [&str; 4] = [
+    "res_pjsip.so",
+    "pbx_config.so",
+    "res_musiconhold.so",
+    "app_queue.so",
+];
 
 /// Attesa massima, dopo un reload fallito, perché un processo che sta
 /// terminando da solo risulti terminato: la connessione ARI si chiude un

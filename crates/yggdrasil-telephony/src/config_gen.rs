@@ -44,10 +44,22 @@
 //! l'ordine per costo calcolato qui (vedi [`outbound_route_context`]). Il
 //! limite di canali di un trunk si conta con `GROUP` (vedi
 //! [`channel_group`]).
-//! I tre file sono sostituiti in modo atomico (temporaneo + rename) e la generazione è serializzata nel processo; non c'è rollback tra i file.
+//! Code, operatori, follow-me, musica d'attesa e codici del telefono (Fase 2,
+//! pezzo 3) stanno in `config_gen_apps.rs`; `queues.conf` comincia con
+//! `persistentmembers = yes` e le classi di musica dei tenant vanno in
+//! [`TENANT_MOH_CONF`].
+//! I file sono sostituiti in modo atomico (temporaneo + rename) e la generazione è serializzata nel processo; non c'è rollback tra i file.
 
 #[path = "config_gen_apps.rs"]
 mod apps;
+
+pub use apps::RECORD_APP;
+
+/// File delle classi di musica d'attesa dei tenant, nella cartella di
+/// configurazione di Asterisk: lo include il `musiconhold.conf` del
+/// supervisore, che ha la sua costante con lo stesso nome (la telefonia non
+/// dipende dal supervisore; un test di `yggdrasil-server` le confronta).
+pub const TENANT_MOH_CONF: &str = "musiconhold-tenants.conf";
 
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
 use crate::error::TelephonyError;
@@ -1029,12 +1041,6 @@ fn outbound_route_context(
     Some(format!("{header}{}\n", exten_block(pattern, &plan.steps)))
 }
 
-/// Marcatore del registro chiamate prima di `Queue()`: `ChannelUserevent`
-/// di ARI con `kind: queue` e il numero (già validato) della coda.
-fn queue_marker(number: &str) -> String {
-    format!("UserEvent(YggStep,kind: queue,queue: {number})")
-}
-
 /// Context `from-trunk-{slug}-{trunk}`, in quest'ordine:
 /// - i DID esatti;
 /// - `any` come `_[+0-9].` e, se c'è, anche `s`: con la registrazione il
@@ -1217,7 +1223,7 @@ impl InboundTargets<'_> {
             DestinationKind::Queue => self
                 .queue_numbers
                 .contains(number)
-                .then(|| vec![queue_marker(number), format!("Queue({slug}-{number})")]),
+                .then(|| self.apps.steps(owner, destination, class)),
             DestinationKind::Ivr
             | DestinationKind::RingGroup
             | DestinationKind::Sound
@@ -1582,9 +1588,11 @@ pub fn mobile_reach(extension: &Extension, tenant: &MobileContext<'_>) -> Option
     Some(classify_mobile(mobile, allowed, &internal_numbers))
 }
 
-/// Codici di servizio del context interno (accesso e uscita dalle
-/// postazioni).
-const SERVICE_CODES: [&str; 2] = ["*11", "*12"];
+/// Codici di servizio del context interno: accesso e uscita dalle
+/// postazioni, follow-me, operatori delle code. `*45`+coda e `*77`+codice
+/// (vedi `AppTargets::service_codes`) cominciano con `*`, che nessun numero
+/// esterno valido può avere.
+const SERVICE_CODES: [&str; 5] = ["*11", "*12", "*21", "*45", "*46"];
 
 /// Rotte permesse dalla classe `class`, fra le rotte generate `usable` e
 /// nel loro ordine.
@@ -1645,7 +1653,15 @@ fn internal_numbers<'a>(extensions: &'a [Extension], queues: &'a [Queue]) -> Has
 /// Con più telefoni (`max_contacts` > 1) il `Dial` chiama ogni contatto
 /// registrato (vedi [`contacts_steps`]): `PJSIP/{slug}-{numero}` da solo ne
 /// chiamerebbe uno. Un interno a un solo telefono resta come nella Fase 1.
-fn extension_exten(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> String {
+///
+/// Con un follow-me utilizzabile (`follow_me`) il primo passo controlla la
+/// sua chiave AstDB e, se è attivo, passa al suo context.
+fn extension_exten(
+    slug: &str,
+    plan: &ExtensionPlan<'_>,
+    has_desks: bool,
+    follow_me: bool,
+) -> String {
     let number = plan.extension.number.as_str();
     let mobile = plan
         .mobile
@@ -1653,14 +1669,25 @@ fn extension_exten(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Str
         .unwrap_or_default();
     let desk = has_desks && plan.can_occupy;
     let contacts = plan.max_contacts > 1;
+    let check: Vec<String> = if follow_me {
+        vec![apps::follow_me_check(slug, number)]
+    } else {
+        Vec::new()
+    };
     if !desk && !contacts {
+        if follow_me {
+            let mut steps = check;
+            steps.push(format!("Dial(PJSIP/{slug}-{number}{mobile})"));
+            return exten_block(number, &steps);
+        }
         return format!("exten => {number},1,Dial(PJSIP/{slug}-{number}{mobile})\n");
     }
-    let mut steps = if contacts {
-        contacts_steps(slug, number)
+    let mut steps = check;
+    if contacts {
+        steps.extend(contacts_steps(slug, number));
     } else {
-        vec![format!("Set(YGG_DIAL=PJSIP/{slug}-{number})")]
-    };
+        steps.push(format!("Set(YGG_DIAL=PJSIP/{slug}-{number})"));
+    }
     if !desk {
         steps.push(format!("Dial(${{YGG_DIAL}}{mobile})"));
         return exten_block(number, &steps);
@@ -2840,7 +2867,9 @@ pub async fn generate_config_at(
     } else {
         Timestamp::MAX
     };
-    let mut queues_conf = String::new();
+    // Gli operatori entrati con `*45` sopravvivono a riavvii e reload.
+    let mut queues_conf = "[general]\npersistentmembers = yes\n\n".to_string();
+    let mut moh_conf = String::new();
 
     for tenant in &tenants {
         let slug_str = tenant.slug.as_str();
@@ -2956,10 +2985,21 @@ pub async fn generate_config_at(
         let has_desks = plans.iter().any(|plan| plan.desk);
         // Interni il cui `Dial` aggiunge cellulare, postazione o altri
         // telefoni: le rotte in entrata passano dal loro `exten`.
+        let follow_me: HashMap<&str, &crate::follow_me::FollowMe> = plans
+            .iter()
+            .filter(|plan| !plan.desk)
+            .filter_map(|plan| {
+                apps::follow_me_of(slug_str, plan.extension)
+                    .map(|follow_me| (plan.extension.number.as_str(), follow_me))
+            })
+            .collect();
         let extended: HashSet<&str> = plans
             .iter()
             .filter(|plan| {
-                plan.mobile.is_some() || plan.max_contacts > 1 || (has_desks && plan.can_occupy)
+                plan.mobile.is_some()
+                    || plan.max_contacts > 1
+                    || (has_desks && plan.can_occupy)
+                    || follow_me.contains_key(plan.extension.number.as_str())
             })
             .map(|plan| plan.extension.number.as_str())
             .collect();
@@ -2974,7 +3014,12 @@ pub async fn generate_config_at(
                 &plan.endpoint_context(slug_str),
                 plan.max_contacts,
             ));
-            internal_context.push_str(&extension_exten(slug_str, plan, has_desks));
+            internal_context.push_str(&extension_exten(
+                slug_str,
+                plan,
+                has_desks,
+                follow_me.contains_key(plan.extension.number.as_str()),
+            ));
             for context in [
                 occupant_context(slug_str, plan, has_desks),
                 mobile_context(slug_str, plan),
@@ -3009,6 +3054,7 @@ pub async fn generate_config_at(
             &multi_contact,
             &desk_occupants,
             &queue_numbers,
+            &tenant.queues,
             &tenant.ivrs,
             &tenant.ring_groups,
             apps::playable_sounds(slug_str, data_dir, &tenant.sounds),
@@ -3026,6 +3072,28 @@ pub async fn generate_config_at(
         for group in &tenant.ring_groups {
             app_contexts.push_str(&apps.ring_group_dialplan(group));
         }
+        // Una coda con il numero di un interno entra solo se una destinazione
+        // la cita (vedi `final_contexts`).
+        for queue in tenant
+            .queues
+            .iter()
+            .filter(|queue| !extension_numbers.contains(queue.number.as_str()))
+        {
+            app_contexts.push_str(&apps.queue_dialplan(queue));
+        }
+        app_contexts.push_str(&apps.agent_context());
+        for plan in &plans {
+            if let Some(chain) = follow_me.get(plan.extension.number.as_str()) {
+                app_contexts.push_str(&apps.follow_me_dialplan(
+                    plan.extension,
+                    chain,
+                    apps::together_mobile(plan.mobile),
+                ));
+            }
+        }
+        let (code_extens, code_contexts) = apps.service_codes(&tenant.extensions, &follow_me);
+        internal_context.push_str(&code_extens);
+        app_contexts.push_str(&code_contexts);
 
         let targets = InboundTargets {
             extension_numbers: &extension_numbers,
@@ -3057,15 +3125,9 @@ pub async fn generate_config_at(
         tenant_contexts.push_str(&app_contexts);
 
         for queue in &tenant.queues {
-            let qualified = format!("{slug_str}-{}", queue.number);
-            let mut members = String::new();
-            for member in &queue.members {
-                members.push_str(&format!("member => PJSIP/{slug_str}-{member}\n"));
-            }
-            queues_conf.push_str(&format!(
-                "[{qualified}]\nstrategy = {strategy}\n{members}\n",
-                strategy = queue.strategy.as_asterisk_str(),
-            ));
+            let (queue_text, moh_text) = apps.queue_conf(queue);
+            queues_conf.push_str(&queue_text);
+            moh_conf.push_str(&moh_text);
             if extension_numbers.contains(queue.number.as_str()) {
                 // La creazione rifiuta già questo caso; qui si coprono dati
                 // preesistenti e due creazioni simultanee. Due `exten` per lo
@@ -3077,9 +3139,9 @@ pub async fn generate_config_at(
                 );
             } else {
                 internal_context.push_str(&format!(
-                    "exten => {number},1,{marker}\nsame => n,Queue({qualified})\n",
+                    "exten => {number},1,Goto({context},s,1)\n",
                     number = queue.number,
-                    marker = queue_marker(&queue.number),
+                    context = apps::queue_context(slug_str, &queue.number),
                 ));
             }
         }
@@ -3153,6 +3215,8 @@ pub async fn generate_config_at(
         dialplan.push_str(&trunk_group_context());
     }
     dialplan.push_str(&astdb_context());
+    dialplan.push_str(&apps::queue_control_context());
+    dialplan.push_str(&apps::follow_me_control_context());
 
     // Nessun rollback tra i tre file: se una scrittura fallisce, quelli già
     // sostituiti restano nuovi. Ogni singolo file è comunque sempre intero.
@@ -3162,6 +3226,7 @@ pub async fn generate_config_at(
     );
     write_atomic(&config_dir.join("extensions.conf"), &dialplan, None)?;
     write_atomic(&config_dir.join("queues.conf"), &queues_conf, Some(0o600))?;
+    write_atomic(&config_dir.join(TENANT_MOH_CONF), &moh_conf, Some(0o600))?;
     Ok(())
 }
 

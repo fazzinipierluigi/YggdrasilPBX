@@ -22,7 +22,21 @@
 //!   context della classe solo se una delle sue rotte accetta il numero
 //!   (deciso qui, con le rotte generate), altrimenti chiude con il passaggio
 //!   `kind: external,status: refused` senza alcun `Dial`. Il valore `*` vale
-//!   «tutte le rotte» (un interno senza classe, per il follow-me).
+//!   «tutte le rotte» (un interno senza classe, per il follow-me);
+//! - `tenant-{slug}-q_{numero}`: coda (exten `s`) con le sue uscite;
+//!   `tenant-{slug}-sys_agent`: un exten per interno, il canale `Local` con
+//!   cui la coda fa squillare tutti i telefoni dell'operatore, senza
+//!   cellulare né follow-me;
+//! - `tenant-{slug}-qa_{numero}`, `-sys_qall`, `-sys_qpause`, `-sys_fm`,
+//!   `-sys_rec`, `-sys_codes`: codici `*45`+coda, `*45`, `*46`, `*21`, `*77`
+//!   (vedi [`AppTargets::service_codes`]);
+//! - `tenant-{slug}-fm_{interno}` e `tenant-{slug}-fma_{interno}`: follow-me
+//!   e subroutine sul canale che risponde, con la chiave AstDB
+//!   `ygg/{slug}/followme/{interno}` (`1` attivo, `0` spento, assente = non
+//!   attivo; si scrive `0` e non si cancella, perché la generazione semina
+//!   solo le chiavi che mancano);
+//! - `ygg-queue` e `ygg-followme`: context di controllo per `yggdrasil` via
+//!   ARI, come `ygg-astdb`.
 //!
 //! Marcatori `UserEvent(YggStep,…)` letti dal registro chiamate, con nome e
 //! numero dell'elemento (il numero è vuoto se l'elemento non lo ha):
@@ -33,12 +47,19 @@
 //! - `kind: ring_group,ring_group: {nome},number: {numero},result: enter`,
 //!   `result: answered,member: {interno o numero}`, `result: no_answer` con
 //!   la destinazione;
+//! - `kind: queue,queue: {numero},name: {nome}` all'ingresso (Ruling 2) e
+//!   `kind: queue_exit,queue: {numero},name: {nome},reason: {timeout|full|no_agents},destination: {tipo},target: {numero o nome}`;
+//! - `kind: follow_me,extension: {interno},result: enter`, poi
+//!   `result: step,step: {n},destination: {tipo},target: {numero}`,
+//!   `result: answered,step: {n}` (0 = i telefoni dell'interno),
+//!   `result: no_answer`;
 //! - `kind: sound,sound: {nome}`; `kind: hangup`;
 //! - `kind: external,number: {numero},class: {classe},route: {rotta},status: ok`
 //!   o `…,class: {classe},status: refused`;
-//! - `kind: hop_limit,element: {ivr|ring_group},name: {nome},number: {numero},hops: 20`.
+//! - `kind: hop_limit,element: {ivr|ring_group|queue|follow_me},name: {nome},number: {numero},hops: 20`.
 //!
-//! Salti: `YGG_HOPS` cresce all'ingresso di ogni IVR e ring group; oltre
+//! Salti: `YGG_HOPS` cresce all'ingresso di ogni IVR, ring group, coda e
+//! follow-me; oltre
 //! [`MAX_HOPS`] la chiamata si chiude con `kind: hop_limit`. Ogni scelta
 //! DTMF (opzione o composizione diretta) lo azzera (Ruling 4): solo i giri
 //! che non aspettano un tasto chiudono la chiamata.
@@ -49,10 +70,16 @@
 //! verso un elemento inesistente riagganciano; sempre con un `warn`.
 
 use super::{
-    RoutePlan, allowed_routes, contacts_steps, context_name, desk_steps, exten_block,
-    pattern_matches,
+    RoutePlan, allowed_routes, contacts_steps, context_name, desk_steps, dialplan_name,
+    exten_block, pattern_matches,
 };
+use crate::extension::{Extension, MobileMode};
+use crate::follow_me::{FollowMe, INITIAL_RING_RANGE, STEP_RING_RANGE, validate_follow_me};
 use crate::ivr::{IVR_ATTEMPTS_RANGE, IVR_OPTION_KEYS, IVR_REPEATS_RANGE, IVR_TIMEOUT_RANGE, Ivr};
+use crate::queue::{
+    AGENT_RING_RANGE, ANNOUNCE_EVERY_RANGE, MAX_LEN_RANGE, MAX_WAIT_RANGE, MIN_ANNOUNCE_EVERY_S,
+    MusicOnHold, Queue, RETRY_RANGE, WRAPUP_RANGE,
+};
 use crate::ring_group::{RING_SECONDS_RANGE, RingGroup, RingMember, RingStrategy};
 use crate::route::{Destination, DestinationKind, OutboundRoute, validate_destination};
 use crate::settings::SystemLanguage;
@@ -78,6 +105,18 @@ pub(super) const CONFIRM_SOUND: &str = "followme/options";
 const DIGIT_TIMEOUT_S: u8 = 2;
 /// `YGG_XCLASS` per un'uscita con tutte le rotte.
 const ALL_ROUTES: &str = "*";
+/// Audio di sistema dei codici: operatore entrato e uscito, pausa e ripresa,
+/// follow-me acceso e spento, richiesta non permessa. Presenti in `it` ed
+/// `en` nel tarball di Asterisk.
+const AGENT_IN_SOUND: &str = "agent-loginok";
+const AGENT_OUT_SOUND: &str = "agent-loggedoff";
+const PAUSED_SOUND: &str = "disabled";
+const RESUMED_SOUND: &str = "enabled";
+const FOLLOW_ME_ON_SOUND: &str = "activated";
+const FOLLOW_ME_OFF_SOUND: &str = "de-activated";
+const DENIED_SOUND: &str = "ss-noservice";
+/// Applicazione ARI della registrazione dal telefono (`*77`).
+pub const RECORD_APP: &str = "yggdrasil-record";
 
 pub(super) fn ivr_context(slug: &str, name: &str) -> String {
     context_name(format!("tenant-{slug}-ivr_{name}"))
@@ -103,19 +142,84 @@ pub(super) fn external_context(slug: &str) -> String {
     format!("tenant-{slug}-ext_out")
 }
 
+pub(super) fn queue_context(slug: &str, number: &str) -> String {
+    context_name(format!("tenant-{slug}-q_{number}"))
+}
+
+fn queue_agents_context(slug: &str, number: &str) -> String {
+    context_name(format!("tenant-{slug}-qa_{number}"))
+}
+
+fn follow_me_context(slug: &str, number: &str) -> String {
+    context_name(format!("tenant-{slug}-fm_{number}"))
+}
+
+fn follow_me_answer_context(slug: &str, number: &str) -> String {
+    context_name(format!("tenant-{slug}-fma_{number}"))
+}
+
+/// Interfaccia di un operatore in coda: un canale `Local` nel context
+/// `sys_agent`, che fa squillare tutti i suoi telefoni. `/n` tiene il canale
+/// fra coda e telefono, così la coda vede la risposta del telefono.
+fn agent_interface(slug: &str, extension: &str) -> String {
+    format!("Local/{extension}@tenant-{slug}-sys_agent/n")
+}
+
+/// `AddQueueMember` dell'operatore, con lo stato letto dal suo endpoint
+/// (`state_interface`): un operatore al telefono non squilla (`ringinuse = no`).
+fn add_member(slug: &str, queue: &str, extension: &str) -> String {
+    format!(
+        "AddQueueMember({slug}-{queue},{},0,,{extension},PJSIP/{slug}-{extension})",
+        agent_interface(slug, extension)
+    )
+}
+
+/// Il valore se è in `range`, altrimenti `default` con un `warn`.
+fn in_range<T: PartialOrd + Copy + std::fmt::Display>(
+    slug: &str,
+    owner: &str,
+    what: &str,
+    value: T,
+    range: &std::ops::RangeInclusive<T>,
+    default: T,
+) -> T {
+    if range.contains(&value) {
+        return value;
+    }
+    tracing::warn!(
+        "tenant {slug}: {owner} ha {what} {value}, fuori da {}-{}; vale {default}",
+        range.start(),
+        range.end()
+    );
+    default
+}
+
+/// Passi che mettono in `YGG_AGENT` l'interno che ha composto un codice:
+/// l'occupante se chiama da una postazione occupata (`YGG_CALLER`), altrimenti
+/// l'endpoint del canale senza il prefisso del tenant. Un endpoint che non è
+/// un interno (un trunk) non trova il suo exten nei context dei codici.
+fn caller_steps(slug: &str) -> Vec<String> {
+    let prefix = slug.len() + 1;
+    vec![
+        "Set(YGG_EP=${CHANNEL(endpoint)})".to_string(),
+        format!(
+            "Set(YGG_AGENT=${{FILTER(0-9a-zA-Z_,${{IF($[\"${{YGG_CALLER}}\"!=\"\"]?${{YGG_CALLER}}:${{YGG_EP:{prefix}}})}})}})"
+        ),
+    ]
+}
+
 /// Il `Goto` verso una destinazione già controllata, uguale per rotte in
 /// entrata, regole orarie, IVR, ring group, code e follow-me. Interni e
 /// code passano dal loro exten nel context interno; `external` dall'exten
 /// del numero in `tenant-{slug}-ext_out`, che legge la classe da
 /// `YGG_XCLASS` (vedi [`AppTargets::steps`]). La priorità di una
 /// destinazione `queue` (`Destination::priority`) non entra qui: la
-/// aggiunge il Task 6 con `Set(QUEUE_PRIO=…)` prima del `Goto`.
+/// aggiunge [`AppTargets::steps`] con `Set(QUEUE_PRIO=…)` prima del `Goto`.
 pub(super) fn destination_goto(slug: &str, destination: &Destination) -> String {
     let number = destination.number.as_str();
     match destination.kind {
-        DestinationKind::Extension | DestinationKind::Queue => {
-            format!("Goto(tenant-{slug}-sys_internal,{number},1)")
-        }
+        DestinationKind::Extension => format!("Goto(tenant-{slug}-sys_internal,{number},1)"),
+        DestinationKind::Queue => format!("Goto({},s,1)", queue_context(slug, number)),
         DestinationKind::Ivr => format!("Goto({},s,1)", ivr_context(slug, number)),
         DestinationKind::RingGroup => format!("Goto({},s,1)", ring_group_context(slug, number)),
         DestinationKind::Sound => format!("Goto({},s,1)", sound_context(slug, number)),
@@ -160,6 +264,7 @@ pub(super) struct AppTargets<'a> {
     /// ring group squilla anche la postazione occupata (Ruling 8).
     pub desk_occupants: &'a HashSet<&'a str>,
     pub queue_numbers: &'a HashSet<&'a str>,
+    pub queues: &'a [Queue],
     pub ivrs: BTreeMap<&'a str, &'a Ivr>,
     pub ring_groups: BTreeMap<&'a str, &'a RingGroup>,
     /// Audio con un file, e il suo percorso assoluto senza estensione.
@@ -179,6 +284,12 @@ struct Used {
     /// Numero esterno → classi (testo di `YGG_XCLASS`, vuoto = nessuna)
     /// con cui lo si chiede, e chi lo chiede.
     external: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    /// Le stesse richieste quando vengono da un follow-me: se il trunk non
+    /// accetta numeri non suoi esce il numero dell'interno (Ruling 7).
+    follow_me_external: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    /// Code con lo stesso numero di un interno (dati preesistenti) citate
+    /// da una destinazione: il loro context si scrive solo in questo caso.
+    shadowed_queues: BTreeSet<String>,
 }
 
 /// Percorso assoluto (senza estensione) dei file di un audio, se la
@@ -235,6 +346,7 @@ impl<'a> AppTargets<'a> {
         multi_contact: &'a HashSet<&'a str>,
         desk_occupants: &'a HashSet<&'a str>,
         queue_numbers: &'a HashSet<&'a str>,
+        queues: &'a [Queue],
         ivrs: &'a [Ivr],
         ring_groups: &'a [RingGroup],
         sounds: HashMap<&'a str, String>,
@@ -247,6 +359,7 @@ impl<'a> AppTargets<'a> {
             multi_contact,
             desk_occupants,
             queue_numbers,
+            queues,
             ivrs: ivrs.iter().map(|ivr| (ivr.name.as_str(), ivr)).collect(),
             ring_groups: ring_groups
                 .iter()
@@ -356,6 +469,20 @@ impl<'a> AppTargets<'a> {
                     .sounds
                     .insert(destination.number.clone());
                 vec![destination_goto(slug, destination)]
+            }
+            DestinationKind::Queue => {
+                let mut steps = Vec::new();
+                if let Some(priority) = destination.priority {
+                    steps.push(format!("Set(QUEUE_PRIO={priority})"));
+                }
+                if self.extension_numbers.contains(destination.number.as_str()) {
+                    self.used
+                        .borrow_mut()
+                        .shadowed_queues
+                        .insert(destination.number.clone());
+                }
+                steps.push(destination_goto(slug, destination));
+                steps
             }
             _ => vec![destination_goto(slug, destination)],
         }
@@ -601,23 +728,7 @@ impl<'a> AppTargets<'a> {
                         && self.extension_numbers.contains(extension.as_str()) =>
                 {
                     let gosub = format!("U({answer}^{extension}^{index}^0)");
-                    let desk = self.desk_occupants.contains(extension.as_str());
-                    let mut steps = Vec::new();
-                    if self.multi_contact.contains(extension.as_str()) {
-                        steps.extend(contacts_steps(slug, extension));
-                    } else if desk {
-                        steps.push(format!("Set(YGG_DIAL=PJSIP/{slug}-{extension})"));
-                    }
-                    if desk {
-                        // La postazione occupata, come in `extension_exten`
-                        // ma senza cellulare né follow-me.
-                        steps.extend(desk_steps(slug, extension));
-                        steps.push(format!("(dial)Dial(${{YGG_DIAL}},,{gosub})"));
-                    } else if self.multi_contact.contains(extension.as_str()) {
-                        steps.push(format!("Dial(${{YGG_DIAL}},,{gosub})"));
-                    } else {
-                        steps.push(format!("Dial(PJSIP/{slug}-{extension},,{gosub})"));
-                    }
+                    let mut steps = self.phone_steps(extension, "", "", &gosub);
                     steps.push("Hangup()".to_string());
                     members.push(steps);
                 }
@@ -733,6 +844,716 @@ impl<'a> AppTargets<'a> {
         text
     }
 
+    /// Passi che fanno squillare i telefoni dell'interno `extension` e la
+    /// postazione che occupa (Ruling 8), mai il suo follow-me. `extra` si
+    /// aggiunge alle destinazioni del `Dial` (`&…`), `timeout` e `options`
+    /// sono i suoi argomenti (vuoti se non servono).
+    fn phone_steps(
+        &self,
+        extension: &str,
+        extra: &str,
+        timeout: &str,
+        options: &str,
+    ) -> Vec<String> {
+        let slug = self.slug;
+        let tail = match (timeout.is_empty(), options.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => format!(",{timeout}"),
+            _ => format!(",{timeout},{options}"),
+        };
+        let multi = self.multi_contact.contains(extension);
+        let desk = self.desk_occupants.contains(extension);
+        let mut steps = Vec::new();
+        if multi {
+            steps.extend(contacts_steps(slug, extension));
+        } else if desk {
+            steps.push(format!("Set(YGG_DIAL=PJSIP/{slug}-{extension})"));
+        }
+        if desk {
+            // La postazione occupata, come in `extension_exten`.
+            steps.extend(desk_steps(slug, extension));
+            steps.push(format!("(dial)Dial(${{YGG_DIAL}}{extra}{tail})"));
+        } else if multi {
+            steps.push(format!("Dial(${{YGG_DIAL}}{extra}{tail})"));
+        } else {
+            steps.push(format!("Dial(PJSIP/{slug}-{extension}{extra}{tail})"));
+        }
+        steps
+    }
+
+    /// Sezione della coda in `queues.conf` e, se la coda suona audio della
+    /// libreria, la sua classe `{slug}-{coda}` per `musiconhold-tenants.conf`.
+    /// I membri fissi sono i soli elencati: gli operatori entrati con `*45`
+    /// li conserva Asterisk (`persistentmembers`), e una rigenerazione non li
+    /// tocca. `joinempty` e `leavewhenempty` valgono solo con l'uscita
+    /// «nessun operatore»: senza, la chiamata attende come nel pezzo 1.
+    pub(super) fn queue_conf(&self, queue: &Queue) -> (String, String) {
+        let slug = self.slug;
+        let number = queue.number.as_str();
+        let owner = format!("la coda {number}");
+        let qualified = format!("{slug}-{number}");
+        let ring = in_range(
+            slug,
+            &owner,
+            "lo squillo",
+            queue.agent_ring_s,
+            &AGENT_RING_RANGE,
+            15,
+        );
+        let retry = in_range(slug, &owner, "la pausa", queue.retry_s, &RETRY_RANGE, 5);
+        let wrapup = in_range(
+            slug,
+            &owner,
+            "il riordino",
+            queue.wrapup_s,
+            &WRAPUP_RANGE,
+            0,
+        );
+        let every = in_range(
+            slug,
+            &owner,
+            "gli annunci ogni",
+            queue.announce_every_s,
+            &ANNOUNCE_EVERY_RANGE,
+            60,
+        );
+        let every = if every != 0 && every < MIN_ANNOUNCE_EVERY_S {
+            tracing::warn!(
+                "tenant {slug}: {owner} ha gli annunci ogni {every} s, sotto {MIN_ANNOUNCE_EVERY_S}; 60 s"
+            );
+            60
+        } else {
+            every
+        };
+
+        let mut moh = String::new();
+        let mut class = "default".to_string();
+        if let MusicOnHold::Sounds { names, random } = &queue.moh {
+            let entries: Vec<&String> = names
+                .iter()
+                .filter_map(|name| {
+                    let path = self.sounds.get(name.as_str());
+                    if path.is_none() {
+                        tracing::warn!(
+                            "tenant {slug}: {owner} ha nella musica d'attesa l'audio {}, inesistente o da registrare; saltato",
+                            name.escape_debug()
+                        );
+                    }
+                    path
+                })
+                .collect();
+            if entries.is_empty() {
+                tracing::warn!(
+                    "tenant {slug}: {owner} non ha audio utilizzabili per la musica d'attesa; musica di sistema"
+                );
+            } else {
+                class.clone_from(&qualified);
+                moh = format!("[{qualified}]\nmode = playlist\n");
+                if *random {
+                    moh.push_str("sort = random\n");
+                }
+                for path in entries {
+                    moh.push_str(&format!("entry = {path}\n"));
+                }
+                moh.push('\n');
+            }
+        }
+
+        let yes_no = |value: bool| if value { "yes" } else { "no" };
+        let announces = every != 0 && (queue.announce_position || queue.announce_holdtime);
+        let mut text = format!(
+            "[{qualified}]\n\
+             strategy = {strategy}\n\
+             timeout = {ring}\n\
+             retry = {retry}\n\
+             wrapuptime = {wrapup}\n\
+             ringinuse = no\n\
+             musicclass = {class}\n\
+             announce-frequency = {frequency}\n\
+             announce-position = {position}\n\
+             announce-holdtime = {holdtime}\n",
+            strategy = queue.strategy.as_asterisk_str(),
+            frequency = if announces { every } else { 0 },
+            position = yes_no(announces && queue.announce_position),
+            holdtime = yes_no(announces && queue.announce_holdtime),
+        );
+        if let Some(sound) = &queue.periodic_sound {
+            match self.sounds.get(sound.as_str()) {
+                Some(path) if every != 0 => text.push_str(&format!(
+                    "periodic-announce = {path}\nperiodic-announce-frequency = {every}\n"
+                )),
+                Some(_) => {}
+                None => tracing::warn!(
+                    "tenant {slug}: {owner} ha il messaggio periodico {}, inesistente o da registrare; saltato",
+                    sound.escape_debug()
+                ),
+            }
+        }
+        if let Some(length) = queue.max_len {
+            let length = in_range(
+                slug,
+                &owner,
+                "la lunghezza massima",
+                length,
+                &MAX_LEN_RANGE,
+                1,
+            );
+            text.push_str(&format!("maxlen = {length}\n"));
+        }
+        if queue.on_no_agents.is_some() {
+            text.push_str(
+                "joinempty = paused,unavailable,invalid\n\
+                 leavewhenempty = paused,unavailable,invalid\n",
+            );
+        }
+        for member in &queue.members {
+            if validate_identifier(member).is_ok()
+                && self.extension_numbers.contains(member.as_str())
+            {
+                text.push_str(&format!(
+                    "member => {},0,{member},PJSIP/{slug}-{member}\n",
+                    agent_interface(slug, member)
+                ));
+            } else {
+                tracing::warn!(
+                    "tenant {slug}: {owner} ha l'operatore {}, inesistente o non valido; saltato",
+                    member.escape_debug()
+                );
+            }
+        }
+        text.push('\n');
+        (text, moh)
+    }
+
+    /// Context `tenant-{slug}-q_{numero}`: marcatore, lingua, messaggio
+    /// d'ingresso, `Queue` e le uscite secondo `QUEUESTATUS` (`TIMEOUT`,
+    /// `FULL`; `JOINEMPTY`, `LEAVEEMPTY` e le varianti `…UNAVAIL` per
+    /// «nessun operatore»). Con il limite d'attesa o di lunghezza e senza
+    /// destinazione, l'uscita è il riaggancio. `QUEUE_PRIO` si azzera dopo
+    /// `Queue`: non vale per una coda successiva raggiunta da un'uscita.
+    pub(super) fn queue_dialplan(&self, queue: &Queue) -> String {
+        let slug = self.slug;
+        let number = queue.number.as_str();
+        let name = dialplan_name(&queue.display_name);
+        let owner = format!("la coda {number}");
+        let marker = format!("kind: queue,queue: {number},name: {name}");
+        let mut steps = hop_guard("queue", name, number);
+        steps.push(format!("(go)UserEvent(YggStep,{marker})"));
+        steps.push(format!("Set(CHANNEL(language)={})", self.language));
+        if let Some(sound) = &queue.join_sound {
+            match self.sounds.get(sound.as_str()) {
+                Some(path) => {
+                    steps.push("Answer()".to_string());
+                    steps.push(format!("Playback({path})"));
+                }
+                None => tracing::warn!(
+                    "tenant {slug}: {owner} ha il messaggio d'ingresso {}, inesistente o da registrare; saltato",
+                    sound.escape_debug()
+                ),
+            }
+        }
+        let max_wait = queue.max_wait_s.map(|seconds| {
+            in_range(
+                slug,
+                &owner,
+                "l'attesa massima",
+                seconds,
+                &MAX_WAIT_RANGE,
+                300,
+            )
+        });
+        steps.push(match max_wait {
+            Some(seconds) => format!("Queue({slug}-{number},,,,{seconds})"),
+            None => format!("Queue({slug}-{number})"),
+        });
+        steps.push("Set(QUEUE_PRIO=)".to_string());
+
+        let hangup = Destination::new(DestinationKind::Hangup, "");
+        let mut exits: Vec<(&str, &[&str], Destination)> = Vec::new();
+        if max_wait.is_some() {
+            let exit = queue.on_timeout.as_ref().unwrap_or(&hangup);
+            exits.push((
+                "timeout",
+                &["TIMEOUT"],
+                self.or_hangup(&owner, "tempo scaduto", exit),
+            ));
+        }
+        if queue.max_len.is_some() {
+            let exit = queue.on_full.as_ref().unwrap_or(&hangup);
+            exits.push((
+                "full",
+                &["FULL"],
+                self.or_hangup(&owner, "coda piena", exit),
+            ));
+        }
+        if let Some(exit) = &queue.on_no_agents {
+            exits.push((
+                "no_agents",
+                &["JOINEMPTY", "LEAVEEMPTY", "JOINUNAVAIL", "LEAVEUNAVAIL"],
+                self.or_hangup(&owner, "nessun operatore", exit),
+            ));
+        }
+        for (reason, statuses, _) in &exits {
+            let any: Vec<String> = statuses
+                .iter()
+                .map(|status| format!("\"${{QUEUESTATUS}}\"=\"{status}\""))
+                .collect();
+            steps.push(format!("GotoIf($[{}]?{reason})", any.join(" | ")));
+        }
+        steps.push("Hangup()".to_string());
+        for (reason, _, destination) in &exits {
+            steps.push(format!(
+                "({reason})UserEvent(YggStep,kind: queue_exit,queue: {number},name: {name},reason: {reason},destination: {},target: {})",
+                destination.kind.as_storage_str(),
+                destination.number
+            ));
+            steps.extend(self.steps(&owner, destination, None));
+        }
+        format!(
+            "[{}]\n{}\n",
+            queue_context(slug, number),
+            exten_block("s", &steps)
+        )
+    }
+
+    /// Codici del telefono: restituisce gli `exten` per il context interno e
+    /// i context che li eseguono. Ogni codice passa da [`caller_steps`] e
+    /// salta all'exten di chi chiama nel context del codice: senza quell'exten
+    /// (non autorizzato) sente il rifiuto e non cambia nulla.
+    /// - `*45{coda}`: entra se è fuori, esce se è dentro;
+    /// - `*45`: se è già in tutte le code autorizzate esce da tutte,
+    ///   altrimenti entra in quelle che mancano;
+    /// - `*46`: se è in pausa in tutte le code in cui è entrato (fisso o
+    ///   autorizzato) riprende, altrimenti va in pausa su tutte;
+    /// - `*21`: inverte `ygg/{slug}/followme/{interno}`, per chi ha un
+    ///   follow-me;
+    /// - `*77{codice}`: 1-4 cifre, per chi ha `can_record_sounds`, entra
+    ///   nell'applicazione ARI [`RECORD_APP`] con tenant e codice.
+    ///
+    /// L'appartenenza si legge con `QUEUE_MEMBER_LIST` e `FIELDNUM`, e solo
+    /// per un membro `QUEUE_MEMBER(…,paused,…)`: su un non membro scrive un
+    /// errore nel log (provato su Asterisk 22.11).
+    pub(super) fn service_codes(
+        &self,
+        extensions: &[Extension],
+        follow_me: &HashMap<&str, &FollowMe>,
+    ) -> (String, String) {
+        let slug = self.slug;
+        let codes = format!("tenant-{slug}-sys_codes");
+        let denied = format!("Goto({codes},denied,1)");
+        let prologue = || {
+            vec![
+                "Answer()".to_string(),
+                format!("Set(CHANNEL(language)={})", self.language),
+            ]
+        };
+        // Salta all'exten di chi chiama in `context`, oppure al rifiuto.
+        let route = |context: &str| {
+            let mut steps = caller_steps(slug);
+            steps.push(format!(
+                "GotoIf($[${{DIALPLAN_EXISTS({context},${{YGG_AGENT}},1)}}]?{context},${{YGG_AGENT}},1)"
+            ));
+            steps.push(denied.clone());
+            steps
+        };
+        let known = |agent: &&String| {
+            validate_identifier(agent).is_ok() && self.extension_numbers.contains(agent.as_str())
+        };
+        // Per coda, gli autorizzati a entrare: i fissi sono già dentro.
+        let authorized: Vec<(&Queue, Vec<&String>)> = self
+            .queues
+            .iter()
+            .map(|queue| {
+                let agents = queue
+                    .dynamic_agents
+                    .iter()
+                    .filter(known)
+                    .filter(|agent| !queue.members.contains(agent))
+                    .collect();
+                (queue, agents)
+            })
+            .collect();
+        // Dopo `read_list`: la posizione dell'operatore in `YGG_L`, 0 se è fuori.
+        let member_test =
+            |agent: &str| format!("${{FIELDNUM(YGG_L,\\,,{})}}", agent_interface(slug, agent));
+        let read_list = |queue: &str| format!("Set(YGG_L=${{QUEUE_MEMBER_LIST({slug}-{queue})}})");
+
+        let mut internal = String::new();
+        let mut contexts = String::new();
+        let mut all: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut everywhere: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (queue, agents) in &authorized {
+            let number = queue.number.as_str();
+            for member in queue.members.iter().filter(known) {
+                everywhere.entry(member).or_default().push(number);
+            }
+            for agent in agents {
+                all.entry(agent).or_default().push(number);
+                everywhere.entry(agent).or_default().push(number);
+            }
+            if !number.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let context = queue_agents_context(slug, number);
+            internal.push_str(&exten_block(&format!("*45{number}"), &route(&context)));
+            let mut text = format!("[{context}]\n");
+            for agent in agents {
+                let mut steps = prologue();
+                steps.push(read_list(number));
+                steps.push(format!("GotoIf($[{} > 0]?out)", member_test(agent)));
+                steps.push(add_member(slug, number, agent));
+                steps.push(format!("Playback({AGENT_IN_SOUND})"));
+                steps.push("Hangup()".to_string());
+                steps.push(format!(
+                    "(out)RemoveQueueMember({slug}-{number},{})",
+                    agent_interface(slug, agent)
+                ));
+                steps.push(format!("Playback({AGENT_OUT_SOUND})"));
+                steps.push("Hangup()".to_string());
+                text.push_str(&exten_block(agent, &steps));
+            }
+            text.push('\n');
+            contexts.push_str(&text);
+        }
+
+        if !self.queues.is_empty() {
+            let context = format!("tenant-{slug}-sys_qall");
+            internal.push_str(&exten_block("*45", &route(&context)));
+            let mut text = format!("[{context}]\n");
+            for (agent, queues) in &all {
+                let mut steps = prologue();
+                steps.push("Set(YGG_N=0)".to_string());
+                for queue in queues {
+                    steps.push(read_list(queue));
+                    steps.push(format!(
+                        "Set(YGG_N=$[${{YGG_N}} + ({} > 0)])",
+                        member_test(agent)
+                    ));
+                }
+                steps.push(format!("GotoIf($[${{YGG_N}} = {}]?out)", queues.len()));
+                for (index, queue) in queues.iter().enumerate() {
+                    steps.push(read_list(queue));
+                    steps.push(format!("GotoIf($[{} > 0]?a{index})", member_test(agent)));
+                    steps.push(add_member(slug, queue, agent));
+                    steps.push(format!("(a{index})NoOp()"));
+                }
+                steps.push(format!("Playback({AGENT_IN_SOUND})"));
+                steps.push("Hangup()".to_string());
+                for (index, queue) in queues.iter().enumerate() {
+                    let step = format!(
+                        "RemoveQueueMember({slug}-{queue},{})",
+                        agent_interface(slug, agent)
+                    );
+                    steps.push(if index == 0 {
+                        format!("(out){step}")
+                    } else {
+                        step
+                    });
+                }
+                steps.push(format!("Playback({AGENT_OUT_SOUND})"));
+                steps.push("Hangup()".to_string());
+                text.push_str(&exten_block(agent, &steps));
+            }
+            text.push('\n');
+            contexts.push_str(&text);
+
+            let context = format!("tenant-{slug}-sys_qpause");
+            internal.push_str(&exten_block("*46", &route(&context)));
+            let mut text = format!("[{context}]\n");
+            for (agent, queues) in &everywhere {
+                let interface = agent_interface(slug, agent);
+                let mut steps = prologue();
+                // In quante code è dentro, e in quante non è in pausa.
+                steps.push("Set(YGG_T=0)".to_string());
+                steps.push("Set(YGG_N=0)".to_string());
+                for (index, queue) in queues.iter().enumerate() {
+                    steps.push(read_list(queue));
+                    steps.push(format!("GotoIf($[{} = 0]?n{index})", member_test(agent)));
+                    steps.push("Set(YGG_T=$[${YGG_T} + 1])".to_string());
+                    steps.push(format!(
+                        "Set(YGG_N=$[${{YGG_N}} + !${{QUEUE_MEMBER({slug}-{queue},paused,{interface})}}])"
+                    ));
+                    steps.push(format!("(n{index})NoOp()"));
+                }
+                steps.push(format!("GotoIf($[${{YGG_T}} = 0]?{codes},denied,1)"));
+                steps.push("GotoIf($[${YGG_N} > 0]?pause)".to_string());
+                steps.push(format!("UnpauseQueueMember(,{interface})"));
+                steps.push(format!("Playback({RESUMED_SOUND})"));
+                steps.push("Hangup()".to_string());
+                steps.push(format!("(pause)PauseQueueMember(,{interface})"));
+                steps.push(format!("Playback({PAUSED_SOUND})"));
+                steps.push("Hangup()".to_string());
+                text.push_str(&exten_block(agent, &steps));
+            }
+            text.push('\n');
+            contexts.push_str(&text);
+        }
+
+        let followers: Vec<&Extension> = extensions
+            .iter()
+            .filter(|extension| follow_me.contains_key(extension.number.as_str()))
+            .collect();
+        if !followers.is_empty() {
+            let context = format!("tenant-{slug}-sys_fm");
+            internal.push_str(&exten_block("*21", &route(&context)));
+            let mut text = format!("[{context}]\n");
+            for extension in followers {
+                let number = extension.number.as_str();
+                let key = format!("ygg/{slug}/followme/{number}");
+                let mut steps = prologue();
+                steps.extend([
+                    format!("GotoIf($[\"${{DB({key})}}\"=\"1\"]?off)"),
+                    format!("Set(DB({key})=1)"),
+                    format!("Playback({FOLLOW_ME_ON_SOUND})"),
+                    "Hangup()".to_string(),
+                    format!("(off)Set(DB({key})=0)"),
+                    format!("Playback({FOLLOW_ME_OFF_SOUND})"),
+                    "Hangup()".to_string(),
+                ]);
+                text.push_str(&exten_block(number, &steps));
+            }
+            text.push('\n');
+            contexts.push_str(&text);
+        }
+
+        let recorders: Vec<&str> = extensions
+            .iter()
+            .filter(|extension| {
+                extension.can_record_sounds && validate_identifier(&extension.number).is_ok()
+            })
+            .map(|extension| extension.number.as_str())
+            .collect();
+        if !recorders.is_empty() {
+            let context = format!("tenant-{slug}-sys_rec");
+            let mut steps = caller_steps(slug);
+            steps.extend([
+                "Set(YGG_CODE=${FILTER(0-9,${EXTEN:3})})".to_string(),
+                "GotoIf($[${LEN(${YGG_CODE})} > 4]?refuse)".to_string(),
+                format!("GotoIf($[${{DIALPLAN_EXISTS({context},${{YGG_AGENT}},1)}}]?record)"),
+                format!("(refuse){denied}"),
+                format!("(record)Stasis({RECORD_APP},{slug},${{YGG_CODE}})"),
+                "Hangup()".to_string(),
+            ]);
+            internal.push_str(&exten_block("_*77X!", &steps));
+            let mut text = format!("[{context}]\n");
+            for number in recorders {
+                text.push_str(&format!("exten => {number},1,NoOp()\n"));
+            }
+            text.push('\n');
+            contexts.push_str(&text);
+        }
+
+        if !internal.is_empty() {
+            let mut steps = prologue();
+            steps.push(format!("Playback({DENIED_SOUND})"));
+            steps.push("Hangup()".to_string());
+            contexts.push_str(&format!("[{codes}]\n{}\n", exten_block("denied", &steps)));
+        }
+        (internal, contexts)
+    }
+
+    /// Context `tenant-{slug}-sys_agent`: per ogni interno, i suoi telefoni
+    /// e la postazione occupata, senza cellulare né follow-me. Solo se il
+    /// tenant ha code.
+    pub(super) fn agent_context(&self) -> String {
+        if self.queues.is_empty() {
+            return String::new();
+        }
+        let mut numbers: Vec<&str> = self
+            .extension_numbers
+            .iter()
+            .copied()
+            .filter(|number| validate_identifier(number).is_ok())
+            .collect();
+        numbers.sort_unstable();
+        let mut text = format!("[tenant-{}-sys_agent]\n", self.slug);
+        for number in numbers {
+            let mut steps = self.phone_steps(number, "", "", "");
+            steps.push("Hangup()".to_string());
+            text.push_str(&exten_block(number, &steps));
+        }
+        text.push('\n');
+        text
+    }
+
+    /// Context del follow-me dell'interno (`follow_me` da [`follow_me_of`]).
+    ///
+    /// Un solo `Dial` da `s` fa squillare insieme i telefoni (`phones`) e un
+    /// canale `Local` per ogni passo `extension` o `external` (`x{n}`), che
+    /// aspetta con `Wait` il suo turno e squilla per il suo tempo: così i
+    /// telefoni dell'interno continuano a squillare durante i passi. Il
+    /// `Dial` dura lo squillo iniziale più quelli dei passi; poi un passo
+    /// finale (`ring_group`, `queue`) riceve la chiamata, con i telefoni
+    /// ormai fermi.
+    ///
+    /// Il passo `extension` chiama i telefoni dell'altro interno, mai il suo
+    /// follow-me: due interni che si coprono non girano in tondo. Il passo
+    /// `external` esce da `ext_out` con la classe dell'interno, senza classe
+    /// tutte le rotte (Ruling 5), impostata sempre sul canale del passo, e
+    /// con `YGG_FM_EXT`/`YGG_FM_OUT`: su un trunk che non accetta numeri non
+    /// suoi esce il numero dell'interno (Ruling 7, vedi `external_exten`).
+    pub(super) fn follow_me_dialplan(
+        &self,
+        extension: &Extension,
+        follow_me: &FollowMe,
+        mobile_together: Option<&str>,
+    ) -> String {
+        let slug = self.slug;
+        let number = extension.number.as_str();
+        let owner = format!("il follow-me dell'interno {number}");
+        let context = follow_me_context(slug, number);
+        let answer = follow_me_answer_context(slug, number);
+        let marker = format!("UserEvent(YggStep,kind: follow_me,extension: {number}");
+        let initial = in_range(
+            slug,
+            &owner,
+            "lo squillo iniziale",
+            follow_me.initial_ring_s,
+            &INITIAL_RING_RANGE,
+            15,
+        );
+        let class = match extension.class_of_service.as_deref() {
+            None => ALL_ROUTES.to_string(),
+            class => self.exit_class(&owner, class),
+        };
+        let outbound = extension
+            .outbound_caller_id
+            .as_deref()
+            .filter(|caller_id| validate_caller_id(caller_id).is_ok())
+            .unwrap_or_default();
+
+        let mut legs: Vec<(String, Vec<String>)> = Vec::new();
+        let mut phones = self.phone_steps(
+            number,
+            &mobile_together
+                .map(|target| format!("&Local/{target}@tenant-{slug}-mob_{number}"))
+                .unwrap_or_default(),
+            "",
+            &format!("U({answer}^0^0)"),
+        );
+        phones.push("Hangup()".to_string());
+        legs.push(("phones".to_string(), phones));
+
+        let mut delay = u32::from(initial);
+        let mut final_step: Option<&Destination> = None;
+        let mut position = 0;
+        for step in &follow_me.steps {
+            let destination = &step.destination;
+            if matches!(
+                destination.kind,
+                DestinationKind::RingGroup | DestinationKind::Queue
+            ) {
+                final_step = Some(destination);
+                break;
+            }
+            if !self.exists(destination) || destination.number == number {
+                tracing::warn!(
+                    "tenant {slug}: {owner}: il passo {} {} è inesistente o non valido; saltato",
+                    destination.kind.as_storage_str(),
+                    destination.number.escape_debug()
+                );
+                continue;
+            }
+            position += 1;
+            let ring = in_range(
+                slug,
+                &owner,
+                "lo squillo",
+                step.ring_s,
+                &STEP_RING_RANGE,
+                20,
+            );
+            let target = destination.number.as_str();
+            let mut steps = vec![
+                format!("Wait({delay})"),
+                format!(
+                    "{marker},result: step,step: {position},destination: {},target: {target})",
+                    destination.kind.as_storage_str()
+                ),
+            ];
+            if destination.kind == DestinationKind::External {
+                self.want_follow_me_external(target, &class, &owner);
+                let confirm = u8::from(follow_me.confirm_external);
+                steps.extend([
+                    format!("Set(__YGG_XCLASS={class})"),
+                    format!("Set(__YGG_FM_EXT={number})"),
+                    format!("Set(__YGG_FM_OUT={outbound})"),
+                    format!(
+                        "Dial(Local/{target}@{},{ring},U({answer}^{position}^{confirm}))",
+                        external_context(slug)
+                    ),
+                ]);
+            } else {
+                steps.extend(self.phone_steps(
+                    target,
+                    "",
+                    &ring.to_string(),
+                    &format!("U({answer}^{position}^0)"),
+                ));
+            }
+            steps.push("Hangup()".to_string());
+            legs.push((format!("x{position}"), steps));
+            delay += u32::from(ring);
+        }
+
+        let mut steps = hop_guard("follow_me", number, number);
+        steps.push(format!("(go){marker},result: enter)"));
+        let targets: Vec<String> = legs
+            .iter()
+            .map(|(leg, _)| format!("Local/{leg}@{context}"))
+            .collect();
+        steps.push(format!("Dial({},{delay})", targets.join("&")));
+        steps.push(format!("{marker},result: no_answer)"));
+        match final_step {
+            Some(destination) if self.exists(destination) => {
+                steps.extend(self.steps(&owner, destination, None));
+            }
+            Some(destination) => {
+                tracing::warn!(
+                    "tenant {slug}: {owner}: il passo finale {} {} è inesistente o non valido; saltato",
+                    destination.kind.as_storage_str(),
+                    destination.number.escape_debug()
+                );
+                steps.push("Hangup()".to_string());
+            }
+            None => steps.push("Hangup()".to_string()),
+        }
+
+        let mut text = format!("[{context}]\n{}", exten_block("s", &steps));
+        for (leg, leg_steps) in &legs {
+            text.push_str(&exten_block(leg, leg_steps));
+        }
+        text.push('\n');
+
+        // Subroutine sul canale che risponde: ARG1 il passo, ARG2 1 se serve
+        // la conferma.
+        let answered = [
+            "GotoIf($[\"${ARG2}\"!=\"1\"]?ok)".to_string(),
+            format!("Set(CHANNEL(language)={})", self.language),
+            format!("Read(YGG_OK,{CONFIRM_SOUND},1,,2,5)"),
+            "GotoIf($[\"${YGG_OK}\"=\"1\"]?ok)".to_string(),
+            "Set(GOSUB_RESULT=ABORT)".to_string(),
+            "Return()".to_string(),
+            format!("(ok){marker},result: answered,step: ${{ARG1}})"),
+            "Return()".to_string(),
+        ];
+        text.push_str(&format!("[{answer}]\n{}\n", exten_block("s", &answered)));
+        text
+    }
+
+    /// Come [`AppTargets::want_external`], per un passo di un follow-me.
+    fn want_follow_me_external(&self, number: &str, class: &str, owner: &str) {
+        self.want_external(number, class, owner);
+        self.used
+            .borrow_mut()
+            .follow_me_external
+            .entry(number.to_string())
+            .or_default()
+            .entry(class.to_string())
+            .or_default()
+            .insert(owner.to_string());
+    }
+
     /// Context degli audio usati come destinazione, del riaggancio e delle
     /// uscite esterne, dopo che tutte le destinazioni sono state scritte.
     pub(super) fn final_contexts(
@@ -742,9 +1563,28 @@ impl<'a> AppTargets<'a> {
         trunks: &[Trunk],
     ) -> String {
         let slug = self.slug;
+        // Una coda con il numero di un interno non ha un exten, ma una
+        // destinazione può citarla. Le sue uscite possono citarne un'altra.
+        let mut text = String::new();
+        let mut written: BTreeSet<String> = BTreeSet::new();
+        loop {
+            let next = self
+                .used
+                .borrow()
+                .shadowed_queues
+                .iter()
+                .find(|number| !written.contains(*number))
+                .cloned();
+            let Some(number) = next else {
+                break;
+            };
+            if let Some(queue) = self.queues.iter().find(|queue| queue.number == number) {
+                text.push_str(&self.queue_dialplan(queue));
+            }
+            written.insert(number);
+        }
         self.finished.set(true);
         let used = self.used.borrow();
-        let mut text = String::new();
         for name in &used.sounds {
             if let Some(path) = self.sounds.get(name.as_str()) {
                 let steps = [
@@ -776,6 +1616,7 @@ impl<'a> AppTargets<'a> {
                 text.push_str(&self.external_exten(
                     number,
                     requests,
+                    used.follow_me_external.get(number),
                     routes,
                     internal_numbers,
                     trunks,
@@ -789,10 +1630,18 @@ impl<'a> AppTargets<'a> {
     /// Exten di `ext_out` per `number`: un ramo per ogni classe del tenant
     /// (e per «tutte le rotte») che lo fa uscire, poi il rifiuto. Un `warn`
     /// per ogni richiesta che finirà nel rifiuto.
+    ///
+    /// `follow_me`: le richieste, per classe, che vengono da un follow-me.
+    /// Su quei rami chi esce è l'interno (`YGG_FM_EXT`, `YGG_FM_OUT`): se il
+    /// trunk non accetta numeri non suoi esce il suo CallerID in uscita o,
+    /// senza CallerID di rotta o di trunk, il suo numero, come il cellulare
+    /// di oggi. Quindi la mancanza di un'identità (Ruling 7) non chiude il
+    /// ramo per il follow-me, ma lo chiude a runtime per tutti gli altri.
     fn external_exten(
         &self,
         number: &str,
         requests: &BTreeMap<String, BTreeSet<String>>,
+        follow_me: Option<&BTreeMap<String, BTreeSet<String>>>,
         routes: &RoutePlan<'_>,
         internal_numbers: &HashSet<&str>,
         trunks: &[Trunk],
@@ -801,7 +1650,9 @@ impl<'a> AppTargets<'a> {
         let internal = internal_numbers.contains(number);
         let mut sorted: Vec<&str> = self.classes.iter().copied().collect();
         sorted.sort_unstable();
-        let mut branches: Vec<(&str, String, &OutboundRoute, bool)> = Vec::new();
+        let from_follow_me =
+            |class: &str| follow_me.is_some_and(|classes| classes.contains_key(class));
+        let mut branches: Vec<(&str, String, &OutboundRoute, bool, bool)> = Vec::new();
         // Classe → rotta e trunk che la chiudono perché non c'è un'identità
         // ammessa (Ruling 7).
         let mut no_identity: HashMap<&str, (&str, &str)> = HashMap::new();
@@ -818,23 +1669,37 @@ impl<'a> AppTargets<'a> {
                     continue;
                 };
                 let key = class.unwrap_or(ALL_ROUTES);
-                let foreign = match identity(route, trunks) {
-                    Identity::Foreign => true,
-                    Identity::Fallback => false,
+                let (foreign, missing) = match identity(route, trunks) {
+                    Identity::Foreign => (true, false),
+                    Identity::Fallback => (false, false),
                     Identity::Missing(trunk) => {
                         no_identity.insert(key, (route.name.as_str(), trunk));
-                        continue;
+                        if !from_follow_me(key) {
+                            continue;
+                        }
+                        (false, true)
                     }
                 };
                 let context = match class {
                     Some(class) => format!("tenant-{slug}-cos_{class}"),
                     None => format!("tenant-{slug}"),
                 };
-                branches.push((key, context, route, foreign));
+                branches.push((key, context, route, foreign, missing));
             }
         }
         for (class, owners) in requests {
-            if branches.iter().any(|(known, ..)| known == class) {
+            let branch = branches.iter().find(|(known, ..)| known == class);
+            if branch.is_some_and(|(.., missing)| !missing) {
+                continue;
+            }
+            // Ramo aperto solo per il follow-me: il rifiuto vale per gli altri.
+            let excluded = branch.and(follow_me).and_then(|classes| classes.get(class));
+            let owners: Vec<&str> = owners
+                .iter()
+                .filter(|owner| !excluded.is_some_and(|set| set.contains(*owner)))
+                .map(String::as_str)
+                .collect();
+            if owners.is_empty() {
                 continue;
             }
             let why = if internal {
@@ -848,7 +1713,6 @@ impl<'a> AppTargets<'a> {
             } else {
                 format!("nessuna rotta della classe {class} lo accetta")
             };
-            let owners: Vec<&str> = owners.iter().map(String::as_str).collect();
             tracing::warn!(
                 "tenant {slug}: uscita esterna verso {number} da {} rifiutata: {why}",
                 owners.join(", ")
@@ -861,11 +1725,16 @@ impl<'a> AppTargets<'a> {
                 format!("GotoIf($[\"${{YGG_XCLASS}}\"=\"{class}\"]?c{})", index + 1)
             })
             .collect();
+        let label = if branches.iter().any(|(.., missing)| *missing) {
+            "(refuse)"
+        } else {
+            ""
+        };
         steps.push(format!(
-            "UserEvent(YggStep,kind: external,number: {number},class: ${{FILTER(0-9a-zA-Z_*,${{YGG_XCLASS}})}},status: refused)"
+            "{label}UserEvent(YggStep,kind: external,number: {number},class: ${{FILTER(0-9a-zA-Z_*,${{YGG_XCLASS}})}},status: refused)"
         ));
         steps.push("Hangup()".to_string());
-        for (index, (class, context, route, foreign)) in branches.iter().enumerate() {
+        for (index, (class, context, route, foreign, missing)) in branches.iter().enumerate() {
             steps.push(format!(
                 "(c{}){}",
                 index + 1,
@@ -874,18 +1743,32 @@ impl<'a> AppTargets<'a> {
                     route.name
                 )
             ));
+            if *missing {
+                steps.push("GotoIf($[\"${YGG_FM_EXT}\"=\"\"]?refuse)".to_string());
+            }
+            let personal = from_follow_me(class);
             // Chi chiama non è un interno: le regole su chi chiama non
             // valgono, e `CHANNEL(endpoint)` su un canale `Local` è un
-            // errore (vedi `outbound_route_context`).
-            steps.push("Set(YGG_CALLER=-)".to_string());
+            // errore (vedi `outbound_route_context`). Per il follow-me è
+            // l'interno.
+            steps.push(if personal {
+                "Set(YGG_CALLER=${IF($[\"${YGG_FM_EXT}\"!=\"\"]?${YGG_FM_EXT}:-)})".to_string()
+            } else {
+                "Set(YGG_CALLER=-)".to_string()
+            });
             // Con un trunk che accetta numeri non suoi esce chi chiama: il
             // CallerID in uscita dell'interno se c'è (`YGG_OUT_CID` del suo
             // endpoint), altrimenti il numero del chiamante.
-            steps.push(if *foreign {
-                "Set(YGG_OUT_CID=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:${FILTER(0-9+,${CALLERID(num)})})})".to_string()
+            if *foreign {
+                steps.push("Set(YGG_OUT_CID=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:${FILTER(0-9+,${CALLERID(num)})})})".to_string());
+            } else if personal {
+                // Il ripiego del follow-me: il CallerID dell'interno, poi
+                // quello della rotta o del trunk, infine il suo numero.
+                steps.push("Set(YGG_OUT_CID=${YGG_FM_OUT})".to_string());
+                steps.push("Set(CALLERID(num)=${IF($[\"${YGG_FM_EXT}\"!=\"\"]?${YGG_FM_EXT}:${FILTER(0-9+,${CALLERID(num)})})})".to_string());
             } else {
-                "Set(YGG_OUT_CID=)".to_string()
-            });
+                steps.push("Set(YGG_OUT_CID=)".to_string());
+            }
             steps.push(format!("Goto({context},{number},1)"));
         }
         exten_block(number, &steps)
@@ -928,4 +1811,133 @@ fn identity<'t>(route: &OutboundRoute, trunks: &'t [Trunk]) -> Identity<'t> {
         Some(trunk) => Identity::Missing(trunk.name.as_str()),
         None => Identity::Fallback,
     }
+}
+
+/// Il follow-me di `extension` se la generazione può usarlo: non su una
+/// postazione, con un numero e una catena validi. Altrimenti `None` con un
+/// `warn`, e l'interno squilla come senza follow-me.
+pub(super) fn follow_me_of<'e>(slug: &str, extension: &'e Extension) -> Option<&'e FollowMe> {
+    let follow_me = extension.follow_me.as_ref()?;
+    let number = extension.number.as_str();
+    if extension.hot_desk || validate_identifier(number).is_err() {
+        tracing::warn!(
+            "tenant {slug}: l'interno {} è una postazione o ha un numero non valido; follow-me ignorato",
+            number.escape_debug()
+        );
+        return None;
+    }
+    if let Err(error) = validate_follow_me(number, follow_me) {
+        tracing::warn!(
+            "tenant {slug}: il follow-me dell'interno {number} non è valido ({error}); ignorato"
+        );
+        return None;
+    }
+    Some(follow_me)
+}
+
+/// Il cellulare «insieme» dell'interno, che squilla con i suoi telefoni
+/// anche nel follow-me.
+pub(super) fn together_mobile(mobile: Option<(&str, MobileMode)>) -> Option<&str> {
+    match mobile {
+        Some((target, MobileMode::Together)) => Some(target),
+        _ => None,
+    }
+}
+
+/// Passo prima del `Dial` dell'interno: con la chiave AstDB a `1` la chiamata
+/// passa al context del follow-me.
+pub(super) fn follow_me_check(slug: &str, number: &str) -> String {
+    format!(
+        "GotoIf($[\"${{DB(ygg/{slug}/followme/{number})}}\"=\"1\"]?{},s,1)",
+        follow_me_context(slug, number)
+    )
+}
+
+/// Context `ygg-queue`: operatori e stato delle code per `yggdrasil` via ARI,
+/// come `ygg-astdb` (fuori da ogni tenant e mai incluso: ci arriva solo un
+/// canale `Local/answer@ygg-queue` creato via ARI, la cui parte `;1` esegue
+/// `run` con le variabili). Richiesta: `YGG_REQ`, `YGG_OP` (`add`, `remove`,
+/// `pause`, `resume`, `read`), `YGG_SLUG`, `YGG_QUEUE` (numero) e `YGG_EXT`
+/// (interno, che deve avere il suo exten in `sys_agent`). Risposta:
+/// `UserEvent(YggQueue,req: …,status: ok,result: …)` con l'esito di Asterisk
+/// o `status: error`; `read` manda un evento `status: item` per membro
+/// (interno, pausa, stato del telefono) e chiude con il conteggio e le
+/// chiamate in attesa. Un elenco che `Set` troncherebbe (vedi `ygg-astdb`)
+/// chiude con `reason: size`.
+pub(super) fn queue_control_context() -> String {
+    "[ygg-queue]\n\
+     exten => answer,1,Answer()\n\
+     same => n,Wait(10)\n\
+     same => n,Hangup()\n\
+     exten => run,1,Set(YGG_R=${FILTER(0-9a-zA-Z,${YGG_REQ})})\n\
+     same => n,Set(YGG_S=${FILTER(-0-9a-z,${YGG_SLUG})})\n\
+     same => n,Set(YGG_Q=${FILTER(0-9a-zA-Z_,${YGG_QUEUE})})\n\
+     same => n,Set(YGG_X=${FILTER(0-9a-zA-Z_,${YGG_EXT})})\n\
+     same => n,Set(YGG_O=${FILTER(a-z,${YGG_OP})})\n\
+     same => n,GotoIf($[\"${YGG_R}\"=\"\" | \"${YGG_S}\"=\"\" | \"${YGG_Q}\"=\"\"]?bad)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"read\"]?read)\n\
+     same => n,GotoIf($[\"${YGG_X}\"=\"\"]?bad)\n\
+     same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-${YGG_S}-sys_agent,${YGG_X},1)}]?bad)\n\
+     same => n,Set(YGG_I=Local/${YGG_X}@tenant-${YGG_S}-sys_agent/n)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"add\"]?add)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"remove\"]?remove)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"pause\"]?pause)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"resume\"]?resume)\n\
+     same => n(bad),UserEvent(YggQueue,req: ${YGG_R},status: error)\n\
+     same => n,Hangup()\n\
+     same => n(add),AddQueueMember(${YGG_S}-${YGG_Q},${YGG_I},0,,${YGG_X},PJSIP/${YGG_S}-${YGG_X})\n\
+     same => n,UserEvent(YggQueue,req: ${YGG_R},status: ok,result: ${AQMSTATUS})\n\
+     same => n,Hangup()\n\
+     same => n(remove),RemoveQueueMember(${YGG_S}-${YGG_Q},${YGG_I})\n\
+     same => n,UserEvent(YggQueue,req: ${YGG_R},status: ok,result: ${RQMSTATUS})\n\
+     same => n,Hangup()\n\
+     same => n(pause),PauseQueueMember(${YGG_S}-${YGG_Q},${YGG_I})\n\
+     same => n,UserEvent(YggQueue,req: ${YGG_R},status: ok,result: ${PQMSTATUS})\n\
+     same => n,Hangup()\n\
+     same => n(resume),UnpauseQueueMember(${YGG_S}-${YGG_Q},${YGG_I})\n\
+     same => n,UserEvent(YggQueue,req: ${YGG_R},status: ok,result: ${UPQMSTATUS})\n\
+     same => n,Hangup()\n\
+     same => n(read),Set(YGG_L=${QUEUE_MEMBER_LIST(${YGG_S}-${YGG_Q})})\n\
+     same => n,GotoIf($[${LEN(${YGG_L})} >= 4000]?toolong)\n\
+     same => n,Set(YGG_N=1)\n\
+     same => n(next),Set(YGG_C=${CUT(YGG_L,\\,,${YGG_N})})\n\
+     same => n,GotoIf($[${LEN(${YGG_C})} = 0]?done)\n\
+     same => n,Set(YGG_E=${CUT(YGG_C,@,1)})\n\
+     same => n,Set(YGG_E=${FILTER(0-9a-zA-Z_,${YGG_E:6})})\n\
+     same => n,UserEvent(YggQueue,req: ${YGG_R},status: item,member: ${YGG_E},paused: ${QUEUE_MEMBER(${YGG_S}-${YGG_Q},paused,${YGG_C})},state: ${DEVICE_STATE(PJSIP/${YGG_S}-${YGG_E})})\n\
+     same => n,Set(YGG_N=$[${YGG_N} + 1])\n\
+     same => n,Goto(next)\n\
+     same => n(done),UserEvent(YggQueue,req: ${YGG_R},status: ok,count: $[${YGG_N} - 1],waiting: ${QUEUE_WAITING_COUNT(${YGG_S}-${YGG_Q})})\n\
+     same => n,Hangup()\n\
+     same => n(toolong),UserEvent(YggQueue,req: ${YGG_R},status: error,reason: size)\n\
+     same => n,Hangup()\n\n"
+        .to_string()
+}
+
+/// Context `ygg-followme`: attiva (`YGG_OP=on`) o disattiva (`off`) il
+/// follow-me dell'interno `YGG_EXT` del tenant `YGG_SLUG` per `yggdrasil`
+/// via ARI, come `ygg-astdb`. Risponde con
+/// `UserEvent(YggFollowMe,req: …,status: ok,active: 0|1)` o `status: error`.
+pub(super) fn follow_me_control_context() -> String {
+    "[ygg-followme]\n\
+     exten => answer,1,Answer()\n\
+     same => n,Wait(10)\n\
+     same => n,Hangup()\n\
+     exten => run,1,Set(YGG_R=${FILTER(0-9a-zA-Z,${YGG_REQ})})\n\
+     same => n,Set(YGG_S=${FILTER(-0-9a-z,${YGG_SLUG})})\n\
+     same => n,Set(YGG_X=${FILTER(0-9a-zA-Z_,${YGG_EXT})})\n\
+     same => n,Set(YGG_O=${FILTER(a-z,${YGG_OP})})\n\
+     same => n,GotoIf($[\"${YGG_R}\"=\"\" | \"${YGG_S}\"=\"\" | \"${YGG_X}\"=\"\"]?bad)\n\
+     same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-${YGG_S}-sys_internal,${YGG_X},1)}]?bad)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"on\"]?on)\n\
+     same => n,GotoIf($[\"${YGG_O}\"=\"off\"]?off)\n\
+     same => n(bad),UserEvent(YggFollowMe,req: ${YGG_R},status: error)\n\
+     same => n,Hangup()\n\
+     same => n(on),Set(DB(ygg/${YGG_S}/followme/${YGG_X})=1)\n\
+     same => n,UserEvent(YggFollowMe,req: ${YGG_R},status: ok,active: 1)\n\
+     same => n,Hangup()\n\
+     same => n(off),Set(DB(ygg/${YGG_S}/followme/${YGG_X})=0)\n\
+     same => n,UserEvent(YggFollowMe,req: ${YGG_R},status: ok,active: 0)\n\
+     same => n,Hangup()\n\n"
+        .to_string()
 }

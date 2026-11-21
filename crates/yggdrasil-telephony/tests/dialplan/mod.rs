@@ -16,7 +16,11 @@
 //! - `Dial(Local/x@ctx…)` fa girare `x@ctx` su un canale nuovo, che eredita
 //!   le variabili scritte con `__`; l'opzione `U(ctx^arg1^…)` esegue
 //!   `s@ctx` sul canale chiamato dopo la risposta, e `GOSUB_RESULT=ABORT`
-//!   la annulla (il `Dial` di chi chiama dà `NOANSWER`).
+//!   la annulla (il `Dial` di chi chiama dà `NOANSWER`);
+//! - `Queue` senza risposta prosegue con `QUEUESTATUS`; `AddQueueMember`,
+//!   `RemoveQueueMember`, `PauseQueueMember` (coda vuota = tutte) e
+//!   `UnpauseQueueMember` cambiano i membri, letti con `QUEUE_MEMBER_LIST`,
+//!   `QUEUE_MEMBER(…,paused,…)` e `FIELDNUM` (Task 6 del pezzo 3).
 
 #![allow(dead_code)]
 
@@ -180,6 +184,12 @@ pub struct Call {
     pub confirms: HashMap<String, String>,
     /// AstDB all'inizio.
     pub db: HashMap<String, String>,
+    /// `QUEUESTATUS` per coda; senza voce la coda risponde.
+    pub queue_status: HashMap<String, String>,
+    /// Membri di ogni coda all'inizio (interfacce).
+    pub queue_members: HashMap<String, Vec<String>>,
+    /// `(coda, interfaccia)` in pausa all'inizio.
+    pub paused: HashSet<(String, String)>,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -210,6 +220,14 @@ pub struct Outcome {
     pub db: HashMap<String, String>,
     /// Variabili del canale che chiama alla fine.
     pub vars: HashMap<String, String>,
+    /// Argomenti di ogni `Queue` e `QUEUE_PRIO` in quel momento.
+    pub queues: Vec<(String, Option<String>)>,
+    /// Membri delle code alla fine.
+    pub queue_members: HashMap<String, Vec<String>>,
+    /// `(coda, interfaccia)` in pausa alla fine.
+    pub paused: HashSet<(String, String)>,
+    /// Argomenti di ogni `Stasis`.
+    pub stasis: Vec<String>,
 }
 
 impl Outcome {
@@ -231,6 +249,12 @@ struct Shared {
     steps: usize,
     /// Context del dialplan, per `DIALPLAN_EXISTS`.
     context_names: HashSet<String>,
+    /// `(context, exten)` del dialplan, per `DIALPLAN_EXISTS` con l'exten.
+    extens: HashSet<(String, String)>,
+    queues: Vec<(String, Option<String>)>,
+    queue_members: HashMap<String, Vec<String>>,
+    paused: HashSet<(String, String)>,
+    stasis: Vec<String>,
 }
 
 struct Machine<'a> {
@@ -491,8 +515,49 @@ impl Machine<'_> {
             let others = self.call.counts.get(name).copied().unwrap_or(0);
             return (others + i64::from(own)).to_string();
         }
-        if let Some(context) = call("DIALPLAN_EXISTS") {
-            return bool_value(shared.context_names.contains(context));
+        if let Some(args) = call("DIALPLAN_EXISTS") {
+            let parts: Vec<&str> = args.split(',').collect();
+            return bool_value(match parts.as_slice() {
+                [context] => shared.context_names.contains(*context),
+                [context, exten, _] => shared
+                    .extens
+                    .contains(&(context.to_string(), exten.to_string())),
+                _ => panic!("DIALPLAN_EXISTS({args})"),
+            });
+        }
+        if let Some(queue) = call("QUEUE_MEMBER_LIST") {
+            return shared
+                .queue_members
+                .get(queue)
+                .map(|members| members.join(","))
+                .unwrap_or_default();
+        }
+        if let Some(args) = call("QUEUE_MEMBER") {
+            let parts: Vec<&str> = args.split(',').collect();
+            let [queue, "paused", interface] = parts.as_slice() else {
+                panic!("QUEUE_MEMBER({args})");
+            };
+            assert!(
+                shared
+                    .queue_members
+                    .get(*queue)
+                    .is_some_and(|members| members.iter().any(|m| m == interface)),
+                "QUEUE_MEMBER su un non membro scrive un errore nel log: {args}"
+            );
+            return bool_value(
+                shared
+                    .paused
+                    .contains(&(queue.to_string(), interface.to_string())),
+            );
+        }
+        if let Some(args) = call("FIELDNUM") {
+            let (name, value) = args.split_once(",\\,,").expect("FIELDNUM con la virgola");
+            let list = self.vars.get(name).cloned().unwrap_or_default();
+            let position = list.split(',').position(|field| field == value);
+            return position.map_or(0, |index| index + 1).to_string();
+        }
+        if let Some(value) = call("LEN") {
+            return value.chars().count().to_string();
         }
         if let Some(key) = call("DB") {
             return shared.db.get(key).cloned().unwrap_or_default();
@@ -537,6 +602,14 @@ pub fn run(contexts: &Dialplan, context: &str, exten: &str, call: &Call) -> Outc
         db: call.db.clone(),
         inputs: call.inputs.iter().cloned().collect(),
         context_names: contexts.keys().cloned().collect(),
+        extens: contexts
+            .iter()
+            .flat_map(|(context, extens)| {
+                extens.keys().map(|exten| (context.clone(), exten.clone()))
+            })
+            .collect(),
+        queue_members: call.queue_members.clone(),
+        paused: call.paused.clone(),
         ..Shared::default()
     };
     let mut machine = Machine {
@@ -559,6 +632,10 @@ pub fn run(contexts: &Dialplan, context: &str, exten: &str, call: &Call) -> Outc
         digit_waits: shared.digit_waits,
         db: shared.db,
         vars: machine.vars,
+        queues: shared.queues,
+        queue_members: shared.queue_members,
+        paused: shared.paused,
+        stasis: shared.stasis,
     }
 }
 
@@ -573,9 +650,7 @@ fn execute(
     gosub: bool,
 ) -> End {
     let mut context = context.to_string();
-    let mut steps: &Steps = contexts
-        .get(&context)
-        .and_then(|extens| extens.get(exten))
+    let mut steps: &Steps = find_exten(contexts, &context, exten)
         .unwrap_or_else(|| panic!("exten {exten} assente in {context}"));
     let label = |steps: &Steps, name: &str| {
         let found: Vec<usize> = steps
@@ -603,7 +678,75 @@ fn execute(
             "Hangup" => Some(End::Hangup),
             "Congestion" => Some(End::Congestion),
             "Busy" => Some(End::Busy),
-            "Queue" => Some(End::Answered),
+            "Queue" => {
+                let args = machine.subst(args, shared);
+                let queue = args.split(',').next().unwrap().to_string();
+                shared
+                    .queues
+                    .push((args.clone(), machine.vars.get("QUEUE_PRIO").cloned()));
+                match machine.call.queue_status.get(&queue) {
+                    Some(status) => {
+                        machine
+                            .vars
+                            .insert("QUEUESTATUS".to_string(), status.clone());
+                        None
+                    }
+                    None => Some(End::Answered),
+                }
+            }
+            "AddQueueMember" => {
+                let args = machine.subst(args, shared);
+                let parts: Vec<&str> = args.split(',').collect();
+                let members = shared
+                    .queue_members
+                    .entry(parts[0].to_string())
+                    .or_default();
+                assert!(
+                    !members.iter().any(|member| member == parts[1]),
+                    "AddQueueMember su un membro: {args}"
+                );
+                members.push(parts[1].to_string());
+                None
+            }
+            "RemoveQueueMember" => {
+                let args = machine.subst(args, shared);
+                let (queue, interface) = args.split_once(',').unwrap();
+                let members = shared.queue_members.entry(queue.to_string()).or_default();
+                let before = members.len();
+                members.retain(|member| member != interface);
+                assert_ne!(before, members.len(), "RemoveQueueMember su un non membro");
+                shared
+                    .paused
+                    .remove(&(queue.to_string(), interface.to_string()));
+                None
+            }
+            "PauseQueueMember" | "UnpauseQueueMember" => {
+                let args = machine.subst(args, shared);
+                let (queue, interface) = args.split_once(',').unwrap();
+                let queues: Vec<String> = shared
+                    .queue_members
+                    .iter()
+                    .filter(|(name, members)| {
+                        (queue.is_empty() || name.as_str() == queue)
+                            && members.iter().any(|member| member == interface)
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                for name in queues {
+                    let key = (name, interface.to_string());
+                    if app == "PauseQueueMember" {
+                        shared.paused.insert(key);
+                    } else {
+                        shared.paused.remove(&key);
+                    }
+                }
+                None
+            }
+            "Stasis" => {
+                let args = machine.subst(args, shared);
+                shared.stasis.push(args);
+                Some(End::Answered)
+            }
             "Return" => {
                 assert!(gosub, "Return fuori da una subroutine");
                 return End::Hangup;
