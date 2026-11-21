@@ -855,3 +855,36 @@ fn queue_steps_without_a_name_are_unchanged() {
     assert_eq!(step_columns(&leave)[2], "600");
     assert_eq!(step_columns(&leave)[3], "risposta");
 }
+
+/// Senza il nome (coda sparita) restano motivo, destinazione, chi ha risposto
+/// e il tono dell'uscita: decide l'esito, non la presenza del nome.
+#[test]
+fn queue_exit_without_a_name_keeps_reason_and_tone() {
+    let timeout = app_step(
+        "queue_leave",
+        "600",
+        Some("tempo massimo"),
+        Some("riaggancio"),
+    );
+    assert_eq!(
+        step_sentence(&timeout),
+        "Coda 600: tempo massimo → riaggancio"
+    );
+    assert_eq!(step_columns(&timeout)[3], "tempo massimo → riaggancio");
+    let answered = CdrStepRow {
+        duration_ms: Some(45_000),
+        ..app_step("queue_leave", "600", Some("risposta"), Some("interno 102"))
+    };
+    assert_eq!(
+        step_sentence(&answered),
+        "Coda 600: attesa 45 s → risposto da interno 102"
+    );
+    let render = |step: CdrStepRow| {
+        let mut call = row(false);
+        call.steps = vec![step];
+        render_path(call, PathViewChoice::Timeline)
+    };
+    let unnamed = render(timeout.clone());
+    let with_name = render(named(timeout, "Vendite")).replace("Vendite", "600");
+    assert_eq!(unnamed, with_name);
+}

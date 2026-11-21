@@ -18,8 +18,8 @@
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::pages::manage::{GridColumn, ListGrid};
 use crate::server::{
-    CdrPartyRow, CdrRow, CdrStepRow, PathViewChoice, format_duration, format_offset, step_columns,
-    step_sentence,
+    CdrPartyRow, CdrRow, CdrStepRow, PathViewChoice, format_duration, format_offset,
+    queue_leave_detailed, step_columns, step_sentence,
 };
 use icons::{
     ArrowRightLeft, BellRing, Check, ListOrdered, LogOut, MessageSquareText, PhoneIncoming,
@@ -345,11 +345,11 @@ fn entry(steps: &[CdrStepRow], index: usize, total_ms: i64) -> Option<Entry> {
             if let Some(wait) = step.duration_ms {
                 details.push(Detail::Text(format!("attesa totale {}", short(wait))));
             }
-            // Con il nome l'esito può essere anche un'uscita della coda.
-            let lost =
-                outcome == Some("persa") || (step.name.is_some() && outcome != Some("risposta"));
+            // Nel formato nuovo l'esito può essere anche un'uscita della coda.
+            let detailed = queue_leave_detailed(step);
+            let lost = outcome == Some("persa") || (detailed && outcome != Some("risposta"));
             let tone = if lost { Tone::Ko } else { Tone::Neutral };
-            let text = if step.name.is_some() {
+            let text = if detailed {
                 shared_sentence(step)
             } else {
                 sentence("Uscita dalla coda ", subject, "")

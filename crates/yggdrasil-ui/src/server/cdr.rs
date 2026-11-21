@@ -292,7 +292,21 @@ fn ring_group_result(step: &CdrStepRow) -> String {
     }
 }
 
-/// Esito dell'uscita da una coda con il nome.
+/// L'uscita dalla coda ha il formato nuovo: nome, chi ha risposto o la
+/// destinazione, o un motivo d'uscita. I record precedenti hanno solo
+/// `risposta` o `persa`.
+pub fn queue_leave_detailed(step: &CdrStepRow) -> bool {
+    step.name.is_some()
+        || step.detail.is_some()
+        || !matches!(step.outcome.as_deref(), None | Some("risposta" | "persa"))
+}
+
+/// Coda nella frase: il nome, o il numero se manca.
+fn queue_title(step: &CdrStepRow) -> &str {
+    step.name.as_deref().unwrap_or(&step.subject)
+}
+
+/// Esito dell'uscita da una coda nel formato nuovo.
 fn queue_exit_result(step: &CdrStepRow) -> String {
     match (step.outcome.as_deref(), &step.detail) {
         (Some("risposta"), Some(who)) => format!("risposto da {who}"),
@@ -372,8 +386,8 @@ pub fn step_sentence(step: &CdrStepRow) -> String {
             Some(name) => format!("Coda {name}: in attesa"),
             None => format!("Coda {subject}: in attesa"),
         },
-        "queue_leave" if step.name.is_some() => {
-            let name = step.name.as_deref().unwrap_or_default();
+        "queue_leave" if queue_leave_detailed(step) => {
+            let name = queue_title(step);
             let result = queue_exit_result(step);
             match (step.outcome.as_deref(), step.duration_ms) {
                 (Some("risposta" | "persa"), Some(wait)) => {
@@ -508,7 +522,7 @@ pub fn step_columns(step: &CdrStepRow) -> [String; 5] {
             "rifiutata come occupato".to_string(),
         ),
         "queue_enter" => ("Ingresso in coda", queue_object(step), outcome),
-        "queue_leave" if step.name.is_some() => (
+        "queue_leave" if queue_leave_detailed(step) => (
             "Uscita dalla coda",
             queue_object(step),
             queue_exit_result(step),

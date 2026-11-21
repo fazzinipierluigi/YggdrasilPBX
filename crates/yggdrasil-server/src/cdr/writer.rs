@@ -410,10 +410,26 @@ fn to_step(
     } else {
         PartyKind::TenantNumber
     };
+    // Il nome che il dialplan non può scrivere (`Sant'Anna`) arriva vuoto:
+    // lo dà la coda del tenant.
+    let queue_name = || {
+        queues
+            .get(step.subject.as_str())
+            .map(|name| name.to_string())
+    };
+    let name = match step.kind.as_str() {
+        "queue_enter" | "queue_leave" => step.name.clone().or_else(queue_name),
+        _ => step.name.clone(),
+    };
+    let subject = if step.kind == "hop_limit" && step.detail.as_deref() == Some("queue") {
+        queue_name().unwrap_or_else(|| step.subject.clone())
+    } else {
+        step.subject.clone()
+    };
     Step {
         offset_ms: step.at_ms - started_ms,
         kind: step.kind.clone(),
-        subject: step.subject.clone(),
+        subject,
         subject_kind,
         outcome: step.outcome.clone(),
         duration_ms: step.duration_ms,
@@ -422,7 +438,7 @@ fn to_step(
             .as_deref()
             .map(|detail| named_destination(&step.kind, detail, queues)),
         from: step.from.clone(),
-        name: step.name.clone(),
+        name,
     }
 }
 
@@ -479,6 +495,37 @@ mod tests {
         assert_eq!(detail("ivr", "coda 601"), "coda 601");
         assert_eq!(detail("ivr", "interno 600"), "interno 600");
         assert_eq!(detail("schedule", "coda 600"), "coda 600");
+    }
+
+    /// Il nome che il dialplan non può scrivere viene dalla coda.
+    #[test]
+    fn queue_steps_take_the_name_from_the_tenant() {
+        let names = HashMap::new();
+        let queues = HashMap::from([("600", "Sant'Anna, Italia")]);
+        for kind in ["queue_enter", "queue_leave"] {
+            let step = RawStep {
+                subject: "600".to_string(),
+                ..raw(kind, "riaggancio")
+            };
+            assert_eq!(
+                to_step(&step, 0, &names, &queues).name.as_deref(),
+                Some("Sant'Anna, Italia"),
+                "{kind}"
+            );
+        }
+        let hop = RawStep {
+            subject: "600".to_string(),
+            ..raw("hop_limit", "queue")
+        };
+        assert_eq!(
+            to_step(&hop, 0, &names, &queues).subject,
+            "Sant'Anna, Italia"
+        );
+        let other = RawStep {
+            subject: "600".to_string(),
+            ..raw("hop_limit", "ivr")
+        };
+        assert_eq!(to_step(&other, 0, &names, &queues).subject, "600");
     }
 
     /// `ChannelCreated` di una chiamata interna a sé, con `linkedid` = `id`.

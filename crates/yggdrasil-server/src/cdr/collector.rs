@@ -54,12 +54,14 @@
 //! **Applicazioni di chiamata.** IVR, ring group, code e follow-me sono
 //! passaggi dai loro marcatori, che restano dati non fidati: campi limitati
 //! a [`MAX_MARKER_FIELD`] caratteri, senza caratteri di controllo, al massimo
-//! [`MAX_APP_STEPS`] passaggi per chiamata; un marcatore senza i campi
+//! [`MAX_CALL_STEPS`] passaggi per chiamata; un marcatore senza i campi
 //! necessari si ignora. I canali `Local` interni di queste applicazioni
 //! (`rg_…`, `fm_…`, `ext_out`, `sys_agent`) non sono squilli: lo squillo è il
 //! `Dial` che fanno verso il telefono o il trunk. Il marcatore `answered`
 //! del ring group e del follow-me viene dal canale che risponde, nella
-//! stessa chiamata per `linkedid`. Un'uscita esterna non rende `Outbound` la
+//! stessa chiamata per `linkedid`. Per un'uscita esterna è lui la risposta:
+//! il `Dial ANSWER` verso il trunk arriva prima della conferma «premi 1», e
+//! senza conferma Asterisk chiude la gamba con `ABORT`. Un'uscita esterna non rende `Outbound` la
 //! chiamata. Il numero di una destinazione esterna sta in `detail` come
 //! `numero …`, e il servizio del registro lo censura.
 //!
@@ -87,8 +89,15 @@ const REGULAR_CAUSES: [i32; 4] = [16, 17, 19, 21];
 const RECENTLY_CLOSED: usize = 1024;
 /// Lunghezza massima, in caratteri, di un campo di un marcatore.
 const MAX_MARKER_FIELD: usize = 80;
-/// Passaggi delle applicazioni di chiamata tenuti per ogni chiamata.
-const MAX_APP_STEPS: usize = 200;
+/// Passaggi tenuti per ogni chiamata: oltre, il percorso è incompleto, ma
+/// esito, risposta, uscita dalla coda aperta e chiusura restano.
+const MAX_CALL_STEPS: usize = 500;
+/// Canali tenuti per ogni chiamata: oltre, si scordano quelli già chiusi.
+const MAX_CALL_CHANNELS: usize = 128;
+/// Ultimi squilli sempre ricordati: decidono chi ha chiuso la chiamata.
+const KEPT_RINGS: usize = 16;
+/// Squillo oltre il tetto dei passaggi: non ha un passaggio da aggiornare.
+const NO_STEP: usize = usize::MAX;
 
 /// Dati grezzi di un canale della chiamata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,6 +229,11 @@ struct OpenQueue {
     entered_ms: i64,
     /// Canale che ha incontrato il marcatore (il chiamante in coda).
     channel: String,
+    /// Il marcatore ha il campo `name` (anche vuoto): dialplan con i
+    /// passaggi nuovi.
+    named_marker: bool,
+    /// L'ingresso è nel percorso: l'uscita ci va anche oltre il tetto.
+    logged: bool,
 }
 
 #[derive(Debug)]
@@ -278,9 +292,14 @@ struct OpenCall {
     superseded: HashSet<String>,
     /// Trunk pieno in entrata: la chiamata è rifiutata come occupato.
     refused_busy: bool,
-    /// Passaggi delle applicazioni di chiamata (al massimo
-    /// [`MAX_APP_STEPS`]).
-    app_steps: usize,
+    /// Trunk che ha risposto a un'uscita esterna in attesa di conferma:
+    /// gamba `Local` → peer.
+    pending_external: HashMap<String, String>,
+    /// Gambe esterne confermate prima del `Dial ANSWER` del trunk (Stasis
+    /// non garantisce l'ordine fra canali diversi).
+    confirmed_external: HashSet<String>,
+    /// Stati degli squilli dei canali scordati oltre [`MAX_CALL_CHANNELS`].
+    past_statuses: HashSet<String>,
 }
 
 /// Accumulatore delle chiamate aperte.
@@ -451,7 +470,8 @@ impl Collector {
                     && let Some(call) = self.calls.get_mut(&key)
                 {
                     let get = |k: &str| userevent.get(k).cloned().unwrap_or_default();
-                    call.marker(at_ms, &channel.id, &get("kind"), get);
+                    let named = userevent.contains_key("name");
+                    call.marker(at_ms, &channel.id, &get("kind"), named, get);
                 }
             }
             AriCallEvent::ChannelVarset {
@@ -482,7 +502,7 @@ impl Collector {
                     call.transferers.insert(channel.id.clone());
                     call.transferred = true;
                     let external = !call.is_extension_like(&exten);
-                    call.steps.push(RawStep {
+                    call.push_step(RawStep {
                         at_ms,
                         kind: "transfer".to_string(),
                         subject: exten,
@@ -556,7 +576,13 @@ impl Collector {
         if let Some(step) = fallback {
             call.settle_ring(step, at_ms);
         }
-        if call.channels.iter().any(|c| c.live) {
+        let forgotten = call.prune_channels();
+        let open = call.channels.iter().any(|c| c.live);
+        for id in forgotten {
+            self.channel_call.remove(&id);
+            self.remember_closed(id);
+        }
+        if open {
             return Vec::new();
         }
         self.close(&key, false).into_iter().collect()
@@ -655,7 +681,7 @@ impl Collector {
             call.rings.insert(
                 peer.id.clone(),
                 Ring {
-                    step: shared.unwrap_or(call.steps.len()),
+                    step: shared.unwrap_or_else(|| call.next_step_index()),
                     state: RingState::Open,
                 },
             );
@@ -666,7 +692,7 @@ impl Collector {
             if shared.is_some() {
                 return;
             }
-            call.steps.push(RawStep {
+            call.push_step(RawStep {
                 at_ms,
                 kind: "ring".to_string(),
                 subject,
@@ -697,6 +723,19 @@ impl Collector {
         // Lo stato del `Dial` vince anche sulla chiusura di ripiego fatta
         // alla distruzione del peer (Stasis non garantisce l'ordine fra i
         // canali); un secondo `Dial` finale non cambia nulla.
+        // Il trunk di un'uscita esterna ha risposto, ma la chiamata è risposta
+        // solo con il marcatore `answered`: può servire la conferma.
+        if dialstatus == "ANSWER"
+            && let Some(leg) = caller.filter(|c| is_external_leg(&c.name))
+            && let Some((base, _)) = local_leg(&leg.name)
+            && !call.confirmed_external.contains(base)
+        {
+            call.ring_status
+                .insert(peer.id.clone(), "NOANSWER".to_string());
+            call.pending_external
+                .insert(base.to_string(), peer.id.clone());
+            return;
+        }
         let closing = call
             .rings
             .get_mut(&peer.id)
@@ -748,14 +787,22 @@ impl Collector {
                 call.answered_peers.push(peer.id.clone());
             }
             if let Some(queue) = call.queue.take() {
-                // Chi ha risposto, solo con il nome: i passaggi dei dialplan
-                // precedenti restano come sono.
-                let who = (queue.name.is_some() && !trunk && !mobile)
-                    .then(|| format!("interno {}", identifier(&endpoint_of(&peer.name))));
-                call.steps.push(RawStep {
-                    detail: who,
-                    ..queue_leave(queue, at_ms, "risposta")
-                });
+                // Chi ha risposto, come in `answered_by` (l'occupante di una
+                // postazione); i passaggi dei dialplan precedenti restano
+                // come sono.
+                let who = call
+                    .answered_by
+                    .as_ref()
+                    .filter(|_| queue.named_marker && !trunk)
+                    .map(|who| format!("interno {who}"));
+                let logged = queue.logged;
+                call.push_queue_leave(
+                    logged,
+                    RawStep {
+                        detail: who,
+                        ..queue_leave(queue, at_ms, "risposta")
+                    },
+                );
             }
         }
     }
@@ -822,7 +869,7 @@ impl Collector {
                 (exten, external)
             }
         };
-        call.steps.push(RawStep {
+        call.push_step(RawStep {
             at_ms,
             kind: "transfer".to_string(),
             subject,
@@ -929,8 +976,10 @@ impl Collector {
             let mut index = HashMap::new();
             for (old, step) in other.steps.into_iter().enumerate() {
                 if step.kind != "inbound_trunk" {
-                    index.insert(old, call.steps.len());
-                    call.steps.push(step);
+                    let at = call.steps.len();
+                    if call.try_push_step(step) {
+                        index.insert(old, at);
+                    }
                 }
             }
             call.rings
@@ -947,19 +996,25 @@ impl Collector {
         call.channels.extend(other.channels);
     }
 
-    /// Toglie la chiamata dalle aperte e la conclude.
-    fn close(&mut self, key: &str, interrupted: bool) -> Option<CompletedCall> {
-        let call = self.calls.remove(key)?;
-        for channel in &call.channels {
-            self.channel_call.remove(&channel.info.id);
-            if self.closed_set.insert(channel.info.id.clone()) {
-                self.closed.push_back(channel.info.id.clone());
-            }
+    /// Ricorda un canale chiuso (al massimo [`RECENTLY_CLOSED`]): i suoi
+    /// eventi tardivi si ignorano.
+    fn remember_closed(&mut self, id: String) {
+        if self.closed_set.insert(id.clone()) {
+            self.closed.push_back(id);
         }
         while self.closed.len() > RECENTLY_CLOSED {
             if let Some(old) = self.closed.pop_front() {
                 self.closed_set.remove(&old);
             }
+        }
+    }
+
+    /// Toglie la chiamata dalle aperte e la conclude.
+    fn close(&mut self, key: &str, interrupted: bool) -> Option<CompletedCall> {
+        let call = self.calls.remove(key)?;
+        for channel in &call.channels {
+            self.channel_call.remove(&channel.info.id);
+            self.remember_closed(channel.info.id.clone());
         }
         self.aliases.retain(|_, target| target.as_str() != key);
         tracing::debug!(
@@ -1008,7 +1063,9 @@ impl OpenCall {
             dropped_steps: HashSet::new(),
             superseded: HashSet::new(),
             refused_busy: false,
-            app_steps: 0,
+            pending_external: HashMap::new(),
+            confirmed_external: HashSet::new(),
+            past_statuses: HashSet::new(),
         }
     }
 
@@ -1032,7 +1089,7 @@ impl OpenCall {
         {
             // Entrata dal trunk: il DID è l'exten iniziale, poi quello del
             // marcatore della rotta.
-            self.steps.push(RawStep {
+            self.push_step(RawStep {
                 at_ms: self.started_ms,
                 kind: "inbound_trunk".to_string(),
                 subject: trunk.clone(),
@@ -1066,7 +1123,14 @@ impl OpenCall {
 
     /// Marcatore `YggStep` del dialplan. I tipi sconosciuti (di versioni
     /// successive del dialplan) si ignorano.
-    fn marker(&mut self, at_ms: i64, channel: &str, kind: &str, get: impl Fn(&str) -> String) {
+    fn marker(
+        &mut self,
+        at_ms: i64,
+        channel: &str,
+        kind: &str,
+        named: bool,
+        get: impl Fn(&str) -> String,
+    ) {
         let step = |kind: &str, subject: String| RawStep {
             at_ms,
             kind: kind.to_string(),
@@ -1103,13 +1167,13 @@ impl OpenCall {
             "sound" => {
                 let sound = bounded(&get("sound"));
                 if !sound.is_empty() {
-                    self.push_app(step("sound", sound));
+                    self.push_step(step("sound", sound));
                 }
             }
             "external" if get("status") == "refused" => {
                 let number = bounded(&get("number"));
                 if !number.is_empty() {
-                    self.push_app(RawStep {
+                    self.push_step(RawStep {
                         subject_external: true,
                         detail: non_empty(bounded(&get("class"))),
                         ..step("external_refused", number)
@@ -1117,9 +1181,11 @@ impl OpenCall {
                 }
             }
             "hop_limit" => {
-                let element = bounded(&get("name"));
+                // Un nome che il dialplan non può scrivere arriva vuoto.
+                let element =
+                    non_empty(bounded(&get("name"))).unwrap_or_else(|| bounded(&get("number")));
                 if !element.is_empty() {
-                    self.push_app(RawStep {
+                    self.push_step(RawStep {
                         detail: non_empty(bounded(&get("element"))),
                         ..step("hop_limit", element)
                     });
@@ -1145,7 +1211,7 @@ impl OpenCall {
                     return;
                 }
                 self.desk_user = Some(user.clone());
-                self.steps.push(RawStep {
+                self.push_step(RawStep {
                     detail: Some(user),
                     ..step("hotdesk", desk)
                 });
@@ -1154,7 +1220,7 @@ impl OpenCall {
                 let route = get("route");
                 self.inbound_entry(at_ms, get("trunk"), get("did"));
                 self.inbound_route = Some(route.clone());
-                self.steps.push(step("inbound_route", route));
+                self.push_step(step("inbound_route", route));
             }
             "trunk_full" => {
                 // Trunk al limite di canali: il dialplan rifiuta la chiamata
@@ -1162,13 +1228,13 @@ impl OpenCall {
                 let trunk = get("trunk");
                 self.inbound_entry(at_ms, trunk.clone(), get("did"));
                 self.refused_busy = true;
-                self.steps.push(step("trunk_full", trunk));
+                self.push_step(step("trunk_full", trunk));
             }
             "schedule" => {
                 // Una regola oraria della rotta in entrata (`schedule` vuoto:
                 // «altrimenti»): corrisponde o no, e dove manda.
                 let matched = get("matched") == "1";
-                self.steps.push(RawStep {
+                self.push_step(RawStep {
                     outcome: Some(if matched { "sì" } else { "no" }.to_string()),
                     detail: non_empty(destination_label(&get("destination"), &get("number"))),
                     ..step("schedule", get("schedule"))
@@ -1179,7 +1245,7 @@ impl OpenCall {
                 // del percorso, non cambia la direzione della chiamata.
                 self.outbound |= !self.transferred;
                 self.routed_out = true;
-                self.steps.push(step("outbound_route", get("route")));
+                self.push_step(step("outbound_route", get("route")));
                 // Con più trunk il marcatore non ha il trunk: lo dicono i
                 // tentativi (vedi `trunk_dial`).
                 // Vale per la gamba di questa rotta: una gamba successiva
@@ -1187,7 +1253,7 @@ impl OpenCall {
                 let trunk = get("trunk");
                 self.trunk_from_attempts = trunk.is_empty();
                 if !trunk.is_empty() {
-                    self.steps.push(step("outbound_trunk", trunk));
+                    self.push_step(step("outbound_trunk", trunk));
                 }
             }
             "trunk_try" => {
@@ -1198,28 +1264,147 @@ impl OpenCall {
                 let number = bounded(&get("queue"));
                 let queue_name = non_empty(bounded(&get("name")));
                 self.queue_entered = true;
-                self.queue = Some(OpenQueue {
-                    number: number.clone(),
+                let logged = self.try_push_step(RawStep {
                     name: queue_name.clone(),
+                    ..step("queue_enter", number.clone())
+                });
+                self.queue = Some(OpenQueue {
+                    number,
+                    name: queue_name,
                     entered_ms: at_ms,
                     channel: channel.to_string(),
-                });
-                self.steps.push(RawStep {
-                    name: queue_name,
-                    ..step("queue_enter", number)
+                    named_marker: named,
+                    logged,
                 });
             }
             _ => {}
         }
     }
 
-    /// Aggiunge un passaggio di un'applicazione, se la chiamata non ne ha
-    /// già [`MAX_APP_STEPS`].
-    fn push_app(&mut self, step: RawStep) {
-        if self.app_steps < MAX_APP_STEPS {
-            self.app_steps += 1;
+    /// Aggiunge un passaggio; oltre [`MAX_CALL_STEPS`] lo scarta e segna il
+    /// percorso incompleto. `true` se il passaggio è entrato.
+    fn try_push_step(&mut self, step: RawStep) -> bool {
+        if self.steps.len() < MAX_CALL_STEPS {
             self.steps.push(step);
+            true
+        } else {
+            self.incomplete = true;
+            false
         }
+    }
+
+    /// Indice che avrà il prossimo passaggio, [`NO_STEP`] oltre il tetto:
+    /// un'uscita dalla coda aggiunta dopo non va scambiata per lui.
+    fn next_step_index(&self) -> usize {
+        if self.steps.len() < MAX_CALL_STEPS {
+            self.steps.len()
+        } else {
+            NO_STEP
+        }
+    }
+
+    /// Come [`OpenCall::try_push_step`], quando non importa se è entrato.
+    fn push_step(&mut self, step: RawStep) {
+        self.try_push_step(step);
+    }
+
+    /// Uscita dalla coda: se l'ingresso è nel percorso c'è anche lei, oltre
+    /// il tetto (una sola per ingresso).
+    fn push_queue_leave(&mut self, logged: bool, step: RawStep) {
+        if logged {
+            self.steps.push(step);
+        } else {
+            self.push_step(step);
+        }
+    }
+
+    /// Il marcatore `answered` di un'uscita esterna: ora la chiamata è
+    /// risposta, e lo squillo del trunk con lei.
+    fn external_answered(&mut self, at_ms: i64, leg: &str) {
+        self.answered_ms.get_or_insert(at_ms);
+        let Some((base, _)) = local_leg(leg) else {
+            return;
+        };
+        let Some(peer) = self.pending_external.remove(base) else {
+            self.confirmed_external.insert(base.to_string());
+            return;
+        };
+        let closing = self
+            .rings
+            .get_mut(&peer)
+            .filter(|ring| ring.state != RingState::Closed)
+            .map(|ring| {
+                ring.state = RingState::Closed;
+                ring.step
+            });
+        self.ring_status.insert(peer.clone(), "ANSWER".to_string());
+        if let Some(step) = closing {
+            self.settle_ring(step, at_ms);
+        }
+        if !self.answered_peers.contains(&peer) {
+            self.answered_peers.push(peer);
+        }
+    }
+
+    /// Oltre [`MAX_CALL_CHANNELS`] scorda i canali già chiusi che non
+    /// servono più per esito e chiusura, conservando lo stato dei loro
+    /// squilli. Restituisce gli id scordati.
+    fn prune_channels(&mut self) -> Vec<String> {
+        if self.channels.len() <= MAX_CALL_CHANNELS {
+            return Vec::new();
+        }
+        let mut kept: HashSet<&str> = HashSet::new();
+        kept.extend(self.channels.first().map(|c| c.info.id.as_str()));
+        kept.extend(self.answered_peers.iter().map(String::as_str));
+        kept.extend(self.transferers.iter().map(String::as_str));
+        kept.extend(
+            self.ring_order
+                .iter()
+                .rev()
+                .take(KEPT_RINGS)
+                .map(String::as_str),
+        );
+        kept.extend(self.attempt.as_ref().map(|a| a.peer.as_str()));
+        kept.extend(
+            self.failed_attempt
+                .as_ref()
+                .and_then(|failed| failed.peer.as_deref()),
+        );
+        kept.extend(self.queue.as_ref().map(|q| q.channel.as_str()));
+        kept.extend(
+            self.rings
+                .iter()
+                .filter(|(_, ring)| ring.state == RingState::Open)
+                .map(|(peer, _)| peer.as_str()),
+        );
+        let excess = self.channels.len() - MAX_CALL_CHANNELS / 2;
+        let gone: Vec<String> = self
+            .channels
+            .iter()
+            .filter(|c| !c.live && !kept.contains(c.info.id.as_str()))
+            .take(excess)
+            .map(|c| c.info.id.clone())
+            .collect();
+        let forgotten: HashSet<&str> = gone.iter().map(String::as_str).collect();
+        for id in &gone {
+            let rang = self.rings.remove(id).is_some();
+            let status = self.ring_status.remove(id);
+            if rang && !self.superseded.contains(id) {
+                self.past_statuses
+                    .insert(status.unwrap_or_else(|| "NOANSWER".to_string()));
+            }
+            self.ring_subjects.remove(id);
+            self.ring_callers.remove(id);
+            self.mobile_rejected.remove(id);
+            self.superseded.remove(id);
+        }
+        self.ring_order
+            .retain(|peer| !forgotten.contains(peer.as_str()));
+        self.pending_external
+            .retain(|_, peer| !forgotten.contains(peer.as_str()));
+        self.channels
+            .retain(|c| !forgotten.contains(c.info.id.as_str()));
+        gone
     }
 
     /// Ultimo passaggio `kind` di `subject` ancora senza esito.
@@ -1245,7 +1430,7 @@ impl OpenCall {
             open.detail = detail;
             return;
         }
-        self.push_app(RawStep {
+        self.push_step(RawStep {
             at_ms,
             kind: kind.to_string(),
             subject,
@@ -1273,7 +1458,7 @@ impl OpenCall {
         };
         let outcome = match get("result").as_str() {
             "enter" => {
-                self.push_app(app_step(at_ms, "ivr", ivr));
+                self.push_step(app_step(at_ms, "ivr", ivr));
                 return;
             }
             "choice" => format!("premuto {}", key()),
@@ -1294,13 +1479,14 @@ impl OpenCall {
             return;
         }
         match get("result").as_str() {
-            "enter" => self.push_app(app_step(at_ms, "ring_group", group)),
+            "enter" => self.push_step(app_step(at_ms, "ring_group", group)),
             "answered" => {
                 let member = bounded(&get("member"));
                 if member.is_empty() {
                     return;
                 }
                 let who = if is_external_leg(channel) {
+                    self.external_answered(at_ms, channel);
                     format!("numero {member}")
                 } else {
                     format!("interno {member}")
@@ -1353,7 +1539,7 @@ impl OpenCall {
                 leave.outcome = Some(reason.to_string());
                 leave.detail = destination;
             }
-            None => self.push_app(RawStep {
+            None => self.push_step(RawStep {
                 outcome: Some(reason.to_string()),
                 detail: destination,
                 name: non_empty(bounded(&get("name"))),
@@ -1371,12 +1557,12 @@ impl OpenCall {
             return;
         }
         match get("result").as_str() {
-            "enter" => self.push_app(app_step(at_ms, "follow_me", extension)),
+            "enter" => self.push_step(app_step(at_ms, "follow_me", extension)),
             "step" => {
                 let Ok(position) = get("step").parse::<u16>() else {
                     return;
                 };
-                self.push_app(RawStep {
+                self.push_step(RawStep {
                     detail: marker_destination(get),
                     name: Some(format!("passo {position}")),
                     ..app_step(at_ms, "follow_me", extension)
@@ -1396,6 +1582,7 @@ impl OpenCall {
                     open.outcome = Some("risposto".to_string());
                 }
                 if is_external_leg(channel) {
+                    self.external_answered(at_ms, channel);
                     self.answered_by.get_or_insert(extension);
                 }
             }
@@ -1424,7 +1611,7 @@ impl OpenCall {
                     entry.detail = Some(did);
                 }
             }
-            None => self.steps.push(RawStep {
+            None => self.push_step(RawStep {
                 at_ms,
                 kind: "inbound_trunk".to_string(),
                 subject: trunk,
@@ -1496,8 +1683,8 @@ impl OpenCall {
         self.next_attempt(trunk);
         let mut steps = Vec::new();
         if self.trunk_from_attempts {
-            steps.push(self.steps.len());
-            self.steps.push(RawStep {
+            steps.push(self.next_step_index());
+            self.push_step(RawStep {
                 at_ms,
                 kind: "outbound_trunk".to_string(),
                 subject: trunk.to_string(),
@@ -1510,7 +1697,7 @@ impl OpenCall {
             });
         }
         // Il passaggio `ring` che segue.
-        steps.push(self.steps.len());
+        steps.push(self.next_step_index());
         self.attempt = Some(TrunkAttempt {
             trunk: trunk.to_string(),
             peer: peer.to_string(),
@@ -1546,7 +1733,7 @@ impl OpenCall {
         self.rings.insert(
             first_leg.clone(),
             Ring {
-                step: self.steps.len(),
+                step: self.next_step_index(),
                 state: RingState::Open,
             },
         );
@@ -1556,7 +1743,7 @@ impl OpenCall {
             state.trunk = true;
         }
         self.ring_order.push(first_leg);
-        self.steps.push(RawStep {
+        self.push_step(RawStep {
             at_ms,
             kind: "ring".to_string(),
             subject,
@@ -1614,7 +1801,8 @@ impl OpenCall {
         if self.queue.as_ref().is_some_and(|q| q.channel == channel)
             && let Some(queue) = self.queue.take()
         {
-            self.steps.push(queue_leave(queue, at_ms, "persa"));
+            let logged = queue.logged;
+            self.push_queue_leave(logged, queue_leave(queue, at_ms, "persa"));
         }
     }
 
@@ -1688,7 +1876,7 @@ impl OpenCall {
         if let Some(failed) = self.failed_attempt.take()
             && failed.peer.is_none()
         {
-            self.steps.push(failed_step(failed, None));
+            self.push_step(failed_step(failed, None));
         }
         if !self.dropped_steps.is_empty() {
             let mut index = 0;
@@ -1707,7 +1895,8 @@ impl OpenCall {
                 .unwrap_or(self.last_ms)
         };
         if !interrupted && let Some(queue) = self.queue.take() {
-            self.steps.push(queue_leave(queue, ended_ms, "persa"));
+            let logged = queue.logged;
+            self.push_queue_leave(logged, queue_leave(queue, ended_ms, "persa"));
         }
         // Chiusura: chi e con quale causa.
         let closing = self.closer().map(|closer| {
@@ -1760,6 +1949,7 @@ impl OpenCall {
             .iter()
             .filter(|peer| !self.superseded.contains(*peer))
             .filter_map(|peer| self.ring_status.get(peer))
+            .chain(&self.past_statuses)
             .map(String::as_str)
             .collect();
         let outcome = if interrupted {
@@ -2213,6 +2403,10 @@ mod tests {
         include_str!("../../tests/fixtures/cdr/queue_timeout_asterisk22.jsonl");
     const REAL_FOLLOW_ME: &str =
         include_str!("../../tests/fixtures/cdr/follow_me_external_asterisk22.jsonl");
+    const REAL_FOLLOW_ME_REFUSED: &str =
+        include_str!("../../tests/fixtures/cdr/follow_me_confirm_refused_asterisk22.jsonl");
+    const REAL_RING_GROUP_REFUSED: &str =
+        include_str!("../../tests/fixtures/cdr/ring_group_confirm_refused_asterisk22.jsonl");
 
     /// 2026-11-09T10:00:00+0100 in millisecondi Unix.
     const TEN: i64 = 1_794_214_800_000;
@@ -4680,9 +4874,246 @@ mod tests {
     #[test]
     fn app_steps_of_a_call_are_bounded() {
         let enter: &[(&str, &str)] = &[("kind", "ivr"), ("ivr", "menu"), ("result", "enter")];
-        let markers = vec![enter; MAX_APP_STEPS + 50];
+        let markers = vec![enter; MAX_CALL_STEPS + 50];
         let call = ivr_call_with(&markers);
         let count = call.steps.iter().filter(|s| s.kind == "ivr").count();
-        assert!(count <= MAX_APP_STEPS, "{count}");
+        assert!(count <= MAX_CALL_STEPS, "{count}");
+    }
+
+    /// Risponde una segreteria e nessuno preme 1: il trunk ha risposto, la
+    /// chiamata no.
+    #[test]
+    fn real_refused_confirmation_of_a_follow_me_is_not_an_answer() {
+        let call = one(REAL_FOLLOW_ME_REFUSED);
+        assert_eq!(call.outcome, OutcomeKind::NoAnswer);
+        assert_eq!(call.answered_ms, None);
+        assert_eq!(call.answered_by, None);
+        assert_eq!(
+            app_path(&call),
+            [
+                ("follow_me", "103", false, Some("nessuna risposta"), NO),
+                ("ring", "103", false, Some("nessuna risposta"), NO),
+                ("follow_me", "103", false, NO, Some("numero 0612300000")),
+                ("ring", "0612300000", true, Some("nessuna risposta"), NO),
+            ]
+        );
+    }
+
+    /// Il membro esterno non conferma, risponde il secondo: la risposta è
+    /// la sua, con il suo istante.
+    #[test]
+    fn real_refused_confirmation_then_another_member_answers() {
+        let call = one(REAL_RING_GROUP_REFUSED);
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by.as_deref(), Some("101"));
+        assert_eq!(
+            app_path(&call),
+            [
+                (
+                    "ring_group",
+                    "rifiuto",
+                    false,
+                    Some("risposto"),
+                    Some("interno 101")
+                ),
+                ("ring", "0612300000", true, Some("nessuna risposta"), NO),
+                ("ring", "101", false, Some("risposto"), NO),
+            ]
+        );
+        let member = call
+            .steps
+            .iter()
+            .find(|s| s.subject == "101" && s.kind == "ring")
+            .unwrap();
+        assert!(call.answered_ms.unwrap() >= member.at_ms, "{call:?}");
+    }
+
+    /// Senza conferma il trunk che risponde è la risposta, con l'istante
+    /// del marcatore.
+    #[test]
+    fn real_external_step_without_confirmation_is_answered_with_its_ring() {
+        let call = one(REAL_FOLLOW_ME);
+        assert!(call.answered_ms.is_some());
+        let ring = call
+            .steps
+            .iter()
+            .find(|s| s.subject_external && s.kind == "ring")
+            .unwrap();
+        assert_eq!(ring.outcome.as_deref(), Some("risposto"));
+    }
+
+    /// Un nome che il dialplan non può scrivere arriva vuoto: la coda resta
+    /// con il motivo e con chi ha risposto.
+    #[test]
+    fn queue_with_a_name_the_dialplan_cannot_write_keeps_its_details() {
+        let answered = REAL_QUEUE_WAIT.replace("\"name\":\"Vendite\"", "\"name\":\"\"");
+        let call = one(&answered);
+        let leave = step_named(&call, "queue_leave");
+        assert_eq!(leave.name, None);
+        assert_eq!(leave.detail.as_deref(), Some("interno 102"));
+        let timeout = REAL_QUEUE_TIMEOUT.replace("\"name\":\"Assistenza\"", "\"name\":\"\"");
+        let call = one(&timeout);
+        let leave = step_named(&call, "queue_leave");
+        assert_eq!(leave.outcome.as_deref(), Some("tempo massimo"));
+        assert_eq!(leave.detail.as_deref(), Some("riaggancio"));
+    }
+
+    #[test]
+    fn hop_limit_without_a_name_uses_the_number() {
+        let call = ivr_call_with(&[&[
+            ("kind", "hop_limit"),
+            ("element", "queue"),
+            ("name", ""),
+            ("number", "600"),
+            ("hops", "20"),
+        ]]);
+        let hop = step_named(&call, "hop_limit");
+        assert_eq!(
+            (hop.subject.as_str(), hop.detail.as_deref()),
+            ("600", Some("queue"))
+        );
+    }
+
+    /// L'operatore 102 risponde dalla postazione 200 che occupa: la frase
+    /// dice chi ha risposto come `answered_by`.
+    #[test]
+    fn queue_answered_from_an_occupied_desk_names_the_occupant() {
+        let all = lines(REAL_QUEUE_WAIT);
+        let start = index_of(&all, "\"dialstring\":\"acme-102\"");
+        let value: serde_json::Value = serde_json::from_str(all[start]).unwrap();
+        let phone = value["peer"]["id"].as_str().unwrap().to_string();
+        let phone_name = value["peer"]["name"].as_str().unwrap().to_string();
+        let desk_name = phone_name.replace("acme-102", "acme-200");
+        let mut fed = Vec::new();
+        for line in &all {
+            if line.contains(&phone)
+                && line.contains("\"type\":\"Dial\"")
+                && line.contains("\"dialstring\":\"acme-102\"")
+            {
+                // Il telefono dell'operatore squilla insieme alla postazione.
+                fed.push(
+                    line.replace(&phone, "phone.102")
+                        .replace(&phone_name, "PJSIP/acme-102-99"),
+                );
+            }
+            if line.contains(&phone) && line.contains("\"type\":\"ChannelDestroyed\"") {
+                fed.push(
+                    line.replace(&phone, "phone.102")
+                        .replace(&phone_name, "PJSIP/acme-102-99"),
+                );
+            }
+            fed.push(
+                line.replace(&phone_name, &desk_name)
+                    .replace("\"dialstring\":\"acme-102\"", "\"dialstring\":\"acme-200\""),
+            );
+        }
+        let refs: Vec<&str> = fed.iter().map(String::as_str).collect();
+        let mut collector = Collector::new();
+        let mut done = feed(&mut collector, &refs);
+        assert_eq!(done.len(), 1);
+        let call = done.remove(0);
+        assert_eq!(call.answered_by.as_deref(), Some("102"));
+        assert_eq!(
+            step_named(&call, "queue_leave").detail.as_deref(),
+            Some("interno 102")
+        );
+    }
+
+    /// Una lunga attesa con tanti tentativi non fa crescere la chiamata:
+    /// risposta, uscita dalla coda e chiusura restano, il percorso è
+    /// segnato incompleto.
+    #[test]
+    fn a_call_over_the_limits_keeps_answer_and_closing() {
+        let all = lines(REAL_QUEUE_WAIT);
+        let start = index_of(&all, "\"dialstring\":\"acme-102\"");
+        let dial: serde_json::Value = serde_json::from_str(all[start]).unwrap();
+        let phone = dial["peer"]["id"].as_str().unwrap();
+        let destroyed = all
+            .iter()
+            .find(|line| line.contains("\"type\":\"ChannelDestroyed\"") && line.contains(phone))
+            .unwrap();
+        let destroyed: serde_json::Value = serde_json::from_str(destroyed).unwrap();
+        let mut retries = Vec::new();
+        for attempt in 0..MAX_CALL_STEPS + 40 {
+            let id = format!("retry.{attempt}");
+            let name = format!("PJSIP/acme-102-r{attempt}");
+            let mut open = dial.clone();
+            open["peer"]["id"] = id.clone().into();
+            open["peer"]["name"] = name.clone().into();
+            let mut close = open.clone();
+            close["dialstatus"] = "NOANSWER".into();
+            close["dialstring"] = "".into();
+            let mut gone = destroyed.clone();
+            gone["channel"]["id"] = id.into();
+            gone["channel"]["name"] = name.into();
+            retries.extend([open.to_string(), close.to_string(), gone.to_string()]);
+        }
+        let mut collector = Collector::new();
+        assert!(feed(&mut collector, &all[..start]).is_empty());
+        let refs: Vec<&str> = retries.iter().map(String::as_str).collect();
+        assert!(feed(&mut collector, &refs).is_empty());
+        let open = collector.calls.values().next().unwrap();
+        assert!(
+            open.channels.len() <= MAX_CALL_CHANNELS + 1,
+            "{}",
+            open.channels.len()
+        );
+        assert!(
+            open.rings.len() <= MAX_CALL_CHANNELS + 1,
+            "{}",
+            open.rings.len()
+        );
+        assert!(open.ring_order.len() <= MAX_CALL_CHANNELS + 1);
+        assert!(collector.channel_call.len() <= MAX_CALL_CHANNELS + 1);
+
+        // Un altro squillo oltre il tetto si chiude dopo la risposta: non
+        // deve scrivere sull'uscita dalla coda.
+        let mut late = dial.clone();
+        late["peer"]["id"] = "late.1".into();
+        late["peer"]["name"] = "PJSIP/acme-102-late".into();
+        let mut late_close = late.clone();
+        late_close["dialstatus"] = "NOANSWER".into();
+        late_close["dialstring"] = "".into();
+        let mut late_gone = destroyed.clone();
+        late_gone["channel"]["id"] = "late.1".into();
+        late_gone["channel"]["name"] = "PJSIP/acme-102-late".into();
+        let answer = start
+            + all[start..]
+                .iter()
+                .position(|line| {
+                    line.contains("\"type\":\"Dial\"")
+                        && line.contains("\"dialstatus\":\"ANSWER\"")
+                        && line.contains(phone)
+                })
+                .unwrap();
+        let (late, late_close, late_gone) = (
+            late.to_string(),
+            late_close.to_string(),
+            late_gone.to_string(),
+        );
+        let mut rest: Vec<&str> = vec![late.as_str()];
+        rest.extend(&all[start..=answer]);
+        rest.extend([late_close.as_str(), late_gone.as_str()]);
+        rest.extend(&all[answer + 1..]);
+        let mut done = feed(&mut collector, &rest);
+        assert_eq!(done.len(), 1);
+        let call = done.remove(0);
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by.as_deref(), Some("102"));
+        assert!(call.incomplete);
+        assert_eq!(
+            step_named(&call, "queue_leave").outcome.as_deref(),
+            Some("risposta")
+        );
+        assert!(
+            call.steps.len() <= MAX_CALL_STEPS + 2,
+            "{}",
+            call.steps.len()
+        );
+        assert_eq!(call.steps.last().unwrap().kind, "hangup");
+        assert_eq!(
+            step_named(&call, "queue_leave").detail.as_deref(),
+            Some("interno 102")
+        );
     }
 }
