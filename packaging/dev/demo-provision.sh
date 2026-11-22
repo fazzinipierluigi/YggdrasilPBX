@@ -190,8 +190,17 @@ seed_demo() {
     seed_one "classe italia" classes-of-service italia -d name=italia \
         --data-urlencode "description=Solo chiamate in Italia" -d allowed_routes=esterne
     seed_one "interno 104" extensions 104 -d number=104 --data-urlencode "display_name=Sala riunioni"
+    # Una demo già esistente può avere il vecchio «cellulare dopo N secondi»
+    # diventato follow-me (migrazione 8): lì il cellulare «insieme» non si
+    # rimette, altrimenti lo stesso numero squillerebbe due volte.
+    local mobile_args=(-d mobile_number=0331234567)
+    api GET /extensions/101 >/dev/null
+    if curl -s --max-time 20 -H "Cookie: $api_session" \
+        "http://127.0.0.1:$DEMO_PORT/$DEMO_TENANT/extensions/101/follow-me" | grep -q '"steps"'; then
+        mobile_args=()
+    fi
     seed_put "101: classe italia, due telefoni, cellulare" /extensions/101/options \
-        -d class_of_service=italia -d max_devices=2 -d mobile_number=0331234567
+        -d class_of_service=italia -d max_devices=2 "${mobile_args[@]}"
     seed_put "104: postazione condivisa" /extensions/104/options -d hot_desk=true
     seed_put "PIN di 102" /extensions/102/pin -d pin=2468
     # Instradamento (Fase 2, pezzo 2): festività italiane, orario «ufficio»

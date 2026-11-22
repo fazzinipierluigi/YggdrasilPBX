@@ -3225,9 +3225,8 @@ echo "== 16i. applicazioni di chiamata con SIPp: audio, IVR, ring group, code, f
 # ring group «vendite» ordered 110 -> 111, IVR «menu», classe «solo_it» con
 # la sola rotta nazionali, un DID per ogni prova. Per vedere davvero che cosa
 # esegue il dialplan, per questa sezione un canale di log a parte con
-# verbosità 3 (`logger add channel`), tolto a fine sezione. Il permesso
-# `can_record_sounds` (*77) oggi non ha un comando nel pannello né nella REST:
-# si scrive in MongoDB attraverso /relay.
+# verbosità 3 e con avvisi ed errori (`logger add channel`), tolto a fine
+# sezione.
 ast_cli() {
     as_service_user "$asterisk_dir/asterisk" -C /etc/yggdrasil/asterisk/asterisk.conf -rx "$1"
 }
@@ -3241,6 +3240,14 @@ ca_log_has() {
 }
 ca_log_lacks() {
     ! ca_log_has "$1"
+}
+# ca_played <audio>: Asterisk ha davvero aperto il file dell'audio del tenant
+# dopo ca_mark, e nessun errore riguarda quel file.
+ca_played() {
+    local file="/var/lib/yggdrasil/asterisk/sounds/$tenant_slug/$1"
+    ca_log_has "Playing '$file." || return 1
+    ! tail -n "+$ca_log_start" "$ca_log" | grep -F -- "$file" |
+        grep -Eq 'Unable to open|not found|does not exist'
 }
 # Endpoint davvero caricato da res_pjsip (l'elenco di ARI può restare indietro).
 ca_endpoint_loaded() {
@@ -3309,7 +3316,7 @@ ca_cdr() {
     python3 /root/ca-cdr.py /root/ui-cdr-app.body "$1" "$2"
 }
 
-ast_cli "logger add channel $ca_log verbose(3)" >/dev/null || true
+ast_cli "logger add channel $ca_log notice,warning,error,verbose(3)" >/dev/null || true
 check "canale di log verboso $ca_log attivo" wait_for 5 test -f "$ca_log"
 ca_mark
 apps_ast_pid=$(asterisk_pid)
@@ -3372,7 +3379,7 @@ check "UAS di 110 in ascolto" sipp_relay tel start ua-110 -sf /sipp/uas.xml -p 5
 check "il provider chiama il menu e preme 1" sipp_relay prov run 60 -sf /sipp/call-dtmf-noauth.xml \
     -s 0612000001 -key digits 1 -d 5000 -m 1 "$pbx"
 check "110 ha risposto (SIPp di 110: codice 0)" sipp_relay tel wait ua-110 15
-check "log: il benvenuto WAV è stato riprodotto" ca_log_has "$tenant_slug/benvenuto"
+check "log: Asterisk ha riprodotto il file di benvenuto (WAV), senza errori" ca_played benvenuto
 check "registro: IVR -> coda 610, risposta di 110" ca_cdr 0612000001 \
     '"ivr" in k and subj("queue_enter") == ["610"] and r["outcome"] == "Risposta" and r["answered_by"] == "110"'
 
@@ -3392,7 +3399,7 @@ check "registro: composizione diretta -> 112" ca_cdr 0612000003 \
 ca_mark
 check "il provider preme 9 (non valido): audio e riaggancio dal PBX" sipp_relay prov run 60 \
     -sf /sipp/call-dtmf-closed.xml -s 0612000004 -key digits 9 -m 1 "$pbx"
-check "log: l'avviso MP3 convertito è stato riprodotto" ca_log_has "sounds/$tenant_slug/avviso"
+check "log: Asterisk ha riprodotto il file dell'avviso (MP3 convertito), senza errori" ca_played avviso
 check "registro: tasto non valido -> audio avviso" ca_cdr 0612000004 \
     '"ivr" in k and subj("sound") == ["avviso"] and r["answered_by"] is None'
 
@@ -3466,8 +3473,20 @@ ui_status=$(api_json fm-113-pai PUT "/$tenant_slug/extensions/113/follow-me" "$a
 check "follow-me di 113 verso 881234 (trunk regpai) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$pai_time"
 check "Asterisk si registra sul trunk regpai" sipp_relay alt wait reg-pai 40
-check "pjsip.conf: il trunk regpai ha send_pai e trust_id_outbound" \
-    grep -qx 'trust_id_outbound = yes' /etc/yggdrasil/asterisk/pjsip.conf
+test_endpoint_option() {
+    [ "$(ca_endpoint_option "$1")" = "$2" ]
+}
+ca_regpai_endpoint() {
+    awk 'BEGIN { RS = ""; ORS = "\n\n" } /^\[acme-regpai\]/ && /type = endpoint/' /etc/yggdrasil/asterisk/pjsip.conf
+}
+for line in 'send_pai = yes' 'trust_id_outbound = yes' 'send_connected_line = no'; do
+    check "pjsip.conf: l'endpoint del trunk regpai ha $line" grep -qx "$line" <(ca_regpai_endpoint)
+done
+ca_endpoint_option() {
+    ast_cli "pjsip show endpoint $tenant_slug-regpai" 2>/dev/null | grep -E "^ *$1 *:" | awk '{print $NF}'
+}
+check "Asterisk ha caricato send_connected_line = no sull'endpoint" \
+    wait_for 15 test_endpoint_option send_connected_line no
 sleep 2
 ca_mark
 check "113 squilla senza rispondere" sipp_relay tel start ua-113 -sf /sipp/uas-ring.xml -p 5084 -m 1
@@ -3480,9 +3499,10 @@ check "113 ha ricevuto il CANCEL" sipp_relay tel wait ua-113 20
 check "log: conferma con 1 sul trunk con registrazione" ca_log_has "User entered '1'"
 pai_lines=$(sipp_count alt ua-pai 'P-Asserted-Identity')
 echo "   righe P-Asserted-Identity viste dal trunk: ${pai_lines:-?}"
-check "il trunk riceve un P-Asserted-Identity (send_pai attivo)" test "${pai_lines:-0}" -gt 0
+check "il PAI dell'INVITE è il numero dell'interno 113" \
+    test "$(sipp_count alt ua-pai 'P-Asserted-Identity: <sip:113@')" -gt 0
 foreign=$(sipp_count alt ua-pai '0699887766')
-check "in TUTTI i messaggi verso il trunk, anche dopo la risposta, il numero del chiamante non compare (righe: ${foreign:-?})" \
+check "nessun messaggio ricevuto dal trunk porta il numero del chiamante (righe: ${foreign:-?})" \
     test "$foreign" = "0"
 echo "-- 8b. stessa uscita senza conferma: dopo la risposta il numero del chiamante resta fuori"
 pai_time=$(date +%s)
@@ -3498,8 +3518,53 @@ check "il provider (0699887766) chiama 113" sipp_relay prov run 60 -sf /sipp/cal
 check "il passo esterno ha ricevuto il BYE" sipp_relay alt wait ua-pai2 20
 check "113 ha ricevuto il CANCEL" sipp_relay tel wait ua-113 20
 foreign=$(sipp_count alt ua-pai2 '0699887766')
-check "senza conferma: il numero del chiamante non compare in nessun messaggio verso il trunk (righe: ${foreign:-?})" \
+check "senza conferma: nessun messaggio ricevuto dal trunk porta il numero del chiamante (righe: ${foreign:-?})" \
     test "$foreign" = "0"
+
+echo "-- 8c. membro esterno di un ring group sullo stesso trunk: identità della rotta; prova di controllo con il consenso"
+rg_pai_time=$(date +%s)
+ui_status=$(api rotta-regcid POST "/$tenant_slug/outbound-routes" "$acme_cookie" \
+    'name=regcid&priority=6&pattern=_89XXXX&strip=0&trunk=regpai&caller_id=0612000099')
+check "POST /outbound-routes regcid _89XXXX con CallerID -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(api classe-solo-reg POST "/$tenant_slug/classes-of-service" "$acme_cookie" \
+    'name=solo_reg&description=Solo+regcid&allowed_routes=regcid')
+check "POST /classes-of-service solo_reg -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(api_json rg-fuoripai POST "/$tenant_slug/ring-groups" "$acme_cookie" \
+    '{"name":"fuoripai","strategy":"all","members":[{"external":"891234"}],"ring_s":10,"no_answer":{"kind":"hangup","number":""},"external_class":"solo_reg"}')
+check "POST /ring-groups fuoripai (membro esterno 891234) -> 201 (stato $ui_status: $(head -c 200 /root/ui-rg-fuoripai.body))" \
+    test "$ui_status" = "201"
+check "rotta DID 0612000011 -> ring group fuoripai" ca_did direg 0612000011 ring_group fuoripai
+check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$rg_pai_time"
+sleep 2
+check "il membro esterno risponde sul trunk regpai" sipp_relay alt start ua-rg -sf /sipp/uas-confirm.xml -p 5070 -m 1
+check "il provider (0699887766) chiama il ring group" sipp_relay prov run 60 -sf /sipp/call-noauth.xml \
+    -s 0612000011 -p 5090 -d 7000 -m 1 "$pbx"
+check "il membro esterno ha ricevuto il BYE" sipp_relay alt wait ua-rg 20
+check "ring group: il PAI è il CallerID della rotta" \
+    test "$(sipp_count alt ua-rg 'P-Asserted-Identity: <sip:0612000099@')" -gt 0
+foreign=$(sipp_count alt ua-rg '0699887766')
+check "ring group: nessun messaggio ricevuto dal trunk porta il numero del chiamante (righe: ${foreign:-?})" \
+    test "$foreign" = "0"
+# Controllo: con il consenso il numero del chiamante deve uscire e il
+# conteggio deve vederlo, altrimenti gli 0 qui sopra non proverebbero nulla.
+consent_time=$(date +%s)
+ui_status=$(api consenso-si PUT "/$tenant_slug/trunks/regpai/foreign-cli" "$acme_cookie" 'accepts_foreign_cli=true')
+check "PUT /trunks/regpai/foreign-cli true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$consent_time"
+check "con il consenso send_connected_line torna al predefinito (yes)" \
+    wait_for 15 test_endpoint_option send_connected_line yes
+check "il membro esterno risponde (controllo con il consenso)" sipp_relay alt start ua-rg2 -sf /sipp/uas-confirm.xml -p 5070 -m 1
+check "il provider chiama il ring group (controllo)" sipp_relay prov run 60 -sf /sipp/call-noauth.xml \
+    -s 0612000011 -p 5090 -d 7000 -m 1 "$pbx"
+check "il membro esterno ha ricevuto il BYE (controllo)" sipp_relay alt wait ua-rg2 20
+foreign=$(sipp_count alt ua-rg2 '0699887766')
+check "controllo: con il consenso il numero del chiamante arriva al trunk (righe: ${foreign:-?})" test "${foreign:-0}" -gt 0
+consent_time=$(date +%s)
+ui_status=$(api consenso-no PUT "/$tenant_slug/trunks/regpai/foreign-cli" "$acme_cookie" 'accepts_foreign_cli=false')
+check "PUT /trunks/regpai/foreign-cli false -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$consent_time"
+check "senza consenso send_connected_line è di nuovo no" \
+    wait_for 15 test_endpoint_option send_connected_line no
 
 echo "-- 9. uscita esterna verso un numero che la classe non permette: chiusa, nessun INVITE al trunk"
 class_time=$(date +%s)
@@ -3593,7 +3658,7 @@ check "Asterisk riavviato dalla TUI" test "$(tui_raw ca-avvia "$tui_bin" tui --r
 check "nuovo Asterisk in esecuzione" wait_for 120 new_asterisk_running "$restart_old"
 check "ARI risponde dopo il riavvio" wait_for 60 ari_info_is_200
 # Il canale di log aggiunto dalla CLI non sopravvive al riavvio.
-ast_cli "logger add channel $ca_log verbose(3)" >/dev/null || true
+ast_cli "logger add channel $ca_log notice,warning,error,verbose(3)" >/dev/null || true
 check "la coda 610 è caricata dopo il riavvio" wait_for 30 ca_queue_has 610 'strategy'
 check "110 è ancora operatore della coda 610 dopo il riavvio" wait_for 30 ca_queue_has 610 "Local/110@tenant-$tenant_slug-sys_agent"
 check "la lettura della coda 611 riporta 111 in pausa" wait_for 40 ca_live_paused 611 111 True
@@ -3610,19 +3675,6 @@ check "111 riprende con *46" ca_code 111 '*46'
 check "ripresa di 111 in AstDB" ca_astdb_is "ygg/$tenant_slug/qpause/611" 111 0
 
 echo "-- 13. *77 da un endpoint PJSIP vero: rifiuto senza permesso, salvataggio con 1 e con 9"
-mongo_grant_recording() {
-    local deadline=$((SECONDS + 90))
-    rm -f /relay/esito-registrazione
-    : >/relay/concedi-registrazione
-    while [ "$SECONDS" -lt "$deadline" ]; do
-        if [ -f /relay/esito-registrazione ] && [ ! -e /relay/concedi-registrazione ]; then
-            grep -qx registrazione-concessa /relay/esito-registrazione
-            return
-        fi
-        sleep 0.5
-    done
-    return 1
-}
 ca_sound_field() {
     api suono-letto GET "/$tenant_slug/sounds/benvenuto" "$acme_cookie" >/dev/null
     json_get /root/ui-suono-letto.body "d[\"$1\"]"
@@ -3630,8 +3682,13 @@ ca_sound_field() {
 ca_sound_sum() {
     sha256sum "/var/lib/yggdrasil/asterisk/sounds/$tenant_slug/benvenuto.wav" | cut -d' ' -f1
 }
-check "permesso *77 concesso a 110 (in MongoDB: il pannello non ha ancora il comando)" mongo_grant_recording
 rec_time=$(date +%s)
+ui_status=$(api opz-110 PUT "/$tenant_slug/extensions/110/options" "$acme_cookie" \
+    'class_of_service=&max_devices=1&hot_desk=false&can_record_sounds=true')
+check "PUT /extensions/110/options can_record_sounds=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+api int-110 GET "/$tenant_slug/extensions/110" "$acme_cookie" >/dev/null
+check "GET /extensions/110: può registrare audio" \
+    test "$(json_get /root/ui-int-110.body 'd["can_record_sounds"]')" = "True"
 ui_status=$(api suono-codice PUT "/$tenant_slug/sounds/benvenuto" "$acme_cookie" 'description=Prova&phone_code=42')
 check "PUT /sounds/benvenuto phone_code=42 -> 200 (stato $ui_status: $(head -c 160 /root/ui-suono-codice.body))" test "$ui_status" = "200"
 check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$rec_time"
@@ -3769,15 +3826,15 @@ check "110 di nuovo in coda" wait_for 5 ca_queue_has 610 "Local/110@tenant-$tena
 
 echo "-- 17. pulizia"
 cleanup_apps_time=$(date +%s)
-for x in dimenu dimenu2 dimenu3 dimenu4 dirg diq diq2 difm dibad; do
+for x in dimenu dimenu2 dimenu3 dimenu4 dirg diq diq2 difm dibad direg; do
     ui_status=$(api x-rotta DELETE "/$tenant_slug/inbound-routes/$x" "$acme_cookie")
     check "DELETE rotta $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
 done
-for path in ivrs/menu ring-groups/vendite ring-groups/fuori ring-groups/tui; do
+for path in ivrs/menu ring-groups/vendite ring-groups/fuori ring-groups/fuoripai ring-groups/tui; do
     ui_status=$(api x-app DELETE "/$tenant_slug/$path" "$acme_cookie")
     check "DELETE $path (stato $ui_status)" test "$ui_status" = "204"
 done
-for path in outbound-routes/regpai trunks/regpai queues/610 queues/611 classes-of-service/solo_it sounds/benvenuto sounds/avviso; do
+for path in classes-of-service/solo_reg outbound-routes/regcid outbound-routes/regpai trunks/regpai queues/610 queues/611 classes-of-service/solo_it sounds/benvenuto sounds/avviso; do
     ui_status=$(api x-app DELETE "/$tenant_slug/$path" "$acme_cookie")
     check "DELETE $path (stato $ui_status: $(head -c 120 /root/ui-x-app.body))" test "$ui_status" = "204" -o "$ui_status" = "200"
 done
