@@ -171,6 +171,7 @@ async fn user_with(state: &AppState, username: &str, grants: Vec<(Module, Level)
 
 struct Reply {
     status: StatusCode,
+    location: Option<String>,
     body: String,
 }
 
@@ -183,11 +184,16 @@ impl Reply {
 async fn send(router: &axum::Router, request: axum::http::Request<axum::body::Body>) -> Reply {
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .map(|value| value.to_str().unwrap().to_string());
     let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
         .await
         .unwrap();
     Reply {
         status,
+        location,
         body: String::from_utf8(bytes.to_vec()).unwrap(),
     }
 }
@@ -556,13 +562,39 @@ async fn a_refused_external_exit_is_flagged_on_its_step() {
         .unwrap();
     let cookie = user_with(&fixture.state, "admin", ALL_APPS.to_vec()).await;
     let detail = page(&router, "/acme/admin/ivrs/menu", &cookie).await;
-    let notice = &detail.body[detail
-        .body
-        .find("data-name=\"RefusedExits\"")
-        .expect("avviso")..];
+    let section = |html: &str| {
+        let at = html.find("data-name=\"RefusedExits\"").expect("avviso");
+        let notice = &html[at..];
+        notice[..notice.find("</ul>").expect("elenco")].to_string()
+    };
+    let notice = section(&detail.body);
     assert!(notice.contains("opzione 1"), "{notice}");
-    assert!(notice.contains("esterne"), "{notice}");
-    assert!(notice.contains("sede"), "{notice}");
+    assert!(
+        !notice.contains("sulla rotta esterne"),
+        "rotta nascosta: {notice}"
+    );
+    assert!(
+        !notice.contains("il trunk sede"),
+        "trunk nascosto: {notice}"
+    );
+
+    let mut only_routes = ALL_APPS.to_vec();
+    only_routes.push((Module::Routes, Level::Elenco));
+    let cookie = user_with(&fixture.state, "solo_rotte", only_routes).await;
+    let notice = section(&page(&router, "/acme/admin/ivrs/menu", &cookie).await.body);
+    assert!(notice.contains("sulla rotta esterne"), "{notice}");
+    assert!(
+        !notice.contains("il trunk sede"),
+        "trunk nascosto: {notice}"
+    );
+
+    let mut both = ALL_APPS.to_vec();
+    both.push((Module::Routes, Level::Elenco));
+    both.push((Module::Trunks, Level::Elenco));
+    let cookie = user_with(&fixture.state, "entrambi", both).await;
+    let notice = section(&page(&router, "/acme/admin/ivrs/menu", &cookie).await.body);
+    assert!(notice.contains("sulla rotta esterne"), "{notice}");
+    assert!(notice.contains("il trunk sede"), "{notice}");
 }
 
 #[tokio::test]
@@ -736,4 +768,355 @@ async fn the_ring_group_page_is_an_edit_page() {
         "ring-group-form",
         "/acme/admin/ring-groups",
     );
+}
+
+/// Trunk senza consenso, rotta `esterne` su `_0X.` e classi `uscita`, `altra`.
+async fn refused_setup(state: &AppState) {
+    let context = tenant(state, "acme");
+    add_trunk(state).await;
+    create_outbound_route(
+        state,
+        &context,
+        NewOutboundRoute {
+            name: "esterne".to_string(),
+            pattern: "_0X.".to_string(),
+            trunk: "sede".to_string(),
+            strip: 0,
+            prepend: String::new(),
+            caller_id: None,
+            priority: 10,
+        },
+    )
+    .await
+    .unwrap();
+    for class in ["uscita", "altra"] {
+        yggdrasil_telephony::class_of_service::create_class_of_service(
+            &context.db,
+            class,
+            None,
+            &["esterne".to_string()],
+        )
+        .await
+        .unwrap();
+    }
+    yggdrasil_telephony::schedule::create_schedule(&context.db, "ufficio", None, &[])
+        .await
+        .unwrap();
+}
+
+fn external(number: &str) -> Destination {
+    Destination::new(DestinationKind::External, number)
+}
+
+async fn inbound(
+    state: &AppState,
+    name: &str,
+    did: &str,
+    destination: Destination,
+    class: Option<&str>,
+) {
+    create_inbound_route(
+        state,
+        &tenant(state, "acme"),
+        NewInboundRoute {
+            name: name.to_string(),
+            trunk: "sede".to_string(),
+            did: did.to_string(),
+            destination,
+            external_class: class.map(str::to_string),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn route_grants() -> Vec<(Module, Level)> {
+    vec![
+        (Module::Routes, Level::Scrittura),
+        (Module::Trunks, Level::Elenco),
+    ]
+}
+
+#[tokio::test]
+async fn an_inbound_route_flags_refused_exits_on_destination_and_rule() {
+    let fixture = fixture().await;
+    let router = ui::router(fixture.state.clone());
+    let context = tenant(&fixture.state, "acme");
+    refused_setup(&fixture.state).await;
+    inbound(
+        &fixture.state,
+        "fuori",
+        "0211111111",
+        external("0212345678"),
+        Some("uscita"),
+    )
+    .await;
+    yggdrasil_server::services::routes::set_inbound_rules(
+        &fixture.state,
+        &context,
+        "fuori",
+        &[yggdrasil_telephony::route::InboundRule {
+            schedule: "ufficio".to_string(),
+            destination: external("0298765432"),
+        }],
+    )
+    .await
+    .unwrap();
+    let cookie = user_with(&fixture.state, "rotte", route_grants()).await;
+    let detail = page(&router, "/acme/admin/inbound-routes/fuori", &cookie).await;
+    let at = detail
+        .body
+        .find("data-name=\"RefusedExits\"")
+        .expect("avviso");
+    let notice = &detail.body[at..];
+    let notice = &notice[..notice.find("</ul>").expect("elenco")];
+    assert!(notice.contains("destinazione"), "{notice}");
+    assert!(notice.contains("0212345678"), "{notice}");
+    assert!(notice.contains("regola 1"), "{notice}");
+    assert!(notice.contains("0298765432"), "{notice}");
+}
+
+#[tokio::test]
+async fn an_external_rule_makes_the_route_class_required_and_flags_it_when_missing() {
+    let fixture = fixture().await;
+    let router = ui::router(fixture.state.clone());
+    let context = tenant(&fixture.state, "acme");
+    refused_setup(&fixture.state).await;
+    add_extension(&fixture.state, "100").await;
+    inbound(
+        &fixture.state,
+        "mista",
+        "0222222222",
+        Destination::new(DestinationKind::Extension, "100"),
+        Some("uscita"),
+    )
+    .await;
+    yggdrasil_server::services::routes::set_inbound_rules(
+        &fixture.state,
+        &context,
+        "mista",
+        &[yggdrasil_telephony::route::InboundRule {
+            schedule: "ufficio".to_string(),
+            destination: external("0298765432"),
+        }],
+    )
+    .await
+    .unwrap();
+    let mut grants = route_grants();
+    grants.push((Module::Extensions, Level::Elenco));
+    let cookie = user_with(&fixture.state, "rotte", grants).await;
+    let html = page(&router, "/acme/admin/inbound-routes/mista", &cookie)
+        .await
+        .body;
+    let field = &html[html
+        .find("data-name=\"ExternalClassField\"")
+        .expect("classe")..];
+    let field = &field[..field.find("</select>").expect("select")];
+    assert!(!field.contains("facoltativa"), "{field}");
+
+    context
+        .db
+        .collection::<mongodb::bson::Document>("inbound_routes")
+        .update_one(
+            mongodb::bson::doc! { "_id": "mista" },
+            mongodb::bson::doc! { "$unset": { "external_class": "" } },
+        )
+        .await
+        .unwrap();
+    let html = page(&router, "/acme/admin/inbound-routes/mista", &cookie)
+        .await
+        .body;
+    let rules = &html[html
+        .find("data-name=\"InboundRulesEditor\"")
+        .expect("regole")..];
+    assert!(
+        rules.contains("Scegli la classe per le uscite esterne"),
+        "{rules}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_route_save_keeps_the_previous_class() {
+    let fixture = fixture().await;
+    let router = ui::router(fixture.state.clone());
+    let context = tenant(&fixture.state, "acme");
+    refused_setup(&fixture.state).await;
+    inbound(
+        &fixture.state,
+        "prima",
+        "0233333333",
+        external("0212345678"),
+        Some("uscita"),
+    )
+    .await;
+    inbound(
+        &fixture.state,
+        "seconda",
+        "0244444444",
+        external("0212345679"),
+        Some("uscita"),
+    )
+    .await;
+    let cookie = user_with(&fixture.state, "rotte", route_grants()).await;
+    let reply = call(
+        &router,
+        "inbound_route_update",
+        "tenant=acme&name=prima&trunk=sede&did=0244444444&destination_type=external&destination_number=0212345678&destination_priority=&external_class=altra&full_editor=true",
+        &cookie,
+    )
+    .await;
+    assert!(reply.status.is_client_error(), "{}", reply.body);
+    let route =
+        yggdrasil_server::services::routes::get_inbound_route(&fixture.state, &context, "prima")
+            .await
+            .unwrap();
+    assert_eq!(route.external_class.as_deref(), Some("uscita"));
+    assert_eq!(route.did, "0233333333");
+
+    let reply = call(
+        &router,
+        "inbound_route_update",
+        "tenant=acme&name=prima&trunk=sede&did=0233333333&destination_type=external&destination_number=0212345678&destination_priority=&external_class=altra&full_editor=true",
+        &cookie,
+    )
+    .await;
+    assert!(reply.location.is_some(), "{}", reply.body);
+    let route =
+        yggdrasil_server::services::routes::get_inbound_route(&fixture.state, &context, "prima")
+            .await
+            .unwrap();
+    assert_eq!(route.external_class.as_deref(), Some("altra"));
+}
+
+#[tokio::test]
+async fn duplicate_ivr_keys_are_refused_on_the_options_field() {
+    let fixture = fixture().await;
+    let router = ui::router(fixture.state.clone());
+    add_sound(&fixture.state, "saluto", None).await;
+    let cookie = user_with(&fixture.state, "admin", ALL_APPS.to_vec()).await;
+    let hang = serde_json::json!({ "kind": "hangup", "number": "" });
+    let form = serde_json::json!({
+        "name": "doppio", "number": "", "greeting": "saluto",
+        "options": [{ "key": "1", "destination": hang }, { "key": "1", "destination": hang }],
+        "timeout_s": 5, "timeout_repeats": 2, "no_input": hang, "invalid_sound": "",
+        "invalid_attempts": 3, "invalid": hang, "direct_dial": false, "external_class": ""
+    })
+    .to_string();
+    let reply = call(
+        &router,
+        "ivr_save",
+        &format!("tenant=acme&creating=true&payload={}", encode(&form)),
+        &cookie,
+    )
+    .await;
+    assert_eq!(
+        error_of(&reply).0.as_deref(),
+        Some("options"),
+        "{}",
+        reply.body
+    );
+    assert!(
+        ivrs::get(&fixture.state, &tenant(&fixture.state, "acme"), "doppio")
+            .await
+            .is_err(),
+        "non salvato"
+    );
+}
+
+#[tokio::test]
+async fn saving_the_follow_me_reloads_the_page_with_the_fresh_warning() {
+    let fixture = fixture().await;
+    let router = ui::router(fixture.state.clone());
+    add_extension(&fixture.state, "100").await;
+    let cookie = user_with(
+        &fixture.state,
+        "admin",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let form = serde_json::json!({
+        "initial_ring_s": 15,
+        "steps": [{ "destination": { "kind": "external", "number": "0212345678" }, "ring_s": 20 }],
+        "confirm_external": true
+    })
+    .to_string();
+    let reply = call(
+        &router,
+        "follow_me_save",
+        &format!("tenant=acme&number=100&payload={}", encode(&form)),
+        &cookie,
+    )
+    .await;
+    let location = reply.location.expect("ricarica della pagina");
+    assert!(
+        location.starts_with("/acme/admin/extensions/100?"),
+        "{location}"
+    );
+    let html = page(&router, &location, &cookie).await.body;
+    assert!(html.contains("Follow-me salvato."), "{html}");
+}
+
+#[tokio::test]
+async fn writers_without_the_linked_lists_type_the_values() {
+    let fixture = fixture().await;
+    let router = ui::router(fixture.state.clone());
+    let context = tenant(&fixture.state, "acme");
+    add_extension(&fixture.state, "100").await;
+    add_sound(&fixture.state, "saluto", None).await;
+    ivrs::create(&fixture.state, &context, "menu", ivr_input("saluto"))
+        .await
+        .unwrap();
+    let group = serde_json::from_value(serde_json::json!({
+        "members": [{ "extension": "100" }],
+        "no_answer": { "kind": "hangup", "number": "" },
+    }))
+    .unwrap();
+    yggdrasil_server::services::ring_groups::create(&fixture.state, &context, "commerciale", group)
+        .await
+        .unwrap();
+    create_queue(
+        &fixture.state,
+        &context,
+        NewQueue {
+            number: "600".to_string(),
+            display_name: "Vendite".to_string(),
+            strategy: QueueStrategy::RingAll,
+            members: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let cookie = user_with(
+        &fixture.state,
+        "limitato",
+        vec![
+            (Module::Ivr, Level::Scrittura),
+            (Module::RingGroups, Level::Scrittura),
+            (Module::Queues, Level::Scrittura),
+        ],
+    )
+    .await;
+    let is_text_input = |html: &str, id: &str| {
+        let at = html
+            .find(&format!("id=\"{id}\""))
+            .unwrap_or_else(|| panic!("{id}: {html}"));
+        let start = html[..at].rfind('<').unwrap();
+        html[start..].starts_with("<input")
+    };
+    let ivr = page(&router, "/acme/admin/ivrs/menu", &cookie).await.body;
+    assert!(!ivr.contains("(non esiste)"), "{ivr}");
+    assert!(is_text_input(&ivr, "field-greeting"), "{ivr}");
+    assert!(is_text_input(&ivr, "field-invalid-sound"), "{ivr}");
+    let new_ivr = page(&router, "/acme/admin/ivrs/new", &cookie).await.body;
+    assert!(is_text_input(&new_ivr, "field-greeting"), "{new_ivr}");
+    let group = page(&router, "/acme/admin/ring-groups/commerciale", &cookie)
+        .await
+        .body;
+    assert!(!group.contains("(non esiste)"), "{group}");
+    assert!(is_text_input(&group, "ring-member-0-number"), "{group}");
+    let queue = page(&router, "/acme/admin/queues/600", &cookie).await.body;
+    assert!(!queue.contains("(non esiste)"), "{queue}");
+    assert!(is_text_input(&queue, "field-moh"), "{queue}");
+    assert!(is_text_input(&queue, "field-join"), "{queue}");
+    assert!(is_text_input(&queue, "field-dynamic-agents"), "{queue}");
 }

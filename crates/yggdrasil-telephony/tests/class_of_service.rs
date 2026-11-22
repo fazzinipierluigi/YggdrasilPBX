@@ -32,7 +32,8 @@ fn base_extension() -> Extension {
         occupant: None,
         follow_me: None,
         can_record_sounds: false,
-        created_at: DateTime::now(),
+        // Fisso: l'ora corrente può contenere le cifre del PIN cercate dai test.
+        created_at: DateTime::from_millis(0),
     }
 }
 

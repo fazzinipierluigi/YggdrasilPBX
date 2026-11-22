@@ -211,12 +211,11 @@ fn RingGroupEditor(
     let error = Signal::derive(move || save.value().get().and_then(Result::err));
     let at = move |field: &'static str| Signal::derive(move || field_error(error.get(), field));
     let classes = choices.classes.clone();
-    let extensions: Vec<(String, String)> = choices
-        .extensions
-        .iter()
-        .flatten()
-        .map(|option| (option.number.clone(), option.label()))
-        .collect();
+    let extensions: Option<Vec<(String, String)>> = choices.extensions.as_ref().map(|list| {
+        list.iter()
+            .map(|option| (option.number.clone(), option.label()))
+            .collect()
+    });
     let extensions = StoredValue::new(extensions);
     let choices = StoredValue::new(choices);
     let name = RwSignal::new(form.name.clone());
@@ -249,12 +248,15 @@ fn RingGroupEditor(
     let add = move |_| {
         let id = next.get_value();
         next.set_value(id + 1);
-        let first = extensions.with_value(|list| list.first().map(|(number, _)| number.clone()));
-        let kind = if first.is_some() {
-            MEMBER_EXTENSION
-        } else {
-            MEMBER_EXTERNAL
-        };
+        // Senza l'elenco l'interno si scrive; con un elenco vuoto resta il
+        // numero esterno.
+        let (first, kind) = extensions.with_value(|list| match list {
+            None => (None, MEMBER_EXTENSION),
+            Some(list) => match list.first() {
+                Some((number, _)) => (Some(number.clone()), MEMBER_EXTENSION),
+                None => (None, MEMBER_EXTERNAL),
+            },
+        });
         rows.update(|rows| {
             rows.push(MemberRow {
                 id,
@@ -362,7 +364,7 @@ fn RingGroupEditor(
 fn RingMemberRow(
     row: MemberRow,
     rows: RwSignal<Vec<MemberRow>>,
-    extensions: StoredValue<Vec<(String, String)>>,
+    extensions: StoredValue<Option<Vec<(String, String)>>>,
 ) -> impl IntoView {
     let id = row.id;
     let kinds = vec![
@@ -375,7 +377,13 @@ fn RingMemberRow(
         if row.kind.get() == MEMBER_EXTERNAL {
             view! { <TextInput id=number_id.clone() label="Numero" value=row.number placeholder="0212345678" /> }.into_any()
         } else {
-            view! { <ChoiceField id=number_id.clone() label="Interno" value=row.number options=extensions.get_value() /> }.into_any()
+            match extensions.get_value() {
+                Some(options) => view! { <ChoiceField id=number_id.clone() label="Interno" value=row.number options=options /> }.into_any(),
+                None => view! {
+                    <TextInput id=number_id.clone() label="Interno" value=row.number placeholder="100"
+                        hint="Non hai accesso all'elenco degli interni: scrivi il numero." />
+                }.into_any(),
+            }
         }
     };
     view! {

@@ -501,6 +501,11 @@ pub fn ExtensionDetailPage() -> impl IntoView {
         let (tenant, number) = (tenant.clone(), number.clone());
         polled(move || extension_get(tenant.clone(), number.clone()))
     };
+    let follow_notice = match use_query_map().read_untracked().get("follow_me").as_deref() {
+        Some("salvato") => Some("Follow-me salvato."),
+        Some("tolto") => Some("Follow-me tolto."),
+        _ => None,
+    };
     let follow_view = {
         let (tenant, number) = (tenant.clone(), number.clone());
         Resource::new(
@@ -531,6 +536,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
                                 None => None,
                             };
                             let follow_me = FollowMeData {
+                                notice: follow_notice,
                                 view: follow_view.await,
                                 choices: match follow_choices {
                                     Some(choices) => Some(choices.await),

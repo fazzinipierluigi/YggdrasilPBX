@@ -53,13 +53,13 @@ pub struct SoundRow {
 }
 
 /// Uscita esterna rifiutata (Ruling 7): dove, verso quale numero, da quale
-/// rotta e trunk.
+/// rotta e trunk; i nomi solo a chi ha `Routes: Elenco` e `Trunks: Elenco`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefusedExit {
     pub step: String,
     pub number: String,
-    pub route: String,
-    pub trunk: String,
+    pub route: Option<String>,
+    pub trunk: Option<String>,
 }
 
 /// Opzione di un IVR.
@@ -231,6 +231,7 @@ mod backend {
         pub trunk_foreign_cli_set: fn(String, String, bool) -> ManageFuture<()>,
         pub tenant_language_get: fn(String) -> ManageFuture<String>,
         pub tenant_language_set: fn(String, String) -> ManageFuture<()>,
+        pub inbound_route_refused: fn(String, String) -> ManageFuture<Vec<RefusedExit>>,
     }
 }
 
@@ -365,4 +366,9 @@ call_app_fn!(
     /// `Cdr: Scrittura`.
     "tenant_language_set",
     tenant_language_set(language: String) -> ()
+);
+call_app_fn!(
+    /// Uscite esterne rifiutate di una rotta in entrata. `Routes: Lettura`.
+    "inbound_route_refused",
+    inbound_route_refused(name: String) -> Vec<RefusedExit>
 );

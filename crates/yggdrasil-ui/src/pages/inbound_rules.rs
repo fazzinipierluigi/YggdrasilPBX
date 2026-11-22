@@ -82,6 +82,12 @@ pub fn InboundRulesCard(
     tenant: String,
     /// `Some` solo con `Routes: Scrittura`.
     choices: Option<InboundRuleChoices>,
+    /// La rotta non ha una classe salvata per le uscite esterne.
+    #[prop(optional)]
+    class_missing: bool,
+    /// Segue le regole del modulo: una è verso un numero esterno.
+    #[prop(optional)]
+    rules_external: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     let missing = rules.missing_schedules.clone();
     let sentences: Vec<String> = rules
@@ -119,7 +125,7 @@ pub fn InboundRulesCard(
             <SectionCard title=INBOUND_RULES_TITLE description=RULES_DESCRIPTION>
                 <div class="flex flex-col gap-3">
                     {notice}
-                    <InboundRulesForm initial=rules.rules route=route tenant=tenant choices=choices missing=missing />
+                    <InboundRulesForm initial=rules.rules route=route tenant=tenant choices=choices missing=missing class_missing=class_missing rules_external=rules_external />
                     <p class="text-sm font-medium">{fallback}</p>
                 </div>
             </SectionCard>
@@ -140,6 +146,8 @@ fn InboundRulesForm(
     choices: InboundRuleChoices,
     /// Orari citati che non esistono più.
     missing: Vec<String>,
+    class_missing: bool,
+    rules_external: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     let save = ServerAction::<InboundRulesSet>::new();
     let hydrated = use_hydrated();
@@ -180,7 +188,21 @@ fn InboundRulesForm(
     };
     let reorder_error = move || reorder_action.value().get().and_then(Result::err);
     let missing = StoredValue::new(missing);
-    let complete = move || current.with(|rules| inbound_rules_complete(rules));
+    let has_external = move || {
+        current.with(|rules| {
+            rules
+                .iter()
+                .any(|rule| rule.destination.kind == DestinationType::External.value())
+        })
+    };
+    if let Some(shared) = rules_external {
+        Effect::new(move |_| shared.set(has_external()));
+    }
+    // Il dominio controlla la classe salvata: senza, le regole esterne non
+    // si possono salvare.
+    let complete = move || {
+        current.with(|rules| inbound_rules_complete(rules)) && !(class_missing && has_external())
+    };
     let json = move || current.with(|rules| to_json(rules));
     let choices = StoredValue::new(choices);
     let add = move |_| {
@@ -231,6 +253,7 @@ fn InboundRulesForm(
                             choices=choices.get_value()
                             reorder=reorder
                             missing=missing.get_value()
+                            class_missing=class_missing
                         />
                     </For>
                 </RuleZone>
@@ -264,6 +287,7 @@ fn InboundRuleRow(
     choices: InboundRuleChoices,
     reorder: Reorder,
     missing: Vec<String>,
+    class_missing: bool,
 ) -> impl IntoView {
     let id = row.id;
     let number = move || {
@@ -311,6 +335,7 @@ fn InboundRuleRow(
                     context=DestinationContext::Route
                     value=row.destination
                     choices=destinations
+                    class_missing=Signal::stored(class_missing)
                 />
             </div>
             <p data-name="RuleSentence" class="text-sm text-muted-foreground">

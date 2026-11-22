@@ -1,13 +1,13 @@
 //! IVR del tenant: elenco, creazione e modifica con le opzioni a tasti, le
 //! uscite «nessuna scelta» e «non valida» e la classe per le uscite esterne.
 
-use crate::call_apps::{DestinationContext, ivr_digit_overlaps};
+use crate::call_apps::{DestinationContext, ivr_digit_overlaps, ivr_duplicate_keys};
 use crate::components::ui::alert::{Alert, AlertDescription};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::pages::destination::{
-    ChoiceField, DestinationEditor, ExternalClassField, NumberInput, RefusedExitsNotice, TextInput,
-    ToggleField, UsedByList, sound_options,
+    ChoiceField, DestinationEditor, ExternalClassField, NumberInput, RefusedExitsNotice,
+    SoundField, TextInput, ToggleField, UsedByList,
 };
 use crate::pages::manage::{
     DeleteCard, EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn, ListGrid, Loading,
@@ -18,9 +18,9 @@ use crate::pages::manage::{
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::RefusedExit;
 use crate::server::{
-    AccessLevel, CallAppRow, DestinationChoices, DestinationType, IvrDelete, IvrDetail, IvrForm,
-    IvrOptionForm, IvrSave, ManageError, RuleDestination, current_permissions, ivr_get,
-    ivr_options, ivrs_list,
+    AccessLevel, CallAppRow, DUPLICATE_IVR_KEY, DestinationChoices, DestinationType, IvrDelete,
+    IvrDetail, IvrForm, IvrOptionForm, IvrSave, ManageError, RuleDestination, current_permissions,
+    ivr_get, ivr_options, ivrs_list,
 };
 use icons::{Plus, Trash2, Workflow};
 use leptos::form::ActionForm;
@@ -322,8 +322,6 @@ fn IvrEditor(
         .flatten()
         .map(|option| option.number.clone())
         .collect();
-    let greeting_options = sound_options(&choices, Some("Scegli un audio"));
-    let invalid_options = sound_options(&choices, Some("Messaggio di sistema"));
     let choices = StoredValue::new(choices);
     let name = RwSignal::new(form.name.clone());
     let number = RwSignal::new(form.number.clone());
@@ -408,14 +406,24 @@ fn IvrEditor(
         format!("Modifica IVR {}", form.name)
     };
     let alert_tenant = tenant.clone();
-    let options_message = at("options");
+    let duplicated = Signal::derive(move || {
+        let keys: Vec<String> = rows.with(|rows| rows.iter().map(|row| row.key.get()).collect());
+        !ivr_duplicate_keys(&keys).is_empty()
+    });
+    let options_message = Signal::derive(move || {
+        if duplicated.get() {
+            Some(DUPLICATE_IVR_KEY.to_string())
+        } else {
+            field_error(error.get(), "options")
+        }
+    });
     view! {
         <EditPageHeader
             title=title
             form=FORM
             cancel_href=format!("/{tenant}/admin/ivrs")
             pending=save.pending()
-            disabled=Signal::derive(move || !hydrated.get())
+            disabled=Signal::derive(move || !hydrated.get() || duplicated.get())
         />
         {saved.then(|| view! { <SuccessNotice message="IVR salvato." /> })}
         <RefusedExitsNotice refused=refused />
@@ -432,7 +440,7 @@ fn IvrEditor(
                             hint="Lettere, cifre e _. Non si potrà cambiare." message=at("name") />
                         <TextInput id="field-number" label="Numero interno (facoltativo)" value=number placeholder="700"
                             hint="Senza numero l'IVR si raggiunge solo come destinazione." message=at("number") />
-                        <ChoiceField id="field-greeting" label="Audio d'apertura" value=greeting options=greeting_options message=at("greeting") />
+                        <SoundField id="field-greeting" label="Audio d'apertura" value=greeting choices=choices none="Scegli un audio" message=at("greeting") />
                         <ToggleField id="field-direct" label="Composizione diretta" value=direct
                             description="Chi chiama può comporre il numero di un interno. Attesa fra le cifre: 2 secondi." />
                     </div>
@@ -475,7 +483,7 @@ fn IvrEditor(
                 <SectionCard title="Se il tasto non è valido">
                     <div class="flex flex-col gap-4">
                         <div class=FORM_GRID>
-                            <ChoiceField id="field-invalid-sound" label="Messaggio" value=invalid_sound options=invalid_options message=at("invalid_sound") />
+                            <SoundField id="field-invalid-sound" label="Messaggio" value=invalid_sound choices=choices none="Messaggio di sistema" message=at("invalid_sound") />
                             <NumberInput id="field-attempts" label="Tentativi" value=attempts min="1" max="10" />
                         </div>
                         <DestinationEditor id="field-invalid" label="Opzione non valida" context=DestinationContext::Ivr value=invalid choices=choices message=at("invalid") class_missing=class_missing />

@@ -1058,6 +1058,44 @@ pub async fn update_inbound_route(
     Ok(result.matched_count > 0)
 }
 
+/// Come [`update_inbound_route`], con la classe per le uscite esterne nella
+/// stessa scrittura: tutto è controllato insieme (destinazione, regole e
+/// classe nuova) e, se qualcosa è rifiutato, la rotta non cambia. `None`
+/// toglie la classe.
+pub async fn update_inbound_route_with_class(
+    db: &Database,
+    name: &str,
+    trunk: &str,
+    did: &str,
+    destination: &Destination,
+    external_class: Option<&str>,
+) -> Result<bool, TelephonyError> {
+    validate_did(did)?;
+    validate_destination(destination)?;
+    let Some(current) = find_inbound_route(db, name).await? else {
+        return Ok(false);
+    };
+    check_inbound(db, trunk, did, destination, &current.rules, external_class).await?;
+    let mut set = doc! {
+        "trunk": trunk,
+        "did": did,
+        "destination": destination_to_bson(destination)?,
+    };
+    let update = match external_class {
+        Some(class) => {
+            set.insert("external_class", class);
+            doc! { "$set": set }
+        }
+        None => doc! { "$set": set, "$unset": { "external_class": "" } },
+    };
+    let result = db
+        .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
+        .update_one(doc! { "_id": name }, update)
+        .await
+        .map_err(map_duplicate)?;
+    Ok(result.matched_count > 0)
+}
+
 /// Imposta (o toglie, con `None`) la classe per le uscite esterne della
 /// rotta in entrata. Toglierla quando una destinazione è `external` è
 /// `ExternalClassRequired`; una classe inesistente è `NotFound`. `false` se

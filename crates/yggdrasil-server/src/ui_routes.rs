@@ -561,32 +561,20 @@ pub fn inbound_route_update(tenant: String, input: InboundRouteInput) -> ManageF
             .external_class
             .map(|class| class.trim().to_string())
             .filter(|class| !class.is_empty());
-        // La classe si scrive prima se serve alla destinazione nuova, dopo
-        // se la si toglie: il dominio la controlla sulla destinazione
-        // salvata in quel momento.
-        let class_change = full_editor && class != current.external_class;
-        if class_change && class.is_some() {
-            service::set_inbound_external_class(&state, &context, &input.name, class.clone())
+        let changes = InboundRouteChanges {
+            trunk: input.trunk,
+            did: input.did.trim().to_string(),
+            destination,
+        };
+        // Il modulo completo scrive destinazione e classe insieme: un
+        // rifiuto non lascia una classe cambiata. La TUI non tocca la classe.
+        let outcome = if full_editor {
+            service::update_inbound_route_with_class(&state, &context, &input.name, changes, class)
                 .await
-                .map_err(crate::ui_call_apps::route_error)?;
-        }
-        service::update_inbound_route(
-            &state,
-            &context,
-            &input.name,
-            InboundRouteChanges {
-                trunk: input.trunk,
-                did: input.did.trim().to_string(),
-                destination,
-            },
-        )
-        .await
-        .map_err(crate::ui_call_apps::route_error)?;
-        if class_change && class.is_none() {
-            service::set_inbound_external_class(&state, &context, &input.name, None)
-                .await
-                .map_err(crate::ui_call_apps::route_error)?;
-        }
+        } else {
+            service::update_inbound_route(&state, &context, &input.name, changes).await
+        };
+        outcome.map_err(crate::ui_call_apps::route_error)?;
         redirect_to(&format!(
             "/{}/admin/inbound-routes/{}?salvata=1",
             context.slug.as_str(),

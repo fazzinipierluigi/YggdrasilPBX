@@ -117,10 +117,30 @@ pub fn ring_strategy_label(value: &str) -> &'static str {
     }
 }
 
-/// Frase dell'avviso di un'uscita esterna rifiutata (Ruling 7).
+/// Frase dell'avviso di un'uscita esterna rifiutata (Ruling 7): rotta e
+/// trunk solo a chi può vederli.
 pub fn refused_exit_text(exit: &RefusedExit) -> String {
+    let route = exit.route.as_ref().map_or_else(
+        || "su una rotta in uscita".to_string(),
+        |route| format!("sulla rotta {route}"),
+    );
+    let trunk = exit.trunk.as_ref().map_or_else(
+        || "il suo trunk".to_string(),
+        |trunk| format!("il trunk {trunk}"),
+    );
     format!(
-        "{}: il numero {} verrebbe rifiutato sulla rotta {}, perché il trunk {} non accetta numeri non suoi e manca un CallerID. Attiva «Accetta numeri non miei» sul trunk o imposta un CallerID sulla rotta.",
-        exit.step, exit.number, exit.route, exit.trunk
+        "{}: il numero {} verrebbe rifiutato {route}, perché {trunk} non accetta numeri non suoi e manca un CallerID. Attiva «Accetta numeri non miei» sul trunk o imposta un CallerID sulla rotta.",
+        exit.step, exit.number
     )
+}
+
+/// Tasti usati da più di un'opzione dell'IVR, una volta ciascuno.
+pub fn ivr_duplicate_keys(keys: &[String]) -> Vec<String> {
+    let mut repeated: Vec<String> = Vec::new();
+    for (index, key) in keys.iter().enumerate() {
+        if keys[..index].contains(key) && !repeated.contains(key) {
+            repeated.push(key.clone());
+        }
+    }
+    repeated
 }

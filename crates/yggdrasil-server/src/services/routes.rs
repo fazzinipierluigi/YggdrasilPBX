@@ -420,6 +420,51 @@ pub async fn update_inbound_route(
     regenerate_and_reload(state).await
 }
 
+/// Modifica la rotta e la sua classe per le uscite esterne in una sola
+/// scrittura: se è rifiutata, classe e rotta restano quelle di prima.
+pub async fn update_inbound_route_with_class(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    changes: InboundRouteChanges,
+    external_class: Option<String>,
+) -> Result<(), ServiceError> {
+    if !inbound_exists(tenant, name).await? {
+        return Err(ServiceError::NotFound);
+    }
+    check_inbound(&changes.did, &changes.destination)?;
+    let external_class = non_empty(external_class);
+    if let Some(class) = &external_class {
+        let known = yggdrasil_telephony::class_of_service::find_class_of_service(&tenant.db, class)
+            .await
+            .map_err(ServiceError::internal)?;
+        if known.is_none() {
+            return Err(ServiceError::ReferenceMissing {
+                field: "external_class",
+                message: format!("la classe di servizio '{class}' non esiste"),
+            });
+        }
+    }
+    let result = domain::update_inbound_route_with_class(
+        &tenant.db,
+        name,
+        &changes.trunk,
+        &changes.did,
+        &changes.destination,
+        external_class.as_deref(),
+    )
+    .await;
+    let updated = match result {
+        Ok(updated) => updated,
+        Err(TelephonyError::AlreadyExists) => return Err(duplicate(false, "did")),
+        Err(error) => return Err(write_error(tenant, error, &changes.trunk).await),
+    };
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
 pub async fn delete_inbound_route(
     state: &AppState,
     tenant: &TenantContext,

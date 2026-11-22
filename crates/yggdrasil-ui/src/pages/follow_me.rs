@@ -26,11 +26,14 @@ pub struct FollowMeData {
     pub view: Result<FollowMeView, ManageError>,
     /// Scelte del modulo: `Some` solo con `Extensions: Scrittura`.
     pub choices: Option<Result<DestinationChoices, ManageError>>,
+    /// Esito dall'URL dopo il salvataggio.
+    pub notice: Option<&'static str>,
 }
 
 /// Scheda del follow-me.
 #[component]
 pub fn FollowMeCard(data: FollowMeData, tenant: String, number: String) -> impl IntoView {
+    let notice = data.notice;
     let body = match (data.view, data.choices) {
         (Ok(view), Some(Ok(choices))) => {
             view! { <FollowMeEditor data=view choices=choices tenant=tenant number=number /> }
@@ -42,9 +45,12 @@ pub fn FollowMeCard(data: FollowMeData, tenant: String, number: String) -> impl 
         }
     };
     view! {
-        <div data-name="FollowMeCard">
+        <div data-name="FollowMeCard" id="follow-me" class="scroll-mt-16">
             <SectionCard title="Follow-me" description=FOLLOW_ME_DESCRIPTION>
-                {body}
+                <div class="flex flex-col gap-4">
+                    {notice.map(|message| view! { <SuccessNotice message=message /> })}
+                    {body}
+                </div>
             </SectionCard>
         </div>
     }
@@ -99,17 +105,7 @@ fn FollowMeEditor(
     let clear = ServerAction::<FollowMeClear>::new();
     let activate = ServerAction::<FollowMeSetActive>::new();
     let hydrated = use_hydrated();
-    let configured = RwSignal::new(data.form.is_some());
-    Effect::new(move |_| {
-        if matches!(save.value().get(), Some(Ok(()))) {
-            configured.set(true);
-        }
-    });
-    Effect::new(move |_| {
-        if matches!(clear.value().get(), Some(Ok(()))) {
-            configured.set(false);
-        }
-    });
+    let configured = data.form.is_some();
     let active = RwSignal::new(data.active);
     Effect::new(move |_| {
         if matches!(activate.value().get(), Some(Ok(()))) {
@@ -176,14 +172,13 @@ fn FollowMeEditor(
         .unwrap_or_default()
     };
     let initial = serde_json::to_string(&form).unwrap_or_default();
-    let saved = move || !save.pending().get() && matches!(save.value().get(), Some(Ok(())));
     let (activate_tenant, activate_number) = (tenant.clone(), number.clone());
     let (clear_tenant, clear_number) = (tenant.clone(), number.clone());
     let alert_tenant = tenant.clone();
     let toggle_active = move || {
         let on = active.get();
         let (tenant, number) = (activate_tenant.clone(), activate_number.clone());
-        configured.get().then(move || view! {
+        configured.then(move || view! {
             <ActionForm action=activate>
                 <input type="hidden" name="tenant" value=tenant />
                 <input type="hidden" name="number" value=number />
@@ -196,7 +191,7 @@ fn FollowMeEditor(
     };
     let remove_all = move || {
         let (tenant, number) = (clear_tenant.clone(), clear_number.clone());
-        configured.get().then(move || view! {
+        configured.then(move || view! {
             <ActionForm action=clear>
                 <input type="hidden" name="tenant" value=tenant />
                 <input type="hidden" name="number" value=number />
@@ -214,7 +209,6 @@ fn FollowMeEditor(
                 {remove_all}
             </div>
             <RefusedExitsNotice refused=data.refused.clone() />
-            {move || saved().then(|| view! { <SuccessNotice message="Follow-me salvato." /> })}
             {move || general().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
             <ActionForm action=save>
                 <input type="hidden" name="tenant" value=tenant.clone() />

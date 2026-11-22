@@ -666,6 +666,12 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         probe_body: "tenant=acme&language=it",
     },
     UiServerFn {
+        path: "/api/inbound_route_refused",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_LETTURA),
+        operation: "ui.manage.inbound_route_refused",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
         path: "/api/extension_form_options",
         access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
         operation: "ui.manage.extension_form_options",

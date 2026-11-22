@@ -105,7 +105,7 @@ pub fn inbound_rules_set(tenant: String, name: String, rules: String) -> ManageF
         let rules: Vec<InboundRule> = from_form(&rules, "rules", INVALID_ROUTE_RULES)?;
         service::set_inbound_rules(&state, &context, &name, &rules)
             .await
-            .map_err(|error| fail(error, Entity::InboundRoute))?;
+            .map_err(crate::ui_call_apps::rules_error)?;
         // La rotta esiste con questo nome (appena modificata).
         redirect_to(&format!(
             "/{}/admin/inbound-routes/{name}?regole=1",

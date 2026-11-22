@@ -13,7 +13,7 @@ use crate::components::ui::field::{
 };
 use crate::components::ui::input::{Input, InputType};
 use crate::components::ui::switch::Switch;
-use crate::pages::destination::{DestinationEditor, ExternalClassField};
+use crate::pages::destination::{DestinationEditor, ExternalClassField, RefusedExitsNotice};
 use crate::pages::inbound_rules::{InboundRuleChoices, InboundRulesCard};
 use crate::pages::manage::{
     DeleteCard, DetailItem, EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn,
@@ -34,6 +34,7 @@ use crate::server::{
     current_permissions, inbound_route_get, inbound_route_options, inbound_route_rules,
     inbound_routes_list, schedules_list,
 };
+use crate::server::{RefusedExit, inbound_route_refused};
 use icons::PhoneIncoming;
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -457,6 +458,8 @@ fn DestinationField(
     initial: RuleDestination,
     initial_class: String,
     options: InboundFormOptions,
+    /// Una regola oraria è verso un numero esterno.
+    rules_external: Signal<bool>,
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
     let classes = options.classes.clone();
@@ -485,9 +488,11 @@ fn DestinationField(
     };
     let value = RwSignal::new(first.clone());
     let class = RwSignal::new(initial_class.clone());
-    let external =
+    let main_external =
         Signal::derive(move || value.with(|d| d.kind == DestinationType::External.value()));
-    let class_missing = Signal::derive(move || external.get() && class.with(String::is_empty));
+    // La classe serve anche per una sola regola esterna.
+    let external = Signal::derive(move || main_external.get() || rules_external.get());
+    let class_missing = Signal::derive(move || main_external.get() && class.with(String::is_empty));
     let message = Signal::derive(move || {
         field_error(error.get(), "destination_number")
             .or_else(|| field_error(error.get(), "destination_type"))
@@ -525,6 +530,9 @@ fn InboundFields(
     options: InboundFormOptions,
     editing: bool,
     tenant: String,
+    /// Una regola oraria è verso un numero esterno.
+    #[prop(optional, into)]
+    rules_external: Signal<bool>,
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
     let name = if editing {
@@ -565,6 +573,7 @@ fn InboundFields(
             }
             initial_class=values.external_class
             options=options
+            rules_external=rules_external
             error=error
         />
     }
@@ -698,6 +707,13 @@ pub fn InboundRouteDetailPage() -> impl IntoView {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| schedules_list(tenant.clone()))
     });
+    let refused = {
+        let (tenant, name) = (tenant.clone(), name.clone());
+        Resource::new(
+            || (),
+            move |_| inbound_route_refused(tenant.clone(), name.clone()),
+        )
+    };
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -712,6 +728,7 @@ pub fn InboundRouteDetailPage() -> impl IntoView {
                                 Some(options) => Some(options.await),
                                 None => None,
                             };
+                            let refused = refused.await.unwrap_or_default();
                             let rules = rules_outcome(rules.await);
                             let schedules = match schedules {
                                 Some(schedules) => schedule_names(schedules.await),
@@ -727,6 +744,7 @@ pub fn InboundRouteDetailPage() -> impl IntoView {
                                             notice=notice
                                             rules=rules
                                             schedules=schedules
+                                            refused=refused
                                         />
                                     }
                                         .into_any()
@@ -778,14 +796,27 @@ pub fn InboundRouteEditor(
     /// Orari da scegliere nelle regole: solo con `Scrittura`.
     #[prop(optional_no_strip)]
     schedules: Option<Vec<String>>,
+    /// Uscite esterne rifiutate di destinazione e regole (Ruling 7).
+    #[prop(optional)]
+    refused: Vec<RefusedExit>,
 ) -> impl IntoView {
     let name = route.name.clone();
+    let refused_notice = view! { <RefusedExitsNotice refused=refused /> };
+    let class_missing = route.external_class.is_none();
+    let rules_external = RwSignal::new(rules.as_ref().is_some_and(|rules| {
+        rules.as_ref().is_ok_and(|rules| {
+            rules
+                .rules
+                .iter()
+                .any(|rule| rule.destination.kind == DestinationType::External.value())
+        })
+    }));
     let notice = notice.map(|message| view! { <SuccessNotice message=message /> });
     let warning = view! { <TrunkWarning state=route.trunk_state trunk=route.trunk.clone() /> };
     let rules_card = move |choices: Option<InboundRuleChoices>, tenant: String, route: String| {
         rules.map(|rules| match rules {
             Ok(rules) => {
-                view! { <InboundRulesCard rules=rules route=route tenant=tenant choices=choices /> }
+                view! { <InboundRulesCard rules=rules route=route tenant=tenant choices=choices class_missing=class_missing rules_external=rules_external /> }
                     .into_any()
             }
             Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
@@ -800,6 +831,7 @@ pub fn InboundRouteEditor(
                 {notice}
                 {error.map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })}
                 {warning}
+                {refused_notice}
                 <InboundReadCard route=route.clone() tenant=tenant.clone() />
                 {rules_card(None, tenant.clone(), name.clone())}
             }
@@ -842,6 +874,7 @@ pub fn InboundRouteEditor(
         />
         {notice}
         {warning}
+        {refused_notice}
         <ActionForm action=update attr:id=FORM>
             <SectionCard title="Dati della rotta" description="Le modifiche valgono dopo il salvataggio, dalla prossima chiamata.">
                 <div class=FORM_GRID>
@@ -856,7 +889,7 @@ pub fn InboundRouteEditor(
                                 }
                             })
                     }}
-                    <InboundFields values=values options=options editing=true tenant=fields_tenant error=error />
+                    <InboundFields values=values options=options editing=true tenant=fields_tenant rules_external=rules_external error=error />
                 </div>
             </SectionCard>
             <NoScriptNotice />

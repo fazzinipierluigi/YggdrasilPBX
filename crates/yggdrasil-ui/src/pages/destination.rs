@@ -350,7 +350,12 @@ pub fn ChoiceField(
     let current = value.get_untracked();
     let mut options = options;
     if !options.iter().any(|(option, _)| *option == current) {
-        options.insert(0, (current.clone(), format!("{current} (non esiste)")));
+        let text = if current.is_empty() {
+            "Scegli".to_string()
+        } else {
+            format!("{current} (non esiste)")
+        };
+        options.insert(0, (current.clone(), text));
     }
     let items = options
         .into_iter()
@@ -394,6 +399,36 @@ pub fn ToggleField(
             </FieldContent>
         </Field>
     }
+}
+
+/// Un audio della libreria: dall'elenco o, senza `Sounds: Elenco`, scritto
+/// a mano (senza elenco non si può dire che un nome non esiste).
+#[component]
+pub fn SoundField(
+    #[prop(into)] id: String,
+    #[prop(into)] label: String,
+    value: RwSignal<String>,
+    choices: StoredValue<DestinationChoices>,
+    /// Etichetta del valore vuoto.
+    #[prop(optional)]
+    none: Option<&'static str>,
+    #[prop(optional, into)] message: Signal<Option<String>>,
+) -> impl IntoView {
+    if choices.with_value(|choices| choices.sounds.is_none()) {
+        return view! {
+            <TextInput
+                id=id
+                label=label
+                value=value
+                hint="Non hai accesso all'elenco degli audio: scrivi il nome dell'audio."
+                message=message
+            />
+        }
+        .into_any();
+    }
+    let options = choices.with_value(|choices| sound_options(choices, none));
+    view! { <ChoiceField id=id label=label value=value options=options message=message /> }
+        .into_any()
 }
 
 /// Scelte di un audio della libreria; `none`: l'etichetta del valore vuoto.

@@ -6,7 +6,7 @@ use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::checkbox::Checkbox;
 use crate::pages::destination::{
-    ChoiceField, DestinationEditor, NumberInput, ToggleField, sound_options,
+    DestinationEditor, NumberInput, SoundField, TextInput, ToggleField,
 };
 use crate::pages::manage::{
     ErrorAlert, FORM_GRID, Polled, SectionCard, SuccessNotice, field_error, use_hydrated,
@@ -15,6 +15,7 @@ use crate::server::{
     DestinationChoices, DestinationType, ManageError, QueueAgentAction, QueueAgentRow,
     QueueAppForm, QueueAppSave, QueueLiveView, RuleDestination,
 };
+use crate::server::{join_members, parse_members};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 
@@ -194,19 +195,11 @@ fn QueueAppEditor(
             .get()
             .filter(|error| error.field.as_deref() != Some("queue_exits"))
     };
-    let moh_options = {
-        let mut list = vec![(String::new(), "Musica d'attesa di sistema".to_string())];
-        list.extend(sound_options(&choices, None));
-        list
-    };
-    let join_options = sound_options(&choices, Some("Nessuno"));
-    let periodic_options = join_options.clone();
-    let extensions: Vec<(String, String)> = choices
-        .extensions
-        .iter()
-        .flatten()
-        .map(|option| (option.number.clone(), option.label()))
-        .collect();
+    let extensions: Option<Vec<(String, String)>> = choices.extensions.as_ref().map(|list| {
+        list.iter()
+            .map(|option| (option.number.clone(), option.label()))
+            .collect()
+    });
     let choices = StoredValue::new(choices);
     let moh = RwSignal::new(form.moh_sounds.first().cloned().unwrap_or_default());
     let extra_moh = form.moh_sounds.iter().skip(1).cloned().collect::<Vec<_>>();
@@ -263,7 +256,8 @@ fn QueueAppEditor(
     };
     let initial = serde_json::to_string(&form).unwrap_or_default();
     let alert_tenant = tenant.clone();
-    let agent_list = extensions
+    let agent_view = move |extensions: Vec<(String, String)>| {
+        extensions
         .into_iter()
         .map(|(value, text)| {
             let checked = value.clone();
@@ -293,6 +287,27 @@ fn QueueAppEditor(
             }
         })
         .collect_view();
+    };
+    let agent_field = match extensions {
+        Some(list) => {
+            view! { <ul class="grid max-h-64 overflow-auto sm:grid-cols-2 xl:grid-cols-3" data-name="QueueDynamicAgents">{agent_view(list)}</ul> }
+                .into_any()
+        }
+        None => {
+            let text = RwSignal::new(join_members(&agents.get_untracked()));
+            Effect::new(move |_| agents.set(parse_members(&text.get())));
+            view! {
+                <TextInput
+                    id="field-dynamic-agents"
+                    label="Interni autorizzati"
+                    value=text
+                    placeholder="101,102"
+                    hint="Non hai accesso all'elenco degli interni: scrivi i numeri separati da virgole."
+                />
+            }
+                .into_any()
+        }
+    };
     view! {
         <ActionForm action=save>
             <input type="hidden" name="tenant" value=tenant />
@@ -303,10 +318,10 @@ fn QueueAppEditor(
                 {move || general().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
                 <SectionCard title="Musica e annunci">
                     <div class=FORM_GRID>
-                        <ChoiceField id="field-moh" label="Musica d'attesa" value=moh options=moh_options />
+                        <SoundField id="field-moh" label="Musica d'attesa" value=moh choices=choices none="Musica d'attesa di sistema" />
                         <ToggleField id="field-moh-random" label="Ordine casuale" value=moh_random description="Vale con più audio della libreria." />
-                        <ChoiceField id="field-join" label="Messaggio d'ingresso" value=join options=join_options />
-                        <ChoiceField id="field-periodic" label="Messaggio periodico" value=periodic options=periodic_options />
+                        <SoundField id="field-join" label="Messaggio d'ingresso" value=join choices=choices none="Nessuno" />
+                        <SoundField id="field-periodic" label="Messaggio periodico" value=periodic choices=choices none="Nessuno" />
                         <NumberInput id="field-every" label="Annuncio ogni (secondi)" value=every min="0" hint="0 = spenti." />
                         <div class="flex flex-col gap-3">
                             <ToggleField id="field-position" label="Annuncia la posizione" value=position description="Con i suoni di sistema." />
@@ -322,7 +337,7 @@ fn QueueAppEditor(
                     </div>
                 </SectionCard>
                 <SectionCard title="Operatori autorizzati" description="Possono entrare e uscire con *45 o dal pannello.">
-                    <ul class="grid max-h-64 overflow-auto sm:grid-cols-2 xl:grid-cols-3" data-name="QueueDynamicAgents">{agent_list}</ul>
+                    {agent_field}
                 </SectionCard>
                 <div data-name="QueueExits">
                     <SectionCard title="Uscite" description="Una coda non esce direttamente verso un numero esterno: per farlo usa un ring group con un membro esterno.">

@@ -412,6 +412,9 @@ pub const DESTINATION_CYCLE: &str = "Questa destinazione chiude un giro automati
 /// Destinazione o audio che non esiste più.
 pub const MISSING_APP_REFERENCE: &str =
     "Un elemento scelto non esiste più: controlla le destinazioni e gli audio";
+/// Due opzioni dell'IVR sullo stesso tasto.
+pub const DUPLICATE_IVR_KEY: &str =
+    "Lo stesso tasto è usato da più opzioni: ogni tasto porta a una sola destinazione";
 /// Eliminazione rifiutata da chi usa l'elemento.
 pub const ELEMENT_IN_USE: &str =
     "È ancora usato da altri elementi: ricarica la pagina per vedere quali";
@@ -425,6 +428,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     MISSING_APP_REFERENCE,
     ELEMENT_IN_USE,
     DUPLICATE_CALL_APP,
+    DUPLICATE_IVR_KEY,
     NOT_FOUND,
     MODIFIED,
     INVALID_VALUE,

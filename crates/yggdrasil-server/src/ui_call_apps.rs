@@ -74,6 +74,7 @@ pub const BACKEND: CallAppsBackend = CallAppsBackend {
     trunk_foreign_cli_set,
     tenant_language_get,
     tenant_language_set,
+    inbound_route_refused,
 };
 
 /// Errore di scrittura sul campo giusto: un giro chiuso va sull'uscita
@@ -351,6 +352,7 @@ pub async fn split_blockers(state: &AppState, slug: &str, by: Vec<String>) -> Bl
 /// Uscite esterne rifiutate (Ruling 7) fra `exits` (`(passo, numero)`), con
 /// le rotte permesse dalla classe `class`; `None` come classe: tutte.
 async fn refused(
+    state: &AppState,
     context: &TenantContext,
     class: Option<&str>,
     exits: Vec<(String, String)>,
@@ -377,17 +379,24 @@ async fn refused(
         ),
         None => None,
     };
-    let mut found = Vec::new();
+    let slug = context.slug.as_str();
+    let routes_visible = also_allowed(state, slug, crate::ui_routes::ROUTES_ELENCO).await;
+    let trunks_visible = also_allowed(state, slug, crate::ui_trunks::TRUNKS_ELENCO).await;
+    let mut found: Vec<RefusedExit> = Vec::new();
     for (step, number) in exits {
         for (route, trunk) in
             refused_exits_for_number(&number, allowed.as_deref(), &routes, &trunk_rows)
         {
-            found.push(RefusedExit {
+            let exit = RefusedExit {
                 step: step.clone(),
                 number: number.clone(),
-                route,
-                trunk,
-            });
+                route: routes_visible.then_some(route),
+                trunk: trunks_visible.then_some(trunk),
+            };
+            // Con i nomi nascosti due rotte darebbero la stessa riga.
+            if !found.contains(&exit) {
+                found.push(exit);
+            }
         }
     }
     Ok(found)
@@ -411,6 +420,39 @@ async fn used_by(
     Ok(Visibility::of(state, context.slug.as_str())
         .await
         .labels(&by))
+}
+
+/// Errore delle regole di una rotta: la classe mancante con il suo
+/// messaggio, sul campo delle regole; il resto come sempre.
+pub fn rules_error(error: ServiceError) -> ManageError {
+    let required = yggdrasil_telephony::TelephonyError::ExternalClassRequired.to_string();
+    match &error {
+        ServiceError::Invalid { message, .. } if *message == required => with_status(
+            error.status(),
+            ManageError::at("rules", ui::EXTERNAL_CLASS_REQUIRED),
+        ),
+        _ => fail(error, Entity::InboundRoute),
+    }
+}
+
+fn inbound_route_refused(tenant: String, name: String) -> ManageFuture<Vec<RefusedExit>> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, crate::ui_routes::ROUTES_LETTURA).await?;
+        let Some(route) = yggdrasil_telephony::route::find_inbound_route(&context.db, &name)
+            .await
+            .map_err(|error| fail(ServiceError::internal(error), Entity::InboundRoute))?
+        else {
+            return Ok(Vec::new());
+        };
+        let mut exits: Vec<(String, String)> = external_exit("destinazione", &route.destination)
+            .into_iter()
+            .collect();
+        for (index, rule) in route.rules.iter().enumerate() {
+            let step = format!("regola {} ({})", index + 1, rule.schedule);
+            exits.extend(external_exit(&step, &rule.destination));
+        }
+        refused(&state, &context, route.external_class.as_deref(), exits).await
+    })
 }
 
 // --- Audio -----------------------------------------------------------------
@@ -580,7 +622,7 @@ fn ivr_get(tenant: String, name: String) -> ManageFuture<Option<IvrDetail>> {
             .collect();
         exits.extend(external_exit("nessuna scelta", &info.no_input));
         exits.extend(external_exit("opzione non valida", &info.invalid));
-        let refused = refused(&context, info.external_class.as_deref(), exits).await?;
+        let refused = refused(&state, &context, info.external_class.as_deref(), exits).await?;
         Ok(Some(IvrDetail {
             form: ivr_form(&info),
             used_by: used_by(&state, &context, DestinationKind::Ivr, &name).await?,
@@ -597,6 +639,14 @@ fn ivr_options(tenant: String) -> ManageFuture<DestinationChoices> {
 }
 
 fn ivr_input(form: IvrForm) -> Result<(String, ivrs::IvrInput), ManageError> {
+    let keys: Vec<String> = form
+        .options
+        .iter()
+        .map(|option| option.key.clone())
+        .collect();
+    if !yggdrasil_ui::call_apps::ivr_duplicate_keys(&keys).is_empty() {
+        return Err(rejected_field("options", ui::DUPLICATE_IVR_KEY));
+    }
     let mut options = BTreeMap::new();
     for option in &form.options {
         options.insert(
@@ -730,7 +780,7 @@ fn ring_group_get(tenant: String, name: String) -> ManageFuture<Option<RingGroup
             })
             .collect();
         exits.extend(external_exit("nessuna risposta", &info.no_answer));
-        let refused = refused(&context, info.external_class.as_deref(), exits).await?;
+        let refused = refused(&state, &context, info.external_class.as_deref(), exits).await?;
         Ok(Some(RingGroupDetail {
             form: group_form(&info),
             used_by: used_by(&state, &context, DestinationKind::RingGroup, &name).await?,
@@ -989,7 +1039,13 @@ fn follow_me_get(tenant: String, number: String) -> ManageFuture<FollowMeView> {
                 external_exit(&format!("passo {}", index + 1), &step.destination)
             })
             .collect();
-        let refused = refused(&context, extension.class_of_service.as_deref(), exits).await?;
+        let refused = refused(
+            &state,
+            &context,
+            extension.class_of_service.as_deref(),
+            exits,
+        )
+        .await?;
         Ok(FollowMeView {
             form: Some(FollowMeForm {
                 initial_ring_s: current.initial_ring_s,
@@ -1041,7 +1097,13 @@ fn follow_me_save(tenant: String, number: String, payload: String) -> ManageFutu
             }),
         )
         .await
-        .map_err(|error| app_error(error, "steps"))
+        .map_err(|error| app_error(error, "steps"))?;
+        // La pagina si ricarica: l'avviso delle uscite rifiutate è ricalcolato.
+        redirect_to(&format!(
+            "/{}/admin/extensions/{number}?follow_me=salvato#follow-me",
+            context.slug.as_str()
+        ));
+        Ok(())
     })
 }
 
@@ -1050,7 +1112,12 @@ fn follow_me_clear(tenant: String, number: String) -> ManageFuture<()> {
         let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
         follow_me::set(&state, &context, &number, None)
             .await
-            .map_err(|error| app_error(error, "steps"))
+            .map_err(|error| app_error(error, "steps"))?;
+        redirect_to(&format!(
+            "/{}/admin/extensions/{number}?follow_me=tolto#follow-me",
+            context.slug.as_str()
+        ));
+        Ok(())
     })
 }
 
@@ -1213,4 +1280,7 @@ inventory::submit! {
 }
 inventory::submit! {
     yggdrasil_acl::PermissionDeclaration { module: Module::Cdr, level: Level::Scrittura, operation: "ui.manage.tenant_language_set", route: "POST /api/tenant_language_set" }
+}
+inventory::submit! {
+    yggdrasil_acl::PermissionDeclaration { module: Module::Routes, level: Level::Lettura, operation: "ui.manage.inbound_route_refused", route: "POST /api/inbound_route_refused" }
 }
