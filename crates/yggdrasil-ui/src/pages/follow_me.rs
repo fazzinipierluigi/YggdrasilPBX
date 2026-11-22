@@ -1,7 +1,7 @@
 //! Follow-me nella pagina dell'interno: attivo/non attivo, squillo iniziale
 //! e catena di passi.
 
-use crate::call_apps::DestinationContext;
+use crate::call_apps::{DestinationContext, FOLLOW_ME_CONFIRM_HINT};
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::pages::destination::{DestinationEditor, NumberInput, RefusedExitsNotice, ToggleField};
@@ -218,7 +218,7 @@ fn FollowMeEditor(
                     <div class=FORM_GRID>
                         <NumberInput id="field-follow-initial" label="Squillo iniziale (secondi)" value=initial_ring min="1" max="120" />
                         <ToggleField id="field-follow-confirm" label="Conferma «premi 1» sui passi esterni" value=confirm
-                            description="Evita che la segreteria del cellulare prenda la chiamata." />
+                            description=FOLLOW_ME_CONFIRM_HINT />
                     </div>
                     <For each=move || rows.get() key=|row| row.id let:row>
                         <FollowMeStepRow row=row rows=rows choices=choices />

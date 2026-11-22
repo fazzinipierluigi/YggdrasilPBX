@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Fetch, Overlay, Purpose, Section};
 use yggdrasil_tui::{ClientError, Identity, InitSystem, LogPaths, ManageError, Op, ServiceMode};
+use yggdrasil_ui::call_apps::SOUND_IMPORT_UNAVAILABLE;
 use yggdrasil_ui::server::{
     AccessLevel, CallAppRow, DESTINATION_CYCLE, DUPLICATE_IVR_KEY, DestinationChoices,
     DestinationOption, DestinationType, EXTERNAL_CLASS_REQUIRED, FollowMeForm, FollowMeStepForm,
@@ -578,18 +579,27 @@ fn upload_from_a_path_checks_it_on_the_field() {
         to_json(&vec![sound("benvenuto")]),
     );
     press(&mut app, KeyCode::Char('c'));
-    set_text(&mut app, "path", "/tmp/nota.txt");
+    set_text(&mut app, "path", "nota.txt");
     let actions = press(&mut app, KeyCode::Enter);
     assert!(actions.is_empty(), "{actions:?}");
     assert!(field_error(&app, "path").is_some());
+    // Solo un nome: un percorso non parte nemmeno.
+    for wrong in ["/srv/altro/saluto.mp3", "../beta/saluto.mp3"] {
+        set_text(&mut app, "path", wrong);
+        assert!(press(&mut app, KeyCode::Enter).is_empty(), "{wrong}");
+        assert_eq!(
+            field_error(&app, "path").as_deref(),
+            Some(SOUND_IMPORT_UNAVAILABLE)
+        );
+    }
 
-    set_text(&mut app, "path", "/tmp/saluto.mp3");
+    set_text(&mut app, "path", "saluto.mp3");
     let op = submitted(&press(&mut app, KeyCode::Enter));
     assert_eq!(
         op,
         Op::SoundUploadPath {
             name: "benvenuto".into(),
-            path: "/tmp/saluto.mp3".into(),
+            file: "saluto.mp3".into(),
         }
     );
     // Il file non esiste sul server: l'errore torna sul campo.
@@ -597,12 +607,12 @@ fn upload_from_a_path_checks_it_on_the_field() {
         Purpose::Submit,
         Err(ClientError::Manage(ManageError::at(
             "path",
-            "File non trovato sul server.",
+            SOUND_IMPORT_UNAVAILABLE,
         ))),
     );
     assert_eq!(
         field_error(&app, "path").as_deref(),
-        Some("File non trovato sul server.")
+        Some(SOUND_IMPORT_UNAVAILABLE)
     );
 }
 
@@ -656,14 +666,9 @@ fn duplicate_ivr_keys_are_refused_on_the_options_field() {
         key: "2".into(),
         destination: hangup(),
     });
-    open_ivr(&mut app, ivr_detail(form));
+    open_ivr(&mut app, ivr_detail(form.clone()));
     press(&mut app, KeyCode::Char('m'));
-    reply(
-        &mut app,
-        Section::Ivrs,
-        Fetch::DetailForm,
-        to_json(&choices()),
-    );
+    answer_ivr_form(&mut app, form);
     choose(&mut app, "options", "2");
     let actions = press(&mut app, KeyCode::Enter);
     assert!(actions.is_empty(), "{actions:?}");
@@ -678,12 +683,7 @@ fn an_external_option_needs_the_class_and_saves_it_with_the_ivr() {
     let mut app = writer();
     open_ivr(&mut app, ivr_detail(ivr_form()));
     press(&mut app, KeyCode::Char('n'));
-    reply(
-        &mut app,
-        Section::Ivrs,
-        Fetch::DetailForm,
-        to_json(&choices()),
-    );
+    answer_ivr_form(&mut app, ivr_form());
     let kinds = option_keys(&app, "option_destination");
     for kind in DestinationType::ALL {
         assert!(kinds.contains(&kind.value().to_string()), "{kinds:?}");
@@ -795,6 +795,16 @@ fn ring_group_detail_and_external_member_need_the_class() {
     assert!(out.contains("Tutti insieme"), "{out}");
     assert!(out.contains("101"), "{out}");
     press(&mut app, KeyCode::Char('n'));
+    reply(
+        &mut app,
+        Section::RingGroups,
+        Fetch::DetailForm,
+        to_json(&Some(RingGroupDetail {
+            form: group_form(),
+            used_by: Vec::new(),
+            refused: Vec::new(),
+        })),
+    );
     reply(
         &mut app,
         Section::RingGroups,
@@ -1078,4 +1088,194 @@ fn settings_change_the_system_language() {
             language: "en".into()
         }
     );
+}
+
+// --- Fix round 1: stato dal vivo e salvataggi freschi -----------------------
+
+#[test]
+fn a_failed_live_read_is_shown_and_old_agents_cannot_be_acted_on() {
+    let mut app = writer();
+    open_queue(&mut app);
+    assert!(content(&app).contains("Disponibile"));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Enter);
+    reply(
+        &mut app,
+        Section::Queues,
+        Fetch::Detail(1),
+        to_json(&Some(queue_detail())),
+    );
+    reply(
+        &mut app,
+        Section::Queues,
+        Fetch::More(1, 0),
+        to_json(&live()),
+    );
+    // Asterisk cade: la vista fallisce, le impostazioni si leggono ancora.
+    app.on_reply(
+        Purpose::Manage(Section::Queues, Fetch::More(1, 0)),
+        Err(ClientError::Manage(ManageError::general(
+            "Asterisk non raggiungibile",
+        ))),
+    );
+    reply(
+        &mut app,
+        Section::Queues,
+        Fetch::More(1, 1),
+        to_json(&Some(queue_app())),
+    );
+    let out = content(&app);
+    assert!(out.contains("Asterisk non raggiungibile"), "{out}");
+    assert!(!out.contains("Disponibile"), "{out}");
+    assert!(!out.contains("Lettura…"), "{out}");
+    assert!(press(&mut app, KeyCode::Char('p')).is_empty());
+    assert!(press(&mut app, KeyCode::Char('a')).is_empty());
+    // Tornata la lettura, l'errore sparisce.
+    reply(
+        &mut app,
+        Section::Queues,
+        Fetch::More(1, 0),
+        to_json(&live()),
+    );
+    let out = content(&app);
+    assert!(!out.contains("Asterisk non raggiungibile"), "{out}");
+    assert!(out.contains("Disponibile"), "{out}");
+}
+
+#[test]
+fn an_ivr_option_is_saved_on_the_fresh_ivr() {
+    let mut app = writer();
+    open_ivr(&mut app, ivr_detail(ivr_form()));
+    let actions = press(&mut app, KeyCode::Char('m'));
+    assert_eq!(
+        ops(&actions),
+        vec![
+            Op::IvrGet {
+                name: "menu".into()
+            },
+            Op::IvrOptions
+        ]
+    );
+    // Nel frattempo qualcuno ha cambiato classe e uscita.
+    let mut fresh = ivr_form();
+    fresh.external_class = "italia".into();
+    fresh.no_input = destination(DestinationType::External, "0212345678");
+    answer_ivr_form(&mut app, fresh);
+    choose(&mut app, "option_destination", "queue");
+    let Op::IvrSave { payload, .. } = submitted(&press(&mut app, KeyCode::Enter)) else {
+        panic!("atteso ivr_save");
+    };
+    let saved: IvrForm = serde_json::from_str(&payload).expect("modulo");
+    assert_eq!(saved.external_class, "italia");
+    assert_eq!(saved.no_input.kind, "external");
+    assert_eq!(saved.options[0].destination.kind, "queue");
+}
+
+#[test]
+fn removing_an_ivr_option_rereads_and_confirms_the_fresh_ivr() {
+    let mut app = writer();
+    let mut form = ivr_form();
+    form.options.push(IvrOptionForm {
+        key: "2".into(),
+        destination: hangup(),
+    });
+    open_ivr(&mut app, ivr_detail(form.clone()));
+    let actions = press(&mut app, KeyCode::Char('x'));
+    assert_eq!(ops(&actions).len(), 2, "{actions:?}");
+    form.external_class = "italia".into();
+    answer_ivr_form(&mut app, form);
+    let Op::IvrSave { payload, .. } = command(&press(&mut app, KeyCode::Char('s'))) else {
+        panic!("atteso ivr_save");
+    };
+    let saved: IvrForm = serde_json::from_str(&payload).expect("modulo");
+    assert_eq!(saved.external_class, "italia");
+    assert_eq!(saved.options.len(), 1);
+    assert_eq!(saved.options[0].key, "2");
+}
+
+#[test]
+fn an_option_gone_in_the_meantime_is_not_overwritten() {
+    let mut app = writer();
+    open_ivr(&mut app, ivr_detail(ivr_form()));
+    press(&mut app, KeyCode::Char('m'));
+    let mut fresh = ivr_form();
+    fresh.options[0].key = "9".into();
+    answer_ivr_form(&mut app, fresh);
+    assert!(app.overlays.is_empty());
+    assert!(screen(&app).contains("Errore:"), "{}", screen(&app));
+}
+
+#[test]
+fn a_ring_member_is_saved_on_the_fresh_group() {
+    let mut app = writer();
+    open(&mut app, "Ring group");
+    reply(
+        &mut app,
+        Section::RingGroups,
+        Fetch::List,
+        to_json(&vec![CallAppRow {
+            name: "vendite".into(),
+            number: "800".into(),
+            summary: String::new(),
+        }]),
+    );
+    press(&mut app, KeyCode::Enter);
+    let detail = |form| RingGroupDetail {
+        form,
+        used_by: Vec::new(),
+        refused: Vec::new(),
+    };
+    reply(
+        &mut app,
+        Section::RingGroups,
+        Fetch::Detail(0),
+        to_json(&Some(detail(group_form()))),
+    );
+    let actions = press(&mut app, KeyCode::Char('n'));
+    assert_eq!(
+        ops(&actions),
+        vec![
+            Op::RingGroupGet {
+                name: "vendite".into()
+            },
+            Op::RingGroupOptions
+        ]
+    );
+    let mut fresh = group_form();
+    fresh.external_class = "italia".into();
+    fresh.members.push(RingMemberForm {
+        external: true,
+        number: "0331234567".into(),
+    });
+    reply(
+        &mut app,
+        Section::RingGroups,
+        Fetch::DetailForm,
+        to_json(&Some(detail(fresh))),
+    );
+    reply(
+        &mut app,
+        Section::RingGroups,
+        Fetch::DetailForm,
+        to_json(&choices()),
+    );
+    choose(&mut app, "members", "102");
+    let Op::RingGroupSave { payload, .. } = submitted(&press(&mut app, KeyCode::Enter)) else {
+        panic!("atteso ring_group_save");
+    };
+    let saved: RingGroupForm = serde_json::from_str(&payload).expect("modulo");
+    assert_eq!(saved.external_class, "italia");
+    assert_eq!(saved.members.len(), 3);
+    assert!(saved.members[1].external);
+}
+
+/// Risponde alla rilettura dell'IVR e agli elenchi del modulo.
+fn answer_ivr_form(app: &mut App, fresh: IvrForm) {
+    reply(
+        app,
+        Section::Ivrs,
+        Fetch::DetailForm,
+        to_json(&Some(ivr_detail(fresh))),
+    );
+    reply(app, Section::Ivrs, Fetch::DetailForm, to_json(&choices()));
 }

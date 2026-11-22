@@ -11,6 +11,7 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use serde_json::Value;
 
+use yggdrasil_ui::call_apps::{SYSTEM_LANGUAGES, language_label};
 use yggdrasil_ui::pages::settings::{
     COUNTRY_HINT, MASK_HINT, RETENTION_HINT, TIMEZONE_DESCRIPTION, TIMEZONE_HINT,
 };
@@ -173,7 +174,7 @@ impl SettingsView {
                             Field::select(
                                 "language",
                                 "Lingua",
-                                LANGUAGES
+                                SYSTEM_LANGUAGES
                                     .iter()
                                     .map(|(code, name)| ((*code).to_string(), (*name).to_string()))
                                     .collect(),
@@ -252,22 +253,14 @@ impl SettingsView {
             lines.push(Line::styled(error.clone(), error_style()));
         }
         if let Some(language) = &self.language {
-            lines.push(item("Lingua", language_name(language)));
+            lines.push(item("Lingua", language_label(language).to_string()));
         }
         frame.render_widget(wrapped(lines), area);
     }
 }
 
-const LANGUAGES: [(&str, &str); 2] = [("it", "Italiano"), ("en", "English")];
 const LANGUAGE_DESCRIPTION: &str =
     "La lingua dei messaggi che Asterisk fa sentire a chi chiama e agli interni.";
-
-fn language_name(code: &str) -> String {
-    LANGUAGES
-        .iter()
-        .find(|(known, _)| *known == code)
-        .map_or_else(|| code.to_string(), |(_, name)| (*name).to_string())
-}
 
 /// Nome del Paese predefinito (il codice se non è nell'elenco).
 fn country_name(settings: &TenantSettingsForm) -> String {

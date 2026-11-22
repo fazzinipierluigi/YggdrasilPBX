@@ -551,6 +551,20 @@ raggiungibile (socket assente o nessuno in ascolto), 3 permesso negato, 64 argom
 `/etc/yggdrasil/config.toml`): la TUI ne legge solo i percorsi del socket e dei log, non apre
 MongoDB.
 
+### Importare un audio dalla TUI
+
+La sezione Audio della TUI importa un file WAV o MP3 per **nome**, solo dalla cartella del tenant
+`/srv/yggdrasil-import/<tenant>/`. `install.sh` crea `/srv/yggdrasil-import` (`root:yggdrasil`,
+`0750`); la cartella di ogni tenant la crea chi amministra il server:
+
+```sh
+install -d -o root -g yggdrasil -m 0750 /srv/yggdrasil-import/<tenant>
+install -o root -g yggdrasil -m 0640 saluto.mp3 /srv/yggdrasil-import/<tenant>/
+```
+
+Vale allo stesso modo con systemd e con OpenRC. Il servizio non segue collegamenti, apre solo file
+normali e dà un unico errore per un file mancante, illeggibile o non ammesso.
+
 ## Sezione `[asterisk]` del TOML
 
 `install.sh` la scrive in `config.toml` con i tre valori passati da riga di comando:

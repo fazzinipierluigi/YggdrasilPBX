@@ -147,3 +147,69 @@ pub fn ivr_duplicate_keys(keys: &[String]) -> Vec<String> {
     }
     repeated
 }
+
+/// Cartella del server da cui la TUI importa gli audio: una sottocartella
+/// per tenant, `<questa>/<slug>/`, fuori dai dati del servizio.
+pub const SOUND_IMPORT_DIR: &str = "/srv/yggdrasil-import";
+/// Unico errore per un file da importare mancante, illeggibile, non normale
+/// o riservato: non dice se un percorso esiste.
+pub const SOUND_IMPORT_UNAVAILABLE: &str =
+    "File non disponibile: controlla il nome e che sia nella cartella di importazione del tenant.";
+/// Spiegazione del campo del file da importare.
+pub const SOUND_IMPORT_HINT: &str = "Solo il nome di un file WAV o MP3 (al massimo 20 MB e 10 minuti) nella cartella /srv/yggdrasil-import/<tenant>/ del server, leggibile dall'utente yggdrasil.";
+
+/// Il nome di un file da importare è un nome solo: niente `/`, `..` o NUL.
+pub fn sound_import_name_ok(name: &str) -> bool {
+    !name.is_empty() && !name.contains('/') && !name.contains('\0') && !name.contains("..")
+}
+
+pub const CALL_APP_NAME_HINT: &str = "Lettere, cifre e _. Non si potrà cambiare.";
+pub const SOUND_NAME_HINT: &str =
+    "Lettere, cifre e _, al massimo 64 caratteri. Non si potrà cambiare.";
+pub const SOUND_CODE_HINT: &str =
+    "Da 1 a 4 cifre: serve per registrare l'audio dal telefono con *77.";
+pub const SOUND_NO_CODE: &str =
+    "Dai un codice telefono all'audio per registrarlo da un interno autorizzato con *77.";
+pub const SOUND_DELETE_DESCRIPTION: &str =
+    "Il file e la voce spariscono. Un audio in uso non si può eliminare.";
+pub const IVR_NUMBER_HINT: &str = "Senza numero l'IVR si raggiunge solo come destinazione.";
+pub const IVR_DIRECT_HINT: &str =
+    "Chi chiama può comporre il numero di un interno. Attesa fra le cifre: 2 secondi.";
+pub const IVR_OPTIONS_DESCRIPTION: &str =
+    "Ogni tasto porta a una destinazione; un tasto può anche tornare a questo menu.";
+pub const IVR_DELETE_DESCRIPTION: &str =
+    "Chi lo raggiunge non sentirà più il menu. Un IVR in uso non si può eliminare.";
+pub const RING_NUMBER_HINT: &str = "Senza numero si raggiunge solo come destinazione.";
+pub const RING_TIME_HINT: &str = "Per membro se uno alla volta, totale se tutti insieme.";
+pub const RING_CONFIRM_HINT: &str = "Chi risponde da un numero esterno preme 1: la segreteria del cellulare non prende la chiamata.";
+pub const RING_MEMBERS_DESCRIPTION: &str =
+    "Interni del tenant e numeri esterni, nell'ordine in cui squillano.";
+pub const RING_DELETE_DESCRIPTION: &str =
+    "Gli interni restano. Un ring group in uso non si può eliminare.";
+/// Strategie del ring group, nell'ordine in cui si offrono.
+pub const RING_STRATEGIES: [&str; 3] = ["all", "ordered", "memory"];
+pub const FOLLOW_ME_CONFIRM_HINT: &str =
+    "Evita che la segreteria del cellulare prenda la chiamata.";
+pub const QUEUE_LIVE_DESCRIPTION: &str = "Stato letto da Asterisk, aggiornato ogni pochi secondi.";
+pub const QUEUE_NO_AGENTS: &str = "Nessun operatore: aggiungi membri o interni autorizzati.";
+pub const QUEUE_EXITS_DESCRIPTION: &str = "Una coda non esce direttamente verso un numero esterno: per farlo usa un ring group con un membro esterno.";
+pub const QUEUE_AGENTS_TEXT_HINT: &str =
+    "Non hai accesso all'elenco degli interni: scrivi i numeri separati da virgole.";
+pub const DESTINATION_FOREIGN_HINT: &str =
+    "Questa destinazione resta com'è finché non ne scegli un'altra.";
+pub const DESTINATION_NO_ITEMS: &str = "Nessun elemento di questo tipo: creane prima uno.";
+pub const DESTINATION_NO_LIST: &str = "Non hai accesso all'elenco: scrivi il nome o il numero.";
+pub const SOUND_NO_LIST: &str =
+    "Non hai accesso all'elenco degli audio: scrivi il nome dell'audio.";
+pub const EXTERNAL_CLASS_HINT: &str = "Decide da quali rotte in uscita può partire una chiamata mandata a un numero esterno. Non c'è un valore predefinito: senza classe l'uscita è rifiutata.";
+
+/// Lingue dei messaggi di sistema: codice e nome.
+pub const SYSTEM_LANGUAGES: [(&str, &str); 2] = [("it", "Italiano"), ("en", "Inglese")];
+
+/// Nome di una lingua (il codice se non è fra quelle note).
+pub fn language_label(code: &str) -> &str {
+    SYSTEM_LANGUAGES
+        .iter()
+        .find(|(known, _)| *known == code)
+        .map_or(code, |(_, name)| name)
+}

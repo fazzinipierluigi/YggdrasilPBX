@@ -412,7 +412,7 @@ pub const LANGUAGE_HINT: &str = "La lingua dei messaggi che Asterisk fa sentire 
 /// Lingua dei messaggi di sistema del tenant.
 #[component]
 pub fn LanguageCard(tenant: String, language: String, can_write: bool) -> impl IntoView {
-    let label = |value: &str| if value == "en" { "Inglese" } else { "Italiano" };
+    let label = |value: &str| crate::call_apps::language_label(value).to_string();
     if !can_write {
         return view! {
             <Card size=CardSize::Sm>
@@ -433,10 +433,10 @@ pub fn LanguageCard(tenant: String, language: String, can_write: bool) -> impl I
     let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
     let error = move || update.value().get().and_then(Result::err);
     let alert_tenant = tenant.clone();
-    let options = vec![
-        ("it".to_string(), "Italiano".to_string()),
-        ("en".to_string(), "Inglese".to_string()),
-    ];
+    let options: Vec<(String, String)> = crate::call_apps::SYSTEM_LANGUAGES
+        .iter()
+        .map(|(code, name)| ((*code).to_string(), (*name).to_string()))
+        .collect();
     view! {
         <Card size=CardSize::Sm>
             <CardHeader>

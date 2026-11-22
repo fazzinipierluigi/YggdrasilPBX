@@ -14,7 +14,8 @@ use crate::ui_manage::{
 };
 use crate::ui_queues::{QUEUES_ELENCO, QUEUES_LETTURA, QUEUES_SCRITTURA};
 use std::collections::BTreeMap;
-use std::io::{ErrorKind, Read};
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::config_gen::refused_exits_for_number;
@@ -25,7 +26,8 @@ use yggdrasil_telephony::route::{Destination, DestinationKind};
 use yggdrasil_telephony::settings::SystemLanguage;
 use yggdrasil_telephony::sound::SoundOrigin;
 use yggdrasil_ui::call_apps::{
-    MAX_SOUND_FILE, SOUND_INVALID, SOUND_TOO_LARGE, in_use_label, sound_file_error,
+    MAX_SOUND_FILE, SOUND_IMPORT_DIR, SOUND_IMPORT_UNAVAILABLE, SOUND_INVALID, SOUND_TOO_LARGE,
+    in_use_label, sound_file_error, sound_import_name_ok,
 };
 use yggdrasil_ui::server::{
     self as ui, CallAppRow, CallAppsBackend, DestinationChoices, DestinationOption, FollowMeForm,
@@ -568,78 +570,76 @@ fn sound_delete(tenant: String, name: String) -> ManageFuture<()> {
     })
 }
 
-const PATH_NOT_ABSOLUTE: &str = "Scrivi il percorso completo del file sul server, a partire da /.";
-const PATH_NOT_FOUND: &str =
-    "File non trovato. Il servizio non vede /tmp né /home: copialo per esempio in /srv.";
-const PATH_UNREADABLE: &str = "Il servizio non può leggere questo file.";
-const PATH_NOT_A_FILE: &str = "Il percorso non è un file.";
-const PATH_RESERVED: &str =
-    "Questa cartella è riservata al servizio: copia il file altrove e riprova.";
-
-/// Legge il file audio `path`. Il percorso arriva da chi usa la TUI e il
-/// servizio legge con i suoi diritti: solo file normali con estensione audio
-/// (anche dopo i collegamenti) e mai dentro la cartella dati di Asterisk, che
-/// contiene gli audio degli altri tenant.
-fn read_sound_path(path: &str, data_dir: &Path) -> Result<Vec<u8>, &'static str> {
-    let requested = Path::new(path);
-    if !requested.is_absolute() {
-        return Err(PATH_NOT_ABSOLUTE);
+/// Legge il file `file` dalla cartella di importazione del tenant `slug`
+/// sotto `base`. Il servizio legge con i suoi diritti: solo un nome singolo
+/// dentro la cartella del tenant, mai un collegamento né una FIFO, e un unico
+/// errore per mancante, illeggibile, non normale o riservato, così da qui non
+/// si scopre che cosa esiste sul server.
+pub fn read_import_file(
+    base: &Path,
+    data_dir: &Path,
+    slug: &str,
+    file: &str,
+) -> Result<Vec<u8>, &'static str> {
+    if !sound_import_name_ok(file) {
+        return Err(SOUND_IMPORT_UNAVAILABLE);
     }
-    if let Some(problem) = sound_file_error(path, 0) {
+    if let Some(problem) = sound_file_error(file, 0) {
         return Err(problem);
     }
-    let real = std::fs::canonicalize(requested).map_err(|error| match error.kind() {
-        ErrorKind::NotFound => PATH_NOT_FOUND,
-        _ => PATH_UNREADABLE,
-    })?;
-    if let Some(problem) = sound_file_error(&real.to_string_lossy(), 0) {
-        return Err(problem);
+    let dir = base.join(slug);
+    let is_dir = std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_dir());
+    if !is_dir {
+        return Err(SOUND_IMPORT_UNAVAILABLE);
     }
+    let real = std::fs::canonicalize(&dir).map_err(|_| SOUND_IMPORT_UNAVAILABLE)?;
     let reserved = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
     if real.starts_with(&reserved) {
-        return Err(PATH_RESERVED);
+        return Err(SOUND_IMPORT_UNAVAILABLE);
     }
-    // Prima di aprire: una FIFO bloccherebbe l'apertura.
-    let kind = std::fs::symlink_metadata(&real).map_err(|_| PATH_UNREADABLE)?;
-    if !kind.is_file() {
-        return Err(PATH_NOT_A_FILE);
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(real.join(file))
+        .map_err(|_| SOUND_IMPORT_UNAVAILABLE)?;
+    let meta = opened.metadata().map_err(|_| SOUND_IMPORT_UNAVAILABLE)?;
+    if !meta.is_file() {
+        return Err(SOUND_IMPORT_UNAVAILABLE);
     }
-    let file = std::fs::File::open(&real).map_err(|_| PATH_UNREADABLE)?;
-    let opened = file.metadata().map_err(|_| PATH_UNREADABLE)?;
-    if !opened.is_file() {
-        return Err(PATH_NOT_A_FILE);
-    }
-    if opened.len() > MAX_SOUND_FILE {
+    if meta.len() > MAX_SOUND_FILE {
         return Err(SOUND_TOO_LARGE);
     }
     let mut bytes = Vec::new();
-    file.take(MAX_SOUND_FILE + 1)
+    opened
+        .take(MAX_SOUND_FILE + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| PATH_UNREADABLE)?;
+        .map_err(|_| SOUND_IMPORT_UNAVAILABLE)?;
     if bytes.len() as u64 > MAX_SOUND_FILE {
         return Err(SOUND_TOO_LARGE);
     }
     Ok(bytes)
 }
 
-/// Caricamento da un percorso sul server, solo dalla TUI (il file non passa
-/// dal canale). `Sounds: Scrittura`; l'audio deve esistere nel tenant della
-/// sessione. Ogni problema del file va sul campo `path`.
-pub async fn sound_upload_path(
-    tenant: String,
-    name: String,
-    path: String,
+/// Importa `file` nell'audio `name`, che deve esistere nel tenant. Ogni
+/// problema del file va sul campo `path`.
+pub async fn import_sound(
+    state: &AppState,
+    context: &TenantContext,
+    base: &Path,
+    name: &str,
+    file: &str,
 ) -> Result<(), ManageError> {
-    let (state, context) = tenant_call(&tenant, SOUNDS_SCRITTURA).await?;
-    sounds::get(&state, &context, &name)
+    sounds::get(state, context, name)
         .await
         .map_err(|error| app_error(error, "name"))?;
-    let data_dir = state.asterisk_data_dir.clone();
-    let bytes = tokio::task::spawn_blocking(move || read_sound_path(&path, &data_dir))
-        .await
-        .map_err(|error| fail(ServiceError::internal(error), Entity::Settings))?
-        .map_err(|message| rejected_field("path", message))?;
-    match sounds::upload(&state, &context, &name, bytes).await {
+    let (base, data_dir) = (base.to_path_buf(), state.asterisk_data_dir.clone());
+    let (slug, owned) = (context.slug.as_str().to_string(), file.to_string());
+    let bytes =
+        tokio::task::spawn_blocking(move || read_import_file(&base, &data_dir, &slug, &owned))
+            .await
+            .map_err(|error| fail(ServiceError::internal(error), Entity::Settings))?
+            .map_err(|message| rejected_field("path", message))?;
+    match sounds::upload(state, context, name, bytes).await {
         Ok(_) => Ok(()),
         Err(ServiceError::Invalid { field: "file", .. }) => {
             Err(rejected_field("path", SOUND_INVALID))
@@ -647,6 +647,17 @@ pub async fn sound_upload_path(
         Err(ServiceError::TooLarge { .. }) => Err(rejected_field("path", SOUND_TOO_LARGE)),
         Err(error) => Err(app_error(error, "name")),
     }
+}
+
+/// Importazione dalla cartella del tenant, solo dalla TUI (il file non passa
+/// dal canale). `Sounds: Scrittura`.
+pub async fn sound_upload_path(
+    tenant: String,
+    name: String,
+    file: String,
+) -> Result<(), ManageError> {
+    let (state, context) = tenant_call(&tenant, SOUNDS_SCRITTURA).await?;
+    import_sound(&state, &context, Path::new(SOUND_IMPORT_DIR), &name, &file).await
 }
 
 // --- IVR -------------------------------------------------------------------

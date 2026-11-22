@@ -10,7 +10,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::Line;
 use serde_json::Value;
 
-use yggdrasil_ui::call_apps::DestinationContext;
+use yggdrasil_ui::call_apps::{DestinationContext, FOLLOW_ME_CONFIRM_HINT as CONFIRM_HINT};
 use yggdrasil_ui::pages::follow_me::FOLLOW_ME_DESCRIPTION;
 use yggdrasil_ui::server::{
     DestinationChoices, DestinationType, FollowMeForm, FollowMeStepForm, FollowMeView, ManageError,
@@ -29,7 +29,6 @@ use crate::ui::manage::{DetailKey, form_overlay, heading, item};
 
 const INITIAL_RING: u8 = 15;
 const STEP_RING: u8 = 20;
-const CONFIRM_HINT: &str = "Evita che la segreteria del cellulare prenda la chiamata.";
 const RING_HINT: &str =
     "Da 5 a 120 secondi. Per un ring group o una coda valgono i loro tempi: va per ultimo.";
 

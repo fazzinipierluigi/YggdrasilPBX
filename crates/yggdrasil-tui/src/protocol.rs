@@ -372,11 +372,11 @@ pub enum Op {
     SoundDelete {
         name: String,
     },
-    /// Carica nell'audio `name` il file `path` sul server: il file non
-    /// viaggia nel canale, lo legge il servizio.
+    /// Importa nell'audio `name` il file `file` (solo il nome) dalla cartella
+    /// di importazione del tenant: il file non viaggia nel canale.
     SoundUploadPath {
         name: String,
-        path: String,
+        file: String,
     },
     IvrsList,
     IvrGet {
@@ -1255,7 +1255,7 @@ mod tests {
             Op::SoundDelete { name: s() },
             Op::SoundUploadPath {
                 name: s(),
-                path: s(),
+                file: s(),
             },
             Op::IvrsList,
             Op::IvrGet { name: s() },

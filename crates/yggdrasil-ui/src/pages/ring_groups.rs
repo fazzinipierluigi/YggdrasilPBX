@@ -1,7 +1,11 @@
 //! Ring group del tenant: strategia, membri (interni e numeri esterni),
 //! destinazione se nessuno risponde, classe per le uscite esterne.
 
-use crate::call_apps::{DestinationContext, ring_strategy_label};
+use crate::call_apps::{
+    CALL_APP_NAME_HINT, DestinationContext, RING_CONFIRM_HINT, RING_DELETE_DESCRIPTION,
+    RING_MEMBERS_DESCRIPTION, RING_NUMBER_HINT, RING_STRATEGIES, RING_TIME_HINT,
+    ring_strategy_label,
+};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::pages::destination::{
@@ -292,7 +296,7 @@ fn RingGroupEditor(
         .unwrap_or_default()
     };
     let initial = serde_json::to_string(&form).unwrap_or_default();
-    let strategies: Vec<(String, String)> = ["all", "ordered", "memory"]
+    let strategies: Vec<(String, String)> = RING_STRATEGIES
         .iter()
         .map(|value| ((*value).to_string(), ring_strategy_label(value).to_string()))
         .collect();
@@ -323,18 +327,18 @@ fn RingGroupEditor(
                 <SectionCard title="Dati del ring group">
                     <div class=FORM_GRID>
                         <TextInput id="field-name" label="Nome" value=name readonly=!creating placeholder="commerciale"
-                            hint="Lettere, cifre e _. Non si potrà cambiare." message=at("name") />
+                            hint=CALL_APP_NAME_HINT message=at("name") />
                         <TextInput id="field-number" label="Numero interno (facoltativo)" value=number placeholder="800"
-                            hint="Senza numero si raggiunge solo come destinazione." message=at("number") />
+                            hint=RING_NUMBER_HINT message=at("number") />
                         <ChoiceField id="field-strategy" label="Strategia" value=strategy options=strategies message=at("strategy") />
                         <NumberInput id="field-ring" label="Squillo (secondi)" value=ring min="1" max="120"
-                            hint="Per membro se uno alla volta, totale se tutti insieme." />
+                            hint=RING_TIME_HINT />
                         <TextInput id="field-prefix" label="Prefisso del nome chiamante (facoltativo)" value=prefix placeholder="Vendite: " />
                         <ToggleField id="field-confirm" label="Conferma sui numeri esterni" value=confirm
-                            description="Chi risponde da un numero esterno preme 1: la segreteria del cellulare non prende la chiamata." />
+                            description=RING_CONFIRM_HINT />
                     </div>
                 </SectionCard>
-                <SectionCard title="Membri" description="Interni del tenant e numeri esterni, nell'ordine in cui squillano.">
+                <SectionCard title="Membri" description=RING_MEMBERS_DESCRIPTION>
                     <div class="flex flex-col gap-3" data-name="RingMembers">
                         <For each=move || rows.get() key=|row| row.id let:row>
                             <RingMemberRow row=row rows=rows extensions=extensions />
@@ -427,7 +431,7 @@ fn RingGroupDeleteCard(name: String, tenant: String, used_by: Vec<String>) -> im
     view! {
         <DeleteCard
             title="Elimina ring group"
-            description="Gli interni restano. Un ring group in uso non si può eliminare."
+            description=RING_DELETE_DESCRIPTION
             question=format!("Eliminare il ring group {name}?")
             blockers=Vec::new()
             other_blockers=used_by

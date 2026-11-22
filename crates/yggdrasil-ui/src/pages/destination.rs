@@ -2,7 +2,10 @@
 //! riusato in rotte, regole orarie, IVR, ring group, code e follow-me; la
 //! classe per le uscite esterne e l'avviso delle uscite rifiutate.
 
-use crate::call_apps::{DestinationContext, destination_kinds, refused_exit_text};
+use crate::call_apps::{
+    DESTINATION_FOREIGN_HINT, DESTINATION_NO_ITEMS, DESTINATION_NO_LIST, DestinationContext,
+    EXTERNAL_CLASS_HINT, SOUND_NO_LIST, destination_kinds, refused_exit_text,
+};
 use crate::components::ui::alert::{Alert, AlertTitle};
 use crate::components::ui::field::{
     Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldVariant,
@@ -148,7 +151,7 @@ pub fn DestinationEditor(
                     <Field class="gap-1.5">
                         <FieldLabel>{kind.label()}</FieldLabel>
                         <p class="flex min-h-9 items-center text-sm text-muted-foreground">
-                            "Nessun elemento di questo tipo: creane prima uno."
+                            {DESTINATION_NO_ITEMS}
                         </p>
                     </Field>
                 }
@@ -166,7 +169,7 @@ pub fn DestinationEditor(
                             <FieldLabel html_for=id.clone()>{title}</FieldLabel>
                             <Input id=id r#type=InputType::Tel autocomplete="off" placeholder=placeholder bind_value=text />
                             {(kind != DestinationType::External).then(|| view! {
-                                <FieldDescription class="text-xs">"Non hai accesso all'elenco: scrivi il nome o il numero."</FieldDescription>
+                                <FieldDescription class="text-xs">{DESTINATION_NO_LIST}</FieldDescription>
                             })}
                         </Field>
                     }
@@ -217,7 +220,7 @@ pub fn DestinationEditor(
             </div>
             {foreign.then(|| view! {
                 <FieldDescription class="text-xs" attr:data-name="DestinationForeign">
-                    "Questa destinazione resta com'è finché non ne scegli un'altra."
+                    {DESTINATION_FOREIGN_HINT}
                 </FieldDescription>
             })}
             {warning}
@@ -268,7 +271,7 @@ pub fn ExternalClassField(
                 {items}
             </SelectNative>
             <FieldDescription class="text-xs">
-                "Decide da quali rotte in uscita può partire una chiamata mandata a un numero esterno. Non c'è un valore predefinito: senza classe l'uscita è rifiutata."
+                {EXTERNAL_CLASS_HINT}
             </FieldDescription>
             {move || missing().then(|| view! { <FieldError>{EXTERNAL_CLASS_REQUIRED}</FieldError> })}
             {move || message.get().map(|text| view! { <FieldError>{text}</FieldError> })}
@@ -420,7 +423,7 @@ pub fn SoundField(
                 id=id
                 label=label
                 value=value
-                hint="Non hai accesso all'elenco degli audio: scrivi il nome dell'audio."
+                hint=SOUND_NO_LIST
                 message=message
             />
         }

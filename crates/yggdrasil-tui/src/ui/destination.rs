@@ -12,7 +12,11 @@ use std::str::FromStr;
 
 use ratatui::text::Line;
 
-use yggdrasil_ui::call_apps::{DestinationContext, destination_kinds, refused_exit_text};
+use yggdrasil_ui::call_apps::{
+    DESTINATION_FOREIGN_HINT as FOREIGN_HINT, DESTINATION_NO_ITEMS as NO_ITEMS_HINT,
+    DESTINATION_NO_LIST as NO_LIST_HINT, DestinationContext, EXTERNAL_CLASS_HINT as CLASS_HINT,
+    SOUND_NO_LIST as NO_SOUNDS_HINT, destination_kinds, refused_exit_text,
+};
 use yggdrasil_ui::routing::destination_text;
 use yggdrasil_ui::server::{
     DestinationChoices, DestinationOption, DestinationType, EXTERNAL_CLASS_REQUIRED,
@@ -26,14 +30,12 @@ use crate::ui::manage::heading;
 /// Massima priorità in coda.
 const MAX_QUEUE_PRIORITY: u8 = 10;
 const FOREIGN_LABEL: &str = "Valore attuale";
-const FOREIGN_HINT: &str = "Questa destinazione resta com'è finché non ne scegli un'altra.";
-const NO_ITEMS_HINT: &str = "Nessun elemento di questo tipo: creane prima uno.";
-const NO_LIST_HINT: &str = "Non hai accesso all'elenco: scrivi il nome o il numero.";
-const NO_SOUNDS_HINT: &str = "Non hai accesso all'elenco degli audio: scrivi il nome dell'audio.";
 const EXTERNAL_LABEL: &str = "Numero esterno";
 const PRIORITY_LABEL: &str = "Priorità in coda (0-10)";
 const NO_EXIT_LABEL: &str = "Nessuna uscita";
-const CLASS_HINT: &str = "Decide da quali rotte in uscita può partire una chiamata mandata a un numero esterno. Non c'è un valore predefinito: senza classe l'uscita è rifiutata.";
+
+/// L'elemento scelto non c'è più nella copia appena riletta.
+pub const ITEM_CHANGED: &str = "Questa voce è cambiata nel frattempo: controlla e riprova.";
 
 /// Valore del tipo di un'uscita facoltativa spenta.
 pub const NO_EXIT: &str = "";

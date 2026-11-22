@@ -11,7 +11,12 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::Line;
 use serde_json::Value;
 
-use yggdrasil_ui::call_apps::{DestinationContext, ring_strategy_label};
+use yggdrasil_ui::call_apps::{
+    CALL_APP_NAME_HINT as NAME_HINT, DestinationContext, RING_CONFIRM_HINT as CONFIRM_HINT,
+    RING_DELETE_DESCRIPTION as DELETE_DESCRIPTION, RING_MEMBERS_DESCRIPTION as MEMBERS_DESCRIPTION,
+    RING_NUMBER_HINT as NUMBER_HINT, RING_STRATEGIES as STRATEGIES, RING_TIME_HINT as RING_HINT,
+    ring_strategy_label,
+};
 use yggdrasil_ui::pages::ivrs::visible_call_apps;
 use yggdrasil_ui::pages::manage::Sort;
 use yggdrasil_ui::server::{
@@ -23,8 +28,8 @@ use crate::protocol::Op;
 use crate::ui::app::{Ctx, Effects, FormOverlay, Notice, Overlay, Submit, decode};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::destination::{
-    Editor, Slot, class_field, dash, is_external, number, payload, read_class, read_slot,
-    refused_lines, slot_fields, summary, toggle_field, used_by_lines,
+    Editor, ITEM_CHANGED, Slot, class_field, dash, is_external, number, payload, read_class,
+    read_slot, refused_lines, slot_fields, summary, toggle_field, used_by_lines,
 };
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, muted_style};
@@ -36,15 +41,7 @@ use crate::ui::shell::Section;
 #[derive(Debug, Clone)]
 pub struct RingGroups;
 
-const NAME_HINT: &str = "Lettere, cifre e _. Non si potrà cambiare.";
-const NUMBER_HINT: &str = "Facoltativo: senza numero si raggiunge solo come destinazione.";
-const RING_HINT: &str = "Per membro se uno alla volta, totale se tutti insieme.";
-const CONFIRM_HINT: &str = "Chi risponde da un numero esterno preme 1: la segreteria del cellulare non prende la chiamata.";
-const MEMBERS_DESCRIPTION: &str =
-    "Interni del tenant e numeri esterni, nell'ordine in cui squillano.";
-const DELETE_DESCRIPTION: &str = "Gli interni restano.";
 const BLOCKED_DESCRIPTION: &str = "Il ring group è in uso: togli prima questi riferimenti.";
-const STRATEGIES: [&str; 3] = ["all", "ordered", "memory"];
 
 const NO_ANSWER: Slot = Slot {
     kind: "no_answer",
@@ -226,6 +223,7 @@ impl Kind for RingGroups {
 
     const SECTION: Section = Section::RingGroups;
     const DETAIL_LEVEL: AccessLevel = AccessLevel::Elenco;
+    const REREAD_AFTER_FORM: bool = true;
     const NOUN: (&'static str, &'static str) = ("ring group", "ring group");
     const EMPTY_TITLE: &'static str = "Nessun ring group";
     const EMPTY_WRITE: &'static str =
@@ -307,29 +305,16 @@ impl Kind for RingGroups {
             .collect()
     }
 
+    /// Prima di ogni modifica di un membro si rilegge il gruppo: si salva
+    /// intero, e la copia aperta può essere vecchia.
     fn detail_key(key: KeyEvent, opened: &Opened<Self>) -> Option<DetailKey> {
-        let form = &opened.detail.form;
         match (key.code, opened.cursor) {
-            (KeyCode::Char('n'), _) | (KeyCode::Char('m'), Some(_)) => Some(DetailKey::Fetch {
+            (KeyCode::Char('n'), _)
+            | (KeyCode::Char('m'), Some(_))
+            | (KeyCode::Char('x'), Some(_)) => Some(DetailKey::Fetch {
                 code: key.code,
-                ops: vec![Op::RingGroupOptions],
+                ops: vec![Self::detail_op(opened.key), Op::RingGroupOptions],
             }),
-            (KeyCode::Char('x'), Some(index)) => {
-                let member = form.members.get(index)?;
-                let mut rest = form.clone();
-                rest.members.remove(index);
-                Some(DetailKey::Effects(Box::new(Effects::overlay(
-                    Overlay::Confirm(Confirm::new(
-                        format!("Togliere il membro dal ring group {}?", form.name),
-                        vec![member_text(member)],
-                        "togli",
-                        Then::Call {
-                            op: Box::new(save_op(false, &rest)),
-                            done: format!("Membro tolto dal ring group {}", form.name),
-                        },
-                    )),
-                ))))
-            }
             _ => None,
         }
     }
@@ -344,14 +329,45 @@ impl Kind for RingGroups {
     }
 
     fn detail_fetched(code: KeyCode, opened: &Opened<Self>, fetched: Vec<Value>) -> Effects {
-        let choices = match fetched.into_iter().next().map(decode).transpose() {
-            Ok(choices) => choices.unwrap_or_default(),
-            Err(error) => return Effects::notice(Notice::error(error.message)),
+        let mut fetched = fetched.into_iter();
+        let fresh = fetched
+            .next()
+            .map(decode::<Option<RingGroupDetail>>)
+            .transpose()
+            .map(Option::flatten);
+        let choices = fetched.next().map(decode).transpose();
+        let (fresh, choices) = match (fresh, choices) {
+            (Ok(Some(detail)), Ok(choices)) => (detail.form, choices.unwrap_or_default()),
+            (Ok(None), _) => return Effects::notice(Notice::error(NOT_FOUND)),
+            (Err(error), _) | (_, Err(error)) => {
+                return Effects::notice(Notice::error(error.message));
+            }
         };
-        let index = (code == KeyCode::Char('m'))
-            .then_some(opened.cursor)
-            .flatten();
-        Effects::overlay(member_overlay(&opened.detail.form, index, choices))
+        if code == KeyCode::Char('n') {
+            return Effects::overlay(member_overlay(&fresh, None, choices));
+        }
+        // Il membro scelto, ritrovato nel gruppo appena letto.
+        let chosen = opened
+            .cursor
+            .and_then(|index| opened.detail.form.members.get(index));
+        let Some(index) = chosen.and_then(|old| fresh.members.iter().position(|m| m == old)) else {
+            return Effects::notice(Notice::error(ITEM_CHANGED));
+        };
+        if code == KeyCode::Char('m') {
+            return Effects::overlay(member_overlay(&fresh, Some(index), choices));
+        }
+        let member = fresh.members[index].clone();
+        let mut rest = fresh.clone();
+        rest.members.remove(index);
+        Effects::overlay(Overlay::Confirm(Confirm::new(
+            format!("Togliere il membro dal ring group {}?", fresh.name),
+            vec![member_text(&member)],
+            "togli",
+            Then::Call {
+                op: Box::new(save_op(false, &rest)),
+                done: format!("Membro tolto dal ring group {}", fresh.name),
+            },
+        )))
     }
 
     fn blockers_op(key: &str) -> Option<Op> {

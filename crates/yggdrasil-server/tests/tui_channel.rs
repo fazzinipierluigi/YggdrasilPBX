@@ -2164,17 +2164,12 @@ fn short_wav() -> Vec<u8> {
     out
 }
 
-fn upload(name: &str, path: &Path) -> Op {
-    Op::SoundUploadPath {
-        name: name.to_string(),
-        path: path.display().to_string(),
-    }
-}
-
-/// Il caricamento da percorso: errori sul campo, permesso e isolamento (mai
-/// i file audio di un altro tenant, nemmeno con un collegamento).
+/// Importazione dalla cartella del tenant: solo un nome, solo la cartella
+/// propria, niente collegamenti né FIFO, un errore unico.
 #[tokio::test]
-async fn sound_upload_from_a_path_checks_permission_and_isolation() {
+async fn sound_import_stays_in_the_tenant_folder() {
+    use yggdrasil_server::ui_call_apps::{import_sound, read_import_file};
+    use yggdrasil_ui::call_apps::{SOUND_IMPORT_UNAVAILABLE, SOUND_WRONG_TYPE};
     let (_mongo, service) = seeded().await;
     let state = &service.state;
     for tenant in ["acme", "beta"] {
@@ -2195,39 +2190,86 @@ async fn sound_upload_from_a_path_checks_permission_and_isolation() {
     .await;
     let (mut acme, _) = Client::connect(&service.socket).await;
     acme.login(Some("acme"), "audio", "password123").await;
-    let (mut beta, _) = Client::connect(&service.socket).await;
-    beta.login(Some("beta"), "audio", "password123").await;
     let (mut reader, _) = Client::connect(&service.socket).await;
     reader.login(Some("acme"), "ascolta", "password123").await;
-
-    let create = |name: &str| Op::SoundCreate {
-        name: name.to_string(),
+    acme.call(Op::SoundCreate {
+        name: "saluto".into(),
         description: String::new(),
         phone_code: String::new(),
-    };
-    acme.call(create("saluto")).await.unwrap();
-    beta.call(create("privato")).await.unwrap();
+    })
+    .await
+    .unwrap();
 
-    let files = tempfile::tempdir().unwrap();
-    let good = files.path().join("saluto.wav");
-    std::fs::write(&good, short_wav()).unwrap();
-    let text = files.path().join("nota.txt");
-    std::fs::write(&text, "testo").unwrap();
-    let fake = files.path().join("finto.wav");
-    std::fs::write(&fake, "non è un wav").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().join("import");
+    let (own, other) = (base.join("acme"), base.join("beta"));
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(own.join("saluto.wav"), short_wav()).unwrap();
+    std::fs::write(own.join("finto.wav"), "non è un wav").unwrap();
+    std::fs::write(other.join("privato.wav"), short_wav()).unwrap();
+    std::fs::create_dir(own.join("cartella.wav")).unwrap();
+    std::os::unix::fs::symlink(other.join("privato.wav"), own.join("link.wav")).unwrap();
+    let fifo = std::ffi::CString::new(own.join("fifo.wav").to_str().unwrap()).unwrap();
+    // SAFETY: percorso valido terminato da NUL, per la sola durata della chiamata.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    // La cartella di un tenant come collegamento a quella di un altro.
+    std::os::unix::fs::symlink(&other, base.join("gamma")).unwrap();
 
-    assert_eq!(reader.call(upload("saluto", &good)).await, denied());
-    for (path, why) in [
-        (files.path().join("assente.wav"), "inesistente"),
-        (text.clone(), "non audio"),
-        (fake.clone(), "contenuto"),
-        (PathBuf::from("relativo.wav"), "relativo"),
-        (files.path().to_path_buf(), "cartella"),
+    let data = state.asterisk_data_dir.clone();
+    let read = |slug: &str, file: &str| read_import_file(&base, &data, slug, file);
+    assert_eq!(read("acme", "saluto.wav").unwrap(), short_wav());
+    for (slug, file) in [
+        ("acme", "assente.wav"),
+        ("acme", "privato.wav"),
+        ("acme", "link.wav"),
+        ("acme", "cartella.wav"),
+        ("acme", "../beta/privato.wav"),
+        ("acme", "..wav"),
+        ("acme", "a/b.wav"),
+        ("acme", "/etc/passwd.wav"),
+        ("acme", "a\0b.wav"),
+        ("acme", ""),
+        ("gamma", "privato.wav"),
+        ("delta", "saluto.wav"),
     ] {
-        let error = acme.call(upload("saluto", &path)).await.unwrap_err();
-        assert_eq!(error.field.as_deref(), Some("path"), "{why}: {error:?}");
+        assert_eq!(
+            read(slug, file),
+            Err(SOUND_IMPORT_UNAVAILABLE),
+            "{slug}/{file}"
+        );
     }
-    acme.call(upload("saluto", &good)).await.unwrap();
+    // Una FIFO non blocca: stesso errore, entro il tempo del test.
+    let (fifo_base, fifo_data) = (base.clone(), data.clone());
+    let outcome = tokio::time::timeout(
+        TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            read_import_file(&fifo_base, &fifo_data, "acme", "fifo.wav")
+        }),
+    )
+    .await
+    .expect("la FIFO ha bloccato la lettura")
+    .unwrap();
+    assert_eq!(outcome, Err(SOUND_IMPORT_UNAVAILABLE));
+    assert_eq!(read("acme", "nota.txt"), Err(SOUND_WRONG_TYPE));
+    // Dentro i dati del servizio: rifiutata anche se è la cartella del tenant.
+    let inside = data.join("import");
+    std::fs::create_dir_all(inside.join("acme")).unwrap();
+    std::fs::write(inside.join("acme/saluto.wav"), short_wav()).unwrap();
+    assert_eq!(
+        read_import_file(&inside, &data, "acme", "saluto.wav"),
+        Err(SOUND_IMPORT_UNAVAILABLE)
+    );
+
+    let tenant = |slug: &str| {
+        let slug = TenantSlug::parse(slug).unwrap();
+        let db = state.mongo.tenant(&slug);
+        TenantContext { slug, db }
+    };
+    let context = tenant("acme");
+    import_sound(state, &context, &base, "saluto", "saluto.wav")
+        .await
+        .unwrap();
     let row = acme
         .call(Op::SoundGet {
             name: "saluto".into(),
@@ -2236,28 +2278,28 @@ async fn sound_upload_from_a_path_checks_permission_and_isolation() {
         .unwrap();
     assert_eq!(row["state"], "Uploaded");
     assert!(row["duration_ms"].as_u64().unwrap() > 0);
-
-    // Un altro tenant non vede l'audio e non può caricarci sopra.
-    let other = beta
-        .call(Op::SoundGet {
-            name: "saluto".into(),
-        })
+    let error = import_sound(state, &context, &base, "saluto", "finto.wav")
         .await
-        .unwrap();
-    assert!(other.is_null());
-    assert!(beta.call(upload("saluto", &good)).await.is_err());
+        .unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("path"));
+    // L'audio di un altro tenant non si raggiunge.
+    assert!(
+        import_sound(state, &tenant("beta"), &base, "saluto", "privato.wav")
+            .await
+            .is_err()
+    );
 
-    // Mai i file del servizio: né direttamente né con un collegamento.
-    beta.call(upload("privato", &good)).await.unwrap();
-    let foreign =
-        yggdrasil_telephony::sound::sound_dir(&state.asterisk_data_dir, "beta").join("privato.wav");
-    assert!(foreign.is_file(), "{}", foreign.display());
-    let error = acme.call(upload("saluto", &foreign)).await.unwrap_err();
-    assert_eq!(error.field.as_deref(), Some("path"));
-    let link = files.path().join("collegamento.wav");
-    std::os::unix::fs::symlink(&foreign, &link).unwrap();
-    let error = acme.call(upload("saluto", &link)).await.unwrap_err();
-    assert_eq!(error.field.as_deref(), Some("path"));
+    // Dal canale: permesso, poi la cartella vera (qui non esiste): errore unico.
+    let upload = |file: &str| Op::SoundUploadPath {
+        name: "saluto".into(),
+        file: file.to_string(),
+    };
+    assert_eq!(reader.call(upload("saluto.wav")).await, denied());
+    for file in ["saluto.wav", "../beta/privato.wav"] {
+        let error = acme.call(upload(file)).await.unwrap_err();
+        assert_eq!(error.field.as_deref(), Some("path"), "{file}");
+        assert_eq!(error.message, SOUND_IMPORT_UNAVAILABLE, "{file}");
+    }
     service.shutdown().await;
 }
 
@@ -2374,7 +2416,7 @@ async fn call_app_ops_keep_permissions_and_tenant_isolation() {
         },
         Op::SoundUploadPath {
             name: "benvenuto".into(),
-            path: "/tmp/a.wav".into(),
+            file: "a.wav".into(),
         },
     ] {
         assert_eq!(lister.call(op).await, denied());

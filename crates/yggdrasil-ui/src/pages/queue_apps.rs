@@ -1,7 +1,10 @@
 //! Coda completa nella sua pagina: musica, annunci, uscite, operatori
 //! autorizzati e vista dal vivo con entra, esci e pausa.
 
-use crate::call_apps::DestinationContext;
+use crate::call_apps::{
+    DestinationContext, QUEUE_AGENTS_TEXT_HINT, QUEUE_EXITS_DESCRIPTION, QUEUE_LIVE_DESCRIPTION,
+    QUEUE_NO_AGENTS,
+};
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::checkbox::Checkbox;
@@ -136,7 +139,7 @@ fn QueueLiveCard(
             })
             .collect_view();
         let empty = no_agents.then(|| {
-            view! { <p class="text-sm text-muted-foreground">"Nessun operatore: aggiungi membri o interni autorizzati."</p> }
+            view! { <p class="text-sm text-muted-foreground">{QUEUE_NO_AGENTS}</p> }
         });
         view! {
             <p class="text-sm" data-name="QueueWaiting">{format!("Chiamate in attesa: {waiting}")}</p>
@@ -147,7 +150,7 @@ fn QueueLiveCard(
     };
     view! {
         <div data-name="QueueLive">
-            <SectionCard title="Operatori dal vivo" description="Stato letto da Asterisk, aggiornato ogni pochi secondi.">
+            <SectionCard title="Operatori dal vivo" description=QUEUE_LIVE_DESCRIPTION>
                 <div class="flex flex-col gap-3">
                     {move || error.get().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
                     {body}
@@ -302,7 +305,7 @@ fn QueueAppEditor(
                     label="Interni autorizzati"
                     value=text
                     placeholder="101,102"
-                    hint="Non hai accesso all'elenco degli interni: scrivi i numeri separati da virgole."
+                    hint=QUEUE_AGENTS_TEXT_HINT
                 />
             }
                 .into_any()
@@ -340,7 +343,7 @@ fn QueueAppEditor(
                     {agent_field}
                 </SectionCard>
                 <div data-name="QueueExits">
-                    <SectionCard title="Uscite" description="Una coda non esce direttamente verso un numero esterno: per farlo usa un ring group con un membro esterno.">
+                    <SectionCard title="Uscite" description=QUEUE_EXITS_DESCRIPTION>
                         <div class="flex flex-col gap-3">
                             <div class=FORM_GRID>
                                 <NumberInput id="field-max-wait" label="Attesa massima (secondi)" value=max_wait min="1" hint="Vuoto: senza limite." />

@@ -11,7 +11,11 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::Line;
 use serde_json::Value;
 
-use yggdrasil_ui::call_apps::DestinationContext;
+use yggdrasil_ui::call_apps::{
+    DestinationContext, QUEUE_AGENTS_TEXT_HINT as AGENTS_TEXT_HINT,
+    QUEUE_EXITS_DESCRIPTION as EXITS_HINT, QUEUE_LIVE_DESCRIPTION as LIVE_DESCRIPTION,
+    QUEUE_NO_AGENTS as NO_AGENTS,
+};
 use yggdrasil_ui::pages::manage::Sort;
 use yggdrasil_ui::pages::queue_apps::agent_state_label;
 use yggdrasil_ui::pages::queues::{
@@ -44,11 +48,6 @@ pub struct Queues;
 
 const MEMBERS_HINT: &str = "Gli interni che squillano per le chiamate della coda. Scrivi per filtrare l'elenco, ←→ per scorrerlo, Spazio per scegliere o togliere.";
 
-const LIVE_DESCRIPTION: &str = "Stato letto da Asterisk, aggiornato ogni pochi secondi.";
-const NO_AGENTS: &str = "Nessun operatore: aggiungi membri o interni autorizzati.";
-const EXITS_HINT: &str = "Una coda non esce direttamente verso un numero esterno: per farlo usa un ring group con un membro esterno.";
-const AGENTS_TEXT_HINT: &str =
-    "Non hai accesso all'elenco degli interni: scrivi i numeri separati da virgole.";
 const AGENTS_HINT: &str = "Possono entrare e uscire con *45 o da qui. Scrivi per filtrare, ←→ per scorrere, Spazio per scegliere.";
 const LIMIT_MISSING: &str = "Imposta questo limite: senza, l'uscita scelta non scatta mai.";
 
@@ -444,6 +443,8 @@ impl Kind for Queues {
                     lines.push(Line::raw(NO_AGENTS));
                 }
             }
+            // L'errore della lettura è già sopra.
+            None if opened.more_errors.first().is_some_and(Option::is_some) => {}
             None => lines.push(Line::styled("Lettura…", muted_style())),
         }
         lines

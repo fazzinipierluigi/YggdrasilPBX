@@ -53,6 +53,7 @@ rustix = { version = "1.1.5", features = ["process"] }
 # `include-exclude`: esclusione dei file non serviti; `deterministic-timestamps`:
 # nessuna data di modifica dei file nel binario (build riproducibile).
 rust-embed = { workspace = true, features = ["interpolate-folder-path", "debug-embed", "include-exclude", "deterministic-timestamps"] }
+libc = "0.2.189"
 
 [dev-dependencies]
 futures = { workspace = true }
@@ -62,4 +63,3 @@ reqwest = { workspace = true, features = ["json"] }
 tempfile = { workspace = true }
 testcontainers-modules = { version = "0.15.0", features = ["mongo"] }
 tower = { version = "0.5.3", features = ["util"] }
-libc = "0.2.189"

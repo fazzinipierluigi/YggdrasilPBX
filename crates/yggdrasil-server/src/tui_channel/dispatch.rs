@@ -202,8 +202,8 @@ async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             phone_code,
         } => json((a.sound_update)(t, name, description, phone_code).await),
         Op::SoundDelete { name } => json((a.sound_delete)(t, name).await),
-        Op::SoundUploadPath { name, path } => {
-            json(crate::ui_call_apps::sound_upload_path(t, name, path).await)
+        Op::SoundUploadPath { name, file } => {
+            json(crate::ui_call_apps::sound_upload_path(t, name, file).await)
         }
         Op::IvrsList => json((a.ivrs_list)(t).await),
         Op::IvrGet { name } => json((a.ivr_get)(t, name).await),

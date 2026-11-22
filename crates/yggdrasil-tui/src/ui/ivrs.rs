@@ -11,7 +11,12 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::Line;
 use serde_json::Value;
 
-use yggdrasil_ui::call_apps::{DestinationContext, ivr_digit_overlaps, ivr_duplicate_keys};
+use yggdrasil_ui::call_apps::{
+    CALL_APP_NAME_HINT as NAME_HINT, DestinationContext,
+    IVR_DELETE_DESCRIPTION as DELETE_DESCRIPTION, IVR_DIRECT_HINT as DIRECT_HINT,
+    IVR_NUMBER_HINT as NUMBER_HINT, IVR_OPTIONS_DESCRIPTION as OPTIONS_DESCRIPTION,
+    ivr_digit_overlaps, ivr_duplicate_keys,
+};
 use yggdrasil_ui::pages::ivrs::{IVR_KEYS, visible_call_apps};
 use yggdrasil_ui::pages::manage::Sort;
 use yggdrasil_ui::server::{
@@ -23,8 +28,8 @@ use crate::protocol::Op;
 use crate::ui::app::{Ctx, Effects, FormOverlay, Notice, Overlay, Submit, decode};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::destination::{
-    Editor, Slot, class_field, dash, is_external, number, payload, read_class, read_slot,
-    refused_lines, slot_fields, sound_field, summary, toggle_field, used_by_lines,
+    Editor, ITEM_CHANGED, Slot, class_field, dash, is_external, number, payload, read_class,
+    read_slot, refused_lines, slot_fields, sound_field, summary, toggle_field, used_by_lines,
 };
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, muted_style};
@@ -36,13 +41,6 @@ use crate::ui::shell::Section;
 #[derive(Debug, Clone)]
 pub struct Ivrs;
 
-const NAME_HINT: &str = "Lettere, cifre e _. Non si potrà cambiare.";
-const NUMBER_HINT: &str = "Facoltativo: senza numero l'IVR si raggiunge solo come destinazione.";
-const DIRECT_HINT: &str =
-    "Chi chiama può comporre il numero di un interno. Attesa fra le cifre: 2 secondi.";
-const OPTIONS_DESCRIPTION: &str =
-    "Ogni tasto porta a una destinazione; un tasto può anche tornare a questo menu.";
-const DELETE_DESCRIPTION: &str = "Chi lo raggiunge non sentirà più il menu.";
 const BLOCKED_DESCRIPTION: &str = "L'IVR è in uso: togli prima questi riferimenti.";
 
 const NO_INPUT: Slot = Slot {
@@ -238,6 +236,7 @@ impl Kind for Ivrs {
 
     const SECTION: Section = Section::Ivrs;
     const DETAIL_LEVEL: AccessLevel = AccessLevel::Elenco;
+    const REREAD_AFTER_FORM: bool = true;
     const NOUN: (&'static str, &'static str) = ("IVR", "IVR");
     const EMPTY_TITLE: &'static str = "Nessun IVR";
     const EMPTY_WRITE: &'static str =
@@ -328,29 +327,16 @@ impl Kind for Ivrs {
             .collect()
     }
 
+    /// Prima di ogni modifica di un'opzione si rilegge l'IVR: si salva
+    /// intero, e la copia aperta può essere vecchia.
     fn detail_key(key: KeyEvent, opened: &Opened<Self>) -> Option<DetailKey> {
-        let form = &opened.detail.form;
         match (key.code, opened.cursor) {
-            (KeyCode::Char('n'), _) | (KeyCode::Char('m'), Some(_)) => Some(DetailKey::Fetch {
+            (KeyCode::Char('n'), _)
+            | (KeyCode::Char('m'), Some(_))
+            | (KeyCode::Char('x'), Some(_)) => Some(DetailKey::Fetch {
                 code: key.code,
-                ops: vec![Op::IvrOptions],
+                ops: vec![Self::detail_op(opened.key), Op::IvrOptions],
             }),
-            (KeyCode::Char('x'), Some(index)) => {
-                let option = form.options.get(index)?;
-                let mut rest = form.clone();
-                rest.options.remove(index);
-                Some(DetailKey::Effects(Box::new(Effects::overlay(
-                    Overlay::Confirm(Confirm::new(
-                        format!("Togliere il tasto {} dall'IVR {}?", option.key, form.name),
-                        vec![summary(&option.destination)],
-                        "togli",
-                        Then::Call {
-                            op: Box::new(save_op(false, &rest)),
-                            done: format!("Opzione tolta dall'IVR {}", form.name),
-                        },
-                    )),
-                ))))
-            }
             _ => None,
         }
     }
@@ -365,14 +351,47 @@ impl Kind for Ivrs {
     }
 
     fn detail_fetched(code: KeyCode, opened: &Opened<Self>, fetched: Vec<Value>) -> Effects {
-        let choices = match fetched.into_iter().next().map(decode).transpose() {
-            Ok(choices) => choices.unwrap_or_default(),
-            Err(error) => return Effects::notice(Notice::error(error.message)),
+        let mut fetched = fetched.into_iter();
+        let fresh = fetched
+            .next()
+            .map(decode::<Option<IvrDetail>>)
+            .transpose()
+            .map(Option::flatten);
+        let choices = fetched.next().map(decode).transpose();
+        let (fresh, choices) = match (fresh, choices) {
+            (Ok(Some(detail)), Ok(choices)) => (detail.form, choices.unwrap_or_default()),
+            (Ok(None), _) => return Effects::notice(Notice::error(NOT_FOUND)),
+            (Err(error), _) | (_, Err(error)) => {
+                return Effects::notice(Notice::error(error.message));
+            }
         };
-        let index = (code == KeyCode::Char('m'))
-            .then_some(opened.cursor)
-            .flatten();
-        Effects::overlay(option_overlay(&opened.detail.form, index, choices))
+        if code == KeyCode::Char('n') {
+            return Effects::overlay(option_overlay(&fresh, None, choices));
+        }
+        // L'opzione scelta, ritrovata per tasto nell'IVR appena letto.
+        let chosen = opened
+            .cursor
+            .and_then(|index| opened.detail.form.options.get(index));
+        let Some(index) =
+            chosen.and_then(|old| fresh.options.iter().position(|o| o.key == old.key))
+        else {
+            return Effects::notice(Notice::error(ITEM_CHANGED));
+        };
+        if code == KeyCode::Char('m') {
+            return Effects::overlay(option_overlay(&fresh, Some(index), choices));
+        }
+        let option = fresh.options[index].clone();
+        let mut rest = fresh.clone();
+        rest.options.remove(index);
+        Effects::overlay(Overlay::Confirm(Confirm::new(
+            format!("Togliere il tasto {} dall'IVR {}?", option.key, fresh.name),
+            vec![summary(&option.destination)],
+            "togli",
+            Then::Call {
+                op: Box::new(save_op(false, &rest)),
+                done: format!("Opzione tolta dall'IVR {}", fresh.name),
+            },
+        )))
     }
 
     fn blockers_op(key: &str) -> Option<Op> {

@@ -1,6 +1,6 @@
 //! Sezione Audio del tenant: elenco, dettaglio con chi usa l'audio e il
-//! codice per registrarlo dal telefono, voce nuova, modifica, caricamento da
-//! un percorso sul server (la TUI gira sul server; niente ascolto) ed
+//! codice per registrarlo dal telefono, voce nuova, modifica, importazione
+//! di un file dalla cartella del tenant sul server (niente ascolto) ed
 //! eliminazione, bloccata se l'audio è in uso. Si vede con `Sounds: Elenco`
 //! e si gestisce con `Sounds: Scrittura`.
 
@@ -8,7 +8,12 @@ use crossterm::event::KeyCode;
 use ratatui::text::Line;
 use serde_json::Value;
 
-use yggdrasil_ui::call_apps::{duration_label, phone_record_instructions, sound_file_error};
+use yggdrasil_ui::call_apps::{
+    SOUND_CODE_HINT as CODE_HINT, SOUND_DELETE_DESCRIPTION as DELETE_DESCRIPTION,
+    SOUND_IMPORT_HINT, SOUND_IMPORT_UNAVAILABLE, SOUND_NAME_HINT as NAME_HINT,
+    SOUND_NO_CODE as NO_CODE, duration_label, phone_record_instructions, sound_file_error,
+    sound_import_name_ok,
+};
 use yggdrasil_ui::pages::manage::Sort;
 use yggdrasil_ui::pages::sounds::visible_sounds;
 use yggdrasil_ui::server::{AccessLevel, ManageError, Permissions, SoundRow, SoundState};
@@ -25,14 +30,8 @@ use crate::ui::shell::Section;
 #[derive(Debug, Clone)]
 pub struct Sounds;
 
-const NAME_HINT: &str = "Lettere, cifre e _, al massimo 64 caratteri. Non si potrà cambiare.";
-const CODE_HINT: &str = "Da 1 a 4 cifre: serve per registrare l'audio dal telefono con *77.";
-const PATH_HINT: &str = "Percorso completo di un file WAV o MP3 sul server, al massimo 20 MB e 10 minuti, leggibile dall'utente yggdrasil. Non in /tmp né in /home, che il servizio non vede: per esempio /srv/audio/benvenuto.mp3.";
-const PATH_MISSING: &str = "Scrivi il percorso del file sul server.";
-const DELETE_DESCRIPTION: &str = "L'audio e i suoi file vengono cancellati.";
+const PATH_MISSING: &str = "Scrivi il nome del file.";
 const BLOCKED_DESCRIPTION: &str = "L'audio è in uso: togli prima questi riferimenti.";
-const NO_CODE: &str =
-    "Dai un codice telefono all'audio per registrarlo da un interno autorizzato con *77.";
 
 /// Che cosa salva un modulo della sezione.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,9 +48,9 @@ fn upload_form(name: &str) -> FormOverlay {
         Form::new(
             &format!("Carica il file dell'audio {name}"),
             vec![
-                Field::text("path", "Percorso sul server")
+                Field::text("path", "Nome del file")
                     .max_chars(400)
-                    .hint(PATH_HINT),
+                    .hint(SOUND_IMPORT_HINT),
             ],
         ),
         Submit::Sound(SoundSave::Upload(name.to_string())),
@@ -258,12 +257,15 @@ pub fn op(save: &SoundSave, form: &Form) -> Result<Op, ManageError> {
             if path.is_empty() {
                 return Err(ManageError::at("path", PATH_MISSING));
             }
+            if !sound_import_name_ok(&path) {
+                return Err(ManageError::at("path", SOUND_IMPORT_UNAVAILABLE));
+            }
             if let Some(problem) = sound_file_error(&path, 0) {
                 return Err(ManageError::at("path", problem));
             }
             Op::SoundUploadPath {
                 name: name.clone(),
-                path,
+                file: path,
             }
         }
     })

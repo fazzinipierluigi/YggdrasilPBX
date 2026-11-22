@@ -1,7 +1,10 @@
 //! IVR del tenant: elenco, creazione e modifica con le opzioni a tasti, le
 //! uscite «nessuna scelta» e «non valida» e la classe per le uscite esterne.
 
-use crate::call_apps::{DestinationContext, ivr_digit_overlaps, ivr_duplicate_keys};
+use crate::call_apps::{
+    CALL_APP_NAME_HINT, DestinationContext, IVR_DELETE_DESCRIPTION, IVR_DIRECT_HINT,
+    IVR_NUMBER_HINT, IVR_OPTIONS_DESCRIPTION, ivr_digit_overlaps, ivr_duplicate_keys,
+};
 use crate::components::ui::alert::{Alert, AlertDescription};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::dialog::use_dialog_trigger_id;
@@ -437,15 +440,15 @@ fn IvrEditor(
                 <SectionCard title="Dati dell'IVR">
                     <div class=FORM_GRID>
                         <TextInput id="field-name" label="Nome" value=name readonly=!creating placeholder="benvenuto"
-                            hint="Lettere, cifre e _. Non si potrà cambiare." message=at("name") />
+                            hint=CALL_APP_NAME_HINT message=at("name") />
                         <TextInput id="field-number" label="Numero interno (facoltativo)" value=number placeholder="700"
-                            hint="Senza numero l'IVR si raggiunge solo come destinazione." message=at("number") />
+                            hint=IVR_NUMBER_HINT message=at("number") />
                         <SoundField id="field-greeting" label="Audio d'apertura" value=greeting choices=choices none="Scegli un audio" message=at("greeting") />
                         <ToggleField id="field-direct" label="Composizione diretta" value=direct
-                            description="Chi chiama può comporre il numero di un interno. Attesa fra le cifre: 2 secondi." />
+                            description=IVR_DIRECT_HINT />
                     </div>
                 </SectionCard>
-                <SectionCard title="Opzioni" description="Ogni tasto porta a una destinazione; un tasto può anche tornare a questo menu.">
+                <SectionCard title="Opzioni" description=IVR_OPTIONS_DESCRIPTION>
                     <div class="flex flex-col gap-3" data-name="IvrOptions">
                         {move || {
                             let warnings = overlaps();
@@ -563,7 +566,7 @@ fn IvrDeleteCard(name: String, tenant: String, used_by: Vec<String>) -> impl Int
     view! {
         <DeleteCard
             title="Elimina IVR"
-            description="Chi lo raggiunge non sentirà più il menu. Un IVR in uso non si può eliminare."
+            description=IVR_DELETE_DESCRIPTION
             question=format!("Eliminare l'IVR {name}?")
             blockers=Vec::new()
             other_blockers=used_by

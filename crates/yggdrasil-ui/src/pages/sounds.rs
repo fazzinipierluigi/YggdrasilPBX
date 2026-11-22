@@ -1,7 +1,10 @@
 //! Libreria di audio del tenant: elenco, voce nuova, modifica, caricamento
 //! con avanzamento, ascolto senza controlli nativi, codice telefono.
 
-use crate::call_apps::{duration_label, phone_record_instructions, sound_file_error};
+use crate::call_apps::{
+    SOUND_CODE_HINT as CODE_HINT, SOUND_DELETE_DESCRIPTION, SOUND_NAME_HINT as NAME_HINT,
+    SOUND_NO_CODE, duration_label, phone_record_instructions, sound_file_error,
+};
 use crate::components::ui::attachment::{
     Attachment, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle,
 };
@@ -32,8 +35,6 @@ use wasm_bindgen::closure::Closure;
 
 const FORM: &str = "sound-form";
 const FIELDS: &[&str] = &["name", "description", "phone_code"];
-const NAME_HINT: &str = "Lettere, cifre e _, al massimo 64 caratteri. Non si potrà cambiare.";
-const CODE_HINT: &str = "Da 1 a 4 cifre: serve per registrare l'audio dal telefono con *77.";
 
 /// Righe che corrispondono alla ricerca, in ordine di nome.
 pub fn visible_sounds(rows: &[SoundRow], query: &str, sort: Sort) -> Vec<SoundRow> {
@@ -261,8 +262,7 @@ fn SoundEditor(row: SoundRow, tenant: String, notice: Option<&'static str>) -> i
     let instructions = move || {
         let code = code.get();
         if code.trim().is_empty() {
-            "Dai un codice telefono all'audio per registrarlo da un interno autorizzato con *77."
-                .to_string()
+            SOUND_NO_CODE.to_string()
         } else {
             phone_record_instructions(code.trim())
         }
@@ -540,7 +540,7 @@ fn SoundDeleteCard(name: String, tenant: String, used_by: Vec<String>) -> impl I
     view! {
         <DeleteCard
             title="Elimina audio"
-            description="Il file e la voce spariscono. Un audio in uso non si può eliminare."
+            description=SOUND_DELETE_DESCRIPTION
             question=format!("Eliminare l'audio {name}?")
             blockers=Vec::new()
             other_blockers=used_by

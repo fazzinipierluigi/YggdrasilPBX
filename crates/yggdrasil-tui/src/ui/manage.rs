@@ -242,6 +242,9 @@ pub trait Kind: Clone + fmt::Debug {
     const LIST_PERIOD: Option<Duration> = None;
     /// Il dettaglio si aggiorna da solo.
     const DETAIL_PERIOD: Option<Duration> = None;
+    /// I dati riletti per un modulo del dettaglio possono essere più nuovi
+    /// di quelli a video: il dettaglio si rilegge.
+    const REREAD_AFTER_FORM: bool = false;
     /// Nome al singolare e al plurale ("interno", "interni").
     const NOUN: (&'static str, &'static str);
     /// "Nessun interno".
@@ -357,8 +360,10 @@ pub struct Opened<'a, K: Kind> {
     pub detail: &'a K::Detail,
     pub extra: Option<&'a K::Extra>,
     /// Risposte di [`Kind::more_ops`], nello stesso ordine (`None`: non
-    /// ancora arrivata).
+    /// ancora arrivata o fallita).
     pub more: &'a [Option<Value>],
+    /// Errore dell'ultima lettura di ciascuna, nello stesso ordine.
+    pub more_errors: &'a [Option<String>],
     /// Elemento scelto fra quelli di [`Kind::items`] (`None` se non ce ne
     /// sono o senza `Scrittura`).
     pub cursor: Option<usize>,
@@ -445,7 +450,9 @@ struct Detail<K: Kind> {
     extra_error: Option<String>,
     /// Risposte di [`Kind::more_ops`].
     more: Vec<Option<Value>>,
-    more_error: Option<String>,
+    /// Errore dell'ultima lettura di ciascuna: il suo valore è svuotato, mai
+    /// mostrato né usato per agire come se fosse attuale.
+    more_errors: Vec<Option<String>>,
     /// Elemento scelto fra quelli di [`Kind::items`].
     cursor: usize,
     /// Scrittura di un [`DetailKey::Save`] in attesa, con il suo avviso.
@@ -506,6 +513,7 @@ impl<K: Kind> Detail<K> {
             detail,
             extra: self.extra.as_ref(),
             more: &self.more,
+            more_errors: &self.more_errors,
             cursor: None,
         };
         let len = K::items(&opened).len();
@@ -752,7 +760,7 @@ impl<K: Kind> Manage<K> {
                         extra: None,
                         extra_error: None,
                         more: vec![None; K::more_ops(K::key(&row)).len()],
-                        more_error: None,
+                        more_errors: vec![None; K::more_ops(K::key(&row)).len()],
                         cursor: 0,
                         saving: None,
                         stale: false,
@@ -908,14 +916,16 @@ impl<K: Kind> Manage<K> {
                 let Some(detail) = self.detail.as_mut().filter(|detail| detail.id == id) else {
                     return Effects::default();
                 };
-                match result {
-                    Ok(value) => {
-                        if let Some(slot) = detail.more.get_mut(index) {
-                            *slot = Some(value);
-                        }
-                        detail.more_error = None;
-                    }
-                    Err(error) => detail.more_error = Some(error.message),
+                let (value, failure) = match result {
+                    Ok(value) => (Some(value), None),
+                    Err(error) => (None, Some(error.message)),
+                };
+                if let (Some(slot), Some(error)) = (
+                    detail.more.get_mut(index),
+                    detail.more_errors.get_mut(index),
+                ) {
+                    *slot = value;
+                    *error = failure;
                 }
                 Effects::default()
             }
@@ -991,18 +1001,24 @@ impl<K: Kind> Manage<K> {
                         Some(row) => form_effects(K::edit_form(&row, got)),
                         None => Effects::default(),
                     },
-                    _ => match self
-                        .detail
-                        .as_ref()
-                        .filter(|detail| detail.key == key)
-                        .and_then(|detail| detail.opened(false))
-                    {
-                        Some(mut opened) => {
-                            opened.cursor = cursor;
-                            K::detail_fetched(code, &opened, got)
+                    _ => {
+                        let effects = match self
+                            .detail
+                            .as_ref()
+                            .filter(|detail| detail.key == key)
+                            .and_then(|detail| detail.opened(false))
+                        {
+                            Some(mut opened) => {
+                                opened.cursor = cursor;
+                                K::detail_fetched(code, &opened, got)
+                            }
+                            None => Effects::default(),
+                        };
+                        if K::REREAD_AFTER_FORM {
+                            self.refresh();
                         }
-                        None => Effects::default(),
-                    },
+                        effects
+                    }
                 }
             }
         }
@@ -1069,7 +1085,7 @@ impl<K: Kind> Manage<K> {
                 if let Some(error) = &detail.extra_error {
                     lines.push(Line::styled(error.clone(), error_style()));
                 }
-                if let Some(error) = &detail.more_error {
+                for error in detail.more_errors.iter().flatten() {
                     lines.push(Line::styled(error.clone(), error_style()));
                 }
                 lines.extend(K::extra_lines(&opened, ctx));

@@ -664,6 +664,10 @@ install_files() {
     # (/etc/yggdrasil, /var/log) sono di root.
     install -d -o yggdrasil -g yggdrasil -m 0700 /etc/yggdrasil/asterisk
     install -d -o yggdrasil -g yggdrasil -m 0750 /var/log/yggdrasil
+    # Importazione degli audio dalla TUI: una sottocartella per tenant, creata
+    # da chi amministra il server. Di root e leggibile dal servizio, con
+    # systemd (ProtectSystem=strict lascia /srv in sola lettura) e con OpenRC.
+    install -d -o root -g yggdrasil -m 0750 /srv/yggdrasil-import
 }
 
 # finalize_file <file temporaneo> <destinazione>: proprietario, modo, rename atomico
