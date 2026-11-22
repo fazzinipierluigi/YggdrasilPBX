@@ -6,7 +6,8 @@
 #   demo-provision.sh seed      dati d'esempio del tenant via API REST (interni,
 #                               coda, trunk, rotte, classe di servizio,
 #                               postazione condivisa e PIN, orari, regole delle
-#                               rotte, listini e limite); idempotente
+#                               rotte, listini e limite, audio, IVR, ring group,
+#                               operatori dinamici, follow-me); idempotente
 #   demo-provision.sh serve     solo il server HTTPS degli artefatti (a ogni
 #                               riavvio del container: lo usa yggdrasil se deve
 #                               riscaricare Asterisk)
@@ -195,7 +196,7 @@ seed_demo() {
     seed_put "PIN di 102" /extensions/102/pin -d pin=2468
     # Instradamento (Fase 2, pezzo 2): festività italiane, orario «ufficio»
     # (lun-ven 9-13 e 14-18, festività escluse) e «pranzo» (lun-ven 13-14);
-    # centralino: ufficio -> coda 800, pranzo -> 102, altrimenti 103;
+    # centralino: ufficio -> IVR menu, pranzo -> 102, altrimenti 103;
     # esterne: 00 -> secondo provider poi provider_demo, altrimenti i due
     # trunk per costo; listini su entrambi, limite di 4 canali su
     # provider_demo. Importi in decimillesimi al minuto (150 = 0,0150).
@@ -215,10 +216,32 @@ seed_demo() {
         '{"name":"ufficio","description":"Lun-ven 9-13 e 14-18, festività escluse","rules":[{"weekdays":'"$weekdays"',"times":[{"start":"09:00","end":"13:00"},{"start":"14:00","end":"18:00"}]},{"exclude":true,"schedule_ref":"festivita"}]}'
     seed_one "orario pranzo" schedules pranzo -H 'Content-Type: application/json' --data \
         '{"name":"pranzo","description":"Pausa pranzo","rules":[{"weekdays":'"$weekdays"',"times":[{"start":"13:00","end":"14:00"}]},{"exclude":true,"schedule_ref":"festivita"}]}'
+    # Applicazioni di chiamata (Fase 2, pezzo 3): audio di benvenuto, ring
+    # group commerciale, IVR «menu» (700), coda 800 con 105 operatore dinamico
+    # (*45800 per entrare, *46 per la pausa), follow-me di 103 verso il
+    # cellulare con la conferma «premi 1».
+    seed_one "interno 105" extensions 105 -d number=105 --data-urlencode "display_name=Anna Verdi"
+    python3 - <<'PYEOF'
+import math, struct, wave
+with wave.open("/root/demo-benvenuto.wav", "wb") as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+    w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i * 0.15))) for i in range(48000)))
+PYEOF
+    seed_one "audio benvenuto" sounds benvenuto -F name=benvenuto \
+        -F "description=Benvenuto del centralino" -F phone_code=10 -F file=@/root/demo-benvenuto.wav
+    seed_one "ring group commerciale" ring-groups commerciale -H 'Content-Type: application/json' --data \
+        '{"name":"commerciale","number":"720","strategy":"ordered","members":[{"extension":"101"},{"extension":"102"}],"ring_s":15,"no_answer":{"kind":"extension","number":"103"},"cid_prefix":"Commerciale: "}'
+    seed_put "coda 800: operatori dinamici e uscite" /queues/800/settings -H 'Content-Type: application/json' --data \
+        '{"display_name":"supporto","strategy":"ring_all","members":["101","102","103"],"announce_every_s":60,"announce_position":true,"max_wait_s":120,"on_timeout":{"kind":"ring_group","number":"commerciale"},"on_no_agents":{"kind":"extension","number":"103"},"agent_ring_s":15,"retry_s":5,"wrapup_s":0,"dynamic_agents":["105"]}'
+    seed_one "IVR menu" ivrs menu -H 'Content-Type: application/json' --data \
+        '{"name":"menu","number":"700","greeting":"benvenuto","options":{"1":{"kind":"queue","number":"800"},"2":{"kind":"ring_group","number":"commerciale"}},"timeout_s":5,"timeout_repeats":2,"no_input":{"kind":"queue","number":"800"},"invalid_attempts":3,"invalid":{"kind":"extension","number":"103"},"direct_dial":true}'
+    seed_put "follow-me di 103" /extensions/103/follow-me -H 'Content-Type: application/json' --data \
+        '{"initial_ring_s":15,"steps":[{"destination":{"kind":"external","number":"0331234568"},"ring_s":25}],"confirm_external":true}'
+    seed_put "follow-me di 103 attivo" /extensions/103/follow-me/active -d active=true
     seed_put "centralino: altrimenti 103" /inbound-routes/centralino -d trunk=provider_demo \
         -d did=0212345678 -d destination_kind=extension -d destination_number=103
     seed_put "centralino: regole" /inbound-routes/centralino/rules -H 'Content-Type: application/json' --data \
-        '{"rules":[{"schedule":"ufficio","destination":{"kind":"queue","number":"800"}},{"schedule":"pranzo","destination":{"kind":"extension","number":"102"}}]}'
+        '{"rules":[{"schedule":"ufficio","destination":{"kind":"ivr","number":"menu"}},{"schedule":"pranzo","destination":{"kind":"extension","number":"102"}}]}'
     seed_put "listino provider_demo" /trunks/provider_demo/tariff -H 'Content-Type: application/json' --data \
         '{"tariff":[{"prefix":"0","per_minute":150,"setup":0},{"prefix":"00","per_minute":2500,"setup":0}]}'
     seed_put "listino provider_due" /trunks/provider_due/tariff -H 'Content-Type: application/json' --data \

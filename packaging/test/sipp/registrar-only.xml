@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!-- Provider finto di un trunk con registrazione: accetta la REGISTER di
+     Asterisk (200, senza challenge, valida un'ora) e finisce. Sulla stessa
+     porta può poi ascoltare un altro scenario per le chiamate in uscita. -->
+<scenario name="solo-registrazione">
+  <recv request="REGISTER" crlf="true">
+    <action>
+      <ereg regexp="&lt;(sip:[^&gt;]*)&gt;" search_in="hdr" header="Contact:" check_it="true" assign_to="contact,contact_uri"/>
+    </action>
+  </recv>
+  <Reference variables="contact"/>
+  <send>
+    <![CDATA[
+
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTag02[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Contact: <[$contact_uri]>;expires=3600
+      Expires: 3600
+      Content-Length: 0
+
+    ]]>
+  </send>
+  <timewait milliseconds="500"/>
+</scenario>

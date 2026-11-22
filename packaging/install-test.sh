@@ -337,6 +337,9 @@ mkdir "$work/artifacts"
 mkdir -m 0700 "$work/relay"
 cp "$artifacts/$tarball_name" "$artifacts/$tool_name" "$asterisk_tarball" \
     "$here/install.sh" "$here/test/in-container-test.sh" "$work/artifacts/"
+# MP3 di prova per il caricamento degli audio (sezione 16i).
+cp "$repo/crates/yggdrasil-telephony/tests/fixtures/sounds/tone-44k-stereo-1s.mp3" \
+    "$work/artifacts/audio-prova.mp3"
 # Il bind mount conserva i permessi: i file devono essere leggibili dal
 # server HTTP del test, qualunque sia la umask di chi lancia lo script.
 if [ "$mode" = "rendered" ]; then
@@ -511,6 +514,15 @@ db.role_assignments.insertOne({_id: id, role_slugs: ["registro-completo"]});
 const saved = db.roles.findOne({_id: "registro-completo"});
 print("utente-registro-creato grant=" + saved.grants.map(g => g.module + ":" + g.level).join(","));
 '
+# Permesso di registrare gli audio dal telefono per l'interno 110 di acme
+# (sezione 16i del test nel container, /relay/concedi-registrazione e
+# /relay/esito-registrazione): né il pannello né la REST lo espongono ancora.
+# shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
+record_grant_js='
+const db = new Mongo(process.env.MONGODB_URI).getDB("tenant_acme");
+const result = db.extensions.updateOne({_id: "110"}, {$set: {can_record_sounds: true}});
+print(result.matchedCount === 1 ? "registrazione-concessa" : "interno 110 mancante");
+'
 # Tenant "beta" per la prova di isolamento delle chiamate (sezione 16c del
 # test nel container, che crea /relay/crea-tenant-beta e legge
 # /relay/esito-tenant-beta): il documento del tenant, attivo, e nel suo
@@ -596,6 +608,13 @@ relay_loop() {
             printf '%s\n' "$answer" >"$work/relay/esito-tenant-beta.parziale"
             mv -f "$work/relay/esito-tenant-beta.parziale" "$work/relay/esito-tenant-beta"
             rm -f "$work/relay/crea-tenant-beta"
+        fi
+        if [ -e "$work/relay/concedi-registrazione" ]; then
+            answer=$(MONGODB_URI="$mongodb_uri" timeout -k 5 60 docker exec -e MONGODB_URI \
+                "$mongo_name" mongosh --quiet --nodb --eval "$record_grant_js" 2>/dev/null) || answer="errore di mongosh"
+            printf '%s\n' "$answer" >"$work/relay/esito-registrazione.parziale"
+            mv -f "$work/relay/esito-registrazione.parziale" "$work/relay/esito-registrazione"
+            rm -f "$work/relay/concedi-registrazione"
         fi
         if [ -e "$work/relay/sipp-richiesta" ]; then
             sipp_relay

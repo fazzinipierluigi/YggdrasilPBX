@@ -18,8 +18,9 @@
 #   packaging/dev/run-demo.sh seed     dati d'esempio (interni, coda, trunk, rotte,
 #                                      classe di servizio, postazione 104 e PIN
 #                                      2468 di 102, orari, regole delle rotte,
-#                                      listini e limite, 15 chiamate nel
-#                                      registro); si può ripetere
+#                                      listini e limite, audio, IVR, ring group,
+#                                      operatori dinamici, follow-me, 15 chiamate
+#                                      nel registro); si può ripetere
 #   packaging/dev/run-demo.sh shots [dir]  screenshot di tutte le pagine (Node e
 #                                      chromium sull'host; default ./ui-shots;
 #                                      YGGDRASIL_DEMO_URL, default http://localhost:8090)
