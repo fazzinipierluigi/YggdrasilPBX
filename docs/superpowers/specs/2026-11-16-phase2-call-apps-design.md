@@ -341,7 +341,9 @@ Il punto aperto era dove vive lo stato degli **operatori che entrano ed escono**
   `pm-invalid-option`; la conferma dei passi esterni usa `followme/options`.
 - **`format_pcm`.** Nei moduli del tarball i file `.g722` li gestisce `format_pcm`: `format_g722`
   non esiste in Asterisk 22.
-- **Permesso `can_record_sounds`: da decidere.** La spec chiede un flag «può registrare audio», ma
-  nessuna interfaccia (REST, web, TUI) lo concede: oggi `*77` funziona solo scrivendo il campo in
-  MongoDB. Trovato nella prova end-to-end del Task 11; serve una decisione su dove metterlo e con
-  quale permesso.
+- **Permesso di registrazione (R13).** Il flag «può registrare audio» sta nelle opzioni
+  dell'interno, da REST, web e TUI, con `Extensions: Scrittura`. Il piano l'aveva omesso; lo ha
+  fatto emergere la prova end-to-end del Task 11.
+- **Identità dopo la risposta (R14).** I trunk con `accepts_foreign_cli = false` generano
+  `send_connected_line = no`, così un aggiornamento dopo la risposta non può portare il numero
+  di chi chiama.

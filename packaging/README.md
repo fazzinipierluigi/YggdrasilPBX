@@ -793,9 +793,9 @@ L'unica eccezione è la registrazione di un audio dal telefono (`*77`).
   attiva e lo spegne dal telefono.
 - **`*77`+codice**: registra dal telefono l'audio con quel codice. Dopo il bip si parla, `#`
   chiude, durante il riascolto `1` o `9` salva e `2` ripete; al massimo 598 s. Vale solo per gli
-  interni con il permesso `can_record_sounds`. **Limite attuale: né il pannello, né la TUI, né
-  la REST permettono ancora di concedere questo permesso**, che oggi si può scrivere solo nel
-  documento dell'interno in MongoDB.
+  interni con «Può registrare audio», nelle opzioni dell'interno dalla pagina web, dalla TUI o
+  dalla REST (`PUT /{tenant}/extensions/{n}/options`, `can_record_sounds=true|false`; se il
+  campo manca il permesso resta com'è), con `Extensions: Scrittura`.
 - **Classe per le uscite esterne**: IVR, ring group e rotta in entrata con un'uscita esterna
   devono avere una `external_class`, senza predefinito. Il follow-me usa la classe dell'interno
   (senza classe, le rotte che l'interno può già comporre). Un numero che la classe non permette
@@ -803,8 +803,11 @@ L'unica eccezione è la registrazione di un audio dal telefono (`*77`).
 - **«Accetta numeri non miei»** (`accepts_foreign_cli` del trunk, predefinito no): con il sì sulle
   uscite esterne va il numero di chi chiama; con il no il numero dell'interno (follow-me) o il
   CallerID della rotta. Se non c'è nessuno dei due l'uscita è rifiutata, con un avviso nel
-  pannello. Anche dopo la risposta il `P-Asserted-Identity` non porta il numero di chi chiama
-  (provato nella sezione 16i su un trunk con registrazione).
+  pannello. Con il no l'endpoint del trunk ha `send_connected_line = no`, così Asterisk non
+  manda aggiornamenti dell'identità dopo la risposta. La sezione 16i prova, su un trunk con
+  registrazione, che l'opzione è caricata e che il `P-Asserted-Identity` dell'INVITE è l'interno
+  (follow-me) o il CallerID della rotta (ring group); in quelle chiamate Asterisk non ha mandato
+  altri messaggi con un'identità, quindi un aggiornamento dopo la risposta non è stato osservato.
 - **Giri chiusi**: rifiutati in scrittura se fatti solo di passaggi automatici; il «torna al
   menu» con un tasto è ammesso. Limite di 20 salti per chiamata nel dialplan.
 
@@ -1312,17 +1315,25 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     invariato in tutta la sezione;
 16i. applicazioni di chiamata con SIPp, con un canale di log di Asterisk a verbosità 3 per
     vedere che cosa esegue il dialplan. Suoni di sistema `it` ed `en`; audio WAV e MP3 caricati
-    dalla REST e riprodotti; IVR con DTMF RFC 2833 (tasto → coda, nessuna scelta, composizione
-    diretta, tasto non valido → audio); ring group `ordered`; coda con `*45`, `*46` → nessun
-    operatore, tempo massimo; follow-me con la conferma «1» vera dal lato del trunk
-    (`sipp/uas-confirm.xml`, pcap con payload 101); identità su un trunk con registrazione:
-    il numero di chi chiama non compare in nessun messaggio verso il trunk, con e senza
-    conferma; uscita esterna fuori classe chiusa senza INVITE; `*21`; device `Custom:` da
-    `*11`/`*12` e da `ygg-astdb`; riavvio di Asterisk con operatori e pausa conservati; `*77`
-    da PJSIP con salvataggio con `1` e `9` (il permesso è scritto in MongoDB, perché nessuna
-    interfaccia lo concede); `sync_tenant`; limite di salti; importazione dalla TUI, anche
-    prima che la cartella del tenant esista; salvataggi veri nel canale di ring group, coda,
-    follow-me e azioni sugli operatori. Registro chiamate controllato su ogni scenario;
+    dalla REST, con la riga `Playing` del file nel log e nessun errore su quel file; IVR con
+    DTMF RFC 2833 (tasto → coda, nessuna scelta, composizione diretta, tasto non valido →
+    audio); ring group `ordered`; coda con `*45`, `*46` → nessun operatore, tempo massimo;
+    follow-me con la conferma «1» vera dal lato del trunk (`sipp/uas-confirm.xml`, pcap con
+    payload 101); identità su un trunk con registrazione (`send_connected_line = no` caricato):
+    il numero di chi chiama non compare nei messaggi ricevuti dal trunk, per il follow-me con e
+    senza conferma e per un membro esterno di ring group, e una prova di controllo con il
+    consenso del trunk mostra che lo stesso conteggio lo vede; uscita esterna fuori classe
+    chiusa senza INVITE; `*21`; device `Custom:` da `*11`/`*12` e da `ygg-astdb`; riavvio di
+    Asterisk con operatori e pausa conservati; `*77` da PJSIP con salvataggio con `1` e `9`,
+    con il permesso concesso dalla REST; `sync_tenant`; limite di salti (**verificato in
+    parte**: il canale arriva a 20 salti con un originate ARI e l'esito si legge solo nel log;
+    per `no_input` e composizione diretta il registro è controllato su IVR e su chi ha
+    risposto, non sul testo del passaggio); importazione dalla TUI, anche prima che la cartella
+    del tenant esista; salvataggi veri nel canale di ring group, coda, follow-me e azioni sugli
+    operatori. Registro chiamate controllato su ogni scenario. La registrazione al limite di
+    598 s **non è nella sezione ed è verificata in parte**: una prova a mano su debian-12 ha
+    salvato 598,8 s, ma il log non mostra che cosa l'ha chiusa (il `#` dello scenario partiva
+    dopo circa 608 s, oltre quella durata);
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

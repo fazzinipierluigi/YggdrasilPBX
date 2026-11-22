@@ -636,11 +636,22 @@ CI scaffold, git con branch master/develop).
 ## PROSSIMA AZIONE CONCRETA
 Fase 2, pezzo 3 (applicazioni di chiamata) completato sul branch `feat/phase2-call-apps` il
 2026-11-22: undici task con review, prova end-to-end SIPp (sezione 16i) verde su debian-12 e
-alpine-3.22, demo aggiornata. **Non è ancora unito in `develop`.** Prossimo: review finale
-whole-branch e merge locale in `develop` (regola dell'utente). Da decidere prima del merge: dove
-concedere il permesso `can_record_sounds`, oggi senza alcuna interfaccia (senza, `*77` non è
-utilizzabile da chi amministra). Minori rinviati nel JOURNAL del 2026-11-22 (backlog della Fase
-11). Poi pezzo 4 (parcheggio, paging, filtro segretaria), dal brainstorming.
+alpine-3.22. **Non è ancora unito in `develop`.** Prossimo: review finale whole-branch e merge
+locale in `develop` (regola dell'utente). Prima del primo tag: avviso MPL-2.0 dentro il tarball
+(M9 nel JOURNAL del 2026-11-22, con gli altri minori per la Fase 11). Poi pezzo 4 (parcheggio,
+paging, filtro segretaria), dal brainstorming.
+
+Demo `yggdrasil-demo` aggiornata il 2026-11-22 senza reset e senza cancellare dati, e lasciata
+accesa (prima era ferma). Sostituiti il binario (copia in `versions/0.1.0/yggdrasil.prima-task11`)
+e Asterisk 22.11 con il tarball che ha i suoni italiani (il precedente spostato in
+`/var/lib/yggdrasil/asterisk/versioni-prima-task11/`). Copie sull'host in
+`packaging/dist/demo-backup-task11/`: binario, dump di MongoDB, AstDB e audio, vecchio tarball.
+La migrazione 8 aveva già trasformato il cellulare «dopo 15 s» di 101 in un follow-me (squillo
+iniziale 15 s, un passo esterno), e il seed lo conserva. `run-demo.sh seed` è girato due volte:
+ha aggiunto l'interno 105 e ha **riscritto** le impostazioni della coda 800, le regole di
+`centralino` (ufficio → IVR `menu`) e il follow-me di 103. IVR `menu`, ring group `commerciale` e
+audio `benvenuto` c'erano già e sono rimasti com'erano. Il follow-me di 101 mostra l'avviso R7:
+il trunk non accetta numeri altrui e la rotta non ha un CallerID.
 
 Storico (pezzo 2 della Fase 2):
 Fase 2, pezzo 2 (instradamento) completato sul branch `feat/phase2-routing` il 2026-11-16: nove

@@ -2562,9 +2562,9 @@ group, R9 letture del follow-me a Elenco, R10 semina di AstDB, R11 tasto 9 in `*
 importazione dalla TUI solo da `/srv/yggdrasil-import/<tenant>/`; suoni `pm-invalid-option` e
 `followme/options` al posto di quelli degli extra sounds; i `.g722` li gestisce `format_pcm`.
 
-Da decidere prima del merge: **nessuna interfaccia concede `can_record_sounds`** (solo
-`set_can_record_sounds` nel dominio, chiamato dai test): `*77` oggi funziona solo con il campo
-scritto in MongoDB, come fa la sezione 16i attraverso `/relay`.
+Decisioni della revisione del Task 11: R13 «può registrare audio» nelle opzioni dell'interno
+(REST, web, TUI, `Extensions: Scrittura`); R14 `send_connected_line = no` sui trunk con
+`accepts_foreign_cli = false`; R15 demo dell'utente aggiornata senza reset.
 
 Rinviati alla Fase 11, per task:
 
@@ -2589,8 +2589,8 @@ Rinviati alla Fase 11, per task:
   trunk non utilizzabili (rifiuta in più, mai in meno); interno con CallerID proprio su trunk senza
   consenso e senza ripiego rifiutato (statico, conservativo).
 - Task 6: M1 silenzio per chi chiama durante il `Wait` del follow-me con telefoni spenti; M2
-  `_*77X!` accetta non numerici e `FILTER` li toglie (`*771#2` diventa 12); M3 operatore tolto da
-  `dynamic_agents` resta in coda finché il Task 7 non lo rimuove alla revoca; M4 interfaccia
+  `_*77X!` accetta non numerici e `FILTER` li toglie (`*771#2` diventa 12); M3 chiuso dal Task 7 (I2: operatori orfani tolti
+  alla revoca); M4 interfaccia
   `Local` lunga con slug 32 e identificatori 64, possibile limite di `AST_CHANNEL_NAME`; M5 `*45`
   e `*46` non controllano il troncamento di `QUEUE_MEMBER_LIST`; M6 `max_len` fuori intervallo
   diventa `maxlen = 1`, meglio ometterlo; M7 `service_codes` circa 218 righe, `config_gen_apps.rs`
@@ -2630,8 +2630,38 @@ Rinviati alla Fase 11, per task:
 Prova end-to-end (Task 11), su Asterisk 22.11 installato davvero: sezione 16i verde su debian-12
 (systemd) e alpine-3.22 (OpenRC). DTMF vero sul lato trunk: `play_dtmf` di SIPp manda il payload
 96, mentre Asterisk offre il 101; `sipp/uas-confirm.xml` usa il pcap `dtmf_2833_1` di SIPp, che ha
-il 101. Registrazione reale al limite con `*77` fuori dalla suite: 598,8 s, salvata. Correzione
-della demo: il seed chiedeva ancora il cellulare «dopo 15 s», rifiutato dal Task 4. Osservazioni
-non corrette, per la Fase 11: dopo un salvataggio il pannello mostra insieme avviso in pagina e
-toast; la pagina della coda elenca nomi e numeri degli interni anche a chi ha solo `Queues`;
-un ring group con la sola uscita rifiutata registra il riaggancio come «chiamante».
+il 101. Correzione della demo: il seed chiedeva ancora il cellulare «dopo 15 s», rifiutato dal
+Task 4.
+
+Verificati solo in parte:
+
+- Esiti dell'IVR (verifica 2): `hop_limit` è forzato con `YGG_HOPS=20` da un originate ARI e letto
+  solo nel log; di `no_input` e `direct` il registro è controllato su IVR e su chi ha risposto, non
+  sul testo del passaggio.
+- Registrazione al limite (verifica 6): 598,8 s salvati, solo su debian-12 e fuori dalla suite. Il
+  log non mostra che cosa l'ha chiusa; il `#` dello scenario partiva dopo circa 608 s, quindi non è
+  stato lui, ed è coerente con `maxDurationSeconds = 598`, senza provarlo.
+- Identità dopo la risposta: con `send_connected_line = no` caricato, nessun messaggio ricevuto dal
+  trunk porta il numero di chi chiama; un aggiornamento dopo la risposta non è stato osservato,
+  nemmeno prima di R14.
+
+Note «per il Task 9» del Task 3: etichette di «in uso» localizzate (`in_use_label`) e conteggio di
+chi non vede le rotte separato da IVR e ring group (`split_blockers`): risolte; destinazione non
+gestita mostrata come tale e salvataggio bloccato: risolta. **Aperta:** chi non vede gli interni,
+cancellando una classe usata solo come `external_class`, legge «usata da N interni» anche se a
+usarla sono IVR, ring group o rotte (`ui_classes.rs`, `class_delete`).
+
+Minori del Task 11 per la Fase 11:
+
+- M1 `no_input` e `direct` senza asserzione sul testo del registro.
+- M2 `wait_for` con `test` espanso una volta sola nella 16i.
+- M3 controllo di `send_pai` non limitato alla sezione dell'endpoint: corretto in questo giro.
+- M4 etichetta «`*77` solo per 110» imprecisa.
+- M5 ricerca del PAI senza forma normalizzata: corretta in questo giro per il valore atteso.
+- M6 `hop_limit` senza asserzione sul registro; `ca_log_lacks` può correre.
+- M7 etichetta «un tenant nuovo» imprecisa.
+- **M9, BLOCCA IL PRIMO TAG:** MPL-2.0 sezione 3.2(a): l'avviso è nel README, ma serve un
+  `THIRD-PARTY-NOTICES` dentro il tarball e installato, perché lo veda chi riceve il binario.
+- M10 `in-container-test.sh` circa 4300 righe: spostare la 16i in un file a parte.
+- Osservazioni: dopo un salvataggio il pannello mostra insieme avviso in pagina e toast; un ring
+  group con la sola uscita rifiutata registra il riaggancio come «chiamante».

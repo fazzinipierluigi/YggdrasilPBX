@@ -179,4 +179,3 @@ follow-me con conferma «premi 1» (`*21`), classe obbligatoria per le uscite es
 trunk sul numero del chiamante; tutto dalla REST, dalla UI web e dalla TUI. La decisione resta nel
 dialplan e in AstDB, con copia in MongoDB; registro chiamate con i passaggi delle applicazioni.
 Test di installazione con la sezione 16i nuova. Scostamenti dalla spec nella sua ultima sezione.
-Aperto prima del merge: nessuna interfaccia concede ancora il permesso `can_record_sounds`.
