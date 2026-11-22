@@ -175,11 +175,11 @@
 - Consumes: Task 7 (servizi), Task 3-4 (tipi).
 - Produces: voci «Audio», «IVR», «Ring group» nel gruppo Telefonia (con i loro moduli: Elenco); editor della destinazione unico (tipo + elemento, priorità per la coda, avviso se manca `external_class`) riusato in rotte, regole orarie, IVR, ring group, code, follow-me; caricamento con `input` `type="file"` e avanzamento; «Ascolta» con `Button` che riproduce senza controlli nativi; codice telefono e istruzioni `*77`; vista dal vivo della coda (aggiornamento come le chiamate attive) con entra/esci/pausa; follow-me nella pagina dell'interno con attivo/non attivo; `accepts_foreign_cli` nella pagina del trunk; lingua nelle impostazioni; il cellulare offre solo «insieme».
 
-- [ ] **Step 1: Test (falliscono):** SSR con `data-name` dei componenti; guardia `no_raw_controls` verde (nessun `<audio controls>`, nessun `<input type=file>` fuori dal componente del registro); voci di menu solo con il permesso; `assert_edit_page` per audio, IVR, ring group, coda, interno; editor della destinazione con tutti i tipi e i campi documentati; avviso IVR «l'opzione 1 è l'inizio dell'interno 101»; elemento in uso: eliminazione bloccata con l'elenco; server function con permessi.
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa** con il kit.
-- [ ] **Step 4:** build-site + `cargo test --workspace` + clippy → PASS; screenshot (chiaro/scuro, 1440/390) di audio, IVR, ring group, coda con vista dal vivo, follow-me, guardati e corretti; prova nella demo: caricare un MP3, ascoltarlo, creare un IVR che lo usa, collegarlo a una rotta, ring group, coda con un operatore che entra dal pannello, follow-me, con i toast.
-- [ ] **Step 5: Commit** `feat: audio, IVR, ring group, code e follow-me nel pannello web`.
+- [x] **Step 1: Test (falliscono):** SSR con `data-name` dei componenti; guardia `no_raw_controls` verde (nessun `<audio controls>`, nessun `<input type=file>` fuori dal componente del registro); voci di menu solo con il permesso; `assert_edit_page` per audio, IVR, ring group, coda, interno; editor della destinazione con tutti i tipi e i campi documentati; avviso IVR «l'opzione 1 è l'inizio dell'interno 101»; elemento in uso: eliminazione bloccata con l'elenco; server function con permessi.
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa** con il kit.
+- [x] **Step 4:** build-site + `cargo test --workspace` + clippy → PASS; screenshot (chiaro/scuro, 1440/390) di audio, IVR, ring group, coda con vista dal vivo, follow-me, guardati e corretti; prova nella demo: caricare un MP3, ascoltarlo, creare un IVR che lo usa, collegarlo a una rotta, ring group, coda con un operatore che entra dal pannello, follow-me, con i toast.
+- [x] **Step 5: Commit** `feat: audio, IVR, ring group, code e follow-me nel pannello web`.
 
 ### Task 10: TUI
 
