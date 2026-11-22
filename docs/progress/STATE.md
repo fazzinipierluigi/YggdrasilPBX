@@ -653,6 +653,20 @@ ha aggiunto l'interno 105 e ha **riscritto** le impostazioni della coda 800, le 
 audio `benvenuto` c'erano già e sono rimasti com'erano. Il follow-me di 101 mostra l'avviso R7:
 il trunk non accetta numeri altrui e la rotta non ha un CallerID.
 
+Controllo visivo della demo (2026-11-22), guardate una per una in chiaro e scuro, a 1440 e 390
+(4 combinazioni per pagina): Audio (elenco e dettaglio `benvenuto`), IVR (elenco e `menu`), ring
+group (elenco e `commerciale`), coda 800 con gli operatori, interno 101 (follow-me e «Può
+registrare audio»), rotta in entrata `centralino` con le regole orarie. La rotta in entrata con
+regole **e** avviso R7 non esiste nei dati della demo: guardata nelle 4 combinazioni su una demo
+usa-e-getta, poi rimossa. Elenchi IVR e ring group e coda 800 sono riguardati dopo la correzione
+`12a58f0`; le altre pagine sono state guardate sul binario precedente, che per loro non cambia.
+Nessuna pagina ha scroll orizzontale a 390. **Non guardati:** pagine di creazione («nuovo»), altri
+interni e altre code, stati con una chiamata in corso o un operatore in pausa, toast su questo
+binario. Dalla prova: la scheda «Operatori autorizzati» era vuota per chi vede gli interni e i
+riepiloghi dicevano «1 opzioni» e «1 membri», corretti in `12a58f0`. Binario della demo aggiornato
+a `12a58f0` (copia in `versions/0.1.0/yggdrasil.prima-task11-r2`), dati invariati (`dbHash` uguale
+su interni, code, IVR, ring group, audio, rotte, trunk e registro); demo lasciata accesa.
+
 Storico (pezzo 2 della Fase 2):
 Fase 2, pezzo 2 (instradamento) completato sul branch `feat/phase2-routing` il 2026-11-16: nove
 task con review, prova end-to-end SIPp (sezione 16h, terzo container SIPp) verde su debian-12 e
