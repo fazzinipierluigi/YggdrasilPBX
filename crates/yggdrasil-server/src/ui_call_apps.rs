@@ -695,7 +695,11 @@ fn ivrs_list(tenant: String) -> ManageFuture<Vec<CallAppRow>> {
         Ok(rows
             .into_iter()
             .map(|ivr| CallAppRow {
-                summary: format!("Audio {} · {} opzioni", ivr.greeting, ivr.options.len()),
+                summary: format!(
+                    "Audio {} · {}",
+                    ivr.greeting,
+                    yggdrasil_ui::call_apps::count_label(ivr.options.len(), "opzione", "opzioni")
+                ),
                 number: ivr.number.unwrap_or_default(),
                 name: ivr.name,
             })
@@ -848,9 +852,9 @@ fn ring_groups_list(tenant: String) -> ManageFuture<Vec<CallAppRow>> {
             .into_iter()
             .map(|group| CallAppRow {
                 summary: format!(
-                    "{} · {} membri",
+                    "{} · {}",
                     yggdrasil_ui::call_apps::ring_strategy_label(strategy_value(group.strategy)),
-                    group.members.len()
+                    yggdrasil_ui::call_apps::count_label(group.members.len(), "membro", "membri")
                 ),
                 number: group.number.unwrap_or_default(),
                 name: group.name,

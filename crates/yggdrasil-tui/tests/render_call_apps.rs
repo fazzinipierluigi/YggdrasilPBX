@@ -415,7 +415,7 @@ fn open_ivr(app: &mut App, detail: IvrDetail) {
         to_json(&vec![CallAppRow {
             name: "menu".into(),
             number: "700".into(),
-            summary: "Audio benvenuto · 1 opzioni".into(),
+            summary: "Audio benvenuto · 1 opzione".into(),
         }]),
     );
     press(app, KeyCode::Enter);
@@ -777,7 +777,7 @@ fn ring_group_detail_and_external_member_need_the_class() {
         to_json(&vec![CallAppRow {
             name: "vendite".into(),
             number: "800".into(),
-            summary: "Tutti insieme · 1 membri".into(),
+            summary: "Tutti insieme · 1 membro".into(),
         }]),
     );
     press(&mut app, KeyCode::Enter);

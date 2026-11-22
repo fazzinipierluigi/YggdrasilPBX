@@ -37,6 +37,11 @@ pub fn destination_kinds(context: DestinationContext) -> Vec<DestinationType> {
     }
 }
 
+/// Quantità con il nome al singolare o al plurale («1 opzione», «2 opzioni»).
+pub fn count_label(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
 /// Nome leggibile di chi usa un elemento (`"ivr menu"` → `"IVR menu"`); un
 /// nome senza tipo (una rotta in entrata) resta com'è.
 pub fn in_use_label(raw: &str) -> String {

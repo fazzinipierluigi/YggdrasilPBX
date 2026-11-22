@@ -1120,3 +1120,60 @@ async fn writers_without_the_linked_lists_type_the_values() {
     assert!(is_text_input(&queue, "field-join"), "{queue}");
     assert!(is_text_input(&queue, "field-dynamic-agents"), "{queue}");
 }
+
+/// Controllo visivo del Task 11: chi vede gli interni sceglie gli operatori
+/// autorizzati dall'elenco, e i riepiloghi degli elenchi hanno il singolare.
+#[tokio::test]
+async fn queue_agents_are_listed_and_summaries_use_the_singular() {
+    let fixture = fixture().await;
+    let router = ui::router(fixture.state.clone());
+    let context = tenant(&fixture.state, "acme");
+    add_extension(&fixture.state, "100").await;
+    add_sound(&fixture.state, "saluto", None).await;
+    let mut input = ivr_input("saluto");
+    input.options = std::iter::once((
+        "1".to_string(),
+        Destination::new(DestinationKind::Extension, "100"),
+    ))
+    .collect();
+    ivrs::create(&fixture.state, &context, "menu", input)
+        .await
+        .unwrap();
+    let group = serde_json::from_value(serde_json::json!({
+        "members": [{ "extension": "100" }],
+        "no_answer": { "kind": "hangup", "number": "" },
+    }))
+    .unwrap();
+    yggdrasil_server::services::ring_groups::create(&fixture.state, &context, "commerciale", group)
+        .await
+        .unwrap();
+    create_queue(
+        &fixture.state,
+        &context,
+        NewQueue {
+            number: "600".to_string(),
+            display_name: "Vendite".to_string(),
+            strategy: QueueStrategy::RingAll,
+            members: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let cookie = user_with(
+        &fixture.state,
+        "completo",
+        vec![
+            (Module::Ivr, Level::Scrittura),
+            (Module::RingGroups, Level::Scrittura),
+            (Module::Queues, Level::Scrittura),
+            (Module::Extensions, Level::Elenco),
+        ],
+    )
+    .await;
+    let queue = page(&router, "/acme/admin/queues/600", &cookie).await.body;
+    assert!(queue.contains("id=\"queue-agent-100\""), "{queue}");
+    let reply = call(&router, "ivrs_list", "tenant=acme", &cookie).await;
+    assert_eq!(reply.json()[0]["summary"], "Audio saluto · 1 opzione");
+    let reply = call(&router, "ring_groups_list", "tenant=acme", &cookie).await;
+    assert_eq!(reply.json()[0]["summary"], "Tutti insieme · 1 membro");
+}

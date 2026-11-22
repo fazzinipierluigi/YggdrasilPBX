@@ -289,7 +289,7 @@ fn QueueAppEditor(
                 </li>
             }
         })
-        .collect_view();
+        .collect_view()
     };
     let agent_field = match extensions {
         Some(list) => {
