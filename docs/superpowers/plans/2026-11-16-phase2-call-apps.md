@@ -191,11 +191,11 @@
 - Consumes: Task 9 (server function, testi e validazioni in `crates/yggdrasil-ui/src/call_apps.rs`).
 - Produces: `Op` nuove con lo stesso nome e permesso delle server function; sezioni «Audio» (caricamento da percorso sul server, niente ascolto), «IVR», «Ring group»; destinazione con lo stesso editor logico della web; coda con vista dal vivo e azioni sugli operatori; follow-me nell'interno.
 
-- [ ] **Step 1: Test (falliscono):** render 80×24 delle viste nuove, voci di menu solo con il permesso, caricamento da percorso (file inesistente o non audio → errore sul campo), azioni sugli operatori che inviano l'`Op` giusta, richieste del protocollo con i nomi giusti, permessi e isolamento nel test del canale.
-- [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implementa** seguendo `ui/schedules.rs` e `ui/queues.rs`; testi e regole condivisi con la web.
-- [ ] **Step 4:** `cargo test --workspace` + clippy → PASS; prova nella demo con frame testuali.
-- [ ] **Step 5: Commit** `feat: audio, IVR, ring group, code e follow-me nella TUI`.
+- [x] **Step 1: Test (falliscono):** render 80×24 delle viste nuove, voci di menu solo con il permesso, caricamento da percorso (file inesistente o non audio → errore sul campo), azioni sugli operatori che inviano l'`Op` giusta, richieste del protocollo con i nomi giusti, permessi e isolamento nel test del canale.
+- [x] **Step 2:** FAIL.
+- [x] **Step 3: Implementa** seguendo `ui/schedules.rs` e `ui/queues.rs`; testi e regole condivisi con la web.
+- [x] **Step 4:** `cargo test --workspace` + clippy → PASS; prova nella demo con frame testuali.
+- [x] **Step 5: Commit** `feat: audio, IVR, ring group, code e follow-me nella TUI`.
 
 ### Task 11: Prova end-to-end, demo e documenti
 
