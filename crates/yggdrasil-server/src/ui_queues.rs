@@ -140,11 +140,18 @@ pub fn queue_member_options(tenant: String) -> ManageFuture<Vec<MemberOption>> {
         let extensions = extension_service::list_extensions(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Queue))?;
+        // Il numero serve a scegliere il membro; il nome solo a chi vede gli
+        // interni.
+        let names_visible = also_allowed(&state, context.slug.as_str(), EXTENSIONS_ELENCO).await;
         Ok(extensions
             .into_iter()
             .map(|extension| MemberOption {
                 number: extension.number,
-                display_name: extension.display_name,
+                display_name: if names_visible {
+                    extension.display_name
+                } else {
+                    String::new()
+                },
             })
             .collect())
     })

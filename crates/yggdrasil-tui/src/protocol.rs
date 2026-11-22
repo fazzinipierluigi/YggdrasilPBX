@@ -1089,6 +1089,7 @@ mod tests {
             mobile_mode: s(),
             mobile_delay: s(),
             hot_desk: s(),
+            can_record_sounds: s(),
         };
         let class = || ClassInput {
             name: s(),

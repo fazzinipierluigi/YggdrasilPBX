@@ -119,6 +119,9 @@ pub struct ExtensionDevices {
     pub mobile_internal: bool,
     /// Postazione condivisa.
     pub hot_desk: bool,
+    /// Può registrare gli audio dal telefono (`*77`).
+    #[serde(default)]
+    pub can_record_sounds: bool,
     /// Il PIN di accesso alle postazioni è impostato.
     pub has_pin: bool,
     /// Solo per le postazioni: l'interno che la occupa e il suo nome.
@@ -138,6 +141,7 @@ impl Default for ExtensionDevices {
             mobile_unreachable: false,
             mobile_internal: false,
             hot_desk: false,
+            can_record_sounds: false,
             has_pin: false,
             occupant: None,
             occupant_name: None,
@@ -178,6 +182,9 @@ pub struct ExtensionSettingsInput {
     pub mobile_mode: String,
     pub mobile_delay: String,
     pub hot_desk: String,
+    /// `true` o `false`; vuoto: il permesso `*77` resta com'è.
+    #[serde(default)]
+    pub can_record_sounds: String,
 }
 
 /// Credenziali SIP di un interno appena creato o con la password appena
@@ -342,6 +349,7 @@ pub async fn extension_save(
     mobile_mode: String,
     mobile_delay: String,
     hot_desk: String,
+    #[server(default)] can_record_sounds: String,
 ) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.extension_save)(
         tenant,
@@ -355,6 +363,7 @@ pub async fn extension_save(
             mobile_mode,
             mobile_delay,
             hot_desk,
+            can_record_sounds,
         },
     )
     .await

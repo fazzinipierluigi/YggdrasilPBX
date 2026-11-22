@@ -1049,6 +1049,9 @@ pub const MOBILE_HINT: &str = "Un numero esterno, per esempio 0331234567: squill
 /// Solo per la TUI, finché non offre il follow-me (Task 10).
 pub const MOBILE_DELAY_HINT: &str =
     "Richiesto con «Dopo un ritardo»: da 5 a 60 secondi. I telefoni squillano subito.";
+pub const CAN_RECORD_LABEL: &str = "Può registrare audio";
+pub const CAN_RECORD_DESCRIPTION: &str =
+    "Con *77 e il codice di un audio, questo interno può sostituirne il contenuto dal telefono.";
 pub const HOT_DESK_DESCRIPTION: &str = "Telefono condiviso: un interno con PIN entra con *11, il suo numero e il PIN, ed esce con *12; da qui lo si fa entrare anche senza PIN. Una postazione ha un solo telefono, nessun PIN e nessun cellulare.";
 
 /// Spiegazione del PIN di accesso alle postazioni (pagina web e TUI).
@@ -1262,6 +1265,15 @@ fn DevicesCard(
                             />
                             {select_error(error, "hot_desk")}
                         </div>
+                        <div class="flex flex-col gap-2 md:col-span-2">
+                            <CheckField
+                                name="can_record_sounds"
+                                label=CAN_RECORD_LABEL
+                                description=CAN_RECORD_DESCRIPTION
+                                checked=devices.can_record_sounds
+                            />
+                            {select_error(error, "can_record_sounds")}
+                        </div>
                     </div>
                 </div>
             </SectionCard>
@@ -1297,6 +1309,7 @@ fn DevicesReadCard(devices: ExtensionDevices, current: Signal<ExtensionDevices>)
                     <DetailItem label="Telefoni">{phones}</DetailItem>
                     <DetailItem label="Cellulare">{mobile}</DetailItem>
                     <DetailItem label="Postazione condivisa">{if devices.hot_desk { "Sì" } else { "No" }}</DetailItem>
+                    <DetailItem label=CAN_RECORD_LABEL>{if devices.can_record_sounds { "Sì" } else { "No" }}</DetailItem>
                 </dl>
             </div>
         </SectionCard>

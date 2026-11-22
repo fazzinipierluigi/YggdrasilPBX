@@ -2615,6 +2615,7 @@ mod classes_devices {
                     mobile_mode: "together".into(),
                     mobile_delay: String::new(),
                     hot_desk: "false".into(),
+                    can_record_sounds: "false".to_string(),
                 }
             }
         );
@@ -2724,6 +2725,19 @@ mod classes_devices {
         assert_eq!(input.mobile_mode, "together");
         assert_eq!(input.mobile_delay, "");
         assert_eq!(input.class_of_service, "italia");
+    }
+
+    #[test]
+    fn the_recording_permission_is_in_the_extension_form() {
+        let mut app = writer();
+        open_edit(&mut app, ExtensionDevices::default());
+        focus(&mut app, "Può registrare audio");
+        press(&mut app, KeyCode::Right);
+        let op = submitted(&press(&mut app, KeyCode::Enter));
+        let Op::ExtensionSave { input } = op else {
+            panic!("atteso extension_save: {op:?}");
+        };
+        assert_eq!(input.can_record_sounds, "true");
     }
 
     #[test]

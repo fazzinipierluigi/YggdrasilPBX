@@ -182,7 +182,8 @@ async fn delete_handler(
 /// - `mobile_number`: vuoto o assente = nessun cellulare;
 /// - `mobile_delay`: vuoto, assente o `0` = insieme ai telefoni; un ritardo
 ///   è rifiutato (422): il «dopo» è un follow-me dalla migrazione 8;
-/// - `hot_desk`: `true` o `false`, assente = `false`.
+/// - `hot_desk`: `true` o `false`, assente = `false`;
+/// - `can_record_sounds`: `true` o `false`, assente = resta com'è.
 #[derive(Debug, Deserialize)]
 struct OptionsForm {
     class_of_service: Option<String>,
@@ -190,6 +191,7 @@ struct OptionsForm {
     mobile_number: Option<String>,
     mobile_delay: Option<String>,
     hot_desk: Option<String>,
+    can_record_sounds: Option<String>,
 }
 
 fn malformed(field: &'static str, message: &str) -> ServiceError {
@@ -234,11 +236,23 @@ impl OptionsForm {
                 ));
             }
         };
+        let can_record_sounds = match self.can_record_sounds.as_deref() {
+            None | Some("") => None,
+            Some("true") => Some(true),
+            Some("false") => Some(false),
+            Some(_) => {
+                return Err(malformed(
+                    "can_record_sounds",
+                    "registrazione degli audio: 'true' o 'false'",
+                ));
+            }
+        };
         Ok(ExtensionOptions {
             class_of_service: self.class_of_service,
             max_devices,
             mobile,
             hot_desk,
+            can_record_sounds,
         })
     }
 }

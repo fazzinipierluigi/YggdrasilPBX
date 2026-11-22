@@ -25,8 +25,9 @@ use yggdrasil_telephony::extension::{MobileForward, MobileMode, is_numeric_numbe
 use yggdrasil_ui::server::{
     CallsAvailability, ExtensionChoices, ExtensionDetail, ExtensionDevices, ExtensionInput,
     ExtensionList, ExtensionRow, ExtensionSettingsInput, ExtensionUsage, INVALID_CALLER_ID,
-    INVALID_MAX_DEVICES, INVALID_MOBILE_DELAY, INVALID_MOBILE_MODE, MOBILE_AFTER, MOBILE_TOGETHER,
-    ManageError, ManageFuture, MemberOption, RegistrationState, SIP_PORT, SipCredentials,
+    INVALID_CAN_RECORD, INVALID_MAX_DEVICES, INVALID_MOBILE_DELAY, INVALID_MOBILE_MODE,
+    MOBILE_AFTER, MOBILE_TOGETHER, ManageError, ManageFuture, MemberOption, RegistrationState,
+    SIP_PORT, SipCredentials,
 };
 
 pub const EXTENSIONS_ELENCO: RequiredPermission = RequiredPermission {
@@ -323,6 +324,7 @@ async fn devices(tenant: &TenantContext, number: &str) -> Result<ExtensionDevice
         mobile_unreachable: reach.is_some_and(|reach| reach != MobileReach::Reachable),
         mobile_internal: reach == Some(MobileReach::Internal),
         hot_desk: info.hot_desk,
+        can_record_sounds: info.can_record_sounds,
         has_pin: info.has_pin,
         occupant: info.occupant,
         occupant_name,
@@ -388,6 +390,12 @@ fn options_from_form(input: &ExtensionSettingsInput) -> Result<ExtensionOptions,
         mobile,
         // Il campo nascosto dello `Switch`: `true` o `false`.
         hot_desk: input.hot_desk == "true",
+        can_record_sounds: match input.can_record_sounds.as_str() {
+            "" => None,
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => return Err(rejected_field("can_record_sounds", INVALID_CAN_RECORD)),
+        },
     })
 }
 

@@ -28,6 +28,8 @@ pub struct ExtensionInfo {
     /// (o nessun cellulare). Stessi nomi dei campi del form delle opzioni.
     pub mobile_delay: Option<u8>,
     pub hot_desk: bool,
+    /// Può registrare gli audio dal telefono (`*77`).
+    pub can_record_sounds: bool,
     pub has_pin: bool,
     /// Solo per le postazioni: l'interno che la occupa (specchio di AstDB).
     pub occupant: Option<String>,
@@ -51,6 +53,7 @@ impl From<Extension> for ExtensionInfo {
                 }),
             mobile_number: extension.mobile.map(|mobile| mobile.number),
             hot_desk: extension.hot_desk,
+            can_record_sounds: extension.can_record_sounds,
             has_pin: extension.pin_hash.is_some(),
             occupant: extension.occupant,
         }
@@ -65,6 +68,8 @@ pub struct ExtensionOptions {
     pub max_devices: u8,
     pub mobile: Option<MobileForward>,
     pub hot_desk: bool,
+    /// Permesso di registrare gli audio con `*77`; assente: resta com'è.
+    pub can_record_sounds: Option<bool>,
 }
 
 /// Interno appena creato o con la password appena rigenerata: è l'unica
@@ -381,6 +386,14 @@ pub(crate) async fn apply_options(
         error => malformed("hot_desk", error),
     })?;
     if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    if let Some(allowed) = options.can_record_sounds
+        && allowed != current.can_record_sounds
+        && !domain::set_can_record_sounds(&tenant.db, number, allowed)
+            .await
+            .map_err(ServiceError::internal)?
+    {
         return Err(ServiceError::NotFound);
     }
     Ok(())

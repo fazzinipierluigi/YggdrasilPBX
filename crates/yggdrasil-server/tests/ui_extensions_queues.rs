@@ -1166,13 +1166,14 @@ async fn queue_pages_pick_members_and_describe_strategies() {
     )
     .await;
 
-    // Gli interni da scegliere sono solo quelli del tenant.
+    // Gli interni da scegliere sono solo quelli del tenant; senza il modulo
+    // Interni si vede il numero, non il nome.
     let reply = call(&router, "queue_member_options", "tenant=acme", &writer).await;
     assert_eq!(
         reply.json(),
         serde_json::json!([
-            {"number": "100", "display_name": "Reception"},
-            {"number": "101", "display_name": "Magazzino"},
+            {"number": "100", "display_name": ""},
+            {"number": "101", "display_name": ""},
         ])
     );
     let reply = page(&router, "/acme/admin/queues/new", &writer).await;
@@ -1565,4 +1566,38 @@ async fn the_number_new_is_reserved_for_extensions_and_queues() {
         );
         assert!(ui_server::INVALID_NUMBER.contains("diverso da new"));
     }
+}
+
+/// Chi modifica le code sceglie i membri per numero: il nome dell'interno solo
+/// con `Extensions: Elenco`.
+#[tokio::test]
+async fn queue_member_options_hide_names_without_the_extensions_list() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    add_extension(state, "acme", "100", "Reception").await;
+    let router = ui::router(state.clone());
+    let only_queues = user_with(state, "solo_code", vec![(Module::Queues, Level::Scrittura)]).await;
+    let with_names = user_with(
+        state,
+        "code_e_nomi",
+        vec![
+            (Module::Queues, Level::Scrittura),
+            (Module::Extensions, Level::Elenco),
+        ],
+    )
+    .await;
+    let reply = call(&router, "queue_member_options", "tenant=acme", &only_queues).await;
+    assert_eq!(
+        reply.json(),
+        serde_json::json!([{"number": "100", "display_name": ""}])
+    );
+    let page_html = page(&router, "/acme/admin/queues/new", &only_queues)
+        .await
+        .body;
+    assert!(!page_html.contains("Reception"), "{page_html}");
+    let reply = call(&router, "queue_member_options", "tenant=acme", &with_names).await;
+    assert_eq!(
+        reply.json(),
+        serde_json::json!([{"number": "100", "display_name": "Reception"}])
+    );
 }

@@ -1189,6 +1189,7 @@ fn settings(
         mobile_mode: ui::MOBILE_TOGETHER.into(),
         mobile_delay: String::new(),
         hot_desk: hot_desk.to_string(),
+        can_record_sounds: String::new(),
     }
 }
 

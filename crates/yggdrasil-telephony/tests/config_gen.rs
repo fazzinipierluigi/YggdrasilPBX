@@ -5387,3 +5387,37 @@ mod outbound {
         );
     }
 }
+
+/// R14: senza `accepts_foreign_cli` l'endpoint del trunk non manda
+/// aggiornamenti dell'identità dopo la risposta; con il consenso resta il
+/// comportamento predefinito di Asterisk.
+#[tokio::test]
+async fn trunks_without_foreign_cli_do_not_send_connected_line() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(
+        &db,
+        "prov",
+        "Provider",
+        "sip.provider.test",
+        5060,
+        "u1",
+        "s1",
+    )
+    .await
+    .unwrap();
+    let (pjsip, _) = generate(&mongo).await;
+    let endpoint = typed_section(&pjsip, "acme-prov", "endpoint").unwrap();
+    assert!(
+        endpoint.contains("send_connected_line = no\n"),
+        "{endpoint}"
+    );
+
+    yggdrasil_telephony::trunk::set_trunk_foreign_cli(&db, "prov", true)
+        .await
+        .unwrap();
+    let (pjsip, _) = generate(&mongo).await;
+    let endpoint = typed_section(&pjsip, "acme-prov", "endpoint").unwrap();
+    assert!(!endpoint.contains("send_connected_line"), "{endpoint}");
+}

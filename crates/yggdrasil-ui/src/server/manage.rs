@@ -373,6 +373,7 @@ pub const INVALID_MOBILE: &str =
 pub const INVALID_MOBILE_DELAY: &str = "Il cellulare squilla solo insieme ai telefoni: per farlo squillare dopo un ritardo usa il follow-me";
 pub const INVALID_MOBILE_MODE: &str =
     "Modalità del cellulare non valida: sceglierne una dell'elenco";
+pub const INVALID_CAN_RECORD: &str = "Registrazione degli audio: scegli sì o no";
 pub const INVALID_HOT_DESK: &str = "Una postazione condivisa ha un numero di sole cifre, un solo telefono, nessun PIN e nessun cellulare";
 pub const INVALID_PIN: &str = "PIN non valido: da 4 a 8 cifre, solo per un interno con un numero di sole cifre che non è una postazione condivisa";
 pub const INVALID_DESK_USER: &str = "Interno non valido: sceglierne uno dell'elenco (con un numero di sole cifre, non una postazione condivisa)";
@@ -493,6 +494,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     INVALID_MOBILE_DELAY,
     INVALID_MOBILE_MODE,
     INVALID_HOT_DESK,
+    INVALID_CAN_RECORD,
     INVALID_PIN,
     INVALID_DESK_USER,
     MISSING_DESK_USER,
@@ -549,6 +551,7 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "mobile_mode",
     "mobile_delay",
     "hot_desk",
+    "can_record_sounds",
     "pin",
     "desk",
     "user",

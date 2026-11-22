@@ -639,6 +639,129 @@ async fn options_and_pin_validation_messages() {
     assert!(message.contains("PIN"), "{message}");
 }
 
+/// R13: il permesso `*77` dalla REST, con `Extensions: Scrittura`, nel solo
+/// tenant della sessione; senza il campo resta com'è.
+#[tokio::test]
+async fn the_recording_permission_is_set_from_rest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let state = state(&mongo, tmp.path(), None).await;
+    setup_tenant(&state, "acme", "writer", write_extensions()).await;
+    setup_tenant(&state, "beta", "other", write_extensions()).await;
+    let acme = TenantSlug::parse("acme").unwrap();
+    state
+        .mongo
+        .tenant(&acme)
+        .collection::<Role>("roles")
+        .insert_one(Role {
+            slug: "reader-role".to_string(),
+            name: "Reader".to_string(),
+            priority: 10,
+            is_system: false,
+            grants: vec![GrantEntry {
+                module: Module::Extensions,
+                level: Level::Lettura,
+            }],
+        })
+        .await
+        .unwrap();
+    assign_roles(
+        &state.mongo,
+        &acme,
+        "reader",
+        vec!["reader-role".to_string()],
+    )
+    .await
+    .unwrap();
+    let beta = state.mongo.tenant(&TenantSlug::parse("beta").unwrap());
+    domain::create_extension(&tenant_db(&state), "100", "Mario", "acme")
+        .await
+        .unwrap();
+    domain::create_extension(&beta, "100", "Beta", "beta")
+        .await
+        .unwrap();
+    let writer = login_session_cookie(&state, "acme", "writer").await;
+    let reader = login_session_cookie(&state, "acme", "reader").await;
+    let router = app(state.clone());
+    let form = |flag: &str| format!("class_of_service=&max_devices=1&hot_desk=false{flag}");
+    let allowed = |db: mongodb::Database| async move {
+        domain::find_extension(&db, "100")
+            .await
+            .unwrap()
+            .unwrap()
+            .can_record_sounds
+    };
+
+    let body = form("&can_record_sounds=true");
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100/options",
+        Some(&reader),
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!allowed(tenant_db(&state)).await);
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/beta/extensions/100/options",
+        Some(&writer),
+        Some(&body),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK);
+    assert!(!allowed(beta.clone()).await);
+
+    let (status, text) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100/options",
+        Some(&writer),
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(allowed(tenant_db(&state)).await);
+    assert!(!allowed(beta.clone()).await);
+    let (_, text) = send(&router, "GET", "/acme/extensions/100", Some(&reader), None).await;
+    assert_eq!(json(&text)["can_record_sounds"], true);
+
+    let body = form("");
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100/options",
+        Some(&writer),
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(allowed(tenant_db(&state)).await, "senza il campo resta");
+    let body = form("&can_record_sounds=forse");
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100/options",
+        Some(&writer),
+        Some(&body),
+    )
+    .await;
+    assert!(status.is_client_error(), "{status}");
+    let body = form("&can_record_sounds=false");
+    let (status, _) = send(
+        &router,
+        "PUT",
+        "/acme/extensions/100/options",
+        Some(&writer),
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!allowed(tenant_db(&state)).await);
+}
+
 #[tokio::test]
 async fn extension_writes_and_hot_desks_need_extensions_write() {
     let tmp = tempfile::tempdir().unwrap();

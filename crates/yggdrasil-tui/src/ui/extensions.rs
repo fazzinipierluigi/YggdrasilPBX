@@ -19,10 +19,10 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 
 use yggdrasil_ui::pages::extensions::{
-    CALLER_ID_HINT, CLASS_HINT, DELETE_DESCRIPTION, DEVICES_HINT, HOT_DESK_DESCRIPTION,
-    MOBILE_HINT, NAME_HINT, NOBODY_MAY_ENTER, NUMBER_HINT, PIN_HINT, PIN_INTRO,
-    REGENERATE_DESCRIPTION, delete_warning, desk_device_value, desk_login_options,
-    mobile_mode_label, mobile_warning, registered_label, visible_extensions,
+    CALLER_ID_HINT, CAN_RECORD_DESCRIPTION, CAN_RECORD_LABEL, CLASS_HINT, DELETE_DESCRIPTION,
+    DEVICES_HINT, HOT_DESK_DESCRIPTION, MOBILE_HINT, NAME_HINT, NOBODY_MAY_ENTER, NUMBER_HINT,
+    PIN_HINT, PIN_INTRO, REGENERATE_DESCRIPTION, delete_warning, desk_device_value,
+    desk_login_options, mobile_mode_label, mobile_warning, registered_label, visible_extensions,
 };
 use yggdrasil_ui::pages::manage::{REGISTRATION_UNAVAILABLE, Sort};
 use yggdrasil_ui::server::{
@@ -507,6 +507,20 @@ fn devices_fields(devices: &ExtensionDevices, classes: &[String]) -> Vec<Field> 
         )
         .with_value(if devices.hot_desk { "true" } else { "false" })
         .hint(HOT_DESK_DESCRIPTION),
+        Field::select(
+            "can_record_sounds",
+            CAN_RECORD_LABEL,
+            vec![
+                ("false".to_string(), "No".to_string()),
+                ("true".to_string(), "Sì".to_string()),
+            ],
+        )
+        .with_value(if devices.can_record_sounds {
+            "true"
+        } else {
+            "false"
+        })
+        .hint(CAN_RECORD_DESCRIPTION),
     ]
 }
 
@@ -608,6 +622,7 @@ fn settings_input(number: &str, form: &Form) -> ExtensionSettingsInput {
         mobile_mode: MOBILE_TOGETHER.to_string(),
         mobile_delay: String::new(),
         hot_desk: desk.to_string(),
+        can_record_sounds: form.value("can_record_sounds").to_string(),
     }
 }
 

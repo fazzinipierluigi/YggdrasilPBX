@@ -319,6 +319,12 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
             username = trunk.username,
         );
     }
+    // Senza il consenso a presentare numeri altrui, un aggiornamento dopo la
+    // risposta (re-INVITE o UPDATE con il PAI) non deve portare il numero di
+    // chi chiama (R14).
+    if !trunk.accepts_foreign_cli {
+        endpoint_extra.push_str("send_connected_line = no\n");
+    }
     out.push_str(&format!(
         "[{qualified}]\n\
          type = aor\n\

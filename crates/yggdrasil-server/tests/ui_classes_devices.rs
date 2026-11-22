@@ -426,6 +426,7 @@ fn options(class: Option<&str>, mobile: Option<&str>, hot_desk: bool) -> Extensi
             mode: MobileMode::Together,
         }),
         hot_desk,
+        can_record_sounds: None,
     }
 }
 
@@ -750,6 +751,7 @@ async fn extension_page_saves_devices_and_warns_about_the_mobile() {
             "mobile_unreachable": true,
             "mobile_internal": false,
             "hot_desk": false,
+            "can_record_sounds": false,
             "has_pin": false,
             "occupant": null,
             "occupant_name": null,
@@ -1244,4 +1246,102 @@ async fn mobile_warning_matches_the_generated_dialplan() {
             "{html}"
         );
     }
+}
+
+/// R13: «può registrare audio» dal modulo dell'interno, solo con
+/// `Extensions: Scrittura` e solo nel proprio tenant; un modulo che non porta
+/// il campo non tocca il permesso.
+#[tokio::test]
+async fn the_recording_permission_needs_extensions_write_and_stays_in_the_tenant() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    add_extension(state, "100", "Reception").await;
+    extension_service::create_extension(
+        state,
+        &tenant(state, "beta"),
+        NewExtension {
+            number: "100".to_string(),
+            display_name: "Beta".to_string(),
+            outbound_caller_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let router = ui::router(state.clone());
+    let writer = user_with(
+        state,
+        "scrittore",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let reader = user_with(state, "lettore", vec![(Module::Extensions, Level::Lettura)]).await;
+    let allowed = |slug: &'static str| {
+        let context = tenant(state, slug);
+        async move {
+            yggdrasil_telephony::extension::find_extension(&context.db, "100")
+                .await
+                .unwrap()
+                .unwrap()
+                .can_record_sounds
+        }
+    };
+    let save = |slug: &str, flag: &str| {
+        format!(
+            "tenant={slug}&number=100&display_name=Reception&outbound_caller_id=&class_of_service=&max_devices=1&mobile_number=&mobile_mode=together&mobile_delay=&hot_desk=false{flag}"
+        )
+    };
+
+    let reply = call(
+        &router,
+        "extension_save",
+        &save("acme", "&can_record_sounds=true"),
+        &reader,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    assert!(!allowed("acme").await);
+    let reply = call(
+        &router,
+        "extension_save",
+        &save("beta", "&can_record_sounds=true"),
+        &writer,
+    )
+    .await;
+    assert_ne!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(!allowed("beta").await);
+
+    let reply = call(
+        &router,
+        "extension_save",
+        &save("acme", "&can_record_sounds=true"),
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(allowed("acme").await);
+    assert!(!allowed("beta").await, "l'altro tenant non cambia");
+    let reply = call(&router, "extension_get", "tenant=acme&number=100", &reader).await;
+    assert_eq!(reply.json()["devices"]["can_record_sounds"], true);
+
+    let reply = call(&router, "extension_save", &save("acme", ""), &writer).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(allowed("acme").await, "senza il campo il permesso resta");
+    let reply = call(
+        &router,
+        "extension_save",
+        &save("acme", "&can_record_sounds=forse"),
+        &writer,
+    )
+    .await;
+    assert_ne!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(allowed("acme").await);
+    let reply = call(
+        &router,
+        "extension_save",
+        &save("acme", "&can_record_sounds=false"),
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(!allowed("acme").await);
 }
