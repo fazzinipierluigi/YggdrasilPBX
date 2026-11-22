@@ -1,7 +1,7 @@
 # STATE
 
-Aggiornato: 2026-11-16 (Fase 2, pezzo 2 — instradamento — chiuso sul branch
-`feat/phase2-routing` e unito in `develop` con merge fast-forward il 2026-11-16; la Fase 1 è chiusa dal 2026-10-30)
+Aggiornato: 2026-11-22 (Fase 2, pezzo 3 — applicazioni di chiamata — chiuso sul branch
+`feat/phase2-call-apps`, **in attesa di merge**; pezzo 2 unito in `develop` il 2026-11-16; la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
@@ -15,6 +15,11 @@ REST, web e TUI; spec `docs/superpowers/specs/2026-11-09-phase2-routing-design.m
 sul branch `feat/phase2-routing` e chiuso con il merge fast-forward in `develop` il 2026-11-16
 (HEAD `c1bba41`; dettaglio
 nel JOURNAL del 2026-11-16).
+Pezzo 3 (applicazioni di chiamata: audio, suoni di sistema, IVR, ring group, code complete con
+operatori dinamici, follow-me, classe per le uscite esterne; REST, web e TUI; spec
+`docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) completato sul branch
+`feat/phase2-call-apps`, in attesa di review finale e merge (dettaglio nel JOURNAL del
+2026-11-22).
 Fuori fase, chiesto dall'utente dopo aver visto la demo il 2026-10-30: rifacimento della UI web
 con i componenti e i blocchi del registro rust-ui (spec
 `docs/superpowers/specs/2026-10-31-ui-rust-ui-design.md`), completato sul branch
@@ -629,6 +634,15 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
+Fase 2, pezzo 3 (applicazioni di chiamata) completato sul branch `feat/phase2-call-apps` il
+2026-11-22: undici task con review, prova end-to-end SIPp (sezione 16i) verde su debian-12 e
+alpine-3.22, demo aggiornata. **Non è ancora unito in `develop`.** Prossimo: review finale
+whole-branch e merge locale in `develop` (regola dell'utente). Da decidere prima del merge: dove
+concedere il permesso `can_record_sounds`, oggi senza alcuna interfaccia (senza, `*77` non è
+utilizzabile da chi amministra). Minori rinviati nel JOURNAL del 2026-11-22 (backlog della Fase
+11). Poi pezzo 4 (parcheggio, paging, filtro segretaria), dal brainstorming.
+
+Storico (pezzo 2 della Fase 2):
 Fase 2, pezzo 2 (instradamento) completato sul branch `feat/phase2-routing` il 2026-11-16: nove
 task con review, prova end-to-end SIPp (sezione 16h, terzo container SIPp) verde su debian-12 e
 alpine-3.22, due difetti corretti dalla prova (tzdata fra i requisiti di `install.sh`;

@@ -758,6 +758,56 @@ dipende da `yggdrasil` acceso.
   provato dopo) e `trunk_full` (rifiutata come occupato in entrata). Le code compaiono col
   numero («coda 600»).
 
+### Applicazioni di chiamata (Fase 2, pezzo 3)
+
+Audio, IVR, ring group, code complete e follow-me, dalla REST, dalla UI web e dalla TUI. Ogni
+chiamata è decisa dal dialplan generato e dallo stato di Asterisk (AstDB): con `yggdrasil`
+spento IVR, ring group, code, follow-me e i codici `*45`, `*46`, `*21` continuano a funzionare.
+L'unica eccezione è la registrazione di un audio dal telefono (`*77`).
+
+- **Audio** (`/{tenant}/sounds`, permesso `Sounds`): WAV (PCM 8, 16 o 24 bit, qualsiasi
+  frequenza, mono o stereo) e MP3, al massimo 20 MB e 10 minuti. La conversione è in Rust, senza
+  programmi esterni: restano `{nome}.wav` (8 kHz, 16 bit, mono) e `{nome}.sln16` (16 kHz) in
+  `/var/lib/yggdrasil/asterisk/sounds/<tenant>/`; l'originale non si conserva. Dalla TUI si
+  importa un file per nome dalla cartella `/srv/yggdrasil-import/<tenant>/` (vedi «Importare un
+  audio dalla TUI»): la cartella del tenant non nasce da sola, e finché manca l'importazione
+  risponde con l'errore unico «File non disponibile».
+- **Suoni di sistema**: core sounds di Asterisk `it` ed `en` (formati `wav` e `g722`) e musica
+  d'attesa, dentro il tarball firmato di Asterisk, con licenza CC BY-SA 3.0 (autori e file di
+  licenza in `asterisk-build/README.md`; i file `LICENSE-*` e `CREDITS-*` restano nel tarball).
+  La lingua è per tenant, `it` predefinita (`PUT /{tenant}/settings/language`).
+- **IVR** (`/{tenant}/ivrs`, permesso `Ivr`): audio d'apertura, tasti `0`-`9`, `*`, `#` verso una
+  destinazione, tempo e ripetizioni per «nessuna scelta», tentativi e destinazione per «non
+  valida», composizione diretta di un interno, numero interno facoltativo.
+- **Ring group** (`/{tenant}/ring-groups`, permesso `RingGroups`): `all`, `ordered` o `memory`;
+  membri interni (squillano tutti i loro telefoni) o numeri esterni, destinazione se nessuno
+  risponde, prefisso del nome, conferma «premi 1» sui membri esterni.
+- **Code** (permesso `Queues`): strategie, musica, annunci, attesa massima, coda piena, nessun
+  operatore, uscite verso una destinazione (non `external`: per uscire si passa da un ring
+  group). Gli operatori autorizzati entrano ed escono con **`*45`+coda** (`*45` da solo: tutte
+  le code autorizzate) e vanno in pausa o riprendono con **`*46`**. Entrate e pause sopravvivono
+  a un riavvio di Asterisk; la copia in MongoDB segue AstDB entro 30 s.
+- **Follow-me** (`/{tenant}/extensions/{n}/follow-me`, permesso `Extensions`): squillo iniziale e
+  passi (interno, esterno, ring group o coda; questi ultimi due solo in fondo), conferma «premi
+  1» sui passi esterni, così la segreteria del cellulare non prende la chiamata. **`*21`** lo
+  attiva e lo spegne dal telefono.
+- **`*77`+codice**: registra dal telefono l'audio con quel codice. Dopo il bip si parla, `#`
+  chiude, durante il riascolto `1` o `9` salva e `2` ripete; al massimo 598 s. Vale solo per gli
+  interni con il permesso `can_record_sounds`. **Limite attuale: né il pannello, né la TUI, né
+  la REST permettono ancora di concedere questo permesso**, che oggi si può scrivere solo nel
+  documento dell'interno in MongoDB.
+- **Classe per le uscite esterne**: IVR, ring group e rotta in entrata con un'uscita esterna
+  devono avere una `external_class`, senza predefinito. Il follow-me usa la classe dell'interno
+  (senza classe, le rotte che l'interno può già comporre). Un numero che la classe non permette
+  chiude quel ramo con un passaggio nel registro, senza alcun tentativo sul trunk.
+- **«Accetta numeri non miei»** (`accepts_foreign_cli` del trunk, predefinito no): con il sì sulle
+  uscite esterne va il numero di chi chiama; con il no il numero dell'interno (follow-me) o il
+  CallerID della rotta. Se non c'è nessuno dei due l'uscita è rifiutata, con un avviso nel
+  pannello. Anche dopo la risposta il `P-Asserted-Identity` non porta il numero di chi chiama
+  (provato nella sezione 16i su un trunk con registrazione).
+- **Giri chiusi**: rifiutati in scrittura se fatti solo di passaggi automatici; il «torna al
+  menu» con un tasto è ammesso. Limite di 20 salti per chiamata nel dialplan.
+
 ## La unit (systemd)
 
 `After=network-online.target` (con `Wants=`); fino al pezzo 3 c'era anche `mongod.service`,
@@ -1260,6 +1310,19 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     `trunk_full`, `trunk_try` congestionato o pieno con il trunk provato dopo, `outbound_trunk`
     usato. Poi limite tolto, rotta e trunk cancellati, fuso `Europe/Rome`; PID di Asterisk
     invariato in tutta la sezione;
+16i. applicazioni di chiamata con SIPp, con un canale di log di Asterisk a verbosità 3 per
+    vedere che cosa esegue il dialplan. Suoni di sistema `it` ed `en`; audio WAV e MP3 caricati
+    dalla REST e riprodotti; IVR con DTMF RFC 2833 (tasto → coda, nessuna scelta, composizione
+    diretta, tasto non valido → audio); ring group `ordered`; coda con `*45`, `*46` → nessun
+    operatore, tempo massimo; follow-me con la conferma «1» vera dal lato del trunk
+    (`sipp/uas-confirm.xml`, pcap con payload 101); identità su un trunk con registrazione:
+    il numero di chi chiama non compare in nessun messaggio verso il trunk, con e senza
+    conferma; uscita esterna fuori classe chiusa senza INVITE; `*21`; device `Custom:` da
+    `*11`/`*12` e da `ygg-astdb`; riavvio di Asterisk con operatori e pausa conservati; `*77`
+    da PJSIP con salvataggio con `1` e `9` (il permesso è scritto in MongoDB, perché nessuna
+    interfaccia lo concede); `sync_tenant`; limite di salti; importazione dalla TUI, anche
+    prima che la cartella del tenant esista; salvataggi veri nel canale di ring group, coda,
+    follow-me e azioni sugli operatori. Registro chiamate controllato su ogni scenario;
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

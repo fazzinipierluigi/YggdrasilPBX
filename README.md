@@ -109,3 +109,16 @@ Credenziali della demo: tenant `demo`, utente `mrossi`; piattaforma `admin`; pas
 ## Licenza
 
 [MIT](LICENSE).
+
+### Componenti di terze parti
+
+Il binario `yggdrasil` include **Symphonia 0.6.1** (crate `symphonia`, `symphonia-core`,
+`symphonia-bundle-mp3`, `symphonia-codec-pcm`, `symphonia-format-riff`, `symphonia-metadata`),
+usato senza modifiche per decodificare WAV e MP3, distribuito con licenza
+[Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/). Come chiede la sezione 3.2(a)
+della licenza, il codice sorgente di questi componenti si può ottenere da
+<https://github.com/pdeljanov/Symphonia> e dai pacchetti pubblicati su
+<https://crates.io/crates/symphonia/0.6.1>. Il resto di Yggdrasil resta sotto licenza MIT.
+
+Suoni di sistema e musica d'attesa nel tarball di Asterisk: CC BY-SA 3.0, autori e file di
+licenza in [`asterisk-build/README.md`](asterisk-build/README.md).

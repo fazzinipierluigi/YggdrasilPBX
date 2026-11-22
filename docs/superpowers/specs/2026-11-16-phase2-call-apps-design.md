@@ -313,3 +313,35 @@ Il punto aperto era dove vive lo stato degli **operatori che entrano ed escono**
   validi o siano migrati.
 - Forma delle pagine (con i componenti del registro) e della vista dal vivo delle code.
 - Divisione in task del piano.
+
+## Scostamenti decisi in esecuzione
+
+- **Giri chiusi (R4).** Un giro è rifiutato solo se fatto di archi automatici (`no_input` dell'IVR,
+  `no_answer` del ring group, uscite di coda, passi del follow-me). Le opzioni DTMF e `invalid`
+  nascono da tasti premuti e non contano: così «torna al menu principale» è ammesso. Il contatore
+  dei 20 salti si azzera su ogni scelta DTMF.
+- **Follow-me e classe (R5).** «Usa la classe dell'interno» vale come le rotte che l'interno può
+  comporre: un interno senza classe ha tutte le rotte, come per le sue chiamate.
+- **Uscite di coda (R6).** Non possono essere `external`, perché la coda non ha `external_class`.
+  Per uscire si passa da un ring group con un membro esterno.
+- **Identità senza ripiego (R7).** Su un trunk senza `accepts_foreign_cli` e senza un CallerID di
+  ripiego l'uscita è chiusa con il passaggio nel registro, un `warn` in generazione e un avviso
+  nel pannello: mai il numero di un altro.
+- **Postazione nei ring group (R8).** Un interno membro fa squillare anche la postazione condivisa
+  che ha occupato.
+- **Letture del follow-me (R9).** `GET` del follow-me e di `/active` a livello Elenco: `GET
+  /extensions` espone già il cellulare a Elenco.
+- **Semina (R10).** `DB_EXISTS` in `ygg-followme` e, a chiave assente, ripiego sulla copia generata
+  in `follow_me_check` e `*21`.
+- **Tasto 9 in `*77` (R11).** Il riascolto annuncia `vm-savemessage` («1 o 9»): anche 9 salva.
+- **Importazione dalla TUI (R12).** Non un percorso qualsiasi sul server, ma solo il nome di un file
+  in `/srv/yggdrasil-import/<tenant>/`, fuori da `data_dir`, senza collegamenti, con un unico
+  errore per mancante, illeggibile, non file e riservato.
+- **Suoni scelti.** `option-is-invalid` non è nei core sounds 1.6.1: l'opzione non valida usa
+  `pm-invalid-option`; la conferma dei passi esterni usa `followme/options`.
+- **`format_pcm`.** Nei moduli del tarball i file `.g722` li gestisce `format_pcm`: `format_g722`
+  non esiste in Asterisk 22.
+- **Permesso `can_record_sounds`: da decidere.** La spec chiede un flag «può registrare audio», ma
+  nessuna interfaccia (REST, web, TUI) lo concede: oggi `*77` funziona solo scrivendo il campo in
+  MongoDB. Trovato nella prova end-to-end del Task 11; serve una decisione su dove metterlo e con
+  quale permesso.

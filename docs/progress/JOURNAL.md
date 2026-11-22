@@ -2547,3 +2547,91 @@ accettano un `+` in testa, come il costo; i prefissi si confrontano come stringh
 davanti) nelle condizioni e nei salti per costo, perché `$[…]` di Asterisk confronta come
 numeri due operandi di sole cifre e «+6» o «6» risultavano uguali a «06»; nota sulla non
 atomicità nel doc comment di `below_limit`; la 16h stampa l'esito registrato del failover.
+
+## 2026-11-22 — Fase 2, pezzo 3: applicazioni di chiamata (branch `feat/phase2-call-apps`, in attesa di merge)
+
+Undici task con review: audio e conversione in Rust (symphonia, rubato), suoni di sistema nel
+tarball di Asterisk, destinazioni e classe per le uscite esterne, code complete e follow-me nel
+dominio, IVR e ring group nel dialplan, code, `*45`/`*46`/`*21`/`*77`, servizi e REST, registro
+chiamate, web, TUI, prova end-to-end (sezione 16i del test di installazione).
+
+Decisioni prese in esecuzione (dettaglio nella sezione «Scostamenti decisi in esecuzione» della
+spec): R4 giri chiusi solo su archi automatici, R5 follow-me con le rotte dell'interno, R6 uscite
+di coda mai `external`, R7 uscita chiusa se manca un'identità ammessa, R8 postazione nei ring
+group, R9 letture del follow-me a Elenco, R10 semina di AstDB, R11 tasto 9 in `*77`, R12
+importazione dalla TUI solo da `/srv/yggdrasil-import/<tenant>/`; suoni `pm-invalid-option` e
+`followme/options` al posto di quelli degli extra sounds; i `.g722` li gestisce `format_pcm`.
+
+Da decidere prima del merge: **nessuna interfaccia concede `can_record_sounds`** (solo
+`set_can_record_sounds` nel dominio, chiamato dai test): `*77` oggi funziona solo con il campo
+scritto in MongoDB, come fa la sezione 16i attraverso `/relay`.
+
+Rinviati alla Fase 11, per task:
+
+- Trasversali: timeout totale di 300 s dell'updater (`install.rs:10`) con il tarball di Asterisk
+  da 200 MB (servono circa 5,3 Mbit/s), da sostituire con un timeout di inattività e un tetto alto;
+  `collector.rs` oltre 4600 righe, da dividere estraendo i marcatori delle applicazioni; avviso
+  MPL-2.0 di symphonia nel README, ma il tarball non porta ancora avvisi di terze parti (decisione
+  sulle licenze prima del primo tag, `packaging/README.md`).
+- Task 1: ramo del limite per pacchetto non testato; pacchetti danneggiati saltati; audio < 1 ms
+  accettato; indice riconosciuto dal testo dell'errore; rollback con `hard_link` senza ripiego su
+  copia; nessun test con frequenze dispari; clone inutile quando la frequenza coincide.
+- Task 2: riproduzione g722 non provata nello smoke; nessun test sulla lingua conservata da
+  `tenant_settings_update` (`ui_cdr.rs:870`); righe lunghe nel README di asterisk-build (223, 257).
+- Task 3: `route.rs` circa 1450 righe (`destination.rs`); `update_ivr`/`update_ring_group` su un
+  elemento inesistente danno Cycle/NotFound; nessun test del giro misto (opzione → B, B
+  `no_input` → A).
+- Task 4: test di `on_no_agents` nell'elenco dei campi invalidi ora invalido per `agent_ring_s`;
+  controllare se `check_external_class`/`ExternalClassRequired` restano usati; riga lunga di
+  commento in `validate_follow_me`; RED rifatto con stash.
+- Task 5: `AppTargets::new` con troppi argomenti; l'interprete dei test copia `pattern_matches`;
+  nessun test di un gruppo misto (un trunk con consenso, uno senza); `identity()` considera anche
+  trunk non utilizzabili (rifiuta in più, mai in meno); interno con CallerID proprio su trunk senza
+  consenso e senza ripiego rifiutato (statico, conservativo).
+- Task 6: M1 silenzio per chi chiama durante il `Wait` del follow-me con telefoni spenti; M2
+  `_*77X!` accetta non numerici e `FILTER` li toglie (`*771#2` diventa 12); M3 operatore tolto da
+  `dynamic_agents` resta in coda finché il Task 7 non lo rimuove alla revoca; M4 interfaccia
+  `Local` lunga con slug 32 e identificatori 64, possibile limite di `AST_CHANNEL_NAME`; M5 `*45`
+  e `*46` non controllano il troncamento di `QUEUE_MEMBER_LIST`; M6 `max_len` fuori intervallo
+  diventa `maxlen = 1`, meglio ometterlo; M7 `service_codes` circa 218 righe, `config_gen_apps.rs`
+  +1098. Inoltre: pausa AstDB resta 1 se un fisso viene tolto e rimesso; unpause da CLI annullato
+  alla chiamata successiva; `ygg-queue read` non risincronizza il `Custom:` prima di leggere;
+  postazione che cade con chiamata in attesa e senza `max_wait` lascia la chiamata in attesa;
+  `queue show` dice Not in use con postazione occupata fuori coda.
+- Task 7: chiavi `qpause` restano alla cancellazione di una coda; forget del follow-me fallito con
+  Asterisk giù lascia la chiave a 1 e `sync_tenant` non pulisce le orfane; `extension` non valido
+  nel logout dà 503; `answer` in timeout lascia il canale in Stasis; nessuna pulizia all'avvio dei
+  `ygg-rec-*` lasciati da un crash; POST audio crea la voce e ricarica Asterisk prima di validare
+  il file; upload in attesa del semaforo tengono fino a 20 MB ciascuno, senza limite di richieste;
+  registrazione vuota senza nuovo tentativo; WARNING di `app_queue` su code non caricate; RED solo
+  di compilazione; `a_dropped_caller_keeps_the_conversion_slot` dipende da una conversione oltre
+  30 ms; `sound_recorder::save` chiama `replace_content` senza detached.
+- Task 8: `trunk_try` di `ext_out` ignorati (CHANUNAVAIL poi BUSY dà Failed); ring group con sola
+  uscita rifiutata finisce NoAnswer, contro il commento di `served_by_app`; `cdr_path.rs:219`
+  `split_once` può evidenziare il punto sbagliato; `confirmed_external` non potato in
+  `prune_channels`; tetto di 128 canali non assoluto per chi ha risposto o trasferito; riga spezzata
+  male nel doc di `collector.rs`.
+- Task 9: M1 `queue_app_options` riceve i nomi delle classi senza usarli; M2 uscita per tempo o coda
+  piena attiva senza limite scartata in silenzio; M3 dopo «Togli il follow-me» badge e passi restano
+  fino al ricaricamento; M4 `play()` rifiutata non rilevata; M5 istruzioni senza il tasto 9; M6
+  cambio tipo membro conserva il vecchio numero; M7 utenti in sola lettura caricano `queue_app_get`
+  senza vederlo; M9 `ui_call_apps.rs` 1216 righe; musica della coda: svuotando il primo audio si
+  perdono gli extra; `InboundRouteDetailPage` nasconde l'avviso se la chiamata fallisce;
+  `update_inbound_route_with_class` legge e scrive in due passi. M8 già corretto in `12c054d`.
+- Task 10: M1 errori di `queue_exits` sempre su `on_timeout`; M2 limite delle uscite di coda solo in
+  TUI, da spostare nella validazione condivisa; M3 timeout client a 180 s con caricamento poi
+  riuscito; M4 errore di classe sulle regole senza il campo nei dati della rotta; M5 decodifica
+  fallita delle uscite rifiutate nasconde l'avviso R7; M6 `queues.rs` 630 righe; M7 RED dei test di
+  render solo di compilazione; ring group con membri identici risolti sul primo; `sound_import_name_ok`
+  rifiuta anche `a..wav`; nessun test su file illeggibile nell'importazione; `m`/`x` del ring group
+  senza test sulla rilettura; passi del follow-me e impostazioni della coda senza controllo di
+  versione; cartella di importazione del tenant non creata in automatico.
+
+Prova end-to-end (Task 11), su Asterisk 22.11 installato davvero: sezione 16i verde su debian-12
+(systemd) e alpine-3.22 (OpenRC). DTMF vero sul lato trunk: `play_dtmf` di SIPp manda il payload
+96, mentre Asterisk offre il 101; `sipp/uas-confirm.xml` usa il pcap `dtmf_2833_1` di SIPp, che ha
+il 101. Registrazione reale al limite con `*77` fuori dalla suite: 598,8 s, salvata. Correzione
+della demo: il seed chiedeva ancora il cellulare «dopo 15 s», rifiutato dal Task 4. Osservazioni
+non corrette, per la Fase 11: dopo un salvataggio il pannello mostra insieme avviso in pagina e
+toast; la pagina della coda elenca nomi e numeri degli interni anche a chi ha solo `Queues`;
+un ring group con la sola uscita rifiutata registra il riaggancio come «chiamante».
