@@ -9,15 +9,18 @@ use crate::pages::extensions::{ExtensionDetailPage, ExtensionNewPage, Extensions
 use crate::pages::inbound_routes::{
     InboundRouteDetailPage, InboundRouteNewPage, InboundRoutesPage,
 };
+use crate::pages::ivrs::{IvrDetailPage, IvrNewPage, IvrsPage};
 use crate::pages::login::{PlatformLoginPage, TenantLoginPage};
 use crate::pages::outbound_routes::{
     OutboundRouteDetailPage, OutboundRouteNewPage, OutboundRoutesPage,
 };
 use crate::pages::platform_trunks::PlatformTrunksPage;
 use crate::pages::queues::{QueueDetailPage, QueueNewPage, QueuesPage};
+use crate::pages::ring_groups::{RingGroupDetailPage, RingGroupNewPage, RingGroupsPage};
 use crate::pages::schedules::{ScheduleDetailPage, ScheduleNewPage, SchedulesPage};
 use crate::pages::settings::TenantSettingsPage;
 use crate::pages::setup::SetupPage;
+use crate::pages::sounds::{SoundDetailPage, SoundNewPage, SoundsPage};
 use crate::pages::trunks::{TrunkDetailPage, TrunkNewPage, TrunksPage};
 use crate::pages::{PlatformDashboard, TenantDashboard};
 use leptos::prelude::*;
@@ -92,6 +95,15 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/queues") view=QueuesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues/new") view=QueueNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues/:number") view=QueueDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/sounds") view=SoundsPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/sounds/new") view=SoundNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/sounds/:name") view=SoundDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/ivrs") view=IvrsPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/ivrs/new") view=IvrNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/ivrs/:name") view=IvrDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/ring-groups") view=RingGroupsPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/ring-groups/new") view=RingGroupNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/ring-groups/:name") view=RingGroupDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/schedules") view=SchedulesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/schedules/new") view=ScheduleNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/schedules/:name") view=ScheduleDetailPage ssr=SsrMode::Async />

@@ -4,10 +4,10 @@
 //! riordinano con le frecce o trascinando (`inbound_rules_reorder`). La destinazione «altrimenti» è quella del modulo
 //! della rotta.
 
+use crate::call_apps::DestinationContext;
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::field::{Field, FieldError, FieldLabel};
-use crate::components::ui::input::Input;
-use crate::pages::inbound_routes::destination_choices;
+use crate::pages::destination::DestinationEditor;
 use crate::pages::manage::{ErrorAlert, NoScriptNotice, SectionCard, field_error, use_hydrated};
 use crate::pages::route_rules::{
     ChoiceSelect, MissingReferences, MoveButtons, RULE_ROW_CLASS, Reorder, RuleZone, flagged,
@@ -18,7 +18,7 @@ use crate::routing::{
     inbound_fallback_sentence, inbound_rule_gap, inbound_rule_sentence, to_json,
 };
 use crate::server::{
-    DestinationOption, DestinationType, InboundRule, InboundRulesReorder, InboundRulesSet,
+    DestinationChoices, DestinationType, InboundRule, InboundRulesReorder, InboundRulesSet,
     InboundRulesView, RuleDestination,
 };
 use icons::{Plus, Trash2};
@@ -37,8 +37,7 @@ pub const RULES_DESCRIPTION: &str = "Vince la prima regola il cui orario vale in
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboundRuleChoices {
     pub schedules: Vec<String>,
-    pub extensions: Option<Vec<DestinationOption>>,
-    pub queues: Option<Vec<DestinationOption>>,
+    pub destinations: DestinationChoices,
 }
 
 /// Una regola nell'editor.
@@ -46,11 +45,7 @@ pub struct InboundRuleChoices {
 struct RuleRow {
     id: usize,
     schedule: RwSignal<String>,
-    kind: RwSignal<String>,
-    number: RwSignal<String>,
-    /// Priorità letta (solo per una coda): torna al salvataggio finché la
-    /// destinazione resta una coda (il pannello non la mostra ancora).
-    priority: Option<u8>,
+    destination: RwSignal<RuleDestination>,
 }
 
 impl RuleRow {
@@ -58,21 +53,17 @@ impl RuleRow {
         Self {
             id,
             schedule: RwSignal::new(rule.schedule.clone()),
-            kind: RwSignal::new(rule.destination.kind.clone()),
-            number: RwSignal::new(rule.destination.number.clone()),
-            priority: rule.destination.priority,
+            destination: RwSignal::new(rule.destination.clone()),
         }
     }
 
     fn rule(&self) -> InboundRule {
         InboundRule {
             schedule: self.schedule.get(),
-            destination: RuleDestination {
-                priority: self
-                    .priority
-                    .filter(|_| self.kind.get() == DestinationType::Queue.value()),
-                kind: self.kind.get(),
-                number: self.number.get().trim().to_string(),
+            destination: {
+                let mut destination = self.destination.get();
+                destination.number = destination.number.trim().to_string();
+                destination
             },
         }
     }
@@ -280,70 +271,9 @@ fn InboundRuleRow(
             .map_or(0, |index| index + 1)
     };
     let schedule_id = format!("inbound-rule-{id}-schedule");
-    let kind_id = format!("inbound-rule-{id}-kind");
-    let number_id = format!("inbound-rule-{id}-number");
+    let destination_id = format!("inbound-rule-{id}-destination");
     let schedules = schedule_choices(&choices.schedules, &row.schedule.get_untracked(), None);
-    let kinds: Vec<(String, String)> = DestinationType::ALL
-        .into_iter()
-        .map(|kind| (kind.value().to_string(), kind.label().to_string()))
-        .collect();
-    let initial_kind = DestinationType::from_value(&row.kind.get_untracked());
-    let current_of = move |kind: DestinationType| {
-        if Some(kind) == initial_kind {
-            row.number.get_untracked()
-        } else {
-            String::new()
-        }
-    };
-    let extensions = destination_choices(
-        choices.extensions.clone(),
-        &current_of(DestinationType::Extension),
-    );
-    let queues = destination_choices(choices.queues.clone(), &current_of(DestinationType::Queue));
-    // Un numero per tipo: cambiare tipo e tornare indietro non perde la
-    // scelta; la regola prende quello del tipo scelto.
-    let first = |options: &Option<Vec<(String, String)>>, kind: DestinationType| {
-        let current = current_of(kind);
-        if !current.is_empty() {
-            return current;
-        }
-        options
-            .as_ref()
-            .and_then(|options| options.first().map(|(number, _)| number.clone()))
-            .unwrap_or_default()
-    };
-    let extension_number = RwSignal::new(first(&extensions, DestinationType::Extension));
-    let queue_number = RwSignal::new(first(&queues, DestinationType::Queue));
-    Effect::new(move |_| {
-        let chosen = match DestinationType::from_value(&row.kind.get()) {
-            Some(DestinationType::Queue) => queue_number.get(),
-            _ => extension_number.get(),
-        };
-        row.number.set(chosen);
-    });
-    let chooser = move |kind: DestinationType, options: Option<Vec<(String, String)>>| {
-        let signal = match kind {
-            DestinationType::Queue => queue_number,
-            DestinationType::Extension | DestinationType::Unsupported => extension_number,
-        };
-        let field = match options {
-            Some(options) => {
-                view! { <ChoiceSelect id=format!("{number_id}-{}", kind.value()) choices=options value=signal /> }
-                    .into_any()
-            }
-            None => view! {
-                <Input
-                    id=format!("{number_id}-{}", kind.value())
-                    autocomplete="off"
-                    placeholder=if kind == DestinationType::Extension { "100" } else { "600" }
-                    bind_value=signal
-                    attr:value=signal.get_untracked()
-                />
-            }
-            .into_any(),
-        };
-        view! { <div class:hidden=move || DestinationType::from_value(&row.kind.get()) != Some(kind)>{field}</div> }
-    };
+    let destinations = StoredValue::new(choices.destinations.clone());
     let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
     let sentence = move || {
         let rule = row.rule();
@@ -370,20 +300,18 @@ fn InboundRuleRow(
                     </Button>
                 </span>
             </div>
-            <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_9rem_minmax(0,1fr)]">
+            <div class="flex flex-col gap-3">
                 <Field class="gap-1.5" attr:data-field="schedule">
                     <FieldLabel html_for=schedule_id.clone()>"Se vale l'orario"</FieldLabel>
                     <ChoiceSelect id=schedule_id choices=schedules value=row.schedule />
                 </Field>
-                <Field class="gap-1.5" attr:data-field="destination.kind">
-                    <FieldLabel html_for=kind_id.clone()>"Va a"</FieldLabel>
-                    <ChoiceSelect id=kind_id choices=kinds value=row.kind />
-                </Field>
-                <Field class="gap-1.5" attr:data-field="destination.number">
-                    <span class="text-sm font-medium">"Destinazione"</span>
-                    {chooser(DestinationType::Extension, extensions)}
-                    {chooser(DestinationType::Queue, queues)}
-                </Field>
+                <DestinationEditor
+                    id=destination_id
+                    label="Va a"
+                    context=DestinationContext::Route
+                    value=row.destination
+                    choices=destinations
+                />
             </div>
             <p data-name="RuleSentence" class="text-sm text-muted-foreground">
                 <span class="font-medium text-foreground">{RULE_SENTENCE_LABEL}</span>

@@ -12,24 +12,27 @@ use crate::components::ui::field::{
 };
 use crate::components::ui::input::{Input, InputType};
 use crate::components::ui::select_native::SelectNative;
+use crate::pages::calls::CALLS_POLL_SECONDS;
 use crate::pages::manage::{
     DeleteCard, DetailItem, EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn,
     ListGrid, Loading, NewButton, NoScriptNotice, ReadOnlyField, RowEditButton, SearchBox,
     SectionCard, Sort, SortColumn, SuccessNotice, TextField, clear_search_href, compare_numbers,
     count_label, field_error, general_error, grid_sort, matches_search, notice_identifier,
-    shown_label, use_hydrated,
+    polled_every, shown_label, use_hydrated,
 };
+use crate::pages::queue_apps::{QueueAppData, QueueAppSection};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
     AccessLevel, ManageError, MemberOption, QueueCreate, QueueDelete, QueueDetail, QueueMember,
-    QueueRow, QueueUpdate, QueueUsage, Strategy, current_permissions, join_members, queue_blockers,
-    queue_get, queue_member_options, queues_list,
+    QueueRow, QueueUpdate, QueueUsage, Strategy, current_permissions, join_members, queue_app_get,
+    queue_app_options, queue_blockers, queue_get, queue_live, queue_member_options, queues_list,
 };
 use icons::{ChevronRight, ListOrdered, X};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
 use std::sync::Arc;
+use std::time::Duration;
 /// Campi del modulo di una coda.
 const FIELDS: &[&str] = &["number", "display_name", "strategy", "members"];
 
@@ -726,6 +729,24 @@ pub fn QueueDetailPage() -> impl IntoView {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| queue_member_options(tenant.clone()))
     });
+    let app_form = {
+        let (tenant, number) = (tenant.clone(), number.clone());
+        Resource::new(
+            || (),
+            move |_| queue_app_get(tenant.clone(), number.clone()),
+        )
+    };
+    let app_live = {
+        let (tenant, number) = (tenant.clone(), number.clone());
+        polled_every(
+            move || queue_live(tenant.clone(), number.clone()),
+            Duration::from_secs(CALLS_POLL_SECONDS),
+        )
+    };
+    let app_choices = can_write.then(|| {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| queue_app_options(tenant.clone()))
+    });
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -744,6 +765,16 @@ pub fn QueueDetailPage() -> impl IntoView {
                                 Some(options) => Some(options.await),
                                 None => None,
                             };
+                            let apps = QueueAppData {
+                                form: app_form.await,
+                                choices: match app_choices {
+                                    Some(choices) => Some(choices.await),
+                                    None => None,
+                                },
+                                live: app_live.resource.await,
+                                can_write,
+                                poll: app_live,
+                            };
                             match detail {
                                 Ok(Some(detail)) => {
                                     view! {
@@ -753,6 +784,7 @@ pub fn QueueDetailPage() -> impl IntoView {
                                             options=options
                                             tenant=tenant
                                             created=created
+                                            apps=apps
                                         />
                                     }
                                         .into_any()
@@ -799,6 +831,9 @@ pub fn QueueEditor(
     /// Appena creata (`?creata`): l'avviso.
     #[prop(optional)]
     created: bool,
+    /// Impostazioni complete e vista dal vivo.
+    #[prop(optional)]
+    apps: Option<QueueAppData>,
 ) -> impl IntoView {
     let number = detail.number.clone();
     let notice = move || created.then(|| view! { <SuccessNotice message="Coda creata." /> });
@@ -811,6 +846,7 @@ pub fn QueueEditor(
                 {notice()}
                 {error.map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })}
                 <QueueReadCard detail=detail.clone() tenant=tenant.clone() />
+                {apps.clone().map(|data| view! { <QueueAppSection data=data tenant=tenant.clone() number=number.clone() /> })}
             }
             .into_any();
         }
@@ -872,6 +908,7 @@ pub fn QueueEditor(
             </SectionCard>
             <NoScriptNotice />
         </ActionForm>
+        {apps.map(|data| view! { <QueueAppSection data=data tenant=delete_tenant.clone() number=number.clone() /> })}
         <QueueDeleteCard number=number tenant=delete_tenant blockers=blockers />
     }
     .into_any()
@@ -982,6 +1019,8 @@ fn QueueDeleteCard(
             question=format!("Eliminare la coda {number}?")
             blockers=blockers.routes
             hidden_blockers=blockers.hidden_routes
+            other_blockers=blockers.apps
+            hidden_others=blockers.hidden_apps
             link_routes=link_routes
             tenant=tenant
             subject="la coda"

@@ -45,6 +45,10 @@ pub struct Permissions {
     pub active_calls: AccessLevel,
     /// Registro chiamate e impostazioni del tenant.
     pub cdr: AccessLevel,
+    /// Libreria di audio.
+    pub sounds: AccessLevel,
+    pub ivr: AccessLevel,
+    pub ring_groups: AccessLevel,
 }
 
 impl Permissions {
@@ -58,6 +62,9 @@ impl Permissions {
             routes: level,
             active_calls: level,
             cdr: level,
+            sounds: level,
+            ivr: level,
+            ring_groups: level,
         }
     }
 }
@@ -395,7 +402,29 @@ pub const ASTERISK_DOWN: &str = "Asterisk non raggiungibile: l'operazione sulle 
 
 /// Elenco chiuso dei messaggi delle pagine di gestione (oltre a
 /// [`KNOWN_ERROR_MESSAGES`]).
+/// Valore non valido in un modulo di audio, IVR, ring group, coda o follow-me.
+pub const INVALID_CALL_APP: &str = "Valore non valido: controlla questo campo";
+/// Uscita esterna senza classe di servizio.
+pub const EXTERNAL_CLASS_REQUIRED: &str =
+    "Scegli la classe per le uscite esterne: senza classe la chiamata non può uscire";
+/// Giro chiuso fatto di soli passi automatici (Ruling 4).
+pub const DESTINATION_CYCLE: &str = "Questa destinazione chiude un giro automatico: la chiamata girerebbe in tondo. Scegline un'altra";
+/// Destinazione o audio che non esiste più.
+pub const MISSING_APP_REFERENCE: &str =
+    "Un elemento scelto non esiste più: controlla le destinazioni e gli audio";
+/// Eliminazione rifiutata da chi usa l'elemento.
+pub const ELEMENT_IN_USE: &str =
+    "È ancora usato da altri elementi: ricarica la pagina per vedere quali";
+/// Nome o numero già usato.
+pub const DUPLICATE_CALL_APP: &str = "Già in uso: il numero vale per interni, code, IVR e ring group, il nome per gli elementi dello stesso tipo";
+
 pub const MANAGE_MESSAGES: &[&str] = &[
+    INVALID_CALL_APP,
+    EXTERNAL_CLASS_REQUIRED,
+    DESTINATION_CYCLE,
+    MISSING_APP_REFERENCE,
+    ELEMENT_IN_USE,
+    DUPLICATE_CALL_APP,
     NOT_FOUND,
     MODIFIED,
     INVALID_VALUE,
@@ -524,6 +553,20 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "tariff",
     "max_channels",
     "timezone",
+    "greeting",
+    "options",
+    "no_input",
+    "invalid",
+    "invalid_sound",
+    "no_answer",
+    "destinations",
+    "external_class",
+    "queue_exits",
+    "steps",
+    "phone_code",
+    "language",
+    "active",
+    "payload",
 ];
 
 // --- Backend --------------------------------------------------------------
@@ -597,6 +640,8 @@ mod backend {
         pub queue_create: fn(String, QueueInput) -> ManageFuture<()>,
         pub queue_update: fn(String, QueueInput) -> ManageFuture<()>,
         pub queue_delete: fn(String, String) -> ManageFuture<()>,
+        /// Audio, IVR, ring group, operatori, follow-me.
+        pub call_apps: crate::server::call_apps::CallAppsBackend,
         pub trunks_list: fn(String) -> ManageFuture<TrunkList>,
         pub trunk_get: fn(String, String) -> ManageFuture<Option<TrunkDetail>>,
         pub trunk_blockers: fn(String, String) -> ManageFuture<TrunkUsage>,

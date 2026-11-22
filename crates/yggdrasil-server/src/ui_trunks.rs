@@ -200,6 +200,7 @@ pub fn trunk_get(tenant: String, name: String) -> ManageFuture<Option<TrunkDetai
             None
         };
         Ok(Some(TrunkDetail {
+            accepts_foreign_cli: info.accepts_foreign_cli,
             status: status_of(info.auth_mode, info.approval, &info.name, &states),
             name: info.name,
             display_name: info.display_name,

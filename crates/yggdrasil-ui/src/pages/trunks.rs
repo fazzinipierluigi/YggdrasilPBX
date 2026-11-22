@@ -14,6 +14,7 @@ use crate::components::ui::field::{
 };
 use crate::components::ui::input::InputType;
 use crate::components::ui::radio_button::{RadioGroup, RadioGroupItem};
+use crate::pages::destination::ToggleField;
 use crate::pages::extensions::EDIT_LAYOUT;
 use crate::pages::manage::{
     DeleteCard, DetailItem, EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn,
@@ -26,8 +27,8 @@ use crate::pages::trunk_pricing::TrunkPricingCards;
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
     AccessLevel, DEFAULT_TRUNK_PORT, ManageError, RegistrationState, TrunkCreate, TrunkDelete,
-    TrunkDetail, TrunkList, TrunkMode, TrunkPricingView, TrunkRequestApproval, TrunkRow,
-    TrunkStatus, TrunkUpdate, TrunkUsage, current_permissions, trunk_blockers, trunk_get,
+    TrunkDetail, TrunkForeignCliSet, TrunkList, TrunkMode, TrunkPricingView, TrunkRequestApproval,
+    TrunkRow, TrunkStatus, TrunkUpdate, TrunkUsage, current_permissions, trunk_blockers, trunk_get,
     trunk_pricing, trunks_list,
 };
 use icons::Network;
@@ -796,6 +797,7 @@ pub fn TrunkEditor(
             </ActionForm>
             {side}
             <div class="flex flex-col gap-3 xl:col-start-1">
+                <ForeignCliCard name=name.clone() tenant=tenant.clone() accepts=detail.accepts_foreign_cli />
                 {pricing}
                 <TrunkDeleteCard name=name.clone() tenant=tenant.clone() blockers=blockers />
             </div>
@@ -1069,6 +1071,42 @@ fn TrunkDeleteCard(
             confirm=confirm
             error=error
         />
+    }
+    .into_any()
+}
+
+/// Spiegazione di «Accetta numeri non miei».
+pub const FOREIGN_CLI_HINT: &str = "Sulle chiamate rinviate fuori (IVR, ring group, follow-me) il trunk fa uscire il numero di chi chiama davvero. Attivalo solo se il provider lo permette: altrimenti esce il numero dell'interno o il CallerID della rotta.";
+
+/// Opzione «Accetta numeri non miei» del trunk.
+#[component]
+fn ForeignCliCard(name: String, tenant: String, accepts: bool) -> impl IntoView {
+    let save = ServerAction::<TrunkForeignCliSet>::new();
+    let hydrated = use_hydrated();
+    let value = RwSignal::new(accepts);
+    let saved = move || !save.pending().get() && matches!(save.value().get(), Some(Ok(())));
+    let error = move || save.value().get().and_then(Result::err);
+    let alert_tenant = tenant.clone();
+    view! {
+        <div data-name="ForeignCliCard">
+            <SectionCard title="Numeri non miei">
+                <ActionForm action=save>
+                    <div class="flex flex-col gap-3">
+                        <input type="hidden" name="tenant" value=tenant />
+                        <input type="hidden" name="name" value=name />
+                        <input type="hidden" name="accepts" value=accepts.to_string() prop:value=move || value.get().to_string() />
+                        {move || saved().then(|| view! { <SuccessNotice message="Opzione salvata." /> })}
+                        {move || error().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
+                        <ToggleField id="field-foreign-cli" label="Accetta numeri non miei" description=FOREIGN_CLI_HINT value=value />
+                        <div>
+                            <Button attr:r#type="submit" attr:disabled=move || !hydrated.get() || save.pending().get()>
+                                "Salva opzione"
+                            </Button>
+                        </div>
+                    </div>
+                </ActionForm>
+            </SectionCard>
+        </div>
     }
     .into_any()
 }

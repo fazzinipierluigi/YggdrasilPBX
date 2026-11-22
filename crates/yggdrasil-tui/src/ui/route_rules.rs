@@ -276,11 +276,7 @@ pub fn inbound_fetched(
         let names = schedule_names(fetched.next())?;
         let options: InboundFormOptions = match fetched.next() {
             Some(value) => decode(value)?,
-            None => InboundFormOptions {
-                trunks: None,
-                extensions: None,
-                queues: None,
-            },
+            None => InboundFormOptions::default(),
         };
         let index = (code == KeyCode::Char('m')).then_some(cursor).flatten();
         let current = index.and_then(|index| view.rules.get(index));

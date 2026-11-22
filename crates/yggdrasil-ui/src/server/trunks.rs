@@ -135,6 +135,10 @@ impl TrunkUsage {
 /// Dettaglio di un trunk (risposta di [`trunk_get`]): mai la password.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrunkDetail {
+    /// «Accetta numeri non miei»: sulle uscite rinviate fuori passa il
+    /// numero di chi chiama davvero.
+    #[serde(default)]
+    pub accepts_foreign_cli: bool,
     pub name: String,
     pub display_name: String,
     pub host: String,

@@ -258,6 +258,8 @@ fn sede() -> TrunkOption {
 fn inbound_list() -> Value {
     to_json(&InboundRouteList {
         rows: vec![InboundRouteRow {
+            destination_priority: None,
+            external_class: None,
             name: "principale".into(),
             trunk: "sede".into(),
             did: "any".into(),
@@ -603,6 +605,8 @@ fn deleting_an_extension_lists_the_blockers() {
         Section::Extensions,
         Fetch::Blockers,
         to_json(&ExtensionUsage {
+            apps: Vec::new(),
+            hidden_apps: 0,
             routes: vec!["entrata_sede".into()],
             queues: Vec::new(),
             hidden_routes: 2,
@@ -626,6 +630,8 @@ fn deleting_an_extension_lists_the_blockers() {
         Section::Extensions,
         Fetch::Blockers,
         to_json(&ExtensionUsage {
+            apps: Vec::new(),
+            hidden_apps: 0,
             queues: vec!["500".into()],
             ..ExtensionUsage::default()
         }),
@@ -784,6 +790,8 @@ fn queue_edit_keeps_missing_members_and_delete_lists_blockers() {
         Section::Queues,
         Fetch::Blockers,
         to_json(&QueueUsage {
+            apps: Vec::new(),
+            hidden_apps: 0,
             routes: vec!["entrata".into()],
             hidden_routes: 0,
         }),
@@ -849,6 +857,7 @@ fn trunk_edit_never_prefills_the_password_and_checks_the_port() {
         Section::Trunks,
         Fetch::EditForm,
         to_json(&Some(TrunkDetail {
+            accepts_foreign_cli: false,
             name: "provider".into(),
             display_name: "Provider".into(),
             host: "sip.example.com".into(),
@@ -1121,6 +1130,7 @@ fn inbound_options(lists: bool) -> Value {
         trunks: Some(vec![sede()]),
         extensions: destinations("100", "Mario"),
         queues: destinations("500", "Assistenza"),
+        ..InboundFormOptions::default()
     })
 }
 
@@ -1176,6 +1186,9 @@ fn inbound_form_with_any_number_and_destinations() {
                 did: "any".into(),
                 destination_type: "queue".into(),
                 destination_number: "500".into(),
+                destination_priority: None,
+                external_class: None,
+                full_editor: false,
             }
         }
     );
@@ -1219,6 +1232,9 @@ fn inbound_form_without_lists_asks_to_type_the_destination() {
                 did: "+390212345678".into(),
                 destination_type: "extension".into(),
                 destination_number: "100".into(),
+                destination_priority: None,
+                external_class: None,
+                full_editor: false,
             }
         }
     );
@@ -1347,6 +1363,8 @@ fn every_section_row_fits_the_content_width_with_long_texts() {
         Fetch::List,
         to_json(&InboundRouteList {
             rows: vec![InboundRouteRow {
+                destination_priority: None,
+                external_class: None,
                 name: long('e'),
                 trunk: long('s'),
                 did: format!("+{}", "1".repeat(20)),
@@ -1446,6 +1464,7 @@ fn tall_trunk_form_scrolls_to_the_focused_field() {
         Section::Trunks,
         Fetch::EditForm,
         to_json(&Some(TrunkDetail {
+            accepts_foreign_cli: false,
             name: "provider".into(),
             display_name: "Provider".into(),
             host: "sip.example.com".into(),
@@ -2921,6 +2940,8 @@ mod routing {
 
     fn inbound_detail() -> Value {
         to_json(&Some(InboundRouteRow {
+            destination_priority: None,
+            external_class: None,
             name: "principale".into(),
             trunk: "sede".into(),
             did: "any".into(),
@@ -3015,6 +3036,7 @@ mod routing {
         press(app, KeyCode::Down);
         let actions = press(app, KeyCode::Enter);
         let detail = to_json(&Some(TrunkDetail {
+            accepts_foreign_cli: false,
             name: "provider".into(),
             display_name: "Provider".into(),
             host: "sip.example.com".into(),

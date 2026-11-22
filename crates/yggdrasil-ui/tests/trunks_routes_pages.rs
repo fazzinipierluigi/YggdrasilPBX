@@ -365,6 +365,8 @@ fn inbound_routes_show_any_number_and_destinations() {
         Some(DestinationType::Queue)
     );
     let row = |name: &str, did: &str, kind: DestinationType, number: &str| InboundRouteRow {
+        destination_priority: None,
+        external_class: None,
         name: name.to_string(),
         trunk: "sede".to_string(),
         did: did.to_string(),
@@ -588,6 +590,7 @@ async fn trunk_list_uses_list_grid_with_states_as_badges() {
 
 fn trunk_detail() -> TrunkDetail {
     TrunkDetail {
+        accepts_foreign_cli: false,
         name: "sede".to_string(),
         display_name: "Sede".to_string(),
         host: "sip.example.it".to_string(),
@@ -994,6 +997,8 @@ async fn new_outbound_route_form_has_the_edit_header() {
 
 fn inbound_list() -> InboundRouteList {
     let row = |name: &str, did: &str, kind: DestinationType, number: &str| InboundRouteRow {
+        destination_priority: None,
+        external_class: None,
         name: name.to_string(),
         trunk: "operatore".to_string(),
         did: did.to_string(),
@@ -1054,6 +1059,8 @@ async fn inbound_list_uses_list_grid_with_destinations() {
 
 fn inbound_route() -> InboundRouteRow {
     InboundRouteRow {
+        destination_priority: None,
+        external_class: None,
         name: "centralino".to_string(),
         trunk: "sede".to_string(),
         did: "+390212345678".to_string(),
@@ -1074,6 +1081,7 @@ fn inbound_options() -> InboundFormOptions {
             number: "500".to_string(),
             display_name: "Assistenza".to_string(),
         }]),
+        ..InboundFormOptions::default()
     }
 }
 
@@ -1106,13 +1114,12 @@ async fn inbound_edit_page_uses_registry_controls() {
         "type=\"hidden\" name=\"did\" value=\"+390212345678\"",
         "value=\"+390212345678\"",
         // Destinazione: tipo e numero con SelectNative.
-        "id=\"field-destination_type\"",
+        "id=\"field-destination-type\"",
         "name=\"destination_type\"",
         "<option value=\"queue\" selected",
-        "id=\"field-destination-queue\"",
+        "id=\"field-destination-target\"",
         "<option value=\"500\" selected",
         "500 · Assistenza",
-        "100 · Reception",
         "type=\"hidden\" name=\"destination_number\" value=\"500\"",
         "id=\"elimina\"",
         "Elimina rotta",

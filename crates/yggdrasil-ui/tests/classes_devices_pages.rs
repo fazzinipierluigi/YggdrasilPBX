@@ -345,10 +345,8 @@ async fn extension_page_has_the_devices_section_in_the_same_form() {
         "<option value=\"2\" selected",
         "name=\"mobile_number\"",
         "value=\"0331234567\"",
-        "name=\"mobile_mode\"",
-        "<option value=\"after\" selected",
-        "name=\"mobile_delay\"",
-        "value=\"15\"",
+        "type=\"hidden\" name=\"mobile_mode\" value=\"together\"",
+        "type=\"hidden\" name=\"mobile_delay\" value=\"\"",
         "type=\"hidden\" name=\"hot_desk\" value=\"false\"",
         // Review Focus 2: il cellulare non è raggiungibile con la classe.
         "data-name=\"MobileWarning\"",
@@ -389,7 +387,7 @@ async fn reachable_mobile_has_no_warning_and_no_pin_offers_to_set_it() {
     let html = editor(AccessLevel::Scrittura, detail("100", devices));
     assert!(!html.contains("data-name=\"MobileWarning\""), "{html}");
     assert!(
-        html.contains("<option value=\"together\" selected"),
+        html.contains("type=\"hidden\" name=\"mobile_mode\" value=\"together\""),
         "{html}"
     );
     let pin = from_marker(&html, "PinCard");
@@ -520,29 +518,16 @@ async fn desk_sends_only_the_fixed_devices() {
 /// L'esempio del cellulare sta nel suggerimento, non nel campo; il ritardo
 /// vale solo con «Dopo un ritardo» ed è obbligatorio.
 #[tokio::test]
-async fn mobile_example_is_a_hint_and_delay_only_after() {
+async fn mobile_example_is_a_hint_and_rings_only_together() {
     let html = editor(AccessLevel::Scrittura, detail("100", person()));
     assert!(!html.contains("placeholder=\"0331234567\""), "{html}");
     assert!(html.contains("per esempio 0331234567"), "{html}");
-    let label = &html[html.find("for=\"field-mobile_delay\"").expect("ritardo")..];
-    let label = &label[..label.find("</label>").unwrap()];
-    assert!(!label.contains("facoltativo"), "{label}");
-    assert!(
-        !opening_tag(&html, "MobileDelay").contains("disabled"),
-        "{html}"
-    );
-    let together = ExtensionDevices {
-        mobile_number: Some("0331234567".to_string()),
-        ..ExtensionDevices::default()
-    };
-    let html = editor(AccessLevel::Scrittura, detail("100", together));
-    let delay = opening_tag(&html, "MobileDelay");
-    assert!(delay.contains("disabled"), "{delay}");
+    assert!(!html.contains("Dopo un ritardo"), "{html}");
+    assert!(!html.contains("data-name=\"MobileDelay\""), "{html}");
     assert!(
         html.contains("type=\"hidden\" name=\"mobile_delay\" value=\"\""),
         "{html}"
     );
-    assert!(html.contains("Dopo un ritardo"), "{html}");
 }
 
 /// Un interno appena diventato postazione (stato riletto dopo il

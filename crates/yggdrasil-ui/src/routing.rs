@@ -561,6 +561,7 @@ pub fn strategy_description(strategy: TrunkStrategy) -> &'static str {
 /// 600" (il tipo sconosciuto così com'è).
 pub fn destination_text(kind: &str, number: &str) -> String {
     match DestinationType::from_value(kind) {
+        Some(kind) if number.is_empty() => kind.label().to_string(),
         Some(kind) => format!("{} {number}", kind.label()),
         None => format!("{kind} {number}"),
     }
@@ -890,7 +891,9 @@ pub fn missing_references(schedules: &[String], trunks: &[String]) -> Vec<String
 pub fn inbound_rule_gap(rule: &InboundRule) -> Option<&'static str> {
     if rule.schedule.trim().is_empty() {
         Some("schedule")
-    } else if rule.destination.number.trim().is_empty() {
+    } else if rule.destination.number.trim().is_empty()
+        && rule.destination.kind != DestinationType::Hangup.value()
+    {
         Some("number")
     } else {
         None

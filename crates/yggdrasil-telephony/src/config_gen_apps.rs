@@ -1964,6 +1964,27 @@ pub fn refused_external_identities(
         .collect()
 }
 
+/// Coppie (rotta, trunk) che rifiutano l'uscita esterna verso `number`
+/// (Ruling 7), fra le rotte che corrispondono al numero e che `allowed`
+/// permette (`None`: tutte, come un interno senza classe). Il pannello le
+/// segnala sul passo interessato.
+pub fn refused_exits_for_number(
+    number: &str,
+    allowed: Option<&[String]>,
+    routes: &[OutboundRoute],
+    trunks: &[Trunk],
+) -> Vec<(String, String)> {
+    routes
+        .iter()
+        .filter(|route| allowed.is_none_or(|names| names.contains(&route.name)))
+        .filter(|route| super::pattern_matches(&route.pattern, number))
+        .filter_map(|route| match identity(route, trunks) {
+            Identity::Missing(trunk) => Some((route.name.clone(), trunk.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Il follow-me di `extension` se la generazione può usarlo: non su una
 /// postazione, con un numero e una catena validi. Altrimenti `None` con un
 /// `warn`, e l'interno squilla come senza follow-me.

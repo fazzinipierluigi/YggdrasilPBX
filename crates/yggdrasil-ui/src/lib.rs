@@ -6,6 +6,9 @@
 #![recursion_limit = "256"]
 
 pub mod app;
+/// Testi e validazioni di audio, IVR, ring group, code e follow-me,
+/// condivisi con la TUI.
+pub mod call_apps;
 /// Componenti rust-ui copiati dal registro (`ui add`): sorgente generato, non
 /// modificato a mano né formattato, così resta uguale byte per byte a quello
 /// del registro.

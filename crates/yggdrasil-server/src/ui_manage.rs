@@ -48,6 +48,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     queue_create: crate::ui_queues::queue_create,
     queue_update: crate::ui_queues::queue_update,
     queue_delete: crate::ui_queues::queue_delete,
+    call_apps: crate::ui_call_apps::BACKEND,
     trunks_list: crate::ui_trunks::trunks_list,
     trunk_get: crate::ui_trunks::trunk_get,
     trunk_blockers: crate::ui_trunks::trunk_blockers,
@@ -157,8 +158,14 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
                 Entity::Schedule => ui::IN_USE_BY_SCHEDULE,
                 Entity::OutboundRoute | Entity::InboundRoute | Entity::Settings => ui::IN_USE,
             };
-            let names: Vec<&str> = by.iter().map(String::as_str).collect();
-            ManageError::with_params(None, template, &names)
+            // Chi usa l'elemento può essere un IVR o un ring group («ivr
+            // menu»): con uno spazio non è un parametro ammesso.
+            if by.iter().any(|name| name.contains(' ')) {
+                ManageError::general(ui::ELEMENT_IN_USE)
+            } else {
+                let names: Vec<&str> = by.iter().map(String::as_str).collect();
+                ManageError::with_params(None, template, &names)
+            }
         }
         ServiceError::HostUnavailable { .. } => ManageError::at("host", ui::HOST_UNAVAILABLE),
         // I trunk che occupano l'host (anche di altri tenant) solo verso la
@@ -224,6 +231,10 @@ pub async fn fail_delete(
     let ServiceError::InUse { by } = &error else {
         return fail(error, entity);
     };
+    // Con IVR o ring group fra chi lo usa il conteggio non sarebbe di rotte.
+    if by.iter().any(|name| name.contains(' ')) {
+        return fail(error, entity);
+    }
     let (one, many) = match entity {
         Entity::Extension => (
             ui::IN_USE_BY_EXTENSION_HIDDEN_ONE,

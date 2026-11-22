@@ -765,7 +765,7 @@ async fn extension_page_saves_devices_and_warns_about_the_mobile() {
         "<option value=\"interne\" selected",
         "<option value=\"2\" selected",
         "value=\"0331234567\"",
-        "<option value=\"together\" selected",
+        "type=\"hidden\" name=\"mobile_mode\" value=\"together\"",
     ] {
         assert!(html.contains(expected), "{expected}: {html}");
     }

@@ -176,18 +176,16 @@ fn outbound_row(
     }
 }
 
-/// Tipo della destinazione per il pannello: i tipi che non gestisce ancora
-/// sono [`DestinationType::Unsupported`], mostrati come tali e mai salvati
-/// (vedi [`inbound_route_update`]).
+/// Tipo della destinazione per il pannello.
 fn kind_to_ui(kind: DestinationKind) -> DestinationType {
     match kind {
         DestinationKind::Extension => DestinationType::Extension,
         DestinationKind::Queue => DestinationType::Queue,
-        DestinationKind::Ivr
-        | DestinationKind::RingGroup
-        | DestinationKind::Sound
-        | DestinationKind::Hangup
-        | DestinationKind::External => DestinationType::Unsupported,
+        DestinationKind::Ivr => DestinationType::Ivr,
+        DestinationKind::RingGroup => DestinationType::RingGroup,
+        DestinationKind::Sound => DestinationType::Sound,
+        DestinationKind::Hangup => DestinationType::Hangup,
+        DestinationKind::External => DestinationType::External,
     }
 }
 
@@ -198,7 +196,9 @@ fn inbound_row(route: InboundRouteInfo, trunks: &HashMap<String, TrunkOption>) -
         trunk: route.trunk,
         did: route.did,
         destination_type: kind_to_ui(route.destination.kind),
+        destination_priority: route.destination.priority,
         destination_number: route.destination.number,
+        external_class: route.external_class,
     }
 }
 
@@ -219,18 +219,34 @@ fn strip_from_form(value: &str) -> Result<u8, ManageError> {
         .map_err(|_| rejected_field("strip", INVALID_STRIP))
 }
 
-fn destination_from_form(kind: &str, number: String) -> Result<Destination, ManageError> {
+fn destination_from_form(
+    kind: &str,
+    number: String,
+    priority: Option<&str>,
+) -> Result<Destination, ManageError> {
     let kind = match DestinationType::from_value(kind) {
         Some(DestinationType::Extension) => DestinationKind::Extension,
         Some(DestinationType::Queue) => DestinationKind::Queue,
+        Some(DestinationType::Ivr) => DestinationKind::Ivr,
+        Some(DestinationType::RingGroup) => DestinationKind::RingGroup,
+        Some(DestinationType::Sound) => DestinationKind::Sound,
+        Some(DestinationType::Hangup) => DestinationKind::Hangup,
+        Some(DestinationType::External) => DestinationKind::External,
         Some(DestinationType::Unsupported) | None => {
             return Err(rejected_field("destination_type", INVALID_DESTINATION_TYPE));
         }
     };
+    let priority = match priority.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) if kind == DestinationKind::Queue => Some(
+            text.parse::<u8>()
+                .map_err(|_| rejected_field("destination_number", INVALID_DESTINATION_TYPE))?,
+        ),
+        _ => None,
+    };
     Ok(Destination {
         kind,
         number: number.trim().to_string(),
-        priority: None,
+        priority,
     })
 }
 
@@ -467,10 +483,15 @@ pub fn inbound_route_options(tenant: String) -> ManageFuture<InboundFormOptions>
         } else {
             None
         };
+        let apps = crate::ui_call_apps::destination_lists(&state, &context).await?;
         Ok(InboundFormOptions {
             trunks,
             extensions,
             queues,
+            ivrs: apps.ivrs,
+            ring_groups: apps.ring_groups,
+            sounds: apps.sounds,
+            classes: apps.classes,
         })
     })
 }
@@ -478,7 +499,15 @@ pub fn inbound_route_options(tenant: String) -> ManageFuture<InboundFormOptions>
 pub fn inbound_route_create(tenant: String, input: InboundRouteInput) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
-        let destination = destination_from_form(&input.destination_type, input.destination_number)?;
+        let destination = destination_from_form(
+            &input.destination_type,
+            input.destination_number,
+            input.destination_priority.as_deref(),
+        )?;
+        let external_class = input
+            .external_class
+            .map(|class| class.trim().to_string())
+            .filter(|class| !class.is_empty());
         let created = service::create_inbound_route(
             &state,
             &context,
@@ -487,11 +516,11 @@ pub fn inbound_route_create(tenant: String, input: InboundRouteInput) -> ManageF
                 trunk: input.trunk,
                 did: input.did.trim().to_string(),
                 destination,
-                external_class: None,
+                external_class,
             },
         )
         .await
-        .map_err(|error| fail(error, Entity::InboundRoute))?;
+        .map_err(crate::ui_call_apps::route_error)?;
         redirect_to(&format!(
             "/{}/admin/inbound-routes/{}?creata=1",
             context.slug.as_str(),
@@ -504,14 +533,43 @@ pub fn inbound_route_create(tenant: String, input: InboundRouteInput) -> ManageF
 pub fn inbound_route_update(tenant: String, input: InboundRouteInput) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
-        // Una destinazione che il pannello non gestisce non si riscrive.
         let current = service::get_inbound_route(&state, &context, &input.name)
             .await
             .map_err(|error| fail(error, Entity::InboundRoute))?;
-        if kind_to_ui(current.destination.kind) == DestinationType::Unsupported {
+        // Chi non manda priorità e classe (la TUI) gestisce solo interni e
+        // code: una destinazione d'altro tipo non si riscrive.
+        let full_editor = input.full_editor;
+        let simple = matches!(
+            current.destination.kind,
+            DestinationKind::Extension | DestinationKind::Queue
+        );
+        if !full_editor && !simple {
             return Err(rejected_field("destination_type", UNSUPPORTED_DESTINATION));
         }
-        let destination = destination_from_form(&input.destination_type, input.destination_number)?;
+        let priority = if full_editor {
+            input.destination_priority.clone()
+        } else {
+            // La priorità letta resta se il tipo resta `queue`.
+            current.destination.priority.map(|p| p.to_string())
+        };
+        let destination = destination_from_form(
+            &input.destination_type,
+            input.destination_number,
+            priority.as_deref(),
+        )?;
+        let class = input
+            .external_class
+            .map(|class| class.trim().to_string())
+            .filter(|class| !class.is_empty());
+        // La classe si scrive prima se serve alla destinazione nuova, dopo
+        // se la si toglie: il dominio la controlla sulla destinazione
+        // salvata in quel momento.
+        let class_change = full_editor && class != current.external_class;
+        if class_change && class.is_some() {
+            service::set_inbound_external_class(&state, &context, &input.name, class.clone())
+                .await
+                .map_err(crate::ui_call_apps::route_error)?;
+        }
         service::update_inbound_route(
             &state,
             &context,
@@ -523,7 +581,12 @@ pub fn inbound_route_update(tenant: String, input: InboundRouteInput) -> ManageF
             },
         )
         .await
-        .map_err(|error| fail(error, Entity::InboundRoute))?;
+        .map_err(crate::ui_call_apps::route_error)?;
+        if class_change && class.is_none() {
+            service::set_inbound_external_class(&state, &context, &input.name, None)
+                .await
+                .map_err(crate::ui_call_apps::route_error)?;
+        }
         redirect_to(&format!(
             "/{}/admin/inbound-routes/{}?salvata=1",
             context.slug.as_str(),
@@ -553,22 +616,18 @@ mod tests {
 
     /// I tipi che il pannello non gestisce ancora non diventano «Interno».
     #[test]
-    fn unsupported_kinds_are_not_shown_as_extensions() {
-        assert_eq!(
-            kind_to_ui(DestinationKind::Extension),
-            DestinationType::Extension
-        );
-        assert_eq!(kind_to_ui(DestinationKind::Queue), DestinationType::Queue);
-        for kind in [
-            DestinationKind::Ivr,
-            DestinationKind::RingGroup,
-            DestinationKind::Sound,
-            DestinationKind::Hangup,
-            DestinationKind::External,
+    fn every_kind_is_shown_as_itself() {
+        for (kind, shown) in [
+            (DestinationKind::Extension, DestinationType::Extension),
+            (DestinationKind::Queue, DestinationType::Queue),
+            (DestinationKind::Ivr, DestinationType::Ivr),
+            (DestinationKind::RingGroup, DestinationType::RingGroup),
+            (DestinationKind::Sound, DestinationType::Sound),
+            (DestinationKind::Hangup, DestinationType::Hangup),
+            (DestinationKind::External, DestinationType::External),
         ] {
-            assert_eq!(kind_to_ui(kind), DestinationType::Unsupported);
+            assert_eq!(kind_to_ui(kind), shown);
         }
-        assert_eq!(DestinationType::from_value("unsupported"), None);
         assert!(!DestinationType::ALL.contains(&DestinationType::Unsupported));
     }
 

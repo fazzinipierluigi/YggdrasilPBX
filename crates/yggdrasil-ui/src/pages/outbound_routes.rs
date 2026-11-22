@@ -629,7 +629,7 @@ fn NumberTester(list: Signal<Option<OutboundRouteList>>) -> impl IntoView {
         if let Some((kind, number)) = test.local {
             let what = match kind {
                 DestinationType::Queue => "la coda",
-                DestinationType::Extension | DestinationType::Unsupported => "l'interno",
+                _ => "l'interno",
             };
             return view! {
                 <p class="text-sm" data-name="NumberTestResult">

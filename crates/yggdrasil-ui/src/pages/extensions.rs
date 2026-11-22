@@ -16,6 +16,7 @@ use crate::components::ui::card::{
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::field::FieldError;
 use crate::components::ui::input::InputType;
+use crate::pages::follow_me::{FollowMeCard, FollowMeData};
 use crate::pages::manage::{
     CheckField, CopyField, CredentialsPanel, DeleteCard, DetailItem, EditPageHeader, EmptyState,
     ErrorAlert, FORM_GRID, GridColumn, InfoNotice, ListGrid, Loading, NewButton, NoScriptNotice,
@@ -29,9 +30,10 @@ use crate::server::{
     AccessLevel, CallsAvailability, DeskLogin, DeskLogout, ExtensionChoices, ExtensionClearPin,
     ExtensionCreate, ExtensionDelete, ExtensionDetail, ExtensionDevices, ExtensionList,
     ExtensionRegeneratePassword, ExtensionRow, ExtensionSave, ExtensionSetPin, ExtensionUsage,
-    MOBILE_AFTER, MOBILE_TOGETHER, ManageError, RegistrationState, current_permissions,
-    extension_blockers, extension_form_options, extension_get, extensions_list,
+    MOBILE_TOGETHER, ManageError, RegistrationState, current_permissions, extension_blockers,
+    extension_form_options, extension_get, extensions_list,
 };
+use crate::server::{follow_me_get, follow_me_options};
 use icons::Phone;
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -499,6 +501,17 @@ pub fn ExtensionDetailPage() -> impl IntoView {
         let (tenant, number) = (tenant.clone(), number.clone());
         polled(move || extension_get(tenant.clone(), number.clone()))
     };
+    let follow_view = {
+        let (tenant, number) = (tenant.clone(), number.clone());
+        Resource::new(
+            || (),
+            move |_| follow_me_get(tenant.clone(), number.clone()),
+        )
+    };
+    let follow_choices = can_write.then(|| {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| follow_me_options(tenant.clone()))
+    });
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -517,6 +530,13 @@ pub fn ExtensionDetailPage() -> impl IntoView {
                                 Some(options) => Some(options.await),
                                 None => None,
                             };
+                            let follow_me = FollowMeData {
+                                view: follow_view.await,
+                                choices: match follow_choices {
+                                    Some(choices) => Some(choices.await),
+                                    None => None,
+                                },
+                            };
                             match detail {
                                 Ok(Some(detail)) => {
                                     view! {
@@ -527,6 +547,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
                                             can_write=can_write
                                             status=status
                                             form_options=form_options
+                                            follow_me=follow_me
                                         />
                                     }
                                         .into_any()
@@ -573,6 +594,9 @@ pub fn ExtensionEditor(
     /// Classi e interni per il modulo: `Some` solo con `Scrittura`.
     #[prop(optional_no_strip)]
     form_options: Option<Result<ExtensionChoices, ManageError>>,
+    /// Follow-me dell'interno.
+    #[prop(optional)]
+    follow_me: Option<FollowMeData>,
 ) -> impl IntoView {
     let number = detail.number.clone();
     let list_href = format!("/{tenant}/admin/extensions");
@@ -643,6 +667,7 @@ pub fn ExtensionEditor(
                 <div class="flex flex-col gap-3">
                     <ExtensionReadCard detail=detail.clone() />
                     <DevicesReadCard devices=detail.devices.clone() current=current />
+                    {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
                 </div>
                 {side}
             </div>
@@ -673,6 +698,9 @@ pub fn ExtensionEditor(
                 status=status
             />
             {side}
+            <div class="xl:col-start-1">
+                {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
+            </div>
             <div class="xl:col-start-1">
                 <ExtensionDeleteCard number=number.clone() tenant=tenant.clone() blockers=blockers />
             </div>
@@ -993,6 +1021,8 @@ fn ExtensionDeleteCard(
             question=format!("Eliminare l'interno {number}?")
             blockers=blockers.routes
             hidden_blockers=blockers.hidden_routes
+            other_blockers=blockers.apps
+            hidden_others=blockers.hidden_apps
             link_routes=link_routes
             warning=warning
             tenant=tenant
@@ -1010,6 +1040,7 @@ pub const CLASS_HINT: &str =
     "Quali rotte in uscita può usare l'interno. Senza classe le usa tutte.";
 pub const DEVICES_HINT: &str = "Quanti telefoni possono registrarsi insieme con le stesse credenziali SIP: squillano tutti per le chiamate dirette all'interno; nelle code squilla uno solo.";
 pub const MOBILE_HINT: &str = "Un numero esterno, per esempio 0331234567: squilla anche lui per le chiamate rivolte all'interno (non per quelle delle code). Esce con le rotte permesse dalla classe e con il CallerID dell'interno.";
+/// Solo per la TUI, finché non offre il follow-me (Task 10).
 pub const MOBILE_DELAY_HINT: &str =
     "Richiesto con «Dopo un ritardo»: da 5 a 60 secondi. I telefoni squillano subito.";
 pub const HOT_DESK_DESCRIPTION: &str = "Telefono condiviso: un interno con PIN entra con *11, il suo numero e il PIN, ed esce con *12; da qui lo si fa entrare anche senza PIN. Una postazione ha un solo telefono, nessun PIN e nessun cellulare.";
@@ -1115,11 +1146,10 @@ fn select_error(error: Signal<Option<ManageError>>, field: &'static str) -> impl
 }
 
 /// Campi della sezione "Dispositivi e reperibilità", nello stesso modulo
-/// dei dati dell'interno: classe, telefoni, cellulare con modalità e
-/// ritardo, postazione condivisa. Per una postazione telefoni e cellulare
+/// dei dati dell'interno: classe, telefoni, cellulare (squilla insieme ai
+/// telefoni), postazione condivisa. Per una postazione telefoni e cellulare
 /// non si scelgono: viaggiano nascosti con i soli valori ammessi (un
-/// telefono, nessun cellulare). Il ritardo si chiede solo con «Dopo un
-/// ritardo».
+/// telefono, nessun cellulare).
 #[component]
 fn DevicesCard(
     devices: ExtensionDevices,
@@ -1136,14 +1166,6 @@ fn DevicesCard(
         class_options.push((selected_class.clone(), selected_class.clone()));
     }
     let desk = RwSignal::new(devices.hot_desk);
-    let mode = RwSignal::new(
-        if devices.mobile_delay.is_some() {
-            MOBILE_AFTER
-        } else {
-            MOBILE_TOGETHER
-        }
-        .to_string(),
-    );
     let device_options: Vec<(String, String)> = (1..=5u8)
         .map(|count| {
             let text = if count == 1 {
@@ -1154,22 +1176,10 @@ fn DevicesCard(
             (count.to_string(), text)
         })
         .collect();
-    let mode_options = vec![
-        (
-            MOBILE_TOGETHER.to_string(),
-            "Insieme ai telefoni".to_string(),
-        ),
-        (MOBILE_AFTER.to_string(), "Dopo un ritardo".to_string()),
-    ];
-    let delay = devices
-        .mobile_delay
-        .map(|seconds| seconds.to_string())
-        .unwrap_or_default();
     // I campi restano montati (quello che si scrive non si perde quando si
     // cambia idea): quelli che non valgono stanno in un `fieldset`
     // disattivato e nascosto, e un controllo disattivato non viaggia con il
     // modulo. Per una postazione viaggiano solo i valori fissi.
-    let after = move || mode.get() == MOBILE_AFTER;
     let phones = view! {
         <fieldset
             data-name="DeskDevices"
@@ -1209,35 +1219,11 @@ fn DevicesCard(
                 input_type=InputType::Tel
                 error=error
             />
-            <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_10rem]">
-                <div class="flex flex-col gap-2">
-                    <SelectField
-                        name="mobile_mode"
-                        label="Quando squilla"
-                        options=mode_options
-                        selected=mode.get_untracked()
-                        bind=mode
-                    />
-                    {select_error(error, "mobile_mode")}
-                </div>
-                <fieldset data-name="MobileDelay" class:hidden=move || !after() disabled=move || !after()>
-                    <TextField
-                        name="mobile_delay"
-                        label="Ritardo"
-                        value=delay
-                        required=true
-                        input_type=InputType::Number
-                        min="5"
-                        max="60"
-                        placeholder="15"
-                        hint=MOBILE_DELAY_HINT
-                        error=error
-                    />
-                </fieldset>
-                <fieldset class="hidden" disabled=after>
-                    <input type="hidden" name="mobile_delay" value="" />
-                </fieldset>
-            </div>
+            <p class="text-sm text-muted-foreground">
+                "Il cellulare squilla insieme ai telefoni. Per farlo squillare dopo, usa il follow-me qui sotto."
+            </p>
+            <input type="hidden" name="mobile_mode" value=MOBILE_TOGETHER />
+            <input type="hidden" name="mobile_delay" value="" />
         </fieldset>
     };
     view! {

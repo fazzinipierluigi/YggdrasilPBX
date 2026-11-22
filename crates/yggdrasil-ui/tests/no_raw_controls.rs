@@ -57,6 +57,9 @@ fn raw_control(line: &str) -> Option<&'static str> {
     if line.contains("<table") {
         return Some("<table");
     }
+    if line.contains("<audio") {
+        return Some("<audio");
+    }
     if line.contains("<details") {
         return Some("<details");
     }
@@ -96,6 +99,7 @@ fn the_guard_recognizes_raw_controls_and_exceptions() {
         "<select name=\"x\">",
         "    <table class=\"w-full\">",
         "<details>",
+        "<audio controls>",
         "<input type=\"text\" />",
         "<input",
         "class=NATIVE_SELECT_CLASS",

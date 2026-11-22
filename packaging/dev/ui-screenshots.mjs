@@ -64,6 +64,17 @@ const tenantPages = [
   ['trunk-provider_due', `/${tenant}/admin/trunks/provider_due`],
   ['orario-ufficio', `/${tenant}/admin/schedules/ufficio`],
   ['orario-festivita', `/${tenant}/admin/schedules/festivita`],
+  // Applicazioni di chiamata (Fase 2, pezzo 3).
+  ['coda-800', `/${tenant}/admin/queues/800`],
+  ['audio', `/${tenant}/admin/sounds`],
+  ['audio-nuovo', `/${tenant}/admin/sounds/new`],
+  ['audio-benvenuto', `/${tenant}/admin/sounds/benvenuto`],
+  ['ivr', `/${tenant}/admin/ivrs`],
+  ['ivr-nuovo', `/${tenant}/admin/ivrs/new`],
+  ['ivr-menu', `/${tenant}/admin/ivrs/menu`],
+  ['ring-group', `/${tenant}/admin/ring-groups`],
+  ['ring-group-nuovo', `/${tenant}/admin/ring-groups/new`],
+  ['ring-group-commerciale', `/${tenant}/admin/ring-groups/commerciale`],
 ];
 const platformPages = [
   ['piattaforma-dashboard', '/platform/'],

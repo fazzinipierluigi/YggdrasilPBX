@@ -19,7 +19,6 @@ use crate::ui_manage::{
     request_host, tenant_call,
 };
 use crate::ui_queues::QUEUES_ELENCO;
-use crate::ui_routes::ROUTES_ELENCO;
 use std::collections::HashMap;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::extension::{MobileForward, MobileMode, is_numeric_number};
@@ -182,15 +181,16 @@ pub fn extension_blockers(tenant: String, number: String) -> ManageFuture<Extens
             .map_err(|error| fail(error, Entity::Extension))?;
         // Nomi delle rotte e numeri delle code solo a chi vede il modulo.
         let slug = context.slug.as_str();
-        let (routes, hidden_routes) =
-            names_or_count(routes, also_allowed(&state, slug, ROUTES_ELENCO).await);
+        let blockers = crate::ui_call_apps::split_blockers(&state, slug, routes).await;
         let (queues, hidden_queues) =
             names_or_count(queues, also_allowed(&state, slug, QUEUES_ELENCO).await);
         Ok(ExtensionUsage {
-            routes,
+            routes: blockers.routes,
             queues,
-            hidden_routes,
+            hidden_routes: blockers.hidden_routes,
             hidden_queues,
+            apps: blockers.apps,
+            hidden_apps: blockers.hidden_apps,
         })
     })
 }

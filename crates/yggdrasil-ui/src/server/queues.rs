@@ -187,6 +187,12 @@ pub async fn queue_get(tenant: String, number: String) -> Result<Option<QueueDet
 pub struct QueueUsage {
     pub routes: Vec<String>,
     pub hidden_routes: u32,
+    /// IVR, ring group, code e interni che la usano, in italiano.
+    #[serde(default)]
+    pub apps: Vec<String>,
+    /// Di quelli, quanti l'utente non vede.
+    #[serde(default)]
+    pub hidden_apps: u32,
 }
 
 /// Rotte in entrata che hanno la coda come destinazione. Accesso

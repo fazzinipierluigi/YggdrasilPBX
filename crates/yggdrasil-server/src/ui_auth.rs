@@ -144,6 +144,52 @@ pub const UI_PAGES: &[UiPage] = &[
         }),
         operation: "ui.extension_detail",
     },
+    // Audio, IVR e ring group (Fase 2, pezzo 3).
+    UiPage {
+        path: "/{tenant}/admin/sounds",
+        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_ELENCO),
+        operation: "ui.sounds_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/sounds/new",
+        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_SCRITTURA),
+        operation: "ui.sound_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/sounds/{name}",
+        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_ELENCO),
+        operation: "ui.sound_detail",
+    },
+    UiPage {
+        path: "/{tenant}/admin/ivrs",
+        access: UiAccess::Tenant(crate::ui_call_apps::IVR_ELENCO),
+        operation: "ui.ivrs_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/ivrs/new",
+        access: UiAccess::Tenant(crate::ui_call_apps::IVR_SCRITTURA),
+        operation: "ui.ivr_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/ivrs/{name}",
+        access: UiAccess::Tenant(crate::ui_call_apps::IVR_ELENCO),
+        operation: "ui.ivr_detail",
+    },
+    UiPage {
+        path: "/{tenant}/admin/ring-groups",
+        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_ELENCO),
+        operation: "ui.ring_groups_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/ring-groups/new",
+        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_SCRITTURA),
+        operation: "ui.ring_group_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/ring-groups/{name}",
+        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_ELENCO),
+        operation: "ui.ring_group_detail",
+    },
     UiPage {
         path: "/{tenant}/admin/queues",
         access: UiAccess::Tenant(RequiredPermission {
@@ -450,6 +496,175 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
     },
     // Dispositivi e reperibilità degli interni e postazioni condivise: tutto
     // con `Extensions: Scrittura`.
+    // Audio, IVR, ring group, operatori e follow-me (Fase 2, pezzo 3).
+    UiServerFn {
+        path: "/api/sounds_list",
+        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_ELENCO),
+        operation: "ui.manage.sounds_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/sound_get",
+        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_ELENCO),
+        operation: "ui.manage.sound_get",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/sound_create",
+        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_SCRITTURA),
+        operation: "ui.manage.sound_create",
+        probe_body: "tenant=acme&name=sonda&description=&phone_code=",
+    },
+    UiServerFn {
+        path: "/api/sound_update",
+        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_SCRITTURA),
+        operation: "ui.manage.sound_update",
+        probe_body: "tenant=acme&name=sonda&description=&phone_code=",
+    },
+    UiServerFn {
+        path: "/api/sound_delete",
+        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_SCRITTURA),
+        operation: "ui.manage.sound_delete",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/ivrs_list",
+        access: UiAccess::Tenant(crate::ui_call_apps::IVR_ELENCO),
+        operation: "ui.manage.ivrs_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/ivr_get",
+        access: UiAccess::Tenant(crate::ui_call_apps::IVR_ELENCO),
+        operation: "ui.manage.ivr_get",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/ivr_options",
+        access: UiAccess::Tenant(crate::ui_call_apps::IVR_SCRITTURA),
+        operation: "ui.manage.ivr_options",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/ivr_save",
+        access: UiAccess::Tenant(crate::ui_call_apps::IVR_SCRITTURA),
+        operation: "ui.manage.ivr_save",
+        probe_body: "tenant=acme&creating=true&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/ivr_delete",
+        access: UiAccess::Tenant(crate::ui_call_apps::IVR_SCRITTURA),
+        operation: "ui.manage.ivr_delete",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/ring_groups_list",
+        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_ELENCO),
+        operation: "ui.manage.ring_groups_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/ring_group_get",
+        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_ELENCO),
+        operation: "ui.manage.ring_group_get",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/ring_group_options",
+        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_SCRITTURA),
+        operation: "ui.manage.ring_group_options",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/ring_group_save",
+        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_SCRITTURA),
+        operation: "ui.manage.ring_group_save",
+        probe_body: "tenant=acme&creating=true&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/ring_group_delete",
+        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_SCRITTURA),
+        operation: "ui.manage.ring_group_delete",
+        probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/queue_app_get",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_LETTURA),
+        operation: "ui.manage.queue_app_get",
+        probe_body: "tenant=acme&number=500",
+    },
+    UiServerFn {
+        path: "/api/queue_app_options",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+        operation: "ui.manage.queue_app_options",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/queue_app_save",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+        operation: "ui.manage.queue_app_save",
+        probe_body: "tenant=acme&number=500&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/queue_live",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_ELENCO),
+        operation: "ui.manage.queue_live",
+        probe_body: "tenant=acme&number=500",
+    },
+    UiServerFn {
+        path: "/api/queue_agent_action",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+        operation: "ui.manage.queue_agent_action",
+        probe_body: "tenant=acme&number=500&extension=100&action=login",
+    },
+    UiServerFn {
+        path: "/api/follow_me_get",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_ELENCO),
+        operation: "ui.manage.follow_me_get",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/follow_me_options",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.follow_me_options",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/follow_me_save",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.follow_me_save",
+        probe_body: "tenant=acme&number=100&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/follow_me_clear",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.follow_me_clear",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/follow_me_set_active",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.follow_me_set_active",
+        probe_body: "tenant=acme&number=100&active=true",
+    },
+    UiServerFn {
+        path: "/api/trunk_foreign_cli_set",
+        access: UiAccess::Tenant(crate::ui_call_apps::TRUNKS_SCRITTURA),
+        operation: "ui.manage.trunk_foreign_cli_set",
+        probe_body: "tenant=acme&name=sonda&accepts=true",
+    },
+    UiServerFn {
+        path: "/api/tenant_language_get",
+        access: UiAccess::Tenant(crate::ui_call_apps::CDR_LETTURA),
+        operation: "ui.manage.tenant_language_get",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/tenant_language_set",
+        access: UiAccess::Tenant(crate::ui_call_apps::CDR_SCRITTURA),
+        operation: "ui.manage.tenant_language_set",
+        probe_body: "tenant=acme&language=it",
+    },
     UiServerFn {
         path: "/api/extension_form_options",
         access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
@@ -1372,6 +1587,9 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         routes: level(Module::Routes),
         active_calls: level(Module::ActiveCalls),
         cdr: level(Module::Cdr),
+        sounds: level(Module::Sounds),
+        ivr: level(Module::Ivr),
+        ring_groups: level(Module::RingGroups),
     }
 }
 
@@ -2078,6 +2296,9 @@ mod tests {
                 routes: AccessLevel::Scrittura,
                 active_calls: AccessLevel::Nessuno,
                 cdr: AccessLevel::Nessuno,
+                sounds: AccessLevel::Nessuno,
+                ivr: AccessLevel::Nessuno,
+                ring_groups: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

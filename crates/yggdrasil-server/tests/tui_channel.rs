@@ -1673,6 +1673,9 @@ async fn schedules_rules_pricing_and_timezone_run_the_web_backend() {
                 did: "0212345678".into(),
                 destination_type: "extension".into(),
                 destination_number: "101".into(),
+                destination_priority: None,
+                external_class: None,
+                full_editor: false,
             },
         })
         .await

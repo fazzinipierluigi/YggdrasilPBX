@@ -21,9 +21,9 @@ use crate::pages::manage::{
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::routing::TIMEZONE_SAVED;
 use crate::server::{
-    AccessLevel, CdrSetDefaultView, PathViewChoice, TenantSettingsForm, TenantSettingsUpdate,
-    TenantTimezoneSet, cdr_view_settings, current_permissions, tenant_settings_get,
-    tenant_timezone_get,
+    AccessLevel, CdrSetDefaultView, PathViewChoice, TenantLanguageSet, TenantSettingsForm,
+    TenantSettingsUpdate, TenantTimezoneSet, cdr_view_settings, current_permissions,
+    tenant_language_get, tenant_settings_get, tenant_timezone_get,
 };
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -68,6 +68,11 @@ pub fn TenantSettingsPage() -> impl IntoView {
         Resource::new(|| (), move |_| tenant_timezone_get(tenant.clone()))
     };
     let timezone_tenant = tenant.clone();
+    let language = {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| tenant_language_get(tenant.clone()))
+    };
+    let language_tenant = tenant.clone();
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -118,6 +123,20 @@ pub fn TenantSettingsPage() -> impl IntoView {
                                 .map(|outcome| match outcome {
                                     Ok(timezone) => {
                                         view! { <TimezoneCard tenant=tenant timezone=timezone can_write=can_write /> }
+                                            .into_any()
+                                    }
+                                    Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
+                                })
+                        }}
+                    </Transition>
+                    <Transition fallback=Loading>
+                        {move || {
+                            let tenant = language_tenant.clone();
+                            language
+                                .get()
+                                .map(|outcome| match outcome {
+                                    Ok(language) => {
+                                        view! { <LanguageCard tenant=tenant language=language can_write=can_write /> }
                                             .into_any()
                                     }
                                     Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
@@ -377,6 +396,63 @@ pub fn TimezoneCard(tenant: String, timezone: String, can_write: bool) -> impl I
                         <div>
                             <Button attr:r#type="submit" attr:disabled=move || !hydrated.get() || pending.get()>
                                 {move || if pending.get() { "Salvataggio…" } else { "Salva fuso orario" }}
+                            </Button>
+                        </div>
+                    </div>
+                </ActionForm>
+            </CardContent>
+        </Card>
+    }
+    .into_any()
+}
+
+/// Spiegazione della lingua di sistema.
+pub const LANGUAGE_HINT: &str = "La lingua dei messaggi che Asterisk fa sentire a chi chiama (per esempio «opzione non valida»). Gli audio della libreria non cambiano.";
+
+/// Lingua dei messaggi di sistema del tenant.
+#[component]
+pub fn LanguageCard(tenant: String, language: String, can_write: bool) -> impl IntoView {
+    let label = |value: &str| if value == "en" { "Inglese" } else { "Italiano" };
+    if !can_write {
+        return view! {
+            <Card size=CardSize::Sm>
+                <CardHeader>
+                    <CardTitle>"Lingua dei messaggi di sistema"</CardTitle>
+                    <CardDescription>{LANGUAGE_HINT}</CardDescription>
+                </CardHeader>
+                <CardContent>
+                    <dl><DetailItem label="Lingua">{label(&language)}</DetailItem></dl>
+                </CardContent>
+            </Card>
+        }
+        .into_any();
+    }
+    let update = ServerAction::<TenantLanguageSet>::new();
+    let hydrated = use_hydrated();
+    let pending = update.pending();
+    let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
+    let error = move || update.value().get().and_then(Result::err);
+    let alert_tenant = tenant.clone();
+    let options = vec![
+        ("it".to_string(), "Italiano".to_string()),
+        ("en".to_string(), "Inglese".to_string()),
+    ];
+    view! {
+        <Card size=CardSize::Sm>
+            <CardHeader>
+                <CardTitle>"Lingua dei messaggi di sistema"</CardTitle>
+                <CardDescription>{LANGUAGE_HINT}</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <ActionForm action=update>
+                    <div class="flex flex-col gap-4">
+                        <input type="hidden" name="tenant" value=tenant />
+                        {move || saved().then(|| view! { <SuccessNotice message="Lingua salvata." /> })}
+                        {move || error().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
+                        <SelectField name="language" label="Lingua" options=options selected=language />
+                        <div>
+                            <Button attr:r#type="submit" attr:disabled=move || !hydrated.get() || pending.get()>
+                                {move || if pending.get() { "Salvataggio…" } else { "Salva lingua" }}
                             </Button>
                         </div>
                     </div>

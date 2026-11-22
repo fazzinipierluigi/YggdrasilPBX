@@ -310,11 +310,13 @@ fn inbound_card(level: AccessLevel) -> String {
     with_level(level, move || {
         let choices = (level >= AccessLevel::Scrittura).then(|| InboundRuleChoices {
             schedules: vec!["ufficio".to_string()],
-            extensions: Some(vec![DestinationOption {
-                number: "100".to_string(),
-                display_name: "Reception".to_string(),
-            }]),
-            queues: None,
+            destinations: yggdrasil_ui::server::DestinationChoices {
+                extensions: Some(vec![DestinationOption {
+                    number: "100".to_string(),
+                    display_name: "Reception".to_string(),
+                }]),
+                ..Default::default()
+            },
         });
         view! {
             <InboundRulesCard

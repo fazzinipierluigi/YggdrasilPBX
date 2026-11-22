@@ -911,6 +911,9 @@ mod tests {
             did: s(),
             destination_type: s(),
             destination_number: s(),
+            destination_priority: None,
+            external_class: None,
+            full_editor: false,
         };
         vec![
             Op::TenantSystemStatus,

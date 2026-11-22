@@ -7,10 +7,7 @@ use crate::services::ServiceError;
 use crate::services::extensions as extension_service;
 use crate::services::queues::{self as service, NewQueue, QueueChanges};
 use crate::ui_extensions::EXTENSIONS_ELENCO;
-use crate::ui_manage::{
-    Entity, also_allowed, fail, fail_delete, names_or_count, redirect_to, tenant_call,
-};
-use crate::ui_routes::ROUTES_ELENCO;
+use crate::ui_manage::{Entity, also_allowed, fail, fail_delete, redirect_to, tenant_call};
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::queue::QueueStrategy;
 use yggdrasil_ui::server::{
@@ -125,12 +122,14 @@ pub fn queue_blockers(tenant: String, number: String) -> ManageFuture<QueueUsage
         let routes = service::queue_references(&state, &context, &number)
             .await
             .map_err(|error| fail(error, Entity::Queue))?;
-        // I nomi delle rotte solo a chi vede le rotte.
-        let visible = also_allowed(&state, context.slug.as_str(), ROUTES_ELENCO).await;
-        let (routes, hidden_routes) = names_or_count(routes, visible);
+        // Ogni nome solo a chi vede il suo modulo.
+        let blockers =
+            crate::ui_call_apps::split_blockers(&state, context.slug.as_str(), routes).await;
         Ok(QueueUsage {
-            routes,
-            hidden_routes,
+            routes: blockers.routes,
+            hidden_routes: blockers.hidden_routes,
+            apps: blockers.apps,
+            hidden_apps: blockers.hidden_apps,
         })
     })
 }

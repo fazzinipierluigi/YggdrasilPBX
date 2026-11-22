@@ -895,7 +895,7 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
     .await;
     assert_eq!(
         reply.json(),
-        serde_json::json!({"routes": [], "queues": [], "hidden_routes": 1, "hidden_queues": 0})
+        serde_json::json!({"routes": [], "queues": [], "hidden_routes": 1, "hidden_queues": 0, "apps": [], "hidden_apps": 0})
     );
     let reply = call(
         &router,
@@ -922,7 +922,7 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
     .await;
     assert_eq!(
         reply.json(),
-        serde_json::json!({"routes": ["entrata_sede"], "queues": [], "hidden_routes": 0, "hidden_queues": 0})
+        serde_json::json!({"routes": ["entrata_sede"], "queues": [], "hidden_routes": 0, "hidden_queues": 0, "apps": [], "hidden_apps": 0})
     );
     let reply = call(
         &router,
@@ -966,7 +966,7 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
     .await;
     assert_eq!(
         reply.json(),
-        serde_json::json!({"routes": [], "queues": ["500"], "hidden_routes": 0, "hidden_queues": 0})
+        serde_json::json!({"routes": [], "queues": ["500"], "hidden_routes": 0, "hidden_queues": 0, "apps": [], "hidden_apps": 0})
     );
     let reply = call(
         &router,
@@ -977,7 +977,7 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
     .await;
     assert_eq!(
         reply.json(),
-        serde_json::json!({"routes": [], "queues": [], "hidden_routes": 0, "hidden_queues": 1})
+        serde_json::json!({"routes": [], "queues": [], "hidden_routes": 0, "hidden_queues": 1, "apps": [], "hidden_apps": 0})
     );
     let reply = page(&router, "/acme/admin/extensions/101", &no_modules).await;
     assert!(
@@ -1346,7 +1346,7 @@ async fn queue_pages_pick_members_and_describe_strategies() {
     .await;
     assert_eq!(
         reply.json(),
-        serde_json::json!({"routes": ["entrata_coda"], "hidden_routes": 0})
+        serde_json::json!({"routes": ["entrata_coda"], "hidden_routes": 0, "apps": [], "hidden_apps": 0})
     );
     let reply = page(&router, "/acme/admin/queues/500", &route_writer).await;
     assert!(reply.body.contains("entrata_coda"), "{}", reply.body);
@@ -1362,7 +1362,7 @@ async fn queue_pages_pick_members_and_describe_strategies() {
     let reply = call(&router, "queue_blockers", "tenant=acme&number=500", &writer).await;
     assert_eq!(
         reply.json(),
-        serde_json::json!({"routes": [], "hidden_routes": 1})
+        serde_json::json!({"routes": [], "hidden_routes": 1, "apps": [], "hidden_apps": 0})
     );
     let reply = page(&router, "/acme/admin/queues/500", &writer).await;
     assert_edit_page(

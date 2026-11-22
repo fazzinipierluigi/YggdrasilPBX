@@ -4,6 +4,7 @@
 //! trunk, l'interruttore "Qualsiasi numero" e la destinazione scelta fra
 //! interni e code.
 
+use crate::call_apps::DestinationContext;
 use crate::components::ui::button::{Button, ButtonVariant};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::field::{
@@ -11,8 +12,8 @@ use crate::components::ui::field::{
     FieldVariant,
 };
 use crate::components::ui::input::{Input, InputType};
-use crate::components::ui::select_native::SelectNative;
 use crate::components::ui::switch::Switch;
+use crate::pages::destination::{DestinationEditor, ExternalClassField};
 use crate::pages::inbound_rules::{InboundRuleChoices, InboundRulesCard};
 use crate::pages::manage::{
     DeleteCard, DetailItem, EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn,
@@ -27,10 +28,11 @@ use crate::pages::outbound_routes::{
 use crate::pages::route_rules::{rules_outcome, schedule_names};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
-    ANY_DID, AccessLevel, DestinationOption, DestinationType, InboundFormOptions,
-    InboundRouteCreate, InboundRouteDelete, InboundRouteList, InboundRouteRow, InboundRouteUpdate,
-    InboundRulesView, ManageError, Permissions, current_permissions, inbound_route_get,
-    inbound_route_options, inbound_route_rules, inbound_routes_list, schedules_list,
+    ANY_DID, AccessLevel, DestinationChoices, DestinationOption, DestinationType,
+    InboundFormOptions, InboundRouteCreate, InboundRouteDelete, InboundRouteList, InboundRouteRow,
+    InboundRouteUpdate, InboundRulesView, ManageError, Permissions, RuleDestination,
+    current_permissions, inbound_route_get, inbound_route_options, inbound_route_rules,
+    inbound_routes_list, schedules_list,
 };
 use icons::PhoneIncoming;
 use leptos::form::ActionForm;
@@ -49,6 +51,8 @@ const FIELDS: &[&str] = &[
     "did",
     "destination_type",
     "destination_number",
+    "destinations",
+    "external_class",
 ];
 
 pub const NAME_HINT: &str = "Un nome per riconoscerla, per esempio numero_principale: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
@@ -65,6 +69,9 @@ pub fn did_label(did: &str) -> String {
 
 /// "Interno 100", "Coda 500".
 pub fn destination_label(kind: DestinationType, number: &str) -> String {
+    if number.is_empty() {
+        return kind.label().to_string();
+    }
     format!("{} {number}", kind.label())
 }
 
@@ -74,7 +81,12 @@ fn can_open(permissions: &Permissions, kind: DestinationType) -> bool {
     let level = match kind {
         DestinationType::Extension => permissions.extensions,
         DestinationType::Queue => permissions.queues,
-        DestinationType::Unsupported => return false,
+        DestinationType::Ivr => permissions.ivr,
+        DestinationType::RingGroup => permissions.ring_groups,
+        DestinationType::Sound => permissions.sounds,
+        DestinationType::Hangup | DestinationType::External | DestinationType::Unsupported => {
+            return false;
+        }
     };
     level >= AccessLevel::Lettura
 }
@@ -105,7 +117,7 @@ pub fn destination_value(kind: DestinationType, extension: &str, queue: &str) ->
     match kind {
         DestinationType::Extension => extension.trim().to_string(),
         DestinationType::Queue => queue.trim().to_string(),
-        DestinationType::Unsupported => String::new(),
+        _ => String::new(),
     }
 }
 
@@ -372,6 +384,8 @@ struct InboundValues {
     did: String,
     destination_type: DestinationType,
     destination_number: String,
+    destination_priority: Option<u8>,
+    external_class: String,
 }
 
 /// Numero chiamato: interruttore "Qualsiasi numero" (`Switch`) o numero
@@ -436,207 +450,70 @@ fn DidField(initial: String, error: Signal<Option<ManageError>>) -> impl IntoVie
     .into_any()
 }
 
-/// Id del campo del numero di destinazione di un tipo.
-fn destination_field_id(kind: DestinationType) -> &'static str {
-    match kind {
-        DestinationType::Extension => "field-destination-extension",
-        DestinationType::Queue => "field-destination-queue",
-        DestinationType::Unsupported => "field-destination-unsupported",
-    }
-}
-
-/// Destinazione: tipo (interno o coda) e numero scelto dall'elenco del
-/// tipo, entrambi con `SelectNative`; senza permesso sul modulo un campo di
-/// testo. Il numero viaggia nel campo nascosto `destination_number`.
+/// Destinazione della rotta con l'editor unico e la classe per le uscite
+/// esterne; i valori viaggiano nei campi nascosti del modulo.
 #[component]
 fn DestinationField(
-    initial_type: DestinationType,
-    initial_number: String,
-    extensions: Option<Vec<DestinationOption>>,
-    queues: Option<Vec<DestinationOption>>,
-    tenant: String,
+    initial: RuleDestination,
+    initial_class: String,
+    options: InboundFormOptions,
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
-    let kind = RwSignal::new(initial_type);
-    let kind_value = RwSignal::new(initial_type.value().to_string());
-    // Un elenco per tipo; in modifica il numero attuale c'è sempre fra le
-    // scelte del suo tipo (vedi `destination_choices`), così il campo mostra
-    // ciò che si salva.
-    let current_of = |choice: DestinationType| {
-        if choice == initial_type {
-            initial_number.clone()
-        } else {
-            String::new()
-        }
-    };
-    let extensions = destination_choices(extensions, &current_of(DestinationType::Extension));
-    let queues = destination_choices(queues, &current_of(DestinationType::Queue));
-    // Numero iniziale di ogni tipo: quello attuale per il suo tipo,
-    // altrimenti il primo dell'elenco (vuoto senza elenco).
-    let initial_of = |choice: DestinationType, options: &Option<Vec<(String, String)>>| {
-        if choice == initial_type && !initial_number.is_empty() {
-            return initial_number.clone();
-        }
-        options
-            .as_ref()
-            .and_then(|options| options.first().map(|(number, _)| number.clone()))
-            .unwrap_or_default()
-    };
-    // Un segnale per tipo: cambiare tipo e tornare indietro non perde la
-    // scelta, e il campo nascosto segue sempre il tipo scelto.
-    let extension_number = RwSignal::new(initial_of(DestinationType::Extension, &extensions));
-    let queue_number = RwSignal::new(initial_of(DestinationType::Queue, &queues));
-    let signal_of = move |choice: DestinationType| match choice {
-        DestinationType::Queue => queue_number,
-        DestinationType::Extension | DestinationType::Unsupported => extension_number,
-    };
-    let sent = move || destination_value(kind.get(), &extension_number.get(), &queue_number.get());
-    let initial_sent = destination_value(
-        initial_type,
-        &extension_number.get_untracked(),
-        &queue_number.get_untracked(),
-    );
-    let extensions = StoredValue::new(extensions);
-    let queues = StoredValue::new(queues);
-    let options_of = move |kind: DestinationType| match kind {
-        DestinationType::Extension => extensions.get_value(),
-        DestinationType::Queue => queues.get_value(),
-        DestinationType::Unsupported => None,
-    };
-    let type_message = move || field_error(error.get(), "destination_type");
-    let number_message = move || field_error(error.get(), "destination_number");
-    let invalid = move || {
-        if type_message().is_some() || number_message().is_some() {
-            "true"
-        } else {
-            "false"
-        }
-    };
-    let type_options = DestinationType::ALL
-        .into_iter()
-        .map(|choice| {
-            view! {
-                <option value=choice.value() selected=choice == initial_type>
-                    {choice.label()}
-                </option>
-            }
-        })
-        .collect_view();
-    let change_type = Callback::new(move |event: leptos::ev::Event| {
-        let chosen = event_target_value(&event);
-        if let Some(choice) = DestinationType::from_value(&chosen) {
-            kind.set(choice);
-        }
-        kind_value.set(chosen);
+    let classes = options.classes.clone();
+    let choices = StoredValue::new(DestinationChoices {
+        extensions: options.extensions,
+        queues: options.queues,
+        ivrs: options.ivrs,
+        ring_groups: options.ring_groups,
+        sounds: options.sounds,
+        classes: options.classes,
     });
-    let choosers = DestinationType::ALL
-        .into_iter()
-        .map(|choice| {
-            let number = signal_of(choice);
-            let initial = number.get_untracked();
-            let id = destination_field_id(choice);
-            let chooser = match options_of(choice) {
-                Some(options) if options.is_empty() => {
-                    let (what, section) = match choice {
-                        DestinationType::Queue => ("code", "queues"),
-                        DestinationType::Extension | DestinationType::Unsupported => {
-                            ("interni", "extensions")
-                        }
-                    };
-                    let href = format!("/{tenant}/admin/{section}/new");
-                    view! {
-                        <Field class="gap-2">
-                            <FieldLabel>{choice.label()}</FieldLabel>
-                            <p class="flex min-h-9 items-center text-sm text-muted-foreground">
-                                {format!("Non ci sono {what}: ")}
-                                <a class="ml-1 underline underline-offset-4" href=href rel="external">
-                                    "creane prima uno"
-                                </a>
-                                "."
-                            </p>
-                        </Field>
-                    }
-                    .into_any()
-                }
-                Some(options) => {
-                    let items = options
-                        .iter()
-                        .map(|(number, label)| {
-                            view! {
-                                <option value=number.clone() selected=*number == initial>
-                                    {label.clone()}
-                                </option>
-                            }
-                        })
-                        .collect_view();
-                    let value = RwSignal::new(initial.clone());
-                    let change = Callback::new(move |event: leptos::ev::Event| {
-                        let chosen = event_target_value(&event);
-                        number.set(chosen.clone());
-                        value.set(chosen);
-                    });
-                    view! {
-                        <Field class="gap-2">
-                            <FieldLabel html_for=id>{choice.label()}</FieldLabel>
-                            <SelectNative id=id value=value.read_only() on_change=change>
-                                {items}
-                            </SelectNative>
-                        </Field>
-                    }
-                    .into_any()
-                }
-                None => {
-                    let what = match choice {
-                        DestinationType::Queue => "delle code: scrivi il numero della coda",
-                        DestinationType::Extension | DestinationType::Unsupported => {
-                            "degli interni: scrivi il numero dell'interno"
-                        }
-                    };
-                    view! {
-                        <Field class="gap-2">
-                            <FieldLabel html_for=id>{format!("Numero {}", choice.label().to_lowercase())}</FieldLabel>
-                            <Input
-                                id=id
-                                autocomplete="off"
-                                placeholder=if choice == DestinationType::Extension { "100" } else { "500" }
-                                attr:value=initial
-                                on:input=move |event| number.set(event_target_value(&event))
-                            />
-                            <FieldDescription class="text-xs">
-                                {format!("Non hai accesso all'elenco {what}.")}
-                            </FieldDescription>
-                        </Field>
-                    }
-                    .into_any()
-                }
-            };
-            view! { <div class:hidden=move || kind.get() != choice>{chooser}</div> }
-        })
-        .collect_view();
+    let first = RuleDestination {
+        number: if initial.number.is_empty() && initial.kind == DestinationType::Extension.value() {
+            choices
+                .with_value(|choices| {
+                    choices
+                        .extensions
+                        .as_ref()
+                        .and_then(|list| list.first().map(|option| option.number.clone()))
+                })
+                .unwrap_or_default()
+        } else {
+            initial.number.clone()
+        },
+        ..initial
+    };
+    let value = RwSignal::new(first.clone());
+    let class = RwSignal::new(initial_class.clone());
+    let external =
+        Signal::derive(move || value.with(|d| d.kind == DestinationType::External.value()));
+    let class_missing = Signal::derive(move || external.get() && class.with(String::is_empty));
+    let message = Signal::derive(move || {
+        field_error(error.get(), "destination_number")
+            .or_else(|| field_error(error.get(), "destination_type"))
+            .or_else(|| field_error(error.get(), "destinations"))
+    });
+    let class_message = Signal::derive(move || field_error(error.get(), "external_class"));
     view! {
-        <fieldset class="flex flex-col gap-3" data-name="DestinationField" data-invalid=invalid>
-            <FieldLegend variant=FieldLegendVariant::Label class="mb-1">"Destinazione"</FieldLegend>
-            <input type="hidden" name="destination_number" value=initial_sent prop:value=sent />
-            <div class="grid gap-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
-                <Field class="gap-2">
-                    <FieldLabel html_for="field-destination_type">"Tipo"</FieldLabel>
-                    <SelectNative
-                        id="field-destination_type"
-                        name="destination_type"
-                        value=kind_value.read_only()
-                        on_change=change_type
-                    >
-                        {type_options}
-                    </SelectNative>
-                </Field>
-                <div>{choosers}</div>
+        <div class="flex flex-col gap-3 md:col-span-2" data-name="DestinationField">
+            <input type="hidden" name="full_editor" value="true" />
+            <input type="hidden" name="destination_type" value=first.kind.clone() prop:value=move || value.with(|d| d.kind.clone()) />
+            <input type="hidden" name="destination_number" value=first.number.clone() prop:value=move || value.with(|d| d.number.clone()) />
+            <input type="hidden" name="destination_priority" value=first.priority.map(|p| p.to_string()).unwrap_or_default() prop:value=move || value.with(|d| d.priority.map(|p| p.to_string()).unwrap_or_default()) />
+            <input type="hidden" name="external_class" value=initial_class prop:value=move || class.get() />
+            <DestinationEditor
+                id="field-destination"
+                label="Destinazione"
+                context=DestinationContext::Route
+                value=value
+                choices=choices
+                message=message
+                class_missing=class_missing
+            />
+            <div class:hidden=move || !external.get() && class.with(String::is_empty)>
+                <ExternalClassField value=class classes=classes needed=external message=class_message />
             </div>
-            <FieldDescription class="text-xs">
-                "L'interno che squilla o la coda che distribuisce la chiamata."
-            </FieldDescription>
-            {move || type_message().map(|message| view! { <FieldError>{message}</FieldError> })}
-            {move || number_message().map(|message| view! { <FieldError>{message}</FieldError> })}
-        </fieldset>
+        </div>
     }
     .into_any()
 }
@@ -678,14 +555,16 @@ fn InboundFields(
     };
     view! {
         {name}
-        <TrunkField trunks=options.trunks initial=values.trunk tenant=tenant.clone() error=error />
+        <TrunkField trunks=options.trunks.clone() initial=values.trunk tenant=tenant error=error />
         <DidField initial=values.did error=error />
         <DestinationField
-            initial_type=values.destination_type
-            initial_number=values.destination_number
-            extensions=options.extensions
-            queues=options.queues
-            tenant=tenant
+            initial=RuleDestination {
+                kind: values.destination_type.value().to_string(),
+                number: values.destination_number,
+                priority: values.destination_priority,
+            }
+            initial_class=values.external_class
+            options=options
             error=error
         />
     }
@@ -743,6 +622,8 @@ pub fn InboundRouteNewForm(options: InboundFormOptions, tenant: String) -> impl 
         did: ANY_DID.to_string(),
         destination_type: DestinationType::Extension,
         destination_number: String::new(),
+        destination_priority: None,
+        external_class: String::new(),
     };
     view! {
         <EditPageHeader
@@ -927,8 +808,14 @@ pub fn InboundRouteEditor(
     };
     let choices = schedules.map(|schedules| InboundRuleChoices {
         schedules,
-        extensions: options.extensions.clone(),
-        queues: options.queues.clone(),
+        destinations: DestinationChoices {
+            extensions: options.extensions.clone(),
+            queues: options.queues.clone(),
+            ivrs: options.ivrs.clone(),
+            ring_groups: options.ring_groups.clone(),
+            sounds: options.sounds.clone(),
+            classes: options.classes.clone(),
+        },
     });
     let rules_card = rules_card(choices, tenant.clone(), name.clone());
     let update = ServerAction::<InboundRouteUpdate>::new();
@@ -941,6 +828,8 @@ pub fn InboundRouteEditor(
         did: route.did.clone(),
         destination_type: route.destination_type,
         destination_number: route.destination_number.clone(),
+        destination_priority: route.destination_priority,
+        external_class: route.external_class.clone().unwrap_or_default(),
     };
     let (form_tenant, fields_tenant) = (tenant.clone(), tenant.clone());
     view! {

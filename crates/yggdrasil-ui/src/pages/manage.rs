@@ -960,6 +960,12 @@ pub fn DeleteCard(
     /// `Routes: Elenco`): solo quante sono.
     #[prop(optional)]
     hidden_blockers: u32,
+    /// Altri elementi che bloccano (IVR, ring group, code…), già in italiano.
+    #[prop(optional)]
+    other_blockers: Vec<String>,
+    /// Altri elementi che bloccano ma che l'utente non vede: solo quanti.
+    #[prop(optional)]
+    hidden_others: u32,
     /// Spiegazione del blocco al posto di quella predefinita (destinazione
     /// di rotte in entrata).
     #[prop(optional_no_strip)]
@@ -983,7 +989,18 @@ pub fn DeleteCard(
     #[prop(into)]
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
-    let blocked = !blockers.is_empty() || !outbound_blockers.is_empty() || hidden_blockers > 0;
+    let blocked = !blockers.is_empty()
+        || !outbound_blockers.is_empty()
+        || hidden_blockers > 0
+        || !other_blockers.is_empty()
+        || hidden_others > 0;
+    let others = other_blockers
+        .into_iter()
+        .map(|name| view! { <li>{name}</li> })
+        .collect_view();
+    let hidden_other = (hidden_others > 0).then(|| {
+        view! { <li>{count_label(hidden_others as usize, "altro elemento che non puoi vedere", "altri elementi che non puoi vedere")}</li> }
+    });
     // Con rotte dei due versi ogni nome dice di quale verso è.
     let both_kinds = !outbound_blockers.is_empty();
     let error_tenant = tenant.clone();
@@ -1071,6 +1088,8 @@ pub fn DeleteCard(
                                             <ul data-name="DeleteBlockers" class="flex list-disc flex-col gap-1 pl-6 text-sm">
                                                 {routes}
                                                 {hidden}
+                                                {others}
+                                                {hidden_other}
                                             </ul>
                                         }
                                     })}

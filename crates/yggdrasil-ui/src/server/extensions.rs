@@ -217,6 +217,11 @@ pub struct ExtensionUsage {
     pub queues: Vec<String>,
     pub hidden_routes: u32,
     pub hidden_queues: u32,
+    /// IVR, ring group, code e interni che lo usano come destinazione.
+    #[serde(default)]
+    pub apps: Vec<String>,
+    #[serde(default)]
+    pub hidden_apps: u32,
 }
 
 /// Dati del modulo di un interno (creazione e modifica). CallerID vuoto:

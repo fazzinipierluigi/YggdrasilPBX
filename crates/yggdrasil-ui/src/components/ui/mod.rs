@@ -1,5 +1,6 @@
 pub mod alert;
 pub mod alert_dialog;
+pub mod attachment;
 pub mod avatar;
 pub mod badge;
 pub mod breadcrumb;
@@ -20,6 +21,7 @@ pub mod input_group;
 pub mod label;
 pub mod pagination;
 pub mod popover;
+pub mod progress;
 pub mod radio_button;
 pub mod select;
 pub mod select_native;

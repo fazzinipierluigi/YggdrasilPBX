@@ -250,20 +250,43 @@ pub async fn outbound_route_move(
 pub enum DestinationType {
     Extension,
     Queue,
-    /// Destinazione del dominio che il pannello non gestisce ancora (IVR,
-    /// ring group, audio, riaggancio, numero esterno): mostrata come tale,
-    /// mai fra le scelte ([`DestinationType::ALL`]) né riscritta.
+    Ivr,
+    RingGroup,
+    /// Audio della libreria, poi riaggancio.
+    Sound,
+    /// Riaggancia: nessun elemento.
+    Hangup,
+    /// Numero esterno, con la classe per le uscite esterne dell'elemento.
+    External,
+    /// Destinazione che il pannello non sa leggere: mostrata come tale, mai
+    /// fra le scelte ([`DestinationType::ALL`]) né riscritta.
     Unsupported,
 }
 
 impl DestinationType {
-    pub const ALL: [DestinationType; 2] = [DestinationType::Extension, DestinationType::Queue];
+    pub const ALL: [DestinationType; 7] = [
+        DestinationType::Extension,
+        DestinationType::Queue,
+        DestinationType::Ivr,
+        DestinationType::RingGroup,
+        DestinationType::Sound,
+        DestinationType::Hangup,
+        DestinationType::External,
+    ];
+
+    /// I tipi che la TUI sa modificare finché non ha l'editor completo.
+    pub const TUI: [DestinationType; 2] = [DestinationType::Extension, DestinationType::Queue];
 
     /// Valore nel modulo e nelle API REST.
     pub fn value(self) -> &'static str {
         match self {
             DestinationType::Extension => "extension",
             DestinationType::Queue => "queue",
+            DestinationType::Ivr => "ivr",
+            DestinationType::RingGroup => "ring_group",
+            DestinationType::Sound => "sound",
+            DestinationType::Hangup => "hangup",
+            DestinationType::External => "external",
             DestinationType::Unsupported => "unsupported",
         }
     }
@@ -278,6 +301,11 @@ impl DestinationType {
         match self {
             DestinationType::Extension => "Interno",
             DestinationType::Queue => "Coda",
+            DestinationType::Ivr => "IVR",
+            DestinationType::RingGroup => "Ring group",
+            DestinationType::Sound => "Audio e riaggancio",
+            DestinationType::Hangup => "Riaggancia",
+            DestinationType::External => "Numero esterno",
             DestinationType::Unsupported => "Non gestita dal pannello",
         }
     }
@@ -287,7 +315,12 @@ impl DestinationType {
         match self {
             DestinationType::Extension => format!("/{tenant}/admin/extensions/{number}"),
             DestinationType::Queue => format!("/{tenant}/admin/queues/{number}"),
-            DestinationType::Unsupported => format!("/{tenant}/admin/inbound-routes"),
+            DestinationType::Ivr => format!("/{tenant}/admin/ivrs/{number}"),
+            DestinationType::RingGroup => format!("/{tenant}/admin/ring-groups/{number}"),
+            DestinationType::Sound => format!("/{tenant}/admin/sounds/{number}"),
+            DestinationType::Hangup | DestinationType::External | DestinationType::Unsupported => {
+                format!("/{tenant}/admin/inbound-routes")
+            }
         }
     }
 }
@@ -304,6 +337,12 @@ pub struct InboundRouteRow {
     pub did: String,
     pub destination_type: DestinationType,
     pub destination_number: String,
+    /// Priorità in coda della destinazione.
+    #[serde(default)]
+    pub destination_priority: Option<u8>,
+    /// Classe per le uscite esterne.
+    #[serde(default)]
+    pub external_class: Option<String>,
     /// Stato del trunk (sempre presente nelle risposte del server).
     pub trunk_state: Option<RouteTrunkState>,
 }
@@ -335,11 +374,21 @@ impl DestinationOption {
 
 /// Dati per il modulo di una rotta in entrata: ogni elenco solo a chi vede
 /// il modulo relativo (`Trunks`, `Extensions`, `Queues`: `Elenco`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundFormOptions {
     pub trunks: Option<Vec<TrunkOption>>,
     pub extensions: Option<Vec<DestinationOption>>,
     pub queues: Option<Vec<DestinationOption>>,
+    /// IVR, ring group, audio (solo a chi vede il modulo).
+    #[serde(default)]
+    pub ivrs: Option<Vec<DestinationOption>>,
+    #[serde(default)]
+    pub ring_groups: Option<Vec<DestinationOption>>,
+    #[serde(default)]
+    pub sounds: Option<Vec<DestinationOption>>,
+    /// Classi di servizio per le uscite esterne.
+    #[serde(default)]
+    pub classes: Vec<String>,
 }
 
 /// Dati del modulo di una rotta in entrata: `did` è un numero oppure
@@ -351,6 +400,16 @@ pub struct InboundRouteInput {
     pub did: String,
     pub destination_type: String,
     pub destination_number: String,
+    /// Priorità in coda (solo `queue`); `None` se non c'è.
+    #[serde(default)]
+    pub destination_priority: Option<String>,
+    /// Classe per le uscite esterne; `None` se non c'è.
+    #[serde(default)]
+    pub external_class: Option<String>,
+    /// Il modulo gestisce tutti i tipi, priorità e classe. Falso per la TUI,
+    /// che non li tocca e non riscrive una destinazione di altro tipo.
+    #[serde(default)]
+    pub full_editor: bool,
 }
 
 /// Rotte in entrata del tenant. Accesso dichiarato: `Routes: Elenco`.
@@ -378,6 +437,7 @@ pub async fn inbound_route_options(tenant: String) -> Result<InboundFormOptions,
 
 /// Crea la rotta e porta al suo dettaglio. Accesso dichiarato:
 /// `Routes: Scrittura`.
+#[allow(clippy::too_many_arguments)]
 #[server(prefix = "/api", endpoint = "inbound_route_create")]
 pub async fn inbound_route_create(
     tenant: String,
@@ -386,6 +446,9 @@ pub async fn inbound_route_create(
     did: String,
     destination_type: String,
     destination_number: String,
+    #[server(default)] destination_priority: Option<String>,
+    #[server(default)] external_class: Option<String>,
+    #[server(default)] full_editor: bool,
 ) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.inbound_route_create)(
         tenant,
@@ -395,6 +458,9 @@ pub async fn inbound_route_create(
             did,
             destination_type,
             destination_number,
+            destination_priority,
+            external_class,
+            full_editor,
         },
     )
     .await
@@ -402,6 +468,7 @@ pub async fn inbound_route_create(
 
 /// Modifica la rotta `name` (il nome non cambia). Accesso dichiarato:
 /// `Routes: Scrittura`.
+#[allow(clippy::too_many_arguments)]
 #[server(prefix = "/api", endpoint = "inbound_route_update")]
 pub async fn inbound_route_update(
     tenant: String,
@@ -410,6 +477,9 @@ pub async fn inbound_route_update(
     did: String,
     destination_type: String,
     destination_number: String,
+    #[server(default)] destination_priority: Option<String>,
+    #[server(default)] external_class: Option<String>,
+    #[server(default)] full_editor: bool,
 ) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.inbound_route_update)(
         tenant,
@@ -419,6 +489,9 @@ pub async fn inbound_route_update(
             did,
             destination_type,
             destination_number,
+            destination_priority,
+            external_class,
+            full_editor,
         },
     )
     .await

@@ -79,7 +79,7 @@ pub(crate) fn destination_fields(
         current(DestinationType::Extension),
     );
     let queues = destination_choices(options.queues.clone(), current(DestinationType::Queue));
-    let type_options: Vec<(String, String)> = DestinationType::ALL
+    let type_options: Vec<(String, String)> = DestinationType::TUI
         .iter()
         .map(|choice| (choice.value().to_string(), choice.label().to_string()))
         .collect();
@@ -337,9 +337,7 @@ fn options(fetched: Option<Value>) -> Result<InboundFormOptions, ManageError> {
     match fetched {
         Some(value) => decode(value),
         None => Ok(InboundFormOptions {
-            trunks: None,
-            extensions: None,
-            queues: None,
+            ..InboundFormOptions::default()
         }),
     }
 }
@@ -376,6 +374,9 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
         did: did.clone(),
         destination_type: destination_type.clone(),
         destination_number: destination_number.clone(),
+        destination_priority: None,
+        external_class: None,
+        full_editor: false,
     };
     Ok(match save {
         Save::Create => Op::InboundRouteCreate {

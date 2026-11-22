@@ -1,0 +1,126 @@
+//! Testi e validazioni di audio, IVR, ring group, code e follow-me, condivisi
+//! fra pannello web e TUI.
+
+use crate::server::{DestinationType, RefusedExit};
+
+/// Dove si sceglie una destinazione: decide quali tipi hanno senso.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestinationContext {
+    /// Rotte in entrata e regole orarie.
+    Route,
+    /// Opzioni e uscite dell'IVR.
+    Ivr,
+    /// Uscita del ring group.
+    RingGroup,
+    /// Uscite della coda: mai `external` (Ruling 6).
+    QueueExit,
+    /// Passi del follow-me.
+    FollowMeStep,
+}
+
+/// Tipi di destinazione offerti in `context`.
+pub fn destination_kinds(context: DestinationContext) -> Vec<DestinationType> {
+    match context {
+        DestinationContext::Route | DestinationContext::Ivr | DestinationContext::RingGroup => {
+            DestinationType::ALL.to_vec()
+        }
+        DestinationContext::QueueExit => DestinationType::ALL
+            .into_iter()
+            .filter(|kind| *kind != DestinationType::External)
+            .collect(),
+        DestinationContext::FollowMeStep => vec![
+            DestinationType::Extension,
+            DestinationType::External,
+            DestinationType::RingGroup,
+            DestinationType::Queue,
+        ],
+    }
+}
+
+/// Nome leggibile di chi usa un elemento (`"ivr menu"` → `"IVR menu"`); un
+/// nome senza tipo (una rotta in entrata) resta com'è.
+pub fn in_use_label(raw: &str) -> String {
+    let Some((kind, name)) = raw.split_once(' ') else {
+        return raw.to_string();
+    };
+    let label = match kind {
+        "sound" => "Audio",
+        "ivr" => "IVR",
+        "ring_group" => "Ring group",
+        "queue" => "Coda",
+        "extension" => "Interno",
+        "class" => "Classe",
+        "schedule" => "Orario",
+        "inbound_route" => "Rotta in entrata",
+        "outbound_route" => "Rotta in uscita",
+        _ => return raw.to_string(),
+    };
+    format!("{label} {name}")
+}
+
+/// Avvisi per i tasti dell'IVR che sono l'inizio di un numero di interno:
+/// con la composizione diretta l'IVR aspetta le cifre successive.
+pub fn ivr_digit_overlaps(
+    keys: &[String],
+    extensions: &[String],
+    direct_dial: bool,
+) -> Vec<String> {
+    if !direct_dial {
+        return Vec::new();
+    }
+    keys.iter()
+        .filter_map(|key| {
+            extensions
+                .iter()
+                .find(|number| number.len() > key.len() && number.starts_with(key.as_str()))
+                .map(|number| format!("l'opzione {key} è l'inizio dell'interno {number}"))
+        })
+        .collect()
+}
+
+/// Durata leggibile: `"1:05"`.
+pub fn duration_label(ms: u32) -> String {
+    let seconds = ms / 1000;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// Dimensione massima di un file audio (come il server).
+pub const MAX_SOUND_FILE: u64 = 20 * 1024 * 1024;
+/// File di un tipo non accettato.
+pub const SOUND_WRONG_TYPE: &str = "Formato non accettato: scegli un file WAV o MP3.";
+/// File oltre il limite.
+pub const SOUND_TOO_LARGE: &str = "Il file supera i 20 MB.";
+
+/// Errore di un file scelto per il caricamento, prima di inviarlo.
+pub fn sound_file_error(name: &str, size: u64) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase();
+    if !(name.ends_with(".wav") || name.ends_with(".mp3")) {
+        return Some(SOUND_WRONG_TYPE);
+    }
+    (size > MAX_SOUND_FILE).then_some(SOUND_TOO_LARGE)
+}
+
+/// Istruzioni per registrare dal telefono con il codice `code`.
+pub fn phone_record_instructions(code: &str) -> String {
+    format!(
+        "Da un interno autorizzato componi *77{code}: dopo il bip parla e chiudi con #, riascolta, poi premi 1 per salvare o 2 per ripetere."
+    )
+}
+
+/// Nome di una strategia del ring group.
+pub fn ring_strategy_label(value: &str) -> &'static str {
+    match value {
+        "all" => "Tutti insieme",
+        "ordered" => "Uno alla volta, in ordine",
+        "memory" => "A turno, dal successivo",
+        _ => "Sconosciuta",
+    }
+}
+
+/// Frase dell'avviso di un'uscita esterna rifiutata (Ruling 7).
+pub fn refused_exit_text(exit: &RefusedExit) -> String {
+    format!(
+        "{}: il numero {} verrebbe rifiutato sulla rotta {}, perché il trunk {} non accetta numeri non suoi e manca un CallerID. Attiva «Accetta numeri non miei» sul trunk o imposta un CallerID sulla rotta.",
+        exit.step, exit.number, exit.route, exit.trunk
+    )
+}

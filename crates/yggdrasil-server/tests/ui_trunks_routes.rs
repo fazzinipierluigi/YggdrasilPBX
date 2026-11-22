@@ -1237,7 +1237,6 @@ async fn inbound_routes_take_any_number_and_pick_destinations_with_permission() 
         "name=\"destination_type\"",
         "name=\"destination_number\"",
         "100 · Reception",
-        "500 · Assistenza",
         ">Nuova rotta in entrata</h1>",
         "type=\"submit\" form=\"inbound-route-form\"",
         "data-name=\"Switch\"",
