@@ -30,16 +30,17 @@ use yggdrasil_ui::routing::{
     strategy_description, strategy_label, to_json,
 };
 use yggdrasil_ui::server::{
-    DestinationType, InboundFormOptions, InboundRule, InboundRulesView, ManageError,
-    OutboundFormOptions, OutboundRule, OutboundRulesView, RuleDestination, ScheduleRow, TrunkGroup,
-    TrunkOption, TrunkStrategy,
+    DestinationType, EXTERNAL_CLASS_REQUIRED, InboundFormOptions, InboundRule, InboundRulesView,
+    ManageError, OutboundFormOptions, OutboundRule, OutboundRulesView, RuleDestination,
+    ScheduleRow, TrunkGroup, TrunkOption, TrunkStrategy,
 };
 
 use crate::protocol::Op;
 use crate::ui::app::{Effects, Notice, Overlay, Submit, decode};
 use crate::ui::confirm::{Confirm, Then};
+use crate::ui::destination::{Editor, is_external, read_slot, slot_fields};
 use crate::ui::form::{Field, Form};
-use crate::ui::inbound_routes::{destination_fields, destination_value};
+use crate::ui::inbound_routes::{DESTINATION_SLOT, destination_choices};
 use crate::ui::layout::{KeyHint, error_style, muted_style};
 use crate::ui::manage::{DetailKey, form_overlay, heading, shift_move};
 
@@ -51,6 +52,8 @@ pub enum RuleSave {
         route: String,
         rules: Vec<InboundRule>,
         index: Option<usize>,
+        /// La rotta ha una classe salvata per le uscite esterne.
+        class_saved: bool,
     },
     Outbound {
         route: String,
@@ -268,6 +271,7 @@ pub fn inbound_fetched(
     code: KeyCode,
     route: &str,
     view: &InboundRulesView,
+    class_saved: bool,
     cursor: Option<usize>,
     fetched: Vec<Value>,
 ) -> Effects {
@@ -281,13 +285,13 @@ pub fn inbound_fetched(
         let index = (code == KeyCode::Char('m')).then_some(cursor).flatten();
         let current = index.and_then(|index| view.rules.get(index));
         let schedule = current.map_or("", |rule| rule.schedule.as_str());
-        let (kind, number) = current
-            .and_then(|rule| {
-                rule.destination
-                    .kind()
-                    .map(|kind| (kind, rule.destination.number.as_str()))
-            })
-            .unwrap_or((DestinationType::Extension, ""));
+        // La destinazione letta così com'è: anche un tipo che qui non si
+        // può scegliere resta tale finché non se ne sceglie un altro.
+        let destination = current.map_or_else(
+            || RuleDestination::new(DestinationType::Extension, ""),
+            |rule| rule.destination.clone(),
+        );
+        let choices = destination_choices(&options);
         let mut field = Field::select(
             "schedule",
             "Se vale l'orario",
@@ -302,35 +306,35 @@ pub fn inbound_fetched(
             field = field.with_value(schedule);
         }
         let mut fields = vec![field];
-        fields.extend(destination_fields(&options, kind, number));
+        fields.extend(slot_fields(&DESTINATION_SLOT, &destination, &choices));
         let title = match index {
             Some(index) => format!("Regola {} della rotta {route}", index + 1),
             None => format!("Nuova regola della rotta {route}"),
         };
-        Ok(Overlay::Form(form_overlay(
+        let mut overlay = form_overlay(
             vec![inbound_rules::RULES_DESCRIPTION.to_string()],
             Form::new(&title, fields),
             Submit::RouteRule(RuleSave::Inbound {
                 route: route.to_string(),
                 rules: view.rules.clone(),
                 index,
+                class_saved,
             }),
-        )))
+        );
+        overlay.editor = Some(Box::new(Editor::new(
+            choices,
+            vec![(DESTINATION_SLOT, destination)],
+        )));
+        Ok(Overlay::Form(overlay))
     })())
 }
 
-/// La regola in entrata del modulo: orario e numero scelti.
 /// La regola in entrata del modulo; incompleta ([`inbound_rule_gap`], come
 /// la web), l'errore sul campo che manca.
 fn inbound_rule(form: &Form) -> Result<InboundRule, ManageError> {
-    let (kind, number) = destination_value(form);
     let rule = InboundRule {
         schedule: form.value("schedule").trim().to_string(),
-        destination: RuleDestination {
-            kind,
-            number,
-            priority: None,
-        },
+        destination: read_slot(form, &DESTINATION_SLOT)?,
     };
     match inbound_rule_gap(&rule) {
         Some("schedule") => Err(ManageError::at("schedule", INBOUND_RULE_INCOMPLETE)),
@@ -600,23 +604,6 @@ fn with_rule<T: Clone>(rules: &[T], index: Option<usize>, rule: T) -> Vec<T> {
     rules
 }
 
-/// La regola modificata tiene la priorità in coda di quella che sostituisce
-/// finché la destinazione resta una coda: la TUI non la mostra ancora.
-fn kept_priority(
-    rules: &[InboundRule],
-    index: Option<usize>,
-    mut rule: InboundRule,
-) -> InboundRule {
-    let old = index.and_then(|index| rules.get(index));
-    if let Some(old) = old
-        && rule.destination.kind == DestinationType::Queue.value()
-        && old.destination.kind == rule.destination.kind
-    {
-        rule.destination.priority = old.destination.priority;
-    }
-    rule
-}
-
 // --- Moduli ----------------------------------------------------------------
 
 pub fn op(save: &RuleSave, form: &Form) -> Result<Op, ManageError> {
@@ -625,14 +612,22 @@ pub fn op(save: &RuleSave, form: &Form) -> Result<Op, ManageError> {
             route,
             rules,
             index,
-        } => Op::InboundRulesSet {
-            name: route.clone(),
-            rules: to_json(&with_rule(
-                rules,
-                *index,
-                kept_priority(rules, *index, inbound_rule(form)?),
-            )),
-        },
+            class_saved,
+        } => {
+            let rule = inbound_rule(form)?;
+            // La classe si sceglie nei dati della rotta (tasto e): qui
+            // l'errore sulla destinazione della regola.
+            if is_external(&rule.destination) && !class_saved {
+                return Err(ManageError::at(
+                    DESTINATION_SLOT.kind,
+                    EXTERNAL_CLASS_REQUIRED,
+                ));
+            }
+            Op::InboundRulesSet {
+                name: route.clone(),
+                rules: to_json(&with_rule(rules, *index, rule)),
+            }
+        }
         RuleSave::Outbound {
             route,
             rules,

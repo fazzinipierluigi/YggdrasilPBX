@@ -301,6 +301,34 @@ impl Form {
         }
     }
 
+    /// Mette `field` nel posto del campo `name`, o subito dopo `anchor` se
+    /// non c'è; `None` toglie il campo. Il fuoco resta sullo stesso campo.
+    pub fn set_after(&mut self, anchor: &str, name: &str, field: Option<Field>) {
+        let existing = self.fields.iter().position(|f| f.name == name);
+        match (existing, field) {
+            (Some(index), Some(field)) => self.fields[index] = field,
+            (Some(index), None) => {
+                self.fields.remove(index);
+                if index < self.focus {
+                    self.focus -= 1;
+                }
+                self.focus = self.focus.min(self.fields.len().saturating_sub(1));
+            }
+            (None, Some(field)) => {
+                let index = self
+                    .fields
+                    .iter()
+                    .position(|f| f.name == anchor)
+                    .map_or(self.fields.len(), |index| index + 1);
+                self.fields.insert(index, field);
+                if index <= self.focus {
+                    self.focus += 1;
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
     /// Mostra l'errore accanto al campo `error.field`, o in cima se il campo
     /// manca o il modulo non lo ha; sposta il fuoco sul campo.
     pub fn apply_error(&mut self, error: &ManageError) {

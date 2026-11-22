@@ -88,6 +88,7 @@ async fn asterisk(desired: AsteriskDesired) -> Result<Value, ManageError> {
 async fn run(op: Op, t: String) -> Result<Value, ManageError> {
     let m = MANAGE_BACKEND;
     let s = STATUS_BACKEND;
+    let a = m.call_apps;
     match op {
         Op::TenantSystemStatus => json((s.tenant_system_status)(t).await.map_err(Into::into)),
         Op::PlatformSystemStatus => json((s.platform_system_status)().await.map_err(Into::into)),
@@ -188,5 +189,55 @@ async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::TenantSettingsUpdate { input } => json((m.tenant_settings_update)(t, input).await),
         Op::TenantTimezoneGet => json((m.tenant_timezone_get)(t).await),
         Op::TenantTimezoneSet { timezone } => json((m.tenant_timezone_set)(t, timezone).await),
+        Op::SoundsList => json((a.sounds_list)(t).await),
+        Op::SoundGet { name } => json((a.sound_get)(t, name).await),
+        Op::SoundCreate {
+            name,
+            description,
+            phone_code,
+        } => json((a.sound_create)(t, name, description, phone_code).await),
+        Op::SoundUpdate {
+            name,
+            description,
+            phone_code,
+        } => json((a.sound_update)(t, name, description, phone_code).await),
+        Op::SoundDelete { name } => json((a.sound_delete)(t, name).await),
+        Op::SoundUploadPath { name, path } => {
+            json(crate::ui_call_apps::sound_upload_path(t, name, path).await)
+        }
+        Op::IvrsList => json((a.ivrs_list)(t).await),
+        Op::IvrGet { name } => json((a.ivr_get)(t, name).await),
+        Op::IvrOptions => json((a.ivr_options)(t).await),
+        Op::IvrSave { creating, payload } => json((a.ivr_save)(t, creating, payload).await),
+        Op::IvrDelete { name } => json((a.ivr_delete)(t, name).await),
+        Op::RingGroupsList => json((a.ring_groups_list)(t).await),
+        Op::RingGroupGet { name } => json((a.ring_group_get)(t, name).await),
+        Op::RingGroupOptions => json((a.ring_group_options)(t).await),
+        Op::RingGroupSave { creating, payload } => {
+            json((a.ring_group_save)(t, creating, payload).await)
+        }
+        Op::RingGroupDelete { name } => json((a.ring_group_delete)(t, name).await),
+        Op::QueueAppGet { number } => json((a.queue_app_get)(t, number).await),
+        Op::QueueAppOptions => json((a.queue_app_options)(t).await),
+        Op::QueueAppSave { number, payload } => json((a.queue_app_save)(t, number, payload).await),
+        Op::QueueLive { number } => json((a.queue_live)(t, number).await),
+        Op::QueueAgentAction {
+            number,
+            extension,
+            action,
+        } => json((a.queue_agent_action)(t, number, extension, action).await),
+        Op::FollowMeGet { number } => json((a.follow_me_get)(t, number).await),
+        Op::FollowMeOptions => json((a.follow_me_options)(t).await),
+        Op::FollowMeSave { number, payload } => json((a.follow_me_save)(t, number, payload).await),
+        Op::FollowMeClear { number } => json((a.follow_me_clear)(t, number).await),
+        Op::FollowMeSetActive { number, active } => {
+            json((a.follow_me_set_active)(t, number, active).await)
+        }
+        Op::TrunkForeignCliSet { name, accepts } => {
+            json((a.trunk_foreign_cli_set)(t, name, accepts).await)
+        }
+        Op::TenantLanguageGet => json((a.tenant_language_get)(t).await),
+        Op::TenantLanguageSet { language } => json((a.tenant_language_set)(t, language).await),
+        Op::InboundRouteRefused { name } => json((a.inbound_route_refused)(t, name).await),
     }
 }

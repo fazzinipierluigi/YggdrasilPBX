@@ -91,6 +91,9 @@ pub const SOUND_WRONG_TYPE: &str = "Formato non accettato: scegli un file WAV o 
 /// File oltre il limite.
 pub const SOUND_TOO_LARGE: &str = "Il file supera i 20 MB.";
 
+/// File che non si riesce a convertire.
+pub const SOUND_INVALID: &str = "File non valido: servono un WAV o un MP3 di al massimo 10 minuti.";
+
 /// Errore di un file scelto per il caricamento, prima di inviarlo.
 pub fn sound_file_error(name: &str, size: u64) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();

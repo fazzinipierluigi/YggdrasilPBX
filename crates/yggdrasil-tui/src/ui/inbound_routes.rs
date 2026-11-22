@@ -7,20 +7,26 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::Line;
 use serde_json::Value;
 
+use yggdrasil_ui::call_apps::DestinationContext;
 use yggdrasil_ui::pages::inbound_routes::{
-    ANY_DID_HINT, DELETE_DESCRIPTION, DID_HINT, NAME_HINT, destination_choices, destination_label,
-    did_label, visible_inbound_routes,
+    ANY_DID_HINT, DELETE_DESCRIPTION, DID_HINT, NAME_HINT, destination_label, did_label,
+    visible_inbound_routes,
 };
 use yggdrasil_ui::pages::manage::Sort;
 use yggdrasil_ui::pages::outbound_routes::trunk_choices;
 use yggdrasil_ui::server::{
-    ANY_DID, AccessLevel, DestinationType, InboundFormOptions, InboundRouteInput, InboundRouteList,
-    InboundRouteRow, InboundRulesView, ManageError, Permissions, TrunkOption,
+    ANY_DID, AccessLevel, DestinationChoices, DestinationType, EXTERNAL_CLASS_REQUIRED,
+    InboundFormOptions, InboundRouteInput, InboundRouteList, InboundRouteRow, InboundRulesView,
+    ManageError, NOT_FOUND, Permissions, RefusedExit, RuleDestination, TrunkOption,
+    UNSUPPORTED_DESTINATION,
 };
 
 use crate::protocol::Op;
 use crate::ui::app::{Ctx, Effects, FormOverlay, Submit, decode};
 use crate::ui::confirm::Confirm;
+use crate::ui::destination::{
+    Editor, Slot, class_field, is_external, read_class, read_slot, refused_lines, slot_fields,
+};
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, error_style};
 use crate::ui::manage::{
@@ -34,8 +40,6 @@ pub struct InboundRoutes;
 
 /// Valori del campo "Numero chiamato".
 const DID_EXACT: &str = "exact";
-const DESTINATION_HINT: &str = "L'interno che squilla o la coda che distribuisce la chiamata.";
-const DESTINATION_TEXT_HINT: &str = "Non hai accesso all'elenco degli interni o delle code: scegli il tipo e scrivi il numero della destinazione.";
 const TRUNK_HINT: &str = "Il trunk da cui arrivano le chiamate per questo numero.";
 const TRUNK_TEXT_HINT: &str = "Non hai accesso all'elenco dei trunk: scrivi il nome del trunk (te lo dice chi gestisce i trunk).";
 
@@ -58,72 +62,42 @@ fn trunk_field(trunks: Option<Vec<TrunkOption>>, current: &str) -> Field {
     }
 }
 
-/// Chiave della destinazione nella scelta unica: "extension:100".
-fn destination_key(kind: DestinationType, number: &str) -> String {
-    format!("{}:{number}", kind.value())
-}
+/// Destinazione di una rotta e delle sue regole orarie.
+pub(crate) const DESTINATION_SLOT: Slot = Slot {
+    kind: "destination_type",
+    target: "destination_number",
+    priority: "destination_priority",
+    label: "Destinazione",
+    context: Some(DestinationContext::Route),
+    optional: false,
+};
 
-/// Campi della destinazione: con gli elenchi di interni e code una sola
-/// scelta ("Interno 100 · Reception", "Coda 500 · Assistenza"), con il
-/// numero attuale segnato se non esiste più; senza uno dei due elenchi il
-/// tipo e il numero da scrivere, come la web. Servono anche alle regole
-/// orarie.
-pub(crate) fn destination_fields(
-    options: &InboundFormOptions,
-    kind: DestinationType,
-    number: &str,
-) -> Vec<Field> {
-    let current = |choice: DestinationType| if choice == kind { number } else { "" };
-    let extensions = destination_choices(
-        options.extensions.clone(),
-        current(DestinationType::Extension),
-    );
-    let queues = destination_choices(options.queues.clone(), current(DestinationType::Queue));
-    let type_options: Vec<(String, String)> = DestinationType::TUI
-        .iter()
-        .map(|choice| (choice.value().to_string(), choice.label().to_string()))
-        .collect();
-    match (extensions, queues) {
-        (Some(extensions), Some(queues)) => {
-            let choices: Vec<(String, String)> = extensions
-                .into_iter()
-                .map(|(n, label)| (DestinationType::Extension, n, label))
-                .chain(
-                    queues
-                        .into_iter()
-                        .map(|(n, label)| (DestinationType::Queue, n, label)),
-                )
-                .map(|(choice, n, label)| {
-                    (
-                        destination_key(choice, &n),
-                        format!("{} {label}", choice.label()),
-                    )
-                })
-                .collect();
-            let hint = if choices.is_empty() {
-                "Non ci sono interni né code: creane prima uno."
-            } else {
-                DESTINATION_HINT
-            };
-            let mut field = Field::select("destination_number", "Destinazione", choices).hint(hint);
-            if !number.is_empty() {
-                field = field.with_value(destination_key(kind, number));
-            }
-            vec![field]
-        }
-        _ => vec![
-            Field::select("destination_type", "Tipo di destinazione", type_options)
-                .with_value(kind.value())
-                .hint(DESTINATION_TEXT_HINT),
-            Field::text("destination_number", "Numero destinazione")
-                .with_value(number)
-                .max_chars(64)
-                .hint(DESTINATION_TEXT_HINT),
-        ],
+/// Gli elenchi delle destinazioni dai dati del modulo.
+pub(crate) fn destination_choices(options: &InboundFormOptions) -> DestinationChoices {
+    DestinationChoices {
+        extensions: options.extensions.clone(),
+        queues: options.queues.clone(),
+        ivrs: options.ivrs.clone(),
+        ring_groups: options.ring_groups.clone(),
+        sounds: options.sounds.clone(),
+        classes: options.classes.clone(),
     }
 }
 
-fn route_fields(options: InboundFormOptions, row: Option<&InboundRouteRow>) -> Vec<Field> {
+/// La destinazione di una rotta, com'è salvata.
+fn row_destination(row: &InboundRouteRow) -> RuleDestination {
+    RuleDestination {
+        kind: row.destination_type.value().to_string(),
+        number: row.destination_number.clone(),
+        priority: row.destination_priority,
+    }
+}
+
+fn route_fields(
+    options: &InboundFormOptions,
+    row: Option<&InboundRouteRow>,
+    destination: &RuleDestination,
+) -> Vec<Field> {
     let trunk = row.map_or("", |r| r.trunk.as_str());
     let did = row.map_or("", |r| r.did.as_str());
     let any = did == ANY_DID;
@@ -147,11 +121,43 @@ fn route_fields(options: InboundFormOptions, row: Option<&InboundRouteRow>) -> V
             .max_chars(21)
             .hint(DID_HINT),
     ];
-    let (kind, number) = row.map_or((DestinationType::Extension, ""), |r| {
-        (r.destination_type, r.destination_number.as_str())
-    });
-    fields.extend(destination_fields(&options, kind, number));
+    fields.extend(slot_fields(
+        &DESTINATION_SLOT,
+        destination,
+        &destination_choices(options),
+    ));
+    fields.push(class_field(
+        row.and_then(|r| r.external_class.as_deref())
+            .unwrap_or_default(),
+        &options.classes,
+    ));
     fields
+}
+
+/// Modulo di una rotta (`row`: quella da modificare).
+fn route_overlay(
+    title: &str,
+    mut fields: Vec<Field>,
+    options: &InboundFormOptions,
+    row: Option<&InboundRouteRow>,
+    rules_external: bool,
+) -> FormOverlay {
+    let destination = row.map_or_else(
+        || RuleDestination::new(DestinationType::Extension, ""),
+        row_destination,
+    );
+    fields.extend(route_fields(options, row, &destination));
+    let save = row.map_or(Save::Create, |row| Save::Update(row.name.clone()));
+    let mut overlay = form_overlay(
+        Vec::new(),
+        Form::new(title, fields),
+        Submit::InboundRoute(save, rules_external),
+    );
+    overlay.editor = Some(Box::new(Editor::new(
+        destination_choices(options),
+        vec![(DESTINATION_SLOT, destination)],
+    )));
+    overlay
 }
 
 impl Kind for InboundRoutes {
@@ -236,6 +242,10 @@ impl Kind for InboundRoutes {
             "Destinazione",
             destination_label(route.destination_type, &route.destination_number),
         ));
+        lines.push(item(
+            "Classe uscite esterne",
+            route.external_class.as_deref().unwrap_or("—"),
+        ));
         lines
     }
 
@@ -245,8 +255,34 @@ impl Kind for InboundRoutes {
         })
     }
 
+    fn more_ops(key: &str) -> Vec<Op> {
+        vec![Op::InboundRouteRefused {
+            name: key.to_string(),
+        }]
+    }
+
     fn extra_lines(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
-        route_rules::inbound_lines(rules(opened))
+        let mut lines = Vec::new();
+        let route = opened.detail;
+        let external =
+            is_external(&row_destination(route)) || rules(opened).is_some_and(rules_go_outside);
+        if external && route.external_class.is_none() {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(EXTERNAL_CLASS_REQUIRED, error_style()));
+        }
+        let refused: Vec<RefusedExit> = opened
+            .more
+            .first()
+            .cloned()
+            .flatten()
+            .and_then(|value| decode(value).ok())
+            .unwrap_or_default();
+        if !refused.is_empty() {
+            lines.push(Line::raw(""));
+            lines.extend(refused_lines(&refused));
+        }
+        lines.extend(route_rules::inbound_lines(rules(opened)));
+        lines
     }
 
     fn items(opened: &Opened<Self>) -> Vec<Line<'static>> {
@@ -272,7 +308,15 @@ impl Kind for InboundRoutes {
     fn detail_fetched(code: KeyCode, opened: &Opened<Self>, fetched: Vec<Value>) -> Effects {
         match rules(opened) {
             Some(view) => {
-                route_rules::inbound_fetched(code, opened.key, view, opened.cursor, fetched)
+                let class_saved = opened.detail.external_class.is_some();
+                route_rules::inbound_fetched(
+                    code,
+                    opened.key,
+                    view,
+                    class_saved,
+                    opened.cursor,
+                    fetched,
+                )
             }
             None => Effects::default(),
         }
@@ -301,31 +345,49 @@ impl Kind for InboundRoutes {
 
     fn new_form(fetched: Option<Value>) -> Result<FormOverlay, ManageError> {
         let options = options(fetched)?;
-        let mut all = vec![Field::text("name", "Nome").max_chars(64).hint(NAME_HINT)];
-        all.extend(route_fields(options, None));
-        Ok(form_overlay(
-            Vec::new(),
-            Form::new("Nuova rotta in entrata", all),
-            Submit::InboundRoute(Save::Create),
+        let name = vec![Field::text("name", "Nome").max_chars(64).hint(NAME_HINT)];
+        Ok(route_overlay(
+            "Nuova rotta in entrata",
+            name,
+            &options,
+            None,
+            false,
         ))
     }
 
-    fn edit_fetch(_key: &str) -> Vec<Op> {
-        vec![Op::InboundRouteOptions]
+    /// Dati freschi, elenchi e regole: una regola esterna rende obbligatoria
+    /// la classe anche con una destinazione interna.
+    fn edit_fetch(key: &str) -> Vec<Op> {
+        vec![
+            Self::detail_op(key),
+            Op::InboundRouteOptions,
+            Op::InboundRouteRules {
+                name: key.to_string(),
+            },
+        ]
     }
 
     fn edit_form(row: &InboundRouteRow, fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
-        let fetched = fetched.into_iter().next();
-        let options = options(fetched)?;
-        Ok(form_overlay(
+        let mut fetched = fetched.into_iter();
+        let fresh: Option<InboundRouteRow> = fetched.next().map(decode).transpose()?.flatten();
+        let Some(fresh) = fresh else {
+            return Err(ManageError::general(NOT_FOUND));
+        };
+        let options = options(fetched.next())?;
+        let view: Option<InboundRulesView> = fetched.next().map(decode).transpose()?.flatten();
+        Ok(route_overlay(
+            &format!("Modifica rotta {}", row.name),
             Vec::new(),
-            Form::new(
-                &format!("Modifica rotta {}", row.name),
-                route_fields(options, Some(row)),
-            ),
-            Submit::InboundRoute(Save::Update(row.name.clone())),
+            &options,
+            Some(&fresh),
+            view.as_ref().is_some_and(rules_go_outside),
         ))
     }
+}
+
+/// Una regola oraria esce verso un numero esterno.
+fn rules_go_outside(view: &InboundRulesView) -> bool {
+    view.rules.iter().any(|rule| is_external(&rule.destination))
 }
 
 /// Regole orarie lette.
@@ -342,41 +404,34 @@ fn options(fetched: Option<Value>) -> Result<InboundFormOptions, ManageError> {
     }
 }
 
-/// Tipo e numero della destinazione dei campi di [`destination_fields`]:
-/// con la scelta unica "tipo:numero", altrimenti tipo e numero scritto.
-pub(crate) fn destination_value(form: &Form) -> (String, String) {
-    match form.field("destination_type") {
-        Some(_) => (
-            form.value("destination_type").to_string(),
-            form.value("destination_number").trim().to_string(),
-        ),
-        None => match form.value("destination_number").split_once(':') {
-            Some((kind, number)) => (kind.to_string(), number.to_string()),
-            None => (
-                DestinationType::Extension.value().to_string(),
-                String::new(),
-            ),
-        },
-    }
-}
-
-/// Operazione del modulo di una rotta in entrata.
-pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
+/// Operazione del modulo di una rotta in entrata: destinazione e classe
+/// insieme (`full_editor`), così un rifiuto non lascia la classe cambiata.
+/// La classe serve se esce verso un numero esterno la destinazione o una
+/// regola oraria (`rules_external`). Una destinazione che il pannello non
+/// sa leggere non si riscrive.
+pub fn op(save: &Save, rules_external: bool, form: &Form) -> Result<Op, ManageError> {
     let did = if form.value("did_mode") == ANY_DID {
         ANY_DID.to_string()
     } else {
         form.value("did").trim().to_string()
     };
-    let (destination_type, destination_number) = destination_value(form);
+    let destination = read_slot(form, &DESTINATION_SLOT)?;
+    if destination.kind == DestinationType::Unsupported.value() {
+        return Err(ManageError::at(
+            DESTINATION_SLOT.kind,
+            UNSUPPORTED_DESTINATION,
+        ));
+    }
+    let class = read_class(form, is_external(&destination) || rules_external)?;
     let input = |name: String| InboundRouteInput {
         name,
         trunk: form.value("trunk").trim().to_string(),
         did: did.clone(),
-        destination_type: destination_type.clone(),
-        destination_number: destination_number.clone(),
-        destination_priority: None,
-        external_class: None,
-        full_editor: false,
+        destination_type: destination.kind.clone(),
+        destination_number: destination.number.clone(),
+        destination_priority: destination.priority.map(|p| p.to_string()),
+        external_class: (!class.is_empty()).then(|| class.clone()),
+        full_editor: true,
     };
     Ok(match save {
         Save::Create => Op::InboundRouteCreate {

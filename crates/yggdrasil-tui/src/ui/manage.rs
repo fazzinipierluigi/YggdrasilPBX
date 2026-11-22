@@ -31,11 +31,14 @@ use crate::ui::confirm::{Confirm, Then};
 use crate::ui::extensions::Extensions;
 use crate::ui::form::{Form, wrapped_rows};
 use crate::ui::inbound_routes::InboundRoutes;
+use crate::ui::ivrs::Ivrs;
 use crate::ui::layout::{KeyHint, error_style, muted_style, status_spans, wrapped};
 use crate::ui::outbound_routes::OutboundRoutes;
 use crate::ui::queues::Queues;
+use crate::ui::ring_groups::RingGroups;
 use crate::ui::schedules::Schedules;
 use crate::ui::shell::Section;
+use crate::ui::sounds::Sounds;
 use crate::ui::trunks::Trunks;
 
 /// Cadenza degli elenchi e dei dettagli che si aggiornano da soli (come le
@@ -64,6 +67,9 @@ pub enum Fetch {
     /// Scrittura chiesta da un tasto del dettaglio ([`DetailKey::Save`]),
     /// con il numero dell'apertura.
     DetailSave(u32),
+    /// Una delle letture in più del dettaglio ([`Kind::more_ops`]), con il
+    /// numero dell'apertura e la posizione.
+    More(u32, usize),
 }
 
 /// Creazione o modifica (con la chiave dell'elemento) di un modulo.
@@ -216,6 +222,7 @@ pub fn form_overlay(intro: Vec<String>, form: Form, submit: crate::ui::app::Subm
         form,
         submit,
         busy: false,
+        editor: None,
     }
 }
 
@@ -307,6 +314,12 @@ pub trait Kind: Clone + fmt::Debug {
     fn extra_op(_key: &str) -> Option<Op> {
         None
     }
+    /// Altre letture del dettaglio, ognuna con la sua risposta in
+    /// [`Opened::more`] (vista dal vivo di una coda, follow-me di un
+    /// interno, uscite rifiutate di una rotta).
+    fn more_ops(_key: &str) -> Vec<Op> {
+        Vec::new()
+    }
     /// Righe dopo [`Kind::detail_lines`], prima degli elementi.
     fn extra_lines(_opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
         Vec::new()
@@ -343,6 +356,9 @@ pub struct Opened<'a, K: Kind> {
     pub key: &'a str,
     pub detail: &'a K::Detail,
     pub extra: Option<&'a K::Extra>,
+    /// Risposte di [`Kind::more_ops`], nello stesso ordine (`None`: non
+    /// ancora arrivata).
+    pub more: &'a [Option<Value>],
     /// Elemento scelto fra quelli di [`Kind::items`] (`None` se non ce ne
     /// sono o senza `Scrittura`).
     pub cursor: Option<usize>,
@@ -427,6 +443,9 @@ struct Detail<K: Kind> {
     error: Option<String>,
     extra: Option<K::Extra>,
     extra_error: Option<String>,
+    /// Risposte di [`Kind::more_ops`].
+    more: Vec<Option<Value>>,
+    more_error: Option<String>,
     /// Elemento scelto fra quelli di [`Kind::items`].
     cursor: usize,
     /// Scrittura di un [`DetailKey::Save`] in attesa, con il suo avviso.
@@ -486,6 +505,7 @@ impl<K: Kind> Detail<K> {
             key: &self.key,
             detail,
             extra: self.extra.as_ref(),
+            more: &self.more,
             cursor: None,
         };
         let len = K::items(&opened).len();
@@ -559,6 +579,9 @@ impl<K: Kind> Manage<K> {
             ));
             if let Some(op) = K::extra_op(&detail.key) {
                 actions.push(Self::call(Fetch::Extra(detail.id), op));
+            }
+            for (index, op) in K::more_ops(&detail.key).into_iter().enumerate() {
+                actions.push(Self::call(Fetch::More(detail.id, index), op));
             }
         }
         actions
@@ -728,6 +751,8 @@ impl<K: Kind> Manage<K> {
                         error: None,
                         extra: None,
                         extra_error: None,
+                        more: vec![None; K::more_ops(K::key(&row)).len()],
+                        more_error: None,
                         cursor: 0,
                         saving: None,
                         stale: false,
@@ -876,6 +901,21 @@ impl<K: Kind> Manage<K> {
                         }
                         detail.extra_error = Some(error.message);
                     }
+                }
+                Effects::default()
+            }
+            Fetch::More(id, index) => {
+                let Some(detail) = self.detail.as_mut().filter(|detail| detail.id == id) else {
+                    return Effects::default();
+                };
+                match result {
+                    Ok(value) => {
+                        if let Some(slot) = detail.more.get_mut(index) {
+                            *slot = Some(value);
+                        }
+                        detail.more_error = None;
+                    }
+                    Err(error) => detail.more_error = Some(error.message),
                 }
                 Effects::default()
             }
@@ -1029,6 +1069,9 @@ impl<K: Kind> Manage<K> {
                 if let Some(error) = &detail.extra_error {
                     lines.push(Line::styled(error.clone(), error_style()));
                 }
+                if let Some(error) = &detail.more_error {
+                    lines.push(Line::styled(error.clone(), error_style()));
+                }
                 lines.extend(K::extra_lines(&opened, ctx));
                 for (index, item) in K::items(&opened).into_iter().enumerate() {
                     let selected = opened.cursor == Some(index);
@@ -1169,6 +1212,9 @@ impl<K: Kind> Manage<K> {
 pub enum ManageView {
     Extensions(Manage<Extensions>),
     Queues(Manage<Queues>),
+    Sounds(Manage<Sounds>),
+    Ivrs(Manage<Ivrs>),
+    RingGroups(Manage<RingGroups>),
     Trunks(Manage<Trunks>),
     OutboundRoutes(Manage<OutboundRoutes>),
     InboundRoutes(Manage<InboundRoutes>),
@@ -1182,6 +1228,9 @@ macro_rules! each {
         match $view {
             ManageView::Extensions($inner) => $body,
             ManageView::Queues($inner) => $body,
+            ManageView::Sounds($inner) => $body,
+            ManageView::Ivrs($inner) => $body,
+            ManageView::RingGroups($inner) => $body,
             ManageView::Trunks($inner) => $body,
             ManageView::OutboundRoutes($inner) => $body,
             ManageView::InboundRoutes($inner) => $body,
@@ -1197,6 +1246,9 @@ impl ManageView {
         Some(match section {
             Section::Extensions => Self::Extensions(Manage::new()),
             Section::Queues => Self::Queues(Manage::new()),
+            Section::Sounds => Self::Sounds(Manage::new()),
+            Section::Ivrs => Self::Ivrs(Manage::new()),
+            Section::RingGroups => Self::RingGroups(Manage::new()),
             Section::Trunks => Self::Trunks(Manage::new()),
             Section::OutboundRoutes => Self::OutboundRoutes(Manage::new()),
             Section::InboundRoutes => Self::InboundRoutes(Manage::new()),
@@ -1210,6 +1262,9 @@ impl ManageView {
         match self {
             Self::Extensions(_) => Extensions::SECTION,
             Self::Queues(_) => Queues::SECTION,
+            Self::Sounds(_) => Sounds::SECTION,
+            Self::Ivrs(_) => Ivrs::SECTION,
+            Self::RingGroups(_) => RingGroups::SECTION,
             Self::Trunks(_) => Trunks::SECTION,
             Self::OutboundRoutes(_) => OutboundRoutes::SECTION,
             Self::InboundRoutes(_) => InboundRoutes::SECTION,

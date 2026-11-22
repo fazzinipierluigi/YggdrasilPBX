@@ -20,8 +20,8 @@ use yggdrasil_ui::server::{
 };
 
 use crate::protocol::Op;
-use crate::ui::app::{Ctx, Effects, FormOverlay, Submit, decode};
-use crate::ui::confirm::Confirm;
+use crate::ui::app::{Ctx, Effects, FormOverlay, Overlay, Submit, decode};
+use crate::ui::confirm::{Confirm, Then};
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, muted_style, status_spans};
 use crate::ui::manage::{
@@ -282,16 +282,36 @@ impl Kind for Trunks {
         trunk_pricing::items(pricing(opened))
     }
 
+    fn after_items(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
+        vec![
+            Line::raw(""),
+            item(
+                "Accetta numeri non miei",
+                if opened.detail.accepts_foreign_cli {
+                    "sì"
+                } else {
+                    "no"
+                },
+            ),
+        ]
+    }
+
     fn detail_key(key: KeyEvent, opened: &Opened<Self>) -> Option<DetailKey> {
+        if key.code == KeyCode::Char('c') {
+            return Some(DetailKey::Effects(Box::new(Effects::overlay(
+                Overlay::Confirm(foreign_cli_confirm(opened.key, opened.detail)),
+            ))));
+        }
         trunk_pricing::key(key, opened.key, pricing(opened)?, opened.cursor)
     }
 
     fn detail_hints(opened: &Opened<Self>) -> Vec<KeyHint> {
+        let mut hints: Vec<KeyHint> = Vec::new();
         if pricing(opened).is_some() {
-            trunk_pricing::hints(opened.cursor)
-        } else {
-            Vec::new()
+            hints.extend(trunk_pricing::hints(opened.cursor));
         }
+        hints.push(("c", "numeri non miei"));
+        hints
     }
 
     fn blockers_op(key: &str) -> Option<Op> {
@@ -404,6 +424,36 @@ impl Kind for Trunks {
             Vec::new()
         }
     }
+}
+
+/// Conferma del cambio di «Accetta numeri non miei».
+fn foreign_cli_confirm(name: &str, detail: &TrunkDetail) -> Confirm {
+    let accepts = !detail.accepts_foreign_cli;
+    let (question, text, verb) = if accepts {
+        (
+            format!("Il trunk {name} accetta numeri non suoi?"),
+            "Sulle uscite esterne il trunk riceverà il numero di chi chiama: attivalo solo se l'operatore lo consente.",
+            "attiva",
+        )
+    } else {
+        (
+            format!("Il trunk {name} non accetta più numeri non suoi?"),
+            "Le uscite esterne useranno il numero dell'interno o il CallerID della rotta: senza, verranno rifiutate.",
+            "disattiva",
+        )
+    };
+    Confirm::new(
+        question,
+        vec![text.to_string()],
+        verb,
+        Then::Call {
+            op: Box::new(Op::TrunkForeignCliSet {
+                name: name.to_string(),
+                accepts,
+            }),
+            done: format!("Trunk {name}: impostazione salvata"),
+        },
+    )
 }
 
 /// Listino e limite letti.

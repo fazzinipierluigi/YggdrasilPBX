@@ -274,9 +274,6 @@ impl DestinationType {
         DestinationType::External,
     ];
 
-    /// I tipi che la TUI sa modificare finché non ha l'editor completo.
-    pub const TUI: [DestinationType; 2] = [DestinationType::Extension, DestinationType::Queue];
-
     /// Valore nel modulo e nelle API REST.
     pub fn value(self) -> &'static str {
         match self {
@@ -406,8 +403,8 @@ pub struct InboundRouteInput {
     /// Classe per le uscite esterne; `None` se non c'è.
     #[serde(default)]
     pub external_class: Option<String>,
-    /// Il modulo gestisce tutti i tipi, priorità e classe. Falso per la TUI,
-    /// che non li tocca e non riscrive una destinazione di altro tipo.
+    /// Il modulo gestisce tutti i tipi, priorità e classe (web e TUI). Falso
+    /// per chi non li tocca: una destinazione di altro tipo non si riscrive.
     #[serde(default)]
     pub full_editor: bool,
 }

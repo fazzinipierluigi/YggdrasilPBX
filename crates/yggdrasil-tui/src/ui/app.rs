@@ -27,18 +27,24 @@ use crate::protocol::{Identity, LogKind, LogPaths, ManageError, Op, ServerMsg, S
 use crate::service::{InitSystem, ServiceAction};
 use crate::ui::cdr::CdrFetch;
 use crate::ui::confirm::{Confirm, ConfirmEvent, Then};
+use crate::ui::destination::Editor;
+use crate::ui::follow_me::FollowMeSave;
 use crate::ui::form::{Form, FormEvent};
+use crate::ui::ivrs::IvrSave;
 use crate::ui::layout::{self, KeyHint};
 use crate::ui::login::Login;
 use crate::ui::manage::{Fetch, Save};
+use crate::ui::queues::QueueAppSave;
+use crate::ui::ring_groups::RingSave;
 use crate::ui::route_rules::RuleSave;
 use crate::ui::schedules::ScheduleSave;
 use crate::ui::service_down::{DownReason, ServiceDown, SetupScreen};
+use crate::ui::sounds::SoundSave;
 use crate::ui::status;
 use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
-    classes, extensions, inbound_routes, outbound_routes, queues, route_rules, schedules, settings,
-    trunk_pricing, trunks,
+    classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes, queues, ring_groups,
+    route_rules, schedules, settings, sounds, trunk_pricing, trunks,
 };
 
 pub use crate::ui::poll::Poll;
@@ -151,6 +157,8 @@ pub enum Purpose {
     Settings,
     /// Lettura del fuso orario del tenant.
     Timezone,
+    /// Lettura della lingua dei messaggi di sistema.
+    Language,
 }
 
 /// Esito della connessione, senza il client (lo tiene il ciclo).
@@ -209,7 +217,8 @@ pub enum Submit {
     Queue(Save),
     Trunk(Save),
     OutboundRoute(Save),
-    InboundRoute(Save),
+    /// La rotta, e se una sua regola oraria esce verso un numero esterno.
+    InboundRoute(Save, bool),
     Class(Save),
     /// PIN di accesso alle postazioni dell'interno (il numero).
     Pin(String),
@@ -225,6 +234,14 @@ pub enum Submit {
     RouteRule(RuleSave),
     /// Listino o limite di un trunk.
     Pricing(PricingSave),
+    Sound(SoundSave),
+    Ivr(IvrSave),
+    RingGroup(RingSave),
+    /// Impostazioni complete di una coda.
+    QueueApp(QueueAppSave),
+    FollowMe(FollowMeSave),
+    /// Lingua dei messaggi di sistema.
+    Language,
 }
 
 impl Submit {
@@ -245,7 +262,9 @@ impl Submit {
             Self::Queue(save) => queues::op(save, form),
             Self::Trunk(save) => trunks::op(save, form),
             Self::OutboundRoute(save) => outbound_routes::op(save, form),
-            Self::InboundRoute(save) => inbound_routes::op(save, form),
+            Self::InboundRoute(save, rules_external) => {
+                inbound_routes::op(save, *rules_external, form)
+            }
             Self::Class(save) => classes::op(save, form),
             Self::Pin(number) => Ok(extensions::pin_op(number, form)),
             Self::DeskLogin(desk) => Ok(extensions::desk_login_op(desk, form)),
@@ -254,6 +273,12 @@ impl Submit {
             Self::Schedule(save) => schedules::op(save, form),
             Self::RouteRule(save) => route_rules::op(save, form),
             Self::Pricing(save) => trunk_pricing::op(save, form),
+            Self::Sound(save) => sounds::op(save, form),
+            Self::Ivr(save) => ivrs::op(save, form),
+            Self::RingGroup(save) => ring_groups::op(save, form),
+            Self::QueueApp(save) => queues::app_op(save, form),
+            Self::FollowMe(save) => follow_me::op(save, form),
+            Self::Language => Ok(settings::language_op(form)),
         }
     }
 
@@ -266,7 +291,7 @@ impl Submit {
             Self::Queue(save) => queues::done(save, form),
             Self::Trunk(save) => trunks::done(save, form),
             Self::OutboundRoute(save) => outbound_routes::done(save, form),
-            Self::InboundRoute(save) => inbound_routes::done(save, form),
+            Self::InboundRoute(save, _) => inbound_routes::done(save, form),
             Self::Class(save) => classes::done(save, form),
             Self::Pin(_) => "PIN impostato".to_string(),
             Self::DeskLogin(desk) => extensions::desk_login_done(desk, form),
@@ -275,6 +300,12 @@ impl Submit {
             Self::Schedule(save) => schedules::done(save, form),
             Self::RouteRule(save) => route_rules::done(save),
             Self::Pricing(save) => trunk_pricing::done(save),
+            Self::Sound(save) => sounds::done(save, form),
+            Self::Ivr(save) => ivrs::done(save, form),
+            Self::RingGroup(save) => ring_groups::done(save, form),
+            Self::QueueApp(save) => queues::app_done(save),
+            Self::FollowMe(save) => follow_me::done(save),
+            Self::Language => settings::language_done(),
         }
     }
 
@@ -291,8 +322,27 @@ impl Submit {
             Self::Extension(Save::Update(_)) => extensions::preview(form),
             Self::Schedule(save) => schedules::preview(save, form),
             Self::RouteRule(save) => route_rules::preview(save, form),
+            Self::Ivr(save) => ivrs::preview(save, form),
             _ => Vec::new(),
         }
+    }
+
+    /// Errore del servizio sul campo che lo mostra in questo modulo: il
+    /// servizio nomina il gruppo («destinations», «queue_exits»), il modulo
+    /// ha un campo per destinazione.
+    fn placed(&self, mut error: ManageError) -> ManageError {
+        let field = match (self, error.field.as_deref()) {
+            (Self::InboundRoute(..), Some("destinations"))
+            | (Self::RouteRule(RuleSave::Inbound { .. }), Some("destinations" | "rules")) => {
+                Some("destination_type")
+            }
+            (Self::QueueApp(_), Some("queue_exits")) => Some("on_timeout"),
+            _ => None,
+        };
+        if let Some(field) = field {
+            error.field = Some(field.to_string());
+        }
+        error
     }
 
     /// Campo segreto da svuotare dopo un errore (il PIN): non resta nel
@@ -328,6 +378,8 @@ pub struct FormOverlay {
     pub submit: Submit,
     /// Inviato, in attesa della risposta.
     pub busy: bool,
+    /// Destinazioni del modulo: il campo dell'elemento segue il tipo.
+    pub editor: Option<Box<Editor>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -669,6 +721,7 @@ impl App {
             | Purpose::Cdr(..)
             | Purpose::Settings
             | Purpose::Timezone
+            | Purpose::Language
             | Purpose::Manage(..) => {
                 let ctx = Ctx {
                     identity: &main.identity,
@@ -737,6 +790,7 @@ impl App {
                     }
                     Err(error) => {
                         overlay.busy = false;
+                        let error = overlay.submit.placed(error);
                         overlay.form.apply_error(&error);
                         if let Some(name) = overlay.submit.secret_field()
                             && let Some(field) = overlay.form.field_mut(name)
@@ -977,7 +1031,12 @@ impl App {
                     return Vec::new();
                 }
                 match overlay.form.handle_key(key) {
-                    FormEvent::None => Vec::new(),
+                    FormEvent::None => {
+                        if let Some(editor) = &overlay.editor {
+                            editor.sync(&mut overlay.form);
+                        }
+                        Vec::new()
+                    }
                     FormEvent::Cancel => {
                         self.overlays.pop();
                         Vec::new()

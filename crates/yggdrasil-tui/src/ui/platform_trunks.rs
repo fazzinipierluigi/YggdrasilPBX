@@ -286,5 +286,6 @@ fn reason_form(row: &PlatformTrunkRow, revoke: bool) -> Overlay {
         ),
         submit,
         busy: false,
+        editor: None,
     })
 }

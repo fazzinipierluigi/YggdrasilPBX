@@ -334,9 +334,7 @@ enum Upload {
 fn upload_failure(status: u16) -> String {
     match status {
         413 => crate::call_apps::SOUND_TOO_LARGE.to_string(),
-        400 | 422 => {
-            "File non valido: servono un WAV o un MP3 di al massimo 10 minuti.".to_string()
-        }
+        400 | 422 => crate::call_apps::SOUND_INVALID.to_string(),
         401 | 403 => "Sessione scaduta o permesso mancante.".to_string(),
         _ => "Caricamento non riuscito, riprova.".to_string(),
     }

@@ -9,7 +9,8 @@
 //! `extension_save`. Dal dettaglio, con `Scrittura`: PIN di accesso alle
 //! postazioni (mai mostrato, il campo si svuota) oppure, per una
 //! postazione, chi far entrare e "libera". Le regole le applica il
-//! servizio: la TUI manda solo i valori del modulo.
+//! servizio: la TUI manda solo i valori del modulo. In fondo al dettaglio
+//! il follow-me (`ui/follow_me.rs`).
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
@@ -19,7 +20,7 @@ use serde_json::Value;
 
 use yggdrasil_ui::pages::extensions::{
     CALLER_ID_HINT, CLASS_HINT, DELETE_DESCRIPTION, DEVICES_HINT, HOT_DESK_DESCRIPTION,
-    MOBILE_DELAY_HINT, MOBILE_HINT, NAME_HINT, NOBODY_MAY_ENTER, NUMBER_HINT, PIN_HINT, PIN_INTRO,
+    MOBILE_HINT, NAME_HINT, NOBODY_MAY_ENTER, NUMBER_HINT, PIN_HINT, PIN_INTRO,
     REGENERATE_DESCRIPTION, delete_warning, desk_device_value, desk_login_options,
     mobile_mode_label, mobile_warning, registered_label, visible_extensions,
 };
@@ -27,12 +28,13 @@ use yggdrasil_ui::pages::manage::{REGISTRATION_UNAVAILABLE, Sort};
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, ExtensionChoices, ExtensionDetail, ExtensionDevices,
     ExtensionInput, ExtensionList, ExtensionRow, ExtensionSettingsInput, ExtensionUsage,
-    MOBILE_AFTER, MOBILE_TOGETHER, ManageError, NOT_FOUND, Permissions, Pin, SipCredentials,
+    MOBILE_TOGETHER, ManageError, NOT_FOUND, Permissions, Pin, SipCredentials,
 };
 
 use crate::protocol::Op;
 use crate::ui::app::{Ctx, Effects, FormOverlay, Notice, Overlay, Submit, decode};
 use crate::ui::confirm::{Confirm, Then};
+use crate::ui::follow_me;
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, centered, error_style, hint_spans, muted_style, popup, wrapped};
 use crate::ui::manage::{
@@ -302,7 +304,22 @@ impl Kind for Extensions {
         vec![("r", "nuova password SIP")]
     }
 
-    /// PIN per un interno, chi far entrare e "libera" per una postazione.
+    fn more_ops(key: &str) -> Vec<Op> {
+        vec![Op::FollowMeGet {
+            number: key.to_string(),
+        }]
+    }
+
+    fn extra_lines(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
+        follow_me::lines(follow_me::view(opened.more).as_ref())
+    }
+
+    fn items(opened: &Opened<Self>) -> Vec<Line<'static>> {
+        follow_me::items(follow_me::view(opened.more).as_ref())
+    }
+
+    /// PIN per un interno, chi far entrare e "libera" per una postazione;
+    /// il resto al follow-me.
     fn detail_key(event: KeyEvent, opened: &Opened<Self>) -> Option<DetailKey> {
         let (key, detail) = (opened.key, opened.detail);
         let devices = &detail.devices;
@@ -327,7 +344,7 @@ impl Kind for Extensions {
                     format!("Postazione {key} liberata"),
                 ))))
             }
-            _ => None,
+            _ => follow_me::key(event, key, &follow_me::view(opened.more)?, opened.cursor),
         }
     }
 
@@ -345,12 +362,21 @@ impl Kind for Extensions {
         } else {
             hints.push(("p", "imposta PIN"));
         }
+        if let Some(view) = follow_me::view(opened.more) {
+            hints.extend(follow_me::hints(&view, opened.cursor));
+        }
         hints
     }
 
     /// Chi può entrare nella postazione `key` (mai la postazione stessa).
-    fn detail_fetched(_code: KeyCode, opened: &Opened<Self>, fetched: Vec<Value>) -> Effects {
+    fn detail_fetched(code: KeyCode, opened: &Opened<Self>, fetched: Vec<Value>) -> Effects {
         let key = opened.key;
+        if code != KeyCode::Char('a') {
+            return match follow_me::view(opened.more) {
+                Some(view) => follow_me::fetched(code, key, &view, opened.cursor, fetched),
+                None => Effects::default(),
+            };
+        }
         let Some(fetched) = fetched.into_iter().next() else {
             return Effects::default();
         };
@@ -460,18 +486,6 @@ fn devices_fields(devices: &ExtensionDevices, classes: &[String]) -> Vec<Field> 
     let phones = (1..=5u8)
         .map(|count| (count.to_string(), phones_label(count)))
         .collect();
-    let modes = vec![
-        (
-            MOBILE_TOGETHER.to_string(),
-            "Insieme ai telefoni".to_string(),
-        ),
-        (MOBILE_AFTER.to_string(), "Dopo un ritardo".to_string()),
-    ];
-    let mode = if devices.mobile_delay.is_some() {
-        MOBILE_AFTER
-    } else {
-        MOBILE_TOGETHER
-    };
     vec![
         Field::select("class_of_service", "Classe di servizio", class_options)
             .with_value(selected)
@@ -483,16 +497,6 @@ fn devices_fields(devices: &ExtensionDevices, classes: &[String]) -> Vec<Field> 
             .with_value(devices.mobile_number.clone().unwrap_or_default())
             .max_chars(40)
             .hint(MOBILE_HINT),
-        Field::select("mobile_mode", "Quando squilla", modes).with_value(mode),
-        Field::text("mobile_delay", "Ritardo")
-            .with_value(
-                devices
-                    .mobile_delay
-                    .map(|seconds| seconds.to_string())
-                    .unwrap_or_default(),
-            )
-            .max_chars(2)
-            .hint(MOBILE_DELAY_HINT),
         Field::select(
             "hot_desk",
             "Postazione condivisa",
@@ -579,28 +583,21 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
 }
 
 /// Valori del modulo completo, come li manda la web: per una postazione
-/// solo i valori fissi (un telefono, nessun cellulare), il ritardo solo
-/// con «Dopo un ritardo». Il resto lo controlla il servizio.
+/// solo i valori fissi (un telefono, nessun cellulare); il cellulare squilla
+/// sempre insieme ai telefoni (il ritardo è un passo del follow-me). Il
+/// resto lo controlla il servizio.
 fn settings_input(number: &str, form: &Form) -> ExtensionSettingsInput {
     let desk = form.value("hot_desk") == "true";
-    let after = form.value("mobile_mode") == MOBILE_AFTER;
     // Per una postazione i valori fissi, come i campi nascosti della web.
     let device = |name: &str, typed: String| match desk_device_value(name) {
         Some(fixed) if desk => fixed.to_string(),
         _ => typed,
-    };
-    let delay = if after {
-        form.value("mobile_delay").trim().to_string()
-    } else {
-        String::new()
     };
     let max_devices = device("max_devices", form.value("max_devices").to_string());
     let mobile_number = device(
         "mobile_number",
         form.value("mobile_number").trim().to_string(),
     );
-    let mobile_mode = device("mobile_mode", form.value("mobile_mode").to_string());
-    let mobile_delay = device("mobile_delay", delay);
     ExtensionSettingsInput {
         number: number.to_string(),
         display_name: form.value("display_name").trim().to_string(),
@@ -608,8 +605,8 @@ fn settings_input(number: &str, form: &Form) -> ExtensionSettingsInput {
         class_of_service: form.value("class_of_service").to_string(),
         max_devices,
         mobile_number,
-        mobile_mode,
-        mobile_delay,
+        mobile_mode: MOBILE_TOGETHER.to_string(),
+        mobile_delay: String::new(),
         hot_desk: desk.to_string(),
     }
 }

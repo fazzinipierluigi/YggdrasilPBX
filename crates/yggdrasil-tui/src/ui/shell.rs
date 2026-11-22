@@ -34,6 +34,9 @@ pub enum Section {
     Status,
     Extensions,
     Queues,
+    Sounds,
+    Ivrs,
+    RingGroups,
     Trunks,
     OutboundRoutes,
     InboundRoutes,
@@ -53,6 +56,9 @@ impl Section {
             Self::Status => "Stato",
             Self::Extensions => "Interni",
             Self::Queues => "Code",
+            Self::Sounds => "Audio",
+            Self::Ivrs => "IVR",
+            Self::RingGroups => "Ring group",
             Self::Trunks => "Trunk",
             Self::OutboundRoutes => "Rotte uscita",
             Self::InboundRoutes => "Rotte entrata",
@@ -85,6 +91,9 @@ const TENANT_SECTIONS: &[(&str, Section)] = &[
     ("", Section::Status),
     ("admin/extensions", Section::Extensions),
     ("admin/queues", Section::Queues),
+    ("admin/sounds", Section::Sounds),
+    ("admin/ivrs", Section::Ivrs),
+    ("admin/ring-groups", Section::RingGroups),
     ("admin/trunks", Section::Trunks),
     ("admin/outbound-routes", Section::OutboundRoutes),
     ("admin/inbound-routes", Section::InboundRoutes),
@@ -159,7 +168,8 @@ pub enum Content {
     Calls(CallsView),
     Log(LogKind, LogView),
     PlatformTrunks(TrunksView),
-    /// Interni, code, trunk, rotte, orari e classi del tenant.
+    /// Interni, code, audio, IVR, ring group, trunk, rotte, orari e classi
+    /// del tenant.
     Manage(Box<ManageView>),
     Cdr(Box<CdrView>),
     Settings(SettingsView),
@@ -189,6 +199,9 @@ impl Content {
             // Le sezioni di gestione sono aperte sopra.
             Section::Extensions
             | Section::Queues
+            | Section::Sounds
+            | Section::Ivrs
+            | Section::RingGroups
             | Section::Trunks
             | Section::OutboundRoutes
             | Section::InboundRoutes
@@ -278,6 +291,7 @@ impl Content {
             (Self::Cdr(view), Purpose::Cdr(fetch)) => return view.on_reply(fetch, result),
             (Self::Settings(view), Purpose::Settings) => view.on_reply(result),
             (Self::Settings(view), Purpose::Timezone) => view.on_timezone(result),
+            (Self::Settings(view), Purpose::Language) => view.on_language(result),
             (Self::Manage(view), Purpose::Manage(section, fetch)) if view.section() == section => {
                 return view.on_reply(fetch, result);
             }

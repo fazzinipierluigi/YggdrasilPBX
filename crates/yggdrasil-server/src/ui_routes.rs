@@ -536,8 +536,8 @@ pub fn inbound_route_update(tenant: String, input: InboundRouteInput) -> ManageF
         let current = service::get_inbound_route(&state, &context, &input.name)
             .await
             .map_err(|error| fail(error, Entity::InboundRoute))?;
-        // Chi non manda priorità e classe (la TUI) gestisce solo interni e
-        // code: una destinazione d'altro tipo non si riscrive.
+        // Chi non manda priorità e classe gestisce solo interni e code: una
+        // destinazione d'altro tipo non si riscrive.
         let full_editor = input.full_editor;
         let simple = matches!(
             current.destination.kind,
@@ -567,7 +567,7 @@ pub fn inbound_route_update(tenant: String, input: InboundRouteInput) -> ManageF
             destination,
         };
         // Il modulo completo scrive destinazione e classe insieme: un
-        // rifiuto non lascia una classe cambiata. La TUI non tocca la classe.
+        // rifiuto non lascia una classe cambiata.
         let outcome = if full_editor {
             service::update_inbound_route_with_class(&state, &context, &input.name, changes, class)
                 .await

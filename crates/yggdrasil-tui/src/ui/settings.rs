@@ -2,7 +2,8 @@
 //! nomi esterni, Paese predefinito e fuso orario del tenant, come la
 //! pagina web. Con `Cdr: Scrittura` `Invio` apre il modulo (che `Invio`
 //! salva) e `f` quello del fuso orario (`tenant_timezone_set`, come la sua
-//! scheda nella web); senza, i valori sono in sola lettura.
+//! scheda nella web) e `l` quello della lingua dei messaggi di sistema
+//! (`tenant_language_set`); senza, i valori sono in sola lettura.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
@@ -31,6 +32,9 @@ pub struct SettingsView {
     /// Fuso orario IANA, letto a parte come nella web.
     timezone: Option<String>,
     timezone_error: Option<String>,
+    /// Lingua dei messaggi di sistema (`it`, `en`).
+    language: Option<String>,
+    language_error: Option<String>,
     load: bool,
 }
 
@@ -47,6 +51,8 @@ impl SettingsView {
             error: None,
             timezone: None,
             timezone_error: None,
+            language: None,
+            language_error: None,
             load: true,
         }
     }
@@ -63,6 +69,10 @@ impl SettingsView {
             Action::Call {
                 purpose: Purpose::Timezone,
                 op: Op::TenantTimezoneGet,
+            },
+            Action::Call {
+                purpose: Purpose::Language,
+                op: Op::TenantLanguageGet,
             },
         ]
     }
@@ -101,6 +111,21 @@ impl SettingsView {
         }
     }
 
+    pub fn on_language(&mut self, result: Result<Value, ManageError>) {
+        match result.and_then(decode::<String>) {
+            Ok(language) => {
+                self.language = Some(language);
+                self.language_error = None;
+            }
+            Err(error) => {
+                if error.message == ACCESS_DENIED {
+                    self.language = None;
+                }
+                self.language_error = Some(error.message);
+            }
+        }
+    }
+
     fn can_write(ctx: &Ctx) -> bool {
         permissions(ctx).cdr >= AccessLevel::Scrittura
     }
@@ -117,6 +142,7 @@ impl SettingsView {
                     form: form(settings),
                     submit: Submit::Settings,
                     busy: false,
+                    editor: None,
                 })),
                 None => Effects::default(),
             },
@@ -134,6 +160,30 @@ impl SettingsView {
                     ),
                     submit: Submit::Timezone,
                     busy: false,
+                    editor: None,
+                })),
+                None => Effects::default(),
+            },
+            KeyCode::Char('l') if Self::can_write(ctx) => match &self.language {
+                Some(language) => Effects::overlay(Overlay::Form(FormOverlay {
+                    intro: vec![LANGUAGE_DESCRIPTION.to_string()],
+                    form: Form::new(
+                        "Lingua dei messaggi di sistema",
+                        vec![
+                            Field::select(
+                                "language",
+                                "Lingua",
+                                LANGUAGES
+                                    .iter()
+                                    .map(|(code, name)| ((*code).to_string(), (*name).to_string()))
+                                    .collect(),
+                            )
+                            .with_value(language.clone()),
+                        ],
+                    ),
+                    submit: Submit::Language,
+                    busy: false,
+                    editor: None,
                 })),
                 None => Effects::default(),
             },
@@ -146,6 +196,7 @@ impl SettingsView {
         if Self::can_write(ctx) {
             keys.push(("Invio", "modifica"));
             keys.push(("f", "fuso orario"));
+            keys.push(("l", "lingua"));
         }
         keys.push(("r", "ricarica"));
         keys
@@ -195,8 +246,27 @@ impl SettingsView {
         if let Some(timezone) = &self.timezone {
             lines.push(item("Fuso orario", timezone.clone()));
         }
+        lines.push(Line::raw(""));
+        lines.push(heading("Lingua dei messaggi di sistema"));
+        if let Some(error) = &self.language_error {
+            lines.push(Line::styled(error.clone(), error_style()));
+        }
+        if let Some(language) = &self.language {
+            lines.push(item("Lingua", language_name(language)));
+        }
         frame.render_widget(wrapped(lines), area);
     }
+}
+
+const LANGUAGES: [(&str, &str); 2] = [("it", "Italiano"), ("en", "English")];
+const LANGUAGE_DESCRIPTION: &str =
+    "La lingua dei messaggi che Asterisk fa sentire a chi chiama e agli interni.";
+
+fn language_name(code: &str) -> String {
+    LANGUAGES
+        .iter()
+        .find(|(known, _)| *known == code)
+        .map_or_else(|| code.to_string(), |(_, name)| (*name).to_string())
 }
 
 /// Nome del Paese predefinito (il codice se non è nell'elenco).
@@ -280,6 +350,17 @@ pub fn timezone_op(form: &Form) -> Op {
 
 pub fn timezone_done() -> String {
     TIMEZONE_SAVED.to_string()
+}
+
+/// Operazione del modulo della lingua.
+pub fn language_op(form: &Form) -> Op {
+    Op::TenantLanguageSet {
+        language: form.value("language").to_string(),
+    }
+}
+
+pub fn language_done() -> String {
+    "Lingua dei messaggi salvata".to_string()
 }
 
 #[cfg(test)]

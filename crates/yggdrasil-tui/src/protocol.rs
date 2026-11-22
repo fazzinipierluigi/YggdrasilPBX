@@ -354,9 +354,113 @@ pub enum Op {
     TenantTimezoneSet {
         timezone: String,
     },
+    SoundsList,
+    SoundGet {
+        name: String,
+    },
+    /// Voce da registrare dal telefono o da caricare dopo.
+    SoundCreate {
+        name: String,
+        description: String,
+        phone_code: String,
+    },
+    SoundUpdate {
+        name: String,
+        description: String,
+        phone_code: String,
+    },
+    SoundDelete {
+        name: String,
+    },
+    /// Carica nell'audio `name` il file `path` sul server: il file non
+    /// viaggia nel canale, lo legge il servizio.
+    SoundUploadPath {
+        name: String,
+        path: String,
+    },
+    IvrsList,
+    IvrGet {
+        name: String,
+    },
+    IvrOptions,
+    /// `payload`: JSON di `IvrForm`.
+    IvrSave {
+        creating: bool,
+        payload: String,
+    },
+    IvrDelete {
+        name: String,
+    },
+    RingGroupsList,
+    RingGroupGet {
+        name: String,
+    },
+    RingGroupOptions,
+    /// `payload`: JSON di `RingGroupForm`.
+    RingGroupSave {
+        creating: bool,
+        payload: String,
+    },
+    RingGroupDelete {
+        name: String,
+    },
+    QueueAppGet {
+        number: String,
+    },
+    QueueAppOptions,
+    /// `payload`: JSON di `QueueAppForm`.
+    QueueAppSave {
+        number: String,
+        payload: String,
+    },
+    QueueLive {
+        number: String,
+    },
+    /// `action`: `login`, `logout`, `pause`, `resume`.
+    QueueAgentAction {
+        number: String,
+        extension: String,
+        action: String,
+    },
+    FollowMeGet {
+        number: String,
+    },
+    FollowMeOptions,
+    /// `payload`: JSON di `FollowMeForm`.
+    FollowMeSave {
+        number: String,
+        payload: String,
+    },
+    FollowMeClear {
+        number: String,
+    },
+    FollowMeSetActive {
+        number: String,
+        active: bool,
+    },
+    TrunkForeignCliSet {
+        name: String,
+        accepts: bool,
+    },
+    TenantLanguageGet,
+    TenantLanguageSet {
+        language: String,
+    },
+    InboundRouteRefused {
+        name: String,
+    },
 }
 
+/// Attesa massima di un caricamento: la conversione di un file da 20 MB
+/// può durare ben più delle chiamate normali.
+pub const UPLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
 impl Op {
+    /// Attesa della risposta oltre quella normale (`None`: quella normale).
+    pub fn long_timeout(&self) -> Option<std::time::Duration> {
+        matches!(self, Self::SoundUploadPath { .. }).then_some(UPLOAD_TIMEOUT)
+    }
+
     /// Nome dell'operazione nel protocollo (il campo `op`, per esempio
     /// `extension_create`): per il log e per i percorsi. Senza
     /// serializzare gli argomenti (la password di un trunk, per esempio).
@@ -443,6 +547,36 @@ impl Op {
             Self::TenantSettingsUpdate { .. } => "tenant_settings_update",
             Self::TenantTimezoneGet => "tenant_timezone_get",
             Self::TenantTimezoneSet { .. } => "tenant_timezone_set",
+            Self::SoundsList => "sounds_list",
+            Self::SoundGet { .. } => "sound_get",
+            Self::SoundCreate { .. } => "sound_create",
+            Self::SoundUpdate { .. } => "sound_update",
+            Self::SoundDelete { .. } => "sound_delete",
+            Self::SoundUploadPath { .. } => "sound_upload_path",
+            Self::IvrsList => "ivrs_list",
+            Self::IvrGet { .. } => "ivr_get",
+            Self::IvrOptions => "ivr_options",
+            Self::IvrSave { .. } => "ivr_save",
+            Self::IvrDelete { .. } => "ivr_delete",
+            Self::RingGroupsList => "ring_groups_list",
+            Self::RingGroupGet { .. } => "ring_group_get",
+            Self::RingGroupOptions => "ring_group_options",
+            Self::RingGroupSave { .. } => "ring_group_save",
+            Self::RingGroupDelete { .. } => "ring_group_delete",
+            Self::QueueAppGet { .. } => "queue_app_get",
+            Self::QueueAppOptions => "queue_app_options",
+            Self::QueueAppSave { .. } => "queue_app_save",
+            Self::QueueLive { .. } => "queue_live",
+            Self::QueueAgentAction { .. } => "queue_agent_action",
+            Self::FollowMeGet { .. } => "follow_me_get",
+            Self::FollowMeOptions => "follow_me_options",
+            Self::FollowMeSave { .. } => "follow_me_save",
+            Self::FollowMeClear { .. } => "follow_me_clear",
+            Self::FollowMeSetActive { .. } => "follow_me_set_active",
+            Self::TrunkForeignCliSet { .. } => "trunk_foreign_cli_set",
+            Self::TenantLanguageGet => "tenant_language_get",
+            Self::TenantLanguageSet { .. } => "tenant_language_set",
+            Self::InboundRouteRefused { .. } => "inbound_route_refused",
         }
     }
 
@@ -530,7 +664,37 @@ impl Op {
             | Self::TenantSettingsGet
             | Self::TenantSettingsUpdate { .. }
             | Self::TenantTimezoneGet
-            | Self::TenantTimezoneSet { .. } => false,
+            | Self::TenantTimezoneSet { .. }
+            | Self::SoundsList
+            | Self::SoundGet { .. }
+            | Self::SoundCreate { .. }
+            | Self::SoundUpdate { .. }
+            | Self::SoundDelete { .. }
+            | Self::SoundUploadPath { .. }
+            | Self::IvrsList
+            | Self::IvrGet { .. }
+            | Self::IvrOptions
+            | Self::IvrSave { .. }
+            | Self::IvrDelete { .. }
+            | Self::RingGroupsList
+            | Self::RingGroupGet { .. }
+            | Self::RingGroupOptions
+            | Self::RingGroupSave { .. }
+            | Self::RingGroupDelete { .. }
+            | Self::QueueAppGet { .. }
+            | Self::QueueAppOptions
+            | Self::QueueAppSave { .. }
+            | Self::QueueLive { .. }
+            | Self::QueueAgentAction { .. }
+            | Self::FollowMeGet { .. }
+            | Self::FollowMeOptions
+            | Self::FollowMeSave { .. }
+            | Self::FollowMeClear { .. }
+            | Self::FollowMeSetActive { .. }
+            | Self::TrunkForeignCliSet { .. }
+            | Self::TenantLanguageGet
+            | Self::TenantLanguageSet { .. }
+            | Self::InboundRouteRefused { .. } => false,
         }
     }
 }
@@ -845,6 +1009,37 @@ mod tests {
         }
     }
 
+    /// Le operazioni delle applicazioni di chiamata hanno il nome della
+    /// server function; solo il caricamento aspetta più a lungo.
+    #[test]
+    fn call_app_ops_have_the_names_of_the_web_functions() {
+        let names: Vec<&str> = all_ops().iter().map(Op::name).collect();
+        for name in [
+            "sounds_list",
+            "sound_create",
+            "ivr_save",
+            "ring_group_save",
+            "queue_app_save",
+            "queue_live",
+            "queue_agent_action",
+            "follow_me_save",
+            "follow_me_set_active",
+            "trunk_foreign_cli_set",
+            "tenant_language_set",
+            "inbound_route_refused",
+        ] {
+            assert!(names.contains(&name), "{name}");
+        }
+        for op in all_ops() {
+            assert_eq!(
+                op.long_timeout().is_some(),
+                op.name() == "sound_upload_path",
+                "{}",
+                op.name()
+            );
+        }
+    }
+
     #[test]
     fn op_wire_format() {
         let v = serde_json::to_value(Op::ExtensionGet { number: "1".into() }).unwrap();
@@ -1045,13 +1240,76 @@ mod tests {
             },
             Op::TenantTimezoneGet,
             Op::TenantTimezoneSet { timezone: s() },
+            Op::SoundsList,
+            Op::SoundGet { name: s() },
+            Op::SoundCreate {
+                name: s(),
+                description: s(),
+                phone_code: s(),
+            },
+            Op::SoundUpdate {
+                name: s(),
+                description: s(),
+                phone_code: s(),
+            },
+            Op::SoundDelete { name: s() },
+            Op::SoundUploadPath {
+                name: s(),
+                path: s(),
+            },
+            Op::IvrsList,
+            Op::IvrGet { name: s() },
+            Op::IvrOptions,
+            Op::IvrSave {
+                creating: true,
+                payload: s(),
+            },
+            Op::IvrDelete { name: s() },
+            Op::RingGroupsList,
+            Op::RingGroupGet { name: s() },
+            Op::RingGroupOptions,
+            Op::RingGroupSave {
+                creating: true,
+                payload: s(),
+            },
+            Op::RingGroupDelete { name: s() },
+            Op::QueueAppGet { number: s() },
+            Op::QueueAppOptions,
+            Op::QueueAppSave {
+                number: s(),
+                payload: s(),
+            },
+            Op::QueueLive { number: s() },
+            Op::QueueAgentAction {
+                number: s(),
+                extension: s(),
+                action: s(),
+            },
+            Op::FollowMeGet { number: s() },
+            Op::FollowMeOptions,
+            Op::FollowMeSave {
+                number: s(),
+                payload: s(),
+            },
+            Op::FollowMeClear { number: s() },
+            Op::FollowMeSetActive {
+                number: s(),
+                active: true,
+            },
+            Op::TrunkForeignCliSet {
+                name: s(),
+                accepts: true,
+            },
+            Op::TenantLanguageGet,
+            Op::TenantLanguageSet { language: s() },
+            Op::InboundRouteRefused { name: s() },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 81);
+        assert_eq!(ops.len(), 111);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();

@@ -1987,3 +1987,397 @@ async fn schedules_rules_pricing_and_timezone_run_the_web_backend() {
     }
     service.shutdown().await;
 }
+
+// --- Audio, IVR, ring group, code e follow-me (Fase 2, pezzo 3) -------------
+
+/// Una `Op` per ogni server function nuova, con il suo modulo e livello.
+fn call_app_cases() -> Vec<(Op, Module, Level)> {
+    let s = String::new;
+    vec![
+        (Op::SoundsList, Module::Sounds, Level::Elenco),
+        (Op::SoundGet { name: s() }, Module::Sounds, Level::Elenco),
+        (
+            Op::SoundCreate {
+                name: s(),
+                description: s(),
+                phone_code: s(),
+            },
+            Module::Sounds,
+            Level::Scrittura,
+        ),
+        (
+            Op::SoundUpdate {
+                name: s(),
+                description: s(),
+                phone_code: s(),
+            },
+            Module::Sounds,
+            Level::Scrittura,
+        ),
+        (
+            Op::SoundDelete { name: s() },
+            Module::Sounds,
+            Level::Scrittura,
+        ),
+        (Op::IvrsList, Module::Ivr, Level::Elenco),
+        (Op::IvrGet { name: s() }, Module::Ivr, Level::Elenco),
+        (Op::IvrOptions, Module::Ivr, Level::Scrittura),
+        (
+            Op::IvrSave {
+                creating: true,
+                payload: s(),
+            },
+            Module::Ivr,
+            Level::Scrittura,
+        ),
+        (Op::IvrDelete { name: s() }, Module::Ivr, Level::Scrittura),
+        (Op::RingGroupsList, Module::RingGroups, Level::Elenco),
+        (
+            Op::RingGroupGet { name: s() },
+            Module::RingGroups,
+            Level::Elenco,
+        ),
+        (Op::RingGroupOptions, Module::RingGroups, Level::Scrittura),
+        (
+            Op::RingGroupSave {
+                creating: true,
+                payload: s(),
+            },
+            Module::RingGroups,
+            Level::Scrittura,
+        ),
+        (
+            Op::RingGroupDelete { name: s() },
+            Module::RingGroups,
+            Level::Scrittura,
+        ),
+        (
+            Op::QueueAppGet { number: s() },
+            Module::Queues,
+            Level::Lettura,
+        ),
+        (Op::QueueAppOptions, Module::Queues, Level::Scrittura),
+        (
+            Op::QueueAppSave {
+                number: s(),
+                payload: s(),
+            },
+            Module::Queues,
+            Level::Scrittura,
+        ),
+        (Op::QueueLive { number: s() }, Module::Queues, Level::Elenco),
+        (
+            Op::QueueAgentAction {
+                number: s(),
+                extension: s(),
+                action: s(),
+            },
+            Module::Queues,
+            Level::Scrittura,
+        ),
+        (
+            Op::FollowMeGet { number: s() },
+            Module::Extensions,
+            Level::Elenco,
+        ),
+        (Op::FollowMeOptions, Module::Extensions, Level::Scrittura),
+        (
+            Op::FollowMeSave {
+                number: s(),
+                payload: s(),
+            },
+            Module::Extensions,
+            Level::Scrittura,
+        ),
+        (
+            Op::FollowMeClear { number: s() },
+            Module::Extensions,
+            Level::Scrittura,
+        ),
+        (
+            Op::FollowMeSetActive {
+                number: s(),
+                active: true,
+            },
+            Module::Extensions,
+            Level::Scrittura,
+        ),
+        (
+            Op::TrunkForeignCliSet {
+                name: s(),
+                accepts: true,
+            },
+            Module::Trunks,
+            Level::Scrittura,
+        ),
+        (Op::TenantLanguageGet, Module::Cdr, Level::Lettura),
+        (
+            Op::TenantLanguageSet { language: s() },
+            Module::Cdr,
+            Level::Scrittura,
+        ),
+        (
+            Op::InboundRouteRefused { name: s() },
+            Module::Routes,
+            Level::Lettura,
+        ),
+    ]
+}
+
+#[test]
+fn call_app_ops_are_the_web_functions_with_their_permissions() {
+    use yggdrasil_server::ui_auth::{UI_SERVER_FNS, UiAccess};
+    for (op, module, level) in call_app_cases() {
+        let path = format!("/api/{}", op.name());
+        let function = UI_SERVER_FNS
+            .iter()
+            .find(|function| function.path == path)
+            .unwrap_or_else(|| panic!("nessuna server function {path}"));
+        match function.access {
+            UiAccess::Tenant(required) => {
+                assert_eq!((required.module, required.level), (module, level), "{path}");
+            }
+            other => panic!("{path}: accesso {other:?}"),
+        }
+        assert!(!op.is_platform(), "{path}");
+    }
+}
+
+/// WAV PCM di un decimo di secondo.
+fn short_wav() -> Vec<u8> {
+    let samples = 800u32;
+    let data = samples * 2;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&8000u32.to_le_bytes());
+    out.extend_from_slice(&16000u32.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    out.resize(out.len() + data as usize, 0);
+    out
+}
+
+fn upload(name: &str, path: &Path) -> Op {
+    Op::SoundUploadPath {
+        name: name.to_string(),
+        path: path.display().to_string(),
+    }
+}
+
+/// Il caricamento da percorso: errori sul campo, permesso e isolamento (mai
+/// i file audio di un altro tenant, nemmeno con un collegamento).
+#[tokio::test]
+async fn sound_upload_from_a_path_checks_permission_and_isolation() {
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    for tenant in ["acme", "beta"] {
+        add_user(
+            state,
+            tenant,
+            "audio",
+            vec![(Module::Sounds, Level::Scrittura)],
+        )
+        .await;
+    }
+    add_user(
+        state,
+        "acme",
+        "ascolta",
+        vec![(Module::Sounds, Level::Elenco)],
+    )
+    .await;
+    let (mut acme, _) = Client::connect(&service.socket).await;
+    acme.login(Some("acme"), "audio", "password123").await;
+    let (mut beta, _) = Client::connect(&service.socket).await;
+    beta.login(Some("beta"), "audio", "password123").await;
+    let (mut reader, _) = Client::connect(&service.socket).await;
+    reader.login(Some("acme"), "ascolta", "password123").await;
+
+    let create = |name: &str| Op::SoundCreate {
+        name: name.to_string(),
+        description: String::new(),
+        phone_code: String::new(),
+    };
+    acme.call(create("saluto")).await.unwrap();
+    beta.call(create("privato")).await.unwrap();
+
+    let files = tempfile::tempdir().unwrap();
+    let good = files.path().join("saluto.wav");
+    std::fs::write(&good, short_wav()).unwrap();
+    let text = files.path().join("nota.txt");
+    std::fs::write(&text, "testo").unwrap();
+    let fake = files.path().join("finto.wav");
+    std::fs::write(&fake, "non è un wav").unwrap();
+
+    assert_eq!(reader.call(upload("saluto", &good)).await, denied());
+    for (path, why) in [
+        (files.path().join("assente.wav"), "inesistente"),
+        (text.clone(), "non audio"),
+        (fake.clone(), "contenuto"),
+        (PathBuf::from("relativo.wav"), "relativo"),
+        (files.path().to_path_buf(), "cartella"),
+    ] {
+        let error = acme.call(upload("saluto", &path)).await.unwrap_err();
+        assert_eq!(error.field.as_deref(), Some("path"), "{why}: {error:?}");
+    }
+    acme.call(upload("saluto", &good)).await.unwrap();
+    let row = acme
+        .call(Op::SoundGet {
+            name: "saluto".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(row["state"], "Uploaded");
+    assert!(row["duration_ms"].as_u64().unwrap() > 0);
+
+    // Un altro tenant non vede l'audio e non può caricarci sopra.
+    let other = beta
+        .call(Op::SoundGet {
+            name: "saluto".into(),
+        })
+        .await
+        .unwrap();
+    assert!(other.is_null());
+    assert!(beta.call(upload("saluto", &good)).await.is_err());
+
+    // Mai i file del servizio: né direttamente né con un collegamento.
+    beta.call(upload("privato", &good)).await.unwrap();
+    let foreign =
+        yggdrasil_telephony::sound::sound_dir(&state.asterisk_data_dir, "beta").join("privato.wav");
+    assert!(foreign.is_file(), "{}", foreign.display());
+    let error = acme.call(upload("saluto", &foreign)).await.unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("path"));
+    let link = files.path().join("collegamento.wav");
+    std::os::unix::fs::symlink(&foreign, &link).unwrap();
+    let error = acme.call(upload("saluto", &link)).await.unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("path"));
+    service.shutdown().await;
+}
+
+/// Le `Op` nuove passano dal canale con il tenant della sessione.
+#[tokio::test]
+async fn call_app_ops_keep_permissions_and_tenant_isolation() {
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    let everything = vec![
+        (Module::Sounds, Level::Scrittura),
+        (Module::Ivr, Level::Scrittura),
+        (Module::RingGroups, Level::Scrittura),
+        (Module::Extensions, Level::Scrittura),
+        (Module::Queues, Level::Scrittura),
+        (Module::Cdr, Level::Scrittura),
+    ];
+    add_user(state, "acme", "capo", everything.clone()).await;
+    add_user(state, "beta", "capo", everything).await;
+    add_extension(state, "acme", "101").await;
+    let (mut acme, _) = Client::connect(&service.socket).await;
+    acme.login(Some("acme"), "capo", "password123").await;
+    let (mut beta, _) = Client::connect(&service.socket).await;
+    beta.login(Some("beta"), "capo", "password123").await;
+    let (mut lister, _) = Client::connect(&service.socket).await;
+    lister.login(Some("acme"), "lister", "password123").await;
+
+    acme.call(Op::SoundCreate {
+        name: "benvenuto".into(),
+        description: String::new(),
+        phone_code: String::new(),
+    })
+    .await
+    .unwrap();
+    let hangup = ui::RuleDestination {
+        kind: "hangup".into(),
+        number: String::new(),
+        priority: None,
+    };
+    let form = ui::IvrForm {
+        name: "menu".into(),
+        number: String::new(),
+        greeting: "benvenuto".into(),
+        options: vec![ui::IvrOptionForm {
+            key: "1".into(),
+            destination: hangup.clone(),
+        }],
+        timeout_s: 5,
+        timeout_repeats: 1,
+        no_input: hangup.clone(),
+        invalid_sound: String::new(),
+        invalid_attempts: 3,
+        invalid: hangup,
+        direct_dial: false,
+        external_class: String::new(),
+    };
+    acme.call(Op::IvrSave {
+        creating: true,
+        payload: serde_json::to_string(&form).unwrap(),
+    })
+    .await
+    .unwrap();
+
+    // Tasti doppi: rifiutati sul campo delle opzioni.
+    let mut doubled = form.clone();
+    doubled.options.push(doubled.options[0].clone());
+    let error = acme
+        .call(Op::IvrSave {
+            creating: false,
+            payload: serde_json::to_string(&doubled).unwrap(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("options"));
+
+    // Audio in uso: localizzato in chi lo usa.
+    let row = acme
+        .call(Op::SoundGet {
+            name: "benvenuto".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(row["used_by"], serde_json::json!(["IVR menu"]));
+
+    // Isolamento: il tenant `beta` non vede l'IVR di `acme`.
+    let list = beta.call(Op::IvrsList).await.unwrap();
+    assert_eq!(list, serde_json::json!([]));
+    let other = beta
+        .call(Op::IvrGet {
+            name: "menu".into(),
+        })
+        .await
+        .unwrap();
+    assert!(other.is_null());
+
+    // Permessi: chi ha solo `Extensions: Elenco`.
+    assert!(
+        lister
+            .call(Op::FollowMeGet {
+                number: "101".into()
+            })
+            .await
+            .is_ok()
+    );
+    for op in [
+        Op::SoundsList,
+        Op::IvrsList,
+        Op::RingGroupsList,
+        Op::QueueAppOptions,
+        Op::FollowMeOptions,
+        Op::TenantLanguageGet,
+        Op::FollowMeSetActive {
+            number: "101".into(),
+            active: true,
+        },
+        Op::SoundUploadPath {
+            name: "benvenuto".into(),
+            path: "/tmp/a.wav".into(),
+        },
+    ] {
+        assert_eq!(lister.call(op).await, denied());
+    }
+    service.shutdown().await;
+}

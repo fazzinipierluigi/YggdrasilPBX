@@ -210,12 +210,14 @@ impl Client {
         self.send(&ClientMsg::Logout).await
     }
 
-    /// Esegue un'operazione e attende la sua risposta (al massimo 10 s).
+    /// Esegue un'operazione e attende la sua risposta (al massimo 10 s, di
+    /// più per un caricamento: [`Op::long_timeout`]).
     pub async fn call<T: DeserializeOwned>(&mut self, op: Op) -> Result<T, ClientError> {
         let id = self.next_id;
         self.next_id += 1;
+        let wait = op.long_timeout().unwrap_or(CALL_TIMEOUT);
         self.send(&ClientMsg::Call { id, op }).await?;
-        let deadline = Instant::now() + CALL_TIMEOUT;
+        let deadline = Instant::now() + wait;
         loop {
             match timeout_at(deadline, self.responses.recv()).await {
                 Ok(Some(ServerMsg::Reply {

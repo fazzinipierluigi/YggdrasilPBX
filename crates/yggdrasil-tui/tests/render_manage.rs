@@ -129,7 +129,21 @@ fn submitted(actions: &[Action]) -> Op {
 
 /// L'unica azione deve essere una chiamata: purpose e operazione.
 fn only_call(actions: &[Action]) -> (Purpose, Op) {
-    match actions {
+    // Le letture in più del dettaglio (follow-me, operatori dal vivo, uscite
+    // rifiutate) hanno i loro test in `render_call_apps.rs`.
+    let calls: Vec<&Action> = actions
+        .iter()
+        .filter(|action| {
+            !matches!(
+                action,
+                Action::Call {
+                    purpose: Purpose::Manage(_, Fetch::More(..)),
+                    ..
+                }
+            )
+        })
+        .collect();
+    match calls.as_slice() {
         [Action::Call { purpose, op }] => (*purpose, op.clone()),
         other => panic!("attesa una chiamata, ottenuto {other:?}"),
     }
@@ -304,6 +318,9 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Stato",
             "Interni",
             "Code",
+            "Audio",
+            "IVR",
+            "Ring group",
             "Trunk",
             "Rotte uscita",
             "Rotte entrata",
@@ -1173,9 +1190,9 @@ fn inbound_form_with_any_number_and_destinations() {
     assert!(out.contains("Prende tutte le chiamate del trunk"), "{out}");
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
-    assert!(screen(&app).contains("Interno 100 · Mario"));
+    assert!(screen(&app).contains("100 · Mario"));
     press(&mut app, KeyCode::Right);
-    assert!(screen(&app).contains("Coda 500 · Assistenza"));
+    assert!(screen(&app).contains("500 · Assistenza"));
     let op = submitted(&press(&mut app, KeyCode::Enter));
     assert_eq!(
         op,
@@ -1188,7 +1205,7 @@ fn inbound_form_with_any_number_and_destinations() {
                 destination_number: "500".into(),
                 destination_priority: None,
                 external_class: None,
-                full_editor: false,
+                full_editor: true,
             }
         }
     );
@@ -1208,15 +1225,20 @@ fn inbound_form_without_lists_asks_to_type_the_destination() {
     );
     // Modifica: DID "any" e destinazione attuale da scrivere.
     press(&mut app, KeyCode::Char('e'));
-    reply(
-        &mut app,
-        Section::InboundRoutes,
-        Fetch::EditForm,
+    for value in [
+        inbound_list()["rows"][0].clone(),
         inbound_options(false),
-    );
+        json!({
+            "rules": [],
+            "fallback": {"kind": "extension", "number": "100", "priority": null},
+            "missing_schedules": [],
+        }),
+    ] {
+        reply(&mut app, Section::InboundRoutes, Fetch::EditForm, value);
+    }
     let out = screen(&app);
     assert!(out.contains("Modifica rotta principale"), "{out}");
-    assert!(out.contains("Tipo di destinazione"), "{out}");
+    assert!(out.contains("Destinazione"), "{out}");
     // Trunk, numero chiamato, DID, tipo, numero: scritto il DID esatto.
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Left);
@@ -1234,7 +1256,7 @@ fn inbound_form_without_lists_asks_to_type_the_destination() {
                 destination_number: "100".into(),
                 destination_priority: None,
                 external_class: None,
-                full_editor: false,
+                full_editor: true,
             }
         }
     );
@@ -2573,13 +2595,12 @@ mod classes_devices {
         assert_eq!(form_value(&app, "class_of_service"), "italia");
         assert_eq!(form_value(&app, "max_devices"), "2");
         assert_eq!(form_value(&app, "mobile_number"), "3331234567");
-        assert_eq!(form_value(&app, "mobile_mode"), "after");
-        assert_eq!(form_value(&app, "mobile_delay"), "10");
+        // Il cellulare squilla solo insieme ai telefoni, come nella web: il
+        // ritardo è un passo del follow-me.
+        let out = screen(&app);
+        assert!(!out.contains("Quando squilla"), "{out}");
+        assert!(!out.contains("Dopo un ritardo"), "{out}");
         assert_eq!(form_value(&app, "hot_desk"), "false");
-        focus(&mut app, "Ritardo");
-        press(&mut app, KeyCode::Backspace);
-        press(&mut app, KeyCode::Backspace);
-        type_text(&mut app, "70");
         let op = submitted(&press(&mut app, KeyCode::Enter));
         assert_eq!(
             op,
@@ -2591,8 +2612,8 @@ mod classes_devices {
                     class_of_service: "italia".into(),
                     max_devices: "2".into(),
                     mobile_number: "3331234567".into(),
-                    mobile_mode: "after".into(),
-                    mobile_delay: "70".into(),
+                    mobile_mode: "together".into(),
+                    mobile_delay: String::new(),
                     hot_desk: "false".into(),
                 }
             }
@@ -2600,19 +2621,11 @@ mod classes_devices {
         // L'errore del servizio accanto al suo campo.
         app.on_reply(
             Purpose::Submit,
-            manage_error("mobile_delay", "Il ritardo va da 5 a 60 secondi"),
+            manage_error("mobile_number", "Numero di cellulare non valido"),
         );
         let out = screen(&app);
-        assert!(out.contains("Il ritardo va da 5 a 60 secondi"), "{out}");
-        // Insieme ai telefoni: il ritardo non viaggia.
-        focus(&mut app, "Quando squilla");
-        press(&mut app, KeyCode::Right);
-        let op = submitted(&press(&mut app, KeyCode::Enter));
-        let Op::ExtensionSave { input } = op else {
-            panic!("atteso extension_save: {op:?}");
-        };
-        assert_eq!(input.mobile_mode, "together");
-        assert_eq!(input.mobile_delay, "");
+        assert!(out.contains("Numero di cellulare non valido"), "{out}");
+        submitted(&press(&mut app, KeyCode::Enter));
         app.on_reply(Purpose::Submit, Ok(Value::Null));
         assert!(screen(&app).contains("✓ Interno 100: modifiche salvate"));
     }
@@ -2809,6 +2822,8 @@ mod routing {
             match purpose {
                 Purpose::Manage(_, Fetch::Detail(_)) => app.on_reply(purpose, Ok(detail.clone())),
                 Purpose::Manage(_, Fetch::Extra(_)) => app.on_reply(purpose, Ok(extra.clone())),
+                // Le uscite rifiutate di una rotta: nessuna.
+                Purpose::Manage(_, Fetch::More(..)) => app.on_reply(purpose, Ok(json!([]))),
                 other => panic!("risposta inattesa: {other:?}"),
             };
         }
@@ -3353,7 +3368,10 @@ mod routing {
                 },
                 Op::InboundRouteRules {
                     name: "principale".into()
-                }
+                },
+                Op::InboundRouteRefused {
+                    name: "principale".into(),
+                },
             ]
         );
         let out = screen(&app);
