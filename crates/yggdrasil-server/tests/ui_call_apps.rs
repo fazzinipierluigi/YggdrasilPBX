@@ -876,6 +876,53 @@ async fn an_inbound_route_flags_refused_exits_on_destination_and_rule() {
     assert!(notice.contains("0298765432"), "{notice}");
 }
 
+/// Il dialplan esce dalla prima rotta che corrisponde: una seconda rotta
+/// senza identità non viene mai provata e non va segnalata.
+#[tokio::test]
+async fn only_the_first_matching_route_can_refuse_an_exit() {
+    let fixture = fixture().await;
+    let router = ui::router(fixture.state.clone());
+    let context = tenant(&fixture.state, "acme");
+    refused_setup(&fixture.state).await;
+    create_outbound_route(
+        &fixture.state,
+        &context,
+        NewOutboundRoute {
+            name: "prima".to_string(),
+            pattern: "_02X.".to_string(),
+            trunk: "sede".to_string(),
+            strip: 0,
+            prepend: String::new(),
+            caller_id: Some("0212345678".to_string()),
+            priority: 5,
+        },
+    )
+    .await
+    .unwrap();
+    yggdrasil_telephony::class_of_service::create_class_of_service(
+        &context.db,
+        "entrambe",
+        None,
+        &["prima".to_string(), "esterne".to_string()],
+    )
+    .await
+    .unwrap();
+    inbound(
+        &fixture.state,
+        "fuori",
+        "0211111111",
+        external("0212345678"),
+        Some("entrambe"),
+    )
+    .await;
+    let cookie = user_with(&fixture.state, "rotte", route_grants()).await;
+    let detail = page(&router, "/acme/admin/inbound-routes/fuori", &cookie).await;
+    assert!(
+        !detail.body.contains("data-name=\"RefusedExits\""),
+        "uscita segnalata per una rotta che non viene provata"
+    );
+}
+
 #[tokio::test]
 async fn an_external_rule_makes_the_route_class_required_and_flags_it_when_missing() {
     let fixture = fixture().await;

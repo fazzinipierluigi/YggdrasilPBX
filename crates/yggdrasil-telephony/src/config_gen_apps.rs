@@ -1964,24 +1964,32 @@ pub fn refused_external_identities(
         .collect()
 }
 
-/// Coppie (rotta, trunk) che rifiutano l'uscita esterna verso `number`
-/// (Ruling 7), fra le rotte che corrispondono al numero e che `allowed`
-/// permette (`None`: tutte, come un interno senza classe). Il pannello le
-/// segnala sul passo interessato.
+/// La coppia (rotta, trunk) che rifiuta l'uscita esterna verso `number`
+/// (Ruling 7), se c'è. Come in `external_exten` conta solo la prima
+/// rotta generata, in ordine di priorità (`routes` è ordinata), che
+/// corrisponde al numero e che `allowed` permette (`None`: tutte, come un
+/// interno senza classe). Il pannello la segnala sul passo interessato.
 pub fn refused_exits_for_number(
     number: &str,
     allowed: Option<&[String]>,
     routes: &[OutboundRoute],
     trunks: &[Trunk],
 ) -> Vec<(String, String)> {
+    let usable: Vec<Trunk> = trunks
+        .iter()
+        .filter(|trunk| super::trunk_skip_reason(trunk).is_none())
+        .cloned()
+        .collect();
     routes
         .iter()
+        .filter(|route| super::route_check(route, &usable).is_ok())
         .filter(|route| allowed.is_none_or(|names| names.contains(&route.name)))
-        .filter(|route| super::pattern_matches(&route.pattern, number))
-        .filter_map(|route| match identity(route, trunks) {
+        .find(|route| super::pattern_matches(&route.pattern, number))
+        .and_then(|route| match identity(route, trunks) {
             Identity::Missing(trunk) => Some((route.name.clone(), trunk.to_string())),
             _ => None,
         })
+        .into_iter()
         .collect()
 }
 
