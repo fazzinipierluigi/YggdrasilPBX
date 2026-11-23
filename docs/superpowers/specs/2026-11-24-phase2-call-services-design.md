@@ -31,10 +31,13 @@ un'opzione per tenant, con un valore predefinito sensato**.
 - Provisioning dei telefoni e dei tasti BLF: il pannello mostra quale numero assegnare al tasto.
 - Parcheggio e paging come destinazioni di rotte in entrata o IVR **(mia scelta)**: da fuori non
   si deve poter occupare uno slot né parlare negli altoparlanti.
+- **Sopravvivenza di Asterisk al riavvio di `yggdrasil` (deciso dall'utente: non serve).** Asterisk
+  resta un processo figlio del servizio: fermare o riavviare `yggdrasil` fa cadere tutte le
+  chiamate, come oggi. La supervisione, le unit systemd e OpenRC non cambiano.
 
 ## Anti-obiettivi
 
-- Una chiamata in corso che cade perché `yggdrasil` si riavvia.
+- Una chiamata in corso che cade perché si è interrotta la sola connessione ARI.
 - Un chiamante esterno che raggiunge uno slot, un gruppo di paging o il codice che scavalca il
   filtro.
 - Un tenant che vede, riprende o annuncia su risorse di un altro tenant. Il tenant di una sessione
@@ -81,26 +84,35 @@ un'opzione per tenant, con un valore predefinito sensato**.
 
 ### 2. Guasti e riavvii
 
-- **`yggdrasil` fermo quando la chiamata arriva** (Stasis fallisce), ramo di riserva nel dialplan
-  **(mia scelta)**:
-  - parcheggio: la chiamata va alla destinazione di timeout del lotto;
+- **Chi possiede una chiamata collegata (mia scelta).** Il filtro decide in Stasis e poi rimanda
+  la chiamata al dialplan con `continue`: squilli e conversazione sono un `Dial` nativo. Anche il
+  ritorno da parcheggio esce con `continue` verso un `Dial`. Restano in Stasis solo la chiamata
+  parcheggiata, la conversazione ripresa da uno slot (bridge con record persistente) e il paging.
+- **Applicazione non connessa quando la chiamata arriva** (Stasis fallisce), ramo di riserva nel
+  dialplan **(mia scelta)**:
+  - parcheggio: la chiamata va alla destinazione di riserva del lotto;
   - ripresa da slot e paging: tono di occupato e chiusura;
-  - filtro: squillano le segretarie con un `Dial` semplice, poi l'uscita «nessuna risposta». Il
-    filtro resta valido anche in guasto.
-- **`yggdrasil` si riavvia con chiamate dentro l'applicazione**: Asterisk le mantiene. Alla
-  riconnessione `yggdrasil` riconcilia con `GET /channels` e `GET /bridges`:
+  - filtro: il dialplan generato applica le stesse eccezioni (segretarie, interno stesso, interni
+    e numeri che passano) e l'autorizzazione di `*48`; chi non passa fa squillare le segretarie
+    con un `Dial`, poi l'uscita «nessuna risposta».
+- **Connessione ARI caduta con Asterisk vivo**: le chiamate restano. Alla riconnessione
+  `yggdrasil` riconcilia con `GET /channels` e `GET /bridges`:
   - chiamata parcheggiata: ritrovata dal record persistente, scadenza ripresa; se già scaduta va
-    subito alla destinazione di timeout;
+    subito all'uscita di timeout;
+  - conversazione ripresa da uno slot: ritrovata dal record, **lasciata intatta**;
   - paging in corso: chiuso, perché è breve e senza stato da salvare;
-  - filtro in squillo: i canali verso le segretarie sono chiusi e la chiamata riparte dal ramo di
-    riserva;
   - canale dell'applicazione senza record: rimandato al ramo di riserva del suo servizio, letto
     da una variabile di canale impostata dal dialplan.
-- **Asterisk si riavvia**: le chiamate sono perse; i record dei parcheggi senza canale vengono
-  rimossi alla riconciliazione.
-- Parcheggi attivi in MongoDB (collezione `parked_calls`, per tenant): canale, lotto, slot, chi
-  ha parcheggiato, ora di ingresso, scadenza. Indice unico su lotto + slot: è ciò che impedisce
-  due chiamate sullo stesso slot.
+- **Limite lato Asterisk (mia scelta)**: se la connessione resta giù, nessuno aspetta all'infinito.
+  All'ingresso nel parcheggio il dialplan imposta `TIMEOUT(absolute)` a timeout del lotto + 300 s;
+  `yggdrasil` lo azzera alla ripresa e lo rinnova alla riconciliazione. Allo scadere la chiamata
+  viene chiusa. Il paging ha lo stesso limite, pari alla durata massima + 30 s. L'effetto di
+  `TIMEOUT(absolute)` su un canale in Stasis va provato su Asterisk reale nella prima prova.
+- **`yggdrasil` o Asterisk si riavviano**: le chiamate sono perse; all'avvio i record dei parcheggi
+  e delle conversazioni senza canale vengono rimossi e gli stati BLF azzerati.
+- Parcheggi attivi in MongoDB (collezione `parked_calls`, per tenant): canale, lotto, slot, stato
+  (`reserved`, `parked`, `connected`), chi ha parcheggiato, ora di ingresso, scadenza, bridge.
+  Indice unico su lotto + slot: è ciò che impedisce due chiamate sullo stesso slot.
 
 ### 3. Parcheggio (entità `parking_lot`)
 
@@ -116,6 +128,9 @@ un'opzione per tenant, con un valore predefinito sensato**.
   - trasferimento cieco a uno slot: quello slot, se libero; se occupato, primo libero del lotto;
   - trasferimento assistito al numero del lotto: chi parcheggia sente il numero dello slot, poi
     completa il trasferimento.
+- **Chiamata diretta al numero del lotto (mia scelta)**: è trattata come la consultazione di un
+  trasferimento assistito. Lo slot è `reserved` e viene annunciato; se chi chiama riaggancia senza
+  trasferire, lo slot torna libero e nessuna chiamata viene parcheggiata.
 - **Lotto pieno**: la chiamata va alla destinazione di riserva, mai persa.
 - **Riprendere**: un interno del tenant compone il numero dello slot e viene collegato. Slot
   vuoto: messaggio e chiusura. Due riprese simultanee: vince la prima, garantita da un
@@ -181,8 +196,10 @@ Nuova sezione del test di installazione (debian-12, alpine-3.22) con SIPp:
 
 - parcheggio con trasferimento cieco, ripresa da un altro interno, timeout con ritorno, lotto
   pieno, doppia ripresa;
-- riavvio di `yggdrasil` con una chiamata parcheggiata: la chiamata resta e si riprende;
-- `yggdrasil` fermo: i rami di riserva di parcheggio, paging e filtro;
+- connessione ARI interrotta con una chiamata parcheggiata e una ripresa: entrambe restano, la
+  parcheggiata si riprende e il suo timeout scatta ancora;
+- applicazione non connessa: i rami di riserva di parcheggio, paging e filtro, eccezioni comprese;
+- consultazione al numero del lotto abbandonata: lo slot torna libero;
 - paging `one_way` con gli header attesi, membro occupato saltato, durata massima;
 - filtro: segretaria risponde e inoltra con `*48`, numero che passa, nessuna risposta, `*47`;
 - chiamata da trunk verso slot, gruppo e `*48`: rifiutata;
@@ -194,4 +211,6 @@ Nuova sezione del test di installazione (debian-12, alpine-3.22) con SIPp:
 - Numero della migrazione e forma esatta dei documenti.
 - Testi dei messaggi e suoni di sistema usati per annunci e rifiuti.
 - Il modo di rilevare il trasferimento assistito in ARI. Va provato **per primo** con un test
-  su Asterisk reale; se non è realizzabile con ARI, ci si ferma e si torna dall'utente.
+  su Asterisk reale, insieme a `TIMEOUT(absolute)` in Stasis e ai trasferimenti da una
+  conversazione in un bridge Stasis; se uno non è realizzabile con ARI, ci si ferma e si torna
+  dall'utente.
