@@ -78,6 +78,15 @@ fn max_frames(rate: u32) -> u64 {
     u64::from(MAX_SOUND_MS) * u64::from(rate) / 1000
 }
 
+/// Spazio iniziale per i campioni: la durata dichiarata, mai oltre il limite
+/// né oltre la dimensione del file. L'header non è verificato: un file di
+/// pochi byte non deve far riservare un gigabyte. Per un MP3 è solo un punto
+/// di partenza, il vettore cresce con i dati decodificati.
+fn initial_capacity(declared_frames: Option<u64>, limit: u64, input_len: usize) -> usize {
+    let frames = declared_frames.map_or(0, |frames| frames.min(limit));
+    usize::try_from(frames).map_or(0, |frames| frames.min(input_len))
+}
+
 /// Segnale mono decodificato, campioni in `[-1, 1]`.
 struct Mono {
     samples: Vec<f32>,
@@ -141,9 +150,8 @@ fn decode(bytes: &[u8]) -> Result<Mono, TelephonyError> {
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(&params, &AudioDecoderOptions::default())
         .map_err(|error| unreadable(&error))?;
-    // Spazio per la durata dichiarata, mai oltre il limite.
-    let declared_capacity = declared_frames.map_or(0, |frames| frames.min(limit));
-    let mut samples: Vec<f32> = Vec::with_capacity(usize::try_from(declared_capacity).unwrap_or(0));
+    let mut samples: Vec<f32> =
+        Vec::with_capacity(initial_capacity(declared_frames, limit, bytes.len()));
     let mut interleaved: Vec<f32> = Vec::new();
     loop {
         let packet = match format.next_packet() {
@@ -267,4 +275,21 @@ pub fn convert(bytes: &[u8]) -> Result<Converted, TelephonyError> {
         sln16,
         duration_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::initial_capacity;
+
+    #[test]
+    fn a_forged_header_does_not_reserve_more_than_the_input() {
+        assert_eq!(initial_capacity(Some(230_400_000), 230_400_000, 64), 64);
+    }
+
+    #[test]
+    fn the_capacity_follows_the_declared_frames_within_the_limits() {
+        assert_eq!(initial_capacity(Some(100), 1000, 5000), 100);
+        assert_eq!(initial_capacity(Some(9000), 1000, 5000), 1000);
+        assert_eq!(initial_capacity(None, 1000, 5000), 0);
+    }
 }
