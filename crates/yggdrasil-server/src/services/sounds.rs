@@ -331,14 +331,16 @@ pub async fn delete(
     if !deleted {
         return Err(ServiceError::NotFound);
     }
-    regenerate_and_reload(state).await?;
+    // I file si tolgono anche se la rigenerazione fallisce: la voce non c'è
+    // più e nessuno potrebbe riprovare. L'audio non era in uso.
+    let regenerated = regenerate_and_reload(state).await;
     let dir = sound_dir(&state.asterisk_data_dir, tenant.slug.as_str());
     let owned = name.to_string();
     let removed = tokio::task::spawn_blocking(move || remove_sound_files(&dir, &owned)).await;
     if !matches!(removed, Ok(Ok(()))) {
         tracing::warn!("file dell'audio {name} non tolti");
     }
-    Ok(())
+    regenerated
 }
 
 /// Il WAV convertito dell'audio del tenant. Una voce da registrare, o senza

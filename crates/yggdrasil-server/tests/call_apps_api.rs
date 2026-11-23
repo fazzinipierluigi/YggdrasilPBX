@@ -1694,6 +1694,36 @@ async fn an_upload_finishes_after_the_client_disconnects() {
     panic!("caricamento interrotto dalla chiusura del client");
 }
 
+/// La voce è già sparita: se la rigenerazione fallisce i file vanno tolti lo
+/// stesso, o nessuno potrebbe più cancellarli.
+#[tokio::test]
+async fn a_deleted_sound_leaves_no_files_when_regeneration_fails() {
+    let f = fixture().await;
+    sounds::create_with_file(
+        &f.state,
+        &f.tenant,
+        sounds::NewSound {
+            name: "messaggio".to_string(),
+            description: None,
+            phone_code: None,
+        },
+        wav(8000, 8000),
+    )
+    .await
+    .unwrap();
+    let dir = f.state.asterisk_data_dir.join("sounds").join("acme");
+    assert!(dir.join("messaggio.wav").exists());
+    // Una cartella di configurazione che non si può scrivere.
+    std::fs::remove_dir_all(&f.state.asterisk_config_dir).unwrap();
+    std::fs::write(&f.state.asterisk_config_dir, b"").unwrap();
+
+    let deleted = sounds::delete(&f.state, &f.tenant, "messaggio").await;
+
+    assert!(deleted.is_err(), "l'errore di generazione va riportato");
+    assert!(!dir.join("messaggio.wav").exists());
+    assert!(!dir.join("messaggio.sln16").exists());
+}
+
 /// Fix round 1, I2: l'interno cancellato esce da code e autorizzati.
 #[tokio::test]
 async fn deleting_an_extension_removes_it_from_the_queues() {
