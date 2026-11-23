@@ -19,8 +19,8 @@ Pezzo 3 (applicazioni di chiamata: audio, suoni di sistema, IVR, ring group, cod
 operatori dinamici, follow-me, classe per le uscite esterne; REST, web e TUI; spec
 `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) completato sul branch
 `feat/phase2-call-apps` e chiuso con il merge fast-forward in `develop` il 2026-11-23 (dettaglio
-nel JOURNAL del 2026-11-22 e del 2026-11-23; test di installazione non rieseguito dopo la
-fix-wave).
+nel JOURNAL del 2026-11-22 e del 2026-11-23; test di installazione verde dopo la fix-wave su
+debian-12 e alpine-3.22).
 Fuori fase, chiesto dall'utente dopo aver visto la demo il 2026-10-30: rifacimento della UI web
 con i componenti e i blocchi del registro rust-ui (spec
 `docs/superpowers/specs/2026-10-31-ui-rust-ui-design.md`), completato sul branch

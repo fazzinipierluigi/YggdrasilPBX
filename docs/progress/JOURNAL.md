@@ -2686,8 +2686,9 @@ corretti (`e169348`..`4e40f8b`), ciascuno con un test.
 
 Verifica: `cargo fmt --check` e `clippy -D warnings` puliti, 1691 test passati, 0 falliti.
 
-**Non provato:** il test di installazione (sezione 16i) non è stato rieseguito dopo la fix-wave,
-quindi le correzioni non sono provate su un Asterisk reale; in particolare la rimozione degli
-operatori da `persistentmembers` alla cancellazione di una coda è provata solo con il finto
-AstDB. Rischio residuo: se Asterisk è irraggiungibile quando si cancella una coda, operatori e
+Test di installazione rieseguito dopo la fix-wave su `4445457`, con la release ricostruita:
+verde su debian-12 (1096 verifiche) e alpine-3.22 (1097), sezione 16i compresa.
+
+**Non provato su Asterisk reale:** la rimozione degli operatori da `persistentmembers` alla
+cancellazione di una coda è provata solo con il finto AstDB. Rischio residuo: se Asterisk è irraggiungibile quando si cancella una coda, operatori e
 pause restano e una coda ricreata con lo stesso numero può ereditarli.
