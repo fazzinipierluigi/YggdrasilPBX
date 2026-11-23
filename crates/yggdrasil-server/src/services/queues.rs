@@ -274,6 +274,9 @@ pub async fn delete_queue(
     tenant: &TenantContext,
     number: &str,
 ) -> Result<(), ServiceError> {
+    let known = domain::find_queue(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?;
     let deleted = delete_unless_in_use(
         || domain::delete_queue(&tenant.db, number),
         || super::destination_blockers(&tenant.db, DestinationKind::Queue, number),
@@ -281,6 +284,10 @@ pub async fn delete_queue(
     .await?;
     if !deleted {
         return Err(ServiceError::NotFound);
+    }
+    // Prima della rigenerazione: Asterisk ha ancora la coda caricata.
+    if let (Some(queue), Some(astdb)) = (&known, state.hotdesk.backend.as_deref()) {
+        super::queue_agents::forget_queue(astdb, tenant.slug.as_str(), queue).await;
     }
     regenerate_and_reload(state).await
 }

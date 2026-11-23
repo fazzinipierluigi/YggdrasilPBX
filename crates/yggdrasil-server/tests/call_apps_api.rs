@@ -1416,6 +1416,28 @@ async fn sync_seeds_the_follow_me_only_where_the_key_is_missing() {
 }
 
 #[tokio::test]
+async fn deleting_a_queue_clears_its_operators_and_pauses_in_asterisk() {
+    let f = fixture().await;
+    queue_with_agents(&f).await;
+    f.fake.join("600", "100", true);
+    f.fake.set("ygg/acme/qpause/600/100", "1");
+    f.fake.join("600", "101", true);
+    f.fake.set("ygg/acme/qpause/600/101", "1");
+
+    queues::delete_queue(&f.state, &f.tenant, "600")
+        .await
+        .unwrap();
+
+    assert_eq!(f.fake.member("600", "101"), None, "operatore dinamico");
+    assert!(
+        !f.fake.ops().contains(&"Remove 600 100".to_string()),
+        "un membro fisso non si toglie con Remove"
+    );
+    assert_eq!(f.fake.value("ygg/acme/qpause/600/100"), None);
+    assert_eq!(f.fake.value("ygg/acme/qpause/600/101"), None);
+}
+
+#[tokio::test]
 async fn sync_removes_the_key_of_a_follow_me_that_no_longer_exists() {
     let f = fixture().await;
     queue_with_agents(&f).await;

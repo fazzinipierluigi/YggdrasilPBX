@@ -411,6 +411,46 @@ async fn sync_queue(
     Ok(())
 }
 
+/// Toglie da Asterisk lo stato di una coda cancellata, perché una coda nuova
+/// con lo stesso numero non lo erediti: gli operatori dinamici (con
+/// `persistentmembers` tornerebbero dentro) e le pause. Con Asterisk
+/// irraggiungibile resta quello che non si è potuto togliere, con un `warn`.
+pub(crate) async fn forget_queue(astdb: &dyn AstDb, slug: &str, queue: &Queue) {
+    let number = queue.number.as_str();
+    match astdb.queue_read(slug, number).await {
+        Ok(read) if read.exists => {
+            for member in &read.members {
+                let extension = member.extension.as_str();
+                if queue.members.iter().any(|fixed| fixed == extension) {
+                    continue;
+                }
+                if let Err(error) = astdb
+                    .queue_op(QueueOp::Remove, slug, number, extension)
+                    .await
+                {
+                    tracing::warn!(
+                        "tenant {slug}: operatore {extension} non tolto dalla coda {number}: {error}"
+                    );
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!("tenant {slug}: coda {number} non letta: {error}"),
+    }
+    // Dopo i `Remove`, che scrivono la chiave della pausa.
+    let family = format!("ygg/{slug}/qpause/{number}");
+    match astdb.tree(&family).await {
+        Ok(keys) => {
+            for (key, _) in keys {
+                if let Err(error) = astdb.del(&family, &key).await {
+                    tracing::warn!("tenant {slug}: pausa {number}/{key} non tolta: {error}");
+                }
+            }
+        }
+        Err(error) => tracing::warn!("tenant {slug}: pause della coda {number} non lette: {error}"),
+    }
+}
+
 /// Allinea follow-me e operatori del tenant fra AstDB e la copia in MongoDB:
 /// semina AstDB dove la chiave manca, altrimenti la copia segue AstDB.
 pub async fn sync_tenant(db: &Database, slug: &str, astdb: &dyn AstDb) -> Result<(), SyncError> {
