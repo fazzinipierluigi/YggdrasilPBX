@@ -24,8 +24,16 @@ use yggdrasil_telephony::queue::{self as domain, Queue, QueueAgentCopy};
 /// Ogni quanto AstDB si ricopia in MongoDB (cambi fatti dal telefono).
 pub const STATE_SYNC_PERIOD: Duration = Duration::from_secs(30);
 
-/// Stati del telefono che vogliono dire «al telefono».
-const IN_CALL_STATES: [&str; 5] = ["INUSE", "BUSY", "ONHOLD", "RINGINUSE", "RING"];
+/// Stati del telefono che vogliono dire «al telefono» (nomi di
+/// `EXTENSION_STATE`).
+const IN_CALL_STATES: [&str; 6] = [
+    "INUSE",
+    "BUSY",
+    "ONHOLD",
+    "RINGING",
+    "RINGINUSE",
+    "HOLDINUSE",
+];
 
 /// Un operatore della coda, fisso o autorizzato, come appare dal vivo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -470,6 +478,22 @@ pub async fn run_state_sync(
         tokio::select! {
             () = &mut shutdown => return,
             () = sync_all(&mongo, astdb.as_ref()) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IN_CALL_STATES;
+
+    /// I nomi sono quelli di `EXTENSION_STATE` di Asterisk.
+    #[test]
+    fn ringing_and_held_phones_count_as_in_call() {
+        for state in ["INUSE", "BUSY", "ONHOLD", "RINGING", "RINGINUSE", "HOLDINUSE"] {
+            assert!(IN_CALL_STATES.contains(&state), "{state}");
+        }
+        for state in ["NOT_INUSE", "UNAVAILABLE", "INVALID", "UNKNOWN", "RING"] {
+            assert!(!IN_CALL_STATES.contains(&state), "{state}");
         }
     }
 }
