@@ -2221,14 +2221,21 @@ fn local_siblings(a: &str, b: &str) -> bool {
 }
 
 /// Ultimo pezzo del context di un canale `Local` di un tenant:
-/// `Local/m1@tenant-acme-rg_vendite-00000001;1` → `rg_vendite`.
+/// `Local/m1@tenant-acme-rg_vendite-00000001;1` → `rg_vendite`. Un context
+/// accorciato da `context_name` finisce con `-` e 20 cifre esadecimali: conta
+/// il pezzo prima, che comincia ancora con il tipo.
 fn local_app_context(name: &str) -> Option<&str> {
-    local_leg(name)
+    let rest = local_leg(name)
         .and_then(|(base, _)| base.split_once('@'))
         .and_then(|(_, context)| context.rsplit_once('-'))
-        .and_then(|(context, _)| context.strip_prefix("tenant-"))
-        .and_then(|rest| rest.rsplit_once('-'))
-        .map(|(_, app)| app)
+        .and_then(|(context, _)| context.strip_prefix("tenant-"))?;
+    let (head, last) = rest.rsplit_once('-')?;
+    let is_hash = last.len() == 20 && last.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if is_hash {
+        head.rsplit_once('-').map(|(_, app)| app)
+    } else {
+        Some(last)
+    }
 }
 
 /// Gamba interna di ring group, follow-me, uscita esterna o operatore di
@@ -2304,6 +2311,33 @@ fn non_empty(value: String) -> Option<String> {
 /// Ordine stabile per i gruppi di chiamate concluse insieme.
 fn sort_calls(calls: &mut [CompletedCall]) {
     calls.sort_by(|a, b| (a.started_ms, &a.linkedid).cmp(&(b.started_ms, &b.linkedid)));
+}
+
+#[cfg(test)]
+mod app_leg_tests {
+    use super::{is_app_leg, is_external_leg, local_app_context};
+
+    /// Context accorciato da `context_name`: prefisso, `-`, 20 cifre di SHA-1.
+    const HASH: &str = "0123456789abcdef0123";
+
+    #[test]
+    fn a_shortened_context_is_still_an_app_leg() {
+        for app in ["rg_vendite_con_un_nome_molto_lungo", "fm_1000000000000000"] {
+            let leg = format!("Local/m1@tenant-acme2-{app}-{HASH}-00000001;1");
+            assert_eq!(local_app_context(&leg), Some(app));
+            assert!(is_app_leg(&leg), "{leg}");
+            assert!(!is_external_leg(&leg), "{leg}");
+        }
+    }
+
+    #[test]
+    fn a_full_context_and_a_slug_with_hyphens_keep_working() {
+        let leg = "Local/m1@tenant-acme-due-rg_vendite-00000001;1";
+        assert_eq!(local_app_context(leg), Some("rg_vendite"));
+        assert!(is_app_leg(leg));
+        assert!(is_external_leg("Local/1@tenant-acme-ext_out-00000001;2"));
+        assert!(!is_app_leg("Local/1@tenant-acme-mob_100-00000001;2"));
+    }
 }
 
 #[cfg(test)]
