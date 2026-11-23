@@ -1541,7 +1541,7 @@ fn classify_mobile(
     let target = mobile.number.as_str();
     if validate_mobile_number(target).is_err() || !delay_ok {
         MobileReach::Invalid
-    } else if internal_numbers.contains(target) {
+    } else if is_internal_number(internal_numbers, target) {
         MobileReach::Internal
     } else if allowed
         .iter()
@@ -1594,11 +1594,20 @@ pub fn mobile_reach(extension: &Extension, tenant: &MobileContext<'_>) -> Option
     Some(classify_mobile(mobile, allowed, &internal_numbers))
 }
 
-/// Codici di servizio del context interno: accesso e uscita dalle
-/// postazioni, follow-me, operatori delle code. `*45`+coda e `*77`+codice
-/// (vedi `AppTargets::service_codes`) cominciano con `*`, che nessun numero
-/// esterno valido può avere.
+/// Codici di servizio esatti del context interno: accesso e uscita dalle
+/// postazioni, follow-me, operatori delle code. Un numero esterno può
+/// contenere `*`: anche [`SOUND_RECORD_PATTERN`] va controllato, con
+/// [`is_internal_number`].
 const SERVICE_CODES: [&str; 5] = ["*11", "*12", "*21", "*45", "*46"];
+
+/// Exten della registrazione dal telefono (`*77` e il codice dell'audio).
+pub(crate) const SOUND_RECORD_PATTERN: &str = "_*77X!";
+
+/// `true` se `number` finisce nel context interno e non in una rotta in
+/// uscita: un numero fra `internal` o un codice di registrazione.
+fn is_internal_number(internal: &HashSet<&str>, number: &str) -> bool {
+    internal.contains(number) || pattern_matches(SOUND_RECORD_PATTERN, number)
+}
 
 /// Rotte permesse dalla classe `class`, fra le rotte generate `usable` e
 /// nel loro ordine.
@@ -3258,7 +3267,19 @@ pub async fn generate_config_at(
 
 #[cfg(test)]
 mod tests {
-    use super::pattern_matches;
+    use super::{is_internal_number, pattern_matches};
+    use std::collections::HashSet;
+
+    #[test]
+    fn a_recording_code_is_never_an_external_number() {
+        let internal = HashSet::from(["100", "*21"]);
+        for number in ["100", "*21", "*771", "*7712345"] {
+            assert!(is_internal_number(&internal, number), "{number}");
+        }
+        for number in ["*77", "*7", "*77#", "0612345678", "+39061234"] {
+            assert!(!is_internal_number(&internal, number), "{number}");
+        }
+    }
 
     #[test]
     fn pattern_matching_follows_asterisk() {

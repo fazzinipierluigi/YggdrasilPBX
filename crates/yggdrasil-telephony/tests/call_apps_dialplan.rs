@@ -924,6 +924,44 @@ async fn external_exits_without_an_allowed_identity_are_refused() {
     assert_eq!(outcome.dials[0].2, "0655555555", "{outcome:?}");
 }
 
+/// Un numero esterno uguale a un codice `*77` non esce e non entra nel
+/// registratore: è rifiutato anche se una rotta lo cita per intero.
+#[tokio::test]
+async fn an_external_number_shaped_like_a_recording_code_is_refused() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    create_outbound_route(
+        &db,
+        "codice",
+        1,
+        "*771",
+        0,
+        "",
+        &TrunkGroup::single("prov"),
+        Some("0699999999"),
+    )
+    .await
+    .unwrap();
+    create_class_of_service(&db, "speciale", None, &["codice".to_string()])
+        .await
+        .unwrap();
+    let options = [("1", to(DestinationKind::External, "*771"))];
+    let mut ivr = menu(&options, hangup(), hangup());
+    ivr.external_class = Some("speciale".to_string());
+    create_ivr(&db, &ivr).await.unwrap();
+    inbound(&db, to(DestinationKind::Ivr, "menu"), None).await;
+    let data = tempfile::tempdir().unwrap();
+    let generated = generate(&mongo, data.path()).await;
+
+    let outcome = from_trunk(&generated, &incoming(&[Some("1")]));
+
+    assert!(outcome.dials.is_empty(), "{outcome:?}");
+    assert_eq!(
+        steps(&outcome, "external"),
+        ["YggStep,kind: external,number: *771,class: speciale,status: refused"]
+    );
+}
+
 /// Ruling 8: un interno membro di un ring group fa squillare anche la
 /// postazione condivisa che occupa.
 #[tokio::test]

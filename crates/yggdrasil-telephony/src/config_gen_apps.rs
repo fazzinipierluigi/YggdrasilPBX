@@ -1434,7 +1434,7 @@ impl<'a> AppTargets<'a> {
                 format!("Stasis({RECORD_APP},{slug},${{YGG_CODE}})"),
                 "Hangup()".to_string(),
             ]);
-            internal.push_str(&exten_block("_*77X!", &steps));
+            internal.push_str(&exten_block(super::SOUND_RECORD_PATTERN, &steps));
             let mut text = format!("[{context}]\n");
             for number in recorders {
                 text.push_str(&format!("exten => {number},1,NoOp()\n"));
@@ -1781,7 +1781,7 @@ impl<'a> AppTargets<'a> {
         trunks: &[Trunk],
     ) -> String {
         let slug = self.slug;
-        let internal = internal_numbers.contains(number);
+        let internal = super::is_internal_number(internal_numbers, number);
         let mut sorted: Vec<&str> = self.classes.iter().copied().collect();
         sorted.sort_unstable();
         let from_follow_me =
