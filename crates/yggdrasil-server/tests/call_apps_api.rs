@@ -60,6 +60,10 @@ struct Fake {
     failing_removes: Mutex<BTreeSet<String>>,
     /// Scrittura che avviene subito dopo una lettura di `tree` (un `*21`).
     after_tree: Mutex<Option<(String, String)>>,
+    /// `del` fallisce (Asterisk irraggiungibile).
+    failing_del: Mutex<bool>,
+    /// `follow_me_seed` fallisce (Asterisk irraggiungibile).
+    failing_seed: Mutex<bool>,
 }
 
 impl Fake {
@@ -110,6 +114,9 @@ impl AstDb for Fake {
 
     fn del<'a>(&'a self, family: &'a str, key: &'a str) -> AstDbFuture<'a, bool> {
         Box::pin(async move {
+            if *self.failing_del.lock().unwrap() {
+                return Err(yggdrasil_ari::AstDbError::Timeout);
+            }
             Ok(self
                 .db
                 .lock()
@@ -254,6 +261,9 @@ impl AstDb for Fake {
 
     fn follow_me_seed<'a>(&'a self, slug: &'a str, extension: &'a str) -> AstDbFuture<'a, bool> {
         Box::pin(async move {
+            if *self.failing_seed.lock().unwrap() {
+                return Err(yggdrasil_ari::AstDbError::Timeout);
+            }
             let key = format!("ygg/{slug}/followme/{extension}");
             match self.value(&key) {
                 Some(value) => Ok(value == "1"),
@@ -1403,6 +1413,76 @@ async fn sync_seeds_the_follow_me_only_where_the_key_is_missing() {
     assert!(!active("101").await);
     assert!(active("102").await);
     assert!(!active("103").await);
+}
+
+#[tokio::test]
+async fn sync_removes_the_key_of_a_follow_me_that_no_longer_exists() {
+    let f = fixture().await;
+    queue_with_agents(&f).await;
+    f.fake.set("ygg/acme/followme/100", "1");
+
+    queue_agents::sync_tenant(&f.tenant.db, f.tenant.slug.as_str(), f.fake.as_ref())
+        .await
+        .unwrap();
+
+    assert_eq!(f.fake.value("ygg/acme/followme/100"), None);
+}
+
+#[tokio::test]
+async fn a_new_follow_me_never_inherits_a_stale_key() {
+    let f = fixture().await;
+    queue_with_agents(&f).await;
+    f.fake.set("ygg/acme/followme/100", "1");
+    let input = || follow_me::FollowMeInput {
+        initial_ring_s: None,
+        steps: external_follow_me(false).steps,
+        confirm_external: None,
+    };
+
+    // Asterisk giù: la chiave non si può togliere, la catena non si salva.
+    *f.fake.failing_del.lock().unwrap() = true;
+    let refused = follow_me::set(&f.state, &f.tenant, "100", Some(input())).await;
+    assert!(matches!(
+        refused,
+        Err(yggdrasil_server::services::ServiceError::Unavailable { .. })
+    ));
+    assert_eq!(
+        follow_me::get(&f.state, &f.tenant, "100").await.unwrap(),
+        None
+    );
+
+    *f.fake.failing_del.lock().unwrap() = false;
+    follow_me::set(&f.state, &f.tenant, "100", Some(input()))
+        .await
+        .unwrap();
+    assert_eq!(f.fake.value("ygg/acme/followme/100"), None);
+    assert!(!follow_me::active(&f.state, &f.tenant, "100").await.unwrap());
+}
+
+#[tokio::test]
+async fn a_follow_me_sync_error_does_not_stop_the_queues() {
+    let f = fixture().await;
+    queue_with_agents(&f).await;
+    set_follow_me(&f.tenant.db, "100", Some(&external_follow_me(true)))
+        .await
+        .unwrap();
+    queue_domain::save_queue_agent_copy(
+        &f.tenant.db,
+        &QueueAgentCopy {
+            queue: "600".to_string(),
+            extension: "101".to_string(),
+            paused: false,
+        },
+    )
+    .await
+    .unwrap();
+    *f.fake.failing_seed.lock().unwrap() = true;
+
+    let synced =
+        queue_agents::sync_tenant(&f.tenant.db, f.tenant.slug.as_str(), f.fake.as_ref()).await;
+
+    assert!(synced.is_err(), "l'errore del follow-me va riportato");
+    assert_eq!(f.fake.member("600", "101"), Some(false));
 }
 
 #[tokio::test]

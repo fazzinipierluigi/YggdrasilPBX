@@ -10,7 +10,7 @@ use super::{ServiceError, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use mongodb::Database;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension as extensions;
 use yggdrasil_telephony::follow_me::{self as domain, FollowMe, FollowMeStep};
@@ -55,6 +55,8 @@ pub async fn get(
 
 /// Imposta la catena (lo stato «attivo» non cambia) o la toglie con `None`:
 /// allora toglie anche la chiave, perché un follow-me nuovo non parta acceso.
+/// Una catena nuova toglie prima l'eventuale chiave rimasta da una rimozione
+/// fatta con Asterisk giù: se non si può, `Unavailable` e nulla cambia.
 pub async fn set(
     state: &AppState,
     tenant: &TenantContext,
@@ -74,6 +76,18 @@ pub async fn set(
         follow_me
     });
     let removed = follow_me.is_none();
+    if current.is_none()
+        && !removed
+        && let Some(astdb) = state.hotdesk.backend.as_deref()
+    {
+        astdb
+            .del(&family(tenant.slug.as_str()), number)
+            .await
+            .map_err(|error| {
+                tracing::warn!("chiave del follow-me di {number} non tolta: {error}");
+                asterisk_down()
+            })?;
+    }
     let updated = domain::set_follow_me(&tenant.db, number, follow_me.as_ref())
         .await
         .map_err(write_error)?;
@@ -145,7 +159,8 @@ pub async fn active(
 }
 
 /// Toglie la chiave dell'interno (follow-me tolto o interno cancellato). Con
-/// Asterisk irraggiungibile resta: senza catena il dialplan non la legge.
+/// Asterisk irraggiungibile resta: senza catena il dialplan non la legge, e
+/// la toglie il primo [`sync_tenant`] o la prossima catena ([`set`]).
 pub(crate) async fn forget(state: &AppState, tenant: &TenantContext, number: &str) {
     if let Some(astdb) = state.hotdesk.backend.as_deref()
         && let Err(error) = astdb.del(&family(tenant.slug.as_str()), number).await
@@ -183,23 +198,35 @@ pub(crate) async fn sync_tenant(
     slug: &str,
     astdb: &dyn AstDb,
 ) -> Result<(), SyncError> {
-    let with_follow_me: Vec<_> = extensions::list_extensions(db)
-        .await?
+    let all = extensions::list_extensions(db).await?;
+    let with_chain: BTreeSet<String> = all
+        .iter()
+        .filter(|extension| extension.follow_me.is_some())
+        .map(|extension| extension.number.clone())
+        .collect();
+    let with_follow_me: Vec<_> = all
         .into_iter()
         .filter_map(|extension| {
             let follow_me = extension.follow_me?;
             (!extension.hot_desk).then_some((extension.number, follow_me.active_copy))
         })
         .collect();
-    if with_follow_me.is_empty() {
-        return Ok(());
-    }
     let family = family(slug);
     let numbers: Vec<&str> = with_follow_me
         .iter()
         .map(|(number, _)| number.as_str())
         .collect();
     let states = stored_states(astdb, &family, &numbers).await?;
+    // Chiavi senza catena, rimaste da una rimozione con Asterisk giù. Si
+    // riguarda l'interno: una catena appena creata può già avere un `*21`.
+    for (number, value) in states.iter().filter(|(key, _)| !with_chain.contains(*key)) {
+        let chain = extensions::find_extension(db, number)
+            .await?
+            .and_then(|extension| extension.follow_me);
+        if chain.is_none() {
+            astdb.del_if(&family, number, value).await?;
+        }
+    }
     for (number, copy) in &with_follow_me {
         match states.get(number) {
             Some(value) => {

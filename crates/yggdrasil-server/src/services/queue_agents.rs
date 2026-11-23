@@ -414,9 +414,12 @@ async fn sync_queue(
 /// Allinea follow-me e operatori del tenant fra AstDB e la copia in MongoDB:
 /// semina AstDB dove la chiave manca, altrimenti la copia segue AstDB.
 pub async fn sync_tenant(db: &Database, slug: &str, astdb: &dyn AstDb) -> Result<(), SyncError> {
-    super::follow_me::sync_tenant(db, slug, astdb).await?;
+    // Un follow-me che fallisce non ferma le code: l'errore si riporta alla fine.
+    let mut first_error = super::follow_me::sync_tenant(db, slug, astdb).await.err();
+    if let Some(error) = &first_error {
+        tracing::warn!("tenant {slug}: follow-me non allineati: {error}");
+    }
     let copies = domain::list_queue_agent_copies(db).await?;
-    let mut first_error = None;
     for queue in domain::list_queues(db).await? {
         let own: Vec<&QueueAgentCopy> = copies
             .iter()
@@ -489,7 +492,14 @@ mod tests {
     /// I nomi sono quelli di `EXTENSION_STATE` di Asterisk.
     #[test]
     fn ringing_and_held_phones_count_as_in_call() {
-        for state in ["INUSE", "BUSY", "ONHOLD", "RINGING", "RINGINUSE", "HOLDINUSE"] {
+        for state in [
+            "INUSE",
+            "BUSY",
+            "ONHOLD",
+            "RINGING",
+            "RINGINUSE",
+            "HOLDINUSE",
+        ] {
             assert!(IN_CALL_STATES.contains(&state), "{state}");
         }
         for state in ["NOT_INUSE", "UNAVAILABLE", "INVALID", "UNKNOWN", "RING"] {
