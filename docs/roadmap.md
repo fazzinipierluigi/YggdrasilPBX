@@ -169,7 +169,7 @@ chiamate con orari, tentativi sui trunk e trunk pieni. Test di installazione con
 nuova (SIPp, terzo container per il secondo provider) e tzdata fra i requisiti di `install.sh`.
 Scostamenti dalla spec nella sua ultima sezione.
 
-## Fase 2, pezzo 3: applicazioni di chiamata (branch `feat/phase2-call-apps`, in attesa di merge)
+## Fase 2, pezzo 3: applicazioni di chiamata (branch `feat/phase2-call-apps`, merge in `develop` il 2026-11-23)
 
 Spec `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`, piano
 `docs/superpowers/plans/2026-11-16-phase2-call-apps.md`. Libreria audio per tenant (WAV e MP3

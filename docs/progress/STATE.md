@@ -1,7 +1,7 @@
 # STATE
 
-Aggiornato: 2026-11-22 (Fase 2, pezzo 3 — applicazioni di chiamata — chiuso sul branch
-`feat/phase2-call-apps`, **in attesa di merge**; pezzo 2 unito in `develop` il 2026-11-16; la Fase 1 è chiusa dal 2026-10-30)
+Aggiornato: 2026-11-23 (Fase 2, pezzo 3 — applicazioni di chiamata — unito in `develop` il
+2026-11-23 dopo review finale e fix-wave; pezzo 2 unito il 2026-11-16; la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
@@ -18,8 +18,9 @@ nel JOURNAL del 2026-11-16).
 Pezzo 3 (applicazioni di chiamata: audio, suoni di sistema, IVR, ring group, code complete con
 operatori dinamici, follow-me, classe per le uscite esterne; REST, web e TUI; spec
 `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) completato sul branch
-`feat/phase2-call-apps`, in attesa di review finale e merge (dettaglio nel JOURNAL del
-2026-11-22).
+`feat/phase2-call-apps` e chiuso con il merge fast-forward in `develop` il 2026-11-23 (dettaglio
+nel JOURNAL del 2026-11-22 e del 2026-11-23; test di installazione non rieseguito dopo la
+fix-wave).
 Fuori fase, chiesto dall'utente dopo aver visto la demo il 2026-10-30: rifacimento della UI web
 con i componenti e i blocchi del registro rust-ui (spec
 `docs/superpowers/specs/2026-10-31-ui-rust-ui-design.md`), completato sul branch

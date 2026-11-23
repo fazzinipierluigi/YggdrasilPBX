@@ -2665,3 +2665,29 @@ Minori del Task 11 per la Fase 11:
 - M10 `in-container-test.sh` circa 4300 righe: spostare la 16i in un file a parte.
 - Osservazioni: dopo un salvataggio il pannello mostra insieme avviso in pagina e toast; un ring
   group con la sola uscita rifiutata registra il riaggancio come «chiamante».
+
+## 2026-11-23 — Fase 2, pezzo 3: review finale, fix-wave e merge in `develop`
+
+Review finale dell'intero branch: 8 rilievi importanti e 2 minori, tutti controllati sul codice e
+corretti (`e169348`..`4e40f8b`), ciascuno con un test.
+
+- Operatori che squillano o in attesa (`RINGING`, `HOLDINUSE`) risultano al telefono.
+- Un header WAV falso non fa più riservare memoria oltre la dimensione del file.
+- L'avviso di uscita rifiutata guarda solo la prima rotta generata che corrisponde.
+- Le chiavi orfane del follow-me si tolgono nell'allineamento. Una catena nuova toglie prima la
+  chiave rimasta: con Asterisk irraggiungibile il salvataggio di una catena **nuova** risponde
+  `Unavailable` e nulla cambia.
+- Un errore del follow-me non ferma più l'allineamento delle code.
+- Cancellare una coda toglie da Asterisk operatori dinamici e pause.
+- Salvataggi concorrenti di un audio non mescolano più WAV e `.sln16`.
+- I file di un audio cancellato si tolgono anche se la rigenerazione fallisce.
+- Il registro riconosce le gambe `Local` con context accorciato.
+- Un numero esterno con la forma di `*77`+codice è rifiutato e non entra nel registratore.
+
+Verifica: `cargo fmt --check` e `clippy -D warnings` puliti, 1691 test passati, 0 falliti.
+
+**Non provato:** il test di installazione (sezione 16i) non è stato rieseguito dopo la fix-wave,
+quindi le correzioni non sono provate su un Asterisk reale; in particolare la rimozione degli
+operatori da `persistentmembers` alla cancellazione di una coda è provata solo con il finto
+AstDB. Rischio residuo: se Asterisk è irraggiungibile quando si cancella una coda, operatori e
+pause restano e una coda ricreata con lo stesso numero può ereditarli.
