@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use yggdrasil_db::is_duplicate_key_error;
 
 pub const SOUNDS_COLLECTION: &str = "sounds";
@@ -266,10 +268,19 @@ const SLN16_EXTENSION: &str = "sln16";
 
 /// File temporaneo nella stessa cartella del definitivo, così `rename` è
 /// atomico. Il punto iniziale lo distingue da ogni file definitivo: un nome
-/// valido non contiene punti.
-fn temporary(dir: &Path, name: &str, extension: &str, suffix: &str) -> PathBuf {
-    dir.join(format!(".{name}.{extension}.{suffix}"))
+/// valido non contiene punti. `save` è diverso per ogni salvataggio: due
+/// salvataggi insieme non si scrivono sui temporanei a vicenda.
+fn temporary(dir: &Path, name: &str, extension: &str, suffix: &str, save: u64) -> PathBuf {
+    let pid = std::process::id();
+    dir.join(format!(".{name}.{extension}.{pid}-{save}.{suffix}"))
 }
+
+/// Numera i salvataggi per [`temporary`].
+static NEXT_SAVE: AtomicU64 = AtomicU64::new(0);
+/// Serializza la sostituzione dei definitivi: la coppia WAV e `.sln16` di un
+/// salvataggio non si mescola con quella di un altro. La scrittura dei
+/// temporanei, che è la parte lunga, resta fuori.
+static REPLACING: Mutex<()> = Mutex::new(());
 
 fn write_synced(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut file = File::create(path)?;
@@ -299,9 +310,10 @@ pub fn store_sound_files(
     fs::create_dir_all(dir)?;
     let wav = dir.join(format!("{name}.{WAV_EXTENSION}"));
     let sln16 = dir.join(format!("{name}.{SLN16_EXTENSION}"));
-    let wav_tmp = temporary(dir, name, WAV_EXTENSION, "tmp");
-    let sln16_tmp = temporary(dir, name, SLN16_EXTENSION, "tmp");
-    let sln16_old = temporary(dir, name, SLN16_EXTENSION, "old");
+    let save = NEXT_SAVE.fetch_add(1, Ordering::Relaxed);
+    let wav_tmp = temporary(dir, name, WAV_EXTENSION, "tmp", save);
+    let sln16_tmp = temporary(dir, name, SLN16_EXTENSION, "tmp", save);
+    let sln16_old = temporary(dir, name, SLN16_EXTENSION, "old", save);
 
     let cleanup = |paths: &[&Path]| {
         for path in paths {
@@ -318,6 +330,9 @@ pub fn store_sound_files(
         return Err(error.into());
     }
 
+    let _replacing = REPLACING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Copia del `.sln16` precedente, per rimetterlo se il WAV non si sostituisce.
     let kept_old =
         remove_if_present(&sln16_old).and_then(|()| match fs::hard_link(&sln16, &sln16_old) {

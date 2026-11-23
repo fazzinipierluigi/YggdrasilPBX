@@ -309,6 +309,44 @@ fn store_sound_files_writes_and_replaces_both_files() {
     assert_eq!(fs::read(dir.join("benvenuto.sln16")).unwrap(), vec![8; 128]);
 }
 
+/// Due salvataggi insieme: alla fine i due file vengono dallo stesso
+/// salvataggio e non resta nessun temporaneo.
+#[test]
+fn concurrent_saves_of_a_sound_keep_its_two_files_paired() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("sounds");
+    let large = |byte: u8| Converted {
+        wav8k: vec![byte; 256 * 1024],
+        sln16: vec![byte; 256 * 1024],
+        duration_ms: 1000,
+    };
+    for _ in 0..40 {
+        std::thread::scope(|scope| {
+            let saves: Vec<_> = [1u8, 2]
+                .map(|byte| {
+                    let (dir, content) = (&dir, large(byte));
+                    scope.spawn(move || store_sound_files(dir, "gara", &content))
+                })
+                .into_iter()
+                .collect();
+            for save in saves {
+                save.join().unwrap().unwrap();
+            }
+        });
+        let wav = fs::read(dir.join("gara.wav")).unwrap();
+        let sln16 = fs::read(dir.join("gara.sln16")).unwrap();
+        assert_eq!(wav.len(), 256 * 1024);
+        assert!(wav.iter().all(|byte| *byte == wav[0]), "WAV mescolato");
+        assert_eq!(wav, sln16, "i due file vengono da salvataggi diversi");
+        let left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with('.'))
+            .collect();
+        assert!(left.is_empty(), "temporanei rimasti: {left:?}");
+    }
+}
+
 #[test]
 fn store_sound_files_rejects_names_outside_the_folder() {
     let base = tempfile::tempdir().unwrap();
