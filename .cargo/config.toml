@@ -10,3 +10,9 @@
 # build.rs, non per le sue dipendenze. cargo-leptos, che lo imposta da sé, ha
 # la precedenza (nessun `force`).
 LEPTOS_OUTPUT_NAME = "yggdrasil"
+# Test in parallelo per ogni binario di test. Molti test avviano un proprio
+# container MongoDB con testcontainers: con il predefinito (un thread per CPU)
+# una sola suite apre decine di container insieme e satura Docker. Si può
+# alzare per una singola esecuzione con `cargo test -- --test-threads=N` o
+# impostando RUST_TEST_THREADS nell'ambiente, che ha la precedenza.
+RUST_TEST_THREADS = "4"

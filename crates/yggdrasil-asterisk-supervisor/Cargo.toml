@@ -35,5 +35,5 @@ reqwest = { workspace = true, features = ["json"] }
 tar.workspace = true
 tempfile = { workspace = true }
 zipsign-api = { workspace = true, features = ["sign-tar"] }
-testcontainers-modules = { version = "0.15.0", features = ["mongo"] }
+testcontainers-modules = { version = "0.15.0", features = ["mongo", "watchdog"] }
 yggdrasil-db = { workspace = true }
