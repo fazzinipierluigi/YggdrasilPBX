@@ -1,6 +1,5 @@
 //! Applicazione ARI `yggdrasil-services` ([`SERVICES_APP`]): i servizi di
-//! chiamata che restano in Stasis (parcheggio, paging e, con il task
-//! successivo, filtro segretaria). Vedi
+//! chiamata che passano da Stasis (parcheggio, paging e filtro segretaria). Vedi
 //! `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`, §1-§3,
 //! e la prova su Asterisk reale `docs/progress/tasks/2026-11-24-prova-ari-servizi.md`.
 //!
@@ -35,12 +34,13 @@
 //! scritti dal dialplan generato ([`tenant_db`]): argomenti non validi
 //! mandano il canale alla sua riserva. Nessun log riporta numeri di telefono.
 //!
-//! Per collegare un servizio nuovo (filtro) basta un ramo in [`dispatch`]
+//! Per collegare un servizio nuovo basta un ramo in [`dispatch`]
 //! con una funzione `async fn(Session, &[String])`, che usa
 //! [`Session::next`] per gli eventi e [`Session::bind`] per i canali che
 //! crea; [`SessionEvent::Reconnected`] gli dice che la connessione è
 //! tornata (il paging in corso si chiude).
 
+pub mod filter;
 pub mod paging;
 pub mod parking;
 pub mod reconcile;
@@ -387,7 +387,7 @@ pub async fn dispatch(session: Session, args: Vec<String>) {
         Some("park") => parking::park(session, &args).await,
         Some("retrieve") => parking::retrieve(session, &args).await,
         Some("page") => paging::page(session, &args).await,
-        // `filter` (Task 9) si aggiunge qui.
+        Some("filter") => filter::filter(session, &args).await,
         _ => {
             tracing::warn!("servizi di chiamata: servizio sconosciuto; ramo di riserva");
             to_fallback(session.ari.as_ref(), &session.channel).await;

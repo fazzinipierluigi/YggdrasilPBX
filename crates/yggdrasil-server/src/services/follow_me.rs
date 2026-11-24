@@ -171,7 +171,7 @@ pub(crate) async fn forget(state: &AppState, tenant: &TenantContext, number: &st
 
 /// Stati in AstDB. Oltre il limite di `tree` si leggono gli interni uno a
 /// uno.
-async fn stored_states(
+pub(crate) async fn stored_states(
     astdb: &dyn AstDb,
     family: &str,
     numbers: &[&str],

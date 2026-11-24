@@ -451,13 +451,18 @@ pub(crate) async fn forget_queue(astdb: &dyn AstDb, slug: &str, queue: &Queue) {
     }
 }
 
-/// Allinea follow-me e operatori del tenant fra AstDB e la copia in MongoDB:
+/// Allinea follow-me, filtri segretaria e operatori del tenant fra AstDB e la copia in MongoDB:
 /// semina AstDB dove la chiave manca, altrimenti la copia segue AstDB.
 pub async fn sync_tenant(db: &Database, slug: &str, astdb: &dyn AstDb) -> Result<(), SyncError> {
     // Un follow-me che fallisce non ferma le code: l'errore si riporta alla fine.
     let mut first_error = super::follow_me::sync_tenant(db, slug, astdb).await.err();
     if let Some(error) = &first_error {
         tracing::warn!("tenant {slug}: follow-me non allineati: {error}");
+    }
+    // Come il follow-me: un filtro che fallisce non ferma le code.
+    if let Err(error) = super::secretary::sync_tenant(db, slug, astdb).await {
+        tracing::warn!("tenant {slug}: filtri segretaria non allineati: {error}");
+        first_error.get_or_insert(error);
     }
     let copies = domain::list_queue_agent_copies(db).await?;
     for queue in domain::list_queues(db).await? {

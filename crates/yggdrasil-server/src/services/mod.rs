@@ -26,6 +26,7 @@ pub mod registration;
 pub mod ring_groups;
 pub mod routes;
 pub mod schedules;
+pub mod secretary;
 pub mod sounds;
 pub mod trunks;
 
