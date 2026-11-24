@@ -44,6 +44,8 @@ struct FakeAri {
     failing: Mutex<HashMap<&'static str, usize>>,
     /// Ritardo di ogni `add_to_bridge`.
     add_delay: Mutex<Duration>,
+    /// Ritardo di ogni `GET /bridges`.
+    bridges_delay: Mutex<Duration>,
 }
 
 impl FakeAri {
@@ -244,7 +246,11 @@ impl ServicesAri for FakeAri {
 
     fn bridges(&self) -> AriFuture<'_, Vec<AriBridge>> {
         let bridges = self.bridges.lock().unwrap().clone();
-        Box::pin(async move { Ok(bridges) })
+        let delay = *self.bridges_delay.lock().unwrap();
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            Ok(bridges)
+        })
     }
 
     fn originate_to_app<'a>(&'a self, request: &'a AppOriginate) -> AriFuture<'a, String> {
@@ -1056,4 +1062,22 @@ async fn failed_continue_hangs_up() {
     h.wait_action(&format!("continue b1 {TIMEOUT_EXIT}")).await;
     h.wait_action("hangup b1").await;
     h.wait_slot(701, None).await;
+}
+
+#[tokio::test]
+async fn session_opened_during_reconcile_survives() {
+    let h = harness().await;
+    // La riconciliazione legge `GET /channels`, poi aspetta `GET /bridges`:
+    // intanto entra una chiamata che l'istantanea non contiene.
+    *h.ari.bridges_delay.lock().unwrap() = Duration::from_millis(800);
+    h.connected();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    h.blind("b1", "");
+    h.wait_slot(701, Some(ParkState::Parked)).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    // La sessione nuova non è chiusa: lo slot resta suo.
+    let call = h.wait_slot(701, Some(ParkState::Parked)).await.unwrap();
+    assert_eq!(call.channel, "b1");
+    assert_eq!(h.ari.device("acme", 701).last().unwrap(), "INUSE");
+    assert!(!h.ari.has("hangup b1"), "{:?}", h.ari.actions());
 }

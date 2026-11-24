@@ -77,13 +77,17 @@ pub async fn reconcile(
     let unavailable = |error: yggdrasil_ari::AriError| ServiceError::Unavailable {
         message: error.to_string(),
     };
+    // Solo le sessioni già aperte prima di `GET /channels` possono avere
+    // perso il canale: una aperta dopo (la riconciliazione gira accanto al
+    // dispatcher) ha un canale che l'istantanea non contiene ancora.
+    let before = sessions.channels();
     let channels = ari.channels().await.map_err(unavailable)?;
     let bridges = ari.bridges().await.map_err(unavailable)?;
     let live: HashSet<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
     let mut report = ReconcileReport::default();
     let mut failure: Option<ServiceError> = None;
 
-    for channel in sessions.channels() {
+    for channel in before {
         if !live.contains(channel.as_str()) {
             sessions.send(
                 &channel,
