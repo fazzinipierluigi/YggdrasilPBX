@@ -36,6 +36,25 @@ pub enum StasisEvent {
     RecordingFinished { name: String },
     /// Registrazione fallita.
     RecordingFailed { name: String },
+    /// Il canale ha risposto (`ChannelStateChange` verso `Up`).
+    Answered { channel: String },
+    /// Il canale è stato distrutto (`ChannelDestroyed`); `cause` è il codice
+    /// di causa Q.850 di Asterisk, 0 se assente.
+    Destroyed { channel: String, cause: i32 },
+    /// Trasferimento assistito: il canale è entrato nell'applicazione al
+    /// posto di quello di consultazione `replaced` (`StasisStart` con
+    /// `replace_channel`, provato su Asterisk 22.11; `ChannelTransfer` non
+    /// arriva senza `PJSIP_TRANSFER_HANDLING(ari-only)`). Per quello
+    /// `StasisStart` arriva **solo** questo evento e non `Start`: i
+    /// consumatori che aprono una sessione su `Start` (il registratore
+    /// degli audio) non vedono un ingresso con `args` vuoti.
+    Transfer {
+        channel: String,
+        replaced: Option<String>,
+    },
+    /// Il WebSocket si è (ri)connesso; il messaggio ha `channel` vuoto. Chi
+    /// tiene stato lo riconcilia con Asterisk (`GET /channels`, `/bridges`).
+    Connected,
 }
 
 /// Un evento con il canale a cui appartiene.
@@ -48,6 +67,8 @@ pub struct StasisMessage {
 #[derive(Deserialize)]
 struct ChannelRef {
     id: String,
+    #[serde(default)]
+    state: Option<String>,
 }
 
 /// Riproduzione o registrazione: `target_uri` è `channel:{id}`.
@@ -75,6 +96,12 @@ struct RawEvent {
     channel: Option<ChannelRef>,
     #[serde(default)]
     args: Vec<String>,
+    /// Canale sostituito, in uno `StasisStart` da trasferimento assistito.
+    #[serde(default)]
+    replace_channel: Option<ChannelRef>,
+    /// Causa di `ChannelDestroyed`.
+    #[serde(default)]
+    cause: Option<i32>,
     #[serde(default)]
     digit: Option<String>,
     #[serde(default)]
@@ -86,15 +113,42 @@ struct RawEvent {
 /// Interpreta un messaggio del WebSocket; `None` per gli altri eventi.
 pub fn parse_stasis_event(text: &str) -> Option<StasisMessage> {
     let raw: RawEvent = serde_json::from_str(text).ok()?;
+    let state = raw.channel.as_ref().and_then(|c| c.state.clone());
     let on_channel = raw.channel.map(|channel| channel.id);
     let (channel, event) = match raw.kind.as_str() {
         "StasisStart" => {
             let channel = on_channel?;
+            match raw.replace_channel {
+                Some(replaced) => (
+                    channel.clone(),
+                    StasisEvent::Transfer {
+                        channel,
+                        replaced: Some(replaced.id),
+                    },
+                ),
+                None => (
+                    channel.clone(),
+                    StasisEvent::Start {
+                        channel,
+                        args: raw.args,
+                    },
+                ),
+            }
+        }
+        "ChannelStateChange" => {
+            if state.as_deref() != Some("Up") {
+                return None;
+            }
+            let channel = on_channel?;
+            (channel.clone(), StasisEvent::Answered { channel })
+        }
+        "ChannelDestroyed" => {
+            let channel = on_channel?;
             (
                 channel.clone(),
-                StasisEvent::Start {
+                StasisEvent::Destroyed {
                     channel,
-                    args: raw.args,
+                    cause: raw.cause.unwrap_or(0),
                 },
             )
         }
@@ -213,6 +267,10 @@ async fn session(
             return false;
         }
     };
+    let _ = events.send(StasisMessage {
+        channel: String::new(),
+        event: StasisEvent::Connected,
+    });
     while let Some(message) = ws.next().await {
         match message {
             Ok(Message::Text(text)) => {
@@ -276,5 +334,75 @@ mod tests {
             }
         );
         assert!(parse_stasis_event(r#"{"type":"ChannelVarset"}"#).is_none());
+    }
+
+    #[test]
+    fn parse_stasis_event_reads_answered_destroyed_and_transfer() {
+        let answered = parse_stasis_event(
+            r#"{"type":"ChannelStateChange","channel":{"id":"c1","state":"Up"}}"#,
+        )
+        .unwrap();
+        assert_eq!(answered.channel, "c1");
+        assert_eq!(
+            answered.event,
+            StasisEvent::Answered {
+                channel: "c1".to_string()
+            }
+        );
+        // Gli altri stati non interessano.
+        assert!(
+            parse_stasis_event(
+                r#"{"type":"ChannelStateChange","channel":{"id":"c1","state":"Ringing"}}"#
+            )
+            .is_none()
+        );
+
+        let destroyed =
+            parse_stasis_event(r#"{"type":"ChannelDestroyed","cause":17,"channel":{"id":"c1"}}"#)
+                .unwrap();
+        assert_eq!(
+            destroyed.event,
+            StasisEvent::Destroyed {
+                channel: "c1".to_string(),
+                cause: 17
+            }
+        );
+        // Senza causa si legge 0 (nessuna causa nota).
+        let no_cause =
+            parse_stasis_event(r#"{"type":"ChannelDestroyed","channel":{"id":"c1"}}"#).unwrap();
+        assert_eq!(
+            no_cause.event,
+            StasisEvent::Destroyed {
+                channel: "c1".to_string(),
+                cause: 0
+            }
+        );
+
+        // Trasferimento assistito: entra il canale che sostituisce la
+        // consultazione, e arriva solo `Transfer` (non `Start`).
+        let transfer = parse_stasis_event(
+            r#"{"type":"StasisStart","args":[],"channel":{"id":"b1"},"replace_channel":{"id":"consult1"}}"#,
+        )
+        .unwrap();
+        assert_eq!(transfer.channel, "b1");
+        assert_eq!(
+            transfer.event,
+            StasisEvent::Transfer {
+                channel: "b1".to_string(),
+                replaced: Some("consult1".to_string())
+            }
+        );
+        // `replace_channel` nullo: un ingresso normale.
+        let plain = parse_stasis_event(
+            r#"{"type":"StasisStart","args":["park"],"channel":{"id":"c2"},"replace_channel":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            plain.event,
+            StasisEvent::Start {
+                channel: "c2".to_string(),
+                args: vec!["park".to_string()]
+            }
+        );
     }
 }

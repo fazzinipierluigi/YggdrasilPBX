@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 
 use crate::error::AriError;
@@ -20,6 +21,15 @@ const RELOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Timeout dello scaricamento di una registrazione (fino a 10 minuti a
 /// 8 kHz, circa 10 MB, in loopback).
 const RECORDING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Caratteri lasciati intatti in un segmento di percorso: quelli non
+/// riservati (`-._~`) e i due punti, che compaiono nei nomi dei device state.
+const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~')
+    .remove(b':');
 
 /// Risposta di `GET /ari/asterisk/info`, nella forma di un Asterisk reale
 /// (modello `AsteriskInfo` di `rest-api/asterisk.json`). Si leggono solo i
@@ -248,7 +258,7 @@ impl AriClient {
     }
 
     /// Esito di una richiesta di controllo su un canale o una registrazione.
-    async fn expect_success(
+    pub(crate) async fn expect_success(
         response: Result<reqwest::Response, reqwest::Error>,
     ) -> Result<(), AriError> {
         let response = response?;
@@ -262,9 +272,28 @@ impl AriClient {
         }
     }
 
+    /// URL di una risorsa ARI: ogni segmento è codificato (percent-encoding),
+    /// così un id con `/`, spazi o `%` non cambia il percorso richiesto.
+    pub(crate) fn url(&self, segments: &[&str]) -> String {
+        let mut url = self.base_url.clone();
+        for segment in segments {
+            url.push('/');
+            url.extend(utf8_percent_encode(segment, PATH_SEGMENT));
+        }
+        url
+    }
+
+    /// Richiesta ARI autenticata e con il timeout standard.
+    pub(crate) fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
+        self.http
+            .request(method, url)
+            .basic_auth(&self.username, Some(&self.password))
+            .timeout(REQUEST_TIMEOUT)
+    }
+
     /// Risponde al canale (`POST /channels/{id}/answer`).
     pub async fn answer(&self, channel: &str) -> Result<(), AriError> {
-        let url = format!("{}/channels/{channel}/answer", self.base_url);
+        let url = self.url(&["channels", channel, "answer"]);
         let response = self
             .http
             .post(&url)

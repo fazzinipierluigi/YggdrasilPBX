@@ -2005,6 +2005,77 @@ async fn recording_from_the_phone_saves_after_confirmation() {
     assert!(ari.actions().contains(&"hangup chan1".to_string()));
 }
 
+/// Gli eventi del client ARI aggiunti per i servizi di chiamata (risposta,
+/// distruzione, trasferimento, riconnessione) non alterano una sessione di
+/// registrazione.
+#[tokio::test]
+async fn recorder_ignores_new_events() {
+    let f = fixture().await;
+    create_sound(
+        &f.tenant.db,
+        "annuncio",
+        None,
+        SoundOrigin::Pending,
+        0,
+        Some("12"),
+    )
+    .await
+    .unwrap();
+    let ari = Arc::new(FakeRecorder {
+        wav: wav(8000, 16_000),
+        ..FakeRecorder::default()
+    });
+    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let session = tokio::spawn({
+        let ari = ari.clone();
+        let context = recorder_context(&f);
+        async move {
+            sound_recorder::record_session(
+                &context,
+                ari.as_ref(),
+                "chan1",
+                &["acme".to_string(), "12".to_string()],
+                receiver,
+            )
+            .await;
+        }
+    });
+
+    let first = word(&wait_action(&ari, "record", 0).await, 2);
+    for event in [
+        StasisEvent::Connected,
+        StasisEvent::Answered {
+            channel: "chan1".to_string(),
+        },
+        StasisEvent::Transfer {
+            channel: "chan1".to_string(),
+            replaced: Some("altro".to_string()),
+        },
+    ] {
+        events.send(event).unwrap();
+    }
+    events
+        .send(StasisEvent::RecordingFinished { name: first })
+        .unwrap();
+    wait_action(&ari, "play", 0).await;
+    events
+        .send(StasisEvent::Dtmf {
+            channel: "chan1".to_string(),
+            digit: "1".to_string(),
+        })
+        .unwrap();
+    let saved = wait_action(&ari, "play", 1).await;
+    assert!(saved.contains("sound:vm-msgsaved"), "{saved}");
+    events
+        .send(StasisEvent::PlaybackFinished {
+            id: word(&saved, 2),
+        })
+        .unwrap();
+    session.await.unwrap();
+    let sound = find_sound(&f.tenant.db, "annuncio").await.unwrap().unwrap();
+    assert_eq!(sound.origin, SoundOrigin::Recorded);
+}
+
 #[tokio::test]
 async fn an_unknown_code_plays_a_message_and_hangs_up() {
     let f = fixture().await;

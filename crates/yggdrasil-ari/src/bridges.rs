@@ -1,0 +1,267 @@
+//! Bridge, controllo dei canali e originate verso un'applicazione Stasis:
+//! le chiamate ARI dei servizi di chiamata (parcheggio, paging, filtro
+//! segretaria). Gli id di canale e di bridge sono codificati nel percorso.
+//! Nessun log riporta numeri di telefono.
+
+use std::collections::BTreeMap;
+
+use reqwest::{Method, StatusCode};
+use serde::Deserialize;
+
+use crate::client::AriClient;
+use crate::error::AriError;
+
+/// Bridge di Asterisk (modello `Bridge` di `rest-api/bridges.json`); si
+/// leggono solo i campi usati.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AriBridge {
+    pub id: String,
+    /// Id dei canali presenti nel bridge.
+    #[serde(default)]
+    pub channels: Vec<String>,
+}
+
+/// Richiesta di un canale in uscita che entra subito nell'applicazione
+/// Stasis `app` (`POST /ari/channels`).
+#[derive(Debug, Clone)]
+pub struct AppOriginate {
+    /// Endpoint da chiamare, per esempio `PJSIP/acme-101`.
+    pub endpoint: String,
+    /// Applicazione Stasis che riceve il canale.
+    pub app: String,
+    /// Argomenti dello `StasisStart`, uniti da virgole nella richiesta.
+    pub app_args: Vec<String>,
+    /// Canale di cui il nuovo è figlio (eredita il `linkedid`).
+    pub originator: Option<String>,
+    pub caller_id: Option<String>,
+    /// Secondi di squillo prima di rinunciare.
+    pub timeout_s: u32,
+    /// Variabili di canale; gli header SIP passano come
+    /// `PJSIP_HEADER(add,Nome)`.
+    pub variables: BTreeMap<String, String>,
+}
+
+/// Corpo di `POST /channels`: l'unico campo letto è l'id.
+#[derive(Deserialize)]
+struct CreatedChannel {
+    id: String,
+}
+
+/// Corpo di `GET /channels/{id}/variable`.
+#[derive(Deserialize)]
+struct VariableValue {
+    #[serde(default)]
+    value: Option<String>,
+}
+
+impl AriClient {
+    /// Invia la richiesta e accetta anche il 404 (risorsa già sparita).
+    async fn send_tolerating_missing(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<(), AriError> {
+        let response = request.send().await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Self::expect_success(Ok(response)).await
+    }
+
+    /// Crea il bridge `id` di tipo `kind` (`mixing`, `holding`, …;
+    /// `POST /bridges`).
+    pub async fn create_bridge(&self, id: &str, kind: &str) -> Result<(), AriError> {
+        let url = self.url(&["bridges"]);
+        let response = self
+            .request(Method::POST, &url)
+            .query(&[("type", kind), ("bridgeId", id)])
+            .send()
+            .await;
+        Self::expect_success(response).await
+    }
+
+    /// Distrugge il bridge; uno già sparito (404) non è un errore.
+    pub async fn destroy_bridge(&self, id: &str) -> Result<(), AriError> {
+        let url = self.url(&["bridges", id]);
+        self.send_tolerating_missing(self.request(Method::DELETE, &url))
+            .await
+    }
+
+    /// Aggiunge il canale al bridge, con un ruolo (`announcer`,
+    /// `participant`) e, se `mute`, senza che si senta
+    /// (`POST /bridges/{id}/addChannel`).
+    pub async fn add_to_bridge(
+        &self,
+        bridge: &str,
+        channel: &str,
+        role: Option<&str>,
+        mute: bool,
+    ) -> Result<(), AriError> {
+        let url = self.url(&["bridges", bridge, "addChannel"]);
+        let mut query = vec![("channel", channel)];
+        if let Some(role) = role {
+            query.push(("role", role));
+        }
+        query.push(("mute", if mute { "true" } else { "false" }));
+        let response = self.request(Method::POST, &url).query(&query).send().await;
+        Self::expect_success(response).await
+    }
+
+    /// Toglie il canale dal bridge (`POST /bridges/{id}/removeChannel`).
+    pub async fn remove_from_bridge(&self, bridge: &str, channel: &str) -> Result<(), AriError> {
+        let url = self.url(&["bridges", bridge, "removeChannel"]);
+        let response = self
+            .request(Method::POST, &url)
+            .query(&[("channel", channel)])
+            .send()
+            .await;
+        Self::expect_success(response).await
+    }
+
+    /// Bridge esistenti con i loro canali (`GET /bridges`).
+    pub async fn bridges(&self) -> Result<Vec<AriBridge>, AriError> {
+        let url = self.url(&["bridges"]);
+        let response = self.request(Method::GET, &url).send().await?;
+        match response.status() {
+            StatusCode::OK => Ok(response.json::<Vec<AriBridge>>().await?),
+            StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
+            other => Err(AriError::UnexpectedStatus(other.as_u16())),
+        }
+    }
+
+    /// Avvia la musica d'attesa sul canale, con la classe `class` se data
+    /// (`POST /channels/{id}/moh`).
+    pub async fn start_moh(&self, channel: &str, class: Option<&str>) -> Result<(), AriError> {
+        let url = self.url(&["channels", channel, "moh"]);
+        let mut request = self.request(Method::POST, &url);
+        if let Some(class) = class {
+            request = request.query(&[("mohClass", class)]);
+        }
+        Self::expect_success(request.send().await).await
+    }
+
+    /// Ferma la musica d'attesa; un canale già chiuso (404) non è un errore.
+    pub async fn stop_moh(&self, channel: &str) -> Result<(), AriError> {
+        let url = self.url(&["channels", channel, "moh"]);
+        self.send_tolerating_missing(self.request(Method::DELETE, &url))
+            .await
+    }
+
+    /// Fa sentire il tono di chiamata al canale (`POST /channels/{id}/ring`).
+    pub async fn ring(&self, channel: &str) -> Result<(), AriError> {
+        let url = self.url(&["channels", channel, "ring"]);
+        Self::expect_success(self.request(Method::POST, &url).send().await).await
+    }
+
+    /// Ferma il tono di chiamata; un canale già chiuso (404) non è un errore.
+    pub async fn stop_ring(&self, channel: &str) -> Result<(), AriError> {
+        let url = self.url(&["channels", channel, "ring"]);
+        self.send_tolerating_missing(self.request(Method::DELETE, &url))
+            .await
+    }
+
+    /// Riporta il canale nel dialplan, a `context,extension,priority`
+    /// (`POST /channels/{id}/continue`); esce dall'applicazione Stasis.
+    pub async fn continue_in_dialplan(
+        &self,
+        channel: &str,
+        context: &str,
+        extension: &str,
+        priority: u32,
+    ) -> Result<(), AriError> {
+        let url = self.url(&["channels", channel, "continue"]);
+        let priority = priority.to_string();
+        let response = self
+            .request(Method::POST, &url)
+            .query(&[
+                ("context", context),
+                ("extension", extension),
+                ("priority", priority.as_str()),
+            ])
+            .send()
+            .await;
+        Self::expect_success(response).await
+    }
+
+    /// Valore di una variabile di canale (`GET /channels/{id}/variable`);
+    /// `None` se non esiste (404 di Asterisk, che vale anche per un canale
+    /// già chiuso) o è vuota.
+    pub async fn get_variable(
+        &self,
+        channel: &str,
+        name: &str,
+    ) -> Result<Option<String>, AriError> {
+        let url = self.url(&["channels", channel, "variable"]);
+        let response = self
+            .request(Method::GET, &url)
+            .query(&[("variable", name)])
+            .send()
+            .await?;
+        match response.status() {
+            StatusCode::OK => Ok(response.json::<VariableValue>().await?.value),
+            StatusCode::NOT_FOUND => Ok(None),
+            StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
+            other => Err(AriError::UnexpectedStatus(other.as_u16())),
+        }
+    }
+
+    /// Imposta una variabile di canale (`POST /channels/{id}/variable`).
+    pub async fn set_variable(
+        &self,
+        channel: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), AriError> {
+        let url = self.url(&["channels", channel, "variable"]);
+        let response = self
+            .request(Method::POST, &url)
+            .query(&[("variable", name), ("value", value)])
+            .send()
+            .await;
+        Self::expect_success(response).await
+    }
+
+    /// Crea un canale verso `endpoint` e lo passa all'applicazione Stasis
+    /// (`POST /channels`); restituisce l'id del canale.
+    pub async fn originate_to_app(&self, request: &AppOriginate) -> Result<String, AriError> {
+        let url = self.url(&["channels"]);
+        let timeout = request.timeout_s.to_string();
+        let mut query = vec![
+            ("endpoint", request.endpoint.as_str()),
+            ("app", request.app.as_str()),
+        ];
+        let app_args = request.app_args.join(",");
+        if !request.app_args.is_empty() {
+            query.push(("appArgs", app_args.as_str()));
+        }
+        if let Some(originator) = &request.originator {
+            query.push(("originator", originator.as_str()));
+        }
+        if let Some(caller_id) = &request.caller_id {
+            query.push(("callerId", caller_id.as_str()));
+        }
+        query.push(("timeout", timeout.as_str()));
+        let response = self
+            .request(Method::POST, &url)
+            .query(&query)
+            .json(&serde_json::json!({ "variables": request.variables }))
+            .send()
+            .await?;
+        match response.status() {
+            StatusCode::OK => Ok(response.json::<CreatedChannel>().await?.id),
+            StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
+            other => Err(AriError::UnexpectedStatus(other.as_u16())),
+        }
+    }
+
+    /// Imposta lo stato di un device (`PUT /deviceStates/{name}`), per
+    /// esempio `Stasis:park:acme:1` su `INUSE` o `NOT_INUSE`: alimenta i BLF.
+    pub async fn set_device_state(&self, device: &str, state: &str) -> Result<(), AriError> {
+        let url = self.url(&["deviceStates", device]);
+        let response = self
+            .request(Method::PUT, &url)
+            .query(&[("deviceState", state)])
+            .send()
+            .await;
+        Self::expect_success(response).await
+    }
+}

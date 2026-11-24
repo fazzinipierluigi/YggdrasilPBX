@@ -1,0 +1,261 @@
+//! Bridge, controllo dei canali e originate verso l'applicazione: ogni
+//! chiamata del client colpisce il percorso, la query e il corpo attesi.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use axum::{
+    Router,
+    body::Bytes,
+    extract::State,
+    http::{Method, StatusCode, Uri},
+    response::IntoResponse,
+};
+use tokio::net::TcpListener;
+use yggdrasil_ari::{AppOriginate, AriClient, AriError};
+
+#[derive(Default)]
+struct Fake {
+    /// `metodo percorso?query` così come arriva sul filo.
+    seen: Mutex<Vec<String>>,
+    bodies: Mutex<Vec<String>>,
+}
+
+async fn handler(
+    State(fake): State<Arc<Fake>>,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> impl IntoResponse {
+    let path = uri.path().to_string();
+    fake.seen.lock().unwrap().push(format!(
+        "{method} {path}{}",
+        uri.query().map(|q| format!("?{q}")).unwrap_or_default()
+    ));
+    fake.bodies
+        .lock()
+        .unwrap()
+        .push(String::from_utf8_lossy(&body).into_owned());
+    match (method.as_str(), path.as_str()) {
+        ("GET", "/ari/bridges") => axum::Json(serde_json::json!([
+            {"id": "b1", "technology": "simple_bridge", "channels": ["c1", "c2"]},
+            {"id": "b2", "channels": []}
+        ]))
+        .into_response(),
+        ("POST", "/ari/channels") => {
+            axum::Json(serde_json::json!({"id": "chan-new", "name": "PJSIP/x"})).into_response()
+        }
+        ("GET", "/ari/channels/set/variable") => {
+            axum::Json(serde_json::json!({"value": "42"})).into_response()
+        }
+        ("GET", "/ari/channels/missing/variable") => StatusCode::NOT_FOUND.into_response(),
+        ("DELETE", "/ari/bridges/gone") => StatusCode::NOT_FOUND.into_response(),
+        ("DELETE", "/ari/channels/gone/moh") => StatusCode::NOT_FOUND.into_response(),
+        ("POST", "/ari/channels/gone/continue") => StatusCode::NOT_FOUND.into_response(),
+        _ => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+async fn start() -> (AriClient, Arc<Fake>) {
+    let fake = Arc::new(Fake::default());
+    let app = Router::new().fallback(handler).with_state(fake.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (AriClient::new(format!("http://{addr}/ari"), "u", "p"), fake)
+}
+
+fn seen(fake: &Fake) -> Vec<String> {
+    fake.seen.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn bridge_calls_hit_the_expected_paths() {
+    let (client, fake) = start().await;
+
+    client.create_bridge("b1", "mixing").await.unwrap();
+    client
+        .add_to_bridge("b1", "c1", Some("announcer"), true)
+        .await
+        .unwrap();
+    client.add_to_bridge("b1", "c2", None, false).await.unwrap();
+    client.remove_from_bridge("b1", "c1").await.unwrap();
+    client.destroy_bridge("b1").await.unwrap();
+    // Un bridge già sparito non è un errore.
+    client.destroy_bridge("gone").await.unwrap();
+
+    let bridges = client.bridges().await.unwrap();
+    assert_eq!(bridges.len(), 2);
+    assert_eq!(bridges[0].id, "b1");
+    assert_eq!(bridges[0].channels, ["c1", "c2"]);
+    assert!(bridges[1].channels.is_empty());
+
+    assert_eq!(
+        seen(&fake),
+        [
+            "POST /ari/bridges?type=mixing&bridgeId=b1",
+            "POST /ari/bridges/b1/addChannel?channel=c1&role=announcer&mute=true",
+            "POST /ari/bridges/b1/addChannel?channel=c2&mute=false",
+            "POST /ari/bridges/b1/removeChannel?channel=c1",
+            "DELETE /ari/bridges/b1",
+            "DELETE /ari/bridges/gone",
+            "GET /ari/bridges",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn channel_control_calls_hit_the_expected_paths() {
+    let (client, fake) = start().await;
+
+    client.start_moh("c1", Some("lotto")).await.unwrap();
+    client.start_moh("c1", None).await.unwrap();
+    client.stop_moh("c1").await.unwrap();
+    client.stop_moh("gone").await.unwrap();
+    client.ring("c1").await.unwrap();
+    client.stop_ring("c1").await.unwrap();
+    client
+        .continue_in_dialplan("c1", "tenant-acme", "s", 1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        client.continue_in_dialplan("gone", "x", "s", 1).await,
+        Err(AriError::UnexpectedStatus(404))
+    ));
+    client
+        .set_variable("c1", "TIMEOUT(absolute)", "0")
+        .await
+        .unwrap();
+    client
+        .set_device_state("Stasis:park:a b", "INUSE")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        seen(&fake),
+        [
+            "POST /ari/channels/c1/moh?mohClass=lotto",
+            "POST /ari/channels/c1/moh",
+            "DELETE /ari/channels/c1/moh",
+            "DELETE /ari/channels/gone/moh",
+            "POST /ari/channels/c1/ring",
+            "DELETE /ari/channels/c1/ring",
+            "POST /ari/channels/c1/continue?context=tenant-acme&extension=s&priority=1",
+            "POST /ari/channels/gone/continue?context=x&extension=s&priority=1",
+            "POST /ari/channels/c1/variable?variable=TIMEOUT%28absolute%29&value=0",
+            "PUT /ari/deviceStates/Stasis:park:a%20b?deviceState=INUSE",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn get_variable_reads_the_value_and_maps_404_to_none() {
+    let (client, fake) = start().await;
+
+    assert_eq!(
+        client
+            .get_variable("set", "TIMEOUT(absolute)")
+            .await
+            .unwrap(),
+        Some("42".to_string())
+    );
+    assert_eq!(client.get_variable("missing", "X").await.unwrap(), None);
+    assert_eq!(
+        seen(&fake)[0],
+        "GET /ari/channels/set/variable?variable=TIMEOUT%28absolute%29"
+    );
+}
+
+#[tokio::test]
+async fn ids_are_percent_encoded_in_the_path() {
+    let (client, fake) = start().await;
+
+    client.answer("a/b c").await.unwrap();
+    client.create_bridge("x/y", "mixing").await.unwrap();
+    client.remove_from_bridge("x/y", "a%b").await.unwrap();
+    client.ring("1700.1/../x").await.unwrap();
+
+    let seen = seen(&fake);
+    assert_eq!(seen[0], "POST /ari/channels/a%2Fb%20c/answer");
+    assert_eq!(seen[1], "POST /ari/bridges?type=mixing&bridgeId=x%2Fy");
+    assert_eq!(
+        seen[2],
+        "POST /ari/bridges/x%2Fy/removeChannel?channel=a%25b"
+    );
+    assert_eq!(seen[3], "POST /ari/channels/1700.1%2F..%2Fx/ring");
+}
+
+#[tokio::test]
+async fn originate_to_app_sends_app_args_and_variables() {
+    let (client, fake) = start().await;
+
+    let mut variables = BTreeMap::new();
+    variables.insert(
+        "PJSIP_HEADER(add,Alert-Info)".to_string(),
+        "info=alert-autoanswer".to_string(),
+    );
+    let id = client
+        .originate_to_app(&AppOriginate {
+            endpoint: "PJSIP/acme-101".to_string(),
+            app: "yggdrasil-services".to_string(),
+            app_args: vec!["page".to_string(), "acme".to_string(), "g1".to_string()],
+            originator: Some("c1".to_string()),
+            caller_id: Some("Ufficio".to_string()),
+            timeout_s: 30,
+            variables,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(id, "chan-new");
+    let request = seen(&fake)[0].clone();
+    let (head, query) = request.split_once('?').unwrap();
+    assert_eq!(head, "POST /ari/channels");
+    let query: Vec<(String, String)> = reqwest::Url::parse(&format!("http://x/?{query}"))
+        .unwrap()
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    let get = |name: &str| {
+        query
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(get("endpoint"), Some("PJSIP/acme-101"));
+    assert_eq!(get("app"), Some("yggdrasil-services"));
+    assert_eq!(get("appArgs"), Some("page,acme,g1"));
+    assert_eq!(get("originator"), Some("c1"));
+    assert_eq!(get("callerId"), Some("Ufficio"));
+    assert_eq!(get("timeout"), Some("30"));
+    let body: serde_json::Value = serde_json::from_str(&fake.bodies.lock().unwrap()[0]).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"variables": {
+            "PJSIP_HEADER(add,Alert-Info)": "info=alert-autoanswer"
+        }})
+    );
+}
+
+#[tokio::test]
+async fn originate_to_app_without_optionals_omits_them() {
+    let (client, fake) = start().await;
+    client
+        .originate_to_app(&AppOriginate {
+            endpoint: "PJSIP/acme-101".to_string(),
+            app: "app".to_string(),
+            app_args: vec![],
+            originator: None,
+            caller_id: None,
+            timeout_s: 20,
+            variables: BTreeMap::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        seen(&fake)[0],
+        "POST /ari/channels?endpoint=PJSIP%2Facme-101&app=app&timeout=20"
+    );
+}
