@@ -13,6 +13,7 @@ pub mod extension;
 pub mod follow_me;
 pub mod ivr;
 mod migrations;
+pub mod parking;
 pub mod queue;
 pub mod references;
 pub mod ring_group;

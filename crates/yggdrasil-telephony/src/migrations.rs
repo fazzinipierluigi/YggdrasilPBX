@@ -6,6 +6,7 @@ use crate::cdr::record::CDR_COLLECTION;
 use crate::cdr::store::ttl_index;
 use crate::extension::EXTENSIONS_COLLECTION;
 use crate::ivr::IVRS_COLLECTION;
+use crate::parking::{PARKED_CALLS_COLLECTION, PARKING_LOTS_COLLECTION};
 use crate::queue::QUEUE_AGENTS_COLLECTION;
 use crate::ring_group::RING_GROUPS_COLLECTION;
 use crate::route::{INBOUND_ROUTES_COLLECTION, OUTBOUND_ROUTES_COLLECTION};
@@ -363,6 +364,36 @@ fn follow_me_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Nomi predefiniti di MongoDB per gli indici del parcheggio.
+const PARKING_NAME_INDEX: &str = "name_1";
+const PARKING_NUMBER_INDEX: &str = "number_1";
+const PARKED_SLOT_INDEX: &str = "lot_1_slot_1";
+
+/// Indici unici dei lotti (nome, numero) e degli slot occupati
+/// (lotto e slot).
+fn parking_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        for keys in [doc! { "name": 1 }, doc! { "number": 1 }] {
+            db.collection::<Document>(PARKING_LOTS_COLLECTION)
+                .create_index(unique_index(keys))
+                .await?;
+        }
+        db.collection::<Document>(PARKED_CALLS_COLLECTION)
+            .create_index(unique_index(doc! { "lot": 1, "slot": 1 }))
+            .await?;
+        Ok(())
+    })
+}
+
+/// Toglie gli indici; le collezioni e i documenti restano.
+fn parking_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        drop_index_if_present(db, PARKING_LOTS_COLLECTION, PARKING_NAME_INDEX).await?;
+        drop_index_if_present(db, PARKING_LOTS_COLLECTION, PARKING_NUMBER_INDEX).await?;
+        drop_index_if_present(db, PARKED_CALLS_COLLECTION, PARKED_SLOT_INDEX).await
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -415,6 +446,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "cellulare «dopo» diventato follow-me attivo (squillo iniziale = ritardo, un passo esterno di 30 s senza conferma), indice unico delle copie degli operatori entrati (down: torna il cellulare dai follow-me con quella forma)",
             up: follow_me_up,
             down: follow_me_down,
+        },
+        MigrationStep {
+            version: 9,
+            description: "indici unici dei lotti di parcheggio (nome, numero) e degli slot occupati (lotto e slot); down toglie gli indici",
+            up: parking_up,
+            down: parking_down,
         },
     ],
 };

@@ -1,7 +1,8 @@
 //! Grafo dei riferimenti fra gli elementi del tenant: chi usa un elemento
 //! (blocca la cancellazione con `InUse`), i giri chiusi fra le destinazioni
 //! (rifiutati in scrittura con `Cycle`) e lo spazio dei numeri interni
-//! condiviso da interni, code, IVR e ring group.
+//! condiviso da interni, code, IVR, ring group e lotti di parcheggio (con i
+//! loro slot).
 //!
 //! I nodi del percorso di una chiamata sono IVR, ring group, code (le loro
 //! uscite) e interni con un follow-me (i suoi passi finali, vedi
@@ -33,6 +34,7 @@ pub enum Ref {
     Sound(String),
     Ivr(String),
     RingGroup(String),
+    ParkingLot(String),
     Queue(String),
     Extension(String),
     Class(String),
@@ -47,6 +49,7 @@ impl fmt::Display for Ref {
             Ref::Sound(name) => ("sound", name),
             Ref::Ivr(name) => ("ivr", name),
             Ref::RingGroup(name) => ("ring_group", name),
+            Ref::ParkingLot(name) => ("parking_lot", name),
             Ref::Queue(name) => ("queue", name),
             Ref::Extension(name) => ("extension", name),
             Ref::Class(name) => ("class", name),
@@ -130,6 +133,9 @@ pub async fn uses(db: &Database, target: &Ref) -> Result<Vec<Ref>, TelephonyErro
         }
         for group in list_ring_groups(db).await? {
             holders.push((Ref::RingGroup(group.name.clone()), group.references()));
+        }
+        for lot in crate::parking::list_lots(db).await? {
+            holders.push((Ref::ParkingLot(lot.name.clone()), lot.references()));
         }
     }
     for route in list_inbound_routes(db).await? {
@@ -276,7 +282,8 @@ pub(crate) async fn reject_cycle(
 }
 
 /// Chi ha il numero interno `number`: un interno, una coda, un IVR o un
-/// ring group (tutti nello stesso context del dialplan).
+/// ring group, un lotto di parcheggio o uno dei suoi slot (tutti nello
+/// stesso context del dialplan).
 pub async fn number_taken(db: &Database, number: &str) -> Result<Option<Ref>, TelephonyError> {
     if crate::extension::find_extension(db, number)
         .await?
@@ -300,6 +307,13 @@ pub async fn number_taken(db: &Database, number: &str) -> Result<Option<Ref>, Te
         .await?
     {
         return Ok(Some(Ref::RingGroup(group.name)));
+    }
+    // Numero del lotto o di uno dei suoi slot.
+    let slot = number.parse::<u32>().ok();
+    for lot in crate::parking::list_lots(db).await? {
+        if lot.number == number || slot.is_some_and(|slot| lot.contains_slot(slot)) {
+            return Ok(Some(Ref::ParkingLot(lot.name)));
+        }
     }
     Ok(None)
 }
