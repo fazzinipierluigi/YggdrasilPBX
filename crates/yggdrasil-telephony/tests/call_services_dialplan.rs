@@ -12,10 +12,13 @@ use std::collections::HashMap;
 use yggdrasil_db::{MigrationSet, TenantSlug, provision_tenant};
 use yggdrasil_telephony::class_of_service::create_class_of_service;
 use yggdrasil_telephony::config_gen::generate_config;
+use yggdrasil_telephony::config_gen::{PARK_RETURN_EXTEN, PARK_TIMEOUT_EXTEN, PARKER_VAR};
 use yggdrasil_telephony::extension::{create_extension, set_extension_options};
 use yggdrasil_telephony::ivr::{Ivr, create_ivr};
 use yggdrasil_telephony::page_group::{PAGE_GROUPS_COLLECTION, PageGroup, create_page_group};
-use yggdrasil_telephony::parking::{PARKING_LOTS_COLLECTION, ParkingLot, create_lot};
+use yggdrasil_telephony::parking::{
+    PARKING_LOTS_COLLECTION, ParkTimeout, ParkingLot, create_lot, find_lot, update_lot,
+};
 use yggdrasil_telephony::route::{Destination, DestinationKind, create_inbound_route_with_class};
 use yggdrasil_telephony::sound::{SoundOrigin, create_sound};
 use yggdrasil_telephony::trunk::create_trunk;
@@ -266,6 +269,9 @@ async fn lot_and_slot_enter_stasis_with_generated_args() {
         park_on_slot.vars["YGG_SERVICE_FALLBACK"],
         "tenant-acme-park_auto,fallback,1"
     );
+    // L'ingresso nel parcheggio toglie `BLINDTRANSFER`.
+    assert_eq!(park_on_slot.vars["BLINDTRANSFER"], "");
+    assert_eq!(transferred.vars["BLINDTRANSFER"], "");
 
     // Paging da un interno autorizzato.
     let page = dial(&generated, "acme", "101", &phone("acme", "101", "800"));
@@ -417,17 +423,19 @@ async fn trunk_cannot_reach_slots_or_groups() {
     let generated = generate(&mongo).await;
     let trunk = "from-trunk-acme-prov";
     for number in ["700", "701", "800", "801"] {
-        // Un DID con quel numero non entra nel tenant.
-        if find_exten(&generated.contexts, trunk, number).is_some() {
-            let call = Call {
-                number: number.to_string(),
-                endpoint: Some("acme-prov".to_string()),
-                vars: HashMap::from([("CALLERID(num)".to_string(), CALLER.to_string())]),
-                ..Call::default()
-            };
-            let outcome = run(&generated.contexts, trunk, number, &call);
-            assert!(outcome.stasis.is_empty(), "{number}: {outcome:?}");
-        }
+        // Un DID con quel numero non entra nel tenant: lo prende il ramo
+        // «DID senza rotta» del trunk, che chiude.
+        assert!(find_exten(&generated.contexts, trunk, number).is_some());
+        let call = Call {
+            number: number.to_string(),
+            endpoint: Some("acme-prov".to_string()),
+            vars: HashMap::from([("CALLERID(num)".to_string(), CALLER.to_string())]),
+            ..Call::default()
+        };
+        let outcome = run(&generated.contexts, trunk, number, &call);
+        assert!(outcome.stasis.is_empty(), "{number}: {outcome:?}");
+        assert!(outcome.dials.is_empty(), "{number}: {outcome:?}");
+        assert_ne!(outcome.end, End::Answered, "{number}: {outcome:?}");
         // La composizione diretta dell'IVR raggiunge solo gli interni.
         let call = Call {
             number: DID.to_string(),
@@ -572,4 +580,119 @@ async fn references_to_deleted_things_are_skipped() {
     // Il lotto valido resta.
     let outcome = dial(&generated, "acme", "102", &phone("acme", "102", "700"));
     assert_eq!(outcome.stasis, ["yggdrasil-services,park,acme,auto,"]);
+}
+
+/// La chiamata parcheggiata (dal trunk) che il runtime manda all'exten
+/// `exten` del lotto `auto`, con `YGG_PARKER` = `parker` e il limite
+/// assoluto ancora attivo.
+fn leaving(generated: &Generated, exten: &str, parker: &str, call: Call) -> Outcome {
+    let mut call = Call {
+        number: exten.to_string(),
+        endpoint: Some("acme-prov".to_string()),
+        ..call
+    };
+    call.vars
+        .insert("CALLERID(num)".to_string(), CALLER.to_string());
+    call.vars
+        .insert("TIMEOUT(absolute)".to_string(), "420".to_string());
+    call.vars.insert(PARKER_VAR.to_string(), parker.to_string());
+    run(&generated.contexts, "tenant-acme-park_auto", exten, &call)
+}
+
+#[tokio::test]
+async fn park_timeout_goes_to_destination() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo, "acme").await;
+    let mut lot = find_lot(&db, "auto").await.unwrap().unwrap();
+    lot.on_timeout = ParkTimeout::Destination(to(DestinationKind::Extension, "101"));
+    update_lot(&db, &lot).await.unwrap();
+    let generated = generate(&mongo).await;
+    let outcome = leaving(&generated, PARK_TIMEOUT_EXTEN, "102", Call::default());
+    assert_eq!(outcome.endpoints(), ["acme-101"], "{outcome:?}");
+    assert_eq!(outcome.end, End::Answered);
+    assert_eq!(outcome.vars["TIMEOUT(absolute)"], "0");
+}
+
+#[tokio::test]
+async fn park_timeout_returns_to_parker() {
+    let mongo = common::start().await;
+    tenant(&mongo, "acme").await;
+    let generated = generate(&mongo).await;
+    for exten in [PARK_TIMEOUT_EXTEN, PARK_RETURN_EXTEN] {
+        let outcome = leaving(&generated, exten, "102", Call::default());
+        assert_eq!(outcome.endpoints(), ["acme-102"], "{exten}: {outcome:?}");
+        assert_eq!(outcome.end, End::Answered);
+        assert!(
+            outcome.dial_args.contains(&"PJSIP/acme-102,30".to_string()),
+            "{exten}: {outcome:?}"
+        );
+        assert_eq!(outcome.vars["TIMEOUT(absolute)"], "0", "{exten}");
+    }
+}
+
+#[tokio::test]
+async fn return_with_unknown_or_forged_parker_goes_to_fallback() {
+    let mongo = common::start().await;
+    tenant(&mongo, "acme").await;
+    tenant(&mongo, "beta").await;
+    let generated = generate(&mongo).await;
+    for parker in ["", "999", "102&PJSIP/beta-101", "beta-101", "${EXTEN}"] {
+        let outcome = leaving(&generated, PARK_RETURN_EXTEN, parker, Call::default());
+        // La riserva del lotto è l'interno 100.
+        assert_eq!(outcome.endpoints(), ["acme-100"], "{parker}: {outcome:?}");
+        assert_eq!(outcome.vars["TIMEOUT(absolute)"], "0", "{parker}");
+    }
+}
+
+#[tokio::test]
+async fn return_no_answer_goes_to_fallback() {
+    let mongo = common::start().await;
+    tenant(&mongo, "acme").await;
+    let generated = generate(&mongo).await;
+    let call = Call {
+        outcomes: HashMap::from([("acme-102".to_string(), "NOANSWER".to_string())]),
+        ..Call::default()
+    };
+    let outcome = leaving(&generated, PARK_TIMEOUT_EXTEN, "102", call);
+    assert_eq!(outcome.endpoints(), ["acme-102", "acme-100"], "{outcome:?}");
+    assert_eq!(outcome.end, End::Answered);
+    assert_eq!(outcome.vars["TIMEOUT(absolute)"], "0");
+}
+
+#[tokio::test]
+async fn timeout_to_a_deleted_destination_goes_to_fallback() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo, "acme").await;
+    let mut lot = ParkingLot::new(
+        "scaduto",
+        "770",
+        771,
+        2,
+        to(DestinationKind::Extension, "100"),
+    );
+    lot.on_timeout = ParkTimeout::Destination(to(DestinationKind::Extension, "999"));
+    db.collection::<ParkingLot>(PARKING_LOTS_COLLECTION)
+        .insert_one(lot)
+        .await
+        .unwrap();
+    let generated = generate(&mongo).await;
+    assert!(
+        generated.logs.contains("uscita al timeout"),
+        "{}",
+        generated.logs
+    );
+    let call = Call {
+        number: PARK_TIMEOUT_EXTEN.to_string(),
+        endpoint: Some("acme-prov".to_string()),
+        vars: HashMap::from([("TIMEOUT(absolute)".to_string(), "420".to_string())]),
+        ..Call::default()
+    };
+    let outcome = run(
+        &generated.contexts,
+        "tenant-acme-park_scaduto",
+        PARK_TIMEOUT_EXTEN,
+        &call,
+    );
+    assert_eq!(outcome.endpoints(), ["acme-100"], "{outcome:?}");
+    assert_eq!(outcome.vars["TIMEOUT(absolute)"], "0");
 }

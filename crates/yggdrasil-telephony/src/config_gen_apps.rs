@@ -874,7 +874,7 @@ impl<'a> AppTargets<'a> {
     /// postazione che occupa (Ruling 8), mai il suo follow-me. `extra` si
     /// aggiunge alle destinazioni del `Dial` (`&…`), `timeout` e `options`
     /// sono i suoi argomenti (vuoti se non servono).
-    fn phone_steps(
+    pub(super) fn phone_steps(
         &self,
         extension: &str,
         extra: &str,

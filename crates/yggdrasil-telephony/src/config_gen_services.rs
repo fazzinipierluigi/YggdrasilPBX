@@ -28,20 +28,25 @@
 //! `BLINDTRANSFER` (il nome del canale di chi trasferisce) sul canale
 //! trasferito alla cieca prima che esegua il dialplan. Con `BLINDTRANSFER`
 //! lo slot parcheggia su quello slot invece di riprendere. La variabile resta sul
-//! canale: un canale trasferito alla cieca altrove che arrivasse poi a uno
-//! slot parcheggerebbe, ma da IVR, code e ring group gli slot non si
-//! raggiungono. Il trasferimento assistito verso uno slot è una chiamata
+//! canale: l'ingresso nel parcheggio la toglie, così l'uscita dal
+//! parcheggio non parcheggia di nuovo; un canale trasferito alla cieca
+//! altrove che arrivasse poi a uno slot parcheggerebbe, ma da IVR, code e
+//! ring group gli slot non si raggiungono. Il trasferimento assistito verso uno slot è una chiamata
 //! dello slot (ripresa) del telefono che trasferisce.
 //!
 //! Nomi generati (lo slug non contiene `_`, gli identificatori non
 //! contengono `-`; i nomi lunghi passano da [`context_name`]):
-//! - `tenant-{slug}-park_{lotto}`: exten `park` (numero del lotto), un exten
-//!   per slot e `fallback`, la destinazione di riserva del lotto;
+//! - `tenant-{slug}-park_{lotto}` ([`park_context`]): exten `park` (numero
+//!   del lotto), un exten per slot, [`PARK_FALLBACK_EXTEN`] (la destinazione
+//!   di riserva del lotto), [`PARK_TIMEOUT_EXTEN`] (l'uscita al timeout) e
+//!   [`PARK_RETURN_EXTEN`] (il ritorno a chi ha parcheggiato, letto da
+//!   [`PARKER_VAR`]); tutti e tre azzerano `TIMEOUT(absolute)`;
 //! - `tenant-{slug}-page_{gruppo}`: exten `s` del gruppo;
 //!   `tenant-{slug}-pga_{gruppo}`: un exten per interno autorizzato;
 //! - `tenant-{slug}-sys_svc`: `busy` (riserva di ripresa e paging) e `denied`;
 //!   `tenant-{slug}-sys_svcint`: un exten per interno del tenant, chi può
-//!   riprendere.
+//!   riprendere e a chi si può tornare; `tenant-{slug}-sys_svcring`: un exten
+//!   per interno che ne fa squillare i telefoni (per il ritorno).
 //!
 //! Nessun context di questo modulo ha l'exten `T`: allo scadere di
 //! `TIMEOUT(absolute)` Asterisk la eseguirebbe invece di chiudere (prova su
@@ -58,7 +63,9 @@ use super::apps::{AppTargets, DENIED_SOUND, in_range};
 use super::{context_name, exten_block};
 use crate::extension::Extension;
 use crate::page_group::{PAGE_SECONDS_RANGE, PageGroup};
-use crate::parking::{MAX_SLOT_NUMBER, PARK_TIMEOUT_RANGE, ParkingLot, SLOT_COUNT_RANGE};
+use crate::parking::{
+    MAX_SLOT_NUMBER, PARK_TIMEOUT_RANGE, ParkTimeout, ParkingLot, SLOT_COUNT_RANGE,
+};
 use crate::validation::validate_identifier;
 use std::collections::HashSet;
 
@@ -80,6 +87,34 @@ pub const PARK_LIMIT_MARGIN_S: u32 = 300;
 /// Secondi aggiunti alla durata massima del paging per `TIMEOUT(absolute)`.
 pub const PAGE_LIMIT_MARGIN_S: u32 = 30;
 
+/// Exten del context del lotto ([`park_context`]) con la destinazione di
+/// riserva: lotto pieno, chi ha parcheggiato non risponde o non è un
+/// interno, applicazione non connessa.
+pub const PARK_FALLBACK_EXTEN: &str = "fallback";
+
+/// Exten del context del lotto a cui il runtime manda con `continue`
+/// (priorità 1) la chiamata parcheggiata allo scadere del timeout: la destinazione
+/// `on_timeout` del lotto, oppure [`PARK_RETURN_EXTEN`] per
+/// «torna a chi ha parcheggiato». Una destinazione sparita va a
+/// [`PARK_FALLBACK_EXTEN`].
+pub const PARK_TIMEOUT_EXTEN: &str = "timeout";
+
+/// Exten del context del lotto che fa squillare per
+/// [`PARK_RETURN_RING_S`] secondi chi ha parcheggiato, letto da
+/// [`PARKER_VAR`]; senza risposta, o se il valore non è un interno del
+/// tenant, la chiamata va a [`PARK_FALLBACK_EXTEN`].
+pub const PARK_RETURN_EXTEN: &str = "return";
+
+/// Variabile di canale che il runtime scrive sulla chiamata parcheggiata
+/// prima di mandarla a [`PARK_TIMEOUT_EXTEN`] o [`PARK_RETURN_EXTEN`]: il
+/// numero dell'interno che ha parcheggiato (vuoto se non è noto). Il
+/// dialplan la passa da `FILTER` e la accetta solo se è un interno del
+/// tenant.
+pub const PARKER_VAR: &str = "YGG_PARKER";
+
+/// Secondi di squillo del ritorno a chi ha parcheggiato.
+pub const PARK_RETURN_RING_S: u32 = 30;
+
 /// Timeout del lotto e durata del paging predefiniti, per valori fuori
 /// intervallo (documenti scritti a mano).
 const DEFAULT_PARK_TIMEOUT_S: u32 = 120;
@@ -88,7 +123,9 @@ const DEFAULT_PAGE_SECONDS: u32 = 120;
 /// Secondi del tono di occupato prima della chiusura.
 const BUSY_TONE_S: u32 = 10;
 
-fn park_context(slug: &str, lot: &str) -> String {
+/// Context del lotto `lot` (il nome) del tenant `slug`: è anche il context di
+/// [`SERVICE_FALLBACK_VAR`] per il parcheggio.
+pub fn park_context(slug: &str, lot: &str) -> String {
     context_name(format!("tenant-{slug}-park_{lot}"))
 }
 
@@ -106,6 +143,13 @@ fn services_context(slug: &str) -> String {
 
 fn internal_callers_context(slug: &str) -> String {
     format!("tenant-{slug}-sys_svcint")
+}
+
+/// Context con un exten per interno che ne fa squillare i telefoni e la
+/// postazione occupata, senza cellulare né follow-me: il ritorno da
+/// parcheggio lo chiama con un canale `Local`.
+fn ring_context(slug: &str) -> String {
+    format!("tenant-{slug}-sys_svcring")
 }
 
 /// Device `Custom:` dello slot, per i tasti BLF.
@@ -244,18 +288,19 @@ pub(super) fn services_dialplan(
         );
         let limit = Some(timeout + PARK_LIMIT_MARGIN_S);
         let context = park_context(slug, name);
-        let fallback = format!("{context},fallback,1");
+        let fallback = format!("{context},{PARK_FALLBACK_EXTEN},1");
         let mut text = format!("[{context}]\n");
-        text.push_str(&exten_block(
-            "park",
-            &stasis_steps(
-                "",
-                language,
-                &fallback,
-                limit,
-                &format!("park,{slug},{name},"),
-            ),
+        // `BLINDTRANSFER` resta sul canale: si toglie, così un'uscita dal
+        // parcheggio che arrivasse a uno slot non parcheggerebbe di nuovo.
+        let mut steps = vec!["Set(BLINDTRANSFER=)".to_string()];
+        steps.extend(stasis_steps(
+            "",
+            language,
+            &fallback,
+            limit,
+            &format!("park,{slug},{name},"),
         ));
+        text.push_str(&exten_block("park", &steps));
         out.internal.push_str(&format!(
             "exten => {number},1,Goto({context},park,1)\n",
             number = lot.number
@@ -263,7 +308,10 @@ pub(super) fn services_dialplan(
         out.numbers.push(lot.number.clone());
         used.insert(lot.number.clone());
         for slot in lot.slots() {
-            let mut steps = vec!["GotoIf($[\"${BLINDTRANSFER}\"=\"\"]?retrieve)".to_string()];
+            let mut steps = vec![
+                "GotoIf($[\"${BLINDTRANSFER}\"=\"\"]?retrieve)".to_string(),
+                "Set(BLINDTRANSFER=)".to_string(),
+            ];
             steps.extend(stasis_steps(
                 "",
                 language,
@@ -294,7 +342,40 @@ pub(super) fn services_dialplan(
         // alla destinazione di riserva.
         let mut steps = vec!["Set(TIMEOUT(absolute)=0)".to_string()];
         steps.extend(apps.steps(&owner, &lot.fallback, None));
-        text.push_str(&exten_block("fallback", &steps));
+        text.push_str(&exten_block(PARK_FALLBACK_EXTEN, &steps));
+        // Uscita al timeout, senza limite assoluto.
+        let mut steps = vec!["Set(TIMEOUT(absolute)=0)".to_string()];
+        match &lot.on_timeout {
+            ParkTimeout::ReturnToParker => {
+                steps.push(format!("Goto({context},{PARK_RETURN_EXTEN},1)"));
+            }
+            ParkTimeout::Destination(destination) if apps.exists(destination) => {
+                steps.extend(apps.steps(&owner, destination, None));
+            }
+            ParkTimeout::Destination(destination) => {
+                tracing::warn!(
+                    "tenant {slug}: {owner}, uscita al timeout: {} {} inesistente o non valido; destinazione di riserva",
+                    destination.kind.as_storage_str(),
+                    destination.number.escape_debug()
+                );
+                steps.push(format!("Goto({fallback})"));
+            }
+        }
+        text.push_str(&exten_block(PARK_TIMEOUT_EXTEN, &steps));
+        // Ritorno a chi ha parcheggiato: solo un interno del tenant.
+        let steps = [
+            "Set(TIMEOUT(absolute)=0)".to_string(),
+            format!("Set({PARKER_VAR}=${{FILTER(0-9a-zA-Z_,${{{PARKER_VAR}}})}})"),
+            format!(
+                "GotoIf($[! ${{DIALPLAN_EXISTS({internal_callers},${{{PARKER_VAR}}},1)}}]?{fallback})"
+            ),
+            format!(
+                "Dial(Local/${{{PARKER_VAR}}}@{},{PARK_RETURN_RING_S})",
+                ring_context(slug)
+            ),
+            format!("Goto({fallback})"),
+        ];
+        text.push_str(&exten_block(PARK_RETURN_EXTEN, &steps));
         text.push('\n');
         out.contexts.push_str(&text);
     }
@@ -399,6 +480,13 @@ pub(super) fn services_dialplan(
         text.push_str(&format!("\n[{internal_callers}]\n"));
         for extension in &callers {
             text.push_str(&format!("exten => {},1,NoOp()\n", extension.number));
+        }
+        text.push_str(&format!("\n[{}]\n", ring_context(slug)));
+        for extension in &callers {
+            let number = extension.number.as_str();
+            let mut steps = apps.phone_steps(number, "", &PARK_RETURN_RING_S.to_string(), "");
+            steps.push("Hangup()".to_string());
+            text.push_str(&exten_block(number, &steps));
         }
         text.push('\n');
         out.contexts.push_str(&text);
