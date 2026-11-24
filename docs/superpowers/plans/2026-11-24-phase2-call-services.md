@@ -42,12 +42,12 @@
 **Interfaces:**
 - Produces: la sequenza ARI verificata per i tre comportamenti, citata dai Task 2 e 7.
 
-- [ ] **Step 1: Avviare Asterisk 22.11 del tarball in un container con un dialplan minimo e un'app Stasis di prova guidata da `curl` e `websocat` o da un piccolo binario di prova**
-- [ ] **Step 2: Provare il trasferimento assistito.** A parla con B, A consulta il numero del lotto (canale in Stasis), A invia REFER con `Replaces`. Registrare eventi ricevuti (`ChannelTransfer`, `BridgeAttendedTransfer`, `StasisStart` con `replace_channel`) e quale canale resta nell'app.
-- [ ] **Step 3: Provare `TIMEOUT(absolute)`.** Impostato dal dialplan prima di `Stasis()`: verificare che chiuda il canale con WebSocket disconnesso, e che `POST /channels/{id}/variable` con `TIMEOUT(absolute)=0` lo annulli.
-- [ ] **Step 4: Provare i trasferimenti da un bridge Stasis.** Conversazione ripresa in un bridge `mixing`: REFER cieco e assistito di una delle due parti. Registrare esito ed eventi.
-- [ ] **Step 5: Provare che i canali restino vivi chiudendo il solo WebSocket e riaprendolo**, e che `GET /channels` e `GET /bridges` li restituiscano.
-- [ ] **Step 6: Scrivere gli esiti in `docs/progress/tasks/2026-11-24-prova-ari-servizi.md`.** Se uno dei tre comportamenti non è realizzabile, **fermarsi e tornare dall'utente** senza iniziare il Task 2.
+- [x] **Step 1: Avviare Asterisk 22.11 del tarball in un container con un dialplan minimo e un'app Stasis di prova guidata da `curl` e `websocat` o da un piccolo binario di prova**
+- [x] **Step 2: Provare il trasferimento assistito.** A parla con B, A consulta il numero del lotto (canale in Stasis), A invia REFER con `Replaces`. Registrare eventi ricevuti (`ChannelTransfer`, `BridgeAttendedTransfer`, `StasisStart` con `replace_channel`) e quale canale resta nell'app.
+- [x] **Step 3: Provare `TIMEOUT(absolute)`.** Impostato dal dialplan prima di `Stasis()`: verificare che chiuda il canale con WebSocket disconnesso, e che `POST /channels/{id}/variable` con `TIMEOUT(absolute)=0` lo annulli.
+- [x] **Step 4: Provare i trasferimenti da un bridge Stasis.** Conversazione ripresa in un bridge `mixing`: REFER cieco e assistito di una delle due parti. Registrare esito ed eventi.
+- [x] **Step 5: Provare che i canali restino vivi chiudendo il solo WebSocket e riaprendolo**, e che `GET /channels` e `GET /bridges` li restituiscano.
+- [x] **Step 6: Scrivere gli esiti in `docs/progress/tasks/2026-11-24-prova-ari-servizi.md`.** Se uno dei tre comportamenti non è realizzabile, **fermarsi e tornare dall'utente** senza iniziare il Task 2.
 - [ ] **Step 7: Commit** `test: prova ARI di trasferimenti e limite assoluto`
 
 ### Task 2: Client ARI — bridge, controllo dei canali, eventi
