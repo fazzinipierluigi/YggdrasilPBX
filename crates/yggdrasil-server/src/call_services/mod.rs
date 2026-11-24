@@ -1,6 +1,6 @@
 //! Applicazione ARI `yggdrasil-services` ([`SERVICES_APP`]): i servizi di
-//! chiamata che restano in Stasis (parcheggio, e con i task successivi paging
-//! e filtro segretaria). Vedi
+//! chiamata che restano in Stasis (parcheggio, paging e, con il task
+//! successivo, filtro segretaria). Vedi
 //! `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`, §1-§3,
 //! e la prova su Asterisk reale `docs/progress/tasks/2026-11-24-prova-ari-servizi.md`.
 //!
@@ -13,6 +13,11 @@
 //! - `Start` apre una sessione ([`Session::open`], legata al canale prima di
 //!   avviare il task, così nessun evento va perso) e la passa a [`dispatch`],
 //!   che sceglie il servizio da `args[0]`;
+//! - `Start` di un telefono chiamato dal paging (`args[0]` è
+//!   [`paging::PAGE_MEMBER_ARG`], `args[1]` il canale di chi chiama) non apre
+//!   una sessione: va alla sessione dell'annuncio, che il canale sia già
+//!   legato (dopo l'originate) o no (ritrovata da `args[1]`). Senza sessione
+//!   (annuncio finito) il telefono è chiuso;
 //! - `Transfer { channel, replaced }` lega il canale nuovo alla sessione del
 //!   canale sostituito e le inoltra l'evento: il canale nuovo entra con
 //!   `args` vuoti, quindi servizio, tenant e slot vengono solo dalla
@@ -30,12 +35,13 @@
 //! scritti dal dialplan generato ([`tenant_db`]): argomenti non validi
 //! mandano il canale alla sua riserva. Nessun log riporta numeri di telefono.
 //!
-//! Per collegare un servizio nuovo (paging, filtro) basta un ramo in
-//! [`dispatch`] con una funzione `async fn(Session, &[String])`, che usa
+//! Per collegare un servizio nuovo (filtro) basta un ramo in [`dispatch`]
+//! con una funzione `async fn(Session, &[String])`, che usa
 //! [`Session::next`] per gli eventi e [`Session::bind`] per i canali che
 //! crea; [`SessionEvent::Reconnected`] gli dice che la connessione è
 //! tornata (il paging in corso si chiude).
 
+pub mod paging;
 pub mod parking;
 pub mod reconcile;
 
@@ -367,7 +373,8 @@ pub async fn dispatch(session: Session, args: Vec<String>) {
     match args.first().map(String::as_str) {
         Some("park") => parking::park(session, &args).await,
         Some("retrieve") => parking::retrieve(session, &args).await,
-        // `page` (Task 8) e `filter` (Task 9) si aggiungono qui.
+        Some("page") => paging::page(session, &args).await,
+        // `filter` (Task 9) si aggiunge qui.
         _ => {
             tracing::warn!("servizi di chiamata: servizio sconosciuto; ramo di riserva");
             to_fallback(session.ari.as_ref(), &session.channel).await;
@@ -399,6 +406,27 @@ pub async fn run_services(
                     sessions.clone(),
                     startup.clone(),
                 )));
+            }
+            StasisEvent::Start { ref args, .. }
+                if args.first().map(String::as_str) == Some(paging::PAGE_MEMBER_ARG) =>
+            {
+                let owner = sessions
+                    .get(&channel)
+                    .or_else(|| args.get(1).and_then(|caller| sessions.get(caller)));
+                match owner {
+                    Some(sender) => {
+                        sessions.bind(&channel, &sender);
+                        let _ = sender.send(SessionEvent::Stasis(event));
+                    }
+                    None => {
+                        let ari = ari.clone();
+                        tokio::spawn(async move {
+                            if let Err(error) = ari.hangup(&channel).await {
+                                tracing::debug!("riaggancio: {error}");
+                            }
+                        });
+                    }
+                }
             }
             StasisEvent::Start { args, .. } => {
                 let session =

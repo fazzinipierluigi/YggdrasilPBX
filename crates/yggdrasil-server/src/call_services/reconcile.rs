@@ -17,9 +17,18 @@
 //! - Canale dell'applicazione (`Stasis(yggdrasil-services,…)`) senza sessione
 //!   né record: al ramo di riserva del suo servizio ([`super::to_fallback`]).
 //! - Un record il cui canale è di una sessione viva resta a lei.
+//! - Paging in corso: chiuso. La sessione dell'annuncio lo chiude da sé con
+//!   [`SessionEvent::Reconnected`]; un bridge di paging ([`PAGE_BRIDGE_PREFIX`])
+//!   il cui canale di chi chiama non è di una sessione viva (un `yggdrasil`
+//!   precedente) è distrutto, e i suoi canali vanno con gli altri canali
+//!   dell'applicazione senza sessione (chi chiama all'occupato, i telefoni
+//!   chiusi: non hanno un ramo di riserva). Una sessione apre l'annuncio
+//!   legata al canale di chi chiama prima di creare il bridge, quindi un
+//!   annuncio che si sta costruendo non si tocca.
 //! - All'avvio (`startup`) gli stati BLF di tutti gli slot sono riscritti:
 //!   `INUSE` solo per gli slot con un record rimasto.
 
+use super::paging::PAGE_BRIDGE_PREFIX;
 use super::parking::{Target, conversation, parked, renew_limit, reserved, set_blf};
 use super::{ServicesAri, ServicesContext, Session, SessionEvent, Sessions, internal, to_fallback};
 use crate::services::ServiceError;
@@ -46,6 +55,8 @@ pub struct ReconcileReport {
     pub removed: usize,
     /// Canali dell'applicazione senza sessione mandati alla riserva.
     pub fallback: usize,
+    /// Bridge di paging senza sessione distrutti.
+    pub pages: usize,
 }
 
 /// Canale fermo in `Stasis(yggdrasil-services,…)`.
@@ -124,6 +135,18 @@ pub async fn reconcile(
             }
         }
         Err(error) => failure = Some(internal(error)),
+    }
+
+    for bridge in &bridges {
+        let Some(caller) = bridge.id.strip_prefix(PAGE_BRIDGE_PREFIX) else {
+            continue;
+        };
+        if sessions.get(caller).is_none() {
+            match ari.destroy_bridge(&bridge.id).await {
+                Ok(()) => report.pages += 1,
+                Err(error) => failure = Some(unavailable(error)),
+            }
+        }
     }
 
     let orphans: Vec<&str> = channels
