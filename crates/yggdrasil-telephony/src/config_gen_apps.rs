@@ -416,7 +416,12 @@ impl<'a> AppTargets<'a> {
 
     /// La destinazione `destination` di `owner` (`role`: «l'opzione 1»,
     /// «nessuna scelta»…), o il riaggancio con un `warn` se non esiste.
-    fn or_hangup(&self, owner: &str, role: &str, destination: &Destination) -> Destination {
+    pub(super) fn or_hangup(
+        &self,
+        owner: &str,
+        role: &str,
+        destination: &Destination,
+    ) -> Destination {
         if self.exists(destination) {
             return destination.clone();
         }
@@ -424,7 +429,7 @@ impl<'a> AppTargets<'a> {
             "tenant {}: {owner}, {role}: {} {} inesistente o non valido; riaggancio",
             self.slug,
             destination.kind.as_storage_str(),
-            destination.number.escape_debug()
+            logged_target(destination)
         );
         Destination::new(DestinationKind::Hangup, "")
     }
@@ -658,7 +663,7 @@ impl<'a> AppTargets<'a> {
                 tracing::warn!(
                     "tenant {slug}: {owner}, opzione {key}: {} {} inesistente o non valido; il tasto diventa non valido",
                     destination.kind.as_storage_str(),
-                    destination.number.escape_debug()
+                    logged_target(destination)
                 );
                 continue;
             }
@@ -1583,7 +1588,7 @@ impl<'a> AppTargets<'a> {
                 tracing::warn!(
                     "tenant {slug}: {owner}: il passo {} {} è inesistente o non valido; saltato",
                     destination.kind.as_storage_str(),
-                    destination.number.escape_debug()
+                    logged_target(destination)
                 );
                 continue;
             }
@@ -1665,7 +1670,7 @@ impl<'a> AppTargets<'a> {
                 tracing::warn!(
                     "tenant {slug}: {owner}: il passo finale {} {} è inesistente o non valido; saltato",
                     destination.kind.as_storage_str(),
-                    destination.number.escape_debug()
+                    logged_target(destination)
                 );
                 steps.push("Hangup()".to_string());
             }
@@ -2010,6 +2015,16 @@ pub fn refused_exits_for_number(
         })
         .into_iter()
         .collect()
+}
+
+/// Il bersaglio di una destinazione per i log: il numero o il nome
+/// dell'elemento, mai un numero esterno (un numero di telefono non va nei
+/// log).
+pub(super) fn logged_target(destination: &Destination) -> String {
+    match destination.kind {
+        DestinationKind::External => "(numero esterno)".to_string(),
+        _ => destination.number.escape_debug().to_string(),
+    }
 }
 
 /// Il follow-me di `extension` se la generazione può usarlo: non su una

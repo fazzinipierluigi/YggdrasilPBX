@@ -1159,7 +1159,7 @@ fn inbound_trunk_context(
                     "tenant {slug}: la regola {position} della rotta in entrata {} punta a {} {}, inesistente o non valido; saltata",
                     route.name,
                     destination.kind.as_storage_str(),
-                    destination.number.escape_debug()
+                    apps::logged_target(destination)
                 );
                 continue;
             };

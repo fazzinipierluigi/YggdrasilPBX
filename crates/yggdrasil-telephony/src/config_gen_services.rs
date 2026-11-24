@@ -68,8 +68,11 @@
 //! l'interno o verso una destinazione che lo fa squillare) non è filtrata due
 //! volte per lo stesso interno, e nessun giro si crea fra due interni
 //! filtrati. Le segretarie squillano sui loro telefoni, mai dal loro filtro.
+//! Il segno è scritto già all'ingresso, prima di `Stasis`: una chiamata
+//! filtrata che l'uscita manda a un IVR può comporre lì l'interno e
+//! raggiungerlo senza un secondo filtro (scelta accettata: evita i giri).
 //!
-//! Context `tenant-{slug}-filter-{interno}` ([`filter_context`]):
+//! Context `tenant-{slug}-sf_{interno}` ([`filter_context`]):
 //! - `s`: scrive [`FILTER_CALLER_VAR`] e [`FILTER_INTERNAL_VAR`] (chi
 //!   chiama, già normalizzato, per `filter_decision` del runtime) ed entra
 //!   in Stasis con `filter,{slug},{interno}`; ramo di riserva
@@ -111,6 +114,7 @@
 
 use super::apps::{
     AppTargets, DENIED_SOUND, FOLLOW_ME_OFF_SOUND, FOLLOW_ME_ON_SOUND, follow_me_on_test, in_range,
+    logged_target,
 };
 use super::{CALLER_NUMBER, FILTER_PASS_PATTERN, context_name, exten_block};
 use crate::extension::Extension;
@@ -213,7 +217,7 @@ pub fn filter_key(slug: &str, extension: &str) -> String {
 /// Context del filtro dell'interno `extension`, con [`FILTER_PASS_EXTEN`],
 /// [`FILTER_SCREEN_EXTEN`] e [`FILTER_EXIT_EXTEN`] per il runtime.
 pub fn filter_context(slug: &str, extension: &str) -> String {
-    context_name(format!("tenant-{slug}-filter-{extension}"))
+    context_name(format!("tenant-{slug}-sf_{extension}"))
 }
 
 /// Variabile di canale `1` quando la chiamata è già passata dal filtro
@@ -267,13 +271,17 @@ pub(super) fn usable_filters<'f>(
     let mut usable = BTreeMap::new();
     for filter in filters {
         let number = filter.extension.as_str();
-        let problem = if let Err(error) = validate_filter(filter) {
-            Some(format!("non è valido ({error})"))
+        // Senza il testo dell'errore: può contenere un numero esterno.
+        let problem = if validate_filter(filter).is_err() {
+            Some("non è valido".to_string())
         } else if !extensions
             .iter()
             .any(|extension| extension.number == number && !extension.hot_desk)
         {
             Some("è di un interno inesistente o di una postazione".to_string())
+        } else if number.starts_with('_') {
+            // Nei context dei codici il suo exten sarebbe un pattern.
+            Some("è di un interno che comincia con '_'".to_string())
         } else if usable.contains_key(number) {
             Some("è ripetuto".to_string())
         } else {
@@ -535,7 +543,7 @@ pub(super) fn services_dialplan(
                 tracing::warn!(
                     "tenant {slug}: {owner}, uscita al timeout: {} {} inesistente o non valido; destinazione di riserva",
                     destination.kind.as_storage_str(),
-                    destination.number.escape_debug()
+                    logged_target(destination)
                 );
                 steps.push(format!("Goto({fallback})"));
             }
@@ -759,28 +767,41 @@ fn filters_dialplan(
             marker.clone(),
             format!("GotoIf($[\"x{caller}\"=\"x{number}\"]?{pass})"),
         ];
+        // (context, voci, solo per gli interni, voci che sono pattern).
         let lists = [
             (
                 filter_secretaries_context(slug, number),
                 &filter.secretaries,
+                false,
                 false,
             ),
             (
                 filter_extensions_context(slug, number),
                 &filter.pass_extensions,
                 true,
+                false,
             ),
             (
                 filter_numbers_context(slug, number),
                 &filter.pass_numbers,
                 false,
+                true,
             ),
         ];
         let mut list_contexts = String::new();
-        for (list, entries, internal_only) in lists {
+        for (list, entries, internal_only, patterns) in lists {
             let mut written: HashSet<&str> = HashSet::new();
             let mut extens = String::new();
             for entry in entries.iter().map(String::as_str) {
+                // Un interno che comincia con `_` diventerebbe un pattern:
+                // farebbe passare chiunque vi corrisponda.
+                if !patterns && entry.starts_with('_') {
+                    tracing::warn!(
+                        "tenant {slug}: {owner} cita l'interno {}, che comincia con '_'; ignorato fra chi passa",
+                        entry.escape_debug()
+                    );
+                    continue;
+                }
                 if written.insert(entry) {
                     extens.push_str(&format!("exten => {entry},1,NoOp()\n"));
                 }
@@ -828,21 +849,16 @@ fn filters_dialplan(
 
         // «Nessuna risposta».
         let mut steps = vec![marker.clone()];
-        let hangup = Destination::new(DestinationKind::Hangup, "");
         match &filter.no_answer {
             FilterExit::RingTarget => steps.push(target.clone()),
-            FilterExit::Destination(destination) if apps.exists(destination) => {
-                steps.extend(apps.extension_steps(&owner, destination, class));
-            }
             FilterExit::Destination(destination) => {
-                tracing::warn!(
-                    "tenant {slug}: {owner}, nessuna risposta: {} {} inesistente o non valido; riaggancio",
-                    destination.kind.as_storage_str(),
-                    destination.number.escape_debug()
-                );
+                let exit = apps.or_hangup(&owner, "nessuna risposta", destination);
+                steps.extend(apps.extension_steps(&owner, &exit, class));
+            }
+            FilterExit::Hangup => {
+                let hangup = Destination::new(DestinationKind::Hangup, "");
                 steps.extend(apps.steps(&owner, &hangup, None));
             }
-            FilterExit::Hangup => steps.extend(apps.steps(&owner, &hangup, None)),
         }
         text.push_str(&exten_block(FILTER_EXIT_EXTEN, &steps));
         text.push('\n');
