@@ -14,7 +14,9 @@
 //! specchio si riallinea da AstDB. Con lo stesso token girano l'allineamento
 //! di follow-me e operatori fra AstDB e MongoDB
 //! ([`crate::services::queue_agents::run_state_sync`]) e l'applicazione ARI
-//! che registra gli audio dal telefono ([`crate::sound_recorder`]).
+//! che registra gli audio dal telefono ([`crate::sound_recorder`]), con
+//! accanto quella dei servizi di chiamata ([`crate::call_services`]:
+//! parcheggio e riconciliazione dopo ogni riconnessione).
 //! Con lo stesso token gira anche il canale
 //! locale della TUI ([`crate::tui_channel`]), che non ferma mai il servizio:
 //! se non può creare il socket lo segnala nel log e il resto continua. Vedi
@@ -129,6 +131,27 @@ pub async fn run_with_asterisk(
         Ok::<(), String>(())
     };
 
+    let services_cancel = cancel.clone();
+    let services_client = yggdrasil_ari::AriClient::new(
+        format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
+        asterisk_config.ari_username.clone(),
+        asterisk_config.ari_password.clone(),
+    );
+    let services_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
+    let services_context = crate::call_services::ServicesContext {
+        mongo: mongo.clone(),
+    };
+    let services_fut = async move {
+        crate::call_services::run_call_services(
+            services_client,
+            services_url,
+            services_context,
+            async move { services_cancel.cancelled().await },
+        )
+        .await;
+        Ok::<(), String>(())
+    };
+
     let hotdesk_cancel = cancel.clone();
     let hotdesk_mongo = mongo.clone();
     let hotdesk_fut = async move {
@@ -189,7 +212,8 @@ pub async fn run_with_asterisk(
         cdr_fut,
         tui_fut,
         state_sync_fut,
-        recorder_fut
+        recorder_fut,
+        services_fut
     )?;
     Ok(())
 }

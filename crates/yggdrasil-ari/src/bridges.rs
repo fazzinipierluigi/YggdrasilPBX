@@ -220,6 +220,20 @@ impl AriClient {
         Self::expect_success(response).await
     }
 
+    /// Imposta una variabile globale (`POST /asterisk/variable`). Come per
+    /// [`Self::set_variable`], un nome che finisce con `)` scrive una
+    /// funzione: `DEVICE_STATE(Custom:…)` cambia lo stato di un device
+    /// `Custom:`, che `PUT /deviceStates` non controlla (solo `Stasis:`).
+    pub async fn set_global_variable(&self, name: &str, value: &str) -> Result<(), AriError> {
+        let url = self.url(&["asterisk", "variable"]);
+        let response = self
+            .request(Method::POST, &url)
+            .query(&[("variable", name), ("value", value)])
+            .send()
+            .await;
+        Self::expect_success(response).await
+    }
+
     /// Crea un canale verso `endpoint` e lo passa all'applicazione Stasis
     /// (`POST /channels`); restituisce l'id del canale.
     pub async fn originate_to_app(&self, request: &AppOriginate) -> Result<String, AriError> {

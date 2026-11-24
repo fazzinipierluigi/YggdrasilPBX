@@ -1,0 +1,456 @@
+//! Applicazione ARI `yggdrasil-services` ([`SERVICES_APP`]): i servizi di
+//! chiamata che restano in Stasis (parcheggio, e con i task successivi paging
+//! e filtro segretaria). Vedi
+//! `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`, §1-§3,
+//! e la prova su Asterisk reale `docs/progress/tasks/2026-11-24-prova-ari-servizi.md`.
+//!
+//! Il **dispatcher** ([`run_services`]) riceve gli eventi dell'applicazione e
+//! li consegna alle **sessioni**. Una sessione è un task con la sua coda di
+//! [`SessionEvent`]; il registro [`Sessions`] lega ogni canale alla coda
+//! della sessione che lo possiede, e una sessione può possedere più canali
+//! (le due parti di una conversazione ripresa, il canale entrato al posto di
+//! una consultazione). Regole del dispatcher:
+//! - `Start` apre una sessione ([`Session::open`], legata al canale prima di
+//!   avviare il task, così nessun evento va perso) e la passa a [`dispatch`],
+//!   che sceglie il servizio da `args[0]`;
+//! - `Transfer { channel, replaced }` lega il canale nuovo alla sessione del
+//!   canale sostituito e le inoltra l'evento: il canale nuovo entra con
+//!   `args` vuoti, quindi servizio, tenant e slot vengono solo dalla
+//!   sessione (vincolo 2 della prova). Senza sessione il canale va al suo
+//!   ramo di riserva ([`to_fallback`]);
+//! - `End` arriva alla sessione e scioglie il legame del canale;
+//! - `Connected` (a ogni connessione del WebSocket) riconcilia con Asterisk
+//!   ([`reconcile::reconcile`]), in modalità avvio la prima volta, poi manda
+//!   [`SessionEvent::Reconnected`] a ogni sessione.
+//!
+//! Il tenant di una sessione viene solo dagli argomenti di `Stasis()`
+//! scritti dal dialplan generato ([`tenant_db`]): argomenti non validi
+//! mandano il canale alla sua riserva. Nessun log riporta numeri di telefono.
+//!
+//! Per collegare un servizio nuovo (paging, filtro) basta un ramo in
+//! [`dispatch`] con una funzione `async fn(Session, &[String])`, che usa
+//! [`Session::next`] per gli eventi e [`Session::bind`] per i canali che
+//! crea; [`SessionEvent::Reconnected`] gli dice che la connessione è
+//! tornata (il paging in corso si chiude).
+
+pub mod parking;
+pub mod reconcile;
+
+use crate::services::ServiceError;
+use crate::sound_recorder::AriFuture;
+use mongodb::Database;
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use yggdrasil_ari::{AppOriginate, AriBridge, AriChannel, AriClient, StasisEvent, StasisMessage};
+use yggdrasil_db::{MongoContext, TenantSlug, TenantStatus};
+use yggdrasil_telephony::config_gen::{SERVICE_FALLBACK_VAR, SERVICES_APP};
+
+pub use reconcile::{ReconcileReport, reconcile};
+
+/// Operazioni ARI dei servizi di chiamata; nei test un finto.
+pub trait ServicesAri: Send + Sync {
+    fn answer<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
+    fn hangup<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
+    /// Riproduce `media` in ordine, con l'id `id`.
+    fn play<'a>(&'a self, channel: &'a str, id: &'a str, media: &'a [String]) -> AriFuture<'a, ()>;
+    fn start_moh<'a>(&'a self, channel: &'a str, class: Option<&'a str>) -> AriFuture<'a, ()>;
+    fn stop_moh<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
+    fn create_bridge<'a>(&'a self, id: &'a str, kind: &'a str) -> AriFuture<'a, ()>;
+    fn destroy_bridge<'a>(&'a self, id: &'a str) -> AriFuture<'a, ()>;
+    fn add_to_bridge<'a>(
+        &'a self,
+        bridge: &'a str,
+        channel: &'a str,
+        role: Option<&'a str>,
+        mute: bool,
+    ) -> AriFuture<'a, ()>;
+    fn continue_in_dialplan<'a>(
+        &'a self,
+        channel: &'a str,
+        context: &'a str,
+        extension: &'a str,
+        priority: u32,
+    ) -> AriFuture<'a, ()>;
+    fn get_variable<'a>(&'a self, channel: &'a str, name: &'a str)
+    -> AriFuture<'a, Option<String>>;
+    fn set_variable<'a>(
+        &'a self,
+        channel: &'a str,
+        name: &'a str,
+        value: &'a str,
+    ) -> AriFuture<'a, ()>;
+    /// Stato di un device (`INUSE`, `NOT_INUSE`), anche `Custom:`.
+    fn set_device_state<'a>(&'a self, device: &'a str, state: &'a str) -> AriFuture<'a, ()>;
+    fn channels(&self) -> AriFuture<'_, Vec<AriChannel>>;
+    fn bridges(&self) -> AriFuture<'_, Vec<AriBridge>>;
+    fn originate_to_app<'a>(&'a self, request: &'a AppOriginate) -> AriFuture<'a, String>;
+}
+
+impl ServicesAri for AriClient {
+    fn answer<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::answer(self, channel))
+    }
+
+    fn hangup<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::hangup(self, channel))
+    }
+
+    fn play<'a>(&'a self, channel: &'a str, id: &'a str, media: &'a [String]) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::play(self, channel, id, media))
+    }
+
+    fn start_moh<'a>(&'a self, channel: &'a str, class: Option<&'a str>) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::start_moh(self, channel, class))
+    }
+
+    fn stop_moh<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::stop_moh(self, channel))
+    }
+
+    fn create_bridge<'a>(&'a self, id: &'a str, kind: &'a str) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::create_bridge(self, id, kind))
+    }
+
+    fn destroy_bridge<'a>(&'a self, id: &'a str) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::destroy_bridge(self, id))
+    }
+
+    fn add_to_bridge<'a>(
+        &'a self,
+        bridge: &'a str,
+        channel: &'a str,
+        role: Option<&'a str>,
+        mute: bool,
+    ) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::add_to_bridge(self, bridge, channel, role, mute))
+    }
+
+    fn continue_in_dialplan<'a>(
+        &'a self,
+        channel: &'a str,
+        context: &'a str,
+        extension: &'a str,
+        priority: u32,
+    ) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::continue_in_dialplan(
+            self, channel, context, extension, priority,
+        ))
+    }
+
+    fn get_variable<'a>(
+        &'a self,
+        channel: &'a str,
+        name: &'a str,
+    ) -> AriFuture<'a, Option<String>> {
+        Box::pin(AriClient::get_variable(self, channel, name))
+    }
+
+    fn set_variable<'a>(
+        &'a self,
+        channel: &'a str,
+        name: &'a str,
+        value: &'a str,
+    ) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::set_variable(self, channel, name, value))
+    }
+
+    fn set_device_state<'a>(&'a self, device: &'a str, state: &'a str) -> AriFuture<'a, ()> {
+        Box::pin(async move {
+            // `PUT /deviceStates` controlla solo i device `Stasis:`; gli hint
+            // degli slot sono `Custom:` e si scrivono con `DEVICE_STATE`.
+            if device.starts_with("Custom:") {
+                AriClient::set_global_variable(self, &format!("DEVICE_STATE({device})"), state)
+                    .await
+            } else {
+                AriClient::set_device_state(self, device, state).await
+            }
+        })
+    }
+
+    fn channels(&self) -> AriFuture<'_, Vec<AriChannel>> {
+        Box::pin(AriClient::channels(self))
+    }
+
+    fn bridges(&self) -> AriFuture<'_, Vec<AriBridge>> {
+        Box::pin(AriClient::bridges(self))
+    }
+
+    fn originate_to_app<'a>(&'a self, request: &'a AppOriginate) -> AriFuture<'a, String> {
+        Box::pin(AriClient::originate_to_app(self, request))
+    }
+}
+
+/// Quello che serve alle sessioni oltre ad ARI.
+#[derive(Clone)]
+pub struct ServicesContext {
+    pub mongo: Arc<MongoContext>,
+}
+
+/// Evento consegnato a una sessione.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// Evento di uno dei canali della sessione.
+    Stasis(StasisEvent),
+    /// Un'altra sessione ha preso i canali (per esempio la ripresa di una
+    /// chiamata parcheggiata): la sessione esce senza toccarli.
+    Stop,
+    /// Il WebSocket si è riconnesso e la riconciliazione è finita.
+    Reconnected,
+}
+
+type Sender = UnboundedSender<SessionEvent>;
+
+/// Registro canale → coda della sessione che lo possiede.
+#[derive(Clone, Default)]
+pub struct Sessions(Arc<Mutex<HashMap<String, Sender>>>);
+
+impl Sessions {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Sender>> {
+        // Nessuna sezione critica può lasciare la mappa a metà.
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Lega `channel` a `sender`; restituisce la sessione che lo possedeva
+    /// prima, se era un'altra ed è ancora viva.
+    pub fn bind(&self, channel: &str, sender: &Sender) -> Option<Sender> {
+        self.lock()
+            .insert(channel.to_string(), sender.clone())
+            .filter(|old| !old.same_channel(sender) && !old.is_closed())
+    }
+
+    pub fn unbind(&self, channel: &str) {
+        self.lock().remove(channel);
+    }
+
+    /// Coda della sessione viva che possiede `channel`.
+    pub fn get(&self, channel: &str) -> Option<Sender> {
+        self.lock()
+            .get(channel)
+            .filter(|sender| !sender.is_closed())
+            .cloned()
+    }
+
+    /// Consegna `event` alla sessione di `channel`; `false` se non c'è.
+    pub fn send(&self, channel: &str, event: SessionEvent) -> bool {
+        self.get(channel)
+            .is_some_and(|sender| sender.send(event).is_ok())
+    }
+
+    /// Canali legati a una sessione viva.
+    pub fn channels(&self) -> Vec<String> {
+        let mut map = self.lock();
+        map.retain(|_, sender| !sender.is_closed());
+        map.keys().cloned().collect()
+    }
+
+    /// Una coda per ogni sessione viva.
+    fn senders(&self) -> Vec<Sender> {
+        let map = self.lock();
+        let mut unique: Vec<Sender> = Vec::new();
+        for sender in map.values() {
+            if !sender.is_closed() && !unique.iter().any(|seen| seen.same_channel(sender)) {
+                unique.push(sender.clone());
+            }
+        }
+        unique
+    }
+}
+
+/// Una sessione: il canale che l'ha aperta, la sua coda e ciò che serve.
+pub struct Session {
+    pub channel: String,
+    pub ari: Arc<dyn ServicesAri>,
+    pub context: ServicesContext,
+    pub sessions: Sessions,
+    sender: Sender,
+    events: UnboundedReceiver<SessionEvent>,
+}
+
+impl Session {
+    /// Sessione nuova per `channel`, già legata nel registro.
+    pub fn open(
+        channel: &str,
+        ari: Arc<dyn ServicesAri>,
+        context: ServicesContext,
+        sessions: Sessions,
+    ) -> Session {
+        let (sender, events) = unbounded_channel();
+        if let Some(old) = sessions.bind(channel, &sender) {
+            let _ = old.send(SessionEvent::Stop);
+        }
+        Session {
+            channel: channel.to_string(),
+            ari,
+            context,
+            sessions,
+            sender,
+            events,
+        }
+    }
+
+    /// Prossimo evento; `None` quando il dispatcher è finito.
+    pub async fn next(&mut self) -> Option<SessionEvent> {
+        self.events.recv().await
+    }
+
+    /// Lega anche `channel` a questa sessione; la sessione che lo
+    /// possedeva riceve [`SessionEvent::Stop`].
+    pub fn bind(&self, channel: &str) {
+        if let Some(old) = self.sessions.bind(channel, &self.sender) {
+            let _ = old.send(SessionEvent::Stop);
+        }
+    }
+}
+
+/// Tenant attivo con lo slug scritto negli argomenti di `Stasis()`.
+pub async fn tenant_db(context: &ServicesContext, slug: &str) -> Option<(TenantSlug, Database)> {
+    let slug = TenantSlug::parse(slug).ok()?;
+    let tenant = match yggdrasil_db::get_tenant(&context.mongo, &slug).await {
+        Ok(tenant) => tenant?,
+        Err(error) => {
+            tracing::warn!(
+                "servizi di chiamata: tenant {} non letto: {error}",
+                slug.as_str()
+            );
+            return None;
+        }
+    };
+    if tenant.status != TenantStatus::Active {
+        return None;
+    }
+    let db = context.mongo.tenant(&slug);
+    Some((slug, db))
+}
+
+/// Manda il canale al ramo di riserva del suo servizio, letto da
+/// [`SERVICE_FALLBACK_VAR`] (`context,exten,priorità`); senza un valore
+/// valido, o se `continue` non riesce, il canale viene chiuso.
+pub async fn to_fallback(ari: &dyn ServicesAri, channel: &str) {
+    let fallback = ari
+        .get_variable(channel, SERVICE_FALLBACK_VAR)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mut parts = fallback.splitn(3, ',');
+    if let (Some(context), Some(exten), Some(priority)) = (parts.next(), parts.next(), parts.next())
+        && let Ok(priority) = priority.parse::<u32>()
+        && !context.is_empty()
+        && !exten.is_empty()
+    {
+        match ari
+            .continue_in_dialplan(channel, context, exten, priority)
+            .await
+        {
+            Ok(()) => return,
+            Err(error) => tracing::warn!("servizi di chiamata: riserva non raggiunta: {error}"),
+        }
+    } else {
+        tracing::warn!("servizi di chiamata: canale senza ramo di riserva; chiuso");
+    }
+    if let Err(error) = ari.hangup(channel).await {
+        tracing::debug!("riaggancio: {error}");
+    }
+}
+
+/// Sceglie il servizio da `args[0]`.
+pub async fn dispatch(session: Session, args: Vec<String>) {
+    match args.first().map(String::as_str) {
+        Some("park") => parking::park(session, &args).await,
+        Some("retrieve") => parking::retrieve(session, &args).await,
+        // `page` (Task 8) e `filter` (Task 9) si aggiungono qui.
+        _ => {
+            tracing::warn!("servizi di chiamata: servizio sconosciuto; ramo di riserva");
+            to_fallback(session.ari.as_ref(), &session.channel).await;
+        }
+    }
+}
+
+/// Il dispatcher: consegna gli eventi alle sessioni (vedi il commento del
+/// modulo) finché `receiver` non si chiude.
+pub async fn run_services(
+    ari: Arc<dyn ServicesAri>,
+    context: ServicesContext,
+    mut receiver: UnboundedReceiver<StasisMessage>,
+) {
+    let sessions = Sessions::default();
+    let mut startup = true;
+    while let Some(StasisMessage { channel, event }) = receiver.recv().await {
+        match event {
+            StasisEvent::Connected => {
+                match reconcile(&context, &ari, &sessions, startup).await {
+                    Ok(report) => {
+                        startup = false;
+                        tracing::info!(?report, "servizi di chiamata riconciliati");
+                    }
+                    Err(error) => {
+                        tracing::warn!(?error, "servizi di chiamata: riconciliazione non riuscita");
+                    }
+                }
+                for sender in sessions.senders() {
+                    let _ = sender.send(SessionEvent::Reconnected);
+                }
+            }
+            StasisEvent::Start { args, .. } => {
+                let session =
+                    Session::open(&channel, ari.clone(), context.clone(), sessions.clone());
+                tokio::spawn(dispatch(session, args));
+            }
+            StasisEvent::Transfer {
+                channel: ref entered,
+                ref replaced,
+            } => {
+                let owner = replaced.as_deref().and_then(|old| sessions.get(old));
+                match owner {
+                    Some(sender) => {
+                        sessions.bind(entered, &sender);
+                        let _ = sender.send(SessionEvent::Stasis(event));
+                    }
+                    None => {
+                        let ari = ari.clone();
+                        tokio::spawn(async move { to_fallback(ari.as_ref(), &channel).await });
+                    }
+                }
+            }
+            StasisEvent::End { .. } => {
+                sessions.send(&channel, SessionEvent::Stasis(event));
+                sessions.unbind(&channel);
+            }
+            event => {
+                sessions.send(&channel, SessionEvent::Stasis(event));
+            }
+        }
+    }
+}
+
+/// Tiene connessa l'applicazione [`SERVICES_APP`] e consegna i suoi eventi
+/// al dispatcher, fino a `shutdown`.
+pub async fn run_call_services(
+    ari: AriClient,
+    ws_url: String,
+    context: ServicesContext,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) {
+    let (sender, receiver) = unbounded_channel::<StasisMessage>();
+    let stasis = yggdrasil_ari::run_stasis_app(
+        ari.clone(),
+        ws_url,
+        SERVICES_APP.to_string(),
+        sender,
+        shutdown,
+    );
+    let services: Arc<dyn ServicesAri> = Arc::new(ari);
+    // Finita l'applicazione (spegnimento) il mittente cade e il dispatcher
+    // esce.
+    tokio::join!(stasis, run_services(services, context, receiver));
+}
+
+/// Errore di Mongo di un'operazione dei servizi, solo nel log.
+pub(crate) fn internal(error: impl std::fmt::Display) -> ServiceError {
+    tracing::warn!("servizi di chiamata: {error}");
+    ServiceError::Internal
+}

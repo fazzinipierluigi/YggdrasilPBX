@@ -11,8 +11,8 @@ use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::{create_extension, delete_extension};
 use yggdrasil_telephony::parking::{
     ParkState, ParkTimeout, ParkedCall, ParkingLot, claim_slot, create_lot, delete_lot,
-    expire_parked, find_lot, list_lots, list_parked, occupied_in_removed_range, pick_slot,
-    release_slot, take_parked, update_lot,
+    expire_parked, find_lot, list_lots, list_parked, occupied_in_removed_range, park_reserved,
+    pick_slot, release_slot, replace_channel, take_parked, update_lot,
 };
 use yggdrasil_telephony::references::{Ref, number_taken};
 use yggdrasil_telephony::route::{Destination, DestinationKind};
@@ -376,4 +376,62 @@ async fn lot_destinations_block_deleting_their_targets() {
             other => panic!("atteso InUse, trovato {other:?}"),
         }
     }
+}
+
+#[tokio::test]
+async fn reserved_slot_becomes_parked_only_for_its_consultation() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    let mut reserved = parked(740, ParkState::Reserved, in_ms(60_000));
+    reserved.channel = "consult".to_string();
+    reserved.caller = String::new();
+    assert!(claim_slot(&db, &reserved).await.unwrap());
+    let deadline = in_ms(30_000);
+    // Un altro canale non lo prende.
+    assert!(
+        !park_reserved(&db, "sala", 740, "other", "b1", "3339998888", deadline)
+            .await
+            .unwrap()
+    );
+    assert!(
+        park_reserved(&db, "sala", 740, "consult", "b1", "3339998888", deadline)
+            .await
+            .unwrap()
+    );
+    let call = &list_parked(&db, Some("sala")).await.unwrap()[0];
+    assert_eq!(call.state, ParkState::Parked);
+    assert_eq!(call.channel, "b1");
+    assert_eq!(call.caller, "3339998888");
+    assert_eq!(call.deadline, deadline);
+    assert_eq!(call.parked_by.as_deref(), Some("100"));
+    // Una volta parcheggiato non è più prenotato.
+    assert!(
+        !park_reserved(&db, "sala", 740, "b1", "b2", "1", deadline)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn replace_channel_follows_a_transfer() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    assert!(
+        claim_slot(&db, &parked(741, ParkState::Connected, in_ms(1000)))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !replace_channel(&db, "sala", 741, "wrong", "local1")
+            .await
+            .unwrap()
+    );
+    assert!(
+        replace_channel(&db, "sala", 741, "chan-741", "local1")
+            .await
+            .unwrap()
+    );
+    let call = &list_parked(&db, Some("sala")).await.unwrap()[0];
+    assert_eq!(call.channel, "local1");
+    assert_eq!(call.state, ParkState::Connected);
 }

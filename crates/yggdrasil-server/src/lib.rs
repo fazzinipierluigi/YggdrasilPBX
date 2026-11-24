@@ -34,6 +34,7 @@
 pub mod active_calls;
 pub mod auth;
 pub mod call_routes;
+pub mod call_services;
 pub mod cdr;
 pub mod classes;
 mod config;

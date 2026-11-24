@@ -259,3 +259,20 @@ async fn originate_to_app_without_optionals_omits_them() {
         "POST /ari/channels?endpoint=PJSIP%2Facme-101&app=app&timeout=20"
     );
 }
+
+#[tokio::test]
+async fn set_global_variable_hits_the_asterisk_variable_path() {
+    let (client, fake) = start().await;
+    // Lo stato di un device `Custom:` si scrive con la funzione
+    // `DEVICE_STATE`: `PUT /deviceStates` controlla solo i device `Stasis:`.
+    client
+        .set_global_variable("DEVICE_STATE(Custom:ygg-acme-park-701)", "INUSE")
+        .await
+        .unwrap();
+    assert_eq!(
+        seen(&fake),
+        [
+            "POST /ari/asterisk/variable?variable=DEVICE_STATE%28Custom%3Aygg-acme-park-701%29&value=INUSE"
+        ]
+    );
+}

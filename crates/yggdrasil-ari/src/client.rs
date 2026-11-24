@@ -131,6 +131,10 @@ pub struct DialplanCep {
     /// Applicazione in esecuzione (`Dial`, `Queue`, …); vuota se assente.
     #[serde(default)]
     pub app_name: String,
+    /// Argomenti dell'applicazione in esecuzione; per un canale in Stasis
+    /// sono `nome-app,arg1,arg2,…`. Vuoti se assenti.
+    #[serde(default)]
+    pub app_data: String,
 }
 
 /// Endpoint PJSIP (modello `Endpoint` di `rest-api/endpoints.json`), come lo
@@ -464,5 +468,33 @@ impl AriClient {
             reqwest::StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
             other => Err(AriError::UnexpectedStatus(other.as_u16())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_reads_the_stasis_app_data() {
+        let channel: AriChannel = serde_json::from_str(
+            r#"{"id":"c1","name":"PJSIP/acme-100-1","state":"Up",
+                "dialplan":{"context":"tenant-acme-park_auto","exten":"park","priority":9,
+                "app_name":"Stasis","app_data":"yggdrasil-services,park,acme,auto,,direct"}}"#,
+        )
+        .unwrap();
+        let dialplan = channel.dialplan.unwrap();
+        assert_eq!(dialplan.app_name, "Stasis");
+        assert_eq!(
+            dialplan.app_data,
+            "yggdrasil-services,park,acme,auto,,direct"
+        );
+        // Senza `app_data` il campo è vuoto.
+        let channel: AriChannel = serde_json::from_str(
+            r#"{"id":"c2","name":"x","state":"Up",
+                "dialplan":{"context":"c","exten":"s","priority":1}}"#,
+        )
+        .unwrap();
+        assert_eq!(channel.dialplan.unwrap().app_data, "");
     }
 }

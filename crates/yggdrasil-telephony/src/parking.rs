@@ -400,6 +400,58 @@ pub async fn expire_parked(
         .await?)
 }
 
+/// Trasferimento assistito completato: lo slot `Reserved` della
+/// consultazione `reserved_by` diventa `Parked` con la chiamata `channel`
+/// entrata al suo posto, il numero di chi chiama e la scadenza. Atomico;
+/// `false` se lo slot non è più prenotato da quella consultazione.
+pub async fn park_reserved(
+    db: &Database,
+    lot: &str,
+    slot: u32,
+    reserved_by: &str,
+    channel: &str,
+    caller: &str,
+    deadline: DateTime,
+) -> Result<bool, TelephonyError> {
+    let result = calls(db)
+        .update_one(
+            doc! {
+                "lot": lot,
+                "slot": i64::from(slot),
+                "state": "reserved",
+                "channel": reserved_by,
+            },
+            doc! { "$set": {
+                "state": "parked",
+                "channel": channel,
+                "caller": caller,
+                "parked_at": DateTime::now(),
+                "deadline": deadline,
+            } },
+        )
+        .await?;
+    Ok(result.modified_count > 0)
+}
+
+/// Il canale `old` dello slot è stato sostituito da `new` (un trasferimento
+/// di una delle due parti di una conversazione ripresa mette un canale
+/// `Local` al suo posto). `false` se lo slot non è più di `old`.
+pub async fn replace_channel(
+    db: &Database,
+    lot: &str,
+    slot: u32,
+    old: &str,
+    new: &str,
+) -> Result<bool, TelephonyError> {
+    let result = calls(db)
+        .update_one(
+            doc! { "lot": lot, "slot": i64::from(slot), "channel": old },
+            doc! { "$set": { "channel": new } },
+        )
+        .await?;
+    Ok(result.modified_count > 0)
+}
+
 /// Libera lo slot solo se lo occupa ancora `channel`; `false` altrimenti.
 pub async fn release_slot(
     db: &Database,
