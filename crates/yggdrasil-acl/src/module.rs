@@ -20,6 +20,10 @@ pub enum Module {
     Ivr,
     /// Gruppi di squillo.
     RingGroups,
+    /// Lotti di parcheggio e vista degli slot.
+    Parking,
+    /// Gruppi di paging.
+    Paging,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -98,6 +102,8 @@ mod tests {
             (Module::Sounds, "Sounds"),
             (Module::Ivr, "Ivr"),
             (Module::RingGroups, "RingGroups"),
+            (Module::Parking, "Parking"),
+            (Module::Paging, "Paging"),
         ] {
             let value = mongodb::bson::to_bson(&module).unwrap();
             assert_eq!(value, mongodb::bson::Bson::String(name.to_string()));

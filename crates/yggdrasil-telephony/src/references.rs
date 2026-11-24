@@ -1,8 +1,8 @@
 //! Grafo dei riferimenti fra gli elementi del tenant: chi usa un elemento
 //! (blocca la cancellazione con `InUse`), i giri chiusi fra le destinazioni
 //! (rifiutati in scrittura con `Cycle`) e lo spazio dei numeri interni
-//! condiviso da interni, code, IVR, ring group e lotti di parcheggio (con i
-//! loro slot).
+//! condiviso da interni, code, IVR, ring group, gruppi di paging e lotti di
+//! parcheggio (con i loro slot).
 //!
 //! I nodi del percorso di una chiamata sono IVR, ring group, code (le loro
 //! uscite) e interni con un follow-me (i suoi passi finali, vedi
@@ -35,6 +35,8 @@ pub enum Ref {
     Ivr(String),
     RingGroup(String),
     ParkingLot(String),
+    PageGroup(String),
+    SecretaryFilter(String),
     Queue(String),
     Extension(String),
     Class(String),
@@ -50,6 +52,8 @@ impl fmt::Display for Ref {
             Ref::Ivr(name) => ("ivr", name),
             Ref::RingGroup(name) => ("ring_group", name),
             Ref::ParkingLot(name) => ("parking_lot", name),
+            Ref::PageGroup(name) => ("page_group", name),
+            Ref::SecretaryFilter(name) => ("secretary_filter", name),
             Ref::Queue(name) => ("queue", name),
             Ref::Extension(name) => ("extension", name),
             Ref::Class(name) => ("class", name),
@@ -136,6 +140,13 @@ pub async fn uses(db: &Database, target: &Ref) -> Result<Vec<Ref>, TelephonyErro
         }
         for lot in crate::parking::list_lots(db).await? {
             holders.push((Ref::ParkingLot(lot.name.clone()), lot.references()));
+        }
+        for group in crate::page_group::list_page_groups(db).await? {
+            holders.push((Ref::PageGroup(group.name.clone()), group.references()));
+        }
+        for filter in crate::secretary_filter::list_filters(db).await? {
+            let references = filter.references();
+            holders.push((Ref::SecretaryFilter(filter.extension), references));
         }
     }
     for route in list_inbound_routes(db).await? {
@@ -282,7 +293,8 @@ pub(crate) async fn reject_cycle(
 }
 
 /// Chi ha il numero interno `number`: un interno, una coda, un IVR o un
-/// ring group, un lotto di parcheggio o uno dei suoi slot (tutti nello
+/// ring group, un gruppo di paging, un lotto di parcheggio o uno dei suoi
+/// slot (tutti nello
 /// stesso context del dialplan).
 pub async fn number_taken(db: &Database, number: &str) -> Result<Option<Ref>, TelephonyError> {
     if crate::extension::find_extension(db, number)
@@ -307,6 +319,13 @@ pub async fn number_taken(db: &Database, number: &str) -> Result<Option<Ref>, Te
         .await?
     {
         return Ok(Some(Ref::RingGroup(group.name)));
+    }
+    if let Some(group) = db
+        .collection::<crate::page_group::PageGroup>(crate::page_group::PAGE_GROUPS_COLLECTION)
+        .find_one(doc! { "number": number })
+        .await?
+    {
+        return Ok(Some(Ref::PageGroup(group.name)));
     }
     // Numero del lotto o di uno dei suoi slot.
     let slot = number.parse::<u32>().ok();

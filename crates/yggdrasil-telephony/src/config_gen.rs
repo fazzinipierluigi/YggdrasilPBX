@@ -1247,7 +1247,7 @@ impl InboundTargets<'_> {
 /// un numero esatto; con `_`, `X` = 0-9, `Z` = 1-9, `N` = 2-9, `[…]` un
 /// insieme di cifre con intervalli, `.` uno o più caratteri qualsiasi e `!`
 /// zero o più (Asterisk ignora il resto del pattern dopo `.` e `!`).
-fn pattern_matches(pattern: &str, number: &str) -> bool {
+pub(crate) fn pattern_matches(pattern: &str, number: &str) -> bool {
     let Some(pattern) = pattern.strip_prefix('_') else {
         return pattern == number;
     };

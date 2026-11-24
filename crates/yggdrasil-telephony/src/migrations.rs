@@ -6,11 +6,13 @@ use crate::cdr::record::CDR_COLLECTION;
 use crate::cdr::store::ttl_index;
 use crate::extension::EXTENSIONS_COLLECTION;
 use crate::ivr::IVRS_COLLECTION;
+use crate::page_group::PAGE_GROUPS_COLLECTION;
 use crate::parking::{PARKED_CALLS_COLLECTION, PARKING_LOTS_COLLECTION};
 use crate::queue::QUEUE_AGENTS_COLLECTION;
 use crate::ring_group::RING_GROUPS_COLLECTION;
 use crate::route::{INBOUND_ROUTES_COLLECTION, OUTBOUND_ROUTES_COLLECTION};
 use crate::schedule::SCHEDULES_COLLECTION;
+use crate::secretary_filter::SECRETARY_FILTERS_COLLECTION;
 use crate::sound::{PHONE_CODE_INDEX, SOUNDS_COLLECTION};
 use crate::trunk::TRUNKS_COLLECTION;
 use futures::future::BoxFuture;
@@ -394,6 +396,32 @@ fn parking_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Nomi predefiniti di MongoDB per gli indici di paging e filtro.
+const PAGE_GROUP_NUMBER_INDEX: &str = "number_1";
+const SECRETARY_FILTER_INDEX: &str = "extension_1";
+
+/// Indici unici dei gruppi di paging (numero; il nome è l'`_id`) e dei
+/// filtri segretaria (interno).
+fn paging_filter_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(PAGE_GROUPS_COLLECTION)
+            .create_index(unique_index(doc! { "number": 1 }))
+            .await?;
+        db.collection::<Document>(SECRETARY_FILTERS_COLLECTION)
+            .create_index(unique_index(doc! { "extension": 1 }))
+            .await?;
+        Ok(())
+    })
+}
+
+/// Toglie gli indici; le collezioni e i documenti restano.
+fn paging_filter_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        drop_index_if_present(db, PAGE_GROUPS_COLLECTION, PAGE_GROUP_NUMBER_INDEX).await?;
+        drop_index_if_present(db, SECRETARY_FILTERS_COLLECTION, SECRETARY_FILTER_INDEX).await
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -452,6 +480,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "indici unici dei lotti di parcheggio (nome, numero) e degli slot occupati (lotto e slot); down toglie gli indici",
             up: parking_up,
             down: parking_down,
+        },
+        MigrationStep {
+            version: 10,
+            description: "indici unici dei gruppi di paging (numero) e dei filtri segretaria (interno); down toglie gli indici",
+            up: paging_filter_up,
+            down: paging_filter_down,
         },
     ],
 };

@@ -267,6 +267,51 @@ fn revoke_call_apps_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), Db
     })
 }
 
+/// Grant dei moduli di parcheggio e paging per ciascun ruolo built-in,
+/// aggiunte dalla versione 5 del seed (come `CALL_APPS_GRANTS`).
+const CALL_SERVICES_GRANTS: [(&str, Module, Level); 4] = [
+    ("tenant-admin", Module::Parking, Level::Scrittura),
+    ("tenant-admin", Module::Paging, Level::Scrittura),
+    ("privacy-admin", Module::Parking, Level::Nessuno),
+    ("privacy-admin", Module::Paging, Level::Nessuno),
+];
+
+/// Moduli introdotti dalla versione 5, come sono salvati su MongoDB.
+const CALL_SERVICES_MODULES: [&str; 2] = ["Parking", "Paging"];
+
+/// Aggiunge le grant dei moduli nuovi ai ruoli built-in che non ne hanno una
+/// per quel modulo (idempotente).
+fn grant_call_services_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, module, level) in CALL_SERVICES_GRANTS {
+            let module_name = mongodb::bson::to_bson(&module)
+                .map_err(|error| DbError::Connection(error.into()))?;
+            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
+                .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie le grant dei moduli nuovi da TUTTI i ruoli del tenant.
+fn revoke_call_services_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Role>("roles")
+            .update_many(
+                mongodb::bson::doc! { "grants.module": { "$in": CALL_SERVICES_MODULES.to_vec() } },
+                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": CALL_SERVICES_MODULES.to_vec() } } } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -293,6 +338,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "moduli Sounds, Ivr e RingGroups: Scrittura a tenant-admin, Nessuno a privacy-admin",
             up: grant_call_apps_to_builtin_roles,
             down: revoke_call_apps_from_all_roles,
+        },
+        MigrationStep {
+            version: 5,
+            description: "moduli Parking e Paging: Scrittura a tenant-admin, Nessuno a privacy-admin",
+            up: grant_call_services_to_builtin_roles,
+            down: revoke_call_services_from_all_roles,
         },
     ],
 };

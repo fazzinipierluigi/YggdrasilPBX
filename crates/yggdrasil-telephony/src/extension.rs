@@ -327,6 +327,8 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
         .collection::<Extension>(EXTENSIONS_COLLECTION)
         .delete_one(doc! { "_id": number })
         .await?;
+    // Il filtro segretaria segue il suo interno.
+    crate::secretary_filter::delete_filter(db, number).await?;
     db.collection::<crate::queue::Queue>(crate::queue::QUEUES_COLLECTION)
         .update_many(
             doc! { "$or": [{ "members": number }, { "dynamic_agents": number }] },
