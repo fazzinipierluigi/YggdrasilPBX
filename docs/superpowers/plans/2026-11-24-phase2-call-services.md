@@ -48,7 +48,7 @@
 - [x] **Step 4: Provare i trasferimenti da un bridge Stasis.** Conversazione ripresa in un bridge `mixing`: REFER cieco e assistito di una delle due parti. Registrare esito ed eventi.
 - [x] **Step 5: Provare che i canali restino vivi chiudendo il solo WebSocket e riaprendolo**, e che `GET /channels` e `GET /bridges` li restituiscano.
 - [x] **Step 6: Scrivere gli esiti in `docs/progress/tasks/2026-11-24-prova-ari-servizi.md`.** Se uno dei tre comportamenti non è realizzabile, **fermarsi e tornare dall'utente** senza iniziare il Task 2.
-- [ ] **Step 7: Commit** `test: prova ARI di trasferimenti e limite assoluto`
+- [x] **Step 7: Commit** `test: prova ARI di trasferimenti e limite assoluto`
 
 ### Task 2: Client ARI — bridge, controllo dei canali, eventi
 

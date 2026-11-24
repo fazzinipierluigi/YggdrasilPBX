@@ -29,9 +29,16 @@ elencati in fondo.
   `Set(TIMEOUT(absolute)=8)` poi `Stasis(spike,park)`; **800** = `Stasis(spike,bridge)`
   (l'app mette A in un bridge `mixing` e chiama B con `POST /channels?app=spike`); **T** registra
   in una variabile globale il canale e l'ora in cui è eseguita.
-- Riproduzione: `packaging/test/sipp/spike-services/run.sh [a0 a1 a2 a3 b1 b2 c1 c2 c3 d]`. Gli
-  esiti completi finiscono in `packaging/test/sipp/spike-services/out/` (`spike.log`,
-  `events.jsonl` con ogni evento ARI, `asterisk-full.log` con il traffico SIP).
+- Riproduzione: `packaging/test/sipp/spike-services/run.sh [a0 a1 a2 a3 b1 b2 c1 c2 c3 d]`.
+  Ogni prova verifica i fatti chiave con una riga `PASS` o `FAIL`; `run.sh` esce con codice 1 se
+  c'è almeno un `FAIL` o un'eccezione. Il `docker build` dell'immagine scarica i pacchetti
+  Debian: serve la rete, oppure l'immagine `yggdrasil-spike-services:latest` già presente;
+  la prova vera e propria gira con `--network none`. Gli esiti completi finiscono in
+  `packaging/test/sipp/spike-services/out/`, ignorata da git (`spike.log`, `events.jsonl` con
+  ogni evento ARI, `asterisk-full.log` con il traffico SIP). L'estratto delle verifiche è in fondo.
+- Le variabili globali `T_HIT` e `AFTER_701` sono riportate a «-» prima di ogni prova, così una
+  scadenza di una prova precedente non può far passare la verifica di quella successiva; la
+  verifica di `T` controlla anche che il nome del canale in `T_HIT` sia quello della prova.
 
 **Scostamento dal piano: i telefoni non sono scenari SIPp.** Il telefono che fa il trasferimento
 assistito tiene due dialoghi con Call-ID diversi e deve scrivere nel `Refer-To` i tag scelti da
@@ -70,17 +77,19 @@ Sequenza:
    `channel_ids=[PJSIP/200-…03]`), fuori da ogni bridge, con `dialplan=phones,700,1`: il canale
    reale della chiamata trasferita, non un `Local`.
 
-Musica d'attesa: B riceve 100 pacchetti RTP in 2 s subito dopo la sostituzione, quindi la musica
-avviata sul canale di consultazione continua sul canale di B; un `POST /channels/{B}/moh` ulteriore
-risponde 204 e non cambia nulla. Controllo: un canale in Stasis risposto senza musica riceve 0
-pacchetti (prova b2).
+Musica d'attesa: B riceve 100 pacchetti RTP nella finestra da 4,1 a 6,1 s dopo l'ingresso della
+consultazione, cioè circa 3 s dopo il REFER, senza un nuovo `POST /channels/{B}/moh`: la musica
+avviata sul canale di consultazione continua sul canale di B. Controllo: un canale in Stasis
+risposto senza musica riceve 0 pacchetti (prova b2).
 
 ### a3. Come a1, con `TIMEOUT(absolute)=8` sul numero del lotto (702) — REALIZZABILE
 
 Il limite assoluto impostato dal dialplan sul canale di consultazione **passa al canale di B**
-con la sostituzione: `GET /channels/{B}/variable?variable=TIMEOUT(absolute)` → `3.892` s
-residui; B è chiuso 8,1 s dopo l'ingresso della consultazione, con `StasisEnd`. Il limite
-non riparte dal trasferimento: vale l'ora d'ingresso nel lotto.
+con la sostituzione: `GET /channels/{B}/variable?variable=TIMEOUT(absolute)`, letto circa 6 s
+dopo l'ingresso della consultazione, → `1.89` s residui; B è chiuso 8,0 s dopo l'ingresso della
+consultazione, con `StasisEnd`, ed è il canale di B a eseguire `T`
+(`T_HIT='PJSIP/200-00000006 …'`). Il limite non riparte dal trasferimento: vale l'ora
+d'ingresso nel lotto.
 
 ### a2. Consultazione messa in un bridge `mixing` dell'app — sconsigliato
 
@@ -101,7 +110,7 @@ chiudere, spostare o far squillare la chiamata parcheggiata deve passare dal `Lo
 A parla con B (`Dial` nativo) e manda `REFER` con `Refer-To: <sip:702@127.0.0.1:5060>` → 202,
 NOTIFY 200. È **il canale di B** a eseguire il dialplan di 702: `StasisStart` di
 `PJSIP/200-…01` con `args=["park"]` (gli argomenti del dialplan generato arrivano), limite
-assoluto attivo (`6.896` s residui un secondo dopo), B chiuso 8,0 s dopo il REFER. Nessun evento
+assoluto attivo, B chiuso 8,0 s dopo il REFER. Nessun evento
 di trasferimento per l'app, che non controllava ancora alcun canale della chiamata.
 
 ## b. `TIMEOUT(absolute)` impostato dal dialplan prima di `Stasis()`
@@ -212,3 +221,87 @@ l'app esiste finché ha un WebSocket o dei canali.
 5. **Task 14, prova end-to-end**: il trasferimento assistito non si fa con un solo scenario SIPp
    (vedi «Ambiente»). Per la prova di installazione serve un telefono come quello di `spike.py`
    oppure due SIPp coordinati in modalità 3PCC con il passaggio del tag.
+
+## Estratto delle verifiche (esecuzione completa del 2026-11-24)
+
+`packaging/test/sipp/spike-services/run.sh`, codice d'uscita 0. Righe `PASS`/`FAIL` di `out/spike.log`,
+tagliate a 200 caratteri; gli id dei canali cambiano a ogni esecuzione.
+
+```text
+[   1.14] PASS a0: REFER accettato con 202 (codice 202)
+[   1.14] PASS a0: NOTIFY finale «SIP/2.0 200 OK» ('SIP/2.0 200 OK')
+[   1.15] PASS a0: il canale di B entra in Stasis con args=["park"] del dialplan (StasisStart channel=PJSIP/200-00000001(1795506737.1) args=['park'])
+[   9.08] PASS a0: B chiuso dal limite a circa 8 s dal REFER (8.0 s, chiuso=True)
+[  11.19] PASS a1: REFER accettato con 202 (codice 202)
+[  11.19] PASS a1: NOTIFY finale «SIP/2.0 200 OK» ('SIP/2.0 200 OK')
+[  14.20] PASS a1: StasisStart con replace_channel = canale di consultazione (StasisStart channel=PJSIP/200-00000003(1795506746.3) args=[] replace_channel=PJSIP/100-00000004(1795506746.4))
+[  14.20] PASS a1: dialogo di B ancora aperto dopo il trasferimento
+[  14.20] PASS a1: il canale che entra è quello di B
+[  14.20] PASS a1: StasisStart del canale sostituito con args=[]
+[  14.20] PASS a1: canale di B nell'app (app=['1795506746.3'])
+[  14.20] PASS a1: canale di B in nessun bridge
+[  14.20] PASS a1: BridgeAttendedTransfer con destination_type=application (BridgeAttendedTransfer result=Success is_external=False destination_type=application destination_application=Stasis transfer
+[  16.20] PASS a1: B riceve musica d'attesa (> 50 pacchetti RTP in 2 s) senza nuovo POST moh (100 pacchetti, misurati da 4.1 a 6.1 s dall'ingresso della consultazione, circa 3 s dopo il REFER)
+[  18.31] PASS a3: REFER accettato con 202 (codice 202)
+[  18.31] PASS a3: NOTIFY finale «SIP/2.0 200 OK» ('SIP/2.0 200 OK')
+[  21.32] PASS a3: StasisStart con replace_channel = canale di consultazione (StasisStart channel=PJSIP/200-00000006(1795506753.6) args=[] replace_channel=PJSIP/100-00000007(1795506753.7))
+[  21.32] PASS a3: dialogo di B ancora aperto dopo il trasferimento
+[  21.32] PASS a3: il canale che entra è quello di B
+[  21.32] PASS a3: StasisStart del canale sostituito con args=[]
+[  21.32] PASS a3: canale di B nell'app (app=['1795506753.6'])
+[  21.32] PASS a3: canale di B in nessun bridge
+[  21.32] PASS a3: BridgeAttendedTransfer con destination_type=application (BridgeAttendedTransfer result=Success is_external=False destination_type=application destination_application=Stasis transfer
+[  23.32] PASS a3: B riceve musica d'attesa (> 50 pacchetti RTP in 2 s) senza nuovo POST moh (100 pacchetti, misurati da 4.1 a 6.1 s dall'ingresso della consultazione, circa 3 s dopo il REFER)
+[  23.32] PASS a3: TIMEOUT(absolute) passato al canale di B (residuo 1.89 s)
+[  25.23] PASS a3: B chiuso dal limite a circa 8 s dall'ingresso nel lotto (8.0 s, chiuso=True)
+[  25.23] PASS a3: estensione T eseguita dal canale di B (T_HIT='PJSIP/200-00000006 1795506761')
+[  27.84] PASS a2: REFER accettato con 202 (codice 202)
+[  27.84] PASS a2: NOTIFY finale «SIP/2.0 200 OK» ('SIP/2.0 200 OK')
+[  30.85] PASS a2: StasisStart con replace_channel = canale di consultazione (StasisStart channel=Local/_attended@transfer-00000001;2(1795506763.14) args=[] replace_channel=PJSIP/100-0000000a(17955067
+[  30.85] PASS a2: dialogo di B ancora aperto dopo il trasferimento
+[  30.85] PASS a2: entra un Local/_attended, non il canale di B (StasisStart channel=Local/_attended@transfer-00000001;2(1795506763.14) args=[] replace_channel=PJSIP/100-0000000a(1795506762.10))
+[  30.85] PASS a2: canale di B fuori dall'app (app=['1795506763.14'])
+[  30.85] PASS a2: nessun BridgeAttendedTransfer consegnato all'app
+[  37.37] PASS b1: A riceve BYE a circa 6 s con il WebSocket chiuso (6.0 s)
+[  37.37] PASS b1: canale sparito da GET /channels
+[  37.37] PASS b1: estensione T eseguita da quel canale (T_HIT='PJSIP/100-0000000b 1795506773')
+[  37.37] PASS b1: priorità dopo Stasis() non eseguita (AFTER_701='-')
+[  39.38] PASS b2: controllo: nessun RTP in Stasis senza musica d'attesa (0 pacchetti)
+[  39.88] PASS b2: POST variable TIMEOUT(absolute)=0 accettato (stato 204)
+[  39.88] PASS b2: TIMEOUT(absolute) letto come 0 ({'value': '0'})
+[  49.88] PASS b2: A ancora in linea a 12 s dall'ingresso (limite di 6 s annullato)
+[  52.89] PASS b2: rinnovo a 3 s: A chiuso a circa 3 s (3.0 s)
+[  52.89] PASS b2: StasisEnd ricevuto con il WebSocket aperto
+[  52.89] PASS b2: estensione T eseguita da quel canale (T_HIT='PJSIP/100-0000000c 1795506789')
+[  54.41] PASS c1: A e B nello stesso bridge mixing dell'app
+[  54.41] PASS c1: REFER accettato con 202 (codice 202)
+[  54.41] PASS c1: NOTIFY finale «SIP/2.0 200 OK» ('SIP/2.0 200 OK')
+[  54.41] PASS c1: C squilla e risponde
+[  57.42] PASS c1: StasisStart di Local/300@phones;1 con replace_channel = chi trasferisce (StasisStart channel=Local/300@phones-00000002;1(1795506790.19) args=[] replace_channel=PJSIP/100-0000000d(17
+[  57.42] PASS c1: BridgeBlindTransfer result=Success sul bridge dell'app (BridgeBlindTransfer channel=PJSIP/100-0000000d(1795506789.17) bridge=ce9178d0-1e3d-4bca-b336-a9c4750f9dfb result=Success is_e
+[  57.42] PASS c1: bridge dell'app = altra parte + Local (['PJSIP/200-0000000e', 'Local/300@phones-00000002;1'])
+[  57.42] PASS c1: altra parte e C in linea
+[  58.93] PASS c2: A e B nello stesso bridge mixing dell'app
+[  60.54] PASS c2: REFER accettato con 202 (codice 202)
+[  60.54] PASS c2: NOTIFY finale «SIP/2.0 200 OK» ('SIP/2.0 200 OK')
+[  63.54] PASS c2: StasisStart di Local/_attended;1 con replace_channel = prima gamba di A (StasisStart channel=Local/_attended@transfer-00000003;1(1795506796.26) args=[] replace_channel=PJSIP/100-000
+[  63.54] PASS c2: BridgeAttendedTransfer destination_type=link, transferee B (BridgeAttendedTransfer result=Success is_external=False destination_type=link destination_link_first_leg=Local/_attended@
+[  63.54] PASS c2: bridge dell'app = B + Local (['PJSIP/200-00000011', 'Local/_attended@transfer-00000003;1'])
+[  63.54] PASS c2: B e C in linea
+[  65.06] PASS c3: A e B nello stesso bridge mixing dell'app
+[  65.07] PASS c3: REFER accettato con 202 (codice 202)
+[  65.07] PASS c3: NOTIFY finale «SIP/2.0 200 OK» ('SIP/2.0 200 OK')
+[  65.07] PASS c3: C squilla e risponde
+[  68.07] PASS c3: StasisStart di Local/300@phones;1 con replace_channel = chi trasferisce (StasisStart channel=Local/300@phones-00000004;1(1795506801.30) args=[] replace_channel=PJSIP/200-00000015(17
+[  68.07] PASS c3: BridgeBlindTransfer result=Success sul bridge dell'app (BridgeBlindTransfer channel=PJSIP/200-00000015(1795506800.29) bridge=514ba118-a9e1-4ef9-bb7d-0bfc4e036da7 result=Success is_e
+[  68.07] PASS c3: bridge dell'app = altra parte + Local (['PJSIP/100-00000014', 'Local/300@phones-00000004;1'])
+[  68.07] PASS c3: altra parte e C in linea
+[  69.59] PASS d: A e B nello stesso bridge mixing dell'app
+[  78.60] PASS d: nessun BYE ai telefoni con il WebSocket chiuso
+[  79.60] PASS d: stessi canali in GET /channels prima, durante e dopo ([['1795506805.33', '1795506805.34', '1795506806.35'], ['1795506805.33', '1795506805.34', '1795506806.35'], ['1795506805.33', '17
+[  79.60] PASS d: stesso bridge con A e B in GET /bridges ([('1e228ef8-b40a-4b0f-9900-83ecbf526ceb', ('1795506805.33', '1795506805.34'))])
+[  79.60] PASS d: GET /applications/spike conserva i canali ([['1795506805.33', '1795506805.34', '1795506806.35'], ['1795506805.33', '1795506805.34', '1795506806.35'], ['1795506805.33', '1795506805.34
+[  79.60] PASS d: nessuno StasisStart ripetuto alla riconnessione
+[  79.61] PASS d: eventi ripresi sul WebSocket nuovo (StasisEnd di B dopo DELETE)
+[  80.11] fine: 75 PASS, 0 FAIL
+```

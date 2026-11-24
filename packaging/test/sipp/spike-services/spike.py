@@ -537,6 +537,55 @@ def types_since(mark):
     return [summarize(e) for e in EV.since(mark)]
 
 
+# --------------------------------------------------------------- verifiche
+RESULTS = []
+CURRENT = {"name": "?"}
+
+
+def check(desc, cond, detail=""):
+    """Registra un fatto verificato: PASS o FAIL, con il dettaglio osservato."""
+    ok = bool(cond)
+    RESULTS.append((CURRENT["name"], desc, ok))
+    log(f"{'PASS' if ok else 'FAIL'} {CURRENT['name']}: {desc}" + (f" ({detail})" if detail else ""))
+    return ok
+
+
+def reset_globals():
+    """T_HIT e AFTER_701 a «-» all'inizio di ogni prova: niente valori rimasti da quella prima."""
+    for var in ("T_HIT", "AFTER_701"):
+        status, _ = ari("POST", "/asterisk/variable", variable=var, value="-")
+        if status != 204 or global_var(var) != "-":
+            raise RuntimeError(f"azzeramento di {var} fallito")
+
+
+def global_var(name):
+    status, data = ari("GET", "/asterisk/variable", variable=name)
+    return data.get("value", "") if isinstance(data, dict) else ""
+
+
+def find_event(mark, pred):
+    for ev in EV.since(mark):
+        if pred(ev):
+            return ev
+    return None
+
+
+def wait_ended(dlg, seconds):
+    deadline = time.time() + seconds
+    while not dlg.ended and time.time() < deadline:
+        time.sleep(0.05)
+    return dlg.ended
+
+
+def check_refer(code, frag):
+    check("REFER accettato con 202", code == 202, f"codice {code}")
+    check("NOTIFY finale «SIP/2.0 200 OK»", frag == "SIP/2.0 200 OK", repr(frag))
+
+
+def ids_by_prefix(chans, prefix):
+    return [i for i, c in chans.items() if c["name"].startswith(prefix)]
+
+
 # --------------------------------------------------------------- prove
 def attended_to_lot(mode, exten="700"):
     MODE["park"] = mode
@@ -544,7 +593,8 @@ def attended_to_lot(mode, exten="700"):
     ab = A.call("200")
     b_dlg = B.wait_incoming()
     time.sleep(0.5)
-    show_state("A-B in Dial nativo")
+    chans, _, _ = show_state("A-B in Dial nativo")
+    b_id = ids_by_prefix(chans, "PJSIP/200")[0]
     mark = EV.mark()
     consult = A.call(exten)
     t_consult = time.time()
@@ -557,33 +607,53 @@ def attended_to_lot(mode, exten="700"):
     mark = EV.mark()
     code = A.refer(ab, replaces_uri(exten, consult))
     frag = A.wait_notify_final(ab)
-    log(f"NOTIFY finale ad A: {frag!r}")
+    check_refer(code, frag)
     time.sleep(2)
     log(f"dialoghi di A: A-B ended={ab.ended} by={ab.ended_by}; "
         f"consultazione ended={consult.ended} by={consult.ended_by}; B ended={b_dlg.ended}")
     A.bye(ab)
     A.bye(consult)
     time.sleep(1)
-    chans, _, app = show_state("dopo il trasferimento")
-    in_app = [chans[i]["name"] for i in app.get("channel_ids", []) if i in chans]
-    b_ids = [i for i in app.get("channel_ids", []) if chans.get(i, {}).get("name", "").startswith("PJSIP/200")]
-    if b_ids and not b_dlg.ended:
-        bid = b_ids[0]
-        log("TIMEOUT(absolute) del canale di B nell'app:",
-            ari("GET", f"/channels/{bid}/variable", variable="TIMEOUT(absolute)"))
-        log(f"RTP ricevuto da B in 2 s dopo la sostituzione (MOH partita sul canale di "
-            f"consultazione): {B.rtp_in(2)} pacchetti")
-        ari_log("POST", f"/channels/{bid}/moh")
-        log(f"RTP ricevuto da B in 2 s dopo POST moh sul canale di B: {B.rtp_in(2)} pacchetti")
+    chans, bridges, app = show_state("dopo il trasferimento")
+    in_app = set(app.get("channel_ids", []))
+    in_bridges = {i for b in bridges for i in b["channels"]}
+    start = find_event(mark, lambda e: e["type"] == "StasisStart" and "replace_channel" in e)
+    att = find_event(mark, lambda e: e["type"] == "BridgeAttendedTransfer")
+    check("StasisStart con replace_channel = canale di consultazione",
+          start and start["replace_channel"]["id"] == consult_id,
+          summarize(start) if start else "nessuno")
+    check("dialogo di B ancora aperto dopo il trasferimento", not b_dlg.ended)
+    if mode == "alone":
+        check("il canale che entra è quello di B", start and start["channel"]["id"] == b_id)
+        check("StasisStart del canale sostituito con args=[]", start and start.get("args") == [])
+        check("canale di B nell'app", b_id in in_app, f"app={sorted(in_app)}")
+        check("canale di B in nessun bridge", b_id not in in_bridges)
+        check("BridgeAttendedTransfer con destination_type=application",
+              att and att.get("destination_type") == "application"
+              and att["transferee"]["id"] == b_id,
+              summarize(att) if att else "nessuno")
+        t_after = time.time() - t_consult
+        packets = B.rtp_in(2)
+        check("B riceve musica d'attesa (> 50 pacchetti RTP in 2 s) senza nuovo POST moh",
+              packets > 50, f"{packets} pacchetti, misurati da {t_after:.1f} a "
+              f"{t_after + 2:.1f} s dall'ingresso della consultazione, circa 3 s dopo il REFER")
         if exten == "702":
-            left = 12 - (time.time() - t_consult)
-            deadline = time.time() + max(left, 0)
-            while not b_dlg.ended and time.time() < deadline:
-                time.sleep(0.1)
-            log(f"{time.time() - t_consult:.1f} s dall'ingresso della consultazione "
-                f"(limite 8 s): B chiuso={b_dlg.ended}")
-    log(f"VERDETTO a ({mode}, {exten}): REFER {code}, NOTIFY {frag!r}, canali nell'app {in_app}, "
-        f"canale di B nell'app={bool(b_ids)}, dialogo di B chiuso={b_dlg.ended}")
+            status, val = ari("GET", f"/channels/{b_id}/variable", variable="TIMEOUT(absolute)")
+            residuo = float(val.get("value", "0")) if isinstance(val, dict) else 0.0
+            check("TIMEOUT(absolute) passato al canale di B", residuo > 0, f"residuo {residuo} s")
+            wait_ended(b_dlg, max(12 - (time.time() - t_consult), 0))
+            elapsed = time.time() - t_consult
+            check("B chiuso dal limite a circa 8 s dall'ingresso nel lotto",
+                  b_dlg.ended and 7.0 <= elapsed <= 9.5, f"{elapsed:.1f} s, chiuso={b_dlg.ended}")
+            hit = global_var("T_HIT")
+            check("estensione T eseguita dal canale di B", hit.startswith(chans[b_id]["name"] + " "),
+                  f"T_HIT={hit!r}")
+    else:
+        check("entra un Local/_attended, non il canale di B",
+              start and start["channel"]["name"].startswith("Local/_attended@transfer"),
+              summarize(start) if start else "nessuno")
+        check("canale di B fuori dall'app", b_id not in in_app, f"app={sorted(in_app)}")
+        check("nessun BridgeAttendedTransfer consegnato all'app", att is None)
     cleanup()
 
 
@@ -593,26 +663,24 @@ def blind_to_lot():
     ab = A.call("200")
     b_dlg = B.wait_incoming()
     time.sleep(0.5)
+    chans, _, _ = show_state("A-B in Dial nativo")
+    b_id = ids_by_prefix(chans, "PJSIP/200")[0]
     mark = EV.mark()
     t_refer = time.time()
     code = A.refer(ab, "sip:702@127.0.0.1:5060")
     frag = A.wait_notify_final(ab)
+    check_refer(code, frag)
     ev = EV.wait(lambda e: e["type"] == "StasisStart", mark=mark)
     A.bye(ab)
+    check("il canale di B entra in Stasis con args=[\"park\"] del dialplan",
+          ev and ev["channel"]["id"] == b_id and ev.get("args") == ["park"],
+          summarize(ev) if ev else "nessuno")
     time.sleep(1)
-    chans, _, app = show_state("dopo il cieco verso il lotto")
-    if ev:
-        log("TIMEOUT(absolute) del canale entrato:",
-            ari("GET", f"/channels/{ev['channel']['id']}/variable", variable="TIMEOUT(absolute)"))
-    deadline = t_refer + 12
-    while not b_dlg.ended and time.time() < deadline:
-        time.sleep(0.1)
-    log(f"{time.time() - t_refer:.1f} s dal REFER (limite 8 s): B chiuso={b_dlg.ended}")
-    for line in types_since(mark):
-        if "Varset" not in line:
-            log("  ", line)
-    log(f"VERDETTO a0: REFER {code}, NOTIFY {frag!r}, entrato "
-        f"{ev['channel']['name'] if ev else None} args={ev.get('args') if ev else None}")
+    show_state("dopo il cieco verso il lotto")
+    wait_ended(b_dlg, max(t_refer + 12 - time.time(), 0))
+    elapsed = time.time() - t_refer
+    check("B chiuso dal limite a circa 8 s dal REFER", b_dlg.ended and 7.0 <= elapsed <= 9.5,
+          f"{elapsed:.1f} s, chiuso={b_dlg.ended}")
     cleanup()
 
 
@@ -621,49 +689,49 @@ def absolute_timeout_ws_closed():
     t_start = time.time()
     mark = EV.mark()
     dlg = A.call("701")
-    EV.wait(lambda e: e["type"] == "StasisStart" and e.get("args") == ["abs"], mark=mark)
+    ev = EV.wait(lambda e: e["type"] == "StasisStart" and e.get("args") == ["abs"], mark=mark)
+    name = ev["channel"]["name"]
     EV.close()
     t_closed = time.time()
-    deadline = time.time() + 15
-    while not dlg.ended and time.time() < deadline:
-        time.sleep(0.1)
-    log(f"BYE ad A dopo {time.time() - t_start:.1f} s dall'INVITE "
-        f"({time.time() - t_closed:.1f} s dalla chiusura del WS): ended={dlg.ended}")
-    status, t_hit = ari("GET", "/asterisk/variable", variable="T_HIT")
-    status2, after = ari("GET", "/asterisk/variable", variable="AFTER_701")
-    log(f"GLOBAL T_HIT={t_hit} AFTER_701={after}")
-    show_state("dopo lo scadere")
-    log(f"VERDETTO b1: canale chiuso={dlg.ended} senza WebSocket")
+    wait_ended(dlg, 15)
+    elapsed = time.time() - t_start
+    log(f"BYE ad A dopo {elapsed:.1f} s dall'INVITE ({time.time() - t_closed:.1f} s dalla "
+        f"chiusura del WS): ended={dlg.ended}")
+    check("A riceve BYE a circa 6 s con il WebSocket chiuso", dlg.ended and 5.5 <= elapsed <= 7.0,
+          f"{elapsed:.1f} s")
+    check("canale sparito da GET /channels", name not in [c["name"] for c in channels().values()])
+    hit, after = global_var("T_HIT"), global_var("AFTER_701")
+    check("estensione T eseguita da quel canale", hit.startswith(name + " "), f"T_HIT={hit!r}")
+    check("priorità dopo Stasis() non eseguita", after == "-", f"AFTER_701={after!r}")
     EV.connect()
     cleanup()
 
 
 def absolute_timeout_cancel():
     log("=== b2: TIMEOUT(absolute)=6, poi POST variable TIMEOUT(absolute)=0, poi =3")
-    ari("POST", "/asterisk/variable", variable="T_HIT", value="")
     mark = EV.mark()
     dlg = A.call("701")
     ev = EV.wait(lambda e: e["type"] == "StasisStart" and e.get("args") == ["abs"], mark=mark)
-    cid = ev["channel"]["id"]
+    cid, name = ev["channel"]["id"], ev["channel"]["name"]
     # controllo per la prova a: canale in Stasis risposto, senza musica d'attesa
-    log(f"RTP ricevuto da A in 1,5 s, in Stasis senza MOH: {A.rtp_in(1.5)} pacchetti")
+    packets = A.rtp_in(1.5)
+    check("controllo: nessun RTP in Stasis senza musica d'attesa", packets == 0, f"{packets} pacchetti")
     time.sleep(0.5)
-    ari_log("POST", f"/channels/{cid}/variable", variable="TIMEOUT(absolute)", value="0")
+    status, _ = ari_log("POST", f"/channels/{cid}/variable", variable="TIMEOUT(absolute)", value="0")
+    check("POST variable TIMEOUT(absolute)=0 accettato", status == 204, f"stato {status}")
     status, val = ari_log("GET", f"/channels/{cid}/variable", variable="TIMEOUT(absolute)")
-    log(f"lettura TIMEOUT(absolute) dopo l'azzeramento: {val}")
+    check("TIMEOUT(absolute) letto come 0", isinstance(val, dict) and val.get("value") == "0", str(val))
     time.sleep(10)
-    log(f"12 s dall'ingresso: A ancora in linea={not dlg.ended}")
-    alive_after_cancel = not dlg.ended
+    check("A ancora in linea a 12 s dall'ingresso (limite di 6 s annullato)", not dlg.ended)
     t_set = time.time()
     ari_log("POST", f"/channels/{cid}/variable", variable="TIMEOUT(absolute)", value="3")
-    deadline = time.time() + 10
-    while not dlg.ended and time.time() < deadline:
-        time.sleep(0.1)
-    log(f"rinnovo a 3 s: BYE ad A dopo {time.time() - t_set:.1f} s, ended={dlg.ended}")
-    log(f"GLOBAL T_HIT={ari('GET', '/asterisk/variable', variable='T_HIT')[1]}")
-    for line in types_since(mark):
-        log("  ", line)
-    log(f"VERDETTO b2: annullato={alive_after_cancel}, rinnovo efficace={dlg.ended}")
+    wait_ended(dlg, 10)
+    elapsed = time.time() - t_set
+    check("rinnovo a 3 s: A chiuso a circa 3 s", dlg.ended and 2.5 <= elapsed <= 4.0, f"{elapsed:.1f} s")
+    check("StasisEnd ricevuto con il WebSocket aperto",
+          EV.wait(lambda e: e["type"] == "StasisEnd" and e["channel"]["id"] == cid, mark=mark, timeout=2))
+    hit = global_var("T_HIT")
+    check("estensione T eseguita da quel canale", hit.startswith(name + " "), f"T_HIT={hit!r}")
     cleanup()
 
 
@@ -674,34 +742,57 @@ def setup_bridge_call():
     EV.wait(lambda e: e["type"] == "ChannelEnteredBridge" and "200" in e["channel"]["name"],
             mark=mark)
     time.sleep(1)
-    show_state("A e B nel bridge mixing")
-    return ab, b_dlg
+    chans, bridges, _ = show_state("A e B nel bridge mixing")
+    a_id = ids_by_prefix(chans, "PJSIP/100")[0]
+    b_id = ids_by_prefix(chans, "PJSIP/200")[0]
+    bridge = bridges[0]["id"]
+    check("A e B nello stesso bridge mixing dell'app",
+          sorted(bridges[0]["channels"]) == sorted([a_id, b_id])
+          and bridges[0]["bridge_class"] == "stasis")
+    return ab, b_dlg, a_id, b_id, bridge
+
+
+def bridge_members(bridge):
+    for b in ari("GET", "/bridges")[1]:
+        if b["id"] == bridge:
+            return b["channels"]
+    return []
 
 
 def bridge_blind(who):
     log(f"=== c ({who} cieco): conversazione nel bridge mixing, {who} manda REFER cieco verso 300")
-    ab, b_dlg = setup_bridge_call()
+    ab, b_dlg, a_id, b_id, bridge = setup_bridge_call()
     phone, dlg, other = (A, ab, b_dlg) if who == "A" else (B, b_dlg, ab)
+    xfer_id, other_id = (a_id, b_id) if who == "A" else (b_id, a_id)
     mark = EV.mark()
     code = phone.refer(dlg, "sip:300@127.0.0.1:5060")
     c_dlg = C.wait_incoming()
     frag = phone.wait_notify_final(dlg)
-    log(f"NOTIFY finale a {who}: {frag!r}; C chiamato={c_dlg is not None}")
+    check_refer(code, frag)
+    check("C squilla e risponde", c_dlg is not None)
     time.sleep(2)
-    log(f"dialogo di {who} ended={dlg.ended} by={dlg.ended_by}; altra parte ended={other.ended}")
     phone.bye(dlg)
     time.sleep(1)
-    chans, bridges, app = show_state(f"dopo il cieco di {who}")
-    for line in types_since(mark):
-        log("  ", line)
-    log(f"VERDETTO c ({who} cieco): REFER {code}, NOTIFY {frag!r}, C squilla={c_dlg is not None}, "
-        f"altra parte in linea={not other.ended}, C in linea={c_dlg is not None and not c_dlg.ended}")
+    chans, _, _ = show_state(f"dopo il cieco di {who}")
+    start = find_event(mark, lambda e: e["type"] == "StasisStart" and "replace_channel" in e)
+    blind = find_event(mark, lambda e: e["type"] == "BridgeBlindTransfer")
+    check("StasisStart di Local/300@phones;1 con replace_channel = chi trasferisce",
+          start and start["channel"]["name"].startswith("Local/300@phones-")
+          and start["replace_channel"]["id"] == xfer_id, summarize(start) if start else "nessuno")
+    check("BridgeBlindTransfer result=Success sul bridge dell'app",
+          blind and blind.get("result") == "Success" and blind["bridge"]["id"] == bridge
+          and blind["transferee"]["id"] == other_id, summarize(blind) if blind else "nessuno")
+    members = bridge_members(bridge)
+    check("bridge dell'app = altra parte + Local",
+          start and sorted(members) == sorted([other_id, start["channel"]["id"]]),
+          str([chans.get(i, {}).get("name", i) for i in members]))
+    check("altra parte e C in linea", not other.ended and c_dlg is not None and not c_dlg.ended)
     cleanup()
 
 
 def bridge_attended():
     log("=== c2 (A assistito): conversazione nel bridge mixing, A consulta 300, REFER con Replaces")
-    ab, b_dlg = setup_bridge_call()
+    ab, b_dlg, a_id, b_id, bridge = setup_bridge_call()
     consult = A.call("300")
     c_dlg = C.wait_incoming()
     time.sleep(1)
@@ -709,25 +800,32 @@ def bridge_attended():
     mark = EV.mark()
     code = A.refer(ab, replaces_uri("300", consult))
     frag = A.wait_notify_final(ab)
-    log(f"NOTIFY finale ad A: {frag!r}")
+    check_refer(code, frag)
     time.sleep(2)
-    log(f"A-B ended={ab.ended} by={ab.ended_by}; consultazione ended={consult.ended} "
-        f"by={consult.ended_by}; B ended={b_dlg.ended}; C ended={c_dlg.ended}")
     A.bye(ab)
     A.bye(consult)
     time.sleep(1)
-    show_state("dopo l'assistito")
-    for line in types_since(mark):
-        log("  ", line)
-    log(f"VERDETTO c2: REFER {code}, NOTIFY {frag!r}, B in linea={not b_dlg.ended}, "
-        f"C in linea={not c_dlg.ended}")
+    chans, _, _ = show_state("dopo l'assistito")
+    start = find_event(mark, lambda e: e["type"] == "StasisStart" and "replace_channel" in e)
+    att = find_event(mark, lambda e: e["type"] == "BridgeAttendedTransfer")
+    check("StasisStart di Local/_attended;1 con replace_channel = prima gamba di A",
+          start and start["channel"]["name"].startswith("Local/_attended@transfer-")
+          and start["replace_channel"]["id"] == a_id, summarize(start) if start else "nessuno")
+    check("BridgeAttendedTransfer destination_type=link, transferee B",
+          att and att.get("result") == "Success" and att.get("destination_type") == "link"
+          and att["transferee"]["id"] == b_id, summarize(att) if att else "nessuno")
+    members = bridge_members(bridge)
+    check("bridge dell'app = B + Local",
+          start and sorted(members) == sorted([b_id, start["channel"]["id"]]),
+          str([chans.get(i, {}).get("name", i) for i in members]))
+    check("B e C in linea", not b_dlg.ended and not c_dlg.ended)
     cleanup()
 
 
 def ws_reconnect():
     log("=== d: bridge mixing A-B e canale da solo in Stasis (MOH), WebSocket chiuso 8 s")
     MODE["park"] = "alone"
-    ab, b_dlg = setup_bridge_call()
+    ab, b_dlg, a_id, b_id, bridge = setup_bridge_call()
     mark = EV.mark()
     lone = C.call("700")
     EV.wait(lambda e: e["type"] == "StasisStart" and e.get("args") == ["park"], mark=mark)
@@ -736,25 +834,26 @@ def ws_reconnect():
     EV.close()
     time.sleep(8)
     after = show_state("WebSocket chiuso da 8 s")
-    log(f"dialoghi: A ended={ab.ended} B ended={b_dlg.ended} C ended={lone.ended}")
-    no_bye = not (ab.ended or b_dlg.ended or lone.ended)
+    check("nessun BYE ai telefoni con il WebSocket chiuso",
+          not (ab.ended or b_dlg.ended or lone.ended))
     mark = EV.mark()
     EV.connect()
     time.sleep(1)
     again = show_state("dopo la riconnessione")
-    same_channels = set(before[0]) == set(after[0]) == set(again[0])
-    same_bridges = [b["channels"] for b in before[1]] == [b["channels"] for b in again[1]]
-    bid = again[1][0]["id"] if again[1] else None
-    # controllo ancora possibile: chiudere B via REST e vedere StasisEnd sul WS nuovo
-    b_chan = [c for c in again[0].values() if c["name"].startswith("PJSIP/200")]
-    if b_chan:
-        ari_log("DELETE", f"/channels/{b_chan[0]['id']}")
-        EV.wait(lambda e: e["type"] == "StasisEnd", mark=mark, timeout=5)
-    time.sleep(1)
-    for line in types_since(mark):
-        log("  ", line)
-    log(f"VERDETTO d: stessi canali={same_channels}, stesso bridge={same_bridges} ({bid}), "
-        f"nessun BYE durante la chiusura={no_bye}")
+    lists = [sorted(s[0]) for s in (before, after, again)]
+    check("stessi canali in GET /channels prima, durante e dopo", lists[0] == lists[1] == lists[2]
+          and len(lists[0]) == 3, str(lists))
+    blists = [sorted((b["id"], tuple(sorted(b["channels"]))) for b in s[1]) for s in (before, after, again)]
+    check("stesso bridge con A e B in GET /bridges", blists[0] == blists[1] == blists[2]
+          and blists[0] == [(bridge, tuple(sorted([a_id, b_id])))], str(blists[2]))
+    apps = [sorted(s[2].get("channel_ids", [])) for s in (before, after, again)]
+    check("GET /applications/spike conserva i canali", apps[0] == apps[1] == apps[2], str(apps))
+    check("nessuno StasisStart ripetuto alla riconnessione",
+          find_event(mark, lambda e: e["type"] == "StasisStart") is None)
+    ari_log("DELETE", f"/channels/{b_id}")
+    check("eventi ripresi sul WebSocket nuovo (StasisEnd di B dopo DELETE)",
+          EV.wait(lambda e: e["type"] == "StasisEnd" and e["channel"]["id"] == b_id,
+                  mark=mark, timeout=5))
     cleanup()
 
 
@@ -776,17 +875,21 @@ def main():
     wanted = sys.argv[1:] or list(TESTS)
     EV.connect()
     time.sleep(0.5)
-    failed = []
     for name in wanted:
+        CURRENT["name"] = name
+        reset_globals()
         try:
             TESTS[name]()
         except Exception as err:  # noqa: BLE001
-            log(f"PROVA {name} INTERROTTA: {err!r}")
-            failed.append(name)
+            check(f"prova completata senza eccezioni ({err!r})", False)
             if EV.ws is None:
                 EV.connect()
             cleanup()
-    log(f"fine; prove interrotte: {failed or 'nessuna'}")
+    failed = [r for r in RESULTS if not r[2]]
+    log("=== riepilogo")
+    for test, desc, ok in RESULTS:
+        log(f"{'PASS' if ok else 'FAIL'} {test}: {desc}")
+    log(f"fine: {len(RESULTS) - len(failed)} PASS, {len(failed)} FAIL")
     return 1 if failed else 0
 
 

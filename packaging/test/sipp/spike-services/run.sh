@@ -6,7 +6,10 @@
 # telefoni (spike.py, UA SIP minimo in Python) e il driver ARI.
 #   packaging/test/sipp/spike-services/run.sh [prova…]
 # Le prove sono a0 a1 a2 a3 b1 b2 c1 c2 c3 d (predefinito: tutte). Gli esiti vanno in
-# packaging/test/sipp/spike-services/out/ (ignorata da git).
+# packaging/test/sipp/spike-services/out/ (ignorata da git). Ogni fatto
+# verificato stampa PASS o FAIL; il codice d'uscita è 1 se c'è un FAIL.
+# Il `docker build` scarica pacchetti Debian: serve la rete, oppure l'immagine
+# yggdrasil-spike-services:latest già presente. La prova gira senza rete.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
