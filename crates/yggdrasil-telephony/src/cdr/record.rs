@@ -89,7 +89,11 @@ pub struct Party {
 /// hanno il nome della coda in `name`, e `queue_leave` anche `outcome`
 /// `tempo massimo`/`coda piena`/`nessun operatore` e chi ha risposto o la
 /// destinazione in `detail`. Una destinazione esterna in `detail` è
-/// `numero …`, censurata come `subject`.
+/// `numero …`, censurata come `subject`. Con i servizi di chiamata (Fase 2,
+/// pezzo 4): `parked`, `retrieved` e `park_timeout` (slot in `subject`, lotto
+/// in `name`; `retrieved` ha in `from` l'interno che riprende), `paging`
+/// (gruppo in `subject`), `screened` (interno filtrato in `subject`) e
+/// `passed_by_secretary` (interno in `subject`, segretaria in `from`).
 /// `subject_kind` dice se `subject` è un numero esterno da censurare.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {

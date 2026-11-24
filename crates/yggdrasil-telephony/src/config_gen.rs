@@ -59,8 +59,8 @@ pub use apps::{RECORD_APP, refused_exits_for_number, refused_external_identities
 pub use services::{
     FILTER_CALLER_VAR, FILTER_EXIT_EXTEN, FILTER_INTERNAL_VAR, FILTER_PASS_EXTEN,
     FILTER_SCREEN_EXTEN, PAGE_LIMIT_MARGIN_S, PARK_FALLBACK_EXTEN, PARK_LIMIT_MARGIN_S,
-    PARK_RETURN_EXTEN, PARK_RETURN_RING_S, PARK_TIMEOUT_EXTEN, PARKER_VAR, SERVICE_FALLBACK_VAR,
-    SERVICES_APP, filter_context, filter_key, park_context, slot_device,
+    PARK_RETURN_EXTEN, PARK_RETURN_RING_S, PARK_STEP_VAR, PARK_TIMEOUT_EXTEN, PARKER_VAR,
+    SERVICE_FALLBACK_VAR, SERVICES_APP, filter_context, filter_key, park_context, slot_device,
 };
 
 /// File delle classi di musica d'attesa dei tenant, nella cartella di

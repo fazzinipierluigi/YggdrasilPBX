@@ -177,6 +177,14 @@ pub const PARK_RETURN_EXTEN: &str = "return";
 /// tenant.
 pub const PARKER_VAR: &str = "YGG_PARKER";
 
+/// Variabile di canale che il runtime scrive sulla chiamata parcheggiata per
+/// il registro chiamate, nella forma `{passaggio}:{lotto}:{slot}` con
+/// `{passaggio}` `parked` (la chiamata ha preso lo slot) o `timeout`
+/// (scaduto il tempo, prima di mandarla a [`PARK_TIMEOUT_EXTEN`]). Il
+/// collettore la legge dal suo `ChannelVarset`; il dialplan non la usa.
+/// Lotto e slot sono identificatori e cifre: nessun numero di telefono.
+pub const PARK_STEP_VAR: &str = "YGG_PARK_STEP";
+
 /// Secondi di squillo del ritorno a chi ha parcheggiato.
 pub const PARK_RETURN_RING_S: u32 = 30;
 
@@ -870,7 +878,11 @@ fn filters_dialplan(
         ));
 
         // Le segretarie, poi l'uscita.
-        let mut steps = vec![marker.clone()];
+        // Il marcatore del registro chiamate dice che la chiamata è filtrata.
+        let mut steps = vec![
+            marker.clone(),
+            format!("UserEvent(YggStep,kind: screened,extension: {number})"),
+        ];
         let legs: Vec<String> = (1..=secretaries.len())
             .map(|index| format!("Local/m{index}@{context}"))
             .collect();
@@ -933,10 +945,15 @@ fn filters_dialplan(
             number,
             &[
                 format!(
-                    "GotoIf($[${{DIALPLAN_EXISTS({},${{YGG_AGENT}},1)}}]?{pass})",
+                    "GotoIf($[${{DIALPLAN_EXISTS({},${{YGG_AGENT}},1)}}]?passed)",
                     filter_secretaries_context(slug, number)
                 ),
                 target,
+                // Passata dalla segretaria (`YGG_AGENT` è già ripulito).
+                format!(
+                    "(passed)UserEvent(YggStep,kind: passed_by_secretary,extension: {number},secretary: ${{YGG_AGENT}})"
+                ),
+                format!("Goto({pass})"),
             ],
         ));
     }

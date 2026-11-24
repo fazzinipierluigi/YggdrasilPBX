@@ -29,8 +29,8 @@ use tokio::time::Instant;
 use yggdrasil_ari::StasisEvent;
 use yggdrasil_db::TenantSlug;
 use yggdrasil_telephony::config_gen::{
-    PARK_FALLBACK_EXTEN, PARK_LIMIT_MARGIN_S, PARK_TIMEOUT_EXTEN, PARKER_VAR, park_context,
-    slot_device,
+    PARK_FALLBACK_EXTEN, PARK_LIMIT_MARGIN_S, PARK_STEP_VAR, PARK_TIMEOUT_EXTEN, PARKER_VAR,
+    park_context, slot_device,
 };
 use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::parking::{
@@ -38,6 +38,10 @@ use yggdrasil_telephony::parking::{
     park_reserved, pick_slot, release_slot, replace_channel, take_parked,
 };
 
+/// Prefisso del bridge di una conversazione ripresa; il resto è un id
+/// casuale. Il registro chiamate lo riconosce per unire la chiamata di chi
+/// riprende a quella parcheggiata.
+pub const PARK_BRIDGE_PREFIX: &str = "ygg-park-";
 /// Messaggio di uno slot vuoto (o già ripreso da un altro).
 pub const EMPTY_SLOT_SOUND: &str = "sound:pbx-invalidpark";
 /// Attesa massima della fine di un messaggio o dell'annuncio dello slot.
@@ -92,6 +96,19 @@ async fn variable(ari: &dyn ServicesAri, channel: &str, name: &str) -> Option<St
         .ok()
         .flatten()
         .filter(|value| !value.is_empty())
+}
+
+/// Dice al registro chiamate che `channel` ha preso (`parked`) o ha lasciato
+/// per timeout (`timeout`) lo slot: un `ChannelVarset` che il collettore
+/// legge. Un errore non ferma il servizio, il registro resta senza il
+/// passaggio.
+async fn log_step(ari: &dyn ServicesAri, channel: &str, step: &str, lot: &str, slot: u32) {
+    if let Err(error) = ari
+        .set_variable(channel, PARK_STEP_VAR, &format!("{step}:{lot}:{slot}"))
+        .await
+    {
+        tracing::debug!("parcheggio: passaggio del registro non scritto: {error}");
+    }
 }
 
 fn after_seconds(seconds: u32) -> DateTime {
@@ -215,6 +232,7 @@ async fn park_blind(session: Session, target: Target, requested: Option<u32>) {
         tracing::warn!("parcheggio: musica d'attesa non avviata: {error}");
     }
     set_blf(ari.as_ref(), &target.slug, slot, true).await;
+    log_step(ari.as_ref(), &channel, "parked", &target.lot.name, slot).await;
     let deadline = after_seconds(target.lot.timeout_s);
     parked(session, target, slot, channel, deadline).await;
 }
@@ -315,6 +333,7 @@ pub(super) async fn reserved(
                         // Il limite armato all'ingresso della consultazione
                         // passa a B (prova a3): riparte da adesso.
                         renew_limit(ari.as_ref(), &channel, deadline).await;
+                        log_step(ari.as_ref(), &channel, "parked", &target.lot.name, slot).await;
                         parked(session, target, slot, channel, deadline).await;
                     }
                     Ok(false) => {
@@ -441,6 +460,7 @@ async fn timeout_exit(ari: &dyn ServicesAri, target: &Target, call: &ParkedCall)
         tracing::debug!("parcheggio: musica d'attesa: {error}");
     }
     set_blf(ari, &target.slug, call.slot, false).await;
+    log_step(ari, &call.channel, "timeout", &target.lot.name, call.slot).await;
     continue_to(ari, &call.channel, target, PARK_TIMEOUT_EXTEN).await;
 }
 
@@ -469,7 +489,7 @@ pub async fn retrieve(session: Session, args: &[String]) {
         to_fallback(session.ari.as_ref(), &session.channel).await;
         return;
     };
-    let bridge = format!("ygg-park-{}", uuid::Uuid::new_v4().simple());
+    let bridge = format!("{PARK_BRIDGE_PREFIX}{}", uuid::Uuid::new_v4().simple());
     match take_parked(
         &target.db,
         &target.lot.name,

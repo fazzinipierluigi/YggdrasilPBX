@@ -888,3 +888,71 @@ fn queue_exit_without_a_name_keeps_reason_and_tone() {
     let with_name = render(named(timeout, "Vendite")).replace("Vendite", "600");
     assert_eq!(unnamed, with_name);
 }
+
+/// Passaggi di parcheggio, paging e filtro segretaria (Fase 2, pezzo 4).
+fn service_steps() -> Vec<(CdrStepRow, &'static str, [&'static str; 3])> {
+    let lot = |kind: &str| named(step(1_000, kind, "701"), "auto");
+    vec![
+        (
+            lot("parked"),
+            "Parcheggiata nello slot 701 (lotto auto)",
+            ["Parcheggiata", "slot 701 (lotto auto)", ""],
+        ),
+        (
+            CdrStepRow {
+                from: Some("102".to_string()),
+                ..lot("retrieved")
+            },
+            "Ripresa dallo slot 701 da 102",
+            ["Ripresa", "slot 701 (lotto auto)", "da 102"],
+        ),
+        (
+            lot("park_timeout"),
+            "Timeout parcheggio: slot 701 (lotto auto)",
+            ["Timeout parcheggio", "slot 701 (lotto auto)", ""],
+        ),
+        (
+            step(1_000, "paging", "tutti"),
+            "Paging tutti",
+            ["Paging", "tutti", ""],
+        ),
+        (
+            step(1_000, "screened", "102"),
+            "Filtrata: filtro segretaria dell'interno 102",
+            ["Filtrata", "interno 102", ""],
+        ),
+        (
+            CdrStepRow {
+                from: Some("103".to_string()),
+                ..step(1_000, "passed_by_secretary", "102")
+            },
+            "Passata dalla segretaria 103 all'interno 102",
+            ["Passata dalla segretaria", "interno 102", "da 103"],
+        ),
+    ]
+}
+
+#[test]
+fn call_service_steps_have_sentences_and_columns() {
+    for (step, sentence, [kind, object, result]) in service_steps() {
+        assert_eq!(step_sentence(&step), sentence);
+        let [_, label, shown, outcome, _] = step_columns(&step);
+        assert_eq!(
+            (label.as_str(), shown.as_str(), outcome.as_str()),
+            (kind, object, result)
+        );
+    }
+}
+
+#[test]
+fn timeline_shows_call_service_steps_with_their_sentence() {
+    for (step, expected, _) in service_steps() {
+        let kind = step.kind.clone();
+        let mut call = row(false);
+        call.steps = vec![step];
+        let html = render_path(call, PathViewChoice::Timeline);
+        let text = visible_text(&html);
+        assert!(text.contains(expected), "{expected}: {text}");
+        assert!(!text.contains(&format!("{kind}:")), "{kind}: {text}");
+    }
+}

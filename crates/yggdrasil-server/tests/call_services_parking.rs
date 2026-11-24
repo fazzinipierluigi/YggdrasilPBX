@@ -257,6 +257,12 @@ async fn blind_park_takes_a_slot_and_plays_moh() {
     assert_eq!(call.parked_by.as_deref(), Some("100"));
     assert_eq!(call.caller, CALLER);
     h.wait_action("moh b1 attesa").await;
+    // Il registro chiamate vede l'ingresso nello slot.
+    assert!(
+        h.ari.has("setvar b1 YGG_PARK_STEP=parked:auto:701"),
+        "{:?}",
+        h.ari.actions()
+    );
     assert_eq!(h.ari.device("acme", 701), ["INUSE"]);
     // Nessun annuncio dello slot per un trasferimento cieco.
     assert_eq!(h.ari.count("play"), 0, "{:?}", h.ari.actions());
@@ -424,6 +430,12 @@ async fn timeout_returns_to_parker() {
         .position(|a| a == &format!("continue b1 {TIMEOUT_EXIT}"))
         .unwrap();
     assert!(parker < exit, "{actions:?}");
+    // Il registro chiamate vede l'uscita per scadenza, prima della riserva.
+    let logged = actions
+        .iter()
+        .position(|a| a == "setvar b1 YGG_PARK_STEP=timeout:auto:701")
+        .expect("passaggio del timeout scritto");
+    assert!(logged < exit, "{actions:?}");
     // Lo slot è libero subito.
     h.wait_slot(701, None).await;
     assert_eq!(h.ari.device("acme", 701), ["INUSE", "NOT_INUSE"]);

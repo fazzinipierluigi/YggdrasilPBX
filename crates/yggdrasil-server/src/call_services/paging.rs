@@ -48,9 +48,13 @@ const CALLER_VAR: &str = "YGG_AGENT";
 /// Stati di un device occupato.
 const BUSY_STATES: [&str; 4] = ["INUSE", "BUSY", "RINGINUSE", "ONHOLD"];
 
+/// Prefisso dell'id dei canali dei telefoni chiamati dal paging; il resto è
+/// `{canale di chi chiama}-{n}`.
+pub const PAGE_MEMBER_PREFIX: &str = "ygg-pm-";
+
 /// Id del canale dell'`n`-esimo telefono (da 1) dell'annuncio di `caller`.
 pub fn member_id(caller: &str, n: usize) -> String {
-    format!("ygg-pm-{caller}-{n}")
+    format!("{PAGE_MEMBER_PREFIX}{caller}-{n}")
 }
 
 /// Bridge dell'annuncio di chi chiama da `caller`.

@@ -65,13 +65,35 @@
 //! chiamata. Il numero di una destinazione esterna sta in `detail` come
 //! `numero …`, e il servizio del registro lo censura.
 //!
+//! **Parcheggio, paging e filtro segretaria** (Fase 2, pezzo 4). Il
+//! runtime (`call_services`) scrive sulla chiamata parcheggiata la variabile
+//! [`PARK_STEP_VAR`] (`parked:{lotto}:{slot}` all'ingresso, `timeout:…`
+//! all'uscita per scadenza): il suo `ChannelVarset` dà i passaggi `parked` e
+//! `park_timeout`. La ripresa è una chiamata nuova, di chi compone lo slot:
+//! il runtime mette i due canali in un bridge `ygg-park-…`, e quando due
+//! chiamate diverse vi entrano la seconda si unisce alla parcheggiata, che
+//! riceve un solo passaggio `retrieved` (i passaggi della chiamata di chi
+//! riprende non entrano nel percorso, come nella consultazione). Il paging
+//! è il bridge `ygg-page-{canale di chi chiama}`: quando chi chiama vi entra
+//! la chiamata risulta risposta e riceve il passaggio `paging` (il gruppo
+//! viene dagli argomenti di `Stasis()` del canale). I telefoni chiamati
+//! (`ygg-pm-…`) sono canali di servizio: restano nella chiamata di chi
+//! chiama, ma non sono gambe (niente squilli, risposte o chiusure, e non
+//! entrano nell'elenco dei canali del record), come le gambe `Local` del
+//! ritorno a chi ha parcheggiato. I passaggi `screened` e
+//! `passed_by_secretary` del filtro vengono dai marcatori `YggStep` del
+//! dialplan.
+//!
 //! I log riportano solo id dei canali e `linkedid`: mai numeri né nomi.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent, parse_ari_time_ms};
 use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
-use yggdrasil_telephony::config_gen::REFUSED_NUMBER_CAUSES;
+use yggdrasil_telephony::config_gen::{PARK_STEP_VAR, REFUSED_NUMBER_CAUSES, SERVICES_APP};
+
+use crate::call_services::paging::{PAGE_BRIDGE_PREFIX, PAGE_MEMBER_PREFIX};
+use crate::call_services::parking::PARK_BRIDGE_PREFIX;
 
 /// Nome dei `UserEvent` scritti nel dialplan generato.
 const MARKER_EVENT: &str = "YggStep";
@@ -177,6 +199,9 @@ struct ChannelState {
     hangup_seq: u64,
     /// `ChannelDestroyed`: istante, causa e testo.
     destroyed: Option<(i64, i32, String)>,
+    /// Canale di servizio (telefono chiamato dal paging): resta nella
+    /// chiamata ma non è una gamba.
+    service: bool,
 }
 
 /// Squillo verso un peer: indice del passaggio `ring` e stato.
@@ -300,6 +325,19 @@ struct OpenCall {
     confirmed_external: HashSet<String>,
     /// Stati degli squilli dei canali scordati oltre [`MAX_CALL_CHANNELS`].
     past_statuses: HashSet<String>,
+    /// Slot occupato dalla chiamata (lotto e numero), finché è parcheggiata.
+    parked: Option<(String, String)>,
+    /// Il passaggio `paging` è già nel percorso.
+    paging: bool,
+}
+
+/// Canale entrato in un bridge di ripresa: chiave della sua chiamata, id e
+/// nome.
+#[derive(Debug, Clone)]
+struct ParkEntry {
+    key: String,
+    channel: String,
+    name: String,
 }
 
 /// Accumulatore delle chiamate aperte.
@@ -320,6 +358,9 @@ pub struct Collector {
     closed_set: HashSet<String>,
     /// Contatore dei `ChannelHangupRequest` (ordine di arrivo).
     hangup_seq: u64,
+    /// Bridge di ripresa (`ygg-park-…`) → i primi due canali di chiamate
+    /// diverse che vi sono entrati; con due voci l'unione è fatta.
+    park_bridges: HashMap<String, Vec<ParkEntry>>,
 }
 
 impl Collector {
@@ -428,10 +469,21 @@ impl Collector {
                 self.touch(&key, at_ms);
             }
             AriCallEvent::ChannelStateChange(channel)
-            | AriCallEvent::ChannelEnteredBridge { channel, .. }
             | AriCallEvent::ChannelLeftBridge { channel, .. } => {
                 let key = self.call_key(&channel, at_ms, false, None);
                 self.touch(&key, at_ms);
+            }
+            AriCallEvent::ChannelEnteredBridge { bridge_id, channel } => {
+                let key = self.call_key(&channel, at_ms, false, None);
+                self.touch(&key, at_ms);
+                if bridge_id.starts_with(PARK_BRIDGE_PREFIX) {
+                    self.park_bridge_entered(at_ms, bridge_id, &channel, key);
+                } else if let Some(caller) = bridge_id.strip_prefix(PAGE_BRIDGE_PREFIX)
+                    && caller == channel.id
+                    && let Some(call) = self.calls.get_mut(&key)
+                {
+                    call.paging_started(at_ms, &channel);
+                }
             }
             AriCallEvent::ChannelHangupRequest { channel, cause } => {
                 let key = self.call_key(&channel, at_ms, false, None);
@@ -477,15 +529,21 @@ impl Collector {
             AriCallEvent::ChannelVarset {
                 channel: Some(channel),
                 variable,
-                ..
+                value,
             } => {
-                // Solo `QUEUESTATUS` interessa: nessuna chiamata nuova per
-                // le altre variabili.
+                // Solo `QUEUESTATUS` e il passaggio del parcheggio interessano:
+                // nessuna chiamata nuova per le altre variabili.
                 if variable == "QUEUESTATUS" {
                     let key = self.call_key(&channel, at_ms, false, None);
                     self.touch(&key, at_ms);
                     if let Some(call) = self.calls.get_mut(&key) {
                         call.caller_left_queue(&channel.id, at_ms);
+                    }
+                } else if variable == PARK_STEP_VAR {
+                    let key = self.call_key(&channel, at_ms, false, None);
+                    self.touch(&key, at_ms);
+                    if let Some(call) = self.calls.get_mut(&key) {
+                        call.park_step(at_ms, &value);
                     }
                 }
             }
@@ -913,6 +971,7 @@ impl Collector {
             None => fallback
                 .filter(|k| self.calls.contains_key(k))
                 .or_else(|| self.local_sibling_key(&channel.name))
+                .or_else(|| self.page_caller_key(&channel.id))
                 .unwrap_or_else(|| channel.id.clone()),
         };
         let call = self.calls.entry(key.clone()).or_insert_with(|| {
@@ -938,6 +997,65 @@ impl Collector {
                 .any(|c| local_siblings(&c.info.name, name))
                 .then(|| key.clone())
         })
+    }
+
+    /// Chiave della chiamata di chi chiama il paging, dall'id di un suo
+    /// telefono (`ygg-pm-{canale}-{n}`): senza `linkedid` il telefono resta
+    /// con lui.
+    fn page_caller_key(&self, id: &str) -> Option<String> {
+        let (caller, _) = id.strip_prefix(PAGE_MEMBER_PREFIX)?.rsplit_once('-')?;
+        self.channel_call.get(caller).cloned()
+    }
+
+    /// Un canale entra in un bridge di ripresa: quando i canali di due
+    /// chiamate diverse vi sono entrati, la chiamata di chi riprende si
+    /// unisce a quella parcheggiata (o, se nessuna lo è, alla più vecchia),
+    /// che riceve il passaggio `retrieved`. Un terzo canale non cambia nulla.
+    fn park_bridge_entered(
+        &mut self,
+        at_ms: i64,
+        bridge_id: String,
+        channel: &AriChannel,
+        key: String,
+    ) {
+        let entries = self.park_bridges.entry(bridge_id).or_default();
+        if entries.len() >= 2 || entries.iter().any(|entry| entry.key == key) {
+            return;
+        }
+        entries.push(ParkEntry {
+            key,
+            channel: channel.id.clone(),
+            name: channel.name.clone(),
+        });
+        let [first, second] = entries.as_slice() else {
+            return;
+        };
+        let rank = |entry: &ParkEntry| {
+            self.calls
+                .get(&entry.key)
+                .map(|call| (call.parked.is_none(), call.started_ms))
+        };
+        let (Some(rank_first), Some(rank_second)) = (rank(first), rank(second)) else {
+            return;
+        };
+        let (into, from) = if rank_second < rank_first {
+            (second.clone(), first.clone())
+        } else {
+            (first.clone(), second.clone())
+        };
+        self.merge(&into.key, &from.key, false);
+        self.touch(&into.key, at_ms);
+        let Some(call) = self.calls.get_mut(&into.key) else {
+            return;
+        };
+        // Chi riprende può chiudere la chiamata, come chi ha risposto.
+        call.answered_peers.push(from.channel.clone());
+        let (lot, slot) = call.parked.take().unwrap_or_default();
+        call.push_step(RawStep {
+            from: non_empty(identifier(&endpoint_of(&from.name)).to_string()),
+            name: non_empty(lot),
+            ..app_step(at_ms, "retrieved", slot)
+        });
     }
 
     fn touch(&mut self, key: &str, at_ms: i64) {
@@ -1017,6 +1135,8 @@ impl Collector {
             self.remember_closed(channel.info.id.clone());
         }
         self.aliases.retain(|_, target| target.as_str() != key);
+        self.park_bridges
+            .retain(|_, entries| entries.iter().all(|entry| entry.key != key));
         tracing::debug!(
             linkedid = call.linkedid.as_str(),
             channels = call.channels.len(),
@@ -1066,6 +1186,8 @@ impl OpenCall {
             pending_external: HashMap::new(),
             confirmed_external: HashSet::new(),
             past_statuses: HashSet::new(),
+            parked: None,
+            paging: false,
         }
     }
 
@@ -1118,7 +1240,61 @@ impl OpenCall {
             hangup_request: None,
             hangup_seq: 0,
             destroyed: None,
+            service: channel.id.starts_with(PAGE_MEMBER_PREFIX),
         });
+    }
+
+    /// `PARK_STEP_VAR` della chiamata parcheggiata: `parked:{lotto}:{slot}`
+    /// o `timeout:{lotto}:{slot}`. Valori senza i tre campi si ignorano.
+    fn park_step(&mut self, at_ms: i64, value: &str) {
+        let mut parts = value.splitn(3, ':').map(bounded);
+        let (Some(kind), Some(lot), Some(slot)) = (parts.next(), parts.next(), parts.next()) else {
+            tracing::debug!("passaggio del parcheggio malformato: ignorato");
+            return;
+        };
+        if lot.is_empty() || slot.is_empty() || !slot.chars().all(|c| c.is_ascii_digit()) {
+            tracing::debug!("passaggio del parcheggio malformato: ignorato");
+            return;
+        }
+        let kind = match kind.as_str() {
+            "parked" => {
+                self.parked = Some((lot.clone(), slot.clone()));
+                "parked"
+            }
+            "timeout" => {
+                self.parked = None;
+                "park_timeout"
+            }
+            _ => return,
+        };
+        self.push_step(RawStep {
+            name: Some(lot),
+            ..app_step(at_ms, kind, slot)
+        });
+    }
+
+    /// Chi chiama il paging è entrato nel bridge dell'annuncio: la chiamata
+    /// è risposta (un telefono ha risposto) e il gruppo, scritto negli
+    /// argomenti di `Stasis()` del canale, è l'oggetto del passaggio. Un
+    /// telefono chiamato non è chi chiama.
+    fn paging_started(&mut self, at_ms: i64, channel: &AriChannel) {
+        if self.paging || channel.id.starts_with(PAGE_MEMBER_PREFIX) {
+            return;
+        }
+        self.paging = true;
+        self.answered_ms.get_or_insert(at_ms);
+        let group = channel
+            .dialplan
+            .as_ref()
+            .filter(|d| d.app_name == "Stasis")
+            .and_then(|d| {
+                let mut args = d.app_data.split(',');
+                (args.next() == Some(SERVICES_APP) && args.next() == Some("page"))
+                    .then(|| args.nth(1).map(bounded))
+                    .flatten()
+            })
+            .unwrap_or_default();
+        self.push_step(app_step(at_ms, "paging", group));
     }
 
     /// Marcatore `YggStep` del dialplan. I tipi sconosciuti (di versioni
@@ -1177,6 +1353,21 @@ impl OpenCall {
                         subject_external: true,
                         detail: non_empty(bounded(&get("class"))),
                         ..step("external_refused", number)
+                    });
+                }
+            }
+            "screened" => {
+                let extension = bounded(&get("extension"));
+                if !extension.is_empty() {
+                    self.push_step(step("screened", extension));
+                }
+            }
+            "passed_by_secretary" => {
+                let extension = bounded(&get("extension"));
+                if !extension.is_empty() {
+                    self.push_step(RawStep {
+                        from: non_empty(bounded(&get("secretary"))),
+                        ..step("passed_by_secretary", extension)
                     });
                 }
             }
@@ -1813,6 +2004,7 @@ impl OpenCall {
             && self.channels.iter().any(|c| {
                 let id = identifier(&c.info.endpoint);
                 !c.trunk
+                    && !c.service
                     && c.info.endpoint.contains('-')
                     && id.chars().all(|ch| ch.is_ascii_digit())
                     && id.len() == number.len()
@@ -1842,7 +2034,7 @@ impl OpenCall {
             .channels
             .iter()
             .filter(|c| relevant.contains(&c.info.id.as_str()))
-            .filter(|c| !self.transferers.contains(&c.info.id))
+            .filter(|c| !self.transferers.contains(&c.info.id) && !c.service)
             .collect();
         let earliest = |time: fn(&ChannelState) -> Option<(i64, u64)>| {
             candidates
@@ -1866,8 +2058,14 @@ impl OpenCall {
     /// un'uscita rifiutata o il limite di salti.
     fn served_by_app(&self) -> bool {
         let has = |kinds: &[&str]| self.steps.iter().any(|s| kinds.contains(&s.kind.as_str()));
-        has(&["ivr", "ring_group", "follow_me", "sound"])
-            && !has(&["external_refused", "hop_limit"])
+        has(&[
+            "ivr",
+            "ring_group",
+            "follow_me",
+            "sound",
+            "paging",
+            "parked",
+        ]) && !has(&["external_refused", "hop_limit"])
     }
 
     fn finish(mut self, interrupted: bool) -> CompletedCall {
@@ -2025,7 +2223,12 @@ impl OpenCall {
             linkedid: self.linkedid,
             caller_number,
             caller_name,
-            channels: self.channels.into_iter().map(|c| c.info).collect(),
+            channels: self
+                .channels
+                .into_iter()
+                .filter(|c| !c.service)
+                .map(|c| c.info)
+                .collect(),
             started_ms: self.started_ms,
             answered_ms: self.answered_ms,
             ended_ms,
@@ -2238,11 +2441,13 @@ fn local_app_context(name: &str) -> Option<&str> {
     }
 }
 
-/// Gamba interna di ring group, follow-me, uscita esterna o operatore di
-/// coda: non è uno squillo.
+/// Gamba interna di ring group, follow-me, uscita esterna, operatore di coda
+/// o ritorno a chi ha parcheggiato: non è uno squillo.
 fn is_app_leg(name: &str) -> bool {
     local_app_context(name).is_some_and(|app| {
-        app.starts_with("rg_") || app.starts_with("fm_") || matches!(app, "ext_out" | "sys_agent")
+        app.starts_with("rg_")
+            || app.starts_with("fm_")
+            || matches!(app, "ext_out" | "sys_agent" | "sys_svcring")
     })
 }
 
@@ -2337,6 +2542,8 @@ mod app_leg_tests {
         assert!(is_app_leg(leg));
         assert!(is_external_leg("Local/1@tenant-acme-ext_out-00000001;2"));
         assert!(!is_app_leg("Local/1@tenant-acme-mob_100-00000001;2"));
+        // Il ritorno a chi ha parcheggiato squilla con un `Local`.
+        assert!(is_app_leg("Local/101@tenant-acme-sys_svcring-00000001;1"));
     }
 }
 
@@ -5149,5 +5356,455 @@ mod tests {
             step_named(&call, "queue_leave").detail.as_deref(),
             Some("interno 102")
         );
+    }
+}
+
+/// Parcheggio, paging e filtro segretaria nel registro chiamate.
+#[cfg(test)]
+mod call_service_tests {
+    use serde_json::json;
+    use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent};
+    use yggdrasil_telephony::cdr::record::OutcomeKind;
+    use yggdrasil_telephony::config_gen::PARK_STEP_VAR;
+
+    use super::*;
+
+    /// 2026-11-09T10:00:00+0100 in millisecondi Unix.
+    const TEN: i64 = 1_794_214_800_000;
+
+    fn channel(id: &str, name: &str, linkedid: Option<&str>, app_data: &str) -> AriChannel {
+        let mut value = json!({
+            "id": id,
+            "name": name,
+            "state": "Up",
+            "caller": {"name": "", "number": ""},
+            "connected": {"name": "", "number": ""},
+            "dialplan": {
+                "context": "tenant-acme-sys_internal",
+                "exten": "701",
+                "priority": 1,
+                "app_name": if app_data.is_empty() { "" } else { "Stasis" },
+                "app_data": app_data
+            },
+            "creationtime": "2026-11-09T10:00:00.000+0100"
+        });
+        if let Some(linkedid) = linkedid {
+            value["channelvars"] = json!({"CHANNEL(linkedid)": linkedid});
+        }
+        serde_json::from_value(value).expect("canale di prova")
+    }
+
+    fn at(offset_ms: i64, event: AriCallEvent) -> CallEvent {
+        CallEvent::Event {
+            at_ms: TEN + offset_ms,
+            event,
+        }
+    }
+
+    fn feed(collector: &mut Collector, events: Vec<CallEvent>) -> Vec<CompletedCall> {
+        events
+            .into_iter()
+            .flat_map(|event| collector.apply(event))
+            .collect()
+    }
+
+    fn created(offset_ms: i64, channel: &AriChannel) -> CallEvent {
+        at(offset_ms, AriCallEvent::ChannelCreated(channel.clone()))
+    }
+
+    fn destroyed(offset_ms: i64, channel: &AriChannel) -> CallEvent {
+        at(
+            offset_ms,
+            AriCallEvent::ChannelDestroyed {
+                channel: channel.clone(),
+                cause: 16,
+                cause_txt: "Normal Clearing".to_string(),
+            },
+        )
+    }
+
+    fn hangup(offset_ms: i64, channel: &AriChannel) -> CallEvent {
+        at(
+            offset_ms,
+            AriCallEvent::ChannelHangupRequest {
+                channel: channel.clone(),
+                cause: Some(16),
+            },
+        )
+    }
+
+    fn dial(
+        offset_ms: i64,
+        caller: &AriChannel,
+        peer: &AriChannel,
+        dialstring: &str,
+        status: &str,
+    ) -> CallEvent {
+        at(
+            offset_ms,
+            AriCallEvent::Dial {
+                caller: Some(caller.clone()),
+                peer: peer.clone(),
+                dialstring: dialstring.to_string(),
+                dialstatus: status.to_string(),
+            },
+        )
+    }
+
+    fn varset(offset_ms: i64, channel: &AriChannel, variable: &str, value: &str) -> CallEvent {
+        at(
+            offset_ms,
+            AriCallEvent::ChannelVarset {
+                channel: Some(channel.clone()),
+                variable: variable.to_string(),
+                value: value.to_string(),
+            },
+        )
+    }
+
+    fn bridge(offset_ms: i64, id: &str, channel: &AriChannel) -> CallEvent {
+        at(
+            offset_ms,
+            AriCallEvent::ChannelEnteredBridge {
+                bridge_id: id.to_string(),
+                channel: channel.clone(),
+            },
+        )
+    }
+
+    fn marker(offset_ms: i64, channel: &AriChannel, fields: &[(&str, &str)]) -> CallEvent {
+        at(
+            offset_ms,
+            AriCallEvent::ChannelUserevent {
+                channel: channel.clone(),
+                eventname: "YggStep".to_string(),
+                userevent: fields
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect(),
+            },
+        )
+    }
+
+    /// Il 100 chiama il 101 e risponde; il 101 trasferisce il 100 allo slot
+    /// 701 del lotto `auto`, che lo parcheggia. Il 101 è il canale `b1`.
+    fn parked_call(a: &AriChannel, b: &AriChannel) -> Vec<CallEvent> {
+        vec![
+            created(0, a),
+            created(10, b),
+            dial(20, a, b, "acme-101", ""),
+            dial(1_000, a, b, "acme-101", "ANSWER"),
+            at(
+                5_000,
+                AriCallEvent::BridgeBlindTransfer {
+                    channel: b.clone(),
+                    transferee: Some(a.clone()),
+                    exten: "701".to_string(),
+                    result: "Success".to_string(),
+                },
+            ),
+            varset(5_100, a, PARK_STEP_VAR, "parked:auto:701"),
+            destroyed(5_200, b),
+        ]
+    }
+
+    fn kinds(call: &CompletedCall) -> Vec<&str> {
+        call.steps.iter().map(|s| s.kind.as_str()).collect()
+    }
+
+    fn step<'a>(call: &'a CompletedCall, kind: &str) -> &'a RawStep {
+        call.steps
+            .iter()
+            .find(|s| s.kind == kind)
+            .unwrap_or_else(|| panic!("passaggio {kind} mancante: {:?}", kinds(call)))
+    }
+
+    #[test]
+    fn park_and_retrieve_stay_in_one_record() {
+        let a = channel("a1", "PJSIP/acme-100-00000001", Some("L1"), "");
+        let b = channel("b1", "PJSIP/acme-101-00000002", Some("L1"), "");
+        let c = channel("c1", "PJSIP/acme-102-00000003", Some("L2"), "");
+        let mut events = parked_call(&a, &b);
+        events.extend([
+            created(8_000, &c),
+            bridge(8_100, "ygg-park-abc", &a),
+            bridge(8_110, "ygg-park-abc", &c),
+            hangup(20_000, &c),
+            hangup(20_001, &a),
+            destroyed(20_010, &c),
+            destroyed(20_011, &a),
+        ]);
+        let mut collector = Collector::new();
+        let done = feed(&mut collector, events);
+        assert_eq!(done.len(), 1, "{done:#?}");
+        let call = &done[0];
+        assert_eq!(call.linkedid, "L1");
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.channels.len(), 3);
+        assert_eq!(
+            kinds(call),
+            ["ring", "transfer", "parked", "retrieved", "hangup"]
+        );
+        let parked = step(call, "parked");
+        assert_eq!(parked.subject, "701");
+        assert_eq!(parked.name.as_deref(), Some("auto"));
+        assert_eq!(parked.at_ms, TEN + 5_100);
+        let retrieved = step(call, "retrieved");
+        assert_eq!(retrieved.subject, "701");
+        assert_eq!(retrieved.name.as_deref(), Some("auto"));
+        assert_eq!(retrieved.from.as_deref(), Some("102"));
+        assert_eq!(retrieved.at_ms, TEN + 8_110);
+        // Chi ha riagganciato per primo è chi ha ripreso.
+        assert_eq!(step(call, "hangup").subject, "chiamato");
+        assert!(collector.shutdown().is_empty());
+    }
+
+    #[test]
+    fn retrieval_in_the_other_order_is_still_one_record() {
+        let a = channel("a1", "PJSIP/acme-100-00000001", Some("L1"), "");
+        let b = channel("b1", "PJSIP/acme-101-00000002", Some("L1"), "");
+        let c = channel("c1", "PJSIP/acme-102-00000003", Some("L2"), "");
+        let mut events = parked_call(&a, &b);
+        events.extend([
+            created(8_000, &c),
+            bridge(8_100, "ygg-park-abc", &c),
+            bridge(8_110, "ygg-park-abc", &a),
+            hangup(20_000, &a),
+            destroyed(20_010, &c),
+            destroyed(20_011, &a),
+        ]);
+        let done = feed(&mut Collector::new(), events);
+        assert_eq!(done.len(), 1, "{done:#?}");
+        assert_eq!(done[0].linkedid, "L1");
+        assert_eq!(
+            kinds(&done[0]),
+            ["ring", "transfer", "parked", "retrieved", "hangup"]
+        );
+    }
+
+    #[test]
+    fn timeout_return_is_recorded() {
+        let a = channel("a1", "PJSIP/acme-100-00000001", Some("L1"), "");
+        let b = channel("b1", "PJSIP/acme-101-00000002", Some("L1"), "");
+        let leg1 = channel(
+            "l1",
+            "Local/101@tenant-acme-sys_svcring-00000004;1",
+            Some("L1"),
+            "",
+        );
+        let leg2 = channel(
+            "l2",
+            "Local/101@tenant-acme-sys_svcring-00000004;2",
+            Some("L1"),
+            "",
+        );
+        let phone = channel("p1", "PJSIP/acme-101-00000005", Some("L1"), "");
+        let mut events = parked_call(&a, &b);
+        events.extend([
+            varset(130_000, &a, PARK_STEP_VAR, "timeout:auto:701"),
+            created(130_010, &leg1),
+            created(130_011, &leg2),
+            dial(130_020, &a, &leg1, "Local/101@tenant-acme-sys_svcring", ""),
+            created(130_030, &phone),
+            dial(130_040, &leg2, &phone, "acme-101", ""),
+            dial(135_000, &leg2, &phone, "acme-101", "ANSWER"),
+            dial(
+                135_001,
+                &a,
+                &leg1,
+                "Local/101@tenant-acme-sys_svcring",
+                "ANSWER",
+            ),
+            hangup(150_000, &phone),
+            destroyed(150_010, &phone),
+            destroyed(150_011, &leg1),
+            destroyed(150_012, &leg2),
+            destroyed(150_013, &a),
+        ]);
+        let done = feed(&mut Collector::new(), events);
+        assert_eq!(done.len(), 1, "{done:#?}");
+        let call = &done[0];
+        assert_eq!(
+            kinds(call),
+            [
+                "ring",
+                "transfer",
+                "parked",
+                "park_timeout",
+                "ring",
+                "hangup"
+            ]
+        );
+        let timeout = step(call, "park_timeout");
+        assert_eq!(timeout.subject, "701");
+        assert_eq!(timeout.name.as_deref(), Some("auto"));
+        assert_eq!(timeout.at_ms, TEN + 130_000);
+        // Il ritorno è uno squillo del telefono di chi ha parcheggiato, non
+        // della gamba `Local` che lo ha chiamato.
+        let rings: Vec<(&str, Option<&str>)> = call
+            .steps
+            .iter()
+            .filter(|s| s.kind == "ring")
+            .map(|s| (s.subject.as_str(), s.outcome.as_deref()))
+            .collect();
+        assert_eq!(
+            rings,
+            [("101", Some("risposto")), ("101", Some("risposto"))]
+        );
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+    }
+
+    #[test]
+    fn page_members_are_grouped_under_the_call() {
+        let caller = channel(
+            "p1",
+            "PJSIP/acme-100-00000001",
+            Some("L1"),
+            "yggdrasil-services,page,acme,tutti",
+        );
+        // Uno con `linkedid`, uno senza: resta con chi chiama dall'id.
+        let m1 = channel("ygg-pm-p1-1", "PJSIP/acme-101-00000002", Some("L1"), "");
+        let m2 = channel("ygg-pm-p1-2", "PJSIP/acme-102-00000003", None, "");
+        let events = vec![
+            created(0, &caller),
+            created(100, &m1),
+            created(110, &m2),
+            bridge(2_000, "ygg-page-p1", &caller),
+            bridge(2_010, "ygg-page-p1", &m1),
+            bridge(2_020, "ygg-page-p1", &m2),
+            hangup(9_000, &caller),
+            destroyed(9_010, &m1),
+            destroyed(9_011, &m2),
+            destroyed(9_012, &caller),
+        ];
+        let mut collector = Collector::new();
+        let done = feed(&mut collector, events);
+        assert_eq!(done.len(), 1, "{done:#?}");
+        let call = &done[0];
+        assert_eq!(call.linkedid, "L1");
+        assert_eq!(kinds(call), ["paging", "hangup"]);
+        let paging = step(call, "paging");
+        assert_eq!(paging.subject, "tutti");
+        assert_eq!(paging.at_ms, TEN + 2_000);
+        assert_eq!(call.answered_ms, Some(TEN + 2_000));
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert_eq!(call.answered_by, None);
+        assert!(collector.shutdown().is_empty());
+    }
+
+    #[test]
+    fn a_page_member_in_the_bridge_is_not_the_caller() {
+        let caller = channel(
+            "p1",
+            "PJSIP/acme-100-00000001",
+            Some("L1"),
+            "yggdrasil-services,page,acme,tutti",
+        );
+        let m1 = channel("ygg-pm-p1-1", "PJSIP/acme-101-00000002", Some("L1"), "");
+        // Un telefono che entra nel bridge di un altro canale non è chi
+        // chiama: nessun passaggio.
+        let events = vec![
+            created(0, &caller),
+            created(100, &m1),
+            bridge(1_000, "ygg-page-p1", &m1),
+            hangup(3_000, &caller),
+            destroyed(3_010, &m1),
+            destroyed(3_011, &caller),
+        ];
+        let done = feed(&mut Collector::new(), events);
+        assert_eq!(done.len(), 1);
+        assert_eq!(kinds(&done[0]), ["hangup"]);
+        assert_eq!(done[0].answered_ms, None);
+    }
+
+    #[test]
+    fn filter_steps_are_recorded() {
+        let x = channel("x1", "PJSIP/acme-100-00000001", Some("L1"), "");
+        let secretary = channel("s1", "PJSIP/acme-103-00000002", Some("L1"), "");
+        let y = channel("y1", "PJSIP/acme-104-00000003", Some("L2"), "");
+        let events = vec![
+            created(0, &x),
+            marker(10, &x, &[("kind", "screened"), ("extension", "102")]),
+            created(20, &secretary),
+            dial(30, &x, &secretary, "acme-103", ""),
+            dial(2_000, &x, &secretary, "acme-103", "ANSWER"),
+            hangup(8_000, &x),
+            destroyed(8_010, &secretary),
+            destroyed(8_011, &x),
+            // Chiamata passata dalla segretaria 103 all'interno 102; un
+            // marcatore senza interno si ignora.
+            created(10_000, &y),
+            marker(
+                10_010,
+                &y,
+                &[
+                    ("kind", "passed_by_secretary"),
+                    ("extension", "102"),
+                    ("secretary", "103"),
+                ],
+            ),
+            marker(10_020, &y, &[("kind", "screened")]),
+            hangup(12_000, &y),
+            destroyed(12_010, &y),
+        ];
+        let done = feed(&mut Collector::new(), events);
+        assert_eq!(done.len(), 2, "{done:#?}");
+        let screened = &done[0];
+        assert_eq!(kinds(screened), ["screened", "ring", "hangup"]);
+        assert_eq!(step(screened, "screened").subject, "102");
+        assert_eq!(screened.answered_by.as_deref(), Some("103"));
+        let passed = &done[1];
+        assert_eq!(kinds(passed), ["passed_by_secretary", "hangup"]);
+        let passed_step = step(passed, "passed_by_secretary");
+        assert_eq!(passed_step.subject, "102");
+        assert_eq!(passed_step.from.as_deref(), Some("103"));
+    }
+
+    #[test]
+    fn service_channels_are_not_legs() {
+        let caller = channel(
+            "p1",
+            "PJSIP/acme-100-00000001",
+            Some("L1"),
+            "yggdrasil-services,page,acme,tutti",
+        );
+        let m1 = channel("ygg-pm-p1-1", "PJSIP/acme-101-00000002", Some("L1"), "");
+        let events = vec![
+            created(0, &caller),
+            created(100, &m1),
+            bridge(2_000, "ygg-page-p1", &caller),
+            bridge(2_010, "ygg-page-p1", &m1),
+            // Il telefono riaggancia per primo: non chiude lui la chiamata.
+            hangup(5_000, &m1),
+            destroyed(5_010, &m1),
+            hangup(9_000, &caller),
+            destroyed(9_010, &caller),
+        ];
+        let done = feed(&mut Collector::new(), events);
+        assert_eq!(done.len(), 1, "{done:#?}");
+        let call = &done[0];
+        assert_eq!(call.channels.len(), 1);
+        assert_eq!(call.channels[0].id, "p1");
+        let closing = step(call, "hangup");
+        assert_eq!(closing.subject, "chiamante");
+        assert_eq!(closing.at_ms, TEN + 9_000);
+        assert!(!call.steps.iter().any(|s| s.kind == "ring"));
+    }
+
+    #[test]
+    fn park_step_values_are_validated() {
+        let a = channel("a1", "PJSIP/acme-100-00000001", Some("L1"), "");
+        let events = vec![
+            created(0, &a),
+            varset(10, &a, PARK_STEP_VAR, "parked:auto"),
+            varset(20, &a, PARK_STEP_VAR, "parked:auto:70x"),
+            varset(30, &a, PARK_STEP_VAR, "altro:auto:701"),
+            varset(40, &a, PARK_STEP_VAR, ""),
+            destroyed(50, &a),
+        ];
+        let done = feed(&mut Collector::new(), events);
+        assert_eq!(done.len(), 1);
+        assert!(!kinds(&done[0]).contains(&"parked"));
+        assert!(!kinds(&done[0]).contains(&"park_timeout"));
     }
 }

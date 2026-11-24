@@ -974,6 +974,13 @@ async fn fallback_screens_others_then_no_answer() {
             .contains(&"Local/m1@tenant-acme-sf_102&Local/m2@tenant-acme-sf_102,20".to_string()),
         "{outcome:?}"
     );
+    // Il registro chiamate vede che la chiamata è filtrata.
+    assert!(
+        outcome
+            .events
+            .contains(&"YggStep,kind: screened,extension: 102".to_string()),
+        "{outcome:?}"
+    );
     // Nessuna risposta: `ring_target` fa squillare l'interno.
     let call = no_answer(failing(phone("acme", "104", "102")), &["100", "101"]);
     let outcome = dial(&generated, "acme", "104", &call);
@@ -1120,6 +1127,16 @@ async fn star48_passes_only_for_a_secretary() {
         let outcome = internal(&generated, &call);
         assert!(outcome.stasis.is_empty(), "{outcome:?}");
         assert_eq!(outcome.endpoints(), ["acme-102"], "{outcome:?}");
+        // Il registro chiamate vede chi ha passato la chiamata.
+        let marker = outcome
+            .events
+            .iter()
+            .find(|event| event.contains("passed_by_secretary"))
+            .unwrap_or_else(|| panic!("{outcome:?}"));
+        assert!(
+            marker.starts_with("YggStep,kind: passed_by_secretary,extension: 102,secretary: 10"),
+            "{marker}"
+        );
     }
     // Chi non è segretaria segue il filtro normale.
     for call in [
@@ -1128,6 +1145,13 @@ async fn star48_passes_only_for_a_secretary() {
     ] {
         let outcome = internal(&generated, &call);
         assert_eq!(outcome.stasis, [FILTER_STASIS], "{outcome:?}");
+        assert!(
+            !outcome
+                .events
+                .iter()
+                .any(|event| event.contains("passed_by_secretary")),
+            "{outcome:?}"
+        );
     }
     // Un interno senza filtro squilla; un numero che non è un interno no.
     let outcome = internal(&generated, &phone("acme", "100", "*48104"));

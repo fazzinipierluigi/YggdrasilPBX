@@ -345,6 +345,14 @@ fn hop_element(step: &CdrStepRow) -> String {
     format!("{element} {}", step.subject)
 }
 
+/// Lotto di parcheggio nella frase: ` (lotto auto)`, vuoto se manca.
+fn park_lot(step: &CdrStepRow) -> String {
+    step.name
+        .as_deref()
+        .map(|lot| format!(" (lotto {lot})"))
+        .unwrap_or_default()
+}
+
 /// Classe dell'uscita rifiutata: `classe base`.
 fn refused_class(step: &CdrStepRow) -> String {
     step.detail
@@ -418,6 +426,19 @@ pub fn step_sentence(step: &CdrStepRow) -> String {
             None => format!("Uscita esterna verso {subject} rifiutata"),
         },
         "hop_limit" => format!("Limite di salti raggiunto: {}", hop_element(step)),
+        "parked" => format!("Parcheggiata nello slot {subject}{}", park_lot(step)),
+        "retrieved" => match &step.from {
+            Some(from) => format!("Ripresa dallo slot {subject} da {from}"),
+            None => format!("Ripresa dallo slot {subject}"),
+        },
+        "park_timeout" => format!("Timeout parcheggio: slot {subject}{}", park_lot(step)),
+        "paging" if subject.is_empty() => "Paging".to_string(),
+        "paging" => format!("Paging {subject}"),
+        "screened" => format!("Filtrata: filtro segretaria dell'interno {subject}"),
+        "passed_by_secretary" => match &step.from {
+            Some(from) => format!("Passata dalla segretaria {from} all'interno {subject}"),
+            None => format!("Passata dalla segretaria all'interno {subject}"),
+        },
         "queue_leave" => {
             let start = match step.outcome.as_deref() {
                 Some("persa") => "Uscita dalla coda senza risposta",
@@ -541,6 +562,34 @@ pub fn step_columns(step: &CdrStepRow) -> [String; 5] {
         "sound" => ("Audio", subject, "riaggancio".to_string()),
         "external_refused" => ("Uscita esterna rifiutata", subject, refused_class(step)),
         "hop_limit" => ("Limite di salti", hop_element(step), outcome),
+        "parked" => (
+            "Parcheggiata",
+            format!("slot {subject}{}", park_lot(step)),
+            outcome,
+        ),
+        "retrieved" => (
+            "Ripresa",
+            format!("slot {subject}{}", park_lot(step)),
+            step.from
+                .as_deref()
+                .map(|from| format!("da {from}"))
+                .unwrap_or(outcome),
+        ),
+        "park_timeout" => (
+            "Timeout parcheggio",
+            format!("slot {subject}{}", park_lot(step)),
+            outcome,
+        ),
+        "paging" => ("Paging", subject, outcome),
+        "screened" => ("Filtrata", format!("interno {subject}"), outcome),
+        "passed_by_secretary" => (
+            "Passata dalla segretaria",
+            format!("interno {subject}"),
+            step.from
+                .as_deref()
+                .map(|from| format!("da {from}"))
+                .unwrap_or(outcome),
+        ),
         "ring" => (
             "Squillo",
             if is_mobile_ring(step) {

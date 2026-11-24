@@ -295,6 +295,13 @@ fn entry(steps: &[CdrStepRow], index: usize, total_ms: i64) -> Option<Entry> {
         }
         "sound" => (Icon::Talk, Tone::Neutral, shared_sentence(step), mark),
         "external_refused" | "hop_limit" => (Icon::Failed, Tone::Ko, shared_sentence(step), mark),
+        // Parcheggio, paging e filtro segretaria: frase condivisa con la TUI.
+        "parked" => (Icon::Queue, Tone::Neutral, shared_sentence(step), mark),
+        "retrieved" => (Icon::Answered, Tone::Ok, shared_sentence(step), mark),
+        "park_timeout" => (Icon::QueueLeave, Tone::Neutral, shared_sentence(step), mark),
+        "paging" => (Icon::Talk, Tone::Neutral, shared_sentence(step), mark),
+        "screened" => (Icon::Split, Tone::Neutral, shared_sentence(step), mark),
+        "passed_by_secretary" => (Icon::Transfer, Tone::Neutral, shared_sentence(step), mark),
         "outbound_trunk" => {
             let result = outcome_detail(outcome, &["risposto"]);
             let tone = match &result {
