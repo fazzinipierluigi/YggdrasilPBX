@@ -8,11 +8,11 @@ use std::collections::BTreeSet;
 use yggdrasil_db::{TenantSlug, apply_pending};
 use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::TelephonyError;
-use yggdrasil_telephony::extension::create_extension;
+use yggdrasil_telephony::extension::{create_extension, delete_extension};
 use yggdrasil_telephony::parking::{
-    ParkState, ParkedCall, ParkingLot, claim_slot, create_lot, delete_lot, expire_parked, find_lot,
-    list_lots, list_parked, occupied_in_removed_range, pick_slot, release_slot, take_parked,
-    update_lot,
+    ParkState, ParkTimeout, ParkedCall, ParkingLot, claim_slot, create_lot, delete_lot,
+    expire_parked, find_lot, list_lots, list_parked, occupied_in_removed_range, pick_slot,
+    release_slot, take_parked, update_lot,
 };
 use yggdrasil_telephony::references::{Ref, number_taken};
 use yggdrasil_telephony::route::{Destination, DestinationKind};
@@ -116,6 +116,18 @@ async fn lot_validation_enforces_ranges() {
             Err(TelephonyError::InvalidValue(_))
         ));
     }
+    // Estremi dei numeri: nessun overflow, nessun lotto assurdo.
+    for (first, count) in [(u32::MAX, 5u8), (u32::MAX, 1), (999_999, 2), (0, 3)] {
+        assert!(matches!(
+            create_lot(&db, &lot(first, count)).await,
+            Err(TelephonyError::InvalidValue(_))
+        ));
+    }
+    let _ = lot(u32::MAX, 5).slots();
+    let mut top = lot(999_999, 1);
+    top.number = "800".to_string();
+    create_lot(&db, &top).await.unwrap();
+    assert!(delete_lot(&db, "sala").await.unwrap());
     let mut edge = lot(701, 100);
     edge.timeout_s = 3600;
     create_lot(&db, &edge).await.unwrap();
@@ -133,10 +145,8 @@ async fn lot_validation_enforces_ranges() {
         Err(TelephonyError::NotFound(_))
     ));
     missing.fallback = hangup();
-    missing.on_timeout = yggdrasil_telephony::parking::ParkTimeout::Destination(Destination::new(
-        DestinationKind::Queue,
-        "nessuna",
-    ));
+    missing.on_timeout =
+        ParkTimeout::Destination(Destination::new(DestinationKind::Queue, "nessuna"));
     assert!(matches!(
         create_lot(&db, &missing).await,
         Err(TelephonyError::NotFound(_))
@@ -340,4 +350,30 @@ async fn expire_and_take_cannot_both_win() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn lot_destinations_block_deleting_their_targets() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    create_extension(&db, "100", "Mario", "acme").await.unwrap();
+    create_extension(&db, "101", "Luigi", "acme").await.unwrap();
+    let mut with_refs = ParkingLot::new(
+        "sala",
+        "700",
+        701,
+        3,
+        Destination::new(DestinationKind::Extension, "100"),
+    );
+    with_refs.on_timeout =
+        ParkTimeout::Destination(Destination::new(DestinationKind::Extension, "101"));
+    create_lot(&db, &with_refs).await.unwrap();
+    for number in ["100", "101"] {
+        match delete_extension(&db, number).await {
+            Err(TelephonyError::InUse(users)) => {
+                assert_eq!(users, vec!["parking_lot sala".to_string()]);
+            }
+            other => panic!("atteso InUse, trovato {other:?}"),
+        }
+    }
 }

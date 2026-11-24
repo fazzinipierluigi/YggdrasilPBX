@@ -28,8 +28,7 @@ pub const PARKED_CALLS_COLLECTION: &str = "parked_calls";
 pub const SLOT_COUNT_RANGE: RangeInclusive<u8> = 1..=100;
 /// Secondi di parcheggio prima dell'uscita al timeout.
 pub const PARK_TIMEOUT_RANGE: RangeInclusive<u32> = 10..=3600;
-/// Primo slot ammesso (il numero dell'ultimo slot resta sotto
-/// [`MAX_SLOT_NUMBER`]).
+/// Numero di slot più alto ammesso (vale per ogni slot del lotto).
 pub const MAX_SLOT_NUMBER: u32 = 999_999;
 
 fn default_timeout_s() -> u32 {
@@ -98,8 +97,13 @@ impl ParkingLot {
 
     /// Numeri degli slot, in ordine.
     pub fn slots(&self) -> RangeInclusive<u32> {
-        // Con `slot_count` zero l'intervallo è vuoto (validazione a parte).
-        self.first_slot..=(self.first_slot + u32::from(self.slot_count)).saturating_sub(1)
+        // Con `slot_count` zero l'intervallo è vuoto (validazione a parte);
+        // la somma satura, così non va mai in overflow.
+        self.first_slot
+            ..=self
+                .first_slot
+                .saturating_add(u32::from(self.slot_count))
+                .saturating_sub(1)
     }
 
     pub fn contains_slot(&self, slot: u32) -> bool {
@@ -207,8 +211,8 @@ async fn check_lot(db: &Database, lot: &ParkingLot) -> Result<(), TelephonyError
             *PARK_TIMEOUT_RANGE.end(),
         ));
     }
-    let last = lot.first_slot + u32::from(lot.slot_count) - 1;
-    if lot.first_slot < 1 || last > MAX_SLOT_NUMBER {
+    let last = u64::from(lot.first_slot) + u64::from(lot.slot_count) - 1;
+    if lot.first_slot < 1 || last > u64::from(MAX_SLOT_NUMBER) {
         return Err(TelephonyError::InvalidValue(format!(
             "slot da {} a {last}: i numeri vanno da 1 a {MAX_SLOT_NUMBER}",
             lot.first_slot
