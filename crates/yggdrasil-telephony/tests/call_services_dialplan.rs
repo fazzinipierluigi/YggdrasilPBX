@@ -15,7 +15,10 @@ use yggdrasil_db::{MigrationSet, TenantSlug, provision_tenant};
 use yggdrasil_telephony::class_of_service::create_class_of_service;
 use yggdrasil_telephony::config_gen::generate_config;
 use yggdrasil_telephony::config_gen::{PARK_RETURN_EXTEN, PARK_TIMEOUT_EXTEN, PARKER_VAR};
-use yggdrasil_telephony::extension::{create_extension, set_extension_options};
+use yggdrasil_telephony::extension::{
+    MobileForward, MobileMode, create_extension, set_can_record_sounds, set_extension_options,
+    set_extension_pin,
+};
 use yggdrasil_telephony::follow_me::{FollowMe, FollowMeStep, set_follow_me};
 use yggdrasil_telephony::ivr::{Ivr, create_ivr};
 use yggdrasil_telephony::page_group::{PAGE_GROUPS_COLLECTION, PageGroup, create_page_group};
@@ -25,9 +28,10 @@ use yggdrasil_telephony::parking::{
 use yggdrasil_telephony::queue::{QueueStrategy, create_queue};
 use yggdrasil_telephony::ring_group::{RingGroup, RingMember, create_ring_group};
 use yggdrasil_telephony::route::{
-    Destination, DestinationKind, TrunkGroup, create_inbound_route_with_class,
-    create_outbound_route,
+    Destination, DestinationKind, InboundRule, TrunkGroup, create_inbound_route_with_class,
+    create_outbound_route, set_inbound_rules,
 };
+use yggdrasil_telephony::schedule::{ScheduleRule, create_schedule};
 use yggdrasil_telephony::secretary_filter::{
     FilterExit, FilterStrategy, SECRETARY_FILTERS_COLLECTION, SecretaryFilter, create_filter,
     find_filter,
@@ -1337,6 +1341,263 @@ async fn filter_contexts_never_overlap_another_tenant() {
         outcome.stasis,
         ["yggdrasil-services,filter,acme,sys_internal"]
     );
+}
+
+/// Il tenant `slug` con almeno un'entità di ogni genere che il generatore
+/// traduce in context: interni (anche postazione, con PIN, con cellulare e
+/// follow-me), classi e rotte in uscita, rotta in entrata con regola oraria,
+/// IVR (anche con un nome che porta il context oltre i 79 caratteri), audio,
+/// ring group con un membro esterno, coda, lotto di parcheggio, gruppi di
+/// paging e filtro segretaria.
+async fn every_kind(mongo: &common::TestMongo, slug: &str) {
+    let db = filtered(mongo, slug).await;
+    create_outbound_route(
+        &db,
+        "nazionali",
+        10,
+        "_0[1-9].",
+        0,
+        "",
+        &TrunkGroup::single("prov"),
+        Some("0699999999"),
+    )
+    .await
+    .unwrap();
+    create_class_of_service(&db, "esterna", None, &["nazionali".to_string()])
+        .await
+        .unwrap();
+    set_extension_options(&db, "102", Some("esterna"), 1, None, false)
+        .await
+        .unwrap();
+    let mobile = MobileForward {
+        number: "0612377777".to_string(),
+        mode: MobileMode::Together,
+    };
+    set_extension_options(&db, "103", None, 1, Some(&mobile), false)
+        .await
+        .unwrap();
+    create_extension(&db, "200", "Postazione", slug)
+        .await
+        .unwrap();
+    set_extension_options(&db, "200", None, 1, None, true)
+        .await
+        .unwrap();
+    set_extension_pin(&db, slug, "100", "1234").await.unwrap();
+    set_can_record_sounds(&db, "100", true).await.unwrap();
+    let mut follow_me = FollowMe::new(vec![FollowMeStep {
+        destination: to(DestinationKind::External, "0612355555"),
+        ring_s: 20,
+    }]);
+    follow_me.active_copy = true;
+    assert!(set_follow_me(&db, "101", Some(&follow_me)).await.unwrap());
+    create_queue(
+        &db,
+        "600",
+        "Coda",
+        QueueStrategy::RingAll,
+        vec!["102".to_string()],
+    )
+    .await
+    .unwrap();
+    let mut group = RingGroup::new(
+        "commerciale",
+        vec![
+            RingMember::Extension("102".to_string()),
+            RingMember::External("0611111111".to_string()),
+        ],
+        hangup(),
+    );
+    group.external_class = Some("esterna".to_string());
+    create_ring_group(&db, &group).await.unwrap();
+    create_schedule(&db, "Notte", None, &[ScheduleRule::default()])
+        .await
+        .unwrap();
+    set_inbound_rules(
+        &db,
+        "ufficio",
+        &[InboundRule {
+            schedule: "Notte".to_string(),
+            destination: to(DestinationKind::Sound, "benvenuto"),
+        }],
+    )
+    .await
+    .unwrap();
+    // Nome lungo: il context supera i 79 caratteri e prende l'hash.
+    let long = "a".repeat(64);
+    create_ivr(&db, &Ivr::new(&long, "benvenuto", hangup(), hangup()))
+        .await
+        .unwrap();
+    create_ring_group(
+        &db,
+        &RingGroup::new(
+            &long,
+            vec![RingMember::Extension("101".to_string())],
+            hangup(),
+        ),
+    )
+    .await
+    .unwrap();
+}
+
+/// I nomi dei context (`[nome]`) del testo generato, nell'ordine.
+fn context_headers(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix('[')?.strip_suffix(']'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Il nome senza il suffisso `-{20 cifre esadecimali}` dei nomi accorciati
+/// da `context_name` (79 caratteri in tutto): il resto è l'inizio del nome
+/// intero e segue le stesse regole.
+fn without_hash(name: &str) -> &str {
+    if name.len() == 79
+        && let Some((head, hash)) = name.rsplit_once('-')
+        && hash.len() == 20
+        && hash.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return head;
+    }
+    name
+}
+
+/// Context che non appartengono a un tenant, scritti una volta per tutti.
+const GLOBAL_CONTEXTS: [&str; 6] = [
+    "global",
+    "general",
+    "ygg-astdb",
+    "ygg-queue",
+    "ygg-followme",
+    "ygg-trunk-group",
+];
+
+/// Ogni context di un tenant ha, dopo `tenant-{slug}-`, un suffisso senza
+/// `-` (o `from-trunk-{slug}-{trunk}`, con il trunk senza `-`), quindi due
+/// tenant (anche `acme` e `acme-filter`) non producono mai lo stesso nome.
+/// Qui si prova che sia vero per tutti i generi di context.
+#[tokio::test]
+async fn context_names_never_collide_across_tenants() {
+    let mongo = common::start().await;
+    every_kind(&mongo, "acme").await;
+    let alone = context_headers(&generate(&mongo).await.text);
+    every_kind(&mongo, "acme-filter").await;
+    let both = context_headers(&generate(&mongo).await.text);
+
+    // Il testo di `acme` da solo, senza ripetizioni.
+    let alone_set: std::collections::HashSet<&String> = alone.iter().collect();
+    assert_eq!(alone_set.len(), alone.len(), "{alone:?}");
+    // Nessun nome è scritto due volte con i due tenant: `parse_dialplan`
+    // rifiuta un context ripetuto, e Asterisk li unirebbe.
+    let both_set: std::collections::HashSet<&String> = both.iter().collect();
+    assert_eq!(both_set.len(), both.len(), "duplicati: {both:?}");
+    // I nomi nuovi sono tutti di `acme-filter`, quelli già visti di `acme`.
+    assert!(alone_set.is_subset(&both_set));
+    let mut mine: Vec<&String> = alone.iter().collect();
+    let mut theirs: Vec<&String> = both.iter().filter(|n| !alone_set.contains(n)).collect();
+    mine.retain(|name| !GLOBAL_CONTEXTS.contains(&name.as_str()));
+    theirs.retain(|name| !GLOBAL_CONTEXTS.contains(&name.as_str()));
+    // Gli unici context fuori dai tenant sono quelli globali elencati.
+    let unexpected: Vec<&String> = alone
+        .iter()
+        .filter(|n| {
+            !n.starts_with("tenant-")
+                && !n.starts_with("from-trunk-")
+                && !GLOBAL_CONTEXTS.contains(&n.as_str())
+        })
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "context globali non previsti: {unexpected:?}"
+    );
+
+    // Ogni genere di context compare per entrambi i tenant.
+    let families = [
+        "",
+        "sys_internal",
+        "cos_base",
+        "sys_hotdesk",
+        "sys_pin",
+        "sys_agent",
+        "sys_hangup",
+        "sys_qall",
+        "sys_qpause",
+        "sys_fm",
+        "sys_rec",
+        "sys_codes",
+        "ext_out",
+        "ivr_menu",
+        "rg_commerciale",
+        "rga_commerciale",
+        "snd_benvenuto",
+        "q_600",
+        "qa_600",
+        "fm_101",
+        "fma_101",
+        "park_auto",
+        "page_magazzino",
+        "pga_magazzino",
+        "sf_102",
+        "sfs_102",
+        "sfi_102",
+        "sfn_102",
+        "sys_sf",
+        "sys_sf48",
+        "sys_svc",
+        "sys_svcint",
+        "sys_svcring",
+        "sch_Notte",
+        "in_ufficio",
+        "out_10",
+        "mob_103",
+        "as_100",
+        "desk_200",
+    ];
+    for (slug, names) in [("acme", &mine), ("acme-filter", &theirs)] {
+        for family in families {
+            let wanted = if family.is_empty() {
+                format!("tenant-{slug}")
+            } else {
+                format!("tenant-{slug}-{family}")
+            };
+            assert!(
+                names.iter().any(|name| **name == wanted),
+                "{slug}: manca {wanted} in {names:?}"
+            );
+        }
+        assert!(
+            names
+                .iter()
+                .any(|name| **name == format!("from-trunk-{slug}-prov")),
+            "{slug}: manca il context del trunk"
+        );
+    }
+
+    // Suffisso senza `-`: `{slug}-{suffisso}` di `acme` sarebbe anche
+    // `acme-filter`. Ogni nome si legge con il solo slug del suo tenant.
+    for (slug, names) in [("acme", &mine), ("acme-filter", &theirs)] {
+        for name in names {
+            let name = without_hash(name);
+            if name == format!("tenant-{slug}") {
+                continue;
+            }
+            if let Some(trunk) = name.strip_prefix(&format!("from-trunk-{slug}-")) {
+                assert!(!trunk.contains('-'), "{slug}: {name}");
+                continue;
+            }
+            let suffix = name
+                .strip_prefix(&format!("tenant-{slug}-"))
+                .unwrap_or_else(|| panic!("{slug}: nome fuori dal tenant: {name}"));
+            assert!(!suffix.contains('-'), "{slug}: suffisso con `-` in {name}");
+        }
+    }
+    // Il nome lungo è davvero accorciato, e resta del suo tenant.
+    for (slug, names) in [("acme", &mine), ("acme-filter", &theirs)] {
+        let hashed = names
+            .iter()
+            .filter(|name| name.len() == 79 && name.starts_with(&format!("tenant-{slug}-ivr_")))
+            .count();
+        assert_eq!(hashed, 1, "{slug}: {names:?}");
+    }
 }
 
 #[tokio::test]
