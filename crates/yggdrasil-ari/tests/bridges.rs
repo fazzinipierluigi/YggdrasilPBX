@@ -201,6 +201,7 @@ async fn originate_to_app_sends_app_args_and_variables() {
             endpoint: "PJSIP/acme-101".to_string(),
             app: "yggdrasil-services".to_string(),
             app_args: vec!["page".to_string(), "acme".to_string(), "g1".to_string()],
+            channel_id: Some("ygg-pm-c1-1".to_string()),
             originator: Some("c1".to_string()),
             caller_id: Some("Ufficio".to_string()),
             timeout_s: 30,
@@ -227,6 +228,7 @@ async fn originate_to_app_sends_app_args_and_variables() {
     assert_eq!(get("endpoint"), Some("PJSIP/acme-101"));
     assert_eq!(get("app"), Some("yggdrasil-services"));
     assert_eq!(get("appArgs"), Some("page,acme,g1"));
+    assert_eq!(get("channelId"), Some("ygg-pm-c1-1"));
     assert_eq!(get("originator"), Some("c1"));
     assert_eq!(get("callerId"), Some("Ufficio"));
     assert_eq!(get("timeout"), Some("30"));
@@ -247,6 +249,7 @@ async fn originate_to_app_without_optionals_omits_them() {
             endpoint: "PJSIP/acme-101".to_string(),
             app: "app".to_string(),
             app_args: vec![],
+            channel_id: None,
             originator: None,
             caller_id: None,
             timeout_s: 20,

@@ -8,7 +8,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
-use yggdrasil_ari::{AppOriginate, AriBridge, AriChannel, AriError};
+use tokio::sync::mpsc::UnboundedSender;
+use yggdrasil_ari::{AppOriginate, AriBridge, AriChannel, AriError, StasisEvent, StasisMessage};
 use yggdrasil_server::call_services::ServicesAri;
 use yggdrasil_server::sound_recorder::AriFuture;
 
@@ -27,9 +28,14 @@ pub struct FakeAri {
     pub add_delay: Mutex<Duration>,
     /// Ritardo di ogni `GET /bridges`.
     pub bridges_delay: Mutex<Duration>,
-    /// Richieste di originate, in ordine; il canale creato dalla `n`-esima
-    /// (da 1) è `orig-{n}`.
+    /// Richieste di originate, in ordine; il canale creato è il
+    /// `channel_id` della richiesta o, senza, `orig-{n}` per la `n`-esima
+    /// (da 1).
     originated: Mutex<Vec<AppOriginate>>,
+    /// Se c'è, ogni originate manda subito `Destroyed` del canale nuovo su
+    /// questa coda e risponde solo dopo: un telefono che fallisce prima della
+    /// risposta di `POST /channels`.
+    pub destroy_on_originate: Mutex<Option<UnboundedSender<StasisMessage>>>,
 }
 
 impl FakeAri {
@@ -246,7 +252,26 @@ impl ServicesAri for FakeAri {
         let outcome = self.outcome("originate_to_app");
         let mut originated = self.originated.lock().unwrap();
         originated.push(request.clone());
-        let id = format!("orig-{}", originated.len());
-        Box::pin(async move { outcome.map(|()| id) })
+        let id = request
+            .channel_id
+            .clone()
+            .unwrap_or_else(|| format!("orig-{}", originated.len()));
+        let destroy = self.destroy_on_originate.lock().unwrap().clone();
+        if let Some(events) = &destroy {
+            let _ = events.send(StasisMessage {
+                channel: id.clone(),
+                event: StasisEvent::Destroyed {
+                    channel: id.clone(),
+                    cause: 38,
+                },
+            });
+        }
+        Box::pin(async move {
+            if destroy.is_some() {
+                // Il dispatcher consegna l'evento prima della risposta.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            outcome.map(|()| id)
+        })
     }
 }

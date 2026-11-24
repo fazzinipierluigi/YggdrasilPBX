@@ -31,6 +31,10 @@ pub struct AppOriginate {
     pub app: String,
     /// Argomenti dello `StasisStart`, uniti da virgole nella richiesta.
     pub app_args: Vec<String>,
+    /// Id del canale nuovo, scelto da chi chiama (`channelId`): chi lo
+    /// conosce prima della risposta di `POST /channels` può legarlo e non
+    /// perde gli eventi che Asterisk manda mentre la richiesta è in corso.
+    pub channel_id: Option<String>,
     /// Canale di cui il nuovo è figlio (eredita il `linkedid`).
     pub originator: Option<String>,
     pub caller_id: Option<String>,
@@ -246,6 +250,9 @@ impl AriClient {
         let app_args = request.app_args.join(",");
         if !request.app_args.is_empty() {
             query.push(("appArgs", app_args.as_str()));
+        }
+        if let Some(channel_id) = &request.channel_id {
+            query.push(("channelId", channel_id.as_str()));
         }
         if let Some(originator) = &request.originator {
             query.push(("originator", originator.as_str()));

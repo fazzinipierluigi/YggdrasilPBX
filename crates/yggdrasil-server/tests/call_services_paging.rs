@@ -236,13 +236,13 @@ async fn one_way_members_are_muted() {
     let h = harness().await;
     h.page("p1");
     h.wait_originated(2).await;
-    h.join("orig-1", "p1");
-    h.wait_action("add ygg-page-p1 orig-1 mute").await;
+    h.join("ygg-pm-p1-1", "p1");
+    h.wait_action("add ygg-page-p1 ygg-pm-p1-1 mute").await;
     // Chi chiama risponde ed entra quando arriva il primo membro, e parla.
     h.wait_action("answer p1").await;
     h.wait_action("add ygg-page-p1 p1").await;
-    h.join("orig-2", "p1");
-    h.wait_action("add ygg-page-p1 orig-2 mute").await;
+    h.join("ygg-pm-p1-2", "p1");
+    h.wait_action("add ygg-page-p1 ygg-pm-p1-2 mute").await;
     // Lo `StasisStart` di un membro non apre una sessione e non chiude
     // l'annuncio.
     settle().await;
@@ -262,13 +262,13 @@ async fn two_way_members_can_talk() {
     h.update(|group| group.mode = PageMode::TwoWay).await;
     h.page("p1");
     h.wait_originated(2).await;
-    h.join("orig-1", "p1");
-    h.wait_action("add ygg-page-p1 orig-1").await;
+    h.join("ygg-pm-p1-1", "p1");
+    h.wait_action("add ygg-page-p1 ygg-pm-p1-1").await;
     // Un `StasisStart` ripetuto non aggiunge il membro due volte.
-    h.join("orig-1", "p1");
+    h.join("ygg-pm-p1-1", "p1");
     settle().await;
-    assert_eq!(h.ari.count("add ygg-page-p1 orig-1"), 1);
-    assert!(!h.ari.has("add ygg-page-p1 orig-1 mute"));
+    assert_eq!(h.ari.count("add ygg-page-p1 ygg-pm-p1-1"), 1);
+    assert!(!h.ari.has("add ygg-page-p1 ygg-pm-p1-1 mute"));
 }
 
 #[tokio::test]
@@ -361,18 +361,18 @@ async fn no_reachable_member_is_busy_tone() {
     h.page("p2");
     h.wait_originated(2).await;
     h.send(
-        "orig-1",
+        "ygg-pm-p2-1",
         StasisEvent::Destroyed {
-            channel: "orig-1".to_string(),
+            channel: "ygg-pm-p2-1".to_string(),
             cause: 17,
         },
     );
     settle().await;
     assert!(!h.ari.has(&format!("continue p2 {BUSY}")));
     h.send(
-        "orig-2",
+        "ygg-pm-p2-2",
         StasisEvent::Destroyed {
-            channel: "orig-2".to_string(),
+            channel: "ygg-pm-p2-2".to_string(),
             cause: 18,
         },
     );
@@ -386,12 +386,12 @@ async fn caller_hangup_ends_page() {
     let h = harness().await;
     h.page("p1");
     h.wait_originated(2).await;
-    h.join("orig-1", "p1");
+    h.join("ygg-pm-p1-1", "p1");
     h.wait_action("add ygg-page-p1 p1").await;
     h.end("p1");
     // Anche il membro che non ha ancora risposto.
-    h.wait_action("hangup orig-1").await;
-    h.wait_action("hangup orig-2").await;
+    h.wait_action("hangup ygg-pm-p1-1").await;
+    h.wait_action("hangup ygg-pm-p1-2").await;
     h.wait_action("destroy ygg-page-p1").await;
     assert!(!h.ari.has("hangup p1"));
 }
@@ -410,12 +410,12 @@ async fn max_duration_ends_page() {
         .unwrap();
     h.page("p1");
     h.wait_originated(2).await;
-    h.join("orig-1", "p1");
+    h.join("ygg-pm-p1-1", "p1");
     h.wait_action("add ygg-page-p1 p1").await;
     assert!(!h.ari.has("hangup p1"));
     h.wait_action("hangup p1").await;
-    h.wait_action("hangup orig-1").await;
-    h.wait_action("hangup orig-2").await;
+    h.wait_action("hangup ygg-pm-p1-1").await;
+    h.wait_action("hangup ygg-pm-p1-2").await;
     h.wait_action("destroy ygg-page-p1").await;
 }
 
@@ -424,17 +424,17 @@ async fn member_hangup_keeps_page() {
     let h = harness().await;
     h.page("p1");
     h.wait_originated(2).await;
-    h.join("orig-1", "p1");
-    h.join("orig-2", "p1");
-    h.wait_action("add ygg-page-p1 orig-2 mute").await;
-    h.end("orig-1");
+    h.join("ygg-pm-p1-1", "p1");
+    h.join("ygg-pm-p1-2", "p1");
+    h.wait_action("add ygg-page-p1 ygg-pm-p1-2 mute").await;
+    h.end("ygg-pm-p1-1");
     settle().await;
     assert!(!h.ari.has("hangup p1"));
     assert!(!h.ari.has("destroy ygg-page-p1"));
     h.end("p1");
-    h.wait_action("hangup orig-2").await;
+    h.wait_action("hangup ygg-pm-p1-2").await;
     h.wait_action("destroy ygg-page-p1").await;
-    assert!(!h.ari.has("hangup orig-1"));
+    assert!(!h.ari.has("hangup ygg-pm-p1-1"));
 }
 
 /// Canale vivo per `GET /channels`, fermo in `Stasis(yggdrasil-services,…)`.
@@ -462,18 +462,18 @@ async fn reconnect_closes_active_page() {
     let h = harness().await;
     h.page("p1");
     h.wait_originated(2).await;
-    h.join("orig-1", "p1");
-    h.wait_action("add ygg-page-p1 orig-1 mute").await;
+    h.join("ygg-pm-p1-1", "p1");
+    h.wait_action("add ygg-page-p1 ygg-pm-p1-1 mute").await;
     h.ari
         .add_channel(live("p1", "yggdrasil-services,page,acme,tutti"));
     h.ari
-        .add_channel(live("orig-1", "yggdrasil-services,page-member,p1"));
+        .add_channel(live("ygg-pm-p1-1", "yggdrasil-services,page-member,p1"));
     h.ari
-        .add_channel(live("orig-2", "yggdrasil-services,page-member,p1"));
+        .add_channel(live("ygg-pm-p1-2", "yggdrasil-services,page-member,p1"));
     h.send("", StasisEvent::Connected);
     h.wait_action("hangup p1").await;
-    h.wait_action("hangup orig-1").await;
-    h.wait_action("hangup orig-2").await;
+    h.wait_action("hangup ygg-pm-p1-1").await;
+    h.wait_action("hangup ygg-pm-p1-2").await;
     h.wait_action("destroy ygg-page-p1").await;
 }
 
@@ -488,7 +488,7 @@ async fn reconcile_destroys_page_bridge_without_session() {
     // Il bridge di un annuncio vivo resta alla sua sessione.
     h.page("p1");
     h.wait_originated(2).await;
-    for (channel, args) in [("p1", "page,acme,tutti"), ("orig-1", "page-member,p1")] {
+    for (channel, args) in [("p1", "page,acme,tutti"), ("ygg-pm-p1-1", "page-member,p1")] {
         h.ari
             .add_channel(live(channel, &format!("yggdrasil-services,{args}")));
     }
@@ -505,19 +505,55 @@ async fn reconcile_destroys_page_bridge_without_session() {
 }
 
 #[tokio::test]
-async fn member_start_reaches_page_by_caller_or_is_hung_up() {
+async fn member_start_without_page_is_hung_up() {
     let h = harness().await;
     h.page("p1");
     h.wait_originated(2).await;
-    // Un telefono non ancora legato (originate senza risposta) è ritrovato
-    // dal canale di chi chiama negli argomenti.
-    h.join("early", "p1");
-    h.wait_action("add ygg-page-p1 early mute").await;
+    // Un canale che l'annuncio non ha chiamato non entra, anche se cita chi
+    // chiama negli argomenti.
+    h.join("stranger", "p1");
+    h.wait_action("hangup stranger").await;
+    assert!(!h.ari.has("add ygg-page-p1 stranger mute"));
     h.end("p1");
-    h.wait_action("hangup early").await;
     h.wait_action("destroy ygg-page-p1").await;
     // Annuncio finito: il telefono che risponde tardi è chiuso.
-    h.join("late", "p1");
-    h.wait_action("hangup late").await;
+    h.join("ygg-pm-p1-1", "p1");
+    h.wait_action("hangup ygg-pm-p1-1").await;
     assert!(!h.ari.actions().iter().any(|a| a.starts_with("continue")));
+}
+
+#[tokio::test]
+async fn phone_failing_before_originate_returns_is_busy_tone() {
+    let h = harness().await;
+    *h.ari.destroy_on_originate.lock().unwrap() = Some(h.events.clone());
+    h.page("p1");
+    h.wait_originated(2).await;
+    // Ogni telefono cade prima della risposta di `POST /channels`: subito
+    // l'occupato, non il silenzio fino alla durata massima.
+    h.wait_action(&format!("continue p1 {BUSY}")).await;
+    h.wait_action("destroy ygg-page-p1").await;
+    assert!(!h.ari.has("answer p1"));
+}
+
+#[tokio::test]
+async fn transferred_member_is_closed_with_the_page() {
+    let h = harness().await;
+    h.update(|group| group.mode = PageMode::TwoWay).await;
+    h.page("p1");
+    h.wait_originated(2).await;
+    h.join("ygg-pm-p1-1", "p1");
+    h.wait_action("add ygg-page-p1 ygg-pm-p1-1").await;
+    // Il membro trasferisce: il canale nuovo prende il suo posto.
+    h.send(
+        "xfer",
+        StasisEvent::Transfer {
+            channel: "xfer".to_string(),
+            replaced: Some("ygg-pm-p1-1".to_string()),
+        },
+    );
+    h.end("ygg-pm-p1-1");
+    settle().await;
+    h.end("p1");
+    h.wait_action("hangup xfer").await;
+    h.wait_action("destroy ygg-page-p1").await;
 }

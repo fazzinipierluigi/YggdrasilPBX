@@ -14,10 +14,10 @@
 //!   avviare il task, così nessun evento va perso) e la passa a [`dispatch`],
 //!   che sceglie il servizio da `args[0]`;
 //! - `Start` di un telefono chiamato dal paging (`args[0]` è
-//!   [`paging::PAGE_MEMBER_ARG`], `args[1]` il canale di chi chiama) non apre
-//!   una sessione: va alla sessione dell'annuncio, che il canale sia già
-//!   legato (dopo l'originate) o no (ritrovata da `args[1]`). Senza sessione
-//!   (annuncio finito) il telefono è chiuso;
+//!   [`paging::PAGE_MEMBER_ARG`]) non apre una sessione: va alla sessione
+//!   dell'annuncio, che ha legato l'id del canale prima di chiamarlo. Senza
+//!   sessione (annuncio finito, o canale che l'annuncio non ha chiamato) il
+//!   telefono è chiuso;
 //! - `Transfer { channel, replaced }` lega il canale nuovo alla sessione del
 //!   canale sostituito e le inoltra l'evento: il canale nuovo entra con
 //!   `args` vuoti, quindi servizio, tenant e slot vengono solo dalla
@@ -308,6 +308,16 @@ impl Session {
         self.events.recv().await
     }
 
+    /// Canali legati a questa sessione.
+    pub fn channels(&self) -> Vec<String> {
+        self.sessions
+            .lock()
+            .iter()
+            .filter(|(_, sender)| sender.same_channel(&self.sender))
+            .map(|(channel, _)| channel.clone())
+            .collect()
+    }
+
     /// Lega anche `channel` a questa sessione; la sessione che lo
     /// possedeva riceve [`SessionEvent::Stop`].
     pub fn bind(&self, channel: &str) {
@@ -358,7 +368,10 @@ pub async fn to_fallback(ari: &dyn ServicesAri, channel: &str) {
             .await
         {
             Ok(()) => return,
-            Err(error) => tracing::warn!("servizi di chiamata: riserva non raggiunta: {error}"),
+            Err(error) => tracing::warn!(
+                "servizi di chiamata: riserva non raggiunta: {}",
+                error.without_url()
+            ),
         }
     } else {
         tracing::warn!("servizi di chiamata: canale senza ramo di riserva; chiuso");
@@ -410,12 +423,10 @@ pub async fn run_services(
             StasisEvent::Start { ref args, .. }
                 if args.first().map(String::as_str) == Some(paging::PAGE_MEMBER_ARG) =>
             {
-                let owner = sessions
-                    .get(&channel)
-                    .or_else(|| args.get(1).and_then(|caller| sessions.get(caller)));
-                match owner {
+                // La sessione dell'annuncio lega l'id del telefono prima di
+                // chiamarlo (`channel_id` dell'originate).
+                match sessions.get(&channel) {
                     Some(sender) => {
-                        sessions.bind(&channel, &sender);
                         let _ = sender.send(SessionEvent::Stasis(event));
                     }
                     None => {

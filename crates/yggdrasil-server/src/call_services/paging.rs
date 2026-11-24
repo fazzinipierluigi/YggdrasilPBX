@@ -10,14 +10,19 @@
 //! come fa il dialplan (`PJSIP_AOR`, `PJSIP_CONTACT`, con l'URI ripulito
 //! dagli stessi caratteri), ciascuno chiamato con `originate` verso
 //! l'applicazione con gli argomenti `{PAGE_MEMBER_ARG},{canale di chi
-//! chiama}` e le intestazioni della risposta automatica del gruppo. Con
+//! chiama}`, l'id di canale [`member_id`] già legato alla sessione prima
+//! della richiesta (un telefono che cade subito non va perso) e le
+//! intestazioni della risposta automatica del gruppo. Con
 //! «salta gli occupati» un membro il cui `DEVICE_STATE` è in uso, occupato,
 //! in attesa o squilla in uso non è chiamato.
 //!
 //! Il telefono che risponde entra in Stasis con il suo `StasisStart`: il
 //! dispatcher lo consegna a questa sessione (non ne apre una nuova). Al primo
 //! che entra chi chiama risponde ed entra nel bridge; i membri entrano muti
-//! in `one_way`. Nessun telefono da chiamare, o tutti caduti prima di
+//! in `one_way`. Il canale che entra al posto di un membro che trasferisce
+//! è dell'annuncio, e alla fine ogni canale legato alla sessione è chiuso.
+//! Nessun log riporta l'URL di una richiesta ARI fallita
+//! ([`yggdrasil_ari::AriError::without_url`]): ci sono endpoint e numeri. Nessun telefono da chiamare, o tutti caduti prima di
 //! rispondere: chi chiama va al ramo di riserva (l'occupato). L'annuncio
 //! finisce quando chi chiama riaggancia, alla durata massima o alla
 //! riconnessione di ARI (spec §2: chiuso, perché è breve e senza stato da
@@ -42,6 +47,11 @@ pub const PAGE_BRIDGE_PREFIX: &str = "ygg-page-";
 const CALLER_VAR: &str = "YGG_AGENT";
 /// Stati di un device occupato.
 const BUSY_STATES: [&str; 4] = ["INUSE", "BUSY", "RINGINUSE", "ONHOLD"];
+
+/// Id del canale dell'`n`-esimo telefono (da 1) dell'annuncio di `caller`.
+pub fn member_id(caller: &str, n: usize) -> String {
+    format!("ygg-pm-{caller}-{n}")
+}
 
 /// Bridge dell'annuncio di chi chiama da `caller`.
 pub fn bridge_id(caller: &str) -> String {
@@ -84,7 +94,10 @@ pub async fn page(session: Session, args: &[String]) {
     }
     let bridge = bridge_id(&caller);
     if let Err(error) = ari.create_bridge(&bridge, "mixing").await {
-        tracing::warn!("paging: bridge non creato: {error}; ramo di riserva");
+        tracing::warn!(
+            "paging: bridge non creato: {}; ramo di riserva",
+            error.without_url()
+        );
         // Può esistere anche se la risposta è un errore.
         let _ = ari.destroy_bridge(&bridge).await;
         to_fallback(ari.as_ref(), &caller).await;
@@ -211,22 +224,29 @@ impl Page {
                 .saturating_add(PAGE_LIMIT_MARGIN_S)
                 .to_string(),
         );
-        for endpoint in phones {
+        for (index, endpoint) in phones.into_iter().enumerate() {
+            // L'id è legato prima della richiesta: un telefono che cade prima
+            // della risposta di `POST /channels` arriva comunque qui.
+            let channel = member_id(self.caller(), index + 1);
+            self.session.bind(&channel);
             let request = AppOriginate {
                 endpoint,
                 app: SERVICES_APP.to_string(),
                 app_args: vec![PAGE_MEMBER_ARG.to_string(), self.caller().to_string()],
+                channel_id: Some(channel.clone()),
                 originator: Some(self.caller().to_string()),
                 caller_id: None,
                 timeout_s: group.max_seconds,
                 variables: variables.clone(),
             };
             match self.ari().originate_to_app(&request).await {
-                Ok(channel) => {
-                    self.session.bind(&channel);
+                Ok(_) => {
                     self.members.insert(channel);
                 }
-                Err(error) => tracing::warn!("paging: telefono non chiamato: {error}"),
+                Err(error) => {
+                    tracing::warn!("paging: telefono non chiamato: {}", error.without_url());
+                    self.session.sessions.unbind(&channel);
+                }
             }
         }
     }
@@ -244,13 +264,21 @@ impl Page {
                 }
             };
             match event {
-                Some(SessionEvent::Stasis(StasisEvent::Start { channel, args }))
-                    if channel != self.caller()
-                        && args.len() == 2
-                        && args[0] == PAGE_MEMBER_ARG
-                        && args[1] == self.caller() =>
+                Some(SessionEvent::Stasis(StasisEvent::Start { channel, .. }))
+                    if self.members.contains(&channel) =>
                 {
                     self.join(channel).await;
+                }
+                // Un membro trasferisce: il canale nuovo (legato dal
+                // dispatcher) prende il suo posto e si chiude con l'annuncio.
+                Some(SessionEvent::Stasis(StasisEvent::Transfer {
+                    channel,
+                    replaced: Some(replaced),
+                })) if self.members.contains(&replaced) => {
+                    if self.joined.contains(&replaced) {
+                        self.joined.insert(channel.clone());
+                    }
+                    self.members.insert(channel);
                 }
                 Some(SessionEvent::Stasis(
                     StasisEvent::End { channel } | StasisEvent::Destroyed { channel, .. },
@@ -286,11 +314,9 @@ impl Page {
         if self.joined.contains(&member) {
             return;
         }
-        // Legato dal dispatcher anche se l'originate non ha ancora risposto.
-        self.members.insert(member.clone());
         if !self.caller_in {
             if let Err(error) = self.ari().answer(self.caller()).await {
-                tracing::debug!("paging: risposta: {error}");
+                tracing::debug!("paging: risposta: {}", error.without_url());
             }
             match self
                 .ari()
@@ -300,7 +326,10 @@ impl Page {
                 Ok(()) => self.caller_in = true,
                 Err(error) => {
                     // Senza chi chiama l'annuncio non ha senso: si chiude.
-                    tracing::warn!("paging: chi chiama non entra nel bridge: {error}");
+                    tracing::warn!(
+                        "paging: chi chiama non entra nel bridge: {}",
+                        error.without_url()
+                    );
                     let caller = self.caller().to_string();
                     let _ = self.ari().hangup(&caller).await;
                     return;
@@ -316,27 +345,36 @@ impl Page {
                 self.joined.insert(member);
             }
             Err(error) => {
-                tracing::warn!("paging: telefono non entra nel bridge: {error}");
+                tracing::warn!(
+                    "paging: telefono non entra nel bridge: {}",
+                    error.without_url()
+                );
                 let _ = self.ari().hangup(&member).await;
                 self.members.remove(&member);
             }
         }
     }
 
-    /// Fine dell'annuncio: chiude i telefoni (e chi chiama, se `caller`),
-    /// poi distrugge il bridge.
+    /// Fine dell'annuncio: chiude i telefoni e ogni altro canale legato
+    /// alla sessione (e chi chiama, se `caller`), poi distrugge il bridge.
     async fn close(self, caller: bool) {
         let ari = self.ari();
         if caller && let Err(error) = ari.hangup(self.caller()).await {
-            tracing::debug!("riaggancio: {error}");
+            tracing::debug!("riaggancio: {}", error.without_url());
         }
-        for member in &self.members {
-            if let Err(error) = ari.hangup(member).await {
-                tracing::debug!("riaggancio: {error}");
+        let mut channels: Vec<String> = self.members.iter().cloned().collect();
+        for channel in self.session.channels() {
+            if channel != self.caller() && !channels.contains(&channel) {
+                channels.push(channel);
+            }
+        }
+        for channel in &channels {
+            if let Err(error) = ari.hangup(channel).await {
+                tracing::debug!("riaggancio: {}", error.without_url());
             }
         }
         if let Err(error) = ari.destroy_bridge(&self.bridge).await {
-            tracing::debug!("paging: bridge: {error}");
+            tracing::debug!("paging: bridge: {}", error.without_url());
         }
     }
 
@@ -345,7 +383,7 @@ impl Page {
     async fn busy(self) {
         let ari = self.ari();
         if let Err(error) = ari.destroy_bridge(&self.bridge).await {
-            tracing::debug!("paging: bridge: {error}");
+            tracing::debug!("paging: bridge: {}", error.without_url());
         }
         to_fallback(ari, self.caller()).await;
     }
