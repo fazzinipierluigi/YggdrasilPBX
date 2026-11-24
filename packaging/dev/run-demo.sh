@@ -19,8 +19,10 @@
 #                                      classe di servizio, postazione 104 e PIN
 #                                      2468 di 102, orari, regole delle rotte,
 #                                      listini e limite, audio, IVR, ring group,
-#                                      operatori dinamici, follow-me, 15 chiamate
-#                                      nel registro); si può ripetere
+#                                      operatori dinamici, follow-me, lotto di
+#                                      parcheggio con due slot occupati, paging,
+#                                      filtro segretaria, 15 chiamate nel
+#                                      registro); si può ripetere
 #   packaging/dev/run-demo.sh shots [dir]  screenshot di tutte le pagine (Node e
 #                                      chromium sull'host; default ./ui-shots;
 #                                      YGGDRASIL_DEMO_URL, default http://localhost:8090)
@@ -201,12 +203,36 @@ print("   registro chiamate: " + created + " nuovi, " + (calls.length - created)
 JSEOF
 }
 
+# seed_parked: due slot occupati nel lotto «principale» (una chiamata in
+# attesa su 752, una consultazione su 754), scritti con mongosh come le
+# righe di parked_calls del runtime, per vedere la vista dal vivo senza
+# telefoni. Senza un canale vero non si riprendono: la prima riconciliazione
+# (riavvio del servizio o di Asterisk) li toglie. Ripetibile: rinnova gli
+# orari.
+seed_parked() {
+    docker exec -i "$mongo_name" mongosh --quiet tenant_demo --file /dev/stdin <<'JSEOF'
+const now = Date.now();
+const slots = [
+  { slot: 752, state: "parked", caller: "+393331234567", parked_by: "101", ago: 25 },
+  { slot: 754, state: "reserved", caller: "", parked_by: "102", ago: 5 },
+];
+for (const s of slots) {
+  db.parked_calls.updateOne({ lot: "principale", slot: s.slot }, { $set: {
+    channel: "PJSIP/demo-" + s.slot, state: s.state, parked_by: s.parked_by, caller: s.caller,
+    parked_at: new Date(now - s.ago * 1000), deadline: new Date(now + 3600 * 1000), bridge: null } },
+    { upsert: true });
+}
+print("   parcheggio: " + slots.length + " slot occupati in principale");
+JSEOF
+}
+
 seed() {
     running "$name" || die "la demo non è avviata ('run-demo.sh start')"
     running "$mongo_name" || die "MongoDB della demo non è avviato"
     [ -d "$work" ] && cp "$here/demo-provision.sh" "$work/" && chmod 0644 "$work/demo-provision.sh"
     demo_exec "$name" bash /artifacts/demo-provision.sh seed
     seed_cdr
+    seed_parked
 }
 
 shots() {

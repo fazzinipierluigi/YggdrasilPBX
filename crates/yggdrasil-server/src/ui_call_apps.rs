@@ -85,7 +85,7 @@ pub const BACKEND: CallAppsBackend = CallAppsBackend {
 
 /// Errore di scrittura sul campo giusto: un giro chiuso va sull'uscita
 /// automatica `cycle_field` (Ruling 4), mai il testo del dominio.
-fn app_error(error: ServiceError, cycle_field: &'static str) -> ManageError {
+pub(crate) fn app_error(error: ServiceError, cycle_field: &'static str) -> ManageError {
     let status = error.status();
     let mapped = match &error {
         ServiceError::Invalid { field, message } | ServiceError::Malformed { field, message } => {
@@ -107,11 +107,13 @@ fn app_error(error: ServiceError, cycle_field: &'static str) -> ManageError {
     with_status(status, mapped)
 }
 
-fn parse_payload<T: serde::de::DeserializeOwned>(payload: &str) -> Result<T, ManageError> {
+pub(crate) fn parse_payload<T: serde::de::DeserializeOwned>(
+    payload: &str,
+) -> Result<T, ManageError> {
     serde_json::from_str(payload).map_err(|_| rejected_field("payload", ui::INVALID_CALL_APP))
 }
 
-fn non_empty(value: String) -> Option<String> {
+pub(crate) fn non_empty(value: String) -> Option<String> {
     let value = value.trim().to_string();
     (!value.is_empty()).then_some(value)
 }
@@ -128,7 +130,7 @@ fn kind_value(kind: DestinationKind) -> &'static str {
     }
 }
 
-fn to_form(destination: &Destination) -> RuleDestination {
+pub(crate) fn to_form(destination: &Destination) -> RuleDestination {
     RuleDestination {
         kind: kind_value(destination.kind).to_string(),
         number: destination.number.clone(),
@@ -136,7 +138,7 @@ fn to_form(destination: &Destination) -> RuleDestination {
     }
 }
 
-fn from_form(form: &RuleDestination, field: &str) -> Result<Destination, ManageError> {
+pub(crate) fn from_form(form: &RuleDestination, field: &str) -> Result<Destination, ManageError> {
     let kind = match form.kind.as_str() {
         "extension" => DestinationKind::Extension,
         "queue" => DestinationKind::Queue,
@@ -156,7 +158,7 @@ fn from_form(form: &RuleDestination, field: &str) -> Result<Destination, ManageE
 
 /// Scelte per l'editor della destinazione: ogni elenco solo a chi vede il
 /// modulo.
-async fn choices(
+pub(crate) async fn choices(
     state: &AppState,
     context: &TenantContext,
 ) -> Result<DestinationChoices, ManageError> {

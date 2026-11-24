@@ -49,6 +49,10 @@ pub struct Permissions {
     pub sounds: AccessLevel,
     pub ivr: AccessLevel,
     pub ring_groups: AccessLevel,
+    /// Lotti di parcheggio.
+    pub parking: AccessLevel,
+    /// Gruppi di paging.
+    pub paging: AccessLevel,
 }
 
 impl Permissions {
@@ -65,6 +69,8 @@ impl Permissions {
             sounds: level,
             ivr: level,
             ring_groups: level,
+            parking: level,
+            paging: level,
         }
     }
 }
@@ -422,7 +428,33 @@ pub const ELEMENT_IN_USE: &str =
 /// Nome o numero già usato.
 pub const DUPLICATE_CALL_APP: &str = "Già in uso: il numero vale per interni, code, IVR e ring group, il nome per gli elementi dello stesso tipo";
 
+/// Parcheggio, paging e filtro segretaria (Fase 2, pezzo 4).
+pub const INVALID_FIRST_SLOT: &str =
+    "Primo slot non valido: un numero da 1 a 999999, con l'ultimo slot non oltre 999999";
+pub const INVALID_SLOT_COUNT: &str = "Numero di slot non valido: da 1 a 100";
+pub const INVALID_PARK_TIMEOUT: &str = "Timeout non valido: da 10 a 3600 secondi";
+pub const INVALID_PAGE_MEMBERS: &str = "Membri non validi: da 1 a 100 interni, senza ripetizioni";
+pub const INVALID_PAGE_SECONDS: &str = "Durata non valida: da 10 a 3600 secondi";
+pub const INVALID_SECRETARIES: &str =
+    "Segretarie non valide: da 1 a 20 interni, diversi dall'interno filtrato";
+pub const INVALID_FILTER_RING: &str = "Squillo non valido: da 5 a 120 secondi";
+/// Riduzione o cancellazione di un lotto con chiamate sugli slot (`{}`: gli
+/// slot).
+pub const SLOTS_IN_USE: &str = "Ci sono chiamate sugli slot: {}. Riprova quando sono liberi";
+/// Asterisk non risponde a un'operazione sul filtro segretaria (AstDB).
+pub const FILTER_ASTERISK_DOWN: &str =
+    "Asterisk non raggiungibile: il filtro segretaria non è cambiato. Riprova tra poco";
+
 pub const MANAGE_MESSAGES: &[&str] = &[
+    INVALID_FIRST_SLOT,
+    INVALID_SLOT_COUNT,
+    INVALID_PARK_TIMEOUT,
+    INVALID_PAGE_MEMBERS,
+    INVALID_PAGE_SECONDS,
+    INVALID_SECRETARIES,
+    INVALID_FILTER_RING,
+    SLOTS_IN_USE,
+    FILTER_ASTERISK_DOWN,
     INVALID_CALL_APP,
     EXTERNAL_CLASS_REQUIRED,
     DESTINATION_CYCLE,
@@ -574,6 +606,18 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "language",
     "active",
     "payload",
+    "first_slot",
+    "slot_count",
+    "timeout_s",
+    "on_timeout",
+    "fallback",
+    "music_class",
+    "max_seconds",
+    "allowed_classes",
+    "secretaries",
+    "ring_seconds",
+    "pass_numbers",
+    "pass_extensions",
 ];
 
 // --- Backend --------------------------------------------------------------
@@ -649,6 +693,8 @@ mod backend {
         pub queue_delete: fn(String, String) -> ManageFuture<()>,
         /// Audio, IVR, ring group, operatori, follow-me.
         pub call_apps: crate::server::call_apps::CallAppsBackend,
+        /// Parcheggio, paging e filtro segretaria.
+        pub call_services: crate::server::call_services::CallServicesBackend,
         pub trunks_list: fn(String) -> ManageFuture<TrunkList>,
         pub trunk_get: fn(String, String) -> ManageFuture<Option<TrunkDetail>>,
         pub trunk_blockers: fn(String, String) -> ManageFuture<TrunkUsage>,

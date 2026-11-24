@@ -14,6 +14,8 @@ use crate::pages::login::{PlatformLoginPage, TenantLoginPage};
 use crate::pages::outbound_routes::{
     OutboundRouteDetailPage, OutboundRouteNewPage, OutboundRoutesPage,
 };
+use crate::pages::paging::{PagingDetailPage, PagingNewPage, PagingPage};
+use crate::pages::parking::{ParkingDetailPage, ParkingNewPage, ParkingPage};
 use crate::pages::platform_trunks::PlatformTrunksPage;
 use crate::pages::queues::{QueueDetailPage, QueueNewPage, QueuesPage};
 use crate::pages::ring_groups::{RingGroupDetailPage, RingGroupNewPage, RingGroupsPage};
@@ -104,6 +106,12 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/ring-groups") view=RingGroupsPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/ring-groups/new") view=RingGroupNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/ring-groups/:name") view=RingGroupDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/parking") view=ParkingPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/parking/new") view=ParkingNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/parking/:name") view=ParkingDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/paging") view=PagingPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/paging/new") view=PagingNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/paging/:name") view=PagingDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/schedules") view=SchedulesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/schedules/new") view=ScheduleNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/schedules/:name") view=ScheduleDetailPage ssr=SsrMode::Async />

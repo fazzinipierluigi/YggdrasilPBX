@@ -75,6 +75,14 @@ const tenantPages = [
   ['ring-group', `/${tenant}/admin/ring-groups`],
   ['ring-group-nuovo', `/${tenant}/admin/ring-groups/new`],
   ['ring-group-commerciale', `/${tenant}/admin/ring-groups/commerciale`],
+  // Servizi di chiamata (Fase 2, pezzo 4): parcheggio con gli slot dal
+  // vivo, paging, filtro segretaria nella pagina dell'interno 101.
+  ['parcheggio', `/${tenant}/admin/parking`],
+  ['parcheggio-nuovo', `/${tenant}/admin/parking/new`],
+  ['parcheggio-principale', `/${tenant}/admin/parking/principale`],
+  ['paging', `/${tenant}/admin/paging`],
+  ['paging-nuovo', `/${tenant}/admin/paging/new`],
+  ['paging-tutti', `/${tenant}/admin/paging/tutti`],
 ];
 const platformPages = [
   ['piattaforma-dashboard', '/platform/'],

@@ -190,6 +190,37 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_ELENCO),
         operation: "ui.ring_group_detail",
     },
+    // Parcheggio e paging (Fase 2, pezzo 4).
+    UiPage {
+        path: "/{tenant}/admin/parking",
+        access: UiAccess::Tenant(crate::ui_call_services::PARKING_ELENCO),
+        operation: "ui.parking_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/parking/new",
+        access: UiAccess::Tenant(crate::ui_call_services::PARKING_SCRITTURA),
+        operation: "ui.parking_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/parking/{name}",
+        access: UiAccess::Tenant(crate::ui_call_services::PARKING_ELENCO),
+        operation: "ui.parking_detail",
+    },
+    UiPage {
+        path: "/{tenant}/admin/paging",
+        access: UiAccess::Tenant(crate::ui_call_services::PAGING_ELENCO),
+        operation: "ui.paging_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/paging/new",
+        access: UiAccess::Tenant(crate::ui_call_services::PAGING_SCRITTURA),
+        operation: "ui.paging_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/paging/{name}",
+        access: UiAccess::Tenant(crate::ui_call_services::PAGING_ELENCO),
+        operation: "ui.paging_detail",
+    },
     UiPage {
         path: "/{tenant}/admin/queues",
         access: UiAccess::Tenant(RequiredPermission {
@@ -645,6 +676,96 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         path: "/api/follow_me_set_active",
         access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
         operation: "ui.manage.follow_me_set_active",
+        probe_body: "tenant=acme&number=100&active=true",
+    },
+    UiServerFn {
+        path: "/api/parking_lots_list",
+        access: UiAccess::Tenant(crate::ui_call_services::PARKING_ELENCO),
+        operation: "ui.manage.parking_lots_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/parking_lot_get",
+        access: UiAccess::Tenant(crate::ui_call_services::PARKING_ELENCO),
+        operation: "ui.manage.parking_lot_get",
+        probe_body: "tenant=acme&name=principale",
+    },
+    UiServerFn {
+        path: "/api/parking_lot_options",
+        access: UiAccess::Tenant(crate::ui_call_services::PARKING_SCRITTURA),
+        operation: "ui.manage.parking_lot_options",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/parking_lot_save",
+        access: UiAccess::Tenant(crate::ui_call_services::PARKING_SCRITTURA),
+        operation: "ui.manage.parking_lot_save",
+        probe_body: "tenant=acme&creating=true&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/parking_lot_delete",
+        access: UiAccess::Tenant(crate::ui_call_services::PARKING_SCRITTURA),
+        operation: "ui.manage.parking_lot_delete",
+        probe_body: "tenant=acme&name=principale",
+    },
+    UiServerFn {
+        path: "/api/parking_live",
+        access: UiAccess::Tenant(crate::ui_call_services::PARKING_ELENCO),
+        operation: "ui.manage.parking_live",
+        probe_body: "tenant=acme&name=principale",
+    },
+    UiServerFn {
+        path: "/api/page_groups_list",
+        access: UiAccess::Tenant(crate::ui_call_services::PAGING_ELENCO),
+        operation: "ui.manage.page_groups_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/page_group_get",
+        access: UiAccess::Tenant(crate::ui_call_services::PAGING_ELENCO),
+        operation: "ui.manage.page_group_get",
+        probe_body: "tenant=acme&name=tutti",
+    },
+    UiServerFn {
+        path: "/api/page_group_options",
+        access: UiAccess::Tenant(crate::ui_call_services::PAGING_SCRITTURA),
+        operation: "ui.manage.page_group_options",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/page_group_save",
+        access: UiAccess::Tenant(crate::ui_call_services::PAGING_SCRITTURA),
+        operation: "ui.manage.page_group_save",
+        probe_body: "tenant=acme&creating=true&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/page_group_delete",
+        access: UiAccess::Tenant(crate::ui_call_services::PAGING_SCRITTURA),
+        operation: "ui.manage.page_group_delete",
+        probe_body: "tenant=acme&name=tutti",
+    },
+    UiServerFn {
+        path: "/api/secretary_filter_get",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_ELENCO),
+        operation: "ui.manage.secretary_filter_get",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/secretary_filter_save",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.secretary_filter_save",
+        probe_body: "tenant=acme&number=100&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/secretary_filter_clear",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.secretary_filter_clear",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/secretary_filter_set_active",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.secretary_filter_set_active",
         probe_body: "tenant=acme&number=100&active=true",
     },
     UiServerFn {
@@ -1596,6 +1717,8 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         sounds: level(Module::Sounds),
         ivr: level(Module::Ivr),
         ring_groups: level(Module::RingGroups),
+        parking: level(Module::Parking),
+        paging: level(Module::Paging),
     }
 }
 
@@ -2305,6 +2428,8 @@ mod tests {
                 sounds: AccessLevel::Nessuno,
                 ivr: AccessLevel::Nessuno,
                 ring_groups: AccessLevel::Nessuno,
+                parking: AccessLevel::Nessuno,
+                paging: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

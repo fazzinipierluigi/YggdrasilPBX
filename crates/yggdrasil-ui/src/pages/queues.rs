@@ -446,11 +446,72 @@ fn MembersPicker(
     tenant: String,
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
-    let initial_value = join_members(&initial);
-    let selected = RwSignal::new(initial.clone());
+    let selected = RwSignal::new(initial);
+    view! {
+        <NumberPicker
+            options=options
+            selected=selected
+            tenant=tenant
+            id_prefix="member"
+            texts=QUEUE_MEMBERS_TEXTS
+            hidden_name="members"
+            message=Signal::derive(move || field_error(error.get(), "members"))
+        />
+    }
+}
+
+/// Testi di un [`NumberPicker`].
+#[derive(Debug, Clone, Copy)]
+pub struct PickerTexts {
+    pub legend: &'static str,
+    pub description: &'static str,
+    /// Segnaposto (ed etichetta) della ricerca.
+    pub search: &'static str,
+    /// Nessuna scelta: il testo e il collegamento alla sezione `empty_section`
+    /// del tenant per crearne.
+    pub empty: &'static str,
+    pub empty_link: &'static str,
+    pub empty_section: &'static str,
+    /// Un valore scelto che non è più fra le scelte.
+    pub missing: &'static str,
+    /// Conteggio: nessuno, uno, molti (`{n} …`).
+    pub none: &'static str,
+    pub one: &'static str,
+    pub many: &'static str,
+}
+
+const QUEUE_MEMBERS_TEXTS: PickerTexts = PickerTexts {
+    legend: "Membri",
+    description: "Gli interni che ricevono le chiamate della coda. Si può salvare una coda senza membri e aggiungerli dopo.",
+    search: "Cerca fra gli interni",
+    empty: "Non ci sono interni da aggiungere: ",
+    empty_link: "crea prima gli interni",
+    empty_section: "extensions",
+    missing: MEMBER_MISSING,
+    none: "Nessun membro scelto",
+    one: "1 membro scelto",
+    many: "membri scelti",
+};
+
+/// Scelta multipla fra numeri o nomi (`MemberOption`) con le `Checkbox` del
+/// registro, la ricerca e gli scelti come `Badge`, nell'ordine della scelta.
+/// `id_prefix` distingue le caselle di più scelte nella stessa pagina; con
+/// `hidden_name` il valore viaggia anche in un campo nascosto (separato da
+/// virgole), altrimenti solo in `selected`.
+#[component]
+pub fn NumberPicker(
+    options: Vec<MemberOption>,
+    selected: RwSignal<Vec<String>>,
+    tenant: String,
+    id_prefix: &'static str,
+    texts: PickerTexts,
+    #[prop(optional)] hidden_name: Option<&'static str>,
+    #[prop(optional, into)] message: Signal<Option<String>>,
+    #[prop(default = "MembersPicker")] data_name: &'static str,
+) -> impl IntoView {
+    let initial_value = selected.with_untracked(|members| join_members(members));
     let filter = RwSignal::new(String::new());
     let options = StoredValue::new(options);
-    let message = move || field_error(error.get(), "members");
     let toggle = move |number: String, on: bool| {
         selected.update(|members| {
             members.retain(|member| *member != number);
@@ -477,7 +538,7 @@ fn MembersPicker(
                 let text = match name {
                     Some(name) if !name.is_empty() => format!("{number} · {name}"),
                     Some(_) => number.clone(),
-                    None => format!("{number} · {MEMBER_MISSING}"),
+                    None => format!("{number} · {}", texts.missing),
                 };
                 let remove = number.clone();
                 let (variant, class) = if missing {
@@ -515,7 +576,7 @@ fn MembersPicker(
         options
             .iter()
             .map(|option| {
-                let id = format!("member-{}", option.number);
+                let id = format!("{id_prefix}-{}", option.number);
                 let label_id = id.clone();
                 let number = option.number.clone();
                 let checked_number = option.number.clone();
@@ -558,23 +619,26 @@ fn MembersPicker(
     let count = move || {
         let count = selected.with(Vec::len);
         match count {
-            0 => "Nessun membro scelto".to_string(),
-            1 => "1 membro scelto".to_string(),
-            count => format!("{count} membri scelti"),
+            0 => texts.none.to_string(),
+            1 => texts.one.to_string(),
+            count => format!("{count} {}", texts.many),
         }
     };
-    let extensions_href = format!("/{tenant}/admin/extensions");
-    view! {
-        <fieldset class="flex flex-col gap-2" data-name="MembersPicker">
-            <FieldLegend variant=FieldLegendVariant::Label class="mb-0">"Membri"</FieldLegend>
+    let empty_href = format!("/{tenant}/admin/{}", texts.empty_section);
+    let hidden = hidden_name.map(|name| {
+        view! {
             <input type="hidden"
-                name="members"
+                name=name
                 value=initial_value
                 prop:value=move || selected.with(|members| join_members(members))
             />
-            <FieldDescription class="text-xs">
-                "Gli interni che ricevono le chiamate della coda. Si può salvare una coda senza membri e aggiungerli dopo."
-            </FieldDescription>
+        }
+    });
+    view! {
+        <fieldset class="flex min-w-0 flex-col gap-2" data-name=data_name>
+            <FieldLegend variant=FieldLegendVariant::Label class="mb-0">{texts.legend}</FieldLegend>
+            {hidden}
+            <FieldDescription class="text-xs">{texts.description}</FieldDescription>
             <div class="flex flex-wrap items-center gap-2">
                 <span class="text-sm" data-name="MembersCount">{count}</span>
                 <ul class="flex flex-wrap gap-1.5">{chips}</ul>
@@ -586,10 +650,10 @@ fn MembersPicker(
                             <div class="min-w-48 flex-1">
                                 <Input
                                     r#type=InputType::Search
-                                    placeholder="Cerca fra gli interni"
+                                    placeholder=texts.search
                                     autocomplete="off"
                                     bind_value=filter
-                                    attr:aria-label="Cerca fra gli interni"
+                                    attr:aria-label=texts.search
                                 />
                             </div>
                             <Button variant=ButtonVariant::Outline size=ButtonSize::Sm attr:r#type="button" on:click=select_visible>
@@ -611,16 +675,16 @@ fn MembersPicker(
             } else {
                 view! {
                     <p class="text-sm text-muted-foreground">
-                        "Non ci sono interni da aggiungere: "
-                        <a class="underline underline-offset-4" href=extensions_href rel="external">
-                            "crea prima gli interni"
+                        {texts.empty}
+                        <a class="underline underline-offset-4" href=empty_href rel="external">
+                            {texts.empty_link}
                         </a>
                         "."
                     </p>
                 }
                     .into_any()
             }}
-            {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
+            {move || message.get().map(|message| view! { <FieldError>{message}</FieldError> })}
         </fieldset>
     }
     .into_any()

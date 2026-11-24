@@ -31,8 +31,9 @@ use crate::server::{
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
     AudioLines, BellRing, CalendarClock, ChartNoAxesGantt, ChevronsUpDown, History,
-    LayoutDashboard, ListOrdered, Moon, Network, PanelLeft, Phone, PhoneCall, PhoneIncoming,
-    PhoneOutgoing, Server, Settings, ShieldCheck, Sun, Table as TableIcon, Users, Workflow,
+    LayoutDashboard, ListOrdered, Megaphone, Moon, Network, PanelLeft, Phone, PhoneCall,
+    PhoneIncoming, PhoneOutgoing, Server, Settings, ShieldCheck, SquareParking, Sun,
+    Table as TableIcon, Users, Workflow,
 };
 use leptos::prelude::*;
 
@@ -109,6 +110,8 @@ pub enum NavIcon {
     Sounds,
     Ivr,
     RingGroups,
+    Parking,
+    Paging,
     Trunks,
     OutboundRoutes,
     InboundRoutes,
@@ -128,6 +131,8 @@ impl NavIcon {
             | Self::Sounds
             | Self::Ivr
             | Self::RingGroups
+            | Self::Parking
+            | Self::Paging
             | Self::Trunks
             | Self::OutboundRoutes
             | Self::InboundRoutes
@@ -149,6 +154,8 @@ impl NavIcon {
             Self::Sounds => view! { <AudioLines /> }.into_any(),
             Self::Ivr => view! { <Workflow /> }.into_any(),
             Self::RingGroups => view! { <BellRing /> }.into_any(),
+            Self::Parking => view! { <SquareParking /> }.into_any(),
+            Self::Paging => view! { <Megaphone /> }.into_any(),
             Self::Trunks => view! { <Network /> }.into_any(),
             Self::OutboundRoutes => view! { <PhoneOutgoing /> }.into_any(),
             Self::InboundRoutes => view! { <PhoneIncoming /> }.into_any(),
@@ -195,7 +202,7 @@ pub struct NavGroup {
 /// negato". Eccezione voluta: "Impostazioni" richiede `Cdr: Scrittura` nella
 /// barra, mentre la pagina si apre già con `Cdr: Lettura` (in sola lettura).
 pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
-    let entries: [(&str, &'static str, NavIcon, AccessLevel, AccessLevel); 14] = [
+    let entries: [(&str, &'static str, NavIcon, AccessLevel, AccessLevel); 16] = [
         (
             "",
             "Dashboard",
@@ -236,6 +243,20 @@ pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
             "Ring group",
             NavIcon::RingGroups,
             permissions.ring_groups,
+            AccessLevel::Elenco,
+        ),
+        (
+            "admin/parking",
+            "Parcheggio",
+            NavIcon::Parking,
+            permissions.parking,
+            AccessLevel::Elenco,
+        ),
+        (
+            "admin/paging",
+            "Paging",
+            NavIcon::Paging,
+            permissions.paging,
             AccessLevel::Elenco,
         ),
         (

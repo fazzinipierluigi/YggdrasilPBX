@@ -7,7 +7,8 @@
 #                               coda, trunk, rotte, classe di servizio,
 #                               postazione condivisa e PIN, orari, regole delle
 #                               rotte, listini e limite, audio, IVR, ring group,
-#                               operatori dinamici, follow-me); idempotente
+#                               operatori dinamici, follow-me, parcheggio,
+#                               paging, filtro segretaria); idempotente
 #   demo-provision.sh serve     solo il server HTTPS degli artefatti (a ogni
 #                               riavvio del container: lo usa yggdrasil se deve
 #                               riscaricare Asterisk)
@@ -260,6 +261,16 @@ PYEOF
         '{"trunks":["provider_demo","provider_due"],"strategy":"cost"}'
     seed_put "esterne: regole" /outbound-routes/esterne/rules -H 'Content-Type: application/json' --data \
         '{"rules":[{"conditions":{"prefixes":["00"]},"group":{"trunks":["provider_due","provider_demo"],"strategy":"ordered"}}]}'
+    # Servizi di chiamata (Fase 2, pezzo 4): lotto «principale» (750, slot
+    # 751-755, riserva la reception), gruppo di paging «tutti» (790) e filtro
+    # segretaria di 101 con 103 segretaria, attivo (*47 dal telefono).
+    seed_one "lotto principale" parking-lots principale -H 'Content-Type: application/json' --data \
+        '{"name":"principale","number":"750","first_slot":751,"slot_count":5,"timeout_s":90,"fallback":{"kind":"extension","number":"103"}}'
+    seed_one "paging tutti" page-groups tutti -H 'Content-Type: application/json' --data \
+        '{"name":"tutti","number":"790","members":["101","102","103","105"]}'
+    seed_put "filtro segretaria di 101" /extensions/101/secretary-filter -H 'Content-Type: application/json' --data \
+        '{"secretaries":["103"],"ring_seconds":20,"pass_numbers":["0698765432","_0331XXXXXX"],"pass_extensions":["102"]}'
+    seed_put "filtro segretaria di 101 attivo" /extensions/101/secretary-filter/active -d active=true
 }
 
 case "${1:-}" in

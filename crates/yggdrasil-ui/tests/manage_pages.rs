@@ -1114,3 +1114,92 @@ fn credentials_panel_uses_input_groups() {
     );
     assert!(html.contains("value=\"s3greta-sip\""), "{html}");
 }
+
+// --- Parcheggio, paging e filtro segretaria (Fase 2, pezzo 4, Task 12) ---
+
+use yggdrasil_ui::call_apps::{
+    filter_form_errors, lot_form_errors, page_form_errors, slot_range_label,
+};
+
+#[test]
+fn lot_form_validates_ranges() {
+    // I predefiniti del dominio passano.
+    assert!(lot_form_errors(701, 10, 120).is_empty());
+    assert!(lot_form_errors(1, 100, 10).is_empty());
+    assert!(lot_form_errors(999_900, 100, 3600).is_empty());
+    let fields = |errors: Vec<(&'static str, &'static str)>| {
+        errors
+            .into_iter()
+            .map(|(field, _)| field)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fields(lot_form_errors(701, 0, 120)), ["slot_count"]);
+    assert_eq!(fields(lot_form_errors(701, 101, 120)), ["slot_count"]);
+    assert_eq!(fields(lot_form_errors(701, 10, 9)), ["timeout_s"]);
+    assert_eq!(fields(lot_form_errors(701, 10, 3601)), ["timeout_s"]);
+    assert_eq!(fields(lot_form_errors(0, 10, 120)), ["first_slot"]);
+    assert_eq!(fields(lot_form_errors(999_999, 2, 120)), ["first_slot"]);
+    assert_eq!(
+        fields(lot_form_errors(0, 0, 0)),
+        ["first_slot", "slot_count", "timeout_s"]
+    );
+    // Ogni messaggio è fra quelli che la UI mostra.
+    for (_, message) in lot_form_errors(0, 0, 0)
+        .into_iter()
+        .chain(page_form_errors(0, 0))
+        .chain(filter_form_errors(0, 0))
+    {
+        assert!(
+            yggdrasil_ui::server::is_manage_message(message),
+            "{message}"
+        );
+    }
+    assert!(page_form_errors(1, 120).is_empty());
+    assert_eq!(fields(page_form_errors(101, 120)), ["members"]);
+    assert_eq!(fields(page_form_errors(2, 5)), ["max_seconds"]);
+    assert!(filter_form_errors(1, 20).is_empty());
+    assert_eq!(fields(filter_form_errors(0, 20)), ["secretaries"]);
+    assert_eq!(fields(filter_form_errors(21, 20)), ["secretaries"]);
+    assert_eq!(fields(filter_form_errors(1, 4)), ["ring_seconds"]);
+    assert_eq!(slot_range_label(701, 10), "701-710");
+    assert_eq!(slot_range_label(701, 1), "701");
+}
+
+#[test]
+fn no_raw_controls_in_new_pages() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pages");
+    for file in ["parking.rs", "paging.rs", "secretary_filter.rs"] {
+        let path = root.join(file);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        for (index, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            for raw in [
+                "<select",
+                "<table",
+                "<button",
+                "<textarea",
+                "<details",
+                "<audio",
+                "NATIVE_SELECT_CLASS",
+                "NATIVE_CHECKBOX_CLASS",
+            ] {
+                assert!(!line.contains(raw), "{file}:{}: {raw}: {line}", index + 1);
+            }
+            assert!(
+                !line.contains("<input") || line.contains("type=\"hidden\""),
+                "{file}:{}: {line}",
+                index + 1
+            );
+        }
+        // Le griglie e le intestazioni del registro.
+        assert!(
+            text.contains("ListGrid")
+                || text.contains("CallAppGrid")
+                || file == "secretary_filter.rs",
+            "{file}"
+        );
+    }
+}

@@ -10,6 +10,7 @@
 //! `yggdrasil_server::ui_auth::UI_SERVER_FNS` con il suo accesso dichiarato.
 
 pub mod call_apps;
+pub mod call_services;
 pub mod calls;
 pub mod cdr;
 pub mod classes;
@@ -27,6 +28,7 @@ pub mod status;
 pub mod trunks;
 
 pub use call_apps::*;
+pub use call_services::*;
 pub use calls::*;
 pub use cdr::*;
 pub use classes::*;

@@ -25,6 +25,7 @@ use crate::pages::manage::{
     grid_sort, link_button_class, matches_search, notice_identifier, polled, shown_label,
     use_hydrated,
 };
+use crate::pages::secretary_filter::{SecretaryFilterCard, SecretaryFilterData};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
     AccessLevel, CallsAvailability, DeskLogin, DeskLogout, ExtensionChoices, ExtensionClearPin,
@@ -33,7 +34,7 @@ use crate::server::{
     MOBILE_TOGETHER, ManageError, RegistrationState, current_permissions, extension_blockers,
     extension_form_options, extension_get, extensions_list,
 };
-use crate::server::{follow_me_get, follow_me_options};
+use crate::server::{follow_me_get, follow_me_options, secretary_filter_get};
 use icons::Phone;
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -517,6 +518,18 @@ pub fn ExtensionDetailPage() -> impl IntoView {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| follow_me_options(tenant.clone()))
     });
+    let filter_notice = match use_query_map().read_untracked().get("filtro").as_deref() {
+        Some("salvato") => Some("Filtro segretaria salvato."),
+        Some("tolto") => Some("Filtro segretaria tolto."),
+        _ => None,
+    };
+    let filter_view = {
+        let (tenant, number) = (tenant.clone(), number.clone());
+        Resource::new(
+            || (),
+            move |_| secretary_filter_get(tenant.clone(), number.clone()),
+        )
+    };
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -535,13 +548,21 @@ pub fn ExtensionDetailPage() -> impl IntoView {
                                 Some(options) => Some(options.await),
                                 None => None,
                             };
+                            // Le scelte delle destinazioni servono a entrambe le
+                            // schede: lette una volta.
+                            let choices = match follow_choices {
+                                Some(choices) => Some(choices.await),
+                                None => None,
+                            };
                             let follow_me = FollowMeData {
                                 notice: follow_notice,
                                 view: follow_view.await,
-                                choices: match follow_choices {
-                                    Some(choices) => Some(choices.await),
-                                    None => None,
-                                },
+                                choices: choices.clone(),
+                            };
+                            let secretary = SecretaryFilterData {
+                                notice: filter_notice,
+                                view: filter_view.await,
+                                choices,
                             };
                             match detail {
                                 Ok(Some(detail)) => {
@@ -554,6 +575,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
                                             status=status
                                             form_options=form_options
                                             follow_me=follow_me
+                                            secretary=secretary
                                         />
                                     }
                                         .into_any()
@@ -603,6 +625,9 @@ pub fn ExtensionEditor(
     /// Follow-me dell'interno.
     #[prop(optional)]
     follow_me: Option<FollowMeData>,
+    /// Filtro segretaria dell'interno, accanto al follow-me.
+    #[prop(optional)]
+    secretary: Option<SecretaryFilterData>,
 ) -> impl IntoView {
     let number = detail.number.clone();
     let list_href = format!("/{tenant}/admin/extensions");
@@ -674,6 +699,7 @@ pub fn ExtensionEditor(
                     <ExtensionReadCard detail=detail.clone() />
                     <DevicesReadCard devices=detail.devices.clone() current=current />
                     {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
+                    {secretary.clone().map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
                 </div>
                 {side}
             </div>
@@ -706,6 +732,9 @@ pub fn ExtensionEditor(
             {side}
             <div class="xl:col-start-1">
                 {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
+            </div>
+            <div class="xl:col-start-1">
+                {secretary.clone().map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
             </div>
             <div class="xl:col-start-1">
                 <ExtensionDeleteCard number=number.clone() tenant=tenant.clone() blockers=blockers />

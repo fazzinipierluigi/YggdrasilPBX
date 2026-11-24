@@ -1,5 +1,5 @@
-//! Testi e validazioni di audio, IVR, ring group, code e follow-me, condivisi
-//! fra pannello web e TUI.
+//! Testi e validazioni di audio, IVR, ring group, code, follow-me,
+//! parcheggio, paging e filtro segretaria, condivisi fra pannello web e TUI.
 
 use crate::server::{DestinationType, RefusedExit};
 
@@ -16,15 +16,21 @@ pub enum DestinationContext {
     QueueExit,
     /// Passi del follow-me.
     FollowMeStep,
+    /// Riserva e uscita al timeout del parcheggio: mai `external` (il lotto
+    /// non ha una classe per le uscite esterne).
+    Parking,
+    /// Uscita del filtro segretaria se nessuno risponde.
+    SecretaryFilter,
 }
 
 /// Tipi di destinazione offerti in `context`.
 pub fn destination_kinds(context: DestinationContext) -> Vec<DestinationType> {
     match context {
-        DestinationContext::Route | DestinationContext::Ivr | DestinationContext::RingGroup => {
-            DestinationType::ALL.to_vec()
-        }
-        DestinationContext::QueueExit => DestinationType::ALL
+        DestinationContext::Route
+        | DestinationContext::Ivr
+        | DestinationContext::RingGroup
+        | DestinationContext::SecretaryFilter => DestinationType::ALL.to_vec(),
+        DestinationContext::QueueExit | DestinationContext::Parking => DestinationType::ALL
             .into_iter()
             .filter(|kind| *kind != DestinationType::External)
             .collect(),
@@ -58,6 +64,9 @@ pub fn in_use_label(raw: &str) -> String {
         "schedule" => "Orario",
         "inbound_route" => "Rotta in entrata",
         "outbound_route" => "Rotta in uscita",
+        "parking_lot" => "Lotto di parcheggio",
+        "page_group" => "Gruppo di paging",
+        "slot" => "Slot",
         _ => return raw.to_string(),
     };
     format!("{label} {name}")
@@ -218,3 +227,194 @@ pub fn language_label(code: &str) -> &str {
         .find(|(known, _)| *known == code)
         .map_or(code, |(_, name)| name)
 }
+
+// --- Parcheggio, paging e filtro segretaria (Fase 2, pezzo 4) ---------------
+//
+// Gli intervalli sono quelli del dominio (`yggdrasil_telephony`), che non si
+// compila per il browser: un test del server controlla che coincidano.
+
+/// Slot di un lotto: da 1 a 100.
+pub const LOT_SLOT_RANGE: (u32, u32) = (1, 100);
+/// Secondi di parcheggio prima dell'uscita al timeout.
+pub const LOT_TIMEOUT_RANGE: (u32, u32) = (10, 3600);
+/// Numero di slot più alto ammesso.
+pub const MAX_SLOT_NUMBER: u32 = 999_999;
+/// Timeout predefinito di un lotto.
+pub const LOT_DEFAULT_TIMEOUT: u32 = 120;
+/// Slot di un lotto nuovo.
+pub const LOT_DEFAULT_SLOTS: u32 = 10;
+/// Membri di un gruppo di paging.
+pub const PAGE_MEMBERS_RANGE: (usize, usize) = (1, 100);
+/// Durata massima di un annuncio.
+pub const PAGE_SECONDS_RANGE: (u32, u32) = (10, 3600);
+/// Durata predefinita di un annuncio.
+pub const PAGE_DEFAULT_SECONDS: u32 = 120;
+/// Squillo di ogni segretaria.
+pub const FILTER_RING_RANGE: (u32, u32) = (5, 120);
+/// Squillo predefinito delle segretarie.
+pub const FILTER_DEFAULT_RING: u32 = 20;
+/// Segretarie di un interno, al massimo.
+pub const MAX_SECRETARIES: usize = 20;
+
+use crate::server::{
+    INVALID_FILTER_RING, INVALID_FIRST_SLOT, INVALID_PAGE_MEMBERS, INVALID_PAGE_SECONDS,
+    INVALID_PARK_TIMEOUT, INVALID_SECRETARIES, INVALID_SLOT_COUNT,
+};
+
+fn within(value: u32, (low, high): (u32, u32)) -> bool {
+    (low..=high).contains(&value)
+}
+
+/// Errori `(campo, messaggio)` dei numeri di un lotto, nell'ordine dei campi.
+pub fn lot_form_errors(
+    first_slot: u32,
+    slot_count: u32,
+    timeout_s: u32,
+) -> Vec<(&'static str, &'static str)> {
+    let mut errors = Vec::new();
+    let last = u64::from(first_slot) + u64::from(slot_count.max(1)) - 1;
+    if first_slot < 1 || last > u64::from(MAX_SLOT_NUMBER) {
+        errors.push(("first_slot", INVALID_FIRST_SLOT));
+    }
+    if !within(slot_count, LOT_SLOT_RANGE) {
+        errors.push(("slot_count", INVALID_SLOT_COUNT));
+    }
+    if !within(timeout_s, LOT_TIMEOUT_RANGE) {
+        errors.push(("timeout_s", INVALID_PARK_TIMEOUT));
+    }
+    errors
+}
+
+/// Errori di un gruppo di paging con `members` membri.
+pub fn page_form_errors(members: usize, max_seconds: u32) -> Vec<(&'static str, &'static str)> {
+    let mut errors = Vec::new();
+    if !(PAGE_MEMBERS_RANGE.0..=PAGE_MEMBERS_RANGE.1).contains(&members) {
+        errors.push(("members", INVALID_PAGE_MEMBERS));
+    }
+    if !within(max_seconds, PAGE_SECONDS_RANGE) {
+        errors.push(("max_seconds", INVALID_PAGE_SECONDS));
+    }
+    errors
+}
+
+/// Errori di un filtro con `secretaries` segretarie.
+pub fn filter_form_errors(
+    secretaries: usize,
+    ring_seconds: u32,
+) -> Vec<(&'static str, &'static str)> {
+    let mut errors = Vec::new();
+    if secretaries == 0 || secretaries > MAX_SECRETARIES {
+        errors.push(("secretaries", INVALID_SECRETARIES));
+    }
+    if !within(ring_seconds, FILTER_RING_RANGE) {
+        errors.push(("ring_seconds", INVALID_FILTER_RING));
+    }
+    errors
+}
+
+/// Slot di un lotto: `"701-710"`, o lo slot da solo.
+pub fn slot_range_label(first_slot: u32, slot_count: u32) -> String {
+    if slot_count <= 1 {
+        return first_slot.to_string();
+    }
+    format!("{first_slot}-{}", first_slot.saturating_add(slot_count - 1))
+}
+
+/// Stato di uno slot nella vista dal vivo: `free`, `reserved`, `parked`,
+/// `connected`.
+pub fn park_state_label(state: &str) -> &'static str {
+    match state {
+        "free" => "Libero",
+        "reserved" => "Prenotato",
+        "parked" => "In attesa",
+        "connected" => "Ripreso",
+        _ => "Sconosciuto",
+    }
+}
+
+/// Modalità di un gruppo di paging, nell'ordine in cui si offrono.
+pub const PAGE_MODES: [&str; 2] = ["one_way", "two_way"];
+
+pub fn page_mode_label(value: &str) -> &'static str {
+    match value {
+        "one_way" => "A senso unico: i membri ascoltano",
+        "two_way" => "A due vie: tutti parlano",
+        _ => "Sconosciuta",
+    }
+}
+
+/// Risposte automatiche, nell'ordine in cui si offrono.
+pub const AUTO_ANSWERS: [&str; 5] = ["auto", "call_info", "alert_info", "intercom", "none"];
+
+pub fn auto_answer_label(value: &str) -> &'static str {
+    match value {
+        "auto" => "Automatica (Call-Info e Alert-Info)",
+        "call_info" => "Solo Call-Info",
+        "alert_info" => "Solo Alert-Info",
+        "intercom" => "Intercom (Alert-Info: intercom)",
+        "none" => "Nessuna: il telefono squilla",
+        _ => "Sconosciuta",
+    }
+}
+
+/// Strategie del filtro, nell'ordine in cui si offrono.
+pub const FILTER_STRATEGIES: [&str; 2] = ["ring_all", "ordered"];
+
+pub fn filter_strategy_label(value: &str) -> &'static str {
+    match value {
+        "ring_all" => "Tutte insieme",
+        "ordered" => "Una alla volta, in ordine",
+        _ => "Sconosciuta",
+    }
+}
+
+/// Uscite del filtro se nessuna segretaria risponde.
+pub const FILTER_EXITS: [&str; 3] = ["ring_target", "destination", "hangup"];
+
+pub fn filter_exit_label(value: &str) -> &'static str {
+    match value {
+        "ring_target" => "Fa squillare l'interno filtrato",
+        "destination" => "Va a una destinazione",
+        "hangup" => "Riaggancia",
+        _ => "Sconosciuta",
+    }
+}
+
+/// Secondi leggibili: `"1:05"`.
+pub fn seconds_label(seconds: u64) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+pub const PARKING_DESCRIPTION: &str = "Chi trasferisce una chiamata al numero del lotto la mette in attesa sul primo slot libero; un interno la riprende componendo il numero dello slot.";
+pub const PARKING_NUMBER_HINT: &str =
+    "Si chiama con un trasferimento: la chiamata va sul primo slot libero.";
+pub const PARKING_SLOTS_HINT: &str =
+    "Numeri consecutivi a partire dal primo slot, da 1 a 100 slot.";
+pub const PARKING_TIMEOUT_HINT: &str =
+    "Da 10 a 3600 secondi; poi la chiamata esce come scelto qui sotto.";
+pub const PARKING_RETURN_HINT: &str = "Se chi ha parcheggiato non risponde entro 30 secondi, o non è un interno, la chiamata va alla destinazione di riserva.";
+pub const PARKING_FALLBACK_HINT: &str = "Obbligatoria: qui va la chiamata a lotto pieno o se chi ha parcheggiato non risponde. Mai un numero esterno.";
+pub const PARKING_MUSIC_HINT: &str =
+    "Classe di musica d'attesa di Asterisk; vuoto per quella predefinita.";
+pub const PARKING_ANNOUNCE_HINT: &str = "Chi parcheggia sente il numero dello slot.";
+pub const PARKING_SLOTS_DESCRIPTION: &str = "Assegna a un tasto BLF del telefono il numero dello slot: si accende quando lo slot è occupato e lo riprende con un tocco. Stato letto ogni pochi secondi.";
+pub const PARKING_DELETE_DESCRIPTION: &str =
+    "Gli slot spariscono. Un lotto con chiamate in attesa non si può eliminare.";
+pub const PAGING_DESCRIPTION: &str =
+    "Un numero che fa parlare chi chiama dagli altoparlanti dei telefoni dei membri.";
+pub const PAGING_NUMBER_HINT: &str = "Si compone da un interno del tenant, mai da un trunk.";
+pub const PAGING_SKIP_BUSY_HINT: &str = "Un membro già in chiamata non riceve l'annuncio.";
+pub const PAGING_SECONDS_HINT: &str = "Da 10 a 3600 secondi: poi l'annuncio si chiude.";
+pub const PAGING_MEMBERS_DESCRIPTION: &str =
+    "Da 1 a 100 interni: squillano tutti i loro telefoni registrati, tranne quello di chi chiama.";
+pub const PAGING_CLASSES_DESCRIPTION: &str =
+    "Nessuna classe scelta: tutti gli interni del tenant possono chiamare il gruppo.";
+pub const PAGING_DELETE_DESCRIPTION: &str = "Gli interni restano; il numero del gruppo si libera.";
+pub const FILTER_DESCRIPTION: &str = "Le chiamate dirette all'interno passano prima dalle segretarie. Si attiva e si spegne anche dal telefono dell'interno con *47; la segretaria passa la chiamata trasferendola a *48 seguito dal numero dell'interno.";
+pub const FILTER_SECRETARIES_DESCRIPTION: &str =
+    "Da 1 a 20 interni. Le segretarie e l'interno stesso passano sempre, senza filtro.";
+pub const FILTER_PASS_NUMBERS_DESCRIPTION: &str =
+    "Numeri esterni o pattern (come _02X.) che arrivano direttamente all'interno.";
+pub const FILTER_PASS_NUMBERS_HIDDEN: &str = "Numeri nascosti: solo chi ha il permesso sui dati personali li vede e li modifica. Salvando restano come sono.";
+pub const FILTER_PASS_EXTENSIONS_DESCRIPTION: &str =
+    "Interni del tenant che chiamano direttamente, senza passare dalle segretarie.";
