@@ -16,6 +16,7 @@
 //!   libera.
 //! - Canale dell'applicazione (`Stasis(yggdrasil-services,…)`) senza sessione
 //!   né record: al ramo di riserva del suo servizio ([`super::to_fallback`]).
+//! - Un record il cui canale è di una sessione viva resta a lei.
 //! - All'avvio (`startup`) gli stati BLF di tutti gli slot sono riscritti:
 //!   `INUSE` solo per gli slot con un record rimasto.
 
@@ -55,8 +56,18 @@ fn in_services_app(channel: &yggdrasil_ari::AriChannel) -> bool {
     })
 }
 
-/// Riconcilia (vedi il commento del modulo). `Unavailable` se Asterisk non
-/// risponde, `Internal` se MongoDB non risponde: nulla è stato tolto.
+/// Attesa prima di mandare alla riserva un canale dell'applicazione senza
+/// sessione: la riconciliazione gira accanto al dispatcher, e lo `Start` di
+/// un canale appena entrato può essere ancora in coda.
+const FALLBACK_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Riconcilia (vedi il commento del modulo). Ogni tenant e il passo dei canali
+/// senza sessione vanno avanti anche se un altro fallisce; l'esito è un
+/// errore se almeno uno è fallito (`Unavailable`: Asterisk non risponde,
+/// `Internal`: MongoDB), e il chiamante riprova. Tutti i passi sono
+/// ripetibili. Un record il cui canale è di una sessione viva non si tocca:
+/// lo gestisce la sessione (per esempio una ripresa che sta creando il
+/// bridge).
 pub async fn reconcile(
     context: &ServicesContext,
     ari: &Arc<dyn ServicesAri>,
@@ -70,6 +81,7 @@ pub async fn reconcile(
     let bridges = ari.bridges().await.map_err(unavailable)?;
     let live: HashSet<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
     let mut report = ReconcileReport::default();
+    let mut failure: Option<ServiceError> = None;
 
     for channel in sessions.channels() {
         if !live.contains(channel.as_str()) {
@@ -84,28 +96,108 @@ pub async fn reconcile(
         }
     }
 
-    let slugs = yggdrasil_db::list_tenant_slugs(&context.mongo)
-        .await
-        .map_err(internal)?;
-    for slug in slugs {
-        let Ok(slug) = TenantSlug::parse(&slug) else {
-            continue;
-        };
-        let db = context.mongo.tenant(&slug);
+    match yggdrasil_db::list_tenant_slugs(&context.mongo).await {
+        Ok(slugs) => {
+            let world = World {
+                context,
+                ari,
+                sessions,
+                live: &live,
+                bridges: &bridges,
+                startup,
+            };
+            for slug in slugs {
+                let Ok(slug) = TenantSlug::parse(&slug) else {
+                    continue;
+                };
+                if let Err(error) = world.tenant(&slug, &mut report).await {
+                    tracing::warn!(
+                        "servizi di chiamata: tenant {} non riconciliato: {error:?}",
+                        slug.as_str()
+                    );
+                    failure = Some(error);
+                }
+            }
+        }
+        Err(error) => failure = Some(internal(error)),
+    }
+
+    let orphans: Vec<&str> = channels
+        .iter()
+        .filter(|channel| in_services_app(channel) && sessions.get(&channel.id).is_none())
+        .map(|channel| channel.id.as_str())
+        .collect();
+    if !orphans.is_empty() {
+        tokio::time::sleep(FALLBACK_GRACE).await;
+        match ari.channels().await {
+            Ok(now) => {
+                for channel in orphans {
+                    if now.iter().any(|live| live.id == channel) && sessions.get(channel).is_none()
+                    {
+                        to_fallback(ari.as_ref(), channel).await;
+                        report.fallback += 1;
+                    }
+                }
+            }
+            Err(error) => failure = Some(unavailable(error)),
+        }
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(report),
+    }
+}
+
+/// Quello che la riconciliazione di un tenant legge e usa.
+struct World<'w> {
+    context: &'w ServicesContext,
+    ari: &'w Arc<dyn ServicesAri>,
+    sessions: &'w Sessions,
+    live: &'w HashSet<&'w str>,
+    bridges: &'w [yggdrasil_ari::AriBridge],
+    startup: bool,
+}
+
+impl World<'_> {
+    fn open(&self, channel: &str) -> Session {
+        Session::open(
+            channel,
+            self.ari.clone(),
+            self.context.clone(),
+            self.sessions.clone(),
+        )
+    }
+
+    fn owned(&self, channel: &str) -> bool {
+        self.sessions.get(channel).is_some()
+    }
+
+    async fn tenant(
+        &self,
+        slug: &TenantSlug,
+        report: &mut ReconcileReport,
+    ) -> Result<(), ServiceError> {
+        let ari = self.ari.as_ref();
+        let db = self.context.mongo.tenant(slug);
         let lots = list_lots(&db).await.map_err(internal)?;
         let calls = list_parked(&db, None).await.map_err(internal)?;
         let mut kept: HashSet<(String, u32)> = HashSet::new();
+        let mut failure = None;
         for call in calls {
+            let key = (call.lot.clone(), call.slot);
+            let live = self.live.contains(call.channel.as_str());
             let Some(lot) = lots.iter().find(|lot| lot.name == call.lot).cloned() else {
-                // Lotto sparito (scritto a mano): nessuna uscita del lotto.
-                if release_slot(&db, &call.lot, call.slot, &call.channel)
-                    .await
-                    .map_err(internal)?
-                {
-                    report.removed += 1;
+                if self.owned(&call.channel) {
+                    continue;
                 }
-                if live.contains(call.channel.as_str()) && sessions.get(&call.channel).is_none() {
-                    to_fallback(ari.as_ref(), &call.channel).await;
+                // Lotto sparito (scritto a mano): nessuna uscita del lotto.
+                match release_slot(&db, &call.lot, call.slot, &call.channel).await {
+                    Ok(true) => report.removed += 1,
+                    Ok(false) => {}
+                    Err(error) => failure = Some(internal(error)),
+                }
+                if live {
+                    to_fallback(ari, &call.channel).await;
                 }
                 continue;
             };
@@ -114,26 +206,29 @@ pub async fn reconcile(
                 db: db.clone(),
                 lot,
             };
-            let open = |channel: &str| {
-                Session::open(channel, ari.clone(), context.clone(), sessions.clone())
-            };
             match call.state {
                 ParkState::Reserved | ParkState::Parked => {
-                    if !live.contains(call.channel.as_str()) {
-                        if release_slot(&db, &call.lot, call.slot, &call.channel)
-                            .await
-                            .map_err(internal)?
-                        {
-                            set_blf(ari.as_ref(), &slug, call.slot, false).await;
-                            report.removed += 1;
+                    let owned = self.owned(&call.channel);
+                    if !live && !owned {
+                        match release_slot(&db, &call.lot, call.slot, &call.channel).await {
+                            Ok(true) => {
+                                set_blf(ari, slug, call.slot, false).await;
+                                report.removed += 1;
+                            }
+                            Ok(false) => {}
+                            Err(error) => failure = Some(internal(error)),
                         }
                         continue;
                     }
-                    kept.insert((call.lot.clone(), call.slot));
+                    kept.insert(key);
                     if call.state == ParkState::Reserved {
-                        if sessions.get(&call.channel).is_none() {
-                            let session = open(&call.channel);
-                            tokio::spawn(reserved(session, target, call.slot, None));
+                        if !owned {
+                            tokio::spawn(reserved(
+                                self.open(&call.channel),
+                                target,
+                                call.slot,
+                                None,
+                            ));
                         }
                         report.resumed += 1;
                         continue;
@@ -142,12 +237,13 @@ pub async fn reconcile(
                         report.expired += 1;
                     } else {
                         report.resumed += 1;
-                        renew_limit(ari.as_ref(), &call).await;
+                        if live {
+                            renew_limit(ari, &call.channel, call.deadline).await;
+                        }
                     }
-                    if sessions.get(&call.channel).is_none() {
-                        let session = open(&call.channel);
+                    if !owned {
                         tokio::spawn(parked(
-                            session,
+                            self.open(&call.channel),
                             target,
                             call.slot,
                             call.channel.clone(),
@@ -159,36 +255,41 @@ pub async fn reconcile(
                     let bridge = call
                         .bridge
                         .as_deref()
-                        .and_then(|id| bridges.iter().find(|bridge| bridge.id == id));
+                        .and_then(|id| self.bridges.iter().find(|bridge| bridge.id == id));
                     let parties: Vec<String> = bridge
                         .map(|bridge| {
                             bridge
                                 .channels
                                 .iter()
-                                .filter(|channel| live.contains(channel.as_str()))
+                                .filter(|channel| self.live.contains(channel.as_str()))
                                 .cloned()
                                 .collect()
                         })
                         .unwrap_or_default();
+                    // Una sessione viva (anche una ripresa che sta ancora
+                    // creando il bridge) possiede la conversazione.
+                    if self.owned(&call.channel) || parties.iter().any(|party| self.owned(party)) {
+                        kept.insert(key);
+                        report.connected += 1;
+                        continue;
+                    }
                     if let Some(bridge) = bridge
                         && parties.len() >= 2
                     {
-                        kept.insert((call.lot.clone(), call.slot));
+                        kept.insert(key);
                         report.connected += 1;
-                        if parties.iter().all(|party| sessions.get(party).is_none()) {
-                            let session = open(&parties[0]);
-                            for party in &parties[1..] {
-                                session.bind(party);
-                            }
-                            tokio::spawn(conversation(
-                                session,
-                                target,
-                                call.slot,
-                                bridge.id.clone(),
-                                parties,
-                                call.channel.clone(),
-                            ));
+                        let session = self.open(&parties[0]);
+                        for party in &parties[1..] {
+                            session.bind(party);
                         }
+                        tokio::spawn(conversation(
+                            session,
+                            target,
+                            call.slot,
+                            bridge.id.clone(),
+                            parties,
+                            call.channel.clone(),
+                        ));
                         continue;
                     }
                     // Conversazione finita durante la caduta.
@@ -198,34 +299,31 @@ pub async fn reconcile(
                     if let Some(id) = &call.bridge {
                         let _ = ari.destroy_bridge(id).await;
                     }
-                    if release_slot(&db, &call.lot, call.slot, &call.channel)
-                        .await
-                        .map_err(internal)?
-                    {
-                        set_blf(ari.as_ref(), &slug, call.slot, false).await;
-                        report.removed += 1;
+                    match release_slot(&db, &call.lot, call.slot, &call.channel).await {
+                        Ok(true) => {
+                            set_blf(ari, slug, call.slot, false).await;
+                            report.removed += 1;
+                        }
+                        Ok(false) => {}
+                        Err(error) => failure = Some(internal(error)),
                     }
                 }
             }
         }
-        if startup {
+        if self.startup {
             for lot in &lots {
                 if lot.slot_count == 0 {
                     continue;
                 }
                 for slot in lot.slots() {
                     let in_use = kept.contains(&(lot.name.clone(), slot));
-                    set_blf(ari.as_ref(), &slug, slot, in_use).await;
+                    set_blf(ari, slug, slot, in_use).await;
                 }
             }
         }
-    }
-
-    for channel in &channels {
-        if in_services_app(channel) && sessions.get(&channel.id).is_none() {
-            to_fallback(ari.as_ref(), &channel.id).await;
-            report.fallback += 1;
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
-    Ok(report)
 }

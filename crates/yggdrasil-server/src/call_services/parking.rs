@@ -312,10 +312,25 @@ pub(super) async fn reserved(
                         // nuovo (prova a1); si riavvia comunque, per il caso
                         // del trasferimento durante l'annuncio.
                         start_moh(ari.as_ref(), &channel, &target).await;
+                        // Il limite armato all'ingresso della consultazione
+                        // passa a B (prova a3): riparte da adesso.
+                        renew_limit(ari.as_ref(), &channel, deadline).await;
                         parked(session, target, slot, channel, deadline).await;
                     }
-                    Ok(false) | Err(_) => {
+                    Ok(false) => {
                         tracing::warn!("parcheggio: slot {slot} non più prenotato; riserva");
+                        continue_to(ari.as_ref(), &channel, &target, PARK_FALLBACK_EXTEN).await;
+                    }
+                    Err(error) => {
+                        // La prenotazione non deve restare: si prova a
+                        // toglierla, e la chiamata va comunque alla riserva.
+                        tracing::warn!("parcheggio: slot {slot} non parcheggiato: {error}");
+                        if release_slot(&target.db, &target.lot.name, slot, &consult)
+                            .await
+                            .unwrap_or(false)
+                        {
+                            set_blf(ari.as_ref(), &target.slug, slot, false).await;
+                        }
                         continue_to(ari.as_ref(), &channel, &target, PARK_FALLBACK_EXTEN).await;
                     }
                 }
@@ -391,9 +406,17 @@ pub(super) async fn parked(
 
 /// Dopo una scadenza mancata: il nuovo timer se la chiamata è ancora
 /// parcheggiata (scadenza non ancora raggiunta), nessuno se è stata ripresa
-/// (arriverà `Stop`) o non c'è più.
+/// (arriverà `Stop`) o non c'è più; con MongoDB in errore, un nuovo
+/// tentativo dopo [`RETRY`].
 async fn still_parked(target: &Target, slot: u32, channel: &str) -> Option<Instant> {
-    let calls = list_parked(&target.db, Some(&target.lot.name)).await.ok()?;
+    let calls = match list_parked(&target.db, Some(&target.lot.name)).await {
+        Ok(calls) => calls,
+        Err(error) => {
+            // Si riprova: la scadenza resta l'unica uscita della chiamata.
+            tracing::warn!("parcheggio: slot non letti: {error}");
+            return Some(Instant::now() + RETRY);
+        }
+    };
     let call = calls
         .into_iter()
         .find(|call| call.slot == slot && call.channel == channel)?;
@@ -422,11 +445,11 @@ async fn timeout_exit(ari: &dyn ServicesAri, target: &Target, call: &ParkedCall)
 }
 
 /// Rinnova il limite assoluto di Asterisk: tempo residuo più il margine.
-pub(super) async fn renew_limit(ari: &dyn ServicesAri, call: &ParkedCall) {
-    let left = (call.deadline.timestamp_millis() - DateTime::now().timestamp_millis()).max(0);
+pub(super) async fn renew_limit(ari: &dyn ServicesAri, channel: &str, deadline: DateTime) {
+    let left = (deadline.timestamp_millis() - DateTime::now().timestamp_millis()).max(0);
     let seconds = u32::try_from((left + 999) / 1000).unwrap_or(u32::MAX);
     let limit = seconds.saturating_add(PARK_LIMIT_MARGIN_S).to_string();
-    if let Err(error) = ari.set_variable(&call.channel, LIMIT_VAR, &limit).await {
+    if let Err(error) = ari.set_variable(channel, LIMIT_VAR, &limit).await {
         tracing::warn!("parcheggio: limite assoluto non rinnovato: {error}");
     }
 }
@@ -532,12 +555,16 @@ async fn connect(session: Session, target: Target, call: ParkedCall, bridge: Str
         let _ = ari.hangup(&retriever).await;
         let _ = ari.destroy_bridge(&bridge).await;
         // Il record (ora `Connected`) si toglie e la chiamata esce come allo
-        // scadere del timeout: non resta mai senza uscita.
-        if release_slot(&target.db, &target.lot.name, call.slot, &parked_channel)
-            .await
-            .unwrap_or(false)
-        {
-            timeout_exit(ari.as_ref(), &target, &call).await;
+        // scadere del timeout: non resta mai senza uscita. `take_parked` ha
+        // dato a questa sessione l'autorità sulla chiamata; solo `Ok(false)`
+        // (la chiamata ha riagganciato e il record è già tolto) la toglie.
+        match release_slot(&target.db, &target.lot.name, call.slot, &parked_channel).await {
+            Ok(false) => {}
+            Ok(true) => timeout_exit(ari.as_ref(), &target, &call).await,
+            Err(error) => {
+                tracing::warn!("ripresa: slot non liberato: {error}; uscita di timeout");
+                timeout_exit(ari.as_ref(), &target, &call).await;
+            }
         }
         return;
     }

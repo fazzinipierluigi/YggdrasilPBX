@@ -20,8 +20,11 @@
 //!   ramo di riserva ([`to_fallback`]);
 //! - `End` arriva alla sessione e scioglie il legame del canale;
 //! - `Connected` (a ogni connessione del WebSocket) riconcilia con Asterisk
-//!   ([`reconcile::reconcile`]), in modalità avvio la prima volta, poi manda
-//!   [`SessionEvent::Reconnected`] a ogni sessione.
+//!   ([`reconcile::reconcile`]) in un task a parte, senza fermare gli
+//!   eventi, e riprova con attese crescenti finché non riesce (una
+//!   connessione nuova prende il posto del task ancora in corso). La
+//!   modalità avvio vale fino alla prima riconciliazione riuscita; alla fine
+//!   ogni sessione riceve [`SessionEvent::Reconnected`].
 //!
 //! Il tenant di una sessione viene solo dagli argomenti di `Stasis()`
 //! scritti dal dialplan generato ([`tenant_db`]): argomenti non validi
@@ -41,7 +44,9 @@ use crate::sound_recorder::AriFuture;
 use mongodb::Database;
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use yggdrasil_ari::{AppOriginate, AriBridge, AriChannel, AriClient, StasisEvent, StasisMessage};
 use yggdrasil_db::{MongoContext, TenantSlug, TenantStatus};
@@ -378,22 +383,22 @@ pub async fn run_services(
     mut receiver: UnboundedReceiver<StasisMessage>,
 ) {
     let sessions = Sessions::default();
-    let mut startup = true;
+    let startup = Arc::new(AtomicBool::new(true));
+    let mut reconciling: Option<tokio::task::JoinHandle<()>> = None;
     while let Some(StasisMessage { channel, event }) = receiver.recv().await {
         match event {
             StasisEvent::Connected => {
-                match reconcile(&context, &ari, &sessions, startup).await {
-                    Ok(report) => {
-                        startup = false;
-                        tracing::info!(?report, "servizi di chiamata riconciliati");
-                    }
-                    Err(error) => {
-                        tracing::warn!(?error, "servizi di chiamata: riconciliazione non riuscita");
-                    }
+                // Fuori dal giro degli eventi; una riconnessione nuova prende
+                // il posto di quella ancora in corso.
+                if let Some(previous) = reconciling.take() {
+                    previous.abort();
                 }
-                for sender in sessions.senders() {
-                    let _ = sender.send(SessionEvent::Reconnected);
-                }
+                reconciling = Some(tokio::spawn(reconcile_until_done(
+                    context.clone(),
+                    ari.clone(),
+                    sessions.clone(),
+                    startup.clone(),
+                )));
             }
             StasisEvent::Start { args, .. } => {
                 let session =
@@ -424,6 +429,46 @@ pub async fn run_services(
                 sessions.send(&channel, SessionEvent::Stasis(event));
             }
         }
+    }
+    if let Some(running) = reconciling {
+        running.abort();
+    }
+}
+
+/// Primo intervallo fra due tentativi di riconciliazione; raddoppia fino a
+/// [`RECONCILE_RETRY_MAX`].
+const RECONCILE_RETRY_START: Duration = Duration::from_secs(1);
+const RECONCILE_RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// Riconcilia finché non riesce, con attese crescenti; la modalità avvio
+/// resta finché una riconciliazione non riesce. Alla fine ogni sessione
+/// riceve [`SessionEvent::Reconnected`].
+async fn reconcile_until_done(
+    context: ServicesContext,
+    ari: Arc<dyn ServicesAri>,
+    sessions: Sessions,
+    startup: Arc<AtomicBool>,
+) {
+    let mut wait = RECONCILE_RETRY_START;
+    loop {
+        match reconcile(&context, &ari, &sessions, startup.load(Ordering::SeqCst)).await {
+            Ok(report) => {
+                startup.store(false, Ordering::SeqCst);
+                tracing::info!(?report, "servizi di chiamata riconciliati");
+                break;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "servizi di chiamata: riconciliazione non riuscita; nuovo tentativo"
+                );
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(RECONCILE_RETRY_MAX);
+            }
+        }
+    }
+    for sender in sessions.senders() {
+        let _ = sender.send(SessionEvent::Reconnected);
     }
 }
 

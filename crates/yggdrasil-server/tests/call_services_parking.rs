@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 use yggdrasil_ari::{
-    AppOriginate, AriBridge, AriChannel, CallerId, DialplanCep, StasisEvent, StasisMessage,
+    AppOriginate, AriBridge, AriChannel, AriError, CallerId, DialplanCep, StasisEvent,
+    StasisMessage,
 };
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus, apply_pending};
 use yggdrasil_server::call_services::{ServicesAri, ServicesContext, run_services};
@@ -39,6 +40,10 @@ struct FakeAri {
     bridges: Mutex<Vec<AriBridge>>,
     /// Stati scritti, per device, in ordine.
     devices: Mutex<HashMap<String, Vec<String>>>,
+    /// Metodi che falliscono, con quante volte ancora.
+    failing: Mutex<HashMap<&'static str, usize>>,
+    /// Ritardo di ogni `add_to_bridge`.
+    add_delay: Mutex<Duration>,
 }
 
 impl FakeAri {
@@ -80,6 +85,28 @@ impl FakeAri {
     fn add_channel(&self, channel: AriChannel) {
         self.channels.lock().unwrap().push(channel);
     }
+
+    /// `method` fallisce le prossime `times` volte.
+    fn fail(&self, method: &'static str, times: usize) {
+        self.failing.lock().unwrap().insert(method, times);
+    }
+
+    /// Esito di `method`: un errore se deve fallire.
+    fn outcome(&self, method: &'static str) -> Result<(), AriError> {
+        let mut failing = self.failing.lock().unwrap();
+        match failing.get_mut(method) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                Err(AriError::UnexpectedStatus(500))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn result<'a>(&self, method: &'static str) -> AriFuture<'a, ()> {
+        let outcome = self.outcome(method);
+        Box::pin(async move { outcome })
+    }
 }
 
 fn ok<'a>() -> AriFuture<'a, ()> {
@@ -114,6 +141,9 @@ impl ServicesAri for FakeAri {
 
     fn create_bridge<'a>(&'a self, id: &'a str, kind: &'a str) -> AriFuture<'a, ()> {
         self.log(format!("bridge {id} {kind}"));
+        if let Err(error) = self.outcome("create_bridge") {
+            return Box::pin(async move { Err(error) });
+        }
         self.bridges.lock().unwrap().push(AriBridge {
             id: id.to_string(),
             channels: Vec::new(),
@@ -150,7 +180,12 @@ impl ServicesAri for FakeAri {
         {
             found.channels.push(channel.to_string());
         }
-        ok()
+        let delay = *self.add_delay.lock().unwrap();
+        let outcome = self.outcome("add_to_bridge");
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            outcome
+        })
     }
 
     fn continue_in_dialplan<'a>(
@@ -163,7 +198,7 @@ impl ServicesAri for FakeAri {
         self.log(format!(
             "continue {channel} {context},{extension},{priority}"
         ));
-        ok()
+        self.result("continue_in_dialplan")
     }
 
     fn get_variable<'a>(
@@ -203,7 +238,8 @@ impl ServicesAri for FakeAri {
 
     fn channels(&self) -> AriFuture<'_, Vec<AriChannel>> {
         let channels = self.channels.lock().unwrap().clone();
-        Box::pin(async move { Ok(channels) })
+        let outcome = self.outcome("channels");
+        Box::pin(async move { outcome.map(|()| channels) })
     }
 
     fn bridges(&self) -> AriFuture<'_, Vec<AriBridge>> {
@@ -536,6 +572,11 @@ async fn attended_transfer_parks_the_call_in_the_reserved_slot() {
         "b1"
     );
     assert_eq!(h.ari.device("acme", 701), ["INUSE"]);
+    // Il limite armato all'ingresso della consultazione riparte per B:
+    // timeout del lotto (120 s) più 300.
+    let renewed = h.wait_prefix("setvar b1 TIMEOUT(absolute)=").await;
+    let seconds: u32 = renewed.rsplit('=').next().unwrap().parse().unwrap();
+    assert!((419..=420).contains(&seconds), "{renewed}");
 }
 
 #[tokio::test]
@@ -667,7 +708,17 @@ async fn timeout_and_retrieve_race_has_one_winner() {
     let bridged = h.ari.count("bridge ") == 1;
     assert!(timed_out != bridged, "{:?}", h.ari.actions());
     if timed_out {
+        // La scadenza ha vinto: slot libero, ripresa rifiutata.
         h.wait_prefix("play r1").await;
+        assert!(h.parked(&h.acme).await.is_empty());
+        assert_eq!(h.ari.device("acme", 701), ["INUSE", "NOT_INUSE"]);
+    } else {
+        // La ripresa ha vinto: la conversazione tiene lo slot.
+        let call = h.wait_slot(701, Some(ParkState::Connected)).await.unwrap();
+        assert_eq!(call.channel, "b1");
+        assert!(call.bridge.is_some());
+        assert_eq!(h.ari.device("acme", 701), ["INUSE"]);
+        assert!(!h.ari.has(&format!("continue b1 {TIMEOUT_EXIT}")));
     }
 }
 
@@ -909,4 +960,100 @@ async fn tenant_comes_only_from_args() {
     }
     assert!(h.parked(&h.acme).await.is_empty());
     assert_eq!(h.parked(&beta).await.len(), 1);
+}
+
+#[tokio::test]
+async fn retrieve_bridge_failure_sends_call_to_timeout_exit() {
+    let h = harness().await;
+    h.blind("b1", "");
+    h.wait_slot(701, Some(ParkState::Parked)).await;
+    h.ari.fail("create_bridge", 1);
+    h.start("r1", "retrieve,acme,auto,701");
+    // Chi riprende è chiuso, la chiamata non resta senza uscita.
+    h.wait_action("hangup r1").await;
+    h.wait_action(&format!("continue b1 {TIMEOUT_EXIT}")).await;
+    assert!(h.ari.has("setvar b1 YGG_PARKER=100"));
+    h.wait_slot(701, None).await;
+    assert_eq!(h.ari.device("acme", 701), ["INUSE", "NOT_INUSE"]);
+}
+
+#[tokio::test]
+async fn reconnect_during_retrieve_keeps_conversation() {
+    let h = harness().await;
+    h.blind("b1", "");
+    h.wait_slot(701, Some(ParkState::Parked)).await;
+    h.ari.add_channel(live("b1", ""));
+    h.ari.add_channel(live("r1", ""));
+    *h.ari.add_delay.lock().unwrap() = Duration::from_millis(700);
+    h.start("r1", "retrieve,acme,auto,701");
+    let bridge = h.bridge_of(701).await;
+    // La connessione torna mentre il bridge è ancora vuoto.
+    h.wait_prefix("add ").await;
+    h.connected();
+    h.wait_action(&format!("add {bridge} r1")).await;
+    settle().await;
+    let actions = h.ari.actions();
+    assert!(
+        actions
+            .iter()
+            .all(|a| !a.starts_with("hangup") && !a.starts_with("destroy")),
+        "{actions:?}"
+    );
+    let call = h.wait_slot(701, Some(ParkState::Connected)).await.unwrap();
+    assert_eq!(call.bridge.as_deref(), Some(bridge.as_str()));
+    assert_eq!(h.ari.device("acme", 701).last().unwrap(), "INUSE");
+    // La conversazione resta della sessione di ripresa.
+    h.end("r1");
+    h.wait_action("hangup b1").await;
+    h.wait_slot(701, None).await;
+}
+
+#[tokio::test]
+async fn transfer_without_session_goes_to_fallback() {
+    let h = harness().await;
+    h.ari.set_var("l9", "YGG_SERVICE_FALLBACK", FALLBACK);
+    h.send(
+        "l9",
+        StasisEvent::Transfer {
+            channel: "l9".to_string(),
+            replaced: Some("nobody".to_string()),
+        },
+    );
+    h.wait_action(&format!("continue l9 {FALLBACK}")).await;
+}
+
+#[tokio::test]
+async fn startup_reconcile_error_is_retried() {
+    let h = harness().await;
+    claim_slot(&h.acme, &record(701, "gone", ParkState::Parked, 60_000))
+        .await
+        .unwrap();
+    // Il primo `GET /channels` fallisce: la riconciliazione riprova da sé.
+    h.ari.fail("channels", 1);
+    h.connected();
+    h.wait_slot(701, None).await;
+    for _ in 0..300 {
+        if !h.ari.device("acme", 703).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Modalità avvio anche al secondo tentativo: tutti i BLF riscritti.
+    assert_eq!(h.ari.device("acme", 703), ["NOT_INUSE"]);
+}
+
+#[tokio::test]
+async fn failed_continue_hangs_up() {
+    let h = harness().await;
+    h.ari.fail("continue_in_dialplan", 2);
+    // Argomenti non validi: la riserva non si raggiunge, il canale si chiude.
+    h.ari.set_var("g1", "YGG_SERVICE_FALLBACK", FALLBACK);
+    h.start("g1", "park,acme,nope,,blind");
+    h.wait_action("hangup g1").await;
+    // Uscita al timeout non raggiunta: la chiamata si chiude.
+    h.set_timeout(1).await;
+    h.blind("b1", "");
+    h.wait_action(&format!("continue b1 {TIMEOUT_EXIT}")).await;
+    h.wait_action("hangup b1").await;
+    h.wait_slot(701, None).await;
 }
