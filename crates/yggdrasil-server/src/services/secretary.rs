@@ -17,7 +17,39 @@ use mongodb::Database;
 use std::collections::BTreeSet;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::config_gen::filter_key;
-use yggdrasil_telephony::secretary_filter::{self as domain, SecretaryFilter};
+use yggdrasil_telephony::secretary_filter::{
+    self as domain, FilterExit, FilterStrategy, SecretaryFilter,
+};
+
+/// Filtro come arriva da REST e TUI: l'interno viene dal percorso e lo stato
+/// «attivo» non ne fa parte. I campi assenti prendono i predefiniti.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct SecretaryFilterInput {
+    pub secretaries: Vec<String>,
+    #[serde(default)]
+    pub strategy: FilterStrategy,
+    #[serde(default)]
+    pub ring_seconds: Option<u8>,
+    #[serde(default)]
+    pub pass_numbers: Vec<String>,
+    #[serde(default)]
+    pub pass_extensions: Vec<String>,
+    #[serde(default)]
+    pub no_answer: FilterExit,
+}
+
+impl SecretaryFilterInput {
+    /// Il filtro dell'interno `number`, non attivo.
+    pub fn into_filter(self, number: &str) -> SecretaryFilter {
+        let mut filter = SecretaryFilter::new(number, self.secretaries);
+        filter.strategy = self.strategy;
+        filter.ring_seconds = self.ring_seconds.unwrap_or(filter.ring_seconds);
+        filter.pass_numbers = self.pass_numbers;
+        filter.pass_extensions = self.pass_extensions;
+        filter.no_answer = self.no_answer;
+        filter
+    }
+}
 
 fn family(slug: &str) -> String {
     // La chiave del dialplan è `ygg/{slug}/secretary/{interno}`.

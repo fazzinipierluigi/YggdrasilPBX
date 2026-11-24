@@ -19,6 +19,8 @@ pub mod extensions;
 pub mod follow_me;
 pub mod hotdesk;
 pub mod ivrs;
+pub mod paging;
+pub mod parking;
 pub mod platform_trunks;
 pub mod queue_agents;
 pub mod queues;

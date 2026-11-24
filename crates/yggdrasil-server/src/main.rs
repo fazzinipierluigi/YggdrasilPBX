@@ -182,6 +182,8 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::sounds::router(state.clone()))
         .merge(yggdrasil_server::ivrs::router(state.clone()))
         .merge(yggdrasil_server::ring_groups::router(state.clone()))
+        .merge(yggdrasil_server::parking::router(state.clone()))
+        .merge(yggdrasil_server::paging::router(state.clone()))
         .merge(yggdrasil_server::active_calls::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state))
 }

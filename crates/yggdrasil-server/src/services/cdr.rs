@@ -86,7 +86,7 @@ pub fn censor(
 }
 
 /// Numero esterno nella forma per l'utente.
-fn shown_number(number: &NormalizedNumber, numbers_visible: bool) -> String {
+pub(crate) fn shown_number(number: &NormalizedNumber, numbers_visible: bool) -> String {
     if numbers_visible {
         display_number(number)
     } else {

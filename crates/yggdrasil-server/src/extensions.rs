@@ -11,7 +11,7 @@ use crate::services::ServiceError;
 use crate::services::extensions::{
     self as service, ExtensionChanges, ExtensionOptions, NewExtension,
 };
-use crate::services::{follow_me, hotdesk};
+use crate::services::{follow_me, hotdesk, secretary};
 use crate::tenant::{AppState, TenantContext};
 use axum::extract::{Extension, Form, Path, State};
 use axum::http::StatusCode;
@@ -22,6 +22,18 @@ use serde::{Deserialize, Serialize};
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
 use yggdrasil_telephony::extension::{MobileForward, MobileMode};
 
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Elenco, operation: "extensions.secretary_filter.read", route: "GET /{tenant}/extensions/{number}/secretary-filter" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.secretary_filter.update", route: "PUT /{tenant}/extensions/{number}/secretary-filter" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.secretary_filter.delete", route: "DELETE /{tenant}/extensions/{number}/secretary-filter" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.secretary_filter.active.update", route: "PUT /{tenant}/extensions/{number}/secretary-filter/active" }
+}
 inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Elenco, operation: "extensions.list", route: "GET /{tenant}/extensions" }
 }
@@ -376,7 +388,8 @@ async fn delete_follow_me(
     Ok(StatusCode::OK.into_response())
 }
 
-/// Corpo della lettura e campo del form della modifica.
+/// Corpo della lettura e campo del form della modifica (follow-me e filtro
+/// segretaria).
 #[derive(Debug, Serialize, Deserialize)]
 struct FollowMeActive {
     active: bool,
@@ -403,10 +416,57 @@ async fn put_follow_me_active(
     Ok(StatusCode::OK.into_response())
 }
 
+async fn get_secretary_filter(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+) -> Result<Response, ServiceError> {
+    let filter = secretary::get(&state, &tenant_ctx, &number).await?;
+    Ok(Json(filter).into_response())
+}
+
+async fn put_secretary_filter(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+    Json(input): Json<secretary::SecretaryFilterInput>,
+) -> Result<Response, ServiceError> {
+    let filter = input.into_filter(&number);
+    secretary::set(&state, &tenant_ctx, &number, Some(filter)).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn delete_secretary_filter(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+) -> Result<Response, ServiceError> {
+    secretary::set(&state, &tenant_ctx, &number, None).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn put_secretary_filter_active(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NumberPath { number }): Path<NumberPath>,
+    Form(form): Form<FollowMeActive>,
+) -> Result<Response, ServiceError> {
+    secretary::toggle(&state, &tenant_ctx, &number, form.active).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
 pub fn router(state: AppState) -> Router {
     let list = Router::new()
         .route("/extensions", get(list_handler))
         .route("/hot-desks", get(desks_handler))
+        .route(
+            "/extensions/{number}/secretary-filter",
+            get(get_secretary_filter),
+        )
         .route("/extensions/{number}/follow-me", get(get_follow_me))
         .route(
             "/extensions/{number}/follow-me/active",
@@ -443,6 +503,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/extensions/{number}/follow-me/active",
             axum::routing::put(put_follow_me_active),
+        )
+        .route(
+            "/extensions/{number}/secretary-filter",
+            axum::routing::put(put_secretary_filter).delete(delete_secretary_filter),
+        )
+        .route(
+            "/extensions/{number}/secretary-filter/active",
+            axum::routing::put(put_secretary_filter_active),
         )
         .route(
             "/hot-desks/{desk}",
