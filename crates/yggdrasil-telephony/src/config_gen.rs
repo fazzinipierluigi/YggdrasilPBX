@@ -52,8 +52,13 @@
 
 #[path = "config_gen_apps.rs"]
 mod apps;
+#[path = "config_gen_services.rs"]
+mod services;
 
 pub use apps::{RECORD_APP, refused_exits_for_number, refused_external_identities};
+pub use services::{
+    PAGE_LIMIT_MARGIN_S, PARK_LIMIT_MARGIN_S, SERVICE_FALLBACK_VAR, SERVICES_APP, slot_device,
+};
 
 /// File delle classi di musica d'attesa dei tenant, nella cartella di
 /// configurazione di Asterisk: lo include il `musiconhold.conf` del
@@ -68,6 +73,8 @@ use crate::extension::{
     list_extensions,
 };
 use crate::ivr::{Ivr, list_ivrs};
+use crate::page_group::{PageGroup, list_page_groups};
+use crate::parking::{ParkingLot, list_lots};
 use crate::queue::{Queue, list_queues};
 use crate::ring_group::{RingGroup, list_ring_groups};
 use crate::route::validate_destination;
@@ -2089,6 +2096,10 @@ struct TenantData {
     ivrs: Vec<Ivr>,
     ring_groups: Vec<RingGroup>,
     sounds: Vec<Sound>,
+    /// Lotti di parcheggio e gruppi di paging, controllati dalla
+    /// generazione (vedi `config_gen_services.rs`).
+    lots: Vec<ParkingLot>,
+    page_groups: Vec<PageGroup>,
 }
 
 /// Perché un trunk non entra nella configurazione.
@@ -2265,6 +2276,8 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
         ivrs,
         ring_groups,
         sounds: list_sounds(&db).await?,
+        lots: list_lots(&db).await?,
+        page_groups: list_page_groups(&db).await?,
         extensions: list_extensions(&db).await?,
         trunks,
         queues,
@@ -3218,6 +3231,23 @@ pub async fn generate_config_at(
             }
             internal_context.push_str(&format!("exten => {number},1,{goto}\n"));
         }
+        // Parcheggio e paging (vedi `config_gen_services.rs`): i loro numeri
+        // si aggiungono a quelli presi.
+        let services = services::services_dialplan(
+            &apps,
+            &tenant.extensions,
+            &tenant
+                .classes
+                .iter()
+                .map(|class| class.name.as_str())
+                .collect(),
+            &tenant.lots,
+            &tenant.page_groups,
+            &taken,
+        );
+        internal_context.push_str(&services.internal);
+        tenant_contexts.push_str(&services.contexts);
+        taken.extend(services.numbers.iter().map(String::as_str));
         // Un numero esterno che è anche interno (interni, code, IVR, ring
         // group, codici di servizio) tornerebbe dentro il tenant: rifiutato.
         taken.extend(internal_numbers.iter().copied());

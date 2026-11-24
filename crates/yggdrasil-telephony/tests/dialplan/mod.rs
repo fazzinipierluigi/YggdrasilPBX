@@ -20,7 +20,9 @@
 //! - `Queue` senza risposta prosegue con `QUEUESTATUS`; `AddQueueMember`,
 //!   `RemoveQueueMember`, `PauseQueueMember` (coda vuota = tutte) e
 //!   `UnpauseQueueMember` cambiano i membri, letti con `QUEUE_MEMBER_LIST`,
-//!   `QUEUE_MEMBER(…,paused,…)` e `FIELDNUM` (Task 6 del pezzo 3).
+//!   `QUEUE_MEMBER(…,paused,…)` e `FIELDNUM` (Task 6 del pezzo 3);
+//! - `Stasis` con l'applicazione non connessa prosegue al passo seguente con
+//!   `STASISSTATUS=FAILED` (Task 1 del pezzo 4).
 
 #![allow(dead_code)]
 
@@ -196,6 +198,9 @@ pub struct Call {
     pub paused: HashSet<(String, String)>,
     /// Stato dei device (`PJSIP/…`, `Custom:…`); senza voce `NOT_INUSE`.
     pub device_states: HashMap<String, String>,
+    /// L'applicazione Stasis non è connessa: `Stasis` prosegue con
+    /// `STASISSTATUS=FAILED` invece di prendere la chiamata.
+    pub stasis_fails: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -695,7 +700,7 @@ fn execute(
         let (app, args) = app.split_once('(').unwrap();
         let args = args.strip_suffix(')').unwrap();
         let end = match app {
-            "NoOp" | "Answer" | "Wait" => None,
+            "NoOp" | "Answer" | "Wait" | "Log" => None,
             "Hangup" => Some(End::Hangup),
             "Congestion" => Some(End::Congestion),
             "Busy" => Some(End::Busy),
@@ -766,7 +771,14 @@ fn execute(
             "Stasis" => {
                 let args = machine.subst(args, shared);
                 shared.stasis.push(args);
-                Some(End::Answered)
+                if machine.call.stasis_fails {
+                    machine
+                        .vars
+                        .insert("STASISSTATUS".to_string(), "FAILED".to_string());
+                    None
+                } else {
+                    Some(End::Answered)
+                }
             }
             "Return" => {
                 assert!(gosub, "Return fuori da una subroutine");

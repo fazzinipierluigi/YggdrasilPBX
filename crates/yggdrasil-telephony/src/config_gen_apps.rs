@@ -114,7 +114,7 @@ const PAUSED_SOUND: &str = "disabled";
 const RESUMED_SOUND: &str = "enabled";
 const FOLLOW_ME_ON_SOUND: &str = "activated";
 const FOLLOW_ME_OFF_SOUND: &str = "de-activated";
-const DENIED_SOUND: &str = "ss-noservice";
+pub(super) const DENIED_SOUND: &str = "ss-noservice";
 /// Secondi in più del `Dial` del follow-me per la conferma di un passo
 /// esterno: due ascolti di `followme/options` (circa 4 s) con 5 s per il tasto.
 const CONFIRM_MARGIN_S: u32 = 30;
@@ -201,7 +201,7 @@ fn add_member(slug: &str, queue: &str, extension: &str) -> String {
 }
 
 /// Il valore se è in `range`, altrimenti `default` con un `warn`.
-fn in_range<T: PartialOrd + Copy + std::fmt::Display>(
+pub(super) fn in_range<T: PartialOrd + Copy + std::fmt::Display>(
     slug: &str,
     owner: &str,
     what: &str,
