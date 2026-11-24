@@ -14,10 +14,15 @@
 //!
 //! Argomenti di `Stasis(yggdrasil-services,…)`, sempre scritti qui e mai
 //! presi da dati del chiamante:
-//! - `park,{slug},{lotto},` (slot vuoto): chiamata o trasferimento verso il
-//!   numero del lotto; una chiamata diretta è la consultazione di un
+//! - `park,{slug},{lotto},,{modo}` (slot vuoto): chiamata o trasferimento
+//!   verso il numero del lotto; `{modo}` è `blind` per un trasferimento cieco
+//!   e `direct` per una chiamata diretta, cioè la consultazione di un
 //!   trasferimento assistito;
-//! - `park,{slug},{lotto},{slot}`: trasferimento cieco verso uno slot;
+//! - `park,{slug},{lotto},{slot},blind`: trasferimento cieco verso uno slot;
+//!
+//! Prima di `Stasis(…,park,…)` il dialplan scrive [`PARKER_VAR`]: l'interno
+//! di chi trasferisce alla cieca o di chi chiama, vuoto se non è un interno
+//! del tenant. Il runtime lo conserva in `parked_by`.
 //! - `retrieve,{slug},{lotto},{slot}`: un interno del tenant compone lo slot;
 //! - `page,{slug},{gruppo}`: un interno autorizzato chiama il gruppo;
 //! - `filter,{slug},{interno}`: chiamata diretta a un interno con il filtro
@@ -367,6 +372,43 @@ fn caller_check(slug: &str, allowed: &str, label: &str) -> Vec<String> {
     steps
 }
 
+/// Variabile di canale con il modo d'ingresso nel numero del lotto: `blind`
+/// (trasferimento cieco, `BLINDTRANSFER` presente) o `direct` (chiamata
+/// diretta, cioè la consultazione di un trasferimento assistito). È il quinto
+/// argomento di `Stasis(…,park,…)`; il valore viene solo dai due testi fissi.
+const PARK_MODE_VAR: &str = "YGG_PARK_MODE";
+
+/// Passi prima dell'ingresso nel parcheggio: [`PARKER_VAR`] diventa chi
+/// parcheggia, cioè chi trasferisce alla cieca (l'endpoint letto da
+/// `BLINDTRANSFER`, `PJSIP/{slug}-{interno}-{id}`) oppure chi chiama
+/// ([`caller_identity`]), solo se è un interno del tenant (un exten in
+/// `internal_callers`), altrimenti vuoto. Poi `BLINDTRANSFER` si toglie: resta
+/// sul canale, e un'uscita dal parcheggio che arrivasse a uno slot non deve
+/// parcheggiare di nuovo.
+fn parker_steps(slug: &str, internal_callers: &str) -> Vec<String> {
+    let prefix = format!("{slug}-");
+    let len = prefix.len();
+    let mut steps = vec![
+        "GotoIf($[\"${BLINDTRANSFER}\"=\"\"]?pown)".to_string(),
+        "Set(YGG_EP=${CUT(BLINDTRANSFER,/,2)})".to_string(),
+        format!(
+            "Set(YGG_AGENT=${{IF($[\"${{YGG_EP:0:{len}}}\"=\"{prefix}\"]?${{YGG_EP:{len}}}:)}})"
+        ),
+        "Set(YGG_AGENT=${FILTER(0-9a-zA-Z_,${CUT(YGG_AGENT,-,1)})})".to_string(),
+        "Goto(pcheck)".to_string(),
+    ];
+    let mut own = caller_identity(slug);
+    own[0] = format!("(pown){}", own[0]);
+    steps.extend(own);
+    steps.extend([
+        format!("(pcheck)Set({PARKER_VAR}=)"),
+        format!("GotoIf($[! ${{DIALPLAN_EXISTS({internal_callers},${{YGG_AGENT}},1)}}]?pdone)"),
+        format!("Set({PARKER_VAR}=${{YGG_AGENT}})"),
+        "(pdone)Set(BLINDTRANSFER=)".to_string(),
+    ]);
+    steps
+}
+
 /// Passi d'ingresso nell'applicazione: ramo di riserva, lingua, limite
 /// assoluto (se c'è), `Stasis` e il salto alla riserva se l'applicazione
 /// non è connessa. `first` è il prefisso del primo passo (un'etichetta).
@@ -477,15 +519,18 @@ pub(super) fn services_dialplan(
         let context = park_context(slug, name);
         let fallback = format!("{context},{PARK_FALLBACK_EXTEN},1");
         let mut text = format!("[{context}]\n");
-        // `BLINDTRANSFER` resta sul canale: si toglie, così un'uscita dal
-        // parcheggio che arrivasse a uno slot non parcheggerebbe di nuovo.
-        let mut steps = vec!["Set(BLINDTRANSFER=)".to_string()];
+        // Il modo (`blind` o `direct`) va letto prima di togliere
+        // `BLINDTRANSFER` (vedi [`parker_steps`]).
+        let mut steps = vec![format!(
+            "Set({PARK_MODE_VAR}=${{IF($[\"${{BLINDTRANSFER}}\"=\"\"]?direct:blind)}})"
+        )];
+        steps.extend(parker_steps(slug, &internal_callers));
         steps.extend(stasis_steps(
             "",
             language,
             &fallback,
             limit,
-            &format!("park,{slug},{name},"),
+            &format!("park,{slug},{name},,${{{PARK_MODE_VAR}}}"),
         ));
         text.push_str(&exten_block("park", &steps));
         out.internal.push_str(&format!(
@@ -495,16 +540,14 @@ pub(super) fn services_dialplan(
         out.numbers.push(lot.number.clone());
         used.insert(lot.number.clone());
         for slot in lot.slots() {
-            let mut steps = vec![
-                "GotoIf($[\"${BLINDTRANSFER}\"=\"\"]?retrieve)".to_string(),
-                "Set(BLINDTRANSFER=)".to_string(),
-            ];
+            let mut steps = vec!["GotoIf($[\"${BLINDTRANSFER}\"=\"\"]?retrieve)".to_string()];
+            steps.extend(parker_steps(slug, &internal_callers));
             steps.extend(stasis_steps(
                 "",
                 language,
                 &fallback,
                 limit,
-                &format!("park,{slug},{name},{slot}"),
+                &format!("park,{slug},{name},{slot},blind"),
             ));
             let mut check = caller_check(slug, &internal_callers, "take");
             check[0] = format!("(retrieve){}", check[0]);

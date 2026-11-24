@@ -250,15 +250,22 @@ async fn lot_and_slot_enter_stasis_with_generated_args() {
     // Chiamata diretta al numero del lotto: consultazione, slot vuoto.
     let lot = dial(&generated, "acme", "102", &phone("acme", "102", "700"));
     assert_eq!(lot.end, End::Answered, "{lot:?}");
-    assert_eq!(lot.stasis, ["yggdrasil-services,park,acme,auto,"]);
+    assert_eq!(lot.stasis, ["yggdrasil-services,park,acme,auto,,direct"]);
     assert_eq!(
         lot.vars["YGG_SERVICE_FALLBACK"],
         "tenant-acme-park_auto,fallback,1"
     );
+    // Chi parcheggia è chi chiama.
+    assert_eq!(lot.vars[PARKER_VAR], "102");
 
-    // Trasferimento cieco al numero del lotto: stessa entrata.
+    // Trasferimento cieco al numero del lotto: si distingue dalla chiamata
+    // diretta, e chi parcheggia è chi trasferisce.
     let transferred = dial(&generated, "acme", "100", &blind_transferred("700"));
-    assert_eq!(transferred.stasis, ["yggdrasil-services,park,acme,auto,"]);
+    assert_eq!(
+        transferred.stasis,
+        ["yggdrasil-services,park,acme,auto,,blind"]
+    );
+    assert_eq!(transferred.vars[PARKER_VAR], "100");
 
     // Un interno compone uno slot: ripresa.
     let retrieve = dial(&generated, "acme", "102", &phone("acme", "102", "702"));
@@ -275,8 +282,9 @@ async fn lot_and_slot_enter_stasis_with_generated_args() {
     let park_on_slot = dial(&generated, "acme", "100", &blind_transferred("702"));
     assert_eq!(
         park_on_slot.stasis,
-        ["yggdrasil-services,park,acme,auto,702"]
+        ["yggdrasil-services,park,acme,auto,702,blind"]
     );
+    assert_eq!(park_on_slot.vars[PARKER_VAR], "100");
     assert_eq!(
         park_on_slot.vars["YGG_SERVICE_FALLBACK"],
         "tenant-acme-park_auto,fallback,1"
@@ -292,6 +300,32 @@ async fn lot_and_slot_enter_stasis_with_generated_args() {
         page.vars["YGG_SERVICE_FALLBACK"],
         "tenant-acme-sys_svc,busy,1"
     );
+}
+
+/// `YGG_PARKER` è scritto solo con un interno del tenant: chi trasferisce
+/// da un trunk o da un altro tenant lascia il valore vuoto.
+#[tokio::test]
+async fn parker_is_only_an_internal_extension() {
+    let mongo = common::start().await;
+    tenant(&mongo, "acme").await;
+    let generated = generate(&mongo).await;
+    for transferor in ["PJSIP/acme-prov-00000002", "PJSIP/beta-100-00000003", "x"] {
+        let mut call = blind_transferred("700");
+        call.vars
+            .insert("BLINDTRANSFER".to_string(), transferor.to_string());
+        let outcome = dial(&generated, "acme", "100", &call);
+        assert_eq!(
+            outcome.stasis,
+            ["yggdrasil-services,park,acme,auto,,blind"],
+            "{transferor}"
+        );
+        assert_eq!(outcome.vars[PARKER_VAR], "", "{transferor}");
+        let mut call = blind_transferred("701");
+        call.vars
+            .insert("BLINDTRANSFER".to_string(), transferor.to_string());
+        let outcome = dial(&generated, "acme", "100", &call);
+        assert_eq!(outcome.vars[PARKER_VAR], "", "{transferor}");
+    }
 }
 
 #[tokio::test]
@@ -499,7 +533,7 @@ async fn two_tenants_never_share_contexts() {
         let lot = dial(&generated, slug, "102", &phone(slug, "102", "700"));
         assert_eq!(
             lot.stasis,
-            [format!("yggdrasil-services,park,{slug},auto,")]
+            [format!("yggdrasil-services,park,{slug},auto,,direct")]
         );
         assert_eq!(
             lot.vars["YGG_SERVICE_FALLBACK"],
@@ -591,7 +625,10 @@ async fn references_to_deleted_things_are_skipped() {
     }
     // Il lotto valido resta.
     let outcome = dial(&generated, "acme", "102", &phone("acme", "102", "700"));
-    assert_eq!(outcome.stasis, ["yggdrasil-services,park,acme,auto,"]);
+    assert_eq!(
+        outcome.stasis,
+        ["yggdrasil-services,park,acme,auto,,direct"]
+    );
 }
 
 /// La chiamata parcheggiata (dal trunk) che il runtime manda all'exten
