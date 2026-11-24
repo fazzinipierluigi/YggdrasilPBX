@@ -1,8 +1,8 @@
-//! Servizi di chiamata nel dialplan (Fase 2, pezzo 4): parcheggio e paging.
-//! Modulo figlio di `config_gen` (file a sé per la dimensione di
-//! `config_gen.rs`), con accesso ai suoi aiuti privati e a quelli di
-//! `config_gen_apps.rs`. Vedi
-//! `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`, §1-§4.
+//! Servizi di chiamata nel dialplan (Fase 2, pezzo 4): parcheggio, paging e
+//! filtro segretaria. Modulo figlio di `config_gen` (file a sé per la
+//! dimensione di `config_gen.rs`), con accesso ai suoi aiuti privati e a
+//! quelli di `config_gen_apps.rs`. Vedi
+//! `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`, §1-§5.
 //!
 //! Il dialplan fa solo il passaggio all'applicazione Stasis [`SERVICES_APP`];
 //! la logica sta in `yggdrasil` (modulo `call_services` del server). Prima di
@@ -19,7 +19,9 @@
 //!   trasferimento assistito;
 //! - `park,{slug},{lotto},{slot}`: trasferimento cieco verso uno slot;
 //! - `retrieve,{slug},{lotto},{slot}`: un interno del tenant compone lo slot;
-//! - `page,{slug},{gruppo}`: un interno autorizzato chiama il gruppo.
+//! - `page,{slug},{gruppo}`: un interno autorizzato chiama il gruppo;
+//! - `filter,{slug},{interno}`: chiamata diretta a un interno con il filtro
+//!   segretaria attivo (vedi sotto).
 //!
 //! `{lotto}` è il nome del lotto (`ParkingLot::name`), `{gruppo}` il nome del
 //! gruppo (`PageGroup::name`, l'`_id`).
@@ -54,20 +56,74 @@
 //! `Custom:ygg-{slug}-park-{slot}` nel context interno, incluso dai context
 //! degli endpoint degli interni: lo stato lo scrive `yggdrasil` via ARI.
 //!
+//! **Filtro segretaria** (§5). Vale per le chiamate dirette all'interno:
+//! l'exten dell'interno nel context interno (dove arrivano anche le
+//! destinazioni di tipo interno) comincia con [`filter_check`]; code, ring
+//! group, follow-me e squilli dei servizi chiamano i telefoni senza passare
+//! di lì, quindi senza filtro. Il filtro è attivo secondo la chiave AstDB
+//! [`filter_key`] (`1` attivo, `0` spento; assente = la copia
+//! `active_copy`, come il follow-me) ed è saltato se il canale ha già
+//! [`filtered_var`]: ogni passo del context del filtro la scrive, così una
+//! chiamata che ne esce (passata, inoltrata dalla segretaria, uscita verso
+//! l'interno o verso una destinazione che lo fa squillare) non è filtrata due
+//! volte per lo stesso interno, e nessun giro si crea fra due interni
+//! filtrati. Le segretarie squillano sui loro telefoni, mai dal loro filtro.
+//!
+//! Context `tenant-{slug}-filter-{interno}` ([`filter_context`]):
+//! - `s`: scrive [`FILTER_CALLER_VAR`] e [`FILTER_INTERNAL_VAR`] (chi
+//!   chiama, già normalizzato, per `filter_decision` del runtime) ed entra
+//!   in Stasis con `filter,{slug},{interno}`; ramo di riserva
+//!   [`FILTER_FALLBACK_EXTEN`];
+//! - [`FILTER_PASS_EXTEN`]: il flusso normale dell'interno, follow-me
+//!   compreso, senza filtro;
+//! - [`FILTER_SCREEN_EXTEN`]: squillano le segretarie (`ring_all` o
+//!   `ordered`, per `ring_seconds` ciascuna, con un exten `m{n}` per
+//!   segretaria), poi [`FILTER_EXIT_EXTEN`]; senza segretarie valide subito
+//!   l'uscita;
+//! - [`FILTER_EXIT_EXTEN`]: «nessuna risposta» (`ring_target` = il flusso
+//!   normale dell'interno senza filtro, una destinazione, o il riaggancio);
+//! - [`FILTER_FALLBACK_EXTEN`]: le stesse eccezioni di `filter_decision`,
+//!   scritte dagli stessi dati: l'interno stesso e le segretarie
+//!   (`tenant-{slug}-sfs_{interno}`), gli interni che passano solo se chi
+//!   chiama è un interno (`…-sfi_{interno}`), i numeri o pattern che
+//!   passano (`…-sfn_{interno}`, con i pattern come exten); poi `pass` o
+//!   `screen`.
+//!
+//! Il runtime manda il canale a `pass`, `screen` o `exit` (priorità 1) con
+//! `continue`.
+//!
+//! Codici del filtro, solo nel context interno (trunk, rotte in entrata e
+//! IVR non li raggiungono):
+//! - `*47`: dal telefono dell'interno filtrato inverte la sua chiave AstDB
+//!   (context `tenant-{slug}-sys_sf`, un exten per interno filtrato); gli
+//!   altri sentono il rifiuto;
+//! - `*48{interno}` ([`super::FILTER_PASS_PATTERN`]): solo da un interno del
+//!   tenant, che per un trasferimento cieco è chi trasferisce (l'endpoint
+//!   letto da `BLINDTRANSFER`). Se è una segretaria del filtro di
+//!   quell'interno va a `pass` (context `tenant-{slug}-sys_sf48`),
+//!   altrimenti la chiamata va all'interno e segue il filtro normale; un
+//!   numero che non è un interno sente il rifiuto.
+//!
 //! I numeri di lotti, slot e gruppi stanno nello spazio dei numeri interni,
 //! solo nel context interno: trunk, rotte in entrata e IVR non li
 //! raggiungono. Lotti e gruppi scritti a mano con riferimenti spariti o
 //! numeri già presi sono saltati con un `warn`.
 
-use super::apps::{AppTargets, DENIED_SOUND, in_range};
-use super::{context_name, exten_block};
+use super::apps::{
+    AppTargets, DENIED_SOUND, FOLLOW_ME_OFF_SOUND, FOLLOW_ME_ON_SOUND, follow_me_on_test, in_range,
+};
+use super::{CALLER_NUMBER, FILTER_PASS_PATTERN, context_name, exten_block};
 use crate::extension::Extension;
 use crate::page_group::{PAGE_SECONDS_RANGE, PageGroup};
 use crate::parking::{
     MAX_SLOT_NUMBER, PARK_TIMEOUT_RANGE, ParkTimeout, ParkingLot, SLOT_COUNT_RANGE,
 };
+use crate::route::{Destination, DestinationKind};
+use crate::secretary_filter::{
+    FILTER_RING_RANGE, FilterExit, FilterStrategy, SecretaryFilter, validate_filter,
+};
 use crate::validation::validate_identifier;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// Applicazione ARI dei servizi di chiamata.
 pub const SERVICES_APP: &str = "yggdrasil-services";
@@ -123,6 +179,118 @@ const DEFAULT_PAGE_SECONDS: u32 = 120;
 /// Secondi del tono di occupato prima della chiusura.
 const BUSY_TONE_S: u32 = 10;
 
+/// Exten del context del filtro ([`filter_context`]) a cui il runtime manda
+/// con `continue` chi passa: il flusso normale dell'interno.
+pub const FILTER_PASS_EXTEN: &str = "pass";
+
+/// Exten del context del filtro che fa squillare le segretarie, poi
+/// [`FILTER_EXIT_EXTEN`].
+pub const FILTER_SCREEN_EXTEN: &str = "screen";
+
+/// Exten del context del filtro con l'uscita «nessuna risposta».
+pub const FILTER_EXIT_EXTEN: &str = "exit";
+
+/// Exten del context del filtro con il ramo di riserva (applicazione non
+/// connessa): le eccezioni del filtro scritte nel dialplan.
+pub const FILTER_FALLBACK_EXTEN: &str = "fallback";
+
+/// Variabile di canale scritta prima di `Stasis(…,filter,…)`: chi chiama,
+/// normalizzato come lo confronta il filtro. L'interno (l'occupante di una
+/// postazione, `YGG_CALLER`, o l'endpoint del canale senza `{slug}-`) se
+/// chiama un interno del tenant, altrimenti `CALLERID(num)` ridotto a cifre
+/// e `+`. Il runtime la passa a `filter_decision`.
+pub const FILTER_CALLER_VAR: &str = "YGG_SF_CALLER";
+
+/// Variabile di canale scritta con [`FILTER_CALLER_VAR`]: `1` se chi chiama
+/// è un interno del tenant, `0` altrimenti (`caller_is_internal`).
+pub const FILTER_INTERNAL_VAR: &str = "YGG_SF_INTERNAL";
+
+/// Chiave AstDB dello stato «attivo» del filtro dell'interno `extension`.
+pub fn filter_key(slug: &str, extension: &str) -> String {
+    format!("ygg/{slug}/secretary/{extension}")
+}
+
+/// Context del filtro dell'interno `extension`, con [`FILTER_PASS_EXTEN`],
+/// [`FILTER_SCREEN_EXTEN`] e [`FILTER_EXIT_EXTEN`] per il runtime.
+pub fn filter_context(slug: &str, extension: &str) -> String {
+    context_name(format!("tenant-{slug}-filter-{extension}"))
+}
+
+/// Variabile di canale `1` quando la chiamata è già passata dal filtro
+/// dell'interno `extension`: il filtro non si ripete.
+pub fn filtered_var(extension: &str) -> String {
+    format!("YGG_FILTERED_{extension}")
+}
+
+fn filter_secretaries_context(slug: &str, extension: &str) -> String {
+    context_name(format!("tenant-{slug}-sfs_{extension}"))
+}
+
+fn filter_extensions_context(slug: &str, extension: &str) -> String {
+    context_name(format!("tenant-{slug}-sfi_{extension}"))
+}
+
+fn filter_numbers_context(slug: &str, extension: &str) -> String {
+    context_name(format!("tenant-{slug}-sfn_{extension}"))
+}
+
+/// Context di `*47`: un exten per interno filtrato.
+fn filter_toggle_context(slug: &str) -> String {
+    format!("tenant-{slug}-sys_sf")
+}
+
+/// Context di `*48`: un exten per interno filtrato.
+fn filter_bypass_context(slug: &str) -> String {
+    format!("tenant-{slug}-sys_sf48")
+}
+
+/// Passo all'inizio dell'exten di un interno filtrato: con il filtro
+/// attivo (chiave [`filter_key`], o la copia `active_copy` se manca) e senza
+/// [`filtered_var`], la chiamata entra nel context del filtro.
+pub(super) fn filter_check(slug: &str, extension: &str, active_copy: bool) -> String {
+    format!(
+        "GotoIf($[({}) & \"${{{}}}\"=\"\"]?{},s,1)",
+        follow_me_on_test(&filter_key(slug, extension), active_copy),
+        filtered_var(extension),
+        filter_context(slug, extension)
+    )
+}
+
+/// I filtri che la generazione usa, per interno: formati validi
+/// (`validate_filter`) e un interno del tenant che non è una postazione.
+/// Gli altri sono ignorati con un `warn` e l'interno squilla senza filtro.
+pub(super) fn usable_filters<'f>(
+    slug: &str,
+    filters: &'f [SecretaryFilter],
+    extensions: &[Extension],
+) -> BTreeMap<&'f str, &'f SecretaryFilter> {
+    let mut usable = BTreeMap::new();
+    for filter in filters {
+        let number = filter.extension.as_str();
+        let problem = if let Err(error) = validate_filter(filter) {
+            Some(format!("non è valido ({error})"))
+        } else if !extensions
+            .iter()
+            .any(|extension| extension.number == number && !extension.hot_desk)
+        {
+            Some("è di un interno inesistente o di una postazione".to_string())
+        } else if usable.contains_key(number) {
+            Some("è ripetuto".to_string())
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            tracing::warn!(
+                "tenant {slug}: il filtro segretaria dell'interno {} {problem}; ignorato",
+                number.escape_debug()
+            );
+            continue;
+        }
+        usable.insert(number, filter);
+    }
+    usable
+}
+
 /// Context del lotto `lot` (il nome) del tenant `slug`: è anche il context di
 /// [`SERVICE_FALLBACK_VAR`] per il parcheggio.
 pub fn park_context(slug: &str, lot: &str) -> String {
@@ -165,21 +333,30 @@ pub(super) struct Services {
     pub numbers: Vec<String>,
 }
 
-/// Passi che controllano chi chiama: l'interno (l'occupante se chiama da
-/// una postazione occupata, `YGG_CALLER`, altrimenti l'endpoint del canale
-/// se è del tenant) deve avere un exten in `allowed`. Poi salta a `label`;
-/// altrimenti al rifiuto. Un endpoint di un trunk o di un altro tenant non
-/// diventa mai un interno.
-fn caller_check(slug: &str, allowed: &str, label: &str) -> Vec<String> {
+/// Passi che mettono in `YGG_AGENT` chi chiama: l'occupante se chiama da
+/// una postazione occupata (`YGG_CALLER`), altrimenti l'endpoint del canale
+/// senza `{slug}-`, vuoto se l'endpoint è di un altro tenant. Va poi
+/// confrontato con un elenco di interni: un trunk non ne ha l'exten.
+fn caller_identity(slug: &str) -> Vec<String> {
     let prefix = format!("{slug}-");
     let len = prefix.len();
     vec![
         "Set(YGG_EP=${CHANNEL(endpoint)})".to_string(),
         format!("Set(YGG_AGENT=${{IF($[\"${{YGG_EP:0:{len}}}\"=\"{prefix}\"]?${{YGG_EP:{len}}}:)}})"),
         "Set(YGG_AGENT=${FILTER(0-9a-zA-Z_,${IF($[\"${YGG_CALLER}\"!=\"\"]?${YGG_CALLER}:${YGG_AGENT})})})".to_string(),
+    ]
+}
+
+/// Passi che controllano chi chiama: l'interno ([`caller_identity`]) deve
+/// avere un exten in `allowed`. Poi salta a `label`; altrimenti al rifiuto.
+/// Un endpoint di un trunk o di un altro tenant non diventa mai un interno.
+fn caller_check(slug: &str, allowed: &str, label: &str) -> Vec<String> {
+    let mut steps = caller_identity(slug);
+    steps.extend([
         format!("GotoIf($[${{DIALPLAN_EXISTS({allowed},${{YGG_AGENT}},1)}}]?{label})"),
         format!("Goto({},denied,1)", services_context(slug)),
-    ]
+    ]);
+    steps
 }
 
 /// Passi d'ingresso nell'applicazione: ramo di riserva, lingua, limite
@@ -240,16 +417,18 @@ fn lot_problem(
     None
 }
 
-/// Dialplan di parcheggio e paging del tenant (vedi il commento del
-/// modulo). `taken`: numeri del context interno già presi (interni, code,
-/// IVR, ring group); `classes`: classi di servizio valide. Va chiamata prima
-/// di [`AppTargets::final_contexts`].
+/// Dialplan di parcheggio, paging e filtro segretaria del tenant (vedi il
+/// commento del modulo). `taken`: numeri del context interno già presi
+/// (interni, code, IVR, ring group); `classes`: classi di servizio valide;
+/// `filters`: i filtri di [`usable_filters`]. Va chiamata prima di
+/// [`AppTargets::final_contexts`].
 pub(super) fn services_dialplan(
     apps: &AppTargets<'_>,
     extensions: &[Extension],
     classes: &HashSet<&str>,
     lots: &[ParkingLot],
     groups: &[PageGroup],
+    filters: &BTreeMap<&str, &SecretaryFilter>,
     taken: &HashSet<&str>,
 ) -> Services {
     let slug = apps.slug;
@@ -458,7 +637,11 @@ pub(super) fn services_dialplan(
         used.insert(number.to_string());
     }
 
-    if !out.numbers.is_empty() {
+    if !filters.is_empty() {
+        filters_dialplan(apps, extensions, &callers, filters, &mut out);
+    }
+
+    if !out.numbers.is_empty() || !filters.is_empty() {
         let mut text = format!("[{services}]\n");
         text.push_str(&exten_block(
             "busy",
@@ -492,4 +675,254 @@ pub(super) fn services_dialplan(
         out.contexts.push_str(&text);
     }
     out
+}
+
+/// Dialplan dei filtri segretaria (vedi il commento del modulo): i context
+/// dei filtri e dei codici in `out.contexts`, `*47` e `*48` in
+/// `out.internal`. `callers`: gli interni del tenant con un numero valido.
+fn filters_dialplan(
+    apps: &AppTargets<'_>,
+    extensions: &[Extension],
+    callers: &[&Extension],
+    filters: &BTreeMap<&str, &SecretaryFilter>,
+    out: &mut Services,
+) {
+    let slug = apps.slug;
+    let denied = format!("Goto({},denied,1)", services_context(slug));
+    let internal_callers = internal_callers_context(slug);
+    let toggle = filter_toggle_context(slug);
+    let bypass = filter_bypass_context(slug);
+    let mut toggle_text = format!("[{toggle}]\n");
+    let mut bypass_text = format!("[{bypass}]\n");
+    for (&number, filter) in filters {
+        let owner = format!("il filtro segretaria dell'interno {number}");
+        let context = filter_context(slug, number);
+        let goto = |exten: &str| format!("Goto({context},{exten},1)");
+        let jump = |exten: &str| format!("{context},{exten},1");
+        let marker = format!("Set({}=1)", filtered_var(number));
+        let target = format!("Goto(tenant-{slug}-sys_internal,{number},1)");
+        let class = extensions
+            .iter()
+            .find(|extension| extension.number == number)
+            .and_then(|extension| extension.class_of_service.as_deref());
+        let ring = in_range(
+            slug,
+            &owner,
+            "lo squillo di secondi",
+            filter.ring_seconds,
+            &FILTER_RING_RANGE,
+            20,
+        );
+        // Squillano solo le segretarie che esistono; le altre restano fra
+        // chi passa, come per `filter_decision`.
+        let secretaries: Vec<&str> = filter
+            .secretaries
+            .iter()
+            .map(String::as_str)
+            .filter(|secretary| {
+                let known = callers
+                    .iter()
+                    .any(|extension| extension.number == *secretary);
+                if !known {
+                    tracing::warn!(
+                        "tenant {slug}: {owner} ha la segretaria {}, inesistente; non squilla",
+                        secretary.escape_debug()
+                    );
+                }
+                known
+            })
+            .collect();
+
+        // Ingresso: chi chiama, poi l'applicazione.
+        let mut steps = vec![marker.clone()];
+        steps.extend(caller_identity(slug));
+        steps.push(format!(
+            "Set({FILTER_INTERNAL_VAR}=${{DIALPLAN_EXISTS({internal_callers},${{YGG_AGENT}},1)}})"
+        ));
+        steps.push(format!(
+            "Set({FILTER_CALLER_VAR}=${{IF($[${{{FILTER_INTERNAL_VAR}}}]?${{YGG_AGENT}}:{CALLER_NUMBER})}})"
+        ));
+        steps.extend(stasis_steps(
+            "",
+            apps.language,
+            &jump(FILTER_FALLBACK_EXTEN),
+            None,
+            &format!("filter,{slug},{number}"),
+        ));
+        let mut text = format!("[{context}]\n{}", exten_block("s", &steps));
+
+        // Ramo di riserva: le eccezioni di `filter_decision`. La `x` davanti
+        // confronta testi: `$[0102 = 102]` sarebbe vero.
+        let caller = format!("${{{FILTER_CALLER_VAR}}}");
+        let pass = jump(FILTER_PASS_EXTEN);
+        let mut steps = vec![
+            marker.clone(),
+            format!("GotoIf($[\"x{caller}\"=\"x{number}\"]?{pass})"),
+        ];
+        let lists = [
+            (
+                filter_secretaries_context(slug, number),
+                &filter.secretaries,
+                false,
+            ),
+            (
+                filter_extensions_context(slug, number),
+                &filter.pass_extensions,
+                true,
+            ),
+            (
+                filter_numbers_context(slug, number),
+                &filter.pass_numbers,
+                false,
+            ),
+        ];
+        let mut list_contexts = String::new();
+        for (list, entries, internal_only) in lists {
+            let mut written: HashSet<&str> = HashSet::new();
+            let mut extens = String::new();
+            for entry in entries.iter().map(String::as_str) {
+                if written.insert(entry) {
+                    extens.push_str(&format!("exten => {entry},1,NoOp()\n"));
+                }
+            }
+            if extens.is_empty() {
+                continue;
+            }
+            let exists = format!("${{DIALPLAN_EXISTS({list},{caller},1)}}");
+            steps.push(if internal_only {
+                format!("GotoIf($[${{{FILTER_INTERNAL_VAR}}} & {exists}]?{pass})")
+            } else {
+                format!("GotoIf($[{exists}]?{pass})")
+            });
+            list_contexts.push_str(&format!("[{list}]\n{extens}\n"));
+        }
+        steps.push(goto(FILTER_SCREEN_EXTEN));
+        text.push_str(&exten_block(FILTER_FALLBACK_EXTEN, &steps));
+
+        // Chi passa: il flusso normale, follow-me compreso, senza filtro.
+        text.push_str(&exten_block(
+            FILTER_PASS_EXTEN,
+            &[marker.clone(), target.clone()],
+        ));
+
+        // Le segretarie, poi l'uscita.
+        let mut steps = vec![marker.clone()];
+        let legs: Vec<String> = (1..=secretaries.len())
+            .map(|index| format!("Local/m{index}@{context}"))
+            .collect();
+        if !legs.is_empty() {
+            match filter.strategy {
+                FilterStrategy::RingAll => steps.push(format!("Dial({},{ring})", legs.join("&"))),
+                FilterStrategy::Ordered => {
+                    steps.extend(legs.iter().map(|leg| format!("Dial({leg},{ring})")));
+                }
+            }
+        }
+        steps.push(goto(FILTER_EXIT_EXTEN));
+        text.push_str(&exten_block(FILTER_SCREEN_EXTEN, &steps));
+        for (index, secretary) in secretaries.iter().enumerate() {
+            let mut steps = apps.phone_steps(secretary, "", "", "");
+            steps.push("Hangup()".to_string());
+            text.push_str(&exten_block(&format!("m{}", index + 1), &steps));
+        }
+
+        // «Nessuna risposta».
+        let mut steps = vec![marker.clone()];
+        let hangup = Destination::new(DestinationKind::Hangup, "");
+        match &filter.no_answer {
+            FilterExit::RingTarget => steps.push(target.clone()),
+            FilterExit::Destination(destination) if apps.exists(destination) => {
+                steps.extend(apps.extension_steps(&owner, destination, class));
+            }
+            FilterExit::Destination(destination) => {
+                tracing::warn!(
+                    "tenant {slug}: {owner}, nessuna risposta: {} {} inesistente o non valido; riaggancio",
+                    destination.kind.as_storage_str(),
+                    destination.number.escape_debug()
+                );
+                steps.extend(apps.steps(&owner, &hangup, None));
+            }
+            FilterExit::Hangup => steps.extend(apps.steps(&owner, &hangup, None)),
+        }
+        text.push_str(&exten_block(FILTER_EXIT_EXTEN, &steps));
+        text.push('\n');
+        text.push_str(&list_contexts);
+        out.contexts.push_str(&text);
+
+        // `*47` dal telefono dell'interno.
+        let key = filter_key(slug, number);
+        toggle_text.push_str(&exten_block(
+            number,
+            &[
+                "Answer()".to_string(),
+                format!("Set(CHANNEL(language)={})", apps.language),
+                format!(
+                    "GotoIf($[{}]?off)",
+                    follow_me_on_test(&key, filter.active_copy)
+                ),
+                format!("Set(DB({key})=1)"),
+                format!("Playback({FOLLOW_ME_ON_SOUND})"),
+                "Hangup()".to_string(),
+                format!("(off)Set(DB({key})=0)"),
+                format!("Playback({FOLLOW_ME_OFF_SOUND})"),
+                "Hangup()".to_string(),
+            ],
+        ));
+
+        // `*48`: chi trasferisce (`YGG_AGENT`) è una segretaria?
+        bypass_text.push_str(&exten_block(
+            number,
+            &[
+                format!(
+                    "GotoIf($[${{DIALPLAN_EXISTS({},${{YGG_AGENT}},1)}}]?{pass})",
+                    filter_secretaries_context(slug, number)
+                ),
+                target,
+            ],
+        ));
+    }
+    toggle_text.push('\n');
+    bypass_text.push('\n');
+    out.contexts.push_str(&toggle_text);
+    out.contexts.push_str(&bypass_text);
+
+    let label = format!("{toggle},${{YGG_AGENT}},1");
+    out.internal
+        .push_str(&exten_block("*47", &caller_check(slug, &toggle, &label)));
+
+    // `*48{interno}`: chi trasferisce alla cieca (endpoint da
+    // `BLINDTRANSFER`, `PJSIP/{slug}-{interno}-{id}`), altrimenti chi chiama.
+    let prefix = format!("{slug}-");
+    let len = prefix.len();
+    let mut steps = vec![
+        "Set(YGG_SF_T=${FILTER(0-9a-zA-Z_,${EXTEN:3})})".to_string(),
+        "GotoIf($[\"${BLINDTRANSFER}\"=\"\"]?own)".to_string(),
+        "Set(YGG_EP=${CUT(BLINDTRANSFER,/,2)})".to_string(),
+        format!(
+            "Set(YGG_AGENT=${{IF($[\"${{YGG_EP:0:{len}}}\"=\"{prefix}\"]?${{YGG_EP:{len}}}:)}})"
+        ),
+        "Set(YGG_AGENT=${FILTER(0-9a-zA-Z_,${CUT(YGG_AGENT,-,1)})})".to_string(),
+        "Goto(check)".to_string(),
+    ];
+    let mut own = caller_identity(slug);
+    own[0] = format!("(own){}", own[0]);
+    steps.extend(own);
+    steps.extend([
+        format!(
+            "(check)GotoIf($[! ${{DIALPLAN_EXISTS({internal_callers},${{YGG_AGENT}},1)}}]?{})",
+            denied_target(slug)
+        ),
+        format!("GotoIf($[${{DIALPLAN_EXISTS({bypass},${{YGG_SF_T}},1)}}]?{bypass},${{YGG_SF_T}},1)"),
+        format!(
+            "GotoIf($[${{DIALPLAN_EXISTS({internal_callers},${{YGG_SF_T}},1)}}]?tenant-{slug}-sys_internal,${{YGG_SF_T}},1)"
+        ),
+        denied,
+    ]);
+    out.internal
+        .push_str(&exten_block(FILTER_PASS_PATTERN, &steps));
+}
+
+/// Il rifiuto dei servizi, come destinazione di `GotoIf`.
+fn denied_target(slug: &str) -> String {
+    format!("{},denied,1", services_context(slug))
 }

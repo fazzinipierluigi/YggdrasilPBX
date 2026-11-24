@@ -87,6 +87,7 @@ use crate::route::{
 use crate::schedule::{
     Schedule, ScheduleRule, day_matches, list_schedules, parse_hhmm, reaches_cycle,
 };
+use crate::secretary_filter::{SecretaryFilter, list_filters};
 use crate::settings::{DEFAULT_TIMEZONE, SystemLanguage, canonical_timezone, get_settings};
 use crate::sound::{Sound, list_sounds};
 use crate::trunk::{
@@ -1604,18 +1605,24 @@ pub fn mobile_reach(extension: &Extension, tenant: &MobileContext<'_>) -> Option
 }
 
 /// Codici di servizio esatti del context interno: accesso e uscita dalle
-/// postazioni, follow-me, operatori delle code. Un numero esterno può
-/// contenere `*`: anche [`SOUND_RECORD_PATTERN`] va controllato, con
-/// [`is_internal_number`].
-const SERVICE_CODES: [&str; 5] = ["*11", "*12", "*21", "*45", "*46"];
+/// postazioni, follow-me, operatori delle code, filtro segretaria. Un numero
+/// esterno può contenere `*`: anche [`SOUND_RECORD_PATTERN`] e
+/// [`FILTER_PASS_PATTERN`] vanno controllati, con [`is_internal_number`].
+const SERVICE_CODES: [&str; 6] = ["*11", "*12", "*21", "*45", "*46", "*47"];
 
 /// Exten della registrazione dal telefono (`*77` e il codice dell'audio).
 pub(crate) const SOUND_RECORD_PATTERN: &str = "_*77X!";
 
+/// Exten con cui la segretaria passa la chiamata all'interno filtrato
+/// (`*48` e il numero dell'interno, vedi `config_gen_services.rs`).
+pub(crate) const FILTER_PASS_PATTERN: &str = "_*48X!";
+
 /// `true` se `number` finisce nel context interno e non in una rotta in
-/// uscita: un numero fra `internal` o un codice di registrazione.
+/// uscita: un numero fra `internal`, un codice di registrazione o un `*48`.
 fn is_internal_number(internal: &HashSet<&str>, number: &str) -> bool {
-    internal.contains(number) || pattern_matches(SOUND_RECORD_PATTERN, number)
+    internal.contains(number)
+        || pattern_matches(SOUND_RECORD_PATTERN, number)
+        || pattern_matches(FILTER_PASS_PATTERN, number)
 }
 
 /// Rotte permesse dalla classe `class`, fra le rotte generate `usable` e
@@ -1679,12 +1686,16 @@ fn internal_numbers<'a>(extensions: &'a [Extension], queues: &'a [Queue]) -> Has
 /// chiamerebbe uno. Un interno a un solo telefono resta come nella Fase 1.
 ///
 /// Con un follow-me utilizzabile (`follow_me`) il primo passo controlla la
-/// sua chiave AstDB e, se è attivo, passa al suo context.
+/// sua chiave AstDB e, se è attivo, passa al suo context. Con un filtro
+/// segretaria (`filter`, la copia dello stato) lo precede il controllo del
+/// filtro (vedi `config_gen_services.rs`): prima il filtro, poi il flusso
+/// normale.
 fn extension_exten(
     slug: &str,
     plan: &ExtensionPlan<'_>,
     has_desks: bool,
     follow_me: Option<bool>,
+    filter: Option<bool>,
 ) -> String {
     let number = plan.extension.number.as_str();
     let mobile = plan
@@ -1693,12 +1704,13 @@ fn extension_exten(
         .unwrap_or_default();
     let desk = has_desks && plan.can_occupy;
     let contacts = plan.max_contacts > 1;
-    let check: Vec<String> = follow_me
-        .map(|active_copy| apps::follow_me_check(slug, number, active_copy))
+    let check: Vec<String> = filter
+        .map(|active_copy| services::filter_check(slug, number, active_copy))
         .into_iter()
+        .chain(follow_me.map(|active_copy| apps::follow_me_check(slug, number, active_copy)))
         .collect();
     if !desk && !contacts {
-        if follow_me.is_some() {
+        if !check.is_empty() {
             let mut steps = check;
             steps.push(format!("Dial(PJSIP/{slug}-{number}{mobile})"));
             return exten_block(number, &steps);
@@ -2102,6 +2114,8 @@ struct TenantData {
     /// generazione (vedi `config_gen_services.rs`).
     lots: Vec<ParkingLot>,
     page_groups: Vec<PageGroup>,
+    /// Filtri segretaria, controllati dalla generazione.
+    filters: Vec<SecretaryFilter>,
 }
 
 /// Perché un trunk non entra nella configurazione.
@@ -2280,6 +2294,7 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
         sounds: list_sounds(&db).await?,
         lots: list_lots(&db).await?,
         page_groups: list_page_groups(&db).await?,
+        filters: list_filters(&db).await?,
         extensions: list_extensions(&db).await?,
         trunks,
         queues,
@@ -3041,13 +3056,17 @@ pub async fn generate_config_at(
                     .map(|follow_me| (plan.extension.number.as_str(), follow_me))
             })
             .collect();
+        // Filtri segretaria utilizzabili, per interno.
+        let filters = services::usable_filters(slug_str, &tenant.filters, &tenant.extensions);
         let extended: HashSet<&str> = plans
             .iter()
             .filter(|plan| {
+                let number = plan.extension.number.as_str();
                 plan.mobile.is_some()
                     || plan.max_contacts > 1
                     || (has_desks && plan.can_occupy)
-                    || follow_me.contains_key(plan.extension.number.as_str())
+                    || follow_me.contains_key(number)
+                    || filters.contains_key(number)
             })
             .map(|plan| plan.extension.number.as_str())
             .collect();
@@ -3069,6 +3088,9 @@ pub async fn generate_config_at(
                 follow_me
                     .get(plan.extension.number.as_str())
                     .map(|chain| chain.active_copy),
+                filters
+                    .get(plan.extension.number.as_str())
+                    .map(|filter| filter.active_copy),
             ));
             for context in [
                 occupant_context(slug_str, plan, has_desks),
@@ -3233,8 +3255,8 @@ pub async fn generate_config_at(
             }
             internal_context.push_str(&format!("exten => {number},1,{goto}\n"));
         }
-        // Parcheggio e paging (vedi `config_gen_services.rs`): i loro numeri
-        // si aggiungono a quelli presi.
+        // Parcheggio, paging e filtro segretaria (vedi
+        // `config_gen_services.rs`): i numeri si aggiungono a quelli presi.
         let services = services::services_dialplan(
             &apps,
             &tenant.extensions,
@@ -3245,6 +3267,7 @@ pub async fn generate_config_at(
                 .collect(),
             &tenant.lots,
             &tenant.page_groups,
+            &filters,
             &taken,
         );
         internal_context.push_str(&services.internal);
@@ -3309,6 +3332,17 @@ mod tests {
             assert!(is_internal_number(&internal, number), "{number}");
         }
         for number in ["*77", "*7", "*77#", "0612345678", "+39061234"] {
+            assert!(!is_internal_number(&internal, number), "{number}");
+        }
+    }
+
+    #[test]
+    fn a_filter_code_is_never_an_external_number() {
+        let internal = super::internal_numbers(&[], &[]);
+        for number in ["*47", "*481", "*48102", "*48102345"] {
+            assert!(is_internal_number(&internal, number), "{number}");
+        }
+        for number in ["*48", "*4", "*48#", "*471"] {
             assert!(!is_internal_number(&internal, number), "{number}");
         }
     }

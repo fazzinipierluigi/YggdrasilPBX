@@ -112,8 +112,8 @@ const AGENT_IN_SOUND: &str = "agent-loginok";
 const AGENT_OUT_SOUND: &str = "agent-loggedoff";
 const PAUSED_SOUND: &str = "disabled";
 const RESUMED_SOUND: &str = "enabled";
-const FOLLOW_ME_ON_SOUND: &str = "activated";
-const FOLLOW_ME_OFF_SOUND: &str = "de-activated";
+pub(super) const FOLLOW_ME_ON_SOUND: &str = "activated";
+pub(super) const FOLLOW_ME_OFF_SOUND: &str = "de-activated";
 pub(super) const DENIED_SOUND: &str = "ss-noservice";
 /// Secondi in più del `Dial` del follow-me per la conferma di un passo
 /// esterno: due ascolti di `followme/options` (circa 4 s) con 5 s per il tasto.
@@ -512,6 +512,25 @@ impl<'a> AppTargets<'a> {
             }
             _ => vec![destination_goto(slug, destination)],
         }
+    }
+
+    /// Come [`AppTargets::steps`], per un'uscita che usa la classe di un
+    /// interno (`class`), come il follow-me: senza classe un'uscita esterna
+    /// vale per tutte le rotte ([`ALL_ROUTES`]).
+    pub(super) fn extension_steps(
+        &self,
+        owner: &str,
+        destination: &Destination,
+        class: Option<&str>,
+    ) -> Vec<String> {
+        if destination.kind != DestinationKind::External || class.is_some() {
+            return self.steps(owner, destination, class);
+        }
+        self.want_external(&destination.number, ALL_ROUTES, owner);
+        vec![
+            format!("Set(__YGG_XCLASS={ALL_ROUTES})"),
+            destination_goto(self.slug, destination),
+        ]
     }
 
     /// `warn` per ogni giro di salti automatici (IVR «nessuna scelta», ring
@@ -2027,7 +2046,7 @@ pub(super) fn together_mobile(mobile: Option<(&str, MobileMode)>) -> Option<&str
 /// Espressione «il follow-me è attivo»: decide la chiave di AstDB (`1` o
 /// `0`); a chiave assente vale la copia scritta nel dialplan, così un
 /// follow-me migrato funziona anche prima della semina (Ruling R10).
-fn follow_me_on_test(key: &str, active_copy: bool) -> String {
+pub(super) fn follow_me_on_test(key: &str, active_copy: bool) -> String {
     if active_copy {
         format!("\"${{DB({key})}}\"!=\"0\"")
     } else {

@@ -1,25 +1,37 @@
-//! Generazione dei servizi di chiamata (Fase 2, pezzo 4, Task 5): ingresso
-//! nell'applicazione Stasis `yggdrasil-services` dai numeri dei lotti di
-//! parcheggio, degli slot e dei gruppi di paging, rami di riserva, limiti
-//! assoluti e hint degli slot, provati con l'interprete del dialplan
+//! Generazione dei servizi di chiamata (Fase 2, pezzo 4, Task 5 e 6):
+//! ingresso nell'applicazione Stasis `yggdrasil-services` dai numeri dei
+//! lotti di parcheggio, degli slot e dei gruppi di paging e dalle chiamate
+//! dirette a un interno filtrato, rami di riserva, limiti assoluti, hint
+//! degli slot e codici `*47` e `*48`, provati con l'interprete del dialplan
 //! (`tests/dialplan/mod.rs`).
 
 mod common;
 mod dialplan;
 
 use dialplan::{Call, Dialplan, End, Outcome, find_exten, parse_dialplan, run};
+use mongodb::bson::doc;
 use std::collections::HashMap;
 use yggdrasil_db::{MigrationSet, TenantSlug, provision_tenant};
 use yggdrasil_telephony::class_of_service::create_class_of_service;
 use yggdrasil_telephony::config_gen::generate_config;
 use yggdrasil_telephony::config_gen::{PARK_RETURN_EXTEN, PARK_TIMEOUT_EXTEN, PARKER_VAR};
 use yggdrasil_telephony::extension::{create_extension, set_extension_options};
+use yggdrasil_telephony::follow_me::{FollowMe, FollowMeStep, set_follow_me};
 use yggdrasil_telephony::ivr::{Ivr, create_ivr};
 use yggdrasil_telephony::page_group::{PAGE_GROUPS_COLLECTION, PageGroup, create_page_group};
 use yggdrasil_telephony::parking::{
     PARKING_LOTS_COLLECTION, ParkTimeout, ParkingLot, create_lot, find_lot, update_lot,
 };
-use yggdrasil_telephony::route::{Destination, DestinationKind, create_inbound_route_with_class};
+use yggdrasil_telephony::queue::{QueueStrategy, create_queue};
+use yggdrasil_telephony::ring_group::{RingGroup, RingMember, create_ring_group};
+use yggdrasil_telephony::route::{
+    Destination, DestinationKind, TrunkGroup, create_inbound_route_with_class,
+    create_outbound_route,
+};
+use yggdrasil_telephony::secretary_filter::{
+    FilterExit, FilterStrategy, SECRETARY_FILTERS_COLLECTION, SecretaryFilter, create_filter,
+    find_filter,
+};
 use yggdrasil_telephony::sound::{SoundOrigin, create_sound};
 use yggdrasil_telephony::trunk::create_trunk;
 
@@ -695,4 +707,555 @@ async fn timeout_to_a_deleted_destination_goes_to_fallback() {
     );
     assert_eq!(outcome.endpoints(), ["acme-100"], "{outcome:?}");
     assert_eq!(outcome.vars["TIMEOUT(absolute)"], "0");
+}
+
+// Filtro segretaria (Task 6): ingresso in Stasis, ramo di riserva, `*47`
+// e `*48`.
+
+/// Il tenant di [`tenant`] con gli interni 103 e 104 e il filtro attivo
+/// dell'interno 102: segretarie 100 e 101, passano l'interno 103 e i
+/// numeri `0698765` e `_02X.`.
+async fn filtered(mongo: &common::TestMongo, slug: &str) -> mongodb::Database {
+    let db = tenant(mongo, slug).await;
+    for number in ["103", "104"] {
+        create_extension(&db, number, "Interno", slug)
+            .await
+            .unwrap();
+    }
+    let mut filter = SecretaryFilter::new("102", vec!["100".to_string(), "101".to_string()]);
+    filter.active_copy = true;
+    filter.pass_extensions = vec!["103".to_string()];
+    filter.pass_numbers = vec!["0698765".to_string(), "_02X.".to_string()];
+    create_filter(&db, &filter).await.unwrap();
+    db
+}
+
+/// Sostituisce il filtro dell'interno 102 con `change` applicato.
+async fn change_filter(db: &mongodb::Database, change: impl FnOnce(&mut SecretaryFilter)) {
+    let mut filter = find_filter(db, "102").await.unwrap().unwrap();
+    change(&mut filter);
+    db.collection::<SecretaryFilter>(SECRETARY_FILTERS_COLLECTION)
+        .replace_one(doc! { "extension": "102" }, &filter)
+        .await
+        .unwrap();
+}
+
+/// Chiamata esterna dal trunk verso `dialed`, con il numero `caller`.
+fn external(dialed: &str, caller: &str) -> Call {
+    Call {
+        number: dialed.to_string(),
+        endpoint: Some("acme-prov".to_string()),
+        vars: HashMap::from([("CALLERID(num)".to_string(), caller.to_string())]),
+        ..Call::default()
+    }
+}
+
+/// Come [`blind_transferred`], con l'interno `by` che trasferisce.
+fn transferred_by(by: &str, dialed: &str) -> Call {
+    let mut call = blind_transferred(dialed);
+    call.vars.insert(
+        "BLINDTRANSFER".to_string(),
+        format!("PJSIP/acme-{by}-0000000a"),
+    );
+    call
+}
+
+/// Fa girare `call` nel context interno di `acme`, come la raggiunge una
+/// destinazione di tipo interno.
+fn internal(generated: &Generated, call: &Call) -> Outcome {
+    run(
+        &generated.contexts,
+        "tenant-acme-sys_internal",
+        &call.number,
+        call,
+    )
+}
+
+const FILTER_STASIS: &str = "yggdrasil-services,filter,acme,102";
+
+#[tokio::test]
+async fn direct_call_to_active_filter_enters_stasis() {
+    let mongo = common::start().await;
+    filtered(&mongo, "acme").await;
+    let generated = generate(&mongo).await;
+
+    let outcome = dial(&generated, "acme", "104", &phone("acme", "104", "102"));
+    assert_eq!(outcome.stasis, [FILTER_STASIS], "{outcome:?}");
+    assert!(outcome.dials.is_empty(), "{outcome:?}");
+    assert_eq!(
+        outcome.vars["YGG_SERVICE_FALLBACK"],
+        "tenant-acme-filter-102,fallback,1"
+    );
+    // Chi chiama, già normalizzato, per il runtime.
+    assert_eq!(outcome.vars["YGG_SF_CALLER"], "104");
+    assert_eq!(outcome.vars["YGG_SF_INTERNAL"], "1");
+
+    // Una destinazione di tipo interno (la composizione diretta dell'IVR,
+    // da fuori) passa dallo stesso filtro.
+    let call = Call {
+        inputs: vec![Some("102".to_string())],
+        ..external(DID, "+39 333-1112222")
+    };
+    let outcome = run(&generated.contexts, "from-trunk-acme-prov", DID, &call);
+    assert_eq!(outcome.stasis, [FILTER_STASIS], "{outcome:?}");
+    assert_eq!(outcome.vars["YGG_SF_CALLER"], "+393331112222");
+    assert_eq!(outcome.vars["YGG_SF_INTERNAL"], "0");
+
+    // Il context del filtro ha le destinazioni del runtime, mai `T`.
+    let context = &generated.contexts["tenant-acme-filter-102"];
+    for exten in ["s", "screen", "pass", "exit", "fallback"] {
+        assert!(context.contains_key(exten), "{exten}");
+    }
+    assert!(!context.contains_key("T"));
+}
+
+#[tokio::test]
+async fn inactive_filter_rings_normally() {
+    let mongo = common::start().await;
+    let db = filtered(&mongo, "acme").await;
+    let generated = generate(&mongo).await;
+    // Spento da telefono: AstDB decide.
+    let mut call = phone("acme", "104", "102");
+    call.db
+        .insert("ygg/acme/secretary/102".to_string(), "0".to_string());
+    let outcome = dial(&generated, "acme", "104", &call);
+    assert!(outcome.stasis.is_empty(), "{outcome:?}");
+    assert_eq!(outcome.endpoints(), ["acme-102"]);
+
+    // Copia «spento» e chiave assente: squilla; chiave a 1: filtra.
+    change_filter(&db, |filter| filter.active_copy = false).await;
+    let generated = generate(&mongo).await;
+    let outcome = dial(&generated, "acme", "104", &phone("acme", "104", "102"));
+    assert!(outcome.stasis.is_empty(), "{outcome:?}");
+    assert_eq!(outcome.endpoints(), ["acme-102"]);
+    let mut call = phone("acme", "104", "102");
+    call.db
+        .insert("ygg/acme/secretary/102".to_string(), "1".to_string());
+    let outcome = dial(&generated, "acme", "104", &call);
+    assert_eq!(outcome.stasis, [FILTER_STASIS]);
+}
+
+#[tokio::test]
+async fn queue_and_ring_group_legs_skip_the_filter() {
+    let mongo = common::start().await;
+    let db = filtered(&mongo, "acme").await;
+    create_queue(
+        &db,
+        "600",
+        "Coda",
+        QueueStrategy::RingAll,
+        vec!["102".to_string()],
+    )
+    .await
+    .unwrap();
+    let group = RingGroup::new(
+        "commerciale",
+        vec![RingMember::Extension("102".to_string())],
+        hangup(),
+    );
+    create_ring_group(&db, &group).await.unwrap();
+    let generated = generate(&mongo).await;
+
+    let call = phone("acme", "104", "102");
+    let agent = run(&generated.contexts, "tenant-acme-sys_agent", "102", &call);
+    assert!(agent.stasis.is_empty(), "{agent:?}");
+    assert_eq!(agent.endpoints(), ["acme-102"]);
+
+    let call = phone("acme", "104", "s");
+    let ringing = run(
+        &generated.contexts,
+        "tenant-acme-rg_commerciale",
+        "s",
+        &call,
+    );
+    assert!(ringing.stasis.is_empty(), "{ringing:?}");
+    assert_eq!(ringing.endpoints(), ["acme-102"]);
+}
+
+#[tokio::test]
+async fn fallback_keeps_all_exceptions() {
+    let mongo = common::start().await;
+    filtered(&mongo, "acme").await;
+    let generated = generate(&mongo).await;
+
+    // Segretarie, interno che passa e l'interno stesso: squilla l'interno.
+    for from in ["100", "101", "103", "102"] {
+        let outcome = dial(
+            &generated,
+            "acme",
+            from,
+            &failing(phone("acme", from, "102")),
+        );
+        assert_eq!(outcome.stasis, [FILTER_STASIS], "{from}");
+        assert_eq!(outcome.endpoints(), ["acme-102"], "{from}: {outcome:?}");
+    }
+    // Numeri che passano, esatti o pattern, anche scritti con spazi.
+    for caller in ["0698765", "0212345", "02 1234-5"] {
+        let outcome = internal(&generated, &failing(external("102", caller)));
+        assert_eq!(outcome.endpoints(), ["acme-102"], "{caller}: {outcome:?}");
+    }
+    // Il numero di un interno che passa, da fuori, non passa: squillano le
+    // segretarie (risponde la prima).
+    let outcome = internal(&generated, &failing(external("102", "103")));
+    assert_eq!(outcome.endpoints(), ["acme-100"], "{outcome:?}");
+    // L'interno 103 di un altro tenant non è un interno di `acme`.
+    tenant(&mongo, "beta").await;
+    let generated = generate(&mongo).await;
+    let outcome = internal(&generated, &failing(phone("beta", "103", "102")));
+    assert_eq!(outcome.endpoints(), ["acme-100"], "{outcome:?}");
+}
+
+#[tokio::test]
+async fn fallback_screens_others_then_no_answer() {
+    let mongo = common::start().await;
+    let db = filtered(&mongo, "acme").await;
+    let generated = generate(&mongo).await;
+    let no_answer = |mut call: Call, who: &[&str]| {
+        for number in who {
+            call.outcomes
+                .insert(format!("acme-{number}"), "NOANSWER".to_string());
+        }
+        call
+    };
+
+    // `ring_all`: le segretarie insieme, per il loro tempo.
+    let outcome = dial(
+        &generated,
+        "acme",
+        "104",
+        &failing(phone("acme", "104", "102")),
+    );
+    assert_eq!(outcome.endpoints(), ["acme-100"], "{outcome:?}");
+    assert_eq!(outcome.end, End::Answered);
+    assert!(
+        outcome.dial_args.contains(
+            &"Local/m1@tenant-acme-filter-102&Local/m2@tenant-acme-filter-102,20".to_string()
+        ),
+        "{outcome:?}"
+    );
+    // Nessuna risposta: `ring_target` fa squillare l'interno.
+    let call = no_answer(failing(phone("acme", "104", "102")), &["100", "101"]);
+    let outcome = dial(&generated, "acme", "104", &call);
+    assert_eq!(
+        outcome.endpoints(),
+        ["acme-100", "acme-101", "acme-102"],
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.stasis.len(), 1);
+
+    // `ordered`, 30 s ciascuna; poi riaggancio.
+    change_filter(&db, |filter| {
+        filter.strategy = FilterStrategy::Ordered;
+        filter.ring_seconds = 30;
+        filter.no_answer = FilterExit::Hangup;
+    })
+    .await;
+    let generated = generate(&mongo).await;
+    let call = no_answer(failing(phone("acme", "104", "102")), &["100"]);
+    let outcome = dial(&generated, "acme", "104", &call);
+    assert_eq!(outcome.endpoints(), ["acme-100", "acme-101"], "{outcome:?}");
+    for leg in ["m1", "m2"] {
+        let args = format!("Local/{leg}@tenant-acme-filter-102,30");
+        assert!(outcome.dial_args.contains(&args), "{outcome:?}");
+    }
+    let call = no_answer(failing(phone("acme", "104", "102")), &["100", "101"]);
+    let outcome = dial(&generated, "acme", "104", &call);
+    assert_eq!(outcome.endpoints(), ["acme-100", "acme-101"], "{outcome:?}");
+    assert_eq!(outcome.end, End::Hangup);
+
+    // Una destinazione.
+    change_filter(&db, |filter| {
+        filter.no_answer = FilterExit::Destination(to(DestinationKind::Extension, "103"));
+    })
+    .await;
+    let generated = generate(&mongo).await;
+    let call = no_answer(failing(phone("acme", "104", "102")), &["100", "101"]);
+    let outcome = dial(&generated, "acme", "104", &call);
+    assert_eq!(
+        outcome.endpoints(),
+        ["acme-100", "acme-101", "acme-103"],
+        "{outcome:?}"
+    );
+
+    // Il runtime arriva a `screen` ed `exit` con `continue`: stessi passi.
+    let call = no_answer(external("screen", CALLER), &["100", "101"]);
+    let outcome = run(
+        &generated.contexts,
+        "tenant-acme-filter-102",
+        "screen",
+        &call,
+    );
+    assert_eq!(outcome.endpoints(), ["acme-100", "acme-101", "acme-103"]);
+    let outcome = run(
+        &generated.contexts,
+        "tenant-acme-filter-102",
+        "exit",
+        &external("exit", CALLER),
+    );
+    assert_eq!(outcome.endpoints(), ["acme-103"]);
+}
+
+#[tokio::test]
+async fn fallback_with_no_valid_secretary_takes_the_exit() {
+    let mongo = common::start().await;
+    let db = filtered(&mongo, "acme").await;
+    // Segretarie cancellate (documento scritto a mano): saltate.
+    change_filter(&db, |filter| {
+        filter.secretaries = vec!["998".to_string(), "101".to_string()];
+    })
+    .await;
+    let generated = generate(&mongo).await;
+    let mut call = failing(phone("acme", "104", "102"));
+    call.outcomes
+        .insert("acme-101".to_string(), "NOANSWER".to_string());
+    let outcome = dial(&generated, "acme", "104", &call);
+    assert_eq!(outcome.endpoints(), ["acme-101", "acme-102"], "{outcome:?}");
+
+    change_filter(&db, |filter| {
+        filter.secretaries = vec!["998".to_string(), "999".to_string()];
+    })
+    .await;
+    let generated = generate(&mongo).await;
+    let outcome = dial(
+        &generated,
+        "acme",
+        "104",
+        &failing(phone("acme", "104", "102")),
+    );
+    assert_eq!(outcome.endpoints(), ["acme-102"], "{outcome:?}");
+    let outcome = run(
+        &generated.contexts,
+        "tenant-acme-filter-102",
+        "screen",
+        &external("screen", CALLER),
+    );
+    assert_eq!(outcome.endpoints(), ["acme-102"], "{outcome:?}");
+
+    // Un filtro senza il suo interno è ignorato.
+    db.collection::<SecretaryFilter>(SECRETARY_FILTERS_COLLECTION)
+        .insert_one(SecretaryFilter::new("555", vec!["100".to_string()]))
+        .await
+        .unwrap();
+    let generated = generate(&mongo).await;
+    assert!(!generated.contexts.contains_key("tenant-acme-filter-555"));
+    assert!(generated.logs.contains("555"), "{}", generated.logs);
+}
+
+#[tokio::test]
+async fn star47_toggles_only_own_filter() {
+    let mongo = common::start().await;
+    filtered(&mongo, "acme").await;
+    let generated = generate(&mongo).await;
+    let key = "ygg/acme/secretary/102";
+
+    // Copia «attivo», chiave assente: spegne.
+    let outcome = dial(&generated, "acme", "102", &phone("acme", "102", "*47"));
+    assert_eq!(outcome.db[key], "0", "{outcome:?}");
+    assert_eq!(outcome.played, ["de-activated"]);
+    let mut call = phone("acme", "102", "*47");
+    call.db.insert(key.to_string(), "0".to_string());
+    let outcome = dial(&generated, "acme", "102", &call);
+    assert_eq!(outcome.db[key], "1");
+    assert_eq!(outcome.played, ["activated"]);
+
+    // Un interno senza filtro, una segretaria, un altro tenant: rifiuto.
+    for call in [
+        phone("acme", "104", "*47"),
+        phone("acme", "100", "*47"),
+        phone("beta", "102", "*47"),
+    ] {
+        let outcome = internal(&generated, &call);
+        assert!(outcome.db.is_empty(), "{outcome:?}");
+        assert_eq!(outcome.played, ["ss-noservice"]);
+    }
+}
+
+#[tokio::test]
+async fn star48_passes_only_for_a_secretary() {
+    let mongo = common::start().await;
+    filtered(&mongo, "acme").await;
+    let generated = generate(&mongo).await;
+
+    // La segretaria compone o trasferisce alla cieca: squilla l'interno.
+    for call in [
+        phone("acme", "100", "*48102"),
+        transferred_by("101", "*48102"),
+    ] {
+        let outcome = internal(&generated, &call);
+        assert!(outcome.stasis.is_empty(), "{outcome:?}");
+        assert_eq!(outcome.endpoints(), ["acme-102"], "{outcome:?}");
+    }
+    // Chi non è segretaria segue il filtro normale.
+    for call in [
+        phone("acme", "104", "*48102"),
+        transferred_by("104", "*48102"),
+    ] {
+        let outcome = internal(&generated, &call);
+        assert_eq!(outcome.stasis, [FILTER_STASIS], "{outcome:?}");
+    }
+    // Un interno senza filtro squilla; un numero che non è un interno no.
+    let outcome = internal(&generated, &phone("acme", "100", "*48104"));
+    assert_eq!(outcome.endpoints(), ["acme-104"]);
+    let outcome = internal(&generated, &phone("acme", "100", "*48999"));
+    assert!(outcome.dials.is_empty(), "{outcome:?}");
+    assert_eq!(outcome.played, ["ss-noservice"]);
+}
+
+#[tokio::test]
+async fn star48_is_unreachable_from_trunk() {
+    let mongo = common::start().await;
+    filtered(&mongo, "acme").await;
+    tenant(&mongo, "beta").await;
+    let generated = generate(&mongo).await;
+    let trunk = "from-trunk-acme-prov";
+    // Un DID `*48102` prende il ramo «DID senza rotta».
+    let outcome = run(
+        &generated.contexts,
+        trunk,
+        "*48102",
+        &external("*48102", CALLER),
+    );
+    assert!(
+        outcome.stasis.is_empty() && outcome.dials.is_empty(),
+        "{outcome:?}"
+    );
+    // La composizione diretta dell'IVR raggiunge solo gli interni.
+    assert!(!generated.contexts["tenant-acme-ivr_menu"].contains_key("_*48X!"));
+    // Un canale del trunk senza trasferimento, o trasferito da un altro
+    // tenant, non è un interno: rifiuto.
+    let mut forged = blind_transferred("*48102");
+    forged.vars.insert(
+        "BLINDTRANSFER".to_string(),
+        "PJSIP/beta-100-0000000b".to_string(),
+    );
+    for call in [external("*48102", "100"), forged] {
+        let outcome = internal(&generated, &call);
+        assert!(outcome.stasis.is_empty(), "{outcome:?}");
+        assert!(outcome.dials.is_empty(), "{outcome:?}");
+        assert_eq!(outcome.played, ["ss-noservice"]);
+    }
+}
+
+#[tokio::test]
+async fn external_number_shaped_like_star48_is_refused() {
+    let mongo = common::start().await;
+    let db = filtered(&mongo, "acme").await;
+    create_outbound_route(
+        &db,
+        "codice",
+        1,
+        "*48102",
+        0,
+        "",
+        &TrunkGroup::single("prov"),
+        Some("0699999999"),
+    )
+    .await
+    .unwrap();
+    // L'interno 102 è senza classe: la sua uscita esterna vale per tutte
+    // le rotte.
+    change_filter(&db, |filter| {
+        filter.no_answer = FilterExit::Destination(to(DestinationKind::External, "*48102"));
+    })
+    .await;
+    let generated = generate(&mongo).await;
+    let outcome = run(
+        &generated.contexts,
+        "tenant-acme-filter-102",
+        "exit",
+        &external("exit", CALLER),
+    );
+    assert!(outcome.dials.is_empty(), "{outcome:?}");
+    assert_eq!(
+        outcome.events,
+        ["YggStep,kind: external,number: *48102,class: *,status: refused"]
+    );
+}
+
+#[tokio::test]
+async fn pass_flows_into_follow_me() {
+    let mongo = common::start().await;
+    let db = filtered(&mongo, "acme").await;
+    let mut follow_me = FollowMe::new(vec![FollowMeStep {
+        destination: to(DestinationKind::Extension, "104"),
+        ring_s: 20,
+    }]);
+    follow_me.active_copy = true;
+    assert!(set_follow_me(&db, "102", Some(&follow_me)).await.unwrap());
+    let generated = generate(&mongo).await;
+    let follows = |outcome: &Outcome| {
+        outcome
+            .events
+            .iter()
+            .any(|event| event.contains("kind: follow_me"))
+    };
+
+    // Prima il filtro, poi il follow-me.
+    let outcome = dial(&generated, "acme", "104", &phone("acme", "104", "102"));
+    assert_eq!(outcome.stasis, [FILTER_STASIS]);
+    assert!(!follows(&outcome), "{outcome:?}");
+    // Il runtime manda a `pass`.
+    let outcome = run(
+        &generated.contexts,
+        "tenant-acme-filter-102",
+        "pass",
+        &external("pass", CALLER),
+    );
+    assert!(outcome.stasis.is_empty(), "{outcome:?}");
+    assert!(follows(&outcome), "{outcome:?}");
+    // Ramo di riserva (una segretaria) e `*48`.
+    let outcome = dial(
+        &generated,
+        "acme",
+        "100",
+        &failing(phone("acme", "100", "102")),
+    );
+    assert!(follows(&outcome), "{outcome:?}");
+    let outcome = internal(&generated, &phone("acme", "100", "*48102"));
+    assert!(follows(&outcome), "{outcome:?}");
+}
+
+#[tokio::test]
+async fn filtered_secretary_is_not_filtered_twice() {
+    let mongo = common::start().await;
+    let db = filtered(&mongo, "acme").await;
+    // La segretaria 100 ha a sua volta un filtro attivo.
+    let mut own = SecretaryFilter::new("100", vec!["103".to_string()]);
+    own.active_copy = true;
+    create_filter(&db, &own).await.unwrap();
+    let generated = generate(&mongo).await;
+
+    // Le segretarie squillano direttamente, senza il loro filtro.
+    let outcome = dial(
+        &generated,
+        "acme",
+        "104",
+        &failing(phone("acme", "104", "102")),
+    );
+    assert_eq!(outcome.stasis, [FILTER_STASIS], "{outcome:?}");
+    assert_eq!(outcome.endpoints(), ["acme-100"]);
+
+    // Una chiamata che lascia il filtro non lo riattraversa: `pass` ed
+    // `exit` verso l'interno, e la stessa chiamata che torna all'interno.
+    for exten in ["pass", "exit"] {
+        let outcome = run(
+            &generated.contexts,
+            "tenant-acme-filter-102",
+            exten,
+            &external(exten, CALLER),
+        );
+        assert!(outcome.stasis.is_empty(), "{exten}: {outcome:?}");
+        assert_eq!(outcome.endpoints(), ["acme-102"], "{exten}");
+        assert_eq!(outcome.vars["YGG_FILTERED_102"], "1");
+        let mut again = external("102", CALLER);
+        again.vars = outcome.vars.clone();
+        let outcome = internal(&generated, &again);
+        assert!(outcome.stasis.is_empty(), "{exten}: {outcome:?}");
+    }
+    // Il segno vale solo per l'interno 102: il filtro della 100 resta.
+    let mut call = external("100", CALLER);
+    call.vars
+        .insert("YGG_FILTERED_102".to_string(), "1".to_string());
+    let outcome = internal(&generated, &call);
+    assert_eq!(outcome.stasis, ["yggdrasil-services,filter,acme,100"]);
 }

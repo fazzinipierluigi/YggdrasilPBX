@@ -22,7 +22,10 @@
 //!   `UnpauseQueueMember` cambiano i membri, letti con `QUEUE_MEMBER_LIST`,
 //!   `QUEUE_MEMBER(…,paused,…)` e `FIELDNUM` (Task 6 del pezzo 3);
 //! - `Stasis` con l'applicazione non connessa prosegue al passo seguente con
-//!   `STASISSTATUS=FAILED` (Task 1 del pezzo 4).
+//!   `STASISSTATUS=FAILED` (Task 1 del pezzo 4);
+//! - `DIALPLAN_EXISTS(context,exten,1)` vale anche per un exten che
+//!   corrisponde a un pattern del context; `CUT(var,delim,n)` è il campo
+//!   `n` (da 1) di `var`.
 
 #![allow(dead_code)]
 
@@ -533,9 +536,19 @@ impl Machine<'_> {
             let parts: Vec<&str> = args.split(',').collect();
             return bool_value(match parts.as_slice() {
                 [context] => shared.context_names.contains(*context),
-                [context, exten, _] => shared
-                    .extens
-                    .contains(&(context.to_string(), exten.to_string())),
+                // Come Asterisk (`ast_exists_extension`), anche i pattern
+                // del context: i numeri che passano il filtro segretaria.
+                [context, exten, _] => {
+                    shared
+                        .extens
+                        .contains(&(context.to_string(), exten.to_string()))
+                        || shared.extens.iter().any(|(known, name)| {
+                            known == context
+                                && name.starts_with('_')
+                                && !exten.is_empty()
+                                && pattern_matches(name, exten)
+                        })
+                }
                 _ => panic!("DIALPLAN_EXISTS({args})"),
             });
         }
@@ -576,6 +589,22 @@ impl Machine<'_> {
             let list = self.vars.get(name).cloned().unwrap_or_default();
             let position = list.split(',').position(|field| field == value);
             return position.map_or(0, |index| index + 1).to_string();
+        }
+        if let Some(args) = call("CUT") {
+            let parts: Vec<&str> = match args.split_once(",\\,,") {
+                Some((name, field)) => vec![name, ",", field],
+                None => args.splitn(3, ',').collect(),
+            };
+            let [name, delimiter, field] = parts.as_slice() else {
+                panic!("CUT({args})");
+            };
+            let index: usize = field.parse().unwrap();
+            let value = self.vars.get(*name).cloned().unwrap_or_default();
+            return value
+                .split(*delimiter)
+                .nth(index - 1)
+                .unwrap_or_default()
+                .to_string();
         }
         if let Some(value) = call("LEN") {
             return value.chars().count().to_string();
