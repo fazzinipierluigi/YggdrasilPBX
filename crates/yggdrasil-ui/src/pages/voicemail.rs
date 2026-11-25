@@ -79,12 +79,12 @@ fn BoxesGrid(rows: Vec<VoicemailBoxRow>, tenant: String) -> impl IntoView {
     let total = rows.len();
     let rows = Signal::stored(rows);
     let columns = vec![
-        GridColumn::new("extension", "Interno", 140)
+        GridColumn::new("extension", "Interno", 115)
             .primary()
             .pinned()
             .class("font-mono"),
-        GridColumn::new("state", "Stato", 120),
-        GridColumn::new("messages", "Messaggi", 220)
+        GridColumn::new("state", "Stato", 90),
+        GridColumn::new("messages", "Messaggi", 170)
             .grow()
             .class("tabular-nums"),
     ];
@@ -213,7 +213,7 @@ fn MessagesCard(
         GridColumn::new("caller", "Chiamante", 200)
             .grow()
             .hideable(),
-        GridColumn::new("duration", "Durata", 90)
+        GridColumn::new("duration", "Durata", 110)
             .hideable()
             .class("font-mono tabular-nums"),
     ];

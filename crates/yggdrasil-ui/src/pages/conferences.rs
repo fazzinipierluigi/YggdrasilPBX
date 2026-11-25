@@ -520,7 +520,7 @@ fn ParticipantActions(
     let kick = move || {
         if confirming.get() {
             view! {
-                {command_form(action, fields.clone(), "kick", "Conferma espulsione", ButtonVariant::Destructive)}
+                {command_form(action, fields.clone(), "kick", "Espelli ora", ButtonVariant::Destructive)}
                 <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=move |_| confirming.set(false)>
                     "Annulla"
                 </Button>
@@ -559,20 +559,20 @@ fn LiveCard(
             .and_then(Result::err)
             .or_else(|| room.value().get().and_then(Result::err))
     });
-    // I comandi stanno in una colonna normale, non in quella fissa a destra:
-    // su un telefono scorrono con il resto della riga e non coprono chi è
-    // in sala.
-    let mut columns = vec![
-        GridColumn::new("caller", "Chi", 170).class("font-mono"),
+    // I comandi subito dopo chi è in sala, in una colonna normale: su un
+    // telefono (390 px) nome e comandi stanno nella larghezza della scheda,
+    // il resto si legge scorrendo la griglia.
+    let mut columns = vec![GridColumn::new("caller", "Chi", 130).class("font-mono")];
+    if can_write {
+        columns.push(GridColumn::new("commands", "Comandi", 200));
+    }
+    columns.extend([
         GridColumn::new("role", "Ruolo", 120),
         GridColumn::new("muted", "Audio", 110),
         GridColumn::new("time", "In sala da", 110)
             .grow()
             .class("font-mono tabular-nums"),
-    ];
-    if can_write {
-        columns.push(GridColumn::new("commands", "Comandi", 300));
-    }
+    ]);
     let (cell_tenant, cell_number) = (tenant.clone(), number.clone());
     let cell = Arc::new(
         move |row: &ConferenceParticipantRow, column: &'static str| {
@@ -614,7 +614,7 @@ fn LiveCard(
     let grid = view! {
         <ListGrid label="Chi è in sala" columns=columns rows=rows row_key=row_key cell=cell
             row_href=Arc::new(|_: &ConferenceParticipantRow| None)
-            toolbar=toolbar empty=empty unbounded=true />
+            toolbar=toolbar empty=empty />
     };
     let room_commands = can_write.then(|| {
         let (lock_tenant, lock_number) = (tenant.clone(), number.clone());

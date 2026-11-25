@@ -4,8 +4,8 @@
 
 use crate::call_apps::{
     DESTINATION_FOREIGN_HINT, DESTINATION_NO_ITEMS, DESTINATION_NO_LIST, DestinationContext,
-    EXTERNAL_CLASS_HINT, SOUND_NO_LIST, VOICEMAIL_GREETINGS, destination_kinds, greeting_label,
-    refused_exit_text,
+    EXTERNAL_CLASS_HINT, GREETING_KEPT, SOUND_NO_LIST, VOICEMAIL_GREETINGS, destination_kinds,
+    greeting_label, refused_exit_text,
 };
 use crate::components::ui::alert::{Alert, AlertTitle};
 use crate::components::ui::field::{
@@ -77,6 +77,10 @@ pub fn DestinationEditor(
     /// L'elemento non ha la classe per le uscite esterne.
     #[prop(optional, into)]
     class_missing: Signal<bool>,
+    /// Il modulo non salva il saluto della casella (rotte in entrata): al
+    /// posto della scelta, l'avviso che resta quello salvato.
+    #[prop(optional)]
+    keeps_greeting: bool,
 ) -> impl IntoView {
     let kinds = destination_kinds(context);
     let current_kind = value.with_untracked(|destination| destination.kind.clone());
@@ -214,6 +218,14 @@ pub fn DestinationEditor(
     let greeting = move || {
         let id = greeting_id.clone();
         (kind_now.get() == DestinationType::Voicemail.value()).then(move || {
+            if keeps_greeting {
+                return view! {
+                    <FieldDescription class="pt-6 text-xs" attr:data-name="GreetingKept">
+                        {GREETING_KEPT}
+                    </FieldDescription>
+                }
+                .into_any();
+            }
             let current = value
                 .with_untracked(|destination| destination.greeting.clone())
                 .unwrap_or_else(|| VOICEMAIL_GREETINGS[0].to_string());
@@ -238,6 +250,7 @@ pub fn DestinationEditor(
                     </SelectNative>
                 </Field>
             }
+            .into_any()
         })
     };
     let warning = move || {

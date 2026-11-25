@@ -850,6 +850,104 @@ async fn destination_picker_offers_voicemail_and_conference() {
     assert_eq!(value["fallback"]["greeting"], "busy", "{value}");
 }
 
+#[tokio::test]
+async fn inbound_route_keeps_the_voicemail_greeting() {
+    use yggdrasil_server::services::routes::{
+        NewInboundRoute, create_inbound_route, get_inbound_route,
+    };
+    use yggdrasil_server::services::trunks::{NewTrunk, create_trunk};
+    let fixture = fixture().await;
+    let router = ui::router(fixture.state.clone());
+    let context = tenant(&fixture.state);
+    enable_box(&fixture.state).await;
+    create_trunk(
+        &fixture.state,
+        &context,
+        NewTrunk {
+            name: "sede".to_string(),
+            display_name: "Sede".to_string(),
+            host: "sip.example.it".to_string(),
+            port: 5060,
+            username: Some("utente".to_string()),
+            password: Some("segreto".to_string()),
+            auth_mode: None,
+            caller_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    // Il saluto «occupato» scritto da REST.
+    let mut destination = Destination::new(DestinationKind::Voicemail, "100");
+    destination.greeting = Some(Greeting::Busy);
+    create_inbound_route(
+        &fixture.state,
+        &context,
+        NewInboundRoute {
+            name: "segreteria".to_string(),
+            trunk: "sede".to_string(),
+            did: "0212345678".to_string(),
+            destination: destination.clone(),
+            external_class: None,
+        },
+    )
+    .await
+    .unwrap();
+    let writer = user_with(
+        &fixture.state,
+        "rotte",
+        &[
+            (Module::Routes, Level::Scrittura),
+            (Module::Trunks, Level::Elenco),
+            (Module::Voicemail, Level::Elenco),
+        ],
+    )
+    .await;
+    // La pagina non offre una scelta del saluto che non verrebbe salvata.
+    let detail = page(&router, "/acme/admin/inbound-routes/segreteria", &writer).await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    assert!(
+        detail.body.contains("data-name=\"GreetingKept\""),
+        "{}",
+        detail.body
+    );
+    // Salvata dal pannello senza cambiare nulla: il saluto resta.
+    let saved = call(
+        &router,
+        "inbound_route_update",
+        "tenant=acme&name=segreteria&trunk=sede&did=0212345678&destination_type=voicemail&destination_number=100&destination_priority=&external_class=&full_editor=true",
+        &writer,
+    )
+    .await;
+    assert!(
+        saved.status.is_redirection() || saved.status.is_success(),
+        "{}",
+        saved.body
+    );
+    let route = get_inbound_route(&fixture.state, &context, "segreteria")
+        .await
+        .unwrap();
+    assert_eq!(route.destination, destination);
+    // Come la TUI: modulo completo senza priorità né saluto, con un altro
+    // numero chiamato. Il saluto resta.
+    let saved = call(
+        &router,
+        "inbound_route_update",
+        "tenant=acme&name=segreteria&trunk=sede&did=0212345679&destination_type=voicemail&destination_number=100&full_editor=true",
+        &writer,
+    )
+    .await;
+    assert!(
+        saved.status.is_redirection() || saved.status.is_success(),
+        "{}",
+        saved.body
+    );
+    let route = get_inbound_route(&fixture.state, &context, "segreteria")
+        .await
+        .unwrap();
+    assert_eq!(route.did, "0212345679");
+    assert_eq!(route.destination.greeting, Some(Greeting::Busy));
+}
+
 #[test]
 fn shared_ranges_match_the_domain() {
     use yggdrasil_telephony::{conference, voicemail as vm};

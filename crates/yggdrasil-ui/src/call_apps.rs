@@ -444,6 +444,9 @@ pub const ROOM_DEFAULT_MEMBERS: u32 = 50;
 /// Saluti di una destinazione `voicemail`, il predefinito per primo.
 pub const VOICEMAIL_GREETINGS: [&str; 3] = ["unavailable", "busy", "none"];
 
+/// Rotte in entrata: il modulo non cambia il saluto della casella.
+pub const GREETING_KEPT: &str = "Il saluto resta quello salvato per questa rotta.";
+
 /// Saluto in italiano.
 pub fn greeting_label(value: &str) -> &'static str {
     match value {

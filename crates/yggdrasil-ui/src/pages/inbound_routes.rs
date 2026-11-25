@@ -523,6 +523,7 @@ fn DestinationField(
                 choices=choices
                 message=message
                 class_missing=class_missing
+                keeps_greeting=true
             />
             <div class:hidden=move || !external.get() && class.with(String::is_empty)>
                 <ExternalClassField value=class classes=classes needed=external message=class_message />

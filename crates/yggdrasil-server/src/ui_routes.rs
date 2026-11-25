@@ -565,11 +565,19 @@ pub fn inbound_route_update(tenant: String, input: InboundRouteInput) -> ManageF
             // La priorità letta resta se il tipo resta `queue`.
             current.destination.priority.map(|p| p.to_string())
         };
-        let destination = destination_from_form(
+        let mut destination = destination_from_form(
             &input.destination_type,
             input.destination_number,
             priority.as_deref(),
         )?;
+        // Il modulo della rotta (web e TUI) non porta il saluto della
+        // casella: se la destinazione resta una casella, resta quello
+        // salvato (anche da REST).
+        if destination.kind == DestinationKind::Voicemail
+            && current.destination.kind == DestinationKind::Voicemail
+        {
+            destination.greeting = current.destination.greeting;
+        }
         let class = input
             .external_class
             .map(|class| class.trim().to_string())
