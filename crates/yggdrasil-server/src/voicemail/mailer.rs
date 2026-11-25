@@ -40,7 +40,8 @@ pub enum MailError {
     /// Messaggio o parametri TLS non costruibili.
     #[error("composizione dell'email non riuscita: {0}")]
     Build(String),
-    /// Il server SMTP non è raggiungibile o ha rifiutato.
+    /// Il server SMTP non è raggiungibile o ha rifiutato: solo tipo e codice,
+    /// mai il testo della risposta.
     #[error("invio SMTP non riuscito: {0}")]
     Smtp(String),
     #[error("errore del database: {0}")]
@@ -145,7 +146,23 @@ pub async fn send_mail(settings: &SmtpSettings, mail: OutgoingMail) -> Result<()
         .send(message)
         .await
         .map(|_| ())
-        .map_err(|error| MailError::Smtp(error.to_string()))
+        .map_err(|error| MailError::Smtp(smtp_error_kind(&error)))
+}
+
+/// Tipo e codice di un errore SMTP, senza il testo della risposta del
+/// server: un MTA ripete spesso l'indirizzo del destinatario
+/// (`550 5.1.1 <utente@dominio>: Recipient address rejected`), che non deve
+/// finire nei log.
+fn smtp_error_kind(error: &lettre::transport::smtp::Error) -> String {
+    match error.status() {
+        Some(code) if error.is_permanent() => format!("rifiuto permanente del server ({code})"),
+        Some(code) => format!("rifiuto temporaneo del server ({code})"),
+        None if error.is_timeout() => "tempo scaduto".to_string(),
+        None if error.is_tls() => "errore TLS".to_string(),
+        None if error.is_response() => "risposta del server non valida".to_string(),
+        None if error.is_client() => "errore del client SMTP".to_string(),
+        None => "connessione al server non riuscita".to_string(),
+    }
 }
 
 /// «Invia una email di prova» del pannello: un'email al mittente stesso con

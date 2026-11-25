@@ -391,12 +391,23 @@ async fn active_tenants(mongo: &MongoContext) -> Vec<TenantSlug> {
     }
 }
 
-/// `true` per un evento che riguarda una cartella `INBOX`.
+/// `true` per un cambiamento in una cartella `INBOX`: file creato, scritto,
+/// rinominato o tolto. Aperture, letture, chiusure e metadati no: sono anche
+/// le letture della scansione stessa (`spool::list`, l'audio dell'allegato),
+/// e sveglierebbero un'altra scansione a ogni giro.
 fn touches_inbox(event: &notify::Event) -> bool {
-    event.paths.iter().any(|path| {
-        path.components()
-            .any(|component| component == Component::Normal("INBOX".as_ref()))
-    })
+    use notify::EventKind;
+    use notify::event::ModifyKind;
+    let change = match &event.kind {
+        EventKind::Create(_) | EventKind::Remove(_) => true,
+        EventKind::Modify(kind) => !matches!(kind, ModifyKind::Metadata(_)),
+        EventKind::Access(_) | EventKind::Any | EventKind::Other => false,
+    };
+    change
+        && event.paths.iter().any(|path| {
+            path.components()
+                .any(|component| component == Component::Normal("INBOX".as_ref()))
+        })
 }
 
 /// Osservatore ricorsivo della radice dello spool; `None` se la radice non
@@ -411,7 +422,10 @@ fn start_watcher(spool_root: &Path, wake: Arc<tokio::sync::Notify>) -> Option<Re
             wake.notify_one();
         }
     };
-    let watcher = RecommendedWatcher::new(handler, notify::Config::default()).and_then(|mut w| {
+    // Solo creazioni, modifiche e rimozioni: il predefinito di notify 9
+    // aggiunge aperture e chiusure.
+    let config = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
+    let watcher = RecommendedWatcher::new(handler, config).and_then(|mut w| {
         w.watch(spool_root, RecursiveMode::Recursive)?;
         Ok(w)
     });
@@ -495,15 +509,52 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
-    fn only_inbox_events_wake_the_scan() {
+    fn only_inbox_changes_wake_the_scan() {
+        use notify::EventKind;
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind,
+            RenameMode,
+        };
         let event =
-            |path: &str| notify::Event::new(notify::EventKind::Any).add_path(PathBuf::from(path));
+            |kind: EventKind, path: &str| notify::Event::new(kind).add_path(PathBuf::from(path));
+        let txt = "/s/tenant-acme/100/INBOX/msg0000.txt";
+        let created = EventKind::Create(CreateKind::File);
+        // Un file nuovo, scritto, rinominato o tolto in INBOX sveglia la
+        // scansione.
+        assert!(touches_inbox(&event(created, txt)));
         assert!(touches_inbox(&event(
-            "/s/tenant-acme/100/INBOX/msg0000.txt"
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            txt
         )));
-        assert!(touches_inbox(&event("/s/tenant-acme/100/INBOX")));
-        assert!(!touches_inbox(&event("/s/tenant-acme/100/tmp/abc.wav")));
-        assert!(!touches_inbox(&event("/s/tenant-acme/100/Old/msg0000.txt")));
+        assert!(touches_inbox(&event(
+            EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            txt
+        )));
+        assert!(touches_inbox(&event(
+            EventKind::Remove(RemoveKind::File),
+            txt
+        )));
+        assert!(touches_inbox(&event(created, "/s/tenant-acme/100/INBOX")));
+        // Le letture del task stesso no: aperture, chiusure, accessi e
+        // metadati.
+        for kind in [
+            EventKind::Access(AccessKind::Open(AccessMode::Any)),
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            EventKind::Access(AccessKind::Read),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime)),
+            EventKind::Any,
+        ] {
+            assert!(!touches_inbox(&event(kind, txt)), "{kind:?}");
+        }
+        // Fuori da INBOX no.
+        assert!(!touches_inbox(&event(
+            created,
+            "/s/tenant-acme/100/tmp/abc.wav"
+        )));
+        assert!(!touches_inbox(&event(
+            created,
+            "/s/tenant-acme/100/Old/msg0000.txt"
+        )));
     }
 
     #[test]

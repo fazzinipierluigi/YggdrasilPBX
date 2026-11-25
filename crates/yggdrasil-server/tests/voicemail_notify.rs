@@ -42,6 +42,8 @@ enum Mode {
     Accept,
     /// Risponde a `MAIL FROM` con questo codice (4xx o 5xx).
     Reject(u16),
+    /// Rifiuta `RCPT TO` ripetendo l'indirizzo, come un MTA reale.
+    RejectRecipient,
 }
 
 struct SmtpState {
@@ -123,9 +125,15 @@ async fn serve_session(socket: tokio::net::TcpStream, state: Arc<Mutex<SmtpState
             let mut state = state.lock().unwrap();
             state.attempts += 1;
             match state.mode {
-                Mode::Accept => "250 ok\r\n".to_string(),
+                Mode::Accept | Mode::RejectRecipient => "250 ok\r\n".to_string(),
                 Mode::Reject(code) => format!("{code} rifiutato dal server di prova\r\n"),
             }
+        } else if upper.starts_with("RCPT") && state.lock().unwrap().mode == Mode::RejectRecipient {
+            let address = line
+                .split_once('<')
+                .and_then(|(_, rest)| rest.split_once('>'))
+                .map_or("", |(address, _)| address);
+            format!("550 5.1.1 <{address}>: Recipient address rejected\r\n")
         } else if upper.starts_with("RCPT") || upper.starts_with("RSET") || upper == "NOOP" {
             "250 ok\r\n".to_string()
         } else if upper == "DATA" {
@@ -782,6 +790,66 @@ async fn send_test_uses_the_tenant_server_then_the_platform() {
     assert!(email.contains("To: centralino@example.com"), "{email}");
 }
 
+/// Contatori delle operazioni di MongoDB (`serverStatus.opcounters`):
+/// inserimenti e letture.
+async fn opcounters(ctx: &MongoContext) -> (i64, i64) {
+    let status = ctx
+        .control()
+        .run_command(mongodb::bson::doc! { "serverStatus": 1 })
+        .await
+        .unwrap();
+    let counters = status.get_document("opcounters").unwrap();
+    let read = |name: &str| match counters.get(name) {
+        Some(mongodb::bson::Bson::Int32(value)) => i64::from(*value),
+        Some(mongodb::bson::Bson::Int64(value)) => *value,
+        other => panic!("opcounters.{name}: {other:?}"),
+    };
+    (read("insert"), read("query"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn own_reads_do_not_wake_the_scan() {
+    let fixture = fixture().await;
+    let smtp = FakeSmtp::start(Mode::Accept).await;
+    set_tenant_smtp(&fixture.db, &smtp.settings())
+        .await
+        .unwrap();
+    insert_box(&fixture.db, "100", true, false).await;
+    put_message(&fixture.root, "100", 0, now_s(), "Mario Rossi");
+    // Scansione e controllo della coda lontani: resta solo l'osservatore.
+    let config = NotifierConfig {
+        scan_every: Duration::from_secs(60),
+        deliver_every: Duration::from_secs(60),
+        settle: Duration::from_millis(200),
+        retry_delays: RETRY_DELAYS.to_vec(),
+    };
+    let notifier = start_notifier(&fixture, config);
+    // La prima scansione, all'avvio, avvisa il messaggio (e legge l'audio).
+    wait_until(
+        "email della prima scansione",
+        Duration::from_secs(15),
+        || !smtp.received().is_empty(),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // Le letture dello spool fatte dal task (apertura di INBOX e dei file)
+    // non sono messaggi nuovi: nessuna altra scansione in 3 s.
+    let before = opcounters(&fixture.ctx).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let after_wait = opcounters(&fixture.ctx).await;
+    stop(notifier).await;
+    assert_eq!(
+        after_wait.0, before.0,
+        "nessun accodamento ripetuto: {before:?} -> {after_wait:?}"
+    );
+    assert!(
+        after_wait.1 - before.1 < 3,
+        "nessuna scansione ripetuta: {before:?} -> {after_wait:?}"
+    );
+    assert_eq!(smtp.received().len(), 1);
+}
+
 /// Buffer in cui un subscriber di `tracing` scrive i log del test.
 #[derive(Clone, Default)]
 struct Logs(Arc<Mutex<Vec<u8>>>);
@@ -820,9 +888,17 @@ async fn logs_never_contain_the_caller_or_the_password() {
     let subscriber = tracing_subscriber::fmt()
         .with_writer(logs.clone())
         .with_ansi(false)
+        // Senza orario: i microsecondi potrebbero contenere «2468».
+        .without_time()
         .with_max_level(tracing::Level::TRACE)
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    // Subscriber globale, non `set_default`: con gli altri test dello stesso
+    // binario in parallelo, un callsite toccato prima senza subscriber resta
+    // spento per il subscriber del thread e i suoi warn non arrivano al
+    // buffer. Il globale ricalcola l'interesse di ogni callsite e raccoglie
+    // anche i thread di `spawn_blocking` (e i log degli altri test, che non
+    // devono contenere questi dati comunque).
+    tracing::subscriber::set_global_default(subscriber).expect("un solo subscriber globale");
 
     // Invio fallito, poi riuscito con l'audio sparito (warn), poi «non
     // configurato».
@@ -839,8 +915,8 @@ async fn logs_never_contain_the_caller_or_the_password() {
     )
     .await
     .unwrap();
-    fs::remove_file(inbox(&fixture.root, "2468").join("msg0000.wav")).unwrap();
-    smtp.set_mode(Mode::Accept);
+    // Destinatario rifiutato: la risposta del server ripete l'indirizzo.
+    smtp.set_mode(Mode::RejectRecipient);
     deliver_due(
         &fixture.ctx,
         &fixture.root,
@@ -850,11 +926,23 @@ async fn logs_never_contain_the_caller_or_the_password() {
     )
     .await
     .unwrap();
+    assert_eq!(notification(&fixture.db, &first).await.attempt, 2);
+    fs::remove_file(inbox(&fixture.root, "2468").join("msg0000.wav")).unwrap();
+    smtp.set_mode(Mode::Accept);
+    deliver_due(
+        &fixture.ctx,
+        &fixture.root,
+        &fixture.slug,
+        after(1000),
+        &RETRY_DELAYS,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         notification(&fixture.db, &first).await.status,
         NotificationStatus::Sent
     );
-    assert_eq!(smtp.state.lock().unwrap().auth.len(), 2, "autenticato");
+    assert_eq!(smtp.state.lock().unwrap().auth.len(), 3, "autenticato");
     yggdrasil_telephony::settings::clear_tenant_smtp(&fixture.db)
         .await
         .unwrap();
@@ -877,6 +965,15 @@ async fn logs_never_contain_the_caller_or_the_password() {
         text.contains("WARN"),
         "i casi d'errore scrivono nel log: {text}"
     );
+    // Dell'errore SMTP restano il tipo e il codice, non il testo della
+    // risposta.
+    assert!(text.contains("tentativo 1"), "rifiuto 451 nel log: {text}");
+    assert!(text.contains("550"), "codice del rifiuto nel log: {text}");
+    assert!(
+        text.contains("audio del messaggio vocale assente"),
+        "audio assente nel log: {text}"
+    );
+    assert!(!text.contains("Recipient address rejected"), "{text}");
     for secret in [
         PASSWORD,
         "Mario",
