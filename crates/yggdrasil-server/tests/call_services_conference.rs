@@ -302,6 +302,43 @@ async fn pin_three_wrong_attempts_hangs_up() {
 }
 
 #[tokio::test]
+async fn pin_timer_waits_for_prompt_end() {
+    let h = harness().await;
+    h.update(|room| room.user_pin = secret("1234")).await;
+    h.call("c1");
+    let id = h.played("c1", "sound:conf-getpin").await;
+    // Un prompt più lungo dei 5 s senza tasti: il tentativo non si chiude.
+    tokio::time::sleep(Duration::from_millis(5600)).await;
+    assert_eq!(
+        h.ari
+            .count("play_media c1 sound:conf-invalidpin,sound:conf-getpin"),
+        0,
+        "{:?}",
+        h.ari.actions()
+    );
+    assert!(!h.ari.has("hangup c1"));
+    h.send("c1", StasisEvent::PlaybackFinished { id });
+    h.dtmf("c1", "1234#");
+    h.wait_action(&format!("add {MAIN} c1")).await;
+}
+
+#[tokio::test]
+async fn failed_mute_on_join_is_not_recorded() {
+    let h = harness().await;
+    h.update(|room| room.muted_on_join = true).await;
+    h.ari.fail("mute", 1);
+    h.call("c1");
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    assert!(h.ari.has("mute c1 In"));
+    settle().await;
+    assert!(!h.wait_session("c1").await.muted);
+    // Lo stato in memoria segue: il primo `1` silenzia.
+    h.dtmf("c1", "1");
+    h.wait_count("mute c1 In", 2).await;
+    h.wait_muted("c1", true).await;
+}
+
+#[tokio::test]
 async fn admin_pin_joins_as_admin() {
     let h = harness().await;
     h.update(|room| {

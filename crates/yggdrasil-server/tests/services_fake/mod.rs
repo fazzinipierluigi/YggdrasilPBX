@@ -149,7 +149,7 @@ impl ServicesAri for FakeAri {
 
     fn mute<'a>(&'a self, channel: &'a str, direction: MuteDirection) -> AriFuture<'a, ()> {
         self.log(format!("mute {channel} {direction:?}"));
-        ok()
+        self.result("mute")
     }
 
     fn unmute<'a>(&'a self, channel: &'a str, direction: MuteDirection) -> AriFuture<'a, ()> {

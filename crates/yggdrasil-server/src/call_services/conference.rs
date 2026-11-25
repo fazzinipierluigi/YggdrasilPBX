@@ -604,11 +604,26 @@ impl Call {
             };
             let mut playing = self.play(media).await;
             let mut digits = String::new();
-            let mut deadline = Instant::now() + PIN_IDLE;
+            // Durante il prompt vale solo il limite del prompt: i 5 s senza
+            // tasti partono alla sua fine, alla sua interruzione o a ogni
+            // cifra.
+            let mut deadline = Instant::now()
+                + if playing.is_some() {
+                    PROMPT_GUARD
+                } else {
+                    PIN_IDLE
+                };
             loop {
                 let event = tokio::select! {
                     event = self.session.next() => event,
-                    () = tokio::time::sleep_until(deadline) => break,
+                    () = tokio::time::sleep_until(deadline) => {
+                        if playing.take().is_some() {
+                            // `PlaybackFinished` perso: si considera finito.
+                            deadline = Instant::now() + PIN_IDLE;
+                            continue;
+                        }
+                        break;
+                    }
                 };
                 match event {
                     Some(SessionEvent::Stasis(StasisEvent::Dtmf { digit, .. })) => {
@@ -701,20 +716,24 @@ impl Call {
         );
         let present = room.in_main();
         let will_wait = waits && role == Role::User && !room.admin_in_main();
-        drop(room);
-
+        // Record e silenziato d'ingresso sotto il lock: un comando del
+        // pannello (che prende lo stesso lock) arriva dopo e non viene
+        // sovrascritto. Lo stato cambia solo se ARI ha silenziato.
         if let Err(error) = join_session(&self.db, &self.number, &channel, role).await {
             tracing::warn!("conferenza: sessione non salvata: {error}");
         }
-        let muted = config.muted_on_join && role == Role::User;
-        if muted {
-            if let Err(error) = ari.mute(&channel, MuteDirection::In).await {
-                tracing::debug!("conferenza: silenziato: {}", error.without_url());
-            }
-            if let Err(error) = set_muted(&self.db, &channel, true).await {
-                tracing::warn!("conferenza: silenziato non salvato: {error}");
-            }
+        if config.muted_on_join
+            && role == Role::User
+            && let Err(error) = apply_mute(&mut room, ari.as_ref(), &self.db, &channel, true).await
+        {
+            tracing::warn!(
+                room = %self.number,
+                "conferenza: silenziato d'ingresso non applicato: {}",
+                error.without_url()
+            );
         }
+        drop(room);
+
         let alive = if will_wait {
             self.play_and_wait(sounds(&[sound::WAIT_FOR_LEADER])).await
         } else if config.announce_count {
@@ -743,9 +762,6 @@ impl Call {
             self.hangup().await;
             self.depart(&shared).await;
             return;
-        }
-        if let Some(member) = room.members.get_mut(&channel) {
-            member.muted = muted;
         }
         let wait_now = waits && role == Role::User && !room.admin_in_main();
         if let Err(error) = room.put(ari.as_ref(), &channel, wait_now).await {
