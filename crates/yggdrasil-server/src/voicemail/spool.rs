@@ -84,7 +84,10 @@ impl Folder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmMessage {
     /// [`message_key`] della casella: stabile fra le rinumerazioni e gli
-    /// spostamenti perché dipende solo dal contenuto del `.txt`.
+    /// spostamenti perché dipende solo dal contenuto del `.txt`. Due messaggi
+    /// con la stessa chiave condividono l'`id`: `delete`, `move_to` e
+    /// `audio_path` agiscono sulla prima copia (indice più basso, INBOX
+    /// prima di Old).
     pub id: String,
     pub folder: Folder,
     /// Numero `NNNN` del file `msgNNNN`: cambia a ogni rinumerazione.
@@ -277,6 +280,20 @@ fn parse_meta(text: &str) -> Option<(i64, String, u32)> {
     Some((origtime?, caller?, duration?))
 }
 
+/// Avviso (senza dati del messaggio) una sola volta per file e per processo:
+/// `list` gira spesso e non deve riempire il log.
+fn warn_unreadable_once(txt: &Path) {
+    static SEEN: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
+    let first = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(txt.to_path_buf());
+    if first {
+        tracing::warn!("metadati di un messaggio della casella illeggibili: ignorato");
+    }
+}
+
 fn read_messages(mailbox: &Mailbox, folder: Folder) -> io::Result<Vec<VmMessage>> {
     let mut messages = Vec::new();
     for (index, group) in scan(&mailbox.folder_dir(folder))? {
@@ -290,10 +307,15 @@ fn read_messages(mailbox: &Mailbox, folder: Folder) -> io::Result<Vec<VmMessage>
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             // Cancellato fra la scansione e la lettura: non c'è più.
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+            // Illeggibile (ad esempio permessi): come un `.txt` malformato,
+            // salta solo questo messaggio.
+            Err(_) => {
+                warn_unreadable_once(txt);
+                continue;
+            }
         };
         let Some((origtime, caller, duration_s)) = parse_meta(&text) else {
-            tracing::warn!("metadati di un messaggio della casella illeggibili: ignorato");
+            warn_unreadable_once(txt);
             continue;
         };
         messages.push(VmMessage {
@@ -328,7 +350,21 @@ fn move_group(group: &[PathBuf], dst_dir: &Path, index: u32) -> io::Result<()> {
         match fs::remove_file(source) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => {
+                // Rollback: le origini già tolte tornano dal collegamento
+                // della destinazione (stesso file), poi si tolgono le
+                // destinazioni. Nulla va perso.
+                for (source, target) in group.iter().zip(&linked) {
+                    if !source.exists() {
+                        let _ = fs::hard_link(target, source);
+                    }
+                }
+                for target in &linked {
+                    let _ = fs::remove_file(target);
+                }
+                tracing::warn!("spostamento di un messaggio annullato: origine non rimovibile");
+                return Err(error);
+            }
         }
     }
     Ok(())
@@ -359,6 +395,7 @@ fn renumber(dir: &Path) -> io::Result<()> {
 }
 
 /// Messaggi con il loro gruppo di file, cercando `id` in una cartella.
+/// Con `id` duplicato (stessa chiave) vale la prima copia: indice più basso.
 fn locate(mailbox: &Mailbox, folder: Folder, id: &str) -> io::Result<Option<(u32, Vec<PathBuf>)>> {
     let messages = read_messages(mailbox, folder)?;
     let Some(found) = messages.into_iter().find(|message| message.id == id) else {
@@ -368,6 +405,8 @@ fn locate(mailbox: &Mailbox, folder: Folder, id: &str) -> io::Result<Option<(u32
     Ok(files.remove(&found.index).map(|group| (found.index, group)))
 }
 
+/// Cartella del messaggio `id`; con `id` duplicato vince la prima copia:
+/// INBOX prima di Old.
 fn find_folder(mailbox: &Mailbox, id: &str) -> io::Result<Option<Folder>> {
     for folder in Folder::ALL {
         if read_messages(mailbox, folder)?
@@ -388,6 +427,11 @@ fn lock_in_process(mailbox: &Mailbox) -> Arc<Mutex<()>> {
 /// ordine di indice. Legge soltanto: prende il blocco interno alla casella
 /// (non quello di Asterisk, che al massimo aggiunge file). Casella assente:
 /// elenco vuoto. Un messaggio senza `.txt` leggibile è ignorato.
+///
+/// Contratto: prende solo il mutex interno al processo, non il blocco di
+/// cartella. Ogni lettore dello spool nel processo (anche l'osservatore degli
+/// avvisi del Task 5) deve passare da qui, per non vedere lo stato transitorio
+/// a doppio collegamento di una rinumerazione.
 pub fn list(mailbox: &Mailbox) -> Result<Vec<VmMessage>, SpoolError> {
     let process = lock_in_process(mailbox);
     let _guard = process.lock().unwrap_or_else(PoisonError::into_inner);
@@ -400,7 +444,8 @@ pub fn list(mailbox: &Mailbox) -> Result<Vec<VmMessage>, SpoolError> {
 
 /// File audio del messaggio: il `.wav` se c'è, altrimenti il primo file che
 /// non sia il `.txt`. `None` se il messaggio non c'è. Il percorso vale
-/// finché un'altra operazione non rinumera la cartella.
+/// finché un'altra operazione non rinumera la cartella. Come [`list`] prende
+/// solo il mutex interno al processo, non il blocco di cartella.
 pub fn audio_path(mailbox: &Mailbox, id: &str) -> Result<Option<PathBuf>, SpoolError> {
     let process = lock_in_process(mailbox);
     let _guard = process.lock().unwrap_or_else(PoisonError::into_inner);
@@ -541,6 +586,35 @@ mod tests {
         assert!(!dir.path().join("msg0000.txt").exists());
         assert!(dir.path().join("msg0001.txt").exists());
         assert!(dir.path().join("msg0001.wav").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unreadable_txt_skips_only_that_message() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("tenant-acme/100/INBOX");
+        fs::create_dir_all(&dir).unwrap();
+        for (index, caller) in ["A", "B"].iter().enumerate() {
+            fs::write(
+                dir.join(format!("msg{index:04}.txt")),
+                format!(
+                    "[message]\norigtime={}\ncallerid={caller}\nduration=3\n",
+                    10 + index
+                ),
+            )
+            .unwrap();
+        }
+        let unreadable = dir.join("msg0000.txt");
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        // Come root la lettura riuscirebbe: il test non dimostrerebbe nulla.
+        if fs::read(&unreadable).is_ok() {
+            return;
+        }
+        let mailbox = Mailbox::new(root.path(), "acme", "100").unwrap();
+        let messages = list(&mailbox).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].index, 1);
     }
 
     #[test]

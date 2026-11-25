@@ -246,10 +246,13 @@ pub async fn delete_extension(
     if !deleted {
         return Err(ServiceError::NotFound);
     }
-    archive_voicemail_box(state, tenant, number).await;
     super::queue_agents::remove_deleted(state, tenant, number, &agent_of).await;
     super::follow_me::forget(state, tenant, number).await;
-    regenerate_and_reload(state).await
+    let reloaded = regenerate_and_reload(state).await;
+    // Dopo il reload: la casella non esiste più per Asterisk e si stringe la
+    // finestra in cui un messaggio nuovo ricreerebbe `{interno}/INBOX`.
+    archive_voicemail_box(state, tenant, number).await;
+    reloaded
 }
 
 /// Sposta i messaggi della casella dell'interno in `deleted/` dello spool
