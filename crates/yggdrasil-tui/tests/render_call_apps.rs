@@ -14,11 +14,13 @@ use yggdrasil_ui::call_apps::SOUND_IMPORT_UNAVAILABLE;
 use yggdrasil_ui::server::{
     AccessLevel, CallAppRow, DESTINATION_CYCLE, DUPLICATE_IVR_KEY, DestinationChoices,
     DestinationOption, DestinationType, EXTERNAL_CLASS_REQUIRED, FollowMeForm, FollowMeStepForm,
-    FollowMeView, InboundFormOptions, InboundRouteInput, InboundRouteList, InboundRouteRow,
-    InboundRule, InboundRulesView, IvrDetail, IvrForm, IvrOptionForm, Permissions, QueueAgentRow,
-    QueueAppForm, QueueDetail, QueueLiveView, QueueRow, RefusedExit, RingGroupDetail,
-    RingGroupForm, RingMemberForm, RouteTrunkState, RuleDestination, SoundRow, SoundState,
-    Strategy, TrunkOption,
+    FollowMeView, INVALID_FILTER_RING, INVALID_PAGE_MEMBERS, INVALID_PAGE_SECONDS,
+    INVALID_PARK_TIMEOUT, INVALID_SECRETARIES, INVALID_SLOT_COUNT, InboundFormOptions,
+    InboundRouteInput, InboundRouteList, InboundRouteRow, InboundRule, InboundRulesView, IvrDetail,
+    IvrForm, IvrOptionForm, PageGroupChoices, PageGroupForm, ParkingLiveView, ParkingLotForm,
+    ParkingSlotRow, Permissions, QueueAgentRow, QueueAppForm, QueueDetail, QueueLiveView, QueueRow,
+    RefusedExit, RingGroupDetail, RingGroupForm, RingMemberForm, RouteTrunkState, RuleDestination,
+    SecretaryFilterForm, SecretaryFilterView, SoundRow, SoundState, Strategy, TrunkOption,
 };
 
 // --- Ambiente ---------------------------------------------------------------
@@ -514,7 +516,7 @@ fn edit_route(app: &mut App, row: &InboundRouteRow, rules: Vec<InboundRule>) {
 fn menu_has_the_new_sections_only_with_their_permission() {
     let app = writer();
     let labels = app.menu_labels();
-    for label in ["Audio", "IVR", "Ring group"] {
+    for label in ["Audio", "IVR", "Ring group", "Parcheggio", "Paging"] {
         assert!(labels.contains(&label), "{labels:?}");
     }
     let app = tenant(Permissions {
@@ -525,6 +527,15 @@ fn menu_has_the_new_sections_only_with_their_permission() {
     assert!(labels.contains(&"Audio"), "{labels:?}");
     assert!(!labels.contains(&"IVR"), "{labels:?}");
     assert!(!labels.contains(&"Ring group"), "{labels:?}");
+    assert!(!labels.contains(&"Parcheggio"), "{labels:?}");
+    assert!(!labels.contains(&"Paging"), "{labels:?}");
+    let app = tenant(Permissions {
+        parking: AccessLevel::Elenco,
+        ..Permissions::default()
+    });
+    let labels = app.menu_labels();
+    assert!(labels.contains(&"Parcheggio"), "{labels:?}");
+    assert!(!labels.contains(&"Paging"), "{labels:?}");
     let app = tenant(Permissions {
         ivr: AccessLevel::Elenco,
         ring_groups: AccessLevel::Elenco,
@@ -926,7 +937,8 @@ fn follow_me_form_of_a_step_saves_the_whole_chain() {
         to_json(&view),
     );
     let out = content(&app);
-    assert!(out.contains("Follow-me"), "{out}");
+    // Il dettaglio scorre fino al passo scelto: il titolo può essere sopra.
+    assert!(out.contains("Squillo iniziale: 15 secondi"), "{out}");
     assert!(out.contains("Attivo"), "{out}");
     assert_eq!(
         command(&press(&mut app, KeyCode::Char('v'))),
@@ -1278,4 +1290,585 @@ fn answer_ivr_form(app: &mut App, fresh: IvrForm) {
         to_json(&Some(ivr_detail(fresh))),
     );
     reply(app, Section::Ivrs, Fetch::DetailForm, to_json(&choices()));
+}
+
+// --- Parcheggio, paging e filtro segretaria (Fase 2, pezzo 4) -----------------
+
+fn lot_row() -> CallAppRow {
+    CallAppRow {
+        name: "principale".into(),
+        number: "750".into(),
+        summary: "Slot 751-753 · timeout 90 s".into(),
+    }
+}
+
+fn lot_form() -> ParkingLotForm {
+    ParkingLotForm {
+        name: "principale".into(),
+        number: "750".into(),
+        first_slot: 751,
+        slot_count: 3,
+        timeout_s: 90,
+        return_to_parker: false,
+        on_timeout: destination(DestinationType::Extension, "102"),
+        fallback: destination(DestinationType::Extension, "101"),
+        music_class: String::new(),
+        announce_slot: true,
+    }
+}
+
+fn slot_row(slot: u32, state: &str, caller: Option<&str>) -> ParkingSlotRow {
+    ParkingSlotRow {
+        slot,
+        state: state.into(),
+        caller: caller.map(str::to_string),
+        parked_by: caller.map(|_| "101".to_string()),
+        parked_s: if caller.is_some() { 45 } else { 0 },
+        remaining_s: (state == "parked").then_some(65),
+    }
+}
+
+fn parked_view() -> ParkingLiveView {
+    ParkingLiveView {
+        timeout_s: 90,
+        slots: vec![
+            slot_row(751, "free", None),
+            slot_row(752, "parked", Some("+39 06 \u{2022}\u{2022}\u{2022} 4321")),
+            slot_row(753, "reserved", Some("102")),
+        ],
+    }
+}
+
+fn open_lot(app: &mut App) {
+    open(app, "Parcheggio");
+    reply(
+        app,
+        Section::Parking,
+        Fetch::List,
+        to_json(&vec![lot_row()]),
+    );
+    press(app, KeyCode::Enter);
+    reply(
+        app,
+        Section::Parking,
+        Fetch::Detail(0),
+        to_json(&Some(lot_form())),
+    );
+    reply(
+        app,
+        Section::Parking,
+        Fetch::More(0, 0),
+        to_json(&parked_view()),
+    );
+}
+
+#[test]
+fn parking_list_and_live_render() {
+    let mut app = writer();
+    open(&mut app, "Parcheggio");
+    reply(
+        &mut app,
+        Section::Parking,
+        Fetch::List,
+        to_json(&vec![lot_row()]),
+    );
+    let out = screen(&app);
+    assert!(out.contains("principale"), "{out}");
+    assert!(out.contains("Slot 751-753"), "{out}");
+    press(&mut app, KeyCode::Enter);
+    reply(
+        &mut app,
+        Section::Parking,
+        Fetch::Detail(0),
+        to_json(&Some(lot_form())),
+    );
+    // La vista dal vivo si chiede con il dettaglio e si rilegge con lui.
+    reply(
+        &mut app,
+        Section::Parking,
+        Fetch::More(0, 0),
+        to_json(&parked_view()),
+    );
+    let out = content(&app);
+    assert!(out.contains("Slot: 751-753"), "{out}");
+    assert!(out.contains("Tasto BLF"), "{out}");
+    // Ogni slot, liberi compresi, con lo stato e il numero da mettere sul tasto.
+    for expected in ["751 Libero", "752 In attesa", "753 Prenotato"] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    // Il chiamante arriva già censurato dal server e così resta.
+    assert!(out.contains("\u{2022}\u{2022}\u{2022} 4321"), "{out}");
+    assert!(out.contains("1:05"), "{out}");
+}
+
+#[test]
+fn parking_lot_form_checks_the_shared_ranges_and_saves() {
+    let mut app = writer();
+    open(&mut app, "Parcheggio");
+    reply(
+        &mut app,
+        Section::Parking,
+        Fetch::List,
+        to_json(&vec![lot_row()]),
+    );
+    let actions = press(&mut app, KeyCode::Char('e'));
+    assert_eq!(
+        ops(&actions),
+        vec![
+            Op::ParkingLotGet {
+                name: "principale".into()
+            },
+            Op::ParkingLotOptions
+        ]
+    );
+    reply(
+        &mut app,
+        Section::Parking,
+        Fetch::EditForm,
+        to_json(&Some(lot_form())),
+    );
+    reply(
+        &mut app,
+        Section::Parking,
+        Fetch::EditForm,
+        to_json(&choices()),
+    );
+    assert_eq!(value(&app, "slot_count"), "3");
+    assert_eq!(value(&app, "timeout_s"), "90");
+    // Timeout fuori intervallo: l'errore è quello della web, sul campo.
+    set_text(&mut app, "timeout_s", "5");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert_eq!(
+        field_error(&app, "timeout_s").as_deref(),
+        Some(INVALID_PARK_TIMEOUT)
+    );
+    set_text(&mut app, "slot_count", "101");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert_eq!(
+        field_error(&app, "slot_count").as_deref(),
+        Some(INVALID_SLOT_COUNT)
+    );
+    set_text(&mut app, "slot_count", "5");
+    set_text(&mut app, "timeout_s", "300");
+    choose(&mut app, "return_to_parker", "true");
+    let Op::ParkingLotSave { creating, payload } = submitted(&press(&mut app, KeyCode::Enter))
+    else {
+        panic!("atteso parking_lot_save");
+    };
+    assert!(!creating);
+    let saved: ParkingLotForm = serde_json::from_str(&payload).expect("modulo");
+    assert_eq!((saved.slot_count, saved.timeout_s), (5, 300));
+    assert!(saved.return_to_parker);
+    assert_eq!(saved.name, "principale");
+    assert_eq!(saved.first_slot, 751);
+    assert_eq!(saved.fallback.number, "101");
+}
+
+#[test]
+fn a_new_parking_lot_starts_from_the_domain_defaults() {
+    let mut app = writer();
+    open(&mut app, "Parcheggio");
+    reply(
+        &mut app,
+        Section::Parking,
+        Fetch::List,
+        to_json(&Vec::<CallAppRow>::new()),
+    );
+    assert_eq!(
+        ops(&press(&mut app, KeyCode::Char('n'))),
+        vec![Op::ParkingLotOptions]
+    );
+    reply(
+        &mut app,
+        Section::Parking,
+        Fetch::NewForm,
+        to_json(&choices()),
+    );
+    assert_eq!(value(&app, "slot_count"), "10");
+    assert_eq!(value(&app, "timeout_s"), "120");
+    // La destinazione di riserva non offre mai un numero esterno.
+    assert!(!option_keys(&app, "fallback").contains(&"external".to_string()));
+    set_text(&mut app, "name", "principale");
+    set_text(&mut app, "number", "750");
+    set_text(&mut app, "first_slot", "751");
+    choose(&mut app, "fallback", "extension");
+    choose(&mut app, "fallback_target", "101");
+    let Op::ParkingLotSave { creating, payload } = submitted(&press(&mut app, KeyCode::Enter))
+    else {
+        panic!("atteso parking_lot_save");
+    };
+    assert!(creating);
+    let saved: ParkingLotForm = serde_json::from_str(&payload).expect("modulo");
+    assert_eq!(saved.name, "principale");
+    assert_eq!(
+        (saved.first_slot, saved.slot_count, saved.timeout_s),
+        (751, 10, 120)
+    );
+}
+
+#[test]
+fn deleting_a_lot_asks_first() {
+    let mut app = writer();
+    open_lot(&mut app);
+    press(&mut app, KeyCode::Esc);
+    let actions = press(&mut app, KeyCode::Char('d'));
+    assert!(actions.is_empty(), "{actions:?}");
+    let Some(Overlay::Confirm(_)) = app.overlays.last() else {
+        panic!("attesa la conferma, ottenuto {:?}", app.overlays.last());
+    };
+    let out = screen(&app);
+    assert!(out.contains("Eliminare il lotto principale"), "{out}");
+    assert!(out.contains("Gli slot spariscono"), "{out}");
+}
+
+fn page_form() -> PageGroupForm {
+    PageGroupForm {
+        name: "tutti".into(),
+        number: "790".into(),
+        members: vec!["101".into()],
+        mode: "one_way".into(),
+        skip_busy: true,
+        auto_answer: "auto".into(),
+        max_seconds: 120,
+        allowed_classes: Vec::new(),
+    }
+}
+
+fn page_choices(extensions: bool) -> PageGroupChoices {
+    PageGroupChoices {
+        extensions: extensions.then(|| vec![option("101", "Anna"), option("102", "Bruno")]),
+        classes: vec!["italia".into()],
+    }
+}
+
+/// Sceglie nel campo a scelta multipla l'opzione che contiene `filter`.
+fn pick(app: &mut App, field: &str, filter: &str) {
+    focus(app, field);
+    type_text(app, filter);
+    press(app, KeyCode::Char(' '));
+    for _ in 0..filter.len() {
+        press(app, KeyCode::Backspace);
+    }
+}
+
+#[test]
+fn paging_form_edits_members() {
+    let mut app = writer();
+    open(&mut app, "Paging");
+    reply(
+        &mut app,
+        Section::Paging,
+        Fetch::List,
+        to_json(&vec![CallAppRow {
+            name: "tutti".into(),
+            number: "790".into(),
+            summary: "1 membro".into(),
+        }]),
+    );
+    let actions = press(&mut app, KeyCode::Char('e'));
+    assert_eq!(
+        ops(&actions),
+        vec![
+            Op::PageGroupGet {
+                name: "tutti".into()
+            },
+            Op::PageGroupOptions
+        ]
+    );
+    reply(
+        &mut app,
+        Section::Paging,
+        Fetch::EditForm,
+        to_json(&Some(page_form())),
+    );
+    reply(
+        &mut app,
+        Section::Paging,
+        Fetch::EditForm,
+        to_json(&page_choices(true)),
+    );
+    assert_eq!(form_of(&app).chosen("members"), ["101"]);
+    assert_eq!(value(&app, "max_seconds"), "120");
+    // Senza membri la web rifiuta: lo stesso messaggio, sul campo.
+    pick(&mut app, "members", "anna");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert_eq!(
+        field_error(&app, "members").as_deref(),
+        Some(INVALID_PAGE_MEMBERS)
+    );
+    pick(&mut app, "members", "bruno");
+    pick(&mut app, "allowed_classes", "italia");
+    choose(&mut app, "mode", "two_way");
+    choose(&mut app, "skip_busy", "false");
+    set_text(&mut app, "max_seconds", "5");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert_eq!(
+        field_error(&app, "max_seconds").as_deref(),
+        Some(INVALID_PAGE_SECONDS)
+    );
+    set_text(&mut app, "max_seconds", "60");
+    let Op::PageGroupSave { creating, payload } = submitted(&press(&mut app, KeyCode::Enter))
+    else {
+        panic!("atteso page_group_save");
+    };
+    assert!(!creating);
+    let saved: PageGroupForm = serde_json::from_str(&payload).expect("modulo");
+    assert_eq!(saved.members, ["102"]);
+    assert_eq!(saved.allowed_classes, ["italia"]);
+    assert_eq!(saved.mode, "two_way");
+    assert!(!saved.skip_busy);
+    assert_eq!(saved.max_seconds, 60);
+    assert_eq!(saved.name, "tutti");
+}
+
+#[test]
+fn paging_members_are_typed_without_the_extension_list() {
+    let mut app = writer();
+    open(&mut app, "Paging");
+    reply(
+        &mut app,
+        Section::Paging,
+        Fetch::List,
+        to_json(&Vec::<CallAppRow>::new()),
+    );
+    assert_eq!(
+        ops(&press(&mut app, KeyCode::Char('n'))),
+        vec![Op::PageGroupOptions]
+    );
+    reply(
+        &mut app,
+        Section::Paging,
+        Fetch::NewForm,
+        to_json(&page_choices(false)),
+    );
+    assert!(is_text(&app, "members"));
+    assert_eq!(value(&app, "max_seconds"), "120");
+    set_text(&mut app, "name", "tutti");
+    set_text(&mut app, "number", "790");
+    set_text(&mut app, "members", "101, 102,101");
+    let Op::PageGroupSave { creating, payload } = submitted(&press(&mut app, KeyCode::Enter))
+    else {
+        panic!("atteso page_group_save");
+    };
+    assert!(creating);
+    let saved: PageGroupForm = serde_json::from_str(&payload).expect("modulo");
+    assert_eq!(saved.members, ["101", "102"]);
+}
+
+fn filter_form() -> SecretaryFilterForm {
+    SecretaryFilterForm {
+        secretaries: vec!["102".into()],
+        strategy: "ring_all".into(),
+        ring_seconds: 20,
+        pass_numbers: vec!["0698765432".into(), "_0331XXXXXX".into()],
+        pass_extensions: Vec::new(),
+        no_answer: "ring_target".into(),
+        destination: hangup(),
+    }
+}
+
+/// Scorre il dettaglio fino in fondo, dove sta il filtro.
+fn scroll_to_the_end(app: &mut App) {
+    for _ in 0..40 {
+        press(app, KeyCode::Down);
+    }
+}
+
+fn open_filtered(app: &mut App, view: &SecretaryFilterView) {
+    open(app, "Interni");
+    let list = json!({
+        "rows": [{
+            "number": "101", "display_name": "Anna", "outbound_caller_id": null,
+            "registration": "Registered", "active_calls": null
+        }],
+        "registration_available": true,
+        "calls": "Hidden"
+    });
+    reply(app, Section::Extensions, Fetch::List, list);
+    press(app, KeyCode::Enter);
+    let detail = json!({
+        "number": "101", "display_name": "Anna", "outbound_caller_id": null,
+        "sip_username": "acme_101", "sip_server": null, "sip_port": 5060,
+        "registration": "Registered", "calls": "Hidden", "active_calls": null,
+        "devices": {
+            "class_of_service": null, "max_devices": 1, "mobile_number": null,
+            "mobile_delay": null, "mobile_unreachable": false, "hot_desk": false,
+            "has_pin": false, "occupant": null, "occupant_name": null, "located_at": null
+        }
+    });
+    reply(app, Section::Extensions, Fetch::Detail(0), detail);
+    reply(
+        app,
+        Section::Extensions,
+        Fetch::More(0, 0),
+        to_json(&FollowMeView::default()),
+    );
+    reply(app, Section::Extensions, Fetch::More(0, 1), to_json(view));
+    scroll_to_the_end(app);
+}
+
+#[test]
+fn filter_form_saves() {
+    let view = SecretaryFilterView {
+        form: Some(filter_form()),
+        active: true,
+        numbers_visible: true,
+    };
+    let mut app = writer();
+    open_filtered(&mut app, &view);
+    let out = content(&app);
+    assert!(out.contains("Filtro segretaria"), "{out}");
+    assert!(out.contains("Stato: Attivo"), "{out}");
+    assert!(out.contains("0698765432"), "{out}");
+    // Attiva/disattiva è un comando a sé, come il *47 del telefono.
+    assert_eq!(
+        command(&press(&mut app, KeyCode::Char('w'))),
+        Op::SecretaryFilterSetActive {
+            number: "101".into(),
+            active: false,
+        }
+    );
+    assert_eq!(
+        ops(&press(&mut app, KeyCode::Char('s'))),
+        vec![Op::FollowMeOptions]
+    );
+    reply(
+        &mut app,
+        Section::Extensions,
+        Fetch::DetailForm,
+        to_json(&choices()),
+    );
+    // Le segretarie non offrono l'interno stesso.
+    assert_eq!(form_of(&app).chosen("secretaries"), ["102"]);
+    assert_eq!(value(&app, "ring_seconds"), "20");
+    assert_eq!(value(&app, "pass_numbers"), "0698765432, _0331XXXXXX");
+    set_text(&mut app, "ring_seconds", "3");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert_eq!(
+        field_error(&app, "ring_seconds").as_deref(),
+        Some(INVALID_FILTER_RING)
+    );
+    pick(&mut app, "secretaries", "102");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert_eq!(
+        field_error(&app, "secretaries").as_deref(),
+        Some(INVALID_SECRETARIES)
+    );
+    pick(&mut app, "secretaries", "bruno");
+    set_text(&mut app, "ring_seconds", "30");
+    choose(&mut app, "strategy", "ordered");
+    set_text(&mut app, "pass_numbers", "0612345678");
+    choose(&mut app, "no_answer", "destination");
+    choose(&mut app, "destination", "extension");
+    choose(&mut app, "destination_target", "102");
+    let Op::SecretaryFilterSave { number, payload } = submitted(&press(&mut app, KeyCode::Enter))
+    else {
+        panic!("atteso secretary_filter_save");
+    };
+    assert_eq!(number, "101");
+    let saved: SecretaryFilterForm = serde_json::from_str(&payload).expect("modulo");
+    assert_eq!(saved.secretaries, ["102"]);
+    assert_eq!(
+        (saved.strategy.as_str(), saved.ring_seconds),
+        ("ordered", 30)
+    );
+    assert_eq!(saved.pass_numbers, ["0612345678"]);
+    assert_eq!(saved.no_answer, "destination");
+    assert_eq!(saved.destination.number, "102");
+}
+
+#[test]
+fn masked_pass_numbers_are_shown_read_only_and_kept_on_save() {
+    let mut masked = filter_form();
+    masked.pass_numbers = vec![
+        "+39 06 \u{2022}\u{2022}\u{2022} 5432".into(),
+        "pattern nascosto".into(),
+    ];
+    let view = SecretaryFilterView {
+        form: Some(masked.clone()),
+        active: false,
+        numbers_visible: false,
+    };
+    let mut app = writer();
+    open_filtered(&mut app, &view);
+    let out = content(&app);
+    assert!(out.contains("Non attivo"), "{out}");
+    assert!(out.contains("5432"), "{out}");
+    assert!(!out.contains("0698765432"), "{out}");
+    assert_eq!(
+        ops(&press(&mut app, KeyCode::Char('s'))),
+        vec![Op::FollowMeOptions]
+    );
+    reply(
+        &mut app,
+        Section::Extensions,
+        Fetch::DetailForm,
+        to_json(&choices()),
+    );
+    // I numeri censurati non si possono modificare: nessun campo.
+    assert!(form_of(&app).field("pass_numbers").is_none());
+    set_text(&mut app, "ring_seconds", "25");
+    let Op::SecretaryFilterSave { payload, .. } = submitted(&press(&mut app, KeyCode::Enter))
+    else {
+        panic!("atteso secretary_filter_save");
+    };
+    let saved: SecretaryFilterForm = serde_json::from_str(&payload).expect("modulo");
+    assert_eq!(saved.ring_seconds, 25);
+    // Il server lascia com'erano i numeri salvati: qui viaggiano come arrivati.
+    assert_eq!(saved.pass_numbers, masked.pass_numbers);
+}
+
+#[test]
+fn a_new_filter_starts_from_the_domain_defaults_and_can_be_removed() {
+    let mut app = writer();
+    open_filtered(
+        &mut app,
+        &SecretaryFilterView {
+            form: None,
+            active: false,
+            numbers_visible: true,
+        },
+    );
+    let out = content(&app);
+    assert!(out.contains("Nessun filtro"), "{out}");
+    // Senza filtro non c'è nulla da attivare né da togliere.
+    assert!(press(&mut app, KeyCode::Char('w')).is_empty());
+    assert!(press(&mut app, KeyCode::Char('k')).is_empty());
+    press(&mut app, KeyCode::Char('s'));
+    reply(
+        &mut app,
+        Section::Extensions,
+        Fetch::DetailForm,
+        to_json(&choices()),
+    );
+    assert_eq!(value(&app, "ring_seconds"), "20");
+    pick(&mut app, "secretaries", "bruno");
+    let Op::SecretaryFilterSave { payload, .. } = submitted(&press(&mut app, KeyCode::Enter))
+    else {
+        panic!("atteso secretary_filter_save");
+    };
+    let saved: SecretaryFilterForm = serde_json::from_str(&payload).expect("modulo");
+    assert_eq!(saved.secretaries, ["102"]);
+    assert_eq!(saved.no_answer, "ring_target");
+    // Con il filtro, `k` chiede conferma e poi lo toglie.
+    let mut app = writer();
+    open_filtered(
+        &mut app,
+        &SecretaryFilterView {
+            form: Some(filter_form()),
+            active: true,
+            numbers_visible: true,
+        },
+    );
+    assert!(press(&mut app, KeyCode::Char('k')).is_empty());
+    let Some(Overlay::Confirm(_)) = app.overlays.last() else {
+        panic!("attesa la conferma, ottenuto {:?}", app.overlays.last());
+    };
+    let actions = press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        command(&actions),
+        Op::SecretaryFilterClear {
+            number: "101".into()
+        }
+    );
 }

@@ -37,6 +37,8 @@ pub enum Section {
     Sounds,
     Ivrs,
     RingGroups,
+    Parking,
+    Paging,
     Trunks,
     OutboundRoutes,
     InboundRoutes,
@@ -59,6 +61,8 @@ impl Section {
             Self::Sounds => "Audio",
             Self::Ivrs => "IVR",
             Self::RingGroups => "Ring group",
+            Self::Parking => "Parcheggio",
+            Self::Paging => "Paging",
             Self::Trunks => "Trunk",
             Self::OutboundRoutes => "Rotte uscita",
             Self::InboundRoutes => "Rotte entrata",
@@ -94,6 +98,8 @@ const TENANT_SECTIONS: &[(&str, Section)] = &[
     ("admin/sounds", Section::Sounds),
     ("admin/ivrs", Section::Ivrs),
     ("admin/ring-groups", Section::RingGroups),
+    ("admin/parking", Section::Parking),
+    ("admin/paging", Section::Paging),
     ("admin/trunks", Section::Trunks),
     ("admin/outbound-routes", Section::OutboundRoutes),
     ("admin/inbound-routes", Section::InboundRoutes),
@@ -202,6 +208,8 @@ impl Content {
             | Section::Sounds
             | Section::Ivrs
             | Section::RingGroups
+            | Section::Parking
+            | Section::Paging
             | Section::Trunks
             | Section::OutboundRoutes
             | Section::InboundRoutes

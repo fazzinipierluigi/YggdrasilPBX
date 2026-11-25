@@ -41,6 +41,7 @@ use crate::ui::manage::{
     DeleteInfo, DetailKey, Kind, Opened, PERIOD, Save, delete_confirm, fit, form_overlay, heading,
     item, registration_spans,
 };
+use crate::ui::secretary_filter;
 use crate::ui::shell::Section;
 
 #[derive(Debug, Clone)]
@@ -305,13 +306,23 @@ impl Kind for Extensions {
     }
 
     fn more_ops(key: &str) -> Vec<Op> {
-        vec![Op::FollowMeGet {
-            number: key.to_string(),
-        }]
+        vec![
+            Op::FollowMeGet {
+                number: key.to_string(),
+            },
+            Op::SecretaryFilterGet {
+                number: key.to_string(),
+            },
+        ]
     }
 
     fn extra_lines(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
         follow_me::lines(follow_me::view(opened.more).as_ref())
+    }
+
+    /// Il filtro segretaria viene dopo i passi del follow-me, come nella web.
+    fn after_items(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
+        secretary_filter::lines(secretary_filter::view(opened.more).as_ref())
     }
 
     fn items(opened: &Opened<Self>) -> Vec<Line<'static>> {
@@ -344,7 +355,11 @@ impl Kind for Extensions {
                     format!("Postazione {key} liberata"),
                 ))))
             }
-            _ => follow_me::key(event, key, &follow_me::view(opened.more)?, opened.cursor),
+            _ => secretary_filter::view(opened.more)
+                .and_then(|view| secretary_filter::key(event, key, &view))
+                .or_else(|| {
+                    follow_me::key(event, key, &follow_me::view(opened.more)?, opened.cursor)
+                }),
         }
     }
 
@@ -365,12 +380,21 @@ impl Kind for Extensions {
         if let Some(view) = follow_me::view(opened.more) {
             hints.extend(follow_me::hints(&view, opened.cursor));
         }
+        if let Some(view) = secretary_filter::view(opened.more) {
+            hints.extend(secretary_filter::hints(&view));
+        }
         hints
     }
 
     /// Chi può entrare nella postazione `key` (mai la postazione stessa).
     fn detail_fetched(code: KeyCode, opened: &Opened<Self>, fetched: Vec<Value>) -> Effects {
         let key = opened.key;
+        if code == KeyCode::Char('s') {
+            return match secretary_filter::view(opened.more) {
+                Some(view) => secretary_filter::fetched(key, &view, fetched),
+                None => Effects::default(),
+            };
+        }
         if code != KeyCode::Char('a') {
             return match follow_me::view(opened.more) {
                 Some(view) => follow_me::fetched(code, key, &view, opened.cursor, fetched),

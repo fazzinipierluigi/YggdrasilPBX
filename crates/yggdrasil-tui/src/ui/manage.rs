@@ -34,6 +34,8 @@ use crate::ui::inbound_routes::InboundRoutes;
 use crate::ui::ivrs::Ivrs;
 use crate::ui::layout::{KeyHint, error_style, muted_style, status_spans, wrapped};
 use crate::ui::outbound_routes::OutboundRoutes;
+use crate::ui::paging::Paging;
+use crate::ui::parking::Parking;
 use crate::ui::queues::Queues;
 use crate::ui::ring_groups::RingGroups;
 use crate::ui::schedules::Schedules;
@@ -1231,6 +1233,8 @@ pub enum ManageView {
     Sounds(Manage<Sounds>),
     Ivrs(Manage<Ivrs>),
     RingGroups(Manage<RingGroups>),
+    Parking(Manage<Parking>),
+    Paging(Manage<Paging>),
     Trunks(Manage<Trunks>),
     OutboundRoutes(Manage<OutboundRoutes>),
     InboundRoutes(Manage<InboundRoutes>),
@@ -1247,6 +1251,8 @@ macro_rules! each {
             ManageView::Sounds($inner) => $body,
             ManageView::Ivrs($inner) => $body,
             ManageView::RingGroups($inner) => $body,
+            ManageView::Parking($inner) => $body,
+            ManageView::Paging($inner) => $body,
             ManageView::Trunks($inner) => $body,
             ManageView::OutboundRoutes($inner) => $body,
             ManageView::InboundRoutes($inner) => $body,
@@ -1265,6 +1271,8 @@ impl ManageView {
             Section::Sounds => Self::Sounds(Manage::new()),
             Section::Ivrs => Self::Ivrs(Manage::new()),
             Section::RingGroups => Self::RingGroups(Manage::new()),
+            Section::Parking => Self::Parking(Manage::new()),
+            Section::Paging => Self::Paging(Manage::new()),
             Section::Trunks => Self::Trunks(Manage::new()),
             Section::OutboundRoutes => Self::OutboundRoutes(Manage::new()),
             Section::InboundRoutes => Self::InboundRoutes(Manage::new()),
@@ -1281,6 +1289,8 @@ impl ManageView {
             Self::Sounds(_) => Sounds::SECTION,
             Self::Ivrs(_) => Ivrs::SECTION,
             Self::RingGroups(_) => RingGroups::SECTION,
+            Self::Parking(_) => Parking::SECTION,
+            Self::Paging(_) => Paging::SECTION,
             Self::Trunks(_) => Trunks::SECTION,
             Self::OutboundRoutes(_) => OutboundRoutes::SECTION,
             Self::InboundRoutes(_) => InboundRoutes::SECTION,

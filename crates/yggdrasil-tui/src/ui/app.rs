@@ -38,13 +38,14 @@ use crate::ui::queues::QueueAppSave;
 use crate::ui::ring_groups::RingSave;
 use crate::ui::route_rules::RuleSave;
 use crate::ui::schedules::ScheduleSave;
+use crate::ui::secretary_filter::FilterSave;
 use crate::ui::service_down::{DownReason, ServiceDown, SetupScreen};
 use crate::ui::sounds::SoundSave;
 use crate::ui::status;
 use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
-    classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes, queues, ring_groups,
-    route_rules, schedules, settings, sounds, trunk_pricing, trunks,
+    classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes, paging, parking, queues,
+    ring_groups, route_rules, schedules, secretary_filter, settings, sounds, trunk_pricing, trunks,
 };
 
 pub use crate::ui::poll::Poll;
@@ -237,6 +238,9 @@ pub enum Submit {
     Sound(SoundSave),
     Ivr(IvrSave),
     RingGroup(RingSave),
+    ParkingLot(Save),
+    PageGroup(Save),
+    SecretaryFilter(FilterSave),
     /// Impostazioni complete di una coda.
     QueueApp(QueueAppSave),
     FollowMe(FollowMeSave),
@@ -276,6 +280,9 @@ impl Submit {
             Self::Sound(save) => sounds::op(save, form),
             Self::Ivr(save) => ivrs::op(save, form),
             Self::RingGroup(save) => ring_groups::op(save, form),
+            Self::ParkingLot(save) => parking::op(save, form),
+            Self::PageGroup(save) => paging::op(save, form),
+            Self::SecretaryFilter(save) => secretary_filter::op(save, form),
             Self::QueueApp(save) => queues::app_op(save, form),
             Self::FollowMe(save) => follow_me::op(save, form),
             Self::Language => Ok(settings::language_op(form)),
@@ -303,6 +310,9 @@ impl Submit {
             Self::Sound(save) => sounds::done(save, form),
             Self::Ivr(save) => ivrs::done(save, form),
             Self::RingGroup(save) => ring_groups::done(save, form),
+            Self::ParkingLot(save) => parking::done(save, form),
+            Self::PageGroup(save) => paging::done(save, form),
+            Self::SecretaryFilter(save) => secretary_filter::done(save),
             Self::QueueApp(save) => queues::app_done(save),
             Self::FollowMe(save) => follow_me::done(save),
             Self::Language => settings::language_done(),

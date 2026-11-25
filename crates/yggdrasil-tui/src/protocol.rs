@@ -438,6 +438,51 @@ pub enum Op {
         number: String,
         active: bool,
     },
+    ParkingLotsList,
+    ParkingLotGet {
+        name: String,
+    },
+    ParkingLotOptions,
+    /// `payload`: JSON di `ParkingLotForm`.
+    ParkingLotSave {
+        creating: bool,
+        payload: String,
+    },
+    ParkingLotDelete {
+        name: String,
+    },
+    /// Stato di ogni slot del lotto.
+    ParkingLive {
+        name: String,
+    },
+    PageGroupsList,
+    PageGroupGet {
+        name: String,
+    },
+    PageGroupOptions,
+    /// `payload`: JSON di `PageGroupForm`.
+    PageGroupSave {
+        creating: bool,
+        payload: String,
+    },
+    PageGroupDelete {
+        name: String,
+    },
+    SecretaryFilterGet {
+        number: String,
+    },
+    /// `payload`: JSON di `SecretaryFilterForm`.
+    SecretaryFilterSave {
+        number: String,
+        payload: String,
+    },
+    SecretaryFilterClear {
+        number: String,
+    },
+    SecretaryFilterSetActive {
+        number: String,
+        active: bool,
+    },
     TrunkForeignCliSet {
         name: String,
         accepts: bool,
@@ -573,6 +618,21 @@ impl Op {
             Self::FollowMeSave { .. } => "follow_me_save",
             Self::FollowMeClear { .. } => "follow_me_clear",
             Self::FollowMeSetActive { .. } => "follow_me_set_active",
+            Self::ParkingLotsList => "parking_lots_list",
+            Self::ParkingLotGet { .. } => "parking_lot_get",
+            Self::ParkingLotOptions => "parking_lot_options",
+            Self::ParkingLotSave { .. } => "parking_lot_save",
+            Self::ParkingLotDelete { .. } => "parking_lot_delete",
+            Self::ParkingLive { .. } => "parking_live",
+            Self::PageGroupsList => "page_groups_list",
+            Self::PageGroupGet { .. } => "page_group_get",
+            Self::PageGroupOptions => "page_group_options",
+            Self::PageGroupSave { .. } => "page_group_save",
+            Self::PageGroupDelete { .. } => "page_group_delete",
+            Self::SecretaryFilterGet { .. } => "secretary_filter_get",
+            Self::SecretaryFilterSave { .. } => "secretary_filter_save",
+            Self::SecretaryFilterClear { .. } => "secretary_filter_clear",
+            Self::SecretaryFilterSetActive { .. } => "secretary_filter_set_active",
             Self::TrunkForeignCliSet { .. } => "trunk_foreign_cli_set",
             Self::TenantLanguageGet => "tenant_language_get",
             Self::TenantLanguageSet { .. } => "tenant_language_set",
@@ -691,6 +751,21 @@ impl Op {
             | Self::FollowMeSave { .. }
             | Self::FollowMeClear { .. }
             | Self::FollowMeSetActive { .. }
+            | Self::ParkingLotsList
+            | Self::ParkingLotGet { .. }
+            | Self::ParkingLotOptions
+            | Self::ParkingLotSave { .. }
+            | Self::ParkingLotDelete { .. }
+            | Self::ParkingLive { .. }
+            | Self::PageGroupsList
+            | Self::PageGroupGet { .. }
+            | Self::PageGroupOptions
+            | Self::PageGroupSave { .. }
+            | Self::PageGroupDelete { .. }
+            | Self::SecretaryFilterGet { .. }
+            | Self::SecretaryFilterSave { .. }
+            | Self::SecretaryFilterClear { .. }
+            | Self::SecretaryFilterSetActive { .. }
             | Self::TrunkForeignCliSet { .. }
             | Self::TenantLanguageGet
             | Self::TenantLanguageSet { .. }
@@ -1024,6 +1099,11 @@ mod tests {
             "queue_agent_action",
             "follow_me_save",
             "follow_me_set_active",
+            "parking_lot_save",
+            "parking_live",
+            "page_group_save",
+            "secretary_filter_save",
+            "secretary_filter_set_active",
             "trunk_foreign_cli_set",
             "tenant_language_set",
             "inbound_route_refused",
@@ -1297,6 +1377,33 @@ mod tests {
                 number: s(),
                 active: true,
             },
+            Op::ParkingLotsList,
+            Op::ParkingLotGet { name: s() },
+            Op::ParkingLotOptions,
+            Op::ParkingLotSave {
+                creating: true,
+                payload: s(),
+            },
+            Op::ParkingLotDelete { name: s() },
+            Op::ParkingLive { name: s() },
+            Op::PageGroupsList,
+            Op::PageGroupGet { name: s() },
+            Op::PageGroupOptions,
+            Op::PageGroupSave {
+                creating: true,
+                payload: s(),
+            },
+            Op::PageGroupDelete { name: s() },
+            Op::SecretaryFilterGet { number: s() },
+            Op::SecretaryFilterSave {
+                number: s(),
+                payload: s(),
+            },
+            Op::SecretaryFilterClear { number: s() },
+            Op::SecretaryFilterSetActive {
+                number: s(),
+                active: true,
+            },
             Op::TrunkForeignCliSet {
                 name: s(),
                 accepts: true,
@@ -1310,7 +1417,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 111);
+        assert_eq!(ops.len(), 126);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();

@@ -321,6 +321,8 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Audio",
             "IVR",
             "Ring group",
+            "Parcheggio",
+            "Paging",
             "Trunk",
             "Rotte uscita",
             "Rotte entrata",

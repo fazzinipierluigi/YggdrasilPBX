@@ -2424,3 +2424,334 @@ async fn call_app_ops_keep_permissions_and_tenant_isolation() {
     }
     service.shutdown().await;
 }
+
+// --- Parcheggio, paging e filtro segretaria (Fase 2, pezzo 4) ---------------
+
+/// Una `Op` per ogni server function nuova, con il suo modulo e livello.
+fn call_service_cases() -> Vec<(Op, Module, Level)> {
+    let s = String::new;
+    vec![
+        (Op::ParkingLotsList, Module::Parking, Level::Elenco),
+        (
+            Op::ParkingLotGet { name: s() },
+            Module::Parking,
+            Level::Elenco,
+        ),
+        (Op::ParkingLotOptions, Module::Parking, Level::Scrittura),
+        (
+            Op::ParkingLotSave {
+                creating: true,
+                payload: s(),
+            },
+            Module::Parking,
+            Level::Scrittura,
+        ),
+        (
+            Op::ParkingLotDelete { name: s() },
+            Module::Parking,
+            Level::Scrittura,
+        ),
+        (
+            Op::ParkingLive { name: s() },
+            Module::Parking,
+            Level::Elenco,
+        ),
+        (Op::PageGroupsList, Module::Paging, Level::Elenco),
+        (
+            Op::PageGroupGet { name: s() },
+            Module::Paging,
+            Level::Elenco,
+        ),
+        (Op::PageGroupOptions, Module::Paging, Level::Scrittura),
+        (
+            Op::PageGroupSave {
+                creating: true,
+                payload: s(),
+            },
+            Module::Paging,
+            Level::Scrittura,
+        ),
+        (
+            Op::PageGroupDelete { name: s() },
+            Module::Paging,
+            Level::Scrittura,
+        ),
+        (
+            Op::SecretaryFilterGet { number: s() },
+            Module::Extensions,
+            Level::Elenco,
+        ),
+        (
+            Op::SecretaryFilterSave {
+                number: s(),
+                payload: s(),
+            },
+            Module::Extensions,
+            Level::Scrittura,
+        ),
+        (
+            Op::SecretaryFilterClear { number: s() },
+            Module::Extensions,
+            Level::Scrittura,
+        ),
+        (
+            Op::SecretaryFilterSetActive {
+                number: s(),
+                active: true,
+            },
+            Module::Extensions,
+            Level::Scrittura,
+        ),
+    ]
+}
+
+#[test]
+fn call_service_ops_are_the_web_functions_with_their_permissions() {
+    use yggdrasil_server::ui_auth::{UI_SERVER_FNS, UiAccess};
+    for (op, module, level) in call_service_cases() {
+        let path = format!("/api/{}", op.name());
+        let function = UI_SERVER_FNS
+            .iter()
+            .find(|function| function.path == path)
+            .unwrap_or_else(|| panic!("nessuna server function {path}"));
+        match function.access {
+            UiAccess::Tenant(required) => {
+                assert_eq!((required.module, required.level), (module, level), "{path}");
+            }
+            other => panic!("{path}: accesso {other:?}"),
+        }
+        assert!(!op.is_platform(), "{path}");
+    }
+}
+
+/// Dal canale valgono i permessi della web: chi legge non scrive, un
+/// modulo non apre l'altro, un tenant non vede i dati di un altro e il
+/// chiamante di uno slot arriva censurato a chi non ha i dati personali.
+#[tokio::test]
+async fn dispatch_enforces_permissions() {
+    use mongodb::bson::DateTime;
+    use yggdrasil_telephony::parking::{ParkState, ParkedCall, claim_slot};
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_extension(state, "acme", "101").await;
+    add_user(
+        state,
+        "acme",
+        "gestore",
+        vec![
+            (Module::Parking, Level::Scrittura),
+            (Module::Paging, Level::Scrittura),
+            (Module::Extensions, Level::Scrittura),
+        ],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "lettore",
+        vec![
+            (Module::Parking, Level::Elenco),
+            (Module::Paging, Level::Elenco),
+            (Module::Extensions, Level::Elenco),
+        ],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "solo-parcheggio",
+        vec![(Module::Parking, Level::Scrittura)],
+    )
+    .await;
+    add_user(
+        state,
+        "beta",
+        "gestore",
+        vec![
+            (Module::Parking, Level::Scrittura),
+            (Module::Paging, Level::Scrittura),
+        ],
+    )
+    .await;
+    let connect = |tenant: &'static str, user: &'static str| {
+        let socket = service.socket.clone();
+        async move {
+            let (mut client, _) = Client::connect(&socket).await;
+            client.login(Some(tenant), user, "password123").await;
+            client
+        }
+    };
+    let mut gestore = connect("acme", "gestore").await;
+    let mut lettore = connect("acme", "lettore").await;
+    let mut parcheggio = connect("acme", "solo-parcheggio").await;
+    let mut beta = connect("beta", "gestore").await;
+
+    // Scrive chi ha `Scrittura`: lotto e gruppo si creano dal canale.
+    let hangup = ui::RuleDestination {
+        kind: "hangup".into(),
+        number: String::new(),
+        priority: None,
+    };
+    let lot = ui::ParkingLotForm {
+        name: "principale".into(),
+        number: "750".into(),
+        first_slot: 751,
+        slot_count: 3,
+        timeout_s: 90,
+        return_to_parker: true,
+        on_timeout: hangup.clone(),
+        fallback: ui::RuleDestination {
+            kind: "extension".into(),
+            number: "101".into(),
+            priority: None,
+        },
+        music_class: String::new(),
+        announce_slot: true,
+    };
+    let save_lot = |lot: &ui::ParkingLotForm, creating| Op::ParkingLotSave {
+        creating,
+        payload: serde_json::to_string(lot).unwrap(),
+    };
+    gestore.call(save_lot(&lot, true)).await.unwrap();
+    // Gli intervalli sono quelli condivisi con la web, sul campo.
+    let mut wrong = lot.clone();
+    wrong.timeout_s = 5;
+    let error = gestore.call(save_lot(&wrong, false)).await.unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("timeout_s"));
+    assert_eq!(error.message, ui::INVALID_PARK_TIMEOUT);
+    let group = ui::PageGroupForm {
+        name: "tutti".into(),
+        number: "790".into(),
+        members: vec!["101".into()],
+        mode: "one_way".into(),
+        skip_busy: true,
+        auto_answer: "auto".into(),
+        max_seconds: 120,
+        allowed_classes: Vec::new(),
+    };
+    gestore
+        .call(Op::PageGroupSave {
+            creating: true,
+            payload: serde_json::to_string(&group).unwrap(),
+        })
+        .await
+        .unwrap();
+
+    // Chi legge vede, ma non scrive né apre le scelte del modulo.
+    let list = lettore.call(Op::ParkingLotsList).await.unwrap();
+    assert_eq!(list[0]["name"], "principale");
+    assert!(
+        lettore
+            .call(Op::ParkingLotGet {
+                name: "principale".into()
+            })
+            .await
+            .is_ok()
+    );
+    let groups = lettore.call(Op::PageGroupsList).await.unwrap();
+    assert_eq!(groups[0]["name"], "tutti");
+    assert!(
+        lettore
+            .call(Op::SecretaryFilterGet {
+                number: "101".into()
+            })
+            .await
+            .is_ok()
+    );
+    for op in [
+        Op::ParkingLotOptions,
+        save_lot(&lot, false),
+        Op::ParkingLotDelete {
+            name: "principale".into(),
+        },
+        Op::PageGroupOptions,
+        Op::PageGroupSave {
+            creating: false,
+            payload: serde_json::to_string(&group).unwrap(),
+        },
+        Op::PageGroupDelete {
+            name: "tutti".into(),
+        },
+        Op::SecretaryFilterSave {
+            number: "101".into(),
+            payload: "{}".into(),
+        },
+        Op::SecretaryFilterClear {
+            number: "101".into(),
+        },
+        Op::SecretaryFilterSetActive {
+            number: "101".into(),
+            active: true,
+        },
+    ] {
+        assert_eq!(lettore.call(op).await, denied());
+    }
+
+    // Un modulo non apre l'altro.
+    for op in [
+        Op::PageGroupsList,
+        Op::PageGroupGet {
+            name: "tutti".into(),
+        },
+        Op::PageGroupOptions,
+        Op::SecretaryFilterGet {
+            number: "101".into(),
+        },
+    ] {
+        assert_eq!(parcheggio.call(op).await, denied());
+    }
+
+    // Il chiamante di uno slot arriva censurato: nessuno dei due ha
+    // `PersonalData: Lettura`.
+    let slug = TenantSlug::parse("acme").unwrap();
+    let now = DateTime::now().timestamp_millis();
+    claim_slot(
+        &state.mongo.tenant(&slug),
+        &ParkedCall {
+            lot: "principale".into(),
+            slot: 752,
+            channel: "PJSIP/ch-752".into(),
+            state: ParkState::Parked,
+            parked_by: Some("101".into()),
+            caller: "+390698765432".into(),
+            parked_at: DateTime::from_millis(now - 10_000),
+            deadline: DateTime::from_millis(now + 60_000),
+            bridge: None,
+        },
+    )
+    .await
+    .unwrap();
+    for client in [&mut gestore, &mut lettore] {
+        let live = client
+            .call(Op::ParkingLive {
+                name: "principale".into(),
+            })
+            .await
+            .unwrap();
+        let slots = live["slots"].as_array().unwrap();
+        assert_eq!(slots.len(), 3);
+        let busy = slots.iter().find(|slot| slot["slot"] == 752).unwrap();
+        assert_eq!(busy["state"], "parked");
+        let caller = busy["caller"].as_str().unwrap();
+        assert!(!caller.contains("698765432"), "{caller}");
+    }
+
+    // Isolamento: il tenant `beta` non vede lotti né gruppi di `acme`.
+    assert_eq!(
+        beta.call(Op::ParkingLotsList).await.unwrap(),
+        serde_json::json!([])
+    );
+    assert!(
+        beta.call(Op::ParkingLotGet {
+            name: "principale".into()
+        })
+        .await
+        .unwrap()
+        .is_null()
+    );
+    assert_eq!(
+        beta.call(Op::PageGroupsList).await.unwrap(),
+        serde_json::json!([])
+    );
+    service.shutdown().await;
+}

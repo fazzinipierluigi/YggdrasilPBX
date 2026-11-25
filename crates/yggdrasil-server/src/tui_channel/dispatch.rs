@@ -89,6 +89,7 @@ async fn run(op: Op, t: String) -> Result<Value, ManageError> {
     let m = MANAGE_BACKEND;
     let s = STATUS_BACKEND;
     let a = m.call_apps;
+    let c = m.call_services;
     match op {
         Op::TenantSystemStatus => json((s.tenant_system_status)(t).await.map_err(Into::into)),
         Op::PlatformSystemStatus => json((s.platform_system_status)().await.map_err(Into::into)),
@@ -232,6 +233,29 @@ async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::FollowMeClear { number } => json((a.follow_me_clear)(t, number).await),
         Op::FollowMeSetActive { number, active } => {
             json((a.follow_me_set_active)(t, number, active).await)
+        }
+        Op::ParkingLotsList => json((c.parking_lots_list)(t).await),
+        Op::ParkingLotGet { name } => json((c.parking_lot_get)(t, name).await),
+        Op::ParkingLotOptions => json((c.parking_lot_options)(t).await),
+        Op::ParkingLotSave { creating, payload } => {
+            json((c.parking_lot_save)(t, creating, payload).await)
+        }
+        Op::ParkingLotDelete { name } => json((c.parking_lot_delete)(t, name).await),
+        Op::ParkingLive { name } => json((c.parking_live)(t, name).await),
+        Op::PageGroupsList => json((c.page_groups_list)(t).await),
+        Op::PageGroupGet { name } => json((c.page_group_get)(t, name).await),
+        Op::PageGroupOptions => json((c.page_group_options)(t).await),
+        Op::PageGroupSave { creating, payload } => {
+            json((c.page_group_save)(t, creating, payload).await)
+        }
+        Op::PageGroupDelete { name } => json((c.page_group_delete)(t, name).await),
+        Op::SecretaryFilterGet { number } => json((c.secretary_filter_get)(t, number).await),
+        Op::SecretaryFilterSave { number, payload } => {
+            json((c.secretary_filter_save)(t, number, payload).await)
+        }
+        Op::SecretaryFilterClear { number } => json((c.secretary_filter_clear)(t, number).await),
+        Op::SecretaryFilterSetActive { number, active } => {
+            json((c.secretary_filter_set_active)(t, number, active).await)
         }
         Op::TrunkForeignCliSet { name, accepts } => {
             json((a.trunk_foreign_cli_set)(t, name, accepts).await)
