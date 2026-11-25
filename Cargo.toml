@@ -116,6 +116,15 @@ symphonia = { version = "0.6.1", default-features = false, features = ["wav", "p
 # Ricampionamento degli audio a 8 e 16 kHz, Rust puro, MIT OR Apache-2.0:
 # `cargo info rubato@5.1.0`.
 rubato = "5.1.0"
+# Avvisi email dei messaggi vocali: `cargo info lettre@0.11.24`. Senza le
+# feature predefinite (niente `native-tls`, niente `pool`, niente
+# `hostname`): SMTP asincrono su tokio con rustls (`tokio1-rustls-tls`,
+# provider esplicito di lettre e radici `webpki-roots`) e il costruttore dei
+# messaggi.
+lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
+# Osservatore dello spool delle caselle (inotify): `cargo info notify@9.0.0`.
+# Senza `macos_fsevent`, inutile su Linux.
+notify = { version = "9.0.0", default-features = false }
 
 # Profilo del WASM della UI (lib-profile-release di cargo-leptos): dimensione
 # minima, il WASM è incluso nel binario.

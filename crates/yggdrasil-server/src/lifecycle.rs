@@ -17,6 +17,10 @@
 //! che registra gli audio dal telefono ([`crate::sound_recorder`]), con
 //! accanto quella dei servizi di chiamata ([`crate::call_services`]:
 //! parcheggio e riconciliazione dopo ogni riconnessione).
+//! Con lo stesso token girano gli avvisi email dei messaggi vocali
+//! ([`crate::voicemail::notify::run_voicemail_notifier`]): osservano lo spool
+//! sotto la cartella dati di Asterisk e non fermano mai il servizio (MongoDB
+//! o SMTP giù sono solo log).
 //! Con lo stesso token gira anche il canale
 //! locale della TUI ([`crate::tui_channel`]), che non ferma mai il servizio:
 //! se non può creare il socket lo segnala nel log e il resto continua. Vedi
@@ -166,6 +170,21 @@ pub async fn run_with_asterisk(
         Ok::<(), String>(())
     };
 
+    let notifier_cancel = cancel.clone();
+    let notifier_mongo = mongo.clone();
+    let notifier_spool =
+        yggdrasil_asterisk_supervisor::voicemail_spool_dir(&asterisk_config.data_dir);
+    let notifier_fut = async move {
+        crate::voicemail::notify::run_voicemail_notifier(
+            notifier_mongo,
+            notifier_spool,
+            crate::voicemail::notify::NotifierConfig::default(),
+            notifier_cancel,
+        )
+        .await;
+        Ok::<(), String>(())
+    };
+
     let cdr_cancel = cancel.clone();
     let cdr_fut = async move {
         crate::cdr::writer::run_cdr(mongo, call_events_rx, async move {
@@ -213,7 +232,8 @@ pub async fn run_with_asterisk(
         tui_fut,
         state_sync_fut,
         recorder_fut,
-        services_fut
+        services_fut,
+        notifier_fut
     )?;
     Ok(())
 }

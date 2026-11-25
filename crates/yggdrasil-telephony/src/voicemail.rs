@@ -189,6 +189,13 @@ pub struct VoicemailBox {
     /// Dal telefono dell'interno (`*97`) non chiede il PIN.
     #[serde(default)]
     pub skip_pin_on_own_phone: bool,
+    /// Da quando la casella ha un indirizzo per l'avviso: i messaggi più
+    /// vecchi non si avvisano (erano già nello spool). Lo decide
+    /// [`set_box`], non chi salva; assente in una casella con email salvata
+    /// prima che esistesse: lo fissa la prima scansione degli avvisi
+    /// ([`init_email_since`]).
+    #[serde(default)]
+    pub email_since: Option<DateTime>,
 }
 
 impl VoicemailBox {
@@ -205,6 +212,7 @@ impl VoicemailBox {
             max_seconds: default_max_seconds(),
             max_messages: default_max_messages(),
             skip_pin_on_own_phone: false,
+            email_since: None,
         }
     }
 }
@@ -340,10 +348,14 @@ pub async fn list_boxes(db: &Database) -> Result<Vec<VoicemailBox>, TelephonyErr
 /// Un PIN uguale a quello salvato («lascia com'è») non si controlla di nuovo
 /// con le regole del pannello: può essere un PIN cambiato dal telefono più
 /// lungo di 10 cifre ([`stored_box_validation`]).
+///
+/// `email_since` non viene da chi salva: senza email è assente, con un'email
+/// nuova (prima non c'era) è adesso, altrimenti resta quello salvato.
 pub async fn set_box(db: &Database, mailbox: &VoicemailBox) -> Result<(), TelephonyError> {
+    let current = get_box(db, &mailbox.extension).await?;
     let unchanged_pin = !mailbox.pin.is_empty()
-        && get_box(db, &mailbox.extension)
-            .await?
+        && current
+            .as_ref()
             .is_some_and(|current| current.pin == mailbox.pin);
     if unchanged_pin {
         stored_box_validation(mailbox)?;
@@ -372,11 +384,36 @@ pub async fn set_box(db: &Database, mailbox: &VoicemailBox) -> Result<(), Teleph
             return Err(TelephonyError::InUse(users));
         }
     }
+    let email_since = match (&mailbox.email, &current) {
+        (None, _) => None,
+        (Some(_), Some(current)) if current.email.is_some() => current.email_since,
+        (Some(_), _) => Some(DateTime::now()),
+    };
+    let stored = VoicemailBox {
+        email_since,
+        ..mailbox.clone()
+    };
     boxes(db)
-        .replace_one(doc! { "_id": &mailbox.extension }, mailbox)
+        .replace_one(doc! { "_id": &mailbox.extension }, &stored)
         .upsert(true)
         .await?;
     Ok(())
+}
+
+/// Fissa `email_since` a `at` se la casella non lo ha ancora (casella con
+/// email salvata prima che il campo esistesse). `true` se l'ha fissato.
+pub async fn init_email_since(
+    db: &Database,
+    extension: &str,
+    at: DateTime,
+) -> Result<bool, TelephonyError> {
+    let result = boxes(db)
+        .update_one(
+            doc! { "_id": extension, "email_since": null },
+            doc! { "$set": { "email_since": at } },
+        )
+        .await?;
+    Ok(result.modified_count > 0)
 }
 
 /// Cancella la casella (con l'interno). `InUse` se una destinazione
@@ -520,6 +557,9 @@ pub enum NotificationStatus {
     Sent,
     /// Finiti i ritentativi.
     Failed,
+    /// Nessun server SMTP, né del tenant né della piattaforma: non si
+    /// ritenta.
+    NotConfigured,
 }
 
 /// Avviso email di un messaggio nuovo, nella coda persistente.
@@ -618,4 +658,18 @@ pub async fn mark_retry(
 /// Ritentativi finiti: resta in archivio, visibile nel pannello.
 pub async fn mark_failed(db: &Database, key: &str) -> Result<bool, TelephonyError> {
     set_notification(db, key, doc! { "status": "failed" }).await
+}
+
+/// Nessun server SMTP per il tenant: l'avviso resta «non configurato» e
+/// non si ritenta.
+pub async fn mark_not_configured(db: &Database, key: &str) -> Result<bool, TelephonyError> {
+    set_notification(db, key, doc! { "status": "not_configured" }).await
+}
+
+/// L'avviso con la chiave `key`, se c'è.
+pub async fn get_notification(
+    db: &Database,
+    key: &str,
+) -> Result<Option<VoicemailNotification>, TelephonyError> {
+    Ok(notifications(db).find_one(doc! { "key": key }).await?)
 }

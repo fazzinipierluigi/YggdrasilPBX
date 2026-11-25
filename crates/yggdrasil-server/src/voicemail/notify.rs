@@ -1,0 +1,518 @@
+//! Avvisi email dei messaggi vocali: osservatore dello spool, coda
+//! persistente e spedizione con i ritentativi. Vedi
+//! `docs/superpowers/specs/2026-11-25-phase2-voicemail-conferences-design.md`,
+//! §2 e §8.8.
+//!
+//! # Come funziona
+//!
+//! - **Scansione.** Per ogni tenant attivo e ogni casella attiva con email,
+//!   [`scan_tenant`] legge lo spool solo con [`spool::list`] (Ruling 10) e
+//!   accoda un avviso per messaggio con la chiave del messaggio
+//!   ([`VmMessage::id`](spool::VmMessage), cioè `message_key`). L'indice unico
+//!   sulla chiave rende l'accodamento idempotente: un messaggio già avvisato,
+//!   in coda, fallito o «non configurato» non si accoda di nuovo, nemmeno dopo
+//!   un riavvio.
+//! - **Messaggi già presenti.** Si accodano solo i messaggi con `origtime`
+//!   (al secondo) non anteriore a `email_since` della casella, il momento in
+//!   cui ha ricevuto l'indirizzo email. Una casella con email salvata prima
+//!   che il campo esistesse riceve `email_since` alla prima scansione.
+//! - **Osservatore e scansione di sicurezza.** `notify` sulle cartelle
+//!   `INBOX` è solo un segnale veloce: ogni evento, dopo una breve attesa
+//!   perché `app_voicemail` finisca di spostare i file, fa una scansione
+//!   completa. In più la scansione gira ogni [`SCAN_EVERY`]: un evento perso
+//!   non perde mai un avviso.
+//! - **Spedizione.** [`deliver_due`] spedisce gli avvisi dovuti dalla coda
+//!   persistente. Errore: ritenta dopo [`RETRY_DELAYS`] (1 min, 5 min, 30 min,
+//!   2 h), poi «fallito». Senza server SMTP l'avviso resta «non configurato»,
+//!   senza ritentativi. Il messaggio resta sempre nella casella; con
+//!   `delete_after_email` si cancella con [`spool::delete`] solo dopo un invio
+//!   riuscito.
+//!
+//! Stati dell'avviso: `pending` (da spedire a `next_at`), `sent`, `failed`,
+//! `not_configured`.
+//!
+//! Nei log non compaiono mai il chiamante, il numero della casella,
+//! l'indirizzo email né la password SMTP: solo il tenant e il tipo di errore.
+
+use crate::voicemail::mailer::{Attachment, OutgoingMail, resolve_smtp, send_mail};
+use crate::voicemail::spool::{self, Mailbox};
+use mongodb::bson::DateTime;
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+use yggdrasil_db::{MongoContext, TenantSlug};
+use yggdrasil_telephony::TelephonyError;
+use yggdrasil_telephony::settings::{EmailMeta, get_email_template, get_settings, render_template};
+use yggdrasil_telephony::voicemail::{
+    MessageMeta, VoicemailNotification, due_notifications, enqueue_notification, get_box,
+    init_email_since, list_boxes, mark_failed, mark_not_configured, mark_retry, mark_sent,
+};
+
+/// Scansione di sicurezza dello spool.
+pub const SCAN_EVERY: Duration = Duration::from_secs(60);
+/// Attese fra un tentativo fallito e il successivo; finite queste,
+/// «fallito».
+pub const RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(30 * 60),
+    Duration::from_secs(2 * 60 * 60),
+];
+/// Controllo della coda per i ritentativi dovuti.
+pub const DELIVER_EVERY: Duration = Duration::from_secs(10);
+/// Attesa dopo un evento dello spool prima della scansione.
+pub const SETTLE: Duration = Duration::from_secs(1);
+/// Allo spegnimento, attesa massima del giro di scansione o spedizione in
+/// corso. Un invio interrotto prima di essere registrato si ritenta al
+/// riavvio (al più un doppione, mai un avviso perso).
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+/// Nome dell'allegato audio.
+const ATTACHMENT_NAME: &str = "messaggio";
+
+#[derive(Debug, thiserror::Error)]
+pub enum NotifyError {
+    #[error("errore del database: {0}")]
+    Db(#[from] TelephonyError),
+    #[error("errore dello spool: {0}")]
+    Spool(#[from] spool::SpoolError),
+    #[error("errore del server SMTP: {0}")]
+    Mail(#[from] crate::voicemail::mailer::MailError),
+    #[error("lettura dello spool interrotta")]
+    Join,
+}
+
+/// Tempi del task. I valori predefiniti sono quelli della spec; i test li
+/// accorciano.
+#[derive(Debug, Clone)]
+pub struct NotifierConfig {
+    pub scan_every: Duration,
+    pub deliver_every: Duration,
+    pub settle: Duration,
+    pub retry_delays: Vec<Duration>,
+}
+
+impl Default for NotifierConfig {
+    fn default() -> Self {
+        Self {
+            scan_every: SCAN_EVERY,
+            deliver_every: DELIVER_EVERY,
+            settle: SETTLE,
+            retry_delays: RETRY_DELAYS.to_vec(),
+        }
+    }
+}
+
+/// Esegue una funzione sincrona dello spool fuori dal runtime.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, spool::SpoolError> + Send + 'static,
+) -> Result<T, NotifyError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| NotifyError::Join)?
+        .map_err(NotifyError::from)
+}
+
+/// Accoda gli avvisi dei messaggi nuovi delle caselle attive con email del
+/// tenant. Restituisce quanti avvisi ha accodato.
+pub async fn scan_tenant(
+    mongo: &MongoContext,
+    spool_root: &Path,
+    tenant: &TenantSlug,
+) -> Result<usize, NotifyError> {
+    let db = mongo.tenant(tenant);
+    let mut enqueued = 0;
+    for mailbox in list_boxes(&db).await? {
+        if !mailbox.enabled || mailbox.email.is_none() {
+            continue;
+        }
+        let since = match mailbox.email_since {
+            Some(since) => since,
+            None => {
+                let now = DateTime::now();
+                init_email_since(&db, &mailbox.extension, now).await?;
+                now
+            }
+        };
+        let since_s = since.timestamp_millis().div_euclid(1000);
+        let Ok(spool_box) = Mailbox::new(spool_root, tenant.as_str(), &mailbox.extension) else {
+            // Interno non fatto di sole cifre: non ha spool.
+            continue;
+        };
+        let messages = blocking(move || spool::list(&spool_box)).await?;
+        for message in messages {
+            let origtime_s = message.origtime.timestamp_millis().div_euclid(1000);
+            if origtime_s < since_s {
+                continue;
+            }
+            let meta = MessageMeta {
+                origtime: origtime_s,
+                callerid: message.caller,
+                duration_s: message.duration_s,
+            };
+            if enqueue_notification(&db, &message.id, &mailbox.extension, &meta).await? {
+                enqueued += 1;
+            }
+        }
+    }
+    Ok(enqueued)
+}
+
+/// Tipo dell'allegato dall'estensione del file audio.
+fn audio_content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some("wav" | "WAV") => "audio/wav",
+        Some("gsm") => "audio/x-gsm",
+        Some("mp3") => "audio/mpeg",
+        Some("ogg") => "audio/ogg",
+        _ => "application/octet-stream",
+    }
+}
+
+/// L'audio del messaggio, se c'è ancora.
+async fn attachment_for(
+    spool_root: &Path,
+    tenant: &TenantSlug,
+    notification: &VoicemailNotification,
+) -> Result<Option<Attachment>, NotifyError> {
+    let spool_box = Mailbox::new(spool_root, tenant.as_str(), &notification.mailbox)?;
+    let id = notification.key.clone();
+    let path = blocking(move || spool::audio_path(&spool_box, &id)).await?;
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let read_path = path.clone();
+    let data = tokio::task::spawn_blocking(move || std::fs::read(read_path))
+        .await
+        .map_err(|_| NotifyError::Join)?;
+    match data {
+        Ok(data) => {
+            let extension = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("wav");
+            Ok(Some(Attachment {
+                filename: format!("{ATTACHMENT_NAME}.{extension}"),
+                content_type: audio_content_type(&path).to_string(),
+                data,
+            }))
+        }
+        // Cancellato fra la ricerca e la lettura.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(NotifyError::Spool(spool::SpoolError::Io(error))),
+    }
+}
+
+/// Fuso del tenant per `{date}`; Europa/Roma se quello salvato non si trova.
+fn tenant_zone(name: &str) -> jiff::tz::TimeZone {
+    jiff::tz::TimeZone::get(name)
+        .or_else(|_| jiff::tz::TimeZone::get(yggdrasil_telephony::settings::DEFAULT_TIMEZONE))
+        .unwrap_or(jiff::tz::TimeZone::UTC)
+}
+
+/// Spedisce gli avvisi del tenant dovuti a `now`. `retry_delays` sono le
+/// attese dopo ogni tentativo fallito. Restituisce quanti avvisi ha
+/// spedito.
+pub async fn deliver_due(
+    mongo: &MongoContext,
+    spool_root: &Path,
+    tenant: &TenantSlug,
+    now: DateTime,
+    retry_delays: &[Duration],
+) -> Result<usize, NotifyError> {
+    let db = mongo.tenant(tenant);
+    let due = due_notifications(&db, now).await?;
+    if due.is_empty() {
+        return Ok(0);
+    }
+    let smtp = resolve_smtp(mongo, tenant).await?;
+    let template = get_email_template(&db).await?;
+    let zone = tenant_zone(&get_settings(&db).await?.timezone);
+    let mut sent = 0;
+    for notification in due {
+        let Some(settings) = &smtp else {
+            mark_not_configured(&db, &notification.key).await?;
+            tracing::warn!(
+                "tenant {}: avviso di un messaggio vocale non spedito, nessun server SMTP configurato",
+                tenant.as_str()
+            );
+            continue;
+        };
+        let mailbox = get_box(&db, &notification.mailbox).await?;
+        let Some((mailbox, to)) = mailbox.and_then(|m| m.email.clone().map(|to| (m, to))) else {
+            mark_failed(&db, &notification.key).await?;
+            tracing::warn!(
+                "tenant {}: avviso di un messaggio vocale non spedito, la casella non ha più un indirizzo email",
+                tenant.as_str()
+            );
+            continue;
+        };
+        let received = jiff::Timestamp::from_second(notification.meta.origtime)
+            .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+            .to_zoned(zone.clone());
+        let (subject, body) = render_template(
+            &template,
+            &EmailMeta {
+                mailbox: notification.mailbox.clone(),
+                caller: notification.meta.callerid.clone(),
+                duration_s: notification.meta.duration_s,
+                received,
+            },
+        );
+        let attachment = if mailbox.attach {
+            match attachment_for(spool_root, tenant, &notification).await {
+                Ok(Some(attachment)) => Some(attachment),
+                Ok(None) => {
+                    tracing::warn!(
+                        "tenant {}: audio del messaggio vocale assente, avviso senza allegato",
+                        tenant.as_str()
+                    );
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "tenant {}: audio del messaggio vocale non leggibile, avviso senza allegato: {error}",
+                        tenant.as_str()
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mail = OutgoingMail {
+            to,
+            subject,
+            body,
+            attachment,
+        };
+        match send_mail(settings, mail).await {
+            Ok(()) => {
+                mark_sent(&db, &notification.key).await?;
+                sent += 1;
+                if mailbox.delete_after_email {
+                    delete_message(spool_root, tenant, &notification).await;
+                }
+            }
+            Err(error) => {
+                let attempt = notification.attempt.saturating_add(1);
+                match retry_delays.get(notification.attempt as usize) {
+                    Some(delay) => {
+                        let delay_ms = i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
+                        let next_at =
+                            DateTime::from_millis(now.timestamp_millis().saturating_add(delay_ms));
+                        mark_retry(&db, &notification.key, attempt, next_at).await?;
+                        tracing::warn!(
+                            "tenant {}: avviso di un messaggio vocale non spedito (tentativo {attempt}), nuovo tentativo fra {} s: {error}",
+                            tenant.as_str(),
+                            delay.as_secs()
+                        );
+                    }
+                    None => {
+                        mark_failed(&db, &notification.key).await?;
+                        tracing::warn!(
+                            "tenant {}: avviso di un messaggio vocale fallito dopo {attempt} tentativi: {error}",
+                            tenant.as_str()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(sent)
+}
+
+/// `delete_after_email` dopo un invio riuscito: un messaggio che non c'è più
+/// non è un errore, l'avviso resta spedito.
+async fn delete_message(
+    spool_root: &Path,
+    tenant: &TenantSlug,
+    notification: &VoicemailNotification,
+) {
+    let spool_box = match Mailbox::new(spool_root, tenant.as_str(), &notification.mailbox) {
+        Ok(spool_box) => spool_box,
+        Err(error) => {
+            tracing::warn!(
+                "tenant {}: messaggio vocale non cancellato dopo l'avviso: {error}",
+                tenant.as_str()
+            );
+            return;
+        }
+    };
+    let id = notification.key.clone();
+    if let Err(error) = blocking(move || spool::delete(&spool_box, &id)).await {
+        tracing::warn!(
+            "tenant {}: messaggio vocale non cancellato dopo l'avviso: {error}",
+            tenant.as_str()
+        );
+    }
+}
+
+/// Scansione di tutti i tenant attivi. Gli errori restano nel log.
+async fn scan_all(mongo: &MongoContext, spool_root: &Path) {
+    for tenant in active_tenants(mongo).await {
+        if let Err(error) = scan_tenant(mongo, spool_root, &tenant).await {
+            tracing::warn!(
+                "tenant {}: scansione delle caselle vocali per gli avvisi non riuscita: {error}",
+                tenant.as_str()
+            );
+        }
+    }
+}
+
+/// Spedizione dei dovuti di tutti i tenant attivi. Gli errori restano nel
+/// log.
+async fn deliver_all(mongo: &MongoContext, spool_root: &Path, retry_delays: &[Duration]) {
+    for tenant in active_tenants(mongo).await {
+        if let Err(error) =
+            deliver_due(mongo, spool_root, &tenant, DateTime::now(), retry_delays).await
+        {
+            tracing::warn!(
+                "tenant {}: spedizione degli avvisi dei messaggi vocali non riuscita: {error}",
+                tenant.as_str()
+            );
+        }
+    }
+}
+
+async fn active_tenants(mongo: &MongoContext) -> Vec<TenantSlug> {
+    match yggdrasil_db::list_active_tenants(mongo).await {
+        Ok(tenants) => tenants
+            .into_iter()
+            .filter_map(|tenant| TenantSlug::parse(&tenant.slug).ok())
+            .collect(),
+        Err(error) => {
+            tracing::warn!("avvisi dei messaggi vocali: elenco dei tenant non leggibile: {error}");
+            Vec::new()
+        }
+    }
+}
+
+/// `true` per un evento che riguarda una cartella `INBOX`.
+fn touches_inbox(event: &notify::Event) -> bool {
+    event.paths.iter().any(|path| {
+        path.components()
+            .any(|component| component == Component::Normal("INBOX".as_ref()))
+    })
+}
+
+/// Osservatore ricorsivo della radice dello spool; `None` se la radice non
+/// c'è ancora (la crea Asterisk) o l'osservatore non parte.
+fn start_watcher(spool_root: &Path, wake: Arc<tokio::sync::Notify>) -> Option<RecommendedWatcher> {
+    if !spool_root.is_dir() {
+        return None;
+    }
+    let handler = move |event: notify::Result<notify::Event>| {
+        // Un errore dell'osservatore non perde avvisi: c'è la scansione.
+        if event.is_ok_and(|event| touches_inbox(&event)) {
+            wake.notify_one();
+        }
+    };
+    let watcher = RecommendedWatcher::new(handler, notify::Config::default()).and_then(|mut w| {
+        w.watch(spool_root, RecursiveMode::Recursive)?;
+        Ok(w)
+    });
+    match watcher {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            tracing::warn!(
+                "osservatore dello spool delle caselle non attivo, resta la scansione ogni {} s: {error}",
+                SCAN_EVERY.as_secs()
+            );
+            None
+        }
+    }
+}
+
+/// Task degli avvisi email: osservatore dello spool più scansione ogni
+/// `config.scan_every`, accodamento e spedizione con i ritentativi. Non
+/// blocca l'avvio (MongoDB o SMTP giù sono solo log) e si ferma con
+/// `shutdown`.
+pub async fn run_voicemail_notifier(
+    mongo: Arc<MongoContext>,
+    spool_root: PathBuf,
+    config: NotifierConfig,
+    shutdown: CancellationToken,
+) {
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let mut watcher: Option<RecommendedWatcher> = None;
+    let mut watcher_failed = false;
+    let mut next_scan = Instant::now();
+    let mut next_deliver = Instant::now();
+    loop {
+        if watcher.is_none() && !watcher_failed && spool_root.is_dir() {
+            watcher = start_watcher(&spool_root, wake.clone());
+            // Un osservatore che non parte non si riprova a ogni giro: il
+            // log lo ha detto una volta, la scansione resta.
+            watcher_failed = watcher.is_none();
+        }
+        let now = Instant::now();
+        let scan = now >= next_scan;
+        if scan || now >= next_deliver {
+            let work = async {
+                if scan {
+                    scan_all(&mongo, &spool_root).await;
+                }
+                deliver_all(&mongo, &spool_root, &config.retry_delays).await;
+            };
+            tokio::pin!(work);
+            tokio::select! {
+                () = &mut work => {}
+                () = shutdown.cancelled() => {
+                    // MongoDB irraggiungibile non trattiene lo spegnimento;
+                    // un invio in corso ha ancora un attimo per registrare
+                    // l'esito.
+                    let _ = tokio::time::timeout(SHUTDOWN_GRACE, &mut work).await;
+                    return;
+                }
+            }
+            if scan {
+                next_scan = Instant::now() + config.scan_every;
+            }
+            next_deliver = Instant::now() + config.deliver_every;
+        }
+        let deadline = next_scan.min(next_deliver);
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = tokio::time::sleep_until(deadline) => {}
+            () = wake.notified() => {
+                tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    () = tokio::time::sleep(config.settle) => {}
+                }
+                next_scan = Instant::now();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{audio_content_type, touches_inbox};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn only_inbox_events_wake_the_scan() {
+        let event =
+            |path: &str| notify::Event::new(notify::EventKind::Any).add_path(PathBuf::from(path));
+        assert!(touches_inbox(&event(
+            "/s/tenant-acme/100/INBOX/msg0000.txt"
+        )));
+        assert!(touches_inbox(&event("/s/tenant-acme/100/INBOX")));
+        assert!(!touches_inbox(&event("/s/tenant-acme/100/tmp/abc.wav")));
+        assert!(!touches_inbox(&event("/s/tenant-acme/100/Old/msg0000.txt")));
+    }
+
+    #[test]
+    fn attachment_type_follows_the_extension() {
+        assert_eq!(audio_content_type(Path::new("msg0000.wav")), "audio/wav");
+        assert_eq!(audio_content_type(Path::new("msg0000.gsm")), "audio/x-gsm");
+        assert_eq!(
+            audio_content_type(Path::new("msg0000.xyz")),
+            "application/octet-stream"
+        );
+    }
+}

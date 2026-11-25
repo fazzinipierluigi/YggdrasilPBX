@@ -54,6 +54,8 @@ rustix = { version = "1.1.5", features = ["process"] }
 # nessuna data di modifica dei file nel binario (build riproducibile).
 rust-embed = { workspace = true, features = ["interpolate-folder-path", "debug-embed", "include-exclude", "deterministic-timestamps"] }
 libc = "0.2.189"
+lettre = { workspace = true }
+notify = { workspace = true }
 
 [dev-dependencies]
 futures = { workspace = true }
