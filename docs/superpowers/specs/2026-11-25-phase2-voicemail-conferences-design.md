@@ -108,7 +108,8 @@ Il pezzo 4 ha lasciato l'uscita «voicemail» del filtro segretaria in sospeso p
   - non compare mai in log, REST, pannello o TUI.
 
   Il pannello permette solo di impostarlo o reimpostarlo. Il proprietario lo cambia anche dal
-  telefono: un osservatore dello spool riporta il nuovo valore nel database (§3).
+  telefono: `app_voicemail` riscrive `voicemail.conf` e un osservatore di quel file riporta il
+  nuovo valore nel database (§3, scostamento 1).
 - **Contesti:** una casella vive nel contesto `tenant-{slug}-{id}`, con lo stesso schema
   slug + id del pezzo 4. Lo spool di un tenant è separato per costruzione.
 - **Quando squilla la casella, per l'interno:**
@@ -171,10 +172,13 @@ Il pezzo 4 ha lasciato l'uscita «voicemail» del filtro segretaria in sospeso p
 - **MWI dopo una modifica dal pannello (mia scelta).** `voicemail.conf` generato con
   `pollmailboxes=yes` e `pollfreq=15`: `app_voicemail` si accorge da solo delle modifiche fatte
   ai file da fuori e aggiorna la spia entro 15 s. Non servono AMI né reload.
-- **PIN cambiato dal telefono (mia scelta).** `externpassnotify` punta a un piccolo comando di
-  `yggdrasil`. Il comando consegna casella e nuovo PIN al servizio sul socket locale già usato
-  dalla TUI, e il servizio lo salva nel database. Così la rigenerazione non ripristina il vecchio
-  PIN. Riserva: un osservatore di `voicemail.conf`.
+- **PIN cambiato dal telefono** (rivisto in esecuzione, scostamento 1).
+  - `app_voicemail` riscrive da sé `voicemail.conf` con il PIN nuovo.
+  - Un osservatore di `voicemail.conf` lo riporta nel database. Osserva la cartella, non
+    l'inode.
+  - La rigenerazione rilegge il file e importa i PIN cambiati subito prima della sua
+    sostituzione atomica. Così non ripristina il vecchio PIN.
+  - Niente `externpassnotify`.
 
 ### 4. Conferenze (entità `conference_room`)
 
@@ -307,18 +311,23 @@ finto nel container (`python3 -m smtpd` o simile):
 
    «nome» non è un saluto della destinazione: il nome registrato si usa solo nella directory.
    Il campo del saluto ha quindi questi tre valori, con predefinito `unavailable`.
-3. **Chi scrive `voicemail.conf`:** la generazione della configurazione, come gli altri file.
+3. **Chi scrive `voicemail.conf`:** due scrittori (rivisto in esecuzione, scostamento 1).
+   - La generazione della configurazione, come gli altri file, con sostituzione atomica.
+   - `app_voicemail`, al cambio del PIN dal telefono: riscrive il file sul posto, con lo stesso
+     inode e gli stessi permessi, e aggiunge in testa righe di commento `;!`.
    - Una modifica alle caselle fa `reload_module("app_voicemail.so")` via ARI, già presente in
      `AriClient`, nello stesso giro di reload dei pezzi precedenti.
    - Le generazioni sono serializzate dal meccanismo esistente.
-   - Un avviso di `externpassnotify` aggiorna il database e chiede una rigenerazione in coda.
+   - Un PIN cambiato trovato dall'osservatore aggiorna il database e chiede una rigenerazione in
+     coda.
 4. **PIN reimpostato dal pannello mentre si cambia dal telefono:** vince l'ultima scrittura in
    ordine di arrivo al servizio.
-   - Se `externpassnotify` fallisce, l'osservatore di `voicemail.conf` legge il PIN riscritto
-     da `app_voicemail` prima di ogni rigenerazione e aggiorna il database. Gira sempre, non è solo
-     una riserva.
-   - La rigenerazione non ripristina mai in silenzio un PIN cambiato dal telefono. Un test lo
+   - L'osservatore di `voicemail.conf` è l'unico canale dal telefono al database.
+   - La rigenerazione rilegge il file e importa i PIN cambiati subito prima della
+     sostituzione. Non ripristina mai in silenzio un PIN cambiato dal telefono. Un test lo
      prova.
+   - Rischio residuo accettato: un cambio dal telefono che cade nei millisecondi fra la rilettura
+     e la sostituzione va perso. L'utente lo rifà.
 5. **Accessi da trunk:** stesso meccanismo del pezzo 4, cioè i codici esistono solo nei context
    interni.
    - `voicemail_main` è raggiungibile solo come destinazione esplicita di una rotta in entrata o
@@ -345,10 +354,42 @@ finto nel container (`python3 -m smtpd` o simile):
 - Nomi interni dei moduli e dei tipi, numero della migrazione e forma dei documenti.
 - **Da provare per primo su Asterisk reale (Task 1, cancello):**
   - `pollmailboxes` che aggiorna la MWI (`NOTIFY` a SIPp) dopo una cancellazione fatta sui file;
-  - `externpassnotify` chiamato al cambio PIN dal telefono, con i suoi argomenti;
+  - `externpassnotify` chiamato al cambio PIN dal telefono, con i suoi argomenti (provato e poi tolto, scostamento 1);
   - il formato dei file `.txt` dei metadati in Asterisk 22;
   - in Stasis: raccolta DTMF del PIN, bridge di attesa con musica, spostamento da un bridge
     all'altro.
 
   Se uno non è realizzabile, si sceglie la riserva scritta qui (reload del modulo, osservatore
   di file) e la si annota nel ledger. Ci si ferma solo se manca anche la riserva.
+
+## Scostamenti decisi in esecuzione
+
+Esiti della prova del Task 1: `docs/progress/tasks/2026-11-25-prova-voicemail-conferenze.md`.
+
+1. **`externpassnotify` tolto dal design** (decisione del coordinatore, Ruling 5 del ledger).
+   - **Perché.** Asterisk compone la riga `<comando> <context> <casella> <PIN>` e la esegue con
+     la shell. La prova ha letto da `/proc/<pid>/cmdline` del comando
+     `/bin/sh /spike/passnotify.sh tenant-acme-1 100 5678`. Il PIN nuovo è quindi in chiaro
+     negli argomenti del processo, visibile con `ps` a ogni utente locale finché il comando
+     gira. Viola la regola «il PIN non compare mai» del §1.
+   - **Cosa cambia:**
+     - niente `externpassnotify` in `voicemail.conf`;
+     - niente sottocomando `yggdrasil voicemail-pin-changed`;
+     - niente operazione `VoicemailPinChanged` sul socket locale della TUI.
+   - **Cosa resta.** Il PIN cambiato dal telefono arriva al database solo dall'osservatore di
+     `voicemail.conf`. La prova mostra che `app_voicemail` riscrive da sé il file:
+     - PIN nuovo al posto del vecchio;
+     - stesso inode, permessi `0640` conservati;
+     - righe `;!` aggiunte in testa.
+   - **Regole dell'osservatore:**
+     - osserva la cartella del file, non l'inode, perché la generazione sostituisce il file con
+       una rinomina atomica;
+     - confronta i PIN prima di ogni generazione;
+     - la generazione rilegge il file e importa i PIN cambiati subito prima della rinomina.
+   - **Rischio residuo accettato.** Un cambio dal telefono che cade nei millisecondi fra la
+     rilettura e la rinomina va perso, e l'utente lo rifà.
+   - §1, §3 e §8.3-8.4 sono aggiornati di conseguenza.
+2. **Bridge della sala `mixing,dtmf_events`** (vincolo di realizzazione, il design non cambia).
+   - Con due soli canali, un bridge `mixing` passa al bridge RTP nativo locale.
+   - In quel caso i DTMF non arrivano all'applicazione e si perdono i comandi del §4.
+   - Il bridge `ygg-conf-{slug}-{id}` si crea quindi con `type=mixing,dtmf_events`.

@@ -11,7 +11,9 @@ Prove:
   mwi     messaggio lasciato da B, file cancellati a mano, NOTIFY «no» per poll
   txt     formato del .txt del messaggio lasciato da mwi (letto prima della
           cancellazione)
-  pin     cambio del PIN da VoiceMailMain (*97) con DTMF, externpassnotify
+  pin     cambio del PIN da VoiceMailMain (*97) con DTMF: voicemail.conf
+          riscritto (percorso dell'osservatore) ed externpassnotify, tenuto
+          solo come prova che il PIN finisce in chiaro nella riga di comando
   stasis  PIN via ChannelDtmfReceived, bridge di attesa con musica, spostamento
           nel bridge mixing
 """
@@ -582,6 +584,7 @@ def test_pin():
     except FileNotFoundError:
         pass
     before = open(VM_CONF).read()
+    st_before = os.stat(VM_CONF)
     offset = log_size()
     dlg = A.call("*97")
     time.sleep(2)
@@ -597,7 +600,8 @@ def test_pin():
     time.sleep(4)
     A.bye(dlg)
     time.sleep(1)
-    played = re.findall(r"Playing '([^']+)'", log_since(offset))
+    change_log = log_since(offset)
+    played = re.findall(r"Playing '([^']+)'", change_log)
     log(f"prompt riprodotti: {played}")
     check("PIN 1234 accettato (nessun vm-incorrect)", not any("vm-incorrect" in p for p in played))
     check("vm-newpassword e vm-reenterpassword riprodotti",
@@ -610,11 +614,36 @@ def test_pin():
     log(f"passnotify.log:\n{notify}")
     check("externpassnotify chiamato con context, casella e nuovo PIN",
           f"arg1=[{CTX}]" in notify and "arg2=[100]" in notify and "arg3=[5678]" in notify, notify)
+    cmdline = re.search(r"cmdline=\[([^\]]*)\]", notify)
+    check("il PIN nuovo è in chiaro nella riga di comando del processo (/proc/<pid>/cmdline)",
+          cmdline and re.search(r"(?<![0-9A-Za-z])5678(?![0-9A-Za-z])", cmdline.group(1)),
+          cmdline.group(1) if cmdline else "cmdline assente")
+    for pin in ("1234", "5678"):
+        hits = [line for line in change_log.splitlines()
+                if re.search(rf"(?<![0-9A-Za-z]){pin}(?![0-9A-Za-z])", line)]
+        check(f"PIN {pin} assente da asterisk-full.log (verbose 4) durante il cambio", not hits,
+              f"{len(hits)} righe: {hits[:3]}")
+
+    # Percorso dell'osservatore: il PIN nuovo si legge da voicemail.conf riscritto.
     after = open(VM_CONF).read()
     log(f"voicemail.conf dopo il cambio:\n{after}")
-    check("voicemail.conf riscritto con il PIN nuovo", "5678" in after and after != before)
+    section, pins = None, {}
+    for line in after.splitlines():
+        line = line.split(";", 1)[0].strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+        elif section == CTX and "=>" in line:
+            box, _, rest = line.partition("=>")
+            pins[box.strip()] = rest.split(",", 1)[0].strip()
+    check("osservatore: in voicemail.conf riscritto la casella 100 ha il PIN 5678", pins.get("100") == "5678",
+          f"PIN letti {sorted(pins)} (valori non mostrati)")
+    check("osservatore: il PIN vecchio 1234 non c'è più in voicemail.conf",
+          not re.search(r"(?<![0-9])1234(?![0-9])", after) and after != before)
     st = os.stat(VM_CONF)
-    log(f"voicemail.conf: modo {oct(st.st_mode & 0o777)}")
+    check("voicemail.conf riscritto sul posto: stesso inode, modo 0640",
+          st.st_ino == st_before.st_ino and st.st_mode & 0o777 == 0o640,
+          f"inode {st_before.st_ino} -> {st.st_ino}, modo {oct(st.st_mode & 0o777)}")
+    check("app_voicemail aggiunge l'intestazione «;!» in testa", after.startswith(";!"))
     secret = f"{SPOOL}/voicemail/{CTX}/100/secret.conf"
     log(f"secret.conf nello spool: {'presente' if os.path.exists(secret) else 'assente'}")
 
@@ -630,6 +659,35 @@ def test_pin():
     log(f"prompt col PIN nuovo: {played}")
     check("accesso col PIN nuovo 5678 (nessun vm-incorrect)",
           not any("vm-incorrect" in p for p in played) and len(played) > 1)
+
+    # La configurazione del design: niente externpassnotify. Si toglie la riga,
+    # si ricarica il modulo via ARI (come farà yggdrasil) e si cambia di nuovo il PIN.
+    text = open(VM_CONF).read()
+    with open(VM_CONF, "w") as fh:
+        fh.write("".join(line for line in text.splitlines(keepends=True)
+                         if not line.startswith("externpassnotify")))
+    st, _ = ari_log("PUT", "/asterisk/modules/app_voicemail.so")
+    check("reload di app_voicemail via ARI senza externpassnotify", st == 204, f"{st}")
+    os.remove("/out/passnotify.log")
+    st_before = os.stat(VM_CONF)
+    dlg = A.call("*97")
+    time.sleep(2)
+    for digits in ("5678#", "0", "5", "2468#", "2468#"):
+        dlg.rtp.dtmf(digits)
+        time.sleep(3)
+    time.sleep(1)
+    A.bye(dlg)
+    time.sleep(1)
+    after = open(VM_CONF).read()
+    box = re.search(rf"^\s*100\s*=>\s*([0-9]+),", after, re.M)
+    check("senza externpassnotify voicemail.conf è riscritto lo stesso con il PIN nuovo 2468",
+          box and box.group(1) == "2468" and "5678" not in after, "valore non mostrato")
+    check("senza externpassnotify nessun comando esterno chiamato",
+          not os.path.exists("/out/passnotify.log"))
+    st = os.stat(VM_CONF)
+    check("riscrittura sul posto anche senza externpassnotify (stesso inode, modo 0640)",
+          st.st_ino == st_before.st_ino and st.st_mode & 0o777 == 0o640,
+          f"modo {oct(st.st_mode & 0o777)}")
 
 
 # --------------------------------------------------------------- app Stasis
@@ -688,8 +746,14 @@ def test_stasis():
     dtmf_evs = [e for e in EV.since(mark) if e["type"] == "ChannelDtmfReceived"]
     check("PIN 1234 raccolto da ChannelDtmfReceived fino a #", pin == "1234",
           f"cifre {[(e['digit'], e.get('duration_ms')) for e in dtmf_evs]}")
-    pb = EV.wait(lambda e: e["type"] == "PlaybackFinished", mark=mark, timeout=1)
-    log(f"riproduzione di conf-getpin: {summarize(pb) if pb else 'ancora in corso'}")
+    pb = EV.wait(lambda e: e["type"] == "PlaybackFinished", mark=mark, timeout=3)
+    first = dtmf_evs[0]["_t"] if dtmf_evs else None
+    check("le cifre arrivano mentre conf-getpin è ancora in riproduzione",
+          pb and first is not None and first < pb["_t"],
+          f"prima cifra a {first}, PlaybackFinished a {pb['_t'] if pb else None}")
+    after_finish = [e["digit"] for e in dtmf_evs if pb and e["_t"] > pb["_t"]]
+    check("la riproduzione non si interrompe da sola con il DTMF (finisce dopo la prima cifra, "
+          "altre cifre dopo la fine)", pb and after_finish, f"cifre dopo la fine: {after_finish}")
 
     st, br = ari_log("POST", "/bridges", type="holding", bridgeId=wait, name=wait)
     check("bridge holding creato", st == 200, f"{st} {br}")
@@ -739,9 +803,10 @@ def test_stasis():
     ev = EV.wait(lambda e: e["type"] == "ChannelDtmfReceived" and e["channel"]["id"] == b_id,
                  mark=mark, timeout=3)
     tech = bridges()[mix]["technology"]
-    log(f"osservazione: bridge «mixing» semplice con due canali, tecnologia {tech}: "
-        f"DTMF «1» di B {'consegnato' if ev else 'NON consegnato'} all'app")
-    SHARED["plain_dtmf"] = (tech, bool(ev))
+    check("bridge «mixing» semplice con due canali passato a native_rtp", tech == "native_rtp",
+          f"tecnologia {tech}")
+    check("nel bridge native_rtp il DTMF «1» di B NON arriva all'app", ev is None,
+          summarize(ev) if ev else "nessun ChannelDtmfReceived in 3 s")
 
     # Bridge «mixing,dtmf_events»: niente bridge RTP nativo, DTMF letti da Asterisk.
     dtmf_mix = "ygg-conf-acme-1-dtmf"
@@ -756,6 +821,8 @@ def test_stasis():
     check("B e C nel bridge mixing,dtmf_events, il primo vuoto",
           members(dtmf_mix) == sorted([b_id, c_id]) and members(mix) == [],
           f"tecnologia {tech}, nuovo={members(dtmf_mix)} vecchio={members(mix)}")
+    check("bridge mixing,dtmf_events con due canali resta simple_bridge", tech == "simple_bridge",
+          f"tecnologia {tech}")
     packets = B.rtp_in(2)
     check("B riceve l'audio di C nel mixing,dtmf_events (> 50 pacchetti RTP in 2 s)", packets > 50,
           f"{packets}")
@@ -771,9 +838,13 @@ def test_stasis():
     check("POST /channels/{id}/mute?direction=in accettato", st == 204, f"{st}")
     time.sleep(0.5)
     to_c = C.rtp_in(2)
-    log(f"C riceve {to_c} pacchetti in 2 s con B silenziato")
+    check("con B silenziato C non riceve audio (< 5 pacchetti RTP in 2 s)", to_c < 5, f"{to_c}")
     st, _ = ari_log("DELETE", f"/channels/{b_id}/mute", direction="in")
     check("DELETE /channels/{id}/mute accettato", st == 204, f"{st}")
+    time.sleep(0.5)
+    to_c = C.rtp_in(2)
+    check("dopo la riattivazione C riceve di nuovo l'audio di B (> 50 pacchetti RTP in 2 s)",
+          to_c > 50, f"{to_c}")
 
     B.bye(b_dlg)
     C.bye(c_dlg)
