@@ -406,6 +406,7 @@ fn voicemail_conf_is_written_only_if_missing() {
     let content = std::fs::read_to_string(&path).unwrap();
     assert!(content.contains("[general]"), "{content}");
     assert!(content.contains("pollmailboxes = yes"), "{content}");
+    assert!(content.contains("minpassword = 4"), "{content}");
     assert!(!content.contains("externpassnotify"), "{content}");
     assert!(!content.contains("=>"), "{content}");
 

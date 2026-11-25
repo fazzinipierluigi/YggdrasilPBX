@@ -17,7 +17,8 @@ use yggdrasil_telephony::settings::{TenantSettings, get_settings};
 use yggdrasil_telephony::voicemail::{
     Greeting, Language, MessageMeta, NotificationStatus, Secret, SecretInput, VoicemailBox,
     VoicemailBoxView, box_validation, due_notifications, enqueue_notification, get_box, list_boxes,
-    mark_failed, mark_retry, mark_sent, message_key, pin_valid, set_box, set_box_pin,
+    mark_failed, mark_retry, mark_sent, message_key, phone_pin_valid, pin_valid, set_box,
+    set_box_pin,
 };
 
 async fn tenant(mongo: &common::TestMongo) -> Database {
@@ -410,4 +411,41 @@ async fn voicemail_fallbacks_default_to_true_and_can_be_changed() {
             .await
             .unwrap()
     );
+}
+
+/// Ruling 7: dal telefono un PIN di sole cifre e almeno 4 è ammesso anche
+/// oltre le 10 cifre; pannello, REST e TUI restano a 4-10. Salvare la casella
+/// lasciando il PIN com'è non lo controlla di nuovo.
+#[tokio::test]
+async fn phone_pin_may_be_longer_and_keep_does_not_revalidate_it() {
+    assert!(phone_pin_valid("1234"));
+    assert!(phone_pin_valid("123456789012"));
+    assert!(!phone_pin_valid("123"));
+    assert!(!phone_pin_valid("12a45"));
+    assert!(!pin_valid("123456789012"));
+
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    create_extension(&db, "100", "Mario", "acme").await.unwrap();
+    set_box(&db, &active_box("100")).await.unwrap();
+    assert!(set_box_pin(&db, "100", "123456789012").await.unwrap());
+    assert!(set_box_pin(&db, "100", "123").await.is_err());
+
+    // «Lascia com'è»: la casella letta, con un altro campo cambiato.
+    let mut kept = get_box(&db, "100").await.unwrap().unwrap();
+    let merged = SecretInput::merge(Some(SecretInput::Keep), Some(&kept.pin)).unwrap();
+    kept.pin = merged;
+    kept.max_seconds = 300;
+    set_box(&db, &kept).await.unwrap();
+    let read = get_box(&db, "100").await.unwrap().unwrap();
+    assert_eq!(read.pin.expose(), "123456789012");
+    assert_eq!(read.max_seconds, 300);
+
+    // Un PIN nuovo dal pannello segue la regola delle 4-10 cifre.
+    let mut set = read.clone();
+    set.pin = Secret::new("999999999999");
+    assert!(matches!(
+        set_box(&db, &set).await,
+        Err(TelephonyError::InvalidValue(_))
+    ));
 }

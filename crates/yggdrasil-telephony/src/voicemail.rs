@@ -25,6 +25,9 @@ pub use crate::settings::SystemLanguage as Language;
 
 pub const VOICEMAIL_BOXES_COLLECTION: &str = "voicemail_boxes";
 pub const VOICEMAIL_NOTIFICATIONS_COLLECTION: &str = "voicemail_notifications";
+/// Hash dell'ultimo PIN scritto in `voicemail.conf` per casella (Ruling 8):
+/// documenti `{ _id: interno, hash }`.
+pub const VOICEMAIL_WRITTEN_PINS_COLLECTION: &str = "voicemail_written_pins";
 
 /// Durata massima di un messaggio, in secondi.
 pub const MAX_SECONDS_RANGE: RangeInclusive<u32> = 10..=600;
@@ -106,6 +109,18 @@ impl SecretInput {
 /// `true` per un PIN di 4-10 cifre.
 pub fn pin_valid(pin: &str) -> bool {
     PIN_DIGITS.contains(&pin.len()) && pin.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Cifre minime di un PIN cambiato dal telefono: `minpassword` di
+/// `voicemail.conf`.
+pub const PHONE_PIN_MIN_DIGITS: usize = 4;
+
+/// `true` per un PIN che `app_voicemail` può aver scritto al cambio dal
+/// telefono: solo cifre, almeno [`PHONE_PIN_MIN_DIGITS`]. Più lungo di 10
+/// cifre è ammesso (Ruling 7): il limite di 10 vale per pannello, REST e TUI
+/// ([`pin_valid`]).
+pub fn phone_pin_valid(pin: &str) -> bool {
+    pin.len() >= PHONE_PIN_MIN_DIGITS && pin.chars().all(|c| c.is_ascii_digit())
 }
 
 /// Il valore non compare nel messaggio: è un segreto.
@@ -256,10 +271,26 @@ fn range_error(what: &str, value: u32, range: &RangeInclusive<u32>) -> Telephony
 /// Regole della casella, senza guardare il database: PIN valido se attiva
 /// (se spenta può mancare), durata, messaggi ed email.
 pub fn box_validation(mailbox: &VoicemailBox) -> Result<(), TelephonyError> {
-    validate_identifier(&mailbox.extension)?;
     if mailbox.enabled || !mailbox.pin.is_empty() {
         validate_secret_pin(&mailbox.pin, "PIN della casella vocale")?;
     }
+    box_fields_validation(mailbox)
+}
+
+/// Come [`box_validation`] per una casella il cui PIN è già salvato (forse
+/// cambiato dal telefono): il PIN segue [`phone_pin_valid`].
+pub fn stored_box_validation(mailbox: &VoicemailBox) -> Result<(), TelephonyError> {
+    if (mailbox.enabled || !mailbox.pin.is_empty()) && !phone_pin_valid(mailbox.pin.expose()) {
+        return Err(TelephonyError::InvalidValue(format!(
+            "PIN della casella vocale: almeno {PHONE_PIN_MIN_DIGITS} cifre"
+        )));
+    }
+    box_fields_validation(mailbox)
+}
+
+/// Le regole della casella tranne il PIN.
+fn box_fields_validation(mailbox: &VoicemailBox) -> Result<(), TelephonyError> {
+    validate_identifier(&mailbox.extension)?;
     if !MAX_SECONDS_RANGE.contains(&mailbox.max_seconds) {
         return Err(range_error(
             "durata massima (secondi)",
@@ -305,8 +336,20 @@ pub async fn list_boxes(db: &Database) -> Result<Vec<VoicemailBox>, TelephonyErr
 /// esiste; `InvalidValue` per numeri non fatti di sole cifre (da telefono si
 /// digitano cifre) e per i valori fuori regola ([`box_validation`]); `InUse`
 /// se la spegne mentre una destinazione `voicemail` la cita.
+///
+/// Un PIN uguale a quello salvato («lascia com'è») non si controlla di nuovo
+/// con le regole del pannello: può essere un PIN cambiato dal telefono più
+/// lungo di 10 cifre ([`stored_box_validation`]).
 pub async fn set_box(db: &Database, mailbox: &VoicemailBox) -> Result<(), TelephonyError> {
-    box_validation(mailbox)?;
+    let unchanged_pin = !mailbox.pin.is_empty()
+        && get_box(db, &mailbox.extension)
+            .await?
+            .is_some_and(|current| current.pin == mailbox.pin);
+    if unchanged_pin {
+        stored_box_validation(mailbox)?;
+    } else {
+        box_validation(mailbox)?;
+    }
     if !crate::extension::is_numeric_number(&mailbox.extension) {
         return Err(TelephonyError::InvalidValue(
             "casella vocale: solo per interni con un numero di sole cifre".to_string(),
@@ -350,17 +393,80 @@ pub async fn delete_box(db: &Database, extension: &str) -> Result<bool, Telephon
 }
 
 /// Aggiorna il solo PIN: lo usa chi riporta nel database il PIN cambiato
-/// dal telefono (letto da `voicemail.conf`). `false` se la casella non c'è.
+/// dal telefono (letto da `voicemail.conf`), quindi con le regole di
+/// [`phone_pin_valid`]. `false` se la casella non c'è.
 pub async fn set_box_pin(
     db: &Database,
     extension: &str,
     pin: &str,
 ) -> Result<bool, TelephonyError> {
-    validate_secret_pin(&Secret::new(pin), "PIN della casella vocale")?;
+    if !phone_pin_valid(pin) {
+        return Err(TelephonyError::InvalidValue(format!(
+            "PIN della casella vocale: almeno {PHONE_PIN_MIN_DIGITS} cifre"
+        )));
+    }
     let result = boxes(db)
         .update_one(doc! { "_id": extension }, doc! { "$set": { "pin": pin } })
         .await?;
     Ok(result.matched_count > 0)
+}
+
+/// Hash (SHA-256, esadecimale minuscolo) del PIN `pin` scritto in
+/// `voicemail.conf` per la casella `extension`: dice se il PIN nel file è
+/// ancora quello scritto dalla generazione o se lo ha cambiato il telefono.
+pub fn written_pin_hash(extension: &str, pin: &str) -> String {
+    let mut hasher = Sha256::new();
+    for part in [extension, pin] {
+        hasher.update(part.as_bytes());
+        hasher.update([0x1f]);
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct WrittenPin {
+    #[serde(rename = "_id")]
+    extension: String,
+    hash: String,
+}
+
+fn written_pins(db: &Database) -> mongodb::Collection<WrittenPin> {
+    db.collection::<WrittenPin>(VOICEMAIL_WRITTEN_PINS_COLLECTION)
+}
+
+/// Hash dell'ultimo PIN scritto, per casella ([`written_pin_hash`]).
+pub async fn written_pin_hashes(
+    db: &Database,
+) -> Result<std::collections::BTreeMap<String, String>, TelephonyError> {
+    let mut cursor = written_pins(db).find(doc! {}).await?;
+    let mut result = std::collections::BTreeMap::new();
+    while let Some(written) = cursor.try_next().await? {
+        result.insert(written.extension, written.hash);
+    }
+    Ok(result)
+}
+
+/// Registra l'hash dell'ultimo PIN scritto per la casella `extension`.
+pub async fn set_written_pin_hash(
+    db: &Database,
+    extension: &str,
+    hash: &str,
+) -> Result<(), TelephonyError> {
+    written_pins(db)
+        .replace_one(
+            doc! { "_id": extension },
+            WrittenPin {
+                extension: extension.to_string(),
+                hash: hash.to_string(),
+            },
+        )
+        .upsert(true)
+        .await?;
+    Ok(())
 }
 
 /// Chiave di un messaggio: SHA-256 (esadecimale minuscolo) di casella,

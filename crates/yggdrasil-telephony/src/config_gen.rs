@@ -3435,22 +3435,57 @@ async fn write_voicemail_conf(
     path: &Path,
     tenants: &[TenantData],
 ) -> Result<(), TelephonyError> {
-    let render = |boxes: Vec<(&TenantData, &[VoicemailBox])>| {
-        let tenants: Vec<TenantVoicemail> = boxes
-            .into_iter()
-            .map(|(tenant, boxes)| {
-                vm::tenant_voicemail(tenant.slug.as_str(), boxes, &tenant.extensions)
-            })
-            .collect();
-        render_voicemail_conf(&tenants)
-    };
-    let mut contents = render(
+    let staged = stage_voicemail_conf(path, tenants)?;
+    commit_voicemail_conf(mongo, path, tenants, staged).await
+}
+
+/// Testo di `voicemail.conf` per le caselle `boxes` di ogni tenant.
+fn render_tenants(boxes: Vec<(&TenantData, &[VoicemailBox])>) -> String {
+    let tenants: Vec<TenantVoicemail> = boxes
+        .into_iter()
+        .map(|(tenant, boxes)| {
+            vm::tenant_voicemail(tenant.slug.as_str(), boxes, &tenant.extensions)
+        })
+        .collect();
+    render_voicemail_conf(&tenants)
+}
+
+/// `voicemail.conf` scritto nel temporaneo e non ancora rinominato.
+struct StagedVoicemail {
+    tmp: std::path::PathBuf,
+    contents: String,
+}
+
+/// Prima metà di [`write_voicemail_conf`]: il temporaneo con le caselle
+/// lette dalla generazione.
+fn stage_voicemail_conf(
+    path: &Path,
+    tenants: &[TenantData],
+) -> Result<StagedVoicemail, TelephonyError> {
+    let contents = render_tenants(
         tenants
             .iter()
             .map(|tenant| (tenant, tenant.boxes.as_slice()))
             .collect(),
     );
-    let mut tmp = write_temp(path, &contents, Some(vm::VOICEMAIL_CONF_MODE))?;
+    let tmp = write_temp(path, &contents, Some(vm::VOICEMAIL_CONF_MODE))?;
+    Ok(StagedVoicemail { tmp, contents })
+}
+
+/// Seconda metà di [`write_voicemail_conf`]: rilegge il file in uso e
+/// importa i PIN cambiati dal telefono dopo la lettura dei dati; se ce ne
+/// sono riscrive il temporaneo con le caselle rilette dal database. Poi la
+/// rinomina e l'hash dei PIN scritti nel database dei tenant.
+async fn commit_voicemail_conf(
+    mongo: &MongoContext,
+    path: &Path,
+    tenants: &[TenantData],
+    staged: StagedVoicemail,
+) -> Result<(), TelephonyError> {
+    let StagedVoicemail {
+        mut tmp,
+        mut contents,
+    } = staged;
     let reread = async {
         if vm::import_from_file(mongo, path).await? == 0 {
             return Ok(None);
@@ -3464,7 +3499,7 @@ async fn write_voicemail_conf(
     match reread.await {
         Ok(None) => {}
         Ok(Some(fresh)) => {
-            contents = render(
+            contents = render_tenants(
                 tenants
                     .iter()
                     .zip(&fresh)
@@ -3482,14 +3517,72 @@ async fn write_voicemail_conf(
         let _ = std::fs::remove_file(&tmp);
         return Err(error.into());
     }
-    vm::remember_written(path, &contents);
-    Ok(())
+    vm::remember_written(mongo, &contents).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::{is_internal_number, pattern_matches};
     use std::collections::HashSet;
+
+    /// La rilettura subito prima della rinomina: un PIN cambiato dal
+    /// telefono dopo che la generazione ha letto i dati (e scritto il
+    /// temporaneo) entra nel database e nel file rinominato.
+    #[tokio::test]
+    async fn reread_before_rename_keeps_a_phone_change() {
+        use crate::extension::create_extension;
+        use crate::voicemail::{Secret, VoicemailBox, get_box, set_box};
+        use testcontainers_modules::{mongo::Mongo, testcontainers::runners::AsyncRunner};
+        use yggdrasil_db::{MigrationSet, MongoContext, TenantSlug, provision_tenant};
+
+        const EMPTY: MigrationSet = MigrationSet {
+            owner: "config-gen-unit-test",
+            steps: &[],
+        };
+        let container = Mongo::default().start().await.unwrap();
+        let host = container.get_host().await.unwrap();
+        let port = container.get_host_port_ipv4(27017).await.unwrap();
+        let mongo = MongoContext::connect(&format!("mongodb://{host}:{port}/"))
+            .await
+            .unwrap();
+        let slug = TenantSlug::parse("acme").unwrap();
+        provision_tenant(&mongo, slug.clone(), "acme", &EMPTY, &[&EMPTY])
+            .await
+            .unwrap();
+        let db = mongo.tenant(&slug);
+        create_extension(&db, "100", "Mario", "acme").await.unwrap();
+        let mut mailbox = VoicemailBox::new("100");
+        mailbox.enabled = true;
+        mailbox.pin = Secret::new("4711");
+        set_box(&db, &mailbox).await.unwrap();
+
+        let config = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        super::generate_config(&mongo, config.path(), data.path())
+            .await
+            .unwrap();
+        let path = config.path().join(super::VOICEMAIL_CONF);
+
+        // Una generazione ha letto i dati (PIN 4711) e scritto il temporaneo.
+        let tenants = vec![super::load_tenant(&mongo, slug.clone()).await.unwrap()];
+        let staged = super::stage_voicemail_conf(&path, &tenants).unwrap();
+        assert!(staged.contents.contains("100 => 4711,"));
+        // Intanto il telefono cambia il PIN nel file in uso.
+        let live = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, live.replace("100 => 4711,", "100 => 5678,")).unwrap();
+
+        super::commit_voicemail_conf(&mongo, &path, &tenants, staged)
+            .await
+            .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("100 => 5678,"), "{text}");
+        assert!(!text.contains("4711"), "{text}");
+        assert_eq!(
+            get_box(&db, "100").await.unwrap().unwrap().pin.expose(),
+            "5678"
+        );
+        assert!(!config.path().join(".voicemail.conf.tmp").exists());
+    }
 
     #[test]
     fn a_recording_code_is_never_an_external_number() {

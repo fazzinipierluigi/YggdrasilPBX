@@ -127,8 +127,14 @@
 //!   [`CONF_LIMIT_S`]; [`CONF_FALLBACK_EXTEN`] (applicazione non connessa)
 //!   suona un messaggio e chiude, senza `ConfBridge` di riserva, che
 //!   aggirerebbe PIN e regole della sala. Il numero della sala sta nel
-//!   context interno; da un context di trunk si arriva alla sala solo da una
-//!   rotta in entrata verso una sala raggiungibile da trunk.
+//!   context interno, che i trunk non raggiungono.
+//! - Esposizione ai trunk: la generazione salta solo le rotte in entrata (e
+//!   le loro regole) verso una sala non raggiungibile da trunk. Le uscite di
+//!   IVR, ring group, code, follow-me e filtro raggiungibili da trunk verso
+//!   una sala chiusa NON sono controllate qui né durante la chiamata: le
+//!   impedisce solo il controllo in scrittura del Task 2
+//!   (`conference::check_trunk_exposure`), e un documento modificato a mano
+//!   le lascerebbe passare.
 //!
 //! Come gli altri codici, `*97` e `*98` stanno solo nel context interno.
 //!

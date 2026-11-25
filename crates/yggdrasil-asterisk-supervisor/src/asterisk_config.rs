@@ -187,7 +187,8 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
          format = wav\n\
          pollmailboxes = yes\n\
          pollfreq = 15\n\
-         maxlogins = 3\n",
+         maxlogins = 3\n\
+         minpassword = 4\n",
         0o640,
     )?;
 

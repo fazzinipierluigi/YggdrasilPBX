@@ -110,8 +110,8 @@ Il pezzo 4 ha lasciato l'uscita «voicemail» del filtro segretaria in sospeso p
   Il pannello permette solo di impostarlo o reimpostarlo. Il proprietario lo cambia anche dal
   telefono: `app_voicemail` riscrive `voicemail.conf` e un osservatore di quel file riporta il
   nuovo valore nel database (§3, scostamento 1).
-- **Contesti:** una casella vive nel contesto `tenant-{slug}-{id}`, con lo stesso schema
-  slug + id del pezzo 4. Lo spool di un tenant è separato per costruzione.
+- **Contesti:** una casella vive nel contesto `tenant-{slug}` di `voicemail.conf` (scostamento
+  3). Lo spool di un tenant è separato per costruzione.
 - **Quando squilla la casella, per l'interno:**
   - nessuna risposta: sì, predefinito con casella attiva;
   - occupato: sì;
@@ -393,3 +393,17 @@ Esiti della prova del Task 1: `docs/progress/tasks/2026-11-25-prova-voicemail-co
    - Con due soli canali, un bridge `mixing` passa al bridge RTP nativo locale.
    - In quel caso i DTMF non arrivano all'applicazione e si perdono i comandi del §4.
    - Il bridge `ygg-conf-{slug}-{id}` si crea quindi con `type=mixing,dtmf_events`.
+3. **Context delle caselle e argomenti della sala** (Ruling 6 del ledger).
+   - I tenant non hanno un id distinto dallo slug (`_id` del tenant = slug).
+   - Il context di `voicemail.conf` è `tenant-{slug}`. Lo spazio dei nomi di `voicemail.conf` è
+     separato da quello del dialplan, quindi il nome è unico per tenant.
+   - La casella in `mailboxes=` è `{interno}@tenant-{slug}`.
+   - Il passaggio della sala è `Stasis(yggdrasil-services,conf,{slug},{numero della sala})`,
+     come `park,{slug},{lotto}`.
+4. **Lunghezza del PIN cambiato dal telefono** (Ruling 7 del ledger).
+   - `voicemail.conf` ha `minpassword = 4` in `[general]`: dal telefono non si sceglie un PIN di
+     meno di 4 cifre.
+   - Un PIN cambiato dal telefono più lungo di 10 cifre, di sole cifre, si importa lo stesso.
+     Il controllo dei PIN dal telefono è: solo cifre, almeno 4.
+   - La regola delle 4-10 cifre resta per pannello, REST e TUI.
+   - Salvare una casella lasciando il PIN com'è non lo controlla di nuovo.

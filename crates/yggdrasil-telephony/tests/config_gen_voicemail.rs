@@ -22,7 +22,8 @@ use yggdrasil_telephony::ring_group::{RingGroup, RingMember, create_ring_group};
 use yggdrasil_telephony::route::{Destination, DestinationKind, create_inbound_route};
 use yggdrasil_telephony::trunk::create_trunk;
 use yggdrasil_telephony::voicemail::{
-    Greeting, Secret, VoicemailBox, get_box, set_box, set_box_pin,
+    Greeting, Secret, VoicemailBox, get_box, set_box, set_box_pin, written_pin_hash,
+    written_pin_hashes,
 };
 
 const EMPTY_SET: MigrationSet = MigrationSet {
@@ -160,7 +161,12 @@ fn voicemail_conf_has_one_context_per_tenant() {
         },
     ]);
     let general = section(&text, "general");
-    for line in ["pollmailboxes = yes", "pollfreq = 15", "maxlogins = 3"] {
+    for line in [
+        "pollmailboxes = yes",
+        "pollfreq = 15",
+        "maxlogins = 3",
+        "minpassword = 4",
+    ] {
         assert!(general.contains(line), "{line} in {general}");
     }
     assert!(!text.contains("externpassnotify"), "{text}");
@@ -666,4 +672,50 @@ async fn pin_changed_from_phone_survives_regeneration() {
         get_box(&db, "100").await.unwrap().unwrap().pin.expose(),
         "1357"
     );
+    // Dal telefono un PIN di più di 10 cifre è ammesso (Ruling 7): entra nel
+    // database e la generazione lo riscrive.
+    std::fs::write(&path, text.replace("100 => 2468,", "100 => 123456789012,")).unwrap();
+    let imported = import_voicemail_pins(&mongo.ctx, generated.config.path())
+        .await
+        .unwrap();
+    assert_eq!(imported, 1);
+    let text = regenerate(&mongo, &generated).await;
+    assert!(text.contains("100 => 123456789012,"), "{text}");
+}
+
+/// Ruling 8: l'ultimo PIN scritto sta nel database. Un PIN reimpostato dal
+/// pannello vince sul PIN vecchio rimasto nel file anche se la generazione
+/// non arriva alla rinomina (o il processo riparte): l'osservatore non lo
+/// annulla.
+#[tokio::test]
+async fn panel_reset_survives_a_generation_that_never_renames() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo, "acme").await;
+    let generated = generate(&mongo).await;
+    let path = generated.config.path().join(VOICEMAIL_CONF);
+    assert!(generated.voicemail().contains("100 => 4711,"));
+
+    // Reimpostato dal pannello; la generazione che segue non rinomina il
+    // file (fallisce o il processo si ferma): nel file resta 4711.
+    set_box(&db, &active_box("100", "2468")).await.unwrap();
+    // L'ultimo PIN scritto è nel database del tenant, non nel processo.
+    assert_eq!(
+        written_pin_hashes(&db).await.unwrap().get("100"),
+        Some(&written_pin_hash("100", "4711"))
+    );
+    // Lo stato non è nel processo: un passaggio dell'osservatore (anche in
+    // un processo nuovo) trova 4711 uguale all'ultimo PIN scritto, anche
+    // dopo che il file è stato toccato.
+    std::fs::write(&path, generated.voicemail()).unwrap();
+    let imported = import_voicemail_pins(&mongo.ctx, generated.config.path())
+        .await
+        .unwrap();
+    assert_eq!(imported, 0);
+    assert_eq!(
+        get_box(&db, "100").await.unwrap().unwrap().pin.expose(),
+        "2468"
+    );
+    let text = regenerate(&mongo, &generated).await;
+    assert!(text.contains("100 => 2468,"), "{text}");
+    assert!(!text.contains("4711"), "{text}");
 }

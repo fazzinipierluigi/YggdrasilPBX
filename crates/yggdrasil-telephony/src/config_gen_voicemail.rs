@@ -8,8 +8,9 @@
 //!
 //! `voicemail.conf` ([`render_voicemail_conf`]):
 //! - `[general]` con `pollmailboxes = yes` e `pollfreq = 15` (la spia MWI
-//!   segue da sola le modifiche fatte ai file dello spool dal pannello) e
-//!   `maxlogins = 3`; niente `externpassnotify` (il PIN finirebbe in chiaro
+//!   segue da sola le modifiche fatte ai file dello spool dal pannello),
+//!   `maxlogins = 3` e `minpassword = 4` (dal telefono non si sceglie un PIN
+//!   di meno di 4 cifre; più lungo di 10 sì, ed è importato, Ruling 7); niente `externpassnotify` (il PIN finirebbe in chiaro
 //!   negli argomenti del processo), niente `mailcmd` né `email=` (gli avvisi
 //!   li spedisce `yggdrasil`);
 //! - un context [`voicemail_context`] (`tenant-{slug}`) per tenant, con una
@@ -24,13 +25,13 @@
 //! sul posto con il PIN nuovo quando il proprietario lo cambia dal telefono e
 //! aggiunge in testa righe di commento `;!`. Il PIN cambiato torna nel
 //! database così ([`import_voicemail_pins`] e la generazione):
-//! - si confronta il file con i PIN scritti dall'ultima generazione in quel
-//!   percorso ([`changed_pins`]): un PIN diverso da quello scritto è un
-//!   cambio dal telefono e va nel database; un PIN uguale a quello scritto
-//!   lascia vincere il database (un PIN reimpostato dal pannello);
-//! - senza una generazione precedente nel processo (dopo un riavvio) vale il
-//!   file per ogni PIN diverso dal database: il pannello è nel processo, e
-//!   un cambio dal pannello passa sempre da una generazione;
+//! - si confronta il file con l'hash dell'ultimo PIN scritto dalla
+//!   generazione, salvato per casella nel database del tenant (collezione
+//!   `voicemail_written_pins`, Ruling 8, [`changed_pins`]): un PIN diverso da
+//!   quello scritto è un cambio dal telefono e va nel database; un PIN uguale
+//!   a quello scritto lascia vincere il database (un PIN reimpostato dal
+//!   pannello), anche dopo un riavvio o una generazione fallita prima della
+//!   rinomina;
 //! - la generazione legge il file prima di caricare i dati e di nuovo subito
 //!   prima della rinomina; se trova un cambio lo importa e riscrive il file
 //!   con il PIN nuovo. Un cambio nei millisecondi fra l'ultima lettura e la
@@ -50,10 +51,11 @@ use super::{context_name, dialplan_name, exten_block};
 use crate::error::TelephonyError;
 use crate::extension::{Extension, is_numeric_number};
 use crate::voicemail::{
-    Greeting, VoicemailBox, box_validation, list_boxes, pin_valid, set_box_pin,
+    Greeting, VoicemailBox, list_boxes, phone_pin_valid, set_box_pin, set_written_pin_hash,
+    stored_box_validation, written_pin_hash, written_pin_hashes,
 };
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use yggdrasil_db::{MongoContext, TenantSlug};
 
 /// Nome del file di `app_voicemail` nella cartella di configurazione.
@@ -87,14 +89,14 @@ pub struct TenantVoicemail {
 }
 
 /// `true` se la casella entra nella configurazione: attiva, con valori
-/// validi ([`box_validation`], PIN compreso) e il numero di sole cifre.
+/// validi ([`stored_box_validation`]: un PIN cambiato dal telefono può
+/// superare le 10 cifre) e il numero di sole cifre.
 /// Un documento scritto a mano che non lo è resta fuori, con un `warn` senza
 /// il PIN ([`usable_boxes`]).
 fn usable(mailbox: &VoicemailBox) -> bool {
     mailbox.enabled
         && is_numeric_number(&mailbox.extension)
-        && pin_valid(mailbox.pin.expose())
-        && box_validation(mailbox).is_ok()
+        && stored_box_validation(mailbox).is_ok()
 }
 
 /// Le caselle attive e valide del tenant, per numero; le altre caselle
@@ -134,7 +136,8 @@ pub fn render_voicemail_conf(tenants: &[TenantVoicemail]) -> String {
                     format = wav\n\
                     pollmailboxes = yes\n\
                     pollfreq = 15\n\
-                    maxlogins = 3\n\n"
+                    maxlogins = 3\n\
+                    minpassword = 4\n\n"
         .to_string();
     for tenant in tenants {
         text.push_str(&format!("[{}]\n", voicemail_context(&tenant.slug)));
@@ -188,39 +191,63 @@ pub fn parse_voicemail_pins(text: &str) -> VoicemailPins {
     pins
 }
 
-/// I PIN cambiati dal telefono: quelli del file (`file`) validi, diversi dal
-/// database (`stored`, le sole caselle attive) e, se c'è, da quelli scritti
-/// dall'ultima generazione (`written`). Un PIN uguale a quello scritto non
-/// è cambiato dal telefono: vince il database. Funzione pura, condivisa
-/// dalla generazione e dall'osservatore.
+/// I PIN cambiati dal telefono: quelli del file (`file`) che il telefono può
+/// aver scritto ([`phone_pin_valid`]), diversi dal database (`stored`, le
+/// sole caselle attive) e diversi dall'ultimo PIN scritto dalla generazione
+/// (`written`, gli hash di [`written_pin_hash`] per casella). Un PIN uguale
+/// a quello scritto non è cambiato dal telefono: vince il database (un PIN
+/// reimpostato dal pannello, anche dopo un riavvio o una generazione fallita
+/// prima della rinomina). Senza un hash registrato vince il database.
+/// Funzione pura, condivisa dalla generazione e dall'osservatore.
 pub fn changed_pins(
     file: &VoicemailPins,
-    written: Option<&VoicemailPins>,
+    written: &VoicemailPins,
     stored: &VoicemailPins,
 ) -> VoicemailPins {
     file.iter()
+        .filter(|(_, pin)| phone_pin_valid(pin))
+        .filter(|(key, pin)| stored.get(*key).is_some_and(|current| current != *pin))
         .filter(|(key, pin)| {
-            pin_valid(pin)
-                && stored.get(*key).is_some_and(|current| current != *pin)
-                && written.is_none_or(|written| written.get(*key) != Some(*pin))
+            written
+                .get(*key)
+                .is_some_and(|hash| *hash != written_pin_hash(&key.1, pin))
         })
         .map(|(key, pin)| (key.clone(), pin.clone()))
         .collect()
 }
 
-/// PIN scritti dall'ultima generazione, per percorso di `voicemail.conf`.
-static LAST_WRITTEN: std::sync::Mutex<BTreeMap<PathBuf, VoicemailPins>> =
-    std::sync::Mutex::new(BTreeMap::new());
-
-fn last_written() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, VoicemailPins>> {
-    LAST_WRITTEN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// I tenant citati da `pins`, con lo slug valido.
+fn tenants_of(pins: &VoicemailPins) -> Vec<(String, TenantSlug)> {
+    let mut slugs: Vec<&str> = pins.keys().map(|(slug, _)| slug.as_str()).collect();
+    slugs.dedup();
+    slugs
+        .into_iter()
+        .filter_map(|slug| {
+            TenantSlug::parse(slug)
+                .ok()
+                .map(|parsed| (slug.to_string(), parsed))
+        })
+        .collect()
 }
 
-/// Registra i PIN appena scritti in `path`.
-pub(super) fn remember_written(path: &Path, contents: &str) {
-    last_written().insert(path.to_path_buf(), parse_voicemail_pins(contents));
+/// Registra nel database di ogni tenant l'hash dei PIN appena scritti in
+/// `voicemail.conf` (`contents`), solo dove cambia.
+pub(super) async fn remember_written(
+    mongo: &MongoContext,
+    contents: &str,
+) -> Result<(), TelephonyError> {
+    let pins = parse_voicemail_pins(contents);
+    for (slug, parsed) in tenants_of(&pins) {
+        let db = mongo.tenant(&parsed);
+        let current = written_pin_hashes(&db).await?;
+        for ((_, mailbox), pin) in pins.iter().filter(|((owner, _), _)| *owner == slug) {
+            let hash = written_pin_hash(mailbox, pin);
+            if current.get(mailbox) != Some(&hash) {
+                set_written_pin_hash(&db, mailbox, &hash).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Legge `path` e importa nel database i PIN cambiati dal telefono
@@ -236,24 +263,23 @@ pub(super) async fn import_from_file(
         Err(error) => return Err(error.into()),
     };
     let file = parse_voicemail_pins(&text);
-    let mut slugs: Vec<&str> = file.keys().map(|(slug, _)| slug.as_str()).collect();
-    slugs.dedup();
     let mut stored = VoicemailPins::new();
-    for slug in slugs {
-        let Ok(parsed) = TenantSlug::parse(slug) else {
-            continue;
-        };
-        for mailbox in list_boxes(&mongo.tenant(&parsed)).await? {
+    let mut written = VoicemailPins::new();
+    for (slug, parsed) in tenants_of(&file) {
+        let db = mongo.tenant(&parsed);
+        for mailbox in list_boxes(&db).await? {
             if mailbox.enabled {
                 stored.insert(
-                    (slug.to_string(), mailbox.extension.clone()),
+                    (slug.clone(), mailbox.extension.clone()),
                     mailbox.pin.expose().to_string(),
                 );
             }
         }
+        for (mailbox, hash) in written_pin_hashes(&db).await? {
+            written.insert((slug.clone(), mailbox), hash);
+        }
     }
-    let written = last_written().get(path).cloned();
-    let changes = changed_pins(&file, written.as_ref(), &stored);
+    let changes = changed_pins(&file, &written, &stored);
     let mut imported = 0;
     for ((slug, mailbox), pin) in &changes {
         let Ok(parsed) = TenantSlug::parse(slug) else {
@@ -264,15 +290,6 @@ pub(super) async fn import_from_file(
                 "tenant {slug}: il PIN della casella vocale {mailbox} è cambiato dal telefono; riportato nel database"
             );
             imported += 1;
-        }
-    }
-    // Il PIN importato è ora quello «scritto»: una seconda lettura dello
-    // stesso file non lo importa di nuovo, e un cambio dal pannello vince.
-    if !changes.is_empty() {
-        let mut map = last_written();
-        let entry = map.entry(path.to_path_buf()).or_default();
-        for (key, pin) in changes {
-            entry.insert(key, pin);
         }
     }
     Ok(imported)
