@@ -37,6 +37,7 @@ const DESTINATION: Slot = Slot {
     kind: "destination",
     target: "destination_target",
     priority: "destination_priority",
+    greeting: Some("destination_greeting"),
     label: "Destinazione se nessuno risponde",
     context: Some(DestinationContext::SecretaryFilter),
     optional: false,

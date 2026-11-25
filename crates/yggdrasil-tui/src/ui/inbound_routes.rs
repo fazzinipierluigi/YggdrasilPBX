@@ -67,6 +67,7 @@ pub(crate) const DESTINATION_SLOT: Slot = Slot {
     kind: "destination_type",
     target: "destination_number",
     priority: "destination_priority",
+    greeting: None,
     label: "Destinazione",
     context: Some(DestinationContext::Route),
     optional: false,

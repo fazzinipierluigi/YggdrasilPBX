@@ -38,9 +38,17 @@ use yggdrasil_ui::server::{
 use crate::protocol::Op;
 use crate::ui::app::{Effects, Notice, Overlay, Submit, decode};
 use crate::ui::confirm::{Confirm, Then};
+use crate::ui::destination::Slot;
 use crate::ui::destination::{Editor, is_external, read_slot, slot_fields};
 use crate::ui::form::{Field, Form};
 use crate::ui::inbound_routes::{DESTINATION_SLOT, destination_choices};
+
+/// La destinazione di una regola: come quella della rotta, ma le regole
+/// salvano anche il saluto della casella.
+const RULE_SLOT: Slot = Slot {
+    greeting: Some("destination_greeting"),
+    ..DESTINATION_SLOT
+};
 use crate::ui::layout::{KeyHint, error_style, muted_style};
 use crate::ui::manage::{DetailKey, form_overlay, heading, shift_move};
 
@@ -306,7 +314,7 @@ pub fn inbound_fetched(
             field = field.with_value(schedule);
         }
         let mut fields = vec![field];
-        fields.extend(slot_fields(&DESTINATION_SLOT, &destination, &choices));
+        fields.extend(slot_fields(&RULE_SLOT, &destination, &choices));
         let title = match index {
             Some(index) => format!("Regola {} della rotta {route}", index + 1),
             None => format!("Nuova regola della rotta {route}"),
@@ -334,7 +342,7 @@ pub fn inbound_fetched(
 fn inbound_rule(form: &Form) -> Result<InboundRule, ManageError> {
     let rule = InboundRule {
         schedule: form.value("schedule").trim().to_string(),
-        destination: read_slot(form, &DESTINATION_SLOT)?,
+        destination: read_slot(form, &RULE_SLOT)?,
     };
     match inbound_rule_gap(&rule) {
         Some("schedule") => Err(ManageError::at("schedule", INBOUND_RULE_INCOMPLETE)),

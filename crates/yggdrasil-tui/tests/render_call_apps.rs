@@ -754,6 +754,40 @@ fn an_automatic_cycle_comes_back_on_its_field() {
     );
 }
 
+/// Una casella come uscita dell'IVR con il saluto «occupato»: salvando dalla
+/// TUI senza toccarla il saluto resta, e si può cambiare.
+#[test]
+fn a_voicemail_exit_keeps_its_greeting_when_the_ivr_is_saved() {
+    let mut app = writer();
+    let mut form = ivr_form();
+    form.no_input = RuleDestination {
+        greeting: Some("busy".into()),
+        ..destination(DestinationType::Voicemail, "100")
+    };
+    open_ivr(&mut app, ivr_detail(form.clone()));
+    press(&mut app, KeyCode::Char('e'));
+    reply(
+        &mut app,
+        Section::Ivrs,
+        Fetch::EditForm,
+        to_json(&Some(ivr_detail(form))),
+    );
+    reply(
+        &mut app,
+        Section::Ivrs,
+        Fetch::EditForm,
+        to_json(&choices()),
+    );
+    let Op::IvrSave { payload, .. } = submitted(&press(&mut app, KeyCode::Enter)) else {
+        panic!("atteso ivr_save");
+    };
+    let saved: IvrForm = serde_json::from_str(&payload).expect("modulo");
+    assert_eq!(saved.no_input.kind, "voicemail");
+    assert_eq!(saved.no_input.number, "100");
+    assert_eq!(saved.no_input.greeting.as_deref(), Some("busy"));
+    assert_eq!(saved.invalid.greeting, None);
+}
+
 #[test]
 fn a_writer_without_a_list_types_the_value() {
     let mut app = writer();

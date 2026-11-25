@@ -36,6 +36,7 @@ const STEP: Slot = Slot {
     kind: "steps",
     target: "step_target",
     priority: "step_priority",
+    greeting: Some("step_greeting"),
     label: "Destinazione",
     context: Some(DestinationContext::FollowMeStep),
     optional: false,

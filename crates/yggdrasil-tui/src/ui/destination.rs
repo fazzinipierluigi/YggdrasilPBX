@@ -15,7 +15,8 @@ use ratatui::text::Line;
 use yggdrasil_ui::call_apps::{
     DESTINATION_FOREIGN_HINT as FOREIGN_HINT, DESTINATION_NO_ITEMS as NO_ITEMS_HINT,
     DESTINATION_NO_LIST as NO_LIST_HINT, DestinationContext, EXTERNAL_CLASS_HINT as CLASS_HINT,
-    SOUND_NO_LIST as NO_SOUNDS_HINT, destination_kinds, refused_exit_text,
+    SOUND_NO_LIST as NO_SOUNDS_HINT, VOICEMAIL_GREETINGS, destination_kinds, greeting_label,
+    refused_exit_text,
 };
 use yggdrasil_ui::routing::destination_text;
 use yggdrasil_ui::server::{
@@ -33,6 +34,7 @@ const FOREIGN_LABEL: &str = "Valore attuale";
 const EXTERNAL_LABEL: &str = "Numero esterno";
 const PRIORITY_LABEL: &str = "Priorità in coda (0-10)";
 const NO_EXIT_LABEL: &str = "Nessuna uscita";
+const GREETING_LABEL: &str = "Saluto";
 
 /// L'elemento scelto non c'è più nella copia appena riletta.
 pub const ITEM_CHANGED: &str = "Questa voce è cambiata nel frattempo: controlla e riprova.";
@@ -49,6 +51,9 @@ pub struct Slot {
     pub target: &'static str,
     /// Campo della priorità (solo per una coda).
     pub priority: &'static str,
+    /// Campo del saluto (solo per una casella); `None` se il modulo non lo
+    /// salva (la rotta in entrata: il saluto salvato resta sul server).
+    pub greeting: Option<&'static str>,
     pub label: &'static str,
     /// `None`: solo interno o numero esterno (membro di un ring group).
     pub context: Option<DestinationContext>,
@@ -154,6 +159,16 @@ fn target_field(
     Some(field)
 }
 
+/// Scelta del saluto di una casella; senza valore, «non disponibile».
+fn greeting_field(name: &'static str, greeting: Option<&str>) -> Field {
+    let options = VOICEMAIL_GREETINGS
+        .iter()
+        .map(|value| ((*value).to_string(), greeting_label(value).to_string()))
+        .collect();
+    Field::select(name, GREETING_LABEL, options)
+        .with_value(greeting.unwrap_or(VOICEMAIL_GREETINGS[0]))
+}
+
 fn priority_field(slot: &Slot, priority: Option<u8>) -> Field {
     Field::text(slot.priority, PRIORITY_LABEL)
         .with_value(priority.map(|p| p.to_string()).unwrap_or_default())
@@ -186,6 +201,11 @@ pub fn slot_fields(
     fields.extend(target_field(slot, &value.kind, &value.number, choices));
     if value.kind == DestinationType::Queue.value() {
         fields.push(priority_field(slot, value.priority));
+    }
+    if let Some(name) = slot.greeting
+        && value.kind == DestinationType::Voicemail.value()
+    {
+        fields.push(greeting_field(name, value.greeting.as_deref()));
     }
     fields
 }
@@ -227,6 +247,19 @@ impl Editor {
                 let field = queue.then(|| priority_field(slot, priority));
                 form.set_after(anchor, slot.priority, field);
             }
+            if let Some(name) = slot.greeting {
+                let voicemail = kind == DestinationType::Voicemail.value();
+                if voicemail != form.field(name).is_some() {
+                    let anchor = if form.field(slot.target).is_some() {
+                        slot.target
+                    } else {
+                        slot.kind
+                    };
+                    let greeting = initial.greeting.as_deref().filter(|_| same);
+                    let field = voicemail.then(|| greeting_field(name, greeting));
+                    form.set_after(anchor, name, field);
+                }
+            }
         }
     }
 }
@@ -248,11 +281,17 @@ pub fn read_slot(form: &Form, slot: &Slot) -> Result<RuleDestination, ManageErro
     } else {
         None
     };
+    // Il saluto solo per una casella, e solo dove il modulo lo salva.
+    let greeting = slot
+        .greeting
+        .filter(|_| kind == DestinationType::Voicemail.value())
+        .map(|name| form.value(name).to_string())
+        .filter(|value| !value.is_empty());
     Ok(RuleDestination {
         kind,
         number: form.value(slot.target).trim().to_string(),
         priority,
-        greeting: None,
+        greeting,
     })
 }
 
