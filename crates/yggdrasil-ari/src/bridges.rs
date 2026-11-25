@@ -21,6 +21,27 @@ pub struct AriBridge {
     pub channels: Vec<String>,
 }
 
+/// Direzione del mute di un canale (`direction` di
+/// `POST /channels/{id}/mute`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MuteDirection {
+    /// Zittisce ciò che il canale invia al bridge.
+    In,
+    /// Zittisce ciò che il canale riceve.
+    Out,
+    Both,
+}
+
+impl MuteDirection {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::In => "in",
+            Self::Out => "out",
+            Self::Both => "both",
+        }
+    }
+}
+
 /// Richiesta di un canale in uscita che entra subito nell'applicazione
 /// Stasis `app` (`POST /ari/channels`).
 #[derive(Debug, Clone)]
@@ -148,6 +169,64 @@ impl AriClient {
         let url = self.url(&["channels", channel, "moh"]);
         self.send_tolerating_missing(self.request(Method::DELETE, &url))
             .await
+    }
+
+    /// Avvia la musica d'attesa sul bridge, con la classe `class` se data
+    /// (`POST /bridges/{id}/moh`).
+    pub async fn start_bridge_moh(
+        &self,
+        bridge: &str,
+        class: Option<&str>,
+    ) -> Result<(), AriError> {
+        let url = self.url(&["bridges", bridge, "moh"]);
+        let mut request = self.request(Method::POST, &url);
+        if let Some(class) = class {
+            request = request.query(&[("mohClass", class)]);
+        }
+        Self::expect_success(request.send().await).await
+    }
+
+    /// Ferma la musica d'attesa del bridge; un bridge già sparito (404) non
+    /// è un errore.
+    pub async fn stop_bridge_moh(&self, bridge: &str) -> Result<(), AriError> {
+        let url = self.url(&["bridges", bridge, "moh"]);
+        self.send_tolerating_missing(self.request(Method::DELETE, &url))
+            .await
+    }
+
+    /// Riproduce `media` in ordine su tutto il bridge, con l'id `playback`
+    /// (`POST /bridges/{id}/play/{playbackId}`).
+    pub async fn play_on_bridge(
+        &self,
+        bridge: &str,
+        media: &[String],
+        playback: &str,
+    ) -> Result<(), AriError> {
+        let url = self.url(&["bridges", bridge, "play", playback]);
+        let query: Vec<(&str, &str)> = media.iter().map(|item| ("media", item.as_str())).collect();
+        let response = self.request(Method::POST, &url).query(&query).send().await;
+        Self::expect_success(response).await
+    }
+
+    /// Zittisce il canale nella direzione data (`POST /channels/{id}/mute`).
+    pub async fn mute(&self, channel: &str, direction: MuteDirection) -> Result<(), AriError> {
+        let url = self.url(&["channels", channel, "mute"]);
+        let response = self
+            .request(Method::POST, &url)
+            .query(&[("direction", direction.as_str())])
+            .send()
+            .await;
+        Self::expect_success(response).await
+    }
+
+    /// Toglie il mute; un canale già chiuso (404) non è un errore.
+    pub async fn unmute(&self, channel: &str, direction: MuteDirection) -> Result<(), AriError> {
+        let url = self.url(&["channels", channel, "mute"]);
+        self.send_tolerating_missing(
+            self.request(Method::DELETE, &url)
+                .query(&[("direction", direction.as_str())]),
+        )
+        .await
     }
 
     /// Fa sentire il tono di chiamata al canale (`POST /channels/{id}/ring`).

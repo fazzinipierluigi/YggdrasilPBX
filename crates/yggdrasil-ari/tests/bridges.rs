@@ -12,7 +12,7 @@ use axum::{
     response::IntoResponse,
 };
 use tokio::net::TcpListener;
-use yggdrasil_ari::{AppOriginate, AriClient, AriError};
+use yggdrasil_ari::{AppOriginate, AriClient, AriError, MuteDirection};
 
 #[derive(Default)]
 struct Fake {
@@ -50,6 +50,8 @@ async fn handler(
         }
         ("GET", "/ari/channels/missing/variable") => StatusCode::NOT_FOUND.into_response(),
         ("DELETE", "/ari/bridges/gone") => StatusCode::NOT_FOUND.into_response(),
+        ("DELETE", "/ari/channels/gone/mute") => StatusCode::NOT_FOUND.into_response(),
+        ("DELETE", "/ari/bridges/gone/moh") => StatusCode::NOT_FOUND.into_response(),
         ("DELETE", "/ari/channels/gone/moh") => StatusCode::NOT_FOUND.into_response(),
         ("POST", "/ari/channels/gone/continue") => StatusCode::NOT_FOUND.into_response(),
         _ => StatusCode::NO_CONTENT.into_response(),
@@ -277,5 +279,82 @@ async fn set_global_variable_hits_the_asterisk_variable_path() {
         [
             "POST /ari/asterisk/variable?variable=DEVICE_STATE%28Custom%3Aygg-acme-park-701%29&value=INUSE"
         ]
+    );
+}
+
+#[tokio::test]
+async fn mute_hits_the_expected_path() {
+    let (client, fake) = start().await;
+
+    client.mute("c1", MuteDirection::In).await.unwrap();
+    client.mute("c1", MuteDirection::Out).await.unwrap();
+    client.unmute("c1", MuteDirection::Both).await.unwrap();
+    // Un canale già sparito non è un errore.
+    client.unmute("gone", MuteDirection::In).await.unwrap();
+
+    assert_eq!(
+        seen(&fake),
+        [
+            "POST /ari/channels/c1/mute?direction=in",
+            "POST /ari/channels/c1/mute?direction=out",
+            "DELETE /ari/channels/c1/mute?direction=both",
+            "DELETE /ari/channels/gone/mute?direction=in",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn bridge_moh_hits_the_expected_path() {
+    let (client, fake) = start().await;
+
+    client.start_bridge_moh("b1", Some("lotto")).await.unwrap();
+    client.start_bridge_moh("b1", None).await.unwrap();
+    client.stop_bridge_moh("b1").await.unwrap();
+    // Un bridge già sparito non è un errore.
+    client.stop_bridge_moh("gone").await.unwrap();
+
+    assert_eq!(
+        seen(&fake),
+        [
+            "POST /ari/bridges/b1/moh?mohClass=lotto",
+            "POST /ari/bridges/b1/moh",
+            "DELETE /ari/bridges/b1/moh",
+            "DELETE /ari/bridges/gone/moh",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn play_on_bridge_hits_the_expected_path() {
+    let (client, fake) = start().await;
+
+    client
+        .play_on_bridge(
+            "b1",
+            &["sound:conf-joined".to_string(), "sound:beep".to_string()],
+            "pb-1",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        seen(&fake),
+        ["POST /ari/bridges/b1/play/pb-1?media=sound%3Aconf-joined&media=sound%3Abeep"]
+    );
+}
+
+#[tokio::test]
+async fn create_bridge_passes_a_composite_type_unchanged() {
+    let (client, fake) = start().await;
+
+    client
+        .create_bridge("b1", "mixing,dtmf_events")
+        .await
+        .unwrap();
+
+    // La virgola arriva intatta (come `%2C`, che Asterisk decodifica).
+    assert_eq!(
+        seen(&fake),
+        ["POST /ari/bridges?type=mixing%2Cdtmf_events&bridgeId=b1"]
     );
 }
