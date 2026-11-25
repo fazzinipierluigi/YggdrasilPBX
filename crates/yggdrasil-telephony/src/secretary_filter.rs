@@ -260,7 +260,12 @@ async fn check_filter(db: &Database, filter: &SecretaryFilter) -> Result<(), Tel
             )));
         }
     }
-    Ok(())
+    // Con i passi del follow-me salvato: stesso nodo del grafo.
+    let mut refs = filter.references();
+    if let Some(follow_me) = &extension.follow_me {
+        refs.extend(follow_me.references());
+    }
+    crate::conference::check_exposure_of(db, &Ref::Extension(filter.extension.clone()), refs).await
 }
 
 fn filters(db: &Database) -> mongodb::Collection<SecretaryFilter> {

@@ -209,7 +209,14 @@ async fn check_follow_me(
         )));
     }
     let steps: Vec<CallStep<'_>> = follow_me.steps().collect();
-    reject_cycle(db, Ref::Extension(extension.number.clone()), &steps).await
+    let own = Ref::Extension(extension.number.clone());
+    reject_cycle(db, own.clone(), &steps).await?;
+    // Con le uscite del filtro segretaria salvato: stesso nodo del grafo.
+    let mut refs = follow_me.references();
+    if let Some(filter) = crate::secretary_filter::find_filter(db, &extension.number).await? {
+        refs.extend(filter.references());
+    }
+    crate::conference::check_exposure_of(db, &own, refs).await
 }
 
 /// Imposta (o toglie, con `None`) il follow-me dell'interno, `active_copy`

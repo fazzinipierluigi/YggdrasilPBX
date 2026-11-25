@@ -15,14 +15,14 @@
 
 use crate::error::TelephonyError;
 use crate::references::{Ref, ensure_number_free};
-use crate::route::{Destination, DestinationKind, InboundRoute, list_inbound_routes};
+use crate::route::{Destination, InboundRoute, list_inbound_routes};
 use crate::validation::{validate_identifier, validate_name};
 use crate::voicemail::{Secret, validate_secret_pin};
 use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use yggdrasil_db::is_duplicate_key_error;
 
@@ -146,6 +146,11 @@ impl From<&ConferenceRoom> for ConferenceRoomView {
 /// sala è raggiungibile da trunk.
 pub fn room_validation(room: &ConferenceRoom) -> Result<(), TelephonyError> {
     validate_name(&room.number)?;
+    if !crate::extension::is_numeric_number(&room.number) {
+        return Err(TelephonyError::InvalidValue(
+            "numero della sala: solo cifre (si compone da un telefono)".to_string(),
+        ));
+    }
     if room.name.trim().is_empty()
         || room.name.chars().count() > 64
         || room.name.chars().any(char::is_control)
@@ -210,70 +215,103 @@ pub fn pin_role(room: &ConferenceRoom, entered: &str) -> Option<Role> {
     }
 }
 
-/// IVR raggiunti da una rotta in entrata, direttamente o attraverso altri
-/// IVR (nei dati salvati).
-pub(crate) async fn trunk_reachable_ivrs(db: &Database) -> Result<HashSet<String>, TelephonyError> {
-    let ivrs: HashMap<String, crate::ivr::Ivr> = crate::ivr::list_ivrs(db)
-        .await?
-        .into_iter()
-        .map(|ivr| (ivr.name.clone(), ivr))
-        .collect();
-    let mut stack: Vec<String> = list_inbound_routes(db)
+/// Elementi a cui porta `node` con le sue uscite (nei dati salvati): IVR,
+/// ring group e code con le loro destinazioni; un interno con i passi del
+/// follow-me e l'uscita del filtro segretaria. Gli altri elementi non
+/// portano altrove.
+async fn exits_of(db: &Database, node: &Ref) -> Result<Vec<Ref>, TelephonyError> {
+    Ok(match node {
+        Ref::Ivr(name) => crate::ivr::find_ivr(db, name)
+            .await?
+            .map(|ivr| ivr.references())
+            .unwrap_or_default(),
+        Ref::RingGroup(name) => crate::ring_group::find_ring_group(db, name)
+            .await?
+            .map(|group| group.references())
+            .unwrap_or_default(),
+        Ref::Queue(number) => crate::queue::find_queue(db, number)
+            .await?
+            .map(|queue| queue.references())
+            .unwrap_or_default(),
+        Ref::Extension(number) => {
+            let mut refs = crate::extension::find_extension(db, number)
+                .await?
+                .and_then(|extension| extension.follow_me)
+                .map(|follow_me| follow_me.references())
+                .unwrap_or_default();
+            if let Some(filter) = crate::secretary_filter::find_filter(db, number).await? {
+                refs.extend(filter.references());
+            }
+            refs
+        }
+        _ => Vec::new(),
+    })
+}
+
+/// Tutto ciò che si raggiunge da `starts` seguendo le uscite di ogni elemento
+/// (`starts` compresi). `skip` è l'elemento che si sta scrivendo: i suoi dati
+/// salvati non si seguono, valgono quelli nuovi dati in `starts`. Ogni nodo
+/// si visita una volta sola, quindi i giri non fermano la visita.
+async fn reach(
+    db: &Database,
+    starts: Vec<Ref>,
+    skip: Option<&Ref>,
+) -> Result<HashSet<Ref>, TelephonyError> {
+    let mut visited: HashSet<Ref> = HashSet::new();
+    let mut pending = starts;
+    while let Some(node) = pending.pop() {
+        if !visited.insert(node.clone()) || skip == Some(&node) {
+            continue;
+        }
+        pending.extend(exits_of(db, &node).await?);
+    }
+    Ok(visited)
+}
+
+/// Elementi raggiunti da una rotta in entrata, direttamente o attraverso
+/// qualunque uscita (nei dati salvati).
+async fn trunk_reachable_set(db: &Database) -> Result<HashSet<Ref>, TelephonyError> {
+    let roots: Vec<Ref> = list_inbound_routes(db)
         .await?
         .iter()
         .flat_map(InboundRoute::destinations)
-        .filter(|destination| destination.kind == DestinationKind::Ivr)
-        .map(|destination| destination.number.clone())
+        .filter_map(Destination::target)
         .collect();
-    let mut reached = HashSet::new();
-    while let Some(name) = stack.pop() {
-        if !reached.insert(name.clone()) {
-            continue;
-        }
-        if let Some(ivr) = ivrs.get(&name) {
-            stack.extend(
-                ivr.destinations()
-                    .filter(|destination| destination.kind == DestinationKind::Ivr)
-                    .map(|destination| destination.number.clone()),
-            );
-        }
-    }
-    Ok(reached)
+    reach(db, roots, None).await
 }
 
-/// Le destinazioni `destinations`, raggiungibili da trunk, non portano a una
-/// sala con `trunk_reachable` spento: né direttamente né attraverso gli IVR
-/// che citano (nei dati salvati; `skip_ivr` è l'IVR che si sta scrivendo, di
-/// cui valgono le destinazioni date e non quelle salvate). `InvalidValue`
-/// con il numero della sala.
+/// `refs` (le uscite di un elemento raggiunto da trunk) non portano, nemmeno
+/// attraverso altre uscite, a una sala con `trunk_reachable` spento.
+/// `InvalidValue` con il numero della sala.
 pub(crate) async fn check_trunk_exposure(
     db: &Database,
-    destinations: &[&Destination],
-    skip_ivr: Option<&str>,
+    refs: Vec<Ref>,
+    skip: Option<&Ref>,
 ) -> Result<(), TelephonyError> {
-    let mut pending: Vec<Destination> = destinations.iter().map(|d| (*d).clone()).collect();
-    let mut visited: HashSet<String> = skip_ivr.map(str::to_string).into_iter().collect();
-    while let Some(destination) = pending.pop() {
-        match destination.kind {
-            DestinationKind::Conference => {
-                if let Some(room) = find_room(db, &destination.number).await?
-                    && !room.trunk_reachable
-                {
-                    return Err(TelephonyError::InvalidValue(format!(
-                        "la sala '{}' non è raggiungibile da trunk",
-                        room.number
-                    )));
-                }
-            }
-            DestinationKind::Ivr => {
-                if visited.insert(destination.number.clone())
-                    && let Some(ivr) = crate::ivr::find_ivr(db, &destination.number).await?
-                {
-                    pending.extend(ivr.destinations().cloned());
-                }
-            }
-            _ => {}
+    for node in reach(db, refs, skip).await? {
+        if let Ref::Conference(number) = node
+            && let Some(room) = find_room(db, &number).await?
+            && !room.trunk_reachable
+        {
+            return Err(TelephonyError::InvalidValue(format!(
+                "la sala '{}' non è raggiungibile da trunk",
+                room.number
+            )));
         }
+    }
+    Ok(())
+}
+
+/// Come [`check_trunk_exposure`] per le uscite `refs` di `own`, ma solo se
+/// una rotta in entrata porta a `own` (nei dati salvati): un elemento non
+/// raggiunto da trunk può puntare a qualunque sala.
+pub(crate) async fn check_exposure_of(
+    db: &Database,
+    own: &Ref,
+    refs: Vec<Ref>,
+) -> Result<(), TelephonyError> {
+    if trunk_reachable_set(db).await?.contains(own) {
+        check_trunk_exposure(db, refs, Some(own)).await?;
     }
     Ok(())
 }
@@ -336,26 +374,16 @@ pub async fn update_room(db: &Database, room: &ConferenceRoom) -> Result<bool, T
     let Some(current) = find_room(db, &room.number).await? else {
         return Ok(false);
     };
-    if current.trunk_reachable && !room.trunk_reachable {
-        let reachable = trunk_reachable_ivrs(db).await?;
-        let exposed: Vec<String> =
-            crate::references::uses(db, &Ref::Conference(room.number.clone()))
-                .await?
-                .into_iter()
-                .filter(|user| match user {
-                    Ref::InboundRoute(_) => true,
-                    Ref::Ivr(name) => reachable.contains(name),
-                    _ => false,
-                })
-                .map(|user| user.to_string())
-                .collect();
-        if !exposed.is_empty() {
-            return Err(TelephonyError::Conflict(format!(
-                "la sala '{}' è raggiungibile da trunk attraverso: {}",
-                room.number,
-                exposed.join(", ")
-            )));
-        }
+    if current.trunk_reachable
+        && !room.trunk_reachable
+        && trunk_reachable_set(db)
+            .await?
+            .contains(&Ref::Conference(room.number.clone()))
+    {
+        return Err(TelephonyError::Conflict(format!(
+            "la sala '{}' è raggiungibile da trunk: una rotta in entrata ci porta, direttamente o attraverso IVR, ring group, code o follow-me",
+            room.number
+        )));
     }
     let result = rooms(db)
         .replace_one(doc! { "_id": &room.number }, room)

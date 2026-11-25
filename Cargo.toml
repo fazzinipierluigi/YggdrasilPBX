@@ -49,6 +49,8 @@ futures = "0.3.34"
 phonenumber = "0.3.10"
 # SHA-1 del PIN degli interni, uguale a `${SHA1()}` di Asterisk (già nel lock, via tungstenite): `cargo info sha1`.
 sha1 = "0.10.7"
+# SHA-256 della chiave dei messaggi vocali (e delle verifiche della UI): `cargo info sha2`.
+sha2 = "0.10.9"
 # Ora locale del registro chiamate e giorni dei filtri nel fuso di sistema:
 # `cargo info jiff` (stessa versione già nel Cargo.lock).
 # `tzdb-bundle-always`: copia del database dei fusi nel binario, usata solo

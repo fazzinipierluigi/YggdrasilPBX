@@ -355,9 +355,10 @@ async fn check_queue_references(db: &Database, queue: &Queue) -> Result<(), Tele
         }
     }
     let steps: Vec<CallStep<'_>> = queue.steps().collect();
-    reject_cycle(db, own, &steps).await?;
+    reject_cycle(db, own.clone(), &steps).await?;
     let exits: Vec<&Destination> = queue.exits().collect();
-    check_destinations(db, &exits, None).await
+    check_destinations(db, &exits, None).await?;
+    crate::conference::check_exposure_of(db, &own, queue.references()).await
 }
 
 fn map_duplicate(error: mongodb::error::Error) -> TelephonyError {

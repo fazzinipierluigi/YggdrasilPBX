@@ -173,8 +173,9 @@ async fn check_ring_group(db: &Database, group: &RingGroup) -> Result<(), Teleph
     }
     validate_destination(&group.no_answer)?;
     let steps: Vec<CallStep<'_>> = group.steps().collect();
-    reject_cycle(db, own, &steps).await?;
+    reject_cycle(db, own.clone(), &steps).await?;
     check_destinations(db, &[&group.no_answer], group.external_class.as_deref()).await?;
+    crate::conference::check_exposure_of(db, &own, group.references()).await?;
     let external_member = group
         .members
         .iter()

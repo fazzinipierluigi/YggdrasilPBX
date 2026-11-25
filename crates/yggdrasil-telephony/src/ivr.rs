@@ -199,13 +199,7 @@ async fn check_ivr(db: &Database, ivr: &Ivr) -> Result<(), TelephonyError> {
         .collect();
     check_destinations(db, &destinations, ivr.external_class.as_deref()).await?;
     // Un IVR raggiungibile da trunk porta solo a sale che lo ammettono.
-    if crate::conference::trunk_reachable_ivrs(db)
-        .await?
-        .contains(&ivr.name)
-    {
-        let all: Vec<&Destination> = ivr.destinations().collect();
-        crate::conference::check_trunk_exposure(db, &all, Some(&ivr.name)).await?;
-    }
+    crate::conference::check_exposure_of(db, &own, ivr.references()).await?;
     Ok(())
 }
 

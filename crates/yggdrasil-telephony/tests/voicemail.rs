@@ -8,7 +8,9 @@ use mongodb::bson::DateTime;
 use yggdrasil_db::{TenantSlug, apply_pending};
 use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::TelephonyError;
-use yggdrasil_telephony::extension::{create_extension, delete_extension};
+use yggdrasil_telephony::extension::{
+    create_extension, delete_extension, find_extension, set_voicemail_fallbacks,
+};
 use yggdrasil_telephony::ring_group::{RingGroup, RingMember, create_ring_group};
 use yggdrasil_telephony::route::{Destination, DestinationKind};
 use yggdrasil_telephony::settings::{TenantSettings, get_settings};
@@ -375,4 +377,37 @@ async fn tenant_language_defaults_to_it() {
     let mongo = common::start().await;
     let db = tenant(&mongo).await;
     assert_eq!(get_settings(&db).await.unwrap().language, Language::It);
+}
+
+#[tokio::test]
+async fn voicemail_fallbacks_default_to_true_and_can_be_changed() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    // Documento salvato prima che esistessero le opzioni.
+    db.collection::<mongodb::bson::Document>("extensions")
+        .insert_one(mongodb::bson::doc! {
+            "_id": "100", "display_name": "Mario", "sip_username": "acme-100",
+            "sip_password": "x", "created_at": DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let extension = find_extension(&db, "100").await.unwrap().unwrap();
+    assert!(extension.vm_on_no_answer && extension.vm_on_busy && extension.vm_on_unavailable);
+
+    create_extension(&db, "101", "Anna", "acme").await.unwrap();
+    let created = find_extension(&db, "101").await.unwrap().unwrap();
+    assert!(created.vm_on_no_answer && created.vm_on_busy && created.vm_on_unavailable);
+
+    assert!(
+        set_voicemail_fallbacks(&db, "100", false, true, false)
+            .await
+            .unwrap()
+    );
+    let changed = find_extension(&db, "100").await.unwrap().unwrap();
+    assert!(!changed.vm_on_no_answer && changed.vm_on_busy && !changed.vm_on_unavailable);
+    assert!(
+        !set_voicemail_fallbacks(&db, "999", true, true, true)
+            .await
+            .unwrap()
+    );
 }

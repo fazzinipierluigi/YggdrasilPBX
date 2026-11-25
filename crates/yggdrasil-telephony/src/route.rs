@@ -524,7 +524,8 @@ async fn check_inbound_rules(
     check_destinations(db, &destinations, external_class).await?;
     // Da trunk si arriva solo alle sale che lo ammettono, anche attraverso gli
     // IVR.
-    crate::conference::check_trunk_exposure(db, &destinations, None).await
+    let refs: Vec<Ref> = destinations.iter().filter_map(|d| d.target()).collect();
+    crate::conference::check_trunk_exposure(db, refs, None).await
 }
 
 fn rules_to_bson<T: Serialize>(rules: &[T]) -> Result<mongodb::bson::Bson, TelephonyError> {

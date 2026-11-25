@@ -13,7 +13,12 @@ use yggdrasil_telephony::conference::{
 };
 use yggdrasil_telephony::extension::create_extension;
 use yggdrasil_telephony::ivr::{Ivr, create_ivr};
-use yggdrasil_telephony::route::{Destination, DestinationKind, create_inbound_route};
+use yggdrasil_telephony::queue::{Queue, QueueStrategy, insert_queue};
+use yggdrasil_telephony::ring_group::{RingGroup, RingMember, create_ring_group};
+use yggdrasil_telephony::route::{
+    Destination, DestinationKind, InboundRule, create_inbound_route, set_inbound_rules,
+};
+use yggdrasil_telephony::schedule::create_schedule;
 use yggdrasil_telephony::sound::{SoundOrigin, create_sound};
 use yggdrasil_telephony::trunk::create_trunk;
 use yggdrasil_telephony::voicemail::Secret;
@@ -303,4 +308,200 @@ async fn sessions_track_channels_and_can_be_cleared() {
 
     assert_eq!(clear_sessions(&db).await.unwrap(), 2);
     assert!(list_sessions(&db, None).await.unwrap().is_empty());
+}
+
+/// Tenant con trunk, audio, interno 100 e le sale 800 (solo interni) e 801
+/// (da trunk, con PIN).
+async fn exposed_tenant(mongo: &common::TestMongo) -> Database {
+    let db = tenant(mongo).await;
+    create_sound(&db, "benvenuto", None, SoundOrigin::Uploaded, 1000, None)
+        .await
+        .unwrap();
+    create_trunk(&db, "prov", "Provider", "sip.prov.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    create_extension(&db, "100", "Mario", "acme").await.unwrap();
+    create_room(&db, &room("interna", "800")).await.unwrap();
+    let mut external = room("esterna", "801");
+    external.trunk_reachable = true;
+    external.user_pin = Some(Secret::new("1234"));
+    create_room(&db, &external).await.unwrap();
+    db
+}
+
+fn to(kind: DestinationKind, number: &str) -> Destination {
+    Destination::new(kind, number)
+}
+
+fn group(name: &str, no_answer: Destination) -> RingGroup {
+    RingGroup::new(
+        name,
+        vec![RingMember::Extension("100".to_string())],
+        no_answer,
+    )
+}
+
+#[tokio::test]
+async fn trunk_exposure_follows_ring_group_exits() {
+    let mongo = common::start().await;
+    let db = exposed_tenant(&mongo).await;
+    // Il ring group non è raggiunto da trunk: può uscire in una sala interna.
+    create_ring_group(
+        &db,
+        &group("vendite", to(DestinationKind::Conference, "800")),
+    )
+    .await
+    .unwrap();
+    let route = create_inbound_route(
+        &db,
+        "r1",
+        "prov",
+        "101",
+        &to(DestinationKind::RingGroup, "vendite"),
+    )
+    .await;
+    assert!(
+        matches!(route, Err(TelephonyError::InvalidValue(_))),
+        "{route:?}"
+    );
+
+    // Raggiunto da trunk, il ring group non può più cambiare uscita verso una
+    // sala interna, ma può verso una sala da trunk.
+    create_ring_group(
+        &db,
+        &group("aperto", to(DestinationKind::Conference, "801")),
+    )
+    .await
+    .unwrap();
+    create_inbound_route(
+        &db,
+        "r2",
+        "prov",
+        "102",
+        &to(DestinationKind::RingGroup, "aperto"),
+    )
+    .await
+    .unwrap();
+    let bad = yggdrasil_telephony::ring_group::update_ring_group(
+        &db,
+        &group("aperto", to(DestinationKind::Conference, "800")),
+    )
+    .await;
+    assert!(
+        matches!(bad, Err(TelephonyError::InvalidValue(_))),
+        "{bad:?}"
+    );
+
+    // `update_room` non toglie «da trunk» alla sala dietro il ring group.
+    let mut closed = find_room(&db, "801").await.unwrap().unwrap();
+    closed.trunk_reachable = false;
+    let result = update_room(&db, &closed).await;
+    assert!(
+        matches!(result, Err(TelephonyError::Conflict(_))),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn trunk_exposure_follows_queue_then_ivr() {
+    let mongo = common::start().await;
+    let db = exposed_tenant(&mongo).await;
+    let mut inner = Ivr::new("interno", "benvenuto", hangup(), hangup());
+    inner
+        .options
+        .insert("1".to_string(), to(DestinationKind::Conference, "800"));
+    create_ivr(&db, &inner).await.unwrap();
+    let mut queue = Queue::new("600", "Supporto", QueueStrategy::RingAll, vec![]);
+    queue.on_no_agents = Some(to(DestinationKind::Ivr, "interno"));
+    insert_queue(&db, &queue).await.unwrap();
+
+    // Rotta → coda → IVR → sala interna.
+    let route =
+        create_inbound_route(&db, "r1", "prov", "101", &to(DestinationKind::Queue, "600")).await;
+    assert!(
+        matches!(route, Err(TelephonyError::InvalidValue(_))),
+        "{route:?}"
+    );
+
+    // Una coda raggiunta da trunk non può ottenere un'uscita verso quell'IVR.
+    let mut open = Queue::new("601", "Aperta", QueueStrategy::RingAll, vec![]);
+    open.on_no_agents = Some(hangup());
+    insert_queue(&db, &open).await.unwrap();
+    create_inbound_route(&db, "r2", "prov", "102", &to(DestinationKind::Queue, "601"))
+        .await
+        .unwrap();
+    open.on_no_agents = Some(to(DestinationKind::Ivr, "interno"));
+    let result = yggdrasil_telephony::queue::replace_queue(&db, &open).await;
+    assert!(
+        matches!(result, Err(TelephonyError::InvalidValue(_))),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn trunk_exposure_covers_inbound_rules() {
+    let mongo = common::start().await;
+    let db = exposed_tenant(&mongo).await;
+    create_schedule(&db, "ufficio", None, &[]).await.unwrap();
+    create_inbound_route(&db, "r1", "prov", "101", &hangup())
+        .await
+        .unwrap();
+    let rules = |number: &str| {
+        vec![InboundRule {
+            schedule: "ufficio".to_string(),
+            destination: to(DestinationKind::Conference, number),
+        }]
+    };
+    let refused = set_inbound_rules(&db, "r1", &rules("800")).await;
+    assert!(
+        matches!(refused, Err(TelephonyError::InvalidValue(_))),
+        "{refused:?}"
+    );
+    assert!(set_inbound_rules(&db, "r1", &rules("801")).await.unwrap());
+}
+
+#[tokio::test]
+async fn room_number_must_be_numeric() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    let result = create_room(&db, &room("riunione", "sala")).await;
+    assert!(
+        matches!(result, Err(TelephonyError::InvalidValue(_))),
+        "{result:?}"
+    );
+    assert!(room_validation(&room("riunione", "sala")).is_err());
+    assert!(room_validation(&room("riunione", "800")).is_ok());
+}
+
+#[tokio::test]
+async fn update_room_conflicts_through_an_exposed_ivr() {
+    let mongo = common::start().await;
+    let db = exposed_tenant(&mongo).await;
+    // La sala 801 è dietro un IVR e nessuna rotta la cita direttamente.
+    let mut open = Ivr::new("pubblico", "benvenuto", hangup(), hangup());
+    open.options
+        .insert("1".to_string(), to(DestinationKind::Conference, "801"));
+    create_ivr(&db, &open).await.unwrap();
+    let mut closed = find_room(&db, "801").await.unwrap().unwrap();
+    closed.trunk_reachable = false;
+    // IVR non raggiunto da trunk: si può chiudere la sala.
+    assert!(update_room(&db, &closed).await.unwrap());
+    let mut reopened = closed.clone();
+    reopened.trunk_reachable = true;
+    assert!(update_room(&db, &reopened).await.unwrap());
+
+    create_inbound_route(
+        &db,
+        "r1",
+        "prov",
+        "101",
+        &to(DestinationKind::Ivr, "pubblico"),
+    )
+    .await
+    .unwrap();
+    let result = update_room(&db, &closed).await;
+    assert!(
+        matches!(result, Err(TelephonyError::Conflict(_))),
+        "{result:?}"
+    );
 }

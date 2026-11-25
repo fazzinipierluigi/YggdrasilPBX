@@ -48,4 +48,4 @@ time = { version = "0.3.55", default-features = false }
 yggdrasil-ui = { path = ".", features = ["ssr"] }
 any_spawner = { version = "0.3.0", features = ["tokio"] }
 tokio = { workspace = true, features = ["rt", "macros"] }
-sha2 = "0.10.9"
+sha2 = { workspace = true }
