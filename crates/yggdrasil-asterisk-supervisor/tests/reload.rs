@@ -14,11 +14,12 @@ use yggdrasil_asterisk_supervisor::{
 const WAIT: Duration = Duration::from_secs(10);
 
 /// Moduli ricaricati, nell'ordine richiesto.
-const EXPECTED_RELOADS: [&str; 4] = [
+const EXPECTED_RELOADS: [&str; 5] = [
     "res_pjsip.so",
     "pbx_config.so",
     "res_musiconhold.so",
     "app_queue.so",
+    "app_voicemail.so",
 ];
 
 fn free_port() -> u16 {

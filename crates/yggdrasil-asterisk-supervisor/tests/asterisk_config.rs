@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 use yggdrasil_asterisk_supervisor::{
-    BackoffConfig, SupervisorConfig, TENANT_MOH_CONF, generate_minimal_config, sounds_base_dir,
+    BackoffConfig, SupervisorConfig, TENANT_MOH_CONF, VOICEMAIL_CONF, generate_minimal_config,
+    sounds_base_dir,
 };
 
 fn test_config(config_dir: std::path::PathBuf) -> SupervisorConfig {
@@ -388,4 +389,30 @@ fn the_recording_spool_exists() {
     let config = test_config(dir.path().join("config"));
     generate_minimal_config(&config).unwrap();
     assert!(dir.path().join("asterisk-var/spool/recording").is_dir());
+}
+
+/// `voicemail.conf` nasce con permessi 0640 e senza caselle, e non sostituisce
+/// mai quello generato dalla telefonia (con i PIN).
+#[test]
+fn voicemail_conf_is_written_only_if_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("etc");
+    let config = test_config(config_dir.clone());
+
+    generate_minimal_config(&config).unwrap();
+    let path = config_dir.join(VOICEMAIL_CONF);
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640);
+    let content = std::fs::read_to_string(&path).unwrap();
+    assert!(content.contains("[general]"), "{content}");
+    assert!(content.contains("pollmailboxes = yes"), "{content}");
+    assert!(!content.contains("externpassnotify"), "{content}");
+    assert!(!content.contains("=>"), "{content}");
+
+    std::fs::write(&path, "[tenant-acme]\n100 => 4711,Mario\n").unwrap();
+    generate_minimal_config(&config).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[tenant-acme]\n100 => 4711,Mario\n"
+    );
 }

@@ -244,6 +244,8 @@ pub struct Outcome {
     pub stasis: Vec<String>,
     /// Stato dei device alla fine.
     pub device_states: HashMap<String, String>,
+    /// `VoiceMail(…)` e `VoiceMailMain(…)` eseguiti, con gli argomenti.
+    pub voicemail: Vec<String>,
 }
 
 impl Outcome {
@@ -272,6 +274,7 @@ struct Shared {
     paused: HashSet<(String, String)>,
     stasis: Vec<String>,
     device_states: HashMap<String, String>,
+    voicemail: Vec<String>,
 }
 
 struct Machine<'a> {
@@ -691,6 +694,7 @@ pub fn run(contexts: &Dialplan, context: &str, exten: &str, call: &Call) -> Outc
         paused: shared.paused,
         stasis: shared.stasis,
         device_states: shared.device_states,
+        voicemail: shared.voicemail,
     }
 }
 
@@ -808,6 +812,11 @@ fn execute(
                 } else {
                     Some(End::Answered)
                 }
+            }
+            "VoiceMail" | "VoiceMailMain" => {
+                let args = machine.subst(args, shared);
+                shared.voicemail.push(format!("{app}({args})"));
+                Some(End::Answered)
             }
             "Return" => {
                 assert!(gosub, "Return fuori da una subroutine");

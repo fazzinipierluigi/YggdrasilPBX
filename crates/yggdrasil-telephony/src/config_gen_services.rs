@@ -26,7 +26,10 @@
 //! - `retrieve,{slug},{lotto},{slot}`: un interno del tenant compone lo slot;
 //! - `page,{slug},{gruppo}`: un interno autorizzato chiama il gruppo;
 //! - `filter,{slug},{interno}`: chiamata diretta a un interno con il filtro
-//!   segretaria attivo (vedi sotto).
+//!   segretaria attivo (vedi sotto);
+//! - `conf,{slug},{sala}`: chiamata al numero di una sala di conferenza o
+//!   destinazione `conference` (Fase 2, pezzo 5); `{sala}` è il numero della
+//!   sala (`ConferenceRoom::number`, l'`_id`). Il tenant viene solo da qui.
 //!
 //! `{lotto}` è il nome del lotto (`ParkingLot::name`), `{gruppo}` il nome del
 //! gruppo (`PageGroup::name`, l'`_id`).
@@ -112,6 +115,23 @@
 //!   altrimenti la chiamata va all'interno e segue il filtro normale; un
 //!   numero che non è un interno sente il rifiuto.
 //!
+//! **Caselle vocali e sale** (Fase 2, pezzo 5), solo se il tenant ne ha:
+//! - `*97`: dal telefono dell'interno la sua casella
+//!   (`VoiceMailMain({interno}@tenant-{slug})`, con l'opzione `s` se la
+//!   casella non chiede il PIN dal proprio telefono), dal context
+//!   `tenant-{slug}-sys_vm97` con un exten per casella attiva; gli altri
+//!   sentono il rifiuto;
+//! - `*98`: `VoiceMailMain(@tenant-{slug})`, chiede numero e PIN;
+//! - `tenant-{slug}-conf_{sala}` ([`conference_context`]): `s` entra in
+//!   Stasis con `conf,{slug},{sala}` e il limite assoluto
+//!   [`CONF_LIMIT_S`]; [`CONF_FALLBACK_EXTEN`] (applicazione non connessa)
+//!   suona un messaggio e chiude, senza `ConfBridge` di riserva, che
+//!   aggirerebbe PIN e regole della sala. Il numero della sala sta nel
+//!   context interno; da un context di trunk si arriva alla sala solo da una
+//!   rotta in entrata verso una sala raggiungibile da trunk.
+//!
+//! Come gli altri codici, `*97` e `*98` stanno solo nel context interno.
+//!
 //! I numeri di lotti, slot e gruppi stanno nello spazio dei numeri interni,
 //! solo nel context interno: trunk, rotte in entrata e IVR non li
 //! raggiungono. Lotti e gruppi scritti a mano con riferimenti spariti o
@@ -122,7 +142,8 @@ use super::apps::{
     logged_target,
 };
 use super::{CALLER_NUMBER, FILTER_PASS_PATTERN, context_name, exten_block};
-use crate::extension::Extension;
+use crate::conference::ConferenceRoom;
+use crate::extension::{Extension, is_numeric_number};
 use crate::page_group::{PAGE_SECONDS_RANGE, PageGroup};
 use crate::parking::{
     MAX_SLOT_NUMBER, PARK_TIMEOUT_RANGE, ParkTimeout, ParkingLot, SLOT_COUNT_RANGE,
@@ -192,6 +213,14 @@ pub const PARK_RETURN_RING_S: u32 = 30;
 /// intervallo (documenti scritti a mano).
 const DEFAULT_PARK_TIMEOUT_S: u32 = 120;
 const DEFAULT_PAGE_SECONDS: u32 = 120;
+
+/// Limite assoluto (`TIMEOUT(absolute)`) di un canale in conferenza: 12 ore
+/// (spec §4).
+pub const CONF_LIMIT_S: u32 = 12 * 60 * 60;
+
+/// Exten del context della sala ([`conference_context`]) con il ramo di
+/// riserva: un messaggio, poi la chiusura.
+pub const CONF_FALLBACK_EXTEN: &str = "fallback";
 
 /// Secondi del tono di occupato prima della chiusura.
 const BUSY_TONE_S: u32 = 10;
@@ -339,6 +368,37 @@ fn internal_callers_context(slug: &str) -> String {
 /// parcheggio lo chiama con un canale `Local`.
 fn ring_context(slug: &str) -> String {
     format!("tenant-{slug}-sys_svcring")
+}
+
+/// Context della sala `room` (il numero) del tenant `slug`.
+pub fn conference_context(slug: &str, room: &str) -> String {
+    context_name(format!("tenant-{slug}-conf_{room}"))
+}
+
+/// Context di `*97`: un exten per casella attiva.
+fn own_box_context(slug: &str) -> String {
+    format!("tenant-{slug}-sys_vm97")
+}
+
+/// Le sale che la generazione usa, per numero: numero di sole cifre. Le
+/// altre (documenti scritti a mano) sono ignorate con un `warn`.
+pub(super) fn usable_rooms<'r>(
+    slug: &str,
+    rooms: &'r [ConferenceRoom],
+) -> BTreeMap<&'r str, &'r ConferenceRoom> {
+    let mut usable = BTreeMap::new();
+    for room in rooms {
+        let number = room.number.as_str();
+        if !is_numeric_number(number) || validate_identifier(number).is_err() {
+            tracing::warn!(
+                "tenant {slug}: la sala di conferenza {} ha un numero non valido; ignorata",
+                number.escape_debug()
+            );
+            continue;
+        }
+        usable.insert(number, room);
+    }
+    usable
 }
 
 /// Device `Custom:` dello slot, per i tasti BLF.
@@ -700,7 +760,13 @@ pub(super) fn services_dialplan(
         filters_dialplan(apps, extensions, &callers, filters, &mut out);
     }
 
-    if !out.numbers.is_empty() || !filters.is_empty() {
+    let voicemail = !apps.boxes.is_empty();
+    if voicemail {
+        voicemail_codes(apps, &mut out);
+    }
+    conferences_dialplan(apps, taken, &mut used, &mut out);
+
+    if !out.numbers.is_empty() || !filters.is_empty() || voicemail {
         let mut text = format!("[{services}]\n");
         text.push_str(&exten_block(
             "busy",
@@ -996,6 +1062,101 @@ fn filters_dialplan(
     ]);
     out.internal
         .push_str(&exten_block(FILTER_PASS_PATTERN, &steps));
+}
+
+/// `*97` e `*98` nel context interno e il context di `*97` (vedi il
+/// commento del modulo).
+fn voicemail_codes(apps: &AppTargets<'_>, out: &mut Services) {
+    let slug = apps.slug;
+    let context = own_box_context(slug);
+    let mailboxes = super::vm::voicemail_context(slug);
+    let mut steps = caller_identity(slug);
+    steps.extend([
+        format!(
+            "GotoIf($[${{DIALPLAN_EXISTS({context},${{YGG_AGENT}},1)}}]?{context},${{YGG_AGENT}},1)"
+        ),
+        format!("Goto({})", denied_target(slug)),
+    ]);
+    out.internal.push_str(&exten_block("*97", &steps));
+    out.internal.push_str(&exten_block(
+        "*98",
+        &[
+            format!("Set(CHANNEL(language)={})", apps.language),
+            format!("VoiceMailMain(@{mailboxes})"),
+            "Hangup()".to_string(),
+        ],
+    ));
+    let mut text = format!("[{context}]\n");
+    for (number, mailbox) in &apps.boxes {
+        let skip = if mailbox.skip_pin_on_own_phone {
+            ",s"
+        } else {
+            ""
+        };
+        text.push_str(&exten_block(
+            number,
+            &[
+                format!(
+                    "Set(CHANNEL(language)={})",
+                    super::vm::box_language(mailbox, apps.language)
+                ),
+                format!("VoiceMailMain({number}@{mailboxes}{skip})"),
+                "Hangup()".to_string(),
+            ],
+        ));
+    }
+    text.push('\n');
+    out.contexts.push_str(&text);
+    out.numbers.extend(["*97".to_string(), "*98".to_string()]);
+}
+
+/// Context delle sale e i loro numeri nel context interno (vedi il commento
+/// del modulo). Il context di una sala si scrive anche se il suo numero è
+/// già preso (dati preesistenti): una destinazione `conference` ci arriva.
+fn conferences_dialplan(
+    apps: &AppTargets<'_>,
+    taken: &HashSet<&str>,
+    used: &mut HashSet<String>,
+    out: &mut Services,
+) {
+    let slug = apps.slug;
+    for number in apps.rooms.keys().copied() {
+        let context = conference_context(slug, number);
+        let fallback = format!("{context},{CONF_FALLBACK_EXTEN},1");
+        let mut text = format!("[{context}]\n");
+        text.push_str(&exten_block(
+            "s",
+            &stasis_steps(
+                "",
+                apps.language,
+                &fallback,
+                Some(CONF_LIMIT_S),
+                &format!("conf,{slug},{number}"),
+            ),
+        ));
+        text.push_str(&exten_block(
+            CONF_FALLBACK_EXTEN,
+            &[
+                "Set(TIMEOUT(absolute)=0)".to_string(),
+                "Answer()".to_string(),
+                format!("Set(CHANNEL(language)={})", apps.language),
+                format!("Playback({DENIED_SOUND})"),
+                "Hangup()".to_string(),
+            ],
+        ));
+        text.push('\n');
+        out.contexts.push_str(&text);
+        if taken.contains(number) || used.contains(number) {
+            tracing::warn!(
+                "tenant {slug}: il numero della sala di conferenza {number} è già usato; raggiungibile solo come destinazione"
+            );
+            continue;
+        }
+        out.internal
+            .push_str(&format!("exten => {number},1,Goto({context},s,1)\n"));
+        out.numbers.push(number.to_string());
+        used.insert(number.to_string());
+    }
 }
 
 /// Il rifiuto dei servizi, come destinazione di `GotoIf`.

@@ -486,3 +486,13 @@ fn tenant_moh_file_name_matches_the_supervisor_include() {
         yggdrasil_asterisk_supervisor::TENANT_MOH_CONF
     );
 }
+
+/// Il `voicemail.conf` minimo del supervisore e quello della telefonia sono
+/// lo stesso file.
+#[test]
+fn voicemail_file_name_matches_the_supervisor() {
+    assert_eq!(
+        yggdrasil_telephony::config_gen::VOICEMAIL_CONF,
+        yggdrasil_asterisk_supervisor::VOICEMAIL_CONF
+    );
+}

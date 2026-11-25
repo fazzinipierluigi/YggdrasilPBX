@@ -73,6 +73,7 @@ use super::{
     RoutePlan, allowed_routes, contacts_steps, context_name, desk_steps, dialplan_name,
     exten_block, pattern_matches,
 };
+use crate::conference::ConferenceRoom;
 use crate::extension::{Extension, MobileMode};
 use crate::follow_me::{FollowMe, INITIAL_RING_RANGE, STEP_RING_RANGE, validate_follow_me};
 use crate::ivr::{IVR_ATTEMPTS_RANGE, IVR_OPTION_KEYS, IVR_REPEATS_RANGE, IVR_TIMEOUT_RANGE, Ivr};
@@ -88,6 +89,7 @@ use crate::trunk::Trunk;
 use crate::validation::{
     validate_caller_id, validate_cid_prefix, validate_external_number, validate_identifier,
 };
+use crate::voicemail::{Greeting, VoicemailBox};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -251,13 +253,14 @@ pub(super) fn destination_goto(slug: &str, destination: &Destination) -> String 
         DestinationKind::Sound => format!("Goto({},s,1)", sound_context(slug, number)),
         DestinationKind::Hangup => format!("Goto({},s,1)", hangup_context(slug)),
         DestinationKind::External => format!("Goto({},{number},1)", external_context(slug)),
-        // La generazione di caselle e sale arriva con il Task 3 e il Task 7;
-        // finché `exists` le dà per inesistenti nessuna chiamata arriva qui.
-        DestinationKind::Voicemail
-        | DestinationKind::VoicemailMain
-        | DestinationKind::Conference => {
-            format!("Goto({},s,1)", hangup_context(slug))
+        DestinationKind::Voicemail => {
+            super::vm::box_goto(slug, number, destination.voicemail_greeting())
         }
+        DestinationKind::VoicemailMain => format!("Goto({},s,1)", super::vm::main_context(slug)),
+        DestinationKind::Conference => format!(
+            "Goto({},s,1)",
+            super::services::conference_context(slug, number)
+        ),
     }
 }
 
@@ -303,6 +306,10 @@ pub(super) struct AppTargets<'a> {
     /// Audio con un file, e il suo percorso assoluto senza estensione.
     pub sounds: HashMap<&'a str, String>,
     pub classes: HashSet<&'a str>,
+    /// Caselle vocali attive e valide, per interno.
+    pub boxes: BTreeMap<&'a str, &'a VoicemailBox>,
+    /// Sale di conferenza valide, per numero.
+    pub rooms: BTreeMap<&'a str, &'a ConferenceRoom>,
     /// Quello che le destinazioni scritte chiedono. [`AppTargets::steps`]
     /// lo riempie, [`AppTargets::final_contexts`] lo legge: va chiamata dopo
     /// tutte le destinazioni (`finished` lo controlla nei build di debug).
@@ -313,6 +320,8 @@ pub(super) struct AppTargets<'a> {
 #[derive(Default)]
 struct Used {
     hangup: bool,
+    /// Una destinazione `voicemail_main`: serve il suo context.
+    voicemail_main: bool,
     sounds: BTreeSet<String>,
     /// Numero esterno → classi (testo di `YGG_XCLASS`, vuoto = nessuna)
     /// con cui lo si chiede, e chi lo chiede.
@@ -384,6 +393,8 @@ impl<'a> AppTargets<'a> {
         ring_groups: &'a [RingGroup],
         sounds: HashMap<&'a str, String>,
         classes: HashSet<&'a str>,
+        boxes: BTreeMap<&'a str, &'a VoicemailBox>,
+        rooms: BTreeMap<&'a str, &'a ConferenceRoom>,
     ) -> Self {
         Self {
             slug,
@@ -400,6 +411,8 @@ impl<'a> AppTargets<'a> {
                 .collect(),
             sounds,
             classes,
+            boxes,
+            rooms,
             used: RefCell::new(Used::default()),
             finished: Cell::new(false),
         }
@@ -418,11 +431,28 @@ impl<'a> AppTargets<'a> {
             DestinationKind::RingGroup => self.ring_groups.contains_key(number),
             DestinationKind::Sound => self.sounds.contains_key(number),
             DestinationKind::Hangup | DestinationKind::External => true,
-            // Il dialplan di caselle e sale non c'è ancora: riaggancio.
-            DestinationKind::Voicemail
-            | DestinationKind::VoicemailMain
-            | DestinationKind::Conference => false,
+            DestinationKind::Voicemail => self.boxes.contains_key(number),
+            DestinationKind::VoicemailMain => true,
+            DestinationKind::Conference => self.rooms.contains_key(number),
         }
+    }
+
+    /// `true` se la sala `number` è raggiungibile da trunk; altrimenti un
+    /// `warn` per `owner`, che da un context di trunk non la offre (la
+    /// scrittura lo rifiuta già: qui si coprono i documenti modificati a mano).
+    pub(super) fn room_open_to_trunks(&self, owner: &str, number: &str) -> bool {
+        let open = self
+            .rooms
+            .get(number)
+            .is_some_and(|room| room.trunk_reachable);
+        if !open {
+            tracing::warn!(
+                "tenant {}: {owner} porta alla sala {}, non raggiungibile da trunk; saltata",
+                self.slug,
+                number.escape_debug()
+            );
+        }
+        open
     }
 
     /// La destinazione `destination` di `owner` (`role`: «l'opzione 1»,
@@ -503,6 +533,10 @@ impl<'a> AppTargets<'a> {
             }
             DestinationKind::Hangup => {
                 self.used.borrow_mut().hangup = true;
+                vec![destination_goto(slug, destination)]
+            }
+            DestinationKind::VoicemailMain => {
+                self.used.borrow_mut().voicemail_main = true;
                 vec![destination_goto(slug, destination)]
             }
             DestinationKind::Sound => {
@@ -1552,6 +1586,10 @@ impl<'a> AppTargets<'a> {
     /// tutte le rotte (Ruling 5), impostata sempre sul canale del passo, e
     /// con `YGG_FM_EXT`/`YGG_FM_OUT`: su un trunk che non accetta numeri non
     /// suoi esce il numero dell'interno (Ruling 7, vedi `external_exten`).
+    ///
+    /// Senza un passo finale la catena finisce nella casella vocale
+    /// dell'interno, con il saluto «non disponibile», se è attiva e se
+    /// l'opzione «nessuna risposta» dell'interno è accesa (§8.1).
     pub(super) fn follow_me_dialplan(
         &self,
         extension: &Extension,
@@ -1595,7 +1633,13 @@ impl<'a> AppTargets<'a> {
                 final_step = Some(destination);
                 break;
             }
-            if !self.exists(destination) || destination.number == number {
+            // I passi intermedi chiamano un interno o un numero esterno.
+            if !matches!(
+                destination.kind,
+                DestinationKind::Extension | DestinationKind::External
+            ) || !self.exists(destination)
+                || destination.number == number
+            {
                 tracing::warn!(
                     "tenant {slug}: {owner}: il passo {} {} è inesistente o non valido; saltato",
                     destination.kind.as_storage_str(),
@@ -1685,6 +1729,9 @@ impl<'a> AppTargets<'a> {
                 );
                 steps.push("Hangup()".to_string());
             }
+            None if extension.vm_on_no_answer && self.boxes.contains_key(number) => {
+                steps.push(super::vm::box_goto(slug, number, Greeting::Unavailable));
+            }
             None => steps.push("Hangup()".to_string()),
         }
 
@@ -1767,6 +1814,9 @@ impl<'a> AppTargets<'a> {
                     exten_block("s", &steps)
                 ));
             }
+        }
+        if used.voicemail_main {
+            text.push_str(&super::vm::main_dialplan(slug, self.language));
         }
         if used.hangup {
             let steps = [

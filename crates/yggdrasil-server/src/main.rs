@@ -495,6 +495,8 @@ async fn service_main() {
     // Ogni notte alle 03:00 la rigenerazione sposta l'orizzonte degli orari;
     // il task non blocca l'avvio e si ferma con `shutdown_token`.
     let nightly = tokio::spawn(yggdrasil_server::nightly::run(state.clone()));
+    // I PIN delle caselle cambiati dal telefono tornano nel database.
+    let voicemail_watch = tokio::spawn(yggdrasil_server::voicemail_watch::run(state.clone()));
     // Il segnale cancella anche `shutdown_token` (cioè `state.shutdown`): i
     // task che lo guardano, come quello notturno, si fermano con il servizio.
     let signal_token = shutdown_token.clone();
@@ -532,6 +534,9 @@ async fn service_main() {
     shutdown_token.cancel();
     if let Err(error) = nightly.await {
         tracing::error!("rigenerazione notturna terminata in modo anomalo: {error}");
+    }
+    if let Err(error) = voicemail_watch.await {
+        tracing::error!("osservatore di voicemail.conf terminato in modo anomalo: {error}");
     }
     if let Err(error) = served {
         tracing::error!("errore del servizio: {error}");

@@ -48,19 +48,30 @@
 //! pezzo 3) stanno in `config_gen_apps.rs`; `queues.conf` comincia con
 //! `persistentmembers = yes` e le classi di musica dei tenant vanno in
 //! [`TENANT_MOH_CONF`].
+//! Caselle vocali, `voicemail.conf` e il ritorno nel database dei PIN
+//! cambiati dal telefono (Fase 2, pezzo 5) stanno in
+//! `config_gen_voicemail.rs`; parcheggio, paging, filtro segretaria, `*97`,
+//! `*98` e sale di conferenza in `config_gen_services.rs`.
 //! I file sono sostituiti in modo atomico (temporaneo + rename) e la generazione è serializzata nel processo; non c'è rollback tra i file.
 
 #[path = "config_gen_apps.rs"]
 mod apps;
 #[path = "config_gen_services.rs"]
 mod services;
+#[path = "config_gen_voicemail.rs"]
+mod vm;
 
 pub use apps::{RECORD_APP, refused_exits_for_number, refused_external_identities};
 pub use services::{
     FILTER_CALLER_VAR, FILTER_EXIT_EXTEN, FILTER_INTERNAL_VAR, FILTER_PASS_EXTEN,
     FILTER_SCREEN_EXTEN, PAGE_LIMIT_MARGIN_S, PARK_FALLBACK_EXTEN, PARK_LIMIT_MARGIN_S,
     PARK_RETURN_EXTEN, PARK_RETURN_RING_S, PARK_STEP_VAR, PARK_TIMEOUT_EXTEN, PARKER_VAR,
-    SERVICE_FALLBACK_VAR, SERVICES_APP, filter_context, filter_key, park_context, slot_device,
+    SERVICE_FALLBACK_VAR, SERVICES_APP, conference_context, filter_context, filter_key,
+    park_context, slot_device,
+};
+pub use vm::{
+    TenantVoicemail, VOICEMAIL_CONF, VoicemailEntry, VoicemailPins, changed_pins,
+    import_voicemail_pins, parse_voicemail_pins, render_voicemail_conf, voicemail_context,
 };
 
 /// File delle classi di musica d'attesa dei tenant, nella cartella di
@@ -70,6 +81,7 @@ pub use services::{
 pub const TENANT_MOH_CONF: &str = "musiconhold-tenants.conf";
 
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
+use crate::conference::{ConferenceRoom, list_rooms};
 use crate::error::TelephonyError;
 use crate::extension::{
     Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileMode, is_numeric_number,
@@ -99,6 +111,7 @@ use crate::validation::{
     validate_mobile_number, validate_name, validate_number_prefix, validate_pattern,
     validate_prepend,
 };
+use crate::voicemail::{VoicemailBox, list_boxes};
 use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
@@ -120,6 +133,23 @@ use yggdrasil_db::{MongoContext, TenantSlug};
 ///
 /// In caso di errore il temporaneo viene rimosso e il file finale non cambia.
 fn write_atomic(path: &Path, contents: &str, mode: Option<u32>) -> std::io::Result<()> {
+    let tmp_path = write_temp(path, contents, mode)?;
+    let result = std::fs::rename(&tmp_path, path);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    result
+}
+
+/// Prima metà di [`write_atomic`]: scrive e sincronizza il temporaneo
+/// `.{nome}.tmp` accanto a `path` e ne restituisce il percorso; la rinomina
+/// la fa chi chiama (per `voicemail.conf`, dopo aver riletto il file). In
+/// caso di errore il temporaneo viene rimosso.
+fn write_temp(
+    path: &Path,
+    contents: &str,
+    mode: Option<u32>,
+) -> std::io::Result<std::path::PathBuf> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -131,7 +161,7 @@ fn write_atomic(path: &Path, contents: &str, mode: Option<u32>) -> std::io::Resu
     })?;
     let tmp_path = path.with_file_name(format!(".{}.tmp", file_name.to_string_lossy()));
 
-    let write_and_rename = || -> std::io::Result<()> {
+    let write = || -> std::io::Result<()> {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         if let Some(mode) = mode {
@@ -142,15 +172,16 @@ fn write_atomic(path: &Path, contents: &str, mode: Option<u32>) -> std::io::Resu
             file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
         file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&tmp_path, path)
+        file.sync_all()
     };
 
-    let result = write_and_rename();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+    match write() {
+        Ok(()) => Ok(tmp_path),
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            Err(error)
+        }
     }
-    result
 }
 
 /// Serializza `generate_config` nel processo. Tutti i tenant condividono la
@@ -220,7 +251,17 @@ fn extension_callerid(extension: &Extension) -> String {
 /// che si registra con un Contact nuovo (dopo un riavvio) prende il posto
 /// del contatto più vecchio invece di essere rifiutato; con
 /// `max_contacts` > 1 Asterisk 22 toglie solo quello.
-fn pjsip_extension(slug: &str, extension: &Extension, context: &str, max_contacts: u8) -> String {
+///
+/// Con una casella vocale attiva (`mailbox`) l'endpoint ha
+/// `mailboxes = {interno}@tenant-{slug}`: la spia MWI del telefono segue
+/// `app_voicemail`.
+fn pjsip_extension(
+    slug: &str,
+    extension: &Extension,
+    context: &str,
+    max_contacts: u8,
+    mailbox: bool,
+) -> String {
     let qualified = format!("{slug}-{}", extension.number);
     let mut set_var = String::new();
     if let Some(caller_id) = &extension.outbound_caller_id {
@@ -234,6 +275,15 @@ fn pjsip_extension(slug: &str, extension: &Extension, context: &str, max_contact
             );
         }
     }
+    let mailboxes = if mailbox {
+        format!(
+            "mailboxes = {}@{}\n",
+            extension.number,
+            vm::voicemail_context(slug)
+        )
+    } else {
+        String::new()
+    };
     format!(
         "[{qualified}]\n\
          type = endpoint\n\
@@ -249,6 +299,7 @@ fn pjsip_extension(slug: &str, extension: &Extension, context: &str, max_contact
          identify_by = username\n\
          {callerid}\
          {set_var}\
+         {mailboxes}\
          auth = {qualified}\n\
          aors = {qualified}\n\n\
          [{qualified}]\n\
@@ -1247,11 +1298,14 @@ impl InboundTargets<'_> {
             | DestinationKind::Hangup
             | DestinationKind::External
             | DestinationKind::Voicemail
-            | DestinationKind::VoicemailMain
-            | DestinationKind::Conference => self
+            | DestinationKind::VoicemailMain => self
                 .apps
                 .exists(destination)
                 .then(|| self.apps.steps(owner, destination, class)),
+            // Una sala chiusa ai trunk non si offre da una rotta in entrata.
+            DestinationKind::Conference => (self.apps.exists(destination)
+                && self.apps.room_open_to_trunks(owner, number))
+            .then(|| self.apps.steps(owner, destination, class)),
         }
     }
 }
@@ -1609,10 +1663,11 @@ pub fn mobile_reach(extension: &Extension, tenant: &MobileContext<'_>) -> Option
 }
 
 /// Codici di servizio esatti del context interno: accesso e uscita dalle
-/// postazioni, follow-me, operatori delle code, filtro segretaria. Un numero
+/// postazioni, follow-me, operatori delle code, filtro segretaria, caselle
+/// vocali. Un numero
 /// esterno può contenere `*`: anche [`SOUND_RECORD_PATTERN`] e
 /// [`FILTER_PASS_PATTERN`] vanno controllati, con [`is_internal_number`].
-const SERVICE_CODES: [&str; 6] = ["*11", "*12", "*21", "*45", "*46", "*47"];
+const SERVICE_CODES: [&str; 8] = ["*11", "*12", "*21", "*45", "*46", "*47", "*97", "*98"];
 
 /// Exten della registrazione dal telefono (`*77` e il codice dell'audio).
 pub(crate) const SOUND_RECORD_PATTERN: &str = "_*77X!";
@@ -1694,12 +1749,17 @@ fn internal_numbers<'a>(extensions: &'a [Extension], queues: &'a [Queue]) -> Has
 /// segretaria (`filter`, la copia dello stato) lo precede il controllo del
 /// filtro (vedi `config_gen_services.rs`): prima il filtro, poi il flusso
 /// normale.
+///
+/// Con la casella vocale attiva, dopo il `Dial` i passi `voicemail` (il ramo
+/// su `DIALSTATUS`, vedi `config_gen_voicemail.rs`); vuoto senza casella o
+/// con tutte le opzioni spente.
 fn extension_exten(
     slug: &str,
     plan: &ExtensionPlan<'_>,
     has_desks: bool,
     follow_me: Option<bool>,
     filter: Option<bool>,
+    voicemail: &[String],
 ) -> String {
     let number = plan.extension.number.as_str();
     let mobile = plan
@@ -1714,9 +1774,10 @@ fn extension_exten(
         .chain(follow_me.map(|active_copy| apps::follow_me_check(slug, number, active_copy)))
         .collect();
     if !desk && !contacts {
-        if !check.is_empty() {
+        if !check.is_empty() || !voicemail.is_empty() {
             let mut steps = check;
             steps.push(format!("Dial(PJSIP/{slug}-{number}{mobile})"));
+            steps.extend_from_slice(voicemail);
             return exten_block(number, &steps);
         }
         return format!("exten => {number},1,Dial(PJSIP/{slug}-{number}{mobile})\n");
@@ -1729,10 +1790,12 @@ fn extension_exten(
     }
     if !desk {
         steps.push(format!("Dial(${{YGG_DIAL}}{mobile})"));
+        steps.extend_from_slice(voicemail);
         return exten_block(number, &steps);
     }
     steps.extend(desk_steps(slug, number));
     steps.push(format!("(dial)Dial(${{YGG_DIAL}}{mobile})"));
+    steps.extend_from_slice(voicemail);
     exten_block(number, &steps)
 }
 
@@ -2120,6 +2183,10 @@ struct TenantData {
     page_groups: Vec<PageGroup>,
     /// Filtri segretaria, controllati dalla generazione.
     filters: Vec<SecretaryFilter>,
+    /// Caselle vocali, attive o no (Fase 2, pezzo 5).
+    boxes: Vec<VoicemailBox>,
+    /// Sale di conferenza.
+    rooms: Vec<ConferenceRoom>,
 }
 
 /// Perché un trunk non entra nella configurazione.
@@ -2299,6 +2366,8 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
         lots: list_lots(&db).await?,
         page_groups: list_page_groups(&db).await?,
         filters: list_filters(&db).await?,
+        boxes: list_boxes(&db).await?,
+        rooms: list_rooms(&db).await?,
         extensions: list_extensions(&db).await?,
         trunks,
         queues,
@@ -2899,6 +2968,10 @@ pub async fn generate_config_at(
     now: Timestamp,
 ) -> Result<(), TelephonyError> {
     let _guard = GENERATE_LOCK.lock().await;
+    // PIN delle caselle cambiati dal telefono dopo l'ultima generazione:
+    // nel database prima di leggerlo (vedi `config_gen_voicemail.rs`).
+    let voicemail_path = config_dir.join(VOICEMAIL_CONF);
+    vm::import_from_file(mongo, &voicemail_path).await?;
     let mut tenants = Vec::new();
     for tenant in yggdrasil_db::list_active_tenants(mongo).await? {
         tenants.push(load_tenant(mongo, TenantSlug::parse(&tenant.slug)?).await?);
@@ -3050,6 +3123,20 @@ pub async fn generate_config_at(
             .map(|extension| plan_extension(slug_str, extension, &routes, &internal_numbers))
             .collect();
         let has_desks = plans.iter().any(|plan| plan.desk);
+        // Caselle vocali attive e valide, e il ramo `DIALSTATUS` del `Dial`
+        // di ogni interno che ne ha una.
+        let boxes = vm::usable_boxes(slug_str, &tenant.boxes, &tenant.extensions);
+        let voicemail_steps: HashMap<&str, Vec<String>> = plans
+            .iter()
+            .filter(|plan| boxes.contains_key(plan.extension.number.as_str()))
+            .map(|plan| {
+                (
+                    plan.extension.number.as_str(),
+                    vm::dial_status_steps(slug_str, plan.extension),
+                )
+            })
+            .collect();
+        let rooms = services::usable_rooms(slug_str, &tenant.rooms);
         // Interni il cui `Dial` aggiunge cellulare, postazione o altri
         // telefoni: le rotte in entrata passano dal loro `exten`.
         let follow_me: HashMap<&str, &crate::follow_me::FollowMe> = plans
@@ -3071,6 +3158,9 @@ pub async fn generate_config_at(
                     || (has_desks && plan.can_occupy)
                     || follow_me.contains_key(number)
                     || filters.contains_key(number)
+                    || voicemail_steps
+                        .get(number)
+                        .is_some_and(|steps| !steps.is_empty())
             })
             .map(|plan| plan.extension.number.as_str())
             .collect();
@@ -3084,6 +3174,7 @@ pub async fn generate_config_at(
                 plan.extension,
                 &plan.endpoint_context(slug_str),
                 plan.max_contacts,
+                boxes.contains_key(plan.extension.number.as_str()),
             ));
             internal_context.push_str(&extension_exten(
                 slug_str,
@@ -3095,6 +3186,10 @@ pub async fn generate_config_at(
                 filters
                     .get(plan.extension.number.as_str())
                     .map(|filter| filter.active_copy),
+                voicemail_steps
+                    .get(plan.extension.number.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
             ));
             for context in [
                 occupant_context(slug_str, plan, has_desks),
@@ -3139,6 +3234,8 @@ pub async fn generate_config_at(
                 .iter()
                 .map(|class| class.name.as_str())
                 .collect(),
+            boxes,
+            rooms,
         );
         apps.warn_loops();
         let mut app_contexts = String::new();
@@ -3166,6 +3263,10 @@ pub async fn generate_config_at(
                     apps::together_mobile(plan.mobile),
                 ));
             }
+        }
+        // Una casella per context, con un exten per saluto.
+        for mailbox in apps.boxes.values() {
+            app_contexts.push_str(&vm::box_dialplan(slug_str, mailbox, apps.language));
         }
         let (code_extens, code_contexts) = apps.service_codes(&tenant.extensions, &follow_me);
         internal_context.push_str(&code_extens);
@@ -3321,6 +3422,67 @@ pub async fn generate_config_at(
     write_atomic(&config_dir.join("extensions.conf"), &dialplan, None)?;
     write_atomic(&config_dir.join("queues.conf"), &queues_conf, Some(0o600))?;
     write_atomic(&config_dir.join(TENANT_MOH_CONF), &moh_conf, Some(0o600))?;
+    write_voicemail_conf(mongo, &voicemail_path, &tenants).await?;
+    Ok(())
+}
+
+/// Scrive `voicemail.conf` (permessi `0640`). Subito prima della rinomina
+/// rilegge il file in uso e importa i PIN cambiati dal telefono nel
+/// frattempo: se ce ne sono, riscrive il temporaneo con le caselle rilette
+/// dal database, così la rinomina non ripristina il PIN vecchio.
+async fn write_voicemail_conf(
+    mongo: &MongoContext,
+    path: &Path,
+    tenants: &[TenantData],
+) -> Result<(), TelephonyError> {
+    let render = |boxes: Vec<(&TenantData, &[VoicemailBox])>| {
+        let tenants: Vec<TenantVoicemail> = boxes
+            .into_iter()
+            .map(|(tenant, boxes)| {
+                vm::tenant_voicemail(tenant.slug.as_str(), boxes, &tenant.extensions)
+            })
+            .collect();
+        render_voicemail_conf(&tenants)
+    };
+    let mut contents = render(
+        tenants
+            .iter()
+            .map(|tenant| (tenant, tenant.boxes.as_slice()))
+            .collect(),
+    );
+    let mut tmp = write_temp(path, &contents, Some(vm::VOICEMAIL_CONF_MODE))?;
+    let reread = async {
+        if vm::import_from_file(mongo, path).await? == 0 {
+            return Ok(None);
+        }
+        let mut fresh = Vec::new();
+        for tenant in tenants {
+            fresh.push(list_boxes(&mongo.tenant(&tenant.slug)).await?);
+        }
+        Ok::<_, TelephonyError>(Some(fresh))
+    };
+    match reread.await {
+        Ok(None) => {}
+        Ok(Some(fresh)) => {
+            contents = render(
+                tenants
+                    .iter()
+                    .zip(&fresh)
+                    .map(|(tenant, boxes)| (tenant, boxes.as_slice()))
+                    .collect(),
+            );
+            tmp = write_temp(path, &contents, Some(vm::VOICEMAIL_CONF_MODE))?;
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+    }
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error.into());
+    }
+    vm::remember_written(path, &contents);
     Ok(())
 }
 

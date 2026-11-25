@@ -15,6 +15,31 @@ pub fn sounds_base_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("sounds")
 }
 
+/// File delle caselle vocali, generato dalla telefonia
+/// (`yggdrasil_telephony::config_gen::VOICEMAIL_CONF`).
+pub const VOICEMAIL_CONF: &str = "voicemail.conf";
+
+/// Crea `path` con `contents` e permessi `mode`, solo se non esiste.
+fn write_if_missing(path: &Path, contents: &str, mode: u32) -> Result<(), SupervisorError> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+    {
+        Ok(mut file) => {
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            file.write_all(contents.as_bytes())?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), SupervisorError> {
     std::fs::create_dir_all(&config.config_dir)?;
     std::fs::set_permissions(&config.config_dir, std::fs::Permissions::from_mode(0o700))?;
@@ -148,6 +173,22 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
              #tryinclude {TENANT_MOH_CONF}\n",
             datadir.join("moh").display()
         ),
+    )?;
+
+    // Caselle vocali: il file lo scrive la telefonia con i PIN (permessi
+    // 0640, che `app_voicemail` conserva quando lo riscrive al cambio del PIN
+    // dal telefono). Qui solo se manca, perché `app_voicemail` si carichi e
+    // il suo reload riesca anche prima della prima generazione.
+    write_if_missing(
+        &config.config_dir.join(VOICEMAIL_CONF),
+        "; Generato da yggdrasil-asterisk-supervisor — nessuna casella finché la\n\
+         ; telefonia non genera la configurazione.\n\
+         [general]\n\
+         format = wav\n\
+         pollmailboxes = yes\n\
+         pollfreq = 15\n\
+         maxlogins = 3\n",
+        0o640,
     )?;
 
     if let Some(log_file) = &config.log_file {
