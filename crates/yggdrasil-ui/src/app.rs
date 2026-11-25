@@ -4,6 +4,7 @@ use crate::layout::HeadCommon;
 use crate::pages::calls::{PlatformCallsPage, TenantCallsPage};
 use crate::pages::cdr::TenantCdrPage;
 use crate::pages::classes::{ClassDetailPage, ClassNewPage, ClassesPage};
+use crate::pages::conferences::{ConferenceDetailPage, ConferenceNewPage, ConferencesPage};
 use crate::pages::errors::NotFound;
 use crate::pages::extensions::{ExtensionDetailPage, ExtensionNewPage, ExtensionsPage};
 use crate::pages::inbound_routes::{
@@ -24,6 +25,7 @@ use crate::pages::settings::TenantSettingsPage;
 use crate::pages::setup::SetupPage;
 use crate::pages::sounds::{SoundDetailPage, SoundNewPage, SoundsPage};
 use crate::pages::trunks::{TrunkDetailPage, TrunkNewPage, TrunksPage};
+use crate::pages::voicemail::{VoicemailBoxPage, VoicemailPage};
 use crate::pages::{PlatformDashboard, TenantDashboard};
 use leptos::prelude::*;
 use leptos_meta::{MetaTags, Title, provide_meta_context};
@@ -112,6 +114,11 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/paging") view=PagingPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/paging/new") view=PagingNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/paging/:name") view=PagingDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/voicemail") view=VoicemailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/voicemail/:number") view=VoicemailBoxPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/conferences") view=ConferencesPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/conferences/new") view=ConferenceNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/conferences/:number") view=ConferenceDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/schedules") view=SchedulesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/schedules/new") view=ScheduleNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/schedules/:name") view=ScheduleDetailPage ssr=SsrMode::Async />

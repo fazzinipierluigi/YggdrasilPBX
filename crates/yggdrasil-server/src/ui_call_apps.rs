@@ -4,8 +4,8 @@
 
 use crate::services::queues::{self as queue_service, QueueSettings};
 use crate::services::{
-    ServiceError, cdr, classes, extensions as extension_service, follow_me, ivrs, queue_agents,
-    ring_groups, sounds, trunks,
+    ServiceError, cdr, classes, conferences, extensions as extension_service, follow_me, ivrs,
+    queue_agents, ring_groups, sounds, trunks, voicemail,
 };
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_extensions::{EXTENSIONS_ELENCO, EXTENSIONS_SCRITTURA};
@@ -25,6 +25,7 @@ use yggdrasil_telephony::ring_group::{RingMember, RingStrategy};
 use yggdrasil_telephony::route::{Destination, DestinationKind};
 use yggdrasil_telephony::settings::SystemLanguage;
 use yggdrasil_telephony::sound::SoundOrigin;
+use yggdrasil_telephony::voicemail::Greeting;
 use yggdrasil_ui::call_apps::{
     MAX_SOUND_FILE, SOUND_IMPORT_DIR, SOUND_IMPORT_UNAVAILABLE, SOUND_INVALID, SOUND_TOO_LARGE,
     in_use_label, sound_file_error, sound_import_name_ok,
@@ -138,6 +139,18 @@ pub(crate) fn to_form(destination: &Destination) -> RuleDestination {
         kind: kind_value(destination.kind).to_string(),
         number: destination.number.clone(),
         priority: destination.priority,
+        greeting: destination
+            .greeting
+            .map(|greeting| greeting_value(greeting).to_string()),
+    }
+}
+
+/// Valore del saluto nel modulo.
+fn greeting_value(greeting: Greeting) -> &'static str {
+    match greeting {
+        Greeting::Unavailable => "unavailable",
+        Greeting::Busy => "busy",
+        Greeting::None => "none",
     }
 }
 
@@ -150,13 +163,32 @@ pub(crate) fn from_form(form: &RuleDestination, field: &str) -> Result<Destinati
         "sound" => DestinationKind::Sound,
         "hangup" => DestinationKind::Hangup,
         "external" => DestinationKind::External,
+        "voicemail" => DestinationKind::Voicemail,
+        "voicemail_main" => DestinationKind::VoicemailMain,
+        "conference" => DestinationKind::Conference,
         _ => return Err(rejected_field(field, ui::INVALID_CALL_APP)),
+    };
+    let greeting = if kind == DestinationKind::Voicemail {
+        match form.greeting.as_deref() {
+            None => None,
+            Some("unavailable") => Some(Greeting::Unavailable),
+            Some("busy") => Some(Greeting::Busy),
+            Some("none") => Some(Greeting::None),
+            Some(_) => return Err(rejected_field(field, ui::INVALID_CALL_APP)),
+        }
+    } else {
+        None
+    };
+    let number = if kind == DestinationKind::VoicemailMain {
+        String::new()
+    } else {
+        form.number.trim().to_string()
     };
     Ok(Destination {
         kind,
-        number: form.number.trim().to_string(),
+        number,
         priority: form.priority.filter(|_| kind == DestinationKind::Queue),
-        greeting: None,
+        greeting,
     })
 }
 
@@ -226,6 +258,29 @@ pub(crate) async fn choices(
     } else {
         None
     };
+    // Solo le caselle attive: una destinazione verso una casella spenta è
+    // rifiutata.
+    let boxes = if also_allowed(state, slug, crate::ui_voicemail::VOICEMAIL_ELENCO).await {
+        let rows = voicemail::list_boxes(state, context).await.map_err(bad)?;
+        Some(
+            rows.into_iter()
+                .filter(|row| row.enabled)
+                .map(|row| option(row.extension, String::new()))
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let rooms = if also_allowed(state, slug, crate::ui_voicemail::CONFERENCES_ELENCO).await {
+        let rows = conferences::list(state, context).await.map_err(bad)?;
+        Some(
+            rows.into_iter()
+                .map(|row| option(row.number, row.name))
+                .collect(),
+        )
+    } else {
+        None
+    };
     let classes = classes::list(state, context)
         .await
         .map_err(bad)?
@@ -238,6 +293,8 @@ pub(crate) async fn choices(
         ivrs: ivr_rows,
         ring_groups: groups,
         sounds: sound_rows,
+        voicemail: boxes,
+        conferences: rooms,
         classes,
     })
 }

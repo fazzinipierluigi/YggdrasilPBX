@@ -92,6 +92,7 @@ fn hangup() -> RuleDestination {
         kind: "hangup".to_string(),
         number: String::new(),
         priority: None,
+        greeting: None,
     }
 }
 

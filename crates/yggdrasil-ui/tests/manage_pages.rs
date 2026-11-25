@@ -1168,7 +1168,14 @@ fn lot_form_validates_ranges() {
 #[test]
 fn no_raw_controls_in_new_pages() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pages");
-    for file in ["parking.rs", "paging.rs", "secretary_filter.rs"] {
+    for file in [
+        "parking.rs",
+        "paging.rs",
+        "secretary_filter.rs",
+        "voicemail.rs",
+        "conferences.rs",
+        "voicemail_box.rs",
+    ] {
         let path = root.join(file);
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
@@ -1198,7 +1205,8 @@ fn no_raw_controls_in_new_pages() {
         assert!(
             text.contains("ListGrid")
                 || text.contains("CallAppGrid")
-                || file == "secretary_filter.rs",
+                || file == "secretary_filter.rs"
+                || file == "voicemail_box.rs",
             "{file}"
         );
     }

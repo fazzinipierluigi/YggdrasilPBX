@@ -2340,6 +2340,7 @@ async fn call_app_ops_keep_permissions_and_tenant_isolation() {
         kind: "hangup".into(),
         number: String::new(),
         priority: None,
+        greeting: None,
     };
     let form = ui::IvrForm {
         name: "menu".into(),
@@ -2593,6 +2594,7 @@ async fn dispatch_enforces_permissions() {
         kind: "hangup".into(),
         number: String::new(),
         priority: None,
+        greeting: None,
     };
     let lot = ui::ParkingLotForm {
         name: "principale".into(),
@@ -2606,6 +2608,7 @@ async fn dispatch_enforces_permissions() {
             kind: "extension".into(),
             number: "101".into(),
             priority: None,
+            greeting: None,
         },
         music_class: String::new(),
         announce_slot: true,

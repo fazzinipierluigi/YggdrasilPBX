@@ -4,6 +4,7 @@
 //   YGGDRASIL_DEMO_URL  base della demo (default http://localhost:8090; dal
 //                       browser il cookie Secure vale solo su localhost)
 //   CHROMIUM            eseguibile (default chromium)
+//   YGGDRASIL_SHOTS_ONLY nomi delle pagine separati da virgole (default: tutte)
 // Produce <cartella>/<tema>-<larghezza>-<pagina>.png per tema chiaro|scuro e
 // larghezze 1440x900 e 390x844, pagina intera. Servono Node >= 22 (WebSocket
 // e fetch globali) e i dati d'esempio ('run-demo.sh seed'). Esce con 1 se una
@@ -83,12 +84,23 @@ const tenantPages = [
   ['paging', `/${tenant}/admin/paging`],
   ['paging-nuovo', `/${tenant}/admin/paging/new`],
   ['paging-tutti', `/${tenant}/admin/paging/tutti`],
+  // Voicemail e conferenze (Fase 2, pezzo 5): caselle, messaggi di 101,
+  // sale e sala «Riunione» con la vista dal vivo.
+  ['caselle-vocali', `/${tenant}/admin/voicemail`],
+  ['casella-101', `/${tenant}/admin/voicemail/101`],
+  ['conferenze', `/${tenant}/admin/conferences`],
+  ['conferenza-nuova', `/${tenant}/admin/conferences/new`],
+  ['conferenza-850', `/${tenant}/admin/conferences/850`],
 ];
 const platformPages = [
   ['piattaforma-dashboard', '/platform/'],
   ['piattaforma-trunk-ip', '/platform/admin/trunks'],
   ['piattaforma-chiamate', '/platform/admin/calls'],
 ];
+
+// Solo le pagine indicate, se c'è un filtro (i login restano).
+const only = (process.env.YGGDRASIL_SHOTS_ONLY || '').split(',').map((n) => n.trim()).filter(Boolean);
+const wanted = ([name]) => only.length === 0 || only.includes(name);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const failures = [];
@@ -261,7 +273,7 @@ for (const theme of themes) {
       ['/platform/login', 'admin', platformPages],
     ]) {
       if (!(await login(loginPath, user))) continue;
-      for (const [name, path] of pages) {
+      for (const [name, path] of pages.filter(wanted)) {
         await go(path);
         await shot(name, theme);
       }

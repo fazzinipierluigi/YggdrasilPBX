@@ -7,13 +7,19 @@
 //! (`cdr_set_default_view`): il modulo delle altre impostazioni
 //! (`TenantSettingsForm`) lo usa anche la TUI e non cambia.
 
-use crate::components::ui::button::Button;
+use crate::call_apps::{
+    SMTP_DESCRIPTION, SMTP_PASSWORD_HINT, SMTP_SECURITIES, TEMPLATE_DESCRIPTION, smtp_form_errors,
+    smtp_security_label, template_form_errors,
+};
+use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::card::{
     Card, CardContent, CardDescription, CardHeader, CardSize, CardTitle,
 };
-use crate::components::ui::field::FieldError;
-use crate::components::ui::input::InputType;
+use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
+use crate::components::ui::input::{Input, InputType};
+use crate::components::ui::textarea::Textarea;
 use crate::layout::PathViewMenuState;
+use crate::pages::destination::{ChoiceField, NumberInput, TextInput};
 use crate::pages::manage::{
     CheckField, DetailItem, ErrorAlert, Loading, NoScriptNotice, SelectField, SuccessNotice,
     TextField, field_error, general_error, use_hydrated,
@@ -21,9 +27,10 @@ use crate::pages::manage::{
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::routing::TIMEZONE_SAVED;
 use crate::server::{
-    AccessLevel, CdrSetDefaultView, PathViewChoice, TenantLanguageSet, TenantSettingsForm,
+    AccessLevel, CdrSetDefaultView, EmailSettingsView, EmailTemplateSave, PathViewChoice,
+    SmtpClear, SmtpForm, SmtpSave, SmtpTest, TenantLanguageSet, TenantSettingsForm,
     TenantSettingsUpdate, TenantTimezoneSet, cdr_view_settings, current_permissions,
-    tenant_language_get, tenant_settings_get, tenant_timezone_get,
+    email_settings_get, tenant_language_get, tenant_settings_get, tenant_timezone_get,
 };
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -73,12 +80,17 @@ pub fn TenantSettingsPage() -> impl IntoView {
         Resource::new(|| (), move |_| tenant_language_get(tenant.clone()))
     };
     let language_tenant = tenant.clone();
+    let email = {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| email_settings_get(tenant.clone()))
+    };
+    let email_tenant = tenant.clone();
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
                 <PageHeader
                     title="Impostazioni"
-                    description="Registro chiamate del tenant (conservazione, dati personali e vista del percorso) e fuso orario degli orari."
+                    description="Registro chiamate del tenant (conservazione, dati personali e vista del percorso), fuso orario degli orari, lingua ed email degli avvisi."
                 />
                 <div class="grid items-start gap-3 lg:grid-cols-2">
                     <Transition fallback=Loading>
@@ -144,6 +156,20 @@ pub fn TenantSettingsPage() -> impl IntoView {
                         }}
                     </Transition>
                 </div>
+                <Transition fallback=Loading>
+                    {move || {
+                        let tenant = email_tenant.clone();
+                        email
+                            .get()
+                            .map(|outcome| match outcome {
+                                Ok(settings) => {
+                                    view! { <EmailSection tenant=tenant settings=settings can_write=can_write /> }
+                                        .into_any()
+                                }
+                                Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
+                            })
+                    }}
+                </Transition>
             </div>
         </TenantShell>
     }
@@ -453,6 +479,281 @@ pub fn LanguageCard(tenant: String, language: String, can_write: bool) -> impl I
                         <div>
                             <Button attr:r#type="submit" attr:disabled=move || !hydrated.get() || pending.get()>
                                 {move || if pending.get() { "Salvataggio…" } else { "Salva lingua" }}
+                            </Button>
+                        </div>
+                    </div>
+                </ActionForm>
+            </CardContent>
+        </Card>
+    }
+    .into_any()
+}
+
+/// Sezione «Email»: server SMTP del tenant (password solo in scrittura),
+/// prova di invio e modello dell'avviso.
+#[component]
+pub fn EmailSection(tenant: String, settings: EmailSettingsView, can_write: bool) -> impl IntoView {
+    view! {
+        <section data-name="EmailSettings" class="flex flex-col gap-3">
+            <h2 class="text-lg font-semibold tracking-tight">"Email"</h2>
+            <div class="grid items-start gap-3 lg:grid-cols-2">
+                <SmtpCard tenant=tenant.clone() settings=settings.clone() can_write=can_write />
+                <TemplateCard tenant=tenant settings=settings can_write=can_write />
+            </div>
+        </section>
+    }
+}
+
+fn password_text(set: bool) -> &'static str {
+    if set {
+        "Password impostata"
+    } else {
+        "Password non impostata"
+    }
+}
+
+/// Campi del modulo SMTP con l'errore accanto.
+const SMTP_FIELDS: &[&str] = &["host", "port", "from", "user", "password", "security"];
+
+#[component]
+fn SmtpCard(tenant: String, settings: EmailSettingsView, can_write: bool) -> impl IntoView {
+    let password_set = settings.password_set;
+    if !can_write {
+        let body = match settings.smtp {
+            Some(smtp) => view! {
+                <dl class="grid gap-3 sm:grid-cols-2">
+                    <DetailItem label="Host"><span class="font-mono">{format!("{}:{}", smtp.host, smtp.port)}</span></DetailItem>
+                    <DetailItem label="Sicurezza">{smtp_security_label(&smtp.security)}</DetailItem>
+                    <DetailItem label="Utente">{smtp.user}</DetailItem>
+                    <DetailItem label="Password">{password_text(password_set)}</DetailItem>
+                    <DetailItem label="Mittente">{smtp.from}</DetailItem>
+                </dl>
+            }
+            .into_any(),
+            None => view! { <p class="text-sm text-muted-foreground">"Nessun server SMTP del tenant."</p> }.into_any(),
+        };
+        return view! {
+            <Card size=CardSize::Sm>
+                <CardHeader>
+                    <CardTitle>"Server SMTP"</CardTitle>
+                    <CardDescription>{SMTP_DESCRIPTION}</CardDescription>
+                </CardHeader>
+                <CardContent>{body}</CardContent>
+            </Card>
+        }
+        .into_any();
+    }
+    let save = ServerAction::<SmtpSave>::new();
+    let clear = ServerAction::<SmtpClear>::new();
+    let test = ServerAction::<SmtpTest>::new();
+    let hydrated = use_hydrated();
+    let configured = settings.smtp.is_some();
+    let smtp = settings.smtp.unwrap_or(SmtpForm {
+        host: String::new(),
+        port: 587,
+        security: "starttls".to_string(),
+        user: String::new(),
+        password: String::new(),
+        from: String::new(),
+    });
+    let host = RwSignal::new(smtp.host.clone());
+    let port = RwSignal::new(smtp.port.to_string());
+    let security = RwSignal::new(smtp.security.clone());
+    let user = RwSignal::new(smtp.user.clone());
+    let password = RwSignal::new(String::new());
+    let from = RwSignal::new(smtp.from.clone());
+    let port_n = move || port.get().trim().parse::<u32>().unwrap_or(0);
+    let error = Signal::derive(move || {
+        save.value()
+            .get()
+            .and_then(Result::err)
+            .or_else(|| clear.value().get().and_then(Result::err))
+            .or_else(|| test.value().get().and_then(Result::err))
+    });
+    let errors = move || smtp_form_errors(&host.get(), port_n(), &from.get());
+    let at = move |field: &'static str| {
+        Signal::derive(move || {
+            field_error(error.get(), field).or_else(|| {
+                errors()
+                    .into_iter()
+                    .find(|(name, _)| *name == field)
+                    .filter(|_| hydrated.get() && !host.with(|h| h.trim().is_empty()))
+                    .map(|(_, message)| message.to_string())
+            })
+        })
+    };
+    let payload = move || {
+        serde_json::to_string(&SmtpForm {
+            host: host.get().trim().to_string(),
+            port: port_n(),
+            security: security.get(),
+            user: user.get().trim().to_string(),
+            password: password.get(),
+            from: from.get().trim().to_string(),
+        })
+        .unwrap_or_default()
+    };
+    let initial = serde_json::to_string(&smtp).unwrap_or_default();
+    let saved = move || !save.pending().get() && matches!(save.value().get(), Some(Ok(())));
+    let cleared = move || matches!(clear.value().get(), Some(Ok(())));
+    let outcome = move || match test.value().get() {
+        Some(Ok(result)) if result.sent => Some(
+            view! { <SuccessNotice message="Email di prova spedita al mittente." /> }.into_any(),
+        ),
+        Some(Ok(result)) => Some(
+            view! {
+                <p data-name="SmtpTestError" class="text-sm text-destructive">
+                    {format!("Prova non riuscita: {}", result.error.unwrap_or_default())}
+                </p>
+            }
+            .into_any(),
+        ),
+        _ => None,
+    };
+    let options: Vec<(String, String)> = SMTP_SECURITIES
+        .iter()
+        .map(|value| ((*value).to_string(), smtp_security_label(value).to_string()))
+        .collect();
+    let invalid = Signal::derive(move || !errors().is_empty());
+    let alert_tenant = tenant.clone();
+    let (test_tenant, clear_tenant) = (tenant.clone(), tenant.clone());
+    let general = move || {
+        error.get().filter(|error| {
+            error
+                .field
+                .as_deref()
+                .is_none_or(|field| !SMTP_FIELDS.contains(&field))
+        })
+    };
+    let port_message = at("port");
+    view! {
+        <Card size=CardSize::Sm>
+            <CardHeader>
+                <CardTitle>"Server SMTP"</CardTitle>
+                <CardDescription>{SMTP_DESCRIPTION}</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <div class="flex flex-col gap-4">
+                    {move || saved().then(|| view! { <SuccessNotice message="Server SMTP salvato." /> })}
+                    {move || cleared().then(|| view! { <SuccessNotice message="Server SMTP tolto." /> })}
+                    {move || general().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
+                    <ActionForm action=save>
+                        <input type="hidden" name="tenant" value=tenant.clone() />
+                        <input type="hidden" name="payload" value=initial prop:value=payload />
+                        <div class="flex flex-col gap-4">
+                            <div class="grid gap-4 sm:grid-cols-2">
+                                <TextInput id="field-smtp-host" label="Host" value=host placeholder="smtp.example.it" message=at("host") />
+                                <div class="flex flex-col gap-1">
+                                    <NumberInput id="field-smtp-port" label="Porta" value=port min="1" max="65535" />
+                                    {move || port_message.get().map(|text| view! { <FieldError>{text}</FieldError> })}
+                                </div>
+                                <ChoiceField id="field-smtp-security" label="Sicurezza" value=security options=options />
+                                <TextInput id="field-smtp-user" label="Utente (facoltativo)" value=user placeholder="avvisi" message=at("user") />
+                                <Field class="gap-2">
+                                    <FieldLabel html_for="field-smtp-password">"Password"</FieldLabel>
+                                    <Input id="field-smtp-password" r#type=InputType::Password autocomplete="new-password"
+                                        placeholder=if password_set { "lascia vuoto per tenerla" } else { "" } bind_value=password />
+                                    <FieldDescription class="text-xs">
+                                        <span data-name="SmtpPasswordState" class="font-medium">{password_text(password_set)}</span>
+                                        ". "
+                                        {SMTP_PASSWORD_HINT}
+                                    </FieldDescription>
+                                </Field>
+                                <TextInput id="field-smtp-from" label="Mittente" value=from placeholder="centralino@example.it" message=at("from") />
+                            </div>
+                            <NoScriptNotice />
+                            <div>
+                                <Button size=ButtonSize::Sm attr:r#type="submit" attr:disabled=move || !hydrated.get() || invalid.get() || save.pending().get()>
+                                    "Salva server SMTP"
+                                </Button>
+                            </div>
+                        </div>
+                    </ActionForm>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <ActionForm action=test>
+                            <input type="hidden" name="tenant" value=test_tenant />
+                            <Button variant=ButtonVariant::Outline size=ButtonSize::Sm attr:r#type="submit" attr:disabled=move || !hydrated.get() || test.pending().get()>
+                                {move || if test.pending().get() { "Invio…" } else { "Invia una email di prova" }}
+                            </Button>
+                        </ActionForm>
+                        {configured.then(|| view! {
+                            <ActionForm action=clear>
+                                <input type="hidden" name="tenant" value=clear_tenant />
+                                <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="submit" attr:disabled=move || !hydrated.get() || clear.pending().get()>
+                                    "Togli il server del tenant"
+                                </Button>
+                            </ActionForm>
+                        })}
+                    </div>
+                    {outcome}
+                </div>
+            </CardContent>
+        </Card>
+    }
+    .into_any()
+}
+
+#[component]
+fn TemplateCard(tenant: String, settings: EmailSettingsView, can_write: bool) -> impl IntoView {
+    if !can_write {
+        return view! {
+            <Card size=CardSize::Sm>
+                <CardHeader>
+                    <CardTitle>"Modello dell'email"</CardTitle>
+                    <CardDescription>{TEMPLATE_DESCRIPTION}</CardDescription>
+                </CardHeader>
+                <CardContent>
+                    <dl class="flex flex-col gap-3">
+                        <DetailItem label="Oggetto">{settings.subject}</DetailItem>
+                        <DetailItem label="Testo"><span class="whitespace-pre-line">{settings.body}</span></DetailItem>
+                    </dl>
+                </CardContent>
+            </Card>
+        }
+        .into_any();
+    }
+    let update = ServerAction::<EmailTemplateSave>::new();
+    let hydrated = use_hydrated();
+    let pending = update.pending();
+    let error = Signal::derive(move || update.value().get().and_then(Result::err));
+    let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
+    let subject = RwSignal::new(settings.subject.clone());
+    let body = RwSignal::new(settings.body.clone());
+    let subject_message = Signal::derive(move || {
+        field_error(error.get(), "subject").or_else(|| {
+            template_form_errors(&subject.get())
+                .first()
+                .filter(|_| hydrated.get())
+                .map(|(_, message)| message.to_string())
+        })
+    });
+    let alert_tenant = tenant.clone();
+    view! {
+        <Card size=CardSize::Sm>
+            <CardHeader>
+                <CardTitle>"Modello dell'email"</CardTitle>
+                <CardDescription>{TEMPLATE_DESCRIPTION}</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <ActionForm action=update>
+                    <div class="flex flex-col gap-4">
+                        <input type="hidden" name="tenant" value=tenant />
+                        <input type="hidden" name="subject" value=settings.subject prop:value=move || subject.get() />
+                        {move || saved().then(|| view! { <SuccessNotice message="Modello salvato." /> })}
+                        {move || {
+                            general_error(error.get(), &["subject", "body"])
+                                .map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })
+                        }}
+                        <TextInput id="field-template-subject" label="Oggetto" value=subject message=subject_message />
+                        <Field class="gap-2">
+                            <FieldLabel html_for="field-template-body">"Testo"</FieldLabel>
+                            <Textarea id="field-template-body" name="body" rows=8u32 bind_value=body />
+                        </Field>
+                        <NoScriptNotice />
+                        <div>
+                            <Button size=ButtonSize::Sm attr:r#type="submit"
+                                attr:disabled=move || !hydrated.get() || pending.get() || subject.with(|s| s.trim().is_empty())>
+                                {move || if pending.get() { "Salvataggio…" } else { "Salva modello" }}
                             </Button>
                         </div>
                     </div>

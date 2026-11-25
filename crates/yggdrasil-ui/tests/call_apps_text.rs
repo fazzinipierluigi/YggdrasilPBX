@@ -20,7 +20,28 @@ fn every_context_offers_only_the_kinds_that_make_sense_there() {
         !destination_kinds(DestinationContext::QueueExit).contains(&DestinationType::External),
         "Ruling 6"
     );
-    assert_eq!(destination_kinds(DestinationContext::QueueExit).len(), 6);
+    assert_eq!(destination_kinds(DestinationContext::QueueExit).len(), 9);
+    // Casella vocale, accesso alle caselle e conferenza ovunque si sceglie
+    // una destinazione del pezzo 3, compresa l'uscita del filtro segretaria.
+    for context in [
+        DestinationContext::Route,
+        DestinationContext::Ivr,
+        DestinationContext::RingGroup,
+        DestinationContext::QueueExit,
+        DestinationContext::Parking,
+        DestinationContext::SecretaryFilter,
+    ] {
+        for kind in [
+            DestinationType::Voicemail,
+            DestinationType::VoicemailMain,
+            DestinationType::Conference,
+        ] {
+            assert!(
+                destination_kinds(context).contains(&kind),
+                "{context:?} {kind:?}"
+            );
+        }
+    }
     assert_eq!(
         destination_kinds(DestinationContext::FollowMeStep),
         vec![
@@ -40,6 +61,8 @@ fn in_use_names_are_readable() {
     assert_eq!(in_use_label("extension 100"), "Interno 100");
     assert_eq!(in_use_label("sound benvenuto"), "Audio benvenuto");
     assert_eq!(in_use_label("inbound_route sede"), "Rotta in entrata sede");
+    assert_eq!(in_use_label("conference 850"), "Conferenza 850");
+    assert_eq!(in_use_label("voicemail 101"), "Casella vocale 101");
     assert_eq!(in_use_label("centralino"), "centralino");
 }
 

@@ -5,6 +5,7 @@ pub mod calls;
 pub mod cdr;
 pub mod cdr_path;
 pub mod classes;
+pub mod conferences;
 pub mod dashboard;
 pub mod destination;
 pub mod errors;
@@ -32,6 +33,8 @@ pub mod setup;
 pub mod sounds;
 pub mod trunk_pricing;
 pub mod trunks;
+pub mod voicemail;
+pub mod voicemail_box;
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::layout::{AppShell, PathViewMenuState, platform_nav, tenant_nav_groups};

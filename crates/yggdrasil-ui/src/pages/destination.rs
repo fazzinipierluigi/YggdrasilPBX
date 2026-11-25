@@ -4,7 +4,8 @@
 
 use crate::call_apps::{
     DESTINATION_FOREIGN_HINT, DESTINATION_NO_ITEMS, DESTINATION_NO_LIST, DestinationContext,
-    EXTERNAL_CLASS_HINT, SOUND_NO_LIST, destination_kinds, refused_exit_text,
+    EXTERNAL_CLASS_HINT, SOUND_NO_LIST, VOICEMAIL_GREETINGS, destination_kinds, greeting_label,
+    refused_exit_text,
 };
 use crate::components::ui::alert::{Alert, AlertTitle};
 use crate::components::ui::field::{
@@ -30,9 +31,12 @@ fn options_of(
         DestinationType::Ivr => choices.ivrs.clone(),
         DestinationType::RingGroup => choices.ring_groups.clone(),
         DestinationType::Sound => choices.sounds.clone(),
-        DestinationType::Hangup | DestinationType::External | DestinationType::Unsupported => {
-            Some(Vec::new())
-        }
+        DestinationType::Voicemail => choices.voicemail.clone(),
+        DestinationType::Conference => choices.conferences.clone(),
+        DestinationType::Hangup
+        | DestinationType::External
+        | DestinationType::VoicemailMain
+        | DestinationType::Unsupported => Some(Vec::new()),
     }
 }
 
@@ -51,7 +55,10 @@ fn labelled(options: &[DestinationOption], current: &str) -> Vec<(String, String
 
 /// Il tipo ha bisogno di un elemento o di un numero.
 fn needs_target(kind: DestinationType) -> bool {
-    !matches!(kind, DestinationType::Hangup | DestinationType::Unsupported)
+    !matches!(
+        kind,
+        DestinationType::Hangup | DestinationType::VoicemailMain | DestinationType::Unsupported
+    )
 }
 
 /// Editor di una destinazione. Un tipo che in questo punto non si può
@@ -104,10 +111,13 @@ pub fn DestinationEditor(
             .and_then(|kind| choices.with_value(|choices| options_of(choices, kind)))
             .and_then(|options| options.first().map(|option| option.number.clone()))
             .unwrap_or_default();
+        let greeting = (chosen == DestinationType::Voicemail.value())
+            .then(|| VOICEMAIL_GREETINGS[0].to_string());
         value.set(RuleDestination {
             kind: chosen,
             number: first,
             priority: None,
+            greeting,
         });
     });
     let kind_now = Memo::new(move |_| value.with(|destination| destination.kind.clone()));
@@ -200,6 +210,36 @@ pub fn DestinationEditor(
             }
         })
     };
+    let greeting_id = format!("{id}-greeting");
+    let greeting = move || {
+        let id = greeting_id.clone();
+        (kind_now.get() == DestinationType::Voicemail.value()).then(move || {
+            let current = value
+                .with_untracked(|destination| destination.greeting.clone())
+                .unwrap_or_else(|| VOICEMAIL_GREETINGS[0].to_string());
+            let shown = RwSignal::new(current.clone());
+            let items = VOICEMAIL_GREETINGS
+                .iter()
+                .map(|option| {
+                    let selected = *option == current;
+                    view! { <option value=*option selected=selected>{greeting_label(option)}</option> }
+                })
+                .collect_view();
+            let change = Callback::new(move |event: leptos::ev::Event| {
+                let chosen = event_target_value(&event);
+                shown.set(chosen.clone());
+                value.update(|destination| destination.greeting = Some(chosen));
+            });
+            view! {
+                <Field class="gap-1.5">
+                    <FieldLabel html_for=id.clone()>"Saluto"</FieldLabel>
+                    <SelectNative id=id value=shown.read_only() on_change=change>
+                        {items}
+                    </SelectNative>
+                </Field>
+            }
+        })
+    };
     let warning = move || {
         (class_missing.get() && kind_now.get() == DestinationType::External.value()).then(|| {
             view! { <FieldError>{EXTERNAL_CLASS_REQUIRED}</FieldError> }
@@ -216,7 +256,7 @@ pub fn DestinationEditor(
                     </SelectNative>
                 </Field>
                 <div class="min-w-0">{target}</div>
-                <div>{priority}</div>
+                <div>{priority}{greeting}</div>
             </div>
             {foreign.then(|| view! {
                 <FieldDescription class="text-xs" attr:data-name="DestinationForeign">

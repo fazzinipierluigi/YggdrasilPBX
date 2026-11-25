@@ -26,6 +26,7 @@ use crate::pages::manage::{
     use_hydrated,
 };
 use crate::pages::secretary_filter::{SecretaryFilterCard, SecretaryFilterData};
+use crate::pages::voicemail_box::{VoicemailBoxCard, VoicemailBoxData};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
     AccessLevel, CallsAvailability, DeskLogin, DeskLogout, ExtensionChoices, ExtensionClearPin,
@@ -34,7 +35,7 @@ use crate::server::{
     MOBILE_TOGETHER, ManageError, RegistrationState, current_permissions, extension_blockers,
     extension_form_options, extension_get, extensions_list,
 };
-use crate::server::{follow_me_get, follow_me_options, secretary_filter_get};
+use crate::server::{follow_me_get, follow_me_options, secretary_filter_get, voicemail_box_get};
 use icons::Phone;
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -530,6 +531,20 @@ pub fn ExtensionDetailPage() -> impl IntoView {
             move |_| secretary_filter_get(tenant.clone(), number.clone()),
         )
     };
+    let permissions = current_permissions();
+    let box_notice = match use_query_map().read_untracked().get("casella").as_deref() {
+        Some("salvata") => Some("Casella vocale salvata."),
+        Some("pin") => Some("PIN della casella tolto."),
+        _ => None,
+    };
+    // La casella si legge con `Extensions: Lettura`, come la sua rotta REST.
+    let box_view = (permissions.extensions >= AccessLevel::Lettura).then(|| {
+        let (tenant, number) = (tenant.clone(), number.clone());
+        Resource::new(
+            || (),
+            move |_| voicemail_box_get(tenant.clone(), number.clone()),
+        )
+    });
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -564,6 +579,15 @@ pub fn ExtensionDetailPage() -> impl IntoView {
                                 view: filter_view.await,
                                 choices,
                             };
+                            let mailbox = match box_view {
+                                Some(view) => Some(VoicemailBoxData {
+                                    view: view.await,
+                                    can_write,
+                                    can_open_messages: permissions.voicemail >= AccessLevel::Elenco,
+                                    notice: box_notice,
+                                }),
+                                None => None,
+                            };
                             match detail {
                                 Ok(Some(detail)) => {
                                     view! {
@@ -576,6 +600,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
                                             form_options=form_options
                                             follow_me=follow_me
                                             secretary=secretary
+                                            mailbox=mailbox
                                         />
                                     }
                                         .into_any()
@@ -628,6 +653,9 @@ pub fn ExtensionEditor(
     /// Filtro segretaria dell'interno, accanto al follow-me.
     #[prop(optional)]
     secretary: Option<SecretaryFilterData>,
+    /// Casella vocale dell'interno, dopo il filtro segretaria.
+    #[prop(optional_no_strip)]
+    mailbox: Option<VoicemailBoxData>,
 ) -> impl IntoView {
     let number = detail.number.clone();
     let list_href = format!("/{tenant}/admin/extensions");
@@ -700,6 +728,7 @@ pub fn ExtensionEditor(
                     <DevicesReadCard devices=detail.devices.clone() current=current />
                     {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
                     {secretary.clone().map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
+                    {mailbox.clone().map(|data| view! { <VoicemailBoxCard data=data tenant=tenant.clone() number=number.clone() /> })}
                 </div>
                 {side}
             </div>
@@ -735,6 +764,9 @@ pub fn ExtensionEditor(
             </div>
             <div class="xl:col-start-1">
                 {secretary.clone().map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
+            </div>
+            <div class="xl:col-start-1">
+                {mailbox.clone().map(|data| view! { <VoicemailBoxCard data=data tenant=tenant.clone() number=number.clone() /> })}
             </div>
             <div class="xl:col-start-1">
                 <ExtensionDeleteCard number=number.clone() tenant=tenant.clone() blockers=blockers />

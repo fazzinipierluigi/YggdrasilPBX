@@ -21,8 +21,10 @@
 #                                      listini e limite, audio, IVR, ring group,
 #                                      operatori dinamici, follow-me, lotto di
 #                                      parcheggio con due slot occupati, paging,
-#                                      filtro segretaria, 15 chiamate nel
-#                                      registro); si può ripetere
+#                                      filtro segretaria, casella vocale di 101
+#                                      con due messaggi, sala 850 con due
+#                                      persone, 15 chiamate nel registro); si
+#                                      può ripetere
 #   packaging/dev/run-demo.sh shots [dir]  screenshot di tutte le pagine (Node e
 #                                      chromium sull'host; default ./ui-shots;
 #                                      YGGDRASIL_DEMO_URL, default http://localhost:8090)
@@ -226,6 +228,26 @@ print("   parcheggio: " + slots.length + " slot occupati in principale");
 JSEOF
 }
 
+# seed_conference: due persone nella sala «Riunione» (850), un moderatore e
+# un partecipante silenziato, scritte con mongosh come le righe di
+# conference_sessions del runtime, per vedere la vista dal vivo senza
+# telefoni. Senza canali veri i comandi rispondono «non più in sala» o 503.
+seed_conference() {
+    docker exec -i "$mongo_name" mongosh --quiet tenant_demo --file /dev/stdin <<'JSEOF'
+const now = Date.now();
+const people = [
+  { channel: "demo-conf-1", role: "admin", muted: false, ago: 310 },
+  { channel: "demo-conf-2", role: "user", muted: true, ago: 95 },
+];
+for (const p of people) {
+  db.conference_sessions.updateOne({ _id: p.channel }, { $set: {
+    room: "850", role: p.role, muted: p.muted, joined_at: new Date(now - p.ago * 1000) } },
+    { upsert: true });
+}
+print("   conferenza: " + people.length + " persone nella sala 850");
+JSEOF
+}
+
 seed() {
     running "$name" || die "la demo non è avviata ('run-demo.sh start')"
     running "$mongo_name" || die "MongoDB della demo non è avviato"
@@ -233,6 +255,7 @@ seed() {
     demo_exec "$name" bash /artifacts/demo-provision.sh seed
     seed_cdr
     seed_parked
+    seed_conference
 }
 
 shots() {

@@ -227,6 +227,8 @@ fn choices() -> DestinationChoices {
         ivrs: Some(vec![option("menu", "")]),
         ring_groups: Some(vec![option("vendite", "")]),
         sounds: Some(vec![option("benvenuto", "Saluto")]),
+        voicemail: None,
+        conferences: None,
         classes: vec!["italia".into()],
     }
 }
@@ -236,6 +238,7 @@ fn destination(kind: DestinationType, number: &str) -> RuleDestination {
         kind: kind.value().to_string(),
         number: number.to_string(),
         priority: None,
+        greeting: None,
     }
 }
 

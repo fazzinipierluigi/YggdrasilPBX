@@ -74,7 +74,12 @@ fn options_of(choices: &DestinationChoices, kind: DestinationType) -> Option<&[D
         DestinationType::Ivr => choices.ivrs.as_deref(),
         DestinationType::RingGroup => choices.ring_groups.as_deref(),
         DestinationType::Sound => choices.sounds.as_deref(),
-        DestinationType::Hangup | DestinationType::External | DestinationType::Unsupported => None,
+        DestinationType::Voicemail => choices.voicemail.as_deref(),
+        DestinationType::Conference => choices.conferences.as_deref(),
+        DestinationType::Hangup
+        | DestinationType::External
+        | DestinationType::VoicemailMain
+        | DestinationType::Unsupported => None,
     }
 }
 
@@ -247,6 +252,7 @@ pub fn read_slot(form: &Form, slot: &Slot) -> Result<RuleDestination, ManageErro
         kind,
         number: form.value(slot.target).trim().to_string(),
         priority,
+        greeting: None,
     })
 }
 

@@ -80,6 +80,8 @@ pub(crate) fn destination_choices(options: &InboundFormOptions) -> DestinationCh
         ivrs: options.ivrs.clone(),
         ring_groups: options.ring_groups.clone(),
         sounds: options.sounds.clone(),
+        voicemail: None,
+        conferences: None,
         classes: options.classes.clone(),
     }
 }
@@ -90,6 +92,7 @@ fn row_destination(row: &InboundRouteRow) -> RuleDestination {
         kind: row.destination_type.value().to_string(),
         number: row.destination_number.clone(),
         priority: row.destination_priority,
+        greeting: None,
     }
 }
 

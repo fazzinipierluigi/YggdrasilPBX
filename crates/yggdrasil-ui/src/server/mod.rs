@@ -26,6 +26,7 @@ pub mod session;
 pub mod setup;
 pub mod status;
 pub mod trunks;
+pub mod voicemail;
 
 pub use call_apps::*;
 pub use call_services::*;
@@ -50,6 +51,7 @@ pub use status::{
     tenant_system_status,
 };
 pub use trunks::*;
+pub use voicemail::*;
 
 /// Utente della pagina corrente (nome utente del tenant o
 /// dell'amministratore della piattaforma). Il server lo mette nel contesto

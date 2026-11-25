@@ -186,10 +186,9 @@ fn kind_to_ui(kind: DestinationKind) -> DestinationType {
         DestinationKind::Sound => DestinationType::Sound,
         DestinationKind::Hangup => DestinationType::Hangup,
         DestinationKind::External => DestinationType::External,
-        // Il pannello li gestisce con le pagine di segreteria e conferenze.
-        DestinationKind::Voicemail
-        | DestinationKind::VoicemailMain
-        | DestinationKind::Conference => DestinationType::Unsupported,
+        DestinationKind::Voicemail => DestinationType::Voicemail,
+        DestinationKind::VoicemailMain => DestinationType::VoicemailMain,
+        DestinationKind::Conference => DestinationType::Conference,
     }
 }
 
@@ -236,6 +235,9 @@ fn destination_from_form(
         Some(DestinationType::Sound) => DestinationKind::Sound,
         Some(DestinationType::Hangup) => DestinationKind::Hangup,
         Some(DestinationType::External) => DestinationKind::External,
+        Some(DestinationType::Voicemail) => DestinationKind::Voicemail,
+        Some(DestinationType::VoicemailMain) => DestinationKind::VoicemailMain,
+        Some(DestinationType::Conference) => DestinationKind::Conference,
         Some(DestinationType::Unsupported) | None => {
             return Err(rejected_field("destination_type", INVALID_DESTINATION_TYPE));
         }
@@ -247,9 +249,15 @@ fn destination_from_form(
         ),
         _ => None,
     };
+    // L'accesso alle caselle non ha un elemento.
+    let number = if kind == DestinationKind::VoicemailMain {
+        String::new()
+    } else {
+        number.trim().to_string()
+    };
     Ok(Destination {
         kind,
-        number: number.trim().to_string(),
+        number,
         priority,
         greeting: None,
     })
@@ -618,6 +626,12 @@ mod tests {
             (DestinationKind::Sound, DestinationType::Sound),
             (DestinationKind::Hangup, DestinationType::Hangup),
             (DestinationKind::External, DestinationType::External),
+            (DestinationKind::Voicemail, DestinationType::Voicemail),
+            (
+                DestinationKind::VoicemailMain,
+                DestinationType::VoicemailMain,
+            ),
+            (DestinationKind::Conference, DestinationType::Conference),
         ] {
             assert_eq!(kind_to_ui(kind), shown);
         }

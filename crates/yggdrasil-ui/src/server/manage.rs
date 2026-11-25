@@ -53,6 +53,10 @@ pub struct Permissions {
     pub parking: AccessLevel,
     /// Gruppi di paging.
     pub paging: AccessLevel,
+    /// Caselle vocali e messaggi.
+    pub voicemail: AccessLevel,
+    /// Sale di conferenza.
+    pub conferences: AccessLevel,
 }
 
 impl Permissions {
@@ -71,6 +75,8 @@ impl Permissions {
             ring_groups: level,
             parking: level,
             paging: level,
+            voicemail: level,
+            conferences: level,
         }
     }
 }
@@ -445,7 +451,64 @@ pub const SLOTS_IN_USE: &str = "Ci sono chiamate sugli slot: {}. Riprova quando 
 pub const FILTER_ASTERISK_DOWN: &str =
     "Asterisk non raggiungibile: il filtro segretaria non è cambiato. Riprova tra poco";
 
+/// Caselle vocali, conferenze ed email (Fase 2, pezzo 5).
+pub const INVALID_VM_PIN: &str = "PIN non valido: da 4 a 10 cifre";
+pub const VM_PIN_REQUIRED: &str =
+    "Una casella attiva ha bisogno di un PIN: scrivine uno di 4-10 cifre";
+pub const INVALID_EMAIL: &str = "Indirizzo email non valido: uno solo, senza spazi";
+pub const INVALID_VM_SECONDS: &str = "Durata non valida: da 10 a 600 secondi";
+pub const INVALID_VM_MESSAGES: &str = "Messaggi non validi: da 1 a 1000";
+/// La casella è la destinazione di altri elementi e non si spegne.
+pub const VOICEMAIL_IN_USE: &str =
+    "La casella è la destinazione di altri elementi: toglila da lì prima di spegnerla";
+/// La riga del messaggio non è più quella (409).
+pub const MESSAGE_CHANGED: &str =
+    "Il messaggio è cambiato nel frattempo: aggiorna l'elenco e riprova";
+/// Lo spool della casella è occupato da Asterisk.
+pub const VOICEMAIL_BUSY: &str = "Casella occupata da Asterisk: riprova fra poco";
+pub const INVALID_ROOM_NUMBER: &str =
+    "Numero non valido: solo cifre, al massimo 64 (si compone da un telefono)";
+pub const INVALID_ROOM_NAME: &str = "Nome non valido: da 1 a 64 caratteri";
+pub const INVALID_ROOM_MEMBERS: &str = "Partecipanti non validi: da 2 a 200";
+pub const ROOM_PIN_REQUIRED: &str =
+    "Una sala raggiungibile da trunk ha bisogno del PIN dei partecipanti";
+/// La sala è raggiungibile da trunk e non si spegne finché una rotta ci
+/// porta.
+pub const ROOM_TRUNK_IN_USE: &str = "Una rotta in entrata porta a questa sala: resta raggiungibile da trunk finché la rotta non cambia";
+/// Applicazione ARI non collegata (503).
+pub const CONFERENCE_ARI_DOWN: &str =
+    "Il servizio delle conferenze non è collegato ad Asterisk: riprova tra poco";
+/// Il partecipante (o la sala) non c'è più.
+pub const PARTICIPANT_GONE: &str =
+    "Non è più in sala: l'elenco si aggiorna da solo fra pochi secondi";
+pub const INVALID_SMTP_HOST: &str = "Host non valido: un nome o un indirizzo IP";
+pub const INVALID_SMTP_FROM: &str = "Mittente non valido: un indirizzo email";
+pub const INVALID_SMTP_USER: &str = "Utente non valido";
+pub const INVALID_TEMPLATE: &str = "L'oggetto dell'email non può essere vuoto";
+/// Il tenant non ha un server SMTP da togliere.
+pub const SMTP_NOT_SET: &str = "Il tenant non ha un server SMTP suo";
+
 pub const MANAGE_MESSAGES: &[&str] = &[
+    INVALID_VM_PIN,
+    VM_PIN_REQUIRED,
+    INVALID_EMAIL,
+    INVALID_VM_SECONDS,
+    INVALID_VM_MESSAGES,
+    VOICEMAIL_IN_USE,
+    MESSAGE_CHANGED,
+    VOICEMAIL_BUSY,
+    INVALID_ROOM_NUMBER,
+    INVALID_ROOM_NAME,
+    INVALID_ROOM_MEMBERS,
+    ROOM_PIN_REQUIRED,
+    ROOM_TRUNK_IN_USE,
+    CONFERENCE_ARI_DOWN,
+    PARTICIPANT_GONE,
+    INVALID_SMTP_HOST,
+    INVALID_SMTP_FROM,
+    INVALID_SMTP_USER,
+    INVALID_TEMPLATE,
+    SMTP_NOT_SET,
     INVALID_FIRST_SLOT,
     INVALID_SLOT_COUNT,
     INVALID_PARK_TIMEOUT,
@@ -618,6 +681,16 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "ring_seconds",
     "pass_numbers",
     "pass_extensions",
+    "enabled",
+    "email",
+    "max_messages",
+    "user_pin",
+    "admin_pin",
+    "max_members",
+    "trunk_reachable",
+    "security",
+    "subject",
+    "body",
 ];
 
 // --- Backend --------------------------------------------------------------
@@ -695,6 +768,8 @@ mod backend {
         pub call_apps: crate::server::call_apps::CallAppsBackend,
         /// Parcheggio, paging e filtro segretaria.
         pub call_services: crate::server::call_services::CallServicesBackend,
+        /// Caselle vocali, conferenze ed email.
+        pub voicemail: crate::server::voicemail::VoicemailBackend,
         pub trunks_list: fn(String) -> ManageFuture<TrunkList>,
         pub trunk_get: fn(String, String) -> ManageFuture<Option<TrunkDetail>>,
         pub trunk_blockers: fn(String, String) -> ManageFuture<TrunkUsage>,

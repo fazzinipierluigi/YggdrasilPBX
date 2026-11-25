@@ -467,21 +467,34 @@ fn SoundFileCard(row: SoundRow, tenant: String, can_write: bool) -> impl IntoVie
     .into_any()
 }
 
+/// Il lettore della pagina: l'indirizzo che suona, l'elemento audio e lo
+/// stato del pulsante che l'ha avviato.
+type Player = (String, web_sys::HtmlAudioElement, RwSignal<bool>);
+
 thread_local! {
     /// Il lettore della pagina: creato al primo clic, solo nel browser (un
     /// elemento del DOM non può stare in un valore che il server condivide
-    /// fra i thread).
-    static PLAYER: std::cell::RefCell<Option<web_sys::HtmlAudioElement>> =
-        const { std::cell::RefCell::new(None) };
+    /// fra i thread). Uno per pagina: un altro «Ascolta» ferma quello che
+    /// suonava (i messaggi della casella hanno un pulsante per riga).
+    static PLAYER: std::cell::RefCell<Option<Player>> = const { std::cell::RefCell::new(None) };
 }
 
-/// «Ascolta»: riproduce il WAV convertito senza controlli nativi a vista.
+/// «Ascolta»: riproduce l'audio di `url` senza controlli nativi a vista. Lo
+/// usano la libreria di audio e i messaggi delle caselle vocali.
 #[component]
-fn ListenButton(url: String) -> impl IntoView {
+pub fn ListenButton(#[prop(into)] url: String) -> impl IntoView {
     let playing = RwSignal::new(false);
     let toggle = move |_| {
         PLAYER.with(|player| {
             let mut player = player.borrow_mut();
+            if player
+                .as_ref()
+                .is_some_and(|(current, _, _)| *current != url)
+                && let Some((_, audio, other)) = player.take()
+            {
+                let _ = audio.pause();
+                other.set(false);
+            }
             if player.is_none() {
                 let Ok(audio) = web_sys::HtmlAudioElement::new_with_src(&url) else {
                     return;
@@ -489,9 +502,11 @@ fn ListenButton(url: String) -> impl IntoView {
                 let ended = Closure::<dyn FnMut()>::new(move || playing.set(false));
                 audio.set_onended(Some(ended.as_ref().unchecked_ref()));
                 ended.forget();
-                *player = Some(audio);
+                *player = Some((url.clone(), audio, playing));
             }
-            let Some(audio) = player.as_ref() else { return };
+            let Some((_, audio, _)) = player.as_ref() else {
+                return;
+            };
             if playing.get_untracked() {
                 let _ = audio.pause();
                 playing.set(false);

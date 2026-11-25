@@ -258,13 +258,19 @@ pub enum DestinationType {
     Hangup,
     /// Numero esterno, con la classe per le uscite esterne dell'elemento.
     External,
+    /// Casella vocale di un interno, con il saluto.
+    Voicemail,
+    /// Accesso alle caselle (chiede casella e PIN): nessun elemento.
+    VoicemailMain,
+    /// Sala di conferenza.
+    Conference,
     /// Destinazione che il pannello non sa leggere: mostrata come tale, mai
     /// fra le scelte ([`DestinationType::ALL`]) né riscritta.
     Unsupported,
 }
 
 impl DestinationType {
-    pub const ALL: [DestinationType; 7] = [
+    pub const ALL: [DestinationType; 10] = [
         DestinationType::Extension,
         DestinationType::Queue,
         DestinationType::Ivr,
@@ -272,6 +278,9 @@ impl DestinationType {
         DestinationType::Sound,
         DestinationType::Hangup,
         DestinationType::External,
+        DestinationType::Voicemail,
+        DestinationType::VoicemailMain,
+        DestinationType::Conference,
     ];
 
     /// Valore nel modulo e nelle API REST.
@@ -284,6 +293,9 @@ impl DestinationType {
             DestinationType::Sound => "sound",
             DestinationType::Hangup => "hangup",
             DestinationType::External => "external",
+            DestinationType::Voicemail => "voicemail",
+            DestinationType::VoicemailMain => "voicemail_main",
+            DestinationType::Conference => "conference",
             DestinationType::Unsupported => "unsupported",
         }
     }
@@ -303,6 +315,9 @@ impl DestinationType {
             DestinationType::Sound => "Audio e riaggancio",
             DestinationType::Hangup => "Riaggancia",
             DestinationType::External => "Numero esterno",
+            DestinationType::Voicemail => "Casella vocale",
+            DestinationType::VoicemailMain => "Accesso alla casella",
+            DestinationType::Conference => "Conferenza",
             DestinationType::Unsupported => "Non gestita dal pannello",
         }
     }
@@ -315,7 +330,12 @@ impl DestinationType {
             DestinationType::Ivr => format!("/{tenant}/admin/ivrs/{number}"),
             DestinationType::RingGroup => format!("/{tenant}/admin/ring-groups/{number}"),
             DestinationType::Sound => format!("/{tenant}/admin/sounds/{number}"),
-            DestinationType::Hangup | DestinationType::External | DestinationType::Unsupported => {
+            DestinationType::Voicemail => format!("/{tenant}/admin/voicemail/{number}"),
+            DestinationType::Conference => format!("/{tenant}/admin/conferences/{number}"),
+            DestinationType::Hangup
+            | DestinationType::External
+            | DestinationType::VoicemailMain
+            | DestinationType::Unsupported => {
                 format!("/{tenant}/admin/inbound-routes")
             }
         }

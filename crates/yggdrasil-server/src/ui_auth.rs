@@ -191,6 +191,32 @@ pub const UI_PAGES: &[UiPage] = &[
         operation: "ui.ring_group_detail",
     },
     // Parcheggio e paging (Fase 2, pezzo 4).
+    // Caselle vocali e conferenze (Fase 2, pezzo 5).
+    UiPage {
+        path: "/{tenant}/admin/voicemail",
+        access: UiAccess::Tenant(crate::ui_voicemail::VOICEMAIL_ELENCO),
+        operation: "ui.voicemail_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/voicemail/{number}",
+        access: UiAccess::Tenant(crate::ui_voicemail::VOICEMAIL_ELENCO),
+        operation: "ui.voicemail_box",
+    },
+    UiPage {
+        path: "/{tenant}/admin/conferences",
+        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
+        operation: "ui.conferences_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/conferences/new",
+        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
+        operation: "ui.conference_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/conferences/{number}",
+        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
+        operation: "ui.conference_detail",
+    },
     UiPage {
         path: "/{tenant}/admin/parking",
         access: UiAccess::Tenant(crate::ui_call_services::PARKING_ELENCO),
@@ -677,6 +703,120 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
         operation: "ui.manage.follow_me_set_active",
         probe_body: "tenant=acme&number=100&active=true",
+    },
+    UiServerFn {
+        path: "/api/voicemail_box_get",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
+        operation: "ui.manage.voicemail_box_get",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/voicemail_box_save",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.voicemail_box_save",
+        probe_body: "tenant=acme&number=100&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/voicemail_box_clear_pin",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.voicemail_box_clear_pin",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/voicemail_boxes_list",
+        access: UiAccess::Tenant(crate::ui_voicemail::VOICEMAIL_ELENCO),
+        operation: "ui.manage.voicemail_boxes_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/voicemail_messages",
+        access: UiAccess::Tenant(crate::ui_voicemail::VOICEMAIL_ELENCO),
+        operation: "ui.manage.voicemail_messages",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/voicemail_message_move",
+        access: UiAccess::Tenant(crate::ui_voicemail::VOICEMAIL_SCRITTURA),
+        operation: "ui.manage.voicemail_message_move",
+        probe_body: "tenant=acme&number=100&folder=inbox&index=0&id=x&target=old",
+    },
+    UiServerFn {
+        path: "/api/voicemail_message_delete",
+        access: UiAccess::Tenant(crate::ui_voicemail::VOICEMAIL_SCRITTURA),
+        operation: "ui.manage.voicemail_message_delete",
+        probe_body: "tenant=acme&number=100&folder=inbox&index=0&id=x",
+    },
+    UiServerFn {
+        path: "/api/conference_rooms_list",
+        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
+        operation: "ui.manage.conference_rooms_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/conference_room_get",
+        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
+        operation: "ui.manage.conference_room_get",
+        probe_body: "tenant=acme&number=800",
+    },
+    UiServerFn {
+        path: "/api/conference_room_save",
+        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
+        operation: "ui.manage.conference_room_save",
+        probe_body: "tenant=acme&creating=true&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/conference_room_delete",
+        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
+        operation: "ui.manage.conference_room_delete",
+        probe_body: "tenant=acme&number=800",
+    },
+    UiServerFn {
+        path: "/api/conference_live",
+        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
+        operation: "ui.manage.conference_live",
+        probe_body: "tenant=acme&number=800",
+    },
+    UiServerFn {
+        path: "/api/conference_participant_command",
+        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
+        operation: "ui.manage.conference_participant_command",
+        probe_body: "tenant=acme&number=800&channel=c1&command=mute",
+    },
+    UiServerFn {
+        path: "/api/conference_room_command",
+        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
+        operation: "ui.manage.conference_room_command",
+        probe_body: "tenant=acme&number=800&command=lock",
+    },
+    UiServerFn {
+        path: "/api/email_settings_get",
+        access: UiAccess::Tenant(crate::ui_call_apps::CDR_LETTURA),
+        operation: "ui.manage.email_settings_get",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/smtp_save",
+        access: UiAccess::Tenant(crate::ui_call_apps::CDR_SCRITTURA),
+        operation: "ui.manage.smtp_save",
+        probe_body: "tenant=acme&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/smtp_clear",
+        access: UiAccess::Tenant(crate::ui_call_apps::CDR_SCRITTURA),
+        operation: "ui.manage.smtp_clear",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/smtp_test",
+        access: UiAccess::Tenant(crate::ui_call_apps::CDR_SCRITTURA),
+        operation: "ui.manage.smtp_test",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/email_template_save",
+        access: UiAccess::Tenant(crate::ui_call_apps::CDR_SCRITTURA),
+        operation: "ui.manage.email_template_save",
+        probe_body: "tenant=acme&subject=x&body=y",
     },
     UiServerFn {
         path: "/api/parking_lots_list",
@@ -1719,6 +1859,8 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         ring_groups: level(Module::RingGroups),
         parking: level(Module::Parking),
         paging: level(Module::Paging),
+        voicemail: level(Module::Voicemail),
+        conferences: level(Module::Conferences),
     }
 }
 
@@ -2430,6 +2572,8 @@ mod tests {
                 ring_groups: AccessLevel::Nessuno,
                 parking: AccessLevel::Nessuno,
                 paging: AccessLevel::Nessuno,
+                voicemail: AccessLevel::Nessuno,
+                conferences: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

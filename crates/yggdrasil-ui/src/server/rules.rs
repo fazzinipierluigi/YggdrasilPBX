@@ -64,6 +64,10 @@ pub struct RuleDestination {
     /// fra lettura e salvataggio anche se il pannello non la mostra ancora.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
+    /// Saluto (solo `voicemail`): `unavailable`, `busy`, `none`; assente
+    /// vale «non disponibile».
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub greeting: Option<String>,
 }
 
 impl RuleDestination {
@@ -72,6 +76,7 @@ impl RuleDestination {
             kind: kind.value().to_string(),
             number: number.to_string(),
             priority: None,
+            greeting: None,
         }
     }
 

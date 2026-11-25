@@ -112,6 +112,7 @@ fn exit_value(exit: &Option<RuleDestination>) -> RuleDestination {
         kind: NO_EXIT.to_string(),
         number: String::new(),
         priority: None,
+        greeting: None,
     })
 }
 

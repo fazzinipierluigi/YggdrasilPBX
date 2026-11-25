@@ -67,6 +67,8 @@ pub fn in_use_label(raw: &str) -> String {
         "parking_lot" => "Lotto di parcheggio",
         "page_group" => "Gruppo di paging",
         "slot" => "Slot",
+        "voicemail" => "Casella vocale",
+        "conference" => "Conferenza",
         _ => return raw.to_string(),
     };
     format!("{label} {name}")
@@ -418,3 +420,221 @@ pub const FILTER_PASS_NUMBERS_DESCRIPTION: &str =
 pub const FILTER_PASS_NUMBERS_HIDDEN: &str = "Numeri nascosti: solo chi ha il permesso sui dati personali li vede e li modifica. Salvando restano come sono.";
 pub const FILTER_PASS_EXTENSIONS_DESCRIPTION: &str =
     "Interni del tenant che chiamano direttamente, senza passare dalle segretarie.";
+
+// --- Caselle vocali, conferenze ed email (Fase 2, pezzo 5) -----------------
+
+use crate::server::{
+    INVALID_EMAIL, INVALID_ROOM_MEMBERS, INVALID_ROOM_NAME, INVALID_ROOM_NUMBER, INVALID_SMTP_FROM,
+    INVALID_SMTP_HOST, INVALID_TEMPLATE, INVALID_VM_MESSAGES, INVALID_VM_PIN, INVALID_VM_SECONDS,
+    ROOM_PIN_REQUIRED, VM_PIN_REQUIRED,
+};
+
+/// Durata massima di un messaggio, in secondi (come il dominio).
+pub const VM_SECONDS_RANGE: (u32, u32) = (10, 600);
+/// Messaggi che una casella tiene al massimo.
+pub const VM_MESSAGES_RANGE: (u32, u32) = (1, 1000);
+/// Cifre di un PIN di casella o di sala.
+pub const VM_PIN_DIGITS: (usize, usize) = (4, 10);
+pub const VM_DEFAULT_SECONDS: u32 = 180;
+pub const VM_DEFAULT_MESSAGES: u32 = 100;
+/// Partecipanti di una sala.
+pub const ROOM_MEMBERS_RANGE: (u32, u32) = (2, 200);
+pub const ROOM_DEFAULT_MEMBERS: u32 = 50;
+
+/// Saluti di una destinazione `voicemail`, il predefinito per primo.
+pub const VOICEMAIL_GREETINGS: [&str; 3] = ["unavailable", "busy", "none"];
+
+/// Saluto in italiano.
+pub fn greeting_label(value: &str) -> &'static str {
+    match value {
+        "busy" => "Occupato",
+        "none" => "Nessuno, solo il bip",
+        _ => "Non disponibile",
+    }
+}
+
+/// `true` per un PIN di 4-10 cifre.
+pub fn pin_text_valid(pin: &str) -> bool {
+    (VM_PIN_DIGITS.0..=VM_PIN_DIGITS.1).contains(&pin.len())
+        && pin.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Indirizzo email accettato dal dominio: uno solo, senza spazi né
+/// separatori.
+pub fn email_text_valid(email: &str) -> bool {
+    email.len() <= 254
+        && email
+            .chars()
+            .all(|c| !c.is_control() && !c.is_whitespace() && c != ',' && c != ';')
+        && email.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+        })
+}
+
+/// Errori `(campo, messaggio)` della casella. `pin`: il PIN scritto ora
+/// (vuoto: resta quello salvato); `pin_set`: ne esiste già uno.
+pub fn voicemail_box_errors(
+    enabled: bool,
+    pin: &str,
+    pin_set: bool,
+    email: &str,
+    max_seconds: u32,
+    max_messages: u32,
+) -> Vec<(&'static str, &'static str)> {
+    let mut errors = Vec::new();
+    if !pin.is_empty() && !pin_text_valid(pin) {
+        errors.push(("pin", INVALID_VM_PIN));
+    } else if enabled && pin.is_empty() && !pin_set {
+        errors.push(("pin", VM_PIN_REQUIRED));
+    }
+    let email = email.trim();
+    if !email.is_empty() && !email_text_valid(email) {
+        errors.push(("email", INVALID_EMAIL));
+    }
+    if !within(max_seconds, VM_SECONDS_RANGE) {
+        errors.push(("max_seconds", INVALID_VM_SECONDS));
+    }
+    if !within(max_messages, VM_MESSAGES_RANGE) {
+        errors.push(("max_messages", INVALID_VM_MESSAGES));
+    }
+    errors
+}
+
+/// PIN di una sala nel modulo: scritto ora, tolto o lasciato com'è.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoomPin<'a> {
+    pub typed: &'a str,
+    pub clear: bool,
+    pub set: bool,
+}
+
+impl RoomPin<'_> {
+    /// Ci sarà un PIN dopo il salvataggio.
+    pub fn present(self) -> bool {
+        !self.typed.is_empty() || (self.set && !self.clear)
+    }
+}
+
+/// Errori `(campo, messaggio)` di una sala.
+pub fn room_form_errors(
+    number: &str,
+    name: &str,
+    user_pin: RoomPin<'_>,
+    admin_pin: RoomPin<'_>,
+    max_members: u32,
+    trunk_reachable: bool,
+) -> Vec<(&'static str, &'static str)> {
+    let mut errors = Vec::new();
+    let number = number.trim();
+    if number.is_empty() || number.len() > 64 || !number.chars().all(|c| c.is_ascii_digit()) {
+        errors.push(("number", INVALID_ROOM_NUMBER));
+    }
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        errors.push(("name", INVALID_ROOM_NAME));
+    }
+    if !user_pin.typed.is_empty() && !pin_text_valid(user_pin.typed) {
+        errors.push(("user_pin", INVALID_VM_PIN));
+    } else if trunk_reachable && !user_pin.present() {
+        errors.push(("user_pin", ROOM_PIN_REQUIRED));
+    }
+    if !admin_pin.typed.is_empty() && !pin_text_valid(admin_pin.typed) {
+        errors.push(("admin_pin", INVALID_VM_PIN));
+    }
+    if !within(max_members, ROOM_MEMBERS_RANGE) {
+        errors.push(("max_members", INVALID_ROOM_MEMBERS));
+    }
+    errors
+}
+
+/// Errori `(campo, messaggio)` del server SMTP.
+pub fn smtp_form_errors(host: &str, port: u32, from: &str) -> Vec<(&'static str, &'static str)> {
+    let mut errors = Vec::new();
+    let host = host.trim();
+    let host_ok = !host.is_empty()
+        && host.len() <= 253
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'));
+    if !host_ok {
+        errors.push(("host", INVALID_SMTP_HOST));
+    }
+    if !within(port, (1, 65535)) {
+        errors.push(("port", crate::server::INVALID_PORT));
+    }
+    if !email_text_valid(from.trim()) {
+        errors.push(("from", INVALID_SMTP_FROM));
+    }
+    errors
+}
+
+/// Errori del modello dell'email.
+pub fn template_form_errors(subject: &str) -> Vec<(&'static str, &'static str)> {
+    if subject.trim().is_empty() {
+        vec![("subject", INVALID_TEMPLATE)]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Sicurezza della connessione SMTP, la predefinita per prima.
+pub const SMTP_SECURITIES: [&str; 3] = ["starttls", "tls", "none"];
+
+pub fn smtp_security_label(value: &str) -> &'static str {
+    match value {
+        "tls" => "TLS dalla connessione (di solito porta 465)",
+        "none" => "Nessuna cifratura",
+        _ => "STARTTLS (di solito porta 587)",
+    }
+}
+
+/// «1 nuovo · 2 vecchi».
+pub fn message_counts_label(new: usize, old: usize) -> String {
+    format!(
+        "{} · {}",
+        count_label(new, "nuovo", "nuovi"),
+        count_label(old, "vecchio", "vecchi")
+    )
+}
+
+/// Cartella di un messaggio in italiano.
+pub fn folder_label(folder: &str) -> &'static str {
+    if folder == "old" { "Vecchio" } else { "Nuovo" }
+}
+
+/// Ruolo di chi è in sala.
+pub fn room_role_label(role: &str) -> &'static str {
+    if role == "admin" {
+        "Moderatore"
+    } else {
+        "Partecipante"
+    }
+}
+
+pub const VOICEMAIL_DESCRIPTION: &str = "Le caselle vocali degli interni, con i messaggi nuovi e vecchi. Ogni casella si configura dalla pagina del suo interno.";
+pub const VOICEMAIL_BOX_DESCRIPTION: &str = "La segreteria dell'interno: chi chiama lascia un messaggio, l'interno lo ascolta con *97 dal suo telefono o con *98 da qualunque telefono del tenant.";
+pub const VOICEMAIL_PIN_HINT: &str = "Da 4 a 10 cifre. Il PIN non si mostra mai: scrivine uno nuovo per cambiarlo, lascia vuoto per tenerlo.";
+pub const VOICEMAIL_EMAIL_HINT: &str =
+    "Un indirizzo a cui mandare l'avviso di ogni messaggio nuovo. Vuoto: nessun avviso.";
+pub const VOICEMAIL_ATTACH_HINT: &str = "L'avviso porta il messaggio come allegato.";
+pub const VOICEMAIL_DELETE_AFTER_HINT: &str =
+    "Il messaggio si cancella dalla casella solo a invio riuscito.";
+pub const VOICEMAIL_ASK_PIN_HINT: &str =
+    "Con *97 dal telefono dell'interno chiede il PIN; spento, entra subito.";
+pub const VOICEMAIL_GREETINGS_HINT: &str =
+    "I saluti si registrano dal telefono, entrando nella casella con *97.";
+pub const VOICEMAIL_LISTEN_HIDDEN: &str =
+    "Ascolto e download sono solo per chi ha il permesso sui dati personali.";
+pub const CONFERENCES_DESCRIPTION: &str = "Sale in cui più persone parlano insieme: si entra componendo il numero della sala, con il PIN se ne ha uno.";
+pub const ROOM_NUMBER_HINT: &str = "Solo cifre: si compone da un telefono. Non si potrà cambiare.";
+pub const ROOM_PIN_HINT: &str = "Facoltativo, da 4 a 10 cifre. Il PIN non si mostra mai: scrivine uno nuovo per cambiarlo, lascia vuoto per tenerlo.";
+pub const ROOM_TRUNK_HINT: &str =
+    "Una rotta in entrata può portare qui chiamate da fuori: serve il PIN dei partecipanti.";
+pub const ROOM_LIVE_DESCRIPTION: &str = "Chi è in sala ora, letto ogni pochi secondi. Dal telefono: 1 silenzia o riattiva, * (moderatore) blocca la sala, # esce.";
+pub const ROOM_DELETE_DESCRIPTION: &str =
+    "Il numero della sala si libera. Una sala usata come destinazione non si può eliminare.";
+pub const SMTP_DESCRIPTION: &str = "Il server che spedisce gli avvisi dei messaggi vocali. Senza, si usa quello della piattaforma, se c'è.";
+pub const SMTP_PASSWORD_HINT: &str =
+    "La password non si mostra mai: scrivine una nuova per cambiarla, lascia vuoto per tenerla.";
+pub const TEMPLATE_DESCRIPTION: &str =
+    "Oggetto e testo dell'avviso. Segnaposti: {mailbox}, {caller}, {duration}, {date}.";

@@ -85,7 +85,12 @@ fn can_open(permissions: &Permissions, kind: DestinationType) -> bool {
         DestinationType::Ivr => permissions.ivr,
         DestinationType::RingGroup => permissions.ring_groups,
         DestinationType::Sound => permissions.sounds,
-        DestinationType::Hangup | DestinationType::External | DestinationType::Unsupported => {
+        DestinationType::Voicemail => permissions.voicemail,
+        DestinationType::Conference => permissions.conferences,
+        DestinationType::Hangup
+        | DestinationType::External
+        | DestinationType::VoicemailMain
+        | DestinationType::Unsupported => {
             return false;
         }
     };
@@ -469,6 +474,10 @@ fn DestinationField(
         ivrs: options.ivrs,
         ring_groups: options.ring_groups,
         sounds: options.sounds,
+        // Le rotte in entrata non portano ancora caselle e sale fra le
+        // scelte: si scrive il numero.
+        voicemail: None,
+        conferences: None,
         classes: options.classes,
     });
     let first = RuleDestination {
@@ -570,6 +579,7 @@ fn InboundFields(
                 kind: values.destination_type.value().to_string(),
                 number: values.destination_number,
                 priority: values.destination_priority,
+                greeting: None,
             }
             initial_class=values.external_class
             options=options
@@ -846,6 +856,8 @@ pub fn InboundRouteEditor(
             ivrs: options.ivrs.clone(),
             ring_groups: options.ring_groups.clone(),
             sounds: options.sounds.clone(),
+            voicemail: None,
+            conferences: None,
             classes: options.classes.clone(),
         },
     });

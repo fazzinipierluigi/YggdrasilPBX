@@ -271,6 +271,28 @@ PYEOF
     seed_put "filtro segretaria di 101" /extensions/101/secretary-filter -H 'Content-Type: application/json' --data \
         '{"secretaries":["103"],"ring_seconds":20,"pass_numbers":["0698765432","_0331XXXXXX"],"pass_extensions":["102"]}'
     seed_put "filtro segretaria di 101 attivo" /extensions/101/secretary-filter/active -d active=true
+    # Voicemail e conferenze (Fase 2, pezzo 5): casella di 101 attiva (PIN
+    # 1234, avviso email) con due messaggi nello spool, uno nuovo e uno
+    # vecchio; sala «Riunione» (850) con il PIN dei partecipanti.
+    seed_put "casella vocale di 101" /extensions/101/voicemail -H 'Content-Type: application/json' --data \
+        '{"enabled":true,"pin":{"set":"1234"},"email":"mario.rossi@example.it"}'
+    seed_one "sala Riunione" conference-rooms 850 -H 'Content-Type: application/json' --data \
+        '{"name":"Riunione","number":"850","user_pin":{"set":"4321"},"max_members":20}'
+    local spool owner folder index caller
+    spool=$(find /var/lib/yggdrasil -type d -path '*asterisk-var/spool' 2>/dev/null | head -n1)
+    if [ -n "$spool" ]; then
+        owner=$(stat -c '%U:%G' "$spool")
+        for folder in INBOX Old; do
+            mkdir -p "$spool/voicemail/tenant-$DEMO_TENANT/101/$folder"
+            index=0000
+            if [ "$folder" = INBOX ]; then caller='"Giulia Neri" <3471234567>'; else caller='<102>'; fi
+            printf ';\n; Message Information file\n;\n[message]\norigmailbox=101\ncallerid=%s\norigtime=%s\nduration=%s\n' \
+                "$caller" "$(date +%s)" 14 >"$spool/voicemail/tenant-$DEMO_TENANT/101/$folder/msg$index.txt"
+            cp /root/demo-benvenuto.wav "$spool/voicemail/tenant-$DEMO_TENANT/101/$folder/msg$index.wav"
+        done
+        chown -R "$owner" "$spool/voicemail"
+        say "messaggi nella casella di 101: scritti"
+    fi
 }
 
 case "${1:-}" in
