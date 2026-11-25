@@ -4,7 +4,6 @@
 //! `services::paging`, `services::secretary`). Qui si traducono solo i
 //! moduli e gli errori.
 
-use crate::services::cdr::shown_number;
 use crate::services::{
     ServiceError, classes, extensions as extension_service, paging, parking, secretary,
 };
@@ -16,7 +15,6 @@ use crate::ui_manage::{
     Entity, also_allowed, fail, redirect_to, rejected_field, tenant_call, with_status,
 };
 use yggdrasil_acl::{Level, Module, RequiredPermission};
-use yggdrasil_telephony::cdr::number::normalize;
 use yggdrasil_telephony::page_group::{AutoAnswer, PageGroup, PageMode};
 use yggdrasil_telephony::parking::{ParkState, ParkTimeout, ParkingLot};
 use yggdrasil_telephony::secretary_filter::{FilterExit, FilterStrategy, SecretaryFilter};
@@ -432,36 +430,15 @@ fn page_group_delete(tenant: String, name: String) -> ManageFuture<()> {
 
 // --- Filtro segretaria -----------------------------------------------------
 
-/// I numeri che passano come li vede l'utente: completi con
-/// `PersonalData: Lettura`, altrimenti censurati come nel registro chiamate.
 async fn shown_pass_numbers(
     context: &TenantContext,
     numbers: &[String],
     visible: bool,
 ) -> Result<Vec<String>, ManageError> {
-    if visible || numbers.is_empty() {
-        return Ok(numbers.to_vec());
-    }
-    let country = yggdrasil_telephony::settings::get_settings(&context.db)
+    secretary::shown_pass_numbers(context, numbers, visible)
         .await
-        .map_err(|error| fail(ServiceError::internal(error), Entity::Extension))?
-        .default_country;
-    Ok(numbers
-        .iter()
-        .map(|number| {
-            // Un pattern (`_0331X.`) non è un numero: censurarlo come tale
-            // mostrerebbe cifre inventate.
-            if number.starts_with('_') {
-                MASKED_PATTERN.to_string()
-            } else {
-                shown_number(&normalize(number, &country), false)
-            }
-        })
-        .collect())
+        .map_err(|error| fail(error, Entity::Extension))
 }
-
-/// Un pattern dei numeri che passano, nascosto.
-const MASKED_PATTERN: &str = "pattern nascosto";
 
 fn filter_form(filter: &SecretaryFilter, pass_numbers: Vec<String>) -> SecretaryFilterForm {
     let (no_answer, destination) = match &filter.no_answer {

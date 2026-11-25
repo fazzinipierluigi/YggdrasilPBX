@@ -442,6 +442,25 @@ async fn timeout_returns_to_parker() {
 }
 
 #[tokio::test]
+async fn timeout_does_not_free_blf_of_a_slot_taken_again() {
+    let h = harness().await;
+    h.set_timeout(1).await;
+    h.blind("b1", "");
+    h.wait_slot(701, Some(ParkState::Parked)).await;
+    h.wait_action("setvar b1 YGG_PARK_STEP=parked:auto:701")
+        .await;
+    // La scadenza tarda a scrivere il BLF: nel frattempo un'altra chiamata
+    // prende lo stesso slot.
+    *h.ari.set_variable_delay.lock().unwrap() = Duration::from_millis(800);
+    h.wait_slot(701, None).await;
+    let taken = record(701, "b2", ParkState::Parked, 60_000);
+    assert!(claim_slot(&h.acme, &taken).await.unwrap());
+    h.wait_action(&format!("continue b1 {TIMEOUT_EXIT}")).await;
+    settle().await;
+    assert_eq!(h.ari.device("acme", 701).last().unwrap(), "INUSE");
+}
+
+#[tokio::test]
 async fn parker_no_answer_goes_to_reserve() {
     // Il ritorno squilla dal dialplan (`return`, poi `fallback` senza
     // risposta: `return_no_answer_goes_to_fallback`). Il runtime manda la

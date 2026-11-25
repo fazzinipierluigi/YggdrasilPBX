@@ -121,6 +121,10 @@ pub async fn page(session: Session, args: &[String]) {
         page.busy().await;
         return;
     }
+    // Chi chiama sente il tono finché il primo membro non risponde.
+    if let Err(error) = page.ari().ring(page.caller()).await {
+        tracing::debug!("paging: tono di chiamata: {}", error.without_url());
+    }
     tracing::info!(phones = page.members.len(), "paging: annuncio avviato");
     page.run(Duration::from_secs(u64::from(group.max_seconds)))
         .await;
@@ -319,6 +323,9 @@ impl Page {
             return;
         }
         if !self.caller_in {
+            if let Err(error) = self.ari().stop_ring(self.caller()).await {
+                tracing::debug!("paging: fine tono: {}", error.without_url());
+            }
             if let Err(error) = self.ari().answer(self.caller()).await {
                 tracing::debug!("paging: risposta: {}", error.without_url());
             }

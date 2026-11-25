@@ -322,7 +322,10 @@ impl Kind for Extensions {
 
     /// Il filtro segretaria viene dopo i passi del follow-me, come nella web.
     fn after_items(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
-        secretary_filter::lines(secretary_filter::view(opened.more).as_ref())
+        secretary_filter::lines(
+            secretary_filter::view(opened.more).as_ref(),
+            opened.more_errors.get(1).is_some_and(Option::is_some),
+        )
     }
 
     fn items(opened: &Opened<Self>) -> Vec<Line<'static>> {

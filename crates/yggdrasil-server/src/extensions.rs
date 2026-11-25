@@ -19,8 +19,17 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
+use yggdrasil_acl::{
+    Authorized, EffectiveRoles, Elevated, Level, Module, PermissionDeclaration, RequiredPermission,
+    check_permission,
+};
 use yggdrasil_telephony::extension::{MobileForward, MobileMode};
+
+/// Numeri esterni completi: lo stesso permesso del registro chiamate.
+const PERSONAL_DATA_LETTURA: RequiredPermission = RequiredPermission {
+    module: Module::PersonalData,
+    level: Level::Lettura,
+};
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Elenco, operation: "extensions.secretary_filter.read", route: "GET /{tenant}/extensions/{number}/secretary-filter" }
@@ -420,9 +429,13 @@ async fn get_secretary_filter(
     _auth: Authorized,
     State(state): State<AppState>,
     Extension(tenant_ctx): Extension<TenantContext>,
+    Extension(EffectiveRoles(roles)): Extension<EffectiveRoles>,
+    elevated: Option<Extension<Elevated>>,
     Path(NumberPath { number }): Path<NumberPath>,
 ) -> Result<Response, ServiceError> {
-    let filter = secretary::get(&state, &tenant_ctx, &number).await?;
+    let elevated = elevated.is_some_and(|Extension(Elevated(value))| value);
+    let numbers_visible = check_permission(&roles, elevated, PERSONAL_DATA_LETTURA).is_ok();
+    let filter = secretary::get_for_viewer(&state, &tenant_ctx, &number, numbers_visible).await?;
     Ok(Json(filter).into_response())
 }
 

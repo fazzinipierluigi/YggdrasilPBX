@@ -9,6 +9,7 @@
 //! manca ancora.
 
 use super::astdb::{AstDb, AstDbError};
+use super::cdr::shown_number;
 use super::follow_me::stored_states;
 use super::queue_agents::SyncError;
 use super::{ServiceError, regenerate_and_reload};
@@ -16,6 +17,7 @@ use crate::tenant::{AppState, TenantContext};
 use mongodb::Database;
 use std::collections::BTreeSet;
 use yggdrasil_telephony::TelephonyError;
+use yggdrasil_telephony::cdr::number::normalize;
 use yggdrasil_telephony::config_gen::filter_key;
 use yggdrasil_telephony::secretary_filter::{
     self as domain, FilterExit, FilterStrategy, SecretaryFilter,
@@ -89,6 +91,51 @@ pub async fn get(
     domain::find_filter(&tenant.db, number)
         .await
         .map_err(ServiceError::internal)
+}
+
+/// Un pattern dei numeri che passano, nascosto.
+pub const MASKED_PATTERN: &str = "pattern nascosto";
+
+/// I numeri che passano come li vede l'utente: completi con
+/// `PersonalData: Lettura`, altrimenti censurati come nel registro chiamate.
+pub async fn shown_pass_numbers(
+    tenant: &TenantContext,
+    numbers: &[String],
+    visible: bool,
+) -> Result<Vec<String>, ServiceError> {
+    if visible || numbers.is_empty() {
+        return Ok(numbers.to_vec());
+    }
+    let country = yggdrasil_telephony::settings::get_settings(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?
+        .default_country;
+    Ok(numbers
+        .iter()
+        .map(|number| {
+            // Un pattern (`_0331X.`) non è un numero: censurarlo come tale
+            // mostrerebbe cifre inventate.
+            if number.starts_with('_') {
+                MASKED_PATTERN.to_string()
+            } else {
+                shown_number(&normalize(number, &country), false)
+            }
+        })
+        .collect())
+}
+
+/// Come [`get`], ma con i numeri che passano come li vede chi legge.
+pub async fn get_for_viewer(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    numbers_visible: bool,
+) -> Result<Option<SecretaryFilter>, ServiceError> {
+    let Some(mut filter) = get(state, tenant, number).await? else {
+        return Ok(None);
+    };
+    filter.pass_numbers = shown_pass_numbers(tenant, &filter.pass_numbers, numbers_visible).await?;
+    Ok(Some(filter))
 }
 
 /// Imposta il filtro (lo stato «attivo» non cambia) o lo toglie con `None`:

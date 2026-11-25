@@ -2736,6 +2736,29 @@ async fn dispatch_enforces_permissions() {
         assert!(!caller.contains("698765432"), "{caller}");
     }
 
+    // I numeri che passano del filtro arrivano censurati senza dati
+    // personali, pattern compresi.
+    add_extension(state, "acme", "102").await;
+    let mut filter =
+        yggdrasil_telephony::secretary_filter::SecretaryFilter::new("101", vec!["102".to_string()]);
+    filter.pass_numbers = vec!["+393331234567".to_string(), "_0331X.".to_string()];
+    yggdrasil_telephony::secretary_filter::create_filter(&state.mongo.tenant(&slug), &filter)
+        .await
+        .unwrap();
+    for client in [&mut gestore, &mut lettore] {
+        let view = client
+            .call(Op::SecretaryFilterGet {
+                number: "101".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(view["numbers_visible"], false);
+        assert_eq!(
+            view["form"]["pass_numbers"],
+            serde_json::json!(["+39 333 ••• •567", "pattern nascosto"])
+        );
+    }
+
     // Isolamento: il tenant `beta` non vede lotti né gruppi di `acme`.
     assert_eq!(
         beta.call(Op::ParkingLotsList).await.unwrap(),

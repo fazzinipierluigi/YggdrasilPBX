@@ -1872,3 +1872,26 @@ fn a_new_filter_starts_from_the_domain_defaults_and_can_be_removed() {
         }
     );
 }
+
+#[test]
+fn filter_read_failure_is_shown_not_loading_forever() {
+    let view = SecretaryFilterView {
+        form: None,
+        active: false,
+        numbers_visible: true,
+    };
+    let mut app = writer();
+    open_filtered(&mut app, &view);
+    // Rilettura del filtro che fallisce: nessuna vista, l'errore resta.
+    app.on_reply(
+        Purpose::Manage(Section::Extensions, Fetch::More(0, 1)),
+        Err(ClientError::Manage(ManageError::general(
+            "Asterisk non raggiungibile",
+        ))),
+    );
+    scroll_to_the_end(&mut app);
+    let out = content(&app);
+    assert!(out.contains("Asterisk non raggiungibile"), "{out}");
+    assert!(out.contains("Filtro segretaria"), "{out}");
+    assert!(!out.contains("Lettura…"), "{out}");
+}

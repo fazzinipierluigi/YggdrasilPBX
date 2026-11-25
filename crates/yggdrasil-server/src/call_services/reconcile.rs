@@ -29,7 +29,7 @@
 //!   `INUSE` solo per gli slot con un record rimasto.
 
 use super::paging::PAGE_BRIDGE_PREFIX;
-use super::parking::{Target, conversation, parked, renew_limit, reserved, set_blf};
+use super::parking::{Target, conversation, free_blf, parked, renew_limit, reserved, set_blf};
 use super::{ServicesAri, ServicesContext, Session, SessionEvent, Sessions, internal, to_fallback};
 use crate::services::ServiceError;
 use mongodb::bson::DateTime;
@@ -239,7 +239,7 @@ impl World<'_> {
                     if !live && !owned {
                         match release_slot(&db, &call.lot, call.slot, &call.channel).await {
                             Ok(true) => {
-                                set_blf(ari, slug, call.slot, false).await;
+                                free_blf(ari, &target, call.slot).await;
                                 report.removed += 1;
                             }
                             Ok(false) => {}
@@ -328,7 +328,7 @@ impl World<'_> {
                     }
                     match release_slot(&db, &call.lot, call.slot, &call.channel).await {
                         Ok(true) => {
-                            set_blf(ari, slug, call.slot, false).await;
+                            free_blf(ari, &target, call.slot).await;
                             report.removed += 1;
                         }
                         Ok(false) => {}

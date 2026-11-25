@@ -46,6 +46,8 @@ pub const PARK_BRIDGE_PREFIX: &str = "ygg-park-";
 pub const EMPTY_SLOT_SOUND: &str = "sound:pbx-invalidpark";
 /// Attesa massima della fine di un messaggio o dell'annuncio dello slot.
 const MESSAGE_WAIT: Duration = Duration::from_secs(10);
+/// Tentativi di liberare uno slot con MongoDB in errore.
+const RELEASE_ATTEMPTS: u32 = 30;
 /// Nuovo tentativo dopo un errore di MongoDB alla scadenza.
 const RETRY: Duration = Duration::from_secs(1);
 /// Variabile di canale con il numero di chi chiama.
@@ -87,6 +89,36 @@ pub(super) async fn set_blf(ari: &dyn ServicesAri, slug: &TenantSlug, slot: u32,
     {
         tracing::warn!("parcheggio: stato BLF dello slot {slot} non scritto: {error}");
     }
+}
+
+/// Libera il BLF dello slot dallo stato in DB: scrive libero, poi rilegge
+/// lo slot e, se un nuovo parcheggio lo ha già preso nel frattempo, riscrive
+/// occupato.
+pub(super) async fn free_blf(ari: &dyn ServicesAri, target: &Target, slot: u32) {
+    set_blf(ari, &target.slug, slot, false).await;
+    match list_parked(&target.db, None).await {
+        Ok(calls) if calls.iter().any(|call| call.slot == slot) => {
+            set_blf(ari, &target.slug, slot, true).await;
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!("parcheggio: slot non riletto per il BLF: {error}"),
+    }
+}
+
+/// Toglie il record dello slot ritentando ogni [`RETRY`] se MongoDB è in
+/// errore, così non resta un record orfano. `true` se l'ha tolto questa
+/// chiamata.
+async fn release_with_retry(db: &Database, lot: &str, slot: u32, channel: &str) -> bool {
+    for _ in 0..RELEASE_ATTEMPTS {
+        match release_slot(db, lot, slot, channel).await {
+            Ok(released) => return released,
+            Err(error) => {
+                tracing::warn!("parcheggio: slot non liberato: {error}; nuovo tentativo");
+                tokio::time::sleep(RETRY).await;
+            }
+        }
+    }
+    false
 }
 
 /// Valore non vuoto di una variabile di canale.
@@ -344,11 +376,8 @@ pub(super) async fn reserved(
                         // La prenotazione non deve restare: si prova a
                         // toglierla, e la chiamata va comunque alla riserva.
                         tracing::warn!("parcheggio: slot {slot} non parcheggiato: {error}");
-                        if release_slot(&target.db, &target.lot.name, slot, &consult)
-                            .await
-                            .unwrap_or(false)
-                        {
-                            set_blf(ari.as_ref(), &target.slug, slot, false).await;
+                        if release_with_retry(&target.db, &target.lot.name, slot, &consult).await {
+                            free_blf(ari.as_ref(), &target, slot).await;
                         }
                         continue_to(ari.as_ref(), &channel, &target, PARK_FALLBACK_EXTEN).await;
                     }
@@ -358,11 +387,8 @@ pub(super) async fn reserved(
             Some(SessionEvent::Stasis(
                 StasisEvent::End { channel } | StasisEvent::Destroyed { channel, .. },
             )) if channel == consult => {
-                if release_slot(&target.db, &target.lot.name, slot, &consult)
-                    .await
-                    .unwrap_or(false)
-                {
-                    set_blf(ari.as_ref(), &target.slug, slot, false).await;
+                if release_with_retry(&target.db, &target.lot.name, slot, &consult).await {
+                    free_blf(ari.as_ref(), &target, slot).await;
                 }
                 return;
             }
@@ -409,11 +435,8 @@ pub(super) async fn parked(
             Some(SessionEvent::Stasis(
                 StasisEvent::End { channel: gone } | StasisEvent::Destroyed { channel: gone, .. },
             )) if gone == channel => {
-                if release_slot(&target.db, &lot, slot, &channel)
-                    .await
-                    .unwrap_or(false)
-                {
-                    set_blf(ari.as_ref(), &target.slug, slot, false).await;
+                if release_with_retry(&target.db, &lot, slot, &channel).await {
+                    free_blf(ari.as_ref(), &target, slot).await;
                 }
                 return;
             }
@@ -459,7 +482,7 @@ async fn timeout_exit(ari: &dyn ServicesAri, target: &Target, call: &ParkedCall)
     if let Err(error) = ari.stop_moh(&call.channel).await {
         tracing::debug!("parcheggio: musica d'attesa: {error}");
     }
-    set_blf(ari, &target.slug, call.slot, false).await;
+    free_blf(ari, target, call.slot).await;
     log_step(ari, &call.channel, "timeout", &target.lot.name, call.slot).await;
     continue_to(ari, &call.channel, target, PARK_TIMEOUT_EXTEN).await;
 }
@@ -642,11 +665,8 @@ pub(super) async fn conversation(
                 if let Err(error) = ari.destroy_bridge(&bridge).await {
                     tracing::debug!("ripresa: bridge: {error}");
                 }
-                if release_slot(&target.db, &lot, slot, &recorded)
-                    .await
-                    .unwrap_or(false)
-                {
-                    set_blf(ari.as_ref(), &target.slug, slot, false).await;
+                if release_with_retry(&target.db, &lot, slot, &recorded).await {
+                    free_blf(ari.as_ref(), &target, slot).await;
                 }
                 return;
             }

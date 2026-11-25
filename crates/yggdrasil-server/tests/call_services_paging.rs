@@ -557,3 +557,21 @@ async fn transferred_member_is_closed_with_the_page() {
     h.wait_action("hangup xfer").await;
     h.wait_action("destroy ygg-page-p1").await;
 }
+
+#[tokio::test]
+async fn caller_hears_ring_until_first_member_joins() {
+    let h = harness().await;
+    h.page("p1");
+    h.wait_originated(2).await;
+    h.wait_action("ring p1").await;
+    // Nessun membro è ancora entrato: il tono non è stato fermato.
+    assert!(!h.ari.has("stop_ring p1"), "{:?}", h.ari.actions());
+    h.join("ygg-pm-p1-1", "p1");
+    h.wait_action("add ygg-page-p1 p1").await;
+    let actions = h.ari.actions();
+    let position = |needle: &str| actions.iter().position(|a| a == needle);
+    let ring = position("ring p1").unwrap();
+    let stop = position("stop_ring p1").unwrap();
+    let add = position("add ygg-page-p1 p1").unwrap();
+    assert!(ring < stop && stop < add, "{actions:?}");
+}

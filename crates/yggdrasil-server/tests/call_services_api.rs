@@ -1121,6 +1121,54 @@ async fn filter_requires_extensions_permission() {
 }
 
 #[tokio::test]
+async fn filter_masks_pass_numbers_without_personal_data() {
+    let f = fixture().await;
+    let app = app(&f.state);
+    let uri = "/acme/extensions/100/secretary-filter";
+    let writer = cookie_for(
+        &f.state,
+        "acme",
+        "w",
+        &[(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let reader = cookie_for(
+        &f.state,
+        "acme",
+        "r",
+        &[(Module::Extensions, Level::Elenco)],
+    )
+    .await;
+    let personal = cookie_for(
+        &f.state,
+        "acme",
+        "p",
+        &[
+            (Module::Extensions, Level::Elenco),
+            (Module::PersonalData, Level::Lettura),
+        ],
+    )
+    .await;
+    let body = json!({
+        "secretaries": ["101"],
+        "pass_numbers": ["+393331234567", "_0331X."],
+    });
+    let (status, _) = send(&app, json_request("PUT", uri, &writer, body)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, text) = send(&app, request("GET", uri, &reader)).await;
+    assert_eq!(
+        json_of(&text)["pass_numbers"],
+        json!(["+39 333 ••• •567", "pattern nascosto"])
+    );
+    let (_, text) = send(&app, request("GET", uri, &personal)).await;
+    assert_eq!(
+        json_of(&text)["pass_numbers"],
+        json!(["+393331234567", "_0331X."])
+    );
+}
+
+#[tokio::test]
 async fn tenants_are_isolated() {
     let f = fixture().await;
     let other = add_tenant(&f.state, "other").await;

@@ -638,7 +638,7 @@ CI scaffold, git con branch master/develop).
 ## PROSSIMA AZIONE CONCRETA
 Fase 2, pezzo 4 (servizi di chiamata: parcheggio, paging, filtro segretaria via ARI; spec
 `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`) completato sul branch
-`feat/phase2-call-services` il 2026-11-25: tredici task con review e la prova end-to-end (Task 14, review in corso)
+`feat/phase2-call-services` il 2026-11-25: tredici task con review e la prova end-to-end
 (sezione 16j) verde su debian-12 (1405 verifiche) e alpine-3.22 (1406). La prova ha corretto due
 difetti del registro chiamate (squilli dei telefoni del paging e della gamba `Local` delle
 segretarie). Limiti dichiarati: risposta automatica provata sulle intestazioni SIP e non su

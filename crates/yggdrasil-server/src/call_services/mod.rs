@@ -64,6 +64,10 @@ pub use reconcile::{ReconcileReport, reconcile};
 pub trait ServicesAri: Send + Sync {
     fn answer<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
     fn hangup<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
+    /// Fa sentire il tono di chiamata al canale.
+    fn ring<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
+    /// Ferma il tono di chiamata.
+    fn stop_ring<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
     /// Riproduce `media` in ordine, con l'id `id`.
     fn play<'a>(&'a self, channel: &'a str, id: &'a str, media: &'a [String]) -> AriFuture<'a, ()>;
     fn start_moh<'a>(&'a self, channel: &'a str, class: Option<&'a str>) -> AriFuture<'a, ()>;
@@ -106,6 +110,14 @@ impl ServicesAri for AriClient {
 
     fn hangup<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()> {
         Box::pin(AriClient::hangup(self, channel))
+    }
+
+    fn ring<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::ring(self, channel))
+    }
+
+    fn stop_ring<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::stop_ring(self, channel))
     }
 
     fn play<'a>(&'a self, channel: &'a str, id: &'a str, media: &'a [String]) -> AriFuture<'a, ()> {

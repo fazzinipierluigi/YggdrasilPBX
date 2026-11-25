@@ -26,6 +26,8 @@ pub struct FakeAri {
     failing: Mutex<HashMap<&'static str, usize>>,
     /// Ritardo di ogni `add_to_bridge`.
     pub add_delay: Mutex<Duration>,
+    /// Ritardo di ogni `set_variable`.
+    pub set_variable_delay: Mutex<Duration>,
     /// Ritardo di ogni `GET /bridges`.
     pub bridges_delay: Mutex<Duration>,
     /// Richieste di originate, in ordine; il canale creato è il
@@ -117,6 +119,16 @@ impl ServicesAri for FakeAri {
 
     fn hangup<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()> {
         self.log(format!("hangup {channel}"));
+        ok()
+    }
+
+    fn ring<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()> {
+        self.log(format!("ring {channel}"));
+        ok()
+    }
+
+    fn stop_ring<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()> {
+        self.log(format!("stop_ring {channel}"));
         ok()
     }
 
@@ -219,7 +231,11 @@ impl ServicesAri for FakeAri {
     ) -> AriFuture<'a, ()> {
         self.log(format!("setvar {channel} {name}={value}"));
         self.set_var(channel, name, value);
-        ok()
+        let delay = *self.set_variable_delay.lock().unwrap();
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            Ok(())
+        })
     }
 
     fn set_device_state<'a>(&'a self, device: &'a str, state: &'a str) -> AriFuture<'a, ()> {

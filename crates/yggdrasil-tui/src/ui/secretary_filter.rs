@@ -83,11 +83,14 @@ fn list_or_dash(values: &[String]) -> String {
 }
 
 /// Titolo, stato e dati del filtro.
-pub fn lines(view: Option<&SecretaryFilterView>) -> Vec<Line<'static>> {
+/// `failed`: la lettura è fallita (l'errore è già mostrato sopra).
+pub fn lines(view: Option<&SecretaryFilterView>, failed: bool) -> Vec<Line<'static>> {
     let mut lines = vec![Line::raw(""), heading("Filtro segretaria")];
     lines.push(Line::styled(FILTER_DESCRIPTION, muted_style()));
     let Some(view) = view else {
-        lines.push(Line::styled("Lettura…", muted_style()));
+        if !failed {
+            lines.push(Line::styled("Lettura…", muted_style()));
+        }
         return lines;
     };
     let Some(form) = &view.form else {
