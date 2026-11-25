@@ -123,6 +123,7 @@ async fn fixture() -> Fixture {
         active_calls: calls_rx,
         ari: None,
         hotdesk: HotDesk::new(Some(backend)),
+        services: Default::default(),
         asterisk_config_dir: dir.path().to_path_buf(),
         asterisk_data_dir: dir.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

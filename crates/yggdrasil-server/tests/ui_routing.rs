@@ -75,6 +75,7 @@ async fn fixture() -> Fixture {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         hotdesk: HotDesk::new(None),
+        services: Default::default(),
         asterisk_config_dir: config.0.clone(),
         asterisk_data_dir: config.0.clone(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

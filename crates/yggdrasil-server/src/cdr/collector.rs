@@ -97,6 +97,13 @@ use crate::call_services::parking::PARK_BRIDGE_PREFIX;
 
 /// Nome dei `UserEvent` scritti nel dialplan generato.
 const MARKER_EVENT: &str = "YggStep";
+
+/// Esito del passaggio `voicemail` con il messaggio salvato.
+pub const VOICEMAIL_LEFT: &str = "messaggio lasciato";
+/// Esito del passaggio `voicemail` senza messaggio (riaggancio prima del
+/// bip o errore della casella).
+pub const VOICEMAIL_NOT_LEFT: &str = "nessun messaggio";
+
 /// `detail` del passaggio `ring` verso il cellulare di un interno.
 const MOBILE_DETAIL: &str = "cellulare";
 /// Prefisso del context in cui nasce una chiamata in entrata da un trunk.
@@ -329,6 +336,9 @@ struct OpenCall {
     parked: Option<(String, String)>,
     /// Il passaggio `paging` è già nel percorso.
     paging: bool,
+    /// Passaggio `voicemail` aperto (indice nel percorso e ingresso nella
+    /// casella), in attesa dell'esito `voicemail_end`.
+    voicemail: Option<(usize, i64)>,
 }
 
 /// Canale entrato in un bridge di ripresa: chiave della sua chiamata, id e
@@ -1190,6 +1200,7 @@ impl OpenCall {
             past_statuses: HashSet::new(),
             parked: None,
             paging: false,
+            voicemail: None,
         }
     }
 
@@ -1358,6 +1369,35 @@ impl OpenCall {
                     });
                 }
             }
+            "voicemail" => {
+                let mailbox = bounded(&get("mailbox"));
+                if mailbox.is_empty() {
+                    return;
+                }
+                self.close_voicemail(at_ms, None);
+                let index = self.next_step_index();
+                if self.try_push_step(step("voicemail", mailbox)) {
+                    self.voicemail = Some((index, at_ms));
+                }
+            }
+            "voicemail_end" => {
+                // `VMSTATUS` vale `SUCCESS` solo se il messaggio è stato
+                // salvato; un riaggancio prima del bip lascia `FAILED` o
+                // niente.
+                let left = get("status") == "SUCCESS";
+                self.close_voicemail(at_ms, Some(left));
+            }
+            "voicemail_access" => {
+                // Casella vuota: `*98` o l'accesso da una rotta, la sceglie
+                // chi chiama.
+                self.push_step(step("voicemail_access", bounded(&get("mailbox"))));
+            }
+            "conference" => {
+                let room = bounded(&get("room"));
+                if !room.is_empty() {
+                    self.push_step(step("conference", room));
+                }
+            }
             "screened" => {
                 let extension = bounded(&get("extension"));
                 if !extension.is_empty() {
@@ -1471,6 +1511,25 @@ impl OpenCall {
                 });
             }
             _ => {}
+        }
+    }
+
+    /// Chiude il passaggio `voicemail` aperto: durata fino a `at_ms` ed esito
+    /// (`left`: messaggio lasciato; `None`: esito mai arrivato).
+    fn close_voicemail(&mut self, at_ms: i64, left: Option<bool>) {
+        let Some((index, started_ms)) = self.voicemail.take() else {
+            return;
+        };
+        if let Some(step) = self.steps.get_mut(index) {
+            step.duration_ms = Some((at_ms - started_ms).max(0));
+            step.outcome = left.map(|left| {
+                if left {
+                    VOICEMAIL_LEFT
+                } else {
+                    VOICEMAIL_NOT_LEFT
+                }
+                .to_string()
+            });
         }
     }
 
@@ -2071,6 +2130,10 @@ impl OpenCall {
     }
 
     fn finish(mut self, interrupted: bool) -> CompletedCall {
+        // Casella senza esito (marcatore perso): la durata arriva alla fine
+        // della chiamata, l'esito resta sconosciuto.
+        let last_ms = self.last_ms;
+        self.close_voicemail(last_ms, None);
         // Ultimo tentativo fallito, senza un trunk dopo: se il trunk ha
         // squillato l'esito è nello squillo, se era pieno resta il passaggio.
         if let Some(failed) = self.failed_attempt.take()

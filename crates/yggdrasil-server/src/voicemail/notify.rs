@@ -162,7 +162,7 @@ pub async fn scan_tenant(
 }
 
 /// Tipo dell'allegato dall'estensione del file audio.
-fn audio_content_type(path: &Path) -> &'static str {
+pub(crate) fn audio_content_type(path: &Path) -> &'static str {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some("wav" | "WAV") => "audio/wav",
         Some("gsm") => "audio/x-gsm",

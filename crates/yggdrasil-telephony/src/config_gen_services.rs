@@ -122,7 +122,8 @@
 //!   `tenant-{slug}-sys_vm97` con un exten per casella attiva; gli altri
 //!   sentono il rifiuto;
 //! - `*98`: `VoiceMailMain(@tenant-{slug})`, chiede numero e PIN;
-//! - `tenant-{slug}-conf_{sala}` ([`conference_context`]): `s` entra in
+//! - `tenant-{slug}-conf_{sala}` ([`conference_context`]): `s` scrive il
+//!   marcatore `kind: conference,room: {sala}` ed entra in
 //!   Stasis con `conf,{slug},{sala}` e il limite assoluto
 //!   [`CONF_LIMIT_S`]; [`CONF_FALLBACK_EXTEN`] (applicazione non connessa)
 //!   suona un messaggio e chiude, senza `ConfBridge` di riserva, che
@@ -1088,6 +1089,7 @@ fn voicemail_codes(apps: &AppTargets<'_>, out: &mut Services) {
         "*98",
         &[
             format!("Set(CHANNEL(language)={})", apps.language),
+            super::vm::access_marker(""),
             format!("VoiceMailMain(@{mailboxes})"),
             "Hangup()".to_string(),
         ],
@@ -1106,6 +1108,7 @@ fn voicemail_codes(apps: &AppTargets<'_>, out: &mut Services) {
                     "Set(CHANNEL(language)={})",
                     super::vm::box_language(mailbox, apps.language)
                 ),
+                super::vm::access_marker(number),
                 format!("VoiceMailMain({number}@{mailboxes}{skip})"),
                 "Hangup()".to_string(),
             ],
@@ -1130,16 +1133,17 @@ fn conferences_dialplan(
         let context = conference_context(slug, number);
         let fallback = format!("{context},{CONF_FALLBACK_EXTEN},1");
         let mut text = format!("[{context}]\n");
-        text.push_str(&exten_block(
-            "s",
-            &stasis_steps(
-                "",
-                apps.language,
-                &fallback,
-                Some(CONF_LIMIT_S),
-                &format!("conf,{slug},{number}"),
-            ),
+        let mut steps = vec![format!(
+            "UserEvent(YggStep,kind: conference,room: {number})"
+        )];
+        steps.extend(stasis_steps(
+            "",
+            apps.language,
+            &fallback,
+            Some(CONF_LIMIT_S),
+            &format!("conf,{slug},{number}"),
         ));
+        text.push_str(&exten_block("s", &steps));
         text.push_str(&exten_block(
             CONF_FALLBACK_EXTEN,
             &[

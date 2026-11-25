@@ -10,6 +10,12 @@ use yggdrasil_db::TenantSlug;
 
 pub const SESSION_COOKIE_NAME: &str = "ygg_session";
 
+/// Utente della sessione del tenant (l'id del soggetto della sessione),
+/// inserito da [`authenticate_tenant_user`] per chi deve scriverlo
+/// nell'audit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantUser(pub String);
+
 #[derive(Debug)]
 pub enum AuthRejection {
     /// Risposta 401. Porta il jar non firmato della richiesta: se conteneva il cookie
@@ -58,6 +64,9 @@ pub async fn authenticate_tenant_user(
     request
         .extensions_mut()
         .insert(Elevated(principal.elevated));
+    request
+        .extensions_mut()
+        .insert(TenantUser(principal.user_id));
 
     Ok(next.run(request).await)
 }

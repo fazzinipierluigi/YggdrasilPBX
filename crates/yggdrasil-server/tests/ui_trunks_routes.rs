@@ -82,6 +82,7 @@ async fn fixture_with(
         active_calls: calls_rx,
         ari,
         hotdesk: Default::default(),
+        services: Default::default(),
         asterisk_config_dir: config.0.clone(),
         asterisk_data_dir: config.0.clone(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

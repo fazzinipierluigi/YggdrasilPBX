@@ -61,8 +61,9 @@ pub enum SpoolError {
     Io(#[from] io::Error),
 }
 
-/// Cartella di una casella.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Cartella di una casella: `inbox` («nuovi») e `old` («vecchi») in JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Folder {
     Inbox,
     Old,
@@ -442,17 +443,45 @@ pub fn list(mailbox: &Mailbox) -> Result<Vec<VmMessage>, SpoolError> {
     Ok(all)
 }
 
-/// File audio del messaggio: il `.wav` se c'è, altrimenti il primo file che
-/// non sia il `.txt`. `None` se il messaggio non c'è. Il percorso vale
-/// finché un'altra operazione non rinumera la cartella. Come [`list`] prende
-/// solo il mutex interno al processo, non il blocco di cartella.
-pub fn audio_path(mailbox: &Mailbox, id: &str) -> Result<Option<PathBuf>, SpoolError> {
+/// Quale messaggio: la prima copia di `id` (vedi [`VmMessage::id`]) o la
+/// riga `index` della cartella, solo se ha ancora quell'`id`.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    First(&'a str),
+    At(Folder, u32, &'a str),
+}
+
+impl Target<'_> {
+    fn folder(self, mailbox: &Mailbox) -> io::Result<Option<Folder>> {
+        match self {
+            Target::First(id) => find_folder(mailbox, id),
+            Target::At(folder, _, _) => Ok(Some(folder)),
+        }
+    }
+
+    fn locate(self, mailbox: &Mailbox, folder: Folder) -> io::Result<Option<Vec<PathBuf>>> {
+        match self {
+            Target::First(id) => Ok(locate(mailbox, folder, id)?.map(|(_, group)| group)),
+            Target::At(_, index, id) => {
+                let current = read_messages(mailbox, folder)?
+                    .iter()
+                    .any(|message| message.index == index && message.id == id);
+                if !current {
+                    return Ok(None);
+                }
+                Ok(scan(&mailbox.folder_dir(folder))?.remove(&index))
+            }
+        }
+    }
+}
+
+fn audio_of(mailbox: &Mailbox, target: Target<'_>) -> Result<Option<PathBuf>, SpoolError> {
     let process = lock_in_process(mailbox);
     let _guard = process.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(folder) = find_folder(mailbox, id)? else {
+    let Some(folder) = target.folder(mailbox)? else {
         return Ok(None);
     };
-    let Some((_, group)) = locate(mailbox, folder, id)? else {
+    let Some(group) = target.locate(mailbox, folder)? else {
         return Ok(None);
     };
     let audio = group
@@ -466,17 +495,34 @@ pub fn audio_path(mailbox: &Mailbox, id: &str) -> Result<Option<PathBuf>, SpoolE
     Ok(audio.cloned())
 }
 
-/// Sposta il messaggio nell'altra cartella (in coda) e rinumera quella di
-/// partenza. L'`id` non cambia. Restituisce `false` se il messaggio non c'è.
-/// Già nella cartella richiesta: nessuna modifica, `true`.
-pub fn move_to(mailbox: &Mailbox, id: &str, target: Folder) -> Result<bool, SpoolError> {
+/// File audio del messaggio: il `.wav` se c'è, altrimenti il primo file che
+/// non sia il `.txt`. `None` se il messaggio non c'è. Il percorso vale
+/// finché un'altra operazione non rinumera la cartella. Come [`list`] prende
+/// solo il mutex interno al processo, non il blocco di cartella.
+pub fn audio_path(mailbox: &Mailbox, id: &str) -> Result<Option<PathBuf>, SpoolError> {
+    audio_of(mailbox, Target::First(id))
+}
+
+/// Come [`audio_path`] per la riga `index` di `folder`: `None` se a
+/// quell'indice non c'è più il messaggio `id` (una riga dell'elenco ormai
+/// vecchia, o un altro messaggio con la stessa chiave).
+pub fn audio_at(
+    mailbox: &Mailbox,
+    folder: Folder,
+    index: u32,
+    id: &str,
+) -> Result<Option<PathBuf>, SpoolError> {
+    audio_of(mailbox, Target::At(folder, index, id))
+}
+
+fn move_of(mailbox: &Mailbox, which: Target<'_>, target: Folder) -> Result<bool, SpoolError> {
     let process = lock_in_process(mailbox);
     let _guard = process.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(source) = find_folder(mailbox, id)? else {
+    let Some(source) = which.folder(mailbox)? else {
         return Ok(false);
     };
     if source == target {
-        return Ok(true);
+        return Ok(which.locate(mailbox, source)?.is_some());
     }
     let (source_dir, target_dir) = (mailbox.folder_dir(source), mailbox.folder_dir(target));
     fs::DirBuilder::new()
@@ -491,7 +537,7 @@ pub fn move_to(mailbox: &Mailbox, id: &str, target: Folder) -> Result<bool, Spoo
     };
     let _first = DirLock::acquire(first)?;
     let _second = DirLock::acquire(second)?;
-    let Some((_, group)) = locate(mailbox, source, id)? else {
+    let Some(group) = which.locate(mailbox, source)? else {
         return Ok(false);
     };
     let mut attempts = 0;
@@ -511,17 +557,34 @@ pub fn move_to(mailbox: &Mailbox, id: &str, target: Folder) -> Result<bool, Spoo
     Ok(true)
 }
 
-/// Cancella il messaggio (tutti i suoi file, il `.txt` per primo) e rinumera
-/// la cartella senza buchi. Restituisce `false` se non c'è.
-pub fn delete(mailbox: &Mailbox, id: &str) -> Result<bool, SpoolError> {
+/// Sposta il messaggio nell'altra cartella (in coda) e rinumera quella di
+/// partenza. L'`id` non cambia. Restituisce `false` se il messaggio non c'è.
+/// Già nella cartella richiesta: nessuna modifica, `true`.
+pub fn move_to(mailbox: &Mailbox, id: &str, target: Folder) -> Result<bool, SpoolError> {
+    move_of(mailbox, Target::First(id), target)
+}
+
+/// Come [`move_to`] per la riga `index` di `folder`: `false` se a
+/// quell'indice non c'è più il messaggio `id`.
+pub fn move_at(
+    mailbox: &Mailbox,
+    folder: Folder,
+    index: u32,
+    id: &str,
+    target: Folder,
+) -> Result<bool, SpoolError> {
+    move_of(mailbox, Target::At(folder, index, id), target)
+}
+
+fn delete_of(mailbox: &Mailbox, which: Target<'_>) -> Result<bool, SpoolError> {
     let process = lock_in_process(mailbox);
     let _guard = process.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(folder) = find_folder(mailbox, id)? else {
+    let Some(folder) = which.folder(mailbox)? else {
         return Ok(false);
     };
     let dir = mailbox.folder_dir(folder);
     let _lock = DirLock::acquire(&dir)?;
-    let Some((_, mut group)) = locate(mailbox, folder, id)? else {
+    let Some(mut group) = which.locate(mailbox, folder)? else {
         return Ok(false);
     };
     group.sort_by_key(|path| !extension_of(path).eq_ignore_ascii_case("txt"));
@@ -534,6 +597,59 @@ pub fn delete(mailbox: &Mailbox, id: &str) -> Result<bool, SpoolError> {
     }
     renumber(&dir)?;
     Ok(true)
+}
+
+/// Cancella il messaggio (tutti i suoi file, il `.txt` per primo) e rinumera
+/// la cartella senza buchi. Restituisce `false` se non c'è.
+pub fn delete(mailbox: &Mailbox, id: &str) -> Result<bool, SpoolError> {
+    delete_of(mailbox, Target::First(id))
+}
+
+/// Come [`delete`] per la riga `index` di `folder`: `false` se a
+/// quell'indice non c'è più il messaggio `id`.
+pub fn delete_at(
+    mailbox: &Mailbox,
+    folder: Folder,
+    index: u32,
+    id: &str,
+) -> Result<bool, SpoolError> {
+    delete_of(mailbox, Target::At(folder, index, id))
+}
+
+/// Saluti della casella registrati dal telefono (file `unavail.*`,
+/// `busy.*` e `greet.*` di `app_voicemail` nella cartella della casella).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Greetings {
+    pub unavailable: bool,
+    pub busy: bool,
+    pub name: bool,
+}
+
+/// Quali saluti ha la casella; casella assente: nessuno.
+pub fn greetings(mailbox: &Mailbox) -> Result<Greetings, SpoolError> {
+    let mut found = Greetings::default();
+    let entries = match fs::read_dir(&mailbox.dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(found),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let name = entry?.file_name();
+        let Some(stem) = name
+            .to_str()
+            .and_then(|name| name.split_once('.'))
+            .map(|(stem, _)| stem)
+        else {
+            continue;
+        };
+        match stem {
+            "unavail" => found.unavailable = true,
+            "busy" => found.busy = true,
+            "greet" => found.name = true,
+            _ => {}
+        }
+    }
+    Ok(found)
 }
 
 /// Sposta l'intera casella in `tenant-{slug}/deleted/{interno}-{AAAAMMGG-hhmmss}`

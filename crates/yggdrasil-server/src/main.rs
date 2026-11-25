@@ -184,6 +184,8 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::ring_groups::router(state.clone()))
         .merge(yggdrasil_server::parking::router(state.clone()))
         .merge(yggdrasil_server::paging::router(state.clone()))
+        .merge(yggdrasil_server::voicemail::rest::router(state.clone()))
+        .merge(yggdrasil_server::conferences::router(state.clone()))
         .merge(yggdrasil_server::active_calls::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state))
 }
@@ -352,6 +354,7 @@ async fn service_main() {
             active_calls: active_calls_rx.clone(),
             ari: None,
             hotdesk: Default::default(),
+            services: Default::default(),
             // Placeholder legittimo: in setup mode nessuna rotta di dominio
             // Extensions/Trunks/Queues è raggiungibile, il valore non verrà
             // mai letto.
@@ -465,6 +468,7 @@ async fn service_main() {
                 asterisk_config.ari_password.clone(),
             )),
         ))),
+        services: Default::default(),
         asterisk_config_dir: asterisk_config.config_dir.clone(),
         asterisk_data_dir: asterisk_config.data_dir.clone(),
         asterisk_control: asterisk_control_tx,
@@ -513,6 +517,7 @@ async fn service_main() {
 
     let cdr_mongo = state.mongo.clone();
     let hotdesk = state.hotdesk.clone();
+    let services = state.services.clone();
     let served = run_with_asterisk(
         config,
         placeholder_app(state),
@@ -526,6 +531,7 @@ async fn service_main() {
         cdr_mongo,
         Some(local_channel),
         hotdesk,
+        services,
     )
     .await;
     // Anche se il servizio è fallito: il task notturno si ferma e una
@@ -568,6 +574,7 @@ mod tests {
             active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
             ari: None,
             hotdesk: Default::default(),
+            services: Default::default(),
             asterisk_config_dir: std::env::temp_dir(),
             asterisk_data_dir: std::env::temp_dir(),
             asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

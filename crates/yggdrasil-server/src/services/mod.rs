@@ -12,8 +12,10 @@
 //! [`ServiceError::into_response`], la UI con i propri messaggi.
 
 pub mod astdb;
+pub mod audit;
 pub mod cdr;
 pub mod classes;
+pub mod conferences;
 mod error;
 pub mod extensions;
 pub mod follow_me;
@@ -29,8 +31,10 @@ pub mod ring_groups;
 pub mod routes;
 pub mod schedules;
 pub mod secretary;
+pub mod settings;
 pub mod sounds;
 pub mod trunks;
+pub mod voicemail;
 
 pub use error::ServiceError;
 

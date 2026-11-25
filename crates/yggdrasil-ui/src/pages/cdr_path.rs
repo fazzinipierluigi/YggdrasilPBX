@@ -301,6 +301,17 @@ fn entry(steps: &[CdrStepRow], index: usize, total_ms: i64) -> Option<Entry> {
         "park_timeout" => (Icon::QueueLeave, Tone::Neutral, shared_sentence(step), mark),
         "paging" => (Icon::Talk, Tone::Neutral, shared_sentence(step), mark),
         "screened" => (Icon::Split, Tone::Neutral, shared_sentence(step), mark),
+        // Casella vocale e conferenze: frase condivisa con la TUI.
+        "voicemail" => {
+            let tone = match outcome {
+                Some("messaggio lasciato") => Tone::Ok,
+                Some(_) => Tone::Ko,
+                None => Tone::Neutral,
+            };
+            (Icon::Talk, tone, shared_sentence(step), mark)
+        }
+        "voicemail_access" => (Icon::Route, Tone::Neutral, shared_sentence(step), mark),
+        "conference" => (Icon::Talk, Tone::Neutral, shared_sentence(step), mark),
         "passed_by_secretary" => (Icon::Transfer, Tone::Neutral, shared_sentence(step), mark),
         "outbound_trunk" => {
             let result = outcome_detail(outcome, &["risposto"]);

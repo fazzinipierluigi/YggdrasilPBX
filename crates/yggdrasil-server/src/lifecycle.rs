@@ -53,6 +53,7 @@ pub async fn run_with_asterisk(
     mongo: std::sync::Arc<yggdrasil_db::MongoContext>,
     local_channel: Option<crate::tui_channel::LocalChannel>,
     hotdesk: crate::services::astdb::HotDesk,
+    services: crate::call_services::ServicesShared,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
     let cancel_for_task = cancel.clone();
@@ -142,7 +143,10 @@ pub async fn run_with_asterisk(
         asterisk_config.ari_password.clone(),
     );
     let services_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
-    let services_context = crate::call_services::ServicesContext::new(mongo.clone());
+    // Stesso registro delle sale e stesso collegamento dello stato HTTP: i
+    // comandi del pannello agiscono sulle sale vive.
+    let services_context =
+        crate::call_services::ServicesContext::with_shared(mongo.clone(), &services);
     let services_fut = async move {
         crate::call_services::run_call_services(
             services_client,

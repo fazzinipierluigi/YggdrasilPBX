@@ -93,6 +93,11 @@ pub struct AppState {
     /// sequenze intrecciate lascerebbero un utente in due postazioni) e
     /// chiavi orfane. Lo stesso valore va a `run_with_asterisk`.
     pub hotdesk: crate::services::astdb::HotDesk,
+    /// Sale di conferenza aperte e collegamento all'applicazione ARI dei
+    /// servizi di chiamata: lo stesso valore va a `run_with_asterisk`, così
+    /// i comandi REST agiscono sulle sale vive. Senza applicazione collegata
+    /// (modalità setup, test senza Asterisk) i comandi rispondono 503.
+    pub services: crate::call_services::ServicesShared,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

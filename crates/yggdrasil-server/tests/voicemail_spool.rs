@@ -362,6 +362,7 @@ async fn deleting_the_extension_archives_the_box() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         hotdesk: Default::default(),
+        services: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

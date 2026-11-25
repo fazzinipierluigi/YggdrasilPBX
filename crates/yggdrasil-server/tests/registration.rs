@@ -24,6 +24,7 @@ async fn state(ari: Option<AriClient>) -> AppState {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari,
         hotdesk: Default::default(),
+        services: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

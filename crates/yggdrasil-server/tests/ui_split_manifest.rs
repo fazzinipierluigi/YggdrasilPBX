@@ -34,6 +34,7 @@ async fn pages_render_whatever_the_working_directory_contains() {
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         hotdesk: Default::default(),
+        services: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

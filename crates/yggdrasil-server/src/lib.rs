@@ -37,6 +37,7 @@ pub mod call_routes;
 pub mod call_services;
 pub mod cdr;
 pub mod classes;
+pub mod conferences;
 mod config;
 pub mod extensions;
 mod health;

@@ -384,6 +384,17 @@ impl Rooms {
             .cloned()
     }
 
+    /// La sala `number` del tenant `slug` è aperta e bloccata.
+    pub async fn is_locked(&self, slug: &str, number: &str) -> bool {
+        match self.get(slug, number) {
+            Some(shared) => {
+                let room = shared.lock().await;
+                !room.closed && room.locked
+            }
+            None => false,
+        }
+    }
+
     /// Lock della sala aperta, creata se non c'è.
     async fn open(&self, slug: &str, number: &str) -> OwnedMutexGuard<Room> {
         loop {

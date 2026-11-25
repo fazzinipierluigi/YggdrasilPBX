@@ -265,6 +265,9 @@ pub struct ServicesContext {
     /// Sale di conferenza aperte, condivise dalle sessioni dei partecipanti
     /// e dai comandi del pannello ([`conference::ConferenceControl`]).
     pub conferences: conference::Rooms,
+    /// ARI dell'applicazione mentre il dispatcher è collegato: la usano i
+    /// comandi del pannello ([`ServicesShared::conference_control`]).
+    link: ServicesLink,
 }
 
 impl ServicesContext {
@@ -273,7 +276,82 @@ impl ServicesContext {
         Self {
             mongo,
             conferences: conference::Rooms::default(),
+            link: ServicesLink::default(),
         }
+    }
+
+    /// Contesto con il registro delle sale e il collegamento di `shared`,
+    /// gli stessi dello stato HTTP: i comandi REST agiscono sulle sale vive.
+    pub fn with_shared(mongo: Arc<MongoContext>, shared: &ServicesShared) -> Self {
+        Self {
+            mongo,
+            conferences: shared.conferences.clone(),
+            link: shared.link.clone(),
+        }
+    }
+}
+
+/// ARI dell'applicazione [`SERVICES_APP`], presente dal primo `Connected`
+/// del dispatcher fino alla sua fine.
+#[derive(Clone, Default)]
+struct ServicesLink(Arc<std::sync::RwLock<Option<Arc<dyn ServicesAri>>>>);
+
+impl ServicesLink {
+    fn set(&self, ari: Option<Arc<dyn ServicesAri>>) {
+        *self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ari;
+    }
+
+    fn get(&self) -> Option<Arc<dyn ServicesAri>> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// Parte dei servizi di chiamata condivisa con lo stato HTTP
+/// (`AppState::services`): registro delle sale aperte e collegamento
+/// all'applicazione ARI. Lo stesso valore va a `run_with_asterisk`, che ne
+/// fa il [`ServicesContext`] del dispatcher ([`ServicesContext::with_shared`]).
+#[derive(Clone, Default)]
+pub struct ServicesShared {
+    conferences: conference::Rooms,
+    link: ServicesLink,
+}
+
+impl ServicesShared {
+    /// Registro delle sale aperte.
+    pub fn conferences(&self) -> &conference::Rooms {
+        &self.conferences
+    }
+
+    /// Collega a mano l'ARI dell'applicazione (il dispatcher lo fa al
+    /// `Connected`).
+    pub fn attach(&self, ari: Arc<dyn ServicesAri>) {
+        self.link.set(Some(ari));
+    }
+
+    /// L'applicazione ARI è collegata.
+    pub fn is_attached(&self) -> bool {
+        self.link.get().is_some()
+    }
+
+    /// Comandi del pannello sulle sale vive; `Unavailable` se l'applicazione
+    /// ARI non è collegata.
+    pub fn conference_control(
+        &self,
+        mongo: Arc<MongoContext>,
+    ) -> Result<conference::ConferenceControl, ServiceError> {
+        let ari = self.link.get().ok_or_else(|| ServiceError::Unavailable {
+            message: "servizi di chiamata non connessi ad Asterisk: riprova fra poco".to_string(),
+        })?;
+        Ok(conference::ConferenceControl::new(
+            ServicesContext::with_shared(mongo, self),
+            ari,
+        ))
     }
 }
 
@@ -487,6 +565,8 @@ pub async fn run_services(
     while let Some(StasisMessage { channel, event }) = receiver.recv().await {
         match event {
             StasisEvent::Connected => {
+                // Da qui i comandi del pannello hanno l'ARI dell'applicazione.
+                context.link.set(Some(ari.clone()));
                 // Fuori dal giro degli eventi; una riconnessione nuova prende
                 // il posto di quella ancora in corso.
                 if let Some(previous) = reconciling.take() {
@@ -551,6 +631,7 @@ pub async fn run_services(
     if let Some(running) = reconciling {
         running.abort();
     }
+    context.link.set(None);
 }
 
 /// Primo intervallo fra due tentativi di riconciliazione; raddoppia fino a

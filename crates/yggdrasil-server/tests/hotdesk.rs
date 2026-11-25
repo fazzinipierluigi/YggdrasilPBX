@@ -230,6 +230,7 @@ async fn state(
         // Età minima degli orfani azzerata: i test fanno riallineamenti
         // consecutivi; il valore vero è provato a parte.
         hotdesk: HotDesk::new(astdb).with_orphan_min_age(std::time::Duration::ZERO),
+        services: Default::default(),
         asterisk_config_dir: config_dir.to_path_buf(),
         asterisk_data_dir: config_dir.to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

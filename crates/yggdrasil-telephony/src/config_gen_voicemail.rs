@@ -46,6 +46,13 @@
 //! - `tenant-{slug}-sys_vmmain` ([`main_context`]): `VoiceMailMain` che chiede
 //!   numero e PIN, per la destinazione `voicemail_main`;
 //! - `*97` e `*98` stanno in `config_gen_services.rs`.
+//!
+//! Marcatori del registro chiamate: `kind: voicemail,mailbox: {casella}`
+//! prima di `VoiceMail`, con l'esito `kind: voicemail_end,status:
+//! ${VMSTATUS}` dall'exten [`VOICEMAIL_END_EXTEN`], eseguito come
+//! `hangup_handler` (vale anche per chi riaggancia dopo il bip);
+//! `kind: voicemail_access,mailbox: {casella}` ([`access_marker`], vuota per
+//! `*98` e `voicemail_main`) prima di `VoiceMailMain`.
 
 use super::{context_name, dialplan_name, exten_block};
 use crate::error::TelephonyError;
@@ -365,20 +372,42 @@ pub(super) fn box_dialplan(
 ) -> String {
     let number = mailbox.extension.as_str();
     let language = box_language(mailbox, tenant_language);
-    let mut text = format!("[{}]\n", box_context(slug, number));
+    let context = box_context(slug, number);
+    let mut text = format!("[{context}]\n");
     for greeting in [Greeting::Unavailable, Greeting::Busy, Greeting::None] {
         let flag = greeting.flag();
         text.push_str(&exten_block(
             flag,
             &[
                 format!("Set(CHANNEL(language)={language})"),
+                format!("UserEvent(YggStep,kind: voicemail,mailbox: {number})"),
+                format!("Set(CHANNEL(hangup_handler_push)={context},{VOICEMAIL_END_EXTEN},1)"),
                 format!("VoiceMail({number}@{},{flag})", voicemail_context(slug)),
                 "Hangup()".to_string(),
             ],
         ));
     }
+    text.push_str(&exten_block(
+        VOICEMAIL_END_EXTEN,
+        &[
+            "UserEvent(YggStep,kind: voicemail_end,status: ${VMSTATUS})".to_string(),
+            "Return()".to_string(),
+        ],
+    ));
     text.push('\n');
     text
+}
+
+/// Exten del context della casella eseguito alla chiusura del canale
+/// (`hangup_handler_push` prima di `VoiceMail`): scrive l'esito
+/// (`VMSTATUS`) per il registro chiamate, anche se chi chiama riaggancia
+/// durante la registrazione.
+pub(super) const VOICEMAIL_END_EXTEN: &str = "vmend";
+
+/// Marcatore dell'accesso alla casella `mailbox` (vuoto: la casella la
+/// sceglie chi chiama) per il registro chiamate.
+pub(super) fn access_marker(mailbox: &str) -> String {
+    format!("UserEvent(YggStep,kind: voicemail_access,mailbox: {mailbox})")
 }
 
 /// Context [`main_context`]: `VoiceMailMain` chiede numero e PIN; dopo
@@ -391,6 +420,7 @@ pub(super) fn main_dialplan(slug: &str, language: &str) -> String {
             "s",
             &[
                 format!("Set(CHANNEL(language)={language})"),
+                access_marker(""),
                 format!("VoiceMailMain(@{})", voicemail_context(slug)),
                 "Hangup()".to_string(),
             ],

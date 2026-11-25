@@ -434,6 +434,19 @@ pub fn step_sentence(step: &CdrStepRow) -> String {
         "park_timeout" => format!("Timeout parcheggio: slot {subject}{}", park_lot(step)),
         "paging" if subject.is_empty() => "Paging".to_string(),
         "paging" => format!("Paging {subject}"),
+        "voicemail" => match (&step.outcome, step.duration_ms) {
+            (Some(outcome), Some(duration)) => {
+                format!(
+                    "Casella vocale {subject} → {outcome} ({})",
+                    format_duration(duration)
+                )
+            }
+            (Some(outcome), None) => format!("Casella vocale {subject} → {outcome}"),
+            (None, _) => format!("Casella vocale {subject}"),
+        },
+        "voicemail_access" if subject.is_empty() => "Accesso alla casella".to_string(),
+        "voicemail_access" => format!("Accesso alla casella {subject}"),
+        "conference" => format!("Conferenza nella sala {subject}"),
         "screened" => format!("Filtrata: filtro segretaria dell'interno {subject}"),
         "passed_by_secretary" => match &step.from {
             Some(from) => format!("Passata dalla segretaria {from} all'interno {subject}"),
@@ -581,6 +594,16 @@ pub fn step_columns(step: &CdrStepRow) -> [String; 5] {
             outcome,
         ),
         "paging" => ("Paging", subject, outcome),
+        "voicemail" => ("Casella vocale", format!("casella {subject}"), outcome),
+        "voicemail_access" if subject.is_empty() => {
+            ("Accesso alla casella", String::new(), outcome)
+        }
+        "voicemail_access" => (
+            "Accesso alla casella",
+            format!("casella {subject}"),
+            outcome,
+        ),
+        "conference" => ("Conferenza", format!("sala {subject}"), outcome),
         "screened" => ("Filtrata", format!("interno {subject}"), outcome),
         "passed_by_secretary" => (
             "Passata dalla segretaria",

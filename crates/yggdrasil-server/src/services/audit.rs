@@ -1,0 +1,68 @@
+//! Registro di audit del tenant: chi ha fatto un'azione su dati personali e
+//! su quale oggetto (per ora l'ascolto e il download dei messaggi vocali,
+//! spec `2026-11-25-phase2-voicemail-conferences-design.md`, §6). Una voce
+//! porta l'utente, l'azione e l'oggetto (il numero della casella), mai il
+//! contenuto: niente chiamante né numeri esterni.
+
+use super::ServiceError;
+use mongodb::Database;
+use mongodb::bson::{DateTime, doc};
+use serde::{Deserialize, Serialize};
+
+/// Collezione del database del tenant.
+pub const AUDIT_COLLECTION: &str = "audit_log";
+
+/// Ascolto di un messaggio vocale; l'oggetto è la casella.
+pub const VOICEMAIL_LISTEN: &str = "voicemail.listen";
+/// Download di un messaggio vocale; l'oggetto è la casella.
+pub const VOICEMAIL_DOWNLOAD: &str = "voicemail.download";
+
+/// Una voce del registro.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub at: DateTime,
+    /// Id dell'utente della sessione.
+    pub user: String,
+    pub action: String,
+    pub subject: String,
+}
+
+/// Scrive la voce. Se non riesce l'azione non va fatta: chi chiama
+/// restituisce l'errore invece del dato.
+pub async fn record(
+    db: &Database,
+    user: &str,
+    action: &str,
+    subject: &str,
+) -> Result<(), ServiceError> {
+    let entry = AuditEntry {
+        at: DateTime::now(),
+        user: user.to_string(),
+        action: action.to_string(),
+        subject: subject.to_string(),
+    };
+    db.collection::<AuditEntry>(AUDIT_COLLECTION)
+        .insert_one(entry)
+        .await
+        .map_err(ServiceError::internal)?;
+    Ok(())
+}
+
+/// Le voci, dalla più vecchia.
+pub async fn list(db: &Database) -> Result<Vec<AuditEntry>, ServiceError> {
+    let mut cursor = db
+        .collection::<AuditEntry>(AUDIT_COLLECTION)
+        .find(doc! {})
+        .sort(doc! { "at": 1, "_id": 1 })
+        .await
+        .map_err(ServiceError::internal)?;
+    let mut entries = Vec::new();
+    while cursor.advance().await.map_err(ServiceError::internal)? {
+        entries.push(
+            cursor
+                .deserialize_current()
+                .map_err(ServiceError::internal)?,
+        );
+    }
+    Ok(entries)
+}
