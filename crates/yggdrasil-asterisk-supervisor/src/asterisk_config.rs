@@ -15,6 +15,16 @@ pub fn sounds_base_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("sounds")
 }
 
+/// Radice dello spool delle caselle vocali di `app_voicemail`
+/// (`astspooldir` = `<data_dir>/asterisk-var/spool`, più `voicemail`):
+/// sotto ci sono `tenant-{slug}/{interno}/INBOX|Old`.
+pub fn voicemail_spool_dir(data_dir: &Path) -> PathBuf {
+    data_dir
+        .join("asterisk-var")
+        .join("spool")
+        .join("voicemail")
+}
+
 /// File delle caselle vocali, generato dalla telefonia
 /// (`yggdrasil_telephony::config_gen::VOICEMAIL_CONF`).
 pub const VOICEMAIL_CONF: &str = "voicemail.conf";

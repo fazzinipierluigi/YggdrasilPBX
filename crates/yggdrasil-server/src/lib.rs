@@ -82,6 +82,7 @@ pub mod ui_rules;
 pub mod ui_schedules;
 pub mod ui_status;
 pub mod ui_trunks;
+pub mod voicemail;
 pub mod voicemail_watch;
 
 pub use config::{

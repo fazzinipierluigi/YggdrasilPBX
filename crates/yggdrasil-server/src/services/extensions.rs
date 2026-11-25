@@ -246,9 +246,34 @@ pub async fn delete_extension(
     if !deleted {
         return Err(ServiceError::NotFound);
     }
+    archive_voicemail_box(state, tenant, number).await;
     super::queue_agents::remove_deleted(state, tenant, number, &agent_of).await;
     super::follow_me::forget(state, tenant, number).await;
     regenerate_and_reload(state).await
+}
+
+/// Sposta i messaggi della casella dell'interno in `deleted/` dello spool
+/// del tenant. Va chiamata solo a cancellazione nel database riuscita: un
+/// fallimento è nel log (senza numeri) e non annulla la cancellazione.
+async fn archive_voicemail_box(state: &AppState, tenant: &TenantContext, number: &str) {
+    let root = yggdrasil_asterisk_supervisor::voicemail_spool_dir(&state.asterisk_data_dir);
+    let (slug, number) = (tenant.slug.as_str().to_string(), number.to_string());
+    let outcome = tokio::task::spawn_blocking(move || {
+        let mailbox = crate::voicemail::spool::Mailbox::new(&root, &slug, &number)?;
+        crate::voicemail::spool::archive_box(&mailbox)
+    })
+    .await;
+    match outcome {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!(
+            tenant = tenant.slug.as_str(),
+            "archiviazione della casella vocale dell'interno cancellato non riuscita: {error}"
+        ),
+        Err(error) => tracing::warn!(
+            tenant = tenant.slug.as_str(),
+            "archiviazione della casella vocale interrotta: {error}"
+        ),
+    }
 }
 
 /// Nomi delle rotte in entrata, poi IVR e ring group, che hanno l'interno
