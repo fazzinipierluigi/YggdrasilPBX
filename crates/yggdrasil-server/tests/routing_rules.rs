@@ -194,6 +194,7 @@ async fn fixture(db: &mongodb::Database, tenant: &str) {
             kind: DestinationKind::Extension,
             number: "201".to_string(),
             priority: None,
+            greeting: None,
         },
     )
     .await
@@ -831,6 +832,7 @@ async fn rules_cannot_reach_another_tenant() {
             kind: DestinationKind::Extension,
             number: "301".to_string(),
             priority: None,
+            greeting: None,
         },
     )
     .await

@@ -127,6 +127,9 @@ fn kind_value(kind: DestinationKind) -> &'static str {
         DestinationKind::Sound => "sound",
         DestinationKind::Hangup => "hangup",
         DestinationKind::External => "external",
+        DestinationKind::Voicemail => "voicemail",
+        DestinationKind::VoicemailMain => "voicemail_main",
+        DestinationKind::Conference => "conference",
     }
 }
 
@@ -153,6 +156,7 @@ pub(crate) fn from_form(form: &RuleDestination, field: &str) -> Result<Destinati
         kind,
         number: form.number.trim().to_string(),
         priority: form.priority.filter(|_| kind == DestinationKind::Queue),
+        greeting: None,
     })
 }
 

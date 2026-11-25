@@ -613,6 +613,7 @@ fn to(kind: DestinationKind, number: &str) -> Destination {
         kind,
         number: number.to_string(),
         priority: None,
+        greeting: None,
     }
 }
 

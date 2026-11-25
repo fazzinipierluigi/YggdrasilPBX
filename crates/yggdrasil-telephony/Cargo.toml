@@ -17,6 +17,7 @@ tracing = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 phonenumber = { workspace = true }
 sha1 = { workspace = true }
+sha2 = "0.10.9"
 jiff = { workspace = true }
 symphonia = { workspace = true }
 rubato = { workspace = true }

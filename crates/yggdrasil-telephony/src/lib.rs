@@ -7,6 +7,7 @@
 
 pub mod cdr;
 pub mod class_of_service;
+pub mod conference;
 pub mod config_gen;
 mod error;
 pub mod extension;
@@ -26,6 +27,7 @@ pub mod sound;
 pub mod sound_convert;
 pub mod trunk;
 pub mod validation;
+pub mod voicemail;
 
 pub use error::TelephonyError;
 pub use migrations::TELEPHONY_MIGRATIONS;

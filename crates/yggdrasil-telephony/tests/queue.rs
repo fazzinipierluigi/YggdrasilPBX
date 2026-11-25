@@ -168,6 +168,7 @@ async fn destination_of_inbound_route_cannot_be_deleted() {
             kind: yggdrasil_telephony::route::DestinationKind::Queue,
             number: "600".to_string(),
             priority: None,
+            greeting: None,
         },
     )
     .await

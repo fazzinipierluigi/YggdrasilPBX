@@ -262,6 +262,7 @@ async fn trunk_used_by_route_cannot_be_deleted() {
             kind: DestinationKind::Extension,
             number: "100".to_string(),
             priority: None,
+            greeting: None,
         },
     )
     .await

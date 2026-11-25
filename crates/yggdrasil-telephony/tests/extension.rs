@@ -166,6 +166,7 @@ async fn destination_of_inbound_route_cannot_be_deleted() {
             kind: yggdrasil_telephony::route::DestinationKind::Extension,
             number: "100".to_string(),
             priority: None,
+            greeting: None,
         },
     )
     .await

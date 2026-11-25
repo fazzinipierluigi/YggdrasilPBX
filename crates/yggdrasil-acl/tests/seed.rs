@@ -96,7 +96,7 @@ async fn fresh_seed_grants_stato_lettura_to_tenant_admin_only() {
     let db = mongo.ctx.tenant(&TenantSlug::parse("gamma").unwrap());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![1, 2, 3, 4, 5]);
+    assert_eq!(applied, vec![1, 2, 3, 4, 5, 6]);
 
     let tenant_admin = role(&db, "tenant-admin").await;
     assert_eq!(stato_grants(&tenant_admin), vec![Level::Lettura]);
@@ -378,7 +378,7 @@ async fn acl_seed_includes_parking_and_paging() {
     apply_pending(&db, &seed_up_to(4)).await.unwrap();
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::Parking).is_empty());
 
-    let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    let applied = apply_pending(&db, &seed_up_to(5)).await.unwrap();
     assert_eq!(applied, vec![5]);
     let tenant_admin = role(&db, "tenant-admin").await;
     let privacy_admin = role(&db, "privacy-admin").await;
@@ -387,11 +387,39 @@ async fn acl_seed_includes_parking_and_paging() {
         assert_eq!(level_entries(&privacy_admin, module), vec![Level::Nessuno]);
     }
 
-    yggdrasil_db::rollback_to(&db, &SEED_MIGRATIONS, 4)
+    yggdrasil_db::rollback_to(&db, &seed_up_to(5), 4)
         .await
         .unwrap();
     let tenant_admin = role(&db, "tenant-admin").await;
     for module in [Module::Parking, Module::Paging] {
+        assert!(level_entries(&tenant_admin, module).is_empty());
+    }
+}
+
+/// Versione 6: `Voicemail` e `Conferences` ai ruoli built-in; il down li
+/// toglie da ogni ruolo.
+#[tokio::test]
+async fn acl_seed_includes_voicemail_and_conferences() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("lambda").unwrap());
+
+    apply_pending(&db, &seed_up_to(5)).await.unwrap();
+    assert!(level_entries(&role(&db, "tenant-admin").await, Module::Voicemail).is_empty());
+
+    let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    assert_eq!(applied, vec![6]);
+    let tenant_admin = role(&db, "tenant-admin").await;
+    let privacy_admin = role(&db, "privacy-admin").await;
+    for module in [Module::Voicemail, Module::Conferences] {
+        assert_eq!(level_entries(&tenant_admin, module), vec![Level::Scrittura]);
+        assert_eq!(level_entries(&privacy_admin, module), vec![Level::Nessuno]);
+    }
+
+    yggdrasil_db::rollback_to(&db, &SEED_MIGRATIONS, 5)
+        .await
+        .unwrap();
+    let tenant_admin = role(&db, "tenant-admin").await;
+    for module in [Module::Voicemail, Module::Conferences] {
         assert!(level_entries(&tenant_admin, module).is_empty());
     }
 }

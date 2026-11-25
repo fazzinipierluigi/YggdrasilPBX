@@ -140,6 +140,7 @@ fn to_extension(number: &str) -> Destination {
         kind: DestinationKind::Extension,
         number: number.to_string(),
         priority: None,
+        greeting: None,
     }
 }
 
@@ -509,6 +510,7 @@ async fn queues_service_outcomes() {
         kind: DestinationKind::Queue,
         number: "600".to_string(),
         priority: None,
+        greeting: None,
     };
     create_inbound_route(
         &state,

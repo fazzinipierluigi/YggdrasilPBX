@@ -23,6 +23,10 @@ pub const MAX_DEVICES_RANGE: std::ops::RangeInclusive<u8> = 1..=5;
 /// generazione dei documenti non ancora migrati.
 pub const MOBILE_DELAY_RANGE: std::ops::RangeInclusive<u8> = 5..=60;
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_max_devices() -> u8 {
     1
 }
@@ -85,6 +89,15 @@ pub struct Extension {
     /// Può registrare gli audio della libreria dal telefono (`*77`).
     #[serde(default)]
     pub can_record_sounds: bool,
+    /// Se non risponde, squilla la casella vocale (se attiva).
+    #[serde(default = "default_true")]
+    pub vm_on_no_answer: bool,
+    /// Se è occupato, squilla la casella vocale (se attiva).
+    #[serde(default = "default_true")]
+    pub vm_on_busy: bool,
+    /// Se non è registrato, squilla la casella vocale (se attiva).
+    #[serde(default = "default_true")]
+    pub vm_on_unavailable: bool,
     pub created_at: DateTime,
 }
 
@@ -227,6 +240,9 @@ pub async fn create_extension_with_caller_id(
         occupant: None,
         follow_me: None,
         can_record_sounds: false,
+        vm_on_no_answer: true,
+        vm_on_busy: true,
+        vm_on_unavailable: true,
         created_at: DateTime::now(),
     };
     db.collection::<Extension>(EXTENSIONS_COLLECTION)
@@ -315,11 +331,21 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
             "l'interno '{number}' è la destinazione di una rotta in entrata"
         )));
     }
-    let users = crate::references::destination_users(
+    let mut users = crate::references::destination_users(
         db,
         &crate::references::Ref::Extension(number.to_string()),
     )
     .await?;
+    // La casella vocale dell'interno, se è la destinazione di qualcuno.
+    users.extend(
+        crate::references::destination_users(
+            db,
+            &crate::references::Ref::Voicemail(number.to_string()),
+        )
+        .await?,
+    );
+    users.sort();
+    users.dedup();
     if !users.is_empty() {
         return Err(TelephonyError::InUse(users));
     }
@@ -329,6 +355,8 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
         .await?;
     // Il filtro segretaria segue il suo interno.
     crate::secretary_filter::delete_filter(db, number).await?;
+    // La casella segue il suo interno (i messaggi li sposta chi gestisce lo spool).
+    crate::voicemail::delete_box(db, number).await?;
     db.collection::<crate::queue::Queue>(crate::queue::QUEUES_COLLECTION)
         .update_many(
             doc! { "$or": [{ "members": number }, { "dynamic_agents": number }] },
@@ -459,6 +487,29 @@ pub async fn clear_extension_pin(db: &Database, number: &str) -> Result<bool, Te
         .update_one(
             doc! { "_id": number },
             doc! { "$set": { "pin_hash": mongodb::bson::Bson::Null } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
+/// Quando squilla la casella vocale: se non risponde, se è occupato, se non
+/// è registrato. `false` se l'interno non esiste.
+pub async fn set_voicemail_fallbacks(
+    db: &Database,
+    number: &str,
+    on_no_answer: bool,
+    on_busy: bool,
+    on_unavailable: bool,
+) -> Result<bool, TelephonyError> {
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": number },
+            doc! { "$set": {
+                "vm_on_no_answer": on_no_answer,
+                "vm_on_busy": on_busy,
+                "vm_on_unavailable": on_unavailable,
+            } },
         )
         .await?;
     Ok(result.matched_count > 0)

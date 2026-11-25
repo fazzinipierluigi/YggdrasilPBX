@@ -255,6 +255,7 @@ async fn create_inbound(
             kind: form.destination_kind,
             number: form.destination_number,
             priority: form.destination_priority,
+            greeting: None,
         },
         external_class: form.external_class,
     };
@@ -276,6 +277,7 @@ async fn update_inbound(
             kind: form.destination_kind,
             number: form.destination_number,
             priority: form.destination_priority,
+            greeting: None,
         },
     };
     service::update_inbound_route(&state, &tenant_ctx, &name, changes).await?;

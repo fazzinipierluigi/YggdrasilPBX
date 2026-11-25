@@ -197,7 +197,16 @@ async fn check_ivr(db: &Database, ivr: &Ivr) -> Result<(), TelephonyError> {
         .destinations()
         .filter(|destination| destination.target().as_ref() != Some(&own))
         .collect();
-    check_destinations(db, &destinations, ivr.external_class.as_deref()).await
+    check_destinations(db, &destinations, ivr.external_class.as_deref()).await?;
+    // Un IVR raggiungibile da trunk porta solo a sale che lo ammettono.
+    if crate::conference::trunk_reachable_ivrs(db)
+        .await?
+        .contains(&ivr.name)
+    {
+        let all: Vec<&Destination> = ivr.destinations().collect();
+        crate::conference::check_trunk_exposure(db, &all, Some(&ivr.name)).await?;
+    }
+    Ok(())
 }
 
 fn map_duplicate(error: mongodb::error::Error) -> TelephonyError {

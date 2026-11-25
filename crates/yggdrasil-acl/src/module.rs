@@ -24,6 +24,10 @@ pub enum Module {
     Parking,
     /// Gruppi di paging.
     Paging,
+    /// Caselle vocali e messaggi.
+    Voicemail,
+    /// Sale di conferenza e vista dal vivo.
+    Conferences,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -104,6 +108,8 @@ mod tests {
             (Module::RingGroups, "RingGroups"),
             (Module::Parking, "Parking"),
             (Module::Paging, "Paging"),
+            (Module::Voicemail, "Voicemail"),
+            (Module::Conferences, "Conferences"),
         ] {
             let value = mongodb::bson::to_bson(&module).unwrap();
             assert_eq!(value, mongodb::bson::Bson::String(name.to_string()));

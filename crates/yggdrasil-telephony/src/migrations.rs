@@ -4,6 +4,7 @@
 
 use crate::cdr::record::CDR_COLLECTION;
 use crate::cdr::store::ttl_index;
+use crate::conference::{CONFERENCE_ROOMS_COLLECTION, CONFERENCE_SESSIONS_COLLECTION};
 use crate::extension::EXTENSIONS_COLLECTION;
 use crate::ivr::IVRS_COLLECTION;
 use crate::page_group::PAGE_GROUPS_COLLECTION;
@@ -15,6 +16,7 @@ use crate::schedule::SCHEDULES_COLLECTION;
 use crate::secretary_filter::SECRETARY_FILTERS_COLLECTION;
 use crate::sound::{PHONE_CODE_INDEX, SOUNDS_COLLECTION};
 use crate::trunk::TRUNKS_COLLECTION;
+use crate::voicemail::VOICEMAIL_NOTIFICATIONS_COLLECTION;
 use futures::future::BoxFuture;
 use mongodb::bson::{Document, doc};
 use mongodb::options::IndexOptions;
@@ -422,6 +424,44 @@ fn paging_filter_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Nomi predefiniti di MongoDB per gli indici di segreteria e conferenze.
+const ROOM_NAME_INDEX: &str = "name_1";
+const NOTIFICATION_KEY_INDEX: &str = "key_1";
+const SESSION_ROOM_INDEX: &str = "room_1";
+
+/// Indici di caselle vocali e conferenze: nome unico delle sale, chiave unica
+/// degli avvisi (un avviso per messaggio), sessioni per sala. Le collezioni
+/// `voicemail_boxes` (`_id` = interno) e `conference_rooms` (`_id` = numero)
+/// non hanno altro indice.
+fn voicemail_conference_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(CONFERENCE_ROOMS_COLLECTION)
+            .create_index(unique_index(doc! { "name": 1 }))
+            .await?;
+        db.collection::<Document>(VOICEMAIL_NOTIFICATIONS_COLLECTION)
+            .create_index(unique_index(doc! { "key": 1 }))
+            .await?;
+        db.collection::<Document>(CONFERENCE_SESSIONS_COLLECTION)
+            .create_index(IndexModel::builder().keys(doc! { "room": 1 }).build())
+            .await?;
+        Ok(())
+    })
+}
+
+/// Toglie gli indici; le collezioni e i documenti restano.
+fn voicemail_conference_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        drop_index_if_present(db, CONFERENCE_ROOMS_COLLECTION, ROOM_NAME_INDEX).await?;
+        drop_index_if_present(
+            db,
+            VOICEMAIL_NOTIFICATIONS_COLLECTION,
+            NOTIFICATION_KEY_INDEX,
+        )
+        .await?;
+        drop_index_if_present(db, CONFERENCE_SESSIONS_COLLECTION, SESSION_ROOM_INDEX).await
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -486,6 +526,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "indici unici dei gruppi di paging (numero) e dei filtri segretaria (interno); down toglie gli indici",
             up: paging_filter_up,
             down: paging_filter_down,
+        },
+        MigrationStep {
+            version: 11,
+            description: "indici di caselle vocali e conferenze: nome unico delle sale, chiave unica degli avvisi email, sessioni per sala; down toglie gli indici",
+            up: voicemail_conference_up,
+            down: voicemail_conference_down,
         },
     ],
 };

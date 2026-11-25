@@ -186,6 +186,10 @@ fn kind_to_ui(kind: DestinationKind) -> DestinationType {
         DestinationKind::Sound => DestinationType::Sound,
         DestinationKind::Hangup => DestinationType::Hangup,
         DestinationKind::External => DestinationType::External,
+        // Il pannello li gestisce con le pagine di segreteria e conferenze.
+        DestinationKind::Voicemail
+        | DestinationKind::VoicemailMain
+        | DestinationKind::Conference => DestinationType::Unsupported,
     }
 }
 
@@ -247,6 +251,7 @@ fn destination_from_form(
         kind,
         number: number.trim().to_string(),
         priority,
+        greeting: None,
     })
 }
 

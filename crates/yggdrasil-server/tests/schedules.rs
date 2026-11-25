@@ -571,6 +571,7 @@ async fn deleting_a_schedule_in_use_lists_its_users() {
         kind: DestinationKind::Extension,
         number: "201".to_string(),
         priority: None,
+        greeting: None,
     };
     yggdrasil_telephony::route::create_inbound_route(&db, "entrata", "prov", "any", &destination)
         .await

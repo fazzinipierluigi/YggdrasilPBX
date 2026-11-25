@@ -504,6 +504,7 @@ async fn inbound_route_references_and_duplicate_did_over_http() {
         kind: DestinationKind::Extension,
         number: "100".to_string(),
         priority: None,
+        greeting: None,
     };
     for (name, did) in [("i1", "0212345678"), ("i2", "0299999999")] {
         create_inbound_route(&db, name, "prov", did, &to_100)

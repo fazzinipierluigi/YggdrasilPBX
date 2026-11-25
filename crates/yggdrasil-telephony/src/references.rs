@@ -2,7 +2,7 @@
 //! (blocca la cancellazione con `InUse`), i giri chiusi fra le destinazioni
 //! (rifiutati in scrittura con `Cycle`) e lo spazio dei numeri interni
 //! condiviso da interni, code, IVR, ring group, gruppi di paging e lotti di
-//! parcheggio (con i loro slot).
+//! parcheggio (con i loro slot) e sale di conferenza.
 //!
 //! I nodi del percorso di una chiamata sono IVR, ring group, code (le loro
 //! uscite) e interni con un follow-me (i suoi passi finali, vedi
@@ -39,6 +39,10 @@ pub enum Ref {
     SecretaryFilter(String),
     Queue(String),
     Extension(String),
+    /// Casella vocale dell'interno (destinazione `voicemail`).
+    Voicemail(String),
+    /// Sala di conferenza, per numero.
+    Conference(String),
     Class(String),
     Schedule(String),
     InboundRoute(String),
@@ -56,6 +60,8 @@ impl fmt::Display for Ref {
             Ref::SecretaryFilter(name) => ("secretary_filter", name),
             Ref::Queue(name) => ("queue", name),
             Ref::Extension(name) => ("extension", name),
+            Ref::Voicemail(name) => ("voicemail", name),
+            Ref::Conference(name) => ("conference", name),
             Ref::Class(name) => ("class", name),
             Ref::Schedule(name) => ("schedule", name),
             Ref::InboundRoute(name) => ("inbound_route", name),
@@ -293,8 +299,8 @@ pub(crate) async fn reject_cycle(
 }
 
 /// Chi ha il numero interno `number`: un interno, una coda, un IVR o un
-/// ring group, un gruppo di paging, un lotto di parcheggio o uno dei suoi
-/// slot (tutti nello
+/// ring group, un gruppo di paging, una sala di conferenza, un lotto di
+/// parcheggio o uno dei suoi slot (tutti nello
 /// stesso context del dialplan).
 pub async fn number_taken(db: &Database, number: &str) -> Result<Option<Ref>, TelephonyError> {
     if crate::extension::find_extension(db, number)
@@ -326,6 +332,9 @@ pub async fn number_taken(db: &Database, number: &str) -> Result<Option<Ref>, Te
         .await?
     {
         return Ok(Some(Ref::PageGroup(group.name)));
+    }
+    if crate::conference::find_room(db, number).await?.is_some() {
+        return Ok(Some(Ref::Conference(number.to_string())));
     }
     // Numero del lotto o di uno dei suoi slot.
     let slot = number.parse::<u32>().ok();

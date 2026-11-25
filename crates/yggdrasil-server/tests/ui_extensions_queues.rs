@@ -807,6 +807,7 @@ async fn deletion_confirms_and_lists_the_blocking_routes() {
             kind: DestinationKind::Extension,
             number: "100".to_string(),
             priority: None,
+            greeting: None,
         },
     )
     .await;
@@ -1310,6 +1311,7 @@ async fn queue_pages_pick_members_and_describe_strategies() {
             kind: DestinationKind::Queue,
             number: "500".to_string(),
             priority: None,
+            greeting: None,
         },
     )
     .await;

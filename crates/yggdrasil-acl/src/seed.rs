@@ -312,6 +312,51 @@ fn revoke_call_services_from_all_roles(db: &Database) -> BoxFuture<'_, Result<()
     })
 }
 
+/// Grant dei moduli di segreteria e conferenze per ciascun ruolo built-in,
+/// aggiunte dalla versione 6 del seed (come `CALL_SERVICES_GRANTS`).
+const VOICEMAIL_CONF_GRANTS: [(&str, Module, Level); 4] = [
+    ("tenant-admin", Module::Voicemail, Level::Scrittura),
+    ("tenant-admin", Module::Conferences, Level::Scrittura),
+    ("privacy-admin", Module::Voicemail, Level::Nessuno),
+    ("privacy-admin", Module::Conferences, Level::Nessuno),
+];
+
+/// Moduli introdotti dalla versione 6, come sono salvati su MongoDB.
+const VOICEMAIL_CONF_MODULES: [&str; 2] = ["Voicemail", "Conferences"];
+
+/// Aggiunge le grant dei moduli nuovi ai ruoli built-in che non ne hanno una
+/// per quel modulo (idempotente).
+fn grant_voicemail_conf_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, module, level) in VOICEMAIL_CONF_GRANTS {
+            let module_name = mongodb::bson::to_bson(&module)
+                .map_err(|error| DbError::Connection(error.into()))?;
+            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
+                .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie le grant dei moduli nuovi da TUTTI i ruoli del tenant.
+fn revoke_voicemail_conf_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Role>("roles")
+            .update_many(
+                mongodb::bson::doc! { "grants.module": { "$in": VOICEMAIL_CONF_MODULES.to_vec() } },
+                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": VOICEMAIL_CONF_MODULES.to_vec() } } } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -344,6 +389,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "moduli Parking e Paging: Scrittura a tenant-admin, Nessuno a privacy-admin",
             up: grant_call_services_to_builtin_roles,
             down: revoke_call_services_from_all_roles,
+        },
+        MigrationStep {
+            version: 6,
+            description: "moduli Voicemail e Conferences: Scrittura a tenant-admin, Nessuno a privacy-admin",
+            up: grant_voicemail_conf_to_builtin_roles,
+            down: revoke_voicemail_conf_from_all_roles,
         },
     ],
 };

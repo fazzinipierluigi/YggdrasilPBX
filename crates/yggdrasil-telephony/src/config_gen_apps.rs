@@ -251,6 +251,13 @@ pub(super) fn destination_goto(slug: &str, destination: &Destination) -> String 
         DestinationKind::Sound => format!("Goto({},s,1)", sound_context(slug, number)),
         DestinationKind::Hangup => format!("Goto({},s,1)", hangup_context(slug)),
         DestinationKind::External => format!("Goto({},{number},1)", external_context(slug)),
+        // La generazione di caselle e sale arriva con il Task 3 e il Task 7;
+        // finché `exists` le dà per inesistenti nessuna chiamata arriva qui.
+        DestinationKind::Voicemail
+        | DestinationKind::VoicemailMain
+        | DestinationKind::Conference => {
+            format!("Goto({},s,1)", hangup_context(slug))
+        }
     }
 }
 
@@ -411,6 +418,10 @@ impl<'a> AppTargets<'a> {
             DestinationKind::RingGroup => self.ring_groups.contains_key(number),
             DestinationKind::Sound => self.sounds.contains_key(number),
             DestinationKind::Hangup | DestinationKind::External => true,
+            // Il dialplan di caselle e sale non c'è ancora: riaggancio.
+            DestinationKind::Voicemail
+            | DestinationKind::VoicemailMain
+            | DestinationKind::Conference => false,
         }
     }
 

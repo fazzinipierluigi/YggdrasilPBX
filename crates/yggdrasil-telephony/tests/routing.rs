@@ -58,6 +58,7 @@ fn to_extension(number: &str) -> Destination {
         kind: DestinationKind::Extension,
         number: number.to_string(),
         priority: None,
+        greeting: None,
     }
 }
 

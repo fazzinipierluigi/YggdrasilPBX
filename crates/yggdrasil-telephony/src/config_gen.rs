@@ -1245,7 +1245,10 @@ impl InboundTargets<'_> {
             | DestinationKind::RingGroup
             | DestinationKind::Sound
             | DestinationKind::Hangup
-            | DestinationKind::External => self
+            | DestinationKind::External
+            | DestinationKind::Voicemail
+            | DestinationKind::VoicemailMain
+            | DestinationKind::Conference => self
                 .apps
                 .exists(destination)
                 .then(|| self.apps.steps(owner, destination, class)),

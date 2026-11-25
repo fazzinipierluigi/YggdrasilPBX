@@ -118,6 +118,7 @@ fn destination_kinds_are_stored_in_snake_case() {
 #[test]
 fn priority_is_only_for_queues_and_within_range() {
     let with = |kind, number: &str, priority| Destination {
+        greeting: None,
         kind,
         number: number.to_string(),
         priority: Some(priority),
@@ -215,6 +216,7 @@ async fn ivr_roundtrips_with_defaults() {
             kind: DestinationKind::Queue,
             number: "600".to_string(),
             priority: Some(5),
+            greeting: None,
         },
     );
     create_ivr(&db, &menu).await.unwrap();

@@ -14,6 +14,7 @@ use crate::validation::{
     validate_caller_id, validate_did, validate_external_number, validate_identifier, validate_name,
     validate_number_prefix, validate_pattern, validate_prepend,
 };
+use crate::voicemail::Greeting;
 use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, Document, doc};
@@ -220,6 +221,12 @@ pub enum DestinationKind {
     /// Numero esterno, chiamato con la classe per le uscite esterne
     /// dell'elemento.
     External,
+    /// Casella vocale dell'interno `number`, con `greeting` a scelta.
+    Voicemail,
+    /// Accesso alle caselle (chiede casella e PIN); `number` vuoto.
+    VoicemailMain,
+    /// Sala di conferenza di numero `number`.
+    Conference,
 }
 
 impl DestinationKind {
@@ -233,6 +240,9 @@ impl DestinationKind {
             DestinationKind::Sound => "sound",
             DestinationKind::Hangup => "hangup",
             DestinationKind::External => "external",
+            DestinationKind::Voicemail => "voicemail",
+            DestinationKind::VoicemailMain => "voicemail_main",
+            DestinationKind::Conference => "conference",
         }
     }
 }
@@ -249,16 +259,27 @@ pub struct Destination {
     /// del pezzo 2 e non scritto quando manca: il documento resta uguale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
+    /// Solo per `voicemail`: quale saluto. Assente nei documenti precedenti
+    /// e non scritto quando manca (vale «non disponibile»).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub greeting: Option<Greeting>,
 }
 
 impl Destination {
-    /// Destinazione senza priorità.
+    /// Destinazione senza priorità né saluto.
     pub fn new(kind: DestinationKind, number: &str) -> Self {
         Self {
             kind,
             number: number.to_string(),
             priority: None,
+            greeting: None,
         }
+    }
+
+    /// Il saluto di una destinazione `voicemail`: «non disponibile» se non è
+    /// scelto.
+    pub fn voicemail_greeting(&self) -> Greeting {
+        self.greeting.unwrap_or_default()
     }
 
     /// L'elemento a cui porta, se è un elemento del tenant (non per
@@ -271,15 +292,19 @@ impl Destination {
             DestinationKind::Ivr => Some(Ref::Ivr(name)),
             DestinationKind::RingGroup => Some(Ref::RingGroup(name)),
             DestinationKind::Sound => Some(Ref::Sound(name)),
-            DestinationKind::Hangup | DestinationKind::External => None,
+            DestinationKind::Voicemail => Some(Ref::Voicemail(name)),
+            DestinationKind::Conference => Some(Ref::Conference(name)),
+            DestinationKind::Hangup
+            | DestinationKind::External
+            | DestinationKind::VoicemailMain => None,
         }
     }
 }
 
-/// Formato della destinazione, senza guardare il database: `hangup` con
-/// `number` vuoto, `external` con un numero esatto (come il cellulare), gli
-/// altri tipi con un identificatore; la priorità solo per `queue` e in
-/// [`QUEUE_PRIORITY_RANGE`].
+/// Formato della destinazione, senza guardare il database: `hangup` e
+/// `voicemail_main` con `number` vuoto, `external` con un numero esatto (come
+/// il cellulare), gli altri tipi con un identificatore; la priorità solo per
+/// `queue` e in [`QUEUE_PRIORITY_RANGE`]; il saluto solo per `voicemail`.
 pub fn validate_destination(destination: &Destination) -> Result<(), TelephonyError> {
     match destination.kind {
         DestinationKind::Hangup if !destination.number.is_empty() => {
@@ -287,9 +312,19 @@ pub fn validate_destination(destination: &Destination) -> Result<(), TelephonyEr
                 "la destinazione «riaggancia» non ha un numero".to_string(),
             ));
         }
-        DestinationKind::Hangup => {}
+        DestinationKind::VoicemailMain if !destination.number.is_empty() => {
+            return Err(TelephonyError::InvalidValue(
+                "la destinazione «accesso alle caselle» non ha un numero".to_string(),
+            ));
+        }
+        DestinationKind::Hangup | DestinationKind::VoicemailMain => {}
         DestinationKind::External => validate_external_number(&destination.number)?,
         _ => validate_identifier(&destination.number)?,
+    }
+    if destination.greeting.is_some() && destination.kind != DestinationKind::Voicemail {
+        return Err(TelephonyError::InvalidValue(
+            "il saluto vale solo per una destinazione casella vocale".to_string(),
+        ));
     }
     match destination.priority {
         Some(_) if destination.kind != DestinationKind::Queue => Err(TelephonyError::InvalidValue(
@@ -486,7 +521,10 @@ async fn check_inbound_rules(
     let destinations: Vec<&Destination> = std::iter::once(destination)
         .chain(rules.iter().map(|rule| &rule.destination))
         .collect();
-    check_destinations(db, &destinations, external_class).await
+    check_destinations(db, &destinations, external_class).await?;
+    // Da trunk si arriva solo alle sale che lo ammettono, anche attraverso gli
+    // IVR.
+    crate::conference::check_trunk_exposure(db, &destinations, None).await
 }
 
 fn rules_to_bson<T: Serialize>(rules: &[T]) -> Result<mongodb::bson::Bson, TelephonyError> {
@@ -629,7 +667,26 @@ pub(crate) async fn ensure_destination_exists(
             crate::sound::find_sound(db, number).await?.is_some(),
             "l'audio",
         ),
-        DestinationKind::Hangup | DestinationKind::External => (true, ""),
+        DestinationKind::Conference => (
+            crate::conference::find_room(db, number).await?.is_some(),
+            "la sala di conferenza",
+        ),
+        DestinationKind::Voicemail => {
+            // Una casella spenta non registra: la destinazione è rifiutata
+            // come un riferimento non valido.
+            match crate::voicemail::get_box(db, number).await? {
+                Some(mailbox) if mailbox.enabled => (true, ""),
+                Some(_) => {
+                    return Err(TelephonyError::InvalidValue(format!(
+                        "la casella vocale dell'interno '{number}' non è attiva"
+                    )));
+                }
+                None => (false, "la casella vocale dell'interno"),
+            }
+        }
+        DestinationKind::Hangup | DestinationKind::External | DestinationKind::VoicemailMain => {
+            (true, "")
+        }
     };
     if !exists {
         return Err(TelephonyError::NotFound(format!(
