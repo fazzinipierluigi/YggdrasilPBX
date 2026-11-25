@@ -1,5 +1,6 @@
 //! Asterisk finto dietro `ServicesAri`, condiviso dai test dei servizi di
-//! chiamata (`call_services_parking.rs`, `call_services_paging.rs`).
+//! chiamata (`call_services_parking.rs`, `call_services_paging.rs`,
+//! `call_services_conference.rs`).
 //!
 //! Ogni file in `tests/` è un binario a sé con la sua copia di questo
 //! modulo: ciò che usa un binario e non l'altro darebbe un falso `dead_code`.
@@ -9,7 +10,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
-use yggdrasil_ari::{AppOriginate, AriBridge, AriChannel, AriError, StasisEvent, StasisMessage};
+use yggdrasil_ari::{
+    AppOriginate, AriBridge, AriChannel, AriError, MuteDirection, StasisEvent, StasisMessage,
+};
 use yggdrasil_server::call_services::ServicesAri;
 use yggdrasil_server::sound_recorder::AriFuture;
 
@@ -134,6 +137,47 @@ impl ServicesAri for FakeAri {
 
     fn play<'a>(&'a self, channel: &'a str, id: &'a str, media: &'a [String]) -> AriFuture<'a, ()> {
         self.log(format!("play {channel} {id} {}", media.join(",")));
+        // Senza l'id, per contare le riproduzioni.
+        self.log(format!("play_media {channel} {}", media.join(",")));
+        ok()
+    }
+
+    fn stop_playback<'a>(&'a self, id: &'a str) -> AriFuture<'a, ()> {
+        self.log(format!("stop_playback {id}"));
+        ok()
+    }
+
+    fn mute<'a>(&'a self, channel: &'a str, direction: MuteDirection) -> AriFuture<'a, ()> {
+        self.log(format!("mute {channel} {direction:?}"));
+        ok()
+    }
+
+    fn unmute<'a>(&'a self, channel: &'a str, direction: MuteDirection) -> AriFuture<'a, ()> {
+        self.log(format!("unmute {channel} {direction:?}"));
+        ok()
+    }
+
+    fn start_bridge_moh<'a>(
+        &'a self,
+        bridge: &'a str,
+        class: Option<&'a str>,
+    ) -> AriFuture<'a, ()> {
+        self.log(format!("bridge_moh {bridge} {}", class.unwrap_or("-")));
+        ok()
+    }
+
+    fn stop_bridge_moh<'a>(&'a self, bridge: &'a str) -> AriFuture<'a, ()> {
+        self.log(format!("bridge_unmoh {bridge}"));
+        ok()
+    }
+
+    fn play_on_bridge<'a>(
+        &'a self,
+        bridge: &'a str,
+        media: &'a [String],
+        _playback: &'a str,
+    ) -> AriFuture<'a, ()> {
+        self.log(format!("bridge_play {bridge} {}", media.join(",")));
         ok()
     }
 
@@ -179,15 +223,18 @@ impl ServicesAri for FakeAri {
             "add {bridge} {channel}{}",
             if mute { " mute" } else { "" }
         ));
-        if let Some(found) = self
-            .bridges
-            .lock()
-            .unwrap()
-            .iter_mut()
-            .find(|found| found.id == bridge)
-        {
+        let mut bridges = self.bridges.lock().unwrap();
+        // Come Asterisk: un solo `addChannel` sposta il canale dal bridge in
+        // cui era.
+        if bridges.iter().any(|found| found.id == bridge) {
+            for found in bridges.iter_mut() {
+                found.channels.retain(|other| other != channel);
+            }
+        }
+        if let Some(found) = bridges.iter_mut().find(|found| found.id == bridge) {
             found.channels.push(channel.to_string());
         }
+        drop(bridges);
         let delay = *self.add_delay.lock().unwrap();
         let outcome = self.outcome("add_to_bridge");
         Box::pin(async move {

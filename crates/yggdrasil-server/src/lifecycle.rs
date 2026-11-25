@@ -142,9 +142,7 @@ pub async fn run_with_asterisk(
         asterisk_config.ari_password.clone(),
     );
     let services_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
-    let services_context = crate::call_services::ServicesContext {
-        mongo: mongo.clone(),
-    };
+    let services_context = crate::call_services::ServicesContext::new(mongo.clone());
     let services_fut = async move {
         crate::call_services::run_call_services(
             services_client,

@@ -25,9 +25,14 @@
 //!   chiusi: non hanno un ramo di riserva). Una sessione apre l'annuncio
 //!   legata al canale di chi chiama prima di creare il bridge, quindi un
 //!   annuncio che si sta costruendo non si tocca.
+//! - Sale di conferenza ([`super::conference::reconcile_tenant`]): bridge e
+//!   canali restano; le sessioni di `conference_sessions` con il canale vivo
+//!   nel bridge della sala senza sessione in memoria sono riprese, le altre
+//!   tolte, e i bridge di sala senza stato in memoria distrutti.
 //! - All'avvio (`startup`) gli stati BLF di tutti gli slot sono riscritti:
 //!   `INUSE` solo per gli slot con un record rimasto.
 
+use super::conference;
 use super::paging::PAGE_BRIDGE_PREFIX;
 use super::parking::{Target, conversation, free_blf, parked, renew_limit, reserved, set_blf};
 use super::{ServicesAri, ServicesContext, Session, SessionEvent, Sessions, internal, to_fallback};
@@ -57,6 +62,12 @@ pub struct ReconcileReport {
     pub fallback: usize,
     /// Bridge di paging senza sessione distrutti.
     pub pages: usize,
+    /// Partecipanti di conferenza ripresi da una sessione nuova.
+    pub conference_adopted: usize,
+    /// Sessioni di conferenza tolte.
+    pub conference_removed: usize,
+    /// Bridge di conferenza senza sala distrutti.
+    pub conference_bridges: usize,
 }
 
 /// Canale fermo in `Stasis(yggdrasil-services,…)`.
@@ -131,6 +142,22 @@ pub async fn reconcile(
                         slug.as_str()
                     );
                     failure = Some(error);
+                }
+                match conference::reconcile_tenant(context, ari, sessions, &live, &bridges, &slug)
+                    .await
+                {
+                    Ok(rooms) => {
+                        report.conference_adopted += rooms.adopted;
+                        report.conference_removed += rooms.removed;
+                        report.conference_bridges += rooms.bridges;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            "servizi di chiamata: sale del tenant {} non riconciliate: {error:?}",
+                            slug.as_str()
+                        );
+                        failure = Some(error);
+                    }
                 }
             }
         }

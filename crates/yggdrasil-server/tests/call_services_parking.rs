@@ -99,9 +99,7 @@ async fn harness() -> Harness {
     let acme = add_tenant(&mongo, "acme").await;
     let ari = Arc::new(FakeAri::default());
     let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let context = ServicesContext {
-        mongo: mongo.clone(),
-    };
+    let context = ServicesContext::new(mongo.clone());
     let services: Arc<dyn ServicesAri> = ari.clone();
     tokio::spawn(run_services(services, context, receiver));
     Harness {

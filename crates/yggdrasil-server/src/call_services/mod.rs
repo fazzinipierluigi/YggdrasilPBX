@@ -1,5 +1,6 @@
 //! Applicazione ARI `yggdrasil-services` ([`SERVICES_APP`]): i servizi di
-//! chiamata che passano da Stasis (parcheggio, paging e filtro segretaria). Vedi
+//! chiamata che passano da Stasis (parcheggio, paging, filtro segretaria e
+//! sale di conferenza, [`conference`]). Vedi
 //! `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`, §1-§3,
 //! e la prova su Asterisk reale `docs/progress/tasks/2026-11-24-prova-ari-servizi.md`.
 //!
@@ -40,6 +41,7 @@
 //! crea; [`SessionEvent::Reconnected`] gli dice che la connessione è
 //! tornata (il paging in corso si chiude).
 
+pub mod conference;
 pub mod filter;
 pub mod paging;
 pub mod parking;
@@ -54,7 +56,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use yggdrasil_ari::{AppOriginate, AriBridge, AriChannel, AriClient, StasisEvent, StasisMessage};
+use yggdrasil_ari::{
+    AppOriginate, AriBridge, AriChannel, AriClient, MuteDirection, StasisEvent, StasisMessage,
+};
 use yggdrasil_db::{MongoContext, TenantSlug, TenantStatus};
 use yggdrasil_telephony::config_gen::{SERVICE_FALLBACK_VAR, SERVICES_APP};
 
@@ -70,6 +74,22 @@ pub trait ServicesAri: Send + Sync {
     fn stop_ring<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
     /// Riproduce `media` in ordine, con l'id `id`.
     fn play<'a>(&'a self, channel: &'a str, id: &'a str, media: &'a [String]) -> AriFuture<'a, ()>;
+    /// Ferma la riproduzione `id`; una già finita non è un errore.
+    fn stop_playback<'a>(&'a self, id: &'a str) -> AriFuture<'a, ()>;
+    /// Zittisce il canale nella direzione data.
+    fn mute<'a>(&'a self, channel: &'a str, direction: MuteDirection) -> AriFuture<'a, ()>;
+    fn unmute<'a>(&'a self, channel: &'a str, direction: MuteDirection) -> AriFuture<'a, ()>;
+    /// Musica d'attesa su tutto il bridge.
+    fn start_bridge_moh<'a>(&'a self, bridge: &'a str, class: Option<&'a str>)
+    -> AriFuture<'a, ()>;
+    fn stop_bridge_moh<'a>(&'a self, bridge: &'a str) -> AriFuture<'a, ()>;
+    /// Riproduce `media` in ordine su tutto il bridge, con l'id `playback`.
+    fn play_on_bridge<'a>(
+        &'a self,
+        bridge: &'a str,
+        media: &'a [String],
+        playback: &'a str,
+    ) -> AriFuture<'a, ()>;
     fn start_moh<'a>(&'a self, channel: &'a str, class: Option<&'a str>) -> AriFuture<'a, ()>;
     fn stop_moh<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
     fn create_bridge<'a>(&'a self, id: &'a str, kind: &'a str) -> AriFuture<'a, ()>;
@@ -122,6 +142,39 @@ impl ServicesAri for AriClient {
 
     fn play<'a>(&'a self, channel: &'a str, id: &'a str, media: &'a [String]) -> AriFuture<'a, ()> {
         Box::pin(AriClient::play(self, channel, id, media))
+    }
+
+    fn stop_playback<'a>(&'a self, id: &'a str) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::stop_playback(self, id))
+    }
+
+    fn mute<'a>(&'a self, channel: &'a str, direction: MuteDirection) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::mute(self, channel, direction))
+    }
+
+    fn unmute<'a>(&'a self, channel: &'a str, direction: MuteDirection) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::unmute(self, channel, direction))
+    }
+
+    fn start_bridge_moh<'a>(
+        &'a self,
+        bridge: &'a str,
+        class: Option<&'a str>,
+    ) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::start_bridge_moh(self, bridge, class))
+    }
+
+    fn stop_bridge_moh<'a>(&'a self, bridge: &'a str) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::stop_bridge_moh(self, bridge))
+    }
+
+    fn play_on_bridge<'a>(
+        &'a self,
+        bridge: &'a str,
+        media: &'a [String],
+        playback: &'a str,
+    ) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::play_on_bridge(self, bridge, media, playback))
     }
 
     fn start_moh<'a>(&'a self, channel: &'a str, class: Option<&'a str>) -> AriFuture<'a, ()> {
@@ -209,6 +262,19 @@ impl ServicesAri for AriClient {
 #[derive(Clone)]
 pub struct ServicesContext {
     pub mongo: Arc<MongoContext>,
+    /// Sale di conferenza aperte, condivise dalle sessioni dei partecipanti
+    /// e dai comandi del pannello ([`conference::ConferenceControl`]).
+    pub conferences: conference::Rooms,
+}
+
+impl ServicesContext {
+    /// Contesto con il registro delle sale vuoto.
+    pub fn new(mongo: Arc<MongoContext>) -> Self {
+        Self {
+            mongo,
+            conferences: conference::Rooms::default(),
+        }
+    }
 }
 
 /// Evento consegnato a una sessione.
@@ -400,6 +466,7 @@ pub async fn dispatch(session: Session, args: Vec<String>) {
         Some("retrieve") => parking::retrieve(session, &args).await,
         Some("page") => paging::page(session, &args).await,
         Some("filter") => filter::filter(session, &args).await,
+        Some(conference::CONF_ARG) => conference::conference(session, &args).await,
         _ => {
             tracing::warn!("servizi di chiamata: servizio sconosciuto; ramo di riserva");
             to_fallback(session.ari.as_ref(), &session.channel).await;

@@ -147,9 +147,7 @@ async fn harness(with_asterisk: bool) -> Harness {
     let services: Arc<dyn ServicesAri> = ari.clone();
     tokio::spawn(run_services(
         services,
-        ServicesContext {
-            mongo: mongo.clone(),
-        },
+        ServicesContext::new(mongo.clone()),
         receiver,
     ));
     let astdb = Arc::new(Memory::default());
