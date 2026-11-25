@@ -3854,6 +3854,629 @@ rm -f "$ca_log"
 # Il riavvio di questa sezione cambia il PID di riferimento della sezione 17.
 pid_before=$(asterisk_pid)
 
+echo "== 16j. servizi di chiamata con SIPp: parcheggio, paging, filtro segretaria, guasti di ARI, trunk, isolamento"
+# Dati nuovi (REST): interni 120-126 (telefoni sulle porte 5081-5087), lotti
+# «auto» (750, slot 751-752, 120 s) e «rapido» (760, slot 761-762, 30 s), con
+# il ritorno a chi ha parcheggiato e la riserva 125; gruppi di paging «tutti»
+# (780: 121, 122, 123; 20 s) e «solo» (781: 124; 10 s); filtro segretaria su
+# 126 (segretaria 125, 5 s, passano il numero del provider e l'interno 121);
+# un DID per interno chiamato dal provider. I telefoni sono SIPp, tranne
+# quello del trasferimento assistito (attended.py: due dialoghi e Replaces).
+# La risposta automatica del paging si prova sulle intestazioni ricevute
+# dagli UAS, non su telefoni veri. Riusa gli aiuti della sezione 16i (ca_*),
+# con un canale di log verboso suo.
+ca_log=/var/log/yggdrasil/asterisk-16j.log
+ast_cli "logger add channel $ca_log notice,warning,error,verbose(3)" >/dev/null || true
+check "canale di log verboso $ca_log attivo" wait_for 5 test -f "$ca_log"
+ca_mark
+for pair in 120:5081 121:5082 122:5083 123:5084 124:5085 125:5086 126:5087; do
+    check "interno ${pair%:*} creato e registrato dalla porta ${pair#*:}" ca_phone "${pair%:*}" "${pair#*:}"
+done
+
+# sv_live <lotto> <espressione Python su s (slot -> voce)>: vista dal vivo
+# del lotto di acme.
+sv_live() {
+    [ "$(api sv-live GET "/$tenant_slug/parking-lots/$1/live" "$acme_cookie")" = "200" ] &&
+        [ "$(json_get /root/ui-sv-live.body "(lambda s: $2)({x['slot']: x for x in d['slots']})")" = "True" ]
+}
+sv_live_show() {
+    api sv-live GET "/$tenant_slug/parking-lots/$1/live" "$acme_cookie" >/dev/null
+    head -c 400 /root/ui-sv-live.body
+}
+# sv_devstate <device>: stato di un device Custom di Asterisk.
+sv_devstate() {
+    ast_cli 'devstate list' 2>/dev/null | grep -F "'$1'" | sed -n "s/.*State: '\([A-Z_]*\)'.*/\1/p"
+}
+sv_devstate_is() {
+    [ "$(sv_devstate "$1")" = "$2" ]
+}
+# sv_hint_is <slot> <stato>: lo stato dell'hint dello slot (core show hint).
+sv_hint_is() {
+    ast_cli "core show hint $1" 2>/dev/null | grep -F "Custom:ygg-$tenant_slug-park-$1" | grep -q "State:$2"
+}
+# sv_parked_channel <lotto>: id del canale fermo in Stasis nel context del
+# lotto (la chiamata parcheggiata alla cieca).
+sv_parked_channel() {
+    ari_curl "$ari_url/channels" | python3 -c '
+import json, sys
+for c in json.load(sys.stdin):
+    dp = c.get("dialplan") or {}
+    if dp.get("context") == sys.argv[1] and dp.get("app_name") == "Stasis":
+        print(c["id"])
+        break' "tenant-$tenant_slug-park_$1"
+}
+# sv_var <canale> <variabile>: valore della variabile (o funzione) via ARI.
+sv_var() {
+    ari_curl -G --data-urlencode "variable=$2" "$ari_url/channels/$1/variable" |
+        python3 -c 'import json, sys; print(json.load(sys.stdin).get("value", ""))' 2>/dev/null || true
+}
+# sv_bridges <prefisso> <canali>: un solo bridge con quel prefisso, con quel
+# numero di canali.
+sv_bridges() {
+    [ "$(ari_curl "$ari_url/bridges" | python3 -c '
+import json, sys
+found = [b for b in json.load(sys.stdin) if b["id"].startswith(sys.argv[1])]
+print(len(found) == 1 and len(found[0]["channels"]) == int(sys.argv[2]))' "$1" "$2" 2>/dev/null)" = "True" ]
+}
+sv_no_bridge() {
+    [ "$(ari_curl "$ari_url/bridges" | python3 -c '
+import json, sys
+print(not [b for b in json.load(sys.stdin) if b["id"].startswith(sys.argv[1])])' "$1" 2>/dev/null)" = "True" ]
+}
+# sv_call <interno> <scenario> <numero> [argomenti di sipp…]: chiamata
+# autenticata dell'interno in primo piano.
+sv_call() {
+    local user="ca_user_$1" pass="ca_pass_$1" scenario="$2" number="$3"
+    shift 3
+    sipp_relay tel run 60 -sf "/sipp/$scenario" -s "$number" \
+        -key caller "${!user}" -au "${!user}" -ap "${!pass}" -m 1 "$@" "$pbx"
+}
+# sv_call_bg <nome> <interno> <scenario> <numero> [argomenti…]: la stessa in
+# background (poi sipp_relay tel wait <nome>).
+sv_call_bg() {
+    local name="$1" user="ca_user_$2" pass="ca_pass_$2" scenario="$3" number="$4"
+    shift 4
+    sipp_relay tel start "$name" -sf "/sipp/$scenario" -s "$number" \
+        -key caller "${!user}" -au "${!user}" -ap "${!pass}" -m 1 "$@" "$pbx"
+}
+# sv_uas <nome> <scenario> <porta> [argomenti…]: telefono in ascolto.
+sv_uas() {
+    local name="$1" scenario="$2" port="$3"
+    shift 3
+    sipp_relay tel start "$name" -sf "/sipp/$scenario" -p "$port" -m 1 "$@"
+}
+# sv_provider <nome> <DID> <porta> <millisecondi>: il provider chiama il DID
+# e chiude dopo la durata, in background.
+sv_provider() {
+    sipp_relay prov start "$1" -sf /sipp/call-noauth.xml -s "$2" -p "$3" -d "$4" -m 1 "$pbx"
+}
+# sv_reconciled: righe «servizi di chiamata riconciliati» nel log del servizio.
+sv_reconciled() {
+    grep -c 'servizi di chiamata riconciliati' /var/log/yggdrasil/yggdrasil.log || true
+}
+sv_reconciled_above() {
+    [ "$(sv_reconciled)" -gt "$1" ]
+}
+sv_last_reconcile_has() {
+    local text
+    for text in "$@"; do
+        grep 'servizi di chiamata riconciliati' /var/log/yggdrasil/yggdrasil.log | tail -n 1 | grep -qF -- "$text" || return 1
+    done
+}
+# sv_cdr <passaggio> <espressione Python su r>: come ca_cdr, ma il record
+# più recente con quel passaggio (il numero di un gruppo di paging o di uno
+# slot è mostrato censurato, come un numero esterno); con caller:<numero>,
+# il più recente di quel chiamante.
+cat >/root/sv-cdr.py <<'PYEOF'
+import json, sys
+
+rows = json.load(open(sys.argv[1]))["rows"]
+kind, expr = sys.argv[2], sys.argv[3]
+if kind.startswith("caller:"):
+    found = [r for r in rows if r["caller"]["number"] == kind[7:]]
+else:
+    found = [r for r in rows if any(x["kind"] == kind for x in r["steps"])]
+if not found:
+    print("   nessun record con il passaggio", kind)
+    sys.exit(1)
+r = found[0]
+k = [x["kind"] for x in r["steps"]]
+def s(kind):
+    return [x for x in r["steps"] if x["kind"] == kind]
+def subj(kind):
+    return [x["subject"] for x in s(kind)]
+if not eval(expr):
+    print("   record:", r["direction"], r["outcome"], r["answered_by"],
+          [(x["kind"], x["subject"], x.get("outcome"), x.get("detail")) for x in r["steps"]])
+    sys.exit(1)
+PYEOF
+sv_cdr_once() {
+    [ "$(cdr_fetch cdr-sv "$acme_cookie")" = "200" ] && python3 /root/sv-cdr.py /root/ui-cdr-sv.body "$1" "$2" >/dev/null
+}
+sv_cdr() {
+    wait_for 15 sv_cdr_once "$1" "$2" || true
+    python3 /root/sv-cdr.py /root/ui-cdr-sv.body "$1" "$2"
+}
+# sv_cut_ari <PID>: chiude (shutdown) le connessioni TCP del processo verso
+# ARI (porta 8088), WebSocket delle applicazioni compresi, come una rete che
+# cade: un duplicato del descrittore preso con pidfd_getfd, poi shutdown.
+# Il processo non lo sa finché non legge. Stampa quante ne ha chiuse.
+cat >/root/sv-cut-ari.py <<'PYEOF'
+import ctypes, os, socket, sys
+
+pid = int(sys.argv[1])
+inodes = set()
+for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+    try:
+        lines = open(table).read().splitlines()[1:]
+    except OSError:
+        continue
+    for line in lines:
+        fields = line.split()
+        remote, state, inode = fields[2], fields[3], fields[9]
+        if state == "01" and int(remote.rsplit(":", 1)[1], 16) == 8088:
+            inodes.add(inode)
+libc = ctypes.CDLL(None, use_errno=True)
+pidfd = os.pidfd_open(pid)
+closed = 0
+for fd in os.listdir(f"/proc/{pid}/fd"):
+    try:
+        link = os.readlink(f"/proc/{pid}/fd/{fd}")
+    except OSError:
+        continue
+    if not (link.startswith("socket:[") and link[8:-1] in inodes):
+        continue
+    copy = libc.syscall(438, pidfd, int(fd), 0)
+    if copy < 0:
+        continue
+    sock = socket.socket(fileno=copy)
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+        closed += 1
+    except OSError:
+        pass
+    sock.close()
+print(closed)
+PYEOF
+sv_cut_ari() {
+    python3 /root/sv-cut-ari.py "$1"
+}
+
+echo "-- 1. dati: lotti, gruppi di paging, filtro segretaria, DID"
+sv_time=$(date +%s)
+ui_status=$(api_json lotto-auto POST "/$tenant_slug/parking-lots" "$acme_cookie" \
+    '{"name":"auto","number":"750","first_slot":751,"slot_count":2,"fallback":{"kind":"extension","number":"125"}}')
+check "POST /parking-lots auto (750, slot 751-752) -> 201 (stato $ui_status: $(head -c 200 /root/ui-lotto-auto.body))" test "$ui_status" = "201"
+ui_status=$(api_json lotto-rapido POST "/$tenant_slug/parking-lots" "$acme_cookie" \
+    '{"name":"rapido","number":"760","first_slot":761,"slot_count":2,"timeout_s":30,"fallback":{"kind":"extension","number":"125"}}')
+check "POST /parking-lots rapido (760, slot 761-762, 30 s) -> 201 (stato $ui_status: $(head -c 200 /root/ui-lotto-rapido.body))" test "$ui_status" = "201"
+ui_status=$(api_json pg-tutti POST "/$tenant_slug/page-groups" "$acme_cookie" \
+    '{"name":"tutti","number":"780","members":["121","122","123"],"max_seconds":20}')
+check "POST /page-groups tutti (780: 121, 122, 123; 20 s) -> 201 (stato $ui_status: $(head -c 200 /root/ui-pg-tutti.body))" test "$ui_status" = "201"
+ui_status=$(api_json pg-solo POST "/$tenant_slug/page-groups" "$acme_cookie" \
+    '{"name":"solo","number":"781","members":["124"],"max_seconds":10}')
+check "POST /page-groups solo (781: 124; 10 s) -> 201 (stato $ui_status: $(head -c 200 /root/ui-pg-solo.body))" test "$ui_status" = "201"
+ui_status=$(api_json sf-126 PUT "/$tenant_slug/extensions/126/secretary-filter" "$acme_cookie" \
+    '{"secretaries":["125"],"ring_seconds":5,"pass_numbers":["0699887766"],"pass_extensions":["121"]}')
+check "PUT filtro segretaria di 126 -> 200 (stato $ui_status: $(head -c 200 /root/ui-sf-126.body))" test "$ui_status" = "200"
+ui_status=$(api sf-126-on PUT "/$tenant_slug/extensions/126/secretary-filter/active" "$acme_cookie" 'active=true')
+check "PUT filtro segretaria di 126 attivo -> 200 (stato $ui_status)" test "$ui_status" = "200"
+for x in 121 122 123 124 126; do
+    check "rotta DID 06120000$((x - 100)) -> interno $x" ca_did "sv$x" "06120000$((x - 100))" extension "$x"
+done
+check "ultimo reload riuscito dopo le modifiche, entro 30 s" wait_for 30 reload_ok_since "$sv_time"
+sleep 2
+check "extensions.conf: hint dello slot 751 sul device Custom" \
+    grep -qxF "exten => 751,hint,Custom:ygg-$tenant_slug-park-751" /etc/yggdrasil/asterisk/extensions.conf
+check "Asterisk ha caricato l'hint dello slot 751" wait_for 10 sv_hint_is 751 Idle
+check "filtro di 126 attivo in AstDB" ca_astdb_is "ygg/$tenant_slug/secretary" 126 1
+
+echo "-- 2. parcheggio con trasferimento cieco al lotto, BLF, ripresa da un altro interno"
+ca_mark
+check "121 risponde e trasferisce alla cieca a 750" sv_uas ua-121 uas-refer.xml 5082 -s 750
+check "il provider chiama 121 (DID 0612000021) e resta in linea 25 s" sv_provider pv-1 0612000021 5090 25000
+check "121 ha trasferito (SIPp di 121: codice 0)" sipp_relay tel wait ua-121 20
+check "vista dal vivo: 751 parcheggiato da 121 (YGG_PARKER da CUT(BLINDTRANSFER))" \
+    wait_for 10 sv_live auto 'list(s) == [751] and s[751]["state"] == "parked" and s[751]["parked_by"] == "121" and s[751]["remaining_s"] <= 120'
+echo "   vista: $(sv_live_show auto)"
+check "BLF: Custom:ygg-$tenant_slug-park-751 INUSE (DEVICE_STATE scritto via ARI)" \
+    wait_for 5 sv_devstate_is "Custom:ygg-$tenant_slug-park-751" INUSE
+check "BLF: l'hint di 751 è InUse" wait_for 5 sv_hint_is 751 InUse
+parked_id=$(sv_parked_channel auto)
+limit=$(sv_var "$parked_id" 'TIMEOUT(absolute)')
+check "TIMEOUT(absolute) del canale parcheggiato in Stasis fra 400 e 421 s (letto: ${limit:-nessuno})" \
+    python3 -c 'import sys; sys.exit(0 if 400 <= float(sys.argv[1]) <= 421 else 1)' "${limit:-0}"
+check "122 compone 751 e riprende" sv_call_bg rt-122 122 call-closed-by-pbx.xml 751
+check "vista dal vivo: 751 collegato" wait_for 10 sv_live auto 's[751]["state"] == "connected"'
+check "bridge della conversazione ripresa (ygg-park-) con due canali" wait_for 5 sv_bridges ygg-park- 2
+limit=$(sv_var "$parked_id" 'TIMEOUT(absolute)')
+check "dopo la ripresa TIMEOUT(absolute) è azzerato (letto: ${limit:-nessuno})" \
+    python3 -c 'import sys; sys.exit(0 if float(sys.argv[1] or 0) == 0 else 1)' "${limit:-0}"
+check "il provider chiude dopo 25 s (SIPp: codice 0)" sipp_relay prov wait pv-1 40
+check "122 ha ricevuto il BYE" sipp_relay tel wait rt-122 15
+check "slot libero: vista vuota" wait_for 10 sv_live auto 'not s'
+check "BLF: 751 di nuovo NOT_INUSE" wait_for 5 sv_devstate_is "Custom:ygg-$tenant_slug-park-751" NOT_INUSE
+check "bridge della ripresa distrutto" wait_for 5 sv_no_bridge ygg-park-
+check "registro: parcheggiata su 751 (ChannelVarset di YGG_PARK_STEP), ripresa da 122" ca_cdr 0612000021 \
+    'subj("parked") == ["751"] and s("parked")[0].get("name") == "auto" and subj("retrieved") == ["751"] and s("retrieved")[0].get("from") == "122"'
+
+echo "-- 3. lotto pieno: la terza chiamata va alla riserva; seconda ripresa dello stesso slot e slot vuoto"
+check "121 trasferisce a 750" sv_uas ua-121 uas-refer.xml 5082 -s 750
+check "122 trasferisce a 750" sv_uas ua-122 uas-refer.xml 5083 -s 750
+check "123 trasferisce a 750" sv_uas ua-123 uas-refer.xml 5084 -s 750
+check "125 (riserva del lotto) risponde" sv_uas ua-125 uas.xml 5086
+check "il provider chiama 121 (30 s)" sv_provider pv-1 0612000021 5090 30000
+check "121 ha trasferito" sipp_relay tel wait ua-121 20
+check "751 occupato" wait_for 10 sv_live auto 'list(s) == [751]'
+check "il provider chiama 122 (30 s)" sv_provider pv-2 0612000022 5091 30000
+check "122 ha trasferito" sipp_relay tel wait ua-122 20
+check "752 occupato: lotto pieno" wait_for 10 sv_live auto 'list(s) == [751, 752] and s[752]["parked_by"] == "122"'
+check "il provider chiama 123 (6 s)" sv_provider pv-3 0612000023 5092 6000
+check "123 ha trasferito" sipp_relay tel wait ua-123 20
+check "lotto pieno: la chiamata arriva a 125, la riserva" sipp_relay tel wait ua-125 20
+check "il provider della terza chiamata chiude" sipp_relay prov wait pv-3 15
+check "registro: lotto pieno -> risponde 125" ca_cdr 0612000023 'subj("ring") == ["123", "125"] and "parked" not in k'
+check "lo slot 751 e il 752 restano occupati" sv_live auto 'list(s) == [751, 752]'
+ca_mark
+check "120 riprende 751" sv_call_bg rt-120 120 call-closed-by-pbx.xml 751
+check "751 collegato" wait_for 10 sv_live auto 's[751]["state"] == "connected"'
+check "124 compone 751 subito dopo: messaggio e chiusura (vince la prima ripresa)" \
+    sv_call 124 call-closed-by-pbx.xml 751
+check "log: messaggio dello slot vuoto (pbx-invalidpark)" ca_log_has 'pbx-invalidpark'
+check "751 è ancora collegato a 120" sv_live auto 's[751]["state"] == "connected"'
+check "i provider chiudono" sipp_relay prov wait pv-1 40
+check "il secondo provider chiude" sipp_relay prov wait pv-2 15
+check "120 ha ricevuto il BYE" sipp_relay tel wait rt-120 15
+check "lotto vuoto" wait_for 10 sv_live auto 'not s'
+check "registro: 751 ripreso da 120" ca_cdr 0612000021 's("retrieved")[0].get("from") == "120"'
+ca_mark
+check "120 compone lo slot vuoto 752: messaggio e chiusura" sv_call 120 call-closed-by-pbx.xml 752
+check "log: messaggio dello slot vuoto" ca_log_has 'pbx-invalidpark'
+
+echo "-- 4. chiamata diretta al lotto (consultazione) abbandonata: lo slot torna libero"
+ca_mark
+check "120 chiama 750 e riaggancia dopo 5 s" sv_call_bg cs-120 120 call-auth.xml 750 -d 5000
+check "vista dal vivo: 751 prenotato da 120, senza chiamante" \
+    wait_for 5 sv_live auto 'list(s) == [751] and s[751]["state"] == "reserved" and s[751]["parked_by"] == "120" and s[751]["caller"] is None'
+check "BLF: 751 INUSE durante la consultazione" wait_for 5 sv_devstate_is "Custom:ygg-$tenant_slug-park-751" INUSE
+check "log: annuncio del numero dello slot" wait_for 5 ca_log_has 'digits/7'
+check "120 ha riagganciato" sipp_relay tel wait cs-120 20
+check "consultazione abbandonata: lotto vuoto" wait_for 10 sv_live auto 'not s'
+check "BLF: 751 di nuovo NOT_INUSE" wait_for 5 sv_devstate_is "Custom:ygg-$tenant_slug-park-751" NOT_INUSE
+
+echo "-- 5. trasferimento assistito al lotto (telefono attended.py): parcheggio sullo slot annunciato, ripresa"
+check "telefono di 121 (attended.py) in ascolto sulla porta 5082" sipp_relay tel pystart at-121 attended.py \
+    --pbx "$pbx" --user "$ca_user_121" --password "$ca_pass_121" --port 5082 --target 750 --consult 3
+check "il provider chiama 121 (25 s)" sv_provider pv-1 0612000021 5090 25000
+check "121: consultazione, REFER con Replaces, NOTIFY finale 200 (codice 0)" sipp_relay tel wait at-121 40
+check "vista dal vivo: 751 parcheggiato da 121 con il chiamante" \
+    wait_for 10 sv_live auto 'list(s) == [751] and s[751]["state"] == "parked" and s[751]["parked_by"] == "121" and s[751]["caller"] is not None'
+check "122 riprende 751" sv_call_bg rt-122 122 call-closed-by-pbx.xml 751
+check "751 collegato" wait_for 10 sv_live auto 's[751]["state"] == "connected"'
+check "il provider chiude" sipp_relay prov wait pv-1 40
+check "122 ha ricevuto il BYE" sipp_relay tel wait rt-122 15
+check "lotto vuoto" wait_for 10 sv_live auto 'not s'
+check "registro: assistito -> parcheggiata su 751, ripresa da 122" ca_cdr 0612000021 \
+    'subj("parked") == ["751"] and s("retrieved")[0].get("from") == "122"'
+
+echo "-- 6. timeout del parcheggio con ritorno a chi ha parcheggiato"
+check "123 trasferisce a 760" sv_uas ua-123 uas-refer.xml 5084 -s 760
+check "il provider chiama 123 (45 s)" sv_provider pv-3 0612000023 5092 45000
+check "123 ha trasferito" sipp_relay tel wait ua-123 20
+check "vista di rapido: 761 parcheggiato da 123, scade entro 30 s" \
+    wait_for 10 sv_live rapido 'list(s) == [761] and s[761]["parked_by"] == "123" and s[761]["remaining_s"] <= 30'
+check "123 di nuovo in ascolto per il ritorno" sv_uas ua-123 uas.xml 5084
+check "allo scadere la chiamata torna a 123, che risponde; il provider chiude" sipp_relay prov wait pv-3 60
+check "123 ha ricevuto il BYE" sipp_relay tel wait ua-123 15
+check "rapido vuoto" wait_for 5 sv_live rapido 'not s'
+check "registro: parcheggiata su 761, timeout, risposta di 123" ca_cdr 0612000023 \
+    'subj("parked") == ["761"] and "park_timeout" in k and r["answered_by"] == "123"'
+
+echo "-- 7. connessione ARI interrotta con una conversazione ripresa e due chiamate parcheggiate"
+check "121 trasferisce a 750" sv_uas ua-121 uas-refer.xml 5082 -s 750
+check "il provider chiama 121 (45 s)" sv_provider pv-1 0612000021 5090 45000
+check "121 ha trasferito" sipp_relay tel wait ua-121 20
+check "751 parcheggiato" wait_for 10 sv_live auto 'list(s) == [751]'
+check "122 riprende 751" sv_call_bg rt-122 122 call-closed-by-pbx.xml 751
+check "751 collegato" wait_for 10 sv_live auto 's[751]["state"] == "connected"'
+check "123 trasferisce a 760" sv_uas ua-123 uas-refer.xml 5084 -s 760
+check "il provider chiama 123 (50 s)" sv_provider pv-3 0612000023 5092 50000
+check "123 ha trasferito" sipp_relay tel wait ua-123 20
+check "124 trasferisce a 760" sv_uas ua-124 uas-refer.xml 5085 -s 760
+check "il provider chiama 124 (60 s)" sv_provider pv-4 0612000024 5093 60000
+check "124 ha trasferito" sipp_relay tel wait ua-124 20
+check "761 e 762 parcheggiati" wait_for 10 sv_live rapido 'list(s) == [761, 762]'
+reconciled_before=$(sv_reconciled)
+cut=$(sv_cut_ari "$(svc_pid)")
+check "connessioni di yggdrasil verso ARI chiuse (chiuse: ${cut:-0})" test "${cut:-0}" -ge 1
+check "yggdrasil si riconnette e riconcilia entro 30 s" wait_for 30 sv_reconciled_above "$reconciled_before"
+echo "   $(grep 'servizi di chiamata riconciliati' /var/log/yggdrasil/yggdrasil.log | tail -n 1)"
+check "riconciliazione: due parcheggi ripresi, una conversazione lasciata intatta" \
+    sv_last_reconcile_has 'resumed: 2' 'connected: 1'
+check "la conversazione ripresa è intatta: bridge con due canali" sv_bridges ygg-park- 2
+check "751 ancora collegato, 761 e 762 ancora parcheggiati" \
+    sv_live auto 's[751]["state"] == "connected"'
+check "761 e 762 ancora parcheggiati dopo la riconnessione" sv_live rapido 'list(s) == [761, 762]'
+check "120 riprende 761 dopo la riconnessione" sv_call_bg rt-120 120 call-closed-by-pbx.xml 761
+check "761 collegato" wait_for 10 sv_live rapido 's[761]["state"] == "connected"'
+check "124 in ascolto per il ritorno di 762" sv_uas ua-124 uas.xml 5085
+check "il primo provider chiude: la conversazione ripresa prima della caduta è durata fino alla fine" \
+    sipp_relay prov wait pv-1 40
+check "122 ha ricevuto il BYE" sipp_relay tel wait rt-122 15
+check "il provider di 761 chiude" sipp_relay prov wait pv-3 30
+check "120 ha ricevuto il BYE" sipp_relay tel wait rt-120 15
+check "il timeout di 762 scatta ancora: torna a 124, che risponde; il provider chiude" sipp_relay prov wait pv-4 40
+check "124 ha ricevuto il BYE" sipp_relay tel wait ua-124 15
+check "lotti vuoti" wait_for 10 sv_live rapido 'not s'
+check "registro: 762 scaduto dopo la caduta, risposta di 124" ca_cdr 0612000024 \
+    'subj("parked") == ["762"] and "park_timeout" in k and r["answered_by"] == "124"'
+check "registro: 761 ripreso da 120 dopo la caduta" ca_cdr 0612000023 's("retrieved")[0].get("from") == "120"'
+
+echo "-- 8. rigenerazione della configurazione con una chiamata parcheggiata e un paging in corso"
+check "121 trasferisce a 750" sv_uas ua-121 uas-refer.xml 5082 -s 750
+check "il provider chiama 121 (45 s)" sv_provider pv-1 0612000021 5090 45000
+check "121 ha trasferito" sipp_relay tel wait ua-121 20
+check "751 parcheggiato" wait_for 10 sv_live auto 'list(s) == [751]'
+for pair in 121:5082 122:5083 123:5084; do
+    check "UAS di ${pair%:*} in ascolto (membro del paging)" sv_uas "pm-${pair%:*}" uas.xml "${pair#*:}"
+done
+page_start=$SECONDS
+check "120 chiama il gruppo tutti (780)" sv_call_bg pg-120 120 call-closed-by-pbx.xml 780
+check "paging in corso: bridge ygg-page- con chi chiama e tre telefoni" wait_for 10 sv_bridges ygg-page- 4
+regen_time=$(date +%s)
+ui_status=$(api interno-127 POST "/$tenant_slug/extensions" "$acme_cookie" 'number=127&display_name=Prova+127')
+check "POST /extensions 127 durante parcheggio e paging -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$regen_time"
+check "dopo il reload il paging è ancora in corso con tutti i telefoni" sv_bridges ygg-page- 4
+check "dopo il reload 751 è ancora parcheggiato" sv_live auto 'list(s) == [751] and s[751]["state"] == "parked"'
+check "il paging finisce alla durata massima (20 s): BYE a chi chiama" sipp_relay tel wait pg-120 30
+page_elapsed=$((SECONDS - page_start))
+check "durata del paging fra 18 e 28 s ($page_elapsed s)" test "$page_elapsed" -ge 18 -a "$page_elapsed" -le 28
+for x in 121 122 123; do
+    check "il telefono $x ha ricevuto il BYE alla fine" sipp_relay tel wait "pm-$x" 10
+done
+check "122 riprende 751 dopo il reload" sv_call_bg rt-122 122 call-closed-by-pbx.xml 751
+check "751 collegato" wait_for 10 sv_live auto 's[751]["state"] == "connected"'
+check "il provider chiude" sipp_relay prov wait pv-1 40
+check "122 ha ricevuto il BYE" sipp_relay tel wait rt-122 15
+check "registro: paging del gruppo tutti, risposto, senza squilli dei telefoni chiamati" sv_cdr paging \
+    'subj("paging") == ["tutti"] and r["outcome"] == "Risposta" and r["caller"]["number"] == "120" and "ring" not in k'
+check "registro: 751 ripreso da 122 dopo il reload" ca_cdr 0612000021 's("retrieved")[0].get("from") == "122"'
+
+echo "-- 9. paging one_way: intestazioni della risposta automatica, membro occupato saltato, durata massima"
+check "125 risponde a 123" sv_uas ua-125 uas.xml 5086
+check "123 è occupato: chiama 125 per 30 s" sv_call_bg bz-123 123 call-auth.xml 125 -d 30000
+sleep 3
+for pair in 121:5082 122:5083 123:5084; do
+    check "UAS di ${pair%:*} in ascolto" sv_uas "pm-${pair%:*}" uas.xml "${pair#*:}"
+done
+page_start=$SECONDS
+check "120 chiama il gruppo tutti: chiuso dal PBX alla durata massima" sv_call 120 call-closed-by-pbx.xml 780
+page_elapsed=$((SECONDS - page_start))
+check "durata del paging fra 18 e 28 s ($page_elapsed s)" test "$page_elapsed" -ge 18 -a "$page_elapsed" -le 28
+for x in 121 122; do
+    check "il telefono $x ha risposto e ricevuto il BYE" sipp_relay tel wait "pm-$x" 10
+    check "INVITE a $x con Call-Info: answer-after=0 (PJSIP_HEADER)" \
+        test "$(sipp_count tel "pm-$x" 'Call-Info: answer-after=0')" -gt 0
+    check "INVITE a $x con Alert-Info: auto answer" \
+        test "$(sipp_count tel "pm-$x" 'Alert-Info: auto answer')" -gt 0
+done
+invites_123=$(sipp_count tel pm-123 'INVITE sip:')
+check "123 occupato saltato: nessun INVITE (ricevuti: ${invites_123:-?})" test "$invites_123" = "0"
+check "UAS di 123 fermato" sipp_relay tel stop pm-123
+check "la chiamata di 123 finisce" sipp_relay tel wait bz-123 30
+check "125 ha ricevuto il BYE" sipp_relay tel wait ua-125 10
+check "registro: paging del gruppo tutti, 123 non squilla" sv_cdr paging \
+    'subj("paging") == ["tutti"] and r["outcome"] == "Risposta" and "ring" not in k'
+
+echo "-- 10. paging: il telefono rifiuta (ChannelDestroyed subito) o non risponde mai"
+check "124 rifiuta con 503" sv_uas ua-124 uas-congested.xml 5085
+page_start=$SECONDS
+check "120 chiama il gruppo solo" sv_call_bg pr-120 120 call-auth-refused.xml 781
+check "chiamata chiusa" sipp_relay tel wait pr-120 15
+page_elapsed=$((SECONDS - page_start))
+check "nessun telefono raggiungibile: tono di occupato (486) entro 6 s ($page_elapsed s)" \
+    test "$(sipp_count tel pr-120 'SIP/2.0 486')" -gt 0 -a "$page_elapsed" -le 6
+check "124 ha ricevuto l'ACK del 503" sipp_relay tel wait ua-124 5
+check "124 squilla senza rispondere" sv_uas ua-124 uas-ring.xml 5085
+page_start=$SECONDS
+check "120 chiama il gruppo solo: chiusa senza risposta" sv_call_bg pr-120 120 call-auth-refused.xml 781
+check "chiamata chiusa" sipp_relay tel wait pr-120 25
+page_elapsed=$((SECONDS - page_start))
+check "chiusa dopo 9-16 s, al tempo massimo dello squillo ($page_elapsed s)" \
+    test "$page_elapsed" -ge 9 -a "$page_elapsed" -le 16
+check "124 ha ricevuto il CANCEL" sipp_relay tel wait ua-124 10
+check "nessun bridge di paging rimasto" wait_for 5 sv_no_bridge ygg-page-
+
+echo "-- 11. paging e connessione ARI interrotta: l'annuncio si chiude per tutti"
+for pair in 121:5082 122:5083 123:5084; do
+    check "UAS di ${pair%:*} in ascolto" sv_uas "pm-${pair%:*}" uas.xml "${pair#*:}"
+done
+page_start=$SECONDS
+check "120 chiama il gruppo tutti" sv_call_bg pg-120 120 call-closed-by-pbx.xml 780
+check "paging in corso" wait_for 10 sv_bridges ygg-page- 4
+cut=$(sv_cut_ari "$(svc_pid)")
+check "connessioni verso ARI chiuse (chiuse: ${cut:-0})" test "${cut:-0}" -ge 1
+check "chi chiama riceve il BYE" sipp_relay tel wait pg-120 15
+page_elapsed=$((SECONDS - page_start))
+check "paging chiuso prima della durata massima ($page_elapsed s)" test "$page_elapsed" -lt 18
+for x in 121 122 123; do
+    check "il telefono $x è chiuso (nessun ramo di riserva per i membri)" sipp_relay tel wait "pm-$x" 10
+done
+check "nessun bridge di paging rimasto" wait_for 10 sv_no_bridge ygg-page-
+check "nessun canale rimasto" wait_for 10 ari_channels_are_zero
+
+echo "-- 12. filtro segretaria: la segretaria risponde e passa la chiamata con *48"
+check "125 (segretaria) risponde e trasferisce a *48126" sv_uas ua-125 uas-refer.xml 5086 -s '*48126'
+check "126 risponde" sv_uas ua-126 uas.xml 5087
+check "120 chiama 126 (12 s)" sv_call 120 call-auth.xml 126 -d 12000
+check "la segretaria ha trasferito" sipp_relay tel wait ua-125 10
+check "126 ha risposto e ricevuto il BYE" sipp_relay tel wait ua-126 10
+check "registro: filtrata, squilla la segretaria (non la gamba Local), passata a 126" ca_cdr 126 \
+    'subj("screened") == ["126"] and subj("passed_by_secretary") == ["126"] and subj("ring")[-1] == "126" and subj("ring") == ["125", "126"]'
+
+echo "-- 13. filtro: il numero che passa, nessuna risposta della segretaria, *48 da chi non è segretaria"
+check "126 risponde" sv_uas ua-126 uas.xml 5087
+check "125 in ascolto (non deve ricevere INVITE)" sv_uas ua-125 uas.xml 5086
+check "il provider (numero che passa) chiama 126" sipp_relay prov run 40 -sf /sipp/call-noauth.xml \
+    -s 0612000026 -p 5090 -d 3000 -m 1 "$pbx"
+check "126 ha risposto" sipp_relay tel wait ua-126 10
+check "125 non ha ricevuto INVITE" test "$(sipp_count tel ua-125 'INVITE sip:')" = "0"
+check "UAS di 125 fermato" sipp_relay tel stop ua-125
+check "registro: numero che passa, nessun passaggio filtrata" ca_cdr 0612000026 \
+    '"screened" not in k and r["answered_by"] == "126"'
+check "125 squilla senza rispondere" sv_uas ua-125 uas-ring.xml 5086
+check "126 risponde" sv_uas ua-126 uas.xml 5087
+check "120 chiama 126 (12 s): la segretaria non risponde, squilla 126" sv_call 120 call-auth.xml 126 -d 12000
+check "125 ha ricevuto il CANCEL dopo lo squillo" sipp_relay tel wait ua-125 10
+check "126 ha risposto (uscita ring_target)" sipp_relay tel wait ua-126 10
+check "registro: filtrata, risposta di 126 dopo la segretaria" ca_cdr 126 \
+    '"screened" in k and "passed_by_secretary" not in k and r["answered_by"] == "126" and subj("ring") == ["125", "126"]'
+check "125 risponde" sv_uas ua-125 uas.xml 5086
+check "126 in ascolto (non deve ricevere INVITE)" sv_uas ua-126 uas.xml 5087
+check "122 (non segretaria) compone *48126: segue il filtro" sv_call 122 call-auth.xml '*48126' -d 3000
+check "la chiamata è arrivata alla segretaria 125" sipp_relay tel wait ua-125 10
+check "126 non ha ricevuto INVITE" test "$(sipp_count tel ua-126 'INVITE sip:')" = "0"
+check "UAS di 126 fermato" sipp_relay tel stop ua-126
+
+echo "-- 14. *47 dal telefono dell'interno filtrato"
+check "*47 da 126" ca_code 126 '*47'
+check "dopo *47: filtro spento in AstDB" ca_astdb_is "ygg/$tenant_slug/secretary" 126 0
+check "126 risponde" sv_uas ua-126 uas.xml 5087
+check "125 in ascolto (non deve ricevere INVITE)" sv_uas ua-125 uas.xml 5086
+check "120 chiama 126: squilla subito 126" sv_call 120 call-auth.xml 126 -d 3000
+check "126 ha risposto" sipp_relay tel wait ua-126 10
+check "125 non ha ricevuto INVITE" test "$(sipp_count tel ua-125 'INVITE sip:')" = "0"
+check "UAS di 125 fermato" sipp_relay tel stop ua-125
+check "*47 da 126 (di nuovo)" ca_code 126 '*47'
+check "di nuovo *47: filtro attivo in AstDB" ca_astdb_is "ygg/$tenant_slug/secretary" 126 1
+check "*47 da 120 (senza filtro): rifiutato" ca_code 120 '*47'
+
+echo "-- 15. applicazione non connessa: rami di riserva di parcheggio, ripresa, paging e filtro"
+main_pid_16j=$(svc_pid)
+check "yggdrasil fermato con SIGSTOP (PID ${main_pid_16j:-nessuno})" kill -STOP "$main_pid_16j"
+cut=$(sv_cut_ari "$main_pid_16j")
+check "connessioni verso ARI chiuse con yggdrasil fermo (chiuse: ${cut:-0})" test "${cut:-0}" -ge 1
+sleep 2
+ca_mark
+check "121 trasferisce a 750" sv_uas ua-121 uas-refer.xml 5082 -s 750
+check "125 (riserva del lotto) risponde" sv_uas ua-125 uas.xml 5086
+check "il provider chiama 121 (8 s)" sv_provider pv-1 0612000021 5090 8000
+check "121 ha trasferito" sipp_relay tel wait ua-121 20
+check "parcheggio senza applicazione: risponde la riserva 125" sipp_relay tel wait ua-125 20
+check "il provider chiude" sipp_relay prov wait pv-1 15
+check "ripresa di 751 senza applicazione" sv_call_bg pr-120 120 call-auth-refused.xml 751
+check "chiusa" sipp_relay tel wait pr-120 15
+check "ripresa senza applicazione: occupato (486)" test "$(sipp_count tel pr-120 'SIP/2.0 486')" -gt 0
+check "paging senza applicazione" sv_call_bg pr-120 120 call-auth-refused.xml 780
+check "chiusa" sipp_relay tel wait pr-120 15
+check "paging senza applicazione: occupato (486)" test "$(sipp_count tel pr-120 'SIP/2.0 486')" -gt 0
+check "125 (segretaria) risponde" sv_uas ua-125 uas.xml 5086
+check "126 in ascolto (non deve ricevere INVITE)" sv_uas ua-126 uas.xml 5087
+check "120 chiama 126: filtro senza applicazione, squilla la segretaria" sv_call 120 call-auth.xml 126 -d 3000
+check "la segretaria ha risposto" sipp_relay tel wait ua-125 10
+check "126 non ha ricevuto INVITE" test "$(sipp_count tel ua-126 'INVITE sip:')" = "0"
+check "UAS di 126 fermato" sipp_relay tel stop ua-126
+check "126 risponde" sv_uas ua-126 uas.xml 5087
+check "125 in ascolto (non deve ricevere INVITE)" sv_uas ua-125 uas.xml 5086
+check "121 (interno che passa) chiama 126 senza applicazione" sv_call 121 call-auth.xml 126 -d 3000
+check "126 ha risposto" sipp_relay tel wait ua-126 10
+check "125 non ha ricevuto INVITE" test "$(sipp_count tel ua-125 'INVITE sip:')" = "0"
+check "UAS di 125 fermato" sipp_relay tel stop ua-125
+check "126 risponde" sv_uas ua-126 uas.xml 5087
+check "il provider (numero che passa) chiama 126 senza applicazione" sipp_relay prov run 40 \
+    -sf /sipp/call-noauth.xml -s 0612000026 -p 5090 -d 3000 -m 1 "$pbx"
+check "126 ha risposto" sipp_relay tel wait ua-126 10
+stasis_failed=$(tail -n "+$ca_log_start" "$ca_log" | grep -cF "Stasis app 'yggdrasil-services' doesn't exist" || true)
+check "log: le sei chiamate hanno trovato Stasis senza applicazione e sono andate alla riserva (avvisi: ${stasis_failed:-0})" \
+    test "${stasis_failed:-0}" -ge 6
+reconciled_before=$(sv_reconciled)
+check "yggdrasil ripreso con SIGCONT" kill -CONT "$main_pid_16j"
+check "yggdrasil si riconnette e riconcilia entro 30 s" wait_for 30 sv_reconciled_above "$reconciled_before"
+check "nessun canale rimasto" wait_for 10 ari_channels_are_zero
+
+echo "-- 16. dal trunk: slot, lotto, gruppo e *48 rifiutati"
+ca_mark
+for number in 751 750 780 '*48126'; do
+    check "il provider compone $number: rifiutato" sipp_relay prov run 30 -sf /sipp/call-noauth-closed.xml \
+        -s "$number" -p 5090 -m 1 "$pbx"
+done
+check "log: nessuna chiamata del trunk è entrata in yggdrasil-services" ca_log_lacks 'yggdrasil-services'
+
+echo "-- 17. isolamento fra tenant: lo stesso lotto in beta non vede le chiamate di acme"
+ui_status=$(ui_request login-beta-sv -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=mrossi&password=password123' "$ui_base/beta/login")
+check "login nel tenant beta -> 200 (stato $ui_status)" test "$ui_status" = "200"
+beta_cookie_sv=$(session_cookie login-beta-sv)
+beta_time=$(date +%s)
+ui_status=$(api beta-120 POST /beta/extensions "$beta_cookie_sv" 'number=120&display_name=Beta+120')
+check "POST /beta/extensions 120 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+user_beta_120=$(json_get /root/ui-beta-120.body 'd["sip_username"]')
+password_beta_120=$(json_get /root/ui-beta-120.body 'd["sip_password"]')
+ui_status=$(api_json beta-lotto POST /beta/parking-lots "$beta_cookie_sv" \
+    '{"name":"auto","number":"750","first_slot":751,"slot_count":2,"fallback":{"kind":"extension","number":"120"}}')
+check "POST /beta/parking-lots auto (stessi numeri di acme) -> 201 (stato $ui_status: $(head -c 200 /root/ui-beta-lotto.body))" \
+    test "$ui_status" = "201"
+check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$beta_time"
+check "endpoint beta-120 caricato" wait_for 30 ca_endpoint_loaded "$user_beta_120"
+check "REGISTER di beta-120 (porta 5088)" sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_beta_120" \
+    -au "$user_beta_120" -ap "$password_beta_120" -key contact_port 5088 -p 5088 -m 1 "$pbx"
+check "121 trasferisce a 750" sv_uas ua-121 uas-refer.xml 5082 -s 750
+check "il provider chiama 121 (30 s)" sv_provider pv-1 0612000021 5090 30000
+check "121 ha trasferito" sipp_relay tel wait ua-121 20
+check "acme: 751 parcheggiato" wait_for 10 sv_live auto 'list(s) == [751]'
+ca_mark
+check "beta-120 compone 751: lo slot di beta è vuoto, messaggio e chiusura" sipp_relay tel run 40 \
+    -sf /sipp/call-closed-by-pbx.xml -s 751 -key caller "$user_beta_120" -au "$user_beta_120" \
+    -ap "$password_beta_120" -m 1 "$pbx"
+check "log: messaggio dello slot vuoto per beta" ca_log_has 'pbx-invalidpark'
+check "acme: 751 ancora parcheggiato" sv_live auto 'list(s) == [751] and s[751]["state"] == "parked"'
+ui_status=$(api beta-live GET /beta/parking-lots/auto/live "$beta_cookie_sv")
+check "beta: vista del lotto auto vuota (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-beta-live.body 'len(d["slots"])')" = "200 0"
+check "BLF di beta: 751 non in uso mentre quello di acme lo è" \
+    test "$(sv_devstate "Custom:ygg-beta-park-751")" != "INUSE" -a "$(sv_devstate "Custom:ygg-$tenant_slug-park-751")" = "INUSE"
+check "beta-120 compone 780 (gruppo di acme): 404" sipp_relay tel run 30 -sf /sipp/call-rejected.xml -s 780 \
+    -key caller "$user_beta_120" -au "$user_beta_120" -ap "$password_beta_120" -m 1 "$pbx"
+check "122 (acme) riprende 751" sv_call_bg rt-122 122 call-closed-by-pbx.xml 751
+check "751 collegato" wait_for 10 sv_live auto 's[751]["state"] == "connected"'
+check "il provider chiude" sipp_relay prov wait pv-1 40
+check "122 ha ricevuto il BYE" sipp_relay tel wait rt-122 15
+check "registro di acme: 751 ripreso da 122" ca_cdr 0612000021 's("retrieved")[0].get("from") == "122"'
+sv_beta_cdr_once() {
+    local tenant_slug=beta
+    [ "$(cdr_fetch cdr-beta "$beta_cookie_sv")" = "200" ] && python3 /root/sv-cdr.py /root/ui-cdr-beta.body caller:120 "$1" >/dev/null
+}
+sv_beta_cdr() {
+    wait_for 15 sv_beta_cdr_once "$1" || true
+    python3 /root/sv-cdr.py /root/ui-cdr-beta.body caller:120 "$1"
+}
+check "registro di beta: la chiamata di beta-120 a 751, senza passaggi di parcheggio di acme" \
+    sv_beta_cdr 'r["direction"] == "Interna" and "parked" not in k and "retrieved" not in k'
+
+echo "-- 18. pulizia"
+cleanup_sv_time=$(date +%s)
+for x in sv121 sv122 sv123 sv124 sv126; do
+    ui_status=$(api x-rotta DELETE "/$tenant_slug/inbound-routes/$x" "$acme_cookie")
+    check "DELETE rotta $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+for path in page-groups/tutti page-groups/solo extensions/126/secretary-filter parking-lots/auto parking-lots/rapido; do
+    ui_status=$(api x-sv DELETE "/$tenant_slug/$path" "$acme_cookie")
+    check "DELETE $path (stato $ui_status: $(head -c 120 /root/ui-x-sv.body))" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+for x in 120 121 122 123 124 125 126 127; do
+    ui_status=$(api x-int DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
+    check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+ui_status=$(api x-beta DELETE /beta/parking-lots/auto "$beta_cookie_sv")
+check "DELETE /beta/parking-lots/auto (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(api x-beta DELETE /beta/extensions/120 "$beta_cookie_sv")
+check "DELETE /beta/extensions/120 (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$cleanup_sv_time"
+check "nessun canale rimasto in Asterisk" wait_for 10 ari_channels_are_zero
+ast_cli "logger remove channel $ca_log" >/dev/null || true
+rm -f "$ca_log" /root/sv-cut-ari.py /root/sv-cdr.py
+
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione
 # precedente di install.sh: la seconda esecuzione deve correggerli.

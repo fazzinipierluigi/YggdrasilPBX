@@ -2692,3 +2692,43 @@ verde su debian-12 (1096 verifiche) e alpine-3.22 (1097), sezione 16i compresa.
 **Non provato su Asterisk reale:** la rimozione degli operatori da `persistentmembers` alla
 cancellazione di una coda è provata solo con il finto AstDB. Rischio residuo: se Asterisk è irraggiungibile quando si cancella una coda, operatori e
 pause restano e una coda ricreata con lo stesso numero può ereditarli.
+
+## 2026-11-25 — Fase 2, pezzo 4: prova end-to-end dei servizi di chiamata (Task 14)
+
+Sezione 16j nuova del test di installazione, su Asterisk 22 reale: tutti i casi del §8 della spec
+e la rigenerazione della configurazione con una chiamata parcheggiata e un paging in corso.
+Verde su debian-12 (1405 verifiche, 309 della 16j, 20 minuti) e alpine-3.22 (1406, 309 della
+16j, 20 minuti).
+
+Verifica: `cargo test --workspace` 1857 passati, 0 falliti, 8 ignorati; `clippy -D warnings` e
+`fmt --check` puliti.
+
+Strumenti nuovi: `packaging/test/sipp/attended.py`, telefono Python per il trasferimento
+assistito (due dialoghi e `Replaces`, che SIPp non regge; python3 3.11.2-1+b1 nell'immagine
+SIPp, `run.sh pystart`); `call-auth-refused.xml` (chiamata autenticata chiusa con un errore,
+contato nei messaggi). La caduta di ARI si provoca chiudendo con `pidfd_getfd` e `shutdown` le
+connessioni TCP di `yggdrasil` verso la porta 8088; l'applicazione non connessa con SIGSTOP del
+processo più la stessa chiusura. Il test nel container ha ora un'ora di tempo (prima 30 minuti).
+
+Comportamenti mai provati prima su Asterisk reale, tutti confermati: BLF degli slot con
+`DEVICE_STATE` via variabile globale ARI e hint; `DIALPLAN_EXISTS` nei context generati;
+`CUT(BLINDTRANSFER)` per chi ha parcheggiato; `TIMEOUT(absolute)` sul canale in Stasis (420 s
+letti via ARI, 0 dopo la ripresa); `get_variable` di `PJSIP_AOR`, `PJSIP_CONTACT` e
+`DEVICE_STATE` (telefoni trovati, occupato saltato); `PJSIP_HEADER(add)` negli INVITE del
+paging; `ChannelDestroyed` di un telefono che rifiuta o non risponde; i telefoni del paging senza
+ramo di riserva sono chiusi alla caduta di ARI; `ChannelVarset` di `YGG_PARK_STEP` (passaggi
+`parked` e `park_timeout`). Riconciliazione dopo la caduta: `resumed: 2, connected: 1`.
+
+Correzioni al registro chiamate trovate dalla prova (ciascuna con un test che falliva prima):
+- l'originate ARI dei telefoni del paging produce anche eventi `Dial` senza caller: il record
+  mostrava uno squillo per ogni telefono e `answered_by` del primo. Ora i canali `ygg-pm-…` non
+  danno squilli né risposta (`page_member_dials_are_not_rings`);
+- le segretarie del filtro squillano con un `Local/m{n}@tenant-{slug}-sf_{interno}`: il record
+  mostrava uno squillo «1». Il context `sf_` è ora una gamba di applicazione
+  (`a_secretary_leg_is_an_app_leg`).
+
+Limiti: la risposta automatica è provata sulle intestazioni ricevute dagli UAS SIPp, non su
+telefoni fisici; il silenzio dei membri in `one_way` non è osservato (nessuna analisi RTP); la
+«doppia ripresa» è una seconda ripresa mezzo secondo dopo la prima, non due richieste nello
+stesso istante. Nel registro il numero di un gruppo di paging o di uno slot chiamato da un
+interno è mostrato come numero esterno (censurato): non corretto, a backlog.

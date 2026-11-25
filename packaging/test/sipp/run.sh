@@ -8,6 +8,9 @@
 #       codice d'uscita (0: tutte le chiamate riuscite).
 #   run.sh start <nome> <argomenti di sipp…>
 #       avvia sipp in background (per esempio un UAS che aspetta una chiamata).
+#   run.sh pystart <nome> <script> <argomenti…>
+#       come start, ma avvia /sipp/<script> con python3 (per esempio il
+#       telefono di attended.py); wait e stop valgono anche per lui.
 #   run.sh wait <nome> <secondi>
 #       aspetta la fine di un sipp avviato con start; codice d'uscita di sipp,
 #       124 se non finisce entro <secondi> (e allora viene fermato).
@@ -63,16 +66,25 @@ run)
     report "$name" "$status"
     exit "$status"
     ;;
-start)
+start | pystart)
     name=$1
     shift
     valid_name "$name"
+    if [ "$command" = pystart ]; then
+        script=$1
+        shift
+        valid_name "${script%.py}"
+    fi
     rm -f "$work/$name".*
     (
-        sipp "$@" -nostdin \
-            -trace_msg -message_file "$work/$name.msg" \
-            -trace_err -error_file "$work/$name.err" \
-            >"$work/$name.out" 2>&1 </dev/null &
+        if [ "$command" = pystart ]; then
+            python3 -I "/sipp/$script" "$@" >"$work/$name.out" 2>&1 </dev/null &
+        else
+            sipp "$@" -nostdin \
+                -trace_msg -message_file "$work/$name.msg" \
+                -trace_err -error_file "$work/$name.err" \
+                >"$work/$name.out" 2>&1 </dev/null &
+        fi
         echo "$!" >"$work/$name.pid"
         status=0
         wait "$!" || status=$?
@@ -127,7 +139,7 @@ count)
     grep -c -F -e "$2" -- "$work/$name.msg" || true
     ;;
 *)
-    echo "uso: run.sh run|start|wait|stop|count …" >&2
+    echo "uso: run.sh run|start|pystart|wait|stop|count …" >&2
     exit 2
     ;;
 esac

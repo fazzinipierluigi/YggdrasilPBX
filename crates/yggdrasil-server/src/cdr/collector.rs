@@ -690,8 +690,10 @@ impl Collector {
             return;
         }
         // Gamba interna di un'applicazione: lo squillo è il suo `Dial` verso
-        // il telefono o il trunk.
-        if is_app_leg(&peer.name) {
+        // il telefono o il trunk. Un telefono chiamato dal paging (l'originate
+        // ARI produce anche i suoi `Dial`) è un canale di servizio: nessuno
+        // squillo e nessuna risposta.
+        if is_app_leg(&peer.name) || peer.id.starts_with(PAGE_MEMBER_PREFIX) {
             return;
         }
         let mobile = is_mobile_leg(&peer.name);
@@ -2441,12 +2443,13 @@ fn local_app_context(name: &str) -> Option<&str> {
     }
 }
 
-/// Gamba interna di ring group, follow-me, uscita esterna, operatore di coda
-/// o ritorno a chi ha parcheggiato: non è uno squillo.
+/// Gamba interna di ring group, follow-me, uscita esterna, operatore di coda,
+/// ritorno a chi ha parcheggiato o segretaria del filtro: non è uno squillo.
 fn is_app_leg(name: &str) -> bool {
     local_app_context(name).is_some_and(|app| {
         app.starts_with("rg_")
             || app.starts_with("fm_")
+            || app.starts_with("sf_")
             || matches!(app, "ext_out" | "sys_agent" | "sys_svcring")
     })
 }
@@ -2544,6 +2547,14 @@ mod app_leg_tests {
         assert!(!is_app_leg("Local/1@tenant-acme-mob_100-00000001;2"));
         // Il ritorno a chi ha parcheggiato squilla con un `Local`.
         assert!(is_app_leg("Local/101@tenant-acme-sys_svcring-00000001;1"));
+    }
+
+    /// Le segretarie del filtro squillano con un `Local` verso il context
+    /// del filtro (`m{n}`): visto come squillo «1» su Asterisk reale (16j).
+    #[test]
+    fn a_secretary_leg_is_an_app_leg() {
+        assert!(is_app_leg("Local/m1@tenant-acme-sf_126-00000003;1"));
+        assert!(is_app_leg("Local/m2@tenant-acme-sf_126-00000004;2"));
     }
 }
 
@@ -5789,6 +5800,49 @@ mod call_service_tests {
         assert_eq!(closing.subject, "chiamante");
         assert_eq!(closing.at_ms, TEN + 9_000);
         assert!(!call.steps.iter().any(|s| s.kind == "ring"));
+    }
+
+    /// Su Asterisk reale l'originate dei telefoni del paging produce anche
+    /// gli eventi `Dial` (senza caller) verso il canale `ygg-pm-…`: nessuno
+    /// squillo e nessuna risposta per loro (test di installazione, 16j).
+    #[test]
+    fn page_member_dials_are_not_rings() {
+        let caller = channel(
+            "p1",
+            "PJSIP/acme-100-00000001",
+            Some("L1"),
+            "yggdrasil-services,page,acme,tutti",
+        );
+        let m1 = channel("ygg-pm-p1-1", "PJSIP/acme-101-00000002", Some("L1"), "");
+        let originate = |offset_ms: i64, status: &str| {
+            at(
+                offset_ms,
+                AriCallEvent::Dial {
+                    caller: None,
+                    peer: m1.clone(),
+                    dialstring: "acme-101/sip:101@192.0.2.1:5060".to_string(),
+                    dialstatus: status.to_string(),
+                },
+            )
+        };
+        let events = vec![
+            created(0, &caller),
+            created(100, &m1),
+            originate(110, ""),
+            originate(1_900, "ANSWER"),
+            bridge(2_000, "ygg-page-p1", &caller),
+            bridge(2_010, "ygg-page-p1", &m1),
+            hangup(9_000, &caller),
+            destroyed(9_010, &caller),
+            hangup(9_020, &m1),
+            destroyed(9_030, &m1),
+        ];
+        let done = feed(&mut Collector::new(), events);
+        assert_eq!(done.len(), 1, "{done:#?}");
+        let call = &done[0];
+        assert_eq!(kinds(call), ["paging", "hangup"]);
+        assert_eq!(call.answered_by, None);
+        assert_eq!(call.outcome, OutcomeKind::Answered);
     }
 
     #[test]

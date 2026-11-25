@@ -34,7 +34,7 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 |---|---|---|
 | 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Chiusa** il 2026-10-16 (UI web, merge di `feat/phase0-ui` in `develop`). La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 (confermato dall'utente) |
 | 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) chiuso (merge in `develop` il 2026-10-30); pezzo 4 (registro chiamate, CDR) chiuso (merge in `develop` il 2026-10-30): la Fase 1 è chiusa |
-| 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | In corso, in otto pezzi nell'ordine del catalogo. Pezzo 1 (interni avanzati: classi di servizio, più telefoni e cellulare, postazioni condivise; web e TUI) chiuso (merge in `develop` il 2026-11-09). Pezzo 2 (instradamento: orari, regole delle rotte, failover, costo, limite di canali; web e TUI) chiuso (merge in `develop` il 2026-11-16). Pezzo 3 (applicazioni di chiamata, §3: audio, IVR, ring group, code e follow-me, spec `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) chiuso (merge in `develop` il 2026-11-23). Poi: parcheggio, paging e filtro segretaria nel pezzo 4, voicemail e conferenze (§4), registrazioni ed esportazione del registro (§5), sicurezza (§9), backup (§11) |
+| 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | In corso, in otto pezzi nell'ordine del catalogo. Pezzo 1 (interni avanzati: classi di servizio, più telefoni e cellulare, postazioni condivise; web e TUI) chiuso (merge in `develop` il 2026-11-09). Pezzo 2 (instradamento: orari, regole delle rotte, failover, costo, limite di canali; web e TUI) chiuso (merge in `develop` il 2026-11-16). Pezzo 3 (applicazioni di chiamata, §3: audio, IVR, ring group, code e follow-me, spec `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) chiuso (merge in `develop` il 2026-11-23). Pezzo 4 (parcheggio, paging e filtro segretaria via ARI, spec `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`) completato sul branch `feat/phase2-call-services`, merge in `develop` non ancora eseguito. Poi: voicemail e conferenze (§4), registrazioni ed esportazione del registro (§5), sicurezza (§9), backup (§11) |
 | 3 | Provisioning e rubriche | Da fare |
 | 4 | API/WebSocket/Web CTI | Da fare |
 | 5 | Instradamento dinamico e Attuatori (distinzione kickoff §0.1) | Da fare; `yggdrasil-heimdall` vuoto |
@@ -179,3 +179,16 @@ follow-me con conferma «premi 1» (`*21`), classe obbligatoria per le uscite es
 trunk sul numero del chiamante; tutto dalla REST, dalla UI web e dalla TUI. La decisione resta nel
 dialplan e in AstDB, con copia in MongoDB; registro chiamate con i passaggi delle applicazioni.
 Test di installazione con la sezione 16i nuova. Scostamenti dalla spec nella sua ultima sezione.
+
+## Fase 2, pezzo 4: servizi di chiamata (branch `feat/phase2-call-services`, merge non ancora eseguito)
+
+Spec `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`, piano
+`docs/superpowers/plans/2026-11-24-phase2-call-services.md`. Parcheggio con lotti e slot
+numerati, timeout con ritorno a chi ha parcheggiato e riserva del lotto, BLF degli slot; paging
+a gruppi di interni con risposta automatica per intestazioni SIP; filtro segretaria per interno
+con eccezioni, `*47` e `*48`. Logica in Rust nell'applicazione Stasis `yggdrasil-services`, con
+rami di riserva nel dialplan se l'applicazione non è connessa e riconciliazione alla
+riconnessione di ARI; REST, UI web e TUI; registro chiamate con i passaggi dei servizi. Test di
+installazione con la sezione 16j nuova (SIPp, più un telefono Python per il trasferimento
+assistito), verde su debian-12 e alpine-3.22. Limite: la risposta automatica del paging è
+provata sulle intestazioni ricevute dagli UAS, non su telefoni fisici.

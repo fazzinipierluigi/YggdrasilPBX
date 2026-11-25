@@ -1,7 +1,8 @@
 # STATE
 
-Aggiornato: 2026-11-23 (Fase 2, pezzo 3 — applicazioni di chiamata — unito in `develop` il
-2026-11-23 dopo review finale e fix-wave; pezzo 2 unito il 2026-11-16; la Fase 1 è chiusa dal 2026-10-30)
+Aggiornato: 2026-11-25 (Fase 2, pezzo 4 — parcheggio, paging, filtro segretaria — completato sul
+branch `feat/phase2-call-services`, merge non ancora eseguito; pezzo 3 unito in `develop` il
+2026-11-23; la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
@@ -635,6 +636,17 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
+Fase 2, pezzo 4 (servizi di chiamata: parcheggio, paging, filtro segretaria via ARI; spec
+`docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`) completato sul branch
+`feat/phase2-call-services` il 2026-11-25: tredici task con review e la prova end-to-end (Task 14, review in corso)
+(sezione 16j) verde su debian-12 (1405 verifiche) e alpine-3.22 (1406). La prova ha corretto due
+difetti del registro chiamate (squilli dei telefoni del paging e della gamba `Local` delle
+segretarie). Limiti dichiarati: risposta automatica provata sulle intestazioni SIP e non su
+telefoni fisici; silenzio dei membri `one_way` non osservato; numero di gruppo o slot mostrato
+come esterno nel registro (a backlog). **Non è ancora unito in `develop`.** Prossimo: review
+finale whole-branch e merge locale in `develop`.
+
+Storico (pezzo 3):
 Fase 2, pezzo 3 (applicazioni di chiamata) completato sul branch `feat/phase2-call-apps` il
 2026-11-22: undici task con review, prova end-to-end SIPp (sezione 16i) verde su debian-12 e
 alpine-3.22. **Non è ancora unito in `develop`.** Prossimo: review finale whole-branch e merge

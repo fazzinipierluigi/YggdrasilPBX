@@ -660,9 +660,12 @@ if ! [[ "$pbx_ip" =~ ^[0-9.]+$ ]]; then
 fi
 
 status=0
+# Al più un'ora: la sezione 16j (servizi di chiamata, con attese reali di
+# timeout e durate massime) aggiunge circa 10 minuti (20 minuti in tutto su
+# debian-12 il 2026-11-25), troppo vicino ai 30 minuti di prima.
 MONGODB_URI="$mongodb_uri" MONGO_APP_PASSWORD="$mongo_app_password" \
     MONGO_APP_PASSWORD_ENCODED="$mongo_app_password_encoded" \
-    run timeout -k 10 1800 docker exec \
+    run timeout -k 10 3600 docker exec \
     -e MONGODB_URI -e MONGO_APP_PASSWORD -e MONGO_APP_PASSWORD_ENCODED \
     -e INIT_SYSTEM="$system_init" \
     -e PKG_FAMILY="$system_family" \

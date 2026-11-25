@@ -1334,6 +1334,40 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     598 s **non è nella sezione ed è verificata in parte**: una prova a mano su debian-12 ha
     salvato 598,8 s, ma il log non mostra che cosa l'ha chiusa (il `#` dello scenario partiva
     dopo circa 608 s, oltre quella durata);
+16j. servizi di chiamata (parcheggio, paging, filtro segretaria) con SIPp, con un canale di log
+    di Asterisk a verbosità 3. Interni 120-126, lotti `auto` (750, slot 751-752, 120 s) e
+    `rapido` (760, slot 761-762, 30 s) con ritorno a chi ha parcheggiato e riserva 125, gruppi
+    di paging `tutti` (780) e `solo` (781), filtro su 126 con segretaria 125. Parcheggio con
+    trasferimento cieco al lotto (`sipp/uas-refer.xml`): vista dal vivo con chi ha parcheggiato
+    (`YGG_PARKER` da `CUT(BLINDTRANSFER)`), BLF `Custom:ygg-{slug}-park-{slot}` INUSE e hint
+    `InUse` (scritti con `DEVICE_STATE` via ARI), `TIMEOUT(absolute)` del canale in Stasis a
+    timeout + 300 s e azzerato alla ripresa; ripresa da un altro interno nel bridge
+    `ygg-park-…`; lotto pieno → riserva; seconda ripresa dello stesso slot e slot vuoto →
+    `pbx-invalidpark` e chiusura; chiamata diretta al lotto (consultazione) con l'annuncio delle
+    cifre e lo slot di nuovo libero quando si riaggancia; trasferimento assistito con il telefono
+    `sipp/attended.py` (due dialoghi, `REFER` con `Replaces`: SIPp non lo sa fare; `run.sh
+    pystart`, python3 nell'immagine SIPp); timeout con ritorno a chi ha parcheggiato. Connessione
+    ARI interrotta (le connessioni TCP di `yggdrasil` verso la porta 8088 chiuse con
+    `pidfd_getfd` e `shutdown`) con una conversazione ripresa e due chiamate parcheggiate:
+    riconciliazione con `resumed: 2, connected: 1`, la conversazione resta, una parcheggiata si
+    riprende e il timeout dell'altra scatta ancora. Rigenerazione della configurazione (un
+    interno nuovo) con una chiamata parcheggiata e un paging in corso: nessuno dei due si
+    interrompe. Paging `one_way`: gli INVITE ai telefoni hanno `Call-Info: answer-after=0` e
+    `Alert-Info: auto answer` (**provato sulle intestazioni ricevute dagli UAS, non su telefoni
+    fisici**; il silenzio dei membri in `one_way` non è osservato), il membro occupato non riceve
+    INVITE, chiusura alla durata massima; un telefono che rifiuta → 486 subito, uno che non
+    risponde mai → chiusura al tempo dello squillo; paging chiuso per tutti alla caduta di ARI.
+    Filtro: la segretaria risponde e passa la chiamata con `*48`, numero che passa, nessuna
+    risposta (`ring_target`), `*48` da chi non è segretaria segue il filtro, `*47`.
+    Applicazione non connessa (`yggdrasil` fermato con SIGSTOP e connessioni ARI chiuse):
+    parcheggio → riserva del lotto, ripresa e paging → 486, filtro con le eccezioni del dialplan
+    (segretaria, interno che passa, numero che passa); sei avvisi `Stasis app
+    'yggdrasil-services' doesn't exist`. Dal trunk slot, lotto, gruppo e `*48` sono rifiutati
+    senza entrare nell'applicazione. Isolamento: lo stesso lotto in `beta` non vede la chiamata
+    parcheggiata in `acme`, e `beta` non raggiunge il gruppo di `acme`. Registro chiamate
+    controllato su ogni scenario (passaggi `parked`, `retrieved`, `park_timeout`, `paging`,
+    `screened`, `passed_by_secretary`). Con questa sezione il test nel container dura circa 20
+    minuti su debian-12: `install-test.sh` gli concede un'ora (prima 30 minuti);
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
