@@ -39,6 +39,8 @@ pub enum Section {
     RingGroups,
     Parking,
     Paging,
+    Voicemail,
+    Conferences,
     Trunks,
     OutboundRoutes,
     InboundRoutes,
@@ -63,6 +65,8 @@ impl Section {
             Self::RingGroups => "Ring group",
             Self::Parking => "Parcheggio",
             Self::Paging => "Paging",
+            Self::Voicemail => "Segreteria",
+            Self::Conferences => "Conferenze",
             Self::Trunks => "Trunk",
             Self::OutboundRoutes => "Rotte uscita",
             Self::InboundRoutes => "Rotte entrata",
@@ -120,6 +124,7 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
         Identity::Tenant {
             tenant,
             permissions,
+            voice,
             ..
         } => {
             let allowed: Vec<String> = tenant_nav(tenant, permissions)
@@ -131,13 +136,39 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             // sola lettura per chi ha solo `Lettura`.
             let cdr = (permissions.cdr >= AccessLevel::Lettura).then_some(Section::Cdr);
             let settings = (permissions.cdr >= AccessLevel::Scrittura).then_some(Section::Settings);
-            TENANT_SECTIONS
+            let mut sections: Vec<Section> = TENANT_SECTIONS
                 .iter()
                 .filter(|(path, _)| allowed.contains(&format!("/{tenant}/{path}")))
                 .map(|(_, section)| *section)
-                .chain(cdr)
-                .chain(settings)
-                .collect()
+                .collect();
+            // Segreteria e conferenze seguono le altre voci di telefonia: i
+            // loro livelli non sono in `Permissions` (vedi `VoiceAccess`).
+            let voice_sections = [
+                (voice.voicemail, Section::Voicemail),
+                (voice.conferences, Section::Conferences),
+            ]
+            .into_iter()
+            .filter(|(level, _)| *level >= AccessLevel::Elenco)
+            .map(|(_, section)| section);
+            let at = sections
+                .iter()
+                .rposition(|section| {
+                    matches!(
+                        section,
+                        Section::Extensions
+                            | Section::Queues
+                            | Section::Sounds
+                            | Section::Ivrs
+                            | Section::RingGroups
+                            | Section::Parking
+                            | Section::Paging
+                    )
+                })
+                .map_or(sections.len(), |index| index + 1);
+            sections.splice(at..at, voice_sections);
+            sections.extend(cdr);
+            sections.extend(settings);
+            sections
         }
     }
 }
@@ -210,6 +241,8 @@ impl Content {
             | Section::RingGroups
             | Section::Parking
             | Section::Paging
+            | Section::Voicemail
+            | Section::Conferences
             | Section::Trunks
             | Section::OutboundRoutes
             | Section::InboundRoutes

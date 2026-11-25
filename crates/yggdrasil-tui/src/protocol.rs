@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use yggdrasil_ui::server::{
-    CdrQuery, ClassInput, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
+    AccessLevel, CdrQuery, ClassInput, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
     OutboundRouteInput, PathViewChoice, Pin, PlatformTrunkTarget, QueueInput, ScheduleInput,
     TenantSettingsForm, TrunkInput,
 };
@@ -122,7 +122,28 @@ pub enum Identity {
         tenant: String,
         username: String,
         permissions: Permissions,
+        /// Livelli di segreteria e conferenze (che non sono in
+        /// `Permissions`); un server più vecchio non li manda: nessuno.
+        #[serde(default)]
+        voice: VoiceAccess,
     },
+}
+
+/// Livelli dell'utente sui moduli di segreteria e conferenze.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VoiceAccess {
+    pub voicemail: AccessLevel,
+    pub conferences: AccessLevel,
+}
+
+impl VoiceAccess {
+    /// Lo stesso livello su entrambi i moduli.
+    pub const fn all(level: AccessLevel) -> Self {
+        Self {
+            voicemail: level,
+            conferences: level,
+        }
+    }
 }
 
 /// Operazione richiesta dalla TUI. Le varianti del tenant non portano il
@@ -494,6 +515,145 @@ pub enum Op {
     InboundRouteRefused {
         name: String,
     },
+    /// Caselle vocali con i contatori dei messaggi.
+    VoicemailBoxesList,
+    /// Messaggi della casella dell'interno `number`, senza audio.
+    VoicemailMessages {
+        number: String,
+    },
+    /// «Segna letto»: sposta il messaggio nei vecchi.
+    VoicemailMarkRead {
+        number: String,
+        message: MessageRef,
+    },
+    VoicemailMessageDelete {
+        number: String,
+        message: MessageRef,
+    },
+    ConferenceRoomsList,
+    /// Chi è in sala ora.
+    ConferenceLive {
+        number: String,
+    },
+    ConferenceParticipant {
+        number: String,
+        channel: String,
+        action: ParticipantAction,
+    },
+    ConferenceRoomAction {
+        number: String,
+        action: RoomAction,
+    },
+}
+
+/// Cartella di una casella: `inbox` («nuovi») e `old` («vecchi»).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MailFolder {
+    Inbox,
+    Old,
+}
+
+/// Riga di un messaggio su cui agire: cartella, indice e id insieme (se la
+/// casella cambia, il server risponde con un conflitto).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageRef {
+    pub folder: MailFolder,
+    pub index: u32,
+    pub id: String,
+}
+
+/// Una casella nell'elenco (stessa forma della REST).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoicemailBoxRow {
+    pub extension: String,
+    pub enabled: bool,
+    pub new: usize,
+    pub old: usize,
+}
+
+/// Un messaggio nell'elenco: il chiamante è già mascherato dal server per
+/// chi non ha `PersonalData: Lettura`. Nessun audio e nessun PIN.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoicemailMessage {
+    pub id: String,
+    pub folder: MailFolder,
+    pub index: u32,
+    pub caller: Option<String>,
+    pub caller_name: Option<String>,
+    /// Ricezione, in millisecondi Unix.
+    pub received_ms: i64,
+    pub duration_s: u32,
+}
+
+impl VoicemailMessage {
+    /// Il riferimento con cui si agisce sul messaggio.
+    pub fn reference(&self) -> MessageRef {
+        MessageRef {
+            folder: self.folder,
+            index: self.index,
+            id: self.id.clone(),
+        }
+    }
+}
+
+/// Comando su un partecipante.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticipantAction {
+    Mute,
+    Unmute,
+    Kick,
+}
+
+/// Comando sulla sala.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomAction {
+    Lock,
+    Unlock,
+    End,
+}
+
+/// Ruolo di chi è in sala.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Admin,
+    User,
+}
+
+/// Una sala nell'elenco: solo i campi da mostrare, mai i PIN (nemmeno se
+/// ci sono).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConferenceRoomRow {
+    pub name: String,
+    pub number: String,
+    pub max_members: u32,
+    pub wait_for_admin: bool,
+    pub muted_on_join: bool,
+}
+
+/// Un partecipante nella vista dal vivo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveParticipant {
+    /// Canale ARI: l'argomento dei comandi.
+    pub channel: String,
+    /// Numero già mascherato dal server per chi non ha `PersonalData`.
+    pub caller: Option<String>,
+    pub role: Role,
+    pub muted: bool,
+    /// Secondi dall'ingresso.
+    pub joined_s: u64,
+}
+
+/// Vista dal vivo di una sala.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConferenceLive {
+    pub number: String,
+    pub name: String,
+    pub locked: bool,
+    pub participants: Vec<LiveParticipant>,
 }
 
 /// Attesa massima di un caricamento: la conversione di un file da 20 MB
@@ -637,6 +797,14 @@ impl Op {
             Self::TenantLanguageGet => "tenant_language_get",
             Self::TenantLanguageSet { .. } => "tenant_language_set",
             Self::InboundRouteRefused { .. } => "inbound_route_refused",
+            Self::VoicemailBoxesList => "voicemail_boxes_list",
+            Self::VoicemailMessages { .. } => "voicemail_messages",
+            Self::VoicemailMarkRead { .. } => "voicemail_mark_read",
+            Self::VoicemailMessageDelete { .. } => "voicemail_message_delete",
+            Self::ConferenceRoomsList => "conference_rooms_list",
+            Self::ConferenceLive { .. } => "conference_live",
+            Self::ConferenceParticipant { .. } => "conference_participant",
+            Self::ConferenceRoomAction { .. } => "conference_room_action",
         }
     }
 
@@ -769,7 +937,15 @@ impl Op {
             | Self::TrunkForeignCliSet { .. }
             | Self::TenantLanguageGet
             | Self::TenantLanguageSet { .. }
-            | Self::InboundRouteRefused { .. } => false,
+            | Self::InboundRouteRefused { .. }
+            | Self::VoicemailBoxesList
+            | Self::VoicemailMessages { .. }
+            | Self::VoicemailMarkRead { .. }
+            | Self::VoicemailMessageDelete { .. }
+            | Self::ConferenceRoomsList
+            | Self::ConferenceLive { .. }
+            | Self::ConferenceParticipant { .. }
+            | Self::ConferenceRoomAction { .. } => false,
         }
     }
 }
@@ -993,6 +1169,7 @@ mod tests {
                     tenant: "acme".into(),
                     username: "admin".into(),
                     permissions: Permissions::default(),
+                    voice: VoiceAccess::default(),
                 },
             },
             ServerMsg::LoginFailed {
@@ -1411,13 +1588,42 @@ mod tests {
             Op::TenantLanguageGet,
             Op::TenantLanguageSet { language: s() },
             Op::InboundRouteRefused { name: s() },
+            Op::VoicemailBoxesList,
+            Op::VoicemailMessages { number: s() },
+            Op::VoicemailMarkRead {
+                number: s(),
+                message: MessageRef {
+                    folder: MailFolder::Inbox,
+                    index: 0,
+                    id: s(),
+                },
+            },
+            Op::VoicemailMessageDelete {
+                number: s(),
+                message: MessageRef {
+                    folder: MailFolder::Old,
+                    index: 1,
+                    id: s(),
+                },
+            },
+            Op::ConferenceRoomsList,
+            Op::ConferenceLive { number: s() },
+            Op::ConferenceParticipant {
+                number: s(),
+                channel: s(),
+                action: ParticipantAction::Kick,
+            },
+            Op::ConferenceRoomAction {
+                number: s(),
+                action: RoomAction::End,
+            },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 126);
+        assert_eq!(ops.len(), 134);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();

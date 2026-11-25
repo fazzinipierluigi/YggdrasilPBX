@@ -27,6 +27,7 @@ use yggdrasil_ui::server::{
 use crate::protocol::{Identity, ManageError, Op};
 use crate::ui::app::{Action, Ctx, Effects, FormOverlay, Notice, Overlay, Poll, Purpose, decode};
 use crate::ui::classes::Classes;
+use crate::ui::conferences::Conferences;
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::extensions::Extensions;
 use crate::ui::form::{Form, wrapped_rows};
@@ -42,6 +43,7 @@ use crate::ui::schedules::Schedules;
 use crate::ui::shell::Section;
 use crate::ui::sounds::Sounds;
 use crate::ui::trunks::Trunks;
+use crate::ui::voicemail::Voicemail;
 
 /// Cadenza degli elenchi e dei dettagli che si aggiornano da soli (come le
 /// pagine web).
@@ -256,6 +258,16 @@ pub trait Kind: Clone + fmt::Debug {
     const EMPTY_READ: &'static str;
 
     fn level(permissions: &Permissions) -> AccessLevel;
+    /// Livello dell'utente sulla sezione. Di norma quello di
+    /// [`Kind::level`]; segreteria e conferenze lo leggono da
+    /// [`crate::protocol::VoiceAccess`].
+    fn access(ctx: &Ctx) -> AccessLevel {
+        Self::level(&permissions(ctx))
+    }
+    /// Creare, modificare ed eliminare le righe si fa da qui. Falso per le
+    /// sezioni che la TUI mostra soltanto (le caselle e le sale si
+    /// modificano dal pannello): senza `n`, `e`, `d` e senza i loro tasti.
+    const EDITABLE: bool = true;
     /// Livello che apre il dettaglio (le classi si vedono con `Elenco`).
     const DETAIL_LEVEL: AccessLevel = AccessLevel::Lettura;
     fn list_op() -> Op;
@@ -635,7 +647,7 @@ impl<K: Kind> Manage<K> {
             }
             return Effects::default();
         }
-        let level = K::level(&permissions(ctx));
+        let level = K::access(ctx);
         let can_read = level >= K::DETAIL_LEVEL;
         let can_write = level >= AccessLevel::Scrittura;
         match key.code {
@@ -774,7 +786,7 @@ impl<K: Kind> Manage<K> {
                     });
                     return Effects::actions(self.tick(ctx));
                 }
-                KeyCode::Char('n') if can_write => return self.open_new(),
+                KeyCode::Char('n') if can_write && K::EDITABLE => return self.open_new(),
                 code if can_write => {
                     if let Some(effects) = K::list_key(code) {
                         return effects;
@@ -791,6 +803,7 @@ impl<K: Kind> Manage<K> {
         };
         let row_key = K::key(&row).to_string();
         match key.code {
+            KeyCode::Char('e' | 'd') if !K::EDITABLE => Effects::default(),
             KeyCode::Char('e') => self.open_edit(&row, row_key),
             KeyCode::Char('d') => {
                 if self.pending.is_some() {
@@ -1030,7 +1043,7 @@ impl<K: Kind> Manage<K> {
         if self.searching {
             return vec![("Invio", "conferma la ricerca"), ("Esc", "cancella")];
         }
-        let level = K::level(&permissions(ctx));
+        let level = K::access(ctx);
         let can_read = level >= K::DETAIL_LEVEL;
         let can_write = level >= AccessLevel::Scrittura;
         let current = self.current();
@@ -1051,14 +1064,16 @@ impl<K: Kind> Manage<K> {
             if can_read && current.is_some() {
                 keys.push(("Invio", "apri"));
             }
-            if can_write {
+            if can_write && K::EDITABLE {
                 keys.push(("n", "nuovo"));
                 keys.extend(K::list_hints());
             }
         }
         if can_write && let Some(row) = &current {
-            keys.push(("e", "modifica"));
-            keys.push(("d", "elimina"));
+            if K::EDITABLE {
+                keys.push(("e", "modifica"));
+                keys.push(("d", "elimina"));
+            }
             if let Some(list) = &self.list {
                 keys.extend(K::extra_hints(row, list, !self.query.is_empty()));
             }
@@ -1078,7 +1093,7 @@ impl<K: Kind> Manage<K> {
         if let Some(error) = &detail.error {
             lines.push(Line::styled(error.clone(), error_style()));
         }
-        let can_write = K::level(&permissions(ctx)) >= AccessLevel::Scrittura;
+        let can_write = K::access(ctx) >= AccessLevel::Scrittura;
         // Riga dell'elemento scelto.
         let mut chosen: Option<usize> = None;
         match detail.opened(can_write) {
@@ -1151,7 +1166,7 @@ impl<K: Kind> Manage<K> {
         };
         let total = K::rows(list).len();
         if total == 0 {
-            let can_write = K::level(&permissions(ctx)) >= AccessLevel::Scrittura;
+            let can_write = K::access(ctx) >= AccessLevel::Scrittura;
             lines.push(heading(K::EMPTY_TITLE));
             lines.push(Line::raw(if can_write {
                 K::EMPTY_WRITE
@@ -1235,6 +1250,8 @@ pub enum ManageView {
     RingGroups(Manage<RingGroups>),
     Parking(Manage<Parking>),
     Paging(Manage<Paging>),
+    Voicemail(Manage<Voicemail>),
+    Conferences(Manage<Conferences>),
     Trunks(Manage<Trunks>),
     OutboundRoutes(Manage<OutboundRoutes>),
     InboundRoutes(Manage<InboundRoutes>),
@@ -1253,6 +1270,8 @@ macro_rules! each {
             ManageView::RingGroups($inner) => $body,
             ManageView::Parking($inner) => $body,
             ManageView::Paging($inner) => $body,
+            ManageView::Voicemail($inner) => $body,
+            ManageView::Conferences($inner) => $body,
             ManageView::Trunks($inner) => $body,
             ManageView::OutboundRoutes($inner) => $body,
             ManageView::InboundRoutes($inner) => $body,
@@ -1273,6 +1292,8 @@ impl ManageView {
             Section::RingGroups => Self::RingGroups(Manage::new()),
             Section::Parking => Self::Parking(Manage::new()),
             Section::Paging => Self::Paging(Manage::new()),
+            Section::Voicemail => Self::Voicemail(Manage::new()),
+            Section::Conferences => Self::Conferences(Manage::new()),
             Section::Trunks => Self::Trunks(Manage::new()),
             Section::OutboundRoutes => Self::OutboundRoutes(Manage::new()),
             Section::InboundRoutes => Self::InboundRoutes(Manage::new()),
@@ -1291,6 +1312,8 @@ impl ManageView {
             Self::RingGroups(_) => RingGroups::SECTION,
             Self::Parking(_) => Parking::SECTION,
             Self::Paging(_) => Paging::SECTION,
+            Self::Voicemail(_) => Voicemail::SECTION,
+            Self::Conferences(_) => Conferences::SECTION,
             Self::Trunks(_) => Trunks::SECTION,
             Self::OutboundRoutes(_) => OutboundRoutes::SECTION,
             Self::InboundRoutes(_) => InboundRoutes::SECTION,

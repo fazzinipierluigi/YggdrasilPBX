@@ -462,6 +462,7 @@ async fn login_right_and_wrong_platform_and_tenant() {
                     tenant,
                     username,
                     permissions,
+                    ..
                 },
         } => {
             assert_eq!(tenant, "acme");
@@ -2776,6 +2777,248 @@ async fn dispatch_enforces_permissions() {
     assert_eq!(
         beta.call(Op::PageGroupsList).await.unwrap(),
         serde_json::json!([])
+    );
+    service.shutdown().await;
+}
+
+// --- Segreteria e conferenze (Fase 2, pezzo 5) -------------------------------
+
+/// Scrive un messaggio nello spool della casella `number` di acme.
+fn put_message(spool: &Path, number: &str, folder: &str, index: u32, callerid: &str) {
+    let dir = spool.join("tenant-acme").join(number).join(folder);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("msg{index:04}.txt")),
+        format!(
+            ";\n; Message Information file\n;\n[message]\norigmailbox={number}\ncallerid={callerid}\norigtime=1795000000\nduration=12\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join(format!("msg{index:04}.wav")), b"audio").unwrap();
+}
+
+/// Riferimento di un messaggio dalla riga JSON dell'elenco.
+fn message_ref(row: &serde_json::Value) -> yggdrasil_tui::MessageRef {
+    yggdrasil_tui::MessageRef {
+        folder: serde_json::from_value(row["folder"].clone()).unwrap(),
+        index: u32::try_from(row["index"].as_u64().unwrap()).unwrap(),
+        id: row["id"].as_str().unwrap().to_string(),
+    }
+}
+
+/// Dal canale valgono i permessi delle rotte REST: chi legge non scrive, un
+/// modulo non apre l'altro, un tenant non vede i dati di un altro, il
+/// chiamante esterno arriva censurato e il runtime giù mostra il messaggio
+/// del 503. Chi accede alla sessione riceve i livelli dei due moduli.
+#[tokio::test]
+async fn dispatch_enforces_permissions_for_voicemail_and_conferences() {
+    use yggdrasil_server::services::conferences::{self, RoomInput};
+    use yggdrasil_server::services::voicemail::{self, BoxInput};
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_extension(state, "acme", "101").await;
+    add_extension(state, "acme", "102").await;
+    let slug = TenantSlug::parse("acme").unwrap();
+    let tenant = TenantContext {
+        db: state.mongo.tenant(&slug),
+        slug,
+    };
+    voicemail::set_box(
+        state,
+        &tenant,
+        "101",
+        serde_json::from_value::<BoxInput>(
+            serde_json::json!({ "enabled": true, "pin": { "set": "4321" } }),
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    conferences::create(
+        state,
+        &tenant,
+        "800",
+        serde_json::from_value::<RoomInput>(serde_json::json!({ "name": "riunione" })).unwrap(),
+    )
+    .await
+    .unwrap();
+    let spool = yggdrasil_asterisk_supervisor::voicemail_spool_dir(&state.asterisk_data_dir);
+    put_message(&spool, "101", "INBOX", 0, "\"Rossi\" <3331234567>");
+    put_message(&spool, "101", "INBOX", 1, "<102>");
+
+    let both = |level| vec![(Module::Voicemail, level), (Module::Conferences, level)];
+    add_user(state, "acme", "gestore", both(Level::Scrittura)).await;
+    add_user(state, "acme", "lettore", both(Level::Elenco)).await;
+    add_user(
+        state,
+        "acme",
+        "solo-segreteria",
+        vec![(Module::Voicemail, Level::Scrittura)],
+    )
+    .await;
+    add_user(state, "beta", "gestore", both(Level::Scrittura)).await;
+    let connect = |tenant: &'static str, user: &'static str| {
+        let socket = service.socket.clone();
+        async move {
+            let (mut client, _) = Client::connect(&socket).await;
+            let reply = client.login(Some(tenant), user, "password123").await;
+            (client, reply)
+        }
+    };
+    let (mut gestore, reply) = connect("acme", "gestore").await;
+    match reply {
+        ServerMsg::LoginOk {
+            identity: Identity::Tenant { voice, .. },
+        } => assert_eq!(
+            voice,
+            yggdrasil_tui::VoiceAccess::all(AccessLevel::Scrittura)
+        ),
+        other => panic!("atteso LoginOk, ricevuto {other:?}"),
+    }
+    let (mut lettore, reply) = connect("acme", "lettore").await;
+    match reply {
+        ServerMsg::LoginOk {
+            identity: Identity::Tenant { voice, .. },
+        } => assert_eq!(voice, yggdrasil_tui::VoiceAccess::all(AccessLevel::Elenco)),
+        other => panic!("atteso LoginOk, ricevuto {other:?}"),
+    }
+    let (mut segreteria, _) = connect("acme", "solo-segreteria").await;
+    let (mut beta, _) = connect("beta", "gestore").await;
+
+    // Chi legge vede caselle e messaggi, con il numero esterno censurato.
+    let boxes = lettore.call(Op::VoicemailBoxesList).await.unwrap();
+    assert_eq!(boxes[0]["extension"], "101");
+    assert_eq!(boxes[0]["new"], 2);
+    let messages = lettore
+        .call(Op::VoicemailMessages {
+            number: "101".into(),
+        })
+        .await
+        .unwrap();
+    let text = messages.to_string();
+    assert!(!text.contains("3331234567"), "{text}");
+    assert!(text.contains("102"), "{text}");
+    let reference = message_ref(&messages[0]);
+    let rooms = lettore.call(Op::ConferenceRoomsList).await.unwrap();
+    assert_eq!(rooms[0]["number"], "800");
+    assert!(
+        lettore
+            .call(Op::ConferenceLive {
+                number: "800".into()
+            })
+            .await
+            .is_ok()
+    );
+
+    // Ma non scrive.
+    for op in [
+        Op::VoicemailMarkRead {
+            number: "101".into(),
+            message: reference.clone(),
+        },
+        Op::VoicemailMessageDelete {
+            number: "101".into(),
+            message: reference.clone(),
+        },
+        Op::ConferenceParticipant {
+            number: "800".into(),
+            channel: "PJSIP/x".into(),
+            action: yggdrasil_tui::ParticipantAction::Kick,
+        },
+        Op::ConferenceRoomAction {
+            number: "800".into(),
+            action: yggdrasil_tui::RoomAction::End,
+        },
+    ] {
+        assert_eq!(lettore.call(op).await, denied());
+    }
+
+    // Un modulo non apre l'altro.
+    for op in [
+        Op::ConferenceRoomsList,
+        Op::ConferenceLive {
+            number: "800".into(),
+        },
+    ] {
+        assert_eq!(segreteria.call(op).await, denied());
+    }
+
+    // «Segna letto» sposta il messaggio nei vecchi; con lo stesso
+    // riferimento, ormai superato, l'elenco risulta cambiato.
+    gestore
+        .call(Op::VoicemailMarkRead {
+            number: "101".into(),
+            message: reference.clone(),
+        })
+        .await
+        .unwrap();
+    let boxes = gestore.call(Op::VoicemailBoxesList).await.unwrap();
+    assert_eq!(boxes[0]["new"], 1);
+    assert_eq!(boxes[0]["old"], 1);
+    let stale = gestore
+        .call(Op::VoicemailMarkRead {
+            number: "101".into(),
+            message: reference.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(stale.message, "L'elenco è cambiato: aggiorna");
+
+    // Il runtime giù mostra il messaggio del 503.
+    let down = gestore
+        .call(Op::ConferenceRoomAction {
+            number: "800".into(),
+            action: yggdrasil_tui::RoomAction::Lock,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        down.message.contains("non connessi ad Asterisk"),
+        "{down:?}"
+    );
+
+    // Chi può, cancella.
+    let remaining = gestore
+        .call(Op::VoicemailMessages {
+            number: "101".into(),
+        })
+        .await
+        .unwrap();
+    gestore
+        .call(Op::VoicemailMessageDelete {
+            number: "101".into(),
+            message: message_ref(&remaining[0]),
+        })
+        .await
+        .unwrap();
+    let boxes = gestore.call(Op::VoicemailBoxesList).await.unwrap();
+    assert_eq!(
+        boxes[0]["new"].as_u64().unwrap() + boxes[0]["old"].as_u64().unwrap(),
+        1
+    );
+
+    // Isolamento: il tenant `beta` non vede caselle né sale di `acme`.
+    assert_eq!(
+        beta.call(Op::VoicemailBoxesList).await.unwrap(),
+        serde_json::json!([])
+    );
+    assert_eq!(
+        beta.call(Op::ConferenceRoomsList).await.unwrap(),
+        serde_json::json!([])
+    );
+    assert!(
+        beta.call(Op::VoicemailMessages {
+            number: "101".into()
+        })
+        .await
+        .is_err()
+    );
+    assert!(
+        beta.call(Op::ConferenceLive {
+            number: "800".into()
+        })
+        .await
+        .is_err()
     );
     service.shutdown().await;
 }

@@ -263,5 +263,13 @@ async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::TenantLanguageGet => json((a.tenant_language_get)(t).await),
         Op::TenantLanguageSet { language } => json((a.tenant_language_set)(t, language).await),
         Op::InboundRouteRefused { name } => json((a.inbound_route_refused)(t, name).await),
+        op @ (Op::VoicemailBoxesList
+        | Op::VoicemailMessages { .. }
+        | Op::VoicemailMarkRead { .. }
+        | Op::VoicemailMessageDelete { .. }
+        | Op::ConferenceRoomsList
+        | Op::ConferenceLive { .. }
+        | Op::ConferenceParticipant { .. }
+        | Op::ConferenceRoomAction { .. }) => super::voice::run(op, t).await,
     }
 }

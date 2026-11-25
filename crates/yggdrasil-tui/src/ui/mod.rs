@@ -11,6 +11,7 @@ pub mod app;
 pub mod calls;
 pub mod cdr;
 pub mod classes;
+pub mod conferences;
 pub mod confirm;
 pub mod destination;
 pub mod extensions;
@@ -39,6 +40,7 @@ pub mod sounds;
 pub mod status;
 pub mod trunk_pricing;
 pub mod trunks;
+pub mod voicemail;
 
 pub use app::{Action, App, ConnectOutcome, Env, Overlay, Purpose, Section, Submit};
 pub use cdr::CdrFetch;

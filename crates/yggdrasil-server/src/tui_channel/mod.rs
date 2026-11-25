@@ -19,6 +19,7 @@
 mod dispatch;
 mod listener;
 mod session;
+mod voice;
 
 use crate::tenant::AppState;
 use std::path::PathBuf;

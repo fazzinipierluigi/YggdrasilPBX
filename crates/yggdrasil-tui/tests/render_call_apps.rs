@@ -83,6 +83,7 @@ fn tenant(permissions: Permissions) -> App {
         tenant: "acme".into(),
         username: "mario".into(),
         permissions,
+        voice: yggdrasil_tui::VoiceAccess::default(),
     }));
     app
 }
