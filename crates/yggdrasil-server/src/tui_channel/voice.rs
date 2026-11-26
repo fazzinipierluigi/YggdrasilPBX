@@ -9,61 +9,19 @@
 
 use crate::services::conferences::{self, ParticipantCommand, RoomCommand};
 use crate::services::{ServiceError, voicemail};
-use crate::tenant::AppState;
+use crate::ui_cdr::PERSONAL_DATA_LETTURA;
 use crate::ui_manage::{also_allowed, tenant_call};
+use crate::ui_voicemail::{
+    CONFERENCES_ELENCO, CONFERENCES_SCRITTURA, VOICEMAIL_ELENCO, VOICEMAIL_SCRITTURA,
+};
 use crate::voicemail::spool::Folder;
-use axum_extra::extract::cookie::SignedCookieJar;
 use serde::Serialize;
 use serde_json::Value;
-use yggdrasil_acl::{Level, Module, RequiredPermission};
-use yggdrasil_tui::{
-    MailFolder, ManageError, MessageRef, Op, ParticipantAction, RoomAction, VoiceAccess,
-};
-use yggdrasil_ui::server::{AccessLevel, NOT_FOUND, SERVICE_UNAVAILABLE};
+use yggdrasil_tui::{MailFolder, ManageError, MessageRef, Op, ParticipantAction, RoomAction};
+use yggdrasil_ui::server::{NOT_FOUND, SERVICE_UNAVAILABLE};
 
 /// Messaggio del conflitto (409): la riga non è più quella.
 pub const LIST_CHANGED: &str = "L'elenco è cambiato: aggiorna";
-
-const fn permission(module: Module, level: Level) -> RequiredPermission {
-    RequiredPermission { module, level }
-}
-
-const VOICEMAIL_ELENCO: RequiredPermission = permission(Module::Voicemail, Level::Elenco);
-const VOICEMAIL_SCRITTURA: RequiredPermission = permission(Module::Voicemail, Level::Scrittura);
-const CONFERENCES_ELENCO: RequiredPermission = permission(Module::Conferences, Level::Elenco);
-const CONFERENCES_SCRITTURA: RequiredPermission = permission(Module::Conferences, Level::Scrittura);
-const PERSONAL_DATA_LETTURA: RequiredPermission = permission(Module::PersonalData, Level::Lettura);
-
-/// Livello dell'utente su `module`, provando dal più alto.
-async fn level_of(
-    state: &AppState,
-    tenant: &str,
-    jar: &SignedCookieJar,
-    module: Module,
-) -> AccessLevel {
-    for (level, access) in [
-        (Level::Scrittura, AccessLevel::Scrittura),
-        (Level::Lettura, AccessLevel::Lettura),
-        (Level::Elenco, AccessLevel::Elenco),
-    ] {
-        let required = permission(module, level);
-        if crate::ui_auth::authorize_tenant(state, tenant, jar, required)
-            .await
-            .is_ok()
-        {
-            return access;
-        }
-    }
-    AccessLevel::Nessuno
-}
-
-/// Livelli di segreteria e conferenze per la sessione `jar`.
-pub(super) async fn access(state: &AppState, tenant: &str, jar: &SignedCookieJar) -> VoiceAccess {
-    VoiceAccess {
-        voicemail: level_of(state, tenant, jar, Module::Voicemail).await,
-        conferences: level_of(state, tenant, jar, Module::Conferences).await,
-    }
-}
 
 fn service_error(error: ServiceError) -> ManageError {
     match error {

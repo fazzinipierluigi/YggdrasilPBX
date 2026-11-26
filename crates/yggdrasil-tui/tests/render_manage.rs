@@ -76,7 +76,6 @@ fn tenant(permissions: Permissions) -> App {
         tenant: "acme".into(),
         username: "mario".into(),
         permissions,
-        voice: yggdrasil_tui::VoiceAccess::default(),
     }));
     app
 }
@@ -324,6 +323,10 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Ring group",
             "Parcheggio",
             "Paging",
+            // Segreteria e conferenze vengono da `Permissions`, come le
+            // altre voci.
+            "Segreteria",
+            "Conferenze",
             "Trunk",
             "Rotte uscita",
             "Rotte entrata",

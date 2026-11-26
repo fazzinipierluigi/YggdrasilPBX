@@ -2871,18 +2871,21 @@ async fn dispatch_enforces_permissions_for_voicemail_and_conferences() {
     let (mut gestore, reply) = connect("acme", "gestore").await;
     match reply {
         ServerMsg::LoginOk {
-            identity: Identity::Tenant { voice, .. },
-        } => assert_eq!(
-            voice,
-            yggdrasil_tui::VoiceAccess::all(AccessLevel::Scrittura)
-        ),
+            identity: Identity::Tenant { permissions, .. },
+        } => {
+            assert_eq!(permissions.voicemail, AccessLevel::Scrittura);
+            assert_eq!(permissions.conferences, AccessLevel::Scrittura);
+        }
         other => panic!("atteso LoginOk, ricevuto {other:?}"),
     }
     let (mut lettore, reply) = connect("acme", "lettore").await;
     match reply {
         ServerMsg::LoginOk {
-            identity: Identity::Tenant { voice, .. },
-        } => assert_eq!(voice, yggdrasil_tui::VoiceAccess::all(AccessLevel::Elenco)),
+            identity: Identity::Tenant { permissions, .. },
+        } => {
+            assert_eq!(permissions.voicemail, AccessLevel::Elenco);
+            assert_eq!(permissions.conferences, AccessLevel::Elenco);
+        }
         other => panic!("atteso LoginOk, ricevuto {other:?}"),
     }
     let (mut segreteria, _) = connect("acme", "solo-segreteria").await;

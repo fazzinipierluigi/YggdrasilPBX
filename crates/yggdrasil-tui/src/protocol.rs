@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use yggdrasil_ui::server::{
-    AccessLevel, CdrQuery, ClassInput, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
+    CdrQuery, ClassInput, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
     OutboundRouteInput, PathViewChoice, Pin, PlatformTrunkTarget, QueueInput, ScheduleInput,
     TenantSettingsForm, TrunkInput,
 };
@@ -122,28 +122,7 @@ pub enum Identity {
         tenant: String,
         username: String,
         permissions: Permissions,
-        /// Livelli di segreteria e conferenze (che non sono in
-        /// `Permissions`); un server più vecchio non li manda: nessuno.
-        #[serde(default)]
-        voice: VoiceAccess,
     },
-}
-
-/// Livelli dell'utente sui moduli di segreteria e conferenze.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct VoiceAccess {
-    pub voicemail: AccessLevel,
-    pub conferences: AccessLevel,
-}
-
-impl VoiceAccess {
-    /// Lo stesso livello su entrambi i moduli.
-    pub const fn all(level: AccessLevel) -> Self {
-        Self {
-            voicemail: level,
-            conferences: level,
-        }
-    }
 }
 
 /// Operazione richiesta dalla TUI. Le varianti del tenant non portano il
@@ -1169,7 +1148,6 @@ mod tests {
                     tenant: "acme".into(),
                     username: "admin".into(),
                     permissions: Permissions::default(),
-                    voice: VoiceAccess::default(),
                 },
             },
             ServerMsg::LoginFailed {

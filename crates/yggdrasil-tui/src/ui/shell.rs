@@ -124,7 +124,6 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
         Identity::Tenant {
             tenant,
             permissions,
-            voice,
             ..
         } => {
             let allowed: Vec<String> = tenant_nav(tenant, permissions)
@@ -141,11 +140,10 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
                 .filter(|(path, _)| allowed.contains(&format!("/{tenant}/{path}")))
                 .map(|(_, section)| *section)
                 .collect();
-            // Segreteria e conferenze seguono le altre voci di telefonia: i
-            // loro livelli non sono in `Permissions` (vedi `VoiceAccess`).
+            // Segreteria e conferenze seguono le altre voci di telefonia.
             let voice_sections = [
-                (voice.voicemail, Section::Voicemail),
-                (voice.conferences, Section::Conferences),
+                (permissions.voicemail, Section::Voicemail),
+                (permissions.conferences, Section::Conferences),
             ]
             .into_iter()
             .filter(|(level, _)| *level >= AccessLevel::Elenco)

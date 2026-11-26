@@ -357,7 +357,6 @@ impl Connection {
             discard(state, Some(&slug), &session.token).await;
             return Err(SERVICE_UNAVAILABLE);
         };
-        let voice = super::voice::access(state, slug.as_str(), &jar(state, &cookie)).await;
         Ok((
             Auth::Tenant {
                 tenant: slug.clone(),
@@ -368,7 +367,6 @@ impl Connection {
                 tenant: slug.as_str().to_string(),
                 username: user.username,
                 permissions,
-                voice,
             },
         ))
     }

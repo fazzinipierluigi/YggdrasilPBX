@@ -17,8 +17,8 @@ use yggdrasil_ui::call_apps::seconds_label;
 use yggdrasil_ui::server::{AccessLevel, ManageError, Permissions};
 
 use crate::protocol::{
-    ConferenceLive, ConferenceRoomRow as Room, Identity, LiveParticipant, Op, ParticipantAction,
-    Role, RoomAction,
+    ConferenceLive, ConferenceRoomRow as Room, LiveParticipant, Op, ParticipantAction, Role,
+    RoomAction,
 };
 use crate::ui::app::{Ctx, Effects, FormOverlay, Overlay};
 use crate::ui::confirm::{Confirm, Then};
@@ -122,17 +122,8 @@ impl Kind for Conferences {
     const EMPTY_READ: &'static str =
         "Non ci sono ancora sale di conferenza. Chiedi a un amministratore di crearle.";
 
-    /// Il livello sta in `VoiceAccess`, non in `Permissions`: vedi
-    /// [`Kind::access`].
-    fn level(_permissions: &Permissions) -> AccessLevel {
-        AccessLevel::Nessuno
-    }
-
-    fn access(ctx: &Ctx) -> AccessLevel {
-        match ctx.identity {
-            Identity::Tenant { voice, .. } => voice.conferences,
-            Identity::Platform { .. } => AccessLevel::Nessuno,
-        }
+    fn level(permissions: &Permissions) -> AccessLevel {
+        permissions.conferences
     }
 
     fn list_op() -> Op {

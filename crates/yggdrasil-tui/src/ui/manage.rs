@@ -258,9 +258,7 @@ pub trait Kind: Clone + fmt::Debug {
     const EMPTY_READ: &'static str;
 
     fn level(permissions: &Permissions) -> AccessLevel;
-    /// Livello dell'utente sulla sezione. Di norma quello di
-    /// [`Kind::level`]; segreteria e conferenze lo leggono da
-    /// [`crate::protocol::VoiceAccess`].
+    /// Livello dell'utente sulla sezione.
     fn access(ctx: &Ctx) -> AccessLevel {
         Self::level(&permissions(ctx))
     }

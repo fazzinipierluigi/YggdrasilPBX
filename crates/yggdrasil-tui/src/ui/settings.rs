@@ -383,7 +383,6 @@ mod tests {
                 cdr: AccessLevel::Lettura,
                 ..Permissions::default()
             },
-            voice: Default::default(),
         };
         let system = SystemPanel {
             status: None,

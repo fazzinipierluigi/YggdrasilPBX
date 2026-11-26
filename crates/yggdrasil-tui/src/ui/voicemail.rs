@@ -15,9 +15,7 @@ use serde_json::Value;
 use yggdrasil_ui::call_apps::seconds_label;
 use yggdrasil_ui::server::{AccessLevel, ManageError, Permissions};
 
-use crate::protocol::{
-    Identity, MailFolder, Op, VoicemailBoxRow as BoxRow, VoicemailMessage as Message,
-};
+use crate::protocol::{MailFolder, Op, VoicemailBoxRow as BoxRow, VoicemailMessage as Message};
 use crate::ui::app::{Ctx, Effects, FormOverlay};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::layout::{KeyHint, muted_style};
@@ -115,17 +113,8 @@ impl Kind for Voicemail {
     const EMPTY_READ: &'static str =
         "Non ci sono ancora caselle vocali. Chiedi a un amministratore di attivarle.";
 
-    /// Il livello sta in `VoiceAccess`, non in `Permissions`: vedi
-    /// [`Kind::access`].
-    fn level(_permissions: &Permissions) -> AccessLevel {
-        AccessLevel::Nessuno
-    }
-
-    fn access(ctx: &Ctx) -> AccessLevel {
-        match ctx.identity {
-            Identity::Tenant { voice, .. } => voice.voicemail,
-            Identity::Platform { .. } => AccessLevel::Nessuno,
-        }
+    fn level(permissions: &Permissions) -> AccessLevel {
+        permissions.voicemail
     }
 
     fn list_op() -> Op {

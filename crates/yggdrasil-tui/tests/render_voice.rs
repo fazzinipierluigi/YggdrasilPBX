@@ -12,7 +12,7 @@ use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Fetch, Overlay, Purpos
 use yggdrasil_tui::{
     ClientError, ConferenceLive, ConferenceRoomRow, Identity, InitSystem, LiveParticipant,
     LogPaths, MailFolder, ManageError, MessageRef, Op, ParticipantAction, Permissions, Role,
-    RoomAction, ServiceMode, VoiceAccess, VoicemailBoxRow, VoicemailMessage,
+    RoomAction, ServiceMode, VoicemailBoxRow, VoicemailMessage,
 };
 use yggdrasil_ui::server::AccessLevel;
 
@@ -54,10 +54,10 @@ fn tenant(level: AccessLevel) -> App {
     app.on_login(Ok(Identity::Tenant {
         tenant: "acme".into(),
         username: "mario".into(),
-        permissions: Permissions::default(),
-        voice: VoiceAccess {
+        permissions: Permissions {
             voicemail: level,
             conferences: level,
+            ..Permissions::default()
         },
     }));
     app
