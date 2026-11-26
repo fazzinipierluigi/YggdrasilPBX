@@ -317,7 +317,10 @@ impl AriClient {
         media: &[String],
     ) -> Result<(), AriError> {
         let url = format!("{}/channels/{channel}/play/{playback}", self.base_url);
-        let query: Vec<(&str, &str)> = media.iter().map(|item| ("media", item.as_str())).collect();
+        // Un solo `media` con le voci separate da virgole: ripetuto, ARI
+        // terrebbe solo l'ultimo.
+        let media = media.join(",");
+        let query = [("media", media.as_str())];
         let response = self
             .http
             .post(&url)

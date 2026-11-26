@@ -203,8 +203,13 @@ impl AriClient {
         playback: &str,
     ) -> Result<(), AriError> {
         let url = self.url(&["bridges", bridge, "play", playback]);
-        let query: Vec<(&str, &str)> = media.iter().map(|item| ("media", item.as_str())).collect();
-        let response = self.request(Method::POST, &url).query(&query).send().await;
+        // Come `play`: un solo `media`, voci separate da virgole.
+        let media = media.join(",");
+        let response = self
+            .request(Method::POST, &url)
+            .query(&[("media", media.as_str())])
+            .send()
+            .await;
         Self::expect_success(response).await
     }
 

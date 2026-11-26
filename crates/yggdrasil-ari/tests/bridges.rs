@@ -339,7 +339,36 @@ async fn play_on_bridge_hits_the_expected_path() {
 
     assert_eq!(
         seen(&fake),
-        ["POST /ari/bridges/b1/play/pb-1?media=sound%3Aconf-joined&media=sound%3Abeep"]
+        ["POST /ari/bridges/b1/play/pb-1?media=sound%3Aconf-joined%2Csound%3Abeep"]
+    );
+}
+
+/// ARI legge un solo parametro `media`, con gli elementi separati da
+/// virgole: con il parametro ripetuto Asterisk 22 tiene solo l'ultimo (prova
+/// end-to-end del Task 11: dell'annuncio dei presenti si sentiva solo
+/// `conf-otherinparty`).
+#[tokio::test]
+async fn play_sends_all_media_in_one_parameter() {
+    let (client, fake) = start().await;
+
+    client
+        .play(
+            "ch1",
+            "pb-2",
+            &[
+                "sound:conf-thereare".to_string(),
+                "number:2".to_string(),
+                "sound:conf-otherinparty".to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        seen(&fake),
+        [
+            "POST /ari/channels/ch1/play/pb-2?media=sound%3Aconf-thereare%2Cnumber%3A2%2Csound%3Aconf-otherinparty"
+        ]
     );
 }
 
