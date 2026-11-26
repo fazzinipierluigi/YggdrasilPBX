@@ -582,6 +582,54 @@ async fn delete_after_email_only_on_success() {
 }
 
 #[tokio::test]
+async fn delete_after_email_keeps_the_message_without_audio() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = fixture().await;
+    let smtp = FakeSmtp::start(Mode::Accept).await;
+    set_tenant_smtp(&fixture.db, &smtp.settings())
+        .await
+        .unwrap();
+    // Casella con l'allegato e la cancellazione: l'audio non si legge.
+    insert_box(&fixture.db, "100", true, true).await;
+    let unreadable = put_message(&fixture.root, "100", 0, now_s(), "Mario Rossi");
+    let wav = inbox(&fixture.root, "100").join("msg0000.wav");
+    fs::set_permissions(&wav, fs::Permissions::from_mode(0o000)).unwrap();
+    // Casella con la cancellazione ma senza l'allegato.
+    insert_box(&fixture.db, "200", false, true).await;
+    let no_attach = put_message(&fixture.root, "200", 0, now_s(), "Anna Bianchi");
+    scan_tenant(&fixture.ctx, &fixture.root, &fixture.slug)
+        .await
+        .unwrap();
+
+    deliver_due(
+        &fixture.ctx,
+        &fixture.root,
+        &fixture.slug,
+        after(1),
+        &RETRY_DELAYS,
+    )
+    .await
+    .unwrap();
+    fs::set_permissions(&wav, fs::Permissions::from_mode(0o644)).unwrap();
+
+    // Gli avvisi partono senza audio e i messaggi restano nella casella.
+    assert_eq!(smtp.received().len(), 2);
+    assert!(
+        smtp.received()
+            .iter()
+            .all(|email| !email.contains("Content-Disposition: attachment"))
+    );
+    for key in [&unreadable, &no_attach] {
+        assert_eq!(
+            notification(&fixture.db, key).await.status,
+            NotificationStatus::Sent
+        );
+    }
+    assert_eq!(messages(&fixture.root, "100"), 1, "audio non leggibile");
+    assert_eq!(messages(&fixture.root, "200"), 1, "allegato disattivato");
+}
+
+#[tokio::test]
 async fn tenant_without_smtp_uses_platform_then_not_configured() {
     let fixture = fixture().await;
     let platform = FakeSmtp::start(Mode::Accept).await;

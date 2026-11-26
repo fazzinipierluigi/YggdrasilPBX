@@ -621,7 +621,7 @@ pub const VOICEMAIL_EMAIL_HINT: &str =
     "Un indirizzo a cui mandare l'avviso di ogni messaggio nuovo. Vuoto: nessun avviso.";
 pub const VOICEMAIL_ATTACH_HINT: &str = "L'avviso porta il messaggio come allegato.";
 pub const VOICEMAIL_DELETE_AFTER_HINT: &str =
-    "Il messaggio si cancella dalla casella solo a invio riuscito.";
+    "Il messaggio si cancella dalla casella solo a invio riuscito con l'audio allegato.";
 pub const VOICEMAIL_ASK_PIN_HINT: &str =
     "Con *97 dal telefono dell'interno chiede il PIN; spento, entra subito.";
 pub const VOICEMAIL_GREETINGS_HINT: &str =

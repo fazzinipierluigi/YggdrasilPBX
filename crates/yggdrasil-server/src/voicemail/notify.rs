@@ -26,7 +26,7 @@
 //!   2 h), poi «fallito». Senza server SMTP l'avviso resta «non configurato»,
 //!   senza ritentativi. Il messaggio resta sempre nella casella; con
 //!   `delete_after_email` si cancella con [`spool::delete`] solo dopo un invio
-//!   riuscito.
+//!   riuscito con l'audio allegato.
 //!
 //! Stati dell'avviso: `pending` (da spedire a `next_at`), `sent`, `failed`,
 //! `not_configured`.
@@ -283,6 +283,9 @@ pub async fn deliver_due(
         } else {
             None
         };
+        // Si cancella solo un messaggio il cui audio parte con l'email: senza
+        // allegato (disattivato, assente o illeggibile) il messaggio resta.
+        let audio_attached = attachment.is_some();
         let mail = OutgoingMail {
             to,
             subject,
@@ -293,7 +296,7 @@ pub async fn deliver_due(
             Ok(()) => {
                 mark_sent(&db, &notification.key).await?;
                 sent += 1;
-                if mailbox.delete_after_email {
+                if mailbox.delete_after_email && audio_attached {
                     delete_message(spool_root, tenant, &notification).await;
                 }
             }
@@ -325,7 +328,7 @@ pub async fn deliver_due(
     Ok(sent)
 }
 
-/// `delete_after_email` dopo un invio riuscito: un messaggio che non c'è più
+/// `delete_after_email` dopo un invio riuscito con l'audio: un messaggio che non c'è più
 /// non è un errore, l'avviso resta spedito.
 async fn delete_message(
     spool_root: &Path,

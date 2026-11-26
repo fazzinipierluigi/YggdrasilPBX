@@ -176,7 +176,7 @@ pub struct VoicemailBox {
     /// Allega l'audio all'avviso.
     #[serde(default = "default_attach")]
     pub attach: bool,
-    /// Cancella il messaggio a invio riuscito.
+    /// Cancella il messaggio a invio riuscito con l'audio allegato.
     #[serde(default)]
     pub delete_after_email: bool,
     /// Lingua dei prompt; assente: quella del tenant.

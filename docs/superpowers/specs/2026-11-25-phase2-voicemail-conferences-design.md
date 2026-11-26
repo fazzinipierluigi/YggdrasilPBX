@@ -149,7 +149,7 @@ Il pezzo 4 ha lasciato l'uscita «voicemail» del filtro segretaria in sospeso p
 - **Coda persistente:** gli avvisi stanno nella collezione `voicemail_notifications` per tenant.
   - Ritentativi: 1 min, 5 min, 30 min, 2 h, poi stato «fallito», visibile nel pannello.
   - Il messaggio resta nella casella.
-  - «Cancella dopo l'invio» agisce solo a invio riuscito.
+  - «Cancella dopo l'invio» agisce solo a invio riuscito con l'audio allegato: senza allegato il messaggio resta.
   - Un riavvio non ripete gli avvisi già spediti.
 - **Server SMTP:**
   - Per tenant: host, porta, sicurezza (`starttls` predefinito, `tls` o `none`), utente,
