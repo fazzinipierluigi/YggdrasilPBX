@@ -4475,7 +4475,893 @@ check "DELETE /beta/extensions/120 (stato $ui_status)" test "$ui_status" = "204"
 check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$cleanup_sv_time"
 check "nessun canale rimasto in Asterisk" wait_for 10 ari_channels_are_zero
 ast_cli "logger remove channel $ca_log" >/dev/null || true
-rm -f "$ca_log" /root/sv-cut-ari.py /root/sv-cdr.py
+# sv-cut-ari.py e sv-cdr.py servono ancora alla sezione 16k.
+rm -f "$ca_log"
+
+echo "== 16k. voicemail e conferenze con telefoni veri: casella, MWI, email, *97, *98, destinazioni, sale, ARI, trunk, isolamento"
+# Dati nuovi (REST): interni 130-135 (telefoni sulle porte 5081-5086),
+# caselle 130 (PIN 1234, avviso email con allegato) e 131 (PIN 2345), server
+# SMTP del tenant su 127.0.0.1:2525 senza cifratura, sala 850 (PIN 1111,
+# moderatore 9999, al massimo 3, attendi il moderatore); in beta l'interno
+# 130 (porta 5088) con la sua casella e la sua sala 850. I telefoni sono
+# packaging/test/sipp/vmphone.py: restano accesi per tutta la sezione
+# (registrazione con la MWI fuori dialogo, RTP continuo, DTMF RFC 4733 a
+# tempo) e ricevono i comandi da `run.sh ctl`. Il provider resta SIPp. Il
+# server SMTP finto è Python con la sola libreria standard (asyncio) e gira
+# in questo container. Riusa gli aiuti delle sezioni 16i e 16j (ca_*, sv_*),
+# con un canale di log verboso suo.
+ca_log=/var/log/yggdrasil/asterisk-16k.log
+ast_cli "logger add channel $ca_log notice,warning,error,verbose(3)" >/dev/null || true
+check "canale di log verboso $ca_log attivo" wait_for 5 test -f "$ca_log"
+ca_mark
+vm_spool=/var/lib/yggdrasil/asterisk/asterisk-var/spool/voicemail
+vm_conf=/etc/yggdrasil/asterisk/voicemail.conf
+vk_seq=0
+# vk_ext <telefono> <interno> [cookie] [tenant]: crea l'interno; utente e
+# password SIP restano in /root/ui-vk-int-<telefono>.body.
+vk_ext() {
+    local name="$1" number="$2" cookie="${3:-$acme_cookie}" tenant="${4:-$tenant_slug}" status
+    status=$(api "vk-int-$name" POST "/$tenant/extensions" "$cookie" "number=$number&display_name=Prova+$number")
+    [ "$status" = "201" ] || { echo "   POST interno $number -> $status"; return 1; }
+}
+# vk_start <telefono> <porta>: avvia il telefono dell'interno creato con
+# vk_ext e lo registra (Contact sulla porta).
+vk_start() {
+    local name="$1" port="$2" user password
+    user=$(json_get "/root/ui-vk-int-$name.body" 'd["sip_username"]')
+    password=$(json_get "/root/ui-vk-int-$name.body" 'd["sip_password"]')
+    [ -n "$user" ] && [ -n "$password" ] || return 1
+    wait_for 30 ca_endpoint_loaded "$user" || return 1
+    sipp_relay tel pystart "$name" vmphone.py --pbx "$pbx" "--user=$user" "--password=$password" \
+        --port "$port" --name "$name" || return 1
+    vk "$name" reg
+}
+# vk <telefono> <comando…>: un comando al telefono, ok se il telefono
+# risponde «ok» (vedi vmphone.py).
+vk() {
+    local name="$1"
+    shift
+    vk_seq=$((vk_seq + 1))
+    sipp_relay tel ctl "$name" "$vk_seq" "$@"
+}
+# vkp <comando…>: un comando al telefono del provider (pv, container prov).
+vkp() {
+    vk_seq=$((vk_seq + 1))
+    sipp_relay prov ctl pv "$vk_seq" "$@"
+}
+vk_count() {
+    sipp_count tel "$1" "$2"
+}
+# vk_inbox <tenant> <casella> <cartella>: quanti messaggi (file .txt).
+vk_msgs() {
+    find "$vm_spool/tenant-$1/$2/$3" -maxdepth 1 -name 'msg*.txt' 2>/dev/null | wc -l
+}
+vk_msgs_are() {
+    [ "$(vk_msgs "$1" "$2" "$3")" = "$4" ]
+}
+# vk_box <casella> <espressione Python su b>: la riga della casella in
+# GET /voicemail-boxes di acme.
+vk_box() {
+    [ "$(api vk-boxes GET "/$tenant_slug/voicemail-boxes" "$acme_cookie")" = "200" ] &&
+        [ "$(json_get /root/ui-vk-boxes.body "(lambda b: $2)({x['extension']: x for x in d}['$1'])")" = "True" ]
+}
+# vk_live <espressione Python su d (vista) e p (partecipanti per numero)>:
+# vista dal vivo della sala 850 di acme.
+vk_live() {
+    [ "$(api vk-live GET "/$tenant_slug/conference-rooms/850/live" "$acme_cookie")" = "200" ] &&
+        [ "$(json_get /root/ui-vk-live.body "(lambda p: $1)({x['caller']: x for x in d['participants']})")" = "True" ]
+}
+# vk_live_wait <secondi> <espressione>: come vk_live, riprovando; se non
+# riesce stampa la vista.
+vk_live_wait() {
+    local seconds="$1"
+    shift
+    wait_for "$seconds" vk_live "$@" && return 0
+    echo "   vista: $(vk_live_show)"
+    return 1
+}
+vk_live_show() {
+    api vk-live GET "/$tenant_slug/conference-rooms/850/live" "$acme_cookie" >/dev/null
+    head -c 600 /root/ui-vk-live.body
+}
+# vk_channel <numero>: il canale ARI del partecipante della sala 850.
+vk_channel() {
+    api vk-live GET "/$tenant_slug/conference-rooms/850/live" "$acme_cookie" >/dev/null
+    json_get /root/ui-vk-live.body "[x['channel'] for x in d['participants'] if x['caller'] == '$1'][0]"
+}
+# vk_conf_pin <file>: il PIN della casella 130 nel voicemail.conf, senza
+# stamparlo: «uguale» se è $2.
+vk_conf_pin_is() {
+    python3 - "$vm_conf" "$1" "$2" <<'PYEOF'
+import sys
+path, box, wanted = sys.argv[1:4]
+section, pins = None, {}
+for line in open(path):
+    line = line.split(";", 1)[0].strip()
+    if line.startswith("[") and line.endswith("]"):
+        section = line[1:-1]
+    elif section == "tenant-acme" and "=>" in line:
+        name, _, rest = line.partition("=>")
+        pins[name.strip()] = rest.split(",", 1)[0].strip()
+sys.exit(0 if pins.get(box) == wanted else 1)
+PYEOF
+}
+ca_played_prompt() {
+    ca_log_has "Playing '$1."
+}
+# ca_prompts: i prompt riprodotti dopo ca_mark, in ordine (per la diagnosi).
+ca_prompts() {
+    tail -n "+$ca_log_start" "$ca_log" | sed -n "s/.*Playing '\([^'.]*\)\..*/\1/p" | tr '\n' ' '
+}
+# vk_prompt <prompt>: il prompt è riprodotto entro 5 s (le riproduzioni ARI
+# partono dopo il cambio di stato); se no stampa quelli riprodotti.
+vk_prompt() {
+    wait_for 5 ca_played_prompt "$1" && return 0
+    echo "   prompt: $(ca_prompts)"
+    return 1
+}
+ca_prompt_count() {
+    tail -n "+$ca_log_start" "$ca_log" | grep -cF "Playing '$1." || true
+}
+yg_log_count() {
+    grep -cF -- "$1" /var/log/yggdrasil/yggdrasil.log || true
+}
+yg_log_above() {
+    [ "$(yg_log_count "$1")" -gt "$2" ]
+}
+# Server SMTP finto: ogni email in <cartella>/NNN.eml (busta in testa, righe
+# X-Busta-*); con --cert e --key offre STARTTLS con quel certificato.
+cat >/root/smtp-finto.py <<'PYEOF'
+import argparse, asyncio, os, ssl
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--port", type=int, required=True)
+parser.add_argument("--out", required=True)
+parser.add_argument("--cert")
+parser.add_argument("--key")
+args = parser.parse_args()
+os.makedirs(args.out, exist_ok=True)
+tls = None
+if args.cert:
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(args.cert, args.key)
+counter = {"n": len([n for n in os.listdir(args.out) if n.endswith(".eml")])}
+
+
+def log(text):
+    with open(os.path.join(args.out, "eventi.log"), "a") as fh:
+        fh.write(text + "\n")
+
+
+async def session(reader, writer):
+    async def say(line):
+        writer.write((line + "\r\n").encode())
+        await writer.drain()
+
+    log("connessione")
+    await say("220 smtp-finto ESMTP")
+    sender, rcpts, secure = None, [], False
+    while True:
+        raw = await reader.readline()
+        if not raw:
+            break
+        line = raw.decode(errors="replace").rstrip("\r\n")
+        verb = line.split(" ", 1)[0].upper()
+        log("comando " + verb)
+        if verb in ("EHLO", "HELO"):
+            if tls is not None and not secure:
+                await say("250-smtp-finto")
+                await say("250 STARTTLS")
+            else:
+                await say("250 smtp-finto")
+        elif verb == "STARTTLS" and tls is not None and not secure:
+            await say("220 pronto per TLS")
+            try:
+                await writer.start_tls(tls)
+            except Exception as err:  # noqa: BLE001
+                log("STARTTLS non riuscito: " + type(err).__name__)
+                break
+            secure = True
+            log("STARTTLS riuscito")
+        elif verb == "MAIL":
+            sender, rcpts = line[10:].strip(), []
+            await say("250 ok")
+        elif verb == "RCPT":
+            rcpts.append(line[8:].strip())
+            await say("250 ok")
+        elif verb == "DATA":
+            await say("354 avanti")
+            body = []
+            while True:
+                part = await reader.readline()
+                if not part or part in (b".\r\n", b".\n"):
+                    break
+                body.append(part[1:] if part.startswith(b"..") else part)
+            counter["n"] += 1
+            path = os.path.join(args.out, f"{counter['n']:03d}.eml")
+            with open(path + ".tmp", "wb") as fh:
+                fh.write(f"X-Busta-Mittente: {sender}\r\n".encode())
+                for rcpt in rcpts:
+                    fh.write(f"X-Busta-Destinatario: {rcpt}\r\n".encode())
+                fh.write(b"".join(body))
+            os.rename(path + ".tmp", path)
+            log("email ricevuta")
+            await say("250 ok: messaggio accettato")
+        elif verb == "RSET":
+            sender, rcpts = None, []
+            await say("250 ok")
+        elif verb == "NOOP":
+            await say("250 ok")
+        elif verb == "QUIT":
+            await say("221 arrivederci")
+            break
+        else:
+            await say("502 comando non gestito")
+    writer.close()
+
+
+async def main():
+    server = await asyncio.start_server(session, "127.0.0.1", args.port)
+    log("in ascolto")
+    async with server:
+        await server.serve_forever()
+
+asyncio.run(main())
+PYEOF
+# vk_mail_check <file .eml>: avviso della casella 130 a mario@example.test,
+# con l'audio WAV allegato.
+cat >/root/vk-mail.py <<'PYEOF'
+import email, sys
+from email import policy
+
+raw = open(sys.argv[1], "rb").read()
+msg = email.message_from_bytes(raw, policy=policy.default)
+problems = []
+if "<mario@example.test>" not in msg.get_all("X-Busta-Destinatario", []):
+    problems.append("destinatario della busta")
+if "pbx@example.test" not in str(msg["From"]):
+    problems.append("mittente")
+if "casella 130" not in str(msg["Subject"]):
+    problems.append("oggetto")
+body = msg.get_body(preferencelist=("plain",))
+text = body.get_content() if body else ""
+if "casella 130" not in text or "Chiamante:" not in text:
+    problems.append("corpo")
+audio = [p for p in msg.iter_attachments() if p.get_content_type() == "audio/wav"]
+if len(audio) != 1:
+    problems.append(f"allegati audio/wav: {len(audio)}")
+else:
+    data = audio[0].get_payload(decode=True) or b""
+    if not (data.startswith(b"RIFF") and len(data) > 8000):
+        problems.append(f"allegato non WAV o troppo corto ({len(data)} byte)")
+    if audio[0].get_content_disposition() != "attachment":
+        problems.append("disposizione dell'allegato")
+if problems:
+    print("   email:", ", ".join(problems))
+    sys.exit(1)
+PYEOF
+smtp_dir=/root/smtp-16k
+rm -rf "$smtp_dir" "$smtp_dir-tls"
+smtp_pid=""
+smtp_tls_pid=""
+vk_eml_count() {
+    find "$1" -maxdepth 1 -name '*.eml' 2>/dev/null | wc -l
+}
+vk_eml_count_is() {
+    [ "$(vk_eml_count "$1")" = "$2" ]
+}
+vk_smtp_test() {
+    [ "$(api vk-smtp-test POST "/$tenant_slug/settings/smtp/test" "$acme_cookie" '')" = "200" ] &&
+        [ "$(json_get /root/ui-vk-smtp-test.body "$1")" = "True" ]
+}
+
+echo "-- 1. dati: interni, caselle, server SMTP; voicemail.conf, MWI e Asterisk non root"
+vk_time=$(date +%s)
+for x in 130 131 132 133 134 135; do
+    check "interno $x creato" vk_ext "ph$x" "$x"
+done
+ui_status=$(api_json vk-box-130 PUT "/$tenant_slug/extensions/130/voicemail" "$acme_cookie" \
+    '{"enabled":true,"pin":{"set":"1234"},"email":"mario@example.test","attach":true}')
+check "PUT casella 130 (PIN, email con allegato) -> 200 (stato $ui_status: $(head -c 200 /root/ui-vk-box-130.body))" \
+    test "$ui_status" = "200"
+check "la risposta della casella 130 non riporta il PIN (pin_set: true)" \
+    test "$(json_get /root/ui-vk-box-130.body 'd["pin_set"] and "1234" not in open("/root/ui-vk-box-130.body").read()')" = "True"
+ui_status=$(api_json vk-box-131 PUT "/$tenant_slug/extensions/131/voicemail" "$acme_cookie" \
+    '{"enabled":true,"pin":{"set":"2345"}}')
+check "PUT casella 131 -> 200 (stato $ui_status: $(head -c 200 /root/ui-vk-box-131.body))" test "$ui_status" = "200"
+ui_status=$(api_json vk-smtp PUT "/$tenant_slug/settings/smtp" "$acme_cookie" \
+    '{"host":"127.0.0.1","port":2525,"security":"none","from":"pbx@example.test"}')
+check "PUT /settings/smtp (127.0.0.1:2525, senza cifratura) -> 200 (stato $ui_status: $(head -c 200 /root/ui-vk-smtp.body))" \
+    test "$ui_status" = "200"
+check "reload riuscito dopo le modifiche, entro 30 s" wait_for 30 reload_ok_since "$vk_time"
+check "Asterisk gira come utente yggdrasil (non root)" \
+    test "$(ps -o user= -p "$(asterisk_pid)" | tr -d ' ')" = "yggdrasil"
+check "/etc/yggdrasil/asterisk yggdrasil:yggdrasil 700" owner_mode_is /etc/yggdrasil/asterisk "yggdrasil:yggdrasil 700"
+check "voicemail.conf yggdrasil:yggdrasil 640" owner_mode_is "$vm_conf" "yggdrasil:yggdrasil 640"
+check "voicemail.conf: casella 130 nel context tenant-acme con il PIN del pannello" vk_conf_pin_is 130 1234
+check "voicemail.conf: niente externpassnotify, mailcmd né email=" \
+    not grep -Eq '^(externpassnotify|mailcmd|email) *=' "$vm_conf"
+check "voicemail.conf: pollmailboxes e pollfreq = 15" \
+    test "$(grep -cE '^(pollmailboxes = yes|pollfreq = 15)$' "$vm_conf")" = "2"
+check "pjsip.conf: mailboxes = 130@tenant-acme sull'endpoint di 130" \
+    grep -qxF 'mailboxes = 130@tenant-acme' /etc/yggdrasil/asterisk/pjsip.conf
+vk_users() {
+    ast_cli "voicemail show users for tenant-acme" 2>/dev/null
+}
+vk_users_have() {
+    vk_users | grep -Eq "^tenant-acme +130 " && vk_users | grep -Eq "^tenant-acme +131 "
+}
+check "app_voicemail (utente yggdrasil) ha letto voicemail.conf: caselle 130 e 131" wait_for 15 vk_users_have
+for pair in 130:5081 131:5082 132:5083 133:5084 134:5085 135:5086; do
+    check "telefono di ${pair%:*} avviato e registrato dalla porta ${pair#*:}" vk_start "ph${pair%:*}" "${pair#*:}"
+done
+check "MWI: NOTIFY iniziale «Messages-Waiting: no» per 130 dopo la registrazione" vk ph130 mwi no 20
+ui_status=$(api vk-smtp-test POST "/$tenant_slug/settings/smtp/test" "$acme_cookie" '')
+check "email di prova con il server SMTP spento: non spedita (stato $ui_status: $(head -c 200 /root/ui-vk-smtp-test.body))" \
+    test "$ui_status $(json_get /root/ui-vk-smtp-test.body 'd["sent"]')" = "200 False"
+
+echo "-- 2. nessuna risposta: 130 squilla 20 s, poi la casella; MWI accesa; SMTP giù"
+check "130 squilla senza rispondere" vk ph130 mode ring
+check "130: mark" vk ph130 mark
+check "132 manda il tono" vk ph132 tone on
+ca_mark
+notify_retry_before=$(yg_log_count 'avviso di un messaggio vocale non spedito (tentativo 1)')
+ring_start=$SECONDS
+check "132 chiama 130: risponde la casella dopo lo squillo" vk ph132 call 130 60
+ring_elapsed=$((SECONDS - ring_start))
+check "la casella risponde dopo lo squillo dell'interno (fra 18 e 30 s: $ring_elapsed s)" \
+    test "$ring_elapsed" -ge 18 -a "$ring_elapsed" -le 30
+check "130 ha squillato" vk ph130 incoming 1
+check "130 ha ricevuto il CANCEL" vk ph130 waitcancel 1
+check "132 resta in linea 20 s (saluto, bip, messaggio)" vk ph132 sleep 20
+check "132 chiude" vk ph132 bye
+check "log: saluto «non disponibile» (vm-isunavail) e bip" \
+    test "$(ca_played_prompt vm-isunavail && ca_played_prompt beep && echo si)" = "si"
+check "MWI: NOTIFY «Messages-Waiting: yes» per 130" vk ph130 mwi yes 20
+check "spool: un messaggio nell'INBOX di 130 (.txt e .wav)" \
+    test "$(vk_msgs acme 130 INBOX) $(ls "$vm_spool/tenant-acme/130/INBOX/" 2>/dev/null | grep -c '^msg0000\.wav$')" = "1 1"
+check "REST: la casella 130 ha 1 messaggio nuovo" wait_for 10 vk_box 130 'b["new"] == 1 and b["old"] == 0'
+ui_status=$(api vk-msgs GET "/$tenant_slug/voicemail-boxes/130/messages" "$acme_cookie")
+check "REST: messaggio di 132 nell'INBOX, almeno 6 s (stato $ui_status: $(head -c 300 /root/ui-vk-msgs.body))" \
+    test "$ui_status $(json_get /root/ui-vk-msgs.body 'len(d) == 1 and d[0]["folder"] == "inbox" and d[0]["caller"] == "132" and d[0]["duration_s"] >= 6')" = "200 True"
+check "registro: 130 non risponde, casella 130 con il messaggio lasciato (esito da VMSTATUS)" ca_cdr 130 \
+    'subj("voicemail") == ["130"] and s("voicemail")[0]["outcome"] == "messaggio lasciato" and s("voicemail")[0]["duration_ms"] > 10000'
+check "SMTP giù: l'avviso non è spedito e si ritenta (log «tentativo 1»)" \
+    wait_for 40 yg_log_above 'avviso di un messaggio vocale non spedito (tentativo 1)' "$notify_retry_before"
+check "SMTP giù: il messaggio resta nella casella" vk_msgs_are acme 130 INBOX 1
+
+echo "-- 3. server SMTP su: il nuovo tentativo spedisce l'avviso con l'audio allegato; prova e STARTTLS"
+python3 /root/smtp-finto.py --port 2525 --out "$smtp_dir" >/dev/null 2>&1 &
+smtp_pid=$!
+check "server SMTP finto in ascolto su 127.0.0.1:2525" wait_for 10 grep -qx 'in ascolto' "$smtp_dir/eventi.log"
+check "avviso arrivato al server finto al nuovo tentativo (entro 100 s)" wait_for 100 vk_eml_count_is "$smtp_dir" 1
+check "avviso: a mario@example.test, oggetto e corpo del modello, WAV allegato" python3 /root/vk-mail.py "$smtp_dir/001.eml"
+check "il registro del servizio non riporta l'indirizzo email della casella" absent_from_logs 'mario@example.test'
+check "dopo l'invio il messaggio resta nella casella (cancella dopo l'invio spento)" vk_msgs_are acme 130 INBOX 1
+check "email di prova con il server su: spedita" vk_smtp_test 'd["sent"] is True'
+check "email di prova arrivata al server finto" wait_for 10 vk_eml_count_is "$smtp_dir" 2
+check "email di prova: oggetto «Email di prova di Yggdrasil»" grep -q '^Subject: Email di prova di Yggdrasil' "$smtp_dir/002.eml"
+# STARTTLS: il server finto lo offre con un certificato autofirmato, che
+# lettre (radici webpki-roots, nessuna configurazione per un'altra CA) deve
+# rifiutare; senza STARTTLS offerto, «starttls» non ricade sul testo in
+# chiaro. Un invio riuscito con STARTTLS non si prova: servirebbe un
+# certificato di una CA pubblica.
+openssl req -x509 -newkey rsa:2048 -nodes -keyout /root/smtp-16k.key -out /root/smtp-16k.crt \
+    -days 2 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 >/dev/null 2>&1
+python3 /root/smtp-finto.py --port 2526 --out "$smtp_dir-tls" --cert /root/smtp-16k.crt --key /root/smtp-16k.key >/dev/null 2>&1 &
+smtp_tls_pid=$!
+check "server SMTP finto con STARTTLS in ascolto su 127.0.0.1:2526" wait_for 10 grep -qx 'in ascolto' "$smtp_dir-tls/eventi.log"
+ui_status=$(api_json vk-smtp PUT "/$tenant_slug/settings/smtp" "$acme_cookie" \
+    '{"host":"127.0.0.1","port":2526,"security":"starttls","from":"pbx@example.test"}')
+check "PUT /settings/smtp starttls su 2526 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "STARTTLS con certificato autofirmato: email di prova non spedita, con un errore" \
+    vk_smtp_test 'd["sent"] is False and d["error"] is not None'
+echo "   esito della prova con STARTTLS: $(head -c 200 /root/ui-vk-smtp-test.body)"
+check "STARTTLS: negoziato dal server finto e interrotto dal client" \
+    test "$(grep -c '^comando STARTTLS$' "$smtp_dir-tls/eventi.log") $(grep -c '^STARTTLS non riuscito' "$smtp_dir-tls/eventi.log")" = "1 1"
+check "STARTTLS: nessuna email arrivata" vk_eml_count_is "$smtp_dir-tls" 0
+ui_status=$(api_json vk-smtp PUT "/$tenant_slug/settings/smtp" "$acme_cookie" \
+    '{"host":"127.0.0.1","port":2525,"security":"starttls","from":"pbx@example.test"}')
+check "PUT /settings/smtp starttls verso il server senza STARTTLS -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "starttls verso un server che non lo offre: email non spedita (nessun ripiego in chiaro)" \
+    vk_smtp_test 'd["sent"] is False'
+check "nessuna email in chiaro arrivata" vk_eml_count_is "$smtp_dir" 2
+ui_status=$(api_json vk-smtp PUT "/$tenant_slug/settings/smtp" "$acme_cookie" \
+    '{"host":"127.0.0.1","port":2525,"security":"none","from":"pbx@example.test"}')
+check "PUT /settings/smtp di nuovo senza cifratura -> 200 (stato $ui_status)" test "$ui_status" = "200"
+kill "$smtp_tls_pid" 2>/dev/null || true
+wait "$smtp_tls_pid" 2>/dev/null || true
+smtp_tls_pid=""
+
+echo "-- 4. *97 dal telefono di 130: PIN, ascolto del messaggio; la spia si spegne"
+check "130: mark" vk ph130 mark
+ca_mark
+check "130 chiama *97" vk ph130 call '*97'
+check "130 aspetta il prompt" vk ph130 sleep 2
+check "130 compone il PIN 1234#" vk ph130 dtmf '1234#'
+check "130 aspetta il riepilogo" vk ph130 sleep 7
+check "130 preme 1 (ascolta)" vk ph130 dtmf 1
+check "130 ascolta busta e messaggio" vk ph130 sleep 28
+check "130 preme # (esce)" vk ph130 dtmf '#'
+check "il PBX chiude dopo il congedo" vk ph130 waitbye 15
+echo "   prompt: $(ca_prompts)"
+check "log: PIN accettato (menu vm-opts, nessun vm-incorrect)" \
+    test "$(ca_played_prompt vm-opts && echo si) $(ca_prompt_count vm-incorrect)" = "si 0"
+check "MWI: NOTIFY «Messages-Waiting: no» dopo la lettura" vk ph130 mwi no 20
+check "spool: il messaggio letto è passato in Old" \
+    test "$(vk_msgs acme 130 INBOX) $(vk_msgs acme 130 Old)" = "0 1"
+check "REST: 0 nuovi, 1 vecchio" wait_for 10 vk_box 130 'b["new"] == 0 and b["old"] == 1'
+check "registro: accesso alla casella 130 da *97" sv_cdr caller:130 'subj("voicemail_access") == ["130"]'
+
+echo "-- 5. occupato: saluto «occupato», MWI accesa; cancellazione dalla REST, la spia si spegne"
+check "130 occupato" vk ph130 mode busy
+check "130: mark" vk ph130 mark
+ca_mark
+check "132 chiama 130: occupato, risponde la casella" vk ph132 call 130 20
+check "132 parla dopo il saluto" vk ph132 sleep 18
+check "132 chiude" vk ph132 bye
+check "log: saluto «occupato» (vm-isonphone)" ca_played_prompt vm-isonphone
+check "MWI: NOTIFY «Messages-Waiting: yes»" vk ph130 mwi yes 20
+check "spool: 1 nuovo e 1 vecchio" test "$(vk_msgs acme 130 INBOX) $(vk_msgs acme 130 Old)" = "1 1"
+check "registro: occupato, messaggio lasciato" ca_cdr 130 \
+    'subj("voicemail") == ["130"] and s("voicemail")[0]["outcome"] == "messaggio lasciato"'
+check "secondo avviso arrivato al server finto" wait_for 40 vk_eml_count_is "$smtp_dir" 3
+ui_status=$(api vk-msgs GET "/$tenant_slug/voicemail-boxes/130/messages" "$acme_cookie")
+vk_row=$(json_get /root/ui-vk-msgs.body '["%s/%s/%s" % (x["folder"], x["index"], x["id"]) for x in d if x["folder"] == "inbox"][0]')
+check "REST: elenco dei messaggi di 130 con la riga nuova (${vk_row:-nessuna})" test "$ui_status" = "200" -a -n "$vk_row"
+check "130: mark" vk ph130 mark
+ui_status=$(api vk-del DELETE "/$tenant_slug/voicemail-boxes/130/messages/$vk_row" "$acme_cookie")
+check "DELETE del messaggio nuovo dalla REST -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "spool: INBOX vuota, Old intatta" test "$(vk_msgs acme 130 INBOX) $(vk_msgs acme 130 Old)" = "0 1"
+check "MWI: NOTIFY «Messages-Waiting: no» entro 25 s dalla cancellazione (pollmailboxes)" vk ph130 mwi no 25
+
+echo "-- 6. riaggancio prima del bip: nessun messaggio, esito nel registro"
+check "131 occupato" vk ph131 mode busy
+check "132 chiama 131" vk ph132 call 131 20
+check "132 riaggancia durante il saluto" vk ph132 sleep 2
+check "132 chiude" vk ph132 bye
+check "spool: nessun messaggio per 131" vk_msgs_are acme 131 INBOX 0
+check "registro: casella 131 senza messaggio (hangup handler, VMSTATUS)" ca_cdr 131 \
+    'subj("voicemail") == ["131"] and s("voicemail")[0]["outcome"] == "nessun messaggio"'
+
+echo "-- 7. cambio del PIN dal telefono: app_voicemail (non root) riscrive voicemail.conf, l'osservatore lo riporta"
+# Un osservatore registra ogni versione di voicemail.conf (inode, proprietario,
+# modo, intestazione «;!», PIN di 130 uguale al nuovo): la rigenerazione
+# chiesta dall'osservatore di yggdrasil sostituisce il file subito dopo la
+# riscrittura di app_voicemail, quindi lo stato va colto mentre accade.
+cat >/root/vk-conf-watch.py <<'PYEOF'
+import os, pwd, sys, time
+path, out, pin = sys.argv[1:4]
+seen = None
+deadline = time.time() + 120
+with open(out, "w", buffering=1) as fh:
+    while time.time() < deadline and not os.path.exists(out + ".stop"):
+        try:
+            st = os.stat(path)
+            text = open(path).read()
+        except OSError:
+            time.sleep(0.02)
+            continue
+        key = (st.st_ino, st.st_mtime_ns, st.st_size)
+        if key != seen:
+            seen = key
+            section, value = None, None
+            for line in text.splitlines():
+                line = line.split(";", 1)[0].strip()
+                if line.startswith("[") and line.endswith("]"):
+                    section = line[1:-1]
+                elif section == "tenant-acme" and line.startswith("130") and "=>" in line:
+                    value = line.partition("=>")[2].split(",", 1)[0].strip()
+            fh.write(f"{st.st_ino} {pwd.getpwuid(st.st_uid).pw_name}:{st.st_mode & 0o777:o} "
+                     f"{'intestazione' if text.startswith(';!') else 'generato'} "
+                     f"{'pin-nuovo' if value == pin else 'pin-altro'}\n")
+        time.sleep(0.02)
+PYEOF
+vm_inode=$(stat -c %i "$vm_conf")
+rm -f /root/vk-conf-watch.txt /root/vk-conf-watch.txt.stop
+python3 /root/vk-conf-watch.py "$vm_conf" /root/vk-conf-watch.txt 739154 &
+conf_watch_pid=$!
+pin_import_before=$(yg_log_count 'il PIN della casella vocale 130 è cambiato dal telefono; riportato nel database')
+ca_mark
+check "130 chiama *97" vk ph130 call '*97'
+check "130 aspetta il prompt" vk ph130 sleep 2
+for digits in '1234#' 0 5 '739154#' '739154#'; do
+    check "130 compone ${#digits} tasti" vk ph130 dtmf "$digits"
+    check "130 aspetta" vk ph130 sleep 3
+done
+check "130 chiude" vk ph130 bye
+check "log: vm-passchanged" ca_played_prompt vm-passchanged
+check "voicemail.conf ha il PIN nuovo" wait_for 10 vk_conf_pin_is 130 739154
+check "l'osservatore di yggdrasil riporta il PIN nel database (log senza il PIN)" \
+    wait_for 20 yg_log_above 'il PIN della casella vocale 130 è cambiato dal telefono; riportato nel database' "$pin_import_before"
+sleep 3
+touch /root/vk-conf-watch.txt.stop
+wait "$conf_watch_pid" 2>/dev/null || true
+echo "   versioni di voicemail.conf viste: $(tr '\n' '|' </root/vk-conf-watch.txt)"
+check "app_voicemail (utente yggdrasil) ha riscritto voicemail.conf sul posto: stesso inode, yggdrasil:640, intestazione «;!», PIN nuovo" \
+    grep -qxF "$vm_inode yggdrasil:640 intestazione pin-nuovo" /root/vk-conf-watch.txt
+check "poi la rigenerazione ha sostituito il file (inode nuovo) tenendo il PIN nuovo, yggdrasil:640" \
+    test "$(tail -n 1 /root/vk-conf-watch.txt | cut -d' ' -f2-)" = "yggdrasil:640 generato pin-nuovo" -a \
+    "$(tail -n 1 /root/vk-conf-watch.txt | cut -d' ' -f1)" != "$vm_inode"
+regen_time=$(date +%s)
+ui_status=$(api_json vk-box-131 PUT "/$tenant_slug/extensions/131/voicemail" "$acme_cookie" \
+    '{"enabled":true,"pin":"keep"}')
+check "una modifica di un'altra casella rigenera la configurazione -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$regen_time"
+check "dopo la rigenerazione voicemail.conf ha ancora il PIN cambiato dal telefono" vk_conf_pin_is 130 739154
+check "il PIN nuovo non compare nel registro del servizio" absent_from_logs 739154
+check "il PIN nuovo non compare nel log di Asterisk" not grep -qF 739154 "$ca_log"
+ca_mark
+check "130 chiama *97 con il PIN nuovo" vk ph130 call '*97'
+check "130 aspetta il prompt" vk ph130 sleep 2
+check "130 compone il PIN nuovo" vk ph130 dtmf '739154#'
+check "130 aspetta il riepilogo" vk ph130 sleep 9
+check "130 chiude" vk ph130 bye
+echo "   prompt: $(ca_prompts)"
+check "log: PIN nuovo accettato (menu vm-opts, nessun vm-incorrect)" \
+    test "$(ca_played_prompt vm-opts && echo si) $(ca_prompt_count vm-incorrect)" = "si 0"
+
+echo "-- 8. destinazioni voicemail: IVR, ring group, filtro segretaria, rotte in entrata (anche voicemail_main)"
+ui_status=$(ca_upload vksaluto /root/benvenuto.wav)
+check "POST /sounds vksaluto -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(api_json vk-ivr POST "/$tenant_slug/ivrs" "$acme_cookie" \
+    '{"name":"vmmenu","greeting":"vksaluto","options":{"3":{"kind":"voicemail","number":"131","greeting":"none"}},"timeout_s":3,"timeout_repeats":1,"no_input":{"kind":"hangup","number":""},"invalid_attempts":1,"invalid":{"kind":"hangup","number":""},"direct_dial":false}')
+check "POST /ivrs vmmenu (3 -> casella 131, solo bip) -> 201 (stato $ui_status: $(head -c 200 /root/ui-vk-ivr.body))" test "$ui_status" = "201"
+ui_status=$(api_json vk-rg POST "/$tenant_slug/ring-groups" "$acme_cookie" \
+    '{"name":"vmgruppo","strategy":"all","members":[{"extension":"133"}],"ring_s":5,"no_answer":{"kind":"voicemail","number":"131","greeting":"busy"}}')
+check "POST /ring-groups vmgruppo (nessuna risposta -> casella 131, «occupato») -> 201 (stato $ui_status: $(head -c 200 /root/ui-vk-rg.body))" test "$ui_status" = "201"
+ui_status=$(api_json vk-sf PUT "/$tenant_slug/extensions/134/secretary-filter" "$acme_cookie" \
+    '{"secretaries":["135"],"ring_seconds":5,"no_answer":{"kind":"destination","destination":{"kind":"voicemail","number":"131","greeting":"unavailable"}}}')
+check "PUT filtro segretaria di 134 (nessuna risposta -> casella 131) -> 200 (stato $ui_status: $(head -c 200 /root/ui-vk-sf.body))" test "$ui_status" = "200"
+ui_status=$(api vk-sf-on PUT "/$tenant_slug/extensions/134/secretary-filter/active" "$acme_cookie" 'active=true')
+check "filtro di 134 attivo -> 200 (stato $ui_status)" test "$ui_status" = "200"
+vk_dest_time=$(date +%s)
+check "rotta DID 0612000031 -> IVR vmmenu" ca_did vkivr 0612000031 ivr vmmenu
+check "rotta DID 0612000032 -> ring group vmgruppo" ca_did vkrg 0612000032 ring_group vmgruppo
+check "rotta DID 0612000033 -> interno 134 (filtrato)" ca_did vksf 0612000033 extension 134
+check "rotta DID 0612000034 -> casella 131" ca_did vkvm 0612000034 voicemail 131
+check "rotta DID 0612000035 -> accesso alle caselle" ca_did vkvmm 0612000035 voicemail_main ''
+check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$vk_dest_time"
+sleep 2
+ca_mark
+# Il provider che lascia un messaggio è un telefono vmphone.py nel container
+# del provider (stesso indirizzo del trunk prov, senza autenticazione): manda
+# audio. Senza RTP in arrivo app_voicemail chiude la registrazione dopo 4 s
+# («No audio available») e riaggancia, che SIPp senza RTP non regge.
+check "telefono del provider avviato (porta 5091)" sipp_relay prov pystart pv vmphone.py --pbx "$pbx" \
+    --user=0699887766 --password=nessuna --port 5091 --name pv
+check "il provider manda il tono" vkp tone on
+check "il provider chiama l'IVR" vkp call 0612000031
+check "il provider aspetta il saluto" vkp sleep 1
+check "il provider preme 3" vkp dtmf 3
+check "il provider lascia il messaggio" vkp sleep 12
+check "il provider chiude" vkp bye
+check "log: IVR -> VoiceMail(131@tenant-acme,s)" ca_log_has '"131@tenant-acme,s")'
+check "registro: IVR -> casella 131, messaggio lasciato" ca_cdr 0612000031 \
+    '"ivr" in k and subj("voicemail") == ["131"] and s("voicemail")[0]["outcome"] == "messaggio lasciato"'
+check "133 squilla senza rispondere" vk ph133 mode ring
+check "135 (segretaria) squilla senza rispondere" vk ph135 mode ring
+ca_mark
+check "il provider chiama il ring group: risponde la casella dopo lo squillo" vkp call 0612000032
+check "il provider lascia il messaggio" vkp sleep 14
+check "il provider chiude" vkp bye
+check "log: ring group -> VoiceMail(131@tenant-acme,b)" ca_log_has '"131@tenant-acme,b")'
+check "registro: ring group senza risposta -> casella 131" ca_cdr 0612000032 \
+    '"ring_group" in k and subj("voicemail") == ["131"] and s("voicemail")[0]["outcome"] == "messaggio lasciato"'
+ca_mark
+check "il provider chiama 134 (filtrato): la segretaria non risponde, risponde la casella" vkp call 0612000033
+check "il provider lascia il messaggio" vkp sleep 14
+check "il provider chiude" vkp bye
+check "log: filtro senza risposta -> VoiceMail(131@tenant-acme,u)" ca_log_has '"131@tenant-acme,u")'
+check "registro: filtrata, poi casella 131" ca_cdr 0612000033 \
+    '"screened" in k and subj("voicemail") == ["131"]'
+ca_mark
+check "il provider chiama la casella 131 dalla rotta" vkp call 0612000034
+check "il provider lascia il messaggio" vkp sleep 14
+check "il provider chiude" vkp bye
+check "log: rotta -> VoiceMail(131@tenant-acme,u)" ca_log_has '"131@tenant-acme,u")'
+check "registro: rotta -> casella 131" ca_cdr 0612000034 'subj("voicemail") == ["131"]'
+ca_mark
+check "il provider chiama l'accesso alle caselle" sipp_relay prov run 60 -sf /sipp/call-noauth.xml \
+    -s 0612000035 -d 5000 -m 1 "$pbx"
+check "log: rotta -> VoiceMailMain(@tenant-acme), chiede la casella (vm-login)" \
+    test "$(ca_log_has 'VoiceMailMain("' && ca_log_has '"@tenant-acme")' && ca_played_prompt vm-login && echo si)" = "si"
+check "registro: rotta -> accesso alle caselle" ca_cdr 0612000035 '"voicemail_access" in k'
+check "spool: quattro messaggi per 131" vk_msgs_are acme 131 INBOX 4
+
+echo "-- 9. *98 da 132: numero e PIN di 131"
+ca_mark
+check "132 chiama *98" vk ph132 call '*98'
+check "132 aspetta il prompt" vk ph132 sleep 2
+check "132 compone la casella 131#" vk ph132 dtmf '131#'
+check "132 aspetta" vk ph132 sleep 3
+check "132 compone il PIN 2345#" vk ph132 dtmf '2345#'
+check "132 aspetta il riepilogo" vk ph132 sleep 9
+echo "   prompt: $(ca_prompts)"
+check "log: casella e PIN accettati, quattro messaggi (digits/4, menu vm-opts, nessun vm-incorrect)" \
+    test "$(ca_played_prompt digits/4 && ca_played_prompt vm-opts && echo si) $(ca_prompt_count vm-incorrect)" = "si 0"
+
+echo "-- 10. spool: cancellazione e spostamento dalla REST con la casella aperta e un messaggio in registrazione"
+# 132 resta dentro la casella 131 (VoiceMailMain) mentre la REST cancella e
+# sposta, e mentre il provider lascia un messaggio nuovo: le operazioni sullo
+# spool prendono lo stesso blocco di cartella di app_voicemail.
+vk_rows() {
+    api vk-msgs-131 GET "/$tenant_slug/voicemail-boxes/131/messages" "$acme_cookie" >/dev/null
+    json_get /root/ui-vk-msgs-131.body '" ".join("%s/%s/%s" % (x["folder"], x["index"], x["id"]) for x in sorted(d, key=lambda x: (x["folder"], x["index"])))'
+}
+rows=$(vk_rows)
+read -r vk_r0 vk_r1 _ <<<"$rows"
+check "REST: quattro righe nell'INBOX di 131 ($rows)" test "$(wc -w <<<"$rows")" = "4"
+check "il provider chiama la casella 131 e comincia il messaggio" vkp call 0612000034
+sleep 8
+ui_status=$(api vk-del DELETE "/$tenant_slug/voicemail-boxes/131/messages/$vk_r1" "$acme_cookie")
+check "DELETE del secondo messaggio di 131 durante la registrazione -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(api_json vk-move PUT "/$tenant_slug/voicemail-boxes/131/messages/$vk_r0/folder" "$acme_cookie" '{"folder":"old"}')
+check "spostamento del primo messaggio in Old -> 200 (stato $ui_status: $(head -c 120 /root/ui-vk-move.body))" test "$ui_status" = "200"
+check "il provider continua il messaggio" vkp sleep 6
+check "il provider chiude" vkp bye
+check "132 chiude la casella (se app_voicemail non l'ha già chiusa per inattività)" vk ph132 bye
+check "registro: accesso alle caselle da *98" sv_cdr caller:132 '"voicemail_access" in k'
+vk_spool_ok() {
+    python3 - "$vm_spool/tenant-acme/131" <<'PYEOF'
+import os, re, sys
+root = sys.argv[1]
+problems, ids = [], []
+for folder, wanted in (("INBOX", 3), ("Old", 1)):
+    path = os.path.join(root, folder)
+    names = sorted(os.listdir(path)) if os.path.isdir(path) else []
+    if any(n.startswith(".lock") for n in names):
+        problems.append(f"{folder}: blocco rimasto")
+    msgs = sorted({n[:7] for n in names if re.fullmatch(r"msg\d{4}\.\w+", n)})
+    if msgs != [f"msg{i:04d}" for i in range(len(msgs))]:
+        problems.append(f"{folder}: numerazione non contigua {msgs}")
+    if len(msgs) != wanted:
+        problems.append(f"{folder}: {len(msgs)} messaggi invece di {wanted}")
+    for m in msgs:
+        if not (os.path.exists(os.path.join(path, m + ".txt")) and os.path.exists(os.path.join(path, m + ".wav"))):
+            problems.append(f"{folder}/{m}: .txt o .wav mancante")
+            continue
+        text = open(os.path.join(path, m + ".txt")).read()
+        found = re.search(r"^msg_id=(.+)$", text, re.M)
+        ids.append(found.group(1) if found else None)
+if len(set(ids)) != len(ids) or None in ids:
+    problems.append("msg_id ripetuti o mancanti")
+if problems:
+    print("   spool:", "; ".join(problems))
+    sys.exit(1)
+PYEOF
+}
+check "spool di 131: 3 in INBOX e 1 in Old, numerati senza buchi, nessun blocco rimasto, nessun messaggio perso" vk_spool_ok
+vk_users_131() {
+    [ "$(vk_users | awk '$1 == "tenant-acme" && $2 == "131" { print $NF }')" = "3" ]
+}
+check "app_voicemail conta 3 messaggi nuovi in 131 (dopo pollfreq)" wait_for 25 vk_users_131
+check "REST: 3 nuovi e 1 vecchio in 131" vk_box 131 'b["new"] == 3 and b["old"] == 1'
+check "log: nessun errore di blocco di app_voicemail" not ca_log_has 'Couldn'"'"'t lock'
+
+echo "-- 11. sala 850: PIN sbagliato tre volte, attesa del moderatore con la musica, ingresso del moderatore"
+vk_room_time=$(date +%s)
+ui_status=$(api_json vk-sala POST "/$tenant_slug/conference-rooms" "$acme_cookie" \
+    '{"number":"850","name":"riunione","user_pin":{"set":"1111"},"admin_pin":{"set":"9999"},"max_members":3,"wait_for_admin":true}')
+check "POST /conference-rooms 850 -> 201 (stato $ui_status: $(head -c 200 /root/ui-vk-sala.body))" test "$ui_status" = "201"
+check "la sala salvata non riporta i PIN" not grep -qE '1111|9999' /root/ui-vk-sala.body
+ui_status=$(api vk-sala-trunk POST "/$tenant_slug/inbound-routes" "$acme_cookie" \
+    'name=vksala&trunk=prov&did=0612000036&destination_kind=conference&destination_number=850')
+check "rotta in entrata verso la sala non raggiungibile da trunk: rifiutata (stato $ui_status)" \
+    test "${ui_status:0:1}" = "4"
+check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$vk_room_time"
+sleep 2
+ca_mark
+pin_wrong_before=$(yg_log_count 'conferenza: PIN errato')
+check "133 chiama 850" vk ph133 call 850
+check "133 aspetta conf-getpin" vk ph133 sleep 2
+for i in 1 2 3; do
+    check "133: PIN sbagliato $i" vk ph133 dtmf '0000#'
+    check "133 aspetta" vk ph133 sleep 3
+done
+check "tre PIN sbagliati: il PBX chiude" vk ph133 waitbye 15
+check "log: conf-getpin e conf-invalidpin" test "$(ca_played_prompt conf-getpin && ca_played_prompt conf-invalidpin && echo si)" = "si"
+check "log del servizio: tre «PIN errato»" test "$(($(yg_log_count 'conferenza: PIN errato') - pin_wrong_before))" = "3"
+ca_mark
+check "133 manda il tono" vk ph133 tone on
+check "133 chiama 850" vk ph133 call 850
+check "133 aspetta conf-getpin" vk ph133 sleep 2
+check "133 compone il PIN partecipante" vk ph133 dtmf '1111#'
+check "133 aspetta il moderatore" vk ph133 sleep 4
+check "log: conf-waitforleader" vk_prompt conf-waitforleader
+check "133 nel bridge di attesa ygg-confwait-$tenant_slug-850" wait_for 10 sv_bridges "ygg-confwait-$tenant_slug-850" 1
+check "133 sente la musica nel bridge di attesa" vk ph133 rtpin 2 50
+check "134 chiama 850" vk ph134 call 850
+check "134 aspetta conf-getpin" vk ph134 sleep 2
+check "134 compone il PIN partecipante" vk ph134 dtmf '1111#'
+check "due in attesa" wait_for 15 sv_bridges "ygg-confwait-$tenant_slug-850" 2
+check "vista dal vivo: 133 e 134 partecipanti" vk_live_wait 5 'sorted(p) == ["133", "134"] and all(x["role"] == "user" for x in p.values())'
+ca_mark
+check "135 chiama 850" vk ph135 call 850
+check "135 aspetta conf-getpin" vk ph135 sleep 2
+check "135 compone il PIN moderatore" vk ph135 dtmf '9999#'
+check "i tre nel bridge della sala ygg-conf-$tenant_slug-850 (mixing,dtmf_events)" \
+    wait_for 15 sv_bridges "ygg-conf-$tenant_slug-850" 3
+vk_wait_empty() {
+    sv_no_bridge "ygg-confwait-$tenant_slug-850" || sv_bridges "ygg-confwait-$tenant_slug-850" 0
+}
+check "nessuno resta nel bridge di attesa" wait_for 5 vk_wait_empty
+vk_bridge_type() {
+    ari_curl "$ari_url/bridges/ygg-conf-$tenant_slug-850" | python3 -c 'import json, sys; b = json.load(sys.stdin); print(b["bridge_type"], ",".join(sorted(b.get("bridge_class", "").split())) or "-")' 2>/dev/null || true
+}
+echo "   bridge della sala: $(vk_bridge_type)"
+check "il bridge della sala è di tipo mixing" test "$(vk_bridge_type | cut -d' ' -f1)" = "mixing"
+check "vista dal vivo: 135 moderatore, tre presenti" \
+    vk_live_wait 10 'sorted(p) == ["133", "134", "135"] and p["135"]["role"] == "admin" and p["133"]["role"] == "user"'
+check "135 sente 133 nella sala" vk ph135 rtpin 2 50
+
+echo "-- 12. sala piena; tasti in sala: 1 silenzia e riattiva, * blocca e sblocca (moderatore)"
+ca_mark
+check "132 chiama 850" vk ph132 call 850
+check "132 aspetta conf-getpin" vk ph132 sleep 2
+check "132 compone il PIN partecipante" vk ph132 dtmf '1111#'
+check "sala piena: il PBX chiude la chiamata di 132" vk ph132 waitbye 15
+check "log: conf-full" vk_prompt conf-full
+ca_mark
+check "133 preme 1" vk ph133 dtmf 1
+check "vista dal vivo: 133 silenziato" vk_live_wait 5 'p["133"]["muted"] and not p["134"]["muted"]'
+check "log: conf-muted riprodotto a un canale nel bridge" vk_prompt conf-muted
+check "133 preme 1 di nuovo" vk ph133 dtmf 1
+check "vista dal vivo: 133 riattivato" vk_live_wait 5 'not p["133"]["muted"]'
+check "log: conf-unmuted" vk_prompt conf-unmuted
+check "134 (partecipante) preme *: ignorato" vk ph134 dtmf '*'
+check "vista dal vivo: sala non bloccata" vk_live_wait 1 'd["locked"] is False'
+check "135 (moderatore) preme *" vk ph135 dtmf '*'
+check "vista dal vivo: sala bloccata" vk_live_wait 5 'd["locked"] is True'
+check "log: conf-lockednow" vk_prompt conf-lockednow
+check "135 preme * di nuovo" vk ph135 dtmf '*'
+check "vista dal vivo: sala sbloccata" vk_live_wait 5 'd["locked"] is False'
+
+echo "-- 13. comandi dalla REST: silenzia, riattiva, espelli, blocca, sblocca"
+ch_134=$(vk_channel 134)
+check "canale di 134 nella vista dal vivo (${ch_134:-nessuno})" test -n "$ch_134"
+ui_status=$(api vk-cmd POST "/$tenant_slug/conference-rooms/850/participants/$ch_134/mute" "$acme_cookie" '')
+check "POST …/participants/134/mute -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "vista dal vivo: 134 silenziato" vk_live_wait 5 'p["134"]["muted"]'
+ui_status=$(api vk-cmd POST "/$tenant_slug/conference-rooms/850/participants/$ch_134/unmute" "$acme_cookie" '')
+check "POST …/participants/134/unmute -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "vista dal vivo: 134 riattivato" vk_live_wait 5 'not p["134"]["muted"]'
+ui_status=$(api vk-cmd POST "/$tenant_slug/conference-rooms/850/participants/$ch_134/kick" "$acme_cookie" '')
+check "POST …/participants/134/kick -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "134 espulso: il PBX chiude la sua chiamata" vk ph134 waitbye 10
+check "vista dal vivo: restano 133 e 135" vk_live_wait 5 'sorted(p) == ["133", "135"]'
+ui_status=$(api vk-cmd POST "/$tenant_slug/conference-rooms/850/lock" "$acme_cookie" '')
+check "POST …/850/lock -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "vista dal vivo: bloccata" vk_live_wait 5 'd["locked"] is True'
+ca_mark
+check "134 chiama 850 bloccata" vk ph134 call 850
+check "134 aspetta conf-getpin" vk ph134 sleep 2
+check "134 compone il PIN partecipante" vk ph134 dtmf '1111#'
+check "sala bloccata: il PBX chiude la chiamata di 134" vk ph134 waitbye 15
+check "log: conf-locked" vk_prompt conf-locked
+ui_status=$(api vk-cmd POST "/$tenant_slug/conference-rooms/850/unlock" "$acme_cookie" '')
+check "POST …/850/unlock -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "vista dal vivo: sbloccata" vk_live_wait 5 'd["locked"] is False'
+check "133 preme # (esce)" vk ph133 dtmf '#'
+check "il PBX chiude la chiamata di 133" vk ph133 waitbye 10
+check "vista dal vivo: resta 135" vk_live_wait 5 'sorted(p) == ["135"]'
+ca_mark
+check "134 rientra" vk ph134 call 850
+check "134 aspetta conf-getpin" vk ph134 sleep 2
+check "134 compone il PIN partecipante" vk ph134 dtmf '1111#'
+check "134 entra subito (il moderatore c'è): due nella sala" wait_for 15 sv_bridges "ygg-conf-$tenant_slug-850" 2
+# conf-thereare, il numero (un file digits/…) e conf-otherinparty, in ordine.
+vk_count_announced() {
+    ca_prompts | grep -Eq '(^| )conf-thereare digits/[^ ]+ conf-otherinparty( |$)'
+}
+wait_for 10 vk_count_announced || true
+echo "   prompt: $(ca_prompts)"
+check "log: a 134 l'annuncio dei presenti (conf-thereare, number:1, conf-otherinparty)" vk_count_announced
+
+echo "-- 14. isolamento: in beta la stessa sala 850 e la casella 130 sono altre"
+ui_status=$(ui_request login-beta-vk -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=mrossi&password=password123' "$ui_base/beta/login")
+check "login nel tenant beta -> 200 (stato $ui_status)" test "$ui_status" = "200"
+beta_cookie_vk=$(session_cookie login-beta-vk)
+beta_vk_time=$(date +%s)
+check "beta: interno 130 creato" vk_ext phb130 130 "$beta_cookie_vk" beta
+ui_status=$(api_json vk-beta-box PUT /beta/extensions/130/voicemail "$beta_cookie_vk" '{"enabled":true,"pin":{"set":"4321"}}')
+check "beta: PUT casella 130 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api_json vk-beta-sala POST /beta/conference-rooms "$beta_cookie_vk" '{"number":"850","name":"beta"}')
+check "beta: POST /conference-rooms 850 (senza PIN) -> 201 (stato $ui_status: $(head -c 200 /root/ui-vk-beta-sala.body))" test "$ui_status" = "201"
+check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$beta_vk_time"
+check "beta: telefono di 130 avviato e registrato dalla porta 5088" vk_start phb130 5088
+check "voicemail.conf: context tenant-beta separato con la casella 130" \
+    test "$(awk '/^\[tenant-beta\]/ { s = 1; next } /^\[/ { s = 0 } s && /^130 => /' "$vm_conf" | wc -l)" = "1"
+sleep 2
+ca_mark
+check "beta-130 chiama 850" vk phb130 call 850
+check "beta-130 entra nella sala di beta (nessun PIN)" wait_for 15 sv_bridges "ygg-conf-beta-850" 1
+check "la sala di acme ha ancora due canali" sv_bridges "ygg-conf-$tenant_slug-850" 2
+check "log: conf-onlyperson a beta-130 (prima persona della sua sala)" vk_prompt conf-onlyperson
+check "vista dal vivo di acme: solo 134 e 135" vk_live_wait 1 'sorted(p) == ["134", "135"]'
+ui_status=$(api vk-beta-live GET /beta/conference-rooms/850/live "$beta_cookie_vk")
+check "vista dal vivo di beta: un partecipante (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-vk-beta-live.body 'len(d["participants"])')" = "200 1"
+check "beta-130 chiude" vk phb130 bye
+ca_mark
+check "beta-130 chiama *97" vk phb130 call '*97'
+check "beta-130 aspetta il prompt" vk phb130 sleep 2
+check "beta-130 compone il PIN della casella 130 di acme" vk phb130 dtmf '739154#'
+check "beta-130 aspetta" vk phb130 sleep 4
+check "log: il PIN di acme non apre la casella 130 di beta (vm-incorrect)" ca_played_prompt vm-incorrect
+check "beta-130 compone il suo PIN" vk phb130 dtmf '4321#'
+check "beta-130 aspetta il riepilogo" vk phb130 sleep 9
+check "beta-130 chiude" vk phb130 bye
+echo "   prompt: $(ca_prompts)"
+check "log: col suo PIN la casella di beta si apre, senza messaggi (vm-no, menu vm-opts)" \
+    test "$(ca_played_prompt vm-no && ca_played_prompt vm-opts && echo si)" = "si"
+ui_status=$(api vk-beta-boxes GET /beta/voicemail-boxes "$beta_cookie_vk")
+check "REST di beta: casella 130 vuota, nessuna casella di acme (stato $ui_status: $(head -c 200 /root/ui-vk-beta-boxes.body))" \
+    test "$ui_status $(json_get /root/ui-vk-beta-boxes.body '[(x["extension"], x["new"], x["old"]) for x in d] == [("130", 0, 0)]')" = "200 True"
+check "spool: tenant-beta/130 senza messaggi" test "$(vk_msgs beta 130 INBOX) $(vk_msgs beta 130 Old)" = "0 0"
+check "acme: casella 130 con il suo messaggio vecchio" vk_box 130 'b["old"] == 1'
+
+echo "-- 15. connessione ARI interrotta con la sala viva: la sala si ricostruisce"
+reconciled_before=$(sv_reconciled)
+cut=$(sv_cut_ari "$(svc_pid)")
+check "connessioni di yggdrasil verso ARI chiuse (chiuse: ${cut:-0})" test "${cut:-0}" -ge 1
+check "yggdrasil si riconnette e riconcilia entro 30 s" wait_for 30 sv_reconciled_above "$reconciled_before"
+check "il bridge della sala è rimasto con i due canali" sv_bridges "ygg-conf-$tenant_slug-850" 2
+check "vista dal vivo dopo la riconnessione: 134 e 135, 135 moderatore" \
+    vk_live_wait 10 'sorted(p) == ["134", "135"] and p["135"]["role"] == "admin"'
+check "134 manda il tono" vk ph134 tone on
+check "audio nella sala dopo la riconnessione" vk ph135 rtpin 2 50
+check "135 preme * dopo la riconnessione" vk ph135 dtmf '*'
+check "vista dal vivo: la sala ricostruita risponde ai tasti (bloccata)" vk_live_wait 5 'd["locked"] is True'
+check "registro: 134 in conferenza nella sala 850" sv_cdr caller:134 'subj("conference") == ["850"]'
+ui_status=$(api vk-cmd POST "/$tenant_slug/conference-rooms/850/end" "$acme_cookie" '')
+check "POST …/850/end -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "sala chiusa: il PBX chiude la chiamata di 134" vk ph134 waitbye 10
+check "sala chiusa: il PBX chiude la chiamata di 135" vk ph135 waitbye 10
+check "nessun bridge della sala rimasto" wait_for 10 sv_no_bridge "ygg-conf-$tenant_slug-850"
+check "nessun canale rimasto" wait_for 10 ari_channels_are_zero
+
+echo "-- 16. dal trunk: *97, *98 e la sala rifiutati"
+ca_mark
+for number in '*97' '*98' 850; do
+    check "il provider compone $number: rifiutato" sipp_relay prov run 30 -sf /sipp/call-noauth-closed.xml \
+        -s "$number" -p 5090 -m 1 "$pbx"
+done
+check "log: nessuna chiamata del trunk è arrivata a VoiceMailMain o a yggdrasil-services" \
+    test "$(ca_log_lacks 'VoiceMailMain' && ca_log_lacks 'yggdrasil-services' && echo si)" = "si"
+
+echo "-- 17. pulizia"
+cleanup_vk_time=$(date +%s)
+for name in ph130 ph131 ph132 ph133 ph134 ph135 phb130; do
+    vk "$name" quit >/dev/null || true
+done
+vkp quit >/dev/null || true
+for x in vkivr vkrg vksf vkvm vkvmm; do
+    ui_status=$(api x-rotta DELETE "/$tenant_slug/inbound-routes/$x" "$acme_cookie")
+    check "DELETE rotta $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+for path in ivrs/vmmenu ring-groups/vmgruppo extensions/134/secretary-filter conference-rooms/850 sounds/vksaluto settings/smtp; do
+    ui_status=$(api x-vk DELETE "/$tenant_slug/$path" "$acme_cookie")
+    check "DELETE $path (stato $ui_status: $(head -c 120 /root/ui-x-vk.body))" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+for x in 130 131 132 133 134 135; do
+    ui_status=$(api x-int DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
+    check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+check "la casella dell'interno 130 cancellato è in deleted/ dello spool di acme, con il suo messaggio" \
+    test -n "$(find "$vm_spool/tenant-acme/deleted" -path '*/130-*/Old/msg0000.wav' 2>/dev/null | head -n 1)"
+for path in conference-rooms/850 extensions/130; do
+    ui_status=$(api x-vk DELETE "/beta/$path" "$beta_cookie_vk")
+    check "DELETE /beta/$path (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$cleanup_vk_time"
+check "nessun canale rimasto in Asterisk" wait_for 10 ari_channels_are_zero
+kill "$smtp_pid" 2>/dev/null || true
+wait "$smtp_pid" 2>/dev/null || true
+ast_cli "logger remove channel $ca_log" >/dev/null || true
+rm -rf "$ca_log" /root/vk-conf-watch.py /root/vk-conf-watch.txt /root/vk-conf-watch.txt.stop /root/sv-cut-ari.py /root/sv-cdr.py /root/smtp-finto.py /root/vk-mail.py \
+    /root/smtp-16k.key /root/smtp-16k.crt "$smtp_dir" "$smtp_dir-tls"
 
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione

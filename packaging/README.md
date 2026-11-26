@@ -1368,6 +1368,69 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     controllato su ogni scenario (passaggi `parked`, `retrieved`, `park_timeout`, `paging`,
     `screened`, `passed_by_secretary`). Con questa sezione il test nel container dura circa 20
     minuti su debian-12: `install-test.sh` gli concede un'ora (prima 30 minuti);
+16k. voicemail e conferenze con telefoni veri, con un canale di log di Asterisk a verbosità 3.
+    I telefoni degli interni 130-135 (e di `beta`-130) sono `sipp/vmphone.py`, un UA SIP in
+    Python che resta acceso per tutta la sezione e riceve i comandi uno alla volta da `run.sh
+    ctl`: registrazione con la MWI fuori dialogo, RTP continuo (tono o silenzio), DTMF RFC 4733
+    a tempo sullo stesso flusso. SIPp non sa fare queste tre cose insieme. Anche il provider
+    che lascia i messaggi è `vmphone.py`, nel container del provider. Senza audio in arrivo
+    `app_voicemail` chiude la registrazione dopo 4 s, per questo SIPp senza RTP non basta. Il
+    server SMTP finto è Python con la sola libreria standard (`asyncio`), in questo container.
+    Casi provati:
+    - Caselle 130 e 131: `voicemail.conf` `yggdrasil:yggdrasil 640` nella cartella `700`, letto
+      da Asterisk che gira come `yggdrasil`. MWI `no` alla registrazione.
+    - Nessuna risposta: 130 squilla 20 s (`VOICEMAIL_RING_S`), poi `vm-isunavail` e il bip.
+      Il messaggio va nell'INBOX, poi MWI `yes`, REST, e il registro con «messaggio lasciato»
+      (da `VMSTATUS`).
+    - Occupato: `vm-isonphone`.
+    - Riaggancio prima del bip: «nessun messaggio» nel registro.
+    - Email: con SMTP giù l'avviso si ritenta («tentativo 1») e il messaggio resta. Al nuovo
+      tentativo l'avviso arriva al server finto con il WAV allegato, e l'indirizzo non compare
+      nel log. L'email di prova funziona.
+    - STARTTLS con un certificato autofirmato: il server finto vede il comando, il client
+      interrompe la negoziazione e non spedisce. L'esito della prova lo chiama «connessione al
+      server non riuscita», non errore TLS. `starttls` verso un server che non lo offre: nessun
+      invio in chiaro.
+    - `*97`: PIN, ascolto, messaggio in `Old`, MWI `no`. Cancellazione dalla REST: MWI `no`
+      entro 25 s (`pollmailboxes`).
+    - Cambio del PIN dal telefono: `app_voicemail`, non root, riscrive il file sul posto
+      (stesso inode, `640`, `;!`). L'osservatore lo riporta nel database e la rigenerazione
+      lo conserva. Il PIN non compare nei log e l'accesso funziona con il PIN nuovo.
+    - Destinazioni `voicemail` da IVR (`s`), ring group (`b`), filtro segretaria e rotta in
+      entrata (`u`). `voicemail_main` da rotta (`vm-login`).
+    - `*98` con casella e PIN.
+    - Spool: una cancellazione e uno spostamento dalla REST mentre il provider registra un
+      messaggio nuovo e la casella è aperta in `VoiceMailMain`. Nessun messaggio perso,
+      numerazione contigua, nessun `.lock` rimasto e conteggi uguali in Asterisk e REST.
+    - Sala 850 (PIN 1111, moderatore 9999, massimo 3, attendi il moderatore):
+      - tre PIN sbagliati e chiusura;
+      - attesa con la musica nel bridge `ygg-confwait-…`;
+      - ingresso del moderatore, tutti nel bridge `mixing` `ygg-conf-…` e audio fra i
+        presenti;
+      - sala piena (`conf-full`);
+      - tasti `1` (silenzia e riattiva), `*` (blocca solo il moderatore) e `#`;
+      - dalla REST: silenzia, riattiva, espelli, blocca (`conf-locked` per chi entra),
+        sblocca e chiudi;
+      - annuncio `conf-thereare`, `number:1`, `conf-otherinparty`, con tutti e tre i suoni;
+      - connessione ARI interrotta con la sala viva: il bridge resta e la sala ricostruita
+        risponde ai tasti.
+    - Isolamento: in `beta` la stessa sala 850 è un altro bridge. Il PIN di `acme` non apre la
+      casella 130 di `beta`, e la REST di `beta` vede solo la sua casella vuota.
+    - Dal trunk `*97`, `*98` e la sala sono rifiutati senza `VoiceMailMain` né l'applicazione.
+      Una rotta verso una sala non raggiungibile da trunk è rifiutata in scrittura.
+    - Pulizia: la casella dell'interno cancellato va in `deleted/`.
+
+    La sezione ha trovato due difetti, corretti con un test:
+    - senza tempo massimo il `Dial` dell'interno squillava per sempre e la casella non
+      prendeva mai le chiamate senza risposta. Ora sono 20 s (`VOICEMAIL_RING_S`);
+    - con più audio, ARI riceveva un parametro `media` ripetuto e Asterisk teneva solo
+      l'ultimo. Ora le voci vanno in un solo parametro, separate da virgole.
+
+    Limiti:
+    - Un invio riuscito con STARTTLS non è provato. `lettre` usa le radici `webpki-roots` e non
+      accetta un certificato di prova senza codice di produzione nuovo.
+    - Il silenziato è verificato sulla vista dal vivo e non sull'audio, perché in un bridge
+      `mixing` a tre non si separano le sorgenti;
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

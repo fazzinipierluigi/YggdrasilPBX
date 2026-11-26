@@ -16,6 +16,11 @@
 #       124 se non finisce entro <secondi> (e allora viene fermato).
 #   run.sh stop <nome>
 #       ferma un sipp avviato con start (codice 0).
+#   run.sh ctl <nome> <id> <comando…>
+#       manda un comando al telefono <nome> avviato con pystart vmphone.py
+#       (vedi vmphone.py) e ne aspetta la risposta (al massimo 170 s);
+#       codice 0 se la risposta comincia con «ok», 1 altrimenti o se il
+#       telefono non c'è più.
 #   run.sh count <nome> <testo>
 #       stampa quante righe dei messaggi ricevuti e inviati da quel sipp
 #       contengono <testo> (per esempio "INVITE sip:"); fallisce (codice 1)
@@ -128,6 +133,32 @@ stop)
     done
     echo "sipp $name fermato"
     ;;
+ctl)
+    name=$1
+    id=$2
+    shift 2
+    valid_name "$name"
+    case "$id" in
+    '' | *[!0-9]*) echo "id non valido: $id" >&2; exit 2 ;;
+    esac
+    printf '%s\n' "$*" >"$work/$name.cmdtmp.$id"
+    mv -f "$work/$name.cmdtmp.$id" "$work/$name.cmd.$id"
+    deadline=$(($(date +%s) + 170))
+    while [ ! -f "$work/$name.done.$id" ]; do
+        if [ -f "$work/$name.exit" ] || [ "$(date +%s)" -ge "$deadline" ]; then
+            echo "telefono $name: nessuna risposta al comando $id ($*)"
+            report "$name" 1
+            exit 1
+        fi
+        sleep 0.1
+    done
+    result=$(cat "$work/$name.done.$id")
+    echo "telefono $name, comando $id ($*): $result"
+    case "$result" in
+    ok*) exit 0 ;;
+    *) exit 1 ;;
+    esac
+    ;;
 count)
     name=$1
     valid_name "$name"
@@ -139,7 +170,7 @@ count)
     grep -c -F -e "$2" -- "$work/$name.msg" || true
     ;;
 *)
-    echo "uso: run.sh run|start|pystart|wait|stop|count …" >&2
+    echo "uso: run.sh run|start|pystart|wait|stop|ctl|count …" >&2
     exit 2
     ;;
 esac

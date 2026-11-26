@@ -2732,3 +2732,97 @@ telefoni fisici; il silenzio dei membri in `one_way` non è osservato (nessuna a
 «doppia ripresa» è una seconda ripresa mezzo secondo dopo la prima, non due richieste nello
 stesso istante. Nel registro il numero di un gruppo di paging o di uno slot chiamato da un
 interno è mostrato come numero esterno (censurato): non corretto, a backlog.
+
+## 2026-11-26 — Fase 2, pezzo 5: prova end-to-end di voicemail e conferenze (Task 11)
+
+Sezione 16k nuova del test di installazione, su Asterisk 22 reale: tutti i casi del §7 della
+spec e le nove verifiche rimandate dai task precedenti. Verde su debian-12 (1736 verifiche, 331
+della 16k) e alpine-3.22 (1737 verifiche, 331 della 16k).
+
+Strumenti nuovi:
+- `packaging/test/sipp/vmphone.py`, un telefono Python comandato. Resta acceso per tutta la
+  sezione e prende un comando alla volta da `run.sh ctl`. Tiene la registrazione con la MWI fuori
+  dialogo, l'RTP continuo e i DTMF RFC 4733 a tempo, che SIPp non regge insieme.
+- Lo stesso telefono fa da provider nel container `prov`. Senza audio in arrivo `app_voicemail`
+  chiude la registrazione dopo 4 s («No audio available»), e uno scenario SIPp senza RTP non
+  basta.
+- Il server SMTP finto è Python con la sola libreria standard (`asyncio`), con STARTTLS facoltativo
+  su un certificato autofirmato creato con `openssl` nel container.
+
+Esiti delle nove verifiche rimandate:
+1. **Bridge della sala.** È `mixing` con `dtmf_events`, perché i tasti `1`, `*` e `#` arrivano con
+   tre e con due persone in sala.
+2. **Ingresso nella sala.** Il passaggio dall'attesa con la musica al bridge della sala funziona.
+   Funzionano anche `play` su un canale nel bridge (`conf-muted`, `conf-lockednow`) e l'annuncio
+   `number:1`, ma solo dopo la seconda correzione sotto.
+3. **Esito nel registro.** Viene da `VMSTATUS` attraverso `vmend`: «messaggio lasciato» con il
+   messaggio, «nessun messaggio» con il riaggancio prima del bip.
+4. **Lock dello spool.** Una cancellazione e uno spostamento dalla REST cadono mentre il provider
+   registra e la casella è aperta in `VoiceMailMain`. Risultato:
+   - nessun messaggio perso e numerazione contigua;
+   - `msg_id` distinti e nessun `.lock` rimasto;
+   - conteggi uguali in Asterisk e REST;
+   - nessun errore di blocco nel log.
+5. **Asterisk non root.** Asterisk gira come `yggdrasil`, con la cartella `700` e
+   `voicemail.conf` `640`. Al cambio del PIN dal telefono `app_voicemail` riscrive il file sul
+   posto: stesso inode, `640`, `;!`, PIN nuovo. Un osservatore a 20 ms lo coglie prima della
+   rigenerazione. L'osservatore di `yggdrasil` riporta il PIN nel database e la rigenerazione lo
+   conserva. Il PIN non compare nei log di `yggdrasil` né di Asterisk.
+6. **Email.** Con SMTP giù l'avviso si ritenta, il messaggio resta e al nuovo tentativo l'avviso
+   arriva con il WAV allegato. L'indirizzo non compare nei log.
+   - STARTTLS con un certificato autofirmato: il client rifiuta e non spedisce.
+   - `starttls` verso un server che non lo offre: nessun invio in chiaro.
+   - **Limite:** un invio riuscito con STARTTLS non è provato. `lettre` usa le radici
+     `webpki-roots` e accettare un certificato di prova chiederebbe codice di produzione nuovo.
+   - L'esito della prova con certificato rifiutato dice «connessione al server non riuscita» e
+     non «errore TLS»: la classificazione dell'errore di `lettre` non distingue il caso.
+7. **MWI.** La spia si accende con un messaggio nuovo (nessuna risposta e occupato). Si spegne
+   dopo la lettura da `*97` (messaggio in `Old`) e dopo una cancellazione dalla REST, entro
+   25 s.
+8. **Comandi dalla REST.** Silenzia, riattiva, espelli, blocca (chi entra sente `conf-locked`),
+   sblocca e chiudi.
+9. **PIN della sala.** Tre PIN sbagliati portano a `conf-invalidpin` e al riaggancio. Il PIN del
+   moderatore fa entrare come `admin` e libera chi attende.
+
+Altro provato:
+- destinazioni `voicemail` da IVR, ring group, filtro segretaria e rotta in entrata, ognuna con il
+  suo saluto; `voicemail_main` da rotta;
+- `*98` con casella e PIN;
+- sala piena;
+- riconnessione ARI con la sala viva: la sala ricostruita risponde ai tasti;
+- dal trunk `*97`, `*98` e la sala sono rifiutati;
+- una rotta verso una sala non raggiungibile da trunk è rifiutata in scrittura;
+- isolamento con `beta`: stessa sala 850 e stessa casella 130, ognuna separata;
+- registro chiamate controllato su ogni scenario;
+- archivio in `deleted/` alla cancellazione dell'interno.
+
+Correzioni al codice di produzione trovate dalla prova, ciascuna con un test che falliva prima:
+- **Squillo senza tempo massimo** (`fix: lo squillo dell'interno ha un tempo massimo prima della
+  casella`). Il `Dial` dell'interno con la casella non aveva un tempo massimo. Asterisk squilla
+  allora per sempre (il predefinito è di 136 anni) e la casella non prendeva mai una chiamata
+  senza risposta. Con «nessuna risposta» attiva il `Dial` ha ora 20 s
+  (`VOICEMAIL_RING_S`, test `no_answer_rings_for_a_bounded_time`). Il valore è una mia scelta:
+  la spec non ne fissa uno e non c'è ancora un campo dell'interno per cambiarlo.
+- **Più audio in una riproduzione** (`fix: le riproduzioni ARI con più audio li mandano tutti`).
+  `AriClient::play` e `play_on_bridge` mandavano un parametro `media` per ogni audio, e
+  Asterisk 22 tiene solo l'ultimo. Dell'annuncio dei presenti si sentiva solo
+  `conf-otherinparty`. Ora c'è un solo `media` con le voci separate da virgole (test
+  `play_sends_all_media_in_one_parameter` e `play_on_bridge_hits_the_expected_path`).
+
+Limiti e note:
+- il silenziato è verificato sulla vista dal vivo e non sull'audio, perché in un bridge `mixing` a
+  tre non si separano le sorgenti;
+- le opzioni «occupato» e «non registrato» dell'interno si cambiano solo dalla telefonia
+  (`set_voicemail_fallbacks`): né REST né pannello le espongono, e la 16k prova i valori
+  predefiniti;
+- quando il moderatore entra con altri in attesa sente `conf-onlyperson`: chi attende non è
+  contato fra i presenti. Non l'ho cambiato e lo segnalo;
+- «non registrato» (`CHANUNAVAIL`) non è provato nella 16k.
+
+Verifica:
+- `cargo test` di `yggdrasil-telephony`: 445 passati, 0 falliti;
+- `cargo test` di `yggdrasil-ari`: 78 passati, 0 falliti, 1 ignorato;
+- del server ho rieseguito solo i file toccati dai cambi (interni, dialplan end-to-end,
+  applicazioni, conferenze, voicemail): 89 passati, 0 falliti. Il resto della suite del server
+  era verde su `2d69b43`;
+- `clippy --workspace --all-targets -D warnings` e `fmt --check` puliti.

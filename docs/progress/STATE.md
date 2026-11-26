@@ -1,8 +1,8 @@
 # STATE
 
-Aggiornato: 2026-11-25 (Fase 2, pezzo 4 — parcheggio, paging, filtro segretaria — completato sul
-branch `feat/phase2-call-services`, merge non ancora eseguito; pezzo 3 unito in `develop` il
-2026-11-23; la Fase 1 è chiusa dal 2026-10-30)
+Aggiornato: 2026-11-26 (Fase 2, pezzo 5 — segreteria nativa e conferenze via ARI — completato sul
+branch `feat/phase2-voicemail-conf`, merge non ancora eseguito; pezzo 4 unito in `develop` il
+2026-11-25; la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
@@ -636,6 +636,27 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
+Fase 2, pezzo 5 (segreteria nativa e conferenze via ARI; spec
+`docs/superpowers/specs/2026-11-25-phase2-voicemail-conferences-design.md`) completato sul branch
+`feat/phase2-voicemail-conf` il 2026-11-26. Ci sono undici task con review e la prova end-to-end
+(sezione 16k), verde su debian-12 (1736 verifiche) e alpine-3.22 (1737).
+
+La prova ha corretto due difetti, descritti nel JOURNAL del 2026-11-26:
+- lo squillo dell'interno non aveva un tempo massimo e la casella non prendeva le chiamate
+  senza risposta. Ora sono 20 s;
+- le riproduzioni ARI con più audio facevano sentire solo l'ultimo.
+
+Limiti dichiarati:
+- un invio con STARTTLS riuscito non è provato: `lettre` accetta solo le radici
+  `webpki-roots`;
+- il silenziato in sala è verificato sulla vista dal vivo e non sull'audio;
+- le opzioni «occupato» e «non registrato» dell'interno non sono esposte in REST né nel
+  pannello.
+
+**Non è ancora unito in `develop`.** Prossimo: review finale whole-branch e merge locale in
+`develop`.
+
+Storico (pezzo 4):
 Fase 2, pezzo 4 (servizi di chiamata: parcheggio, paging, filtro segretaria via ARI; spec
 `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`) completato sul branch
 `feat/phase2-call-services` il 2026-11-25: tredici task con review e la prova end-to-end
