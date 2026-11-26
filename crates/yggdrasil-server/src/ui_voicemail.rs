@@ -96,6 +96,7 @@ fn invalid_message(field: &str, domain: &str) -> &'static str {
         "port" => ui::INVALID_PORT,
         "from" => ui::INVALID_SMTP_FROM,
         "user" => ui::INVALID_SMTP_USER,
+        "password" => ui::SMTP_PASSWORD_REQUIRED,
         "subject" => ui::INVALID_TEMPLATE,
         _ => ui::INVALID_CALL_APP,
     }

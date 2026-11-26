@@ -40,8 +40,9 @@ impl From<&SmtpSettings> for SmtpView {
     }
 }
 
-/// Server SMTP in un salvataggio. `password` assente: resta quella salvata;
-/// vuota: nessuna password.
+/// Server SMTP in un salvataggio. `password` assente: resta quella salvata,
+/// ma solo se host, porta, utente e sicurezza non cambiano (altrimenti
+/// [`smtp_set`] rifiuta il salvataggio); vuota: nessuna password.
 #[derive(Clone, Deserialize)]
 pub struct SmtpInput {
     pub host: String,
@@ -110,28 +111,51 @@ pub async fn smtp_get(
         .map(SmtpView::from))
 }
 
+/// `true` se il salvataggio punta allo stesso server con lo stesso utente:
+/// solo allora la password salvata resta senza riscriverla.
+fn same_server(current: &SmtpSettings, next: &SmtpSettings) -> bool {
+    current.host == next.host
+        && current.port == next.port
+        && current.user == next.user
+        && current.security == next.security
+}
+
 /// Salva il server SMTP del tenant (vedi [`SmtpInput`] per la password).
+///
+/// Senza password nuova, quella salvata resta solo per lo stesso server:
+/// con host, porta, utente o sicurezza cambiati il salvataggio si rifiuta
+/// (`Invalid` sul campo `password`). Così chi cambia l'host verso un server
+/// suo non riceve la password con la prova di invio.
 pub async fn smtp_set(
     _state: &AppState,
     tenant: &TenantContext,
     input: SmtpInput,
 ) -> Result<SmtpView, ServiceError> {
-    let password = match input.password {
-        Some(password) => Secret::new(&password),
-        None => domain::get_tenant_smtp(&tenant.db)
-            .await
-            .map_err(ServiceError::internal)?
-            .map(|current| current.password)
-            .unwrap_or_default(),
-    };
-    let settings = SmtpSettings {
+    let mut settings = SmtpSettings {
         host: input.host.trim().to_string(),
         port: input.port,
         security: input.security,
         user: input.user,
-        password,
+        password: Secret::default(),
         from: input.from.trim().to_string(),
     };
+    match input.password {
+        Some(password) => settings.password = Secret::new(&password),
+        None => {
+            let current = domain::get_tenant_smtp(&tenant.db)
+                .await
+                .map_err(ServiceError::internal)?;
+            if let Some(current) = current.filter(|current| !current.password.is_empty()) {
+                if !same_server(&current, &settings) {
+                    return Err(ServiceError::Invalid {
+                        field: "password",
+                        message: yggdrasil_ui::server::SMTP_PASSWORD_REQUIRED.to_string(),
+                    });
+                }
+                settings.password = current.password;
+            }
+        }
+    }
     domain::set_tenant_smtp(&tenant.db, &settings)
         .await
         .map_err(smtp_error)?;

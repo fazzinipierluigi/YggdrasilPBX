@@ -682,9 +682,10 @@ async fn pin_field_is_write_only() {
     );
     let reply = call(&router, "email_settings_get", "tenant=acme", &admin).await;
     assert!(!reply.body.contains("segreta"), "{}", reply.body);
+    // Stesso server, campo vuoto: la password resta.
     let payload = serde_json::json!({
-        "host": "smtp2.example.it", "port": 465, "security": "tls",
-        "user": "avvisi", "password": "", "from": "pbx@example.it"
+        "host": "smtp.example.it", "port": 587, "security": "starttls",
+        "user": "avvisi", "password": "", "from": "avvisi@example.it"
     })
     .to_string();
     let reply = call(
@@ -703,7 +704,35 @@ async fn pin_field_is_write_only() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(stored.host, "smtp2.example.it");
+    assert_eq!(stored.from, "avvisi@example.it");
+    assert_eq!(stored.password.expose(), "segreta");
+    // Host cambiato, campo vuoto: rifiutato sul campo della password, il
+    // server salvato resta quello di prima.
+    let payload = serde_json::json!({
+        "host": "smtp2.example.it", "port": 465, "security": "tls",
+        "user": "avvisi", "password": "", "from": "pbx@example.it"
+    })
+    .to_string();
+    let reply = call(
+        &router,
+        "smtp_save",
+        &format!("tenant=acme&payload={}", encode(&payload)),
+        &admin,
+    )
+    .await;
+    assert_eq!(reply.status.as_u16(), 422, "{}", reply.body);
+    assert!(reply.body.contains("password"), "{}", reply.body);
+    assert!(
+        reply.body.contains("scrivi di nuovo la password"),
+        "{}",
+        reply.body
+    );
+    assert!(!reply.body.contains("segreta"), "{}", reply.body);
+    let stored = yggdrasil_telephony::settings::get_tenant_smtp(&context.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.host, "smtp.example.it");
     assert_eq!(stored.password.expose(), "segreta");
 }
 

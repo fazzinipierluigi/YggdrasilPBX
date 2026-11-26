@@ -680,7 +680,65 @@ async fn smtp_password_is_write_only() {
     assert_eq!(view["host"], "smtp.example.com");
     assert_eq!(view["security"], "starttls");
 
-    // Un PUT senza password non cancella quella salvata.
+    // Un PUT senza password verso lo stesso server non cancella quella
+    // salvata.
+    let (status, text) = send(
+        &app,
+        json_request(
+            "PUT",
+            "/acme/settings/smtp",
+            &admin,
+            json!({
+                "host": "smtp.example.com",
+                "port": 587,
+                "security": "starttls",
+                "user": "centralino",
+                "from": "avvisi@example.com",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let stored = get_tenant_smtp(&f.tenant.db).await.unwrap().unwrap();
+    assert_eq!(stored.password.expose(), "segreta-smtp");
+    assert_eq!(stored.from, "avvisi@example.com");
+    // Host, porta, utente o sicurezza cambiati senza password: 422, e la
+    // password salvata non va mai al server nuovo (il salvataggio non
+    // avviene, la prova userebbe ancora il server di prima).
+    for changed in [
+        ("host", json!("smtp-mio.example.org")),
+        ("port", json!(2525)),
+        ("user", json!("altro")),
+        ("security", json!("none")),
+    ] {
+        let mut body = json!({
+            "host": "smtp.example.com",
+            "port": 587,
+            "security": "starttls",
+            "user": "centralino",
+            "from": "pbx@example.com",
+        });
+        body[changed.0] = changed.1;
+        let (status, text) = send(
+            &app,
+            json_request("PUT", "/acme/settings/smtp", &admin, body),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}: {text}",
+            changed.0
+        );
+        assert!(text.contains("password"), "{text}");
+        assert!(!text.contains("segreta-smtp"), "{text}");
+        let stored = get_tenant_smtp(&f.tenant.db).await.unwrap().unwrap();
+        assert_eq!(stored.host, "smtp.example.com");
+        assert_eq!(stored.port, 587);
+        assert_eq!(stored.user, "centralino");
+        assert_eq!(stored.password.expose(), "segreta-smtp");
+    }
+    // Con la password scritta di nuovo il server cambia.
     let (status, _) = send(
         &app,
         json_request(
@@ -692,6 +750,7 @@ async fn smtp_password_is_write_only() {
                 "port": 465,
                 "security": "tls",
                 "user": "centralino",
+                "password": "nuova-smtp",
                 "from": "pbx@example.com",
             }),
         ),
@@ -699,7 +758,7 @@ async fn smtp_password_is_write_only() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let stored = get_tenant_smtp(&f.tenant.db).await.unwrap().unwrap();
-    assert_eq!(stored.password.expose(), "segreta-smtp");
+    assert_eq!(stored.password.expose(), "nuova-smtp");
     assert_eq!(stored.host, "smtp2.example.com");
     // Un valore non valido: 422.
     let (status, _) = send(
@@ -726,6 +785,7 @@ async fn smtp_password_is_write_only() {
                 "port": 1,
                 "security": "none",
                 "user": "centralino",
+                "password": "nuova-smtp",
                 "from": "pbx@example.com",
             }),
         ),
@@ -739,7 +799,7 @@ async fn smtp_password_is_write_only() {
     let outcome = json_of(&text);
     assert_eq!(outcome["sent"], false, "{text}");
     assert!(outcome["error"].as_str().is_some_and(|e| !e.is_empty()));
-    assert!(!text.contains("segreta-smtp") && !text.contains("pbx@example.com"));
+    assert!(!text.contains("nuova-smtp") && !text.contains("pbx@example.com"));
 
     // Modello dell'email: il predefinito, poi quello salvato.
     let (status, text) = send(

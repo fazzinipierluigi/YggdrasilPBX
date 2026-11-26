@@ -485,6 +485,10 @@ pub const INVALID_SMTP_HOST: &str = "Host non valido: un nome o un indirizzo IP"
 pub const INVALID_SMTP_FROM: &str = "Mittente non valido: un indirizzo email";
 pub const INVALID_SMTP_USER: &str = "Utente non valido";
 pub const INVALID_TEMPLATE: &str = "L'oggetto dell'email non può essere vuoto";
+/// Host, porta, utente o sicurezza cambiati senza una password nuova: quella
+/// salvata non va mai a un altro server.
+pub const SMTP_PASSWORD_REQUIRED: &str =
+    "Server cambiato: scrivi di nuovo la password, quella salvata non vale per un altro server";
 /// Il tenant non ha un server SMTP da togliere.
 pub const SMTP_NOT_SET: &str = "Il tenant non ha un server SMTP suo";
 
@@ -508,6 +512,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     INVALID_SMTP_FROM,
     INVALID_SMTP_USER,
     INVALID_TEMPLATE,
+    SMTP_PASSWORD_REQUIRED,
     SMTP_NOT_SET,
     INVALID_FIRST_SLOT,
     INVALID_SLOT_COUNT,

@@ -637,7 +637,6 @@ pub const ROOM_LIVE_DESCRIPTION: &str = "Chi è in sala ora, letto ogni pochi se
 pub const ROOM_DELETE_DESCRIPTION: &str =
     "Il numero della sala si libera. Una sala usata come destinazione non si può eliminare.";
 pub const SMTP_DESCRIPTION: &str = "Il server che spedisce gli avvisi dei messaggi vocali. Senza, si usa quello della piattaforma, se c'è.";
-pub const SMTP_PASSWORD_HINT: &str =
-    "La password non si mostra mai: scrivine una nuova per cambiarla, lascia vuoto per tenerla.";
+pub const SMTP_PASSWORD_HINT: &str = "La password non si mostra mai: scrivine una nuova per cambiarla, lascia vuoto per tenerla. Se cambi host, porta, utente o sicurezza va scritta di nuovo.";
 pub const TEMPLATE_DESCRIPTION: &str =
     "Oggetto e testo dell'avviso. Segnaposti: {mailbox}, {caller}, {duration}, {date}.";

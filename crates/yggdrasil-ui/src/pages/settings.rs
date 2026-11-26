@@ -626,6 +626,7 @@ fn SmtpCard(tenant: String, settings: EmailSettingsView, can_write: bool) -> imp
         })
     };
     let port_message = at("port");
+    let password_message = at("password");
     view! {
         <Card size=CardSize::Sm>
             <CardHeader>
@@ -658,6 +659,7 @@ fn SmtpCard(tenant: String, settings: EmailSettingsView, can_write: bool) -> imp
                                         ". "
                                         {SMTP_PASSWORD_HINT}
                                     </FieldDescription>
+                                    {move || password_message.get().map(|text| view! { <FieldError>{text}</FieldError> })}
                                 </Field>
                                 <TextInput id="field-smtp-from" label="Mittente" value=from placeholder="centralino@example.it" message=at("from") />
                             </div>

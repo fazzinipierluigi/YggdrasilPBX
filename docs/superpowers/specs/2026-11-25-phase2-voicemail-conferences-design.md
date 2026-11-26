@@ -154,6 +154,8 @@ Il pezzo 4 ha lasciato l'uscita «voicemail» del filtro segretaria in sospeso p
 - **Server SMTP:**
   - Per tenant: host, porta, sicurezza (`starttls` predefinito, `tls` o `none`), utente,
     password (campo segreto, mai restituito), mittente.
+  - Un salvataggio senza password tiene quella salvata solo se host, porta, utente e sicurezza
+    restano gli stessi; altrimenti si rifiuta (422) e chiede di scriverla di nuovo.
   - Se il tenant non ne ha uno, si usa quello della piattaforma, se c'è.
   - Se non c'è nessun server, l'avviso resta «non configurato» senza ritentativi.
   - Pulsante «Invia una email di prova» nel pannello.
