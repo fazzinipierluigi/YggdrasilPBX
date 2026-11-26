@@ -22,8 +22,9 @@
 //!   completa. In più la scansione gira ogni [`SCAN_EVERY`]: un evento perso
 //!   non perde mai un avviso.
 //! - **Spedizione.** [`deliver_due`] spedisce gli avvisi dovuti dalla coda
-//!   persistente. Errore: ritenta dopo [`RETRY_DELAYS`] (1 min, 5 min, 30 min,
-//!   2 h), poi «fallito». Senza server SMTP l'avviso resta «non configurato»,
+//!   persistente, in un task per tenant: un server SMTP che non risponde
+//!   ferma solo gli avvisi del suo tenant. Errore: ritenta dopo
+//!   [`RETRY_DELAYS`] (1 min, 5 min, 30 min, 2 h), poi «fallito». Senza server SMTP l'avviso resta «non configurato»,
 //!   senza ritentativi. Il messaggio resta sempre nella casella; con
 //!   `delete_after_email` si cancella con [`spool::delete`] solo dopo un invio
 //!   riuscito con l'audio allegato.
@@ -65,8 +66,8 @@ pub const RETRY_DELAYS: [Duration; 4] = [
 pub const DELIVER_EVERY: Duration = Duration::from_secs(10);
 /// Attesa dopo un evento dello spool prima della scansione.
 pub const SETTLE: Duration = Duration::from_secs(1);
-/// Allo spegnimento, attesa massima del giro di scansione o spedizione in
-/// corso. Un invio interrotto prima di essere registrato si ritenta al
+/// Allo spegnimento, attesa massima del giro di scansione in corso, e poi dei
+/// giri di spedizione. Un invio interrotto prima di essere registrato si ritenta al
 /// riavvio (al più un doppione, mai un avviso perso).
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
@@ -366,18 +367,76 @@ async fn scan_all(mongo: &MongoContext, spool_root: &Path) {
     }
 }
 
-/// Spedizione dei dovuti di tutti i tenant attivi. Gli errori restano nel
-/// log.
-async fn deliver_all(mongo: &MongoContext, spool_root: &Path, retry_delays: &[Duration]) {
-    for tenant in active_tenants(mongo).await {
-        if let Err(error) =
-            deliver_due(mongo, spool_root, &tenant, DateTime::now(), retry_delays).await
-        {
-            tracing::warn!(
-                "tenant {}: spedizione degli avvisi dei messaggi vocali non riuscita: {error}",
-                tenant.as_str()
-            );
+/// Giri di spedizione in corso, uno al più per tenant. Ogni tenant spedisce
+/// nel suo task: un server SMTP lento o che tace (fino a
+/// [`SMTP_TIMEOUT`](crate::voicemail::mailer::SMTP_TIMEOUT) per passo) ferma
+/// solo i suoi avvisi, mai quelli degli altri tenant.
+#[derive(Default)]
+struct Deliveries {
+    running: tokio::task::JoinSet<()>,
+    /// Tenant con un giro in corso, per id del task.
+    busy: std::collections::HashMap<tokio::task::Id, String>,
+}
+
+impl Deliveries {
+    /// Toglie i giri finiti: il loro tenant può ripartire.
+    fn reap(&mut self) {
+        while let Some(done) = self.running.try_join_next_with_id() {
+            let id = match done {
+                Ok((id, ())) => id,
+                Err(error) => {
+                    if error.is_panic() {
+                        tracing::warn!("giro di spedizione degli avvisi vocali interrotto");
+                    }
+                    error.id()
+                }
+            };
+            self.busy.remove(&id);
         }
+    }
+
+    /// Avvia un giro di spedizione per ogni tenant attivo che non ne ha già
+    /// uno in corso. Gli errori restano nel log.
+    async fn start(
+        &mut self,
+        mongo: &Arc<MongoContext>,
+        spool_root: &Path,
+        retry_delays: &Arc<[Duration]>,
+    ) {
+        self.reap();
+        for tenant in active_tenants(mongo).await {
+            if self.busy.values().any(|slug| slug == tenant.as_str()) {
+                continue;
+            }
+            let slug = tenant.as_str().to_string();
+            let (mongo, spool_root, retry_delays) = (
+                mongo.clone(),
+                spool_root.to_path_buf(),
+                retry_delays.clone(),
+            );
+            let handle = self.running.spawn(async move {
+                if let Err(error) =
+                    deliver_due(&mongo, &spool_root, &tenant, DateTime::now(), &retry_delays).await
+                {
+                    tracing::warn!(
+                        "tenant {}: spedizione degli avvisi dei messaggi vocali non riuscita: {error}",
+                        tenant.as_str()
+                    );
+                }
+            });
+            self.busy.insert(handle.id(), slug);
+        }
+    }
+
+    /// Allo spegnimento: i giri in corso hanno [`SHUTDOWN_GRACE`] per
+    /// registrare l'esito, poi si interrompono. Un invio interrotto prima di
+    /// essere registrato resta in coda e si ritenta al riavvio.
+    async fn shutdown(mut self) {
+        let _ = tokio::time::timeout(SHUTDOWN_GRACE, async {
+            while self.running.join_next().await.is_some() {}
+        })
+        .await;
+        self.running.abort_all();
     }
 }
 
@@ -455,6 +514,8 @@ pub async fn run_voicemail_notifier(
     shutdown: CancellationToken,
 ) {
     let wake = Arc::new(tokio::sync::Notify::new());
+    let retry_delays: Arc<[Duration]> = config.retry_delays.clone().into();
+    let mut deliveries = Deliveries::default();
     let mut watcher: Option<RecommendedWatcher> = None;
     let mut watcher_failed = false;
     let mut next_scan = Instant::now();
@@ -469,22 +530,26 @@ pub async fn run_voicemail_notifier(
         let now = Instant::now();
         let scan = now >= next_scan;
         if scan || now >= next_deliver {
-            let work = async {
-                if scan {
-                    scan_all(&mongo, &spool_root).await;
+            let stopped = {
+                let work = async {
+                    if scan {
+                        scan_all(&mongo, &spool_root).await;
+                    }
+                    deliveries.start(&mongo, &spool_root, &retry_delays).await;
+                };
+                tokio::pin!(work);
+                tokio::select! {
+                    () = &mut work => false,
+                    () = shutdown.cancelled() => {
+                        // MongoDB irraggiungibile non trattiene lo spegnimento.
+                        let _ = tokio::time::timeout(SHUTDOWN_GRACE, &mut work).await;
+                        true
+                    }
                 }
-                deliver_all(&mongo, &spool_root, &config.retry_delays).await;
             };
-            tokio::pin!(work);
-            tokio::select! {
-                () = &mut work => {}
-                () = shutdown.cancelled() => {
-                    // MongoDB irraggiungibile non trattiene lo spegnimento;
-                    // un invio in corso ha ancora un attimo per registrare
-                    // l'esito.
-                    let _ = tokio::time::timeout(SHUTDOWN_GRACE, &mut work).await;
-                    return;
-                }
+            if stopped {
+                deliveries.shutdown().await;
+                return;
             }
             if scan {
                 next_scan = Instant::now() + config.scan_every;
@@ -492,16 +557,21 @@ pub async fn run_voicemail_notifier(
             next_deliver = Instant::now() + config.deliver_every;
         }
         let deadline = next_scan.min(next_deliver);
-        tokio::select! {
-            () = shutdown.cancelled() => return,
-            () = tokio::time::sleep_until(deadline) => {}
+        let stopped = tokio::select! {
+            () = shutdown.cancelled() => true,
+            () = tokio::time::sleep_until(deadline) => false,
             () = wake.notified() => {
-                tokio::select! {
-                    () = shutdown.cancelled() => return,
-                    () = tokio::time::sleep(config.settle) => {}
-                }
+                let stopped = tokio::select! {
+                    () = shutdown.cancelled() => true,
+                    () = tokio::time::sleep(config.settle) => false,
+                };
                 next_scan = Instant::now();
+                stopped
             }
+        };
+        if stopped {
+            deliveries.shutdown().await;
+            return;
         }
     }
 }

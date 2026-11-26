@@ -243,14 +243,26 @@ fn inbox(root: &Path, number: &str) -> PathBuf {
 /// Scrive un messaggio come `app_voicemail` (prima l'audio, poi il `.txt`) e
 /// ne restituisce l'id.
 fn put_message(root: &Path, number: &str, index: u32, origtime: i64, caller: &str) -> String {
-    let dir = inbox(root, number);
+    put_message_in(root, "acme", number, index, origtime, caller)
+}
+
+/// Come [`put_message`], nello spool di un tenant qualunque.
+fn put_message_in(
+    root: &Path,
+    tenant: &str,
+    number: &str,
+    index: u32,
+    origtime: i64,
+    caller: &str,
+) -> String {
+    let dir = root.join(format!("tenant-{tenant}/{number}/INBOX"));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(format!("msg{index:04}.wav")), AUDIO).unwrap();
     let callerid = format!("\"{caller}\" <3331234567>");
     fs::write(
         dir.join(format!("msg{index:04}.txt")),
         format!(
-            ";\n; Message Information file\n;\n[message]\norigmailbox={number}\ncontext=tenant-acme\nexten={number}\nrdnis=unknown\npriority=1\ncallerchan=PJSIP/200-00000000\ncallerid={callerid}\norigdate=Wed Nov 25 06:17:55 AM UTC 2026\norigtime={origtime}\ncategory=\nmsg_id={origtime}-00000000\nflag=\nduration=75\n"
+            ";\n; Message Information file\n;\n[message]\norigmailbox={number}\ncontext=tenant-{tenant}\nexten={number}\nrdnis=unknown\npriority=1\ncallerchan=PJSIP/200-00000000\ncallerid={callerid}\norigdate=Wed Nov 25 06:17:55 AM UTC 2026\norigtime={origtime}\ncategory=\nmsg_id={origtime}-00000000\nflag=\nduration=75\n"
         ),
     )
     .unwrap();
@@ -627,6 +639,103 @@ async fn delete_after_email_keeps_the_message_without_audio() {
     }
     assert_eq!(messages(&fixture.root, "100"), 1, "audio non leggibile");
     assert_eq!(messages(&fixture.root, "200"), 1, "allegato disattivato");
+}
+
+/// Server SMTP che accetta la connessione e poi tace: il client aspetta il
+/// saluto fino al suo timeout.
+async fn silent_smtp() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    addr
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_smtp_does_not_delay_other_tenants() {
+    let fixture = fixture().await;
+    // `acme`, il primo tenant dell'elenco, ha un server che non risponde.
+    let silent = silent_smtp().await;
+    let mut settings = FakeSmtp::start(Mode::Accept).await.settings();
+    settings.port = silent.port();
+    set_tenant_smtp(&fixture.db, &settings).await.unwrap();
+    insert_box(&fixture.db, "100", false, false).await;
+    for index in 0..3 {
+        put_message(
+            &fixture.root,
+            "100",
+            index,
+            now_s() + i64::from(index),
+            "Mario Rossi",
+        );
+    }
+    // `beta` ha un server che funziona.
+    fixture
+        .ctx
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: "beta".to_string(),
+            display_name: "Beta".to_string(),
+            status: TenantStatus::Active,
+            created_at: DateTime::now(),
+        })
+        .await
+        .unwrap();
+    yggdrasil_server::migrate_tenants(&fixture.ctx)
+        .await
+        .unwrap();
+    let beta = fixture.ctx.tenant(&TenantSlug::parse("beta").unwrap());
+    let smtp = FakeSmtp::start(Mode::Accept).await;
+    set_tenant_smtp(&beta, &smtp.settings()).await.unwrap();
+    insert_box(&beta, "200", false, false).await;
+    let origtime = now_s();
+    put_message_in(&fixture.root, "beta", "200", 0, origtime, "Anna Bianchi");
+
+    let notifier = start_notifier(&fixture, quick_config(Duration::from_secs(60)));
+    // Senza l'invio per tenant, `beta` aspetterebbe almeno 30 s per ogni
+    // avviso di `acme`.
+    let started = tokio::time::Instant::now();
+    wait_until(
+        "email di beta mentre acme non risponde",
+        Duration::from_secs(10),
+        || !smtp.received().is_empty(),
+    )
+    .await;
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // Un secondo messaggio di `beta` arriva anche lui, mentre `acme` è
+    // ancora fermo sul primo invio.
+    put_message_in(
+        &fixture.root,
+        "beta",
+        "200",
+        1,
+        origtime + 1,
+        "Anna Bianchi",
+    );
+    wait_until("seconda email di beta", Duration::from_secs(10), || {
+        smtp.received().len() >= 2
+    })
+    .await;
+
+    // Lo spegnimento non aspetta il server che tace, e gli avvisi di `acme`
+    // restano da spedire (si ritentano al riavvio).
+    let stopping = tokio::time::Instant::now();
+    stop(notifier).await;
+    assert!(stopping.elapsed() < Duration::from_secs(5));
+    let pending = yggdrasil_telephony::voicemail::due_notifications(&fixture.db, after(1))
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 3, "gli avvisi di acme restano in coda");
+    assert!(
+        pending
+            .iter()
+            .all(|n| n.status == NotificationStatus::Pending)
+    );
 }
 
 #[tokio::test]
