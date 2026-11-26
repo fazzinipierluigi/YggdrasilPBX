@@ -13,8 +13,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use yggdrasil_db::{MigrationSet, TenantSlug, provision_tenant};
 use yggdrasil_telephony::conference::{CONFERENCE_ROOMS_COLLECTION, ConferenceRoom, create_room};
 use yggdrasil_telephony::config_gen::{
-    TenantVoicemail, VOICEMAIL_CONF, VoicemailEntry, generate_config, import_voicemail_pins,
-    render_voicemail_conf,
+    TenantVoicemail, VOICEMAIL_CONF, VOICEMAIL_RING_S, VoicemailEntry, generate_config,
+    import_voicemail_pins, render_voicemail_conf,
 };
 use yggdrasil_telephony::extension::{create_extension, set_voicemail_fallbacks};
 use yggdrasil_telephony::follow_me::{FollowMe, FollowMeStep, set_follow_me};
@@ -319,6 +319,37 @@ async fn no_answer_busy_unavailable_branch_to_the_right_greeting() {
     call.outcomes
         .insert("acme-100".to_string(), "BUSY".to_string());
     let outcome = run(&generated.contexts, "from-trunk-acme-prov", DID, &call);
+    assert_eq!(outcome.voicemail, ["VoiceMail(100@tenant-acme,b)"]);
+}
+
+/// Senza tempo massimo il `Dial` squilla per sempre (in Asterisk il
+/// predefinito è di 136 anni) e un telefono che non risponde non porta mai
+/// alla casella: con «nessuna risposta» attiva il `Dial` dell'interno ha
+/// [`VOICEMAIL_RING_S`] secondi, senza no (prova end-to-end, Task 11).
+#[tokio::test]
+async fn no_answer_rings_for_a_bounded_time() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo, "acme").await;
+    let generated = generate(&mongo).await;
+    let outcome = call_100(&generated.contexts, "NOANSWER");
+    assert_eq!(
+        outcome.dial_args,
+        [format!("PJSIP/acme-100,{VOICEMAIL_RING_S}")]
+    );
+    assert_eq!(outcome.voicemail, ["VoiceMail(100@tenant-acme,u)"]);
+    // Senza casella attiva il `Dial` non ha tempo massimo.
+    assert!(
+        generated
+            .text
+            .contains("exten => 101,1,Dial(PJSIP/acme-101)\n")
+    );
+    // Con «nessuna risposta» spenta il `Dial` resta senza tempo massimo.
+    set_voicemail_fallbacks(&db, "100", false, true, true)
+        .await
+        .unwrap();
+    let generated = generate(&mongo).await;
+    let outcome = call_100(&generated.contexts, "BUSY");
+    assert_eq!(outcome.dial_args, ["PJSIP/acme-100"]);
     assert_eq!(outcome.voicemail, ["VoiceMail(100@tenant-acme,b)"]);
 }
 

@@ -70,7 +70,7 @@ pub use services::{
     park_context, slot_device,
 };
 pub use vm::{
-    TenantVoicemail, VOICEMAIL_CONF, VoicemailEntry, VoicemailPins, changed_pins,
+    TenantVoicemail, VOICEMAIL_CONF, VOICEMAIL_RING_S, VoicemailEntry, VoicemailPins, changed_pins,
     import_voicemail_pins, parse_voicemail_pins, render_voicemail_conf, voicemail_context,
 };
 
@@ -1752,7 +1752,8 @@ fn internal_numbers<'a>(extensions: &'a [Extension], queues: &'a [Queue]) -> Has
 ///
 /// Con la casella vocale attiva, dopo il `Dial` i passi `voicemail` (il ramo
 /// su `DIALSTATUS`, vedi `config_gen_voicemail.rs`); vuoto senza casella o
-/// con tutte le opzioni spente.
+/// con tutte le opzioni spente. `timeout`: i secondi di squillo del `Dial`
+/// (vedi `vm::dial_timeout`), nessun limite se assente.
 fn extension_exten(
     slug: &str,
     plan: &ExtensionPlan<'_>,
@@ -1760,8 +1761,12 @@ fn extension_exten(
     follow_me: Option<bool>,
     filter: Option<bool>,
     voicemail: &[String],
+    timeout: Option<u32>,
 ) -> String {
     let number = plan.extension.number.as_str();
+    let timeout = timeout
+        .map(|seconds| format!(",{seconds}"))
+        .unwrap_or_default();
     let mobile = plan
         .mobile
         .map(|(target, _)| format!("&Local/{target}@tenant-{slug}-mob_{number}"))
@@ -1776,11 +1781,11 @@ fn extension_exten(
     if !desk && !contacts {
         if !check.is_empty() || !voicemail.is_empty() {
             let mut steps = check;
-            steps.push(format!("Dial(PJSIP/{slug}-{number}{mobile})"));
+            steps.push(format!("Dial(PJSIP/{slug}-{number}{mobile}{timeout})"));
             steps.extend_from_slice(voicemail);
             return exten_block(number, &steps);
         }
-        return format!("exten => {number},1,Dial(PJSIP/{slug}-{number}{mobile})\n");
+        return format!("exten => {number},1,Dial(PJSIP/{slug}-{number}{mobile}{timeout})\n");
     }
     let mut steps = check;
     if contacts {
@@ -1789,12 +1794,12 @@ fn extension_exten(
         steps.push(format!("Set(YGG_DIAL=PJSIP/{slug}-{number})"));
     }
     if !desk {
-        steps.push(format!("Dial(${{YGG_DIAL}}{mobile})"));
+        steps.push(format!("Dial(${{YGG_DIAL}}{mobile}{timeout})"));
         steps.extend_from_slice(voicemail);
         return exten_block(number, &steps);
     }
     steps.extend(desk_steps(slug, number));
-    steps.push(format!("(dial)Dial(${{YGG_DIAL}}{mobile})"));
+    steps.push(format!("(dial)Dial(${{YGG_DIAL}}{mobile}{timeout})"));
     steps.extend_from_slice(voicemail);
     exten_block(number, &steps)
 }
@@ -3190,6 +3195,10 @@ pub async fn generate_config_at(
                     .get(plan.extension.number.as_str())
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
+                vm::dial_timeout(
+                    plan.extension,
+                    boxes.contains_key(plan.extension.number.as_str()),
+                ),
             ));
             for context in [
                 occupant_context(slug_str, plan, has_desks),
