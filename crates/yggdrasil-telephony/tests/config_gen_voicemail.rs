@@ -343,8 +343,16 @@ async fn no_answer_rings_for_a_bounded_time() {
             .text
             .contains("exten => 101,1,Dial(PJSIP/acme-101)\n")
     );
+    // Lo squillo salvato nell'interno è quello del `Dial`.
+    let mut slow = fallbacks(true, true, true);
+    slow.ring_seconds = 45;
+    set_voicemail_fallbacks(&db, "100", &slow).await.unwrap();
+    let generated = generate(&mongo).await;
+    let outcome = call_100(&generated.contexts, "NOANSWER");
+    assert_eq!(outcome.dial_args, ["PJSIP/acme-100,45"]);
+    assert_eq!(outcome.voicemail, ["VoiceMail(100@tenant-acme,u)"]);
     // Con «nessuna risposta» spenta il `Dial` resta senza tempo massimo.
-    set_voicemail_fallbacks(&db, "100", false, true, true)
+    set_voicemail_fallbacks(&db, "100", &fallbacks(false, true, true))
         .await
         .unwrap();
     let generated = generate(&mongo).await;
@@ -357,7 +365,7 @@ async fn no_answer_rings_for_a_bounded_time() {
 async fn disabled_options_skip_the_box() {
     let mongo = common::start().await;
     let db = tenant(&mongo, "acme").await;
-    set_voicemail_fallbacks(&db, "100", false, true, false)
+    set_voicemail_fallbacks(&db, "100", &fallbacks(false, true, false))
         .await
         .unwrap();
     let generated = generate(&mongo).await;
@@ -369,7 +377,7 @@ async fn disabled_options_skip_the_box() {
     let outcome = call_100(&generated.contexts, "BUSY");
     assert_eq!(outcome.voicemail, ["VoiceMail(100@tenant-acme,b)"]);
 
-    set_voicemail_fallbacks(&db, "100", false, false, false)
+    set_voicemail_fallbacks(&db, "100", &fallbacks(false, false, false))
         .await
         .unwrap();
     let generated = generate(&mongo).await;
@@ -413,7 +421,7 @@ async fn follow_me_ends_in_the_box() {
     assert_eq!(outcome.voicemail.len(), 1, "{:?}", outcome.voicemail);
 
     // Con «nessuna risposta» spenta la catena riaggancia.
-    set_voicemail_fallbacks(&db, "100", false, true, true)
+    set_voicemail_fallbacks(&db, "100", &fallbacks(false, true, true))
         .await
         .unwrap();
     let generated = generate(&mongo).await;
@@ -749,4 +757,18 @@ async fn panel_reset_survives_a_generation_that_never_renames() {
     let text = regenerate(&mongo, &generated).await;
     assert!(text.contains("100 => 2468,"), "{text}");
     assert!(!text.contains("4711"), "{text}");
+}
+
+/// Opzioni della casella con lo squillo predefinito.
+fn fallbacks(
+    on_no_answer: bool,
+    on_busy: bool,
+    on_unavailable: bool,
+) -> yggdrasil_telephony::extension::VoicemailFallbacks {
+    yggdrasil_telephony::extension::VoicemailFallbacks {
+        on_no_answer,
+        on_busy,
+        on_unavailable,
+        ..Default::default()
+    }
 }

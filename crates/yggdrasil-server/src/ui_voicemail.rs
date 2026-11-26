@@ -23,6 +23,7 @@ use crate::ui_manage::{
 use crate::voicemail::spool::Folder;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::conference::Role;
+use yggdrasil_telephony::extension::VoicemailFallbacks;
 use yggdrasil_telephony::settings::{EmailTemplate, SmtpSecurity, SystemLanguage};
 use yggdrasil_telephony::voicemail::SecretInput;
 use yggdrasil_ui::call_apps::{
@@ -88,6 +89,7 @@ fn invalid_message(field: &str, domain: &str) -> &'static str {
         "email" => ui::INVALID_EMAIL,
         "max_seconds" => ui::INVALID_VM_SECONDS,
         "max_messages" => ui::INVALID_VM_MESSAGES,
+        "ring_seconds" => ui::INVALID_FILTER_RING,
         "max_members" => ui::INVALID_ROOM_MEMBERS,
         "name" => ui::INVALID_ROOM_NAME,
         "number" => ui::INVALID_ROOM_NUMBER,
@@ -199,6 +201,10 @@ fn box_view(status: voicemail::BoxStatus) -> VoicemailBoxView {
             max_seconds: mailbox.max_seconds,
             max_messages: mailbox.max_messages,
             skip_pin_on_own_phone: mailbox.skip_pin_on_own_phone,
+            on_no_answer: status.fallbacks.on_no_answer,
+            on_busy: status.fallbacks.on_busy,
+            on_unavailable: status.fallbacks.on_unavailable,
+            ring_seconds: status.fallbacks.ring_seconds,
         },
         pin_set: mailbox.pin_set,
         greetings: VoicemailGreetings {
@@ -231,6 +237,7 @@ fn box_input(form: VoicemailBoxForm, pin_set: bool) -> Result<BoxInput, ManageEr
         &form.email,
         form.max_seconds,
         form.max_messages,
+        form.ring_seconds,
     ))?;
     Ok(BoxInput {
         enabled: form.enabled,
@@ -246,6 +253,12 @@ fn box_input(form: VoicemailBoxForm, pin_set: bool) -> Result<BoxInput, ManageEr
         max_seconds: Some(form.max_seconds),
         max_messages: Some(form.max_messages),
         skip_pin_on_own_phone: form.skip_pin_on_own_phone,
+        fallbacks: VoicemailFallbacks {
+            on_no_answer: form.on_no_answer,
+            on_busy: form.on_busy,
+            on_unavailable: form.on_unavailable,
+            ring_seconds: form.ring_seconds,
+        },
     })
 }
 
@@ -273,10 +286,10 @@ fn voicemail_box_clear_pin(tenant: String, number: String) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
         let bad = |error| service_error(error, Area::Mailbox);
-        let current = voicemail::get_box(&state, &context, &number)
+        let status = voicemail::get_box(&state, &context, &number)
             .await
-            .map_err(bad)?
-            .mailbox;
+            .map_err(bad)?;
+        let (current, fallbacks) = (status.mailbox, status.fallbacks);
         if current.enabled {
             return Err(rejected_field("pin", ui::VM_PIN_REQUIRED));
         }
@@ -290,6 +303,7 @@ fn voicemail_box_clear_pin(tenant: String, number: String) -> ManageFuture<()> {
             max_seconds: Some(current.max_seconds),
             max_messages: Some(current.max_messages),
             skip_pin_on_own_phone: current.skip_pin_on_own_phone,
+            fallbacks,
         };
         voicemail::set_box(&state, &context, &number, input)
             .await
@@ -767,6 +781,10 @@ mod tests {
             max_seconds: 180,
             max_messages: 100,
             skip_pin_on_own_phone: false,
+            on_no_answer: true,
+            on_busy: true,
+            on_unavailable: true,
+            ring_seconds: 20,
         };
         let input = box_input(form.clone(), true).unwrap();
         assert_eq!(input.pin, Some(SecretInput::Keep));

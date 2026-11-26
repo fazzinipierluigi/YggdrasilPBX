@@ -526,6 +526,86 @@ fn box_payload(pin: &str, email: &str) -> String {
 }
 
 #[tokio::test]
+async fn box_options_in_the_extension_page() {
+    let fixture = fixture().await;
+    let router = ui::router(fixture.state.clone());
+    let context = tenant(&fixture.state);
+    enable_box(&fixture.state).await;
+    let admin = user_with(&fixture.state, "admin", &ADMIN).await;
+
+    // La sezione mostra le opzioni con i valori predefiniti.
+    let extension = page(&router, "/acme/admin/extensions/100", &admin).await;
+    assert_eq!(extension.status, StatusCode::OK, "{}", extension.body);
+    let section = &extension.body[extension
+        .body
+        .find("data-name=\"VoicemailFallbacks\"")
+        .expect("opzioni della casella")..];
+    for label in [
+        "Se non risponde",
+        "Se è occupato",
+        "Se non è registrato",
+        "Squillo prima della casella",
+    ] {
+        assert!(section.contains(label), "{label}: {section}");
+    }
+    assert!(section.contains("id=\"field-vm-ring\""), "{section}");
+
+    // Il salvataggio le porta all'interno.
+    let mut payload: serde_json::Value = serde_json::from_str(&box_payload("", "")).unwrap();
+    payload["on_busy"] = false.into();
+    payload["ring_seconds"] = 40.into();
+    let reply = call(
+        &router,
+        "voicemail_box_save",
+        &format!(
+            "tenant=acme&number=100&payload={}",
+            encode(&payload.to_string())
+        ),
+        &admin,
+    )
+    .await;
+    assert!(
+        reply.status.is_success() || reply.status.is_redirection(),
+        "{}",
+        reply.body
+    );
+    let saved = yggdrasil_telephony::extension::find_extension(&context.db, "100")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.vm_on_no_answer && !saved.vm_on_busy && saved.vm_on_unavailable);
+    assert_eq!(saved.vm_ring_s, 40);
+    let reply = call(
+        &router,
+        "voicemail_box_get",
+        "tenant=acme&number=100",
+        &admin,
+    )
+    .await;
+    assert!(reply.body.contains("\"ring_seconds\":40"), "{}", reply.body);
+
+    // Uno squillo fuori regola è rifiutato sul suo campo.
+    payload["ring_seconds"] = 200.into();
+    let reply = call(
+        &router,
+        "voicemail_box_save",
+        &format!(
+            "tenant=acme&number=100&payload={}",
+            encode(&payload.to_string())
+        ),
+        &admin,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    assert_eq!(
+        error_of(&reply).0.as_deref(),
+        Some("ring_seconds"),
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
 async fn pin_field_is_write_only() {
     let fixture = fixture().await;
     let router = ui::router(fixture.state.clone());
@@ -1002,6 +1082,14 @@ fn shared_ranges_match_the_domain() {
     let defaults = vm::VoicemailBox::new("100");
     assert_eq!(VM_DEFAULT_SECONDS, defaults.max_seconds);
     assert_eq!(VM_DEFAULT_MESSAGES, defaults.max_messages);
+    assert_eq!(
+        yggdrasil_ui::call_apps::VM_RING_RANGE,
+        yggdrasil_telephony::extension::VOICEMAIL_RING_RANGE_S
+    );
+    assert_eq!(
+        yggdrasil_ui::call_apps::VM_DEFAULT_RING,
+        yggdrasil_telephony::extension::VOICEMAIL_RING_DEFAULT_S
+    );
     assert_eq!(
         ROOM_MEMBERS_RANGE,
         (

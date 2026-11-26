@@ -1,16 +1,21 @@
 //! Casella vocale nella pagina dell'interno, dopo il filtro segretaria:
 //! attiva o spenta, PIN solo in scrittura («impostato» o «non impostato»,
 //! «Togli il PIN»), avviso email, lingua, limiti, stato dei saluti e numero
-//! dei messaggi nuovi e vecchi. Si legge con `Extensions: Lettura`, si
+//! dei messaggi nuovi e vecchi. Sotto, le opzioni dell'interno: quando la
+//! chiamata va nella casella (non risponde, occupato, non registrato) e i
+//! secondi di squillo prima. Si legge con `Extensions: Lettura`, si
 //! modifica con `Extensions: Scrittura`.
 
 use crate::call_apps::{
-    SYSTEM_LANGUAGES, VOICEMAIL_ASK_PIN_HINT, VOICEMAIL_ATTACH_HINT, VOICEMAIL_BOX_DESCRIPTION,
-    VOICEMAIL_DELETE_AFTER_HINT, VOICEMAIL_EMAIL_HINT, VOICEMAIL_GREETINGS_HINT,
-    VOICEMAIL_PIN_HINT, language_label, message_counts_label, voicemail_box_errors,
+    SYSTEM_LANGUAGES, VM_RING_RANGE, VOICEMAIL_ASK_PIN_HINT, VOICEMAIL_ATTACH_HINT,
+    VOICEMAIL_BOX_DESCRIPTION, VOICEMAIL_BUSY_HINT, VOICEMAIL_DELETE_AFTER_HINT,
+    VOICEMAIL_EMAIL_HINT, VOICEMAIL_FALLBACKS_DESCRIPTION, VOICEMAIL_GREETINGS_HINT,
+    VOICEMAIL_NO_ANSWER_HINT, VOICEMAIL_PIN_HINT, VOICEMAIL_RING_HINT, VOICEMAIL_UNAVAILABLE_HINT,
+    language_label, message_counts_label, voicemail_box_errors,
 };
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::field::{FieldDescription, FieldError, FieldLegend, FieldLegendVariant};
 use crate::pages::destination::{ChoiceField, NumberInput, TextInput, ToggleField};
 use crate::pages::manage::{
     DetailItem, ErrorAlert, FORM_GRID, SectionCard, SuccessNotice, field_error, link_button_class,
@@ -35,7 +40,13 @@ pub struct VoicemailBoxData {
 }
 
 /// Campi del modulo con l'errore accanto.
-const FIELDS: &[&str] = &["pin", "email", "max_seconds", "max_messages"];
+const FIELDS: &[&str] = &[
+    "pin",
+    "email",
+    "max_seconds",
+    "max_messages",
+    "ring_seconds",
+];
 
 /// Scheda della casella vocale.
 #[component]
@@ -153,6 +164,10 @@ fn BoxRead(view: VoicemailBoxView) -> impl IntoView {
             <DetailItem label="Durata massima">{format!("{} secondi", form.max_seconds)}</DetailItem>
             <DetailItem label="Messaggi al massimo">{form.max_messages.to_string()}</DetailItem>
             <DetailItem label="PIN dal proprio telefono">{if form.skip_pin_on_own_phone { "Non chiesto" } else { "Chiesto" }}</DetailItem>
+            <DetailItem label="Se non risponde">{yes_no(form.on_no_answer)}</DetailItem>
+            <DetailItem label="Se è occupato">{yes_no(form.on_busy)}</DetailItem>
+            <DetailItem label="Se non è registrato">{yes_no(form.on_unavailable)}</DetailItem>
+            <DetailItem label="Squillo prima della casella">{format!("{} secondi", form.ring_seconds)}</DetailItem>
         </dl>
     }
 }
@@ -179,8 +194,12 @@ fn BoxEditor(view: VoicemailBoxView, tenant: String, number: String) -> impl Int
     let seconds = RwSignal::new(form.max_seconds.to_string());
     let messages = RwSignal::new(form.max_messages.to_string());
     let ask_pin = RwSignal::new(!form.skip_pin_on_own_phone);
+    let on_no_answer = RwSignal::new(form.on_no_answer);
+    let on_busy = RwSignal::new(form.on_busy);
+    let on_unavailable = RwSignal::new(form.on_unavailable);
+    let ring = RwSignal::new(form.ring_seconds.to_string());
     let parse = |value: RwSignal<String>| move || value.get().trim().parse::<u32>().unwrap_or(0);
-    let (seconds_n, messages_n) = (parse(seconds), parse(messages));
+    let (seconds_n, messages_n, ring_n) = (parse(seconds), parse(messages), parse(ring));
     let errors = move || {
         voicemail_box_errors(
             enabled.get(),
@@ -189,6 +208,7 @@ fn BoxEditor(view: VoicemailBoxView, tenant: String, number: String) -> impl Int
             &email.get(),
             seconds_n(),
             messages_n(),
+            ring_n(),
         )
     };
     let at = move |field: &'static str| {
@@ -213,6 +233,10 @@ fn BoxEditor(view: VoicemailBoxView, tenant: String, number: String) -> impl Int
             max_seconds: seconds_n(),
             max_messages: messages_n(),
             skip_pin_on_own_phone: !ask_pin.get(),
+            on_no_answer: on_no_answer.get(),
+            on_busy: on_busy.get(),
+            on_unavailable: on_unavailable.get(),
+            ring_seconds: ring_n(),
         })
         .unwrap_or_default()
     };
@@ -252,6 +276,8 @@ fn BoxEditor(view: VoicemailBoxView, tenant: String, number: String) -> impl Int
     });
     let seconds_message = at("max_seconds");
     let messages_message = at("max_messages");
+    let ring_message = at("ring_seconds");
+    let (ring_min, ring_max) = (VM_RING_RANGE.0.to_string(), VM_RING_RANGE.1.to_string());
     let invalid = Signal::derive(move || !errors().is_empty());
     view! {
         <div class="flex flex-col gap-4">
@@ -285,6 +311,19 @@ fn BoxEditor(view: VoicemailBoxView, tenant: String, number: String) -> impl Int
                         </div>
                         <ToggleField id="field-vm-ask-pin" label="Chiedi il PIN dal proprio telefono" value=ask_pin description=VOICEMAIL_ASK_PIN_HINT />
                     </div>
+                    <fieldset class="flex flex-col gap-3" data-name="VoicemailFallbacks">
+                        <FieldLegend variant=FieldLegendVariant::Label class="mb-0">"Quando la chiamata va nella casella"</FieldLegend>
+                        <FieldDescription class="text-xs">{VOICEMAIL_FALLBACKS_DESCRIPTION}</FieldDescription>
+                        <div class=FORM_GRID>
+                            <ToggleField id="field-vm-no-answer" label="Se non risponde" value=on_no_answer description=VOICEMAIL_NO_ANSWER_HINT />
+                            <div class="flex flex-col gap-1">
+                                <NumberInput id="field-vm-ring" label="Squillo prima della casella (secondi)" value=ring min=ring_min max=ring_max hint=VOICEMAIL_RING_HINT />
+                                {move || ring_message.get().map(|text| view! { <FieldError>{text}</FieldError> })}
+                            </div>
+                            <ToggleField id="field-vm-busy" label="Se è occupato" value=on_busy description=VOICEMAIL_BUSY_HINT />
+                            <ToggleField id="field-vm-unavailable" label="Se non è registrato" value=on_unavailable description=VOICEMAIL_UNAVAILABLE_HINT />
+                        </div>
+                    </fieldset>
                     <div>
                         <Button size=ButtonSize::Sm attr:r#type="submit" attr:disabled=move || !hydrated.get() || invalid.get() || save.pending().get()>
                             "Salva casella"

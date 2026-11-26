@@ -13,9 +13,19 @@ use super::manage::ManageError;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_ring() -> u32 {
+    crate::call_apps::VM_DEFAULT_RING
+}
+
 /// Modulo della casella dell'interno. `pin`: il PIN nuovo, vuoto per
 /// lasciarlo com'è (il server non lo manda mai); `language`: `it`, `en` o
-/// vuoto per la lingua del tenant.
+/// vuoto per la lingua del tenant. Le opzioni dell'interno (`on_*` e
+/// `ring_seconds`) dicono quando la chiamata va nella casella; assenti,
+/// sono accese con 20 s di squillo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoicemailBoxForm {
     pub enabled: bool,
@@ -27,6 +37,14 @@ pub struct VoicemailBoxForm {
     pub max_seconds: u32,
     pub max_messages: u32,
     pub skip_pin_on_own_phone: bool,
+    #[serde(default = "default_true")]
+    pub on_no_answer: bool,
+    #[serde(default = "default_true")]
+    pub on_busy: bool,
+    #[serde(default = "default_true")]
+    pub on_unavailable: bool,
+    #[serde(default = "default_ring")]
+    pub ring_seconds: u32,
 }
 
 /// Saluti registrati dal telefono.

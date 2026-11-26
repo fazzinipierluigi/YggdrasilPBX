@@ -22,7 +22,9 @@ use crate::voicemail::spool::{self, Folder, Greetings, Mailbox, SpoolError, VmMe
 use serde::{Deserialize, Serialize};
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::cdr::number::normalize;
-use yggdrasil_telephony::extension::find_extension;
+use yggdrasil_telephony::extension::{
+    Extension, VoicemailFallbacks, find_extension, set_voicemail_fallbacks,
+};
 use yggdrasil_telephony::settings;
 use yggdrasil_telephony::voicemail::{
     self as domain, Language, Secret, SecretInput, VoicemailBox, VoicemailBoxView,
@@ -30,7 +32,9 @@ use yggdrasil_telephony::voicemail::{
 
 /// Campi della casella in un salvataggio. Il salvataggio sostituisce la
 /// casella: un campo assente prende il valore predefinito, tranne il PIN,
-/// che assente (o `keep`) resta quello salvato.
+/// che assente (o `keep`) resta quello salvato. Le opzioni dell'interno
+/// (`on_no_answer`, `on_busy`, `on_unavailable`, `ring_seconds`) sono
+/// accese, con 20 s di squillo, se assenti.
 #[derive(Debug, Clone, Deserialize)]
 pub struct BoxInput {
     #[serde(default)]
@@ -53,6 +57,9 @@ pub struct BoxInput {
     pub max_messages: Option<u32>,
     #[serde(default)]
     pub skip_pin_on_own_phone: bool,
+    /// Quando la chiamata all'interno va nella casella e dopo quanti secondi.
+    #[serde(flatten)]
+    pub fallbacks: VoicemailFallbacks,
 }
 
 /// La casella dell'interno come la vedono REST, pannello e TUI: i campi
@@ -61,6 +68,9 @@ pub struct BoxInput {
 pub struct BoxStatus {
     #[serde(flatten)]
     pub mailbox: VoicemailBoxView,
+    /// Le opzioni dell'interno: quando la chiamata va nella casella.
+    #[serde(flatten)]
+    pub fallbacks: VoicemailFallbacks,
     pub greetings: Greetings,
     /// Messaggi «nuovi» (INBOX).
     pub new: usize,
@@ -130,6 +140,8 @@ fn box_field(message: &str) -> &'static str {
         "max_messages"
     } else if message.contains("email") {
         "email"
+    } else if message.starts_with("squillo") {
+        "ring_seconds"
     } else {
         "enabled"
     }
@@ -177,11 +189,13 @@ fn spool_box(
     Mailbox::new(&root, tenant.slug.as_str(), number).map_err(spool_error)
 }
 
-async fn require_extension(tenant: &TenantContext, number: &str) -> Result<(), ServiceError> {
+async fn require_extension(
+    tenant: &TenantContext,
+    number: &str,
+) -> Result<Extension, ServiceError> {
     find_extension(&tenant.db, number)
         .await
         .map_err(ServiceError::internal)?
-        .map(|_| ())
         .ok_or(ServiceError::NotFound)
 }
 
@@ -201,7 +215,7 @@ pub async fn get_box(
     tenant: &TenantContext,
     number: &str,
 ) -> Result<BoxStatus, ServiceError> {
-    require_extension(tenant, number).await?;
+    let extension = require_extension(tenant, number).await?;
     let mailbox = domain::get_box(&tenant.db, number)
         .await
         .map_err(ServiceError::internal)?
@@ -218,15 +232,17 @@ pub async fn get_box(
     let (new, old) = counts(&messages);
     Ok(BoxStatus {
         mailbox: VoicemailBoxView::from(&mailbox),
+        fallbacks: extension.voicemail_fallbacks(),
         greetings,
         new,
         old,
     })
 }
 
-/// Salva la casella dell'interno `number` (vedi [`BoxInput`]) e rigenera la
-/// configurazione. `NotFound` se l'interno non esiste; `Invalid` per valori
-/// fuori regola; `InUse` se la spegne mentre una destinazione la cita.
+/// Salva la casella dell'interno `number` e le sue opzioni (vedi
+/// [`BoxInput`]) e rigenera la configurazione. `NotFound` se l'interno non
+/// esiste; `Invalid` per valori fuori regola; `InUse` se la spegne mentre
+/// una destinazione la cita.
 pub async fn set_box(
     state: &AppState,
     tenant: &TenantContext,
@@ -234,6 +250,9 @@ pub async fn set_box(
     input: BoxInput,
 ) -> Result<BoxStatus, ServiceError> {
     require_extension(tenant, number).await?;
+    // Prima di scrivere: uno squillo fuori regola non salva nemmeno la
+    // casella.
+    input.fallbacks.validate().map_err(write_error)?;
     let current = domain::get_box(&tenant.db, number)
         .await
         .map_err(ServiceError::internal)?;
@@ -265,6 +284,12 @@ pub async fn set_box(
     domain::set_box(&tenant.db, &mailbox)
         .await
         .map_err(write_error)?;
+    if !set_voicemail_fallbacks(&tenant.db, number, &input.fallbacks)
+        .await
+        .map_err(write_error)?
+    {
+        return Err(ServiceError::NotFound);
+    }
     regenerate_and_reload(state).await?;
     get_box(state, tenant, number).await
 }

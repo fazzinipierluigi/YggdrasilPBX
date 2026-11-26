@@ -400,14 +400,30 @@ async fn voicemail_fallbacks_default_to_true_and_can_be_changed() {
     assert!(created.vm_on_no_answer && created.vm_on_busy && created.vm_on_unavailable);
 
     assert!(
-        set_voicemail_fallbacks(&db, "100", false, true, false)
+        set_voicemail_fallbacks(&db, "100", &fallbacks(false, true, false))
             .await
             .unwrap()
     );
     let changed = find_extension(&db, "100").await.unwrap().unwrap();
     assert!(!changed.vm_on_no_answer && changed.vm_on_busy && !changed.vm_on_unavailable);
+    assert_eq!(changed.vm_ring_s, 20);
+    // Lo squillo prima della casella: da 5 a 120 secondi.
+    let mut ring = fallbacks(true, true, true);
+    for seconds in [4, 121] {
+        ring.ring_seconds = seconds;
+        assert!(matches!(
+            set_voicemail_fallbacks(&db, "100", &ring).await,
+            Err(yggdrasil_telephony::TelephonyError::InvalidValue(_))
+        ));
+    }
+    for seconds in [5, 120] {
+        ring.ring_seconds = seconds;
+        assert!(set_voicemail_fallbacks(&db, "100", &ring).await.unwrap());
+        let saved = find_extension(&db, "100").await.unwrap().unwrap();
+        assert_eq!(saved.voicemail_fallbacks(), ring);
+    }
     assert!(
-        !set_voicemail_fallbacks(&db, "999", true, true, true)
+        !set_voicemail_fallbacks(&db, "999", &fallbacks(true, true, true))
             .await
             .unwrap()
     );
@@ -448,4 +464,18 @@ async fn phone_pin_may_be_longer_and_keep_does_not_revalidate_it() {
         set_box(&db, &set).await,
         Err(TelephonyError::InvalidValue(_))
     ));
+}
+
+/// Opzioni della casella con lo squillo predefinito.
+fn fallbacks(
+    on_no_answer: bool,
+    on_busy: bool,
+    on_unavailable: bool,
+) -> yggdrasil_telephony::extension::VoicemailFallbacks {
+    yggdrasil_telephony::extension::VoicemailFallbacks {
+        on_no_answer,
+        on_busy,
+        on_unavailable,
+        ..Default::default()
+    }
 }

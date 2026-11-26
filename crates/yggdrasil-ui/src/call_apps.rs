@@ -436,6 +436,9 @@ pub const VM_MESSAGES_RANGE: (u32, u32) = (1, 1000);
 /// Cifre di un PIN di casella o di sala.
 pub const VM_PIN_DIGITS: (usize, usize) = (4, 10);
 pub const VM_DEFAULT_SECONDS: u32 = 180;
+/// Squillo dell'interno prima della casella, in secondi (come il dominio).
+pub const VM_RING_RANGE: (u32, u32) = (5, 120);
+pub const VM_DEFAULT_RING: u32 = 20;
 pub const VM_DEFAULT_MESSAGES: u32 = 100;
 /// Partecipanti di una sala.
 pub const ROOM_MEMBERS_RANGE: (u32, u32) = (2, 200);
@@ -475,7 +478,8 @@ pub fn email_text_valid(email: &str) -> bool {
 }
 
 /// Errori `(campo, messaggio)` della casella. `pin`: il PIN scritto ora
-/// (vuoto: resta quello salvato); `pin_set`: ne esiste già uno.
+/// (vuoto: resta quello salvato); `pin_set`: ne esiste già uno;
+/// `ring_seconds`: lo squillo dell'interno prima della casella.
 pub fn voicemail_box_errors(
     enabled: bool,
     pin: &str,
@@ -483,6 +487,7 @@ pub fn voicemail_box_errors(
     email: &str,
     max_seconds: u32,
     max_messages: u32,
+    ring_seconds: u32,
 ) -> Vec<(&'static str, &'static str)> {
     let mut errors = Vec::new();
     if !pin.is_empty() && !pin_text_valid(pin) {
@@ -499,6 +504,9 @@ pub fn voicemail_box_errors(
     }
     if !within(max_messages, VM_MESSAGES_RANGE) {
         errors.push(("max_messages", INVALID_VM_MESSAGES));
+    }
+    if !within(ring_seconds, VM_RING_RANGE) {
+        errors.push(("ring_seconds", INVALID_FILTER_RING));
     }
     errors
 }
@@ -624,6 +632,14 @@ pub const VOICEMAIL_DELETE_AFTER_HINT: &str =
     "Il messaggio si cancella dalla casella solo a invio riuscito con l'audio allegato.";
 pub const VOICEMAIL_ASK_PIN_HINT: &str =
     "Con *97 dal telefono dell'interno chiede il PIN; spento, entra subito.";
+pub const VOICEMAIL_FALLBACKS_DESCRIPTION: &str =
+    "Quando una chiamata all'interno finisce nella casella. Valgono con la casella attiva.";
+pub const VOICEMAIL_NO_ANSWER_HINT: &str =
+    "Squilla per il tempo scelto, poi il saluto «non disponibile».";
+pub const VOICEMAIL_BUSY_HINT: &str = "L'interno è già in chiamata: il saluto «occupato».";
+pub const VOICEMAIL_UNAVAILABLE_HINT: &str =
+    "Nessun telefono registrato: il saluto «non disponibile».";
+pub const VOICEMAIL_RING_HINT: &str = "Da 5 a 120 secondi, con «Se non risponde» acceso.";
 pub const VOICEMAIL_GREETINGS_HINT: &str =
     "I saluti si registrano dal telefono, entrando nella casella con *97.";
 pub const VOICEMAIL_LISTEN_HIDDEN: &str =

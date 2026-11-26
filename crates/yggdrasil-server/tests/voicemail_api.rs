@@ -371,6 +371,98 @@ async fn box_get_never_returns_the_pin() {
 }
 
 #[tokio::test]
+async fn box_options_of_the_extension_are_saved_and_generated() {
+    let f = fixture().await;
+    let app = app(&f.state);
+    let writer = cookie_for(
+        &f.state,
+        "acme",
+        "w",
+        &[(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let box_url = "/acme/extensions/100/voicemail";
+
+    // Predefinite: tutte accese, 20 s di squillo.
+    let (status, text) = send(&app, request("GET", box_url, &writer)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let view = json_of(&text);
+    assert_eq!(view["on_no_answer"], true, "{text}");
+    assert_eq!(view["on_busy"], true);
+    assert_eq!(view["on_unavailable"], true);
+    assert_eq!(view["ring_seconds"], 20);
+
+    let (status, text) = send(
+        &app,
+        json_request(
+            "PUT",
+            box_url,
+            &writer,
+            json!({
+                "enabled": true,
+                "pin": { "set": "4321" },
+                "on_busy": false,
+                "on_unavailable": false,
+                "ring_seconds": 35,
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let view = json_of(&text);
+    assert_eq!(view["on_no_answer"], true, "{text}");
+    assert_eq!(view["on_busy"], false);
+    assert_eq!(view["on_unavailable"], false);
+    assert_eq!(view["ring_seconds"], 35);
+    let extension = yggdrasil_telephony::extension::find_extension(&f.tenant.db, "100")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(extension.vm_on_no_answer && !extension.vm_on_busy && !extension.vm_on_unavailable);
+    assert_eq!(extension.vm_ring_s, 35);
+    // Il dialplan generato usa lo squillo salvato e salta i rami spenti.
+    let dialplan =
+        std::fs::read_to_string(f.state.asterisk_config_dir.join("extensions.conf")).unwrap();
+    assert!(
+        dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100,35)\n"),
+        "{dialplan}"
+    );
+    assert!(
+        dialplan.contains("\"=\"NOANSWER\"]?tenant-acme-vm_100,"),
+        "{dialplan}"
+    );
+    assert!(
+        !dialplan.contains("\"=\"BUSY\"]?tenant-acme-vm_100,"),
+        "{dialplan}"
+    );
+    assert!(
+        !dialplan.contains("\"=\"CHANUNAVAIL\"]?tenant-acme-vm_100,"),
+        "{dialplan}"
+    );
+
+    // Uno squillo fuori regola: 422 sul campo, e nulla cambia (nemmeno la
+    // casella).
+    for seconds in [4, 121] {
+        let (status, text) = send(
+            &app,
+            json_request(
+                "PUT",
+                box_url,
+                &writer,
+                json!({ "enabled": false, "ring_seconds": seconds }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        assert!(text.contains("squillo"), "{text}");
+    }
+    let (_, text) = send(&app, request("GET", box_url, &writer)).await;
+    let view = json_of(&text);
+    assert_eq!(view["enabled"], true, "{text}");
+    assert_eq!(view["ring_seconds"], 35);
+}
+
+#[tokio::test]
 async fn messages_list_masks_caller_without_personal_data() {
     let f = fixture().await;
     let app = app(&f.state);

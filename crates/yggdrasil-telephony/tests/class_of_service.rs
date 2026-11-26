@@ -35,6 +35,7 @@ fn base_extension() -> Extension {
         vm_on_no_answer: true,
         vm_on_busy: true,
         vm_on_unavailable: true,
+        vm_ring_s: 20,
         // Fisso: l'ora corrente può contenere le cifre del PIN cercate dai test.
         created_at: DateTime::from_millis(0),
     }

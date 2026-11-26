@@ -428,17 +428,18 @@ pub(super) fn main_dialplan(slug: &str, language: &str) -> String {
     )
 }
 
-/// Secondi di squillo dell'interno prima della casella, con «nessuna
-/// risposta» attiva. Senza tempo massimo il `Dial` di Asterisk squilla per
-/// sempre (il predefinito è di 136 anni) e un telefono che non risponde non
-/// porta mai alla casella (prova end-to-end del Task 11).
-pub const VOICEMAIL_RING_S: u32 = 20;
+/// Secondi di squillo predefiniti dell'interno prima della casella, con
+/// «nessuna risposta» attiva (vedi
+/// [`VOICEMAIL_RING_DEFAULT_S`](crate::extension::VOICEMAIL_RING_DEFAULT_S)).
+pub const VOICEMAIL_RING_S: u32 = crate::extension::VOICEMAIL_RING_DEFAULT_S;
 
-/// Tempo massimo del `Dial` dell'interno: [`VOICEMAIL_RING_S`] se la
-/// casella attiva prende le chiamate senza risposta, altrimenti nessuno.
-/// `has_box`: l'interno ha una casella utilizzabile.
+/// Tempo massimo del `Dial` dell'interno: lo squillo salvato nell'interno
+/// (`vm_ring_s`, nei limiti ammessi) se la casella attiva prende le
+/// chiamate senza risposta, altrimenti nessuno. `has_box`: l'interno ha una
+/// casella utilizzabile.
 pub(super) fn dial_timeout(extension: &Extension, has_box: bool) -> Option<u32> {
-    (has_box && extension.vm_on_no_answer).then_some(VOICEMAIL_RING_S)
+    let (min, max) = crate::extension::VOICEMAIL_RING_RANGE_S;
+    (has_box && extension.vm_on_no_answer).then_some(extension.vm_ring_s.clamp(min, max))
 }
 
 /// Passi dopo il `Dial` dell'interno con la casella attiva (§8.1): occupato

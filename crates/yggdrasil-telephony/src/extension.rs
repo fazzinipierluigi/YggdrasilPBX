@@ -31,6 +31,60 @@ fn default_max_devices() -> u8 {
     1
 }
 
+/// Secondi di squillo dell'interno prima della casella vocale, se l'interno
+/// non sceglie altro. Senza tempo massimo il `Dial` di Asterisk squilla per
+/// sempre (il predefinito è di 136 anni) e un telefono che non risponde non
+/// porta mai alla casella (prova end-to-end del Task 11).
+pub const VOICEMAIL_RING_DEFAULT_S: u32 = 20;
+/// Squillo prima della casella ammesso, in secondi (come quello del filtro
+/// segretaria).
+pub const VOICEMAIL_RING_RANGE_S: (u32, u32) = (5, 120);
+
+fn default_vm_ring_s() -> u32 {
+    VOICEMAIL_RING_DEFAULT_S
+}
+
+/// Quando una chiamata all'interno finisce nella sua casella vocale (se
+/// attiva) e dopo quanti secondi di squillo senza risposta. Un campo assente
+/// prende il predefinito: tutte accese, [`VOICEMAIL_RING_DEFAULT_S`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoicemailFallbacks {
+    /// Se non risponde entro `ring_seconds`.
+    pub on_no_answer: bool,
+    /// Se è occupato.
+    pub on_busy: bool,
+    /// Se non è registrato (o la chiamata non si instrada).
+    pub on_unavailable: bool,
+    /// Squillo prima della casella, con `on_no_answer` acceso.
+    pub ring_seconds: u32,
+}
+
+impl Default for VoicemailFallbacks {
+    fn default() -> Self {
+        Self {
+            on_no_answer: true,
+            on_busy: true,
+            on_unavailable: true,
+            ring_seconds: VOICEMAIL_RING_DEFAULT_S,
+        }
+    }
+}
+
+impl VoicemailFallbacks {
+    /// `InvalidValue` se lo squillo è fuori da [`VOICEMAIL_RING_RANGE_S`].
+    pub fn validate(&self) -> Result<(), TelephonyError> {
+        let (min, max) = VOICEMAIL_RING_RANGE_S;
+        if (min..=max).contains(&self.ring_seconds) {
+            Ok(())
+        } else {
+            Err(TelephonyError::InvalidValue(format!(
+                "squillo prima della casella non valido: da {min} a {max} secondi"
+            )))
+        }
+    }
+}
+
 /// Quando squilla il cellulare rispetto ai telefoni dell'interno. Serializzato
 /// con il tag `mode`: `{"mode":"together"}` o `{"mode":"after","seconds":N}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,10 +152,23 @@ pub struct Extension {
     /// Se non è registrato, squilla la casella vocale (se attiva).
     #[serde(default = "default_true")]
     pub vm_on_unavailable: bool,
+    /// Secondi di squillo prima della casella vocale, con `vm_on_no_answer`.
+    #[serde(default = "default_vm_ring_s")]
+    pub vm_ring_s: u32,
     pub created_at: DateTime,
 }
 
 impl Extension {
+    /// Le opzioni della casella vocale dell'interno.
+    pub fn voicemail_fallbacks(&self) -> VoicemailFallbacks {
+        VoicemailFallbacks {
+            on_no_answer: self.vm_on_no_answer,
+            on_busy: self.vm_on_busy,
+            on_unavailable: self.vm_on_unavailable,
+            ring_seconds: self.vm_ring_s,
+        }
+    }
+
     /// Elementi citati che ne bloccano la cancellazione: la classe di
     /// servizio e i passi del follow-me.
     pub fn references(&self) -> Vec<Ref> {
@@ -243,6 +310,7 @@ pub async fn create_extension_with_caller_id(
         vm_on_no_answer: true,
         vm_on_busy: true,
         vm_on_unavailable: true,
+        vm_ring_s: VOICEMAIL_RING_DEFAULT_S,
         created_at: DateTime::now(),
     };
     db.collection::<Extension>(EXTENSIONS_COLLECTION)
@@ -492,23 +560,24 @@ pub async fn clear_extension_pin(db: &Database, number: &str) -> Result<bool, Te
     Ok(result.matched_count > 0)
 }
 
-/// Quando squilla la casella vocale: se non risponde, se è occupato, se non
-/// è registrato. `false` se l'interno non esiste.
+/// Quando squilla la casella vocale (se non risponde, se è occupato, se non
+/// è registrato) e dopo quanti secondi di squillo. `InvalidValue` per uno
+/// squillo fuori regola; `false` se l'interno non esiste.
 pub async fn set_voicemail_fallbacks(
     db: &Database,
     number: &str,
-    on_no_answer: bool,
-    on_busy: bool,
-    on_unavailable: bool,
+    fallbacks: &VoicemailFallbacks,
 ) -> Result<bool, TelephonyError> {
+    fallbacks.validate()?;
     let result = db
         .collection::<Extension>(EXTENSIONS_COLLECTION)
         .update_one(
             doc! { "_id": number },
             doc! { "$set": {
-                "vm_on_no_answer": on_no_answer,
-                "vm_on_busy": on_busy,
-                "vm_on_unavailable": on_unavailable,
+                "vm_on_no_answer": fallbacks.on_no_answer,
+                "vm_on_busy": fallbacks.on_busy,
+                "vm_on_unavailable": fallbacks.on_unavailable,
+                "vm_ring_s": i64::from(fallbacks.ring_seconds),
             } },
         )
         .await?;

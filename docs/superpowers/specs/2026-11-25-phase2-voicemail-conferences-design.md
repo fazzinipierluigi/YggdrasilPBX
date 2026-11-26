@@ -118,7 +118,10 @@ Il pezzo 4 ha lasciato l'uscita «voicemail» del filtro segretaria in sospeso p
   - non disponibile, cioè non registrato: sì.
 
   Ognuna è un'opzione dell'interno. Il saluto dipende dal caso: «occupato» oppure «non
-  disponibile».
+  disponibile». Con «nessuna risposta» l'interno squilla per un tempo scelto, anche questo
+  opzione dell'interno: da 5 a 120 secondi, predefinito 20. REST e pannello le espongono con la
+  casella (`GET`/`PUT /{tenant}/extensions/{n}/voicemail`: `on_no_answer`, `on_busy`,
+  `on_unavailable`, `ring_seconds`); la TUI non modifica le caselle.
 - **Nuovo tipo di destinazione `voicemail`** (numero = interno della casella), con opzione del
   saluto da usare. Vale ovunque si sceglie una destinazione del pezzo 3, compresa l'uscita
   «nessuna risposta» del filtro segretaria. Una destinazione verso una casella non attiva è
