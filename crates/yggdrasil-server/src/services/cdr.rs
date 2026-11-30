@@ -12,10 +12,14 @@
 //! nazionale della parte). Numeri mostrati e censurati partono dall'E.164
 //! salvato alla scrittura.
 
-use super::ServiceError;
+use super::{ServiceError, audit};
 use crate::tenant::{AppState, TenantContext};
+use axum::body::Bytes;
+use futures::stream::{self, Stream, StreamExt};
+use mongodb::Cursor;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::cdr::country::is_known_country;
+use yggdrasil_telephony::cdr::export::{Masking, csv_header, csv_row};
 use yggdrasil_telephony::cdr::number::{
     MASKED_NAME, NormalizedNumber, display_number, mask_number, national_digits, normalize,
 };
@@ -60,6 +64,93 @@ pub async fn search(
         has_more,
         settings,
     })
+}
+
+/// Righe massime di un'esportazione; oltre, il filtro va ristretto.
+pub const EXPORT_MAX_ROWS: u64 = 100_000;
+
+/// Esporta in CSV (flusso di byte) i record che soddisfano `filter`, già
+/// censurati come nel pannello (`numbers_visible`: `PersonalData: Lettura`).
+/// Prima conta i record: sopra [`EXPORT_MAX_ROWS`] risponde `TooMany` senza
+/// generare nulla. Poi scrive la voce di audit (utente `user`, filtri e
+/// numero di righe; se non riesce non esce nessun dato) e restituisce il
+/// flusso: intestazione, poi una riga per record, letti uno alla volta. Le
+/// chiamate arrivate fra il conteggio e il flusso possono mancare, e il
+/// flusso si ferma comunque a [`EXPORT_MAX_ROWS`] righe.
+pub async fn export(
+    _state: &AppState,
+    tenant: &TenantContext,
+    mut filter: CdrFilter,
+    numbers_visible: bool,
+    user: &str,
+) -> Result<impl Stream<Item = Bytes> + Send + use<>, ServiceError> {
+    let settings = settings::get_settings(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?;
+    filter.default_country = settings.default_country.clone();
+    filter.numbers_allowed = numbers_visible;
+    let rows = store::count(&tenant.db, &filter)
+        .await
+        .map_err(ServiceError::internal)?;
+    if rows > EXPORT_MAX_ROWS {
+        return Err(ServiceError::TooMany {
+            message: format!(
+                "troppe righe da esportare (massimo {EXPORT_MAX_ROWS}): restringere i filtri"
+            ),
+        });
+    }
+    audit::record(
+        &tenant.db,
+        user,
+        audit::CDR_EXPORT,
+        &export_subject(&filter, rows),
+    )
+    .await?;
+    let cursor = store::cursor(&tenant.db, &filter, EXPORT_MAX_ROWS as u32)
+        .await
+        .map_err(ServiceError::internal)?;
+    let timezone = jiff::tz::TimeZone::get(&settings.timezone).unwrap_or(jiff::tz::TimeZone::UTC);
+    let masking = Masking {
+        direction_label: yggdrasil_ui::server::direction_label,
+        outcome_label: yggdrasil_ui::server::outcome_label,
+    };
+    let header = stream::once(std::future::ready(Bytes::from(csv_header())));
+    let body = stream::unfold(
+        (cursor, settings, timezone),
+        move |(mut cursor, settings, timezone): (Cursor<CdrRecord>, TenantSettings, _)| async move {
+            match cursor.next().await {
+                Some(Ok(record)) => {
+                    let record = censor(record, &settings, numbers_visible);
+                    let line = csv_row(&record, &masking, &timezone);
+                    Some((Bytes::from(line), (cursor, settings, timezone)))
+                }
+                Some(Err(error)) => {
+                    // L'intestazione è già partita: il file si chiude qui.
+                    tracing::error!("esportazione del registro interrotta: {error}");
+                    None
+                }
+                None => None,
+            }
+        },
+    );
+    Ok(header.chain(body))
+}
+
+/// Oggetto della voce di audit: righe e filtri. Il numero cercato è quello
+/// digitato dall'utente, nessun dato dei record.
+fn export_subject(filter: &CdrFilter, rows: u64) -> String {
+    let date = |at: Option<mongodb::bson::DateTime>| {
+        at.and_then(|at| at.try_to_rfc3339_string().ok())
+            .unwrap_or_default()
+    };
+    format!(
+        "righe={rows};numero={};da={};a={};direzione={};esito={}",
+        filter.number.as_deref().map(str::trim).unwrap_or_default(),
+        date(filter.from),
+        date(filter.to),
+        filter.direction.map_or("", |value| value.as_storage_str()),
+        filter.outcome.map_or("", |value| value.as_storage_str()),
+    )
 }
 
 /// Il record nella forma che l'utente può vedere: numeri esterni completi

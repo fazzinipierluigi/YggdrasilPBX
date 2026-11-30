@@ -56,9 +56,9 @@ rust-embed = { workspace = true, features = ["interpolate-folder-path", "debug-e
 libc = "0.2.189"
 lettre = { workspace = true }
 notify = { workspace = true }
+futures = { workspace = true }
 
 [dev-dependencies]
-futures = { workspace = true }
 yggdrasil-server = { path = ".", features = ["test-fixtures"] }
 rcgen = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }

@@ -55,6 +55,9 @@ pub enum ServiceError {
         field: &'static str,
         message: String,
     },
+    /// L'esportazione supera il numero massimo di righe: va ristretto il
+    /// filtro (422).
+    TooMany { message: String },
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -63,9 +66,9 @@ impl ServiceError {
     /// Codice HTTP restituito dalle API REST per questo esito.
     pub fn status(&self) -> StatusCode {
         match self {
-            ServiceError::Invalid { .. } | ServiceError::ReferenceMissing { .. } => {
-                StatusCode::UNPROCESSABLE_ENTITY
-            }
+            ServiceError::Invalid { .. }
+            | ServiceError::ReferenceMissing { .. }
+            | ServiceError::TooMany { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             ServiceError::Malformed { .. } => StatusCode::BAD_REQUEST,
             ServiceError::NotFound => StatusCode::NOT_FOUND,
             ServiceError::Duplicate { .. }
@@ -126,6 +129,7 @@ impl IntoResponse for ServiceError {
             | ServiceError::ReferenceMissing { message, .. }
             | ServiceError::HostUnavailable { message }
             | ServiceError::TooLarge { message, .. }
+            | ServiceError::TooMany { message }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
             ServiceError::InUse { by } => {
                 tracing::info!("cancellazione rifiutata: in uso da {}", by.join(", "));
