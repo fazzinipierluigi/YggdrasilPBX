@@ -16,7 +16,9 @@ use ratatui::text::Line;
 use serde_json::Value;
 
 use yggdrasil_ui::call_apps::seconds_label;
-use yggdrasil_ui::recordings::{ANNOUNCE_BEEP_WARNING, ON_DEMAND_NOTE, origin_text, size_label};
+use yggdrasil_ui::recordings::{
+    ANNOUNCE_BEEP_BASE, ANNOUNCE_BEEP_TUI_HINT, ON_DEMAND_NOTE, ORIGINS, origin_text, size_label,
+};
 use yggdrasil_ui::server::{AccessLevel, ManageError, Permissions};
 
 use crate::protocol::{
@@ -45,17 +47,21 @@ const DELETE_WARNING: &str = "Il file e i dati della registrazione spariscono. I
 /// Descrizione dell'origine («Coda Vendite»): le stesse frasi del pannello.
 pub fn origin_label(origin: &Value) -> String {
     let text = |key: &str| origin.get(key).and_then(Value::as_str).unwrap_or("");
-    let subject = match text("kind") {
+    let kind = text("kind");
+    if !ORIGINS.iter().any(|(value, _)| *value == kind) {
+        return "—".to_string();
+    }
+    let subject = match kind {
         "extension" => text("number"),
         "on_demand" => text("extension"),
         _ => text("name"),
     };
-    match text("kind") {
-        "inbound_route" | "outbound_route" | "queue" | "extension" | "on_demand" | "conference" => {
-            origin_text(text("kind"), subject).trim_end().to_string()
-        }
-        _ => "—".to_string(),
-    }
+    origin_text(kind, subject).trim_end().to_string()
+}
+
+/// Avviso del bip nella TUI: la frase condivisa e il suggerimento della TUI.
+fn beep_warning() -> String {
+    format!("{ANNOUNCE_BEEP_BASE} {ANNOUNCE_BEEP_TUI_HINT}")
 }
 
 fn or_dash(value: &str) -> &str {
@@ -164,7 +170,7 @@ impl Kind for Recordings {
             muted_style(),
         )];
         if list.announce_sound.as_deref().is_none_or(str::is_empty) {
-            lines.push(Line::styled(ANNOUNCE_BEEP_WARNING, error_style()));
+            lines.push(Line::styled(beep_warning(), error_style()));
         }
         if list.has_more {
             lines.push(Line::styled(MORE_RECORDINGS, muted_style()));
@@ -357,8 +363,7 @@ pub fn intro(target: RecordTarget, view: &RecordOptionsView) -> Option<String> {
         RecordTarget::Room => options.enabled,
         _ => options.enabled && options.announce,
     };
-    (on && view.announce_missing && options.announce_sound.is_empty())
-        .then(|| ANNOUNCE_BEEP_WARNING.to_string())
+    (on && view.announce_missing && options.announce_sound.is_empty()).then(beep_warning)
 }
 
 /// Le opzioni dai campi del modulo; `None` se il modulo non le ha (non

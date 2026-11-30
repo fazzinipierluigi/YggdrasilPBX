@@ -10,14 +10,14 @@
 
 use crate::components::ui::alert::{Alert, AlertDescription};
 use crate::components::ui::badge::{Badge, BadgeVariant};
-use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::button::{Button, ButtonClass, ButtonSize, ButtonVariant};
 use crate::components::ui::field::{Field, FieldError, FieldLabel};
 use crate::components::ui::input::{Input, InputType};
 use crate::pages::destination::{NumberInput, SoundField};
 use crate::pages::manage::{
     DateField, DetailItem, EmptyState, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading,
     PaginationBar, SectionCard, SelectField, SuccessNotice, encode_query, field_error,
-    general_error, link_button_class, use_hydrated,
+    general_error, use_hydrated,
 };
 use crate::pages::sounds::ListenButton;
 use crate::pages::{PageHeader, TenantShell, path_param};
@@ -37,6 +37,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
 use std::rc::Rc;
 use std::sync::Arc;
+use tw_merge::IntoTailwindClass;
 
 /// Campi dei filtri che il server può segnalare.
 const FIELDS: &[&str] = &["number", "from", "to", "extension", "origin"];
@@ -277,16 +278,16 @@ fn party(number: &str) -> AnyView {
 fn RecordingsGrid(rows: Vec<RecordingRow>, tenant: String, can_write: bool) -> impl IntoView {
     let columns = vec![
         GridColumn::new("started", "Inizio", 200).class("font-mono tabular-nums"),
-        GridColumn::new("caller", "Da", 140).grow().hideable(),
-        GridColumn::new("called", "A", 140).grow().hideable(),
-        GridColumn::new("origin", "Origine", 150).grow(),
-        GridColumn::new("duration", "Durata", 80)
+        GridColumn::new("caller", "Da", 138).grow().hideable(),
+        GridColumn::new("called", "A", 138).grow().hideable(),
+        GridColumn::new("origin", "Origine", 220).grow(),
+        GridColumn::new("duration", "Durata", 90)
             .hideable()
             .class("font-mono tabular-nums"),
-        GridColumn::new("size", "Dimensione", 100)
+        GridColumn::new("size", "Dimensione", 110)
             .hideable()
             .class("tabular-nums"),
-        GridColumn::new("commands", "Azioni", if can_write { 330 } else { 250 }),
+        GridColumn::new("commands", "Azioni", if can_write { 250 } else { 190 }),
     ];
     let rows = Signal::stored(rows);
     let cell = {
@@ -338,9 +339,15 @@ fn RecordingActions(row: RecordingRow, tenant: String, can_write: bool) -> impl 
         view! {
             <span data-name="RecordingPlayer" class="contents">
                 <ListenButton url=listen_url />
-                <a class=link_button_class(ButtonVariant::Outline) href=download_url rel="external" download="">
+                <a
+                    class=ButtonClass { variant: ButtonVariant::Outline, size: ButtonSize::IconSm }.to_class()
+                    href=download_url
+                    rel="external"
+                    download=""
+                    title="Scarica"
+                >
                     <Download />
-                    "Scarica"
+                    <span class="sr-only">"Scarica"</span>
                 </a>
             </span>
         }

@@ -371,11 +371,13 @@ async fn recordings_page_renders_for_privacy_admin() {
     let masked = page(&router, "/acme/admin/recordings", &reader).await;
     assert_eq!(masked.status, StatusCode::OK, "{}", masked.body);
     assert!(!masked.body.contains("3331234567"), "{}", masked.body);
-    // «Cancella» compare anche nel selettore delle date: si contano i
-    // pulsanti, due righe in più per chi può scrivere.
+    // «Cancella» compare anche nel selettore delle date: la differenza fra chi
+    // scrive e chi legge è un pulsante per ogni riga dell'elenco.
+    let rows = list.body.matches("data-slot=\"grid-row\"").count();
+    assert!(rows > 0, "{}", list.body);
     assert_eq!(
         list.body.matches(">Cancella<").count(),
-        masked.body.matches(">Cancella<").count() + 2,
+        masked.body.matches(">Cancella<").count() + rows,
         "{}",
         masked.body
     );

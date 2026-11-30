@@ -80,6 +80,17 @@ pub fn retention_confirmation(count: u64) -> Option<String> {
 /// l'avviso acceso.
 pub const ANNOUNCE_BEEP_WARNING: &str = "Nessun audio scelto per l'avviso: chi viene registrato sente un bip. Scegli un audio della libreria nella pagina Registrazioni.";
 
+/// La frase dell'avviso senza il suggerimento: la TUI ci aggiunge il suo.
+pub const ANNOUNCE_BEEP_BASE: &str =
+    "Nessun audio scelto per l'avviso: chi viene registrato sente un bip.";
+
+/// Suggerimento del pannello web (dopo [`ANNOUNCE_BEEP_BASE`]).
+pub const ANNOUNCE_BEEP_WEB_HINT: &str =
+    "Scegli un audio della libreria nella pagina Registrazioni.";
+
+/// Suggerimento della TUI, che non sceglie l'audio dell'avviso.
+pub const ANNOUNCE_BEEP_TUI_HINT: &str = "Si sceglie dal pannello web, nella pagina Registrazioni.";
+
 /// Sotto la scelta dell'audio dell'avviso del tenant.
 pub const ANNOUNCE_HINT: &str = "L'audio che si sente prima di collegare una chiamata registrata per regola. Ogni regola può usarne un altro.";
 
@@ -191,6 +202,14 @@ mod tests {
             );
         }
         assert_eq!(retention_error("30"), None);
+    }
+
+    #[test]
+    fn beep_warning_is_base_plus_web_hint() {
+        assert_eq!(
+            ANNOUNCE_BEEP_WARNING,
+            format!("{ANNOUNCE_BEEP_BASE} {ANNOUNCE_BEEP_WEB_HINT}")
+        );
     }
 
     #[test]

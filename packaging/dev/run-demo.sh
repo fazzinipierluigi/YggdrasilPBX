@@ -257,6 +257,8 @@ seed_recordings() {
     local root=/var/lib/yggdrasil/asterisk/asterisk-var/recordings/demo
     local day
     day=$(date -u +%Y/%m/%d)
+    docker exec "$name" sh -c 'command -v python3 >/dev/null' ||
+        die "python3 manca nel container della demo: serve a seed_recordings per scrivere i file WAV di prova"
     docker exec "$name" sh -c "mkdir -p '$root/$day' && python3 - '$root/$day' <<'PYEOF'
 import math, struct, sys, wave
 for name, hz, seconds in [('rec-coda.wav', 440, 6), ('rec-tasto.wav', 523, 4), ('rec-sala.wav', 330, 8)]:
