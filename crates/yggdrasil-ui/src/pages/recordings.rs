@@ -31,7 +31,7 @@ use crate::server::{
     RecordingSettingsView, RecordingsQuery, RecordingsView, current_permissions, format_duration,
     recording_retention_preview, recording_settings_get, recording_settings_save, recordings_list,
 };
-use icons::{Download, Mic, Search};
+use icons::{Download, Mic, Search, Trash2};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
@@ -277,17 +277,17 @@ fn party(number: &str) -> AnyView {
 #[component]
 fn RecordingsGrid(rows: Vec<RecordingRow>, tenant: String, can_write: bool) -> impl IntoView {
     let columns = vec![
-        GridColumn::new("started", "Inizio", 200).class("font-mono tabular-nums"),
-        GridColumn::new("caller", "Da", 138).grow().hideable(),
-        GridColumn::new("called", "A", 138).grow().hideable(),
-        GridColumn::new("origin", "Origine", 220).grow(),
-        GridColumn::new("duration", "Durata", 90)
+        GridColumn::new("started", "Inizio", 196).class("font-mono tabular-nums"),
+        GridColumn::new("caller", "Da", 148).grow().hideable(),
+        GridColumn::new("called", "A", 148).grow().hideable(),
+        GridColumn::new("origin", "Origine", 190).grow(),
+        GridColumn::new("duration", "Durata", 100)
             .hideable()
             .class("font-mono tabular-nums"),
-        GridColumn::new("size", "Dimensione", 110)
+        GridColumn::new("size", "Peso", 90)
             .hideable()
             .class("tabular-nums"),
-        GridColumn::new("commands", "Azioni", if can_write { 250 } else { 190 }),
+        GridColumn::new("commands", "Azioni", if can_write { 234 } else { 190 }),
     ];
     let rows = Signal::stored(rows);
     let cell = {
@@ -297,7 +297,10 @@ fn RecordingsGrid(rows: Vec<RecordingRow>, tenant: String, can_write: bool) -> i
             "started" => row.started.clone().into_any(),
             "caller" => party(&row.caller),
             "called" => party(&row.called),
-            "origin" => row.origin.clone().into_any(),
+            "origin" => {
+                    // Fino a due righe: il nome dell'origine non si taglia.
+                    view! { <span class="line-clamp-2 whitespace-normal break-words leading-tight">{row.origin.clone()}</span> }.into_any()
+                }
             "duration" => format_duration(i64::from(row.duration_s) * 1000).into_any(),
             "size" => size_label(row.size_bytes).into_any(),
             _ => view! { <RecordingActions row=row.clone() tenant=tenant.clone() can_write=can_write /> }
@@ -359,9 +362,10 @@ fn RecordingActions(row: RecordingRow, tenant: String, can_write: bool) -> impl 
             <Show
                 when=move || confirming.get()
                 fallback=move || view! {
-                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button"
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::IconSm attr:r#type="button" attr:title="Cancella"
                         attr:disabled=move || !hydrated.get() on:click=move |_| confirming.set(true)>
-                        "Cancella"
+                        <Trash2 />
+                        <span class="sr-only">"Cancella"</span>
                     </Button>
                 }
             >
@@ -387,7 +391,7 @@ fn RecordingActions(row: RecordingRow, tenant: String, can_write: bool) -> impl 
     let alert_tenant = tenant.clone();
     view! {
         <div class="flex flex-wrap items-center gap-1.5">
-            {listen}
+            <div class:contents=move || !confirming.get() class:hidden=move || confirming.get()>{listen}</div>
             {write}
             {move || error.get().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
         </div>
