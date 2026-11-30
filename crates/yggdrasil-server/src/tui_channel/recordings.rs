@@ -173,14 +173,50 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
                 return Err(ManageError::general(ACCESS_DENIED));
             }
             let (state, tenant) = tenant_call(&t, object_permission(target, true)).await?;
+            // Prima i controlli: un errore delle opzioni non deve arrivare
+            // dopo un salvataggio riuscito.
+            validate(&tenant, target, &key, &options).await?;
             let saved = Box::pin(super::dispatch::run(*save, t)).await?;
             options_set(&state, &tenant, target, &key, &options)
                 .await
-                .map_err(service_error)?;
+                .map_err(|_| ManageError::general(SAVED_WITHOUT_OPTIONS))?;
             Ok(saved)
         }
         // Le altre operazioni non passano da qui.
         _ => Err(ManageError::general(SERVICE_UNAVAILABLE)),
+    }
+}
+
+/// Il salvataggio è riuscito e le opzioni no (per esempio l'oggetto è sparito
+/// nel frattempo): l'utente riprova.
+const SAVED_WITHOUT_OPTIONS: &str =
+    "Salvato, ma le opzioni di registrazione no: riprova a salvare.";
+const INVALID_SOUND: &str =
+    "Nome dell'audio dell'avviso non valido: al massimo 64 caratteri, senza caratteri di controllo";
+
+/// Controlli sulle opzioni, con le regole del servizio (il dominio per la
+/// sala, il valore della regola per l'interno), prima di salvare altro.
+async fn validate(
+    tenant: &TenantContext,
+    target: RecordTarget,
+    key: &str,
+    options: &RecordOptions,
+) -> Result<(), ManageError> {
+    let sound = options.announce_sound.trim();
+    if sound.chars().count() > 64 || sound.chars().any(char::is_control) {
+        return Err(ManageError::at("record_announce_sound", INVALID_SOUND));
+    }
+    match target {
+        RecordTarget::Extension => mode(&options.mode).map(|_| ()),
+        RecordTarget::Room => {
+            let room = conference_domain::find_room(&tenant.db, key)
+                .await
+                .map_err(|_| ManageError::general(SERVICE_UNAVAILABLE))?
+                .ok_or_else(|| ManageError::general(NOT_FOUND))?;
+            conference_domain::room_validation(&room)
+                .map_err(|error| ManageError::general(&error.to_string()))
+        }
+        _ => Ok(()),
     }
 }
 

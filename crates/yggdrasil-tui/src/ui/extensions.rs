@@ -66,6 +66,7 @@ impl Kind for Extensions {
     const SECTION: Section = Section::Extensions;
     const LIST_PERIOD: Option<std::time::Duration> = Some(PERIOD);
     const DETAIL_PERIOD: Option<std::time::Duration> = Some(PERIOD);
+    const EDIT_LAST_OPTIONAL: bool = true;
     const NOUN: (&'static str, &'static str) = ("interno", "interni");
     const EMPTY_TITLE: &'static str = "Nessun interno";
     const EMPTY_WRITE: &'static str =

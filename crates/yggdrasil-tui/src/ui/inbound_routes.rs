@@ -173,6 +173,7 @@ impl Kind for InboundRoutes {
     type Extra = Option<InboundRulesView>;
 
     const SECTION: Section = Section::InboundRoutes;
+    const EDIT_LAST_OPTIONAL: bool = true;
     const NOUN: (&'static str, &'static str) = ("rotta", "rotte");
     const EMPTY_TITLE: &'static str = "Nessuna rotta in entrata";
     const EMPTY_WRITE: &'static str = "Crea la prima rotta (tasto n) per far arrivare le chiamate dei tuoi numeri a un interno o a una coda.";

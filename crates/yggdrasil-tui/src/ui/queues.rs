@@ -338,6 +338,7 @@ impl Kind for Queues {
 
     const SECTION: Section = Section::Queues;
     const DETAIL_PERIOD: Option<std::time::Duration> = Some(PERIOD);
+    const EDIT_LAST_OPTIONAL: bool = true;
     const NOUN: (&'static str, &'static str) = ("coda", "code");
     const EMPTY_TITLE: &'static str = "Nessuna coda";
     const EMPTY_WRITE: &'static str =

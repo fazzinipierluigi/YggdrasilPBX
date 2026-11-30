@@ -3276,6 +3276,48 @@ async fn dispatch_enforces_permissions_for_recordings() {
         );
     }
 
+    // Salvataggio riuscito e opzioni no (oggetto delle opzioni sparito):
+    // il messaggio lo dice. Un audio non valido si rifiuta prima di salvare.
+    let error = gestore
+        .call(Op::RecordedSave {
+            save: Box::new(save("")),
+            target: RecordTarget::Extension,
+            key: "999".into(),
+            options: RecordOptions::default(),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        error.message.starts_with("Salvato, ma le opzioni"),
+        "{error:?}"
+    );
+    let error = gestore
+        .call(Op::RecordedSave {
+            save: Box::new(Op::ExtensionUpdate {
+                input: ExtensionInput {
+                    number: "101".into(),
+                    display_name: "Mai salvato".into(),
+                    outbound_caller_id: String::new(),
+                },
+            }),
+            target: RecordTarget::Extension,
+            key: "101".into(),
+            options: RecordOptions {
+                announce_sound: "x".repeat(65),
+                ..RecordOptions::default()
+            },
+        })
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("non valido"), "{error:?}");
+    let name = gestore
+        .call(Op::ExtensionGet {
+            number: "101".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(name["display_name"], "Nuovo nome");
+
     // Sala: il tasto accende la registrazione e il resto resta.
     gestore
         .call(Op::RecordOptionsSet {

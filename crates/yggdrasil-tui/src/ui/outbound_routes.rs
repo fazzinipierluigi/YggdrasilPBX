@@ -109,6 +109,7 @@ impl Kind for OutboundRoutes {
     type Extra = Option<OutboundRulesView>;
 
     const SECTION: Section = Section::OutboundRoutes;
+    const EDIT_LAST_OPTIONAL: bool = true;
     const NOUN: (&'static str, &'static str) = ("rotta", "rotte");
     const EMPTY_TITLE: &'static str = "Nessuna rotta in uscita";
     const EMPTY_WRITE: &'static str =

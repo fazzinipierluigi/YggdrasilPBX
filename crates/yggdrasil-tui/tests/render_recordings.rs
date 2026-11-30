@@ -523,3 +523,33 @@ fn room_toggle_sends_the_new_value() {
         }]
     );
 }
+
+#[test]
+fn failed_options_read_still_opens_the_form_and_saves_only_the_object() {
+    let mut app = tenant(
+        Permissions::all(AccessLevel::Scrittura),
+        AccessLevel::Nessuno,
+    );
+    open(&mut app, "Code");
+    reply(&mut app, Section::Queues, Fetch::List, queue_list());
+    press(&mut app, KeyCode::Char('e'));
+    reply(&mut app, Section::Queues, Fetch::EditForm, json!([]));
+    app.on_reply(
+        Purpose::Manage(Section::Queues, Fetch::EditForm),
+        Err(yggdrasil_tui::ClientError::Manage(
+            yggdrasil_tui::ManageError::general("Database non raggiungibile"),
+        )),
+    );
+    let out = screen(&app);
+    assert!(out.contains("Modifica coda 500"), "{out}");
+    assert!(
+        out.contains("Opzioni di registrazione non disponibili"),
+        "{out}"
+    );
+    assert!(!out.contains("Avviso della registrazione"), "{out}");
+    // Il salvataggio è quello dell'oggetto, senza opzioni inventate.
+    assert!(matches!(
+        submitted(&press(&mut app, KeyCode::Enter)),
+        Op::QueueUpdate { .. }
+    ));
+}

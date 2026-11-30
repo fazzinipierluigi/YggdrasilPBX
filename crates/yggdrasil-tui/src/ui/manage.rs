@@ -267,6 +267,10 @@ pub trait Kind: Clone + fmt::Debug {
     /// sezioni che la TUI mostra soltanto (le caselle e le sale si
     /// modificano dal pannello): senza `n`, `e`, `d` e senza i loro tasti.
     const EDITABLE: bool = true;
+    /// L'ultima lettura di [`Kind::edit_fetch`] è facoltativa: se fallisce il
+    /// modulo si apre lo stesso e `edit_form` riceve `null` al suo posto
+    /// (le opzioni «Registra»).
+    const EDIT_LAST_OPTIONAL: bool = false;
     /// Livello che apre il dettaglio (le classi si vedono con `Elenco`).
     const DETAIL_LEVEL: AccessLevel = AccessLevel::Lettura;
     fn list_op() -> Op;
@@ -984,6 +988,15 @@ impl<K: Kind> Manage<K> {
                     }
                     Ok(_) => {
                         pending.failed += 1;
+                        Effects::default()
+                    }
+                    Err(_)
+                        if fetch == Fetch::EditForm
+                            && K::EDIT_LAST_OPTIONAL
+                            && pending.failed == 0
+                            && pending.received() + 1 == pending.expected =>
+                    {
+                        pending.got.push(Value::Null);
                         Effects::default()
                     }
                     Err(error) => {

@@ -38,6 +38,9 @@ pub struct Recordings;
 pub const MISSING_ANNOUNCE_SOUND: &str = "Nessun audio dell'avviso scelto: dove l'avviso è acceso si sente un bip. Scegli l'audio dalle impostazioni delle registrazioni nel pannello web.";
 /// Nota accanto all'opzione «può registrare a richiesta» (spec §2).
 pub const ON_DEMAND_NOTE: &str = "Con *1 acceso, chi digita *1 verso un risponditore esterno (per esempio un menu bancario) avvia la registrazione invece di mandare le cifre.";
+/// Lettura delle opzioni fallita: il modulo salva solo l'oggetto.
+pub const UNAVAILABLE: &str =
+    "Opzioni di registrazione non disponibili: il salvataggio non le tocca.";
 const EDIT_ELSEWHERE: &str = "Le registrazioni si ascoltano e si scaricano dal pannello web o dall'API REST: la TUI mostra solo l'elenco e cancella.";
 const MORE_RECORDINGS: &str =
     "Ci sono altre registrazioni oltre queste: per vederle usa i filtri del pannello web.";
@@ -368,6 +371,7 @@ pub fn extend_overlay(
     view: Option<&RecordOptionsView>,
 ) {
     let Some(view) = view else {
+        overlay.intro.push(UNAVAILABLE.to_string());
         return;
     };
     overlay.intro.extend(intro(target, view));
