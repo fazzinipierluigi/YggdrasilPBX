@@ -391,6 +391,48 @@ fn the_recording_spool_exists() {
     assert!(dir.path().join("asterisk-var/spool/recording").is_dir());
 }
 
+/// Le registrazioni delle chiamate e i tratti del tasto in chiamata: solo
+/// il proprietario, anche se Asterisk le aveva già create con 0755.
+#[test]
+fn the_recording_directories_are_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().join("config"));
+    let monitor = dir.path().join("asterisk-var/spool/monitor");
+    std::fs::create_dir_all(&monitor).unwrap();
+    std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    generate_minimal_config(&config).unwrap();
+    for path in [monitor, dir.path().join("asterisk-var/recordings")] {
+        let meta = std::fs::metadata(&path).unwrap();
+        assert!(meta.is_dir(), "{}", path.display());
+        assert_eq!(
+            meta.permissions().mode() & 0o777,
+            0o700,
+            "{}",
+            path.display()
+        );
+    }
+}
+
+/// `features.conf` porta il tasto di registrazione `*1`.
+#[test]
+fn features_conf_maps_the_recording_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().join("config"));
+    generate_minimal_config(&config).unwrap();
+    let text = std::fs::read_to_string(
+        dir.path()
+            .join("config")
+            .join(yggdrasil_asterisk_supervisor::FEATURES_CONF),
+    )
+    .unwrap();
+    assert_eq!(text, yggdrasil_asterisk_supervisor::FEATURES_CONF_TEXT);
+    assert!(text.contains("[featuremap]\nautomixmon => *1\n"), "{text}");
+    assert!(
+        text.contains("ygg_recdeny => *1,self,Playback,beeperr\n"),
+        "{text}"
+    );
+}
+
 /// `voicemail.conf` nasce con permessi 0640 e senza caselle, e non sostituisce
 /// mai quello generato dalla telefonia (con i PIN).
 #[test]

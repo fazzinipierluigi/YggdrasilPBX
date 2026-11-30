@@ -29,6 +29,25 @@ pub fn voicemail_spool_dir(data_dir: &Path) -> PathBuf {
 /// (`yggdrasil_telephony::config_gen::VOICEMAIL_CONF`).
 pub const VOICEMAIL_CONF: &str = "voicemail.conf";
 
+/// File delle funzioni in chiamata (`yggdrasil_telephony::config_gen::FEATURES_CONF`).
+pub const FEATURES_CONF: &str = "features.conf";
+
+/// Testo di [`FEATURES_CONF`], identico a quello di
+/// `yggdrasil_telephony::config_gen::render_features_conf` (i due crate non
+/// dipendono l'uno dall'altro: un test di `yggdrasil-server` li confronta).
+/// `*1` avvia e ferma la registrazione a richiesta (`automixmon`, acceso
+/// solo dalle opzioni `X`/`x` di `Dial` e `Queue`); con una registrazione per
+/// regola lo stesso `*1` è `ygg_recdeny`, che suona il bip d'errore.
+pub const FEATURES_CONF_TEXT: &str = "; Generato da yggdrasil: le modifiche a mano vanno perse.\n\
+     [general]\n\
+     recordingfailsound = beeperr\n\
+     \n\
+     [featuremap]\n\
+     automixmon => *1\n\
+     \n\
+     [applicationmap]\n\
+     ygg_recdeny => *1,self,Playback,beeperr\n";
+
 /// Crea `path` con `contents` e permessi `mode`, solo se non esiste.
 fn write_if_missing(path: &Path, contents: &str, mode: u32) -> Result<(), SupervisorError> {
     use std::io::Write;
@@ -73,8 +92,19 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
     // Asterisk non crea da sé le directory di lavoro dichiarate qui sotto.
     // Ospitano chiavi e database: solo il proprietario, anche se esistevano già.
     // `spool/recording` serve alle registrazioni ARI (`*77`): senza, Asterisk
-    // le rifiuta con «No such file or directory».
-    for dir in ["", "spool", "spool/recording", "run", "log"] {
+    // le rifiuta con «No such file or directory». `recordings` raccoglie le
+    // registrazioni delle chiamate, `spool/monitor` i tratti del tasto in
+    // chiamata (`automixmon` scrive solo lì): Asterisk la creerebbe da sé, ma
+    // con `0755`.
+    for dir in [
+        "",
+        "spool",
+        "spool/recording",
+        "spool/monitor",
+        "recordings",
+        "run",
+        "log",
+    ] {
         let path = config.data_dir.join("asterisk-var").join(dir);
         std::fs::create_dir_all(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
@@ -184,6 +214,10 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
             datadir.join("moh").display()
         ),
     )?;
+
+    // Funzioni in chiamata: il tasto di registrazione `*1`. Testo fisso,
+    // letto da Asterisk all'avvio.
+    std::fs::write(config.config_dir.join(FEATURES_CONF), FEATURES_CONF_TEXT)?;
 
     // Caselle vocali: il file lo scrive la telefonia con i PIN (permessi
     // 0640, che `app_voicemail` conserva quando lo riscrive al cambio del PIN

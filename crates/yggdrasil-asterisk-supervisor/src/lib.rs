@@ -25,7 +25,8 @@ mod status;
 mod supervisor;
 
 pub use asterisk_config::{
-    TENANT_MOH_CONF, VOICEMAIL_CONF, generate_minimal_config, sounds_base_dir, voicemail_spool_dir,
+    FEATURES_CONF, FEATURES_CONF_TEXT, TENANT_MOH_CONF, VOICEMAIL_CONF, generate_minimal_config,
+    sounds_base_dir, voicemail_spool_dir,
 };
 pub use config::{BackoffConfig, SupervisorConfig, next_delay};
 pub use control::{AsteriskDesired, control_channel};

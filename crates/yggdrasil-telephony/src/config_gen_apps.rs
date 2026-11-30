@@ -310,6 +310,8 @@ pub(super) struct AppTargets<'a> {
     pub boxes: BTreeMap<&'a str, &'a VoicemailBox>,
     /// Sale di conferenza valide, per numero.
     pub rooms: BTreeMap<&'a str, &'a ConferenceRoom>,
+    /// Registrazioni del tenant (vedi `config_gen_recording.rs`).
+    pub recording: &'a super::rec::TenantRecording<'a>,
     /// Quello che le destinazioni scritte chiedono. [`AppTargets::steps`]
     /// lo riempie, [`AppTargets::final_contexts`] lo legge: va chiamata dopo
     /// tutte le destinazioni (`finished` lo controlla nei build di debug).
@@ -395,6 +397,7 @@ impl<'a> AppTargets<'a> {
         classes: HashSet<&'a str>,
         boxes: BTreeMap<&'a str, &'a VoicemailBox>,
         rooms: BTreeMap<&'a str, &'a ConferenceRoom>,
+        recording: &'a super::rec::TenantRecording<'a>,
     ) -> Self {
         Self {
             slug,
@@ -413,6 +416,7 @@ impl<'a> AppTargets<'a> {
             classes,
             boxes,
             rooms,
+            recording,
             used: RefCell::new(Used::default()),
             finished: Cell::new(false),
         }
@@ -942,7 +946,9 @@ impl<'a> AppTargets<'a> {
     /// Passi che fanno squillare i telefoni dell'interno `extension` e la
     /// postazione che occupa (Ruling 8), mai il suo follow-me. `extra` si
     /// aggiunge alle destinazioni del `Dial` (`&…`), `timeout` e `options`
-    /// sono i suoi argomenti (vuoti se non servono).
+    /// sono i suoi argomenti (vuoti se non servono). Con la regola «in
+    /// entrata» dell'interno le opzioni avviano la registrazione sul canale
+    /// del chiamato ([`super::rec::TenantRecording::member_options`]).
     pub(super) fn phone_steps(
         &self,
         extension: &str,
@@ -951,6 +957,8 @@ impl<'a> AppTargets<'a> {
         options: &str,
     ) -> Vec<String> {
         let slug = self.slug;
+        let options = self.recording.member_options(extension, options);
+        let options = options.as_str();
         let tail = match (timeout.is_empty(), options.is_empty()) {
             (true, true) => String::new(),
             (false, true) => format!(",{timeout}"),
@@ -1127,7 +1135,15 @@ impl<'a> AppTargets<'a> {
     /// «nessun operatore»). Con il limite d'attesa o di lunghezza e senza
     /// destinazione, l'uscita è il riaggancio. `QUEUE_PRIO` si azzera dopo
     /// `Queue`: non vale per una coda successiva raggiunta da un'uscita.
-    pub(super) fn queue_dialplan(&self, queue: &Queue) -> String {
+    ///
+    /// Con le registrazioni (Fase 2, pezzo 6) prima di `Queue` la regola
+    /// della coda e il tasto di chi chiama (`X`, vedi
+    /// `config_gen_recording.rs`).
+    pub(super) fn queue_dialplan(
+        &self,
+        queue: &Queue,
+        recording: &super::rec::TenantRecording<'_>,
+    ) -> String {
         let slug = self.slug;
         let number = queue.number.as_str();
         let name = dialplan_name(&queue.display_name);
@@ -1159,9 +1175,12 @@ impl<'a> AppTargets<'a> {
             )
         });
         steps.extend(self.queue_sync_steps(queue));
+        steps.extend(recording.queue_steps(queue));
+        let options = recording.queue_options();
         steps.push(match max_wait {
-            Some(seconds) => format!("Queue({slug}-{number},,,,{seconds})"),
-            None => format!("Queue({slug}-{number})"),
+            Some(seconds) => format!("Queue({slug}-{number},{options},,,{seconds})"),
+            None if options.is_empty() => format!("Queue({slug}-{number})"),
+            None => format!("Queue({slug}-{number},{options})"),
         });
         steps.push("Set(QUEUE_PRIO=)".to_string());
 
@@ -1777,6 +1796,7 @@ impl<'a> AppTargets<'a> {
         routes: &RoutePlan<'_>,
         internal_numbers: &HashSet<&str>,
         trunks: &[Trunk],
+        recording: &super::rec::TenantRecording<'_>,
     ) -> String {
         let slug = self.slug;
         // Una coda con il numero di un interno non ha un exten, ma una
@@ -1795,7 +1815,7 @@ impl<'a> AppTargets<'a> {
                 break;
             };
             if let Some(queue) = self.queues.iter().find(|queue| queue.number == number) {
-                text.push_str(&self.queue_dialplan(queue));
+                text.push_str(&self.queue_dialplan(queue, recording));
             }
             written.insert(number);
         }

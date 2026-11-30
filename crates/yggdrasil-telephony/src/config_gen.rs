@@ -56,12 +56,15 @@
 
 #[path = "config_gen_apps.rs"]
 mod apps;
+#[path = "config_gen_recording.rs"]
+mod rec;
 #[path = "config_gen_services.rs"]
 mod services;
 #[path = "config_gen_voicemail.rs"]
 mod vm;
 
 pub use apps::{RECORD_APP, refused_exits_for_number, refused_external_identities};
+pub use rec::{FEATURES_CONF, recordings_tenant_dir, render_features_conf};
 pub use services::{
     FILTER_CALLER_VAR, FILTER_EXIT_EXTEN, FILTER_INTERNAL_VAR, FILTER_PASS_EXTEN,
     FILTER_SCREEN_EXTEN, PAGE_LIMIT_MARGIN_S, PARK_FALLBACK_EXTEN, PARK_LIMIT_MARGIN_S,
@@ -255,12 +258,16 @@ fn extension_callerid(extension: &Extension) -> String {
 /// Con una casella vocale attiva (`mailbox`) l'endpoint ha
 /// `mailboxes = {interno}@tenant-{slug}`: la spia MWI del telefono segue
 /// `app_voicemail`.
+///
+/// `recording_vars`: le righe `set_var` delle registrazioni dell'interno
+/// (vedi `config_gen_recording.rs`).
 fn pjsip_extension(
     slug: &str,
     extension: &Extension,
     context: &str,
     max_contacts: u8,
     mailbox: bool,
+    recording_vars: &str,
 ) -> String {
     let qualified = format!("{slug}-{}", extension.number);
     let mut set_var = String::new();
@@ -299,6 +306,7 @@ fn pjsip_extension(
          identify_by = username\n\
          {callerid}\
          {set_var}\
+         {recording_vars}\
          {mailboxes}\
          auth = {qualified}\n\
          aors = {qualified}\n\n\
@@ -483,6 +491,8 @@ struct OutboundTargets<'a> {
     schedules: &'a HashSet<&'a str>,
     extensions: &'a [Extension],
     classes: &'a [ClassOfService],
+    /// Registrazioni del tenant (vedi `config_gen_recording.rs`).
+    recording: &'a rec::TenantRecording<'a>,
 }
 
 /// Regola in uscita pronta per il dialplan, con i riferimenti già
@@ -786,6 +796,9 @@ struct Attempts<'a> {
     caller_ids: Option<HashMap<&'a str, String>>,
     /// Qualche tentativo non è l'ultimo del suo gruppo: serve `done`.
     done: bool,
+    /// Opzioni del `Dial` delle registrazioni (vedi
+    /// `config_gen_recording.rs`), vuote senza.
+    recording: String,
 }
 
 impl Attempts<'_> {
@@ -832,10 +845,11 @@ impl Attempts<'_> {
                     "Set(CALLERID(num)=${{IF($[\"${{YGG_OUT_CID}}\"!=\"\"]?${{YGG_OUT_CID}}:{fallback})}})"
                 ));
             }
-            let options = match trunk.max_channels {
-                Some(_) => format!(",,b({TRUNK_GROUP_CONTEXT}^s^1({group}))"),
+            let group_option = match trunk.max_channels {
+                Some(_) => format!("b({TRUNK_GROUP_CONTEXT}^s^1({group}))"),
                 None => String::new(),
             };
+            let options = rec::dial_tail("", &format!("{group_option}{}", self.recording));
             plan.push(format!(
                 "Dial(PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{name}{options})",
                 prepend = route.prepend,
@@ -961,19 +975,27 @@ fn outbound_route_context(
     let header = format!("[tenant-{slug}-out_{}]\n", route.priority);
     let pattern = &route.pattern;
     let name = &route.name;
+    let recording_steps = targets.recording.outbound_route_steps(route);
+    let recording_options = targets.recording.dial_options(&recording_steps);
     if let ([trunk], true) = (fallback.as_slice(), rules.is_empty())
         && trunk.max_channels.is_none()
     {
         let fallback = caller_id_fallback(slug, route, trunk);
+        let recording: String = recording_steps
+            .iter()
+            .map(|step| format!("same => n,{step}\n"))
+            .collect();
         return Some(format!(
             "{header}\
              exten => {pattern},1,UserEvent(YggStep,kind: outbound_route,route: {name},trunk: {trunk})\n\
+             {recording}\
              same => n,Set(CALLERID(num)=${{IF($[\"${{YGG_OUT_CID}}\"!=\"\"]?${{YGG_OUT_CID}}:{fallback})}})\n\
-             same => n,Dial(PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{trunk})\n\
+             same => n,Dial(PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{trunk}{options})\n\
              same => n,Hangup()\n\n",
             prepend = route.prepend,
             strip = route.strip,
             trunk = trunk.name,
+            options = rec::dial_tail("", &recording_options),
         ));
     }
 
@@ -996,6 +1018,9 @@ fn outbound_route_context(
     plan.push(format!(
         "UserEvent(YggStep,kind: outbound_route,route: {name},trunk: {marker_trunk})"
     ));
+    for step in recording_steps {
+        plan.push(step);
+    }
     let caller_ids: HashMap<&str, String> = used
         .iter()
         .map(|trunk| (trunk.name.as_str(), caller_id_fallback(slug, route, trunk)))
@@ -1054,6 +1079,7 @@ fn outbound_route_context(
         route,
         caller_ids,
         done: false,
+        recording: recording_options,
     };
     for (index, (rule, orders)) in rules.iter().zip(&orders).enumerate() {
         let next = rules
@@ -1189,6 +1215,7 @@ fn inbound_trunk_context(
             "UserEvent(YggStep,kind: inbound_route,route: {},trunk: {},did: ${{FILTER(0-9+,${{EXTEN}})}})",
             route.name, trunk.name
         ));
+        steps.extend(targets.recording.inbound_route_steps(route));
         let rule_context = context_name(format!("tenant-{slug}-in_{}", route.name));
         let mut rule_targets = String::new();
         for (index, rule) in route.rules.iter().enumerate() {
@@ -1265,6 +1292,8 @@ struct InboundTargets<'a> {
     queue_numbers: &'a HashSet<&'a str>,
     schedules: &'a HashSet<&'a str>,
     apps: &'a apps::AppTargets<'a>,
+    /// Registrazioni del tenant (vedi `config_gen_recording.rs`).
+    recording: &'a rec::TenantRecording<'a>,
 }
 
 impl InboundTargets<'_> {
@@ -1754,6 +1783,11 @@ fn internal_numbers<'a>(extensions: &'a [Extension], queues: &'a [Queue]) -> Has
 /// su `DIALSTATUS`, vedi `config_gen_voicemail.rs`); vuoto senza casella o
 /// con tutte le opzioni spente. `timeout`: i secondi di squillo del `Dial`
 /// (vedi `vm::dial_timeout`), nessun limite se assente.
+///
+/// `recording`: i passi delle registrazioni prima del `Dial` (regole
+/// dell'interno e di chi chiama, tasto), con le loro opzioni del `Dial` in
+/// `options` (vedi `config_gen_recording.rs`); vuoti senza registrazioni.
+#[allow(clippy::too_many_arguments)]
 fn extension_exten(
     slug: &str,
     plan: &ExtensionPlan<'_>,
@@ -1762,11 +1796,14 @@ fn extension_exten(
     filter: Option<bool>,
     voicemail: &[String],
     timeout: Option<u32>,
+    recording: &[String],
+    options: &str,
 ) -> String {
     let number = plan.extension.number.as_str();
     let timeout = timeout
         .map(|seconds| format!(",{seconds}"))
         .unwrap_or_default();
+    let timeout = rec::dial_tail(&timeout, options);
     let mobile = plan
         .mobile
         .map(|(target, _)| format!("&Local/{target}@tenant-{slug}-mob_{number}"))
@@ -1779,8 +1816,9 @@ fn extension_exten(
         .chain(follow_me.map(|active_copy| apps::follow_me_check(slug, number, active_copy)))
         .collect();
     if !desk && !contacts {
-        if !check.is_empty() || !voicemail.is_empty() {
+        if !check.is_empty() || !voicemail.is_empty() || !recording.is_empty() {
             let mut steps = check;
+            steps.extend_from_slice(recording);
             steps.push(format!("Dial(PJSIP/{slug}-{number}{mobile}{timeout})"));
             steps.extend_from_slice(voicemail);
             return exten_block(number, &steps);
@@ -1793,6 +1831,7 @@ fn extension_exten(
     } else {
         steps.push(format!("Set(YGG_DIAL=PJSIP/{slug}-{number})"));
     }
+    steps.extend_from_slice(recording);
     if !desk {
         steps.push(format!("Dial(${{YGG_DIAL}}{mobile}{timeout})"));
         steps.extend_from_slice(voicemail);
@@ -1882,11 +1921,17 @@ fn mobile_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
 /// serve solo da telefono, dal pannello si entra senza): `s` imposta il suo
 /// CallerID (subroutine chiamata dalla postazione occupata) e l'`include` dà
 /// le sue rotte. Solo se il tenant ha postazioni: altrimenti nessuno lo usa.
-fn occupant_context(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Option<String> {
+fn occupant_context(
+    slug: &str,
+    plan: &ExtensionPlan<'_>,
+    has_desks: bool,
+    recording: &rec::TenantRecording<'_>,
+) -> Option<String> {
     if !(has_desks && plan.can_occupy) {
         return None;
     }
     let mut steps = caller_profile(plan.extension);
+    steps.extend(recording.occupant_steps(plan.extension));
     steps.push("Return()".to_string());
     Some(format!(
         "[tenant-{slug}-as_{number}]\ninclude => {outgoing}\n{block}\n",
@@ -2192,6 +2237,9 @@ struct TenantData {
     boxes: Vec<VoicemailBox>,
     /// Sale di conferenza.
     rooms: Vec<ConferenceRoom>,
+    /// Audio dell'avviso delle registrazioni scelto dal tenant (Fase 2,
+    /// pezzo 6).
+    recording_announce_sound: Option<String>,
 }
 
 /// Perché un trunk non entra nella configurazione.
@@ -2218,16 +2266,28 @@ fn trunk_skip_reason(trunk: &Trunk) -> Option<TrunkSkip> {
     None
 }
 
-/// Fuso e lingua dei messaggi di sistema del tenant; impostazioni
-/// illeggibili danno i valori predefiniti con un `warn`.
-async fn tenant_settings(slug: &str, db: &mongodb::Database) -> (String, SystemLanguage) {
+/// Fuso, lingua dei messaggi di sistema e audio dell'avviso delle
+/// registrazioni del tenant; impostazioni illeggibili danno i valori
+/// predefiniti con un `warn`.
+async fn tenant_settings(
+    slug: &str,
+    db: &mongodb::Database,
+) -> (String, SystemLanguage, Option<String>) {
     match get_settings(db).await {
-        Ok(settings) => (tenant_timezone(slug, &settings.timezone), settings.language),
+        Ok(settings) => (
+            tenant_timezone(slug, &settings.timezone),
+            settings.language,
+            settings.recording_announce_sound,
+        ),
         Err(error) => {
             tracing::warn!(
                 "tenant {slug}: impostazioni illeggibili ({error}); orari nel fuso {DEFAULT_TIMEZONE}, messaggi in italiano"
             );
-            (DEFAULT_TIMEZONE.to_string(), SystemLanguage::default())
+            (
+                DEFAULT_TIMEZONE.to_string(),
+                SystemLanguage::default(),
+                None,
+            )
         }
     }
 }
@@ -2342,7 +2402,7 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
             );
         }
     }
-    let (timezone, language) = tenant_settings(slug.as_str(), &db).await;
+    let (timezone, language, recording_announce_sound) = tenant_settings(slug.as_str(), &db).await;
     // I nomi di IVR e ring group entrano nei nomi dei context e nei
     // marcatori.
     let valid_name = |kind: &str, name: &str| {
@@ -2373,6 +2433,7 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
         filters: list_filters(&db).await?,
         boxes: list_boxes(&db).await?,
         rooms: list_rooms(&db).await?,
+        recording_announce_sound,
         extensions: list_extensions(&db).await?,
         trunks,
         queues,
@@ -3063,6 +3124,19 @@ pub async fn generate_config_at(
                 schedule_contexts.push_str(&text);
             }
         }
+        // Registrazioni (Fase 2, pezzo 6): regole, avviso e tasto.
+        let sounds = apps::playable_sounds(slug_str, data_dir, &tenant.sounds);
+        let recording = rec::TenantRecording::new(
+            slug_str,
+            data_dir,
+            &sounds,
+            tenant.recording_announce_sound.as_deref(),
+            &tenant.extensions,
+            &tenant.inbound_routes,
+            &tenant.outbound_routes,
+            &tenant.queues,
+        );
+        recording.ensure_dir(data_dir);
         // Rotte in uscita in ordine di priorità (`list_outbound_routes` è
         // ordinata): un context per rotta valida.
         let outbound_targets = OutboundTargets {
@@ -3070,6 +3144,7 @@ pub async fn generate_config_at(
             schedules: &schedules,
             extensions: &tenant.extensions,
             classes: &tenant.classes,
+            recording: &recording,
         };
         let mut tenant_contexts = String::new();
         let mut routes = RoutePlan {
@@ -3166,6 +3241,7 @@ pub async fn generate_config_at(
                     || voicemail_steps
                         .get(number)
                         .is_some_and(|steps| !steps.is_empty())
+                    || !recording.extension_steps(plan.extension).is_empty()
             })
             .map(|plan| plan.extension.number.as_str())
             .collect();
@@ -3180,7 +3256,9 @@ pub async fn generate_config_at(
                 &plan.endpoint_context(slug_str),
                 plan.max_contacts,
                 boxes.contains_key(plan.extension.number.as_str()),
+                &recording.endpoint_vars(plan.extension),
             ));
+            let recording_steps = recording.extension_steps(plan.extension);
             internal_context.push_str(&extension_exten(
                 slug_str,
                 plan,
@@ -3199,9 +3277,11 @@ pub async fn generate_config_at(
                     plan.extension,
                     boxes.contains_key(plan.extension.number.as_str()),
                 ),
+                &recording_steps,
+                &recording.dial_options(&recording_steps),
             ));
             for context in [
-                occupant_context(slug_str, plan, has_desks),
+                occupant_context(slug_str, plan, has_desks, &recording),
                 mobile_context(slug_str, plan),
                 desk_context(slug_str, plan),
             ]
@@ -3237,7 +3317,7 @@ pub async fn generate_config_at(
             &tenant.queues,
             &tenant.ivrs,
             &tenant.ring_groups,
-            apps::playable_sounds(slug_str, data_dir, &tenant.sounds),
+            sounds.clone(),
             tenant
                 .classes
                 .iter()
@@ -3245,6 +3325,7 @@ pub async fn generate_config_at(
                 .collect(),
             boxes,
             rooms,
+            &recording,
         );
         apps.warn_loops();
         let mut app_contexts = String::new();
@@ -3261,7 +3342,7 @@ pub async fn generate_config_at(
             .iter()
             .filter(|queue| !extension_numbers.contains(queue.number.as_str()))
         {
-            app_contexts.push_str(&apps.queue_dialplan(queue));
+            app_contexts.push_str(&apps.queue_dialplan(queue, &recording));
         }
         app_contexts.push_str(&apps.agent_context());
         for plan in &plans {
@@ -3287,6 +3368,7 @@ pub async fn generate_config_at(
             queue_numbers: &queue_numbers,
             schedules: &schedules,
             apps: &apps,
+            recording: &recording,
         };
 
         for trunk in &tenant.trunks {
@@ -3390,7 +3472,7 @@ pub async fn generate_config_at(
         // Un numero esterno che è anche interno (interni, code, IVR, ring
         // group, codici di servizio) tornerebbe dentro il tenant: rifiutato.
         taken.extend(internal_numbers.iter().copied());
-        tenant_contexts.push_str(&apps.final_contexts(&routes, &taken, &tenant.trunks));
+        tenant_contexts.push_str(&apps.final_contexts(&routes, &taken, &tenant.trunks, &recording));
 
         // Accesso e uscita dalle postazioni, solo se il tenant ne ha.
         if has_desks {
@@ -3408,6 +3490,7 @@ pub async fn generate_config_at(
         dialplan.push('\n');
         dialplan.push_str(&tenant_contexts);
         dialplan.push_str(&extension_contexts);
+        dialplan.push_str(&recording.dialplan());
     }
 
     if tenants.iter().any(|tenant| {

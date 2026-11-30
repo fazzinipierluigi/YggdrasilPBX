@@ -505,3 +505,17 @@ fn voicemail_file_name_matches_the_supervisor() {
         yggdrasil_asterisk_supervisor::VOICEMAIL_CONF
     );
 }
+
+/// Il `features.conf` scritto dal supervisore è quello della telefonia: il
+/// tasto `*1` delle registrazioni e la funzione d'errore delle regole.
+#[test]
+fn features_conf_matches_the_supervisor() {
+    assert_eq!(
+        yggdrasil_telephony::config_gen::FEATURES_CONF,
+        yggdrasil_asterisk_supervisor::FEATURES_CONF
+    );
+    assert_eq!(
+        yggdrasil_telephony::config_gen::render_features_conf(),
+        yggdrasil_asterisk_supervisor::FEATURES_CONF_TEXT
+    );
+}
