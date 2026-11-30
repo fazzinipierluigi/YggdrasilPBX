@@ -20,6 +20,7 @@ use crate::pages::manage::{
     notice_identifier, shown_label, use_hydrated,
 };
 use crate::pages::outbound_rules::{FallbackCard, OutboundRuleChoices, OutboundRulesCard};
+use crate::pages::record_option::{RecordKind, RecordOptionCard};
 use crate::pages::route_rules::{rules_outcome, schedule_names};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::route_preview::{
@@ -1503,6 +1504,7 @@ pub fn OutboundRouteEditor(
                     </div>
                     <div class="flex flex-col gap-3 xl:col-start-1">
                         {routing_cards(None, tenant.clone(), name.clone())}
+                        <RecordOptionCard kind=RecordKind::OutboundRoute tenant=tenant.clone() name=name.clone() can_write=false />
                     </div>
                 </div>
             }
@@ -1572,6 +1574,7 @@ pub fn OutboundRouteEditor(
             </div>
             <div class="flex flex-col gap-3 xl:col-start-1">
                 {routing_cards}
+                <RecordOptionCard kind=RecordKind::OutboundRoute tenant=tenant.clone() name=name.clone() can_write=true />
                 <OutboundDeleteCard name=name.clone() tenant=tenant.clone() />
             </div>
         </div>

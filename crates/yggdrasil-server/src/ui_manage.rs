@@ -51,6 +51,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     call_apps: crate::ui_call_apps::BACKEND,
     call_services: crate::ui_call_services::BACKEND,
     voicemail: crate::ui_voicemail::BACKEND,
+    recordings: crate::ui_recordings::BACKEND,
     trunks_list: crate::ui_trunks::trunks_list,
     trunk_get: crate::ui_trunks::trunk_get,
     trunk_blockers: crate::ui_trunks::trunk_blockers,

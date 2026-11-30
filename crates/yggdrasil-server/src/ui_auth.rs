@@ -385,6 +385,11 @@ pub const UI_PAGES: &[UiPage] = &[
         operation: "ui.active_calls",
     },
     UiPage {
+        path: "/{tenant}/admin/recordings",
+        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_LETTURA),
+        operation: "ui.recordings",
+    },
+    UiPage {
         path: "/{tenant}/admin/cdr",
         access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
         operation: "ui.cdr",
@@ -1345,6 +1350,90 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.manage.tenant_timezone_set",
         probe_body: "tenant=acme&timezone=Europe%2FRome",
     },
+    UiServerFn {
+        path: "/api/recordings_list",
+        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_LETTURA),
+        operation: "ui.manage.recordings_list",
+        probe_body: "tenant=acme&number=&from=&to=&extension=&origin=&page=0",
+    },
+    UiServerFn {
+        path: "/api/recording_delete",
+        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_SCRITTURA),
+        operation: "ui.manage.recording_delete",
+        probe_body: "tenant=acme&id=x",
+    },
+    UiServerFn {
+        path: "/api/recording_settings_get",
+        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_LETTURA),
+        operation: "ui.manage.recording_settings_get",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/recording_retention_preview",
+        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_SCRITTURA),
+        operation: "ui.manage.recording_retention_preview",
+        probe_body: "tenant=acme&days=30",
+    },
+    UiServerFn {
+        path: "/api/recording_settings_save",
+        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_SCRITTURA),
+        operation: "ui.manage.recording_settings_save",
+        probe_body: "tenant=acme&days=30&announce_sound=",
+    },
+    UiServerFn {
+        path: "/api/cdr_call_recordings",
+        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_LETTURA),
+        operation: "ui.manage.cdr_call_recordings",
+        probe_body: "tenant=acme&call_id=x",
+    },
+    UiServerFn {
+        path: "/api/record_route_get",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_LETTURA),
+        operation: "ui.manage.record_route_get",
+        probe_body: "tenant=acme&direction=inbound&name=x",
+    },
+    UiServerFn {
+        path: "/api/record_route_save",
+        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+        operation: "ui.manage.record_route_save",
+        probe_body: "tenant=acme&direction=inbound&name=x&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/record_queue_get",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_LETTURA),
+        operation: "ui.manage.record_queue_get",
+        probe_body: "tenant=acme&number=800",
+    },
+    UiServerFn {
+        path: "/api/record_queue_save",
+        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+        operation: "ui.manage.record_queue_save",
+        probe_body: "tenant=acme&number=800&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/record_extension_get",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
+        operation: "ui.manage.record_extension_get",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/record_extension_save",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.record_extension_save",
+        probe_body: "tenant=acme&number=100&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/record_room_get",
+        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
+        operation: "ui.manage.record_room_get",
+        probe_body: "tenant=acme&number=800",
+    },
+    UiServerFn {
+        path: "/api/record_room_save",
+        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
+        operation: "ui.manage.record_room_save",
+        probe_body: "tenant=acme&number=800&payload=%7B%7D",
+    },
 ];
 
 inventory::submit! {
@@ -1861,6 +1950,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         paging: level(Module::Paging),
         voicemail: level(Module::Voicemail),
         conferences: level(Module::Conferences),
+        call_recordings: level(Module::CallRecordings),
     }
 }
 
@@ -2574,6 +2664,7 @@ mod tests {
                 paging: AccessLevel::Nessuno,
                 voicemail: AccessLevel::Nessuno,
                 conferences: AccessLevel::Nessuno,
+                call_recordings: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

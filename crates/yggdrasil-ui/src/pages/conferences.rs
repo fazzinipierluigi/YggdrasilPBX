@@ -21,6 +21,7 @@ use crate::pages::manage::{
     ListGrid, Loading, NewButton, NoScriptNotice, Polled, RowEditButton, SectionCard,
     SuccessNotice, field_error, general_error, notice_identifier, polled_every, use_hydrated,
 };
+use crate::pages::record_option::{RecordKind, RecordOptionCard};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
     AccessLevel, ConferenceLiveView, ConferenceParticipantCommand, ConferenceParticipantRow,
@@ -223,11 +224,13 @@ pub fn ConferenceDetailPage() -> impl IntoView {
                                 Ok(Some(detail)) if can_write => view! {
                                     <RoomEditor detail=detail creating=false tenant=tenant.clone() saved=saved />
                                     <LiveCard initial=initial live=live tenant=tenant.clone() number=number.clone() can_write=true />
+                                    <RecordOptionCard kind=RecordKind::Room tenant=tenant.clone() name=number.clone() can_write=true />
                                     <RoomDeleteCard number=number tenant=tenant />
                                 }.into_any(),
                                 Ok(Some(detail)) => view! {
                                     <PageHeader title=format!("Sala {number}") description=detail.form.name.clone() />
                                     <RoomRead detail=detail />
+                                    <RecordOptionCard kind=RecordKind::Room tenant=tenant.clone() name=number.clone() can_write=false />
                                     <LiveCard initial=initial live=live tenant=tenant number=number can_write=false />
                                 }.into_any(),
                                 Ok(None) => view! {

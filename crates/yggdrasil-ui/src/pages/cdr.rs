@@ -13,20 +13,25 @@
 
 pub use crate::pages::cdr_path::{CdrPath, GanttScale, call_outcome_badge, gantt_scale};
 
-use crate::components::ui::button::Button;
+use crate::components::ui::badge::{Badge, BadgeVariant};
+use crate::components::ui::button::{Button, ButtonVariant};
 use crate::components::ui::field::{Field, FieldError, FieldLabel};
 use crate::components::ui::input::{Input, InputType};
 use crate::layout::PathViewMenuState;
 use crate::pages::manage::{
-    DateField, EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, PaginationBar, SelectField,
-    encode_query, field_error, general_error,
+    DateField, EmptyState, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading, PaginationBar,
+    SelectField, encode_query, field_error, general_error, link_button_class,
 };
+use crate::pages::recordings::audio_url;
+use crate::pages::sounds::ListenButton;
 use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::recordings::{DELETED_NOTE, EXPORT_HINT, FILE_MISSING, export_href};
 use crate::server::{
-    CdrPage, CdrPartyRow, CdrQuery, CdrRow, DIRECTIONS, ManageError, OUTCOMES, PathViewChoice,
-    cdr_search, format_duration,
+    AccessLevel, CdrPage, CdrPartyRow, CdrQuery, CdrRecordingRef, CdrRow, DIRECTIONS, ManageError,
+    OUTCOMES, PathViewChoice, cdr_call_recordings, cdr_search, current_permissions,
+    format_duration,
 };
-use icons::{PhoneCall, Search};
+use icons::{Download, Mic, PhoneCall, Search};
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
 use std::rc::Rc;
@@ -73,6 +78,26 @@ pub fn page_href(tenant: &str, query: &CdrQuery, page: u32) -> String {
     } else {
         format!("/{tenant}/admin/cdr?{}", parts.join("&"))
     }
+}
+
+/// Indirizzo dell'esportazione CSV della ricerca corrente (`Cdr: Lettura`):
+/// gli stessi filtri della pagina, senza la pagina.
+pub fn cdr_export_href(tenant: &str, query: &CdrQuery) -> String {
+    export_href(
+        tenant,
+        &[
+            ("number", &query.number),
+            ("from", &query.from),
+            ("to", &query.to),
+            ("direction", &query.direction),
+            ("outcome", &query.outcome),
+        ],
+    )
+}
+
+/// La chiamata ha almeno un tratto registrato (un passo `recording`).
+pub fn is_recorded(row: &CdrRow) -> bool {
+    row.steps.iter().any(|step| step.kind == "recording")
 }
 
 /// Registro chiamate (`Cdr: Lettura`).
@@ -185,6 +210,7 @@ pub fn CdrFilters(
             )
             .collect::<Vec<_>>()
     };
+    let export = cdr_export_href(&tenant, &query);
     let number_error = message("number");
     let number_invalid = if number_error.is_some() {
         "true"
@@ -237,6 +263,17 @@ pub fn CdrFilters(
                     class="text-sm font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                 >
                     "Azzera"
+                </a>
+                <a
+                    data-name="CdrExport"
+                    class=link_button_class(ButtonVariant::Outline)
+                    href=export
+                    rel="external"
+                    download=""
+                    title=EXPORT_HINT
+                >
+                    <Download />
+                    "Esporta"
                 </a>
             </div>
         </form>
@@ -292,8 +329,12 @@ pub fn CdrResults(
             GridColumn::new("direction", "Direzione", 100),
             GridColumn::new("talk", "Durata", 80).class("font-mono tabular-nums"),
             GridColumn::new("outcome", "Esito", 150),
+            GridColumn::new("recorded", "Registrata", 110).hideable(),
         ];
         let rows = Signal::stored(page.rows);
+        let expand_tenant = tenant.clone();
+        // Il pulsante di ascolto solo a chi ha `CallRecordings: Lettura`.
+        let listen_allowed = current_permissions().call_recordings >= AccessLevel::Lettura;
         view! {
             <ListGrid
                 label="Registro chiamate"
@@ -312,12 +353,19 @@ pub fn CdrResults(
                     }
                     "direction" => row.direction.clone().into_any(),
                     "talk" => format_duration(row.talk_ms).into_any(),
+                    "recorded" => recorded_mark(is_recorded(row)),
                     _ => call_outcome_badge(&row.outcome, row.outcome.clone()),
                 })
                 row_href=Arc::new(|_: &CdrRow| None)
                 expand=Arc::new(move |row: &CdrRow| {
                     view! {
-                        <div class="border-t bg-muted/20 px-3 py-3">
+                        <div class="flex flex-col gap-3 border-t bg-muted/20 px-3 py-3">
+                            <CdrRecordings
+                                tenant=expand_tenant.clone()
+                                call_id=row.id.clone()
+                                recorded=is_recorded(row)
+                                allowed=listen_allowed
+                            />
                             <CdrPath row=row.clone() view=view />
                         </div>
                     }
@@ -334,6 +382,110 @@ pub fn CdrResults(
         <div class="flex flex-col gap-3">
             {list}
             {pagination}
+        </div>
+    }
+    .into_any()
+}
+
+/// Segno «registrata» di una riga: l'icona del microfono con il testo per i
+/// lettori di schermo; «—» se la chiamata non è registrata.
+fn recorded_mark(recorded: bool) -> AnyView {
+    if recorded {
+        view! {
+            <span data-name="CdrRecorded" class="inline-flex items-center gap-1.5">
+                <Mic class="size-4" />
+                <span>"Sì"</span>
+            </span>
+        }
+        .into_any()
+    } else {
+        "—".into_any()
+    }
+}
+
+/// Registrazioni di una chiamata nel suo dettaglio, con ascolto e download.
+/// Compare solo con `CallRecordings: Lettura` (`allowed`) e per una chiamata
+/// registrata: senza il permesso la pagina non chiede nemmeno l'elenco.
+#[component]
+pub fn CdrRecordings(
+    tenant: String,
+    call_id: String,
+    recorded: bool,
+    allowed: bool,
+) -> impl IntoView {
+    if !recorded || !allowed {
+        return ().into_any();
+    }
+    let data = {
+        let tenant = tenant.clone();
+        Resource::new(
+            || (),
+            move |_| cdr_call_recordings(tenant.clone(), call_id.clone()),
+        )
+    };
+    view! {
+        <Transition fallback=|| ()>
+            {move || {
+                let tenant = tenant.clone();
+                data.get()
+                    .map(|outcome| match outcome {
+                        Ok(items) => view! { <CdrRecordingList tenant=tenant items=items /> }.into_any(),
+                        Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
+                    })
+            }}
+        </Transition>
+    }
+    .into_any()
+}
+
+/// Un tratto registrato per riga: origine, durata e, se il file c'è,
+/// «Ascolta» e «Scarica»; se non ce n'è nessuno, la registrazione è stata
+/// cancellata o è scaduta.
+#[component]
+pub fn CdrRecordingList(tenant: String, items: Vec<CdrRecordingRef>) -> impl IntoView {
+    if items.is_empty() {
+        return view! {
+            <div data-name="CdrRecordings">
+                <InfoNotice message=DELETED_NOTE />
+            </div>
+        }
+        .into_any();
+    }
+    let rows = items
+        .into_iter()
+        .map(|item| {
+            let player = if item.missing {
+                view! { <Badge variant=BadgeVariant::Secondary>{FILE_MISSING}</Badge> }.into_any()
+            } else {
+                let listen = audio_url(&tenant, &item.id, "audio");
+                let download = audio_url(&tenant, &item.id, "download");
+                view! {
+                    <span data-name="RecordingPlayer" class="contents">
+                        <ListenButton url=listen />
+                        <a class=link_button_class(ButtonVariant::Outline) href=download rel="external" download="">
+                            <Download />
+                            "Scarica"
+                        </a>
+                    </span>
+                }
+                .into_any()
+            };
+            view! {
+                <li class="flex flex-wrap items-center gap-2 text-sm">
+                    <Mic class="size-4 text-muted-foreground" />
+                    <span>{item.origin}</span>
+                    <span class="font-mono text-muted-foreground">
+                        {format_duration(i64::from(item.duration_s) * 1000)}
+                    </span>
+                    {player}
+                </li>
+            }
+        })
+        .collect_view();
+    view! {
+        <div data-name="CdrRecordings" class="flex flex-col gap-2">
+            <span class="text-sm font-medium">"Registrazioni"</span>
+            <ul class="flex flex-col gap-1.5">{rows}</ul>
         </div>
     }
     .into_any()

@@ -57,6 +57,9 @@ pub struct Permissions {
     pub voicemail: AccessLevel,
     /// Sale di conferenza.
     pub conferences: AccessLevel,
+    /// Registrazioni delle chiamate: elenco, ascolto, cancellazione e
+    /// conservazione.
+    pub call_recordings: AccessLevel,
 }
 
 impl Permissions {
@@ -77,6 +80,7 @@ impl Permissions {
             paging: level,
             voicemail: level,
             conferences: level,
+            call_recordings: level,
         }
     }
 }
@@ -492,7 +496,19 @@ pub const SMTP_PASSWORD_REQUIRED: &str =
 /// Il tenant non ha un server SMTP da togliere.
 pub const SMTP_NOT_SET: &str = "Il tenant non ha un server SMTP suo";
 
+/// Registrazioni delle chiamate (Fase 2, pezzo 6). Il testo della
+/// conservazione è quello condiviso con la TUI
+/// ([`crate::recordings::INVALID_RETENTION_DAYS`]).
+pub const INVALID_RECORDING_RETENTION: &str = crate::recordings::INVALID_RETENTION_DAYS;
+pub const INVALID_RECORD_MODE: &str =
+    "Regola di registrazione non valida: scegline una dell'elenco";
+pub const MISSING_ANNOUNCE_SOUND: &str =
+    "L'audio scelto non esiste più nella libreria: sceglierne un altro o lasciare vuoto";
+
 pub const MANAGE_MESSAGES: &[&str] = &[
+    INVALID_RECORDING_RETENTION,
+    INVALID_RECORD_MODE,
+    MISSING_ANNOUNCE_SOUND,
     INVALID_VM_PIN,
     VM_PIN_REQUIRED,
     INVALID_EMAIL,
@@ -696,6 +712,11 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "security",
     "subject",
     "body",
+    "retention_days",
+    "announce_sound",
+    "origin",
+    "extension",
+    "mode",
 ];
 
 // --- Backend --------------------------------------------------------------
@@ -775,6 +796,8 @@ mod backend {
         pub call_services: crate::server::call_services::CallServicesBackend,
         /// Caselle vocali, conferenze ed email.
         pub voicemail: crate::server::voicemail::VoicemailBackend,
+        /// Registrazioni delle chiamate e opzione «Registra».
+        pub recordings: crate::server::recordings::RecordingsBackend,
         pub trunks_list: fn(String) -> ManageFuture<TrunkList>,
         pub trunk_get: fn(String, String) -> ManageFuture<Option<TrunkDetail>>,
         pub trunk_blockers: fn(String, String) -> ManageFuture<TrunkUsage>,

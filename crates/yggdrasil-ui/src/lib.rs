@@ -16,6 +16,8 @@ pub mod call_apps;
 pub mod components;
 pub mod layout;
 pub mod pages;
+/// Testi e validazioni delle registrazioni, condivisi con la TUI.
+pub mod recordings;
 #[cfg(feature = "ssr")]
 pub mod render;
 pub mod route_preview;

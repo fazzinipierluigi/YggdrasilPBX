@@ -24,6 +24,7 @@ use crate::pages::manage::{
     CheckField, DetailItem, ErrorAlert, Loading, NoScriptNotice, SelectField, SuccessNotice,
     TextField, field_error, general_error, use_hydrated,
 };
+use crate::pages::recordings::RecordingSettingsSection;
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::routing::TIMEZONE_SAVED;
 use crate::server::{
@@ -85,6 +86,8 @@ pub fn TenantSettingsPage() -> impl IntoView {
         Resource::new(|| (), move |_| email_settings_get(tenant.clone()))
     };
     let email_tenant = tenant.clone();
+    let recordings = (current_permissions().call_recordings >= AccessLevel::Lettura)
+        .then(|| view! { <RecordingSettingsSection tenant=tenant.clone() /> });
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -156,6 +159,7 @@ pub fn TenantSettingsPage() -> impl IntoView {
                         }}
                     </Transition>
                 </div>
+                {recordings}
                 <Transition fallback=Loading>
                     {move || {
                         let tenant = email_tenant.clone();
