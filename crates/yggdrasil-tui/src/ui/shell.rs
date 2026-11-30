@@ -126,7 +126,6 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
         Identity::Tenant {
             tenant,
             permissions,
-            recordings,
             ..
         } => {
             let allowed: Vec<String> = tenant_nav(tenant, permissions)
@@ -170,7 +169,10 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             sections.extend(cdr);
             // Le registrazioni seguono il registro chiamate (`CallRecordings`
             // è un altro modulo: `Lettura` basta per vederle).
-            sections.extend((*recordings >= AccessLevel::Lettura).then_some(Section::Recordings));
+            sections.extend(
+                (permissions.call_recordings >= AccessLevel::Lettura)
+                    .then_some(Section::Recordings),
+            );
             sections.extend(settings);
             sections
         }

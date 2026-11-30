@@ -52,7 +52,8 @@ fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
     app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
 }
 
-fn tenant(permissions: Permissions, recordings: AccessLevel) -> App {
+fn tenant(mut permissions: Permissions, recordings: AccessLevel) -> App {
+    permissions.call_recordings = recordings;
     let mut app = App::new(env());
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
@@ -60,7 +61,6 @@ fn tenant(permissions: Permissions, recordings: AccessLevel) -> App {
         tenant: "acme".into(),
         username: "mario".into(),
         permissions,
-        recordings,
     }));
     app
 }
@@ -167,7 +167,7 @@ fn recordings_list_renders_masked() {
     );
     assert!(out.contains("1:05"), "{out}");
     assert!(out.contains("mancante"), "{out}");
-    assert!(out.contains("Spazio usato: 3,0 MB"), "{out}");
+    assert!(out.contains("Spazio usato: 3,1 MB"), "{out}");
     assert!(out.contains("30 giorni"), "{out}");
     // La TUI non porta l'audio e non offre scorciatoie per scaricarlo.
     let lower = out.to_lowercase();
@@ -241,7 +241,7 @@ fn missing_announce_sound_warning_shows() {
         to_json(&overview(None)),
     );
     let out = screen(&app);
-    assert!(out.contains("Nessun audio dell'avviso"), "{out}");
+    assert!(out.contains("Nessun audio scelto per l'avviso"), "{out}");
     assert!(out.contains("bip"), "{out}");
 
     // Con l'audio scelto l'avviso sparisce.
@@ -253,7 +253,7 @@ fn missing_announce_sound_warning_shows() {
         Fetch::List,
         to_json(&overview(Some("avviso"))),
     );
-    assert!(!screen(&chosen).contains("Nessun audio dell'avviso"));
+    assert!(!screen(&chosen).contains("Nessun audio scelto per l'avviso"));
 
     // Anche nel modulo di una coda con l'avviso acceso.
     let mut queues = tenant(
@@ -271,7 +271,7 @@ fn missing_announce_sound_warning_shows() {
         record_reply(true, true, "", true),
     );
     let out = screen(&queues);
-    assert!(out.contains("Nessun audio dell'avviso"), "{out}");
+    assert!(out.contains("Nessun audio scelto per l'avviso"), "{out}");
 }
 
 // --- Moduli ---------------------------------------------------------------

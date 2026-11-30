@@ -3118,8 +3118,8 @@ async fn dispatch_enforces_permissions_for_recordings() {
     };
     let recordings_level = |reply: ServerMsg| match reply {
         ServerMsg::LoginOk {
-            identity: Identity::Tenant { recordings, .. },
-        } => recordings,
+            identity: Identity::Tenant { permissions, .. },
+        } => permissions.call_recordings,
         other => panic!("atteso LoginOk, ricevuto {other:?}"),
     };
     let (mut gestore, reply) = connect("acme", "gestore").await;

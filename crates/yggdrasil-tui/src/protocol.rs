@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use yggdrasil_ui::server::{
-    AccessLevel, CdrQuery, ClassInput, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
+    CdrQuery, ClassInput, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
     OutboundRouteInput, PathViewChoice, Pin, PlatformTrunkTarget, QueueInput, ScheduleInput,
     TenantSettingsForm, TrunkInput,
 };
@@ -122,11 +122,6 @@ pub enum Identity {
         tenant: String,
         username: String,
         permissions: Permissions,
-        /// Livello sulle registrazioni delle chiamate (`CallRecordings`):
-        /// il modulo non sta in `Permissions`, che è condiviso con il
-        /// pannello web. Senza il campo (servizio più vecchio): nessuno.
-        #[serde(default)]
-        recordings: AccessLevel,
     },
 }
 
@@ -1279,7 +1274,6 @@ mod tests {
                     tenant: "acme".into(),
                     username: "admin".into(),
                     permissions: Permissions::default(),
-                    recordings: AccessLevel::Lettura,
                 },
             },
             ServerMsg::LoginFailed {

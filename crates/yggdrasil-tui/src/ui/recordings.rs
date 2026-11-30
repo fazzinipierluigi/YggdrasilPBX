@@ -16,10 +16,11 @@ use ratatui::text::Line;
 use serde_json::Value;
 
 use yggdrasil_ui::call_apps::seconds_label;
+use yggdrasil_ui::recordings::{ANNOUNCE_BEEP_WARNING, ON_DEMAND_NOTE, origin_text, size_label};
 use yggdrasil_ui::server::{AccessLevel, ManageError, Permissions};
 
 use crate::protocol::{
-    Identity, Op, RecordOptions, RecordOptionsView, RecordTarget, RecordingRow, RecordingsOverview,
+    Op, RecordOptions, RecordOptionsView, RecordTarget, RecordingRow, RecordingsOverview,
 };
 use crate::ui::app::{Ctx, Effects, FormOverlay, Overlay};
 use crate::ui::confirm::{Confirm, Then};
@@ -33,11 +34,6 @@ use crate::ui::voicemail::received_label;
 #[derive(Debug, Clone)]
 pub struct Recordings;
 
-/// Senza l'audio scelto l'avviso è un bip (spec §3): lo dicono la pagina e
-/// ogni regola con l'avviso acceso.
-pub const MISSING_ANNOUNCE_SOUND: &str = "Nessun audio dell'avviso scelto: dove l'avviso è acceso si sente un bip. Scegli l'audio dalle impostazioni delle registrazioni nel pannello web.";
-/// Nota accanto all'opzione «può registrare a richiesta» (spec §2).
-pub const ON_DEMAND_NOTE: &str = "Con *1 acceso, chi digita *1 verso un risponditore esterno (per esempio un menu bancario) avvia la registrazione invece di mandare le cifre.";
 /// Lettura delle opzioni fallita: il modulo salva solo l'oggetto.
 pub const UNAVAILABLE: &str =
     "Opzioni di registrazione non disponibili: il salvataggio non le tocca.";
@@ -46,45 +42,20 @@ const MORE_RECORDINGS: &str =
     "Ci sono altre registrazioni oltre queste: per vederle usa i filtri del pannello web.";
 const DELETE_WARNING: &str = "Il file e i dati della registrazione spariscono. Il registro chiamate non cambia. L'operazione non si può annullare.";
 
-/// Livello dell'utente sulle registrazioni: sta nell'identità, non nei
-/// permessi condivisi con il pannello.
-fn recordings_level(identity: &Identity) -> AccessLevel {
-    match identity {
-        Identity::Tenant { recordings, .. } => *recordings,
-        Identity::Platform { .. } => AccessLevel::Nessuno,
-    }
-}
-
-/// «1,2 MB», con la virgola.
-pub fn size_label(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    let value = bytes as f64;
-    let (number, unit) = if value >= KB * KB * KB {
-        (value / (KB * KB * KB), "GB")
-    } else if value >= KB * KB {
-        (value / (KB * KB), "MB")
-    } else if value >= KB {
-        (value / KB, "KB")
-    } else {
-        return format!("{bytes} B");
-    };
-    format!("{number:.1} {unit}").replace('.', ",")
-}
-
-/// Descrizione dell'origine («Coda Vendite», «Tasto *1 (interno 201)»).
+/// Descrizione dell'origine («Coda Vendite»): le stesse frasi del pannello.
 pub fn origin_label(origin: &Value) -> String {
     let text = |key: &str| origin.get(key).and_then(Value::as_str).unwrap_or("");
+    let subject = match text("kind") {
+        "extension" => text("number"),
+        "on_demand" => text("extension"),
+        _ => text("name"),
+    };
     match text("kind") {
-        "inbound_route" => format!("Rotta in entrata {}", text("name")),
-        "outbound_route" => format!("Rotta in uscita {}", text("name")),
-        "queue" => format!("Coda {}", text("name")),
-        "extension" => format!("Interno {}", text("number")),
-        "on_demand" => format!("Tasto *1 (interno {})", text("extension")),
-        "conference" => format!("Sala {}", text("name")),
+        "inbound_route" | "outbound_route" | "queue" | "extension" | "on_demand" | "conference" => {
+            origin_text(text("kind"), subject).trim_end().to_string()
+        }
         _ => "—".to_string(),
     }
-    .trim_end()
-    .to_string()
 }
 
 fn or_dash(value: &str) -> &str {
@@ -141,12 +112,8 @@ impl Kind for Recordings {
         "Le registrazioni si attivano dalle opzioni «Registra» di rotte, code, interni e sale.";
     const EMPTY_READ: &'static str = "Non ci sono ancora registrazioni.";
 
-    fn level(_permissions: &Permissions) -> AccessLevel {
-        AccessLevel::Nessuno
-    }
-
-    fn access(ctx: &Ctx) -> AccessLevel {
-        recordings_level(ctx.identity)
+    fn level(permissions: &Permissions) -> AccessLevel {
+        permissions.call_recordings
     }
 
     fn list_op() -> Op {
@@ -197,7 +164,7 @@ impl Kind for Recordings {
             muted_style(),
         )];
         if list.announce_sound.as_deref().is_none_or(str::is_empty) {
-            lines.push(Line::styled(MISSING_ANNOUNCE_SOUND, error_style()));
+            lines.push(Line::styled(ANNOUNCE_BEEP_WARNING, error_style()));
         }
         if list.has_more {
             lines.push(Line::styled(MORE_RECORDINGS, muted_style()));
@@ -391,7 +358,7 @@ pub fn intro(target: RecordTarget, view: &RecordOptionsView) -> Option<String> {
         _ => options.enabled && options.announce,
     };
     (on && view.announce_missing && options.announce_sound.is_empty())
-        .then(|| MISSING_ANNOUNCE_SOUND.to_string())
+        .then(|| ANNOUNCE_BEEP_WARNING.to_string())
 }
 
 /// Le opzioni dai campi del modulo; `None` se il modulo non le ha (non
@@ -476,7 +443,7 @@ mod tests {
     #[test]
     fn size_is_human_with_a_comma() {
         assert_eq!(size_label(512), "512 B");
-        assert_eq!(size_label(1_572_864), "1,5 MB");
+        assert_eq!(size_label(1_500_000), "1,5 MB");
     }
 
     #[test]
@@ -484,6 +451,6 @@ mod tests {
         let origin = serde_json::json!({"kind": "queue", "id": "q", "name": "Vendite"});
         assert_eq!(origin_label(&origin), "Coda Vendite");
         let origin = serde_json::json!({"kind": "on_demand", "extension": "201"});
-        assert_eq!(origin_label(&origin), "Tasto *1 (interno 201)");
+        assert_eq!(origin_label(&origin), "Tasto in chiamata dell'interno 201");
     }
 }
