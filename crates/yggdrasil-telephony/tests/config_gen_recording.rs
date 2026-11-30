@@ -9,6 +9,7 @@ mod common;
 use mongodb::bson::{Document, doc};
 use std::os::unix::fs::PermissionsExt;
 use yggdrasil_db::{MigrationSet, TenantSlug, provision_tenant};
+use yggdrasil_telephony::conference::{ConferenceRoom, create_room};
 use yggdrasil_telephony::config_gen::{generate_config, render_features_conf};
 use yggdrasil_telephony::extension::{EXTENSIONS_COLLECTION, create_extension};
 use yggdrasil_telephony::queue::{QUEUES_COLLECTION, QueueStrategy, create_queue};
@@ -828,4 +829,39 @@ async fn on_demand_setup_after_a_rule_gives_no_key() {
     assert!(guard < at(od, "Set(YGG_OD_DIAL=X)"), "{od}");
     assert!(guard < at(od, "xU("), "{od}");
     assert!(od.contains("same => n(done),Return()"), "{od}");
+}
+
+/// Sala registrata: l'hangup handler scrive il passo `recording` solo per il
+/// canale che il runtime ha ammesso (`YGG_CONF_REC`); una sala non
+/// registrata non ha l'handler.
+#[tokio::test]
+async fn recorded_room_pushes_the_step_handler() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo, "acme").await;
+    let mut recorded = ConferenceRoom::new("Riunioni", "900");
+    recorded.record = true;
+    create_room(&db, &recorded).await.unwrap();
+    create_room(&db, &ConferenceRoom::new("Altra", "901"))
+        .await
+        .unwrap();
+    let generated = generate(&mongo).await;
+    let room = section(&generated.text, "tenant-acme-conf_900");
+    assert!(
+        room.starts_with(
+            "exten => s,1,UserEvent(YggStep,kind: conference,room: 900)\n\
+             same => n,Set(CHANNEL(hangup_handler_push)=tenant-acme-conf_900,rec,1)\n"
+        ),
+        "{room}"
+    );
+    assert!(
+        room.contains(
+            "exten => rec,1,GotoIf($[\"${YGG_CONF_REC}\"!=\"1\"]?done)\n\
+             same => n,UserEvent(YggStep,kind: recording,origin: conference,subject: 900,end: ${EPOCH})\n\
+             same => n(done),Return()\n"
+        ),
+        "{room}"
+    );
+    let other = section(&generated.text, "tenant-acme-conf_901");
+    assert!(!other.contains("hangup_handler_push"), "{other}");
+    assert!(!other.contains("exten => rec,"), "{other}");
 }

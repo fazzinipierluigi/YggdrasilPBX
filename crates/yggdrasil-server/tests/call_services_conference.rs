@@ -1089,3 +1089,95 @@ async fn finished_while_disconnected_is_collected_from_stored() {
     assert_eq!(h.ari.count("stop_recording "), 0, "{:?}", h.ari.actions());
     assert_eq!(h.ari.count("record "), 1, "{:?}", h.ari.actions());
 }
+
+/// Il passo `recording` del registro va solo a chi è ammesso in una sala
+/// registrata: il runtime accende `YGG_CONF_REC`, che l'hangup handler
+/// della sala legge. Chi è respinto (PIN sbagliato) non lo ha.
+#[tokio::test]
+async fn only_admitted_members_get_the_recording_step() {
+    let h = harness().await;
+    h.update(|room| {
+        room.record = true;
+        room.user_pin = secret("1234");
+    })
+    .await;
+    h.call("c1");
+    h.played("c1", "sound:conf-getpin").await;
+    h.dtmf("c1", "1234#");
+    h.finish("c1", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    h.wait_action("setvar c1 YGG_CONF_REC=1").await;
+
+    h.call("c2");
+    h.played("c2", "sound:conf-getpin").await;
+    h.dtmf("c2", "1111#");
+    h.played("c2", "sound:conf-invalidpin,sound:conf-getpin")
+        .await;
+    h.dtmf("c2", "2222#");
+    h.wait_count("play_media c2 sound:conf-invalidpin,sound:conf-getpin", 2)
+        .await;
+    h.dtmf("c2", "3333#");
+    h.finish("c2", "sound:conf-invalidpin").await;
+    h.wait_action("hangup c2").await;
+    settle().await;
+    assert_eq!(h.ari.count("setvar c2 "), 0, "{:?}", h.ari.actions());
+
+    // Sala non registrata: nessun passo.
+    h.update(|room| {
+        room.record = false;
+        room.user_pin = None;
+    })
+    .await;
+    h.end("c1");
+    h.wait_no_sessions().await;
+    h.call("c3");
+    h.wait_action(&format!("add {MAIN} c3")).await;
+    settle().await;
+    assert_eq!(h.ari.count("setvar c3 "), 0, "{:?}", h.ari.actions());
+}
+
+/// I metadati della sala elencano gli interni entrati e, a parte, i numeri
+/// esterni (grezzo ed E.164), con il `linkedid` del primo partecipante: il
+/// filtro per interno trova la sala.
+#[tokio::test]
+async fn room_metadata_lists_the_participants() {
+    let h = harness().await;
+    yggdrasil_telephony::extension::create_extension(&h.acme, "201", "Mario", "acme")
+        .await
+        .unwrap();
+    h.update(|room| room.record = true).await;
+    h.ari.set_var("c1", "CALLERID(num)", "201");
+    h.ari.set_var("c1", "CHANNEL(linkedid)", "1700000000.1");
+    h.ari.set_var("c2", "CALLERID(num)", "3331234567");
+    h.ari.set_var("c2", "CHANNEL(linkedid)", "1700000000.2");
+    h.call("c1");
+    h.finish("c1", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    let name = h.recording_name(1).await;
+    h.call("c2");
+    h.finish("c2", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c2")).await;
+    h.write_spool(&name, 1);
+    h.end("c1");
+    h.end("c2");
+    h.wait_action(&format!("stop_recording {name}")).await;
+    h.send("", StasisEvent::RecordingFinished { name: name.clone() });
+    let found = h.wait_recordings(1).await;
+    let meta = &found[0];
+    assert_eq!(meta.linkedid, "1700000000.1");
+    assert_eq!(meta.extensions, ["201"]);
+    assert_eq!(meta.search_numbers, ["3331234567", "+393331234567"]);
+    // Il filtro per interno trova la sala; l'interno non è fra i numeri.
+    let by_extension = list_recordings(
+        &h.acme,
+        &RecordingQuery {
+            extension: Some("201".to_string()),
+            ..RecordingQuery::default()
+        },
+        0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(by_extension.len(), 1);
+    assert!(!meta.search_numbers.contains(&"201".to_string()));
+}

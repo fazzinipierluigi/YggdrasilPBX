@@ -1542,12 +1542,14 @@ impl OpenCall {
     }
 
     /// Marcatore `recording` dell'hangup handler: un passo del percorso e il
-    /// tratto da salvare. Senza origine o oggetto si ignora.
+    /// tratto da salvare. Senza origine o oggetto si ignora. Per una sala
+    /// (`conference`) solo il passo: il file lo raccoglie il runtime delle
+    /// sale.
     fn recording_marker(&mut self, at_ms: i64, get: &impl Fn(&str) -> String) {
         let (origin, subject) = (bounded(&get("origin")), bounded(&get("subject")));
         if !matches!(
             origin.as_str(),
-            "inbound_route" | "outbound_route" | "queue" | "extension" | "on_demand"
+            "inbound_route" | "outbound_route" | "queue" | "extension" | "on_demand" | "conference"
         ) || subject.is_empty()
         {
             return;
@@ -1557,7 +1559,7 @@ impl OpenCall {
         let Some(end_s) = epoch("end") else {
             return;
         };
-        if self.recordings.len() < MAX_CALL_RECORDINGS {
+        if origin != "conference" && self.recordings.len() < MAX_CALL_RECORDINGS {
             self.recordings.push(RawRecording {
                 origin: origin.clone(),
                 subject: subject.clone(),
@@ -5048,6 +5050,26 @@ mod tests {
                 ("102", Some("tasto"), Some("on_demand")),
             ]
         );
+    }
+
+    /// Il marcatore di una sala registrata dà solo il passo: il file lo
+    /// raccoglie il runtime delle sale.
+    #[test]
+    fn conference_recording_marker_is_only_a_step() {
+        let call = ivr_call_with(&[&[
+            ("kind", "recording"),
+            ("origin", "conference"),
+            ("subject", "900"),
+            ("end", "65"),
+        ]]);
+        assert!(call.recordings.is_empty());
+        let steps: Vec<_> = call
+            .steps
+            .iter()
+            .filter(|s| s.kind == "recording")
+            .map(|s| (s.subject.as_str(), s.detail.as_deref(), s.name.as_deref()))
+            .collect();
+        assert_eq!(steps, [("900", Some("regola"), Some("conference"))]);
     }
 
     #[test]

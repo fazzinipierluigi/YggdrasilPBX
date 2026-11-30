@@ -97,6 +97,7 @@ use yggdrasil_telephony::conference::{
     ConferenceRoom, Role, find_room, join_session, leave_session, list_sessions, pin_role,
     set_muted,
 };
+use yggdrasil_telephony::config_gen::CONF_RECORDED_VAR;
 use yggdrasil_telephony::recording::recording_dir;
 use yggdrasil_telephony::sound::{SoundOrigin, find_sound, sound_dir};
 use yggdrasil_telephony::validation::validate_identifier;
@@ -180,11 +181,22 @@ enum Place {
     Main,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Member {
     role: Role,
     muted: bool,
     place: Place,
+    /// Chi è, per i metadati della registrazione (solo in una sala
+    /// registrata).
+    party: Party,
+}
+
+/// Numero (`CALLERID(num)`) e `linkedid` di un canale, letti all'ingresso
+/// in una sala registrata.
+#[derive(Debug, Clone, Default)]
+struct Party {
+    number: Option<String>,
+    linkedid: Option<String>,
 }
 
 /// Stato di una sala aperta.
@@ -311,6 +323,17 @@ impl Room {
         if let Some(member) = self.members.get_mut(channel) {
             member.place = place;
         }
+        // Ammesso in una sala registrata: l'hangup handler della sala
+        // scriverà il passo `recording` nel suo registro.
+        if place == Place::Main
+            && self.config.record
+            && let Err(error) = ari.set_variable(channel, CONF_RECORDED_VAR, "1").await
+        {
+            tracing::debug!(
+                "conferenza: passo della registrazione: {}",
+                error.without_url()
+            );
+        }
         Ok(())
     }
 
@@ -406,6 +429,8 @@ impl Room {
                         number: self.number.clone(),
                         room_name: self.config.name.clone(),
                         started_at,
+                        numbers: Vec::new(),
+                        linkedid: None,
                     },
                 );
                 self.recording = Some(name);
@@ -416,6 +441,18 @@ impl Room {
                 "conferenza: registrazione non avviata: {}",
                 error.without_url()
             ),
+        }
+    }
+
+    /// Aggiunge alla registrazione in corso chi è nel bridge della sala.
+    fn note_parties(&self, rooms: &Rooms) {
+        let Some(name) = self.recording.as_deref() else {
+            return;
+        };
+        for member in self.members.values() {
+            if member.place == Place::Main {
+                rooms.add_party(name, &member.party);
+            }
         }
     }
 
@@ -438,6 +475,10 @@ struct PendingRecording {
     number: String,
     room_name: String,
     started_at: DateTime,
+    /// Numeri di chi è entrato durante il tratto, senza doppioni.
+    numbers: Vec<String>,
+    /// `linkedid` del primo partecipante.
+    linkedid: Option<String>,
 }
 
 #[derive(Default)]
@@ -478,6 +519,21 @@ impl Rooms {
 
     fn track(&self, name: &str, pending: PendingRecording) {
         self.registry().recordings.insert(name.to_string(), pending);
+    }
+
+    fn add_party(&self, name: &str, party: &Party) {
+        let mut registry = self.registry();
+        let Some(pending) = registry.recordings.get_mut(name) else {
+            return;
+        };
+        if let Some(number) = party.number.as_deref().filter(|n| !n.is_empty())
+            && !pending.numbers.iter().any(|known| known == number)
+        {
+            pending.numbers.push(number.to_string());
+        }
+        if pending.linkedid.is_none() {
+            pending.linkedid = party.linkedid.clone().filter(|l| !l.is_empty());
+        }
     }
 
     fn pending(&self, name: &str) -> Option<PendingRecording> {
@@ -601,6 +657,8 @@ async fn collect(context: &ServicesContext, name: &str) {
             name: &pending.room_name,
             spool_file: &spool_file,
             started_at: pending.started_at,
+            numbers: &pending.numbers,
+            linkedid: pending.linkedid.as_deref().unwrap_or_default(),
         },
     )
     .await;
@@ -885,6 +943,23 @@ impl Call {
         None
     }
 
+    /// Numero e `linkedid` del canale; un valore che non si legge manca.
+    async fn party(&self) -> Party {
+        let ari = self.session.ari.as_ref();
+        let channel = self.session.channel.as_str();
+        let read = |name: &'static str| async move {
+            ari.get_variable(channel, name)
+                .await
+                .ok()
+                .flatten()
+                .filter(|value| !value.is_empty())
+        };
+        Party {
+            number: read("CALLERID(num)").await,
+            linkedid: read("CHANNEL(linkedid)").await,
+        }
+    }
+
     /// Audio dell'avviso di registrazione della sala: quello della libreria
     /// se c'è e si può suonare, altrimenti `conf-now-recording`.
     async fn record_announcement(&self, config: &ConferenceRoom) -> String {
@@ -927,6 +1002,11 @@ impl Call {
         let rooms = self.rooms();
         let channel = self.channel();
         let waits = rooms.waits_for_admin(&self.slug, &config);
+        let party = if config.record {
+            self.party().await
+        } else {
+            Party::default()
+        };
 
         // Il posto si prende sotto il lock della sala: il massimo vale anche
         // per gli ingressi simultanei.
@@ -958,6 +1038,7 @@ impl Call {
                 role,
                 muted: false,
                 place: Place::Joining,
+                party,
             },
         );
         let present = room.in_main();
@@ -1029,6 +1110,7 @@ impl Call {
             room.release_waiting(ari.as_ref()).await;
         }
         room.ensure_recording(ari.as_ref(), &rooms).await;
+        room.note_parties(&rooms);
         if !wait_now && config.join_leave_sound && room.in_main() > 1 {
             room.play_on_main(ari.as_ref(), sound::JOIN).await;
         }
@@ -1364,6 +1446,7 @@ pub(crate) async fn reconcile_tenant(
                 role: record.role,
                 muted: record.muted,
                 place,
+                party: Party::default(),
             },
         );
         room.refresh_music(ari.as_ref()).await;
@@ -1413,6 +1496,7 @@ pub(crate) async fn reconcile_tenant(
             }
         }
         room.ensure_recording(ari.as_ref(), rooms).await;
+        room.note_parties(rooms);
     }
     for bridge in bridges {
         let Some(number) = room_of(&bridge.id, slug.as_str()) else {

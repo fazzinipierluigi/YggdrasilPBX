@@ -66,11 +66,11 @@ mod vm;
 pub use apps::{RECORD_APP, refused_exits_for_number, refused_external_identities};
 pub use rec::{FEATURES_CONF, recordings_tenant_dir, render_features_conf};
 pub use services::{
-    FILTER_CALLER_VAR, FILTER_EXIT_EXTEN, FILTER_INTERNAL_VAR, FILTER_PASS_EXTEN,
-    FILTER_SCREEN_EXTEN, PAGE_LIMIT_MARGIN_S, PARK_FALLBACK_EXTEN, PARK_LIMIT_MARGIN_S,
-    PARK_RETURN_EXTEN, PARK_RETURN_RING_S, PARK_STEP_VAR, PARK_TIMEOUT_EXTEN, PARKER_VAR,
-    SERVICE_FALLBACK_VAR, SERVICES_APP, conference_context, filter_context, filter_key,
-    park_context, slot_device,
+    CONF_RECORDED_VAR, CONF_RECORDING_EXTEN, FILTER_CALLER_VAR, FILTER_EXIT_EXTEN,
+    FILTER_INTERNAL_VAR, FILTER_PASS_EXTEN, FILTER_SCREEN_EXTEN, PAGE_LIMIT_MARGIN_S,
+    PARK_FALLBACK_EXTEN, PARK_LIMIT_MARGIN_S, PARK_RETURN_EXTEN, PARK_RETURN_RING_S, PARK_STEP_VAR,
+    PARK_TIMEOUT_EXTEN, PARKER_VAR, SERVICE_FALLBACK_VAR, SERVICES_APP, conference_context,
+    filter_context, filter_key, park_context, slot_device,
 };
 pub use vm::{
     TenantVoicemail, VOICEMAIL_CONF, VOICEMAIL_RING_S, VoicemailEntry, VoicemailPins, changed_pins,

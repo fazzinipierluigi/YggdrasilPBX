@@ -19,6 +19,7 @@ use mongodb::bson::DateTime;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
+use yggdrasil_telephony::cdr::number::normalize;
 use yggdrasil_telephony::cdr::record::CdrRecord;
 use yggdrasil_telephony::queue::list_queues;
 use yggdrasil_telephony::recording::{
@@ -197,6 +198,86 @@ pub struct RoomRecording<'a> {
     /// File nello spool, relativo a `spool/recording` (con l'estensione).
     pub spool_file: &'a str,
     pub started_at: DateTime,
+    /// `CALLERID(num)` di chi è entrato durante il tratto.
+    pub numbers: &'a [String],
+    /// `linkedid` del primo partecipante; vuoto se non noto.
+    pub linkedid: &'a str,
+}
+
+fn push_unique(list: &mut Vec<String>, value: &str) {
+    if !value.is_empty() && !list.iter().any(|existing| existing == value) {
+        list.push(value.to_string());
+    }
+}
+
+/// Divide i numeri dei partecipanti di una sala con le regole del registro
+/// chiamate (`cdr::writer`): gli interni veri del tenant vanno negli interni
+/// (la ricerca per interno è permessa a chi non vede i numeri, quindi solo
+/// interni veri: nessun oracolo); i numeri propri del tenant (code, DID,
+/// CallerID di rotte, trunk e interni) in nessuno dei due; ogni altro numero
+/// è esterno, grezzo ed E.164, solo fra i numeri di ricerca.
+async fn classify_parties(db: &Database, numbers: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut extensions = Vec::new();
+    let mut search_numbers = Vec::new();
+    if numbers.is_empty() {
+        return (extensions, search_numbers);
+    }
+    let read = tokio::try_join!(
+        yggdrasil_telephony::extension::list_extensions(db),
+        yggdrasil_telephony::settings::get_settings(db),
+        list_queues(db),
+        yggdrasil_telephony::route::list_inbound_routes(db),
+        yggdrasil_telephony::route::list_outbound_routes(db),
+        yggdrasil_telephony::trunk::list_trunks(db),
+    );
+    let Ok((tenant_extensions, settings, queues, inbound, outbound, trunks)) = read else {
+        tracing::warn!("registrazioni: dati del tenant non letti; sala senza parti");
+        return (extensions, search_numbers);
+    };
+    let country = settings.default_country.as_str();
+    let mut own: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let own_numbers = queues
+        .iter()
+        .map(|q| q.number.as_str())
+        .chain(
+            inbound
+                .iter()
+                .map(|r| r.did.as_str())
+                .filter(|did| *did != "any"),
+        )
+        .chain(outbound.iter().filter_map(|r| r.caller_id.as_deref()))
+        .chain(trunks.iter().filter_map(|t| t.caller_id.as_deref()))
+        .chain(
+            tenant_extensions
+                .iter()
+                .filter_map(|e| e.outbound_caller_id.as_deref()),
+        );
+    for number in own_numbers {
+        own.insert(number.to_string());
+        if let Some(e164) = normalize(number, country).e164 {
+            own.insert(e164);
+        }
+    }
+    for number in numbers {
+        if tenant_extensions.iter().any(|e| e.number == *number) {
+            push_unique(&mut extensions, number);
+            continue;
+        }
+        let normalized = normalize(number, country);
+        let is_own = own.contains(number.as_str())
+            || normalized
+                .e164
+                .as_ref()
+                .is_some_and(|e164| own.contains(e164));
+        if is_own {
+            continue;
+        }
+        push_unique(&mut search_numbers, &normalized.raw);
+        if let Some(e164) = &normalized.e164 {
+            push_unique(&mut search_numbers, e164);
+        }
+    }
+    (extensions, search_numbers)
 }
 
 /// Sposta il file di una sala registrata nella cartella del tenant e ne
@@ -237,10 +318,11 @@ pub async fn store_room_recording(
     let duration_s = wav_duration_s(&path).unwrap_or_else(|| {
         u32::try_from((ended_ms - room.started_at.timestamp_millis()).max(0) / 1000).unwrap_or(0)
     });
+    let (extensions, search_numbers) = classify_parties(db, room.numbers).await;
     let meta = RecordingMeta {
         id: uuid::Uuid::new_v4().to_string(),
-        // Una sala non è una chiamata: nessun `linkedid`.
-        linkedid: String::new(),
+        // Una sala non è una chiamata: il `linkedid` del primo partecipante.
+        linkedid: room.linkedid.to_string(),
         origin: RecordingOrigin::Conference {
             id: room.number.to_string(),
             name: room.name.to_string(),
@@ -252,8 +334,8 @@ pub async fn store_room_recording(
         size_bytes,
         caller: String::new(),
         called: String::new(),
-        extensions: Vec::new(),
-        search_numbers: Vec::new(),
+        extensions,
+        search_numbers,
         missing: false,
     };
     let mut inserted = insert_recording(db, &meta).await;

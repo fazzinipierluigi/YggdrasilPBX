@@ -125,7 +125,11 @@
 //! - `tenant-{slug}-conf_{sala}` ([`conference_context`]): `s` scrive il
 //!   marcatore `kind: conference,room: {sala}` ed entra in
 //!   Stasis con `conf,{slug},{sala}` e il limite assoluto
-//!   [`CONF_LIMIT_S`]; [`CONF_FALLBACK_EXTEN`] (applicazione non connessa)
+//!   [`CONF_LIMIT_S`]. In una sala registrata, prima di `Stasis()`, spinge
+//!   l'hangup handler [`CONF_RECORDING_EXTEN`]: alla chiusura scrive
+//!   `kind: recording,origin: conference,subject: {sala}` se il runtime ha
+//!   messo [`CONF_RECORDED_VAR`] all'ammissione (chi è respinto non ha il
+//!   passo). [`CONF_FALLBACK_EXTEN`] (applicazione non connessa)
 //!   suona un messaggio e chiude, senza `ConfBridge` di riserva, che
 //!   aggirerebbe PIN e regole della sala. Il numero della sala sta nel
 //!   context interno, che i trunk non raggiungono.
@@ -228,6 +232,15 @@ pub const CONF_LIMIT_S: u32 = 12 * 60 * 60;
 /// Exten del context della sala ([`conference_context`]) con il ramo di
 /// riserva: un messaggio, poi la chiusura.
 pub const CONF_FALLBACK_EXTEN: &str = "fallback";
+
+/// Exten del context di una sala registrata con l'hangup handler del passo
+/// `recording` (Fase 2, pezzo 6): scrive il marcatore solo se il runtime ha
+/// acceso [`CONF_RECORDED_VAR`], cioè se il canale è stato ammesso.
+pub const CONF_RECORDING_EXTEN: &str = "rec";
+
+/// Variabile di canale che il runtime delle sale mette a `1` quando ammette
+/// il canale in una sala registrata.
+pub const CONF_RECORDED_VAR: &str = "YGG_CONF_REC";
 
 /// Secondi del tono di occupato prima della chiusura.
 const BUSY_TONE_S: u32 = 10;
@@ -1129,13 +1142,18 @@ fn conferences_dialplan(
     out: &mut Services,
 ) {
     let slug = apps.slug;
-    for number in apps.rooms.keys().copied() {
+    for (number, room) in apps.rooms.iter().map(|(n, r)| (*n, *r)) {
         let context = conference_context(slug, number);
         let fallback = format!("{context},{CONF_FALLBACK_EXTEN},1");
         let mut text = format!("[{context}]\n");
         let mut steps = vec![format!(
             "UserEvent(YggStep,kind: conference,room: {number})"
         )];
+        if room.record {
+            steps.push(format!(
+                "Set(CHANNEL(hangup_handler_push)={context},{CONF_RECORDING_EXTEN},1)"
+            ));
+        }
         steps.extend(stasis_steps(
             "",
             apps.language,
@@ -1144,6 +1162,18 @@ fn conferences_dialplan(
             &format!("conf,{slug},{number}"),
         ));
         text.push_str(&exten_block("s", &steps));
+        if room.record {
+            text.push_str(&exten_block(
+                CONF_RECORDING_EXTEN,
+                &[
+                    format!("GotoIf($[\"${{{CONF_RECORDED_VAR}}}\"!=\"1\"]?done)"),
+                    format!(
+                        "UserEvent(YggStep,kind: recording,origin: conference,subject: {number},end: ${{EPOCH}})"
+                    ),
+                    "(done)Return()".to_string(),
+                ],
+            ));
+        }
         text.push_str(&exten_block(
             CONF_FALLBACK_EXTEN,
             &[
