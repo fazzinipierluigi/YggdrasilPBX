@@ -12,6 +12,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use serde_json::Value;
 
+use yggdrasil_ui::pages::cdr::is_recorded;
 use yggdrasil_ui::server::{
     ACCESS_DENIED, CdrPage, CdrPartyRow, CdrQuery, CdrRow, DIRECTIONS, ManageError, OUTCOMES,
     PathViewChoice, format_duration, format_offset, step_columns, step_sentence,
@@ -428,7 +429,10 @@ impl CdrView {
         let bold = Style::new().add_modifier(Modifier::BOLD);
         frame.render_widget(
             Paragraph::new(Line::styled(
-                cols.line("  ", ["Inizio", "Da", "A", "Paese", "Durata", "Esito"]),
+                cols.line(
+                    "  ",
+                    ["Inizio", "Da", "A", "Paese", "Durata", "Reg.", "Esito"],
+                ),
                 bold,
             )),
             header_area,
@@ -458,6 +462,7 @@ impl CdrView {
                         &fit_left(&row.callee.number, cols.0[2]),
                         country,
                         &format_duration(row.talk_ms),
+                        &String::from(if is_recorded(row) { "●" } else { "" }),
                         &row.outcome,
                     ],
                 ),
@@ -552,20 +557,20 @@ fn party_label(party: &CdrPartyRow) -> String {
 }
 
 /// Larghezze delle colonne dell'elenco (`MM-GG hh:mm:ss`, due numeri,
-/// Paese, durata, esito), separate da uno spazio.
-struct Columns([usize; 6]);
+/// Paese, durata, «registrata», esito), separate da uno spazio.
+struct Columns([usize; 7]);
 
 impl Columns {
     fn for_width(width: usize) -> Self {
-        const FIXED: usize = 2 + 14 + 5 + 6 + 5;
+        const FIXED: usize = 2 + 14 + 5 + 6 + 4 + 6;
         let rest = width.saturating_sub(FIXED);
         let outcome = (rest / 3).clamp(8, 13).min(rest);
         let from = (rest - outcome) / 2;
         let to = rest - outcome - from;
-        Self([14, from, to, 5, 6, outcome])
+        Self([14, from, to, 5, 6, 4, outcome])
     }
 
-    fn line<S: AsRef<str>>(&self, marker: &str, cells: [S; 6]) -> String {
+    fn line<S: AsRef<str>>(&self, marker: &str, cells: [S; 7]) -> String {
         let cells: Vec<String> = cells
             .iter()
             .zip(self.0)

@@ -11,7 +11,9 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::{Value, json};
 
-use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Fetch, Overlay, Purpose, Section};
+use yggdrasil_tui::ui::{
+    Action, App, CdrFetch, ConnectOutcome, Env, Fetch, Overlay, Purpose, Section,
+};
 use yggdrasil_tui::{
     Identity, InitSystem, LogPaths, Op, Permissions, RecordOptions, RecordOptionsView,
     RecordTarget, RecordingRow, RecordingsOverview, ServiceMode,
@@ -552,4 +554,91 @@ fn failed_options_read_still_opens_the_form_and_saves_only_the_object() {
         submitted(&press(&mut app, KeyCode::Enter)),
         Op::QueueUpdate { .. }
     ));
+}
+
+#[test]
+fn cdr_list_marks_recorded_calls_and_explains_the_recording_step() {
+    use yggdrasil_ui::server::{
+        CdrPage, CdrPartyRow, CdrRow, CdrStepRow, PathViewChoice, step_sentence,
+    };
+
+    fn row(id: &str, steps: Vec<CdrStepRow>) -> CdrRow {
+        CdrRow {
+            id: id.into(),
+            started: "2026-11-30 09:15:02".into(),
+            caller: CdrPartyRow {
+                number: "201".into(),
+                name: None,
+                external: false,
+            },
+            callee: CdrPartyRow {
+                number: "202".into(),
+                name: None,
+                external: false,
+            },
+            country: None,
+            talk_ms: 60_000,
+            total_ms: 70_000,
+            direction: "Interna".into(),
+            outcome: "Risposta".into(),
+            answered_by: None,
+            incomplete: false,
+            steps,
+        }
+    }
+    fn recording(name: Option<&str>, subject: &str, detail: Option<&str>) -> CdrStepRow {
+        CdrStepRow {
+            offset_ms: 1_000,
+            kind: "recording".into(),
+            subject: subject.into(),
+            external: false,
+            outcome: None,
+            duration_ms: None,
+            detail: detail.map(str::to_string),
+            from: None,
+            name: name.map(str::to_string),
+        }
+    }
+
+    let by_rule = recording(Some("queue"), "Vendite", None);
+    let by_key = recording(None, "201", Some("tasto"));
+    let mut app = tenant(Permissions::all(AccessLevel::Lettura), AccessLevel::Nessuno);
+    open(&mut app, "CDR");
+    let rows = vec![
+        row("1", vec![by_rule.clone()]),
+        row("2", vec![by_key.clone()]),
+        row("3", Vec::new()),
+    ];
+    app.on_reply(
+        Purpose::Cdr(CdrFetch::Search(1)),
+        Ok(to_json(&CdrPage {
+            rows,
+            page: 0,
+            has_more: false,
+            view: PathViewChoice::Timeline,
+            numbers_visible: true,
+        })),
+    );
+    let out = screen(&app);
+    assert!(out.contains("Reg."), "{out}");
+    assert_eq!(out.matches('●').count(), 2, "{out}");
+
+    // Il percorso dice l'origine: la regola con il nome, il tasto con l'interno.
+    press(&mut app, KeyCode::Enter);
+    let out = screen(&app);
+    assert!(
+        out.contains("Registrazione per regola: Coda Vendite"),
+        "{out}"
+    );
+    assert_eq!(
+        step_sentence(&by_rule),
+        "Registrazione per regola: Coda Vendite"
+    );
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    let out = screen(&app);
+    assert!(
+        out.contains(&step_sentence(&by_key)) && out.contains("tasto *1 dell'interno 201"),
+        "{out}"
+    );
 }
