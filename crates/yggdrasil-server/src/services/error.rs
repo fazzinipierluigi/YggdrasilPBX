@@ -58,6 +58,9 @@ pub enum ServiceError {
     /// L'esportazione supera il numero massimo di righe: va ristretto il
     /// filtro (422).
     TooMany { message: String },
+    /// Il file di una registrazione non c'è più sul disco: 404 con un
+    /// messaggio chiaro (la registrazione resta nell'elenco).
+    FileMissing { message: String },
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -70,7 +73,7 @@ impl ServiceError {
             | ServiceError::ReferenceMissing { .. }
             | ServiceError::TooMany { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             ServiceError::Malformed { .. } => StatusCode::BAD_REQUEST,
-            ServiceError::NotFound => StatusCode::NOT_FOUND,
+            ServiceError::NotFound | ServiceError::FileMissing { .. } => StatusCode::NOT_FOUND,
             ServiceError::Duplicate { .. }
             | ServiceError::InUse { .. }
             | ServiceError::HostUnavailable { .. }
@@ -130,6 +133,7 @@ impl IntoResponse for ServiceError {
             | ServiceError::HostUnavailable { message }
             | ServiceError::TooLarge { message, .. }
             | ServiceError::TooMany { message }
+            | ServiceError::FileMissing { message }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
             ServiceError::InUse { by } => {
                 tracing::info!("cancellazione rifiutata: in uso da {}", by.join(", "));

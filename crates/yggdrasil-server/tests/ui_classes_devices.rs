@@ -428,6 +428,8 @@ fn options(class: Option<&str>, mobile: Option<&str>, hot_desk: bool) -> Extensi
         }),
         hot_desk,
         can_record_sounds: None,
+        record_mode: None,
+        record_on_demand: None,
     }
 }
 

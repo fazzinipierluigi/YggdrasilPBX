@@ -1126,6 +1126,9 @@ fn queue_app_save(tenant: String, number: String, payload: String) -> ManageFutu
             retry_s: form.retry_s,
             wrapup_s: form.wrapup_s,
             dynamic_agents: form.dynamic_agents.clone(),
+            // Il pannello delle code non manda ancora la registrazione: resta
+            // quella salvata.
+            record: None,
         };
         queue_service::update_queue_settings(&state, &context, &number, settings)
             .await

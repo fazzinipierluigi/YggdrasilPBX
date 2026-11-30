@@ -10,6 +10,7 @@ use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::{
     self as domain, Extension, MAX_DEVICES_RANGE, MobileForward, MobileMode,
 };
+use yggdrasil_telephony::recording::ExtensionRecordMode;
 use yggdrasil_telephony::route::DestinationKind;
 
 /// Interno come appare in elenco e in dettaglio: mai la password SIP, mai
@@ -30,6 +31,10 @@ pub struct ExtensionInfo {
     pub hot_desk: bool,
     /// Può registrare gli audio dal telefono (`*77`).
     pub can_record_sounds: bool,
+    /// Quali chiamate dell'interno si registrano per regola.
+    pub record_mode: ExtensionRecordMode,
+    /// Può avviare e fermare la registrazione con `*1`.
+    pub record_on_demand: bool,
     pub has_pin: bool,
     /// Solo per le postazioni: l'interno che la occupa (specchio di AstDB).
     pub occupant: Option<String>,
@@ -54,6 +59,8 @@ impl From<Extension> for ExtensionInfo {
             mobile_number: extension.mobile.map(|mobile| mobile.number),
             hot_desk: extension.hot_desk,
             can_record_sounds: extension.can_record_sounds,
+            record_mode: extension.record_mode,
+            record_on_demand: extension.record_on_demand,
             has_pin: extension.pin_hash.is_some(),
             occupant: extension.occupant,
         }
@@ -70,6 +77,10 @@ pub struct ExtensionOptions {
     pub hot_desk: bool,
     /// Permesso di registrare gli audio con `*77`; assente: resta com'è.
     pub can_record_sounds: Option<bool>,
+    /// Regola di registrazione dell'interno; assente: resta com'è.
+    pub record_mode: Option<ExtensionRecordMode>,
+    /// Permesso di registrare a richiesta con `*1`; assente: resta com'è.
+    pub record_on_demand: Option<bool>,
 }
 
 /// Interno appena creato o con la password appena rigenerata: è l'unica
@@ -421,6 +432,18 @@ pub(crate) async fn apply_options(
         && !domain::set_can_record_sounds(&tenant.db, number, allowed)
             .await
             .map_err(ServiceError::internal)?
+    {
+        return Err(ServiceError::NotFound);
+    }
+    if (options.record_mode.is_some() || options.record_on_demand.is_some())
+        && !domain::set_extension_record(
+            &tenant.db,
+            number,
+            options.record_mode,
+            options.record_on_demand,
+        )
+        .await
+        .map_err(ServiceError::internal)?
     {
         return Err(ServiceError::NotFound);
     }

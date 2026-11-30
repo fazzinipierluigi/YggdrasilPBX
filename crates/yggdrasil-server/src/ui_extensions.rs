@@ -396,6 +396,10 @@ fn options_from_form(input: &ExtensionSettingsInput) -> Result<ExtensionOptions,
             "false" => Some(false),
             _ => return Err(rejected_field("can_record_sounds", INVALID_CAN_RECORD)),
         },
+        // Il pannello degli interni non manda ancora la registrazione:
+        // restano quelle salvate.
+        record_mode: None,
+        record_on_demand: None,
     })
 }
 

@@ -594,6 +594,36 @@ pub async fn set_voicemail_fallbacks(
     Ok(result.matched_count > 0)
 }
 
+/// Cambia le opzioni di registrazione dell'interno: la regola e il permesso
+/// del tasto `*1`. Un valore assente resta com'è. `false` se l'interno non
+/// esiste.
+pub async fn set_extension_record(
+    db: &Database,
+    number: &str,
+    mode: Option<ExtensionRecordMode>,
+    on_demand: Option<bool>,
+) -> Result<bool, TelephonyError> {
+    let mut set = doc! {};
+    if let Some(mode) = mode {
+        set.insert(
+            "record_mode",
+            mongodb::bson::to_bson(&mode)
+                .map_err(|e| TelephonyError::InvalidValue(e.to_string()))?,
+        );
+    }
+    if let Some(on_demand) = on_demand {
+        set.insert("record_on_demand", on_demand);
+    }
+    if set.is_empty() {
+        return Ok(find_extension(db, number).await?.is_some());
+    }
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(doc! { "_id": number }, doc! { "$set": set })
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
 /// Concede o toglie la registrazione degli audio dal telefono (`*77`).
 /// `false` se l'interno non esiste.
 pub async fn set_can_record_sounds(

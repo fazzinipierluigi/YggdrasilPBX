@@ -30,6 +30,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
+use yggdrasil_telephony::recording::RecordOption;
 use yggdrasil_telephony::route::{
     Destination, DestinationKind, InboundRule, OutboundRule, TrunkGroup,
 };
@@ -48,6 +49,12 @@ inventory::submit! {
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "outbound_routes.delete", route: "DELETE /{tenant}/outbound-routes/{name}" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "outbound_routes.record", route: "PUT /{tenant}/outbound-routes/{name}/record" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "inbound_routes.record", route: "PUT /{tenant}/inbound-routes/{name}/record" }
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "inbound_routes.list", route: "GET /{tenant}/inbound-routes" }
@@ -294,6 +301,31 @@ async fn delete_inbound(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+/// Opzione «Registra» della rotta (`PUT …/{name}/record`, in JSON):
+/// `{"enabled": bool, "announce": bool, "announce_sound": "nome"|null}`; un
+/// campo assente prende il valore predefinito (spento, con l'avviso).
+async fn set_inbound_record(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+    Json(record): Json<RecordOption>,
+) -> Result<Response, ServiceError> {
+    service::set_inbound_record(&state, &tenant_ctx, &name, record).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn set_outbound_record(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+    Json(record): Json<RecordOption>,
+) -> Result<Response, ServiceError> {
+    service::set_outbound_record(&state, &tenant_ctx, &name, record).await?;
+    Ok(StatusCode::OK.into_response())
+}
+
 #[derive(Debug, Deserialize)]
 struct ExternalClassForm {
     external_class: Option<String>,
@@ -434,6 +466,8 @@ pub fn router(state: AppState) -> Router {
                 "/inbound-routes/{name}/external-class",
                 put(set_inbound_external_class),
             )
+            .route("/inbound-routes/{name}/record", put(set_inbound_record))
+            .route("/outbound-routes/{name}/record", put(set_outbound_record))
             .route("/inbound-routes/{name}/rules", put(set_inbound_rules))
             .route(
                 "/inbound-routes/{name}/rules/order",

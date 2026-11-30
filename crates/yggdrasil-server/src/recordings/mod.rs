@@ -10,6 +10,7 @@
 //! radice. Nessun log con numeri o nomi.
 
 pub mod purge;
+pub mod rest;
 
 pub use purge::{PurgeReport, check_present, purge_tenant, run_recording_purge};
 

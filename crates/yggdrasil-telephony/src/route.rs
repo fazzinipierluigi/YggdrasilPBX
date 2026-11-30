@@ -1195,6 +1195,39 @@ pub async fn set_inbound_external_class(
     Ok(result.matched_count > 0)
 }
 
+/// Cambia l'opzione «Registra» della rotta in entrata. `false` se non esiste.
+pub async fn set_inbound_record(
+    db: &Database,
+    name: &str,
+    record: &RecordOption,
+) -> Result<bool, TelephonyError> {
+    set_record(db, INBOUND_ROUTES_COLLECTION, name, record).await
+}
+
+/// Cambia l'opzione «Registra» della rotta in uscita. `false` se non esiste.
+pub async fn set_outbound_record(
+    db: &Database,
+    name: &str,
+    record: &RecordOption,
+) -> Result<bool, TelephonyError> {
+    set_record(db, OUTBOUND_ROUTES_COLLECTION, name, record).await
+}
+
+async fn set_record(
+    db: &Database,
+    collection: &str,
+    name: &str,
+    record: &RecordOption,
+) -> Result<bool, TelephonyError> {
+    let value =
+        mongodb::bson::to_bson(record).map_err(|e| TelephonyError::InvalidValue(e.to_string()))?;
+    let result = db
+        .collection::<mongodb::bson::Document>(collection)
+        .update_one(doc! { "_id": name }, doc! { "$set": { "record": value } })
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
 /// Sostituisce le regole della rotta in entrata (l'ultima scrittura vince).
 /// Ogni orario e ogni destinazione devono esistere, con la classe per le
 /// uscite esterne della rotta; la destinazione «altrimenti» non cambia.

@@ -21,6 +21,14 @@ pub const VOICEMAIL_DOWNLOAD: &str = "voicemail.download";
 /// filtri.
 pub const CDR_EXPORT: &str = "cdr.export";
 
+/// Ascolto di una registrazione di chiamata; l'oggetto è l'id della
+/// registrazione.
+pub const RECORDING_LISTEN: &str = "recording.listen";
+/// Download di una registrazione di chiamata; l'oggetto è l'id.
+pub const RECORDING_DOWNLOAD: &str = "recording.download";
+/// Cancellazione manuale di una registrazione; l'oggetto è l'id.
+pub const RECORDING_DELETE: &str = "recording.delete";
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {

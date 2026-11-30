@@ -32,6 +32,20 @@ pub fn retention_days_valid(days: u16) -> bool {
     RETENTION_DAYS_RANGE.contains(&days)
 }
 
+/// Rifiuta i giorni di conservazione fuori da 1-3650, con il testo condiviso
+/// da impostazioni, servizi e pannelli.
+pub fn check_retention_days(days: u16) -> Result<(), TelephonyError> {
+    if retention_days_valid(days) {
+        Ok(())
+    } else {
+        Err(TelephonyError::InvalidValue(format!(
+            "conservazione delle registrazioni fuori intervallo ({}-{} giorni)",
+            RETENTION_DAYS_RANGE.start(),
+            RETENTION_DAYS_RANGE.end()
+        )))
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -295,6 +309,48 @@ pub async fn list_recordings(
         .await?
         .try_collect()
         .await?)
+}
+
+/// Pagina `page` (da 0) con il segno che ce n'è un'altra: chiede una riga in
+/// più di [`RECORDINGS_PAGE_SIZE`] e la scarta.
+pub async fn recordings_page(
+    db: &Database,
+    query: &RecordingQuery,
+    page: u32,
+) -> Result<(Vec<RecordingMeta>, bool), TelephonyError> {
+    let mut rows: Vec<RecordingMeta> = db
+        .collection::<RecordingMeta>(RECORDINGS_COLLECTION)
+        .find(build_query(query))
+        .sort(doc! { "started_at": -1, "_id": 1 })
+        .skip(u64::from(page) * u64::from(RECORDINGS_PAGE_SIZE))
+        .limit(i64::from(RECORDINGS_PAGE_SIZE) + 1)
+        .await?
+        .try_collect()
+        .await?;
+    let has_more = rows.len() > RECORDINGS_PAGE_SIZE as usize;
+    rows.truncate(RECORDINGS_PAGE_SIZE as usize);
+    Ok((rows, has_more))
+}
+
+/// Spazio occupato dalle registrazioni del tenant: somma di `size_bytes`
+/// dei metadati.
+pub async fn total_size_bytes(db: &Database) -> Result<u64, TelephonyError> {
+    let mut cursor = db
+        .collection::<Document>(RECORDINGS_COLLECTION)
+        .aggregate(vec![
+            doc! { "$group": { "_id": null, "total": { "$sum": "$size_bytes" } } },
+        ])
+        .await?;
+    let Some(row) = cursor.try_next().await? else {
+        return Ok(0);
+    };
+    let total = match row.get("total") {
+        Some(mongodb::bson::Bson::Int64(value)) => *value,
+        Some(mongodb::bson::Bson::Int32(value)) => i64::from(*value),
+        Some(mongodb::bson::Bson::Double(value)) => *value as i64,
+        _ => 0,
+    };
+    Ok(u64::try_from(total).unwrap_or(0))
 }
 
 pub async fn get_recording(

@@ -139,13 +139,7 @@ pub async fn update_settings(
             RETENTION_RANGE.end()
         )));
     }
-    if !crate::recording::retention_days_valid(settings.recording_retention_days) {
-        return Err(TelephonyError::InvalidValue(format!(
-            "conservazione delle registrazioni fuori intervallo ({}-{} giorni)",
-            crate::recording::RETENTION_DAYS_RANGE.start(),
-            crate::recording::RETENTION_DAYS_RANGE.end()
-        )));
-    }
+    crate::recording::check_retention_days(settings.recording_retention_days)?;
     if !is_known_country(&settings.default_country) {
         return Err(TelephonyError::InvalidValue(
             "Paese predefinito sconosciuto".to_string(),

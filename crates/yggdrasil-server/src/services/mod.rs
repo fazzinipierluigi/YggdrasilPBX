@@ -26,6 +26,7 @@ pub mod parking;
 pub mod platform_trunks;
 pub mod queue_agents;
 pub mod queues;
+pub mod recordings;
 pub mod registration;
 pub mod ring_groups;
 pub mod routes;

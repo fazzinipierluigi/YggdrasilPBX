@@ -52,6 +52,14 @@ pub struct RoomInput {
     pub music_class: Option<String>,
     #[serde(default)]
     pub trunk_reachable: bool,
+    /// Registra la sala; assente: resta com'è (un salvataggio che non lo
+    /// manda non la spegne).
+    #[serde(default)]
+    pub record: Option<bool>,
+    /// Audio dell'avviso a chi entra; assente: resta com'è, vuoto: quello
+    /// predefinito.
+    #[serde(default)]
+    pub record_announce_sound: Option<String>,
 }
 
 /// Il PIN che risulta da `input` e dal salvato `current`.
@@ -76,6 +84,14 @@ impl RoomInput {
         room.join_leave_sound = self.join_leave_sound;
         room.music_class = super::non_empty(self.music_class);
         room.trunk_reachable = self.trunk_reachable;
+        room.record = self
+            .record
+            .or_else(|| current.map(|current| current.record))
+            .unwrap_or(false);
+        room.record_announce_sound = match self.record_announce_sound {
+            Some(sound) => super::non_empty(Some(sound.trim().to_string())),
+            None => current.and_then(|current| current.record_announce_sound.clone()),
+        };
         room
     }
 }

@@ -24,6 +24,7 @@ use yggdrasil_acl::{
     check_permission,
 };
 use yggdrasil_telephony::extension::{MobileForward, MobileMode};
+use yggdrasil_telephony::recording::ExtensionRecordMode;
 
 /// Numeri esterni completi: lo stesso permesso del registro chiamate.
 const PERSONAL_DATA_LETTURA: RequiredPermission = RequiredPermission {
@@ -204,7 +205,11 @@ async fn delete_handler(
 /// - `mobile_delay`: vuoto, assente o `0` = insieme ai telefoni; un ritardo
 ///   è rifiutato (422): il «dopo» è un follow-me dalla migrazione 8;
 /// - `hot_desk`: `true` o `false`, assente = `false`;
-/// - `can_record_sounds`: `true` o `false`, assente = resta com'è.
+/// - `can_record_sounds`: `true` o `false`, assente = resta com'è;
+/// - `record_mode`: `none`, `inbound`, `outbound` o `all` (quali chiamate
+///   dell'interno si registrano), assente o vuoto = resta com'è;
+/// - `record_on_demand`: `true` o `false` (può registrare con `*1`), assente
+///   = resta com'è.
 #[derive(Debug, Deserialize)]
 struct OptionsForm {
     class_of_service: Option<String>,
@@ -213,6 +218,8 @@ struct OptionsForm {
     mobile_delay: Option<String>,
     hot_desk: Option<String>,
     can_record_sounds: Option<String>,
+    record_mode: Option<String>,
+    record_on_demand: Option<String>,
 }
 
 fn malformed(field: &'static str, message: &str) -> ServiceError {
@@ -268,12 +275,38 @@ impl OptionsForm {
                 ));
             }
         };
+        let record_mode = match self.record_mode.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some("none") => Some(ExtensionRecordMode::None),
+            Some("inbound") => Some(ExtensionRecordMode::Inbound),
+            Some("outbound") => Some(ExtensionRecordMode::Outbound),
+            Some("all") => Some(ExtensionRecordMode::All),
+            Some(_) => {
+                return Err(malformed(
+                    "record_mode",
+                    "registrazione: 'none', 'inbound', 'outbound' o 'all'",
+                ));
+            }
+        };
+        let record_on_demand = match self.record_on_demand.as_deref() {
+            None | Some("") => None,
+            Some("true") => Some(true),
+            Some("false") => Some(false),
+            Some(_) => {
+                return Err(malformed(
+                    "record_on_demand",
+                    "registrazione a richiesta: 'true' o 'false'",
+                ));
+            }
+        };
         Ok(ExtensionOptions {
             class_of_service: self.class_of_service,
             max_devices,
             mobile,
             hot_desk,
             can_record_sounds,
+            record_mode,
+            record_on_demand,
         })
     }
 }

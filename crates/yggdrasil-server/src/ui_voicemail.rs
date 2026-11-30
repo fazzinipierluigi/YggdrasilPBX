@@ -542,6 +542,10 @@ fn room_input(
         join_leave_sound: form.join_leave_sound,
         music_class: (!music.is_empty()).then_some(music),
         trunk_reachable: form.trunk_reachable,
+        // Il pannello delle sale non manda ancora la registrazione: resta
+        // quella salvata.
+        record: None,
+        record_announce_sound: None,
     })
 }
 

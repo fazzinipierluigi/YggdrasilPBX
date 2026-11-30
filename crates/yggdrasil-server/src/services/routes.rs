@@ -7,6 +7,7 @@ use super::{ServiceError, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
+use yggdrasil_telephony::recording::RecordOption;
 use yggdrasil_telephony::route::{
     self as domain, Destination, InboundRoute, InboundRule, MoveDirection, OutboundRoute,
     OutboundRule, TrunkGroup, validate_destination, validate_strip,
@@ -30,6 +31,8 @@ pub struct OutboundRouteInfo {
     pub rules: Vec<OutboundRule>,
     /// Gruppo «altrimenti» intero (`trunk` ne è il primo).
     pub fallback: TrunkGroup,
+    /// Registrazione delle chiamate della rotta.
+    pub record: RecordOption,
 }
 
 impl From<OutboundRoute> for OutboundRouteInfo {
@@ -44,6 +47,7 @@ impl From<OutboundRoute> for OutboundRouteInfo {
             caller_id: route.caller_id,
             rules: route.rules,
             fallback: route.fallback,
+            record: route.record,
         }
     }
 }
@@ -60,6 +64,8 @@ pub struct InboundRouteInfo {
     /// Classe per le uscite esterne: obbligatoria con una destinazione
     /// `external`.
     pub external_class: Option<String>,
+    /// Registrazione delle chiamate della rotta.
+    pub record: RecordOption,
 }
 
 impl From<InboundRoute> for InboundRouteInfo {
@@ -71,6 +77,7 @@ impl From<InboundRoute> for InboundRouteInfo {
             destination: route.destination,
             rules: route.rules,
             external_class: route.external_class,
+            record: route.record,
         }
     }
 }
@@ -459,6 +466,47 @@ pub async fn update_inbound_route_with_class(
         Err(TelephonyError::AlreadyExists) => return Err(duplicate(false, "did")),
         Err(error) => return Err(write_error(tenant, error, &changes.trunk).await),
     };
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// Nome dell'audio dell'avviso senza spazi ai lati; vuoto: nessun audio (il
+/// tenant usa il suo, o il bip).
+fn clean_record(mut record: RecordOption) -> RecordOption {
+    record.announce_sound = non_empty(record.announce_sound.map(|sound| sound.trim().to_string()));
+    record
+}
+
+/// Cambia l'opzione «Registra» della rotta in entrata. Le altre impostazioni
+/// della rotta restano quelle salvate.
+pub async fn set_inbound_record(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    record: RecordOption,
+) -> Result<(), ServiceError> {
+    let updated = domain::set_inbound_record(&tenant.db, name, &clean_record(record))
+        .await
+        .map_err(ServiceError::internal)?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await
+}
+
+/// Cambia l'opzione «Registra» della rotta in uscita. Le altre impostazioni
+/// della rotta restano quelle salvate.
+pub async fn set_outbound_record(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    record: RecordOption,
+) -> Result<(), ServiceError> {
+    let updated = domain::set_outbound_record(&tenant.db, name, &clean_record(record))
+        .await
+        .map_err(ServiceError::internal)?;
     if !updated {
         return Err(ServiceError::NotFound);
     }

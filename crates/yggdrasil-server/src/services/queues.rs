@@ -5,6 +5,7 @@ use crate::tenant::{AppState, TenantContext};
 use serde::{Deserialize, Serialize};
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::queue::{self as domain, MusicOnHold, Queue, QueueStrategy};
+use yggdrasil_telephony::recording::RecordOption;
 use yggdrasil_telephony::route::{Destination, DestinationKind};
 use yggdrasil_telephony::validation::{validate_identifier, validate_name};
 
@@ -14,6 +15,8 @@ pub struct QueueInfo {
     pub display_name: String,
     pub strategy: QueueStrategy,
     pub members: Vec<String>,
+    /// Registrazione della conversazione con l'operatore.
+    pub record: RecordOption,
 }
 
 impl From<Queue> for QueueInfo {
@@ -23,6 +26,7 @@ impl From<Queue> for QueueInfo {
             display_name: queue.display_name,
             strategy: queue.strategy,
             members: queue.members,
+            record: queue.record,
         }
     }
 }
@@ -83,6 +87,10 @@ pub struct QueueSettings {
     pub wrapup_s: u16,
     #[serde(default)]
     pub dynamic_agents: Vec<String>,
+    /// Registrazione della conversazione con l'operatore; assente: resta
+    /// quella salvata (un salvataggio che non la manda non la spegne).
+    #[serde(default)]
+    pub record: Option<RecordOption>,
 }
 
 impl From<Queue> for QueueSettings {
@@ -106,6 +114,7 @@ impl From<Queue> for QueueSettings {
             retry_s: queue.retry_s,
             wrapup_s: queue.wrapup_s,
             dynamic_agents: queue.dynamic_agents,
+            record: Some(queue.record),
         }
     }
 }
@@ -142,8 +151,7 @@ pub async fn update_queue_settings(
         retry_s: settings.retry_s,
         wrapup_s: settings.wrapup_s,
         dynamic_agents: settings.dynamic_agents,
-        // La registrazione non è ancora nel modulo: resta quella salvata.
-        record: current.record.clone(),
+        record: settings.record.unwrap_or_else(|| current.record.clone()),
         created_at: current.created_at,
     };
     let updated = domain::replace_queue(&tenant.db, &queue)
