@@ -176,9 +176,17 @@ async fn store_call(
             return;
         }
     };
-    let Some((slug, record)) = to_record(mongo, &slugs, call).await else {
+    let Some((slug, mut record)) = to_record(mongo, &slugs, call).await else {
         return;
     };
+    if let Some(paths) = recordings {
+        crate::recordings::expand_on_demand_steps(
+            &mut record.steps,
+            record.started_at.timestamp_millis(),
+            &paths.monitor,
+            &raw_recordings,
+        );
+    }
     let db = mongo.tenant(&slug);
     if insert_record(&db, &record).await.is_err() {
         error!(

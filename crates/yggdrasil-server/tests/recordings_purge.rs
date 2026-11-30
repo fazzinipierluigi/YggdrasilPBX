@@ -11,14 +11,14 @@ use yggdrasil_db::{MongoContext, TenantSlug, apply_pending};
 use yggdrasil_server::cdr::collector::{CompletedCall, RawRecording};
 use yggdrasil_server::cdr::writer::to_record;
 use yggdrasil_server::recordings::{
-    RecordingPaths, audio_file, check_present, move_room_recording, purge_tenant,
-    store_call_recordings, tenant_audio_file,
+    RecordingPaths, audio_file, check_present, expand_on_demand_steps, move_room_recording,
+    purge_tenant, store_call_recordings, tenant_audio_file,
 };
 use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
 use yggdrasil_telephony::recording::{
     RecordingMeta, RecordingOrigin, RecordingQuery, get_recording, insert_recording,
-    list_recordings,
+    list_recordings, recording_step,
 };
 use yggdrasil_telephony::settings::{get_settings, update_settings};
 
@@ -232,6 +232,82 @@ async fn collector_writes_metadata_for_each_segment() {
         .map(|e| e.file_name().into_string().unwrap())
         .collect();
     assert_eq!(left, ["9999.1-1793347220-od.wav"]);
+}
+
+/// Spec §7: un passo `recording` per tratto. Il marcatore del tasto arriva
+/// una volta per chiamata; i tratti si trovano in `spool/monitor` (prova
+/// della sezione 16l: due tratti davano un solo passo).
+#[test]
+fn on_demand_step_is_one_per_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    let call_start_ms = 1_793_347_200_000;
+    for name in [
+        "1793347200.40-1793347205-od.wav",
+        "1793347200.40-1793347220-od.wav",
+        "9999.1-1793347220-od.wav",
+    ] {
+        write(&paths.monitor.join(name), &wav(1));
+    }
+    let raw = |subject: &str| RawRecording {
+        origin: "on_demand".to_string(),
+        subject: subject.to_string(),
+        file: None,
+        start_s: None,
+        linkedid: Some("1793347200.40".to_string()),
+        last: None,
+        end_s: 1_793_347_224,
+    };
+    let key = |extension: &str| {
+        recording_step(
+            24_000,
+            &RecordingOrigin::OnDemand {
+                extension: extension.to_string(),
+            },
+        )
+    };
+    let mut ring = key("201");
+    ring.kind = "ring".to_string();
+    ring.offset_ms = 1_000;
+    // Due marcatori (X del chiamante, x del chiamato): i tratti vanno al
+    // primo, come in `store_call_recordings`; il secondo resta un passo.
+    let mut steps = vec![ring.clone(), key("201"), key("202")];
+    expand_on_demand_steps(
+        &mut steps,
+        call_start_ms,
+        &paths.monitor,
+        &[raw("201"), raw("202")],
+    );
+    let got: Vec<(i64, &str, &str)> = steps
+        .iter()
+        .map(|s| (s.offset_ms, s.kind.as_str(), s.subject.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (1_000, "ring", "201"),
+            (5_000, "recording", "201"),
+            (20_000, "recording", "201"),
+            (24_000, "recording", "202"),
+        ]
+    );
+    assert!(
+        steps[1..3]
+            .iter()
+            .all(|s| s.detail.as_deref() == Some("tasto"))
+    );
+    // Un solo tratto, o nessun file: il passo resta com'è.
+    let mut single = vec![key("203")];
+    expand_on_demand_steps(
+        &mut single,
+        call_start_ms,
+        &paths.monitor,
+        &[RawRecording {
+            linkedid: Some("9999.1".to_string()),
+            ..raw("203")
+        }],
+    );
+    assert_eq!(single, [key("203")]);
 }
 
 #[tokio::test]

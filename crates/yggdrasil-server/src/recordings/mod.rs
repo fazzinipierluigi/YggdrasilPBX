@@ -21,7 +21,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 use yggdrasil_telephony::cdr::number::normalize;
-use yggdrasil_telephony::cdr::record::CdrRecord;
+use yggdrasil_telephony::cdr::record::{CdrRecord, Step};
 use yggdrasil_telephony::queue::list_queues;
 use yggdrasil_telephony::recording::{
     RecordingMeta, RecordingOrigin, insert_recording, recording_dir,
@@ -414,6 +414,56 @@ fn wav_duration_s(path: &Path) -> Option<u32> {
         position += 8 + size + (size & 1);
     }
     None
+}
+
+/// Un passo `recording` per tratto del tasto (spec §7). Il marcatore del
+/// tasto arriva una volta per chiamata, dall'hangup handler, e i tratti si
+/// conoscono solo dai file in `monitor`: prima di scrivere il record il passo
+/// di ogni marcatore `on_demand` diventa un passo per tratto, all'istante
+/// d'inizio del tratto (`call_start_ms` è l'inizio della chiamata). Come in
+/// [`store_call_recordings`], un tratto va al primo marcatore che lo trova.
+/// Senza file, o con un solo tratto, il passo resta com'è.
+pub fn expand_on_demand_steps(
+    steps: &mut Vec<Step>,
+    call_start_ms: i64,
+    monitor: &Path,
+    raws: &[RawRecording],
+) {
+    let mut claimed: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut used: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut expanded = false;
+    for raw in raws.iter().filter(|raw| raw.origin == "on_demand") {
+        let Some(index) = steps.iter().enumerate().position(|(i, step)| {
+            !used.contains(&i)
+                && step.kind == "recording"
+                && step.detail.as_deref() == Some("tasto")
+                && step.subject == raw.subject
+        }) else {
+            continue;
+        };
+        used.insert(index);
+        let files: Vec<i64> = on_demand_files(monitor, raw)
+            .into_iter()
+            .filter(|(path, _, _)| claimed.insert(path.clone()))
+            .map(|(_, started_ms, _)| started_ms)
+            .collect();
+        if files.len() < 2 {
+            continue;
+        }
+        let template = steps[index].clone();
+        let offset = |started_ms: i64| (started_ms - call_start_ms).max(0);
+        steps[index].offset_ms = offset(files[0]);
+        for started_ms in &files[1..] {
+            let mut step = template.clone();
+            step.offset_ms = offset(*started_ms);
+            steps.push(step);
+            used.insert(steps.len() - 1);
+        }
+        expanded = true;
+    }
+    if expanded {
+        steps.sort_by_key(|step| step.offset_ms);
+    }
 }
 
 /// Tratto da salvare, con il file già al suo posto.
