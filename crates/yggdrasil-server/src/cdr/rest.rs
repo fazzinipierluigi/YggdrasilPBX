@@ -19,9 +19,7 @@ use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use futures::StreamExt;
 use serde::Deserialize;
-use std::convert::Infallible;
 use yggdrasil_acl::{
     Authorized, EffectiveRoles, Elevated, Level, Module, PermissionDeclaration, RequiredPermission,
     check_permission,
@@ -115,7 +113,7 @@ async fn export_handler(
         file_name(tenant_ctx.slug.as_str(), &query)
     );
     let disposition = HeaderValue::from_str(&disposition).map_err(ServiceError::internal)?;
-    let body = Body::from_stream(stream.map(Ok::<_, Infallible>));
+    let body = Body::from_stream(stream);
     Ok((
         [
             (
