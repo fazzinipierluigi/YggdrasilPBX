@@ -22,7 +22,7 @@ use crate::server::{
     queue_leave_detailed, step_columns, step_sentence,
 };
 use icons::{
-    ArrowRightLeft, BellRing, Check, ListOrdered, LogOut, MessageSquareText, PhoneIncoming,
+    ArrowRightLeft, BellRing, Check, ListOrdered, LogOut, MessageSquareText, Mic, PhoneIncoming,
     PhoneOutgoing, Route, Split, Square, X,
 };
 use leptos::prelude::*;
@@ -172,6 +172,7 @@ enum Icon {
     Failed,
     Transfer,
     Talk,
+    Recording,
     Hangup,
 }
 
@@ -312,6 +313,7 @@ fn entry(steps: &[CdrStepRow], index: usize, total_ms: i64) -> Option<Entry> {
         }
         "voicemail_access" => (Icon::Route, Tone::Neutral, shared_sentence(step), mark),
         "conference" => (Icon::Talk, Tone::Neutral, shared_sentence(step), mark),
+        "recording" => (Icon::Recording, Tone::Neutral, shared_sentence(step), mark),
         "passed_by_secretary" => (Icon::Transfer, Tone::Neutral, shared_sentence(step), mark),
         "outbound_trunk" => {
             let result = outcome_detail(outcome, &["risposto"]);
@@ -563,6 +565,7 @@ fn icon_view(icon: Icon) -> AnyView {
         Icon::Failed => view! { <X /> }.into_any(),
         Icon::Transfer => view! { <ArrowRightLeft /> }.into_any(),
         Icon::Talk => view! { <MessageSquareText /> }.into_any(),
+        Icon::Recording => view! { <Mic /> }.into_any(),
         Icon::Hangup => view! { <Square class="fill-current" /> }.into_any(),
     }
 }

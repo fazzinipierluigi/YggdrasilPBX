@@ -497,8 +497,18 @@ pub fn step_sentence(step: &CdrStepRow) -> String {
                 None => by,
             }
         }
+        "recording" => match step.detail.as_deref() {
+            Some("tasto") => format!("Registrazione avviata dal tasto *1 dell'interno {subject}"),
+            _ => format!("Registrazione per regola: {}", recording_origin(step)),
+        },
         kind => format!("{kind}: {subject}"),
     }
+}
+
+/// Origine di un passo `recording` per regola: `Coda Vendite`, `Rotta in
+/// entrata Ufficio`, `Interno 201`.
+fn recording_origin(step: &CdrStepRow) -> String {
+    crate::recordings::origin_text(step.name.as_deref().unwrap_or_default(), &step.subject)
 }
 
 /// Coda nella tabella: `Vendite (600)`, o il numero nei record precedenti.
@@ -643,6 +653,14 @@ pub fn step_columns(step: &CdrStepRow) -> [String; 5] {
             "Chiusura",
             subject,
             step.detail.as_deref().map(cause).unwrap_or_default(),
+        ),
+        "recording" => (
+            "Registrazione",
+            match step.detail.as_deref() {
+                Some("tasto") => format!("interno {subject}"),
+                _ => recording_origin(step),
+            },
+            step.detail.clone().unwrap_or_default(),
         ),
         kind => (kind, subject, outcome),
     };

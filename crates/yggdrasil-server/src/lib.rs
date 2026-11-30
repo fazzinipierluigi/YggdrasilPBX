@@ -79,6 +79,7 @@ pub mod ui_extensions;
 pub mod ui_manage;
 pub mod ui_platform;
 pub mod ui_queues;
+pub mod ui_recordings;
 pub mod ui_routes;
 pub mod ui_rules;
 pub mod ui_schedules;

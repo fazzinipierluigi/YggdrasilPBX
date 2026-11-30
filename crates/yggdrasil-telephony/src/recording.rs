@@ -363,6 +363,20 @@ pub async fn get_recording(
         .await?)
 }
 
+/// Tratti registrati di una chiamata (`linkedid`), dal primo all'ultimo.
+pub async fn recordings_of_call(
+    db: &Database,
+    linkedid: &str,
+) -> Result<Vec<RecordingMeta>, TelephonyError> {
+    Ok(db
+        .collection::<RecordingMeta>(RECORDINGS_COLLECTION)
+        .find(doc! { "linkedid": linkedid })
+        .sort(doc! { "started_at": 1, "_id": 1 })
+        .await?
+        .try_collect()
+        .await?)
+}
+
 /// Cancella i metadati; `true` se c'erano. Il file lo toglie chi chiama.
 pub async fn delete_recording(db: &Database, id: &str) -> Result<bool, TelephonyError> {
     let done = db

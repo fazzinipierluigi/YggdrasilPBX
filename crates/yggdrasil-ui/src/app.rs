@@ -19,6 +19,7 @@ use crate::pages::paging::{PagingDetailPage, PagingNewPage, PagingPage};
 use crate::pages::parking::{ParkingDetailPage, ParkingNewPage, ParkingPage};
 use crate::pages::platform_trunks::PlatformTrunksPage;
 use crate::pages::queues::{QueueDetailPage, QueueNewPage, QueuesPage};
+use crate::pages::recordings::RecordingsPage;
 use crate::pages::ring_groups::{RingGroupDetailPage, RingGroupNewPage, RingGroupsPage};
 use crate::pages::schedules::{ScheduleDetailPage, ScheduleNewPage, SchedulesPage};
 use crate::pages::settings::TenantSettingsPage;
@@ -160,6 +161,7 @@ pub fn App() -> impl IntoView {
                 />
                 <Route path=path!("/:tenant/admin/calls") view=TenantCallsPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/cdr") view=TenantCdrPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/recordings") view=RecordingsPage ssr=SsrMode::Async />
                 <Route
                     path=path!("/:tenant/admin/settings")
                     view=TenantSettingsPage

@@ -21,6 +21,7 @@ use crate::pages::manage::{
     polled_every, shown_label, use_hydrated,
 };
 use crate::pages::queue_apps::{QueueAppData, QueueAppSection};
+use crate::pages::record_option::{RecordKind, RecordOptionCard};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
     AccessLevel, ManageError, MemberOption, QueueCreate, QueueDelete, QueueDetail, QueueMember,
@@ -911,6 +912,7 @@ pub fn QueueEditor(
                 {error.map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })}
                 <QueueReadCard detail=detail.clone() tenant=tenant.clone() />
                 {apps.clone().map(|data| view! { <QueueAppSection data=data tenant=tenant.clone() number=number.clone() /> })}
+                <RecordOptionCard kind=RecordKind::Queue tenant=tenant.clone() name=number.clone() can_write=false />
             }
             .into_any();
         }
@@ -973,6 +975,7 @@ pub fn QueueEditor(
             <NoScriptNotice />
         </ActionForm>
         {apps.map(|data| view! { <QueueAppSection data=data tenant=delete_tenant.clone() number=number.clone() /> })}
+        <RecordOptionCard kind=RecordKind::Queue tenant=delete_tenant.clone() name=number.clone() can_write=true />
         <QueueDeleteCard number=number tenant=delete_tenant blockers=blockers />
     }
     .into_any()

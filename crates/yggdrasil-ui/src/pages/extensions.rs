@@ -25,6 +25,7 @@ use crate::pages::manage::{
     grid_sort, link_button_class, matches_search, notice_identifier, polled, shown_label,
     use_hydrated,
 };
+use crate::pages::record_option::{RecordKind, RecordOptionCard};
 use crate::pages::secretary_filter::{SecretaryFilterCard, SecretaryFilterData};
 use crate::pages::voicemail_box::{VoicemailBoxCard, VoicemailBoxData};
 use crate::pages::{PageHeader, TenantShell, path_param};
@@ -729,6 +730,7 @@ pub fn ExtensionEditor(
                     {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
                     {secretary.clone().map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
                     {mailbox.clone().map(|data| view! { <VoicemailBoxCard data=data tenant=tenant.clone() number=number.clone() /> })}
+                    <RecordOptionCard kind=RecordKind::Extension tenant=tenant.clone() name=number.clone() can_write=false />
                 </div>
                 {side}
             </div>
@@ -767,6 +769,9 @@ pub fn ExtensionEditor(
             </div>
             <div class="xl:col-start-1">
                 {mailbox.clone().map(|data| view! { <VoicemailBoxCard data=data tenant=tenant.clone() number=number.clone() /> })}
+            </div>
+            <div class="xl:col-start-1">
+                <RecordOptionCard kind=RecordKind::Extension tenant=tenant.clone() name=number.clone() can_write=true />
             </div>
             <div class="xl:col-start-1">
                 <ExtensionDeleteCard number=number.clone() tenant=tenant.clone() blockers=blockers />

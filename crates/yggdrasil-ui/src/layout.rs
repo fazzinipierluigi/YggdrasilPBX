@@ -31,7 +31,7 @@ use crate::server::{
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
     AudioLines, BellRing, CalendarClock, ChartNoAxesGantt, ChevronsUpDown, History,
-    LayoutDashboard, ListOrdered, Megaphone, Moon, Network, PanelLeft, Phone, PhoneCall,
+    LayoutDashboard, ListOrdered, Megaphone, Mic, Moon, Network, PanelLeft, Phone, PhoneCall,
     PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldCheck, SquareParking, Sun,
     Table as TableIcon, Users, Voicemail, Workflow,
 };
@@ -105,6 +105,7 @@ pub enum NavIcon {
     Dashboard,
     ActiveCalls,
     CallLog,
+    Recordings,
     Extensions,
     Queues,
     Sounds,
@@ -127,7 +128,7 @@ impl NavIcon {
     /// Il gruppo della sidebar della voce con questa icona.
     pub fn group(self) -> &'static str {
         match self {
-            Self::Dashboard | Self::ActiveCalls | Self::CallLog => "Panoramica",
+            Self::Dashboard | Self::ActiveCalls | Self::CallLog | Self::Recordings => "Panoramica",
             Self::Extensions
             | Self::Queues
             | Self::Sounds
@@ -153,6 +154,7 @@ impl NavIcon {
             Self::Dashboard => view! { <LayoutDashboard /> }.into_any(),
             Self::ActiveCalls => view! { <PhoneCall /> }.into_any(),
             Self::CallLog => view! { <History /> }.into_any(),
+            Self::Recordings => view! { <Mic /> }.into_any(),
             Self::Extensions => view! { <Phone /> }.into_any(),
             Self::Queues => view! { <ListOrdered /> }.into_any(),
             Self::Sounds => view! { <AudioLines /> }.into_any(),
@@ -208,7 +210,7 @@ pub struct NavGroup {
 /// negato". Eccezione voluta: "Impostazioni" richiede `Cdr: Scrittura` nella
 /// barra, mentre la pagina si apre già con `Cdr: Lettura` (in sola lettura).
 pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
-    let entries: [(&str, &'static str, NavIcon, AccessLevel, AccessLevel); 18] = [
+    let entries: [(&str, &'static str, NavIcon, AccessLevel, AccessLevel); 19] = [
         (
             "",
             "Dashboard",
@@ -326,6 +328,13 @@ pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
             "Registro chiamate",
             NavIcon::CallLog,
             permissions.cdr,
+            AccessLevel::Lettura,
+        ),
+        (
+            "admin/recordings",
+            "Registrazioni",
+            NavIcon::Recordings,
+            permissions.call_recordings,
             AccessLevel::Lettura,
         ),
         (

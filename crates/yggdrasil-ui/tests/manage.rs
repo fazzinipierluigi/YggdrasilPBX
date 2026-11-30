@@ -107,6 +107,7 @@ const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/", "Dashboard"),
     ("/acme/admin/calls", "Chiamate attive"),
     ("/acme/admin/cdr", "Registro chiamate"),
+    ("/acme/admin/recordings", "Registrazioni"),
     ("/acme/admin/extensions", "Interni"),
     ("/acme/admin/queues", "Code"),
     ("/acme/admin/sounds", "Audio"),
@@ -209,6 +210,7 @@ fn flat_tenant_nav_keeps_its_order() {
         ("/acme/admin/classes", "Classi di servizio"),
         ("/acme/admin/calls", "Chiamate attive"),
         ("/acme/admin/cdr", "Registro chiamate"),
+        ("/acme/admin/recordings", "Registrazioni"),
         ("/acme/admin/settings", "Impostazioni"),
     ]
     .into_iter()
@@ -242,7 +244,12 @@ fn tenant_entries_are_grouped() {
         vec![
             (
                 "Panoramica",
-                vec!["Dashboard", "Chiamate attive", "Registro chiamate"]
+                vec![
+                    "Dashboard",
+                    "Chiamate attive",
+                    "Registro chiamate",
+                    "Registrazioni"
+                ]
             ),
             (
                 "Telefonia",
@@ -284,6 +291,7 @@ fn tenant_entries_are_grouped() {
             NavIcon::Dashboard,
             NavIcon::ActiveCalls,
             NavIcon::CallLog,
+            NavIcon::Recordings,
             NavIcon::Extensions,
             NavIcon::Queues,
             NavIcon::Sounds,

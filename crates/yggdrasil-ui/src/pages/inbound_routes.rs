@@ -25,6 +25,7 @@ use crate::pages::manage::{
 use crate::pages::outbound_routes::{
     TrunkField, TrunkWarning, inactive_trunks_notice, trunk_cell, trunk_inactive,
 };
+use crate::pages::record_option::{RecordKind, RecordOptionCard};
 use crate::pages::route_rules::{rules_outcome, schedule_names};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
@@ -845,6 +846,7 @@ pub fn InboundRouteEditor(
                 {refused_notice}
                 <InboundReadCard route=route.clone() tenant=tenant.clone() />
                 {rules_card(None, tenant.clone(), name.clone())}
+                <RecordOptionCard kind=RecordKind::InboundRoute tenant=tenant.clone() name=name.clone() can_write=false />
             }
             .into_any();
         }
@@ -908,6 +910,7 @@ pub fn InboundRouteEditor(
             <NoScriptNotice />
         </ActionForm>
         {rules_card}
+        <RecordOptionCard kind=RecordKind::InboundRoute tenant=tenant.clone() name=name.clone() can_write=true />
         <InboundDeleteCard name=name.clone() tenant=tenant.clone() />
     }
     .into_any()
