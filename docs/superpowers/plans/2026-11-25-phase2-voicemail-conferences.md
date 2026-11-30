@@ -80,20 +80,20 @@
   - `docs/progress/tasks/2026-11-25-prova-voicemail-conferenze.md`.
 - Modify: la spec, sezione nuova «Scostamenti decisi in esecuzione», solo se la prova cambia il design.
 
-- [ ] **Step 1: Provare `pollmailboxes=yes`, `pollfreq=15`.** Lasciare un messaggio da SIPp, cancellare i file a mano e verificare che SIPp (registrato con MWI) riceva un `NOTIFY` con `Messages-Waiting: no` entro 20 s.
-- [ ] **Step 2: Provare `externpassnotify`.** Cambiare il PIN da `VoiceMailMain` con DTMF da SIPp. Registrare gli argomenti passati al comando e se `voicemail.conf` viene riscritto.
-- [ ] **Step 3: Registrare il formato dei file `.txt` di un messaggio in Asterisk 22.11** (chiavi `origtime`, `callerid`, `duration`, `msg_id` se presente).
-- [ ] **Step 4: Provare in Stasis tre cose:**
+- [x] **Step 1: Provare `pollmailboxes=yes`, `pollfreq=15`.** Lasciare un messaggio da SIPp, cancellare i file a mano e verificare che SIPp (registrato con MWI) riceva un `NOTIFY` con `Messages-Waiting: no` entro 20 s.
+- [x] **Step 2: Provare `externpassnotify`.** Cambiare il PIN da `VoiceMailMain` con DTMF da SIPp. Registrare gli argomenti passati al comando e se `voicemail.conf` viene riscritto.
+- [x] **Step 3: Registrare il formato dei file `.txt` di un messaggio in Asterisk 22.11** (chiavi `origtime`, `callerid`, `duration`, `msg_id` se presente).
+- [x] **Step 4: Provare in Stasis tre cose:**
   - raccolta del PIN via `ChannelDtmfReceived`;
   - bridge di attesa con `startMoh`;
   - spostamento di un canale da quel bridge a un bridge mixing.
-- [ ] **Step 5: Scrivere gli esiti nel documento.** Per ognuno dei casi 1-4 che fallisce, applicare la riserva della spec:
+- [x] **Step 5: Scrivere gli esiti nel documento.** Per ognuno dei casi 1-4 che fallisce, applicare la riserva della spec:
   - reload del modulo;
   - osservatore di `voicemail.conf`;
   - hash dei campi del `.txt`.
 
   Annotarla. Fermarsi solo se manca anche la riserva.
-- [ ] **Step 6: Commit** `test: prova di voicemail e conferenze su Asterisk reale`
+- [x] **Step 6: Commit** `test: prova di voicemail e conferenze su Asterisk reale`
 
 ### Task 2: Dominio — casella, sala, lingua, destinazioni, permessi
 
@@ -136,7 +136,7 @@
   - `voicemail` verso una casella non attiva: errore;
   - `conference` verso una sala con `trunk_reachable = false` da una rotta in entrata o da un IVR raggiungibile da trunk: errore.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `pin_must_be_4_to_10_digits`
   - `box_validation_enforces_ranges`
   - `secret_never_appears_in_debug_or_view`
@@ -149,10 +149,10 @@
   - `notification_key_is_enqueued_once`
   - `acl_seed_includes_voicemail_and_conferences`
   - `tenant_language_defaults_to_it`
-- [ ] **Step 2: Eseguire `cargo test -p yggdrasil-telephony --test voicemail --test conference`: FAIL**
-- [ ] **Step 3: Implementare.** La migrazione 11 crea `voicemail_boxes`, `conference_rooms`, `voicemail_notifications` e `conference_sessions`, con gli indici unici e un `down` che li rimuove.
-- [ ] **Step 4: Eseguire i test: PASS.** Eseguire anche `cargo test -p yggdrasil-acl` e `cargo test -p yggdrasil-telephony`, una suite alla volta.
-- [ ] **Step 5: Commit** `feat: caselle vocali, sale di conferenza e permessi`
+- [x] **Step 2: Eseguire `cargo test -p yggdrasil-telephony --test voicemail --test conference`: FAIL**
+- [x] **Step 3: Implementare.** La migrazione 11 crea `voicemail_boxes`, `conference_rooms`, `voicemail_notifications` e `conference_sessions`, con gli indici unici e un `down` che li rimuove.
+- [x] **Step 4: Eseguire i test: PASS.** Eseguire anche `cargo test -p yggdrasil-acl` e `cargo test -p yggdrasil-telephony`, una suite alla volta.
+- [x] **Step 5: Commit** `feat: caselle vocali, sale di conferenza e permessi`
 
 ### Task 3: Generazione — `voicemail.conf`, MWI, dialplan
 
@@ -168,13 +168,13 @@
 
 **Interfaces:**
 - Produces: `render_voicemail_conf(tenants: &[TenantVoicemail]) -> String`.
-  - `[general]` con `pollmailboxes=yes`, `pollfreq=15`, `maxlogins=3` e `externpassnotify=<binario> voicemail-pin-changed`.
+  - `[general]` con `pollmailboxes=yes`, `pollfreq=15` e `maxlogins=3`; niente `externpassnotify` (Ruling 5: il PIN finirebbe in chiaro negli argomenti del processo).
   - Niente `mailcmd`.
-  - Un context `tenant-{slug}-{id}` per tenant.
+  - Un context `tenant-{slug}` per tenant (Ruling 6).
   - Una riga `ext => pin,nome,,,attach=no|maxmsg=..|maxsecs=..` per casella attiva.
 - Consumes: le funzioni del Task 2.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `voicemail_conf_has_one_context_per_tenant`
   - `inactive_boxes_are_not_written`
   - `no_mail_command_is_written`
@@ -189,10 +189,10 @@
   - `pin_changed_from_phone_survives_regeneration`
 
   L'ultimo usa il database: il PIN aggiornato dall'osservatore o dal comando è quello scritto.
-- [ ] **Step 2: Eseguire i test: FAIL**
-- [ ] **Step 3: Implementare.** Prima di ogni generazione, l'osservatore di `voicemail.conf` confronta i PIN del file con quelli del database e importa quelli cambiati. Il sottocomando `yggdrasil voicemail-pin-changed <context> <mailbox> <pin>` scrive sul socket locale della TUI con l'operazione `VoicemailPinChanged`, accettata solo dal processo locale.
-- [ ] **Step 4: Eseguire i test: PASS**
-- [ ] **Step 5: Commit** `feat: generazione di voicemail, MWI e codici di accesso`
+- [x] **Step 2: Eseguire i test: FAIL**
+- [x] **Step 3: Implementare.** `app_voicemail` riscrive da sé `voicemail.conf` quando il PIN cambia dal telefono (prova del Task 1). L'osservatore guarda la directory, non l'inode, e importa nel database i PIN cambiati. Prima di ogni generazione e subito prima della rename atomica, la generazione rilegge il file e importa i PIN cambiati. Nessun sottocomando e nessuna operazione sul socket della TUI.
+- [x] **Step 4: Eseguire i test: PASS**
+- [x] **Step 5: Commit** `feat: generazione di voicemail, MWI e codici di accesso`
 
 ### Task 4: Spool — lettura, spostamento, cancellazione
 
@@ -211,17 +211,17 @@
   - `archive_box(box)`, che sposta la casella in `deleted/{ext}-{timestamp}`.
 - Ogni operazione prende un lock per casella e rinumera come `app_voicemail`, cioè senza buchi.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `lists_inbox_and_old_with_metadata`
   - `delete_renumbers_without_gaps`
   - `move_to_old_keeps_the_id`
   - `concurrent_delete_and_new_message_do_not_overwrite`
   - `deleting_the_extension_archives_the_box`
   - `id_survives_renumbering`
-- [ ] **Step 2: Eseguire `cargo test -p yggdrasil-server --test voicemail_spool`: FAIL**
-- [ ] **Step 3: Implementare**
-- [ ] **Step 4: Eseguire i test: PASS**
-- [ ] **Step 5: Commit** `feat: lettura e gestione dello spool delle caselle`
+- [x] **Step 2: Eseguire `cargo test -p yggdrasil-server --test voicemail_spool`: FAIL**
+- [x] **Step 3: Implementare**
+- [x] **Step 4: Eseguire i test: PASS**
+- [x] **Step 5: Commit** `feat: lettura e gestione dello spool delle caselle`
 
 ### Task 5: Avvisi email
 
@@ -241,7 +241,7 @@
   - task `run_voicemail_notifier`: osservatore più scansione ogni 60 s, che accoda poi spedisce con i ritentativi della tabella dei vincoli;
   - `render_template(template, meta) -> (subject, body)` con `{mailbox}`, `{caller}`, `{duration}`, `{date}`.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `new_message_sends_one_email_with_attachment`
   - `smtp_down_retries_then_fails_and_keeps_the_message`
   - `restart_does_not_resend`
@@ -249,10 +249,10 @@
   - `tenant_without_smtp_uses_platform_then_not_configured`
   - `template_placeholders_are_filled`
   - `logs_never_contain_the_caller_or_the_password`
-- [ ] **Step 2: Eseguire i test: FAIL**
-- [ ] **Step 3: Implementare**
-- [ ] **Step 4: Eseguire i test: PASS**
-- [ ] **Step 5: Commit** `feat: avvisi email dei messaggi vocali`
+- [x] **Step 2: Eseguire i test: FAIL**
+- [x] **Step 3: Implementare**
+- [x] **Step 4: Eseguire i test: PASS**
+- [x] **Step 5: Commit** `feat: avvisi email dei messaggi vocali`
 
 ### Task 6: Client ARI — quello che manca per le conferenze
 
@@ -267,14 +267,14 @@
   - `play_on_bridge`;
   - `StasisEvent::{BridgeEntered, BridgeLeft}`, se servono.
 
-- [ ] **Step 1: Scrivere i test falliti per ogni chiamata aggiunta:**
+- [x] **Step 1: Scrivere i test falliti per ogni chiamata aggiunta:**
   - `mute_hits_the_expected_path`
   - `bridge_moh_hits_the_expected_path`
   - `play_on_bridge_hits_the_expected_path`
-- [ ] **Step 2: FAIL**
-- [ ] **Step 3: Implementare**
-- [ ] **Step 4: Eseguire `cargo test -p yggdrasil-ari`: PASS**
-- [ ] **Step 5: Commit** `feat: ARI per le conferenze`
+- [x] **Step 2: FAIL**
+- [x] **Step 3: Implementare**
+- [x] **Step 4: Eseguire `cargo test -p yggdrasil-ari`: PASS**
+- [x] **Step 5: Commit** `feat: ARI per le conferenze`
 
 ### Task 7: Runtime — conferenze
 
@@ -291,7 +291,7 @@
   - comandi `mute(room, channel)`, `unmute`, `kick`, `lock`, `end` per i servizi del Task 8.
 - Bridge `ygg-conf-{slug}-{id}` e bridge di attesa `ygg-confwait-{slug}-{id}`.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `pin_three_wrong_attempts_hangs_up`
   - `admin_pin_joins_as_admin`
   - `no_pins_joins_directly`
@@ -304,10 +304,10 @@
   - `admin_star_locks_the_room`
   - `reconnect_keeps_the_room_alive`
   - `startup_clears_stale_sessions`
-- [ ] **Step 2: FAIL**
-- [ ] **Step 3: Implementare.** I canali sono identificati dal record di sessione. Il conteggio dei presenti si annuncia con i prompt `conf-thereare` e `conf-peopleinconf`, o i loro equivalenti presenti nel tarball.
-- [ ] **Step 4: Eseguire `cargo test -p yggdrasil-server --test <file>`: PASS**
-- [ ] **Step 5: Commit** `feat: sale di conferenza in Stasis`
+- [x] **Step 2: FAIL**
+- [x] **Step 3: Implementare.** Il bridge della sala si crea con `type=mixing,dtmf_events`: senza, con due canali Asterisk passa a `native_rtp` e i DTMF non arrivano (prova del Task 1). I canali sono identificati dal record di sessione. Il conteggio dei presenti si annuncia con i prompt `conf-thereare` e `conf-peopleinconf`, o i loro equivalenti presenti nel tarball.
+- [x] **Step 4: Eseguire `cargo test -p yggdrasil-server --test <file>`: PASS**
+- [x] **Step 5: Commit** `feat: sale di conferenza in Stasis`
 
 ### Task 8: Servizi, REST e registro chiamate
 
@@ -320,7 +320,7 @@
   - audit per ascolto e download.
 - Test: `crates/yggdrasil-server/tests/voicemail_api.rs`, `conferences_api.rs`
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `box_get_never_returns_the_pin`
   - `messages_list_masks_caller_without_personal_data`
   - `listening_needs_personal_data_and_is_audited`
@@ -331,10 +331,10 @@
   - `cross_tenant_is_404`
   - `smtp_password_is_write_only`
   - `cdr_shows_voicemail_and_conference_steps`
-- [ ] **Step 2: FAIL**
-- [ ] **Step 3: Implementare**
-- [ ] **Step 4: PASS**
-- [ ] **Step 5: Commit** `feat: servizi e REST di voicemail e conferenze`
+- [x] **Step 2: FAIL**
+- [x] **Step 3: Implementare**
+- [x] **Step 4: PASS**
+- [x] **Step 5: Commit** `feat: servizi e REST di voicemail e conferenze`
 
 ### Task 9: Pannello web
 
@@ -348,17 +348,17 @@
   - menu «Telefonia».
 - Test: i test di pagina esistenti (`pages_forbidden_without_module`, `no_raw_controls`) estesi.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `voicemail_pages_render_for_admin`
   - `pages_forbidden_without_module`, esteso ai moduli nuovi e alle server fn di salvataggio
   - `pin_field_is_write_only`
   - `player_only_with_personal_data`
   - `destination_picker_offers_voicemail_and_conference`
-- [ ] **Step 2: FAIL**
-- [ ] **Step 3: Implementare con i soli componenti rust-ui.** Il lettore audio è quello già usato dalla libreria audio del pezzo 3.
-- [ ] **Step 4: PASS**
-- [ ] **Step 5: Screenshot chiaro e scuro, a 1440 e a 390,** delle pagine nuove e della sezione dell'interno, in `target/tmp/ui-shots-vm/`, e guardarli.
-- [ ] **Step 6: Commit** `feat: pagine di voicemail e conferenze`
+- [x] **Step 2: FAIL**
+- [x] **Step 3: Implementare con i soli componenti rust-ui.** Il lettore audio è quello già usato dalla libreria audio del pezzo 3.
+- [x] **Step 4: PASS**
+- [x] **Step 5: Screenshot chiaro e scuro, a 1440 e a 390,** delle pagine nuove e della sezione dell'interno, in `target/tmp/ui-shots-vm/`, e guardarli.
+- [x] **Step 6: Commit** `feat: pagine di voicemail e conferenze`
 
 ### Task 10: TUI
 
@@ -366,16 +366,15 @@
 - Create: `crates/yggdrasil-tui/src/ui/voicemail.rs`, `conferences.rs`
 - Modify: `protocol.rs`, `ui/mod.rs`, `shell.rs`, `manage.rs`, `app.rs`, `crates/yggdrasil-server/src/tui_channel/dispatch.rs`
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `voicemail_list_renders_masked`
   - `delete_message_needs_write`
   - `conference_live_mute_and_kick`
   - `dispatch_enforces_permissions`
-  - `pin_changed_op_only_from_local_process`
-- [ ] **Step 2: FAIL**
-- [ ] **Step 3: Implementare.** Nessuna riproduzione audio nella TUI.
-- [ ] **Step 4: Eseguire `cargo test -p yggdrasil-tui`, poi `-p yggdrasil-server`: PASS**
-- [ ] **Step 5: Commit** `feat: voicemail e conferenze nella TUI`
+- [x] **Step 2: FAIL**
+- [x] **Step 3: Implementare.** Nessuna riproduzione audio nella TUI.
+- [x] **Step 4: Eseguire `cargo test -p yggdrasil-tui`, poi `-p yggdrasil-server`: PASS**
+- [x] **Step 5: Commit** `feat: voicemail e conferenze nella TUI`
 
 ### Task 11: Prova end-to-end e documenti
 
@@ -388,10 +387,10 @@
   - `docs/progress/JOURNAL.md`;
   - `docs/progress/STATE.md`.
 
-- [ ] **Step 1: Scrivere la sezione 16k** con tutti i casi del §7 della spec.
-- [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
-- [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0 e sezione 16k verde.
-- [ ] **Step 4: Lo stesso su `alpine-3.22`.**
-- [ ] **Step 5: Eseguire `cargo test --workspace`, clippy e fmt.** Atteso: 0 falliti.
-- [ ] **Step 6: Aggiornare README, roadmap, JOURNAL e STATE** con esiti e limiti reali.
-- [ ] **Step 7: Commit** `test: prova end-to-end di voicemail e conferenze`
+- [x] **Step 1: Scrivere la sezione 16k** con tutti i casi del §7 della spec.
+- [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
+- [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0 e sezione 16k verde.
+- [x] **Step 4: Lo stesso su `alpine-3.22`.**
+- [x] **Step 5: Eseguire `cargo test --workspace`, clippy e fmt.** Atteso: 0 falliti.
+- [x] **Step 6: Aggiornare README, roadmap, JOURNAL e STATE** con esiti e limiti reali.
+- [x] **Step 7: Commit** `test: prova end-to-end di voicemail e conferenze`
