@@ -83,6 +83,12 @@ pub struct ConferenceRoom {
     /// Una rotta in entrata o un IVR raggiungibile da trunk può portarci.
     #[serde(default)]
     pub trunk_reachable: bool,
+    /// Registra la sala dal primo partecipante a quando si svuota.
+    #[serde(default)]
+    pub record: bool,
+    /// Audio dell'avviso a chi entra; assente: `conf-now-recording`.
+    #[serde(default)]
+    pub record_announce_sound: Option<String>,
 }
 
 impl ConferenceRoom {
@@ -101,6 +107,8 @@ impl ConferenceRoom {
             join_leave_sound: false,
             music_class: None,
             trunk_reachable: false,
+            record: false,
+            record_announce_sound: None,
         }
     }
 }
@@ -120,6 +128,8 @@ pub struct ConferenceRoomView {
     pub join_leave_sound: bool,
     pub music_class: Option<String>,
     pub trunk_reachable: bool,
+    pub record: bool,
+    pub record_announce_sound: Option<String>,
 }
 
 impl From<&ConferenceRoom> for ConferenceRoomView {
@@ -137,6 +147,8 @@ impl From<&ConferenceRoom> for ConferenceRoomView {
             join_leave_sound: room.join_leave_sound,
             music_class: room.music_class.clone(),
             trunk_reachable: room.trunk_reachable,
+            record: room.record,
+            record_announce_sound: room.record_announce_sound.clone(),
         }
     }
 }

@@ -10,6 +10,7 @@
 //! chiuso che le attraversa è rifiutato in scrittura.
 
 use crate::error::TelephonyError;
+use crate::recording::RecordOption;
 use crate::references::{CallStep, Ref, StepKind, reject_cycle};
 use crate::route::{Destination, DestinationKind, check_destinations, validate_destination};
 use crate::validation::{validate_identifier, validate_name};
@@ -164,6 +165,10 @@ pub struct Queue {
     /// Interni autorizzati a entrare e uscire (`*45`).
     #[serde(default)]
     pub dynamic_agents: Vec<String>,
+    /// Registrazione della conversazione con l'operatore. Assente nei
+    /// documenti precedenti: spenta.
+    #[serde(default)]
+    pub record: RecordOption,
     pub created_at: DateTime,
 }
 
@@ -195,6 +200,7 @@ impl Queue {
             retry_s: default_retry_s(),
             wrapup_s: 0,
             dynamic_agents: Vec::new(),
+            record: RecordOption::default(),
             created_at: DateTime::now(),
         }
     }

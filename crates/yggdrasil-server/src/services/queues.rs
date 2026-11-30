@@ -142,6 +142,8 @@ pub async fn update_queue_settings(
         retry_s: settings.retry_s,
         wrapup_s: settings.wrapup_s,
         dynamic_agents: settings.dynamic_agents,
+        // La registrazione non è ancora nel modulo: resta quella salvata.
+        record: current.record.clone(),
         created_at: current.created_at,
     };
     let updated = domain::replace_queue(&tenant.db, &queue)

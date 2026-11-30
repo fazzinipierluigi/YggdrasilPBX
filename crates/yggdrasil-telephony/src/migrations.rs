@@ -10,6 +10,7 @@ use crate::ivr::IVRS_COLLECTION;
 use crate::page_group::PAGE_GROUPS_COLLECTION;
 use crate::parking::{PARKED_CALLS_COLLECTION, PARKING_LOTS_COLLECTION};
 use crate::queue::QUEUE_AGENTS_COLLECTION;
+use crate::recording::RECORDINGS_COLLECTION;
 use crate::ring_group::RING_GROUPS_COLLECTION;
 use crate::route::{INBOUND_ROUTES_COLLECTION, OUTBOUND_ROUTES_COLLECTION};
 use crate::schedule::SCHEDULES_COLLECTION;
@@ -462,6 +463,49 @@ fn voicemail_conference_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>
     })
 }
 
+/// Nomi predefiniti di MongoDB per gli indici delle registrazioni.
+const RECORDING_ENDED_INDEX: &str = "ended_at_1";
+const RECORDING_LINKEDID_INDEX: &str = "linkedid_1";
+const RECORDING_STARTED_INDEX: &str = "started_at_-1";
+const RECORDING_FILE_INDEX: &str = "file_1";
+
+/// Indici delle registrazioni: fine del tratto (scadenza), `linkedid` della
+/// chiamata, inizio decrescente (elenco) e file unico (inserimento
+/// idempotente).
+fn recordings_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let recordings = db.collection::<Document>(RECORDINGS_COLLECTION);
+        recordings
+            .create_index(unique_index(doc! { "file": 1 }))
+            .await?;
+        for keys in [
+            doc! { "ended_at": 1 },
+            doc! { "linkedid": 1 },
+            doc! { "started_at": -1 },
+        ] {
+            recordings
+                .create_index(IndexModel::builder().keys(keys).build())
+                .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie gli indici; la collezione e i documenti restano.
+fn recordings_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        for index in [
+            RECORDING_FILE_INDEX,
+            RECORDING_ENDED_INDEX,
+            RECORDING_LINKEDID_INDEX,
+            RECORDING_STARTED_INDEX,
+        ] {
+            drop_index_if_present(db, RECORDINGS_COLLECTION, index).await?;
+        }
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -532,6 +576,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "indici di caselle vocali e conferenze: nome unico delle sale, chiave unica degli avvisi email, sessioni per sala; down toglie gli indici",
             up: voicemail_conference_up,
             down: voicemail_conference_down,
+        },
+        MigrationStep {
+            version: 12,
+            description: "indici delle registrazioni: file unico, fine del tratto, linkedid, inizio decrescente; down toglie gli indici",
+            up: recordings_up,
+            down: recordings_down,
         },
     ],
 };

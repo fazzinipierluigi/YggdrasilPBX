@@ -209,6 +209,8 @@ pub fn tenant_settings_update(tenant: String, form: TenantSettingsForm) -> Manag
             cdr_default_path_view: current.cdr_default_path_view,
             timezone: current.timezone,
             language: current.language,
+            recording_retention_days: current.recording_retention_days,
+            recording_announce_sound: current.recording_announce_sound,
         };
         service::settings_update(&state, &context, settings)
             .await

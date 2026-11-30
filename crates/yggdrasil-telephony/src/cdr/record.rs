@@ -94,6 +94,9 @@ pub struct Party {
 /// in `name`; `retrieved` ha in `from` l'interno che riprende), `paging`
 /// (gruppo in `subject`), `screened` (interno filtrato in `subject`) e
 /// `passed_by_secretary` (interno in `subject`, segretaria in `from`).
+/// Con le registrazioni (Fase 2, pezzo 6): `recording`, uno per tratto
+/// registrato (nome dell'oggetto o interno in `subject`, tipo di origine in
+/// `name`, `regola` o `tasto` in `detail`).
 /// `subject_kind` dice se `subject` è un numero esterno da censurare.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {

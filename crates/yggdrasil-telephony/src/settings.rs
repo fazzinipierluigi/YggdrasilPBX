@@ -63,6 +63,18 @@ pub struct TenantSettings {
     /// Assente nei documenti salvati prima che esistesse: italiano.
     #[serde(default)]
     pub language: SystemLanguage,
+    /// Giorni di conservazione delle registrazioni (1-3650). Assente nei
+    /// documenti salvati prima che esistesse: 30.
+    #[serde(default = "default_recording_retention_days")]
+    pub recording_retention_days: u16,
+    /// Audio dell'avviso di registrazione, dalla libreria del tenant; assente:
+    /// un bip.
+    #[serde(default)]
+    pub recording_announce_sound: Option<String>,
+}
+
+fn default_recording_retention_days() -> u16 {
+    crate::recording::DEFAULT_RETENTION_DAYS
 }
 
 /// Fuso orario dei tenant esistenti e nuovi.
@@ -81,6 +93,8 @@ impl Default for TenantSettings {
             cdr_default_path_view: DefaultPathView::Timeline,
             timezone: default_timezone(),
             language: SystemLanguage::It,
+            recording_retention_days: default_recording_retention_days(),
+            recording_announce_sound: None,
         }
     }
 }
@@ -123,6 +137,13 @@ pub async fn update_settings(
             "conservazione fuori intervallo ({}-{} mesi)",
             RETENTION_RANGE.start(),
             RETENTION_RANGE.end()
+        )));
+    }
+    if !crate::recording::retention_days_valid(settings.recording_retention_days) {
+        return Err(TelephonyError::InvalidValue(format!(
+            "conservazione delle registrazioni fuori intervallo ({}-{} giorni)",
+            crate::recording::RETENTION_DAYS_RANGE.start(),
+            crate::recording::RETENTION_DAYS_RANGE.end()
         )));
     }
     if !is_known_country(&settings.default_country) {

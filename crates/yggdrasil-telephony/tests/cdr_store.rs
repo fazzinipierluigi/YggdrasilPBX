@@ -171,6 +171,8 @@ async fn settings_default_when_absent() {
         cdr_default_path_view: DefaultPathView::Table,
         timezone: "Europe/Rome".to_string(),
         language: SystemLanguage::En,
+        recording_retention_days: 90,
+        recording_announce_sound: Some("avviso".to_string()),
     };
     update_settings(&db, &changed).await.unwrap();
     assert_eq!(get_settings(&db).await.unwrap(), changed);

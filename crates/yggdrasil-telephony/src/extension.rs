@@ -1,5 +1,6 @@
 use crate::error::TelephonyError;
 use crate::follow_me::FollowMe;
+use crate::recording::ExtensionRecordMode;
 use crate::references::Ref;
 use crate::validation::{
     validate_caller_id, validate_identifier, validate_mobile_number, validate_name, validate_pin,
@@ -155,6 +156,13 @@ pub struct Extension {
     /// Secondi di squillo prima della casella vocale, con `vm_on_no_answer`.
     #[serde(default = "default_vm_ring_s")]
     pub vm_ring_s: u32,
+    /// Quali chiamate dell'interno si registrano per regola. Assente nei
+    /// documenti precedenti: nessuna.
+    #[serde(default)]
+    pub record_mode: ExtensionRecordMode,
+    /// Può avviare e fermare la registrazione con `*1` durante la chiamata.
+    #[serde(default)]
+    pub record_on_demand: bool,
     pub created_at: DateTime,
 }
 
@@ -311,6 +319,8 @@ pub async fn create_extension_with_caller_id(
         vm_on_busy: true,
         vm_on_unavailable: true,
         vm_ring_s: VOICEMAIL_RING_DEFAULT_S,
+        record_mode: ExtensionRecordMode::None,
+        record_on_demand: false,
         created_at: DateTime::now(),
     };
     db.collection::<Extension>(EXTENSIONS_COLLECTION)

@@ -9,6 +9,7 @@
 //! rotta e cancellano il trunk possono ancora intrecciarsi).
 
 use crate::error::TelephonyError;
+use crate::recording::RecordOption;
 use crate::references::Ref;
 use crate::validation::{
     validate_caller_id, validate_did, validate_external_number, validate_identifier, validate_name,
@@ -145,6 +146,9 @@ pub struct OutboundRoute {
     /// Gruppo «altrimenti», se nessuna regola corrisponde.
     pub fallback: TrunkGroup,
     pub caller_id: Option<String>,
+    /// Registrazione delle chiamate della rotta. Assente nei documenti
+    /// precedenti: spenta.
+    pub record: RecordOption,
     pub created_at: DateTime,
 }
 
@@ -177,6 +181,8 @@ struct StoredOutboundRoute {
     trunk: Option<String>,
     #[serde(default)]
     caller_id: Option<String>,
+    #[serde(default)]
+    record: RecordOption,
     created_at: DateTime,
 }
 
@@ -198,6 +204,7 @@ impl TryFrom<StoredOutboundRoute> for OutboundRoute {
             rules: stored.rules,
             fallback,
             caller_id: stored.caller_id,
+            record: stored.record,
             created_at: stored.created_at,
         })
     }
@@ -379,6 +386,10 @@ pub struct InboundRoute {
     /// del pezzo 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_class: Option<String>,
+    /// Registrazione delle chiamate della rotta. Assente nei documenti
+    /// precedenti: spenta.
+    #[serde(default)]
+    pub record: RecordOption,
     pub created_at: DateTime,
 }
 
@@ -720,6 +731,7 @@ pub async fn create_outbound_route(
         rules: Vec::new(),
         fallback: fallback.clone(),
         caller_id: caller_id.map(str::to_string),
+        record: RecordOption::default(),
         created_at: DateTime::now(),
     };
     db.collection::<OutboundRoute>(OUTBOUND_ROUTES_COLLECTION)
@@ -1038,6 +1050,7 @@ pub async fn create_inbound_route_with_class(
         destination: destination.clone(),
         rules: Vec::new(),
         external_class: external_class.map(str::to_string),
+        record: RecordOption::default(),
         created_at: DateTime::now(),
     };
     db.collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)

@@ -1069,6 +1069,7 @@ async fn outbound_routes_reorder_and_offer_trunks_with_permission() {
             rules: Vec::new(),
             fallback: yggdrasil_telephony::route::TrunkGroup::single("fantasma"),
             caller_id: None,
+            record: Default::default(),
             created_at: mongodb::bson::DateTime::now(),
         })
         .await
@@ -1748,6 +1749,7 @@ async fn a_missing_destination_is_marked_like_a_missing_trunk() {
             },
             rules: Vec::new(),
             external_class: None,
+            record: Default::default(),
             created_at: mongodb::bson::DateTime::now(),
         })
         .await
