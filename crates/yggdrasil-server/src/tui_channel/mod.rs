@@ -18,6 +18,7 @@
 
 mod dispatch;
 mod listener;
+mod recordings;
 mod session;
 mod voice;
 

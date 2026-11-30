@@ -17,13 +17,14 @@ use yggdrasil_ui::call_apps::seconds_label;
 use yggdrasil_ui::server::{AccessLevel, ManageError, Permissions};
 
 use crate::protocol::{
-    ConferenceLive, ConferenceRoomRow as Room, LiveParticipant, Op, ParticipantAction, Role,
-    RoomAction,
+    ConferenceLive, ConferenceRoomRow as Room, LiveParticipant, Op, ParticipantAction,
+    RecordOptionsView, RecordTarget, Role, RoomAction,
 };
 use crate::ui::app::{Ctx, Effects, FormOverlay, Overlay};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::layout::{KeyHint, muted_style};
 use crate::ui::manage::{DetailKey, Kind, Opened, PERIOD, fit, heading, item};
+use crate::ui::recordings;
 use crate::ui::shell::Section;
 
 #[derive(Debug, Clone)]
@@ -63,6 +64,11 @@ fn participant_line(participant: &LiveParticipant) -> Line<'static> {
         ),
         seconds_label(participant.joined_s)
     ))
+}
+
+/// Opzioni di registrazione lette con il dettaglio.
+fn record_view(opened: &Opened<Conferences>) -> Option<RecordOptionsView> {
+    recordings::view(opened.more.first()?.clone())
 }
 
 /// Il partecipante scelto.
@@ -211,6 +217,14 @@ impl Kind for Conferences {
         lines
     }
 
+    fn more_ops(key: &str) -> Vec<Op> {
+        vec![recordings::options_op(RecordTarget::Room, key)]
+    }
+
+    fn extra_lines(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
+        recordings::room_lines(record_view(opened).as_ref())
+    }
+
     fn items(opened: &Opened<Self>) -> Vec<Line<'static>> {
         opened
             .detail
@@ -261,6 +275,11 @@ impl Kind for Conferences {
                     opened.cursor.unwrap_or(0),
                 ))
             }
+            (KeyCode::Char('r'), _) => {
+                let view = record_view(opened)?;
+                let (op, done) = recordings::room_toggle(number, &view);
+                Some(save(op, &done, opened.cursor.unwrap_or(0)))
+            }
             (KeyCode::Char('c'), _) => Some(confirm(
                 format!("Chiudere la sala {number}?"),
                 vec![
@@ -293,6 +312,16 @@ impl Kind for Conferences {
                 "blocca"
             },
         ));
+        if let Some(view) = record_view(opened) {
+            hints.push((
+                "r",
+                if view.options.enabled {
+                    "spegni registrazione"
+                } else {
+                    "registra"
+                },
+            ));
+        }
         hints.push(("c", "chiudi sala"));
         hints
     }

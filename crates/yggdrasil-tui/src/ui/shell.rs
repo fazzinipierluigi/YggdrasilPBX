@@ -51,6 +51,7 @@ pub enum Section {
     LogAsterisk,
     LogYggdrasil,
     Cdr,
+    Recordings,
     Settings,
 }
 
@@ -77,6 +78,7 @@ impl Section {
             Self::LogAsterisk => "Log Asterisk",
             Self::LogYggdrasil => "Log Yggdrasil",
             Self::Cdr => "CDR",
+            Self::Recordings => "Registrazioni",
             Self::Settings => "Impostazioni",
         }
     }
@@ -124,6 +126,7 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
         Identity::Tenant {
             tenant,
             permissions,
+            recordings,
             ..
         } => {
             let allowed: Vec<String> = tenant_nav(tenant, permissions)
@@ -165,6 +168,9 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
                 .map_or(sections.len(), |index| index + 1);
             sections.splice(at..at, voice_sections);
             sections.extend(cdr);
+            // Le registrazioni seguono il registro chiamate (`CallRecordings`
+            // è un altro modulo: `Lettura` basta per vederle).
+            sections.extend((*recordings >= AccessLevel::Lettura).then_some(Section::Recordings));
             sections.extend(settings);
             sections
         }
@@ -241,6 +247,7 @@ impl Content {
             | Section::Paging
             | Section::Voicemail
             | Section::Conferences
+            | Section::Recordings
             | Section::Trunks
             | Section::OutboundRoutes
             | Section::InboundRoutes
@@ -360,7 +367,14 @@ impl Content {
             Self::PlatformTrunks(view) => view.render(frame, area),
             Self::Manage(view) => view.render(frame, area, ctx),
             Self::Log(_, view) => view.render(frame, area),
-            Self::Cdr(view) => view.render(frame, area),
+            Self::Cdr(view) => view.render(
+                frame,
+                area,
+                match ctx.identity {
+                    Identity::Tenant { tenant, .. } => tenant,
+                    Identity::Platform { .. } => "",
+                },
+            ),
             Self::Settings(view) => view.render(frame, area, ctx),
             Self::Empty => frame.render_widget(
                 wrapped(Line::styled(

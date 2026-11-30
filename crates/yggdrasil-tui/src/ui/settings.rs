@@ -383,6 +383,7 @@ mod tests {
                 cdr: AccessLevel::Lettura,
                 ..Permissions::default()
             },
+            recordings: AccessLevel::Nessuno,
         };
         let system = SystemPanel {
             status: None,

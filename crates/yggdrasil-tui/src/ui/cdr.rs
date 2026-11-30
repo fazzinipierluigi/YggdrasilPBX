@@ -60,6 +60,41 @@ pub struct CdrView {
     filter: Option<FilterBox>,
 }
 
+/// Percent-encoding dei caratteri che non sono sicuri in un parametro.
+fn encoded(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(byte).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+/// Richiesta REST che esporta in CSV la ricerca corrente: stessi filtri
+/// della pagina (numero, date, direzione, esito), senza la pagina.
+pub fn export_command(tenant: &str, query: &CdrQuery) -> String {
+    let params: Vec<String> = [
+        ("number", &query.number),
+        ("from", &query.from),
+        ("to", &query.to),
+        ("direction", &query.direction),
+        ("outcome", &query.outcome),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.is_empty())
+    .map(|(name, value)| format!("{name}={}", encoded(value)))
+    .collect();
+    let query = if params.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", params.join("&"))
+    };
+    format!("Esporta in CSV (REST): GET /{tenant}/cdr/export{query}")
+}
+
 impl Default for CdrView {
     fn default() -> Self {
         Self::new()
@@ -289,12 +324,12 @@ impl CdrView {
         ]
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect) {
+    pub fn render(&self, frame: &mut Frame, area: Rect, tenant: &str) {
         // Con un elenco già letto l'errore sta su una riga a parte e il
         // riepilogo della pagina resta.
         let stale = self.error.is_some() && self.page.is_some();
         let [top, body] = Layout::vertical([
-            Constraint::Length(1 + u16::from(stale)),
+            Constraint::Length(2 + u16::from(stale)),
             Constraint::Fill(1),
         ])
         .areas(area);
@@ -306,6 +341,12 @@ impl CdrView {
                 muted_style(),
             ));
         }
+        // La TUI non scarica file: dice il comando REST che esporta la
+        // ricerca corrente (spec §8).
+        head.push(Line::styled(
+            clip(&export_command(tenant, &self.query), width),
+            muted_style(),
+        ));
         if let Some(error) = &self.error {
             let text = if stale {
                 format!("Elenco non aggiornato: {error}")

@@ -84,6 +84,7 @@ fn tenant(permissions: Permissions) -> App {
         tenant: "acme".into(),
         username: "mario".into(),
         permissions,
+        recordings: AccessLevel::Nessuno,
     }));
     app
 }

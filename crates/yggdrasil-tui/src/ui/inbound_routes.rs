@@ -21,7 +21,7 @@ use yggdrasil_ui::server::{
     UNSUPPORTED_DESTINATION,
 };
 
-use crate::protocol::Op;
+use crate::protocol::{Op, RecordTarget};
 use crate::ui::app::{Ctx, Effects, FormOverlay, Submit, decode};
 use crate::ui::confirm::Confirm;
 use crate::ui::destination::{
@@ -32,6 +32,7 @@ use crate::ui::layout::{KeyHint, error_style};
 use crate::ui::manage::{
     DeleteInfo, DetailKey, Kind, Opened, Save, delete_confirm, fit, form_overlay, item, trunk_label,
 };
+use crate::ui::recordings;
 use crate::ui::route_rules;
 use crate::ui::shell::Section;
 
@@ -368,6 +369,7 @@ impl Kind for InboundRoutes {
             Op::InboundRouteRules {
                 name: key.to_string(),
             },
+            recordings::options_op(RecordTarget::InboundRoute, key),
         ]
     }
 
@@ -379,13 +381,16 @@ impl Kind for InboundRoutes {
         };
         let options = options(fetched.next())?;
         let view: Option<InboundRulesView> = fetched.next().map(decode).transpose()?.flatten();
-        Ok(route_overlay(
+        let record = recordings::view(fetched.next());
+        let mut overlay = route_overlay(
             &format!("Modifica rotta {}", row.name),
             Vec::new(),
             &options,
             Some(&fresh),
             view.as_ref().is_some_and(rules_go_outside),
-        ))
+        );
+        recordings::extend_overlay(&mut overlay, RecordTarget::InboundRoute, record.as_ref());
+        Ok(overlay)
     }
 }
 
@@ -441,9 +446,14 @@ pub fn op(save: &Save, rules_external: bool, form: &Form) -> Result<Op, ManageEr
         Save::Create => Op::InboundRouteCreate {
             input: input(form.value("name").trim().to_string()),
         },
-        Save::Update(name) => Op::InboundRouteUpdate {
-            input: input(name.clone()),
-        },
+        Save::Update(name) => recordings::with_options(
+            Op::InboundRouteUpdate {
+                input: input(name.clone()),
+            },
+            RecordTarget::InboundRoute,
+            name,
+            form,
+        ),
     })
 }
 

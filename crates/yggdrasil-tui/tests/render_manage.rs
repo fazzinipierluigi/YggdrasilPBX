@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 
 use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Fetch, Overlay, Purpose, Section};
 use yggdrasil_tui::{
-    ClientError, Identity, InitSystem, LogPaths, ManageError, Op, Permissions, ServiceMode,
+    ClientError, Identity, InitSystem, LogPaths, ManageError, Op, Permissions, RecordTarget,
+    ServiceMode,
 };
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, DUPLICATE_EXTENSION, DestinationOption, DestinationType,
@@ -76,6 +77,7 @@ fn tenant(permissions: Permissions) -> App {
         tenant: "acme".into(),
         username: "mario".into(),
         permissions,
+        recordings: AccessLevel::Nessuno,
     }));
     app
 }
@@ -774,11 +776,17 @@ fn queue_edit_keeps_missing_members_and_delete_lists_blockers() {
     let actions = press(&mut app, KeyCode::Char('e'));
     assert_eq!(
         actions,
-        vec![call(
-            Section::Queues,
-            Fetch::EditForm,
-            Op::QueueMemberOptions
-        )]
+        vec![
+            call(Section::Queues, Fetch::EditForm, Op::QueueMemberOptions),
+            call(
+                Section::Queues,
+                Fetch::EditForm,
+                Op::RecordOptionsGet {
+                    target: RecordTarget::Queue,
+                    key: "500".into()
+                }
+            ),
+        ]
     );
     reply(
         &mut app,
@@ -789,6 +797,7 @@ fn queue_edit_keeps_missing_members_and_delete_lists_blockers() {
             display_name: "Mario".into(),
         }]),
     );
+    reply(&mut app, Section::Queues, Fetch::EditForm, Value::Null);
     let out = screen(&app);
     assert!(out.contains("Modifica coda 500"), "{out}");
     assert!(out.contains("2 scelti"), "{out}");
@@ -1239,6 +1248,7 @@ fn inbound_form_without_lists_asks_to_type_the_destination() {
             "fallback": {"kind": "extension", "number": "100", "priority": null},
             "missing_schedules": [],
         }),
+        Value::Null,
     ] {
         reply(&mut app, Section::InboundRoutes, Fetch::EditForm, value);
     }
@@ -1592,6 +1602,7 @@ fn form_errors_without_a_field_go_on_top() {
         Fetch::EditForm,
         json!({"classes": [], "desk_users": []}),
     );
+    reply(&mut app, Section::Extensions, Fetch::EditForm, Value::Null);
     let op = submitted(&press(&mut app, KeyCode::Enter));
     assert!(matches!(op, Op::ExtensionSave { input } if input.number == "100"));
     app.on_reply(
@@ -2561,6 +2572,14 @@ mod classes_devices {
                     Fetch::EditForm,
                     Op::ExtensionFormOptions
                 ),
+                call(
+                    Section::Extensions,
+                    Fetch::EditForm,
+                    Op::RecordOptionsGet {
+                        target: RecordTarget::Extension,
+                        key: "100".into()
+                    }
+                ),
             ]
         );
         reply(
@@ -2578,6 +2597,9 @@ mod classes_devices {
                 desk_users: Vec::new(),
             }),
         );
+        // Opzioni «Registra» non lette: il modulo salva come prima (le
+        // opzioni hanno i loro test in `render_recordings.rs`).
+        reply(app, Section::Extensions, Fetch::EditForm, Value::Null);
     }
 
     fn focus(app: &mut App, label: &str) {
@@ -2644,7 +2666,7 @@ mod classes_devices {
         let mut app = writer();
         open(&mut app, "Interni");
         reply(&mut app, Section::Extensions, Fetch::List, list_with_desk());
-        assert_eq!(press(&mut app, KeyCode::Char('e')).len(), 2);
+        assert_eq!(press(&mut app, KeyCode::Char('e')).len(), 3);
         app.on_reply(
             Purpose::Manage(Section::Extensions, Fetch::EditForm),
             Err(ClientError::Manage(ManageError::general(
@@ -2660,6 +2682,7 @@ mod classes_devices {
             Fetch::EditForm,
             to_json(&ExtensionChoices::default()),
         );
+        reply(&mut app, Section::Extensions, Fetch::EditForm, Value::Null);
         assert!(app.overlays.is_empty());
         // Ora un nuovo `e` riparte e le sue risposte valgono.
         open_edit_again(&mut app);
@@ -2667,7 +2690,7 @@ mod classes_devices {
     }
 
     fn open_edit_again(app: &mut App) {
-        assert_eq!(press(app, KeyCode::Char('e')).len(), 2);
+        assert_eq!(press(app, KeyCode::Char('e')).len(), 3);
         reply(
             app,
             Section::Extensions,
@@ -2680,6 +2703,7 @@ mod classes_devices {
             Fetch::EditForm,
             to_json(&ExtensionChoices::default()),
         );
+        reply(app, Section::Extensions, Fetch::EditForm, Value::Null);
     }
 
     #[test]

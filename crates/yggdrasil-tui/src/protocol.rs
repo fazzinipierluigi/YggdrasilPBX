@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use yggdrasil_ui::server::{
-    CdrQuery, ClassInput, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
+    AccessLevel, CdrQuery, ClassInput, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
     OutboundRouteInput, PathViewChoice, Pin, PlatformTrunkTarget, QueueInput, ScheduleInput,
     TenantSettingsForm, TrunkInput,
 };
@@ -122,6 +122,11 @@ pub enum Identity {
         tenant: String,
         username: String,
         permissions: Permissions,
+        /// Livello sulle registrazioni delle chiamate (`CallRecordings`):
+        /// il modulo non sta in `Permissions`, che è condiviso con il
+        /// pannello web. Senza il campo (servizio più vecchio): nessuno.
+        #[serde(default)]
+        recordings: AccessLevel,
     },
 }
 
@@ -523,6 +528,120 @@ pub enum Op {
         number: String,
         action: RoomAction,
     },
+    /// Elenco delle registrazioni (prima pagina) con lo spazio usato e le
+    /// impostazioni: `CallRecordings: Lettura`.
+    RecordingsList,
+    RecordingGet {
+        id: String,
+    },
+    /// Cancella file e metadati: `CallRecordings: Scrittura`.
+    RecordingDelete {
+        id: String,
+    },
+    /// Opzioni di registrazione di un oggetto, con il permesso
+    /// dell'oggetto (`Lettura`).
+    RecordOptionsGet {
+        target: RecordTarget,
+        key: String,
+    },
+    /// Cambia le opzioni di registrazione di un oggetto, con il permesso
+    /// dell'oggetto (`Scrittura`).
+    RecordOptionsSet {
+        target: RecordTarget,
+        key: String,
+        options: RecordOptions,
+    },
+    /// Salva un oggetto con `save` e poi le sue opzioni di registrazione:
+    /// i moduli della TUI portano i valori attuali in ogni salvataggio,
+    /// anche se non li hai toccati. Se `save` fallisce le opzioni restano
+    /// quelle salvate.
+    RecordedSave {
+        save: Box<Op>,
+        target: RecordTarget,
+        key: String,
+        options: RecordOptions,
+    },
+}
+
+/// Oggetto che si può registrare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordTarget {
+    InboundRoute,
+    OutboundRoute,
+    Queue,
+    Extension,
+    Room,
+}
+
+/// Opzioni di registrazione di un oggetto. Non tutti i campi valgono per
+/// ogni oggetto: rotte e code usano `enabled`, `announce` e
+/// `announce_sound`; la sala `enabled` e `announce_sound`; l'interno `mode`
+/// e `on_demand`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordOptions {
+    pub enabled: bool,
+    /// Avviso a chi chiama (acceso di base).
+    pub announce: bool,
+    /// Audio dell'avviso; vuoto: quello del tenant, o il bip.
+    pub announce_sound: String,
+    /// Interno: `none`, `inbound`, `outbound` o `all`.
+    pub mode: String,
+    /// Interno: può registrare a richiesta con `*1`.
+    pub on_demand: bool,
+}
+
+impl Default for RecordOptions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            announce: true,
+            announce_sound: String::new(),
+            mode: "none".to_string(),
+            on_demand: false,
+        }
+    }
+}
+
+/// Opzioni lette, con l'avviso sul tenant senza audio dell'avviso.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RecordOptionsView {
+    pub options: RecordOptions,
+    /// Il tenant non ha scelto l'audio dell'avviso: dove l'avviso è acceso
+    /// si sente un bip.
+    pub announce_missing: bool,
+}
+
+/// Una registrazione (stessa forma della REST: niente percorso del file;
+/// i numeri esterni sono già mascherati dal server).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingRow {
+    pub id: String,
+    pub linkedid: String,
+    /// Origine come la manda la REST (`{"kind": "queue", "name": ..}`).
+    pub origin: serde_json::Value,
+    pub started_ms: i64,
+    pub ended_ms: i64,
+    pub duration_s: u32,
+    pub size_bytes: u64,
+    pub caller: String,
+    pub called: String,
+    pub extensions: Vec<String>,
+    /// Il file non c'è più sul disco.
+    pub missing: bool,
+}
+
+/// Prima pagina delle registrazioni, lo spazio usato e le impostazioni.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RecordingsOverview {
+    pub recordings: Vec<RecordingRow>,
+    /// Ce ne sono altre oltre la pagina.
+    pub has_more: bool,
+    pub used_bytes: u64,
+    pub retention_days: u16,
+    /// Audio dell'avviso del tenant; assente: un bip.
+    pub announce_sound: Option<String>,
 }
 
 /// Cartella di una casella: `inbox` («nuovi») e `old` («vecchi»).
@@ -784,6 +903,12 @@ impl Op {
             Self::ConferenceLive { .. } => "conference_live",
             Self::ConferenceParticipant { .. } => "conference_participant",
             Self::ConferenceRoomAction { .. } => "conference_room_action",
+            Self::RecordingsList => "recordings_list",
+            Self::RecordingGet { .. } => "recording_get",
+            Self::RecordingDelete { .. } => "recording_delete",
+            Self::RecordOptionsGet { .. } => "record_options_get",
+            Self::RecordOptionsSet { .. } => "record_options_set",
+            Self::RecordedSave { .. } => "recorded_save",
         }
     }
 
@@ -924,7 +1049,13 @@ impl Op {
             | Self::ConferenceRoomsList
             | Self::ConferenceLive { .. }
             | Self::ConferenceParticipant { .. }
-            | Self::ConferenceRoomAction { .. } => false,
+            | Self::ConferenceRoomAction { .. }
+            | Self::RecordingsList
+            | Self::RecordingGet { .. }
+            | Self::RecordingDelete { .. }
+            | Self::RecordOptionsGet { .. }
+            | Self::RecordOptionsSet { .. }
+            | Self::RecordedSave { .. } => false,
         }
     }
 }
@@ -1148,6 +1279,7 @@ mod tests {
                     tenant: "acme".into(),
                     username: "admin".into(),
                     permissions: Permissions::default(),
+                    recordings: AccessLevel::Lettura,
                 },
             },
             ServerMsg::LoginFailed {
@@ -1595,13 +1727,31 @@ mod tests {
                 number: s(),
                 action: RoomAction::End,
             },
+            Op::RecordingsList,
+            Op::RecordingGet { id: s() },
+            Op::RecordingDelete { id: s() },
+            Op::RecordOptionsGet {
+                target: RecordTarget::Queue,
+                key: s(),
+            },
+            Op::RecordOptionsSet {
+                target: RecordTarget::Extension,
+                key: s(),
+                options: RecordOptions::default(),
+            },
+            Op::RecordedSave {
+                save: Box::new(Op::QueuesList),
+                target: RecordTarget::InboundRoute,
+                key: s(),
+                options: RecordOptions::default(),
+            },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 134);
+        assert_eq!(ops.len(), 140);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();

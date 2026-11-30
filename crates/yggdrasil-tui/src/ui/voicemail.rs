@@ -33,7 +33,7 @@ const EDIT_ELSEWHERE: &str =
     "Le caselle e i loro PIN si gestiscono dal pannello web: qui si leggono i messaggi.";
 
 /// Giorno e ora (UTC) di un istante in millisecondi Unix, "25/11 09:30".
-fn received_label(ms: i64) -> String {
+pub(crate) fn received_label(ms: i64) -> String {
     let seconds = ms.div_euclid(1000);
     let days = seconds.div_euclid(86_400);
     let rest = seconds.rem_euclid(86_400);

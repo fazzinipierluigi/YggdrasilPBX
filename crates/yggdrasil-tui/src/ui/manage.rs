@@ -38,6 +38,7 @@ use crate::ui::outbound_routes::OutboundRoutes;
 use crate::ui::paging::Paging;
 use crate::ui::parking::Parking;
 use crate::ui::queues::Queues;
+use crate::ui::recordings::Recordings;
 use crate::ui::ring_groups::RingGroups;
 use crate::ui::schedules::Schedules;
 use crate::ui::shell::Section;
@@ -1250,6 +1251,7 @@ pub enum ManageView {
     Paging(Manage<Paging>),
     Voicemail(Manage<Voicemail>),
     Conferences(Manage<Conferences>),
+    Recordings(Manage<Recordings>),
     Trunks(Manage<Trunks>),
     OutboundRoutes(Manage<OutboundRoutes>),
     InboundRoutes(Manage<InboundRoutes>),
@@ -1270,6 +1272,7 @@ macro_rules! each {
             ManageView::Paging($inner) => $body,
             ManageView::Voicemail($inner) => $body,
             ManageView::Conferences($inner) => $body,
+            ManageView::Recordings($inner) => $body,
             ManageView::Trunks($inner) => $body,
             ManageView::OutboundRoutes($inner) => $body,
             ManageView::InboundRoutes($inner) => $body,
@@ -1292,6 +1295,7 @@ impl ManageView {
             Section::Paging => Self::Paging(Manage::new()),
             Section::Voicemail => Self::Voicemail(Manage::new()),
             Section::Conferences => Self::Conferences(Manage::new()),
+            Section::Recordings => Self::Recordings(Manage::new()),
             Section::Trunks => Self::Trunks(Manage::new()),
             Section::OutboundRoutes => Self::OutboundRoutes(Manage::new()),
             Section::InboundRoutes => Self::InboundRoutes(Manage::new()),
@@ -1312,6 +1316,7 @@ impl ManageView {
             Self::Paging(_) => Paging::SECTION,
             Self::Voicemail(_) => Voicemail::SECTION,
             Self::Conferences(_) => Conferences::SECTION,
+            Self::Recordings(_) => Recordings::SECTION,
             Self::Trunks(_) => Trunks::SECTION,
             Self::OutboundRoutes(_) => OutboundRoutes::SECTION,
             Self::InboundRoutes(_) => InboundRoutes::SECTION,

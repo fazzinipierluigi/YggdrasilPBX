@@ -28,7 +28,7 @@ use yggdrasil_ui::server::{
     Strategy, join_members, parse_members,
 };
 
-use crate::protocol::Op;
+use crate::protocol::{Op, RecordTarget};
 use crate::ui::app::{Ctx, Effects, FormOverlay, Notice, Overlay, Submit, decode};
 use crate::ui::confirm::Confirm;
 use crate::ui::destination::{
@@ -41,6 +41,7 @@ use crate::ui::manage::{
     DeleteInfo, DetailKey, Kind, Opened, PERIOD, Save, delete_confirm, fit, form_overlay, heading,
     item,
 };
+use crate::ui::recordings;
 use crate::ui::shell::Section;
 
 #[derive(Debug, Clone)]
@@ -585,14 +586,19 @@ impl Kind for Queues {
         ))
     }
 
-    fn edit_fetch(_key: &str) -> Vec<Op> {
-        vec![Op::QueueMemberOptions]
+    fn edit_fetch(key: &str) -> Vec<Op> {
+        vec![
+            Op::QueueMemberOptions,
+            recordings::options_op(RecordTarget::Queue, key),
+        ]
     }
 
     fn edit_form(row: &QueueRow, fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
-        let fetched = fetched.into_iter().next();
-        let options: Vec<MemberOption> = fetched.map(decode).transpose()?.unwrap_or_default();
-        Ok(form_overlay(
+        let mut fetched = fetched.into_iter();
+        let options: Vec<MemberOption> =
+            fetched.next().map(decode).transpose()?.unwrap_or_default();
+        let record = recordings::view(fetched.next());
+        let mut overlay = form_overlay(
             Vec::new(),
             Form::new(
                 &format!("Modifica coda {}", row.number),
@@ -605,7 +611,9 @@ impl Kind for Queues {
                 ],
             ),
             Submit::Queue(Save::Update(row.number.clone())),
-        ))
+        );
+        recordings::extend_overlay(&mut overlay, RecordTarget::Queue, record.as_ref());
+        Ok(overlay)
     }
 }
 
@@ -621,9 +629,14 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
         Save::Create => Op::QueueCreate {
             input: input(form.value("number").trim().to_string()),
         },
-        Save::Update(number) => Op::QueueUpdate {
-            input: input(number.clone()),
-        },
+        Save::Update(number) => recordings::with_options(
+            Op::QueueUpdate {
+                input: input(number.clone()),
+            },
+            RecordTarget::Queue,
+            number,
+            form,
+        ),
     })
 }
 

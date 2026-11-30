@@ -31,7 +31,7 @@ use yggdrasil_ui::server::{
     MOBILE_TOGETHER, ManageError, NOT_FOUND, Permissions, Pin, SipCredentials,
 };
 
-use crate::protocol::Op;
+use crate::protocol::{Op, RecordTarget};
 use crate::ui::app::{Ctx, Effects, FormOverlay, Notice, Overlay, Submit, decode};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::follow_me;
@@ -41,6 +41,7 @@ use crate::ui::manage::{
     DeleteInfo, DetailKey, Kind, Opened, PERIOD, Save, delete_confirm, fit, form_overlay, heading,
     item, registration_spans,
 };
+use crate::ui::recordings;
 use crate::ui::secretary_filter;
 use crate::ui::shell::Section;
 
@@ -250,7 +251,11 @@ impl Kind for Extensions {
 
     /// Il dettaglio (dispositivi attuali) e le classi da proporre.
     fn edit_fetch(key: &str) -> Vec<Op> {
-        vec![Self::detail_op(key), Op::ExtensionFormOptions]
+        vec![
+            Self::detail_op(key),
+            Op::ExtensionFormOptions,
+            recordings::options_op(RecordTarget::Extension, key),
+        ]
     }
 
     fn edit_form(row: &ExtensionRow, fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
@@ -260,6 +265,7 @@ impl Kind for Extensions {
             return Err(ManageError::general(NOT_FOUND));
         };
         let choices: ExtensionChoices = fetched.next().map(decode).transpose()?.unwrap_or_default();
+        let record = recordings::view(fetched.next());
         let devices = &detail.devices;
         let mut intro = vec![
             "Il numero non si può cambiare: per un numero diverso crea un nuovo interno."
@@ -276,11 +282,13 @@ impl Kind for Extensions {
                 .hint(CALLER_ID_HINT),
         ];
         fields.extend(devices_fields(devices, &choices.classes));
-        Ok(form_overlay(
+        let mut overlay = form_overlay(
             intro,
             Form::new(&format!("Modifica interno {}", row.number), fields),
             Submit::Extension(Save::Update(row.number.clone())),
-        ))
+        );
+        recordings::extend_overlay(&mut overlay, RecordTarget::Extension, record.as_ref());
+        Ok(overlay)
     }
 
     fn extra_key(
@@ -617,9 +625,14 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
         Save::Create => Op::ExtensionCreate {
             input: input(form.value("number").trim().to_string()),
         },
-        Save::Update(number) => Op::ExtensionSave {
-            input: settings_input(number, form),
-        },
+        Save::Update(number) => recordings::with_options(
+            Op::ExtensionSave {
+                input: settings_input(number, form),
+            },
+            RecordTarget::Extension,
+            number,
+            form,
+        ),
     })
 }
 

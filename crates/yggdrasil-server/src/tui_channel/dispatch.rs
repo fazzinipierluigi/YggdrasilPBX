@@ -85,7 +85,7 @@ async fn asterisk(desired: AsteriskDesired) -> Result<Value, ManageError> {
 
 /// Stessa funzione della web per ogni `Op`, con il tenant della sessione
 /// (`t`) per quelle del tenant.
-async fn run(op: Op, t: String) -> Result<Value, ManageError> {
+pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
     let m = MANAGE_BACKEND;
     let s = STATUS_BACKEND;
     let a = m.call_apps;
@@ -271,5 +271,11 @@ async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::ConferenceLive { .. }
         | Op::ConferenceParticipant { .. }
         | Op::ConferenceRoomAction { .. }) => super::voice::run(op, t).await,
+        op @ (Op::RecordingsList
+        | Op::RecordingGet { .. }
+        | Op::RecordingDelete { .. }
+        | Op::RecordOptionsGet { .. }
+        | Op::RecordOptionsSet { .. }
+        | Op::RecordedSave { .. }) => super::recordings::run(op, t).await,
     }
 }

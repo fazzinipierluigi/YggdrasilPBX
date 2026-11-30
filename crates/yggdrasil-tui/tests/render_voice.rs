@@ -59,6 +59,7 @@ fn tenant(level: AccessLevel) -> App {
             conferences: level,
             ..Permissions::default()
         },
+        recordings: AccessLevel::Nessuno,
     }));
     app
 }

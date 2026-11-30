@@ -19,8 +19,8 @@ use yggdrasil_server::services::extensions::{NewExtension, create_extension};
 use yggdrasil_server::tui_channel::serve_local_channel;
 use yggdrasil_server::{AppState, TenantContext};
 use yggdrasil_tui::{
-    ClientMsg, Identity, LogKind, LogPaths, ManageError, Op, PROTOCOL_VERSION, ServerMsg,
-    ServiceMode, read_frame, write_frame,
+    ClientMsg, Identity, LogKind, LogPaths, ManageError, Op, PROTOCOL_VERSION, RecordOptions,
+    RecordTarget, ServerMsg, ServiceMode, read_frame, write_frame,
 };
 use yggdrasil_ui::server::{self as ui, AccessLevel, CdrQuery, ExtensionInput};
 
@@ -3026,5 +3026,303 @@ async fn dispatch_enforces_permissions_for_voicemail_and_conferences() {
         .await
         .is_err()
     );
+    service.shutdown().await;
+}
+
+// --- Registrazioni (Fase 2, pezzo 6) ------------------------------------------
+
+/// Dal canale valgono i permessi delle rotte REST: chi legge non cancella,
+/// le opzioni «Registra» seguono il permesso dell'oggetto e non danno
+/// accesso ai file, il numero esterno arriva censurato, un tenant non vede
+/// le registrazioni di un altro. Chi accede alla sessione riceve il livello
+/// del modulo.
+#[tokio::test]
+async fn dispatch_enforces_permissions_for_recordings() {
+    use mongodb::bson::DateTime as BsonDateTime;
+    use yggdrasil_server::recordings::recordings_root;
+    use yggdrasil_server::services::conferences::{self, RoomInput};
+    use yggdrasil_telephony::recording::{RecordingMeta, RecordingOrigin, insert_recording};
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_extension(state, "acme", "101").await;
+    let slug = TenantSlug::parse("acme").unwrap();
+    let tenant = TenantContext {
+        db: state.mongo.tenant(&slug),
+        slug,
+    };
+    conferences::create(
+        state,
+        &tenant,
+        "800",
+        serde_json::from_value::<RoomInput>(serde_json::json!({ "name": "riunione" })).unwrap(),
+    )
+    .await
+    .unwrap();
+    let now = BsonDateTime::now().timestamp_millis();
+    for id in ["r1", "r2"] {
+        let file = format!("acme/2026/06/15/rec-{id}.wav");
+        let path = recordings_root(&state.asterisk_data_dir).join(&file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"RIFF0123WAVE").unwrap();
+        assert!(
+            insert_recording(
+                &tenant.db,
+                &RecordingMeta {
+                    id: id.to_string(),
+                    linkedid: format!("call-{id}"),
+                    origin: RecordingOrigin::Queue {
+                        id: "vendite".into(),
+                        name: "Vendite".into(),
+                    },
+                    file,
+                    started_at: BsonDateTime::from_millis(now - 120_000),
+                    ended_at: BsonDateTime::from_millis(now - 60_000),
+                    duration_s: 60,
+                    size_bytes: 12,
+                    caller: "+393331234567".into(),
+                    called: "101".into(),
+                    extensions: vec!["101".into()],
+                    search_numbers: vec!["+393331234567".into()],
+                    missing: false,
+                },
+            )
+            .await
+            .unwrap()
+        );
+    }
+
+    let all = |level| {
+        vec![
+            (Module::CallRecordings, level),
+            (Module::Extensions, level),
+            (Module::Conferences, level),
+        ]
+    };
+    add_user(state, "acme", "gestore", all(Level::Scrittura)).await;
+    add_user(state, "acme", "lettore", all(Level::Lettura)).await;
+    add_user(
+        state,
+        "acme",
+        "senza-registrazioni",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    add_user(state, "beta", "gestore", all(Level::Scrittura)).await;
+    let connect = |tenant: &'static str, user: &'static str| {
+        let socket = service.socket.clone();
+        async move {
+            let (mut client, _) = Client::connect(&socket).await;
+            let reply = client.login(Some(tenant), user, "password123").await;
+            (client, reply)
+        }
+    };
+    let recordings_level = |reply: ServerMsg| match reply {
+        ServerMsg::LoginOk {
+            identity: Identity::Tenant { recordings, .. },
+        } => recordings,
+        other => panic!("atteso LoginOk, ricevuto {other:?}"),
+    };
+    let (mut gestore, reply) = connect("acme", "gestore").await;
+    assert_eq!(recordings_level(reply), AccessLevel::Scrittura);
+    let (mut lettore, reply) = connect("acme", "lettore").await;
+    assert_eq!(recordings_level(reply), AccessLevel::Lettura);
+    let (mut senza, reply) = connect("acme", "senza-registrazioni").await;
+    assert_eq!(recordings_level(reply), AccessLevel::Nessuno);
+    let (mut beta, _) = connect("beta", "gestore").await;
+
+    // Chi legge vede l'elenco con il numero esterno censurato e le
+    // impostazioni; chi non ha il modulo non vede nulla.
+    let overview = lettore.call(Op::RecordingsList).await.unwrap();
+    assert_eq!(overview["recordings"].as_array().unwrap().len(), 2);
+    assert_eq!(overview["retention_days"], 30);
+    assert!(overview["announce_sound"].is_null());
+    let text = overview.to_string();
+    assert!(!text.contains("3331234567"), "{text}");
+    assert!(!text.contains("rec-r1.wav"), "il percorso non esce: {text}");
+    let one = lettore
+        .call(Op::RecordingGet { id: "r1".into() })
+        .await
+        .unwrap();
+    assert_eq!(one["origin"]["kind"], "queue");
+    assert_eq!(senza.call(Op::RecordingsList).await, denied());
+    assert_eq!(
+        senza.call(Op::RecordingGet { id: "r1".into() }).await,
+        denied()
+    );
+
+    // Ma non cancella: solo `Scrittura`.
+    assert_eq!(
+        lettore.call(Op::RecordingDelete { id: "r1".into() }).await,
+        denied()
+    );
+    assert_eq!(
+        senza.call(Op::RecordingDelete { id: "r1".into() }).await,
+        denied()
+    );
+
+    // Le opzioni seguono il permesso dell'oggetto, non quello delle
+    // registrazioni: chi può scrivere gli interni le cambia, chi li legge
+    // soltanto no.
+    let options = RecordOptions {
+        mode: "all".into(),
+        on_demand: true,
+        ..RecordOptions::default()
+    };
+    assert_eq!(
+        lettore
+            .call(Op::RecordOptionsSet {
+                target: RecordTarget::Extension,
+                key: "101".into(),
+                options: options.clone(),
+            })
+            .await,
+        denied()
+    );
+    assert!(
+        lettore
+            .call(Op::RecordOptionsGet {
+                target: RecordTarget::Extension,
+                key: "101".into()
+            })
+            .await
+            .is_ok()
+    );
+    senza
+        .call(Op::RecordOptionsSet {
+            target: RecordTarget::Extension,
+            key: "101".into(),
+            options: options.clone(),
+        })
+        .await
+        .unwrap();
+    let view = gestore
+        .call(Op::RecordOptionsGet {
+            target: RecordTarget::Extension,
+            key: "101".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(view["options"]["mode"], "all");
+    assert_eq!(view["options"]["on_demand"], true);
+    // L'audio dell'avviso non è scelto: la TUI lo segnala.
+    assert_eq!(view["announce_missing"], true);
+
+    // Un salvataggio con le opzioni salva l'oggetto e poi le opzioni; se il
+    // salvataggio fallisce le opzioni restano quelle di prima.
+    let save = |caller_id: &str| Op::ExtensionUpdate {
+        input: ExtensionInput {
+            number: "101".into(),
+            display_name: "Nuovo nome".into(),
+            outbound_caller_id: caller_id.into(),
+        },
+    };
+    let none = RecordOptions::default();
+    assert!(
+        gestore
+            .call(Op::RecordedSave {
+                save: Box::new(save("non valido!")),
+                target: RecordTarget::Extension,
+                key: "101".into(),
+                options: none.clone(),
+            })
+            .await
+            .is_err()
+    );
+    let view = gestore
+        .call(Op::RecordOptionsGet {
+            target: RecordTarget::Extension,
+            key: "101".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(view["options"]["mode"], "all");
+    gestore
+        .call(Op::RecordedSave {
+            save: Box::new(save("")),
+            target: RecordTarget::Extension,
+            key: "101".into(),
+            options: none,
+        })
+        .await
+        .unwrap();
+    let view = gestore
+        .call(Op::RecordOptionsGet {
+            target: RecordTarget::Extension,
+            key: "101".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(view["options"]["mode"], "none");
+    // Un salvataggio annidato o della piattaforma non passa.
+    for inner in [
+        Op::AsteriskStop,
+        Op::RecordedSave {
+            save: Box::new(save("")),
+            target: RecordTarget::Extension,
+            key: "101".into(),
+            options: RecordOptions::default(),
+        },
+    ] {
+        assert_eq!(
+            gestore
+                .call(Op::RecordedSave {
+                    save: Box::new(inner),
+                    target: RecordTarget::Extension,
+                    key: "101".into(),
+                    options: RecordOptions::default(),
+                })
+                .await,
+            denied()
+        );
+    }
+
+    // Sala: il tasto accende la registrazione e il resto resta.
+    gestore
+        .call(Op::RecordOptionsSet {
+            target: RecordTarget::Room,
+            key: "800".into(),
+            options: RecordOptions {
+                enabled: true,
+                ..RecordOptions::default()
+            },
+        })
+        .await
+        .unwrap();
+    let view = lettore
+        .call(Op::RecordOptionsGet {
+            target: RecordTarget::Room,
+            key: "800".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(view["options"]["enabled"], true);
+
+    // Isolamento: il tenant `beta` non vede le registrazioni di `acme`.
+    assert_eq!(
+        beta.call(Op::RecordingsList).await.unwrap()["recordings"],
+        serde_json::json!([])
+    );
+    assert!(
+        beta.call(Op::RecordingGet { id: "r1".into() })
+            .await
+            .is_err()
+    );
+    assert!(
+        beta.call(Op::RecordingDelete { id: "r1".into() })
+            .await
+            .is_err()
+    );
+
+    // Chi può, cancella: file e metadati spariscono, l'altra resta.
+    let path = recordings_root(&state.asterisk_data_dir).join("acme/2026/06/15/rec-r1.wav");
+    assert!(path.exists());
+    gestore
+        .call(Op::RecordingDelete { id: "r1".into() })
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    let overview = gestore.call(Op::RecordingsList).await.unwrap();
+    assert_eq!(overview["recordings"].as_array().unwrap().len(), 1);
+    assert_eq!(overview["recordings"][0]["id"], "r2");
     service.shutdown().await;
 }

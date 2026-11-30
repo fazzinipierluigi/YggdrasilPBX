@@ -18,7 +18,7 @@ use yggdrasil_ui::server::{
     OutboundRouteRow, OutboundRulesView, Permissions,
 };
 
-use crate::protocol::Op;
+use crate::protocol::{Op, RecordTarget};
 use crate::ui::app::{Ctx, Effects, FormOverlay, Submit, decode};
 use crate::ui::confirm::Confirm;
 use crate::ui::form::{Field, Form};
@@ -26,6 +26,7 @@ use crate::ui::layout::{KeyHint, error_style, muted_style};
 use crate::ui::manage::{
     DeleteInfo, DetailKey, Kind, Opened, Save, delete_confirm, fit, form_overlay, item, trunk_label,
 };
+use crate::ui::recordings;
 use crate::ui::route_rules;
 use crate::ui::shell::Section;
 
@@ -288,20 +289,24 @@ impl Kind for OutboundRoutes {
         ))
     }
 
-    fn edit_fetch(_key: &str) -> Vec<Op> {
-        vec![Op::OutboundRouteOptions]
+    fn edit_fetch(key: &str) -> Vec<Op> {
+        vec![
+            Op::OutboundRouteOptions,
+            recordings::options_op(RecordTarget::OutboundRoute, key),
+        ]
     }
 
     fn edit_form(row: &OutboundRouteRow, fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
-        let fetched = fetched.into_iter().next();
-        let options: OutboundFormOptions = match fetched {
+        let mut fetched = fetched.into_iter();
+        let options: OutboundFormOptions = match fetched.next() {
             Some(value) => decode(value)?,
             None => OutboundFormOptions {
                 trunks: None,
                 next_priority: row.priority,
             },
         };
-        Ok(form_overlay(
+        let record = recordings::view(fetched.next());
+        let mut overlay = form_overlay(
             Vec::new(),
             Form::new(
                 &format!("Modifica rotta {}", row.name),
@@ -318,7 +323,9 @@ impl Kind for OutboundRoutes {
                 ),
             ),
             Submit::OutboundRoute(Save::Update(row.name.clone())),
-        ))
+        );
+        recordings::extend_overlay(&mut overlay, RecordTarget::OutboundRoute, record.as_ref());
+        Ok(overlay)
     }
 
     /// `K` più in alto (provata prima), `J` più in basso; non con una
@@ -388,9 +395,14 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
         Save::Create => Op::OutboundRouteCreate {
             input: input(form.value("name").trim().to_string()),
         },
-        Save::Update(name) => Op::OutboundRouteUpdate {
-            input: input(name.clone()),
-        },
+        Save::Update(name) => recordings::with_options(
+            Op::OutboundRouteUpdate {
+                input: input(name.clone()),
+            },
+            RecordTarget::OutboundRoute,
+            name,
+            form,
+        ),
     })
 }
 

@@ -29,6 +29,7 @@ pub mod parking;
 pub mod platform_trunks;
 pub mod poll;
 pub mod queues;
+pub mod recordings;
 pub mod ring_groups;
 pub mod route_rules;
 pub mod schedules;

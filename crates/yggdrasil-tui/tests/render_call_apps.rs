@@ -83,6 +83,7 @@ fn tenant(permissions: Permissions) -> App {
         tenant: "acme".into(),
         username: "mario".into(),
         permissions,
+        recordings: AccessLevel::Nessuno,
     }));
     app
 }
@@ -511,6 +512,8 @@ fn edit_route(app: &mut App, row: &InboundRouteRow, rules: Vec<InboundRule>) {
         Fetch::EditForm,
         to_json(&Some(rules_view(rules))),
     );
+    // Opzioni «Registra» non lette: il modulo salva come prima.
+    reply(app, Section::InboundRoutes, Fetch::EditForm, Value::Null);
 }
 
 // --- Menu -------------------------------------------------------------------

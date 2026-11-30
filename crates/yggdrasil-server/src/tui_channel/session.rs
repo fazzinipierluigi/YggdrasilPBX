@@ -16,6 +16,7 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_auth::session::{
     PLATFORM_SESSIONS_COLLECTION, Session, TENANT_SESSIONS_COLLECTION, delete_session,
 };
@@ -25,7 +26,7 @@ use yggdrasil_tui::{
     ManageError, PROTOCOL_VERSION, ServerMsg, ServiceMode, read_frame, write_frame,
 };
 use yggdrasil_ui::server::{
-    INVALID_CREDENTIALS, SERVICE_UNAVAILABLE, SESSION_MISSING, SETUP_REQUIRED,
+    AccessLevel, INVALID_CREDENTIALS, SERVICE_UNAVAILABLE, SESSION_MISSING, SETUP_REQUIRED,
 };
 
 /// Righe iniziali di un log seguito.
@@ -357,6 +358,7 @@ impl Connection {
             discard(state, Some(&slug), &session.token).await;
             return Err(SERVICE_UNAVAILABLE);
         };
+        let recordings = recordings_level(state, slug.as_str(), &jar(state, &cookie)).await;
         Ok((
             Auth::Tenant {
                 tenant: slug.clone(),
@@ -367,6 +369,7 @@ impl Connection {
                 tenant: slug.as_str().to_string(),
                 username: user.username,
                 permissions,
+                recordings,
             },
         ))
     }
@@ -535,6 +538,29 @@ fn cookie_header(state: &AppState, name: &'static str, session: &Session) -> Opt
     let set_cookie = response.headers().get(header::SET_COOKIE)?.to_str().ok()?;
     let pair = set_cookie.split(';').next()?;
     HeaderValue::from_str(pair).ok()
+}
+
+/// Livello sulle registrazioni (`CallRecordings`) dell'utente della
+/// sessione: lo stesso controllo delle rotte REST. Il modulo non sta in
+/// `Permissions` (condiviso con il pannello web), quindi la TUI lo riceve
+/// a parte nell'identità.
+async fn recordings_level(state: &AppState, tenant: &str, jar: &SignedCookieJar) -> AccessLevel {
+    for (level, access) in [
+        (Level::Scrittura, AccessLevel::Scrittura),
+        (Level::Lettura, AccessLevel::Lettura),
+    ] {
+        let required = RequiredPermission {
+            module: Module::CallRecordings,
+            level,
+        };
+        if crate::ui_auth::authorize_tenant(state, tenant, jar, required)
+            .await
+            .is_ok()
+        {
+            return access;
+        }
+    }
+    AccessLevel::Nessuno
 }
 
 /// Cookie firmati della connessione, come li leggerebbe la guardia.
