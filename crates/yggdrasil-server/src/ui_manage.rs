@@ -190,8 +190,8 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         // Solo le postazioni (AstDB) restituiscono `Unavailable`.
         ServiceError::Unavailable { .. } => ManageError::general(ui::ASTERISK_DOWN),
         // Solo il caricamento degli audio, che il pannello limita prima di
-        // inviare (Task 9).
-        ServiceError::TooLarge { .. } | ServiceError::Internal => {
+        // inviare (Task 9). `TooMany` è solo dell'esportazione REST.
+        ServiceError::TooLarge { .. } | ServiceError::TooMany { .. } | ServiceError::Internal => {
             ManageError::general(ui::SERVICE_UNAVAILABLE)
         }
     };

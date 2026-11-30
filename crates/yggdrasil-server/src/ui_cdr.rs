@@ -36,8 +36,9 @@ pub const PERSONAL_DATA_LETTURA: RequiredPermission = RequiredPermission {
     level: Level::Lettura,
 };
 
-const DIRECTIONS: [Direction; 3] = [Direction::Inbound, Direction::Outbound, Direction::Internal];
-const OUTCOMES: [OutcomeKind; 6] = [
+pub(crate) const DIRECTIONS: [Direction; 3] =
+    [Direction::Inbound, Direction::Outbound, Direction::Internal];
+pub(crate) const OUTCOMES: [OutcomeKind; 6] = [
     OutcomeKind::Answered,
     OutcomeKind::NoAnswer,
     OutcomeKind::Busy,
@@ -260,7 +261,7 @@ fn filter(query: &CdrQuery) -> Result<CdrFilter, ManageError> {
 }
 
 /// Valore vuoto: nessun filtro; altrimenti uno dei valori ammessi.
-fn choice<T: Copy>(
+pub(crate) fn choice<T: Copy>(
     value: &str,
     allowed: &[T],
     key: fn(T) -> &'static str,
@@ -279,7 +280,7 @@ fn choice<T: Copy>(
 
 /// Inizio del giorno `AAAA-MM-GG` nel fuso di sistema (del giorno dopo se
 /// `following`, per un limite superiore esclusivo che comprende il giorno).
-fn day_start(value: &str, following: bool) -> Result<Option<DateTime>, ()> {
+pub(crate) fn day_start(value: &str, following: bool) -> Result<Option<DateTime>, ()> {
     let value = value.trim();
     if value.is_empty() {
         return Ok(None);

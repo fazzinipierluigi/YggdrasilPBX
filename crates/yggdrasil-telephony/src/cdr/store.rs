@@ -94,6 +94,29 @@ pub async fn search(
     Ok((records, has_more))
 }
 
+/// Quanti record soddisfano il filtro.
+pub async fn count(db: &Database, filter: &CdrFilter) -> Result<u64, TelephonyError> {
+    Ok(db
+        .collection::<CdrRecord>(CDR_COLLECTION)
+        .count_documents(build_query(filter))
+        .await?)
+}
+
+/// Cursore sui record del filtro, dal più recente, al massimo `limit`.
+/// Serve all'esportazione: i record si leggono uno alla volta.
+pub async fn cursor(
+    db: &Database,
+    filter: &CdrFilter,
+    limit: u32,
+) -> Result<mongodb::Cursor<CdrRecord>, TelephonyError> {
+    Ok(db
+        .collection::<CdrRecord>(CDR_COLLECTION)
+        .find(build_query(filter))
+        .sort(doc! { "started_at": -1 })
+        .limit(i64::from(limit))
+        .await?)
+}
+
 /// Porta la conservazione a `months` mesi: se l'indice TTL ha già quella
 /// durata non fa nulla, altrimenti lo ricrea (anche se la collezione non
 /// esiste ancora). Non usa `collMod`: richiede `dbAdmin`, che il ruolo

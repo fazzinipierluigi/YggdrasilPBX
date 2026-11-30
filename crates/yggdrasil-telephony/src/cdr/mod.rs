@@ -2,6 +2,7 @@
 //! `docs/superpowers/specs/2026-10-30-phase1-cdr-design.md`.
 
 pub mod country;
+pub mod export;
 pub mod number;
 pub mod record;
 pub mod store;

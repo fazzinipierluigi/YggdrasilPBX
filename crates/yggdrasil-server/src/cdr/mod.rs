@@ -3,4 +3,5 @@
 //! tenant ([`writer`]).
 
 pub mod collector;
+pub mod rest;
 pub mod writer;

@@ -17,6 +17,10 @@ pub const VOICEMAIL_LISTEN: &str = "voicemail.listen";
 /// Download di un messaggio vocale; l'oggetto è la casella.
 pub const VOICEMAIL_DOWNLOAD: &str = "voicemail.download";
 
+/// Esportazione CSV del registro chiamate; l'oggetto riporta le righe e i
+/// filtri.
+pub const CDR_EXPORT: &str = "cdr.export";
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {
