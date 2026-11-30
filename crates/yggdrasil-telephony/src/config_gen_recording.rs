@@ -28,6 +28,12 @@
 //!   follow-me (anche il cellulare insieme ai telefoni), dal ritorno del
 //!   parcheggio o dal filtro segretaria, con la `U()` del `Dial` dei suoi
 //!   telefoni: `MixMonitor` sul canale del chiamato, l'avviso al chiamato.
+//!   Il tasto del chiamante, già acceso con `X` prima del `Dial`, diventa il
+//!   bip d'errore: `ygg_recdeny` e `YGG_REC` vanno anche sul canale
+//!   principale della chiamata (`MASTER_CHANNEL`), che entra nel bridge dopo
+//!   la `U()`. Un tratto a richiesta già aperto si chiude solo se è sul canale
+//!   del chiamato (`StopMixMonitor`): uno sul canale del chiamante resta
+//!   (limite, scostamento della spec, da provare nel Task 10).
 //!   Le postazioni: in uscita valgono regola e tasto dell'occupante (il suo
 //!   context `as_` riscrive `YGG_REC_OUT` e `YGG_OD`), in entrata quelli
 //!   della postazione.
@@ -507,6 +513,14 @@ impl<'a> TenantRecording<'a> {
                         "(rec)GotoIf($[\"${YGG_REC}\"=\"1\"]?done)".to_string(),
                         "Set(__YGG_REC=1)".to_string(),
                         "Set(__DYNAMIC_FEATURES=ygg_recdeny)".to_string(),
+                        // Il chiamante non è ancora nel bridge (la `U()` gira
+                        // prima): il suo `*1` diventa il bip d'errore e una
+                        // regola successiva sul suo canale non riparte.
+                        // `MASTER_CHANNEL` è il canale il cui `uniqueid` è il
+                        // `linkedid` della chiamata.
+                        "Set(MASTER_CHANNEL(__YGG_REC)=1)".to_string(),
+                        "Set(MASTER_CHANNEL(__DYNAMIC_FEATURES)=ygg_recdeny)".to_string(),
+                        "StopMixMonitor()".to_string(),
                         "GotoIf($[\"${ARG2}\"=\"\"]?start)".to_string(),
                         "Playback(${ARG2})".to_string(),
                         "(start)Set(YGG_REC_START=${EPOCH})".to_string(),

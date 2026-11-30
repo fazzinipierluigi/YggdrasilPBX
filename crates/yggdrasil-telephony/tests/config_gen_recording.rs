@@ -683,3 +683,149 @@ async fn desk_occupant_uses_own_outbound_rule() {
         "{internal}"
     );
 }
+
+/// Review Focus 1: rotta registrata, poi coda registrata, poi risponde un
+/// interno con la regola `all`. Una sola registrazione: la prima regola che
+/// scatta è quella della rotta, le altre trovano `YGG_REC` prima di ogni
+/// `MixMonitor` e del suo hangup handler (quindi un solo passo `recording`,
+/// con l'origine della rotta).
+#[tokio::test]
+async fn route_queue_and_member_rules_start_one_recording() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo, "acme").await;
+    create_inbound_route(
+        &db,
+        "coda_in",
+        "prov",
+        "0699",
+        &Destination::new(DestinationKind::Queue, "600"),
+    )
+    .await
+    .unwrap();
+    set(
+        &db,
+        INBOUND_ROUTES_COLLECTION,
+        doc! { "_id": "coda_in" },
+        doc! { "record": record(true, None) },
+    )
+    .await;
+    set(
+        &db,
+        QUEUES_COLLECTION,
+        doc! { "_id": "600" },
+        doc! { "record": record(true, None), "members": ["101"] },
+    )
+    .await;
+    extension_fields(&db, "101", doc! { "record_mode": "all" }).await;
+    let generated = generate(&mongo).await;
+
+    // In ordine di esecuzione: la rotta, la coda, il membro.
+    let route = exten(section(&generated.text, "from-trunk-acme-prov"), "0699");
+    let first = at(
+        &route,
+        &format!("Gosub({RECSTART},s,1(inbound_route,coda_in,p,beep))"),
+    );
+    assert!(first < at(&route, "tenant-acme-q_600"), "{route}");
+    let queue = section(&generated.text, "tenant-acme-q_600");
+    assert!(
+        at(queue, &format!("Gosub({RECSTART},s,1(queue,600,p,beep))"))
+            < at(queue, "Queue(acme-600"),
+        "{queue}"
+    );
+    let agent = exten(section(&generated.text, "tenant-acme-sys_agent"), "101");
+    assert!(
+        agent.contains("U(tenant-acme-sys_recanswer^101^beep)"),
+        "{agent}"
+    );
+
+    // Ogni avvio è protetto da `YGG_REC` e l'hangup handler lo segue.
+    let start = section(&generated.text, RECSTART);
+    let guard = at(start, "exten => s,1,GotoIf($[\"${YGG_REC}\"=\"1\"]?done)");
+    let mix = at(start, ",MixMonitor(");
+    assert_eq!(start.matches(",MixMonitor(").count(), 1, "{start}");
+    assert_eq!(start.matches("hangup_handler_push").count(), 1, "{start}");
+    assert!(guard < at(start, "Set(__YGG_REC=1)") && mix < at(start, "hangup_handler_push"));
+    let answer = section(&generated.text, "tenant-acme-sys_recanswer");
+    let guard = at(answer, "n(rec),GotoIf($[\"${YGG_REC}\"=\"1\"]?done)");
+    let mix = at(answer, ",MixMonitor(");
+    assert_eq!(answer.matches(",MixMonitor(").count(), 1, "{answer}");
+    assert!(guard < at(answer, "Set(__YGG_REC=1)"), "{answer}");
+    assert!(mix < at(answer, "hangup_handler_push"), "{answer}");
+
+    // Il membro che registra: il tasto del chiamante (già acceso con `X`)
+    // dà il bip d'errore, un tratto sul canale del chiamato si chiude.
+    for line in [
+        "Set(MASTER_CHANNEL(__YGG_REC)=1)",
+        "Set(MASTER_CHANNEL(__DYNAMIC_FEATURES)=ygg_recdeny)",
+        "StopMixMonitor()",
+    ] {
+        let position = at(answer, line);
+        assert!(guard < position && position < mix, "{line} in {answer}");
+    }
+}
+
+/// Con una regola attiva (avviso `p` o `c`) il tasto preparato dopo non dà
+/// né `X` né `x`: in ogni punto la regola viene prima di `odsetup`, che
+/// controlla `YGG_REC`.
+#[tokio::test]
+async fn on_demand_setup_after_a_rule_gives_no_key() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo, "acme").await;
+    set(
+        &db,
+        OUTBOUND_ROUTES_COLLECTION,
+        doc! { "_id": "uscita" },
+        doc! { "record": record(true, None) },
+    )
+    .await;
+    set(
+        &db,
+        QUEUES_COLLECTION,
+        doc! { "_id": "600" },
+        doc! { "record": record(true, None) },
+    )
+    .await;
+    extension_fields(
+        &db,
+        "101",
+        doc! { "record_mode": "all", "record_on_demand": true },
+    )
+    .await;
+    let generated = generate(&mongo).await;
+    let setup = format!("Gosub({ODSETUP},s,1");
+
+    let route = section(&generated.text, "tenant-acme-out_1");
+    assert!(
+        at(route, "1(outbound_route,uscita,c,") < at(route, &setup),
+        "{route}"
+    );
+    assert!(
+        at(route, "1(extension,${YGG_REC_OUT},c,") < at(route, &setup),
+        "{route}"
+    );
+    let queue = section(&generated.text, "tenant-acme-q_600");
+    assert!(at(queue, "1(queue,600,p,") < at(queue, &setup), "{queue}");
+    let internal = section(&generated.text, "tenant-acme-sys_internal");
+    let steps = exten(internal, "101");
+    assert!(
+        at(&steps, "1(extension,101,") < at(&steps, &setup),
+        "{steps}"
+    );
+    assert!(
+        at(&steps, "1(extension,${YGG_REC_OUT},a,") < at(&steps, &setup),
+        "{steps}"
+    );
+
+    // La regola segna `YGG_REC` prima di ogni ramo (`p`, `a`, `c`)…
+    let start = section(&generated.text, RECSTART);
+    assert!(
+        at(start, "Set(__YGG_REC=1)") < at(start, "GotoIf($[\"${ARG3}\"=\"c\"]?callee)"),
+        "{start}"
+    );
+    // …e `odsetup` la controlla prima di dare `X` o `x`.
+    let od = section(&generated.text, ODSETUP);
+    let guard = at(od, "GotoIf($[\"${YGG_REC}\"=\"1\"]?done)");
+    assert!(guard < at(od, "Set(YGG_OD_DIAL=X)"), "{od}");
+    assert!(guard < at(od, "xU("), "{od}");
+    assert!(od.contains("same => n(done),Return()"), "{od}");
+}

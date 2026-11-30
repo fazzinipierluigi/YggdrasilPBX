@@ -304,3 +304,14 @@ Esiti della prova del Task 1: `docs/progress/tasks/2026-11-30-prova-registrazion
      sposta il file con un `rename` in `recordings/<tenant>/<AAAA>/<MM>/<GG>/`, sullo stesso
      filesystem. Le registrazioni per regola, fatte con `MixMonitor` dal dialplan, nascono già
      lì.
+3. **Regola dell'interno che risponde da membro** (coda, ring group, follow-me; Task 3).
+   - **Come.** La regola parte sul canale del chiamato dopo la risposta (`U()` del `Dial` dei
+     suoi telefoni). Il tasto del chiamante era già acceso con `X` prima del `Dial`: la regola
+     mette `ygg_recdeny` e `YGG_REC` anche sul canale principale della chiamata
+     (`MASTER_CHANNEL`), che entra nel bridge dopo la `U()`, così il suo `*1` dà il bip
+     d'errore. Da provare su Asterisk reale nel Task 10.
+   - **Limite.** Un tratto a richiesta già aperto si chiude solo se è sul canale del chiamato.
+     Uno sul canale del chiamante (per esempio dopo un trasferimento verso la coda) continua
+     accanto alla regola fino alla fine del tratto.
+   - **Limite.** Le gambe esterne del follow-me non hanno la regola dell'interno: sono numeri
+     esterni, non i suoi telefoni. Valgono le regole già scattate sulla chiamata.
