@@ -17,7 +17,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 use yggdrasil_ari::{AriBridge, AriChannel, CallerId, DialplanCep, StasisEvent, StasisMessage};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus, apply_pending};
-use yggdrasil_server::call_services::conference::ConferenceControl;
+use yggdrasil_server::call_services::conference::{COLLECT_RETRY, ConferenceControl, FINISH_GUARD};
 use yggdrasil_server::call_services::{ServicesAri, ServicesContext, run_services};
 use yggdrasil_server::services::ServiceError;
 use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
@@ -1180,4 +1180,128 @@ async fn room_metadata_lists_the_participants() {
     .unwrap();
     assert_eq!(by_extension.len(), 1);
     assert!(!meta.search_numbers.contains(&"201".to_string()));
+}
+
+/// File `.wav` sotto la cartella delle registrazioni del tenant.
+fn tenant_wavs(h: &Harness) -> Vec<PathBuf> {
+    fn walk(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|e| e == "wav") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(
+        &h.data.path().join("asterisk-var/recordings/acme"),
+        &mut found,
+    );
+    found
+}
+
+/// Due ingressi simultanei nella sala registrata: una sola registrazione.
+#[tokio::test]
+async fn simultaneous_joins_start_one_recording() {
+    let h = harness().await;
+    h.update(|room| room.record = true).await;
+    *h.ari.add_delay.lock().unwrap() = Duration::from_millis(100);
+    h.call("c1");
+    h.call("c2");
+    let (first, second) = tokio::join!(
+        h.played("c1", "sound:conf-now-recording"),
+        h.played("c2", "sound:conf-now-recording")
+    );
+    h.send("c1", StasisEvent::PlaybackFinished { id: first });
+    h.send("c2", StasisEvent::PlaybackFinished { id: second });
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    h.wait_action(&format!("add {MAIN} c2")).await;
+    settle().await;
+    assert_eq!(h.ari.count("record "), 1, "{:?}", h.ari.actions());
+}
+
+/// `RecordingFinished` della registrazione vecchia arriva dopo la
+/// riapertura della sala: raccoglie il file vecchio e lascia la nuova in
+/// corso.
+#[tokio::test]
+async fn late_finish_after_reopen_leaves_the_new_recording() {
+    let h = harness().await;
+    h.update(|room| room.record = true).await;
+    h.call("c1");
+    h.finish("c1", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    let old = h.recording_name(1).await;
+    h.write_spool(&old, 1);
+    h.end("c1");
+    h.wait_action(&format!("stop_recording {old}")).await;
+    h.call("c2");
+    h.finish("c2", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c2")).await;
+    let new = h.recording_name(2).await;
+    h.write_spool(&new, 2);
+    h.send("", StasisEvent::RecordingFinished { name: old.clone() });
+    let found = h.wait_recordings(1).await;
+    assert_eq!(found[0].duration_s, 1);
+    assert!(!h.spool_file(&old).exists());
+    // La nuova non è toccata: il file resta nello spool, e all'uscita di c2
+    // la sala la ferma ancora.
+    assert!(h.spool_file(&new).exists());
+    h.end("c2");
+    h.wait_action(&format!("stop_recording {new}")).await;
+    h.send("", StasisEvent::RecordingFinished { name: new.clone() });
+    let found = h.wait_recordings(2).await;
+    assert_eq!(found.len(), 2);
+    assert_eq!(tenant_wavs(&h).len(), 2);
+}
+
+/// `RecordingFinished` doppio e poi la guardia: un solo spostamento e un
+/// solo insert.
+#[tokio::test]
+async fn double_finish_and_guard_store_once() {
+    let h = harness().await;
+    h.update(|room| room.record = true).await;
+    h.call("c1");
+    h.finish("c1", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    let name = h.recording_name(1).await;
+    h.write_spool(&name, 1);
+    h.end("c1");
+    h.wait_action(&format!("stop_recording {name}")).await;
+    h.send("", StasisEvent::RecordingFinished { name: name.clone() });
+    h.send("", StasisEvent::RecordingFinished { name: name.clone() });
+    h.wait_recordings(1).await;
+    tokio::time::sleep(FINISH_GUARD + Duration::from_secs(1)).await;
+    assert_eq!(h.recordings().await.len(), 1);
+    assert_eq!(tenant_wavs(&h).len(), 1, "{:?}", tenant_wavs(&h));
+}
+
+/// Lo spostamento fallisce (il file non c'è ancora): la registrazione
+/// resta in attesa e il tentativo successivo la salva, una volta sola.
+#[tokio::test]
+async fn failed_move_is_retried_and_stored_once() {
+    let h = harness().await;
+    h.update(|room| room.record = true).await;
+    h.call("c1");
+    h.finish("c1", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    let name = h.recording_name(1).await;
+    h.end("c1");
+    h.wait_action(&format!("stop_recording {name}")).await;
+    h.send("", StasisEvent::RecordingFinished { name: name.clone() });
+    settle().await;
+    assert!(h.recordings().await.is_empty());
+    h.write_spool(&name, 2);
+    tokio::time::sleep(COLLECT_RETRY).await;
+    let found = h.wait_recordings(1).await;
+    assert_eq!(found[0].duration_s, 2);
+    assert!(!h.spool_file(&name).exists());
+    // Né la guardia né un altro tentativo salvano di nuovo.
+    tokio::time::sleep(FINISH_GUARD).await;
+    assert_eq!(h.recordings().await.len(), 1);
+    assert_eq!(tenant_wavs(&h).len(), 1, "{:?}", tenant_wavs(&h));
 }

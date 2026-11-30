@@ -202,6 +202,20 @@ pub struct RoomRecording<'a> {
     pub numbers: &'a [String],
     /// `linkedid` del primo partecipante; vuoto se non noto.
     pub linkedid: &'a str,
+    /// File già spostato da un tentativo precedente (relativo alla radice
+    /// delle registrazioni): non si cerca più nello spool.
+    pub moved: Option<&'a str>,
+}
+
+/// Esito di [`store_room_recording`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoomStore {
+    /// Metadati salvati (o già presenti per quel file).
+    Stored,
+    /// Il file non si è spostato: è ancora nello spool, se c'è.
+    NotMoved,
+    /// File spostato in `file` (relativo alla radice), metadati non salvati.
+    NotSaved { file: String },
 }
 
 fn push_unique(list: &mut Vec<String>, value: &str) {
@@ -280,19 +294,22 @@ async fn classify_parties(db: &Database, numbers: &[String]) -> (Vec<String>, Ve
     (extensions, search_numbers)
 }
 
-/// Sposta il file di una sala registrata nella cartella del tenant e ne
-/// salva i metadati (origine `Conference`); la fine è la modifica del file.
-/// Un errore di spostamento o di salvataggio è un `warn` senza numeri.
-/// `true` se i metadati sono stati salvati.
+/// Sposta il file di una sala registrata nella cartella del tenant (se
+/// [`RoomRecording::moved`] non dice che lo è già) e ne salva i metadati
+/// (origine `Conference`); la fine è la modifica del file. Un errore è un
+/// `debug` senza numeri: chi chiama riprova con l'esito.
 pub async fn store_room_recording(
     db: &Database,
     slug: &str,
     paths: &RecordingPaths,
     room: &RoomRecording<'_>,
-) -> bool {
-    let source = paths
-        .room_spool
-        .join(room.spool_file.trim_start_matches('/'));
+) -> RoomStore {
+    let source = match room.moved {
+        Some(file) => paths.root.join(file),
+        None => paths
+            .room_spool
+            .join(room.spool_file.trim_start_matches('/')),
+    };
     let modified_ms = std::fs::metadata(&source)
         .and_then(|m| m.modified())
         .ok()
@@ -302,16 +319,19 @@ pub async fn store_room_recording(
         .unwrap_or_else(|| DateTime::now().timestamp_millis())
         .max(room.started_at.timestamp_millis());
     let ended_at = DateTime::from_millis(ended_ms);
-    let file = match move_room_recording(paths, slug, room.spool_file, ended_at) {
-        Ok(file) => file,
-        Err(_) => {
-            tracing::warn!(
-                tenant = slug,
-                room = room.number,
-                "registrazioni: file della sala non spostato"
-            );
-            return false;
-        }
+    let file = match room.moved {
+        Some(file) => file.to_string(),
+        None => match move_room_recording(paths, slug, room.spool_file, ended_at) {
+            Ok(file) => file,
+            Err(_) => {
+                tracing::debug!(
+                    tenant = slug,
+                    room = room.number,
+                    "registrazioni: file della sala non spostato"
+                );
+                return RoomStore::NotMoved;
+            }
+        },
     };
     let path = paths.root.join(&file);
     let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -327,7 +347,7 @@ pub async fn store_room_recording(
             id: room.number.to_string(),
             name: room.name.to_string(),
         },
-        file,
+        file: file.clone(),
         started_at: room.started_at,
         ended_at,
         duration_s,
@@ -343,14 +363,14 @@ pub async fn store_room_recording(
         inserted = insert_recording(db, &meta).await;
     }
     match inserted {
-        Ok(stored) => stored,
+        Ok(_) => RoomStore::Stored,
         Err(_) => {
-            tracing::warn!(
+            tracing::debug!(
                 tenant = slug,
                 room = room.number,
                 "registrazioni: metadati della sala non salvati"
             );
-            false
+            RoomStore::NotSaved { file }
         }
     }
 }

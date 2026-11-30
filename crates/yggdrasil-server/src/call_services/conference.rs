@@ -64,7 +64,8 @@
 //!   bridge; a `RecordingFinished` ([`recording_finished`]) il file passa
 //!   da `spool/recording` alla cartella del tenant con i suoi metadati
 //!   ([`crate::recordings::store_room_recording`]). Se l'evento si perde, lo
-//!   fa una guardia dopo [`FINISH_GUARD`]. Se la registrazione non è più
+//!   fa una guardia dopo [`FINISH_GUARD`]; uno spostamento o un salvataggio
+//!   falliti si riprovano ([`COLLECT_ATTEMPTS`]). Se la registrazione non è più
 //!   viva quando la sala si svuota (finita mentre il WebSocket era chiuso)
 //!   si cerca fra quelle salvate (`GET /recordings/stored/{nome}`);
 //! - alla riconnessione, per ogni sala registrata con partecipanti vivi,
@@ -83,6 +84,7 @@
 //! Nessun log riporta PIN o numeri di chi chiama; il numero della sala sì.
 
 use super::{ServicesAri, ServicesContext, Session, SessionEvent, Sessions, internal, tenant_db};
+use crate::recordings::RoomStore;
 use crate::services::ServiceError;
 use mongodb::Database;
 use mongodb::bson::DateTime;
@@ -119,6 +121,10 @@ const PROMPT_GUARD: Duration = Duration::from_secs(30);
 /// Attesa di `RecordingFinished` dopo aver fermato la registrazione di una
 /// sala: poi il file si raccoglie lo stesso.
 pub const FINISH_GUARD: Duration = Duration::from_secs(10);
+/// Tentativi di raccolta di una registrazione (spostamento e metadati).
+pub const COLLECT_ATTEMPTS: u32 = 3;
+/// Attesa fra due tentativi di raccolta.
+pub const COLLECT_RETRY: Duration = Duration::from_secs(2);
 
 /// Suoni nativi del tarball di Asterisk (`it` ed `en`).
 mod sound {
@@ -431,6 +437,8 @@ impl Room {
                         started_at,
                         numbers: Vec::new(),
                         linkedid: None,
+                        attempts: 0,
+                        moved: None,
                     },
                 );
                 self.recording = Some(name);
@@ -479,6 +487,12 @@ struct PendingRecording {
     numbers: Vec<String>,
     /// `linkedid` del primo partecipante.
     linkedid: Option<String>,
+    /// Tentativi di raccolta falliti.
+    attempts: u32,
+    /// File già spostato nella cartella del tenant (relativo alla radice
+    /// delle registrazioni) da un tentativo i cui metadati non si sono
+    /// salvati.
+    moved: Option<String>,
 }
 
 #[derive(Default)]
@@ -631,24 +645,44 @@ async fn apply_mute(
 }
 
 /// Raccoglie la registrazione `name`: file nella cartella del tenant e
-/// metadati. Solo la prima chiamata per un nome fa qualcosa.
+/// metadati. Chi prende la registrazione in attesa la raccoglie; se lo
+/// spostamento o il salvataggio non riescono la rimette in attesa, con il
+/// punto in cui è il file, e riprova dopo [`COLLECT_RETRY`], fino a
+/// [`COLLECT_ATTEMPTS`] tentativi (poi un `warn`).
 async fn collect(context: &ServicesContext, name: &str) {
-    let Some(pending) = context.conferences.take_recording(name) else {
-        return;
+    if collect_once(context, name).await {
+        let context = context.clone();
+        let name = name.to_string();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(COLLECT_RETRY).await;
+                if !collect_once(&context, &name).await {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+/// Un tentativo di [`collect`]; `true` se la registrazione è tornata in
+/// attesa per un altro tentativo.
+async fn collect_once(context: &ServicesContext, name: &str) -> bool {
+    let Some(mut pending) = context.conferences.take_recording(name) else {
+        return false;
     };
     let Some(paths) = context.recording_paths() else {
         tracing::warn!(
             room = %pending.number,
             "conferenza: cartella dei dati sconosciuta; registrazione lasciata nello spool"
         );
-        return;
+        return false;
     };
     let Ok(slug) = TenantSlug::parse(&pending.slug) else {
-        return;
+        return false;
     };
     let db = context.mongo.tenant(&slug);
     let spool_file = format!("{name}.wav");
-    crate::recordings::store_room_recording(
+    let outcome = crate::recordings::store_room_recording(
         &db,
         slug.as_str(),
         &paths,
@@ -659,9 +693,32 @@ async fn collect(context: &ServicesContext, name: &str) {
             started_at: pending.started_at,
             numbers: &pending.numbers,
             linkedid: pending.linkedid.as_deref().unwrap_or_default(),
+            moved: pending.moved.as_deref(),
         },
     )
     .await;
+    let moved = match outcome {
+        RoomStore::Stored => return false,
+        RoomStore::NotMoved => None,
+        RoomStore::NotSaved { file } => Some(file),
+    };
+    if moved.is_some() {
+        pending.moved = moved;
+    }
+    pending.attempts += 1;
+    if pending.attempts >= COLLECT_ATTEMPTS {
+        tracing::warn!(
+            room = %pending.number,
+            attempts = pending.attempts,
+            moved = pending.moved.is_some(),
+            "conferenza: registrazione della sala non salvata; tentativi finiti"
+        );
+        return false;
+    }
+    // Di nuovo in attesa: un altro tentativo più tardi (o il prossimo
+    // evento) la riprende da dove è il file.
+    context.conferences.track(name, pending);
+    true
 }
 
 /// Raccoglie `name` dopo [`FINISH_GUARD`], se `RecordingFinished` non l'ha
