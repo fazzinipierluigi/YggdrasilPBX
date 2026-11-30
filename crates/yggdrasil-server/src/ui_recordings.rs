@@ -11,8 +11,10 @@
 //! cambiano con il permesso dell'oggetto, non con quello delle registrazioni:
 //! decidere di registrare non dà accesso ai file.
 
+use crate::services::conferences::{self, RoomInput};
+use crate::services::extensions::{self, ExtensionOptions};
 use crate::services::recordings::{self as service, RecordingView};
-use crate::services::{ServiceError, queues, regenerate_and_reload, routes, sounds};
+use crate::services::{ServiceError, queues, routes, sounds};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_call_apps::{SOUNDS_ELENCO, parse_payload};
 use crate::ui_cdr::{PERSONAL_DATA_LETTURA, day_start};
@@ -25,8 +27,8 @@ use crate::ui_queues::{QUEUES_LETTURA, QUEUES_SCRITTURA};
 use crate::ui_routes::{ROUTES_LETTURA, ROUTES_SCRITTURA};
 use crate::ui_voicemail::{CONFERENCES_ELENCO, CONFERENCES_SCRITTURA};
 use yggdrasil_acl::{Level, Module, RequiredPermission};
-use yggdrasil_telephony::conference::{find_room, update_room};
-use yggdrasil_telephony::extension::set_extension_record;
+use yggdrasil_telephony::conference::find_room;
+use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::queue::find_queue;
 use yggdrasil_telephony::recording::{
     self, ExtensionRecordMode, RecordOption, RecordingOriginKind, RecordingQuery,
@@ -450,13 +452,22 @@ fn record_extension_save(tenant: String, number: String, payload: String) -> Man
         let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
         let form: RecordOptionForm = parse_payload(&payload)?;
         let mode = mode_from(&form.mode)?;
-        let found = set_extension_record(&context.db, &number, Some(mode), Some(form.on_demand))
+        let current = find_extension(&context.db, &number)
             .await
-            .map_err(|error| fail(ServiceError::internal(error), Entity::Extension))?;
-        if !found {
-            return Err(fail(ServiceError::NotFound, Entity::Extension));
-        }
-        regenerate_and_reload(&state)
+            .map_err(|error| fail(ServiceError::internal(error), Entity::Extension))?
+            .ok_or_else(|| fail(ServiceError::NotFound, Entity::Extension))?;
+        // Tutti gli altri campi restano quelli salvati; il servizio valida,
+        // scrive e rigenera la configurazione.
+        let options = ExtensionOptions {
+            class_of_service: current.class_of_service,
+            max_devices: current.max_devices,
+            mobile: current.mobile,
+            hot_desk: current.hot_desk,
+            can_record_sounds: None,
+            record_mode: Some(mode),
+            record_on_demand: Some(form.on_demand),
+        };
+        extensions::set_options(&state, &context, &number, options)
             .await
             .map_err(|error| fail(error, Entity::Extension))
     })
@@ -483,20 +494,30 @@ fn record_room_save(tenant: String, number: String, payload: String) -> ManageFu
         let (state, context) = tenant_call(&tenant, CONFERENCES_SCRITTURA).await?;
         let form: RecordOptionForm = parse_payload(&payload)?;
         let sound = check_sound(&state, &context, &form.announce_sound).await?;
-        let mut room = find_room(&context.db, &number)
+        let room = find_room(&context.db, &number)
             .await
             .map_err(|error| fail(ServiceError::internal(error), Entity::Settings))?
             .ok_or_else(|| fail(ServiceError::NotFound, Entity::Settings))?;
-        room.record = form.enabled;
-        room.record_announce_sound = sound;
-        let updated = update_room(&context.db, &room)
+        // `RoomInput` riparte dai predefiniti per ogni campo che non porta:
+        // li porta tutti, uguali a quelli salvati (i PIN assenti restano).
+        let input = RoomInput {
+            name: room.name,
+            user_pin: None,
+            admin_pin: None,
+            max_members: Some(room.max_members),
+            wait_for_admin: room.wait_for_admin,
+            end_on_admin_leave: room.end_on_admin_leave,
+            muted_on_join: room.muted_on_join,
+            announce_count: Some(room.announce_count),
+            join_leave_sound: room.join_leave_sound,
+            music_class: room.music_class,
+            trunk_reachable: room.trunk_reachable,
+            record: Some(form.enabled),
+            record_announce_sound: Some(sound.unwrap_or_default()),
+        };
+        conferences::update(&state, &context, &number, input)
             .await
-            .map_err(|error| fail(ServiceError::internal(error), Entity::Settings))?;
-        if !updated {
-            return Err(fail(ServiceError::NotFound, Entity::Settings));
-        }
-        regenerate_and_reload(&state)
-            .await
+            .map(|_| ())
             .map_err(|error| fail(error, Entity::Settings))
     })
 }

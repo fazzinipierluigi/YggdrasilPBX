@@ -623,7 +623,12 @@ async fn record_options_follow_the_object_permission() {
     )
     .await
     .unwrap();
-    let room = serde_json::from_value(serde_json::json!({ "name": "Riunione" })).unwrap();
+    let room = serde_json::from_value(serde_json::json!({
+        "name": "Riunione", "user_pin": { "set": "1111" }, "max_members": 10,
+        "wait_for_admin": true, "muted_on_join": true, "announce_count": false,
+        "join_leave_sound": true
+    }))
+    .unwrap();
     conferences::create(&fixture.state, &tenant(&fixture.state), "800", room)
         .await
         .unwrap();
@@ -684,6 +689,23 @@ async fn record_options_follow_the_object_permission() {
         &[(Module::Extensions, Level::Scrittura)],
     )
     .await;
+    // Un'opzione dell'interno che il pannello delle registrazioni non tocca.
+    yggdrasil_server::services::extensions::set_options(
+        &fixture.state,
+        &tenant(&fixture.state),
+        "101",
+        yggdrasil_server::services::extensions::ExtensionOptions {
+            class_of_service: None,
+            max_devices: 3,
+            mobile: None,
+            hot_desk: false,
+            can_record_sounds: Some(true),
+            record_mode: None,
+            record_on_demand: None,
+        },
+    )
+    .await
+    .unwrap();
     let payload = encode(
         &serde_json::json!({
             "enabled": false, "announce": true, "announce_sound": "",
@@ -705,6 +727,9 @@ async fn record_options_follow_the_object_permission() {
         .unwrap();
     assert_eq!(extension.record_mode, ExtensionRecordMode::All);
     assert!(extension.record_on_demand);
+    // Passa dal servizio: gli altri campi restano quelli salvati.
+    assert_eq!(extension.max_devices, 3);
+    assert!(extension.can_record_sounds);
     // Un valore della regola che non esiste è rifiutato.
     let wrong = encode(
         &serde_json::json!({
@@ -743,5 +768,10 @@ async fn record_options_follow_the_object_permission() {
         .unwrap()
         .unwrap();
     assert!(stored.record);
+    // Passa dal servizio: il resto della sala, PIN compreso, resta intatto.
     assert_eq!(stored.name, "Riunione");
+    assert_eq!(stored.max_members, 10);
+    assert!(stored.wait_for_admin && stored.muted_on_join && stored.join_leave_sound);
+    assert!(!stored.announce_count);
+    assert!(stored.user_pin.is_some());
 }
