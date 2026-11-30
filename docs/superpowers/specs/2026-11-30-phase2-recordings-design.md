@@ -273,3 +273,34 @@ Il pezzo 5 ha rimandato a questo pezzo anche la registrazione delle conferenze.
   alla chiamata.
 - La frequenza del lavoro di cancellazione.
 - Le etichette esatte, dove la spec non le fissa.
+
+## Scostamenti decisi in esecuzione
+
+Esiti della prova del Task 1: `docs/progress/tasks/2026-11-30-prova-registrazioni.md`.
+
+1. **Conferenze: dopo una riconnessione ARI la registrazione non riparte in un file nuovo**
+   (cambia il §4, ultimo punto).
+   - **Perché.** La registrazione di un bridge appartiene al bridge, non al WebSocket
+     dell'applicazione. La prova ha chiuso il WebSocket con un partecipante nella sala: per
+     tutto il tempo `GET /recordings/live/{nome}` ha risposto `200` con `state: recording`, e lo
+     stesso dopo la riconnessione. Fermarla e aprirne un'altra spezzerebbe la sala in due file
+     senza motivo.
+   - **Cosa cambia.** La riconciliazione chiede `GET /recordings/live/{nome}` per ogni sala
+     registrata con partecipanti:
+     - con `200` la registrazione continua nello stesso file;
+     - con `404` ne apre una nuova in un file nuovo (il caso di una sala ricreata dopo un
+       riavvio di Asterisk).
+   - **Cosa si aggiunge.** Se l'ultimo partecipante esce mentre il WebSocket è chiuso,
+     `RecordingFinished` va perso: la riconciliazione cerca il file con
+     `GET /recordings/stored/{nome}` (la prova ha visto `404` su live e `200` su stored).
+2. **I file del tasto e delle sale passano da una cartella di lavoro di Asterisk** (il §5 resta
+   vero per la posizione finale).
+   - **Perché.**
+     - `automixmon` sostituisce ogni `/` di `TOUCH_MIXMONITOR_PREFIX` con `-` e scrive sempre
+       in `<astspooldir>/monitor/`;
+     - la registrazione ARI scrive sempre sotto `<astspooldir>/recording/`: un nome assoluto
+       perde la `/` iniziale e resta lì dentro, `..` è rifiutato.
+   - **Cosa cambia.** A chiamata conclusa (tasto) o a `RecordingFinished` (sala) `yggdrasil`
+     sposta il file con un `rename` in `recordings/<tenant>/<AAAA>/<MM>/<GG>/`, sullo stesso
+     filesystem. Le registrazioni per regola, fatte con `MixMonitor` dal dialplan, nascono già
+     lì.
