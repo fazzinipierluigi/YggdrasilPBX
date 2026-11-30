@@ -232,6 +232,7 @@ fn snapshot_call(
         answered_by: None,
         incomplete: true,
         steps: Vec::new(),
+        recordings: Vec::new(),
     }
 }
 

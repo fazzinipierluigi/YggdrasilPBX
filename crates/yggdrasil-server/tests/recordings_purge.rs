@@ -1,0 +1,469 @@
+//! Metadati e conservazione delle registrazioni (Fase 2, pezzo 6, Task 4):
+//! una cartella finta su `tempdir` e MongoDB con testcontainers.
+
+mod common;
+
+use mongodb::bson::{DateTime, doc};
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use yggdrasil_db::{MongoContext, TenantSlug, apply_pending};
+use yggdrasil_server::cdr::collector::{CompletedCall, RawRecording};
+use yggdrasil_server::cdr::writer::to_record;
+use yggdrasil_server::recordings::{
+    RecordingPaths, audio_file, check_present, move_room_recording, purge_tenant,
+    store_call_recordings, tenant_audio_file,
+};
+use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
+use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
+use yggdrasil_telephony::recording::{
+    RecordingMeta, RecordingOrigin, RecordingQuery, get_recording, insert_recording,
+    list_recordings,
+};
+use yggdrasil_telephony::settings::{get_settings, update_settings};
+
+const DAY_MS: i64 = 86_400_000;
+
+/// WAV mono 8 kHz 16 bit di `seconds` secondi di silenzio.
+fn wav(seconds: u32) -> Vec<u8> {
+    let data = seconds * 16_000;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&8000u32.to_le_bytes());
+    bytes.extend_from_slice(&16_000u32.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data.to_le_bytes());
+    bytes.extend(std::iter::repeat_n(0u8, data as usize));
+    bytes
+}
+
+fn write(path: &Path, bytes: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+async fn tenant(mongo: &common::TestMongo, slug: &str) -> mongodb::Database {
+    let db = mongo.ctx.tenant(&TenantSlug::parse(slug).unwrap());
+    apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
+    db
+}
+
+fn meta(id: &str, file: &str, ended_ms: i64) -> RecordingMeta {
+    RecordingMeta {
+        id: id.to_string(),
+        linkedid: format!("call-{id}"),
+        origin: RecordingOrigin::Queue {
+            id: "600".to_string(),
+            name: "Vendite".to_string(),
+        },
+        file: file.to_string(),
+        started_at: DateTime::from_millis(ended_ms - 60_000),
+        ended_at: DateTime::from_millis(ended_ms),
+        duration_s: 60,
+        size_bytes: 10,
+        caller: "+393331112222".to_string(),
+        called: "201".to_string(),
+        extensions: vec!["201".to_string()],
+        search_numbers: vec![],
+        missing: false,
+    }
+}
+
+fn paths(root: &Path) -> RecordingPaths {
+    RecordingPaths {
+        root: root.join("recordings"),
+        monitor: root.join("spool/monitor"),
+        room_spool: root.join("spool/recording"),
+    }
+}
+
+/// Chiamata conclusa con un solo canale di `acme`, per ottenere il record.
+async fn record_of(
+    ctx: &MongoContext,
+    recordings: Vec<RawRecording>,
+) -> yggdrasil_telephony::cdr::record::CdrRecord {
+    use yggdrasil_server::cdr::collector::ChannelInfo;
+    let call = CompletedCall {
+        linkedid: "1793347200.40".to_string(),
+        channels: vec![ChannelInfo {
+            id: "1793347200.40".to_string(),
+            name: "PJSIP/acme-201-00000040".to_string(),
+            endpoint: "acme-201".to_string(),
+            context: "tenant-acme".to_string(),
+            exten: "600".to_string(),
+            caller_number: "+393331234567".to_string(),
+            caller_name: String::new(),
+            connected_number: String::new(),
+            connected_name: String::new(),
+        }],
+        started_ms: 1_793_347_200_000,
+        answered_ms: None,
+        ended_ms: 1_793_347_230_000,
+        direction: Direction::Internal,
+        caller_number: "+393331234567".to_string(),
+        caller_name: String::new(),
+        callee_number: "201".to_string(),
+        callee_name: String::new(),
+        outcome: OutcomeKind::Answered,
+        answered_by: None,
+        incomplete: false,
+        steps: Vec::new(),
+        recordings,
+    };
+    let (_, record) = to_record(ctx, &["acme".to_string()], call).await.unwrap();
+    record
+}
+
+async fn register_acme(mongo: &common::TestMongo) {
+    use yggdrasil_db::{TenantDocument, TenantStatus};
+    mongo
+        .ctx
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: "acme".to_string(),
+            display_name: "Acme".to_string(),
+            status: TenantStatus::Active,
+            created_at: DateTime::now(),
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn collector_writes_metadata_for_each_segment() {
+    let mongo = common::start().await;
+    register_acme(&mongo).await;
+    let db = tenant(&mongo, "acme").await;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    // Regola: il file nasce già in `recordings/acme/...`.
+    let rule = paths.root.join("acme/2026/10/30/call-1-r.wav");
+    write(&rule, &wav(3));
+    // Tasto: due tratti in `spool/monitor`, più uno di un'altra chiamata.
+    write(
+        &paths.monitor.join("1793347200.40-1793347205-od.wav"),
+        &wav(2),
+    );
+    write(
+        &paths.monitor.join("1793347200.40-1793347220-od.wav"),
+        &wav(4),
+    );
+    write(&paths.monitor.join("9999.1-1793347220-od.wav"), &wav(1));
+    // Il tratto non ultimo finisce quando il file smette di cambiare.
+    fs::File::options()
+        .write(true)
+        .open(paths.monitor.join("1793347200.40-1793347205-od.wav"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_793_347_210))
+        .unwrap();
+    let raws = vec![
+        RawRecording {
+            origin: "inbound_route".to_string(),
+            subject: "principale".to_string(),
+            file: Some(rule.display().to_string()),
+            start_s: Some(1_793_347_200),
+            linkedid: None,
+            last: None,
+            end_s: 1_793_347_203,
+        },
+        RawRecording {
+            origin: "on_demand".to_string(),
+            subject: "201".to_string(),
+            file: None,
+            start_s: None,
+            linkedid: Some("1793347200.40".to_string()),
+            last: Some(
+                paths
+                    .monitor
+                    .join("1793347200.40-1793347220-od.wav")
+                    .display()
+                    .to_string(),
+            ),
+            end_s: 1_793_347_224,
+        },
+    ];
+    let record = record_of(&mongo.ctx, raws.clone()).await;
+    let stored = store_call_recordings(&db, "acme", &paths, &record, &raws).await;
+    assert_eq!(stored, 3);
+    // Una seconda segnalazione degli stessi tratti non duplica nulla.
+    assert_eq!(
+        store_call_recordings(&db, "acme", &paths, &record, &raws).await,
+        0
+    );
+    let all = list_recordings(&db, &RecordingQuery::default(), 0)
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 3);
+    for stored in &all {
+        assert_eq!(stored.linkedid, "1793347200.40");
+        assert!(stored.file.starts_with("acme/"), "{}", stored.file);
+        assert!(paths.root.join(&stored.file).is_file());
+        assert!(!stored.missing);
+        assert_eq!(stored.called, "201");
+    }
+    let by_origin = |kind: &str| {
+        all.iter()
+            .filter(|m| m.origin.kind().as_storage_str() == kind)
+            .collect::<Vec<_>>()
+    };
+    let rule_meta = by_origin("inbound_route");
+    assert_eq!(rule_meta.len(), 1);
+    assert_eq!(rule_meta[0].file, "acme/2026/10/30/call-1-r.wav");
+    assert_eq!(rule_meta[0].duration_s, 3);
+    assert_eq!(rule_meta[0].size_bytes, 44 + 3 * 16_000);
+    let keys = by_origin("on_demand");
+    assert_eq!(keys.len(), 2);
+    let mut durations: Vec<u32> = keys.iter().map(|m| m.duration_s).collect();
+    durations.sort_unstable();
+    assert_eq!(durations, [2, 4]);
+    // Spostati con la data UTC della fine; di spool rimane solo l'altra chiamata.
+    assert!(keys.iter().all(|m| m.file.starts_with("acme/2026/10/")));
+    let left: Vec<_> = fs::read_dir(&paths.monitor)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["9999.1-1793347220-od.wav"]);
+}
+
+#[tokio::test]
+async fn on_demand_never_overwrites_an_existing_file() {
+    let mongo = common::start().await;
+    register_acme(&mongo).await;
+    let db = tenant(&mongo, "acme").await;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    let name = "1793347200.40-1793347205-od.wav";
+    write(&paths.monitor.join(name), &wav(2));
+    // La destinazione (data della fine, 2026-10-30) esiste già.
+    let taken = paths.root.join("acme/2026/10/30").join(name);
+    write(&taken, b"vecchio");
+    let raws = vec![RawRecording {
+        origin: "on_demand".to_string(),
+        subject: "201".to_string(),
+        file: None,
+        start_s: None,
+        linkedid: Some("1793347200.40".to_string()),
+        last: Some(name.to_string()),
+        end_s: 1_793_347_210,
+    }];
+    let record = record_of(&mongo.ctx, raws.clone()).await;
+    assert_eq!(
+        store_call_recordings(&db, "acme", &paths, &record, &raws).await,
+        1
+    );
+    assert_eq!(fs::read(&taken).unwrap(), b"vecchio");
+    let all = list_recordings(&db, &RecordingQuery::default(), 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        all[0].file,
+        "acme/2026/10/30/1793347200.40-1793347205-od-2.wav"
+    );
+}
+
+#[test]
+fn room_recording_moves_into_the_tenant_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    write(
+        &paths.room_spool.join("acme/2026/11/30/conf-1-5.wav"),
+        &wav(1),
+    );
+    let file = move_room_recording(
+        &paths,
+        "acme",
+        "acme/2026/11/30/conf-1-5.wav",
+        DateTime::from_millis(1_793_347_200_000),
+    )
+    .unwrap();
+    assert_eq!(file, "acme/2026/10/30/conf-1-5.wav");
+    assert!(paths.root.join(&file).is_file());
+    assert!(move_room_recording(&paths, "acme", "../x.wav", DateTime::now()).is_err());
+}
+
+#[tokio::test]
+async fn purge_deletes_file_and_metadata_after_retention() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo, "acme").await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("recordings");
+    let now = DateTime::now().timestamp_millis();
+    let old = "acme/2026/01/01/old.wav";
+    let recent = "acme/2026/01/02/recent.wav";
+    write(&root.join(old), b"x");
+    write(&root.join(recent), b"x");
+    insert_recording(&db, &meta("a", old, now - 40 * DAY_MS))
+        .await
+        .unwrap();
+    insert_recording(&db, &meta("b", recent, now - 10 * DAY_MS))
+        .await
+        .unwrap();
+    let report = purge_tenant(&db, &root, DateTime::from_millis(now))
+        .await
+        .unwrap();
+    assert_eq!((report.deleted, report.missing), (1, 0));
+    assert!(!root.join(old).exists());
+    assert!(root.join(recent).exists());
+    assert!(get_recording(&db, "a").await.unwrap().is_none());
+    assert!(get_recording(&db, "b").await.unwrap().is_some());
+    // Cartelle vuote tolte, quella del tenant resta.
+    assert!(!root.join("acme/2026/01/01").exists());
+    assert!(root.join("acme").exists());
+}
+
+#[tokio::test]
+async fn reduced_retention_deletes_on_next_run() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo, "acme").await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("recordings");
+    let now = DateTime::now().timestamp_millis();
+    let mut settings = get_settings(&db).await.unwrap();
+    settings.recording_retention_days = 90;
+    update_settings(&db, &settings).await.unwrap();
+    for n in 0..5 {
+        let file = format!("acme/2026/01/01/f{n}.wav");
+        write(&root.join(&file), b"x");
+        insert_recording(&db, &meta(&format!("m{n}"), &file, now - 20 * DAY_MS))
+            .await
+            .unwrap();
+    }
+    let first = purge_tenant(&db, &root, DateTime::from_millis(now))
+        .await
+        .unwrap();
+    assert_eq!((first.deleted, first.missing), (0, 0));
+    settings.recording_retention_days = 7;
+    update_settings(&db, &settings).await.unwrap();
+    let second = purge_tenant(&db, &root, DateTime::from_millis(now))
+        .await
+        .unwrap();
+    assert_eq!(second.deleted, 5);
+    let left = list_recordings(&db, &RecordingQuery::default(), 0)
+        .await
+        .unwrap();
+    assert!(left.is_empty());
+    // Nessun file orfano.
+    let mut files = 0;
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            if entry.path().is_dir() {
+                stack.push(entry.path());
+            } else {
+                files += 1;
+            }
+        }
+    }
+    assert_eq!(files, 0);
+}
+
+#[tokio::test]
+async fn missing_file_is_marked_not_an_error() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo, "acme").await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("recordings");
+    let now = DateTime::now().timestamp_millis();
+    // Non scaduta, file sparito: la lettura la segna «mancante».
+    let gone = meta("g", "acme/2026/01/01/gone.wav", now - DAY_MS);
+    insert_recording(&db, &gone).await.unwrap();
+    assert!(!check_present(&db, &root, "acme", &gone).await.unwrap());
+    assert!(get_recording(&db, "g").await.unwrap().unwrap().missing);
+    // Scaduta, file sparito: la pulizia prosegue e toglie i metadati.
+    let old = meta("o", "acme/2026/01/01/old.wav", now - 40 * DAY_MS);
+    insert_recording(&db, &old).await.unwrap();
+    write(&root.join("acme/2026/01/01/other.wav"), b"x");
+    insert_recording(
+        &db,
+        &meta("p", "acme/2026/01/01/other.wav", now - 41 * DAY_MS),
+    )
+    .await
+    .unwrap();
+    let report = purge_tenant(&db, &root, DateTime::from_millis(now))
+        .await
+        .unwrap();
+    assert_eq!((report.deleted, report.missing), (1, 1));
+    assert!(get_recording(&db, "o").await.unwrap().is_none());
+    assert!(get_recording(&db, "p").await.unwrap().is_none());
+    assert!(get_recording(&db, "g").await.unwrap().is_some());
+}
+
+#[test]
+fn audio_file_rejects_paths_outside_the_tenant() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("recordings");
+    write(&root.join("acme/2026/01/01/a.wav"), b"x");
+    write(&root.join("beta/2026/01/01/b.wav"), b"x");
+    write(&dir.path().join("fuori.wav"), b"x");
+    symlink(dir.path().join("fuori.wav"), root.join("acme/link.wav")).unwrap();
+    symlink(root.join("beta"), root.join("acme/dir")).unwrap();
+    let at = |file: &str| audio_file(&root, &meta("x", file, 0));
+    assert_eq!(
+        at("acme/2026/01/01/a.wav"),
+        Some(root.join("acme/2026/01/01/a.wav"))
+    );
+    // Un file che non c'è non è un errore: lo dice chi lo apre.
+    assert!(at("acme/2026/01/01/manca.wav").is_some());
+    for bad in [
+        "../fuori.wav",
+        "acme/../beta/2026/01/01/b.wav",
+        "acme/../../fuori.wav",
+        "/etc/passwd",
+        &format!("{}/fuori.wav", dir.path().display()),
+        "acme",
+        "",
+        "acme/link.wav",
+        "acme/dir/2026/01/01/b.wav",
+    ] {
+        assert_eq!(at(bad), None, "{bad}");
+    }
+    // Il tenant lo decide chi chiama: i metadati di un altro non passano.
+    assert!(tenant_audio_file(&root, "acme", "beta/2026/01/01/b.wav").is_none());
+}
+
+#[tokio::test]
+async fn purge_never_touches_another_tenant() {
+    let mongo = common::start().await;
+    let acme = tenant(&mongo, "acme").await;
+    let beta = tenant(&mongo, "beta").await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("recordings");
+    let now = DateTime::now().timestamp_millis();
+    write(&root.join("acme/2026/01/01/a.wav"), b"x");
+    write(&root.join("beta/2026/01/01/b.wav"), b"x");
+    insert_recording(
+        &acme,
+        &meta("a", "acme/2026/01/01/a.wav", now - 40 * DAY_MS),
+    )
+    .await
+    .unwrap();
+    insert_recording(
+        &beta,
+        &meta("b", "beta/2026/01/01/b.wav", now - 40 * DAY_MS),
+    )
+    .await
+    .unwrap();
+    // Metadati di acme che puntano a un file di beta: non si cancella.
+    insert_recording(
+        &acme,
+        &meta("evil", "beta/2026/01/01/b.wav", now - 40 * DAY_MS),
+    )
+    .await
+    .unwrap();
+    let report = purge_tenant(&acme, &root, DateTime::from_millis(now))
+        .await
+        .unwrap();
+    assert_eq!(report.deleted, 1);
+    assert!(root.join("beta/2026/01/01/b.wav").exists());
+    assert!(get_recording(&beta, "b").await.unwrap().is_some());
+    let _ = doc! {};
+}

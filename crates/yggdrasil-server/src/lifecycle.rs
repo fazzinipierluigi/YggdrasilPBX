@@ -21,6 +21,9 @@
 //! ([`crate::voicemail::notify::run_voicemail_notifier`]): osservano lo spool
 //! sotto la cartella dati di Asterisk e non fermano mai il servizio (MongoDB
 //! o SMTP giù sono solo log).
+//! Ogni ora la pulizia delle registrazioni scadute
+//! ([`crate::recordings::run_recording_purge`]) cancella file e metadati;
+//! anche lei non ferma mai il servizio.
 //! Con lo stesso token gira anche il canale
 //! locale della TUI ([`crate::tui_channel`]), che non ferma mai il servizio:
 //! se non può creare il socket lo segnala nel log e il resto continua. Vedi
@@ -188,10 +191,25 @@ pub async fn run_with_asterisk(
     };
 
     let cdr_cancel = cancel.clone();
-    let cdr_fut = async move {
-        crate::cdr::writer::run_cdr(mongo, call_events_rx, async move {
-            cdr_cancel.cancelled().await
+    let recording_paths =
+        crate::recordings::RecordingPaths::from_data_dir(&asterisk_config.data_dir);
+    let purge_cancel = cancel.clone();
+    let purge_mongo = mongo.clone();
+    let purge_root = recording_paths.root.clone();
+    let purge_fut = async move {
+        crate::recordings::run_recording_purge(purge_mongo, purge_root, async move {
+            purge_cancel.cancelled().await
         })
+        .await;
+        Ok::<(), String>(())
+    };
+    let cdr_fut = async move {
+        crate::cdr::writer::run_cdr_with_recordings(
+            mongo,
+            call_events_rx,
+            Some(recording_paths),
+            async move { cdr_cancel.cancelled().await },
+        )
         .await;
         Ok::<(), String>(())
     };
@@ -235,7 +253,8 @@ pub async fn run_with_asterisk(
         state_sync_fut,
         recorder_fut,
         services_fut,
-        notifier_fut
+        notifier_fut,
+        purge_fut
     )?;
     Ok(())
 }

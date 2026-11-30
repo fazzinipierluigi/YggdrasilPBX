@@ -51,6 +51,7 @@ pub mod parking;
 pub mod platform_auth;
 mod proxy;
 pub mod queues;
+pub mod recordings;
 mod redirect;
 pub mod ring_groups;
 pub mod schedules;

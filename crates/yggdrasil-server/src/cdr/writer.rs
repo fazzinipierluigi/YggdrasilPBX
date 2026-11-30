@@ -34,6 +34,7 @@ use yggdrasil_telephony::settings::get_settings;
 use yggdrasil_telephony::trunk::list_trunks;
 
 use super::collector::{Collector, CompletedCall, RawStep};
+use crate::recordings::{RecordingPaths, store_call_recordings};
 
 /// Capienza della coda fra collettore e scrittore.
 const WRITER_QUEUE: usize = 1024;
@@ -48,9 +49,21 @@ pub async fn run_cdr(
     events: UnboundedReceiver<CallEvent>,
     shutdown: impl Future<Output = ()>,
 ) {
+    run_cdr_with_recordings(mongo, events, None, shutdown).await;
+}
+
+/// Come [`run_cdr`], salvando anche i metadati delle registrazioni delle
+/// chiamate concluse (con `paths`: dove stanno i file).
+pub async fn run_cdr_with_recordings(
+    mongo: Arc<MongoContext>,
+    events: UnboundedReceiver<CallEvent>,
+    recordings: Option<RecordingPaths>,
+    shutdown: impl Future<Output = ()>,
+) {
     let process = move |call: CompletedCall| {
         let mongo = mongo.clone();
-        async move { store_call(&mongo, call).await }
+        let recordings = recordings.clone();
+        async move { store_call(&mongo, recordings.as_ref(), call).await }
     };
     run_with(events, shutdown, process, DRAIN_TIMEOUT).await;
 }
@@ -146,7 +159,12 @@ where
 }
 
 /// Record di una chiamata conclusa, scritto nel database del suo tenant.
-async fn store_call(mongo: &MongoContext, call: CompletedCall) {
+async fn store_call(
+    mongo: &MongoContext,
+    recordings: Option<&RecordingPaths>,
+    mut call: CompletedCall,
+) {
+    let raw_recordings = std::mem::take(&mut call.recordings);
     let linkedid = call.linkedid.clone();
     let slugs = match list_tenant_slugs(mongo).await {
         Ok(slugs) => slugs,
@@ -161,11 +179,17 @@ async fn store_call(mongo: &MongoContext, call: CompletedCall) {
     let Some((slug, record)) = to_record(mongo, &slugs, call).await else {
         return;
     };
-    if insert_record(&mongo.tenant(&slug), &record).await.is_err() {
+    let db = mongo.tenant(&slug);
+    if insert_record(&db, &record).await.is_err() {
         error!(
             tenant = slug.as_str(),
             linkedid, "registro chiamate: scrittura del record fallita, record perso"
         );
+    }
+    // Le registrazioni si salvano anche se il record non è entrato: il file
+    // esiste comunque e la pulizia deve vederlo.
+    if let Some(paths) = recordings {
+        store_call_recordings(&db, slug.as_str(), paths, &record, &raw_recordings).await;
     }
 }
 

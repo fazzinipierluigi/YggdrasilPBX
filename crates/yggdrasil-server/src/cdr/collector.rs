@@ -118,6 +118,10 @@ const REGULAR_CAUSES: [i32; 4] = [16, 17, 19, 21];
 const RECENTLY_CLOSED: usize = 1024;
 /// Lunghezza massima, in caratteri, di un campo di un marcatore.
 const MAX_MARKER_FIELD: usize = 80;
+/// Lunghezza massima di un percorso in un marcatore.
+const MAX_PATH_FIELD: usize = 512;
+/// Tratti registrati tenuti per ogni chiamata.
+const MAX_CALL_RECORDINGS: usize = 64;
 /// Passaggi tenuti per ogni chiamata: oltre, il percorso è incompleto, ma
 /// esito, risposta, uscita dalla coda aperta e chiusura restano.
 const MAX_CALL_STEPS: usize = 500;
@@ -166,6 +170,24 @@ pub struct RawStep {
     pub name: Option<String>,
 }
 
+/// Tratto registrato segnalato dal marcatore `recording` del dialplan. Per
+/// una regola ci sono `file` (assoluto) e `start_s`; per il tasto in
+/// chiamata `linkedid` (prefisso dei file) e `last`. `end_s` è l'istante di
+/// fine (epoch, secondi).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawRecording {
+    /// Tipo di origine: `inbound_route`, `outbound_route`, `queue`,
+    /// `extension` o `on_demand`.
+    pub origin: String,
+    /// Oggetto (rotta, numero della coda) o interno.
+    pub subject: String,
+    pub file: Option<String>,
+    pub start_s: Option<i64>,
+    pub linkedid: Option<String>,
+    pub last: Option<String>,
+    pub end_s: i64,
+}
+
 /// Chiamata conclusa, pronta per diventare un record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompletedCall {
@@ -189,6 +211,8 @@ pub struct CompletedCall {
     pub answered_by: Option<String>,
     pub incomplete: bool,
     pub steps: Vec<RawStep>,
+    /// Tratti registrati, uno per marcatore `recording`.
+    pub recordings: Vec<RawRecording>,
 }
 
 /// Stato di un canale dentro una chiamata aperta.
@@ -280,6 +304,7 @@ struct OpenCall {
     answered_by: Option<String>,
     incomplete: bool,
     steps: Vec<RawStep>,
+    recordings: Vec<RawRecording>,
     /// Squilli: peer → passaggio e stato. Resta dopo la chiusura dello
     /// squillo, per il `Dial` finale che arriva dopo la distruzione del peer.
     rings: HashMap<String, Ring>,
@@ -1172,6 +1197,7 @@ impl OpenCall {
             answered_by: None,
             incomplete,
             steps: Vec::new(),
+            recordings: Vec::new(),
             rings: HashMap::new(),
             ring_subjects: HashMap::new(),
             ring_callers: HashMap::new(),
@@ -1398,6 +1424,7 @@ impl OpenCall {
                     self.push_step(step("conference", room));
                 }
             }
+            "recording" => self.recording_marker(at_ms, &get),
             "screened" => {
                 let extension = bounded(&get("extension"));
                 if !extension.is_empty() {
@@ -1512,6 +1539,50 @@ impl OpenCall {
             }
             _ => {}
         }
+    }
+
+    /// Marcatore `recording` dell'hangup handler: un passo del percorso e il
+    /// tratto da salvare. Senza origine o oggetto si ignora.
+    fn recording_marker(&mut self, at_ms: i64, get: &impl Fn(&str) -> String) {
+        let (origin, subject) = (bounded(&get("origin")), bounded(&get("subject")));
+        if !matches!(
+            origin.as_str(),
+            "inbound_route" | "outbound_route" | "queue" | "extension" | "on_demand"
+        ) || subject.is_empty()
+        {
+            return;
+        }
+        let on_demand = origin == "on_demand";
+        let epoch = |key: &str| get(key).trim().parse::<i64>().ok();
+        let Some(end_s) = epoch("end") else {
+            return;
+        };
+        if self.recordings.len() < MAX_CALL_RECORDINGS {
+            self.recordings.push(RawRecording {
+                origin: origin.clone(),
+                subject: subject.clone(),
+                file: non_empty(path_field(&get("file"))),
+                start_s: epoch("start"),
+                linkedid: non_empty(bounded(&get("linkedid"))),
+                last: non_empty(path_field(&get("last"))),
+                end_s,
+            });
+        }
+        self.push_step(RawStep {
+            detail: Some(if on_demand { "tasto" } else { "regola" }.to_string()),
+            name: Some(origin),
+            ..RawStep {
+                at_ms,
+                kind: "recording".to_string(),
+                subject,
+                subject_external: false,
+                outcome: None,
+                duration_ms: None,
+                from: None,
+                detail: None,
+                name: None,
+            }
+        });
     }
 
     /// Chiude il passaggio `voicemail` aperto: durata fino a `at_ms` ed esito
@@ -2304,6 +2375,7 @@ impl OpenCall {
             answered_by: self.answered_by,
             incomplete: self.incomplete || interrupted,
             steps: self.steps,
+            recordings: self.recordings,
         }
     }
 }
@@ -2392,6 +2464,15 @@ fn bounded(value: &str) -> String {
         .chars()
         .filter(|c| !c.is_control())
         .take(MAX_MARKER_FIELD)
+        .collect()
+}
+
+/// Percorso di un marcatore: senza caratteri di controllo, limitato.
+fn path_field(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_PATH_FIELD)
         .collect()
 }
 
@@ -4914,6 +4995,59 @@ mod tests {
         let mut done = feed(&mut collector, &fed);
         assert_eq!(done.len(), 1);
         done.remove(0)
+    }
+
+    /// Il marcatore `recording` dà un passo e un tratto da salvare per ogni
+    /// segnalazione; senza origine nota o senza fine si ignora.
+    #[test]
+    fn recording_markers_collect_segments_and_steps() {
+        let call = ivr_call_with(&[
+            &[
+                ("kind", "recording"),
+                ("origin", "queue"),
+                ("subject", "600"),
+                ("file", "/var/ast/recordings/acme/2026/11/30/1.0-5-r.wav"),
+                ("start", "5"),
+                ("end", "65"),
+            ],
+            &[
+                ("kind", "recording"),
+                ("origin", "on_demand"),
+                ("subject", "102"),
+                ("linkedid", "1.0"),
+                ("last", "/var/ast/spool/monitor/1.0-9-od.wav"),
+                ("end", "70"),
+            ],
+            &[
+                ("kind", "recording"),
+                ("origin", "boh"),
+                ("subject", "x"),
+                ("end", "1"),
+            ],
+            &[
+                ("kind", "recording"),
+                ("origin", "queue"),
+                ("subject", "600"),
+            ],
+        ]);
+        assert_eq!(call.recordings.len(), 2);
+        assert_eq!(call.recordings[0].origin, "queue");
+        assert_eq!(call.recordings[0].start_s, Some(5));
+        assert_eq!(call.recordings[0].end_s, 65);
+        assert_eq!(call.recordings[1].linkedid.as_deref(), Some("1.0"));
+        let steps: Vec<_> = call
+            .steps
+            .iter()
+            .filter(|s| s.kind == "recording")
+            .map(|s| (s.subject.as_str(), s.detail.as_deref(), s.name.as_deref()))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("600", Some("regola"), Some("queue")),
+                ("102", Some("tasto"), Some("on_demand")),
+            ]
+        );
     }
 
     #[test]
