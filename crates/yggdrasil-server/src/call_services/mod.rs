@@ -24,6 +24,9 @@
 //!   sessione (vincolo 2 della prova). Senza sessione il canale va al suo
 //!   ramo di riserva ([`to_fallback`]);
 //! - `End` arriva alla sessione e scioglie il legame del canale;
+//! - `RecordingFinished` o `RecordingFailed` senza canale (la registrazione
+//!   di un bridge) va alle sale di conferenza
+//!   ([`conference::recording_finished`]);
 //! - `Connected` (a ogni connessione del WebSocket) riconcilia con Asterisk
 //!   ([`reconcile::reconcile`]) in un task a parte, senza fermare gli
 //!   eventi, e riprova con attese crescenti finché non riesce (una
@@ -47,11 +50,13 @@ pub mod paging;
 pub mod parking;
 pub mod reconcile;
 
+use crate::recordings::RecordingPaths;
 use crate::services::ServiceError;
 use crate::sound_recorder::AriFuture;
 use mongodb::Database;
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -121,6 +126,19 @@ pub trait ServicesAri: Send + Sync {
     fn channels(&self) -> AriFuture<'_, Vec<AriChannel>>;
     fn bridges(&self) -> AriFuture<'_, Vec<AriBridge>>;
     fn originate_to_app<'a>(&'a self, request: &'a AppOriginate) -> AriFuture<'a, String>;
+    /// Registra il bridge in `{name}.{format}` sotto lo spool di Asterisk.
+    fn record_bridge<'a>(
+        &'a self,
+        bridge: &'a str,
+        name: &'a str,
+        format: &'a str,
+    ) -> AriFuture<'a, ()>;
+    /// Ferma la registrazione viva `name`; una già finita non è un errore.
+    fn stop_recording<'a>(&'a self, name: &'a str) -> AriFuture<'a, ()>;
+    /// La registrazione `name` è ancora viva.
+    fn live_recording<'a>(&'a self, name: &'a str) -> AriFuture<'a, bool>;
+    /// La registrazione `name` è finita e salvata.
+    fn stored_recording_exists<'a>(&'a self, name: &'a str) -> AriFuture<'a, bool>;
 }
 
 impl ServicesAri for AriClient {
@@ -256,6 +274,27 @@ impl ServicesAri for AriClient {
     fn originate_to_app<'a>(&'a self, request: &'a AppOriginate) -> AriFuture<'a, String> {
         Box::pin(AriClient::originate_to_app(self, request))
     }
+
+    fn record_bridge<'a>(
+        &'a self,
+        bridge: &'a str,
+        name: &'a str,
+        format: &'a str,
+    ) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::record_bridge(self, bridge, name, format))
+    }
+
+    fn stop_recording<'a>(&'a self, name: &'a str) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::stop_recording(self, name))
+    }
+
+    fn live_recording<'a>(&'a self, name: &'a str) -> AriFuture<'a, bool> {
+        Box::pin(AriClient::live_recording(self, name))
+    }
+
+    fn stored_recording_exists<'a>(&'a self, name: &'a str) -> AriFuture<'a, bool> {
+        Box::pin(AriClient::stored_recording_exists(self, name))
+    }
 }
 
 /// Quello che serve alle sessioni oltre ad ARI.
@@ -268,6 +307,9 @@ pub struct ServicesContext {
     /// ARI dell'applicazione mentre il dispatcher è collegato: la usano i
     /// comandi del pannello ([`ServicesShared::conference_control`]).
     link: ServicesLink,
+    /// Cartella dei dati di Yggdrasil: audio della libreria e registrazioni
+    /// delle sale. Senza, le sale registrano ma il file resta nello spool.
+    data_dir: Option<PathBuf>,
 }
 
 impl ServicesContext {
@@ -277,7 +319,24 @@ impl ServicesContext {
             mongo,
             conferences: conference::Rooms::default(),
             link: ServicesLink::default(),
+            data_dir: None,
         }
+    }
+
+    /// Lo stesso contesto con la cartella dei dati `data_dir`.
+    pub fn with_data_dir(mut self, data_dir: &Path) -> Self {
+        self.data_dir = Some(data_dir.to_path_buf());
+        self
+    }
+
+    /// Cartella dei dati, se nota.
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.as_deref()
+    }
+
+    /// Cartelle delle registrazioni, se la cartella dei dati è nota.
+    pub fn recording_paths(&self) -> Option<RecordingPaths> {
+        self.data_dir.as_deref().map(RecordingPaths::from_data_dir)
     }
 
     /// Contesto con il registro delle sale e il collegamento di `shared`,
@@ -287,6 +346,7 @@ impl ServicesContext {
             mongo,
             conferences: shared.conferences.clone(),
             link: shared.link.clone(),
+            data_dir: None,
         }
     }
 }
@@ -622,6 +682,13 @@ pub async fn run_services(
             StasisEvent::End { .. } => {
                 sessions.send(&channel, SessionEvent::Stasis(event));
                 sessions.unbind(&channel);
+            }
+            StasisEvent::RecordingFinished { name } | StasisEvent::RecordingFailed { name }
+                if channel.is_empty() =>
+            {
+                // Registrazione di un bridge: una sala di conferenza.
+                let context = context.clone();
+                tokio::spawn(async move { conference::recording_finished(&context, &name).await });
             }
             event => {
                 sessions.send(&channel, SessionEvent::Stasis(event));

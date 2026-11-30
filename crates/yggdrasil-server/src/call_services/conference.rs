@@ -49,6 +49,29 @@
 //! **Tasti in sala.** `1` silenzia o riattiva sé stessi, `*` blocca o sblocca
 //! (solo moderatore), `#` esce; gli altri si ignorano.
 //!
+//! **Registrazione** (spec `2026-11-30-phase2-recordings-design.md`, §4 e
+//! scostamenti 1 e 2; prova `2026-11-30-prova-registrazioni.md`, §7). Con
+//! «registra» acceso:
+//! - chi entra sente, solo lui e prima di entrare, l'avviso della sala
+//!   (`conf-now-recording` o un audio della libreria);
+//! - la registrazione del bridge della sala (`POST /bridges/{id}/record`)
+//!   parte dopo che un canale vi è entrato: su un bridge vuoto finirebbe da
+//!   sola. Il nome, relativo allo spool di Asterisk, è
+//!   `<tenant>/AAAA/MM/GG/conf-<sala>-<istante in ms>`: niente numeri di chi
+//!   chiama, niente `/` iniziale né `..`. Una sala che si riapre ha un nome
+//!   nuovo, quindi un file nuovo;
+//! - con la sala vuota la registrazione si ferma prima di distruggere il
+//!   bridge; a `RecordingFinished` ([`recording_finished`]) il file passa
+//!   da `spool/recording` alla cartella del tenant con i suoi metadati
+//!   ([`crate::recordings::store_room_recording`]). Se l'evento si perde, lo
+//!   fa una guardia dopo [`FINISH_GUARD`]. Se la registrazione non è più
+//!   viva quando la sala si svuota (finita mentre il WebSocket era chiuso)
+//!   si cerca fra quelle salvate (`GET /recordings/stored/{nome}`);
+//! - alla riconnessione, per ogni sala registrata con partecipanti vivi,
+//!   `GET /recordings/live/{nome}`: con `200` continua nello stesso file,
+//!   con `404` il vecchio file si raccoglie (se salvato) e se ne apre uno
+//!   nuovo.
+//!
 //! **Riconnessione e avvio** ([`reconcile_tenant`], chiamata da
 //! [`super::reconcile`]): bridge e canali restano. Una sessione il cui canale
 //! non c'è più, o non è in uno dei bridge della sala, si cancella (all'avvio
@@ -62,6 +85,7 @@
 use super::{ServicesAri, ServicesContext, Session, SessionEvent, Sessions, internal, tenant_db};
 use crate::services::ServiceError;
 use mongodb::Database;
+use mongodb::bson::DateTime;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -73,6 +97,9 @@ use yggdrasil_telephony::conference::{
     ConferenceRoom, Role, find_room, join_session, leave_session, list_sessions, pin_role,
     set_muted,
 };
+use yggdrasil_telephony::recording::recording_dir;
+use yggdrasil_telephony::sound::{SoundOrigin, find_sound, sound_dir};
+use yggdrasil_telephony::validation::validate_identifier;
 
 /// Primo argomento di `Stasis()` per una sala.
 pub const CONF_ARG: &str = "conf";
@@ -88,6 +115,9 @@ const PIN_IDLE: Duration = Duration::from_secs(5);
 const PIN_ATTEMPTS: u32 = 3;
 /// Attesa massima della fine di un prompt (se `PlaybackFinished` si perde).
 const PROMPT_GUARD: Duration = Duration::from_secs(30);
+/// Attesa di `RecordingFinished` dopo aver fermato la registrazione di una
+/// sala: poi il file si raccoglie lo stesso.
+pub const FINISH_GUARD: Duration = Duration::from_secs(10);
 
 /// Suoni nativi del tarball di Asterisk (`it` ed `en`).
 mod sound {
@@ -106,6 +136,8 @@ mod sound {
     pub const UNMUTED: &str = "sound:conf-unmuted";
     pub const LOCKED_NOW: &str = "sound:conf-lockednow";
     pub const UNLOCKED_NOW: &str = "sound:conf-unlockednow";
+    /// «La conferenza è ora registrata».
+    pub const NOW_RECORDING: &str = "sound:conf-now-recording";
 }
 
 /// Bridge della sala `room` del tenant `slug`.
@@ -175,6 +207,9 @@ struct Room {
     /// un'altra.
     closed: bool,
     plays: u64,
+    /// Registrazione in corso sul bridge della sala (nome relativo allo
+    /// spool, senza estensione).
+    recording: Option<String>,
 }
 
 type Shared = Arc<Mutex<Room>>;
@@ -193,6 +228,7 @@ impl Room {
             ending: false,
             closed: false,
             plays: 0,
+            recording: None,
         }
     }
 
@@ -348,6 +384,41 @@ impl Room {
         }
     }
 
+    /// Avvia la registrazione della sala se è registrata, non ne ha una in
+    /// corso e qualcuno è nel bridge della sala.
+    async fn ensure_recording(&mut self, ari: &dyn ServicesAri, rooms: &Rooms) {
+        if !self.config.record || self.recording.is_some() || !self.main || self.in_main() == 0 {
+            return;
+        }
+        let started_at = DateTime::now();
+        let name = format!(
+            "{}/conf-{}-{}",
+            recording_dir(&self.slug, started_at).display(),
+            self.number,
+            started_at.timestamp_millis()
+        );
+        match ari.record_bridge(&self.main_id(), &name, "wav").await {
+            Ok(()) => {
+                rooms.track(
+                    &name,
+                    PendingRecording {
+                        slug: self.slug.clone(),
+                        number: self.number.clone(),
+                        room_name: self.config.name.clone(),
+                        started_at,
+                    },
+                );
+                self.recording = Some(name);
+                tracing::info!(room = %self.number, "conferenza: registrazione avviata");
+            }
+            Err(error) => tracing::warn!(
+                room = %self.number,
+                "conferenza: registrazione non avviata: {}",
+                error.without_url()
+            ),
+        }
+    }
+
     async fn close(&mut self, ari: &dyn ServicesAri) {
         for (exists, id) in [(self.main, self.main_id()), (self.wait, self.wait_id())] {
             if exists && let Err(error) = ari.destroy_bridge(&id).await {
@@ -360,11 +431,22 @@ impl Room {
     }
 }
 
+/// Registrazione di una sala avviata e non ancora raccolta.
+#[derive(Debug, Clone)]
+struct PendingRecording {
+    slug: String,
+    number: String,
+    room_name: String,
+    started_at: DateTime,
+}
+
 #[derive(Default)]
 struct Registry {
     rooms: HashMap<(String, String), Shared>,
     /// Sale già segnalate per «attendi il moderatore» senza PIN moderatore.
     warned: HashSet<(String, String)>,
+    /// Registrazioni delle sale da raccogliere, per nome.
+    recordings: HashMap<String, PendingRecording>,
 }
 
 /// Registro delle sale aperte, per tenant e numero.
@@ -382,6 +464,30 @@ impl Rooms {
             .rooms
             .get(&(slug.to_string(), number.to_string()))
             .cloned()
+    }
+
+    /// Sale in memoria del tenant `slug`.
+    fn of_tenant(&self, slug: &str) -> Vec<Shared> {
+        self.registry()
+            .rooms
+            .iter()
+            .filter(|((owner, _), _)| owner == slug)
+            .map(|(_, shared)| shared.clone())
+            .collect()
+    }
+
+    fn track(&self, name: &str, pending: PendingRecording) {
+        self.registry().recordings.insert(name.to_string(), pending);
+    }
+
+    fn pending(&self, name: &str) -> Option<PendingRecording> {
+        self.registry().recordings.get(name).cloned()
+    }
+
+    /// Toglie la registrazione da raccogliere: solo chi la ottiene la
+    /// raccoglie.
+    fn take_recording(&self, name: &str) -> Option<PendingRecording> {
+        self.registry().recordings.remove(name)
     }
 
     /// La sala `number` del tenant `slug` è aperta e bloccata.
@@ -466,6 +572,109 @@ async fn apply_mute(
         tracing::warn!("conferenza: silenziato non salvato: {error}");
     }
     Ok(())
+}
+
+/// Raccoglie la registrazione `name`: file nella cartella del tenant e
+/// metadati. Solo la prima chiamata per un nome fa qualcosa.
+async fn collect(context: &ServicesContext, name: &str) {
+    let Some(pending) = context.conferences.take_recording(name) else {
+        return;
+    };
+    let Some(paths) = context.recording_paths() else {
+        tracing::warn!(
+            room = %pending.number,
+            "conferenza: cartella dei dati sconosciuta; registrazione lasciata nello spool"
+        );
+        return;
+    };
+    let Ok(slug) = TenantSlug::parse(&pending.slug) else {
+        return;
+    };
+    let db = context.mongo.tenant(&slug);
+    let spool_file = format!("{name}.wav");
+    crate::recordings::store_room_recording(
+        &db,
+        slug.as_str(),
+        &paths,
+        &crate::recordings::RoomRecording {
+            number: &pending.number,
+            name: &pending.room_name,
+            spool_file: &spool_file,
+            started_at: pending.started_at,
+        },
+    )
+    .await;
+}
+
+/// Raccoglie `name` dopo [`FINISH_GUARD`], se `RecordingFinished` non l'ha
+/// già fatto.
+fn collect_later(context: &ServicesContext, name: &str) {
+    let context = context.clone();
+    let name = name.to_string();
+    tokio::spawn(async move {
+        tokio::time::sleep(FINISH_GUARD).await;
+        collect(&context, &name).await;
+    });
+}
+
+/// Registrazione non più viva: si raccoglie se Asterisk l'ha salvata
+/// (`GET /recordings/stored/{nome}`), altrimenti si lascia perdere.
+async fn collect_stored(context: &ServicesContext, ari: &dyn ServicesAri, name: &str) {
+    match ari.stored_recording_exists(name).await {
+        Ok(true) => collect(context, name).await,
+        Ok(false) => {
+            if let Some(pending) = context.conferences.take_recording(name) {
+                tracing::warn!(
+                    room = %pending.number,
+                    "conferenza: registrazione della sala non trovata in Asterisk"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::debug!("conferenza: registrazione salvata: {}", error.without_url());
+            collect_later(context, name);
+        }
+    }
+}
+
+/// La sala si è svuotata: ferma la registrazione `name` se è viva (il file
+/// si raccoglie a `RecordingFinished` o dopo la guardia), altrimenti la
+/// cerca fra quelle salvate.
+async fn end_recording(context: &ServicesContext, ari: &dyn ServicesAri, name: &str) {
+    match ari.live_recording(name).await {
+        Ok(true) => {
+            if let Err(error) = ari.stop_recording(name).await {
+                tracing::debug!(
+                    "conferenza: fine della registrazione: {}",
+                    error.without_url()
+                );
+            }
+            collect_later(context, name);
+        }
+        Ok(false) => collect_stored(context, ari, name).await,
+        Err(error) => {
+            tracing::debug!("conferenza: registrazione viva: {}", error.without_url());
+            collect_later(context, name);
+        }
+    }
+}
+
+/// `RecordingFinished` (o `RecordingFailed`) della registrazione di un
+/// bridge: se è di una sala, la sala non la considera più in corso e il file
+/// si raccoglie. Un evento ripetuto non fa nulla.
+pub async fn recording_finished(context: &ServicesContext, name: &str) {
+    let Some(pending) = context.conferences.pending(name) else {
+        return;
+    };
+    if let Some(shared) = context.conferences.get(&pending.slug, &pending.number) {
+        let mut room = shared.lock().await;
+        if room.recording.as_deref() == Some(name) {
+            // Finita da sola (il bridge della sala si è svuotato): il
+            // prossimo ingresso ne apre una nuova.
+            room.recording = None;
+        }
+    }
+    collect(context, name).await;
 }
 
 /// `conf,{slug},{numero}`.
@@ -676,6 +885,32 @@ impl Call {
         None
     }
 
+    /// Audio dell'avviso di registrazione della sala: quello della libreria
+    /// se c'è e si può suonare, altrimenti `conf-now-recording`.
+    async fn record_announcement(&self, config: &ConferenceRoom) -> String {
+        let Some(name) = config.record_announce_sound.as_deref() else {
+            return sound::NOW_RECORDING.to_string();
+        };
+        let playable = validate_identifier(name).is_ok()
+            && matches!(
+                find_sound(&self.db, name).await,
+                Ok(Some(found)) if found.origin != SoundOrigin::Pending
+            );
+        match self.session.context.data_dir() {
+            Some(data_dir) if playable => format!(
+                "sound:{}",
+                sound_dir(data_dir, &self.slug).join(name).display()
+            ),
+            _ => {
+                tracing::warn!(
+                    room = %self.number,
+                    "conferenza: audio dell'avviso di registrazione inesistente o da registrare; al suo posto quello di sistema"
+                );
+                sound::NOW_RECORDING.to_string()
+            }
+        }
+    }
+
     /// Prompt di rifiuto, poi chiusura.
     async fn refuse(&mut self, prompt: Option<&str>) {
         if let Some(prompt) = prompt
@@ -727,6 +962,7 @@ impl Call {
         );
         let present = room.in_main();
         let will_wait = waits && role == Role::User && !room.admin_in_main();
+        let recorded = room.config.record;
         // Record e silenziato d'ingresso sotto il lock: un comando del
         // pannello (che prende lo stesso lock) arriva dopo e non viene
         // sovrascritto. Lo stato cambia solo se ARI ha silenziato.
@@ -745,22 +981,25 @@ impl Call {
         }
         drop(room);
 
-        let alive = if will_wait {
-            self.play_and_wait(sounds(&[sound::WAIT_FOR_LEADER])).await
+        // L'avviso di registrazione, solo a chi entra, prima di tutto.
+        let mut media = Vec::new();
+        if recorded {
+            media.push(self.record_announcement(&config).await);
+        }
+        if will_wait {
+            media.push(sound::WAIT_FOR_LEADER.to_string());
         } else if config.announce_count {
-            let media = if present == 0 {
-                sounds(&[sound::ONLY_PERSON])
+            if present == 0 {
+                media.push(sound::ONLY_PERSON.to_string());
             } else {
-                vec![
+                media.extend([
                     sound::THERE_ARE.to_string(),
                     format!("number:{present}"),
                     sound::OTHER_IN_PARTY.to_string(),
-                ]
-            };
-            self.play_and_wait(media).await
-        } else {
-            true
-        };
+                ]);
+            }
+        }
+        let alive = media.is_empty() || self.play_and_wait(media).await;
         if !alive {
             self.depart(&shared).await;
             return;
@@ -789,6 +1028,7 @@ impl Call {
         if role == Role::Admin {
             room.release_waiting(ari.as_ref()).await;
         }
+        room.ensure_recording(ari.as_ref(), &rooms).await;
         if !wait_now && config.join_leave_sound && room.in_main() > 1 {
             room.play_on_main(ari.as_ref(), sound::JOIN).await;
         }
@@ -886,6 +1126,10 @@ impl Call {
             }
         }
         if room.members.is_empty() {
+            // Prima della distruzione del bridge, che la chiuderebbe.
+            if let Some(name) = room.recording.take() {
+                end_recording(&self.session.context, ari, &name).await;
+            }
             room.close(ari).await;
             rooms.forget(&self.slug, &self.number, shared);
         } else {
@@ -1139,6 +1383,36 @@ pub(crate) async fn reconcile_tenant(
         };
         tokio::spawn(call.in_room(shared, record.role));
         report.adopted += 1;
+    }
+    // Registrazione delle sale con partecipanti vivi nel bridge della sala:
+    // quella viva continua, quella sparita si raccoglie e se ne apre una
+    // nuova (scostamento 1 della spec delle registrazioni). Una sala senza
+    // partecipanti vivi la chiude l'uscita delle sue sessioni.
+    for shared in rooms.of_tenant(slug.as_str()) {
+        let mut room = shared.lock().await;
+        let present = room.members.iter().any(|(channel, member)| {
+            member.place == Place::Main && live.contains(channel.as_str())
+        });
+        if room.closed || !room.config.record || !room.main || !present {
+            continue;
+        }
+        if let Some(name) = room.recording.clone() {
+            match ari.live_recording(&name).await {
+                Ok(true) => continue,
+                Ok(false) => {
+                    room.recording = None;
+                    let (context, ari) = (context.clone(), ari.clone());
+                    tokio::spawn(async move {
+                        collect_stored(&context, ari.as_ref(), &name).await;
+                    });
+                }
+                Err(error) => {
+                    failure = Some(unavailable(error));
+                    continue;
+                }
+            }
+        }
+        room.ensure_recording(ari.as_ref(), rooms).await;
     }
     for bridge in bridges {
         let Some(number) = room_of(&bridge.id, slug.as_str()) else {

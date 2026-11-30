@@ -54,6 +54,16 @@ async fn handler(
         ("DELETE", "/ari/bridges/gone/moh") => StatusCode::NOT_FOUND.into_response(),
         ("DELETE", "/ari/channels/gone/moh") => StatusCode::NOT_FOUND.into_response(),
         ("POST", "/ari/channels/gone/continue") => StatusCode::NOT_FOUND.into_response(),
+        ("POST", "/ari/recordings/live/gone/stop") => StatusCode::NOT_FOUND.into_response(),
+        ("GET", "/ari/recordings/live/acme%2F2026%2F11%2F30%2Fconf-900-1") => {
+            axum::Json(serde_json::json!({"name": "x", "state": "recording"})).into_response()
+        }
+        ("GET", "/ari/recordings/stored/acme%2F2026%2F11%2F30%2Fconf-900-1") => {
+            axum::Json(serde_json::json!({"name": "x", "format": "wav"})).into_response()
+        }
+        ("GET", "/ari/recordings/live/gone" | "/ari/recordings/stored/gone") => {
+            StatusCode::NOT_FOUND.into_response()
+        }
         _ => StatusCode::NO_CONTENT.into_response(),
     }
 }
@@ -385,5 +395,38 @@ async fn create_bridge_passes_a_composite_type_unchanged() {
     assert_eq!(
         seen(&fake),
         ["POST /ari/bridges?type=mixing%2Cdtmf_events&bridgeId=b1"]
+    );
+}
+
+#[tokio::test]
+async fn record_bridge_hits_the_expected_path() {
+    let (client, fake) = start().await;
+    let name = "acme/2026/11/30/conf-900-1";
+
+    client
+        .record_bridge("ygg-conf-acme-900", name, "wav")
+        .await
+        .unwrap();
+    client.stop_recording(name).await.unwrap();
+    // Una registrazione già finita non è un errore.
+    client.stop_recording("gone").await.unwrap();
+    assert!(client.live_recording(name).await.unwrap());
+    assert!(!client.live_recording("gone").await.unwrap());
+    assert!(client.stored_recording_exists(name).await.unwrap());
+    assert!(!client.stored_recording_exists("gone").await.unwrap());
+
+    // Il nome va nella query della registrazione e, codificato per intero
+    // (`/` → `%2F`), nel percorso delle altre chiamate.
+    assert_eq!(
+        seen(&fake),
+        [
+            "POST /ari/bridges/ygg-conf-acme-900/record?name=acme%2F2026%2F11%2F30%2Fconf-900-1&format=wav&ifExists=fail",
+            "POST /ari/recordings/live/acme%2F2026%2F11%2F30%2Fconf-900-1/stop",
+            "POST /ari/recordings/live/gone/stop",
+            "GET /ari/recordings/live/acme%2F2026%2F11%2F30%2Fconf-900-1",
+            "GET /ari/recordings/live/gone",
+            "GET /ari/recordings/stored/acme%2F2026%2F11%2F30%2Fconf-900-1",
+            "GET /ari/recordings/stored/gone",
+        ]
     );
 }

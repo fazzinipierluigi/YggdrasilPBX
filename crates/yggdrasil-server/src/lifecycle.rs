@@ -149,7 +149,8 @@ pub async fn run_with_asterisk(
     // Stesso registro delle sale e stesso collegamento dello stato HTTP: i
     // comandi del pannello agiscono sulle sale vive.
     let services_context =
-        crate::call_services::ServicesContext::with_shared(mongo.clone(), &services);
+        crate::call_services::ServicesContext::with_shared(mongo.clone(), &services)
+            .with_data_dir(&asterisk_config.data_dir);
     let services_fut = async move {
         crate::call_services::run_call_services(
             services_client,

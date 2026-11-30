@@ -187,6 +187,92 @@ pub fn move_room_recording(
     )
 }
 
+/// Sala registrata da salvare.
+#[derive(Debug, Clone)]
+pub struct RoomRecording<'a> {
+    /// Numero della sala.
+    pub number: &'a str,
+    /// Nome della sala.
+    pub name: &'a str,
+    /// File nello spool, relativo a `spool/recording` (con l'estensione).
+    pub spool_file: &'a str,
+    pub started_at: DateTime,
+}
+
+/// Sposta il file di una sala registrata nella cartella del tenant e ne
+/// salva i metadati (origine `Conference`); la fine è la modifica del file.
+/// Un errore di spostamento o di salvataggio è un `warn` senza numeri.
+/// `true` se i metadati sono stati salvati.
+pub async fn store_room_recording(
+    db: &Database,
+    slug: &str,
+    paths: &RecordingPaths,
+    room: &RoomRecording<'_>,
+) -> bool {
+    let source = paths
+        .room_spool
+        .join(room.spool_file.trim_start_matches('/'));
+    let modified_ms = std::fs::metadata(&source)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let ended_ms = modified_ms
+        .unwrap_or_else(|| DateTime::now().timestamp_millis())
+        .max(room.started_at.timestamp_millis());
+    let ended_at = DateTime::from_millis(ended_ms);
+    let file = match move_room_recording(paths, slug, room.spool_file, ended_at) {
+        Ok(file) => file,
+        Err(_) => {
+            tracing::warn!(
+                tenant = slug,
+                room = room.number,
+                "registrazioni: file della sala non spostato"
+            );
+            return false;
+        }
+    };
+    let path = paths.root.join(&file);
+    let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let duration_s = wav_duration_s(&path).unwrap_or_else(|| {
+        u32::try_from((ended_ms - room.started_at.timestamp_millis()).max(0) / 1000).unwrap_or(0)
+    });
+    let meta = RecordingMeta {
+        id: uuid::Uuid::new_v4().to_string(),
+        // Una sala non è una chiamata: nessun `linkedid`.
+        linkedid: String::new(),
+        origin: RecordingOrigin::Conference {
+            id: room.number.to_string(),
+            name: room.name.to_string(),
+        },
+        file,
+        started_at: room.started_at,
+        ended_at,
+        duration_s,
+        size_bytes,
+        caller: String::new(),
+        called: String::new(),
+        extensions: Vec::new(),
+        search_numbers: Vec::new(),
+        missing: false,
+    };
+    let mut inserted = insert_recording(db, &meta).await;
+    if inserted.is_err() {
+        inserted = insert_recording(db, &meta).await;
+    }
+    match inserted {
+        Ok(stored) => stored,
+        Err(_) => {
+            tracing::warn!(
+                tenant = slug,
+                room = room.number,
+                "registrazioni: metadati della sala non salvati"
+            );
+            false
+        }
+    }
+}
+
 /// Durata in secondi di un WAV PCM dall'intestazione; con la dimensione dei
 /// dati non ancora scritta (file aperto) usa la dimensione del file.
 fn wav_duration_s(path: &Path) -> Option<u32> {

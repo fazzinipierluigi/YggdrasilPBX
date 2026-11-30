@@ -6,7 +6,7 @@
 //! modulo: ciò che usa un binario e non l'altro darebbe un falso `dead_code`.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -41,6 +41,12 @@ pub struct FakeAri {
     /// questa coda e risponde solo dopo: un telefono che fallisce prima della
     /// risposta di `POST /channels`.
     pub destroy_on_originate: Mutex<Option<UnboundedSender<StasisMessage>>>,
+    /// Registrazioni dei bridge avviate e non ancora fermate
+    /// (`GET /recordings/live/{nome}` risponde `200`).
+    pub live_recordings: Mutex<HashSet<String>>,
+    /// Registrazioni salvate (`GET /recordings/stored/{nome}` risponde
+    /// `200`): una fermata passa qui.
+    pub stored_recordings: Mutex<HashSet<String>>,
 }
 
 impl FakeAri {
@@ -308,6 +314,46 @@ impl ServicesAri for FakeAri {
             tokio::time::sleep(delay).await;
             Ok(bridges)
         })
+    }
+
+    fn record_bridge<'a>(
+        &'a self,
+        bridge: &'a str,
+        name: &'a str,
+        format: &'a str,
+    ) -> AriFuture<'a, ()> {
+        self.log(format!("record {bridge} {name} {format}"));
+        if let Err(error) = self.outcome("record_bridge") {
+            return Box::pin(async move { Err(error) });
+        }
+        self.live_recordings
+            .lock()
+            .unwrap()
+            .insert(name.to_string());
+        ok()
+    }
+
+    fn stop_recording<'a>(&'a self, name: &'a str) -> AriFuture<'a, ()> {
+        self.log(format!("stop_recording {name}"));
+        if self.live_recordings.lock().unwrap().remove(name) {
+            self.stored_recordings
+                .lock()
+                .unwrap()
+                .insert(name.to_string());
+        }
+        ok()
+    }
+
+    fn live_recording<'a>(&'a self, name: &'a str) -> AriFuture<'a, bool> {
+        self.log(format!("live_recording {name}"));
+        let live = self.live_recordings.lock().unwrap().contains(name);
+        Box::pin(async move { Ok(live) })
+    }
+
+    fn stored_recording_exists<'a>(&'a self, name: &'a str) -> AriFuture<'a, bool> {
+        self.log(format!("stored_recording {name}"));
+        let stored = self.stored_recordings.lock().unwrap().contains(name);
+        Box::pin(async move { Ok(stored) })
     }
 
     fn originate_to_app<'a>(&'a self, request: &'a AppOriginate) -> AriFuture<'a, String> {

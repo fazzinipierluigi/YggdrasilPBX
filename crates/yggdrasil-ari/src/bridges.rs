@@ -1,6 +1,6 @@
 //! Bridge, controllo dei canali e originate verso un'applicazione Stasis:
 //! le chiamate ARI dei servizi di chiamata (parcheggio, paging, filtro
-//! segretaria). Gli id di canale e di bridge sono codificati nel percorso.
+//! segretaria, sale di conferenza e la loro registrazione). Gli id di canale e di bridge sono codificati nel percorso.
 //! Nessun log riporta numeri di telefono.
 
 use std::collections::BTreeMap;
@@ -211,6 +211,59 @@ impl AriClient {
             .send()
             .await;
         Self::expect_success(response).await
+    }
+
+    /// Registra il bridge in `{name}.{format}` sotto `<astspooldir>/recording`
+    /// (`POST /bridges/{id}/record`, `ifExists=fail`). `name` è relativo
+    /// allo spool: Asterisk crea le cartelle, toglie una `/` iniziale e
+    /// rifiuta `..` (prova del pezzo 6, §7).
+    pub async fn record_bridge(
+        &self,
+        bridge: &str,
+        name: &str,
+        format: &str,
+    ) -> Result<(), AriError> {
+        let url = self.url(&["bridges", bridge, "record"]);
+        let response = self
+            .request(Method::POST, &url)
+            .query(&[("name", name), ("format", format), ("ifExists", "fail")])
+            .send()
+            .await;
+        Self::expect_success(response).await
+    }
+
+    /// Ferma la registrazione viva `name`; una già finita (404) non è un
+    /// errore (`POST /recordings/live/{name}/stop`). Il nome è codificato
+    /// per intero nel percorso (`/` diventa `%2F`).
+    pub async fn stop_recording(&self, name: &str) -> Result<(), AriError> {
+        let url = self.url(&["recordings", "live", name, "stop"]);
+        self.send_tolerating_missing(self.request(Method::POST, &url))
+            .await
+    }
+
+    /// `true` se la registrazione `name` è ancora viva
+    /// (`GET /recordings/live/{name}`: `200`), `false` con `404`.
+    pub async fn live_recording(&self, name: &str) -> Result<bool, AriError> {
+        let url = self.url(&["recordings", "live", name]);
+        self.exists(&url).await
+    }
+
+    /// `true` se la registrazione `name` è finita e salvata
+    /// (`GET /recordings/stored/{name}`: `200`), `false` con `404`.
+    pub async fn stored_recording_exists(&self, name: &str) -> Result<bool, AriError> {
+        let url = self.url(&["recordings", "stored", name]);
+        self.exists(&url).await
+    }
+
+    /// `GET` di una risorsa: `true` se c'è, `false` con `404`.
+    async fn exists(&self, url: &str) -> Result<bool, AriError> {
+        let response = self.request(Method::GET, url).send().await?;
+        match response.status() {
+            status if status.is_success() => Ok(true),
+            StatusCode::NOT_FOUND => Ok(false),
+            StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
+            other => Err(AriError::UnexpectedStatus(other.as_u16())),
+        }
     }
 
     /// Zittisce il canale nella direzione data (`POST /channels/{id}/mute`).

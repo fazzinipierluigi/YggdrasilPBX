@@ -32,7 +32,8 @@ pub enum StasisEvent {
     Dtmf { channel: String, digit: String },
     /// Riproduzione finita.
     PlaybackFinished { id: String },
-    /// Registrazione finita e salvata.
+    /// Registrazione finita e salvata. Per quella di un bridge il
+    /// [`StasisMessage::channel`] è vuoto.
     RecordingFinished { name: String },
     /// Registrazione fallita.
     RecordingFailed { name: String },
@@ -85,6 +86,15 @@ struct Operation {
 impl Operation {
     fn channel(&self) -> Option<String> {
         self.target_uri.strip_prefix("channel:").map(str::to_string)
+    }
+
+    /// Canale di una registrazione: quello del bersaglio, o vuoto per un
+    /// bridge (le sale di conferenza); `None` per gli altri bersagli.
+    fn recording_channel(&self) -> Option<String> {
+        if self.target_uri.starts_with("bridge:") {
+            return Some(String::new());
+        }
+        self.channel()
     }
 }
 
@@ -176,7 +186,7 @@ pub fn parse_stasis_event(text: &str) -> Option<StasisMessage> {
         "RecordingFinished" => {
             let recording = raw.recording?;
             (
-                recording.channel()?,
+                recording.recording_channel()?,
                 StasisEvent::RecordingFinished {
                     name: recording.name?,
                 },
@@ -185,7 +195,7 @@ pub fn parse_stasis_event(text: &str) -> Option<StasisMessage> {
         "RecordingFailed" => {
             let recording = raw.recording?;
             (
-                recording.channel()?,
+                recording.recording_channel()?,
                 StasisEvent::RecordingFailed {
                     name: recording.name?,
                 },
@@ -334,6 +344,39 @@ mod tests {
             }
         );
         assert!(parse_stasis_event(r#"{"type":"ChannelVarset"}"#).is_none());
+    }
+
+    #[test]
+    fn bridge_recording_events_have_no_channel() {
+        let finished = parse_stasis_event(
+            r#"{"type":"RecordingFinished","recording":{"name":"acme/2026/11/30/conf-900-1","target_uri":"bridge:ygg-conf-acme-900"}}"#,
+        )
+        .unwrap();
+        assert_eq!(finished.channel, "");
+        assert_eq!(
+            finished.event,
+            StasisEvent::RecordingFinished {
+                name: "acme/2026/11/30/conf-900-1".to_string()
+            }
+        );
+        let failed = parse_stasis_event(
+            r#"{"type":"RecordingFailed","recording":{"name":"r2","target_uri":"bridge:b1"}}"#,
+        )
+        .unwrap();
+        assert_eq!(failed.channel, "");
+        assert_eq!(
+            failed.event,
+            StasisEvent::RecordingFailed {
+                name: "r2".to_string()
+            }
+        );
+        // Un bersaglio sconosciuto si ignora.
+        assert!(
+            parse_stasis_event(
+                r#"{"type":"RecordingFinished","recording":{"name":"r3","target_uri":"endpoint:x"}}"#
+            )
+            .is_none()
+        );
     }
 
     #[test]

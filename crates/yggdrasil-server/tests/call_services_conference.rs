@@ -2,8 +2,8 @@
 //! (Fase 2, pezzo 5, Task 7): raccolta del PIN, ruoli, attesa del
 //! moderatore con la musica, sala piena o bloccata, silenziato all'ingresso,
 //! comandi DTMF, riconnessione di ARI, pulizia all'avvio e comandi del
-//! pannello. Asterisk è un finto in memoria dietro `ServicesAri`; MongoDB è
-//! reale.
+//! pannello; registrazione delle sale (Fase 2, pezzo 6, Task 5). Asterisk è
+//! un finto in memoria dietro `ServicesAri`; MongoDB e il disco sono reali.
 
 mod common;
 mod services_fake;
@@ -11,6 +11,7 @@ mod services_fake;
 use mongodb::Database;
 use mongodb::bson::DateTime;
 use services_fake::FakeAri;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -23,6 +24,10 @@ use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::conference::{
     ConferenceRoom, ConferenceSession, Role, create_room, join_session, list_sessions, update_room,
 };
+use yggdrasil_telephony::recording::{
+    RecordingMeta, RecordingOrigin, RecordingQuery, list_recordings,
+};
+use yggdrasil_telephony::sound::{SoundOrigin, create_sound};
 use yggdrasil_telephony::voicemail::Secret;
 
 const MAIN: &str = "ygg-conf-acme-900";
@@ -51,6 +56,8 @@ fn live(id: &str) -> AriChannel {
 
 struct Harness {
     _mongo: common::TestMongo,
+    /// Cartella dei dati: spool delle sale e registrazioni.
+    data: tempfile::TempDir,
     ari: Arc<FakeAri>,
     events: UnboundedSender<StasisMessage>,
     context: ServicesContext,
@@ -84,10 +91,12 @@ async fn harness() -> Harness {
     room.announce_count = false;
     create_room(&acme, &room).await.unwrap();
     let ari = Arc::new(FakeAri::default());
-    let context = ServicesContext::new(mongo);
+    let data = tempfile::tempdir().unwrap();
+    let context = ServicesContext::new(mongo).with_data_dir(data.path());
     let events = spawn_dispatcher(&ari, &context);
     let h = Harness {
         _mongo: test_mongo,
+        data,
         ari,
         events,
         context,
@@ -262,10 +271,96 @@ impl Harness {
         self.wait_action(&format!("add {bridge} {channel}")).await;
     }
 
+    /// Nome della `n`-esima registrazione avviata (da 1) sul bridge della
+    /// sala, appena arriva.
+    async fn recording_name(&self, n: usize) -> String {
+        let prefix = format!("record {MAIN} ");
+        for _ in 0..500 {
+            let started: Vec<String> = self
+                .ari
+                .actions()
+                .into_iter()
+                .filter(|a| a.starts_with(&prefix))
+                .collect();
+            if let Some(action) = started.get(n - 1) {
+                let mut parts = action.split(' ');
+                let name = parts.nth(2).unwrap().to_string();
+                assert_eq!(parts.next(), Some("wav"), "{action}");
+                return name;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("registrazione {n} non avviata: {:?}", self.ari.actions());
+    }
+
+    /// File della registrazione `name` nello spool di Asterisk.
+    fn spool_file(&self, name: &str) -> PathBuf {
+        self.data
+            .path()
+            .join("asterisk-var/spool/recording")
+            .join(format!("{name}.wav"))
+    }
+
+    /// Asterisk ha scritto `seconds` secondi della registrazione `name`.
+    fn write_spool(&self, name: &str, seconds: u32) {
+        let path = self.spool_file(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, wav(seconds)).unwrap();
+    }
+
+    async fn recordings(&self) -> Vec<RecordingMeta> {
+        list_recordings(&self.acme, &RecordingQuery::default(), 0)
+            .await
+            .unwrap()
+    }
+
+    async fn wait_recordings(&self, count: usize) -> Vec<RecordingMeta> {
+        for _ in 0..500 {
+            let found = self.recordings().await;
+            if found.len() >= count {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!(
+            "metadati delle registrazioni non scritti: {:?}",
+            self.ari.actions()
+        );
+    }
+
+    /// Posizione della prima azione `action` nel registro del finto.
+    fn position(&self, action: &str) -> usize {
+        self.ari
+            .actions()
+            .iter()
+            .position(|a| a == action)
+            .unwrap_or_else(|| panic!("azione «{action}» assente: {:?}", self.ari.actions()))
+    }
+
     fn control(&self) -> ConferenceControl {
         let ari: Arc<dyn ServicesAri> = self.ari.clone();
         ConferenceControl::new(self.context.clone(), ari)
     }
+}
+
+/// WAV mono 8 kHz 16 bit di `seconds` secondi di silenzio.
+fn wav(seconds: u32) -> Vec<u8> {
+    let data = seconds * 16_000;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&8000u32.to_le_bytes());
+    bytes.extend_from_slice(&16_000u32.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data.to_le_bytes());
+    bytes.extend(std::iter::repeat_n(0u8, data as usize));
+    bytes
 }
 
 async fn settle() {
@@ -714,10 +809,12 @@ async fn harness_without_startup() -> Harness {
         .await
         .unwrap();
     let ari = Arc::new(FakeAri::default());
-    let context = ServicesContext::new(mongo);
+    let data = tempfile::tempdir().unwrap();
+    let context = ServicesContext::new(mongo).with_data_dir(data.path());
     let events = spawn_dispatcher(&ari, &context);
     Harness {
         _mongo: test_mongo,
+        data,
         ari,
         events,
         context,
@@ -767,4 +864,228 @@ async fn commands_act_only_on_the_room_channels() {
         control.end(&acme, "901").await,
         Err(ServiceError::NotFound)
     ));
+}
+
+/// La sala registrata entra in registrazione dopo il primo ingresso nel
+/// bridge, con un nome senza numeri di chi chiama; chi entra dopo non ne
+/// apre un'altra.
+#[tokio::test]
+async fn recorded_room_starts_with_first_member() {
+    let h = harness().await;
+    h.update(|room| room.record = true).await;
+    h.call("c1");
+    h.finish("c1", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    let name = h.recording_name(1).await;
+    // Dopo l'ingresso: su un bridge vuoto la registrazione finirebbe da sola.
+    assert!(
+        h.position(&format!("add {MAIN} c1")) < h.position(&format!("record {MAIN} {name} wav"))
+    );
+    // `<tenant>/AAAA/MM/GG/conf-<sala>-<istante>`: relativo allo spool, senza
+    // `..` né `/` iniziale.
+    let parts: Vec<&str> = name.split('/').collect();
+    assert_eq!(parts.len(), 5, "{name}");
+    assert_eq!(parts[0], "acme");
+    assert!(parts[4].starts_with("conf-900-"), "{name}");
+    assert!(!name.contains(".."), "{name}");
+    h.call("c2");
+    h.finish("c2", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c2")).await;
+    settle().await;
+    assert_eq!(h.ari.count("record "), 1, "{:?}", h.ari.actions());
+
+    // Una sala non registrata non registra.
+    let mut other = ConferenceRoom::new("Altra", "901");
+    other.announce_count = false;
+    create_room(&h.acme, &other).await.unwrap();
+    h.ari.set_var("c3", "YGG_SERVICE_FALLBACK", FALLBACK);
+    h.send(
+        "c3",
+        StasisEvent::Start {
+            channel: "c3".to_string(),
+            args: ["conf", "acme", "901"].map(str::to_string).to_vec(),
+        },
+    );
+    h.wait_action("add ygg-conf-acme-901 c3").await;
+    settle().await;
+    assert_eq!(h.ari.count("record "), 1, "{:?}", h.ari.actions());
+    assert_eq!(h.ari.count("play_media c3 "), 0, "{:?}", h.ari.actions());
+}
+
+/// Ognuno che entra sente l'avviso, solo lui, prima di entrare; la sala può
+/// usare un audio della libreria.
+#[tokio::test]
+async fn each_member_hears_the_announcement() {
+    let h = harness().await;
+    h.update(|room| room.record = true).await;
+    h.call("c1");
+    h.finish("c1", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    h.call("c2");
+    h.played("c2", "sound:conf-now-recording").await;
+    // Fino alla fine dell'avviso c2 non entra.
+    settle().await;
+    assert!(!h.ari.has(&format!("add {MAIN} c2")));
+    h.finish("c2", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c2")).await;
+    assert_eq!(h.ari.count("play_media c1 sound:conf-now-recording"), 1);
+    assert_eq!(h.ari.count("play_media c2 sound:conf-now-recording"), 1);
+    // Né l'avviso né altro sul bridge della sala.
+    assert_eq!(h.ari.count("bridge_play "), 0, "{:?}", h.ari.actions());
+
+    // Con l'annuncio dei presenti l'avviso viene prima.
+    h.update(|room| room.announce_count = true).await;
+    h.call("c3");
+    h.finish(
+        "c3",
+        "sound:conf-now-recording,sound:conf-thereare,number:2,sound:conf-otherinparty",
+    )
+    .await;
+    h.wait_action(&format!("add {MAIN} c3")).await;
+
+    // Audio della libreria del tenant.
+    create_sound(&h.acme, "avviso", None, SoundOrigin::Uploaded, 2000, None)
+        .await
+        .unwrap();
+    h.update(|room| {
+        room.announce_count = false;
+        room.record_announce_sound = Some("avviso".to_string());
+    })
+    .await;
+    let custom = format!(
+        "sound:{}",
+        h.data.path().join("sounds/acme/avviso").display()
+    );
+    h.call("c4");
+    h.finish("c4", &custom).await;
+    h.wait_action(&format!("add {MAIN} c4")).await;
+
+    // Un audio che non c'è: quello di sistema.
+    h.update(|room| room.record_announce_sound = Some("sparito".to_string()))
+        .await;
+    h.call("c5");
+    h.finish("c5", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c5")).await;
+}
+
+/// Con la sala vuota la registrazione si ferma prima che il bridge sparisca;
+/// a `RecordingFinished` il file passa nella cartella del tenant con i suoi
+/// metadati. La sala riaperta registra in un file nuovo.
+#[tokio::test]
+async fn empty_room_stops_and_writes_metadata() {
+    let h = harness().await;
+    h.update(|room| room.record = true).await;
+    h.call("c1");
+    h.finish("c1", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    let name = h.recording_name(1).await;
+    h.write_spool(&name, 2);
+    h.end("c1");
+    h.wait_action(&format!("stop_recording {name}")).await;
+    h.wait_action(&format!("destroy {MAIN}")).await;
+    assert!(h.position(&format!("stop_recording {name}")) < h.position(&format!("destroy {MAIN}")));
+    // Asterisk chiude il file e avvisa: l'evento di un bridge non ha canale.
+    h.send("", StasisEvent::RecordingFinished { name: name.clone() });
+    let found = h.wait_recordings(1).await;
+    let meta = &found[0];
+    assert_eq!(
+        meta.origin,
+        RecordingOrigin::Conference {
+            id: "900".to_string(),
+            name: "Riunioni".to_string()
+        }
+    );
+    assert_eq!(meta.duration_s, 2);
+    assert_eq!(meta.size_bytes, 44 + 32_000);
+    assert!(meta.ended_at >= meta.started_at);
+    assert!(meta.file.starts_with("acme/"), "{}", meta.file);
+    assert!(meta.file.ends_with(".wav"), "{}", meta.file);
+    let moved = h
+        .data
+        .path()
+        .join("asterisk-var/recordings")
+        .join(&meta.file);
+    assert!(moved.is_file(), "{}", moved.display());
+    assert!(!h.spool_file(&name).exists());
+    // Un evento ripetuto non duplica nulla.
+    h.send("", StasisEvent::RecordingFinished { name: name.clone() });
+    settle().await;
+    assert_eq!(h.recordings().await.len(), 1);
+
+    // La sala riaperta: un file nuovo.
+    h.call("c2");
+    h.finish("c2", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c2")).await;
+    let second = h.recording_name(2).await;
+    assert_ne!(second, name);
+}
+
+/// Dopo una riconnessione la registrazione ancora viva continua nello stesso
+/// file (scostamento 1 della spec).
+#[tokio::test]
+async fn reconnect_keeps_the_live_recording() {
+    let h = harness().await;
+    h.update(|room| room.record = true).await;
+    h.call("c1");
+    h.finish("c1", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    let name = h.recording_name(1).await;
+    h.ari.add_channel(live("c1"));
+    h.connected();
+    h.wait_action(&format!("live_recording {name}")).await;
+    settle().await;
+    assert_eq!(h.ari.count("record "), 1, "{:?}", h.ari.actions());
+    assert_eq!(h.ari.count("stop_recording "), 0, "{:?}", h.ari.actions());
+}
+
+/// Dopo una riconnessione, con partecipanti in sala e la registrazione
+/// sparita (Asterisk riavviato, sala ricreata), se ne apre una nuova in un
+/// file nuovo.
+#[tokio::test]
+async fn reconnect_reopens_when_the_recording_is_gone() {
+    let h = harness().await;
+    h.update(|room| room.record = true).await;
+    h.call("c1");
+    h.finish("c1", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    let name = h.recording_name(1).await;
+    h.ari.add_channel(live("c1"));
+    h.ari.live_recordings.lock().unwrap().remove(&name);
+    h.connected();
+    let second = h.recording_name(2).await;
+    assert_ne!(second, name);
+    settle().await;
+    assert_eq!(h.ari.count("record "), 2, "{:?}", h.ari.actions());
+}
+
+/// L'ultimo esce mentre il WebSocket è chiuso: `RecordingFinished` è perso.
+/// Alla riconnessione la registrazione non è più viva ma è salvata: il file
+/// si sposta e i metadati si scrivono.
+#[tokio::test]
+async fn finished_while_disconnected_is_collected_from_stored() {
+    let h = harness().await;
+    h.update(|room| room.record = true).await;
+    h.call("c1");
+    h.finish("c1", "sound:conf-now-recording").await;
+    h.wait_action(&format!("add {MAIN} c1")).await;
+    let name = h.recording_name(1).await;
+    h.write_spool(&name, 3);
+    // c1 non è più in `GET /channels`; Asterisk ha chiuso la registrazione.
+    h.ari.live_recordings.lock().unwrap().remove(&name);
+    h.ari.stored_recordings.lock().unwrap().insert(name.clone());
+    h.connected();
+    let found = h.wait_recordings(1).await;
+    assert_eq!(found[0].duration_s, 3);
+    assert!(
+        h.data
+            .path()
+            .join("asterisk-var/recordings")
+            .join(&found[0].file)
+            .is_file()
+    );
+    assert!(!h.spool_file(&name).exists());
+    assert!(h.ari.has(&format!("live_recording {name}")));
+    assert!(h.ari.has(&format!("stored_recording {name}")));
+    assert_eq!(h.ari.count("stop_recording "), 0, "{:?}", h.ari.actions());
+    assert_eq!(h.ari.count("record "), 1, "{:?}", h.ari.actions());
 }
