@@ -335,6 +335,7 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Classi",
             "Chiamate",
             "CDR",
+            "Registrazioni",
             "Impostazioni"
         ]
     );

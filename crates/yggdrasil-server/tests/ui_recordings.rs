@@ -333,8 +333,8 @@ async fn recordings_page_renders_for_privacy_admin() {
         "data-key=\"r2\"",
         "Rotta in entrata ingresso",
         "Coda Vendite",
-        // Con `PersonalData` il numero esterno è completo.
-        EXTERNAL,
+        // Con `PersonalData` il numero esterno è completo (formattato dal servizio).
+        "+39 3331234567",
         "1:35",
         // Spazio usato: la somma dei metadati (2 × 1,5 MB).
         "3,0 MB",
@@ -371,7 +371,14 @@ async fn recordings_page_renders_for_privacy_admin() {
     let masked = page(&router, "/acme/admin/recordings", &reader).await;
     assert_eq!(masked.status, StatusCode::OK, "{}", masked.body);
     assert!(!masked.body.contains("3331234567"), "{}", masked.body);
-    assert!(!masked.body.contains("Cancella"), "{}", masked.body);
+    // «Cancella» compare anche nel selettore delle date: si contano i
+    // pulsanti, due righe in più per chi può scrivere.
+    assert_eq!(
+        list.body.matches(">Cancella<").count(),
+        masked.body.matches(">Cancella<").count() + 2,
+        "{}",
+        masked.body
+    );
     assert!(
         masked
             .body
