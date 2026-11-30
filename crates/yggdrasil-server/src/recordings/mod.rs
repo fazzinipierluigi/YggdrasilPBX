@@ -323,15 +323,19 @@ pub async fn store_call_recordings(
                 }
             }
         } else if let (Some(file), Some(start_s)) = (raw.file.as_deref(), raw.start_s) {
-            let relative = Path::new(file)
-                .strip_prefix(&paths.root)
-                .ok()
-                .and_then(|p| p.to_str());
-            let ok = relative.and_then(|r| tenant_audio_file(&paths.root, slug, r).map(|_| r));
+            // Percorsi reali: `data_dir` può essere relativo, avere `..` o
+            // passare da un symlink.
+            let relative = std::fs::canonicalize(file).ok().and_then(|real| {
+                let base = std::fs::canonicalize(&paths.root).ok()?;
+                real.strip_prefix(base).ok()?.to_str().map(str::to_string)
+            });
+            let ok = relative
+                .as_deref()
+                .and_then(|r| tenant_audio_file(&paths.root, slug, r).map(|_| r.to_string()));
             match ok {
-                Some(relative) if paths.root.join(relative).is_file() => segments.push(Segment {
+                Some(relative) if paths.root.join(&relative).is_file() => segments.push(Segment {
                     raw_index,
-                    file: relative.to_string(),
+                    file: relative,
                     started_ms: start_s * 1000,
                     ended_ms: (raw.end_s * 1000).max(start_s * 1000),
                 }),
@@ -393,7 +397,13 @@ pub async fn store_call_recordings(
             search_numbers: record.search_numbers.clone(),
             missing: false,
         };
-        match insert_recording(db, &meta).await {
+        // Un solo nuovo tentativo: senza metadati il file resterebbe orfano
+        // fino alla pulizia.
+        let mut inserted = insert_recording(db, &meta).await;
+        if inserted.is_err() {
+            inserted = insert_recording(db, &meta).await;
+        }
+        match inserted {
             Ok(true) => stored += 1,
             Ok(false) => {}
             Err(_) => tracing::error!(

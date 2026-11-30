@@ -426,6 +426,10 @@ fn audio_file_rejects_paths_outside_the_tenant() {
     ] {
         assert_eq!(at(bad), None, "{bad}");
     }
+    // Anche con il tenant dato (symlink verso fuori radice o verso un altro).
+    for bad in ["acme/link.wav", "acme/dir/2026/01/01/b.wav"] {
+        assert_eq!(tenant_audio_file(&root, "acme", bad), None, "{bad}");
+    }
     // Il tenant lo decide chi chiama: i metadati di un altro non passano.
     assert!(tenant_audio_file(&root, "acme", "beta/2026/01/01/b.wav").is_none());
 }
@@ -466,4 +470,77 @@ async fn purge_never_touches_another_tenant() {
     assert!(root.join("beta/2026/01/01/b.wav").exists());
     assert!(get_recording(&beta, "b").await.unwrap().is_some());
     let _ = doc! {};
+}
+
+#[tokio::test]
+async fn orphan_files_older_than_retention_are_deleted() {
+    let mongo = common::start().await;
+    let acme = tenant(&mongo, "acme").await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("recordings");
+    let now = DateTime::now();
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86_400);
+    let age = |path: &Path, time: std::time::SystemTime| {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    };
+    let files = [
+        "acme/2026/01/01/orfano-vecchio.wav",
+        "acme/2026/01/01/orfano-recente.wav",
+        "acme/2026/01/01/con-metadati.wav",
+        "beta/2026/01/01/altro-tenant.wav",
+    ];
+    for file in files {
+        write(&root.join(file), b"x");
+        age(&root.join(file), old_time);
+    }
+    age(&root.join(files[1]), std::time::SystemTime::now());
+    // Con metadati ma non ancora scaduti: non è orfano.
+    insert_recording(&acme, &meta("k", files[2], now.timestamp_millis() - DAY_MS))
+        .await
+        .unwrap();
+    let report = purge_tenant(&acme, &root, now).await.unwrap();
+    assert_eq!(report.orphans, 1);
+    assert!(!root.join(files[0]).exists());
+    assert!(root.join(files[1]).exists());
+    assert!(root.join(files[2]).exists());
+    assert!(root.join(files[3]).exists());
+}
+
+#[tokio::test]
+async fn rule_file_is_accepted_through_a_symlinked_root() {
+    let mongo = common::start().await;
+    register_acme(&mongo).await;
+    let db = tenant(&mongo, "acme").await;
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("reale");
+    fs::create_dir_all(&real).unwrap();
+    // La radice configurata passa da un symlink e da un `..`.
+    symlink(&real, dir.path().join("link")).unwrap();
+    let mut paths = paths(dir.path());
+    paths.root = dir.path().join("link/../link");
+    let file = real.join("acme/2026/10/30/call-1-r.wav");
+    write(&file, &wav(2));
+    let raws = vec![RawRecording {
+        origin: "extension".to_string(),
+        subject: "201".to_string(),
+        file: Some(file.display().to_string()),
+        start_s: Some(1_793_347_200),
+        linkedid: None,
+        last: None,
+        end_s: 1_793_347_202,
+    }];
+    let record = record_of(&mongo.ctx, raws.clone()).await;
+    assert_eq!(
+        store_call_recordings(&db, "acme", &paths, &record, &raws).await,
+        1
+    );
+    let all = list_recordings(&db, &RecordingQuery::default(), 0)
+        .await
+        .unwrap();
+    assert_eq!(all[0].file, "acme/2026/10/30/call-1-r.wav");
 }
