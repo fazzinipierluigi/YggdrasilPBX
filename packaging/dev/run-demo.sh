@@ -23,7 +23,8 @@
 #                                      parcheggio con due slot occupati, paging,
 #                                      filtro segretaria, casella vocale di 101
 #                                      con due messaggi, sala 850 con due
-#                                      persone, 15 chiamate nel registro); si
+#                                      persone, 15 chiamate nel registro, 4
+#                                      registrazioni con file di prova); si
 #                                      può ripetere
 #   packaging/dev/run-demo.sh shots [dir]  screenshot di tutte le pagine (Node e
 #                                      chromium sull'host; default ./ui-shots;
@@ -248,6 +249,58 @@ print("   conferenza: " + people.length + " persone nella sala 850");
 JSEOF
 }
 
+# seed_recordings: quattro registrazioni (una per origine: coda, tasto *1,
+# sala, rotta in uscita) con i passi `recording` nelle chiamate del registro.
+# I file sono toni WAV di pochi secondi scritti dal container; quello della
+# rotta in uscita manca apposta («File mancante»). Ripetibile.
+seed_recordings() {
+    local root=/var/lib/yggdrasil/asterisk/asterisk-var/recordings/demo
+    local day
+    day=$(date -u +%Y/%m/%d)
+    docker exec "$name" sh -c "mkdir -p '$root/$day' && python3 - '$root/$day' <<'PYEOF'
+import math, struct, sys, wave
+for name, hz, seconds in [('rec-coda.wav', 440, 6), ('rec-tasto.wav', 523, 4), ('rec-sala.wav', 330, 8)]:
+    with wave.open(sys.argv[1] + '/' + name, 'wb') as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
+        w.writeframes(b''.join(struct.pack('<h', int(6000 * math.sin(2 * math.pi * hz * i / 8000))) for i in range(8000 * seconds)))
+PYEOF
+chown -R yggdrasil: /var/lib/yggdrasil/asterisk/asterisk-var/recordings"
+    docker exec -i "$mongo_name" mongosh --quiet tenant_demo --file /dev/stdin <<JSEOF
+// mrossi ha anche il ruolo «privacy-admin»: registrazioni e dati personali
+// non sono nel ruolo del tenant (spec §6).
+db.role_assignments.updateOne({ _id: db.users.findOne({ username: "mrossi" })._id },
+  { \$addToSet: { role_slugs: "privacy-admin" } });
+const now = Date.now();
+const day = "demo/$day";
+const L = (n) => NumberLong(String(n));
+// [id, linkedid, origine, file, minuti fa, durata s, byte, chiamante, chiamato, interni, numeri, mancante]
+const recs = [
+  ["demo-rec-1", "demo-seed-07", { kind: "queue", id: "800", name: "supporto" }, day + "/rec-coda.wav", 180, 241, 96000, "3331234567", "102", ["102"], ["+393331234567", "3331234567"], false],
+  ["demo-rec-2", "demo-seed-01", { kind: "on_demand", extension: "101" }, day + "/rec-tasto.wav", 5, 88, 64000, "101", "102", ["101", "102"], [], false],
+  ["demo-rec-3", "demo-conf-seed", { kind: "conference", id: "850", name: "Riunione" }, day + "/rec-sala.wav", 120, 640, 128000, "850", "850", [], [], false],
+  ["demo-rec-4", "demo-seed-04", { kind: "outbound_route", id: "esterne", name: "esterne" }, day + "/rec-uscita.wav", 28800, 305, 2440000, "101", "0612345678", ["101"], ["+390612345678", "0612345678"], true],
+];
+let created = 0;
+for (const [id, linkedid, origin, file, ago, dur, size, caller, called, extensions, numbers, missing] of recs) {
+  const ended = new Date(now - ago * 60000);
+  const r = db.recordings.updateOne({ _id: id }, { \$setOnInsert: {
+    linkedid: linkedid, origin: origin, file: file, started_at: new Date(ended.getTime() - dur * 1000),
+    ended_at: ended, duration_s: dur, size_bytes: L(size), caller: caller, called: called,
+    extensions: extensions, search_numbers: numbers, missing: missing } }, { upsert: true });
+  created += r.upsertedCount;
+}
+const steps = [
+  ["demo-seed-07", { offset_ms: L(150), kind: "recording", subject: "supporto", subject_kind: "tenant_number", outcome: null, duration_ms: null, detail: "regola", name: "queue" }],
+  ["demo-seed-01", { offset_ms: L(6000), kind: "recording", subject: "101", subject_kind: "extension", outcome: null, duration_ms: null, detail: "tasto", name: "on_demand" }],
+  ["demo-seed-04", { offset_ms: L(250), kind: "recording", subject: "esterne", subject_kind: "tenant_number", outcome: null, duration_ms: null, detail: "regola", name: "outbound_route" }],
+];
+for (const [id, step] of steps) {
+  db.cdr.updateOne({ _id: id, "steps.kind": { \$ne: "recording" } }, { \$push: { steps: step } });
+}
+print("   registrazioni: " + created + " nuove, " + (recs.length - created) + " già presenti");
+JSEOF
+}
+
 seed() {
     running "$name" || die "la demo non è avviata ('run-demo.sh start')"
     running "$mongo_name" || die "MongoDB della demo non è avviato"
@@ -256,6 +309,7 @@ seed() {
     seed_cdr
     seed_parked
     seed_conference
+    seed_recordings
 }
 
 shots() {

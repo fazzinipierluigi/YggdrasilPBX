@@ -276,17 +276,17 @@ fn party(number: &str) -> AnyView {
 #[component]
 fn RecordingsGrid(rows: Vec<RecordingRow>, tenant: String, can_write: bool) -> impl IntoView {
     let columns = vec![
-        GridColumn::new("started", "Inizio", 190).class("font-mono tabular-nums"),
-        GridColumn::new("caller", "Da", 170).grow().hideable(),
-        GridColumn::new("called", "A", 170).grow().hideable(),
-        GridColumn::new("origin", "Origine", 220).grow(),
-        GridColumn::new("duration", "Durata", 90)
+        GridColumn::new("started", "Inizio", 200).class("font-mono tabular-nums"),
+        GridColumn::new("caller", "Da", 140).grow().hideable(),
+        GridColumn::new("called", "A", 140).grow().hideable(),
+        GridColumn::new("origin", "Origine", 150).grow(),
+        GridColumn::new("duration", "Durata", 80)
             .hideable()
             .class("font-mono tabular-nums"),
-        GridColumn::new("size", "Dimensione", 110)
+        GridColumn::new("size", "Dimensione", 100)
             .hideable()
             .class("tabular-nums"),
-        GridColumn::new("commands", "Azioni", if can_write { 400 } else { 250 }),
+        GridColumn::new("commands", "Azioni", if can_write { 330 } else { 250 }),
     ];
     let rows = Signal::stored(rows);
     let cell = {

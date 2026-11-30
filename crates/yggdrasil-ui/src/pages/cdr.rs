@@ -323,13 +323,13 @@ pub fn CdrResults(
     } else {
         let columns = vec![
             GridColumn::new("started", "Inizio", 200).class("font-mono tabular-nums"),
-            GridColumn::new("caller", "Da", 220).grow(),
-            GridColumn::new("callee", "A", 220).grow(),
-            GridColumn::new("country", "Paese", 120),
+            GridColumn::new("caller", "Da", 190).grow(),
+            GridColumn::new("callee", "A", 190).grow(),
+            GridColumn::new("country", "Paese", 100),
             GridColumn::new("direction", "Direzione", 100),
             GridColumn::new("talk", "Durata", 80).class("font-mono tabular-nums"),
-            GridColumn::new("outcome", "Esito", 150),
-            GridColumn::new("recorded", "Registrata", 110).hideable(),
+            GridColumn::new("outcome", "Esito", 130),
+            GridColumn::new("recorded", "Registrata", 100).hideable(),
         ];
         let rows = Signal::stored(page.rows);
         let expand_tenant = tenant.clone();

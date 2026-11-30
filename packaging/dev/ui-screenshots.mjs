@@ -24,6 +24,16 @@ const base = (process.env.YGGDRASIL_DEMO_URL || 'http://localhost:8090').replace
 const tenant = 'demo';
 const password = 'password123';
 
+// Scrive 7 giorni nella conservazione e preme il salvataggio: compare la
+// conferma con il numero delle registrazioni da cancellare.
+const retentionConfirm = `(async () => {
+  const input = document.getElementById('field-retention-days');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '7');
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  const save = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Salva conservazione'));
+  save.click();
+})()`;
+
 const themes = ['chiaro', 'scuro'];
 const sizes = [
   { width: 1440, height: 900 },
@@ -43,6 +53,18 @@ const tenantPages = [
   ['classi', `/${tenant}/admin/classes`],
   ['chiamate-attive', `/${tenant}/admin/calls`],
   ['registro', `/${tenant}/admin/cdr`],
+  // Registrazioni (Fase 2, pezzo 6): elenco, dettaglio del registro con
+  // ascolto ed «Esporta» (apre le righe registrate), conservazione con la
+  // conferma (7 giorni: la registrazione di 20 giorni fa verrebbe cancellata).
+  ['registrazioni', `/${tenant}/admin/recordings`],
+  ['registro-dettaglio', `/${tenant}/admin/cdr`, `(async () => {
+    for (const mark of document.querySelectorAll('[data-name="CdrRecorded"]')) {
+      mark.closest('[data-slot="grid-row"]')?.click();
+      await new Promise((ok) => setTimeout(ok, 300));
+    }
+  })()`],
+  ['registrazioni-conferma', `/${tenant}/admin/recordings`, retentionConfirm],
+  ['impostazioni-conferma', `/${tenant}/admin/settings`, retentionConfirm],
   ['impostazioni', `/${tenant}/admin/settings`],
   ['interni-nuovo', `/${tenant}/admin/extensions/new`],
   ['code-nuovo', `/${tenant}/admin/queues/new`],
@@ -273,8 +295,12 @@ for (const theme of themes) {
       ['/platform/login', 'admin', platformPages],
     ]) {
       if (!(await login(loginPath, user))) continue;
-      for (const [name, path] of pages.filter(wanted)) {
+      for (const [name, path, before] of pages.filter(wanted)) {
         await go(path);
+        if (before) {
+          await evaluate(before);
+          await sleep(2000);
+        }
         await shot(name, theme);
       }
     }
