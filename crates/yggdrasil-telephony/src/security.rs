@@ -236,7 +236,7 @@ impl ServiceAccess {
 // --------------------------------------------------------- regole ----
 
 /// Regola di rilevamento.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RuleId {
     #[serde(rename = "sip_password")]
     SipPassword,

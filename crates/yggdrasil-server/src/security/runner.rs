@@ -1,0 +1,97 @@
+//! Collega rilevatore, blocchi e fonti: login web, `security.log`, avvio dei
+//! task.
+
+use super::{Observation, Outcome, SecEvent, acl_refresh, bans, seclog, trunk_dns};
+use crate::tenant::AppState;
+use mongodb::bson::DateTime;
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::time::Instant;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use yggdrasil_telephony::security::canonical_ip;
+
+/// Eventi SIP in coda fra lettore e rilevatore.
+const SIP_QUEUE: usize = 1024;
+
+/// Registra `obs` nel rilevatore e, se la soglia è raggiunta, mette il
+/// blocco. Non fallisce: un errore resta nel log.
+pub async fn handle_observation(state: &AppState, obs: Observation) {
+    let snap = state.security.snapshot();
+    let outcome = state.security.observe(obs, Instant::now(), &snap);
+    let Outcome::Ban { rule, scope } = outcome else {
+        return;
+    };
+    let ip = match obs {
+        Observation::Sip(SecEvent { ip, .. }) | Observation::WebLogin(ip) => canonical_ip(ip),
+    };
+    match bans::apply_ban(state, ip, rule, scope, None, None, DateTime::now()).await {
+        Ok(Some(ban)) => tracing::warn!(
+            "IP {ip} bloccato per {rule:?} (ambito {scope:?}, recidiva {})",
+            ban.recidive
+        ),
+        Ok(None) => {}
+        Err(error) => tracing::error!("blocco di {ip} non applicato: {error:?}"),
+    }
+}
+
+/// Segnala un login web fallito (solo credenziali non valide) dall'IP del
+/// client. Non fallisce mai il login: il chiamante lo lancia in un task.
+pub async fn report_login_failure(state: &AppState, ip: IpAddr) {
+    handle_observation(state, Observation::WebLogin(ip)).await;
+}
+
+/// Lancia [`report_login_failure`] senza attendere. Senza IP (richiesta
+/// senza `ClientAddr`) non fa niente.
+pub(crate) fn spawn_login_failure(state: &AppState, ip: Option<IpAddr>) {
+    let Some(ip) = ip else {
+        return;
+    };
+    let state = state.clone();
+    tokio::spawn(async move { report_login_failure(&state, ip).await });
+}
+
+/// Inoltra al rilevatore gli eventi letti dal log.
+async fn run_sip_consumer(
+    state: AppState,
+    mut events: mpsc::Receiver<SecEvent>,
+    cancel: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            event = events.recv() => match event {
+                Some(event) => handle_observation(&state, Observation::Sip(event)).await,
+                None => return,
+            }
+        }
+    }
+}
+
+/// Avvia i task della sicurezza: rigenerazione dell'ACL, scadenza dei
+/// blocchi, risoluzione dei trunk e, con `log_path` (modo normale con
+/// Asterisk configurato), lettore del log di sicurezza e rilevatore SIP.
+/// Si fermano con `state.shutdown`.
+pub fn spawn_security_tasks(state: &AppState, log_path: Option<PathBuf>) -> Vec<JoinHandle<()>> {
+    let cancel = state.shutdown.clone();
+    let mut tasks = vec![
+        tokio::spawn(acl_refresh::run_acl_refresh(state.clone(), cancel.clone())),
+        tokio::spawn(bans::run_ban_expiry(state.clone(), cancel.clone())),
+        tokio::spawn(trunk_dns::run_trunk_dns(state.clone(), cancel.clone())),
+    ];
+    if let Some(path) = log_path {
+        let (tx, rx) = mpsc::channel(SIP_QUEUE);
+        tasks.push(tokio::spawn(seclog::run_security_log_reader(
+            path,
+            tx,
+            state.security.clone(),
+            cancel.clone(),
+        )));
+        tasks.push(tokio::spawn(run_sip_consumer(state.clone(), rx, cancel)));
+    }
+    state
+        .security
+        .update_runtime(|runtime| runtime.detector_running = true);
+    tasks
+}

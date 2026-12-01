@@ -201,6 +201,32 @@ fn write_temp(
 /// scrittura contiene sempre i dati più recenti.
 static GENERATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Blocchi attivi rimasti fuori dall'ACL SIP nell'ultima generazione
+/// (oltre [`MAX_ACL_BANS`]).
+static LAST_ACL_BANS_DROPPED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Blocchi attivi rimasti fuori dall'ACL SIP nell'ultima generazione: sopra
+/// zero, l'ACL è stata troncata.
+pub fn last_acl_bans_dropped() -> usize {
+    LAST_ACL_BANS_DROPPED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Host dei trunk di tutti i tenant attivi che entrano nella configurazione
+/// (gli stessi di cui la generazione risolve l'IP), senza doppioni.
+pub async fn approved_trunk_hosts(mongo: &MongoContext) -> Result<Vec<String>, TelephonyError> {
+    let mut hosts = std::collections::BTreeSet::new();
+    for tenant in yggdrasil_db::list_active_tenants(mongo).await? {
+        let db = mongo.tenant(&TenantSlug::parse(&tenant.slug)?);
+        for trunk in list_trunks(&db).await? {
+            if trunk_skip_reason(&trunk).is_none() {
+                hosts.insert(trunk.host);
+            }
+        }
+    }
+    Ok(hosts.into_iter().collect())
+}
+
 /// Inizio di `pjsip.conf`. Ordine di identificazione delle richieste in
 /// entrata:
 /// - `line`: chiamate da un provider su cui ci si registra, riconosciute dal
@@ -3070,6 +3096,7 @@ pub async fn generate_config_at(
     let (acl_input, _resolved) =
         sec::load_acl_input(mongo, &sec::trunk_hosts(&tenants), now).await?;
     let (acl, acl_stats) = sec::render_firewall_acl(&acl_input);
+    LAST_ACL_BANS_DROPPED.store(acl_stats.bans_dropped, std::sync::atomic::Ordering::Relaxed);
     if acl_stats.bans_dropped > 0 {
         tracing::warn!(
             "ACL SIP: {} blocchi attivi oltre il limite di {}, restano solo nel database",

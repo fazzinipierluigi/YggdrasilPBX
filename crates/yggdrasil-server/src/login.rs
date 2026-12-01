@@ -1,7 +1,7 @@
 use crate::auth::SESSION_COOKIE_NAME;
 use crate::tenant::TenantContext;
 use axum::Form;
-use axum::extract::Extension;
+use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
@@ -19,6 +19,26 @@ pub(crate) const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 pub struct TenantLoginForm {
     pub username: String,
     pub password: String,
+}
+
+/// Segnala al rilevamento un login fallito per credenziali non valide, con
+/// l'IP del client. Gli altri errori non contano. Non attende e non può far
+/// fallire il login.
+pub(crate) fn report_failure(
+    state: &crate::AppState,
+    error: LoginError,
+    ip: Option<std::net::IpAddr>,
+) {
+    if error == LoginError::InvalidCredentials {
+        crate::security::runner::spawn_login_failure(state, ip);
+    }
+}
+
+/// IP del client di una richiesta a una server function, letto dalle parti
+/// della richiesta nel contesto di Leptos.
+pub(crate) fn server_fn_client_ip() -> Option<std::net::IpAddr> {
+    leptos::prelude::use_context::<axum::http::request::Parts>()
+        .and_then(|parts| parts.extensions.get::<crate::ClientAddr>().map(|c| c.0))
 }
 
 /// Esito negativo di [`create_tenant_session`] e
@@ -101,6 +121,8 @@ pub(crate) fn status_of(error: LoginError) -> StatusCode {
 /// può far entrare il browser con le credenziali dell'attaccante (login
 /// CSRF), come per le server function ([`crate::ui_auth::cross_site_request`]).
 pub async fn tenant_login(
+    State(state): State<crate::AppState>,
+    client: Option<Extension<crate::ClientAddr>>,
     Extension(tenant_ctx): Extension<TenantContext>,
     jar: SignedCookieJar,
     headers: axum::http::HeaderMap,
@@ -113,7 +135,10 @@ pub async fn tenant_login(
     }
     let session = create_tenant_session(&tenant_ctx.db, &form.username, &form.password)
         .await
-        .map_err(status_of)?;
+        .map_err(|error| {
+            report_failure(&state, error, client.map(|Extension(client)| client.0));
+            status_of(error)
+        })?;
     let jar = jar.add(session_cookie(SESSION_COOKIE_NAME, session.token));
     Ok((jar, StatusCode::OK).into_response())
 }
@@ -196,7 +221,10 @@ pub async fn ui_tenant_login(
         Ok(None) => dummy_password_verification(&password).and(Err(LoginError::InvalidCredentials)),
         Err(error) => Err(error),
     };
-    let (slug, session) = session.map_err(|error| login_failure(error, login))?;
+    let (slug, session) = session.map_err(|error| {
+        report_failure(&state, error, server_fn_client_ip());
+        login_failure(error, login)
+    })?;
     crate::ui_auth::set_response_cookies(
         jar.add(session_cookie(SESSION_COOKIE_NAME, session.token)),
     );

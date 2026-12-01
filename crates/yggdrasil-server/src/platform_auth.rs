@@ -97,6 +97,7 @@ pub async fn create_platform_session(
 /// function ([`crate::ui_auth::cross_site_request`]).
 pub async fn platform_login(
     State(state): State<AppState>,
+    client: Option<axum::extract::Extension<crate::ClientAddr>>,
     jar: SignedCookieJar,
     headers: axum::http::HeaderMap,
     uri: axum::http::Uri,
@@ -108,7 +109,14 @@ pub async fn platform_login(
     }
     let session = create_platform_session(&state.mongo.control(), &form.username, &form.password)
         .await
-        .map_err(login::status_of)?;
+        .map_err(|error| {
+            login::report_failure(
+                &state,
+                error,
+                client.map(|axum::extract::Extension(client)| client.0),
+            );
+            login::status_of(error)
+        })?;
     let jar = jar.add(login::session_cookie(
         PLATFORM_SESSION_COOKIE_NAME,
         session.token,
@@ -147,7 +155,10 @@ pub async fn ui_platform_login(
     let (state, jar) = crate::ui_auth::server_fn_request(login).await?;
     let session = create_platform_session(&state.mongo.control(), &username, &password)
         .await
-        .map_err(|error| login::login_failure(error, login))?;
+        .map_err(|error| {
+            login::report_failure(&state, error, login::server_fn_client_ip());
+            login::login_failure(error, login)
+        })?;
     crate::ui_auth::set_response_cookies(jar.add(login::session_cookie(
         PLATFORM_SESSION_COOKIE_NAME,
         session.token,

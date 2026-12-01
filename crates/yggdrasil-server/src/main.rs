@@ -532,6 +532,15 @@ async fn service_main() {
     let nightly = tokio::spawn(yggdrasil_server::nightly::run(state.clone()));
     // I PIN delle caselle cambiati dal telefono tornano nel database.
     let voicemail_watch = tokio::spawn(yggdrasil_server::voicemail_watch::run(state.clone()));
+    // Rilevamento delle intrusioni e blocchi. Il lettore di `security.log`
+    // parte solo qui, in modo normale con Asterisk configurato.
+    let security_tasks = yggdrasil_server::security::spawn_security_tasks(
+        &state,
+        asterisk_config
+            .log_file
+            .as_deref()
+            .map(yggdrasil_asterisk_supervisor::security_log_path),
+    );
     // Il segnale cancella anche `shutdown_token` (cioè `state.shutdown`): i
     // task che lo guardano, come quello notturno, si fermano con il servizio.
     let signal_token = shutdown_token.clone();
@@ -574,6 +583,11 @@ async fn service_main() {
     }
     if let Err(error) = voicemail_watch.await {
         tracing::error!("osservatore di voicemail.conf terminato in modo anomalo: {error}");
+    }
+    for task in security_tasks {
+        if let Err(error) = task.await {
+            tracing::error!("task della sicurezza terminato in modo anomalo: {error}");
+        }
     }
     if let Err(error) = served {
         tracing::error!("errore del servizio: {error}");

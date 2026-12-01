@@ -1,16 +1,29 @@
 //! Sicurezza di rete: IP del client, istantanea delle reti e dei blocchi,
 //! firewall HTTP.
 
+pub mod acl_refresh;
+pub mod bans;
 pub mod client_ip;
+pub mod detector;
 pub mod firewall;
+pub mod runner;
+pub mod seclog;
 pub mod snapshot;
+pub mod trunk_dns;
 
+pub use acl_refresh::AclRefresher;
+pub use bans::{apply_ban, lift_ban, run_ban_expiry};
 pub use client_ip::{client_ip, is_trusted_proxy};
+pub use detector::{Detector, EventRow, Observation, Outcome};
 pub use firewall::{http_firewall, service_of};
+pub use runner::{report_login_failure, spawn_security_tasks};
+pub use seclog::{SecEvent, SecEventKind, parse_security_line, run_security_log_reader};
 pub use snapshot::{FirewallSnapshot, rebuild_snapshot};
+pub use trunk_dns::run_trunk_dns;
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
 use yggdrasil_telephony::security::Cidr;
 
 /// Risposta del firewall HTTP: non dice se è un blocco o una regola.
@@ -42,6 +55,12 @@ pub struct SecurityShared {
     snapshot: Arc<RwLock<Arc<FirewallSnapshot>>>,
     pub runtime: Arc<Mutex<RuntimeStatus>>,
     pub trusted_proxies: Arc<Vec<Cidr>>,
+    /// Contatori e ultimi eventi del rilevamento.
+    pub detector: Arc<Mutex<Detector>>,
+    /// Rigenerazione distanziata dell'ACL SIP.
+    pub acl_refresh: AclRefresher,
+    /// Sveglia la scadenza dei blocchi a ogni blocco nuovo o tolto.
+    pub ban_wake: Arc<tokio::sync::Notify>,
 }
 
 impl SecurityShared {
@@ -50,6 +69,9 @@ impl SecurityShared {
             snapshot: Arc::new(RwLock::new(Arc::new(FirewallSnapshot::default()))),
             runtime: Arc::new(Mutex::new(RuntimeStatus::default())),
             trusted_proxies: Arc::new(trusted_proxies),
+            detector: Arc::new(Mutex::new(Detector::new())),
+            acl_refresh: AclRefresher::new(),
+            ban_wake: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -77,6 +99,37 @@ impl SecurityShared {
         match self.runtime.lock() {
             Ok(guard) => guard.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Modifica lo stato osservato.
+    pub fn update_runtime(&self, change: impl FnOnce(&mut RuntimeStatus)) {
+        match self.runtime.lock() {
+            Ok(mut guard) => change(&mut guard),
+            Err(poisoned) => change(&mut poisoned.into_inner()),
+        }
+    }
+
+    /// Annota che `security.log` è stato letto adesso.
+    pub fn mark_security_log_read(&self) {
+        self.update_runtime(|runtime| runtime.security_log_read_at = Some(jiff::Timestamp::now()));
+    }
+
+    /// Registra un'osservazione nel rilevatore, con le regole dell'istantanea.
+    pub fn observe(&self, obs: Observation, now: Instant, snap: &FirewallSnapshot) -> Outcome {
+        match self.detector.lock() {
+            Ok(mut guard) => guard.observe(obs, now, snap, &snap.settings),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .observe(obs, now, snap, &snap.settings),
+        }
+    }
+
+    /// Ultimi eventi del rilevamento (al massimo 500), dal più recente.
+    pub fn recent_events(&self) -> Vec<EventRow> {
+        match self.detector.lock() {
+            Ok(guard) => guard.recent_events(),
+            Err(poisoned) => poisoned.into_inner().recent_events(),
         }
     }
 

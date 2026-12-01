@@ -19,6 +19,8 @@ pub struct FirewallSnapshot {
     pub implicit_trusted_sip: Vec<Cidr>,
     /// IP con un blocco attivo di ambito `web` o `tutti`.
     pub web_bans: HashSet<IpAddr>,
+    /// Impostazioni intere: soglie e finestre del rilevamento.
+    pub settings: SecuritySettings,
 }
 
 impl FirewallSnapshot {
@@ -35,6 +37,7 @@ impl FirewallSnapshot {
                 .filter_map(|ban| ban.ip.parse::<IpAddr>().ok())
                 .map(canonical_ip)
                 .collect(),
+            settings: settings.clone(),
         }
     }
 

@@ -1,0 +1,90 @@
+//! Risoluzione periodica degli host dei trunk: gli IP risolti sono zone
+//! implicite fidate, e un cambio rigenera l'ACL SIP.
+
+use super::rebuild_snapshot;
+use crate::services::ServiceError;
+use crate::tenant::AppState;
+use mongodb::bson::DateTime;
+use std::net::IpAddr;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+use yggdrasil_telephony::config_gen::{ResolvedHosts, approved_trunk_hosts, resolve_trunk_hosts};
+use yggdrasil_telephony::security::{BanRule, active_bans, canonical_ip, lift_ban};
+
+/// Ogni quanto si risolvono di nuovo gli host.
+pub const INTERVAL: Duration = Duration::from_secs(600);
+
+/// Applica una risoluzione: se gli IP o i nomi non risolti sono cambiati
+/// aggiorna lo stato osservato, toglie i blocchi automatici attivi sugli IP
+/// risolti e ricostruisce l'istantanea. Con `regenerate` chiede anche la
+/// rigenerazione dell'ACL (se gli IP, o i blocchi tolti, la cambiano).
+/// `true` se qualcosa è cambiato.
+pub async fn refresh_trunk_ips(
+    state: &AppState,
+    resolved: ResolvedHosts,
+    regenerate: bool,
+) -> Result<bool, ServiceError> {
+    let ips: Vec<IpAddr> = resolved.ips.iter().map(|ip| canonical_ip(*ip)).collect();
+    let mut unresolved = resolved.unresolved;
+    unresolved.sort();
+    let current = state.security.runtime();
+    let ips_changed = current.trunk_ips != ips;
+    if !ips_changed && current.unresolved_trunks == unresolved {
+        return Ok(false);
+    }
+    state.security.update_runtime(|runtime| {
+        runtime.trunk_ips = ips.clone();
+        runtime.unresolved_trunks = unresolved;
+    });
+
+    let mut lifted = 0;
+    if !ips.is_empty() {
+        let control = state.mongo.control();
+        let now = DateTime::now();
+        let active = active_bans(&control, now)
+            .await
+            .map_err(ServiceError::internal)?;
+        for ban in active.iter().filter(|ban| ban.rule != BanRule::Manual) {
+            let Ok(ip) = ban.ip.parse::<IpAddr>() else {
+                continue;
+            };
+            if ips.contains(&canonical_ip(ip))
+                && lift_ban(&control, ban.id, now)
+                    .await
+                    .map_err(ServiceError::internal)?
+                    .is_some()
+            {
+                lifted += 1;
+                tracing::info!("blocco automatico tolto: {} è un host di trunk", ban.ip);
+            }
+        }
+    }
+    rebuild_snapshot(state).await?;
+    if regenerate && (ips_changed || lifted > 0) {
+        state.security.acl_refresh.request();
+    }
+    Ok(true)
+}
+
+/// Ogni 10 minuti (e subito alla partenza) risolve gli host dei trunk
+/// approvati. La risoluzione sta fuori dal lock della generazione.
+pub async fn run_trunk_dns(state: AppState, cancel: CancellationToken) {
+    let mut first = true;
+    loop {
+        match approved_trunk_hosts(&state.mongo).await {
+            Ok(hosts) => {
+                let resolved = resolve_trunk_hosts(&hosts).await;
+                // Alla partenza la generazione ha appena usato gli stessi IP.
+                if let Err(error) = refresh_trunk_ips(&state, resolved, !first).await {
+                    tracing::warn!("aggiornamento degli IP dei trunk fallito: {error:?}");
+                }
+                first = false;
+            }
+            Err(error) => tracing::warn!("host dei trunk non leggibili: {error}"),
+        }
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            () = tokio::time::sleep(INTERVAL) => {}
+        }
+    }
+}
