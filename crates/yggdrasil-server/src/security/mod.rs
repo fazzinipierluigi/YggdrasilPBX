@@ -1,6 +1,7 @@
 //! Sicurezza di rete: IP del client, istantanea delle reti e dei blocchi,
 //! firewall HTTP.
 
+pub mod check;
 pub mod client_ip;
 pub mod firewall;
 pub mod snapshot;
@@ -34,6 +35,32 @@ pub struct RuntimeStatus {
     pub unresolved_trunks: Vec<String>,
     /// IP dei trunk approvati (letterali e risolti): zone implicite fidate.
     pub trunk_ips: Vec<IpAddr>,
+}
+
+/// Scrive lo stato osservato nel documento `security_runtime` di
+/// `platform_config` (letto da `yggdrasil check-security`).
+pub async fn write_runtime(state: &crate::AppState) -> Result<(), mongodb::error::Error> {
+    check::write_runtime_doc(state).await
+}
+
+/// Ogni quanto si riscrive `security_runtime`: al massimo una volta al minuto.
+pub const RUNTIME_WRITE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Scrive `security_runtime` subito e poi ogni minuto, fino allo spegnimento.
+/// Un errore si scrive nel log e non ferma il servizio.
+pub async fn run_runtime_writer(state: crate::AppState) {
+    let mut ticker = tokio::time::interval(RUNTIME_WRITE_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = state.shutdown.cancelled() => return,
+            _ = ticker.tick() => {
+                if let Err(error) = write_runtime(&state).await {
+                    tracing::warn!("scrittura di security_runtime non riuscita: {error}");
+                }
+            }
+        }
+    }
 }
 
 /// Stato condiviso della sicurezza, dentro `AppState`.
