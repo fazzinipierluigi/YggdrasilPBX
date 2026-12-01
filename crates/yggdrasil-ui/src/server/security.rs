@@ -1,0 +1,254 @@
+//! Server function della pagina della piattaforma «Sicurezza»
+//! (`/platform/admin/security`, Fase 2, pezzo 7): reti e accesso ai servizi,
+//! blocchi, eventi, impostazioni del rilevamento e controllo dell'hardening.
+//! Tutte con accesso dichiarato «sessione di piattaforma».
+//!
+//! Il backend (`yggdrasil_server::ui_security`) chiama gli stessi servizi
+//! della REST `/platform/security/...`. Le modifiche senza l'indirizzo del
+//! client (`ClientAddr`) si rifiutano con 403: `ip: None` vale solo per la
+//! TUI. I valori viaggiano come i campi del modulo: testo, convalidato dal
+//! server con `crate::security`.
+
+use super::manage::ManageError;
+use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// Una rete dell'elenco modificabile. `zone`: `fidata` o `bloccata`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRow {
+    pub network: String,
+    pub zone: String,
+    pub note: String,
+}
+
+/// Una zona implicita, in sola lettura, con il motivo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImplicitRow {
+    pub network: String,
+    pub reason: String,
+}
+
+/// Chi può usare i tre servizi: `tutti` o `solo_fidate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessView {
+    pub sip: String,
+    pub web_tenant: String,
+    pub web_piattaforma: String,
+}
+
+/// La scheda «Reti»: voci, zone implicite e accesso.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworksView {
+    pub entries: Vec<NetworkRow>,
+    pub implicit: Vec<ImplicitRow>,
+    pub access: AccessView,
+}
+
+/// Un blocco. `start_unix` e `end_unix` in secondi Unix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BanRow {
+    pub id: String,
+    pub ip: String,
+    /// `sip_password`, `sip_scan`, `web_login` o `manuale`.
+    pub rule: String,
+    /// `sip`, `web` o `tutti`.
+    pub scope: String,
+    pub start_unix: i64,
+    pub end_unix: i64,
+    pub recidive: u32,
+    /// Utente di un blocco manuale.
+    pub by: Option<String>,
+}
+
+/// La scheda «Blocchi»: attivi e storico dei 30 giorni.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BansView {
+    pub active: Vec<BanRow>,
+    pub history: Vec<BanRow>,
+    pub settings: DetectionSettings,
+}
+
+/// Una regola di rilevamento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleView {
+    pub enabled: bool,
+    pub threshold: u32,
+    pub window_min: u32,
+}
+
+/// Impostazioni del rilevamento (nella scheda «Blocchi»).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetectionSettings {
+    pub sip_password: RuleView,
+    pub sip_scan: RuleView,
+    pub web_login: RuleView,
+    pub ban_base_s: u64,
+    pub ban_max_s: u64,
+    pub recidive_s: u64,
+}
+
+/// Una riga della scheda «Eventi»: mai l'account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventView {
+    pub at_unix: i64,
+    /// `sip` o `web`.
+    pub source: String,
+    pub rule: Option<String>,
+    pub ip: String,
+    /// `contato`, `ignorato_fidato`, `ignorato_acl`, `ricordato` o `blocco`.
+    pub outcome: String,
+}
+
+/// Un controllo dell'hardening. `level`: `ok`, `avviso` o `errore`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRow {
+    pub id: u8,
+    pub level: String,
+    pub title: String,
+    pub remedy: String,
+}
+
+/// Rete da aggiungere (campi del modulo).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkInput {
+    pub network: String,
+    pub zone: String,
+    pub note: String,
+}
+
+/// Blocco manuale (campi del modulo): `duration_s` è il testo dei secondi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BanInput {
+    pub ip: String,
+    pub duration_s: String,
+    pub scope: String,
+}
+
+/// Elenco delle reti, zone implicite e accesso. Accesso dichiarato: sessione
+/// di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_security_networks")]
+pub async fn platform_security_networks() -> Result<NetworksView, ManageError> {
+    (security_backend()?.networks)().await
+}
+
+/// Aggiunge una rete; rifiuta se bloccherebbe l'accesso di chi salva.
+/// Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_security_network_add")]
+pub async fn platform_security_network_add(
+    network: String,
+    zone: String,
+    note: String,
+) -> Result<(), ManageError> {
+    (security_backend()?.network_add)(NetworkInput {
+        network,
+        zone,
+        note,
+    })
+    .await
+}
+
+/// Toglie una rete (CIDR normalizzato). Accesso dichiarato: sessione di
+/// piattaforma.
+#[server(prefix = "/api", endpoint = "platform_security_network_remove")]
+pub async fn platform_security_network_remove(network: String) -> Result<(), ManageError> {
+    (security_backend()?.network_remove)(network).await
+}
+
+/// Imposta l'accesso di un servizio (`sip`, `web_tenant`, `web_piattaforma`)
+/// a `tutti` o `solo_fidate`. Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_security_access_set")]
+pub async fn platform_security_access_set(
+    service: String,
+    access: String,
+) -> Result<(), ManageError> {
+    (security_backend()?.access_set)(service, access).await
+}
+
+/// Blocchi attivi e storico, con le impostazioni del rilevamento. Accesso
+/// dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_security_bans")]
+pub async fn platform_security_bans() -> Result<BansView, ManageError> {
+    (security_backend()?.bans)().await
+}
+
+/// Blocca un IP a mano. Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_security_ban_add")]
+pub async fn platform_security_ban_add(
+    ip: String,
+    duration_s: String,
+    scope: String,
+) -> Result<(), ManageError> {
+    (security_backend()?.ban_add)(BanInput {
+        ip,
+        duration_s,
+        scope,
+    })
+    .await
+}
+
+/// Toglie un blocco attivo (un clic, con conferma nella pagina). Accesso
+/// dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_security_ban_remove")]
+pub async fn platform_security_ban_remove(id: String) -> Result<(), ManageError> {
+    (security_backend()?.ban_remove)(id).await
+}
+
+/// Salva le impostazioni del rilevamento. Accesso dichiarato: sessione di
+/// piattaforma.
+#[server(prefix = "/api", endpoint = "platform_security_settings_save")]
+pub async fn platform_security_settings_save(
+    settings: DetectionSettings,
+) -> Result<(), ManageError> {
+    (security_backend()?.settings_save)(settings).await
+}
+
+/// Gli ultimi eventi in memoria. Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_security_events")]
+pub async fn platform_security_events() -> Result<Vec<EventView>, ManageError> {
+    (security_backend()?.events)().await
+}
+
+/// Esegue di nuovo il controllo dell'hardening («Ricontrolla»). Accesso
+/// dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_security_check")]
+pub async fn platform_security_check() -> Result<Vec<CheckRow>, ManageError> {
+    (security_backend()?.check)().await
+}
+
+#[cfg(feature = "ssr")]
+pub use backend::{SecurityBackend, security_backend};
+
+#[cfg(feature = "ssr")]
+mod backend {
+    use super::{
+        BanInput, BansView, CheckRow, DetectionSettings, EventView, NetworkInput, NetworksView,
+    };
+    use crate::server::SERVICE_UNAVAILABLE;
+    use crate::server::manage::{ManageError, ManageFuture};
+
+    /// Implementazione lato server delle server function della sicurezza,
+    /// fornita da `yggdrasil-server` (campo `security` di `ManageBackend`).
+    /// Ognuna richiede la sessione di piattaforma e, per le modifiche,
+    /// l'indirizzo del client.
+    #[derive(Debug, Clone, Copy)]
+    pub struct SecurityBackend {
+        pub networks: fn() -> ManageFuture<NetworksView>,
+        pub network_add: fn(NetworkInput) -> ManageFuture<()>,
+        pub network_remove: fn(String) -> ManageFuture<()>,
+        pub access_set: fn(String, String) -> ManageFuture<()>,
+        pub bans: fn() -> ManageFuture<BansView>,
+        pub ban_add: fn(BanInput) -> ManageFuture<()>,
+        pub ban_remove: fn(String) -> ManageFuture<()>,
+        pub settings_save: fn(DetectionSettings) -> ManageFuture<()>,
+        pub events: fn() -> ManageFuture<Vec<EventView>>,
+        pub check: fn() -> ManageFuture<Vec<CheckRow>>,
+    }
+
+    /// Backend dal contesto; se manca, un errore generico.
+    pub fn security_backend() -> Result<SecurityBackend, ManageError> {
+        leptos::prelude::use_context::<SecurityBackend>().ok_or_else(|| {
+            leptos::logging::error!("SecurityBackend assente dal contesto della server function");
+            ManageError::general(SERVICE_UNAVAILABLE)
+        })
+    }
+}

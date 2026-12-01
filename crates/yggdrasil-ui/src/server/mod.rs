@@ -23,6 +23,7 @@ pub mod recordings;
 pub mod routes;
 pub mod rules;
 pub mod schedules;
+pub mod security;
 pub mod session;
 pub mod setup;
 pub mod status;
@@ -43,6 +44,7 @@ pub use recordings::*;
 pub use routes::*;
 pub use rules::*;
 pub use schedules::*;
+pub use security::*;
 pub use session::{PlatformLogin, PlatformLogout, TenantLogin, TenantLogout};
 pub use setup::{
     NewPlatformAdmin, NewTenant, SETUP_DONE_MANUAL, SETUP_DONE_RESTART, SetupCreatePlatformAdmin,

@@ -28,10 +28,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 use yggdrasil_telephony::security::Cidr;
 
-/// Risposta del firewall HTTP: non dice se è un blocco o una regola.
-// TODO(Task 8): il testo vive in `yggdrasil_ui::security::NETWORK_FORBIDDEN`,
-// che il Task 8 scrive; il valore è lo stesso, da sostituire con quel riferimento.
-pub const NETWORK_FORBIDDEN: &str = "Accesso non consentito da questa rete";
+/// Risposta del firewall HTTP: non dice se è un blocco o una regola. Il testo
+/// sta nel crate condiviso con la UI e con la TUI.
+pub use yggdrasil_ui::security::NETWORK_FORBIDDEN;
 
 /// Stato osservato a runtime, scritto dai task di rilevamento e di lettura
 /// del log (Task 3-5) e letto dal controllo dell'hardening.

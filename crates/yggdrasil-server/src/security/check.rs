@@ -36,73 +36,9 @@ const DEFAULT_CONFIG_PATH: &str = "/etc/yggdrasil/config.toml";
 
 const UNVERIFIABLE: &str = "servizio non in esecuzione: non verificabile";
 
-// TODO(Task 8): i testi vivono in `yggdrasil_ui::security::CHECK_TEXTS`,
-// che il Task 8 scrive con la stessa forma; da sostituire con quel riferimento.
-/// Titolo e rimedio dei controlli: (id, titolo, rimedio). I primi dieci sono
-/// l'elenco del §6 della spec, poi l'ACL troncata (§10.5) e i trunk non
-/// risolti (§10.3).
-pub const CHECK_TEXTS: [(u8, &str, &str); 12] = [
-    (
-        1,
-        "Esposizione del pannello web",
-        "Metti il pannello dietro un proxy HTTPS (behind_proxy) o attiva direct_tls: su un indirizzo pubblico in HTTP le password viaggiano in chiaro. Con behind_proxy su un indirizzo pubblico, elenca i proxy in trusted_proxies.",
-    ),
-    (
-        2,
-        "ARI raggiungibile solo dal loopback",
-        "Imposta bindaddr = 127.0.0.1 in http.conf: ARI non deve ascoltare su altri indirizzi.",
-    ),
-    (
-        3,
-        "AMI spento",
-        "Imposta enabled = no in manager.conf: AstDB passa da ARI e l'AMI non serve.",
-    ),
-    (
-        4,
-        "Permessi dei file di configurazione",
-        "Togli ogni permesso agli altri utenti (chmod o-rwx) su config.toml, pjsip.conf, ari.conf e security.log.",
-    ),
-    (
-        5,
-        "Canale di sicurezza di Asterisk",
-        "Verifica che res_security_log sia caricato e che security.log sia leggibile dal servizio: senza, il rilevamento delle intrusioni SIP è cieco.",
-    ),
-    (
-        6,
-        "Rilevamento delle intrusioni",
-        "Attiva le regole di rilevamento in Sicurezza › Blocchi.",
-    ),
-    (
-        7,
-        "Password degli interni",
-        "Imposta password di almeno 12 caratteri, diverse dal numero dell'interno (si può rigenerare la password SIP dell'interno).",
-    ),
-    (
-        8,
-        "Accesso al pannello di piattaforma",
-        "Limita l'accesso del pannello di piattaforma alle sole reti fidate in Sicurezza › Reti.",
-    ),
-    (
-        9,
-        "Setup iniziale completato",
-        "Completa il wizard di setup: finché la piattaforma non è inizializzata, chiunque lo raggiunga può crearla.",
-    ),
-    (
-        10,
-        "Servizio senza privilegi",
-        "Avvia il servizio con un utente diverso da root e con NoNewPrivs attivo (NoNewPrivileges=yes in systemd).",
-    ),
-    (
-        11,
-        "ACL SIP completa",
-        "Ci sono più blocchi attivi di quelli che entrano nell'ACL SIP: i più vecchi restano solo nel database. Togli i blocchi non più necessari o blocca intere reti.",
-    ),
-    (
-        12,
-        "Trunk risolti",
-        "Alcuni host dei trunk non si risolvono e restano fuori dalle zone fidate: correggi il nome del trunk o il DNS.",
-    ),
-];
+/// Titolo e rimedio dei controlli: (id, titolo, rimedio). Il testo sta nel
+/// crate condiviso con la UI e con la TUI.
+pub use yggdrasil_ui::security::CHECK_TEXTS;
 
 /// Esito di un controllo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

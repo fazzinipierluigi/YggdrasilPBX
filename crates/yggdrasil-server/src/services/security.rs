@@ -24,18 +24,9 @@ use yggdrasil_telephony::security::{
     load_settings, save_settings,
 };
 
-// TODO(Task 8): i due testi vivono in `yggdrasil_ui::security`
-// (`lockout_message`, `BAN_TRUSTED_REFUSED`), che il Task 8 scrive; il valore
-// è lo stesso, da sostituire con quei riferimenti.
-/// Il blocco manuale di un IP fidato si rifiuta con questo testo.
-pub const BAN_TRUSTED_REFUSED: &str = "Questo IP è fidato: non si può bloccare";
-
-/// Testo dell'errore anti-chiusura fuori, per l'IP della richiesta.
-pub fn lockout_message(ip: &str) -> String {
-    format!(
-        "questa modifica bloccherebbe il tuo accesso da {ip}; aggiungi prima la tua rete alle fidate"
-    )
-}
+/// Testi condivisi con la UI e con la TUI: blocco manuale di un IP fidato ed
+/// errore anti-chiusura fuori.
+pub use yggdrasil_ui::security::{BAN_TRUSTED_REFUSED, lockout_message};
 
 /// Durata di un blocco manuale: da un minuto a 30 giorni.
 pub const MANUAL_BAN_RANGE_S: std::ops::RangeInclusive<u64> = 60..=2_592_000;

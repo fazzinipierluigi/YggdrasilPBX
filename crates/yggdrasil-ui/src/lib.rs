@@ -24,6 +24,9 @@ pub mod route_preview;
 /// Testi e conversioni di orari, regole delle rotte e listini, condivisi
 /// con la TUI.
 pub mod routing;
+/// Testi, etichette e validazioni della sicurezza (reti, blocchi, controllo),
+/// condivisi con la TUI e con il server.
+pub mod security;
 pub mod server;
 pub mod theme_toggle;
 /// Utilità rust-ui (`query`, richiesta da `use_pagination`) copiate dal
