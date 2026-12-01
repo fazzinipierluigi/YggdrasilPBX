@@ -270,7 +270,8 @@ fn on_demand_step_is_one_per_segment() {
     ring.kind = "ring".to_string();
     ring.offset_ms = 1_000;
     // Due marcatori (X del chiamante, x del chiamato): i tratti vanno al
-    // primo, come in `store_call_recordings`; il secondo resta un passo.
+    // primo, come in `store_call_recordings`; il secondo resta senza tratti
+    // e il suo passo sparisce.
     let mut steps = vec![ring.clone(), key("201"), key("202")];
     expand_on_demand_steps(
         &mut steps,
@@ -288,26 +289,60 @@ fn on_demand_step_is_one_per_segment() {
             (1_000, "ring", "201"),
             (5_000, "recording", "201"),
             (20_000, "recording", "201"),
-            (24_000, "recording", "202"),
         ]
     );
     assert!(
-        steps[1..3]
+        steps[1..]
             .iter()
             .all(|s| s.detail.as_deref() == Some("tasto"))
     );
-    // Un solo tratto, o nessun file: il passo resta com'è.
+    // Un solo tratto: un passo, all'inizio del tratto.
     let mut single = vec![key("203")];
+    let one = RawRecording {
+        linkedid: Some("9999.1".to_string()),
+        ..raw("203")
+    };
+    expand_on_demand_steps(&mut single, call_start_ms, &paths.monitor, &[one]);
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].offset_ms, 20_000);
+}
+
+/// Il tasto acceso (`X`) ma nessun tratto: il `*1` ha dato il bip d'errore
+/// perché una regola registrava (sezione 16l, membro di coda con regola).
+/// L'hangup handler del tasto scrive comunque il marcatore: nessun passo.
+#[test]
+fn on_demand_step_without_segments_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    fs::create_dir_all(&paths.monitor).unwrap();
+    let rule = recording_step(
+        3_000,
+        &RecordingOrigin::Extension {
+            number: "145".to_string(),
+        },
+    );
+    let key = recording_step(
+        9_000,
+        &RecordingOrigin::OnDemand {
+            extension: "143".to_string(),
+        },
+    );
+    let mut steps = vec![key, rule.clone()];
     expand_on_demand_steps(
-        &mut single,
-        call_start_ms,
+        &mut steps,
+        1_793_347_200_000,
         &paths.monitor,
         &[RawRecording {
-            linkedid: Some("9999.1".to_string()),
-            ..raw("203")
+            origin: "on_demand".to_string(),
+            subject: "143".to_string(),
+            file: None,
+            start_s: None,
+            linkedid: Some("1793347200.40".to_string()),
+            last: None,
+            end_s: 1_793_347_209,
         }],
     );
-    assert_eq!(single, [key("203")]);
+    assert_eq!(steps, [rule]);
 }
 
 #[tokio::test]

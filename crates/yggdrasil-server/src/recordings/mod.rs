@@ -417,12 +417,14 @@ fn wav_duration_s(path: &Path) -> Option<u32> {
 }
 
 /// Un passo `recording` per tratto del tasto (spec §7). Il marcatore del
-/// tasto arriva una volta per chiamata, dall'hangup handler, e i tratti si
-/// conoscono solo dai file in `monitor`: prima di scrivere il record il passo
-/// di ogni marcatore `on_demand` diventa un passo per tratto, all'istante
-/// d'inizio del tratto (`call_start_ms` è l'inizio della chiamata). Come in
-/// [`store_call_recordings`], un tratto va al primo marcatore che lo trova.
-/// Senza file, o con un solo tratto, il passo resta com'è.
+/// tasto arriva una volta per lato autorizzato, dall'hangup handler, e i
+/// tratti si conoscono solo dai file in `monitor`: prima di scrivere il
+/// record il passo di ogni marcatore `on_demand` diventa un passo per tratto,
+/// all'istante d'inizio del tratto (`call_start_ms` è l'inizio della
+/// chiamata). Come in [`store_call_recordings`], un tratto va al primo
+/// marcatore che lo trova. Un marcatore senza tratti (il `*1` non è mai
+/// stato premuto, o ha dato il bip d'errore perché registrava una regola)
+/// non lascia passi.
 pub fn expand_on_demand_steps(
     steps: &mut Vec<Step>,
     call_start_ms: i64,
@@ -430,40 +432,37 @@ pub fn expand_on_demand_steps(
     raws: &[RawRecording],
 ) {
     let mut claimed: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    let mut used: std::collections::HashSet<usize> = std::collections::HashSet::new();
-    let mut expanded = false;
+    let mut starts: std::collections::HashMap<usize, Vec<i64>> = std::collections::HashMap::new();
     for raw in raws.iter().filter(|raw| raw.origin == "on_demand") {
         let Some(index) = steps.iter().enumerate().position(|(i, step)| {
-            !used.contains(&i)
+            !starts.contains_key(&i)
                 && step.kind == "recording"
                 && step.detail.as_deref() == Some("tasto")
                 && step.subject == raw.subject
         }) else {
             continue;
         };
-        used.insert(index);
-        let files: Vec<i64> = on_demand_files(monitor, raw)
+        let found = on_demand_files(monitor, raw)
             .into_iter()
             .filter(|(path, _, _)| claimed.insert(path.clone()))
-            .map(|(_, started_ms, _)| started_ms)
+            .map(|(_, started_ms, _)| (started_ms - call_start_ms).max(0))
             .collect();
-        if files.len() < 2 {
-            continue;
-        }
-        let template = steps[index].clone();
-        let offset = |started_ms: i64| (started_ms - call_start_ms).max(0);
-        steps[index].offset_ms = offset(files[0]);
-        for started_ms in &files[1..] {
-            let mut step = template.clone();
-            step.offset_ms = offset(*started_ms);
-            steps.push(step);
-            used.insert(steps.len() - 1);
-        }
-        expanded = true;
+        starts.insert(index, found);
     }
-    if expanded {
-        steps.sort_by_key(|step| step.offset_ms);
+    if starts.is_empty() {
+        return;
     }
+    let old = std::mem::take(steps);
+    for (index, step) in old.into_iter().enumerate() {
+        match starts.get(&index) {
+            None => steps.push(step),
+            Some(offsets) => steps.extend(offsets.iter().map(|offset| Step {
+                offset_ms: *offset,
+                ..step.clone()
+            })),
+        }
+    }
+    steps.sort_by_key(|step| step.offset_ms);
 }
 
 /// Tratto da salvare, con il file già al suo posto.
