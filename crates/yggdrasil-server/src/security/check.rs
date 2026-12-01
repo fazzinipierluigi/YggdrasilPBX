@@ -1,0 +1,875 @@
+//! Controllo dell'hardening (spec §6, §10.3, §10.5).
+//!
+//! Ogni controllo è una funzione pura su [`CheckInput`], un'istantanea della
+//! configurazione. [`gather_in_process`] la costruisce dallo stato del
+//! servizio (pagina e TUI), [`gather_cli`] dal documento `security_runtime`
+//! scritto dal servizio (comando `yggdrasil check-security`).
+
+use crate::AppState;
+use crate::config::{Config, DEFAULT_TRUSTED_PROXIES, Mode};
+use crate::security::RuntimeStatus;
+use mongodb::bson::{Bson, DateTime, Document, doc};
+use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use yggdrasil_asterisk_supervisor::{AsteriskState, security_log_path};
+use yggdrasil_db::{MongoContext, TenantSlug, list_active_tenants};
+use yggdrasil_telephony::security::{Access, SecuritySettings, Zone, load_settings};
+use yggdrasil_telephony::settings::PLATFORM_CONFIG_COLLECTION;
+
+/// `_id` del documento di `platform_config` scritto dal servizio.
+pub const RUNTIME_DOC_ID: &str = "security_runtime";
+
+/// Oltre questa età il documento `security_runtime` vale come assente
+/// (scelta del piano).
+pub const RUNTIME_MAX_AGE_S: u64 = 300;
+
+/// Il file di `security.log` deve essere stato letto negli ultimi 10 minuti.
+pub const SECURITY_LOG_MAX_AGE_S: i64 = 600;
+
+/// Lunghezza minima di una password non debole.
+pub const MIN_PASSWORD_CHARS: usize = 12;
+
+const DEFAULT_CONFIG_PATH: &str = "/etc/yggdrasil/config.toml";
+
+const UNVERIFIABLE: &str = "servizio non in esecuzione: non verificabile";
+
+// TODO(Task 8): i testi vivono in `yggdrasil_ui::security::CHECK_TEXTS`,
+// che il Task 8 scrive con la stessa forma; da sostituire con quel riferimento.
+/// Titolo e rimedio dei controlli: (id, titolo, rimedio). I primi dieci sono
+/// l'elenco del §6 della spec, poi l'ACL troncata (§10.5) e i trunk non
+/// risolti (§10.3).
+pub const CHECK_TEXTS: [(u8, &str, &str); 12] = [
+    (
+        1,
+        "Esposizione del pannello web",
+        "Metti il pannello dietro un proxy HTTPS (behind_proxy) o attiva direct_tls: su un indirizzo pubblico in HTTP le password viaggiano in chiaro. Con behind_proxy su un indirizzo pubblico, elenca i proxy in trusted_proxies.",
+    ),
+    (
+        2,
+        "ARI raggiungibile solo dal loopback",
+        "Imposta bindaddr = 127.0.0.1 in http.conf: ARI non deve ascoltare su altri indirizzi.",
+    ),
+    (
+        3,
+        "AMI spento",
+        "Imposta enabled = no in manager.conf: AstDB passa da ARI e l'AMI non serve.",
+    ),
+    (
+        4,
+        "Permessi dei file di configurazione",
+        "Togli ogni permesso agli altri utenti (chmod o-rwx) su config.toml, pjsip.conf, ari.conf e security.log.",
+    ),
+    (
+        5,
+        "Canale di sicurezza di Asterisk",
+        "Verifica che res_security_log sia caricato e che security.log sia leggibile dal servizio: senza, il rilevamento delle intrusioni SIP è cieco.",
+    ),
+    (
+        6,
+        "Rilevamento delle intrusioni",
+        "Attiva le regole di rilevamento in Sicurezza › Blocchi.",
+    ),
+    (
+        7,
+        "Password degli interni",
+        "Imposta password di almeno 12 caratteri, diverse dal numero dell'interno (si può rigenerare la password SIP dell'interno).",
+    ),
+    (
+        8,
+        "Accesso al pannello di piattaforma",
+        "Limita l'accesso del pannello di piattaforma alle sole reti fidate in Sicurezza › Reti.",
+    ),
+    (
+        9,
+        "Setup iniziale completato",
+        "Completa il wizard di setup: finché la piattaforma non è inizializzata, chiunque lo raggiunga può crearla.",
+    ),
+    (
+        10,
+        "Servizio senza privilegi",
+        "Avvia il servizio con un utente diverso da root e con NoNewPrivs attivo (NoNewPrivileges=yes in systemd).",
+    ),
+    (
+        11,
+        "ACL SIP completa",
+        "Ci sono più blocchi attivi di quelli che entrano nell'ACL SIP: i più vecchi restano solo nel database. Togli i blocchi non più necessari o blocca intere reti.",
+    ),
+    (
+        12,
+        "Trunk risolti",
+        "Alcuni host dei trunk non si risolvono e restano fuori dalle zone fidate: correggi il nome del trunk o il DNS.",
+    ),
+];
+
+/// Esito di un controllo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CheckLevel {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "avviso")]
+    Warning,
+    #[serde(rename = "errore")]
+    Error,
+}
+
+impl CheckLevel {
+    fn label(self) -> &'static str {
+        match self {
+            CheckLevel::Ok => "ok",
+            CheckLevel::Warning => "avviso",
+            CheckLevel::Error => "errore",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckResult {
+    pub id: u8,
+    pub level: CheckLevel,
+    pub title: String,
+    /// Come rimediare; vuoto se l'esito è `ok`.
+    pub remedy: String,
+}
+
+/// Istantanea su cui girano i controlli.
+#[derive(Debug, Clone)]
+pub struct CheckInput {
+    pub mode: Mode,
+    pub bind_addr: IpAddr,
+    /// `trusted_proxies` diverso dal predefinito (il loopback).
+    pub trusted_proxies_custom: bool,
+    /// `bindaddr` di `http.conf`; `None` se il file o la riga mancano.
+    pub http_conf_bindaddr: Option<String>,
+    /// `enabled` di `manager.conf`; `None` se il file o la riga mancano.
+    pub manager_enabled: Option<bool>,
+    /// Modo (`& 0o777`) dei file da controllare; `None` se il file manca.
+    pub file_modes: Vec<(PathBuf, Option<u32>)>,
+    pub asterisk_running: bool,
+    /// Stato osservato dal servizio; `None` se non si sa (CLI senza
+    /// documento recente).
+    pub runtime: Option<RuntimeStatus>,
+    /// Età del documento `security_runtime`, se letto.
+    pub runtime_age_s: Option<u64>,
+    pub settings: SecuritySettings,
+    /// (tenant, numero di interni con password debole).
+    pub weak_passwords: Vec<(String, u32)>,
+    pub platform_initialized: bool,
+    pub no_new_privs: Option<bool>,
+    pub uid: Option<u32>,
+    pub acl_truncated: bool,
+    pub unresolved_trunks: Vec<String>,
+    /// Controlli che non si sono potuti verificare (id, motivo senza segreti):
+    /// diventano avvisi «non verificabile».
+    pub unverifiable: Vec<(u8, String)>,
+    /// Ora del controllo (per l'età della lettura di `security.log`).
+    pub now: jiff::Timestamp,
+}
+
+fn text(id: u8) -> (&'static str, &'static str) {
+    CHECK_TEXTS
+        .iter()
+        .find(|(candidate, _, _)| *candidate == id)
+        .map(|(_, title, remedy)| (*title, *remedy))
+        .unwrap_or(("", ""))
+}
+
+fn result(id: u8, level: CheckLevel, detail: Option<String>) -> CheckResult {
+    let (title, remedy) = text(id);
+    let remedy = match (level, detail) {
+        (CheckLevel::Ok, _) => String::new(),
+        (_, None) => remedy.to_string(),
+        (_, Some(detail)) => format!("{detail}. {remedy}"),
+    };
+    CheckResult {
+        id,
+        level,
+        title: title.to_string(),
+        remedy,
+    }
+}
+
+fn is_loopback(addr: IpAddr) -> bool {
+    yggdrasil_telephony::security::canonical_ip(addr).is_loopback()
+}
+
+/// `true` se il valore di `bindaddr` è solo un indirizzo di loopback.
+fn bindaddr_is_loopback(value: &str) -> bool {
+    if value.trim().eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    value
+        .trim()
+        .parse::<IpAddr>()
+        .map(is_loopback)
+        .unwrap_or(false)
+}
+
+/// Password debole: meno di 12 caratteri o uguale al numero dell'interno.
+pub fn is_weak_password(number: &str, password: &str) -> bool {
+    password.chars().count() < MIN_PASSWORD_CHARS || password == number
+}
+
+/// I controlli, nell'ordine della spec, più ACL troncata e trunk non risolti.
+pub fn run_checks(input: &CheckInput) -> Vec<CheckResult> {
+    let mut results = vec![
+        check_web_exposure(input),
+        check_ari(input),
+        check_ami(input),
+        check_file_modes(input),
+        check_security_channel(input),
+        check_detection(input),
+        check_weak_passwords(input),
+        check_platform_access(input),
+        check_platform_initialized(input),
+        check_privileges(input),
+        check_acl_truncated(input),
+        check_unresolved_trunks(input),
+    ];
+    for (id, reason) in &input.unverifiable {
+        if let Some(slot) = results.iter_mut().find(|check| check.id == *id) {
+            *slot = result(
+                *id,
+                CheckLevel::Warning,
+                Some(format!("non verificabile: {reason}")),
+            );
+        }
+    }
+    results
+}
+
+fn check_web_exposure(input: &CheckInput) -> CheckResult {
+    let public = !is_loopback(input.bind_addr);
+    match &input.mode {
+        Mode::DirectHttp if public => result(
+            1,
+            CheckLevel::Error,
+            Some(format!(
+                "Il pannello ascolta in HTTP su {}: le password passano in chiaro",
+                input.bind_addr
+            )),
+        ),
+        Mode::BehindProxy if public && !input.trusted_proxies_custom => result(
+            1,
+            CheckLevel::Warning,
+            Some(
+                "Dietro proxy su un indirizzo non locale, ma trusted_proxies è il predefinito (loopback)"
+                    .to_string(),
+            ),
+        ),
+        _ => result(1, CheckLevel::Ok, None),
+    }
+}
+
+fn check_ari(input: &CheckInput) -> CheckResult {
+    match input.http_conf_bindaddr.as_deref() {
+        Some(value) if bindaddr_is_loopback(value) => result(2, CheckLevel::Ok, None),
+        Some(value) => result(
+            2,
+            CheckLevel::Error,
+            Some(format!("ARI ascolta su {}", value.trim())),
+        ),
+        None => result(
+            2,
+            CheckLevel::Warning,
+            Some("http.conf non letto: non verificabile".to_string()),
+        ),
+    }
+}
+
+fn check_ami(input: &CheckInput) -> CheckResult {
+    // Senza `manager.conf` Asterisk 22 tiene l'AMI spento.
+    match input.manager_enabled {
+        Some(true) => result(
+            3,
+            CheckLevel::Error,
+            Some("manager.conf attiva l'AMI".to_string()),
+        ),
+        _ => result(3, CheckLevel::Ok, None),
+    }
+}
+
+fn check_file_modes(input: &CheckInput) -> CheckResult {
+    let exposed: Vec<String> = input
+        .file_modes
+        .iter()
+        .filter_map(|(path, mode)| {
+            let mode = (*mode)?;
+            (mode & 0o007 != 0).then(|| {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                format!("{name} ({mode:04o})")
+            })
+        })
+        .collect();
+    if exposed.is_empty() {
+        result(4, CheckLevel::Ok, None)
+    } else {
+        result(
+            4,
+            CheckLevel::Error,
+            Some(format!("Leggibili da altri: {}", exposed.join(", "))),
+        )
+    }
+}
+
+fn check_security_channel(input: &CheckInput) -> CheckResult {
+    let Some(runtime) = &input.runtime else {
+        return result(5, CheckLevel::Warning, Some(UNVERIFIABLE.to_string()));
+    };
+    if !input.asterisk_running {
+        return result(5, CheckLevel::Ok, None);
+    }
+    if runtime.security_module_loaded != Some(true) {
+        return result(
+            5,
+            CheckLevel::Error,
+            Some("Il canale di sicurezza di Asterisk non è attivo".to_string()),
+        );
+    }
+    let fresh = runtime.security_log_read_at.is_some_and(|at| {
+        input.now.as_second().saturating_sub(at.as_second()) <= SECURITY_LOG_MAX_AGE_S
+    });
+    if fresh {
+        result(5, CheckLevel::Ok, None)
+    } else {
+        result(
+            5,
+            CheckLevel::Error,
+            Some("security.log non letto negli ultimi 10 minuti".to_string()),
+        )
+    }
+}
+
+fn check_detection(input: &CheckInput) -> CheckResult {
+    let rules = [
+        &input.settings.sip_password,
+        &input.settings.sip_scan,
+        &input.settings.web_login,
+    ];
+    let enabled = rules.iter().filter(|rule| rule.enabled).count();
+    if enabled == 0 {
+        return result(
+            6,
+            CheckLevel::Error,
+            Some("Tutte le regole di rilevamento sono spente".to_string()),
+        );
+    }
+    let Some(runtime) = &input.runtime else {
+        return result(6, CheckLevel::Warning, Some(UNVERIFIABLE.to_string()));
+    };
+    if !runtime.detector_running {
+        return result(
+            6,
+            CheckLevel::Error,
+            Some("Il rilevatore delle intrusioni non sta girando".to_string()),
+        );
+    }
+    if enabled < rules.len() {
+        return result(
+            6,
+            CheckLevel::Warning,
+            Some("Alcune regole di rilevamento sono spente".to_string()),
+        );
+    }
+    result(6, CheckLevel::Ok, None)
+}
+
+fn check_weak_passwords(input: &CheckInput) -> CheckResult {
+    let weak: Vec<String> = input
+        .weak_passwords
+        .iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(tenant, count)| format!("{tenant}: {count}"))
+        .collect();
+    if weak.is_empty() {
+        result(7, CheckLevel::Ok, None)
+    } else {
+        result(
+            7,
+            CheckLevel::Warning,
+            Some(format!(
+                "Interni con password debole per tenant: {}",
+                weak.join(", ")
+            )),
+        )
+    }
+}
+
+fn check_platform_access(input: &CheckInput) -> CheckResult {
+    let trusted = input
+        .settings
+        .networks
+        .iter()
+        .any(|entry| entry.zone == Zone::Trusted);
+    if input.settings.access.web_platform == Access::All && trusted {
+        result(
+            8,
+            CheckLevel::Warning,
+            Some(
+                "Il pannello di piattaforma è aperto a tutti, pur con reti fidate configurate"
+                    .to_string(),
+            ),
+        )
+    } else {
+        result(8, CheckLevel::Ok, None)
+    }
+}
+
+fn check_platform_initialized(input: &CheckInput) -> CheckResult {
+    if input.platform_initialized {
+        result(9, CheckLevel::Ok, None)
+    } else {
+        result(
+            9,
+            CheckLevel::Error,
+            Some("La piattaforma non è inizializzata".to_string()),
+        )
+    }
+}
+
+fn check_privileges(input: &CheckInput) -> CheckResult {
+    let mut problems = Vec::new();
+    if input.uid == Some(0) {
+        problems.push("Il servizio gira come root");
+    }
+    if input.no_new_privs == Some(false) {
+        problems.push("NoNewPrivs non è attivo");
+    }
+    if !problems.is_empty() {
+        return result(10, CheckLevel::Error, Some(problems.join("; ")));
+    }
+    if input.uid.is_none() || input.no_new_privs.is_none() {
+        return result(10, CheckLevel::Warning, Some(UNVERIFIABLE.to_string()));
+    }
+    result(10, CheckLevel::Ok, None)
+}
+
+fn check_acl_truncated(input: &CheckInput) -> CheckResult {
+    if input.acl_truncated {
+        result(
+            11,
+            CheckLevel::Warning,
+            Some("L'ACL SIP lascia fuori dei blocchi attivi (oltre il massimo)".to_string()),
+        )
+    } else {
+        result(11, CheckLevel::Ok, None)
+    }
+}
+
+fn check_unresolved_trunks(input: &CheckInput) -> CheckResult {
+    if input.unresolved_trunks.is_empty() {
+        result(12, CheckLevel::Ok, None)
+    } else {
+        result(
+            12,
+            CheckLevel::Warning,
+            Some(format!(
+                "Host non risolti: {}",
+                input.unresolved_trunks.join(", ")
+            )),
+        )
+    }
+}
+
+/// Una riga per controllo: esito, titolo e, se non è `ok`, il rimedio.
+pub fn render_report(results: &[CheckResult]) -> String {
+    let mut out = String::new();
+    for check in results {
+        let level = check.level.label();
+        if check.level == CheckLevel::Ok {
+            out.push_str(&format!("[{level}] {}. {}\n", check.id, check.title));
+        } else {
+            out.push_str(&format!(
+                "[{level}] {}. {}: {}\n",
+                check.id, check.title, check.remedy
+            ));
+        }
+    }
+    out
+}
+
+/// 0 senza errori, 1 con almeno un errore.
+pub fn exit_code(results: &[CheckResult]) -> u8 {
+    u8::from(results.iter().any(|check| check.level == CheckLevel::Error))
+}
+
+// ------------------------------------------------------------ raccolta ----
+
+static CONFIG_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// Percorso di `config.toml` in uso, per il controllo dei permessi. Lo
+/// imposta `main`; senza, vale il predefinito.
+pub fn set_config_path(path: PathBuf) {
+    let _ = CONFIG_PATH.set(path);
+}
+
+fn config_path() -> PathBuf {
+    CONFIG_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_PATH))
+}
+
+/// Valore di `key` nella prima sezione `[section]` di un file `.conf`.
+fn conf_value(text: &str, section: &str, key: &str) -> Option<String> {
+    let mut current = "";
+    for line in text.lines() {
+        let line = line.split(';').next().unwrap_or("").trim();
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            current = name.trim();
+        } else if current == section
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim() == key
+        {
+            return Some(v.trim().to_string());
+        }
+    }
+    None
+}
+
+fn conf_flag(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "yes" | "true" | "on" | "1" => Some(true),
+        "no" | "false" | "off" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn file_mode(path: &Path) -> Option<u32> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|meta| meta.permissions().mode() & 0o777)
+}
+
+/// `NoNewPrivs` e uid effettivo da `/proc/self/status`.
+pub fn parse_proc_status(status: &str) -> (Option<bool>, Option<u32>) {
+    let mut no_new_privs = None;
+    let mut uid = None;
+    for line in status.lines() {
+        if let Some(value) = line.strip_prefix("NoNewPrivs:") {
+            no_new_privs = value.trim().parse::<u8>().ok().map(|v| v != 0);
+        } else if let Some(value) = line.strip_prefix("Uid:") {
+            // real, effective, saved, fs
+            uid = value
+                .split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse::<u32>().ok());
+        }
+    }
+    (no_new_privs, uid)
+}
+
+/// Informazioni del processo corrente.
+pub fn process_info() -> (Option<bool>, Option<u32>) {
+    std::fs::read_to_string("/proc/self/status")
+        .map(|status| parse_proc_status(&status))
+        .unwrap_or((None, None))
+}
+
+fn trusted_proxies_custom(config: &Config) -> bool {
+    if config.mode != Mode::BehindProxy {
+        return false;
+    }
+    let default: Vec<_> = DEFAULT_TRUSTED_PROXIES
+        .iter()
+        .filter_map(|value| yggdrasil_telephony::security::Cidr::parse(value).ok())
+        .collect();
+    config.trusted_proxies != default
+}
+
+/// Interni con password debole, per tenant attivo.
+/// Il secondo valore è `true` se una lettura è fallita.
+async fn weak_passwords(mongo: &MongoContext) -> (Vec<(String, u32)>, bool) {
+    let tenants = match list_active_tenants(mongo).await {
+        Ok(tenants) => tenants,
+        Err(error) => {
+            tracing::warn!("controllo password: elenco dei tenant non letto: {error}");
+            return (Vec::new(), true);
+        }
+    };
+    let mut failed = false;
+    let mut out = Vec::new();
+    for tenant in tenants {
+        let Ok(slug) = TenantSlug::parse(&tenant.slug) else {
+            failed = true;
+            continue;
+        };
+        match yggdrasil_telephony::extension::list_extensions(&mongo.tenant(&slug)).await {
+            Ok(extensions) => {
+                let count = extensions
+                    .iter()
+                    .filter(|e| is_weak_password(&e.number, &e.sip_password))
+                    .count();
+                out.push((tenant.slug, u32::try_from(count).unwrap_or(u32::MAX)));
+            }
+            Err(error) => {
+                failed = true;
+                tracing::warn!(
+                    "controllo password: interni del tenant {} non letti: {error}",
+                    tenant.slug
+                );
+            }
+        }
+    }
+    (out, failed)
+}
+
+/// Parti dell'istantanea che non dipendono da dove gira il controllo.
+async fn gather_common(
+    config: &Config,
+    mongo: &MongoContext,
+    asterisk_config_dir: Option<&Path>,
+) -> CheckInput {
+    // Una lettura fallita non vale mai «ok» né un valore predefinito: il
+    // controllo che ne dipende diventa un avviso «non verificabile». Il
+    // motivo è fisso, il dettaglio va solo nel log.
+    const READ_FAILED: &str = "lettura da MongoDB non riuscita";
+    let mut unverifiable: Vec<(u8, String)> = Vec::new();
+    let settings = match load_settings(&mongo.control()).await {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::warn!("controllo sicurezza: impostazioni non lette: {error}");
+            unverifiable.push((6, READ_FAILED.to_string()));
+            unverifiable.push((8, READ_FAILED.to_string()));
+            SecuritySettings::default()
+        }
+    };
+    let platform_initialized =
+        match yggdrasil_auth::bootstrap::is_platform_bootstrapped(mongo).await {
+            Ok(initialized) => initialized,
+            Err(error) => {
+                tracing::warn!("controllo sicurezza: stato della piattaforma non letto: {error}");
+                unverifiable.push((9, READ_FAILED.to_string()));
+                true
+            }
+        };
+    let (weak, weak_failed) = weak_passwords(mongo).await;
+    if weak_failed {
+        unverifiable.push((7, READ_FAILED.to_string()));
+    }
+
+    let read = |name: &str| {
+        asterisk_config_dir.and_then(|dir| std::fs::read_to_string(dir.join(name)).ok())
+    };
+    let http_conf_bindaddr = read("http.conf").and_then(|t| conf_value(&t, "general", "bindaddr"));
+    let manager_enabled = read("manager.conf")
+        .and_then(|t| conf_value(&t, "general", "enabled"))
+        .and_then(|v| conf_flag(&v));
+
+    let mut files = vec![config_path()];
+    if let Some(dir) = asterisk_config_dir {
+        files.push(dir.join("pjsip.conf"));
+        files.push(dir.join("ari.conf"));
+    }
+    files.push(security_log_path(&crate::config::asterisk_log_path(
+        &config.logging,
+    )));
+    let file_modes = files
+        .into_iter()
+        .map(|path| {
+            let mode = file_mode(&path);
+            (path, mode)
+        })
+        .collect();
+
+    CheckInput {
+        mode: config.mode.clone(),
+        bind_addr: config.bind_addr,
+        trusted_proxies_custom: trusted_proxies_custom(config),
+        http_conf_bindaddr,
+        manager_enabled,
+        file_modes,
+        asterisk_running: false,
+        runtime: None,
+        runtime_age_s: None,
+        settings,
+        weak_passwords: weak,
+        platform_initialized,
+        no_new_privs: None,
+        uid: None,
+        acl_truncated: false,
+        unresolved_trunks: Vec::new(),
+        unverifiable,
+        now: jiff::Timestamp::now(),
+    }
+}
+
+/// Istantanea per la pagina e la TUI: usa lo stato in memoria.
+pub async fn gather_in_process(state: &AppState, config: &Config) -> CheckInput {
+    let mut input = gather_common(config, &state.mongo, Some(&state.asterisk_config_dir)).await;
+    let runtime = state.security.runtime();
+    let (no_new_privs, uid) = process_info();
+    input.asterisk_running = state.asterisk_status.borrow().state == AsteriskState::Running;
+    input.acl_truncated = runtime.acl_truncated;
+    input.unresolved_trunks = runtime.unresolved_trunks.clone();
+    input.runtime = Some(runtime);
+    input.runtime_age_s = Some(0);
+    input.no_new_privs = no_new_privs;
+    input.uid = uid;
+    input
+}
+
+fn runtime_doc(
+    runtime: &RuntimeStatus,
+    asterisk_running: bool,
+    no_new_privs: Option<bool>,
+    uid: Option<u32>,
+) -> Document {
+    let mut doc = doc! {
+        "_id": RUNTIME_DOC_ID,
+        "updated_at": DateTime::now(),
+        "detector_running": runtime.detector_running,
+        "asterisk_running": asterisk_running,
+        "acl_truncated": runtime.acl_truncated,
+        "unresolved_trunks": runtime.unresolved_trunks.clone(),
+    };
+    doc.insert(
+        "no_new_privs",
+        no_new_privs.map_or(Bson::Null, Bson::Boolean),
+    );
+    doc.insert("uid", uid.map_or(Bson::Null, |u| Bson::Int64(i64::from(u))));
+    doc.insert(
+        "security_log_read_at",
+        runtime.security_log_read_at.map_or(Bson::Null, |at| {
+            Bson::DateTime(DateTime::from_millis(at.as_millisecond()))
+        }),
+    );
+    doc.insert(
+        "security_module_loaded",
+        runtime
+            .security_module_loaded
+            .map_or(Bson::Null, Bson::Boolean),
+    );
+    doc
+}
+
+/// Scrive lo stato osservato nel documento `security_runtime`, letto da
+/// `yggdrasil check-security`.
+pub async fn write_runtime_doc(state: &AppState) -> Result<(), mongodb::error::Error> {
+    let (no_new_privs, uid) = process_info();
+    let asterisk_running = state.asterisk_status.borrow().state == AsteriskState::Running;
+    let doc = runtime_doc(
+        &state.security.runtime(),
+        asterisk_running,
+        no_new_privs,
+        uid,
+    );
+    state
+        .mongo
+        .control()
+        .collection::<Document>(PLATFORM_CONFIG_COLLECTION)
+        .replace_one(doc! { "_id": RUNTIME_DOC_ID }, doc)
+        .upsert(true)
+        .await
+        .map(|_| ())
+}
+
+/// Stato letto dal documento `security_runtime`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeDocument {
+    pub runtime: RuntimeStatus,
+    pub asterisk_running: bool,
+    pub no_new_privs: Option<bool>,
+    pub uid: Option<u32>,
+    pub age_s: u64,
+}
+
+/// Interpreta il documento; `None` se manca o è più vecchio di
+/// [`RUNTIME_MAX_AGE_S`].
+pub fn parse_runtime_doc(doc: Option<&Document>, now: DateTime) -> Option<RuntimeDocument> {
+    let doc = doc?;
+    let updated = doc.get_datetime("updated_at").ok()?;
+    let age_ms = now
+        .timestamp_millis()
+        .saturating_sub(updated.timestamp_millis());
+    let age_s = u64::try_from(age_ms / 1000).unwrap_or(0);
+    if age_s > RUNTIME_MAX_AGE_S {
+        return None;
+    }
+    let flag = |key: &str| doc.get_bool(key).ok();
+    let read_at = doc
+        .get_datetime("security_log_read_at")
+        .ok()
+        .and_then(|at| jiff::Timestamp::from_millisecond(at.timestamp_millis()).ok());
+    let unresolved = doc
+        .get_array("unresolved_trunks")
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(RuntimeDocument {
+        runtime: RuntimeStatus {
+            detector_running: flag("detector_running").unwrap_or(false),
+            security_log_read_at: read_at,
+            security_module_loaded: flag("security_module_loaded"),
+            acl_truncated: flag("acl_truncated").unwrap_or(false),
+            unresolved_trunks: unresolved,
+            trunk_ips: Vec::new(),
+        },
+        asterisk_running: flag("asterisk_running").unwrap_or(false),
+        no_new_privs: flag("no_new_privs"),
+        uid: doc
+            .get_i64("uid")
+            .ok()
+            .and_then(|uid| u32::try_from(uid).ok()),
+        age_s,
+    })
+}
+
+/// Istantanea per la CLI: usa il documento `security_runtime`. Senza un
+/// documento recente i controlli 5, 6 e 10 sono avvisi «non verificabile».
+pub async fn gather_cli(config: &Config, mongo: &MongoContext) -> CheckInput {
+    let asterisk_config_dir = yggdrasil_asterisk_supervisor::load_config(&mongo.control())
+        .await
+        .ok()
+        .map(|supervisor| supervisor.config_dir);
+    let mut input = gather_common(config, mongo, asterisk_config_dir.as_deref()).await;
+    let stored = mongo
+        .control()
+        .collection::<Document>(PLATFORM_CONFIG_COLLECTION)
+        .find_one(doc! { "_id": RUNTIME_DOC_ID })
+        .await
+        .ok()
+        .flatten();
+    if let Some(found) = parse_runtime_doc(stored.as_ref(), DateTime::now()) {
+        input.asterisk_running = found.asterisk_running;
+        input.acl_truncated = found.runtime.acl_truncated;
+        input.unresolved_trunks = found.runtime.unresolved_trunks.clone();
+        input.runtime = Some(found.runtime);
+        input.runtime_age_s = Some(found.age_s);
+        input.no_new_privs = found.no_new_privs;
+        input.uid = found.uid;
+    }
+    input
+}
+
+/// URI di MongoDB della CLI: `MONGODB_URI` dall'ambiente o, se manca, la
+/// riga `MONGODB_URI=` di `yggdrasil.env` nella cartella di `config_path`.
+pub fn mongodb_uri(env_value: Option<String>, config_path: &Path) -> String {
+    if let Some(value) = env_value.filter(|v| !v.is_empty()) {
+        return value;
+    }
+    let from_file = config_path
+        .parent()
+        .map(|dir| dir.join("yggdrasil.env"))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                let line = line.trim();
+                let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+                let value = line.strip_prefix("MONGODB_URI")?.trim_start();
+                let value = value.strip_prefix('=')?;
+                let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
+                (!value.is_empty()).then(|| value.to_string())
+            })
+        });
+    from_file.unwrap_or_else(|| "mongodb://localhost:27017/".to_string())
+}

@@ -1,0 +1,438 @@
+//! Controllo dell'hardening. Le funzioni di controllo sono pure; solo
+//! `cli_without_runtime_reports_unverifiable_as_warnings` usa MongoDB.
+
+mod common;
+
+use std::net::IpAddr;
+use std::path::PathBuf;
+use yggdrasil_server::Mode;
+use yggdrasil_server::security::RuntimeStatus;
+use yggdrasil_server::security::check::{
+    CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, exit_code, is_weak_password, mongodb_uri,
+    parse_proc_status, parse_runtime_doc, render_report, run_checks,
+};
+use yggdrasil_telephony::security::{
+    Access, Cidr, NetworkEntry, RuleSettings, SecuritySettings, Zone,
+};
+
+fn ip(text: &str) -> IpAddr {
+    text.parse().unwrap()
+}
+
+fn now() -> jiff::Timestamp {
+    jiff::Timestamp::from_second(1_800_000_000).unwrap()
+}
+
+fn healthy_runtime() -> RuntimeStatus {
+    RuntimeStatus {
+        detector_running: true,
+        security_log_read_at: Some(now()),
+        security_module_loaded: Some(true),
+        ..RuntimeStatus::default()
+    }
+}
+
+/// Istantanea senza alcun problema.
+fn healthy() -> CheckInput {
+    CheckInput {
+        mode: Mode::BehindProxy,
+        bind_addr: ip("127.0.0.1"),
+        trusted_proxies_custom: false,
+        http_conf_bindaddr: Some("127.0.0.1".to_string()),
+        manager_enabled: Some(false),
+        file_modes: vec![
+            (PathBuf::from("/etc/yggdrasil/config.toml"), Some(0o640)),
+            (PathBuf::from("/var/lib/asterisk/etc/ari.conf"), Some(0o600)),
+        ],
+        asterisk_running: true,
+        runtime: Some(healthy_runtime()),
+        runtime_age_s: Some(10),
+        settings: SecuritySettings::default(),
+        weak_passwords: vec![("acme".to_string(), 0)],
+        platform_initialized: true,
+        no_new_privs: Some(true),
+        uid: Some(998),
+        acl_truncated: false,
+        unresolved_trunks: Vec::new(),
+        unverifiable: Vec::new(),
+        now: now(),
+    }
+}
+
+fn level(results: &[CheckResult], id: u8) -> CheckLevel {
+    results.iter().find(|r| r.id == id).unwrap().level
+}
+
+fn find(results: &[CheckResult], id: u8) -> &CheckResult {
+    results.iter().find(|r| r.id == id).unwrap()
+}
+
+#[test]
+fn healthy_input_has_twelve_ok_results_in_spec_order() {
+    let results = run_checks(&healthy());
+    let ids: Vec<u8> = results.iter().map(|r| r.id).collect();
+    assert_eq!(ids, (1..=12).collect::<Vec<u8>>());
+    assert!(results.iter().all(|r| r.level == CheckLevel::Ok));
+    for (result, (id, title, _)) in results.iter().zip(CHECK_TEXTS) {
+        assert_eq!((result.id, result.title.as_str()), (id, title));
+    }
+}
+
+#[test]
+fn direct_http_on_public_address_is_an_error() {
+    let mut input = healthy();
+    input.mode = Mode::DirectHttp;
+    input.bind_addr = ip("0.0.0.0");
+    assert_eq!(level(&run_checks(&input), 1), CheckLevel::Error);
+    input.bind_addr = ip("192.0.2.10");
+    assert_eq!(level(&run_checks(&input), 1), CheckLevel::Error);
+}
+
+#[test]
+fn direct_http_on_loopback_is_ok() {
+    let mut input = healthy();
+    input.mode = Mode::DirectHttp;
+    for addr in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+        input.bind_addr = ip(addr);
+        assert_eq!(level(&run_checks(&input), 1), CheckLevel::Ok, "{addr}");
+    }
+}
+
+#[test]
+fn behind_proxy_with_default_proxies_on_public_bind_warns() {
+    let mut input = healthy();
+    input.bind_addr = ip("10.0.0.5");
+    assert_eq!(level(&run_checks(&input), 1), CheckLevel::Warning);
+    input.trusted_proxies_custom = true;
+    assert_eq!(level(&run_checks(&input), 1), CheckLevel::Ok);
+}
+
+#[test]
+fn ari_bound_elsewhere_than_loopback_is_an_error() {
+    let mut input = healthy();
+    input.http_conf_bindaddr = Some("0.0.0.0".to_string());
+    assert_eq!(level(&run_checks(&input), 2), CheckLevel::Error);
+    input.http_conf_bindaddr = Some("10.0.0.5".to_string());
+    assert_eq!(level(&run_checks(&input), 2), CheckLevel::Error);
+    input.http_conf_bindaddr = Some("::1".to_string());
+    assert_eq!(level(&run_checks(&input), 2), CheckLevel::Ok);
+    input.http_conf_bindaddr = Some("localhost".to_string());
+    assert_eq!(level(&run_checks(&input), 2), CheckLevel::Ok);
+    input.http_conf_bindaddr = None;
+    assert_eq!(level(&run_checks(&input), 2), CheckLevel::Warning);
+}
+
+#[test]
+fn ami_enabled_is_an_error() {
+    let mut input = healthy();
+    input.manager_enabled = Some(true);
+    assert_eq!(level(&run_checks(&input), 3), CheckLevel::Error);
+    input.manager_enabled = None;
+    assert_eq!(level(&run_checks(&input), 3), CheckLevel::Ok);
+}
+
+#[test]
+fn world_readable_config_is_an_error() {
+    let mut input = healthy();
+    input
+        .file_modes
+        .push((PathBuf::from("/etc/yggdrasil/pjsip.conf"), Some(0o644)));
+    let results = run_checks(&input);
+    assert_eq!(level(&results, 4), CheckLevel::Error);
+    assert!(find(&results, 4).remedy.contains("pjsip.conf"));
+    // Un file assente non è un errore.
+    let mut input = healthy();
+    input
+        .file_modes
+        .push((PathBuf::from("/etc/yggdrasil/pjsip.conf"), None));
+    assert_eq!(level(&run_checks(&input), 4), CheckLevel::Ok);
+    // Il log di sicurezza è 0600 per la spec: 0666 è un errore.
+    let mut input = healthy();
+    input.file_modes.push((
+        PathBuf::from("/var/log/yggdrasil/security.log"),
+        Some(0o666),
+    ));
+    assert_eq!(level(&run_checks(&input), 4), CheckLevel::Error);
+}
+
+#[test]
+fn security_channel_missing_or_stale_is_an_error_when_asterisk_runs() {
+    let mut input = healthy();
+    input.runtime.as_mut().unwrap().security_module_loaded = Some(false);
+    assert_eq!(level(&run_checks(&input), 5), CheckLevel::Error);
+
+    let mut input = healthy();
+    input.runtime.as_mut().unwrap().security_log_read_at = None;
+    assert_eq!(level(&run_checks(&input), 5), CheckLevel::Error);
+
+    let mut input = healthy();
+    input.runtime.as_mut().unwrap().security_log_read_at =
+        Some(now() - std::time::Duration::from_secs(601));
+    assert_eq!(level(&run_checks(&input), 5), CheckLevel::Error);
+
+    let mut input = healthy();
+    input.runtime.as_mut().unwrap().security_log_read_at =
+        Some(now() - std::time::Duration::from_secs(600));
+    assert_eq!(level(&run_checks(&input), 5), CheckLevel::Ok);
+
+    // Asterisk spento: il canale non si applica.
+    let mut input = healthy();
+    input.asterisk_running = false;
+    input.runtime.as_mut().unwrap().security_module_loaded = Some(false);
+    assert_eq!(level(&run_checks(&input), 5), CheckLevel::Ok);
+}
+
+#[test]
+fn all_rules_off_is_an_error_some_off_warns() {
+    let off = RuleSettings {
+        enabled: false,
+        ..SecuritySettings::default().sip_scan
+    };
+    let mut input = healthy();
+    input.settings.sip_scan = off;
+    assert_eq!(level(&run_checks(&input), 6), CheckLevel::Warning);
+    input.settings.sip_password = off;
+    input.settings.web_login = off;
+    assert_eq!(level(&run_checks(&input), 6), CheckLevel::Error);
+    // Anche senza stato osservato: tutte spente è un errore.
+    input.runtime = None;
+    assert_eq!(level(&run_checks(&input), 6), CheckLevel::Error);
+
+    let mut input = healthy();
+    input.runtime.as_mut().unwrap().detector_running = false;
+    assert_eq!(level(&run_checks(&input), 6), CheckLevel::Error);
+}
+
+#[test]
+fn weak_passwords_are_counted_per_tenant_without_names() {
+    assert!(is_weak_password("201", "abcdefghijk"));
+    assert!(!is_weak_password("201", "abcdefghijkl"));
+    assert!(is_weak_password("123456789012", "123456789012"));
+    // I caratteri, non i byte.
+    assert!(is_weak_password("201", "àèìòùàèìòù"));
+    assert!(!is_weak_password("201", "àèìòùàèìòùà!"));
+
+    let mut input = healthy();
+    input.weak_passwords = vec![
+        ("acme".to_string(), 3),
+        ("beta".to_string(), 0),
+        ("gamma".to_string(), 1),
+    ];
+    let results = run_checks(&input);
+    let check = find(&results, 7);
+    assert_eq!(check.level, CheckLevel::Warning);
+    assert!(check.remedy.contains("acme: 3") && check.remedy.contains("gamma: 1"));
+    assert!(!check.remedy.contains("beta"));
+}
+
+#[test]
+fn platform_access_all_with_trusted_networks_warns() {
+    let trusted = NetworkEntry {
+        network: Cidr::parse("10.0.0.0/8").unwrap(),
+        zone: Zone::Trusted,
+        note: None,
+    };
+    let mut input = healthy();
+    input.settings.networks = vec![trusted.clone()];
+    assert_eq!(level(&run_checks(&input), 8), CheckLevel::Warning);
+    input.settings.access.web_platform = Access::TrustedOnly;
+    assert_eq!(level(&run_checks(&input), 8), CheckLevel::Ok);
+    // Una rete bloccata non è una rete fidata.
+    let mut input = healthy();
+    input.settings.networks = vec![NetworkEntry {
+        zone: Zone::Blocked,
+        ..trusted
+    }];
+    assert_eq!(level(&run_checks(&input), 8), CheckLevel::Ok);
+}
+
+#[test]
+fn uninitialized_platform_is_an_error() {
+    let mut input = healthy();
+    input.platform_initialized = false;
+    assert_eq!(level(&run_checks(&input), 9), CheckLevel::Error);
+}
+
+#[test]
+fn running_as_root_or_without_no_new_privs_is_an_error() {
+    let mut input = healthy();
+    input.uid = Some(0);
+    assert_eq!(level(&run_checks(&input), 10), CheckLevel::Error);
+    let mut input = healthy();
+    input.no_new_privs = Some(false);
+    assert_eq!(level(&run_checks(&input), 10), CheckLevel::Error);
+    let mut input = healthy();
+    input.no_new_privs = None;
+    input.uid = None;
+    assert_eq!(level(&run_checks(&input), 10), CheckLevel::Warning);
+
+    let status = "Name:\tyggdrasil\nUid:\t998\t998\t998\t998\nNoNewPrivs:\t1\n";
+    assert_eq!(parse_proc_status(status), (Some(true), Some(998)));
+    let status = "Uid:\t1000\t0\t0\t0\nNoNewPrivs:\t0\n";
+    assert_eq!(parse_proc_status(status), (Some(false), Some(0)));
+}
+
+#[test]
+fn truncated_acl_and_unresolved_trunks_warn() {
+    let mut input = healthy();
+    input.acl_truncated = true;
+    input.unresolved_trunks = vec!["sip.example.net".to_string()];
+    let results = run_checks(&input);
+    assert_eq!(level(&results, 11), CheckLevel::Warning);
+    assert_eq!(level(&results, 12), CheckLevel::Warning);
+    assert!(find(&results, 12).remedy.contains("sip.example.net"));
+}
+
+#[test]
+fn exit_code_is_1_only_with_errors() {
+    assert_eq!(exit_code(&run_checks(&healthy())), 0);
+    let mut warn = healthy();
+    warn.acl_truncated = true;
+    assert_eq!(exit_code(&run_checks(&warn)), 0);
+    let mut error = healthy();
+    error.platform_initialized = false;
+    let results = run_checks(&error);
+    assert_eq!(exit_code(&results), 1);
+    let report = render_report(&results);
+    assert_eq!(report.lines().count(), 12);
+    assert!(report.contains("[errore] 9."));
+    assert!(report.contains("[ok] 1."));
+}
+
+#[test]
+fn levels_serialize_in_italian() {
+    let json = serde_json::to_string(&[CheckLevel::Ok, CheckLevel::Warning, CheckLevel::Error]);
+    assert_eq!(json.unwrap(), r#"["ok","avviso","errore"]"#);
+}
+
+#[test]
+fn runtime_doc_older_than_five_minutes_counts_as_missing() {
+    use mongodb::bson::{DateTime, doc};
+    let at = DateTime::from_millis(1_800_000_000_000);
+    let stored = doc! {
+        "_id": "security_runtime", "updated_at": at, "detector_running": true,
+        "asterisk_running": true, "acl_truncated": true,
+        "unresolved_trunks": ["sip.example.net"], "no_new_privs": true, "uid": 998_i64,
+        "security_module_loaded": true,
+    };
+    let fresh = parse_runtime_doc(Some(&stored), DateTime::from_millis(1_800_000_060_000)).unwrap();
+    assert!(fresh.runtime.detector_running && fresh.runtime.acl_truncated);
+    assert_eq!(fresh.uid, Some(998));
+    assert_eq!(fresh.age_s, 60);
+    assert!(parse_runtime_doc(Some(&stored), DateTime::from_millis(1_800_000_301_000)).is_none());
+    assert!(parse_runtime_doc(None, at).is_none());
+}
+
+#[test]
+fn cli_reads_mongodb_uri_from_the_env_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        dir.path().join("yggdrasil.env"),
+        "# commento\nYGGDRASIL_SESSION_KEY=abc\nMONGODB_URI=\"mongodb://db.internal:27017/\"\n",
+    )
+    .unwrap();
+    assert_eq!(mongodb_uri(None, &config), "mongodb://db.internal:27017/");
+    // La variabile d'ambiente ha la precedenza.
+    assert_eq!(
+        mongodb_uri(Some("mongodb://env:1/".to_string()), &config),
+        "mongodb://env:1/"
+    );
+    // Senza file né variabile: il predefinito del servizio.
+    let empty = tempfile::tempdir().unwrap();
+    assert_eq!(
+        mongodb_uri(None, &empty.path().join("config.toml")),
+        "mongodb://localhost:27017/"
+    );
+}
+
+#[test]
+fn failed_reads_are_unverifiable_warnings_never_ok_or_errors() {
+    let mut input = healthy();
+    input.platform_initialized = true;
+    input.settings.sip_password.enabled = false;
+    input.settings.sip_scan.enabled = false;
+    input.settings.web_login.enabled = false;
+    for id in [6, 7, 8, 9] {
+        input
+            .unverifiable
+            .push((id, "lettura da MongoDB non riuscita".to_string()));
+    }
+    let results = run_checks(&input);
+    for id in [6, 7, 8, 9] {
+        let check = find(&results, id);
+        assert_eq!(check.level, CheckLevel::Warning, "controllo {id}");
+        assert!(
+            check
+                .remedy
+                .contains("non verificabile: lettura da MongoDB")
+        );
+    }
+    assert_eq!(exit_code(&results), 0);
+}
+
+#[test]
+fn report_has_no_passwords_or_extension_numbers() {
+    let mut input = healthy();
+    input.weak_passwords = vec![("acme".to_string(), 2)];
+    input.platform_initialized = false;
+    let report = render_report(&run_checks(&input));
+    // I conteggi sono per tenant: nessun numero d'interno né password.
+    assert!(report.contains("acme: 2"));
+    for secret in ["201", "secret", "1234"] {
+        assert!(!report.contains(secret), "{secret}");
+    }
+}
+
+#[test]
+fn mongodb_uri_accepts_export_and_spaces_around_equals() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    for line in [
+        "export MONGODB_URI=mongodb://a:1/",
+        "MONGODB_URI = mongodb://a:1/",
+        "export MONGODB_URI = 'mongodb://a:1/'",
+    ] {
+        std::fs::write(dir.path().join("yggdrasil.env"), format!("{line}\n")).unwrap();
+        assert_eq!(mongodb_uri(None, &config), "mongodb://a:1/", "{line}");
+    }
+    std::fs::write(
+        dir.path().join("yggdrasil.env"),
+        "MONGODB_URI_X=mongodb://b:1/\n",
+    )
+    .unwrap();
+    assert_eq!(mongodb_uri(None, &config), "mongodb://localhost:27017/");
+}
+
+/// Con MongoDB: senza documento `security_runtime` i controlli 5, 6 e 10 sono
+/// avvisi «non verificabile».
+#[tokio::test]
+async fn cli_without_runtime_reports_unverifiable_as_warnings() {
+    let mongo = common::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[server]\nmode = \"direct_http\"\nbind_addr = \"127.0.0.1\"\nhttp_port = 8080\n\
+             tenant_routing = \"segment\"\n[logging]\npath = \"{}/yggdrasil.log\"\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    let config = yggdrasil_server::load_config(&config_path).unwrap();
+    let input = yggdrasil_server::security::check::gather_cli(&config, &mongo.ctx).await;
+    assert!(input.runtime.is_none());
+    let results = run_checks(&input);
+    for id in [5, 6, 10] {
+        let check = find(&results, id);
+        assert_eq!(check.level, CheckLevel::Warning, "controllo {id}");
+        assert!(
+            check
+                .remedy
+                .contains("servizio non in esecuzione: non verificabile")
+        );
+    }
+    // Piattaforma mai inizializzata su un database vuoto.
+    assert_eq!(level(&results, 9), CheckLevel::Error);
+}

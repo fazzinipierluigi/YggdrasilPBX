@@ -130,6 +130,72 @@ async fn tui_main(args: &[String]) -> ExitCode {
     yggdrasil_tui::run(options, mode).await
 }
 
+/// Argomenti di `yggdrasil check-security` (dopo la parola `check-security`).
+fn parse_check_security_args(args: &[String]) -> Result<PathBuf, String> {
+    let mut config = PathBuf::from("/etc/yggdrasil/config.toml");
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--config" => {
+                config = PathBuf::from(iter.next().ok_or("--config richiede un percorso")?);
+            }
+            other => return Err(format!("argomento sconosciuto: {other}")),
+        }
+    }
+    Ok(config)
+}
+
+/// Quanto aspettare MongoDB prima di dichiararlo irraggiungibile.
+const CHECK_MONGO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `yggdrasil check-security`: stampa i controlli dell'hardening. Codice
+/// d'uscita 0 senza errori, 1 con almeno un errore, 2 se la configurazione
+/// non si legge o MongoDB non risponde, 64 per argomenti errati.
+async fn check_security_main(args: &[String]) -> ExitCode {
+    use yggdrasil_server::security::check;
+    let config_path = match parse_check_security_args(args) {
+        Ok(path) => path,
+        Err(message) => {
+            eprintln!("{message}");
+            eprintln!("Uso: yggdrasil check-security [--config PERCORSO]");
+            return ExitCode::from(64);
+        }
+    };
+    let config = match load_config(&config_path) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!(
+                "Errore di configurazione ({}): {error}",
+                config_path.display()
+            );
+            return ExitCode::from(2);
+        }
+    };
+    check::set_config_path(config_path.clone());
+    let uri = check::mongodb_uri(std::env::var("MONGODB_URI").ok(), &config_path);
+    let mongo = match yggdrasil_db::MongoContext::connect(&uri).await {
+        Ok(mongo) => mongo,
+        Err(error) => {
+            eprintln!(
+                "MongoDB non raggiungibile ({}): {error}",
+                redact_mongo_uri(&uri)
+            );
+            return ExitCode::from(2);
+        }
+    };
+    if let Err(error) = mongo.ping(CHECK_MONGO_TIMEOUT).await {
+        eprintln!(
+            "MongoDB non raggiungibile ({}): {error}",
+            redact_mongo_uri(&uri)
+        );
+        return ExitCode::from(2);
+    }
+    let input = check::gather_cli(&config, &mongo).await;
+    let results = check::run_checks(&input);
+    print!("{}", check::render_report(&results));
+    ExitCode::from(check::exit_code(&results))
+}
+
 fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
     let tenant_public = Router::new()
         .route(
@@ -224,6 +290,9 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("tui") {
         return tui_main(&args[1..]).await;
+    }
+    if args.first().map(String::as_str) == Some("check-security") {
+        return check_security_main(&args[1..]).await;
     }
     service_main().await;
     ExitCode::SUCCESS
@@ -527,6 +596,32 @@ async fn service_main() {
         tracing::error!("errore nella generazione della configurazione telefonia: {error}");
         std::process::exit(1);
     }
+    // Controllo dell'hardening: un `error!` per ogni errore, senza fermare
+    // l'avvio. Gira dopo la generazione dei file di Asterisk, così vede quelli
+    // veri (http.conf, manager.conf, ari.conf, pjsip.conf). Il rilevatore e Asterisk non sono ancora partiti, quindi si
+    // ignora lo stato osservato (i controlli che ne dipendono diventano avvisi).
+    yggdrasil_server::security::check::set_config_path(config_path.clone());
+    {
+        use yggdrasil_server::security::check::{CheckLevel, gather_in_process, run_checks};
+        let mut input = gather_in_process(&state, &config).await;
+        input.runtime = None;
+        for check in run_checks(&input)
+            .into_iter()
+            .filter(|check| check.level == CheckLevel::Error)
+        {
+            tracing::error!(
+                "controllo di sicurezza {}: {}: {}",
+                check.id,
+                check.title,
+                check.remedy
+            );
+        }
+    }
+    // Stato osservato per `yggdrasil check-security`: subito e ogni minuto.
+    let runtime_writer = tokio::spawn(yggdrasil_server::security::run_runtime_writer(
+        state.clone(),
+    ));
+
     // Ogni notte alle 03:00 la rigenerazione sposta l'orizzonte degli orari;
     // il task non blocca l'avvio e si ferma con `shutdown_token`.
     let nightly = tokio::spawn(yggdrasil_server::nightly::run(state.clone()));
@@ -588,6 +683,9 @@ async fn service_main() {
         if let Err(error) = task.await {
             tracing::error!("task della sicurezza terminato in modo anomalo: {error}");
         }
+    }
+    if let Err(error) = runtime_writer.await {
+        tracing::error!("scrittura di security_runtime terminata in modo anomalo: {error}");
     }
     if let Err(error) = served {
         tracing::error!("errore del servizio: {error}");
@@ -790,6 +888,21 @@ mod tests {
             home.headers().get(axum::http::header::LOCATION).unwrap(),
             "/setup"
         );
+    }
+
+    #[test]
+    fn check_security_takes_config_and_rejects_the_rest() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            super::parse_check_security_args(&args(&[])).unwrap(),
+            PathBuf::from("/etc/yggdrasil/config.toml")
+        );
+        assert_eq!(
+            super::parse_check_security_args(&args(&["--config", "/tmp/c.toml"])).unwrap(),
+            PathBuf::from("/tmp/c.toml")
+        );
+        assert!(super::parse_check_security_args(&args(&["--config"])).is_err());
+        assert!(super::parse_check_security_args(&args(&["--raw"])).is_err());
     }
 
     #[test]
