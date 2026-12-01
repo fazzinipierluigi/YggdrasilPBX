@@ -79,16 +79,16 @@
   - `docs/progress/tasks/2026-11-30-prova-registrazioni.md`.
 - Modify: la spec, sezione nuova «Scostamenti decisi in esecuzione», solo se la prova cambia il design.
 
-- [ ] **Step 1: Regola.** `MixMonitor(<file>.wav,b)` dopo `Set(__YGG_REC=1)`: una chiamata collegata produce un file WAV mono 8 kHz con l'audio di entrambe le parti, senza la musica d'attesa. Una seconda regola che trova `YGG_REC` non avvia un secondo file.
-- [ ] **Step 2: Tasto.** `features.conf` con `automixmon => *1`, `Dial(...,X)` e `x`, `Queue(...,X)`. Da SIPp, `*1` avvia e un secondo `*1` ferma. Registrare: nome e cartella del file con `TOUCH_MIXMONITOR`, `TOUCH_MIXMONITOR_PREFIX`, `TOUCH_MIXMONITOR_FORMAT`; i bip all'inizio e alla fine (`TOUCH_MIXMONITOR_BEEP` o `MixMonitor` con `B`/`p`).
-- [ ] **Step 3: Tasto e regola.** Con un tratto a richiesta attivo, la regola lo chiude (`StopMixMonitor`) e avvia il suo. Con `YGG_REC=1`, `*1` non avvia nulla: trovare come dare il bip d'errore (per esempio un `automixmon` sostituito da una funzione `applicationmap` che controlla la variabile).
-- [ ] **Step 4: Scoperta dei file.** Un hangup handler (`hangup_handler_push`) emette `UserEvent(YggStep,kind: recording,…)` per ogni tratto, con file, inizio e fine. Provare anche il tratto a richiesta chiuso a metà chiamata.
-- [ ] **Step 5: Avviso.** `Dial` con `A(<audio>)` verso il chiamato; avviso prima del collegamento su rotta in entrata e in coda; bip quando non c'è audio.
-- [ ] **Step 6: Trasferimenti.** Trasferimento cieco e assistito con la regola attiva: su quale canale resta la registrazione, quanti tratti, che `linkedid`.
-- [ ] **Step 7: Conferenza.** `POST /bridges/{id}/record` su un bridge mixing in Stasis: file, formato, `RecordingFinished` all'uscita dell'ultimo; ripresa in un file nuovo dopo una riconnessione ARI.
-- [ ] **Step 8: Permessi.** Asterisk non root scrive in `recordings/<tenant>/…`; `yggdrasil` legge e cancella.
-- [ ] **Step 9: Scrivere gli esiti nel documento.** Per ogni caso che fallisce, scegliere la riserva più vicina alla spec e annotarla. Fermarsi solo se manca anche la riserva.
-- [ ] **Step 10: Commit** `test: prova delle registrazioni su Asterisk reale`
+- [x] **Step 1: Regola.** `MixMonitor(<file>.wav,b)` dopo `Set(__YGG_REC=1)`: una chiamata collegata produce un file WAV mono 8 kHz con l'audio di entrambe le parti, senza la musica d'attesa. Una seconda regola che trova `YGG_REC` non avvia un secondo file.
+- [x] **Step 2: Tasto.** `features.conf` con `automixmon => *1`, `Dial(...,X)` e `x`, `Queue(...,X)`. Da SIPp, `*1` avvia e un secondo `*1` ferma. Registrare: nome e cartella del file con `TOUCH_MIXMONITOR`, `TOUCH_MIXMONITOR_PREFIX`, `TOUCH_MIXMONITOR_FORMAT`; i bip all'inizio e alla fine (`TOUCH_MIXMONITOR_BEEP` o `MixMonitor` con `B`/`p`).
+- [x] **Step 3: Tasto e regola.** Con un tratto a richiesta attivo, la regola lo chiude (`StopMixMonitor`) e avvia il suo. Con `YGG_REC=1`, `*1` non avvia nulla: trovare come dare il bip d'errore (per esempio un `automixmon` sostituito da una funzione `applicationmap` che controlla la variabile).
+- [x] **Step 4: Scoperta dei file.** Un hangup handler (`hangup_handler_push`) emette `UserEvent(YggStep,kind: recording,…)` per ogni tratto, con file, inizio e fine. Provare anche il tratto a richiesta chiuso a metà chiamata.
+- [x] **Step 5: Avviso.** `Dial` con `A(<audio>)` verso il chiamato; avviso prima del collegamento su rotta in entrata e in coda; bip quando non c'è audio.
+- [x] **Step 6: Trasferimenti.** Trasferimento cieco e assistito con la regola attiva: su quale canale resta la registrazione, quanti tratti, che `linkedid`.
+- [x] **Step 7: Conferenza.** `POST /bridges/{id}/record` su un bridge mixing in Stasis: file, formato, `RecordingFinished` all'uscita dell'ultimo; ripresa in un file nuovo dopo una riconnessione ARI.
+- [x] **Step 8: Permessi.** Asterisk non root scrive in `recordings/<tenant>/…`; `yggdrasil` legge e cancella.
+- [x] **Step 9: Scrivere gli esiti nel documento.** Per ogni caso che fallisce, scegliere la riserva più vicina alla spec e annotarla. Fermarsi solo se manca anche la riserva.
+- [x] **Step 10: Commit** `test: prova delle registrazioni su Asterisk reale`
 
 ### Task 2: Dominio — opzioni, impostazioni, metadati
 
@@ -119,7 +119,7 @@
   - `recording_dir(slug, ended_at) -> PathBuf` con `AAAA/MM/GG` in UTC.
 - Campi nuovi con `serde(default)`: i documenti esistenti si leggono senza migrare.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `record_options_default_off_with_announce`
   - `old_documents_read_with_defaults`
   - `retention_range_is_1_to_3650`
@@ -128,10 +128,10 @@
   - `expired_counts_from_end_of_segment`
   - `list_filters_by_date_number_extension_origin`
   - `cdr_step_recording_round_trips`
-- [ ] **Step 2: Eseguire `cargo test -p yggdrasil-telephony --test recording`: FAIL**
-- [ ] **Step 3: Implementare.** La migrazione 12 crea `recordings` e gli indici, con un `down` che li rimuove.
-- [ ] **Step 4: Eseguire i test: PASS.** Poi `cargo test -p yggdrasil-telephony`.
-- [ ] **Step 5: Commit** `feat: opzioni e metadati delle registrazioni`
+- [x] **Step 2: Eseguire `cargo test -p yggdrasil-telephony --test recording`: FAIL**
+- [x] **Step 3: Implementare.** La migrazione 12 crea `recordings` e gli indici, con un `down` che li rimuove.
+- [x] **Step 4: Eseguire i test: PASS.** Poi `cargo test -p yggdrasil-telephony`.
+- [x] **Step 5: Commit** `feat: opzioni e metadati delle registrazioni`
 
 ### Task 3: Generazione — dialplan e `features.conf`
 
@@ -149,7 +149,7 @@
 - Consumes: il Task 2.
 - Produces: `render_features_conf() -> String`; la subroutine `ygg-rec-start(origin,announce)` nel dialplan di ogni tenant, che controlla `YGG_REC`, chiude un tratto a richiesta, suona l'avviso (audio o bip) e avvia `MixMonitor`; l'hangup handler che emette `YggStep` `recording`.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `inbound_route_with_record_starts_mixmonitor`
   - `queue_with_record_starts_mixmonitor`
   - `outbound_route_announces_to_callee_with_dial_a`
@@ -161,10 +161,10 @@
   - `features_conf_maps_star1_to_automixmon`
   - `hangup_handler_emits_recording_step`
   - `file_names_contain_no_numbers`
-- [ ] **Step 2: Eseguire i test: FAIL**
-- [ ] **Step 3: Implementare** secondo gli esiti del Task 1.
-- [ ] **Step 4: Eseguire i test: PASS.** Poi i test di generazione esistenti del crate.
-- [ ] **Step 5: Commit** `feat: generazione delle registrazioni nel dialplan`
+- [x] **Step 2: Eseguire i test: FAIL**
+- [x] **Step 3: Implementare** secondo gli esiti del Task 1.
+- [x] **Step 4: Eseguire i test: PASS.** Poi i test di generazione esistenti del crate.
+- [x] **Step 5: Commit** `feat: generazione delle registrazioni nel dialplan`
 
 ### Task 4: Collettore e conservazione
 
@@ -179,17 +179,17 @@
 - Consumes: il Task 2.
 - Produces: `run_recording_purge(state)`, ogni ora (mia scelta del piano); `purge_tenant(db, root, now) -> PurgeReport { deleted, missing }`; `audio_file(root, &RecordingMeta) -> Option<PathBuf>` che rifiuta percorsi fuori da `recordings/<tenant>`.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `collector_writes_metadata_for_each_segment`
   - `purge_deletes_file_and_metadata_after_retention`
   - `reduced_retention_deletes_on_next_run`
   - `missing_file_is_marked_not_an_error`
   - `audio_file_rejects_paths_outside_the_tenant`
   - `purge_never_touches_another_tenant`
-- [ ] **Step 2: FAIL**
-- [ ] **Step 3: Implementare**
-- [ ] **Step 4: Eseguire i file di test toccati: PASS**
-- [ ] **Step 5: Commit** `feat: metadati e conservazione delle registrazioni`
+- [x] **Step 2: FAIL**
+- [x] **Step 3: Implementare**
+- [x] **Step 4: Eseguire i file di test toccati: PASS**
+- [x] **Step 5: Commit** `feat: metadati e conservazione delle registrazioni`
 
 ### Task 5: Registrazione delle conferenze
 
@@ -200,16 +200,16 @@
   - `reconcile.rs`: ripresa in un file nuovo.
 - Test: `crates/yggdrasil-ari/tests/`, e i test di conferenza del server.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `record_bridge_hits_the_expected_path`
   - `recorded_room_starts_with_first_member`
   - `each_member_hears_the_announcement`
   - `empty_room_stops_and_writes_metadata`
-  - `reconnect_resumes_in_a_new_file`
-- [ ] **Step 2: FAIL**
-- [ ] **Step 3: Implementare**
-- [ ] **Step 4: `cargo test -p yggdrasil-ari`, poi i file di test della conferenza: PASS**
-- [ ] **Step 5: Commit** `feat: registrazione delle sale di conferenza`
+  - `reconnect_keeps_the_live_recording`, `reconnect_reopens_when_the_recording_is_gone`, `finished_while_disconnected_is_collected_from_stored` (al posto di `reconnect_resumes_in_a_new_file`: vince lo scostamento 1 della spec)
+- [x] **Step 2: FAIL**
+- [x] **Step 3: Implementare**
+- [x] **Step 4: `cargo test -p yggdrasil-ari`, poi i file di test della conferenza: PASS**
+- [x] **Step 5: Commit** `feat: registrazione delle sale di conferenza`
 
 ### Task 6: Esportazione CSV del registro
 
@@ -230,7 +230,7 @@ Indipendente dai Task 3-5: può girare in parallelo, in un worktree, senza testc
   - `path_summary(&CdrRecord) -> String` («IVR Principale → coda Vendite → interno 201»);
   - `services::cdr::export(ctx, query) -> Result<impl Stream<Item = Bytes>, ServiceError>`, con `count_documents` prima e `ServiceError::TooMany` sopra 100.000.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `formula_prefixes_get_an_apostrophe`
   - `semicolons_and_quotes_are_escaped`
   - `header_starts_with_bom`
@@ -241,10 +241,10 @@ Indipendente dai Task 3-5: può girare in parallelo, in un worktree, senza testc
   - `export_is_audited_with_filters_and_rows`
   - `export_needs_cdr_read`
   - `export_cross_tenant_is_404`
-- [ ] **Step 2: FAIL**
-- [ ] **Step 3: Implementare** riusando `build_query` e la funzione di mascheramento del registro.
-- [ ] **Step 4: PASS**
-- [ ] **Step 5: Commit** `feat: esportazione CSV del registro chiamate`
+- [x] **Step 2: FAIL**
+- [x] **Step 3: Implementare** riusando `build_query` e la funzione di mascheramento del registro.
+- [x] **Step 4: PASS**
+- [x] **Step 5: Commit** `feat: esportazione CSV del registro chiamate`
 
 ### Task 7: Servizi e REST delle registrazioni
 
@@ -259,7 +259,7 @@ Indipendente dai Task 3-5: può girare in parallelo, in un worktree, senza testc
   - `retention_preview(ctx, days) -> u64`, `set_retention(ctx, days)`;
   - REST `GET /recordings`, `GET /recordings/{id}`, `GET /recordings/{id}/audio`, `DELETE /recordings/{id}`, `GET/PUT …/settings/recordings` (con `preview` nella risposta del PUT a `dry_run`).
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `list_needs_call_recordings_read`
   - `list_masks_numbers_without_personal_data`
   - `listening_is_audited_without_numbers`
@@ -268,10 +268,10 @@ Indipendente dai Task 3-5: può girare in parallelo, in un worktree, senza testc
   - `retention_preview_counts_what_will_be_deleted`
   - `options_follow_the_object_permission`
   - `cross_tenant_is_404`
-- [ ] **Step 2: FAIL**
-- [ ] **Step 3: Implementare**
-- [ ] **Step 4: PASS**
-- [ ] **Step 5: Commit** `feat: servizi e REST delle registrazioni`
+- [x] **Step 2: FAIL**
+- [x] **Step 3: Implementare**
+- [x] **Step 4: PASS**
+- [x] **Step 5: Commit** `feat: servizi e REST delle registrazioni`
 
 ### Task 8: Pannello web
 
@@ -281,7 +281,7 @@ Gira in parallelo con il Task 9, in worktree separati, senza testcontainers.
 - Create: `crates/yggdrasil-ui/src/pages/recordings.rs`, `crates/yggdrasil-server/src/ui_recordings.rs`
 - Modify: `pages/cdr.rs` (pulsante «Esporta», icona «registrata», ascolto nel dettaglio), `pages/settings.rs` (conservazione con conferma, audio dell'avviso), le pagine di rotte, code, interni e sale, il menu.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `recordings_page_renders_for_privacy_admin`
   - `pages_forbidden_without_module`, esteso a `CallRecordings`
   - `player_only_with_call_recordings_read`
@@ -289,11 +289,11 @@ Gira in parallelo con il Task 9, in worktree separati, senza testcontainers.
   - `retention_change_asks_confirmation_with_count`
   - `missing_announce_sound_warning_shows`
   - `on_demand_option_shows_the_star1_note`
-- [ ] **Step 2: FAIL**
-- [ ] **Step 3: Implementare con i soli componenti rust-ui.** Il lettore audio è quello del pezzo 3.
-- [ ] **Step 4: PASS**
-- [ ] **Step 5: Screenshot chiaro e scuro, a 1440 e a 390,** in `target/tmp/ui-shots-rec/`, e guardarli.
-- [ ] **Step 6: Commit** `feat: pagine delle registrazioni ed esportazione`
+- [x] **Step 2: FAIL**
+- [x] **Step 3: Implementare con i soli componenti rust-ui.** Il lettore audio è quello del pezzo 3.
+- [x] **Step 4: PASS**
+- [x] **Step 5: Screenshot chiaro e scuro, a 1440 e a 390,** in `target/tmp/ui-shots-rec/`, e guardarli.
+- [x] **Step 6: Commit** `feat: pagine delle registrazioni ed esportazione`
 
 ### Task 9: TUI
 
@@ -301,17 +301,17 @@ Gira in parallelo con il Task 9, in worktree separati, senza testcontainers.
 - Create: `crates/yggdrasil-tui/src/ui/recordings.rs`
 - Modify: `protocol.rs`, `ui/mod.rs`, `shell.rs`, `ui/cdr.rs` (comando REST dell'esportazione), le schede di rotte, code, interni e sale, `crates/yggdrasil-server/src/tui_channel/dispatch.rs`
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `recordings_list_renders_masked`
   - `delete_recording_needs_write`
   - `cdr_page_shows_the_export_command`
   - `record_options_edit_in_forms`
   - `missing_announce_sound_warning_shows`
   - `dispatch_enforces_permissions`
-- [ ] **Step 2: FAIL**
-- [ ] **Step 3: Implementare.** Nessuna riproduzione audio nella TUI.
-- [ ] **Step 4: `cargo test -p yggdrasil-tui`: PASS**
-- [ ] **Step 5: Commit** `feat: registrazioni nella TUI`
+- [x] **Step 2: FAIL**
+- [x] **Step 3: Implementare.** Nessuna riproduzione audio nella TUI.
+- [x] **Step 4: `cargo test -p yggdrasil-tui`: PASS**
+- [x] **Step 5: Commit** `feat: registrazioni nella TUI`
 
 ### Task 10: Prova end-to-end e documenti
 
@@ -319,10 +319,10 @@ Gira in parallelo con il Task 9, in worktree separati, senza testcontainers.
 - Create: gli scenari in `packaging/test/sipp/`.
 - Modify: `packaging/test/in-container-test.sh` (sezione `16l`), `packaging/README.md`, `docs/roadmap.md`, `docs/progress/JOURNAL.md`, `docs/progress/STATE.md`.
 
-- [ ] **Step 1: Scrivere la sezione 16l** con tutti i casi del §10 della spec.
-- [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
-- [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0 e sezione 16l verde.
-- [ ] **Step 4: Lo stesso su `alpine-3.22`.**
-- [ ] **Step 5: Eseguire i test per crate, uno alla volta, più clippy e fmt.** Atteso: 0 falliti.
-- [ ] **Step 6: Aggiornare README, roadmap, JOURNAL e STATE** con esiti e limiti reali (anche la chiusura del pezzo 5, unito in `develop` il 2026-11-30).
-- [ ] **Step 7: Commit** `test: prova end-to-end delle registrazioni`
+- [x] **Step 1: Scrivere la sezione 16l** con tutti i casi del §10 della spec.
+- [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
+- [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0 e sezione 16l verde.
+- [x] **Step 4: Lo stesso su `alpine-3.22`.**
+- [x] **Step 5: Eseguire i test per crate, uno alla volta, più clippy e fmt.** Atteso: 0 falliti.
+- [x] **Step 6: Aggiornare README, roadmap, JOURNAL e STATE** con esiti e limiti reali (anche la chiusura del pezzo 5, unito in `develop` il 2026-11-30).
+- [x] **Step 7: Commit** `test: prova end-to-end delle registrazioni`
