@@ -34,7 +34,7 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 |---|---|---|
 | 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Chiusa** il 2026-10-16 (UI web, merge di `feat/phase0-ui` in `develop`). La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 (confermato dall'utente) |
 | 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) chiuso (merge in `develop` il 2026-10-30); pezzo 4 (registro chiamate, CDR) chiuso (merge in `develop` il 2026-10-30): la Fase 1 è chiusa |
-| 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | In corso, in otto pezzi nell'ordine del catalogo. Pezzo 1 (interni avanzati: classi di servizio, più telefoni e cellulare, postazioni condivise; web e TUI) chiuso (merge in `develop` il 2026-11-09). Pezzo 2 (instradamento: orari, regole delle rotte, failover, costo, limite di canali; web e TUI) chiuso (merge in `develop` il 2026-11-16). Pezzo 3 (applicazioni di chiamata, §3: audio, IVR, ring group, code e follow-me, spec `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) chiuso (merge in `develop` il 2026-11-23). Pezzo 4 (parcheggio, paging e filtro segretaria via ARI, spec `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`) chiuso (merge in `develop` il 2026-11-25). Pezzo 5 (segreteria nativa e conferenze via ARI, §4, spec `docs/superpowers/specs/2026-11-25-phase2-voicemail-conferences-design.md`) completato sul branch `feat/phase2-voicemail-conf`, con la prova end-to-end (sezione 16k) verde su debian-12 e alpine-3.22; merge in `develop` non ancora eseguito. Poi: registrazioni ed esportazione del registro (§5), sicurezza (§9), backup (§11) |
+| 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | In corso, in otto pezzi nell'ordine del catalogo. Pezzo 1 (interni avanzati: classi di servizio, più telefoni e cellulare, postazioni condivise; web e TUI) chiuso (merge in `develop` il 2026-11-09). Pezzo 2 (instradamento: orari, regole delle rotte, failover, costo, limite di canali; web e TUI) chiuso (merge in `develop` il 2026-11-16). Pezzo 3 (applicazioni di chiamata, §3: audio, IVR, ring group, code e follow-me, spec `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) chiuso (merge in `develop` il 2026-11-23). Pezzo 4 (parcheggio, paging e filtro segretaria via ARI, spec `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`) chiuso (merge in `develop` il 2026-11-25). Pezzo 5 (segreteria nativa e conferenze via ARI, §4, spec `docs/superpowers/specs/2026-11-25-phase2-voicemail-conferences-design.md`) chiuso (merge in `develop` il 2026-11-30). Pezzo 6 (registrazioni ed esportazione del registro, §5, spec `docs/superpowers/specs/2026-11-30-phase2-recordings-design.md`) completato sul branch `feat/phase2-recordings`, con la prova end-to-end (sezione 16l) verde su debian-12 e alpine-3.22; pronto per il merge in `develop`. Poi: sicurezza (§9), backup (§11) |
 | 3 | Provisioning e rubriche | Da fare |
 | 4 | API/WebSocket/Web CTI | Da fare |
 | 5 | Instradamento dinamico e Attuatori (distinzione kickoff §0.1) | Da fare; `yggdrasil-heimdall` vuoto |
@@ -180,7 +180,7 @@ trunk sul numero del chiamante; tutto dalla REST, dalla UI web e dalla TUI. La d
 dialplan e in AstDB, con copia in MongoDB; registro chiamate con i passaggi delle applicazioni.
 Test di installazione con la sezione 16i nuova. Scostamenti dalla spec nella sua ultima sezione.
 
-## Fase 2, pezzo 4: servizi di chiamata (branch `feat/phase2-call-services`, merge non ancora eseguito)
+## Fase 2, pezzo 4: servizi di chiamata (branch `feat/phase2-call-services`, merge in `develop` il 2026-11-25)
 
 Spec `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`, piano
 `docs/superpowers/plans/2026-11-24-phase2-call-services.md`. Parcheggio con lotti e slot
@@ -192,3 +192,26 @@ riconnessione di ARI; REST, UI web e TUI; registro chiamate con i passaggi dei s
 installazione con la sezione 16j nuova (SIPp, più un telefono Python per il trasferimento
 assistito), verde su debian-12 e alpine-3.22. Limite: la risposta automatica del paging è
 provata sulle intestazioni ricevute dagli UAS, non su telefoni fisici.
+
+## Fase 2, pezzo 5: segreteria e conferenze (branch `feat/phase2-voicemail-conf`, merge in `develop` il 2026-11-30)
+
+Spec `docs/superpowers/specs/2026-11-25-phase2-voicemail-conferences-design.md`, piano
+`docs/superpowers/plans/2026-11-25-phase2-voicemail-conferences.md`. Caselle vocali native di
+Asterisk con PIN, avviso email con l'audio allegato e MWI, `*97` e `*98`, destinazioni
+`voicemail` da IVR, ring group, filtro e rotte; sale di conferenza via ARI con PIN, moderatore,
+attesa con la musica, tasti in sala e comandi dalla REST; REST, UI web e TUI. Test di
+installazione con la sezione 16k nuova (telefoni Python `sipp/vmphone.py`), verde su
+debian-12 e alpine-3.22.
+
+## Fase 2, pezzo 6: registrazioni ed esportazione del registro (branch `feat/phase2-recordings`, pronto per il merge)
+
+Spec `docs/superpowers/specs/2026-11-30-phase2-recordings-design.md`, piano
+`docs/superpowers/plans/2026-11-30-phase2-recordings.md`. Registrazione per regola su rotte in
+entrata e in uscita, code, interni e sale, con l'avviso (audio della libreria o bip) e una sola
+registrazione per chiamata; registrazione a richiesta con `*1` e bip; file WAV nella cartella
+del tenant con metadati in MongoDB, conservazione con pulizia oraria; ascolto, download e
+cancellazione con `CallRecordings` e audit; passo `recording` nel registro; esportazione CSV del
+registro con mascheramento e protezione dalle formule; REST, UI web e TUI. Test di
+installazione con la sezione 16l nuova, verde su debian-12 e alpine-3.22. Limite: lo stop della
+registrazione di una sala che si svuota dipende da una gara con Asterisk, che la chiude da sé;
+lo stop con il nome codificato è provato con ARI.

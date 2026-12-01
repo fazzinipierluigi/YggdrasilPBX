@@ -1,8 +1,8 @@
 # STATE
 
-Aggiornato: 2026-11-26 (Fase 2, pezzo 5 — segreteria nativa e conferenze via ARI — completato sul
-branch `feat/phase2-voicemail-conf`, merge non ancora eseguito; pezzo 4 unito in `develop` il
-2026-11-25; la Fase 1 è chiusa dal 2026-10-30)
+Aggiornato: 2026-12-01 (Fase 2, pezzo 6 — registrazioni ed esportazione del registro —
+completato sul branch `feat/phase2-recordings`, pronto per il merge; pezzo 5 unito in `develop`
+il 2026-11-30; la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
@@ -636,6 +636,28 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
+Fase 2, pezzo 6 (registrazioni ed esportazione del registro chiamate; spec
+`docs/superpowers/specs/2026-11-30-phase2-recordings-design.md`) completato sul branch
+`feat/phase2-recordings` il 2026-12-01. Dieci task con review e la prova end-to-end (sezione
+16l), verde su debian-12 (2053 verifiche, 317 della 16l) e alpine-3.22 (2054 verifiche, 317 della 16l).
+
+La prova ha corretto tre difetti, descritti nel JOURNAL del 2026-12-01:
+- due tratti del tasto `*1` davano un solo passo `recording`;
+- il tasto negato da una regola lasciava un passo «tasto» senza file;
+- i metadati potevano avere la dimensione di un file che `MixMonitor` non aveva ancora chiuso.
+
+Limiti dichiarati:
+- lo stop della registrazione di una sala che si svuota dipende da una gara con Asterisk, che
+  la chiude da sé; lo stop con il nome codificato è provato con ARI;
+- `RecordingFinished` contro la guardia di 10 s si distingue solo dal tempo di raccolta.
+
+**Pronto per il merge in `develop`.** Prossimo: review finale whole-branch e merge locale in
+`develop`.
+
+Storico (pezzo 5):
+Fase 2, pezzo 5 (segreteria nativa e conferenze via ARI) unito in `develop` il 2026-11-30
+(fast-forward, HEAD `a5fd4e5`), dopo la review finale. Il testo che segue è quello del
+completamento sul branch.
 Fase 2, pezzo 5 (segreteria nativa e conferenze via ARI; spec
 `docs/superpowers/specs/2026-11-25-phase2-voicemail-conferences-design.md`) completato sul branch
 `feat/phase2-voicemail-conf` il 2026-11-26. Ci sono undici task con review e la prova end-to-end

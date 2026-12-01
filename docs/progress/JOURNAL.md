@@ -2826,3 +2826,82 @@ Verifica:
   applicazioni, conferenze, voicemail): 89 passati, 0 falliti. Il resto della suite del server
   era verde su `2d69b43`;
 - `clippy --workspace --all-targets -D warnings` e `fmt --check` puliti.
+
+## 2026-12-01 — Fase 2, pezzo 6: prova end-to-end delle registrazioni (Task 10)
+
+Il pezzo 5 (segreteria nativa e conferenze) è unito in `develop` il 2026-11-30 (fast-forward,
+HEAD `a5fd4e5`). Il pezzo 6 (registrazioni ed esportazione del registro; spec
+`docs/superpowers/specs/2026-11-30-phase2-recordings-design.md`) chiude con la sezione 16l del
+test di installazione: verde su debian-12 (2053 verifiche, 317 della 16l) e alpine-3.22
+(2054 verifiche, 317 della 16l).
+
+La 16l usa i telefoni `sipp/vmphone.py` (interni 140-145 e tre telefoni nel container del
+provider). `vmphone.py` ha due aggiunte: `--display` mette un nome nel `From` e `refer` fa un
+trasferimento cieco. Un canale nuovo del relay (`rec-richiesta`) crea gli utenti `privacy` e
+`ascolto`, legge l'audit e invecchia una registrazione. Casi provati, tutti verdi:
+1. **Regole e avviso.** Rotta in entrata senza audio del tenant (bip), coda (avviso prima di
+   `Queue`), rotta in uscita (`A()` di `Dial`: avviso al chiamato, bip al chiamante), interno
+   fra interni sulle chiamate ricevute e su quelle fatte. Un file per chiamata nella cartella
+   del giorno UTC, senza numeri nel nome, con durata e dimensione dei metadati uguali al WAV.
+2. **Una sola registrazione** (Review Focus 1): rotta, coda e membro registrati danno un file,
+   un passo e un avviso, con l'origine della rotta.
+3. **Tasto `*1`.** Chiamante (`X`): avvio, arresto, secondo tratto, bip a tutte e due le
+   parti, file spostati da `spool/monitor` a chiamata chiusa. Chiamato (`x`): l'hangup handler
+   del lato chiamato scrive il passo. Con una regola attiva il `*1` dà `beeperr`.
+4. **`U()` annidata e `MASTER_CHANNEL`.** Il chiamante con il tasto verso una coda e un ring
+   group il cui membro registra in entrata: l'avviso va al membro, il `*1` del chiamante dà
+   `beeperr`, nessun tratto nuovo.
+5. **Tasto e trasferimento** (Review Focus 2): tratto aperto, `REFER` verso la coda
+   registrata. Il tratto si chiude, la regola apre il suo file, il `*1` dà `beeperr`.
+6. **Sala.** Avviso della libreria (`sound:` con percorso assoluto) solo a chi è ammesso,
+   registrazione dal primo nel bridge della sala, la stessa dopo la riconnessione ARI. Con la
+   sala vuota e un partecipante in attesa il file si raccoglie a `RecordingFinished` (0 s, la
+   guardia non scatta). Al rientro c'è una registrazione nuova. Lo stop ARI con il nome
+   codificato (`%2F`) risponde 204. Interni e `linkedid` nei metadati, passo `recording` solo
+   per gli ammessi.
+7. **Accesso.** Ascolto, download, cancellazione e conservazione con e senza permesso,
+   mascheramento senza `PersonalData`, audit con utente e id e senza numeri, 404 da `beta`.
+8. **CSV.** Censura senza `PersonalData`; `'+39 0699887711` e `'=SOMMA(1;2)` con
+   `PersonalData`; colonna «Registrata»; audit con righe e filtri.
+9. **Scadenza.** Anteprima, 422 a 0 giorni, giro della pulizia dopo il riavvio: file e
+   metadati scaduti e un orfano vecchio cancellati, il resto intatto.
+
+Correzioni al codice di produzione trovate dalla prova, ciascuna con un test che falliva prima:
+- `fix: un passo recording per ogni tratto del tasto` (`4be5a10`). Il marcatore del tasto
+  arriva una volta per chiamata e dava un solo passo anche con due tratti. Ora il passo si
+  espande in uno per file del tasto (`expand_on_demand_steps`, test
+  `on_demand_step_is_one_per_segment`).
+- `fix: niente passo del tasto senza tratti registrati` (`b7fce5e`). Il chiamante con `X`
+  verso un membro che registra per regola: il `*1` dà `beeperr`, ma l'hangup handler scriveva
+  lo stesso un passo «tasto» senza file. Test `on_demand_step_without_segments_is_dropped`.
+- `fix: dimensione e durata della registrazione a file chiuso` (`b0c47d4`). Il record della
+  chiamata arrivava a volte prima che `MixMonitor` chiudesse il file: i metadati dicevano
+  10,24 s per un file più lungo. Ora la dimensione si legge quando il file smette di crescere,
+  al più 5 s (`settled_size`, test `size_is_read_when_the_file_stops_growing`).
+
+Errori della sezione stessa, corretti nella prova:
+- un `rec_mark` mancante;
+- il trasferimento cieco: dopo il 202 il dialogo lo chiude il telefono;
+- il formato RFC 3339 delle date nell'audit dell'esportazione;
+- la variabile del ciclo della 16l si chiamava `target` e cambiava il bersaglio della sezione
+  19.
+- il `touch` di BusyBox (alpine) non accetta «3 days ago»: la data del file orfano la mette
+  Python;
+- i controlli sul log di Asterisk riprovano per 5 s e, se falliscono, stampano le
+  riproduzioni: su alpine una volta il bip al chiamante della rotta in uscita non era ancora
+  nel log al momento del controllo.
+
+Fuori dalla 16l, su alpine tre esecuzioni sono cadute in sezioni che il pezzo non tocca:
+- REGISTER dell'interno 120 nella 16j;
+- `attended.py` con una password SIP casuale che comincia con `-`, che `argparse` prende per
+  un'opzione. Corretto passando `--user=` e `--password=`;
+- la copia degli operatori di coda (16i, «entro 40 s»).
+Le altre due non le ho corrette: sono rimaste verdi nelle esecuzioni successive.
+
+Limiti:
+- lo stop della registrazione che `yggdrasil` fa quando la sala si svuota dipende da una gara:
+  Asterisk chiude la registrazione all'uscita dell'ultimo, e `yggdrasil` la trova già fra le
+  salvate. Lo stop con il nome codificato è provato con ARI, non dal codice di `yggdrasil`. Il
+  codice usa la stessa codifica, coperta dal test del client;
+- `RecordingFinished` contro la guardia si distingue solo dal tempo di raccolta;
+- `install-test.sh` dura più di 10 minuti e l'ho eseguito in background: non usa cargo.

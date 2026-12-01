@@ -10,7 +10,10 @@ e di attended.py) resta acceso per tutta la sezione e riceve i comandi uno
 alla volta da `run.sh ctl`.
 
   vmphone.py --pbx IP:PORTA --user UTENTE --password PASSWORD --port PORTA
-             --name NOME
+             --name NOME [--display NOME]
+
+Con --display le chiamate in uscita portano quel nome nel From (per la
+sezione 16l: un nome esterno che comincia come una formula).
 
 Comandi: un file /work/NOME.cmd.ID con una riga «comando argomenti…»; la
 risposta è /work/NOME.done.ID, «ok …» oppure «errore …». Ogni messaggio SIP
@@ -27,6 +30,8 @@ inviato o ricevuto e ogni evento (righe «EVENTO …») finiscono in
   tone on|off            tono a 440 Hz o silenzio nell'RTP in uscita
   dtmf CIFRE             DTMF RFC 4733 sul flusso RTP della chiamata
   bye                    chiude la chiamata
+  refer NUMERO           trasferimento cieco della chiamata (REFER); ok
+                         con la risposta 202 del PBX
   waitbye S              ok se il PBX chiude la chiamata entro S secondi
   incoming S             ok se arriva una chiamata entro S secondi
   waitcancel S           ok se la chiamata in arrivo è annullata entro S
@@ -192,10 +197,12 @@ class Dialog:
         self.cancelled = threading.Event()
         self.rtp = None
         self.invite_headers = None
+        self.local_display = None
 
 
 class Phone:
-    def __init__(self, pbx, user, password, port, name):
+    def __init__(self, pbx, user, password, port, name, display=None):
+        self.display = display
         self.pbx = pbx
         self.user = user
         self.password = password
@@ -365,11 +372,15 @@ class Phone:
         branch = branch or "z9hG4bK" + rand()
         cseq = dlg.cseq if cseq is None else cseq
         to = f"<{dlg.remote_uri}>" + (f";tag={dlg.remote_tag}" if dlg.remote_tag else "")
+        shown = ""
+        if dlg.local_display:
+            escaped = dlg.local_display.replace("\\", "\\\\").replace('"', '\\"')
+            shown = f'"{escaped}" '
         body = self.sdp() if sdp else ""
         lines = [f"{method} {uri} SIP/2.0",
                  f"Via: SIP/2.0/UDP {self.ip}:{self.port};branch={branch};rport",
                  "Max-Forwards: 70",
-                 f"From: <{dlg.local_uri}>;tag={dlg.local_tag}",
+                 f"From: {shown}<{dlg.local_uri}>;tag={dlg.local_tag}",
                  f"To: {to}",
                  f"Call-ID: {dlg.call_id}",
                  f"CSeq: {cseq} {method}",
@@ -446,6 +457,7 @@ class Phone:
         host = f"{self.pbx[0]}:{self.pbx[1]}"
         dlg = Dialog(rand(16) + "@vmphone", rand(), f"sip:{self.user}@{self.pbx[0]}",
                      f"sip:{number}@{self.pbx[0]}")
+        dlg.local_display = self.display
         self.dialogs[dlg.call_id] = dlg
         uri = f"sip:{number}@{host}"
         extra = []
@@ -500,6 +512,19 @@ class Phone:
         code, _, _ = self.final(q, 5)
         dlg.ended.set()
         return f"ok BYE -> {code}"
+
+    def cmd_refer(self, number):
+        dlg = self.current
+        if dlg is None or dlg.ended.is_set():
+            return "errore nessuna chiamata in corso"
+        dlg.cseq += 1
+        extra = [f"Refer-To: <sip:{number}@{self.pbx[0]}>", f"Referred-By: <{dlg.local_uri}>"]
+        q, _ = self.request(dlg, "REFER", dlg.remote_target, extra=extra)
+        code, _, _ = self.final(q, 10)
+        if code not in (200, 202):
+            return f"errore REFER -> {code}"
+        self.event(f"REFER verso {number} accettato")
+        return f"ok REFER -> {code}"
 
     def cmd_waitbye(self, seconds):
         dlg = self.current
@@ -598,12 +623,14 @@ def main():
     parser.add_argument("--password", required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--name", required=True)
+    parser.add_argument("--display")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9-]+", args.name):
         print("nome non valido", file=sys.stderr)
         return 2
     host, _, port = args.pbx.partition(":")
-    phone = Phone((host, int(port or 5060)), args.user, args.password, args.port, args.name)
+    phone = Phone((host, int(port or 5060)), args.user, args.password, args.port, args.name,
+                  args.display)
     return phone.run()
 
 

@@ -534,6 +534,52 @@ db.users.insertOne({_id: id, display_name: "Admin Beta", username: "mrossi", ema
 db.role_assignments.insertOne({_id: id, role_slugs: ["tenant-admin"]});
 print("tenant-beta-creato");
 '
+# Registrazioni (sezione 16l del test nel container, che scrive
+# /relay/rec-richiesta, un'operazione e un argomento su due righe, e legge
+# /relay/rec-esito). Operazioni:
+# - utenti: in "acme" il ruolo "solo-registrazioni" (CallRecordings:
+#   Lettura) con l'utente "ascolto", e l'utente "privacy" con il ruolo
+#   privacy-admin del seed; in "beta" un altro utente "privacy" con
+#   privacy-admin. Stesso hash di password di mrossi;
+# - audit: le voci di audit_log di acme sulle registrazioni e
+#   sull'esportazione, una per riga: azione, oggetto, nome dell'utente;
+# - invecchia <id>: la registrazione di acme finisce 3 giorni fa.
+# shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
+recordings_js='
+const conn = new Mongo(process.env.MONGODB_URI);
+const op = process.env.REC_OP || "", arg = process.env.REC_ARG || "";
+const acme = conn.getDB("tenant_acme"), beta = conn.getDB("tenant_beta");
+if (op === "utenti") {
+    const admin = acme.users.findOne({username: "mrossi"});
+    const role = acme.roles.findOne({_id: "tenant-admin"});
+    if (!admin || !role || !acme.roles.findOne({_id: "privacy-admin"}) || !beta.roles.findOne({_id: "privacy-admin"})) {
+        print("mrossi, tenant-admin o privacy-admin mancanti"); quit(1);
+    }
+    acme.roles.insertOne({_id: "solo-registrazioni", name: "Solo registrazioni", priority: role.priority,
+        grants: [{module: "CallRecordings", level: "Lettura"}], is_system: false});
+    for (const [db, username, slug] of [[acme, "privacy", "privacy-admin"], [acme, "ascolto", "solo-registrazioni"],
+                                        [beta, "privacy", "privacy-admin"]]) {
+        const id = require("crypto").randomUUID();
+        db.users.insertOne({_id: id, display_name: username, username: username, email: null,
+            password_hash: admin.password_hash, created_at: new Date()});
+        db.role_assignments.insertOne({_id: id, role_slugs: [slug]});
+    }
+    print("utenti-registrazioni-creati");
+} else if (op === "audit") {
+    acme.audit_log.find({action: {$in: ["recording.listen", "recording.download", "recording.delete", "cdr.export"]}})
+        .sort({at: 1, _id: 1}).forEach(e => {
+            const u = acme.users.findOne({_id: e.user});
+            print(e.action + " " + e.subject + " " + (u ? u.username : "?"));
+        });
+} else if (op === "invecchia") {
+    const ended = new Date(Date.now() - 3 * 86400000);
+    const r = acme.recordings.updateOne({_id: arg},
+        {$set: {ended_at: ended, started_at: new Date(ended.getTime() - 60000)}});
+    print("invecchiate=" + r.modifiedCount);
+} else {
+    print("operazione sconosciuta"); quit(1);
+}
+'
 # Comandi SIPp chiesti dal test nel container: /relay/sipp-richiesta ha un
 # argomento per riga, il primo è il container ("prov", "tel" o "alt"), gli altri
 # vanno a /sipp/run.sh in quel container. Risposta in /relay/sipp-risposta:
@@ -564,6 +610,7 @@ sipp_relay() {
 # shellcheck disable=SC2329
 relay_loop() {
     local answer
+    local -a rec_args
     while :; do
         if [ -e "$work/relay/richiesta" ]; then
             answer=$(MONGODB_URI="$mongodb_uri" timeout -k 5 60 docker exec -e MONGODB_URI \
@@ -599,6 +646,15 @@ relay_loop() {
             printf '%s\n' "$answer" >"$work/relay/esito-tenant-beta.parziale"
             mv -f "$work/relay/esito-tenant-beta.parziale" "$work/relay/esito-tenant-beta"
             rm -f "$work/relay/crea-tenant-beta"
+        fi
+        if [ -e "$work/relay/rec-richiesta" ]; then
+            mapfile -t rec_args <"$work/relay/rec-richiesta"
+            answer=$(MONGODB_URI="$mongodb_uri" REC_OP="${rec_args[0]:-}" REC_ARG="${rec_args[1]:-}" \
+                timeout -k 5 60 docker exec -e MONGODB_URI -e REC_OP -e REC_ARG \
+                "$mongo_name" mongosh --quiet --nodb --eval "$recordings_js" 2>/dev/null) || answer="errore di mongosh"
+            printf '%s\n' "$answer" >"$work/relay/rec-esito.parziale"
+            mv -f "$work/relay/rec-esito.parziale" "$work/relay/rec-esito"
+            rm -f "$work/relay/rec-richiesta"
         fi
         if [ -e "$work/relay/sipp-richiesta" ]; then
             sipp_relay

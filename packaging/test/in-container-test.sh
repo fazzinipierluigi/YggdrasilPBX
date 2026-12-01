@@ -248,6 +248,26 @@ mongo_create_cdr_user() {
     return 1
 }
 
+# mongo_rec <operazione> [argomento]: chiede a install-test.sh (sull'host)
+# un'operazione sulle registrazioni in MongoDB (utenti, audit, invecchia; vedi
+# recordings_js in install-test.sh). L'esito finisce in $rec_relay_file.
+rec_relay_file=/root/registrazioni-esito.txt
+mongo_rec() {
+    local deadline=$((SECONDS + 90))
+    rm -f /relay/rec-esito
+    printf '%s\n%s\n' "$1" "${2:-}" >/relay/rec-richiesta.parziale
+    mv -f /relay/rec-richiesta.parziale /relay/rec-richiesta
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if [ -f /relay/rec-esito ] && [ ! -e /relay/rec-richiesta ]; then
+            cat /relay/rec-esito >"$rec_relay_file"
+            rm -f /relay/rec-esito
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
 # sipp_relay <prov|tel|alt> <argomenti di run.sh…>: install-test.sh esegue
 # /sipp/run.sh con quegli argomenti nel container SIPp indicato (provider
 # finto, telefoni o secondo provider) e restituisce il codice d'uscita; l'output (indentato)
@@ -4146,7 +4166,7 @@ check "BLF: 751 di nuovo NOT_INUSE" wait_for 5 sv_devstate_is "Custom:ygg-$tenan
 
 echo "-- 5. trasferimento assistito al lotto (telefono attended.py): parcheggio sullo slot annunciato, ripresa"
 check "telefono di 121 (attended.py) in ascolto sulla porta 5082" sipp_relay tel pystart at-121 attended.py \
-    --pbx "$pbx" --user "$ca_user_121" --password "$ca_pass_121" --port 5082 --target 750 --consult 3
+    --pbx "$pbx" "--user=$ca_user_121" "--password=$ca_pass_121" --port 5082 --target 750 --consult 3
 check "il provider chiama 121 (25 s)" sv_provider pv-1 0612000021 5090 25000
 check "121: consultazione, REFER con Replaces, NOTIFY finale 200 (codice 0)" sipp_relay tel wait at-121 40
 check "vista dal vivo: 751 parcheggiato da 121 con il chiamante" \
@@ -4475,7 +4495,7 @@ check "DELETE /beta/extensions/120 (stato $ui_status)" test "$ui_status" = "204"
 check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$cleanup_sv_time"
 check "nessun canale rimasto in Asterisk" wait_for 10 ari_channels_are_zero
 ast_cli "logger remove channel $ca_log" >/dev/null || true
-# sv-cut-ari.py e sv-cdr.py servono ancora alla sezione 16k.
+# sv-cut-ari.py e sv-cdr.py servono ancora alle sezioni 16k e 16l.
 rm -f "$ca_log"
 
 echo "== 16k. voicemail e conferenze con telefoni veri: casella, MWI, email, *97, *98, destinazioni, sale, ARI, trunk, isolamento"
@@ -5360,8 +5380,713 @@ check "nessun canale rimasto in Asterisk" wait_for 10 ari_channels_are_zero
 kill "$smtp_pid" 2>/dev/null || true
 wait "$smtp_pid" 2>/dev/null || true
 ast_cli "logger remove channel $ca_log" >/dev/null || true
-rm -rf "$ca_log" /root/vk-conf-watch.py /root/vk-conf-watch.txt /root/vk-conf-watch.txt.stop /root/sv-cut-ari.py /root/sv-cdr.py /root/smtp-finto.py /root/vk-mail.py \
+# sv-cut-ari.py e sv-cdr.py servono ancora alla sezione 16l.
+rm -rf "$ca_log" /root/vk-conf-watch.py /root/vk-conf-watch.txt /root/vk-conf-watch.txt.stop /root/smtp-finto.py /root/vk-mail.py \
     /root/smtp-16k.key /root/smtp-16k.crt "$smtp_dir" "$smtp_dir-tls"
+
+echo "== 16l. registrazioni con telefoni veri: regole, avviso, tasto *1, sale, ascolto, audit, scadenza, CSV"
+# Dati nuovi (REST): interni 140-145 (telefoni vmphone.py sulle porte
+# 5081-5086): 142 registra tutte le sue chiamate, 143 può registrare a
+# richiesta, 145 registra quelle che riceve; audio «recavviso» della libreria;
+# code 640 (registrata, membro 141), 641 (registrata, membro 142) e 642 (non
+# registrata, membro 145); ring group «recgruppo» (651, membro 145); rotte in
+# entrata registrate recin1 (DID 0612000041 -> 140) e recin2 (0612000043 ->
+# coda 641), non registrata recin3 (0612000044 -> 144); rotta in uscita
+# registrata recusc (_55XXXX, trunk prov); sala 860 registrata (PIN 1111,
+# moderatore 9999, attendi il moderatore, avviso «recavviso»). Utenti (relay
+# MongoDB): «privacy» (ruolo privacy-admin del seed) in acme e in beta,
+# «ascolto» (solo CallRecordings: Lettura) in acme. Nel container del
+# provider tre telefoni vmphone.py: rp (porta 5091, chiama i DID), rx (5092,
+# numero +390699887711 e nome «=SOMMA(1;2)») e ro (5060, risponde alle
+# chiamate in uscita del trunk prov). Il bip e l'avviso si vedono nel log
+# verboso di Asterisk, sul canale che li sente. Riusa gli aiuti delle sezioni
+# 16i-16k (ca_*, sv_*, vk_*). La cancellazione per scadenza riavvia il
+# servizio (il primo giro della pulizia parte 60 s dopo l'avvio): è l'ultimo
+# caso della sezione.
+#
+# Limiti della prova (scritti anche nel report del Task 10):
+# - lo stop di una registrazione di sala che fa yggdrasil quando la sala si
+#   svuota (`live` 200, poi `POST /recordings/live/{nome}/stop`) dipende da
+#   una gara: all'uscita dell'ultimo canale Asterisk la chiude da sé, e
+#   yggdrasil di solito la trova già fra le salvate. Qui lo stop con il nome
+#   codificato (`%2F`) si prova con ARI, sulla registrazione viva di una sala
+#   aperta, e si verifica che yggdrasil raccolga il file a `RecordingFinished`;
+# - se `RecordingFinished` arriva o se il file lo raccoglie la guardia di
+#   10 s si distingue solo dal tempo: la prova stampa il tempo di raccolta.
+ca_log=/var/log/yggdrasil/asterisk-16l.log
+ast_cli "logger add channel $ca_log notice,warning,error,verbose(3)" >/dev/null || true
+check "canale di log verboso $ca_log attivo" wait_for 5 test -f "$ca_log"
+ca_mark
+rec_var=/var/lib/yggdrasil/asterisk/asterisk-var
+rec_root=$rec_var/recordings/$tenant_slug
+rec_monitor=$rec_var/spool/monitor
+rec_room_spool=$rec_var/spool/recording/$tenant_slug
+rec_sound=/var/lib/yggdrasil/asterisk/sounds/$tenant_slug/recavviso
+rec_json='{"enabled":true,"announce":true,"announce_sound":null}'
+# rec_login <nome> <tenant> <utente>: login con la password di mrossi;
+# stampa il cookie.
+rec_login() {
+    local status
+    status=$(ui_request "$1" "${login_form[@]}" --data "tenant=$2&username=$3&password=password123" \
+        "$ui_base/api/tenant_login")
+    [ "$status" = "303" ] && session_cookie "$1"
+}
+# rp, rx, ro <comando…>: un comando ai telefoni del container del provider.
+rec_prov() {
+    local name="$1"
+    shift
+    vk_seq=$((vk_seq + 1))
+    sipp_relay prov ctl "$name" "$vk_seq" "$@"
+}
+# ca_played_on <interno> <audio>: dopo ca_mark il canale del telefono
+# dell'interno (PJSIP/acme-<interno>-…) ha riprodotto l'audio (nome senza
+# estensione, anche un percorso assoluto).
+ca_played_on() {
+    tail -n "+$ca_log_start" "$ca_log" | grep -F -- "$tenant_slug-$1-" | grep -qF -- "Playing '$2."
+}
+# ca_heard <interno> <audio>: come ca_played_on, riprovando per 5 s (il
+# canale di log scrive in modo asincrono); se no stampa le riproduzioni
+# dopo ca_mark.
+ca_heard() {
+    wait_for 5 ca_played_on "$1" "$2" && return 0
+    echo "   riproduzioni: $(tail -n "+$ca_log_start" "$ca_log" | grep -F "Playing '" | sed -n "s/.*<\([^>]*\)> Playing '\([^']*\)'.*/\1 \2/p" | tr '\n' '|')"
+    return 1
+}
+ca_played_on_count() {
+    tail -n "+$ca_log_start" "$ca_log" | grep -F -- "$tenant_slug-$1-" | grep -cF -- "Playing '$2." || true
+}
+# rec_monitor_count: tratti del tasto ancora nella cartella di lavoro.
+rec_monitor_count() {
+    find "$rec_monitor" -maxdepth 1 -name '*-od.wav' 2>/dev/null | wc -l
+}
+rec_monitor_is() {
+    [ "$(rec_monitor_count)" = "$1" ]
+}
+# rec_size <file>: dimensione in byte (0 se manca).
+rec_size() {
+    stat -c %s "$1" 2>/dev/null || echo 0
+}
+# rec_not_growing <file>: il file esiste e non cresce in 2 s (tratto chiuso).
+rec_not_growing() {
+    local before
+    before=$(rec_size "$1")
+    sleep 2
+    [ "$before" -gt 44 ] && [ "$(rec_size "$1")" = "$before" ]
+}
+rec_growing() {
+    local before
+    before=$(rec_size "$1")
+    sleep 2
+    [ "$(rec_size "$1")" -gt "$before" ]
+}
+# Registrazioni nuove (dopo rec_mark) nell'elenco REST letto da privacy:
+# l'espressione Python vede rs (in ordine d'inizio), pairs ((tipo
+# d'origine, oggetto)) e wav_ok(r): un file del tenant con il linkedid nel
+# nome (o conf-<sala>- per le sale) e la dimensione dei metadati, WAV mono
+# 8 kHz 16 bit, durata dall'intestazione uguale a duration_s (±1 s).
+cat >/root/rec-new.py <<'PYEOF'
+import json, os, sys, wave
+
+body, seen, root, expr = sys.argv[1:5]
+d = json.load(open(body))
+old = set(open(seen).read().split()) if os.path.exists(seen) else set()
+rs = sorted((r for r in d["recordings"] if r["id"] not in old), key=lambda r: r["started_ms"])
+
+
+def kind(r):
+    return r["origin"]["kind"]
+
+
+def subj(r):
+    o = r["origin"]
+    return o.get("number") or o.get("extension") or o.get("id") or ""
+
+
+pairs = [(kind(r), subj(r)) for r in rs]
+
+
+def wav_ok(r):
+    tag = f"conf-{subj(r)}-" if kind(r) == "conference" else r["linkedid"] + "-"
+    for top, _, names in os.walk(root):
+        for n in names:
+            p = os.path.join(top, n)
+            if not (n.endswith(".wav") and n.startswith(tag)) or os.path.getsize(p) != r["size_bytes"]:
+                continue
+            try:
+                with wave.open(p) as w:
+                    fmt = (w.getnchannels(), w.getframerate(), w.getsampwidth())
+                    secs = w.getnframes() / w.getframerate()
+            except Exception:
+                continue
+            if fmt == (1, 8000, 2) and abs(secs - r["duration_s"]) <= 1 and r["duration_s"] > 0:
+                return True
+    return False
+
+
+if not eval(expr):
+    print("   registrazioni nuove:", [(kind(r), subj(r), r["linkedid"], r["duration_s"], r["size_bytes"],
+                                       r["extensions"], r["missing"], wav_ok(r)) for r in rs])
+    for top, _, names in os.walk(root):
+        for n in sorted(names):
+            if any(n.startswith(r["linkedid"] + "-") or n.startswith("conf-") for r in rs):
+                print("   file:", os.path.join(top, n)[len(root):], os.path.getsize(os.path.join(top, n)))
+    sys.exit(1)
+PYEOF
+rec_fetch() {
+    [ "$(api rec-list GET "/$tenant_slug/recordings" "$rec_cookie")" = "200" ]
+}
+rec_mark() {
+    rec_fetch && json_get /root/ui-rec-list.body '" ".join(r["id"] for r in d["recordings"])' >/root/rec-seen.txt
+}
+rec_new_once() {
+    rec_fetch && python3 /root/rec-new.py /root/ui-rec-list.body /root/rec-seen.txt "$rec_root" "$1" >/dev/null
+}
+rec_new() {
+    wait_for 20 rec_new_once "$1" || true
+    rec_fetch
+    python3 /root/rec-new.py /root/ui-rec-list.body /root/rec-seen.txt "$rec_root" "$1"
+}
+# rec_id <espressione Python su r>: id della registrazione più recente
+# dell'elenco (privacy) che la soddisfa.
+rec_id() {
+    rec_fetch >/dev/null
+    json_get /root/ui-rec-list.body "[r['id'] for r in sorted(d['recordings'], key=lambda r: -r['started_ms']) if (lambda r: $1)(r)][0]"
+}
+# rec_cdr_any <oggetto>: un record della prima pagina del registro ha un
+# passo recording con quell'oggetto.
+rec_cdr_any_once() {
+    [ "$(cdr_fetch cdr-rec "$acme_cookie")" = "200" ] &&
+        [ "$(json_get /root/ui-cdr-rec.body "any(x['kind'] == 'recording' and x['subject'] == '$1' for r in d['rows'] for x in r['steps'])")" = "True" ]
+}
+rec_cdr_any() {
+    wait_for 15 rec_cdr_any_once "$1"
+}
+# rec_steps <chiamato|caller:numero> <passi attesi>: i passi recording del
+# record più recente, come (oggetto, regola|tasto), uguali all'elenco Python.
+rec_steps() {
+    if [ "${1#caller:}" != "$1" ]; then
+        sv_cdr "$1" "sorted((x['subject'], x.get('detail')) for x in s('recording')) == $2"
+    else
+        ca_cdr "$1" "sorted((x['subject'], x.get('detail')) for x in s('recording')) == $2"
+    fi
+}
+
+echo "-- 1. dati: audio, utenti, interni, code, ring group, rotte, telefoni"
+rec_time=$(date +%s)
+ui_status=$(ca_upload recavviso /root/benvenuto.wav)
+check "POST /sounds recavviso -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "utenti privacy (acme e beta) e ascolto creati in MongoDB" mongo_rec utenti
+check "esito della creazione: $(cat "$rec_relay_file" 2>/dev/null)" grep -qx 'utenti-registrazioni-creati' "$rec_relay_file"
+rec_cookie=$(rec_login login-rec-privacy "$tenant_slug" privacy)
+check "login di privacy (privacy-admin) in acme" test -n "$rec_cookie"
+rec_ascolto_cookie=$(rec_login login-rec-ascolto "$tenant_slug" ascolto)
+check "login di ascolto (solo CallRecordings: Lettura) in acme" test -n "$rec_ascolto_cookie"
+rec_beta_cookie=$(rec_login login-rec-beta beta privacy)
+check "login di privacy (privacy-admin) in beta" test -n "$rec_beta_cookie"
+for x in 140 141 142 143 144 145; do
+    check "interno $x creato" vk_ext "ph$x" "$x"
+done
+for pair in 142:record_mode=all 143:record_on_demand=true 145:record_mode=inbound; do
+    ui_status=$(api rec-opt PUT "/$tenant_slug/extensions/${pair%%:*}/options" "$acme_cookie" "${pair#*:}")
+    check "PUT /extensions/${pair%%:*}/options ${pair#*:} -> 200 (stato $ui_status: $(head -c 200 /root/ui-rec-opt.body))" \
+        test "$ui_status" = "200"
+done
+ui_status=$(api rec-opt-get GET "/$tenant_slug/extensions/142" "$acme_cookie")
+check "GET /extensions/142: record_mode all (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-rec-opt-get.body 'd["record_mode"]')" = "200 all"
+for q in 640:141:true 641:142:true 642:145:false; do
+    number=${q%%:*}
+    member=${q#*:}
+    member=${member%%:*}
+    ui_status=$(api "rec-q-$number" POST "/$tenant_slug/queues" "$acme_cookie" \
+        "number=$number&display_name=Rec+$number&strategy=ring_all&members=$member")
+    check "POST /queues $number (membro $member) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+    ui_status=$(api_json "rec-qs-$number" PUT "/$tenant_slug/queues/$number/settings" "$acme_cookie" \
+        "{\"display_name\":\"Rec $number\",\"strategy\":\"ring_all\",\"members\":[\"$member\"],\"announce_every_s\":0,\"agent_ring_s\":15,\"retry_s\":1,\"wrapup_s\":0,\"dynamic_agents\":[],\"record\":{\"enabled\":${q##*:},\"announce\":true,\"announce_sound\":null}}")
+    check "PUT /queues/$number/settings (registrata: ${q##*:}) -> 200 (stato $ui_status: $(head -c 200 "/root/ui-rec-qs-$number.body"))" \
+        test "$ui_status" = "200"
+done
+check "GET /queues/640: record acceso" \
+    test "$(api rec-q-get GET "/$tenant_slug/queues/640" "$acme_cookie") $(json_get /root/ui-rec-q-get.body 'd["record"]["enabled"]')" = "200 True"
+ui_status=$(api_json rec-rg POST "/$tenant_slug/ring-groups" "$acme_cookie" \
+    '{"name":"recgruppo","number":"651","strategy":"all","members":[{"extension":"145"}],"ring_s":15,"no_answer":{"kind":"hangup","number":""}}')
+check "POST /ring-groups recgruppo (651, membro 145) -> 201 (stato $ui_status: $(head -c 200 /root/ui-rec-rg.body))" test "$ui_status" = "201"
+check "rotta DID 0612000041 -> 140" ca_did recin1 0612000041 extension 140
+check "rotta DID 0612000043 -> coda 641" ca_did recin2 0612000043 queue 641
+check "rotta DID 0612000044 -> 144" ca_did recin3 0612000044 extension 144
+for route in recin1 recin2; do
+    ui_status=$(api_json rec-route PUT "/$tenant_slug/inbound-routes/$route/record" "$acme_cookie" "$rec_json")
+    check "PUT /inbound-routes/$route/record -> 200 (stato $ui_status: $(head -c 200 /root/ui-rec-route.body))" test "$ui_status" = "200"
+done
+ui_status=$(api rec-out POST "/$tenant_slug/outbound-routes" "$acme_cookie" \
+    'name=recusc&priority=7&pattern=_55XXXX&strip=0&prepend=&trunk=prov')
+check "POST /outbound-routes recusc _55XXXX -> 201 (stato $ui_status: $(head -c 200 /root/ui-rec-out.body))" test "$ui_status" = "201"
+ui_status=$(api_json rec-route PUT "/$tenant_slug/outbound-routes/recusc/record" "$acme_cookie" "$rec_json")
+check "PUT /outbound-routes/recusc/record -> 200 (stato $ui_status: $(head -c 200 /root/ui-rec-route.body))" test "$ui_status" = "200"
+check "reload riuscito dopo le modifiche, entro 30 s" wait_for 30 reload_ok_since "$rec_time"
+check "features.conf: automixmon su *1 e ygg_recdeny (bip d'errore)" \
+    test "$(grep -cxE 'automixmon => \*1|ygg_recdeny => \*1,self,Playback,beeperr' /etc/yggdrasil/asterisk/features.conf)" = "2"
+check "pjsip.conf: set_var YGG_OD=143 e YGG_REC_OUT=142" \
+    test "$(grep -cxE 'set_var = (YGG_OD=143|YGG_REC_OUT=142)' /etc/yggdrasil/asterisk/pjsip.conf)" = "2"
+check "cartella delle registrazioni del tenant yggdrasil:yggdrasil 700" owner_mode_is "$rec_root" "yggdrasil:yggdrasil 700"
+for pair in 140:5081 141:5082 142:5083 143:5084 144:5085 145:5086; do
+    check "telefono di ${pair%:*} avviato e registrato dalla porta ${pair#*:}" vk_start "ph${pair%:*}" "${pair#*:}"
+    check "${pair%:*} risponde alle chiamate" vk "ph${pair%:*}" mode answer
+    check "${pair%:*} manda il tono" vk "ph${pair%:*}" tone on
+done
+check "telefono rp del provider avviato (porta 5091)" sipp_relay prov pystart rp vmphone.py --pbx "$pbx" \
+    --user=0699887766 --password=nessuna --port 5091 --name rp
+check "telefono rx del provider avviato (porta 5092, nome «=SOMMA(1;2)»)" sipp_relay prov pystart rx vmphone.py \
+    --pbx "$pbx" --user=+390699887711 --password=nessuna --port 5092 --name rx '--display==SOMMA(1;2)'
+check "telefono ro del provider avviato (porta 5060, risponde al trunk)" sipp_relay prov pystart ro vmphone.py \
+    --pbx "$pbx" --user=provider --password=nessuna --port 5060 --name ro
+check "ro risponde alle chiamate" rec_prov ro mode answer
+check "rp manda il tono" rec_prov rp tone on
+check "rx manda il tono" rec_prov rx tone on
+ui_status=$(api rec-settings GET "/$tenant_slug/settings/recordings" "$rec_cookie")
+check "GET /settings/recordings: 30 giorni, nessun audio dell'avviso (stato $ui_status: $(head -c 200 /root/ui-rec-settings.body))" \
+    test "$ui_status $(json_get /root/ui-rec-settings.body '(d["retention_days"], d["announce_sound"])')" = "200 (30, None)"
+check "elenco delle registrazioni letto da privacy" rec_mark
+
+echo "-- 2. rotta in entrata registrata, nessun audio del tenant: il bip al posto dell'avviso, un file"
+ca_mark
+check "rp chiama il DID 0612000041 (rotta recin1)" rec_prov rp call 0612000041
+check "rp resta in linea" rec_prov rp sleep 7
+check "rp chiude" rec_prov rp bye
+check "log: il bip al chiamante prima del collegamento, nessun avviso della libreria" \
+    test "$(ca_played_prompt beep && echo si) $(ca_prompt_count "$rec_sound")" = "si 0"
+check "elenco: una registrazione della rotta recin1, interno 140, WAV mono 8 kHz 16 bit con durata e dimensione dei metadati" \
+    rec_new 'pairs == [("inbound_route", "recin1")] and rs[0]["extensions"] == ["140"] and wav_ok(rs[0])'
+check "file nella cartella del giorno (UTC) <linkedid>-<epoch>-r.wav, senza numeri di telefono nel nome" \
+    test "$(find "$rec_root/$(date -u +%Y/%m/%d)" -name '*-r.wav' | wc -l) $(find "$rec_root" -name '*0699887766*' | wc -l)" = "1 0"
+check "registro: un passo recording della rotta recin1 (regola)" rec_steps 0612000041 '[("recin1", "regola")]'
+rec_inbound_id=$(rec_id 'r["origin"]["kind"] == "inbound_route"')
+check "registrazione della rotta in entrata trovata (${rec_inbound_id:-nessuna})" test -n "$rec_inbound_id"
+
+echo "-- 3. audio dell'avviso del tenant (Scrittura); ascolto non lo cambia"
+rec_time=$(date +%s)
+ui_status=$(api_json rec-settings-put PUT "/$tenant_slug/settings/recordings" "$rec_ascolto_cookie" \
+    '{"retention_days":30,"announce_sound":"recavviso"}')
+check "PUT /settings/recordings da ascolto (solo Lettura) -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api_json rec-settings-put PUT "/$tenant_slug/settings/recordings" "$rec_cookie" \
+    '{"retention_days":30,"announce_sound":"recavviso"}')
+check "PUT /settings/recordings audio recavviso -> 200 (stato $ui_status: $(head -c 200 /root/ui-rec-settings-put.body))" \
+    test "$ui_status" = "200"
+check "reload riuscito dopo il cambio dell'audio, entro 30 s" wait_for 30 reload_ok_since "$rec_time"
+sleep 2
+check "elenco" rec_mark
+
+echo "-- 4. coda registrata: avviso a chi chiama prima di Queue, il file è la conversazione con l'operatore"
+ca_mark
+check "144 chiama la coda 640" vk ph144 call 640
+check "144 resta in linea (avviso, risposta di 141)" vk ph144 sleep 9
+check "144 chiude" vk ph144 bye
+check "log: l'avviso della libreria (percorso del tenant) a 144" ca_heard 144 "$rec_sound"
+check "elenco: una registrazione della coda 640 (interni 141 e 144), WAV coerente" \
+    rec_new 'pairs == [("queue", "640")] and sorted(rs[0]["extensions"]) == ["141", "144"] and wav_ok(rs[0])'
+check "registro: un passo recording della coda 640" rec_steps caller:144 '[("640", "regola")]'
+rec_queue_id=$(rec_id 'r["origin"]["kind"] == "queue" and r["origin"]["id"] == "640"')
+
+echo "-- 5. rotta registrata -> coda registrata -> membro con regola «tutte»: un solo file e un solo passo, origine la rotta (Review Focus 1)"
+check "elenco" rec_mark
+ca_mark
+check "rp chiama il DID 0612000043 (rotta recin2 -> coda 641 -> 142)" rec_prov rp call 0612000043
+check "rp resta in linea" rec_prov rp sleep 9
+check "rp chiude" rec_prov rp bye
+check "log: un solo avviso (al chiamante, dalla rotta)" test "$(ca_prompt_count "$rec_sound")" = "1"
+check "log: 142 (il membro) non sente l'avviso" not ca_played_on 142 "$rec_sound"
+check "elenco: una sola registrazione, della rotta recin2" \
+    rec_new 'pairs == [("inbound_route", "recin2")] and wav_ok(rs[0])'
+check "registro: un solo passo recording, della rotta recin2" rec_steps 0612000043 '[("recin2", "regola")]'
+
+echo "-- 6. rotta in uscita registrata: l'avviso al chiamato (A di Dial), il bip al chiamante, il file sul chiamato"
+check "elenco" rec_mark
+ca_mark
+check "140 chiama 551234 (rotta recusc)" vk ph140 call 551234
+check "140 resta in linea" vk ph140 sleep 6
+check "140 chiude" vk ph140 bye
+check "log: l'avviso della libreria al chiamato (il provider)" ca_played_prompt "$rec_sound"
+check "log: il bip a 140" ca_heard 140 beep
+check "elenco: una registrazione della rotta recusc, WAV coerente" \
+    rec_new 'pairs == [("outbound_route", "recusc")] and wav_ok(rs[0])'
+check "registro: un passo recording della rotta recusc" rec_steps caller:140 '[("recusc", "regola")]'
+rec_outbound_id=$(rec_id 'r["origin"]["kind"] == "outbound_route"')
+rec_outbound_linkedid=$(json_get /root/ui-rec-list.body "[r['linkedid'] for r in d['recordings'] if r['id'] == '$rec_outbound_id'][0]")
+
+echo "-- 7. regola dell'interno fra interni: il chiamato sente l'avviso, il chiamante il bip; con la regola il *1 dà il bip d'errore"
+check "elenco" rec_mark
+ca_mark
+check "143 (tasto) chiama 142 (regola «tutte»)" vk ph143 call 142
+check "143 aspetta" vk ph143 sleep 2
+check "143 preme *1" vk ph143 dtmf '*1'
+check "143 aspetta" vk ph143 sleep 3
+check "log: il bip d'errore (beeperr) a 143" ca_heard 143 beeperr
+check "nessun tratto a richiesta in spool/monitor" rec_monitor_is 0
+check "143 chiude" vk ph143 bye
+check "log: l'avviso a 142 (chiamato)" ca_heard 142 "$rec_sound"
+check "log: il bip a 143 (chiamante)" ca_heard 143 beep
+check "elenco: una registrazione dell'interno 142, WAV coerente" \
+    rec_new 'pairs == [("extension", "142")] and wav_ok(rs[0])'
+check "elenco" rec_mark
+ca_mark
+check "142 (regola sulle chiamate che fa, YGG_REC_OUT) chiama 144" vk ph142 call 144
+check "142 resta in linea" vk ph142 sleep 5
+check "142 chiude" vk ph142 bye
+check "log: l'avviso a 144 (chiamato)" ca_heard 144 "$rec_sound"
+check "log: il bip a 142 (chiamante)" ca_heard 142 beep
+check "elenco: una registrazione dell'interno 142, WAV coerente" \
+    rec_new 'pairs == [("extension", "142")] and wav_ok(rs[0])'
+
+echo "-- 8. tasto *1 del chiamante (X): avvio e arresto con il bip, un secondo tratto, file legati alla chiamata"
+check "elenco" rec_mark
+ca_mark
+check "143 chiama 144" vk ph143 call 144
+check "143 aspetta" vk ph143 sleep 2
+check "143 preme *1 (avvio)" vk ph143 dtmf '*1'
+check "un tratto in spool/monitor" wait_for 5 rec_monitor_is 1
+rec_od_file=$(find "$rec_monitor" -maxdepth 1 -name '*-od.wav' | head -n 1)
+check "il tratto cresce" rec_growing "$rec_od_file"
+check "143 preme *1 (arresto)" vk ph143 dtmf '*1'
+check "143 aspetta" vk ph143 sleep 2
+check "dopo il secondo *1 il tratto è chiuso (non cresce)" rec_not_growing "$rec_od_file"
+check "143 preme *1 (secondo tratto)" vk ph143 dtmf '*1'
+check "due tratti in spool/monitor" wait_for 5 rec_monitor_is 2
+check "143 aspetta" vk ph143 sleep 3
+check "143 preme *1 (arresto)" vk ph143 dtmf '*1'
+check "143 aspetta" vk ph143 sleep 1
+check "143 chiude" vk ph143 bye
+check "log: il bip a tutte e due le parti a ogni avvio e arresto (almeno 4 per parte)" \
+    test "$(ca_played_on_count 143 beep)" -ge 4 -a "$(ca_played_on_count 144 beep)" -ge 4
+check "nessun bip d'errore" not ca_played_on 143 beeperr
+check "a chiamata chiusa i tratti lasciano spool/monitor" wait_for 20 rec_monitor_is 0
+check "elenco: due tratti a richiesta di 143, stessa chiamata, WAV coerenti" \
+    rec_new 'pairs == [("on_demand", "143"), ("on_demand", "143")] and len({r["linkedid"] for r in rs}) == 1 and all(wav_ok(r) for r in rs)'
+check "registro: un passo recording per tratto (tasto, 143)" rec_steps caller:143 '[("143", "tasto"), ("143", "tasto")]'
+
+echo "-- 9. tasto del chiamato (x): 144 chiama 143, *1 di 143; l'hangup handler del lato chiamato scrive il passo"
+check "elenco" rec_mark
+ca_mark
+check "144 chiama 143" vk ph144 call 143
+check "144 aspetta" vk ph144 sleep 2
+check "143 (chiamato) preme *1" vk ph143 dtmf '*1'
+check "un tratto in spool/monitor" wait_for 5 rec_monitor_is 1
+check "143 aspetta" vk ph143 sleep 3
+check "143 preme *1 (arresto)" vk ph143 dtmf '*1'
+check "143 aspetta" vk ph143 sleep 1
+check "144 (chiamante) chiude" vk ph144 bye
+check "a chiamata chiusa il tratto lascia spool/monitor" wait_for 20 rec_monitor_is 0
+check "elenco: un tratto a richiesta di 143, WAV coerente" \
+    rec_new 'pairs == [("on_demand", "143")] and wav_ok(rs[0])'
+check "registro: il passo recording del lato chiamato (tasto, 143)" rec_steps caller:144 '[("143", "tasto")]'
+
+echo "-- 10. U() annidata: il membro con regola «in entrata» registra, il *1 del chiamante (X) diventa il bip d'errore"
+for rec_target in 642:coda 651:ring-group; do
+    check "elenco" rec_mark
+    ca_mark
+    check "143 (tasto) chiama ${rec_target#*:} ${rec_target%%:*} (membro 145)" vk ph143 call "${rec_target%%:*}"
+    check "143 aspetta la risposta di 145" vk ph143 sleep 6
+    check "log: l'avviso al membro 145 (U() del Dial, sys_recanswer)" ca_heard 145 "$rec_sound"
+    check "143 preme *1" vk ph143 dtmf '*1'
+    check "143 aspetta" vk ph143 sleep 3
+    check "${rec_target#*:}: il bip d'errore (beeperr) a 143 (MASTER_CHANNEL ygg_recdeny)" ca_heard 143 beeperr
+    check "${rec_target#*:}: nessun tratto a richiesta in spool/monitor" rec_monitor_is 0
+    check "143 chiude" vk ph143 bye
+    check "${rec_target#*:}: elenco: solo la registrazione dell'interno 145, WAV coerente" \
+        rec_new 'pairs == [("extension", "145")] and wav_ok(rs[0])'
+    check "${rec_target#*:}: registro: un passo recording dell'interno 145 (regola)" rec_steps caller:143 '[("145", "regola")]'
+done
+
+echo "-- 11. tratto a richiesta, poi trasferimento cieco verso la coda registrata: il tratto si chiude, parte la regola, *1 dà il bip d'errore (Review Focus 2)"
+check "elenco" rec_mark
+ca_mark
+check "143 chiama 144" vk ph143 call 144
+check "143 aspetta" vk ph143 sleep 2
+check "143 preme *1 (tratto sul canale di 144)" vk ph143 dtmf '*1'
+check "un tratto in spool/monitor" wait_for 5 rec_monitor_is 1
+rec_od_file=$(find "$rec_monitor" -maxdepth 1 -name '*-od.wav' | head -n 1)
+rec_linkedid=$(basename "$rec_od_file" | sed 's/-[0-9]*-od\.wav$//')
+check "143 aspetta" vk ph143 sleep 2
+check "143 trasferisce 144 alla cieca verso la coda 640 (REFER)" vk ph143 refer 640
+# Dopo il 202 il PBX non chiude il dialogo di chi trasferisce: lo chiude il
+# telefono, come un UA dopo un trasferimento cieco.
+check "143 chiude il suo dialogo dopo il trasferimento" vk ph143 bye
+check "144 aspetta l'avviso e la risposta di 141" vk ph144 sleep 7
+rec_rule_file=$(find "$rec_root" -name "$rec_linkedid-*-r.wav" | head -n 1)
+check "la regola della coda apre un file con il linkedid della chiamata (${rec_rule_file:-nessuno})" test -n "$rec_rule_file"
+check "il tratto a richiesta è chiuso (StopMixMonitor della regola)" rec_not_growing "$rec_od_file"
+check "il file della regola cresce" rec_growing "$rec_rule_file"
+check "144 preme *1" vk ph144 dtmf '*1'
+check "144 aspetta" vk ph144 sleep 3
+check "log: il bip d'errore (beeperr) a 144" ca_heard 144 beeperr
+check "nessun tratto nuovo in spool/monitor" rec_monitor_is 1
+check "144 chiude" vk ph144 bye
+check "a chiamata chiusa il tratto lascia spool/monitor" wait_for 20 rec_monitor_is 0
+check "elenco: il tratto a richiesta di 143 e la registrazione della coda 640, stessa chiamata, WAV coerenti" \
+    rec_new 'sorted(pairs) == [("on_demand", "143"), ("queue", "640")] and len({r["linkedid"] for r in rs}) == 1 and all(wav_ok(r) for r in rs)'
+check "registro: il passo del tratto a richiesta e quello della coda sulla stessa chiamata" \
+    rec_steps caller:143 '[("143", "tasto"), ("640", "regola")]'
+
+echo "-- 12. sala 860 registrata: avviso a chi entra, registrazione dal primo nel bridge, riconnessione ARI, sala svuotata in attesa del moderatore, stop con il nome codificato"
+rec_time=$(date +%s)
+ui_status=$(api_json rec-sala POST "/$tenant_slug/conference-rooms" "$acme_cookie" \
+    '{"number":"860","name":"registrata","user_pin":{"set":"1111"},"admin_pin":{"set":"9999"},"max_members":5,"wait_for_admin":true,"record":true,"record_announce_sound":"recavviso"}')
+check "POST /conference-rooms 860 (registrata, avviso recavviso) -> 201 (stato $ui_status: $(head -c 200 /root/ui-rec-sala.body))" \
+    test "$ui_status" = "201"
+check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$rec_time"
+sleep 2
+# rec_room_files: registrazioni della sala ancora nello spool di Asterisk.
+rec_room_files() {
+    find "$rec_room_spool" -name 'conf-860-*.wav' 2>/dev/null
+}
+rec_room_count_is() {
+    [ "$(rec_room_files | wc -l)" = "$1" ]
+}
+# rec_live <nome>: codice HTTP di GET /recordings/live/{nome} con il nome
+# codificato per intero (/ -> %2F).
+rec_encoded() {
+    python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"
+}
+rec_live() {
+    ari_curl -o /dev/null -w '%{http_code}' "$ari_url/recordings/live/$(rec_encoded "$1")" || true
+}
+rec_room_name() {
+    rec_room_files | head -n 1 | sed "s|^$rec_var/spool/recording/||; s|\.wav\$||"
+}
+check "elenco" rec_mark
+ca_mark
+check "143 chiama 860" vk ph143 call 860
+check "143 aspetta conf-getpin" vk ph143 sleep 2
+for i in 1 2 3; do
+    check "143: PIN sbagliato $i" vk ph143 dtmf '0000#'
+    check "143 aspetta" vk ph143 sleep 3
+done
+check "tre PIN sbagliati: il PBX chiude" vk ph143 waitbye 15
+check "141 chiama 860" vk ph141 call 860
+check "141 aspetta conf-getpin" vk ph141 sleep 2
+check "141 compone il PIN partecipante" vk ph141 dtmf '1111#'
+check "141 nel bridge di attesa" wait_for 15 sv_bridges "ygg-confwait-$tenant_slug-860" 1
+check "log: l'avviso della sala (audio della libreria, sound:/percorso assoluto) a 141" ca_heard 141 "$rec_sound"
+check "log: l'avviso non arriva a 143, respinto prima di entrare" not ca_played_on 143 "$rec_sound"
+sleep 3
+check "nessuna registrazione con la sola attesa del moderatore" rec_room_count_is 0
+check "140 chiama 860" vk ph140 call 860
+check "140 aspetta conf-getpin" vk ph140 sleep 2
+check "140 compone il PIN moderatore" vk ph140 dtmf '9999#'
+check "140 e 141 nel bridge della sala" wait_for 15 sv_bridges "ygg-conf-$tenant_slug-860" 2
+check "log: l'avviso a 140" vk_prompt "$rec_sound"
+check "un file della sala nello spool (spool/recording/acme/AAAA/MM/GG/conf-860-…)" wait_for 10 rec_room_count_is 1
+rec_room_1=$(rec_room_name)
+check "ARI: la registrazione $rec_room_1 è viva (GET /recordings/live, nome codificato)" test "$(rec_live "$rec_room_1")" = "200"
+reconciled_before=$(sv_reconciled)
+cut=$(sv_cut_ari "$(svc_pid)")
+check "connessioni di yggdrasil verso ARI chiuse (chiuse: ${cut:-0})" test "${cut:-0}" -ge 1
+check "yggdrasil si riconnette e riconcilia entro 30 s" wait_for 30 sv_reconciled_above "$reconciled_before"
+check "dopo la riconnessione la registrazione è la stessa, ancora viva (nessun file nuovo)" \
+    test "$(rec_live "$rec_room_1") $(rec_room_files | wc -l) $(rec_room_name)" = "200 1 $rec_room_1"
+check "140 (moderatore) esce" vk ph140 bye
+rec_wait_start=$SECONDS
+check "141 torna nel bridge di attesa" wait_for 15 sv_bridges "ygg-confwait-$tenant_slug-860" 1
+check "sala svuotata con 141 in attesa: il file lascia lo spool (raccolto da yggdrasil) entro 25 s" wait_for 25 rec_room_count_is 0
+echo "   raccolta del primo file della sala dopo $((SECONDS - rec_wait_start)) s (la guardia scatta a 10 s)"
+check "elenco: una registrazione della sala 860 con 140 e 141 e il linkedid, WAV coerente" \
+    rec_new 'pairs == [("conference", "860")] and sorted(rs[0]["extensions"]) == ["140", "141"] and rs[0]["linkedid"] != "" and wav_ok(rs[0])'
+check "elenco" rec_mark
+ca_mark
+check "140 rientra" vk ph140 call 860
+check "140 aspetta conf-getpin" vk ph140 sleep 2
+check "140 compone il PIN moderatore" vk ph140 dtmf '9999#'
+check "140 e 141 di nuovo nel bridge della sala" wait_for 15 sv_bridges "ygg-conf-$tenant_slug-860" 2
+check "una registrazione nuova al rientro" wait_for 10 rec_room_count_is 1
+rec_room_2=$(rec_room_name)
+check "il nome è nuovo ($rec_room_2)" test -n "$rec_room_2" -a "$rec_room_2" != "$rec_room_1"
+check "141 parla" vk ph141 sleep 4
+ui_status=$(ari_curl -o /dev/null -w '%{http_code}' -X POST "$ari_url/recordings/live/$(rec_encoded "$rec_room_2")/stop" || true)
+check "ARI: POST /recordings/live/{nome con %2F}/stop -> 204 (stato $ui_status)" test "$ui_status" = "204"
+rec_wait_start=$SECONDS
+check "yggdrasil raccoglie il file a sala aperta (RecordingFinished) entro 25 s" wait_for 25 rec_room_count_is 0
+echo "   raccolta del secondo file della sala dopo $((SECONDS - rec_wait_start)) s"
+check "elenco: la seconda registrazione della sala, WAV coerente" \
+    rec_new 'pairs == [("conference", "860")] and wav_ok(rs[0])'
+check "141 esce" vk ph141 bye
+check "140 esce" vk ph140 bye
+check "nessun bridge della sala rimasto" wait_for 15 sv_no_bridge "ygg-conf-$tenant_slug-860"
+check "nessun file della sala rimasto nello spool" rec_room_count_is 0
+check "registro: il passo recording della sala per 141 (ammesso; YGG_CONF_REC messo via ARI)" \
+    rec_steps caller:141 '[("860", "regola")]'
+check "registro: nessun passo recording per 143 (respinto)" sv_cdr caller:143 '"recording" not in k'
+
+echo "-- 13. elenco, ascolto e download con e senza permesso, mascheramento, audit, 404 fra tenant"
+ui_status=$(api rec-admin GET "/$tenant_slug/recordings" "$acme_cookie")
+check "mrossi (tenant-admin, CallRecordings: Nessuno): GET /recordings -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api rec-admin GET "/$tenant_slug/recordings/$rec_inbound_id/audio" "$acme_cookie")
+check "mrossi: GET /recordings/{id}/audio -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api rec-ascolto GET "/$tenant_slug/recordings" "$rec_ascolto_cookie")
+check "ascolto (senza PersonalData): il chiamante esterno mascherato, il numero assente dalla risposta (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-rec-ascolto.body "'•' in [r for r in d['recordings'] if r['id'] == '$rec_inbound_id'][0]['caller']") $(grep -c 0699887766 /root/ui-rec-ascolto.body)" = "200 True 0"
+check "privacy (PersonalData): il chiamante esterno completo" \
+    test "$(json_get /root/ui-rec-list.body "'0699887766' in [r for r in d['recordings'] if r['id'] == '$rec_inbound_id'][0]['caller']")" = "True"
+rec_size_meta=$(json_get /root/ui-rec-list.body "[r['size_bytes'] for r in d['recordings'] if r['id'] == '$rec_inbound_id'][0]")
+ui_status=$(api rec-audio GET "/$tenant_slug/recordings/$rec_inbound_id/audio" "$rec_cookie")
+check "privacy: GET /recordings/{id}/audio -> 200 audio/wav, RIFF, la dimensione dei metadati (stato $ui_status)" \
+    test "$ui_status $(header_values rec-audio content-type) $(head -c 4 /root/ui-rec-audio.body) $(rec_size /root/ui-rec-audio.body)" = "200 audio/wav RIFF $rec_size_meta"
+ui_status=$(api rec-download GET "/$tenant_slug/recordings/$rec_inbound_id/download" "$rec_cookie")
+check "privacy: GET /recordings/{id}/download -> 200 con Content-Disposition attachment (stato $ui_status: $(header_values rec-download content-disposition))" \
+    test "$ui_status" = "200" -a -n "$(header_values rec-download content-disposition | grep -E '^attachment; filename="registrazione-[0-9]{4}-[0-9]{2}-[0-9]{2}-.+\.wav"$')"
+ui_status=$(api rec-audio-2 GET "/$tenant_slug/recordings/$rec_inbound_id/audio" "$rec_ascolto_cookie")
+check "ascolto: GET /recordings/{id}/audio -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "audit letto da MongoDB" mongo_rec audit
+echo "   audit: $(tr '\n' '|' <"$rec_relay_file")"
+check "audit: ascolto e download di privacy e ascolto di ascolto, con l'id della registrazione" \
+    test "$(grep -cxE "recording\.(listen $rec_inbound_id privacy|download $rec_inbound_id privacy|listen $rec_inbound_id ascolto)" "$rec_relay_file")" -ge 3
+check "audit: nessun numero di telefono" not grep -qE '0699887766|0612000041' "$rec_relay_file"
+ui_status=$(api rec-beta GET "/beta/recordings/$rec_inbound_id" "$rec_beta_cookie")
+check "beta (privacy-admin): GET /recordings/{id di acme} -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(api rec-beta GET "/beta/recordings/$rec_inbound_id/audio" "$rec_beta_cookie")
+check "beta: GET /recordings/{id di acme}/audio -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(api rec-beta GET /beta/recordings "$rec_beta_cookie")
+check "beta: elenco vuoto (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-rec-beta.body 'len(d["recordings"])')" = "200 0"
+
+echo "-- 14. cancellazione manuale: 403 senza Scrittura; 204, file e metadati via, il passo del registro resta"
+ui_status=$(api rec-del DELETE "/$tenant_slug/recordings/$rec_outbound_id" "$rec_ascolto_cookie")
+check "ascolto: DELETE /recordings/{id} -> 403 (stato $ui_status)" test "$ui_status" = "403"
+check "il file della rotta in uscita c'è (linkedid $rec_outbound_linkedid)" \
+    test -n "$(find "$rec_root" -name "$rec_outbound_linkedid-*.wav" | head -n 1)"
+ui_status=$(api rec-del DELETE "/$tenant_slug/recordings/$rec_outbound_id" "$rec_cookie")
+check "privacy: DELETE /recordings/{id} -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(api rec-del GET "/$tenant_slug/recordings/$rec_outbound_id" "$rec_cookie")
+check "GET /recordings/{id} cancellata -> 404 (stato $ui_status)" test "$ui_status" = "404"
+check "il file è cancellato" test -z "$(find "$rec_root" -name "$rec_outbound_linkedid-*.wav" | head -n 1)"
+check "registro: il passo recording della rotta recusc resta" rec_cdr_any recusc
+check "audit letto da MongoDB" mongo_rec audit
+check "audit: la cancellazione di privacy con l'id" grep -qxF "recording.delete $rec_outbound_id privacy" "$rec_relay_file"
+
+echo "-- 15. esportazione CSV: un nome esterno che comincia come una formula e un numero +39; mascheramento e apostrofo"
+check "rx (+390699887711, nome «=SOMMA(1;2)») chiama il DID 0612000044" rec_prov rx call 0612000044
+check "rx resta in linea" rec_prov rx sleep 3
+check "rx chiude" rec_prov rx bye
+check "registro: la chiamata di rx a 0612000044" ca_cdr 0612000044 'r["answered_by"] == "144"'
+rec_today=$(date +%F)
+# rec_csv <file> <numeri visibili: si|no>: BOM, intestazione di 13 colonne,
+# nessun campo che comincia come una formula senza l'apostrofo; con «si» la
+# riga di rx ha '+39 0699887711 (spazi a parte) e '=SOMMA(1;2), con «no»
+# nessuna traccia del numero e del nome di rx; qualche chiamata registrata
+# («sì» nell'ultima colonna).
+cat >/root/rec-csv.py <<'PYEOF'
+import csv, io, sys
+
+raw = open(sys.argv[1], "rb").read()
+visible = sys.argv[2] == "si"
+problems = []
+if not raw.startswith(b"\xef\xbb\xbf"):
+    problems.append("BOM mancante")
+rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig")), delimiter=";"))
+if not rows or len(rows[0]) != 13 or rows[0][-1] != "Registrata":
+    problems.append(f"intestazione: {rows[:1]}")
+for row in rows[1:]:
+    for field in row:
+        if field[:1] in ("=", "+", "-", "@", "\t", "\r"):
+            problems.append(f"campo non neutralizzato: {field!r}")
+if not any(row and row[-1] == "sì" for row in rows[1:]):
+    problems.append("nessuna chiamata registrata")
+text = raw.decode("utf-8-sig")
+if visible:
+    rx = [row for row in rows[1:] if any(f.replace(" ", "") == "'+390699887711" for f in row)]
+    if not rx or "'=SOMMA(1;2)" not in rx[0]:
+        problems.append(f"riga di rx: {rx[:1]}")
+elif "0699887711" in text or "=SOMMA" in text:
+    problems.append("numero o nome di rx in chiaro")
+if problems:
+    print("   csv:", "; ".join(problems[:5]))
+    sys.exit(1)
+PYEOF
+ui_status=$(api rec-csv-admin GET "/$tenant_slug/cdr/export?from=$rec_today&to=$rec_today" "$acme_cookie")
+check "mrossi (Cdr, senza PersonalData): GET /cdr/export -> 200 text/csv, file registro-chiamate-$tenant_slug-$rec_today-$rec_today.csv (stato $ui_status)" \
+    test "$ui_status $(header_values rec-csv-admin content-type | cut -d';' -f1)" = "200 text/csv" -a \
+    -n "$(header_values rec-csv-admin content-disposition | grep -F "filename=\"registro-chiamate-$tenant_slug-$rec_today-$rec_today.csv\"")"
+check "CSV di mrossi: BOM, 13 colonne, formule neutralizzate, numero e nome di rx censurati" python3 /root/rec-csv.py /root/ui-rec-csv-admin.body no
+ui_status=$(api rec-csv-registro GET "/$tenant_slug/cdr/export?from=$rec_today&to=$rec_today" "$registro_cookie")
+check "registro (Cdr e PersonalData): GET /cdr/export -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "CSV di registro: '+390699887711 e '=SOMMA(1;2) con l'apostrofo, nessuna formula" python3 /root/rec-csv.py /root/ui-rec-csv-registro.body si
+check "audit letto da MongoDB" mongo_rec audit
+echo "   audit: $(grep '^cdr\.export' "$rec_relay_file" | tail -n 2 | tr '\n' '|')"
+# Le date dei filtri sono gli istanti in RFC 3339 (inizio del giorno di «da»).
+check "audit: due esportazioni (mrossi e registro) con il numero di righe e i filtri" \
+    test "$(grep -cE "^cdr\.export righe=[1-9][0-9]*;numero=;da=${rec_today}T[^;]*;a=[^;]+;direzione=;esito= (mrossi|registro)$" "$rec_relay_file")" -ge 2
+
+echo "-- 16. cancellazione per scadenza: anteprima, giro della pulizia dopo il riavvio, file orfano"
+check "una registrazione (coda 640, ${rec_queue_id:-nessuna}) finita 3 giorni fa" mongo_rec invecchia "$rec_queue_id"
+check "esito: $(cat "$rec_relay_file" 2>/dev/null)" grep -qx 'invecchiate=1' "$rec_relay_file"
+rec_queue_linkedid=$(json_get /root/ui-rec-list.body "[r['linkedid'] for r in d['recordings'] if r['id'] == '$rec_queue_id'][0]")
+check "il file della coda 640 c'è (linkedid $rec_queue_linkedid)" test -n "$(find "$rec_root" -name "$rec_queue_linkedid-*-r.wav" | head -n 1)"
+# Un file senza metadati più vecchio della conservazione: un orfano.
+install -d -o yggdrasil -g yggdrasil -m 0700 "$rec_root/2020" "$rec_root/2020/01" "$rec_root/2020/01/01"
+install -o yggdrasil -g yggdrasil -m 0644 /root/ui-rec-audio.body "$rec_root/2020/01/01/orfano-16l.wav"
+# Con Python: il touch di BusyBox (alpine) non accetta date relative.
+python3 -c 'import os, sys, time; t = time.time() - 3 * 86400; os.utime(sys.argv[1], (t, t))' \
+    "$rec_root/2020/01/01/orfano-16l.wav"
+rec_fetch
+rec_total=$(json_get /root/ui-rec-list.body 'len(d["recordings"])')
+ui_status=$(api_json rec-retention PUT "/$tenant_slug/settings/recordings" "$rec_cookie" '{"retention_days":1,"dry_run":true}')
+check "anteprima della conservazione a 1 giorno: 1 registrazione da cancellare, nulla salvato (stato $ui_status: $(head -c 200 /root/ui-rec-retention.body))" \
+    test "$ui_status $(json_get /root/ui-rec-retention.body 'd["preview"]')" = "200 1"
+check "dopo l'anteprima la conservazione è ancora 30" \
+    test "$(api rec-settings GET "/$tenant_slug/settings/recordings" "$rec_cookie") $(json_get /root/ui-rec-settings.body 'd["retention_days"]')" = "200 30"
+ui_status=$(api_json rec-retention PUT "/$tenant_slug/settings/recordings" "$rec_cookie" '{"retention_days":0}')
+check "conservazione 0 giorni: 422 (stato $ui_status)" test "$ui_status" = "422"
+ui_status=$(api_json rec-retention PUT "/$tenant_slug/settings/recordings" "$rec_cookie" '{"retention_days":1}')
+check "conservazione 1 giorno salvata (stato $ui_status)" test "$ui_status" = "200"
+for name in ph140 ph141 ph142 ph143 ph144 ph145; do
+    vk "$name" quit >/dev/null || true
+done
+for name in rp rx ro; do
+    rec_prov "$name" quit >/dev/null || true
+done
+ast_cli "logger remove channel $ca_log" >/dev/null || true
+old_main_pid=$(svc_pid)
+old_asterisk_pid=$(asterisk_pid)
+check "riavvio del servizio ($init_system): il primo giro della pulizia parte 60 s dopo l'avvio" svc_restart
+check "nuovo processo principale e /healthz a 200 entro 60 s" wait_for 60 restarted_and_healthy "$old_main_pid"
+check "nuovo Asterisk in esecuzione entro 120 s" wait_for 120 new_asterisk_running "$old_asterisk_pid"
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+rec_expired_gone() {
+    [ "$(api rec-exp GET "/$tenant_slug/recordings/$rec_queue_id" "$rec_cookie")" = "404" ]
+}
+check "la registrazione scaduta non c'è più (GET -> 404) entro 150 s" wait_for 150 rec_expired_gone
+check "il suo file è cancellato" test -z "$(find "$rec_root" -name "$rec_queue_linkedid-*-r.wav" | head -n 1)"
+check "il file orfano più vecchio della conservazione è cancellato" test ! -e "$rec_root/2020/01/01/orfano-16l.wav"
+rec_fetch
+check "le altre registrazioni restano ($((rec_total - 1)))" \
+    test "$(json_get /root/ui-rec-list.body 'len(d["recordings"])')" = "$((rec_total - 1))"
+check "registro: i passi recording della coda 640 restano" rec_cdr_any 640
+
+echo "-- 17. pulizia"
+cleanup_rec_time=$(date +%s)
+ui_status=$(api_json rec-retention PUT "/$tenant_slug/settings/recordings" "$rec_cookie" '{"retention_days":30,"announce_sound":""}')
+check "conservazione di nuovo 30 giorni, avviso tolto (stato $ui_status)" test "$ui_status" = "200"
+rec_fetch
+for id in $(json_get /root/ui-rec-list.body '" ".join(r["id"] for r in d["recordings"])'); do
+    ui_status=$(api x-rec DELETE "/$tenant_slug/recordings/$id" "$rec_cookie")
+    check "DELETE registrazione $id (stato $ui_status)" test "$ui_status" = "204"
+done
+check "nessun file WAV rimasto nella cartella del tenant" test -z "$(find "$rec_root" -name '*.wav' | head -n 1)"
+for x in recin1 recin2 recin3; do
+    ui_status=$(api x-rotta DELETE "/$tenant_slug/inbound-routes/$x" "$acme_cookie")
+    check "DELETE rotta $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+for path in outbound-routes/recusc conference-rooms/860 ring-groups/recgruppo queues/640 queues/641 queues/642 sounds/recavviso; do
+    ui_status=$(api x-rec DELETE "/$tenant_slug/$path" "$acme_cookie")
+    check "DELETE $path (stato $ui_status: $(head -c 120 /root/ui-x-rec.body))" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+for x in 140 141 142 143 144 145; do
+    ui_status=$(api x-int DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
+    check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$cleanup_rec_time"
+check "nessun canale rimasto in Asterisk" wait_for 10 ari_channels_are_zero
+rm -rf "$ca_log" /root/rec-new.py /root/rec-csv.py /root/rec-seen.txt /root/sv-cut-ari.py /root/sv-cdr.py \
+    "$rec_relay_file" "$rec_root/2020"
 
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione

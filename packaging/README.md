@@ -1431,6 +1431,71 @@ differenze dell'init isolate nelle funzioni `svc_*`):
       accetta un certificato di prova senza codice di produzione nuovo.
     - Il silenziato è verificato sulla vista dal vivo e non sull'audio, perché in un bridge
       `mixing` a tre non si separano le sorgenti;
+16l. registrazioni con telefoni veri (`sipp/vmphone.py`), con un canale di log di Asterisk a
+    verbosità 3. Interni 140-145: 142 registra tutte le sue chiamate, 143 può registrare a
+    richiesta, 145 registra quelle che riceve. Code 640 e 641 registrate, 642 no; ring group
+    651; rotte in entrata `recin1` e `recin2` registrate; rotta in uscita `recusc` registrata;
+    sala 860 registrata. Nel container del provider tre telefoni `vmphone.py`: uno chiama i
+    DID, uno ha il numero `+390699887711` e il nome `=SOMMA(1;2)`, uno risponde alle chiamate
+    in uscita del trunk sulla porta 5060. `vmphone.py` ha ora `--display` (nome nel `From`) e
+    il comando `refer` (trasferimento cieco). Un canale del relay (`rec-richiesta`) crea in
+    MongoDB gli utenti `privacy` (ruolo `privacy-admin`, in `acme` e in `beta`) e `ascolto`
+    (solo `CallRecordings: Lettura`), legge l'audit e invecchia una registrazione. Bip e
+    avviso si vedono nel log di Asterisk, sul canale di chi li sente. Casi provati:
+    - Rotta in entrata registrata senza audio del tenant: il bip al posto dell'avviso, un file
+      `<linkedid>-<epoch>-r.wav` nella cartella del giorno UTC, senza numeri nel nome.
+    - Audio dell'avviso del tenant: `PUT /settings/recordings` (403 senza Scrittura).
+    - Coda registrata: l'avviso a chi chiama prima di `Queue`, il file con la conversazione.
+    - Rotta registrata, coda registrata e membro con la regola «tutte»: un solo file, un solo
+      passo, origine la rotta, un solo avviso (Review Focus 1).
+    - Rotta in uscita: l'avviso al chiamato con `A()` di `Dial`, il bip al chiamante.
+    - Regola dell'interno fra interni, sulle chiamate ricevute e su quelle fatte
+      (`YGG_REC_OUT`): il chiamato sente l'avviso, il chiamante il bip; con la regola attiva il
+      `*1` dà `beeperr` e non apre tratti.
+    - Tasto del chiamante (`X`): avvio, arresto, secondo tratto, bip a tutte e due le parti a
+      ogni avvio e arresto; a chiamata chiusa i tratti lasciano `spool/monitor`, due
+      registrazioni e due passi `recording` sulla stessa chiamata.
+    - Tasto del chiamato (`x`): l'hangup handler del lato chiamato scrive il passo.
+    - `U()` annidata: chiamante con il tasto verso una coda, poi verso un ring group, il cui
+      membro registra le chiamate ricevute. L'avviso va al membro, il `*1` del chiamante dà
+      `beeperr` (`MASTER_CHANNEL`), nessun tratto in `spool/monitor`, un solo passo.
+    - Tratto a richiesta aperto, poi trasferimento cieco (`REFER`) verso la coda registrata: il
+      tratto si chiude, la regola della coda apre il suo file, il `*1` dà `beeperr`; due
+      registrazioni e due passi sulla stessa chiamata (Review Focus 2).
+    - Sala 860: l'avviso della libreria (`sound:` con il percorso assoluto) a chi entra e non a
+      chi è respinto; nessuna registrazione con la sola attesa del moderatore; la registrazione
+      parte con il primo nel bridge della sala; dopo una riconnessione ARI è la stessa, viva;
+      la sala si svuota con un partecipante in attesa e il file si raccoglie subito
+      (`RecordingFinished`); al rientro una registrazione nuova; `POST
+      /recordings/live/{nome}/stop` con il nome codificato (`%2F`) risponde 204 e il file si
+      raccoglie a sala aperta. Durata e dimensione dei metadati uguali al WAV vero, interni e
+      `linkedid` nei metadati, passo `recording` solo per chi è ammesso.
+    - Ascolto e download: 403 senza `CallRecordings`, 200 con `audio/wav` e la dimensione dei
+      metadati, download con `Content-Disposition`; numero esterno mascherato senza
+      `PersonalData`; audit con utente e id, senza numeri; 404 per l'id di `acme` da `beta`.
+    - Cancellazione: 403 con la sola Lettura, 204 con Scrittura, file e metadati via, il passo
+      del registro resta, audit.
+    - Esportazione CSV: BOM, 13 colonne, numero e nome censurati senza `PersonalData`,
+      `'+39 0699887711` e `'=SOMMA(1;2)` con l'apostrofo con `PersonalData`, colonna
+      «Registrata», audit con righe e filtri.
+    - Scadenza: anteprima a 1 giorno (una registrazione), 422 a 0 giorni; dopo il riavvio il
+      primo giro della pulizia cancella file e metadati scaduti e un file orfano vecchio, le
+      altre restano.
+
+    La sezione ha trovato tre difetti, corretti con un test:
+    - due tratti del tasto davano un solo passo `recording`: ora uno per tratto;
+    - il tasto del chiamante negato da una regola lasciava un passo «tasto» senza file;
+    - i metadati di una registrazione di regola potevano avere la dimensione e la durata di un
+      file non ancora chiuso da `MixMonitor`: ora si leggono quando il file smette di
+      crescere.
+
+    Limiti:
+    - lo stop della registrazione che `yggdrasil` fa quando la sala si svuota dipende da una
+      gara: all'uscita dell'ultimo Asterisk la chiude da sé. Lo stop con il nome codificato è
+      provato con ARI, non dal codice di `yggdrasil`;
+    - `RecordingFinished` contro la guardia di 10 s si distingue solo dal tempo di raccolta
+      (0 s nelle esecuzioni);
+    - il trasferimento cieco lo chiude il telefono dopo il 202, come un UA reale.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
