@@ -45,6 +45,7 @@ async fn direct_http_serves_the_app_router() {
         },
         asterisk_release: None,
         tui_socket: PathBuf::from("/nonexistent/tui.sock"),
+        trusted_proxies: Vec::new(),
     };
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
 
@@ -86,6 +87,7 @@ async fn direct_tls_serves_https_and_redirects_http() {
         },
         asterisk_release: None,
         tui_socket: PathBuf::from("/nonexistent/tui.sock"),
+        trusted_proxies: Vec::new(),
     };
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
 
@@ -151,6 +153,7 @@ async fn direct_tls_fails_cleanly_when_https_port_is_already_taken() {
         },
         asterisk_release: None,
         tui_socket: PathBuf::from("/nonexistent/tui.sock"),
+        trusted_proxies: Vec::new(),
     };
     let (_shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -180,6 +183,7 @@ async fn behind_proxy_serves_the_app_router_without_redirect() {
         },
         asterisk_release: None,
         tui_socket: PathBuf::from("/nonexistent/tui.sock"),
+        trusted_proxies: Vec::new(),
     };
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
 

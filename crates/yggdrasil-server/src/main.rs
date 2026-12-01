@@ -189,7 +189,14 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::active_calls::router(state.clone()))
         .merge(yggdrasil_server::cdr::rest::router(state.clone()))
         .merge(yggdrasil_server::recordings::rest::router(state.clone()))
-        .merge(yggdrasil_server::ui::router(state))
+        .merge(yggdrasil_server::ui::router(state.clone()))
+        // Il firewall sta dentro lo strato di `ClientAddr` (aggiunto da
+        // `run`, quindi più esterno): vede l'IP del client e rifiuta prima
+        // dell'autenticazione e di qualunque handler.
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            yggdrasil_server::security::http_firewall,
+        ))
 }
 
 /// Rimuove eventuali credenziali incorporate in una connection string Mongo
@@ -357,6 +364,9 @@ async fn service_main() {
             ari: None,
             hotdesk: Default::default(),
             services: Default::default(),
+            security: yggdrasil_server::security::SecurityShared::new(
+                config.trusted_proxies.clone(),
+            ),
             // Placeholder legittimo: in setup mode nessuna rotta di dominio
             // Extensions/Trunks/Queues è raggiungibile, il valore non verrà
             // mai letto.
@@ -422,6 +432,17 @@ async fn service_main() {
             std::process::exit(1);
         }
     }
+    // Indici di sicurezza del database di controllo (blocchi e audit di
+    // piattaforma): senza, un blocco scaduto non verrebbe mai tolto.
+    if let Err(error) = yggdrasil_db::apply_pending(
+        &mongo.control(),
+        &yggdrasil_telephony::security::SECURITY_MIGRATIONS,
+    )
+    .await
+    {
+        tracing::error!("errore nelle migrazioni della sicurezza all'avvio: {error}");
+        std::process::exit(1);
+    }
     // Indice TTL del registro chiamate allineato alla conservazione salvata
     // (un cambio interrotto può averlo lasciato assente); mai bloccante.
     yggdrasil_server::reconcile_cdr_retention(&mongo).await;
@@ -471,10 +492,18 @@ async fn service_main() {
             )),
         ))),
         services: Default::default(),
+        security: yggdrasil_server::security::SecurityShared::new(config.trusted_proxies.clone()),
         asterisk_config_dir: asterisk_config.config_dir.clone(),
         asterisk_data_dir: asterisk_config.data_dir.clone(),
         asterisk_control: asterisk_control_tx,
     };
+
+    // Istantanea iniziale del firewall HTTP, prima di servire: se non si
+    // legge, meglio non partire che servire senza blocchi.
+    if let Err(error) = yggdrasil_server::security::rebuild_snapshot(&state).await {
+        tracing::error!("impossibile costruire l'istantanea del firewall all'avvio: {error:?}");
+        std::process::exit(1);
+    }
 
     if let Err(error) = yggdrasil_asterisk_supervisor::generate_minimal_config(&asterisk_config) {
         tracing::error!(
@@ -577,10 +606,27 @@ mod tests {
             ari: None,
             hotdesk: Default::default(),
             services: Default::default(),
+            security: Default::default(),
             asterisk_config_dir: std::env::temp_dir(),
             asterisk_data_dir: std::env::temp_dir(),
             asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         }
+    }
+
+    /// `placeholder_app` come la serve `run`, che aggiunge lo strato di
+    /// `ClientAddr`: qui il client è il loopback (sempre ammesso). Senza
+    /// `ClientAddr` il firewall rifiuta.
+    fn test_app(state: yggdrasil_server::AppState) -> axum::Router {
+        placeholder_app(state).layer(axum::middleware::from_fn(
+            |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                request
+                    .extensions_mut()
+                    .insert(yggdrasil_server::ClientAddr(std::net::IpAddr::from([
+                        127, 0, 0, 1,
+                    ])));
+                next.run(request).await
+            },
+        ))
     }
 
     async fn get(router: axum::Router, uri: &str) -> axum::response::Response {
@@ -593,7 +639,7 @@ mod tests {
 
     #[tokio::test]
     async fn placeholder_app_serves_the_ui() {
-        let app = placeholder_app(state_without_mongo().await);
+        let app = test_app(state_without_mongo().await);
 
         // Pagina pubblica (login del tenant); `/` non è più una pagina.
         let home = get(app.clone(), "/acme/login").await;
@@ -616,7 +662,7 @@ mod tests {
     /// `GET /{tenant}/login`). Nessuna richiesta tocca MongoDB.
     #[tokio::test]
     async fn placeholder_app_keeps_the_ui_guard() {
-        let app = placeholder_app(state_without_mongo().await);
+        let app = test_app(state_without_mongo().await);
 
         let dashboard = get(app.clone(), "/acme/").await;
         assert_eq!(dashboard.status(), StatusCode::SEE_OTHER);
@@ -668,7 +714,7 @@ mod tests {
         .unwrap();
         let mut state = state_without_mongo().await;
         state.mongo = std::sync::Arc::new(mongo);
-        let app = placeholder_app(state);
+        let app = test_app(state);
 
         for uri in ["/acme/login", "/platform/login"] {
             let response = app
@@ -697,7 +743,7 @@ mod tests {
     async fn wizard_step_posts_are_not_found_in_normal_mode() {
         let state = state_without_mongo().await;
         let shutdown = state.shutdown.clone();
-        let app = placeholder_app(state);
+        let app = test_app(state);
         for uri in ["/setup/platform-admin", "/setup/tenant", "/setup/config"] {
             let response = app
                 .clone()

@@ -1,11 +1,12 @@
 use crate::config::{Config, Mode, ServerConfigError};
-use crate::proxy::trust_forwarded_headers;
+use crate::proxy::client_addr_layer;
 use crate::redirect::redirect_router;
 use crate::tls::load_tls_config;
 use axum::Router;
 use axum::middleware;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -22,10 +23,16 @@ pub async fn run(
         cancel_for_task.cancel();
     });
 
+    // Gli header `X-Forwarded-*` valgono solo dietro un proxy fidato; negli
+    // altri modi l'elenco è vuoto e `ClientAddr` è sempre il peer TCP.
+    let trusted = Arc::new(match config.mode {
+        Mode::BehindProxy => config.trusted_proxies.clone(),
+        Mode::DirectHttp | Mode::DirectTls { .. } => Vec::new(),
+    });
+    let app = app.layer(middleware::from_fn_with_state(trusted, client_addr_layer));
+
     match config.mode {
-        Mode::DirectHttp => run_plain(config.bind_addr, config.http_port, app, cancel).await,
-        Mode::BehindProxy => {
-            let app = app.layer(middleware::from_fn(trust_forwarded_headers));
+        Mode::DirectHttp | Mode::BehindProxy => {
             run_plain(config.bind_addr, config.http_port, app, cancel).await
         }
         Mode::DirectTls {
@@ -92,7 +99,7 @@ async fn run_direct_tls(
     let https_fut = async {
         axum_server::bind_rustls(https_addr, tls_config)
             .handle(handle)
-            .serve(app.into_make_service())
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
             .await
             .map_err(|source| ServerConfigError::Bind {
                 addr: https_addr,

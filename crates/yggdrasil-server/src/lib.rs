@@ -6,9 +6,9 @@
 //! modalità configurata ([`run`]): `direct_http` (un solo listener in
 //! chiaro), `direct_tls` (HTTPS con l'app reale + HTTP che risponde solo con
 //! un redirect 301, [`redirect_router`]), `behind_proxy` (un solo listener
-//! in chiaro che si fida di `X-Forwarded-For`/`X-Forwarded-Proto` tramite
-//! [`trust_forwarded_headers`], con fallback sul peer address reale quando
-//! quegli header sono assenti).
+//! in chiaro che si fida di `X-Forwarded-For`/`X-Forwarded-Proto` solo dai
+//! proxy di `trusted_proxies`). Lo strato [`client_addr_layer`] imposta
+//! `ClientAddr` in tutti e tre i modi, con fallback sul peer address reale.
 //!
 //! Integra la risoluzione tenant dal path (`/{tenant}`) con fallback su tenant di
 //! default, tramite il middleware [`resolve_tenant`] e il router wrapper
@@ -55,6 +55,7 @@ pub mod recordings;
 mod redirect;
 pub mod ring_groups;
 pub mod schedules;
+pub mod security;
 mod serve;
 pub mod services;
 pub mod settings;
@@ -95,7 +96,7 @@ pub use config::{
 };
 pub use health::{HEALTH_PATH, health_router};
 pub use lifecycle::run_with_asterisk;
-pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};
+pub use proxy::{ClientAddr, ClientScheme, client_addr_layer};
 pub use redirect::redirect_router;
 pub use serve::run;
 pub use shutdown::shutdown_signal;
