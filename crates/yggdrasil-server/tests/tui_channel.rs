@@ -153,6 +153,7 @@ fn state_with(
         ari: None,
         hotdesk: Default::default(),
         services: Default::default(),
+        security: Default::default(),
         asterisk_config_dir: config_dir.clone(),
         asterisk_data_dir: config_dir,
         asterisk_control: control_tx,

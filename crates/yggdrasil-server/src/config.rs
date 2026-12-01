@@ -3,6 +3,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use tracing::level_filters::LevelFilter;
+use yggdrasil_telephony::security::Cidr;
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -31,7 +32,13 @@ struct ServerSection {
     http_port: u16,
     domain: Option<String>,
     tenant_routing: TenantRouting,
+    /// Proxy di cui ci si fida per `X-Forwarded-For` e `X-Forwarded-Proto`
+    /// (CIDR). Solo in `behind_proxy`; se manca vale [`DEFAULT_TRUSTED_PROXIES`].
+    trusted_proxies: Option<Vec<String>>,
 }
+
+/// Proxy fidati se `trusted_proxies` manca in `behind_proxy`: il proxy locale.
+pub const DEFAULT_TRUSTED_PROXIES: [&str; 2] = ["127.0.0.1/32", "::1/128"];
 
 #[derive(Debug, Clone, Deserialize)]
 struct LoggingSection {
@@ -89,6 +96,10 @@ pub struct Config {
     /// Socket Unix del canale locale della TUI (`[tui] socket`, predefinito
     /// [`DEFAULT_TUI_SOCKET`]).
     pub tui_socket: PathBuf,
+    /// Proxy fidati per gli header `X-Forwarded-*`: in `behind_proxy` la
+    /// lista di `[server] trusted_proxies` (predefinito loopback), negli altri
+    /// modi vuota.
+    pub trusted_proxies: Vec<Cidr>,
 }
 
 impl Config {
@@ -166,6 +177,12 @@ pub enum ServerConfigError {
     #[error("[logging] path deve essere un percorso assoluto: \"{path}\"")]
     RelativeLogPath { path: PathBuf },
 
+    #[error("[server] trusted_proxies è ammesso solo in modalità behind_proxy")]
+    TrustedProxiesOutsideProxyMode,
+
+    #[error("[server] trusted_proxies: «{value}» non è una rete valida (esempio: 10.0.0.0/8)")]
+    InvalidTrustedProxy { value: String },
+
     #[error("bind fallito su {addr}: {source}")]
     Bind {
         addr: std::net::SocketAddr,
@@ -234,6 +251,13 @@ pub fn load_config(path: &Path) -> Result<Config, ServerConfigError> {
         validate_asterisk_release(release)?;
     }
 
+    let trusted_proxies = match (&raw.server.mode, &raw.server.trusted_proxies) {
+        (Mode::BehindProxy, Some(list)) => parse_trusted_proxies(list.iter().map(String::as_str))?,
+        (Mode::BehindProxy, None) => parse_trusted_proxies(DEFAULT_TRUSTED_PROXIES)?,
+        (_, Some(_)) => return Err(ServerConfigError::TrustedProxiesOutsideProxyMode),
+        (_, None) => Vec::new(),
+    };
+
     Ok(Config {
         mode: raw.server.mode,
         bind_addr: raw.server.bind_addr,
@@ -248,7 +272,21 @@ pub fn load_config(path: &Path) -> Result<Config, ServerConfigError> {
             .tui
             .and_then(|tui| tui.socket)
             .unwrap_or_else(|| PathBuf::from(DEFAULT_TUI_SOCKET)),
+        trusted_proxies,
     })
+}
+
+fn parse_trusted_proxies<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<Cidr>, ServerConfigError> {
+    values
+        .into_iter()
+        .map(|value| {
+            Cidr::parse(value.trim()).map_err(|_| ServerConfigError::InvalidTrustedProxy {
+                value: value.to_string(),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

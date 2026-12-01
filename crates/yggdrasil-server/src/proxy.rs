@@ -1,9 +1,12 @@
+use crate::security::{client_ip, is_trusted_proxy};
 use axum::{
-    extract::{ConnectInfo, Request},
+    extract::{ConnectInfo, Request, State},
     middleware::Next,
     response::Response,
 };
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use yggdrasil_telephony::security::Cidr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientAddr(pub IpAddr);
@@ -14,35 +17,53 @@ pub enum ClientScheme {
     Https,
 }
 
-pub async fn trust_forwarded_headers(
+/// Imposta `ClientAddr` e `ClientScheme` su ogni richiesta, in tutti i modi.
+///
+/// `trusted` sono i proxy di cui ci si fida (vuota fuori da `behind_proxy`):
+/// solo se il peer TCP ne fa parte si leggono `X-Forwarded-For` (vedi
+/// [`client_ip`]) e `X-Forwarded-Proto`. Negli altri casi `ClientAddr` è il
+/// peer e `ClientScheme` è `Http`, comunque gli header siano scritti.
+pub async fn client_addr_layer(
+    State(trusted): State<Arc<Vec<Cidr>>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let client_addr = request
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .and_then(|first| first.trim().parse::<IpAddr>().ok())
-        .map(ClientAddr)
-        .unwrap_or(ClientAddr(peer.ip()));
+    let (client_addr, client_scheme) = client_info(&request, peer.ip(), &trusted);
 
-    let client_scheme = request
-        .headers()
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| {
-            if v.eq_ignore_ascii_case("https") {
-                ClientScheme::Https
-            } else {
-                ClientScheme::Http
-            }
-        })
-        .unwrap_or(ClientScheme::Http);
-
-    request.extensions_mut().insert(client_addr);
+    // Client sconosciuto (voce di `X-Forwarded-For` illeggibile da un proxy
+    // fidato): niente `ClientAddr`, il firewall rifiuta.
+    if let Some(client_addr) = client_addr {
+        request.extensions_mut().insert(client_addr);
+    }
     request.extensions_mut().insert(client_scheme);
 
     next.run(request).await
+}
+
+/// Parte sincrona di [`client_addr_layer`]: non tiene riferimenti alla
+/// richiesta attraverso un `await`.
+fn client_info(
+    request: &Request,
+    peer: IpAddr,
+    trusted: &[Cidr],
+) -> (Option<ClientAddr>, ClientScheme) {
+    let lines: Vec<&[u8]> = request
+        .headers()
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|value| value.as_bytes())
+        .collect();
+    let client_addr = client_ip(peer, &lines, trusted).map(ClientAddr);
+    let https = request
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("https"));
+    let client_scheme = if https && is_trusted_proxy(peer, trusted) {
+        ClientScheme::Https
+    } else {
+        ClientScheme::Http
+    };
+    (client_addr, client_scheme)
 }

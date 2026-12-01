@@ -98,6 +98,9 @@ pub struct AppState {
     /// i comandi REST agiscono sulle sale vive. Senza applicazione collegata
     /// (modalità setup, test senza Asterisk) i comandi rispondono 503.
     pub services: crate::call_services::ServicesShared,
+    /// Sicurezza di rete: istantanea del firewall HTTP, stato osservato a
+    /// runtime e proxy fidati. Il firewall con `Default` ammette tutti.
+    pub security: crate::security::SecurityShared,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

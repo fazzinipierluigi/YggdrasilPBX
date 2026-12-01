@@ -1,0 +1,124 @@
+//! Sicurezza di rete: IP del client, istantanea delle reti e dei blocchi,
+//! firewall HTTP.
+
+pub mod client_ip;
+pub mod firewall;
+pub mod snapshot;
+
+pub use client_ip::{client_ip, is_trusted_proxy};
+pub use firewall::{http_firewall, service_of};
+pub use snapshot::{FirewallSnapshot, rebuild_snapshot};
+
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, RwLock};
+use yggdrasil_telephony::security::Cidr;
+
+/// Risposta del firewall HTTP: non dice se è un blocco o una regola.
+// TODO(Task 8): il testo vive in `yggdrasil_ui::security::NETWORK_FORBIDDEN`,
+// che il Task 8 scrive; il valore è lo stesso, da sostituire con quel riferimento.
+pub const NETWORK_FORBIDDEN: &str = "Accesso non consentito da questa rete";
+
+/// Stato osservato a runtime, scritto dai task di rilevamento e di lettura
+/// del log (Task 3-5) e letto dal controllo dell'hardening.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuntimeStatus {
+    /// Il rilevatore delle intrusioni sta girando.
+    pub detector_running: bool,
+    /// Ultima lettura riuscita di `security.log`.
+    pub security_log_read_at: Option<jiff::Timestamp>,
+    /// `res_security_log` caricato in Asterisk; `None` se non si sa.
+    pub security_module_loaded: Option<bool>,
+    /// L'ACL SIP generata ha lasciato fuori dei blocchi (oltre il massimo).
+    pub acl_truncated: bool,
+    /// Host dei trunk che non si risolvono.
+    pub unresolved_trunks: Vec<String>,
+    /// IP dei trunk approvati (letterali e risolti): zone implicite fidate.
+    pub trunk_ips: Vec<IpAddr>,
+}
+
+/// Stato condiviso della sicurezza, dentro `AppState`.
+#[derive(Clone)]
+pub struct SecurityShared {
+    snapshot: Arc<RwLock<Arc<FirewallSnapshot>>>,
+    pub runtime: Arc<Mutex<RuntimeStatus>>,
+    pub trusted_proxies: Arc<Vec<Cidr>>,
+}
+
+impl SecurityShared {
+    pub fn new(trusted_proxies: Vec<Cidr>) -> Self {
+        Self {
+            snapshot: Arc::new(RwLock::new(Arc::new(FirewallSnapshot::default()))),
+            runtime: Arc::new(Mutex::new(RuntimeStatus::default())),
+            trusted_proxies: Arc::new(trusted_proxies),
+        }
+    }
+
+    /// Istantanea corrente (una copia dell'`Arc`, senza tenere il lucchetto).
+    pub fn snapshot(&self) -> Arc<FirewallSnapshot> {
+        match self.snapshot.read() {
+            Ok(guard) => guard.clone(),
+            // Il lucchetto avvelenato contiene comunque un valore intero: si
+            // scrive solo sostituendo l'`Arc`.
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Sostituisce l'istantanea.
+    pub fn replace(&self, snapshot: FirewallSnapshot) {
+        let snapshot = Arc::new(snapshot);
+        match self.snapshot.write() {
+            Ok(mut guard) => *guard = snapshot,
+            Err(poisoned) => *poisoned.into_inner() = snapshot,
+        }
+    }
+
+    /// Copia dello stato osservato.
+    pub fn runtime(&self) -> RuntimeStatus {
+        match self.runtime.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// IP dei trunk approvati.
+    pub fn trunk_ips(&self) -> Vec<IpAddr> {
+        self.runtime().trunk_ips
+    }
+}
+
+impl Default for SecurityShared {
+    /// Proxy fidati: il loopback.
+    fn default() -> Self {
+        Self::new(
+            crate::config::DEFAULT_TRUSTED_PROXIES
+                .iter()
+                .filter_map(|value| Cidr::parse(value).ok())
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replace_is_seen_by_every_clone() {
+        let shared = SecurityShared::default();
+        let other = shared.clone();
+        let ip: IpAddr = "198.51.100.1".parse().unwrap();
+        assert!(shared.snapshot().web_bans.is_empty());
+
+        let mut snapshot = FirewallSnapshot::default();
+        snapshot.web_bans.insert(ip);
+        other.replace(snapshot);
+
+        assert!(shared.snapshot().web_bans.contains(&ip));
+    }
+
+    #[test]
+    fn default_trusts_the_loopback_proxies() {
+        let shared = SecurityShared::default();
+        assert_eq!(shared.trusted_proxies.len(), 2);
+    }
+}

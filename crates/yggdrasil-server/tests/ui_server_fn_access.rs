@@ -269,6 +269,7 @@ async fn fixture() -> Fixture {
         ari: None,
         hotdesk: Default::default(),
         services: Default::default(),
+        security: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

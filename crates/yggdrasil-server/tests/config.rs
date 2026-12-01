@@ -1,5 +1,6 @@
 use std::io::Write;
 use yggdrasil_server::{Mode, ServerConfigError, load_config};
+use yggdrasil_telephony::security::Cidr;
 
 fn write_temp_config(contents: &str) -> tempfile::TempPath {
     let mut file = tempfile::NamedTempFile::new().unwrap();
@@ -441,4 +442,104 @@ path = "/var/log/yggdrasil/yggdrasil.log"
     assert!(config.port_in_use(5038));
     assert!(config.port_in_use(8443));
     assert!(!config.port_in_use(5039));
+}
+
+fn behind_proxy_config(extra: &str) -> tempfile::TempPath {
+    write_temp_config(&format!(
+        r#"
+[server]
+mode = "behind_proxy"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+{extra}
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
+"#
+    ))
+}
+
+#[test]
+fn trusted_proxies_outside_behind_proxy_is_a_config_error() {
+    let path = write_temp_config(
+        r#"
+[server]
+mode = "direct_http"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+trusted_proxies = ["10.0.0.0/8"]
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
+"#,
+    );
+
+    let error = load_config(&path).unwrap_err();
+
+    assert!(matches!(
+        error,
+        ServerConfigError::TrustedProxiesOutsideProxyMode
+    ));
+}
+
+#[test]
+fn trusted_proxies_default_is_loopback() {
+    let config = load_config(&behind_proxy_config("")).unwrap();
+
+    assert_eq!(
+        config.trusted_proxies,
+        vec![
+            Cidr::parse("127.0.0.1/32").unwrap(),
+            Cidr::parse("::1/128").unwrap()
+        ]
+    );
+}
+
+#[test]
+fn trusted_proxies_accepts_a_custom_list() {
+    let config = load_config(&behind_proxy_config(
+        r#"trusted_proxies = ["10.0.0.0/8", "192.0.2.7"]"#,
+    ))
+    .unwrap();
+
+    assert_eq!(
+        config.trusted_proxies,
+        vec![
+            Cidr::parse("10.0.0.0/8").unwrap(),
+            Cidr::parse("192.0.2.7/32").unwrap()
+        ]
+    );
+}
+
+#[test]
+fn trusted_proxies_with_a_bad_entry_is_a_config_error() {
+    let error = load_config(&behind_proxy_config(
+        r#"trusted_proxies = ["non-una-rete"]"#,
+    ))
+    .unwrap_err();
+
+    assert!(matches!(
+        error,
+        ServerConfigError::InvalidTrustedProxy { value } if value == "non-una-rete"
+    ));
+}
+
+#[test]
+fn trusted_proxies_is_empty_outside_behind_proxy() {
+    let path = write_temp_config(
+        r#"
+[server]
+mode = "direct_http"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
+"#,
+    );
+
+    assert!(load_config(&path).unwrap().trusted_proxies.is_empty());
 }
