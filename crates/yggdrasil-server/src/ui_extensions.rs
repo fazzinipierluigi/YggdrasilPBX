@@ -400,6 +400,8 @@ fn options_from_form(input: &ExtensionSettingsInput) -> Result<ExtensionOptions,
         // restano quelle salvate.
         record_mode: None,
         record_on_demand: None,
+        // Il pannello degli interni non manda ancora le reti ammesse.
+        allowed_networks: None,
     })
 }
 

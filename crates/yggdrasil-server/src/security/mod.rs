@@ -7,6 +7,7 @@ pub mod check;
 pub mod client_ip;
 pub mod detector;
 pub mod firewall;
+pub mod rest;
 pub mod runner;
 pub mod seclog;
 pub mod snapshot;

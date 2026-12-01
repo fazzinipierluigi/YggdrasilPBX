@@ -255,6 +255,7 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::active_calls::router(state.clone()))
         .merge(yggdrasil_server::cdr::rest::router(state.clone()))
         .merge(yggdrasil_server::recordings::rest::router(state.clone()))
+        .merge(yggdrasil_server::security::rest::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state.clone()))
         // Il firewall sta dentro lo strato di `ClientAddr` (aggiunto da
         // `run`, quindi più esterno): vede l'IP del client e rifiuta prima
@@ -604,6 +605,7 @@ async fn service_main() {
     // veri (http.conf, manager.conf, ari.conf, pjsip.conf). Il rilevatore e Asterisk non sono ancora partiti, quindi si
     // ignora lo stato osservato (i controlli che ne dipendono diventano avvisi).
     yggdrasil_server::security::check::set_config_path(config_path.clone());
+    yggdrasil_server::security::check::set_config(config.clone());
     {
         use yggdrasil_server::security::check::{CheckLevel, gather_in_process, run_checks};
         let mut input = gather_in_process(&state, &config).await;

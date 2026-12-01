@@ -1,0 +1,82 @@
+//! Registro di audit della piattaforma: chi ha fatto un'azione manuale sulla
+//! sicurezza, da quale IP e su quale oggetto. Stessa forma di `audit_log` dei
+//! tenant (`{at, user, action, subject}`) più l'IP del client, nel database
+//! di controllo. Il soggetto è la rete, l'IP o il nome del servizio, mai una
+//! password né un AccountID SIP; i blocchi automatici non vanno qui, stanno
+//! già in `security_bans`.
+
+use super::ServiceError;
+use mongodb::Database;
+use mongodb::bson::{DateTime, doc};
+use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
+
+pub use yggdrasil_telephony::security::PLATFORM_AUDIT_COLLECTION;
+
+/// Rete aggiunta all'elenco; il soggetto è la rete.
+pub const NETWORK_ADD: &str = "security.network.add";
+/// Rete tolta dall'elenco; il soggetto è la rete.
+pub const NETWORK_REMOVE: &str = "security.network.remove";
+/// Accesso di un servizio cambiato; il soggetto è il nome del servizio.
+pub const ACCESS_SET: &str = "security.access.set";
+/// Blocco manuale messo; il soggetto è l'IP.
+pub const BAN_ADD: &str = "security.ban.add";
+/// Blocco tolto a mano; il soggetto è l'IP.
+pub const BAN_REMOVE: &str = "security.ban.remove";
+/// Regole e durate cambiate; il soggetto è `regole`, senza valori.
+pub const SETTINGS_SET: &str = "security.settings.set";
+
+/// Una voce del registro.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformAuditEntry {
+    pub at: DateTime,
+    /// Id dell'amministratore di piattaforma.
+    pub user: String,
+    pub action: String,
+    pub subject: String,
+    /// IP del client; `None` dalla TUI.
+    #[serde(default)]
+    pub ip: Option<String>,
+}
+
+/// Scrive la voce. Se non riesce, chi chiama restituisce l'errore.
+pub async fn record(
+    control: &Database,
+    user: &str,
+    action: &str,
+    subject: &str,
+    ip: Option<IpAddr>,
+) -> Result<(), ServiceError> {
+    let entry = PlatformAuditEntry {
+        at: DateTime::now(),
+        user: user.to_string(),
+        action: action.to_string(),
+        subject: subject.to_string(),
+        ip: ip.map(|ip| yggdrasil_telephony::security::canonical_ip(ip).to_string()),
+    };
+    control
+        .collection::<PlatformAuditEntry>(PLATFORM_AUDIT_COLLECTION)
+        .insert_one(entry)
+        .await
+        .map_err(ServiceError::internal)?;
+    Ok(())
+}
+
+/// Le voci, dalla più vecchia.
+pub async fn list(control: &Database) -> Result<Vec<PlatformAuditEntry>, ServiceError> {
+    let mut cursor = control
+        .collection::<PlatformAuditEntry>(PLATFORM_AUDIT_COLLECTION)
+        .find(doc! {})
+        .sort(doc! { "at": 1, "_id": 1 })
+        .await
+        .map_err(ServiceError::internal)?;
+    let mut entries = Vec::new();
+    while cursor.advance().await.map_err(ServiceError::internal)? {
+        entries.push(
+            cursor
+                .deserialize_current()
+                .map_err(ServiceError::internal)?,
+        );
+    }
+    Ok(entries)
+}

@@ -466,6 +466,7 @@ fn record_extension_save(tenant: String, number: String, payload: String) -> Man
             can_record_sounds: None,
             record_mode: Some(mode),
             record_on_demand: Some(form.on_demand),
+            allowed_networks: None,
         };
         extensions::set_options(&state, &context, &number, options)
             .await

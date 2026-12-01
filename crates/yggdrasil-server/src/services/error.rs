@@ -61,6 +61,9 @@ pub enum ServiceError {
     /// Il file di una registrazione non c'è più sul disco: 404 con un
     /// messaggio chiaro (la registrazione resta nell'elenco).
     FileMissing { message: String },
+    /// Solo dalla sicurezza di piattaforma: il salvataggio renderebbe l'IP
+    /// della richiesta non ammesso al servizio usato per salvare (409).
+    LockOut { ip: String },
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -78,6 +81,7 @@ impl ServiceError {
             | ServiceError::InUse { .. }
             | ServiceError::HostUnavailable { .. }
             | ServiceError::HostHeld { .. }
+            | ServiceError::LockOut { .. }
             | ServiceError::Modified => StatusCode::CONFLICT,
             ServiceError::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
             ServiceError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
@@ -135,6 +139,9 @@ impl IntoResponse for ServiceError {
             | ServiceError::TooMany { message }
             | ServiceError::FileMissing { message }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
+            ServiceError::LockOut { ip } => {
+                (status, super::security::lockout_message(&ip)).into_response()
+            }
             ServiceError::InUse { by } => {
                 tracing::info!("cancellazione rifiutata: in uso da {}", by.join(", "));
                 (status, axum::Json(serde_json::json!({ "in_use_by": by }))).into_response()

@@ -188,6 +188,10 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
             ManageError::general(ui::TRUNK_MODIFIED)
         }
         ServiceError::Modified => ManageError::general(ui::MODIFIED),
+        // Sicurezza di piattaforma: il testo dice all'amministratore cosa fare.
+        ServiceError::LockOut { ip } => {
+            ManageError::general(&crate::services::security::lockout_message(&ip))
+        }
         // Solo le postazioni (AstDB) restituiscono `Unavailable`.
         ServiceError::Unavailable { .. } => ManageError::general(ui::ASTERISK_DOWN),
         // Solo il caricamento degli audio, che il pannello limita prima di

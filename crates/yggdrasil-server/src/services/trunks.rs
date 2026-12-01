@@ -276,6 +276,7 @@ pub async fn create_trunk(
     )
     .await
     .map_err(write_error)?;
+    crate::security::trunk_dns::resolve_before_generation(state).await;
     regenerate_and_reload(state).await?;
     Ok(TrunkInfo::from(trunk))
 }
@@ -314,6 +315,7 @@ pub async fn update_trunk(
     )
     .await
     .map_err(write_error)?;
+    crate::security::trunk_dns::resolve_before_generation(state).await;
     regenerate_and_reload(state).await
 }
 

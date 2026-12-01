@@ -35,6 +35,8 @@ pub struct ExtensionInfo {
     pub record_mode: ExtensionRecordMode,
     /// Può avviare e fermare la registrazione con `*1`.
     pub record_on_demand: bool,
+    /// Reti da cui l'interno può registrarsi; vuoto: da qualsiasi indirizzo.
+    pub allowed_networks: Vec<String>,
     pub has_pin: bool,
     /// Solo per le postazioni: l'interno che la occupa (specchio di AstDB).
     pub occupant: Option<String>,
@@ -61,6 +63,7 @@ impl From<Extension> for ExtensionInfo {
             can_record_sounds: extension.can_record_sounds,
             record_mode: extension.record_mode,
             record_on_demand: extension.record_on_demand,
+            allowed_networks: extension.allowed_networks,
             has_pin: extension.pin_hash.is_some(),
             occupant: extension.occupant,
         }
@@ -81,6 +84,9 @@ pub struct ExtensionOptions {
     pub record_mode: Option<ExtensionRecordMode>,
     /// Permesso di registrare a richiesta con `*1`; assente: resta com'è.
     pub record_on_demand: Option<bool>,
+    /// Reti da cui l'interno può registrarsi (CIDR, al massimo 20); vuoto:
+    /// da qualsiasi indirizzo. Assente: resta com'è.
+    pub allowed_networks: Option<Vec<String>>,
 }
 
 /// Interno appena creato o con la password appena rigenerata: è l'unica
@@ -357,6 +363,17 @@ pub(crate) async fn apply_options(
         .await
         .map_err(ServiceError::internal)?
         .ok_or(ServiceError::NotFound)?;
+    // Le reti ammesse si validano (e si normalizzano) prima di scrivere.
+    let allowed_networks = match &options.allowed_networks {
+        Some(networks) => Some(
+            yggdrasil_telephony::security::validate_allowed_networks(networks)
+                .map_err(|error| malformed("allowed_networks", error))?
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        ),
+        None => None,
+    };
     let class = non_empty(options.class_of_service);
     if let Some(class) = &class {
         yggdrasil_telephony::validation::validate_name(class)
@@ -444,6 +461,13 @@ pub(crate) async fn apply_options(
         )
         .await
         .map_err(ServiceError::internal)?
+    {
+        return Err(ServiceError::NotFound);
+    }
+    if let Some(networks) = &allowed_networks
+        && !domain::set_allowed_networks(&tenant.db, number, networks)
+            .await
+            .map_err(ServiceError::internal)?
     {
         return Err(ServiceError::NotFound);
     }

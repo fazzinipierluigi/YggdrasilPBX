@@ -8,7 +8,9 @@ use mongodb::bson::DateTime;
 use std::net::IpAddr;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use yggdrasil_telephony::config_gen::{ResolvedHosts, approved_trunk_hosts, resolve_trunk_hosts};
+use yggdrasil_telephony::config_gen::{
+    ResolvedHosts, approved_trunk_hosts, known_trunk_hosts, resolve_trunk_hosts,
+};
 use yggdrasil_telephony::security::{BanRule, active_bans, canonical_ip, lift_ban};
 
 /// Ogni quanto si risolvono di nuovo gli host.
@@ -84,6 +86,32 @@ pub async fn prime_trunk_hosts(state: &AppState) {
             resolve_trunk_hosts(&hosts).await;
         }
         Err(error) => tracing::warn!("host dei trunk non leggibili all'avvio: {error}"),
+    }
+}
+
+/// Prima di una generazione dovuta a un trunk approvato o modificato: se un
+/// host è un nome che non si conosce ancora, lo risolve subito (fuori da
+/// `GENERATE_LOCK`, che la generazione prende dopo), così la cache e lo stato
+/// osservato hanno già i suoi IP e un trunk nuovo con «solo fidate» non
+/// aspetta il giro dei 10 minuti. Un errore è un `warn`: la generazione segue
+/// comunque, con gli IP già noti.
+pub async fn resolve_before_generation(state: &AppState) {
+    let hosts = match approved_trunk_hosts(&state.mongo).await {
+        Ok(hosts) => hosts,
+        Err(error) => {
+            tracing::warn!("host dei trunk non leggibili: {error}");
+            return;
+        }
+    };
+    let known = known_trunk_hosts(&hosts);
+    let resolved = if known.unresolved.is_empty() {
+        known
+    } else {
+        resolve_trunk_hosts(&hosts).await
+    };
+    // La rigenerazione la fa il chiamante, subito dopo.
+    if let Err(error) = refresh_trunk_ips(state, resolved, false).await {
+        tracing::warn!("aggiornamento degli IP dei trunk fallito: {error:?}");
     }
 }
 

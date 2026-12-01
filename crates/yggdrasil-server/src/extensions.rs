@@ -209,7 +209,10 @@ async fn delete_handler(
 /// - `record_mode`: `none`, `inbound`, `outbound` o `all` (quali chiamate
 ///   dell'interno si registrano), assente o vuoto = resta com'è;
 /// - `record_on_demand`: `true` o `false` (può registrare con `*1`), assente
-///   = resta com'è.
+///   = resta com'è;
+/// - `allowed_networks`: CIDR separati da virgola, spazio o riga (al massimo
+///   20; un IP singolo vale `/32` o `/128`), assente = resta com'è, vuoto =
+///   da qualsiasi indirizzo.
 #[derive(Debug, Deserialize)]
 struct OptionsForm {
     class_of_service: Option<String>,
@@ -220,6 +223,7 @@ struct OptionsForm {
     can_record_sounds: Option<String>,
     record_mode: Option<String>,
     record_on_demand: Option<String>,
+    allowed_networks: Option<String>,
 }
 
 fn malformed(field: &'static str, message: &str) -> ServiceError {
@@ -299,6 +303,12 @@ impl OptionsForm {
                 ));
             }
         };
+        let allowed_networks = self.allowed_networks.map(|text| {
+            text.split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|part| !part.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        });
         Ok(ExtensionOptions {
             class_of_service: self.class_of_service,
             max_devices,
@@ -307,6 +317,7 @@ impl OptionsForm {
             can_record_sounds,
             record_mode,
             record_on_demand,
+            allowed_networks,
         })
     }
 }

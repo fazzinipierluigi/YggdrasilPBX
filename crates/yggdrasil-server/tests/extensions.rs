@@ -781,3 +781,188 @@ async fn create_with_reserved_number_new_returns_400_and_does_not_touch_config()
     assert!(message.contains("riservato"), "{message}");
     assert!(!tmp.path().join("pjsip.conf").exists());
 }
+
+/// Stato e router con un tenant `acme` e un utente con `Extensions:
+/// Scrittura`; l'interno `100` esiste già. Restituisce anche la cartella
+/// della configurazione generata.
+async fn extension_fixture() -> (
+    common::TestMongo,
+    tempfile::TempDir,
+    Router,
+    String,
+    AppState,
+) {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(
+            yggdrasil_db::MongoContext::connect(&mongo.uri)
+                .await
+                .unwrap(),
+        ),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
+        hotdesk: Default::default(),
+        services: Default::default(),
+        security: Default::default(),
+        asterisk_config_dir: tmp.path().to_path_buf(),
+        asterisk_data_dir: tmp.path().to_path_buf(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+    };
+    setup_tenant_with_user_role(
+        &state,
+        "acme",
+        "user-1",
+        Module::Extensions,
+        Level::Scrittura,
+    )
+    .await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state.clone());
+    let create = axum::http::Request::builder()
+        .method("POST")
+        .uri("/acme/extensions")
+        .header(axum::http::header::COOKIE, cookie.clone())
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(create).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+    (mongo, tmp, router, cookie, state)
+}
+
+async fn put_options(router: &Router, cookie: &str, body: &str) -> StatusCode {
+    let request = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/acme/extensions/100/options")
+        .header(axum::http::header::COOKIE, cookie)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    router.clone().oneshot(request).await.unwrap().status()
+}
+
+async fn get_extension(router: &Router, cookie: &str) -> serde_json::Value {
+    let request = axum::http::Request::builder()
+        .uri("/acme/extensions/100")
+        .header(axum::http::header::COOKIE, cookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// Le «Reti ammesse» si salvano normalizzate, si rileggono dalla REST, un
+/// PUT senza il campo le lascia com'erano, un campo vuoto le toglie, e
+/// valori non validi (CIDR sbagliato, più di 20 reti) sono 400.
+#[tokio::test]
+async fn extension_allowed_networks_round_trip_and_absent_keeps_value() {
+    let (_mongo, _tmp, router, cookie, _state) = extension_fixture().await;
+    assert_eq!(
+        get_extension(&router, &cookie).await["allowed_networks"],
+        serde_json::json!([])
+    );
+
+    let status = put_options(
+        &router,
+        &cookie,
+        "max_devices=1&allowed_networks=192.168.77.5%2C10.0.0.0%2F8+%0A192.168.77.5",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        get_extension(&router, &cookie).await["allowed_networks"],
+        serde_json::json!(["192.168.77.5/32", "10.0.0.0/8"])
+    );
+
+    // Assente: resta com'è.
+    assert_eq!(
+        put_options(&router, &cookie, "max_devices=2").await,
+        StatusCode::OK
+    );
+    let kept = get_extension(&router, &cookie).await;
+    assert_eq!(kept["allowed_networks"].as_array().unwrap().len(), 2);
+    assert_eq!(kept["max_devices"], 2);
+
+    // Non valido: nulla cambia.
+    assert_eq!(
+        put_options(&router, &cookie, "allowed_networks=non-una-rete").await,
+        StatusCode::BAD_REQUEST
+    );
+    let many = (1..=21)
+        .map(|n| format!("10.0.{n}.0%2F24"))
+        .collect::<Vec<_>>()
+        .join("%2C");
+    assert_eq!(
+        put_options(&router, &cookie, &format!("allowed_networks={many}")).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        get_extension(&router, &cookie).await["allowed_networks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Vuoto: toglie le reti.
+    assert_eq!(
+        put_options(&router, &cookie, "allowed_networks=").await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        get_extension(&router, &cookie).await["allowed_networks"],
+        serde_json::json!([])
+    );
+}
+
+/// Le reti ammesse entrano nella sezione endpoint di `pjsip.conf` e la
+/// generazione è fatta subito.
+#[tokio::test]
+async fn extension_allowed_networks_regenerates_pjsip() {
+    let (_mongo, tmp, router, cookie, state) = extension_fixture().await;
+    assert!(
+        !std::fs::read_to_string(tmp.path().join("pjsip.conf"))
+            .unwrap()
+            .contains("permit = 192.168.77.0/24")
+    );
+    // Il reload è già stato notificato dalla creazione.
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        state.asterisk_reload.notified(),
+    )
+    .await;
+
+    assert_eq!(
+        put_options(&router, &cookie, "allowed_networks=192.168.77.0%2F24").await,
+        StatusCode::OK
+    );
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    assert!(pjsip.contains("deny = 0.0.0.0/0.0.0.0"), "{pjsip}");
+    assert!(pjsip.contains("permit = 192.168.77.0/24"), "{pjsip}");
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            state.asterisk_reload.notified()
+        )
+        .await
+        .is_ok(),
+        "reload notificato"
+    );
+}

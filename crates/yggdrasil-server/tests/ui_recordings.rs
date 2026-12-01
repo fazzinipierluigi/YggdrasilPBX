@@ -712,6 +712,7 @@ async fn record_options_follow_the_object_permission() {
             can_record_sounds: Some(true),
             record_mode: None,
             record_on_demand: None,
+            allowed_networks: None,
         },
     )
     .await

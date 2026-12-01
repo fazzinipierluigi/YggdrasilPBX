@@ -155,6 +155,9 @@ async fn approve_checked(
     if !approved {
         return Err(ServiceError::Modified);
     }
+    // Un host con nome DNS si risolve prima della generazione, fuori dal suo
+    // lucchetto.
+    crate::security::trunk_dns::resolve_before_generation(state).await;
     regenerate_and_reload(state).await
 }
 

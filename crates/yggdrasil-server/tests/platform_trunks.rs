@@ -560,3 +560,55 @@ async fn approval_is_isolated_per_tenant() {
     assert!(config.contains("[acme-gw]"), "{config}");
     assert!(!config.contains("[beta-gw]"), "{config}");
 }
+
+/// Un trunk con nome DNS (solo quelli con registrazione: per IP serve un
+/// indirizzo) si risolve subito alla creazione e alla modifica, fuori dal lock
+/// della generazione: gli IP entrano nello stato osservato e nell'istantanea
+/// senza aspettare il giro dei 10 minuti. Un nome che non si risolve resta
+/// fra i non risolti.
+#[tokio::test]
+async fn a_dns_trunk_is_resolved_before_generation() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = state(&mongo, tmp.path()).await;
+    let acme = tenant(&state, "acme").await;
+    assert!(state.security.runtime().trunk_ips.is_empty());
+
+    create_trunk(&state, &acme, registration_trunk("gw", "localhost"))
+        .await
+        .unwrap();
+    let runtime = state.security.runtime();
+    assert!(
+        runtime
+            .trunk_ips
+            .contains(&"127.0.0.1".parse::<std::net::IpAddr>().unwrap()),
+        "{runtime:?}"
+    );
+    assert!(runtime.unresolved_trunks.is_empty());
+    assert!(
+        state
+            .security
+            .snapshot()
+            .implicit_trusted_sip
+            .iter()
+            .any(|cidr| cidr.to_string() == "127.0.0.1/32")
+    );
+
+    // Modifica verso un nome che non si risolve.
+    update_trunk(
+        &state,
+        &acme,
+        "gw",
+        TrunkChanges {
+            username: Some("utente".to_string()),
+            password: Some("segreto".to_string()),
+            ..changes("non-esiste.invalid", 5060)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        state.security.runtime().unresolved_trunks,
+        ["non-esiste.invalid"]
+    );
+}

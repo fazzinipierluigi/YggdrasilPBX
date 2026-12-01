@@ -508,6 +508,19 @@ pub fn set_config_path(path: PathBuf) {
     let _ = CONFIG_PATH.set(path);
 }
 
+static CONFIG: OnceLock<Config> = OnceLock::new();
+
+/// Configurazione in uso, per i controlli sullo stato del processo (pagina
+/// di piattaforma, REST e TUI). Lo imposta `main`.
+pub fn set_config(config: Config) {
+    let _ = CONFIG.set(config);
+}
+
+/// Configurazione impostata da [`set_config`], se c'è.
+pub fn runtime_config() -> Option<Config> {
+    CONFIG.get().cloned()
+}
+
 fn config_path() -> PathBuf {
     CONFIG_PATH
         .get()

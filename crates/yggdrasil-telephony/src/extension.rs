@@ -630,6 +630,24 @@ pub async fn set_extension_record(
     Ok(result.matched_count > 0)
 }
 
+/// Imposta le reti da cui l'interno può registrarsi (già validate e
+/// normalizzate, vedi [`crate::validation::validate_allowed_networks`]);
+/// vuoto: da qualsiasi indirizzo. `false` se l'interno non esiste.
+pub async fn set_allowed_networks(
+    db: &Database,
+    number: &str,
+    networks: &[String],
+) -> Result<bool, TelephonyError> {
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": number },
+            doc! { "$set": { "allowed_networks": networks } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
 /// Concede o toglie la registrazione degli audio dal telefono (`*77`).
 /// `false` se l'interno non esiste.
 pub async fn set_can_record_sounds(
