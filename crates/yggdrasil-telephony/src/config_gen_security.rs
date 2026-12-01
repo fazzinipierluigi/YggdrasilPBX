@@ -84,7 +84,8 @@ pub fn render_firewall_acl(input: &AclInput) -> (String, AclStats) {
         .filter(|entry| entry.zone == Zone::Blocked)
         .map(|entry| entry.network)
         .collect();
-    if settings.access.sip == Access::TrustedOnly {
+    let trusted_only = settings.access.sip == Access::TrustedOnly;
+    if trusted_only {
         denies.extend(fixed(["0.0.0.0/0", "::/0"]));
     }
 
@@ -95,6 +96,13 @@ pub fn render_firewall_acl(input: &AclInput) -> (String, AclStats) {
         if !seen.insert(ip) || verdict(ip, &settings.networks, &implicit, true) != Verdict::Blocked
         {
             continue;
+        }
+        // Già coperto da un `deny` di rete (o dal deny-all di «solo fidate»):
+        // una riga in più consumerebbe solo un posto dei 2000.
+        match verdict(ip, &settings.networks, &implicit, false) {
+            Verdict::Blocked => continue,
+            Verdict::Neutral if trusted_only => continue,
+            _ => {}
         }
         if written < MAX_ACL_BANS {
             denies.push(Cidr::host(ip));
@@ -202,41 +210,94 @@ pub struct ResolvedHosts {
     pub unresolved: Vec<String>,
 }
 
-/// Risolve gli host: un IP letterale passa com'è; un nome si risolve con
-/// un timeout di 2 s ciascuno. Un nome che non si risolve ha un `warn` e
-/// resta fuori.
-pub async fn resolve_trunk_hosts(hosts: &[String]) -> ResolvedHosts {
-    let names: BTreeSet<&String> = hosts.iter().collect();
-    let lookups = names.into_iter().map(|host| async move {
-        let literal = host.trim_start_matches('[').trim_end_matches(']');
-        if let Ok(ip) = literal.parse::<IpAddr>() {
-            return (host, Some(vec![canonical_ip(ip)]));
-        }
-        let lookup =
-            tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((host.as_str(), 0)))
-                .await;
-        match lookup {
-            Ok(Ok(found)) => {
-                let ips: Vec<IpAddr> = found.map(|addr| canonical_ip(addr.ip())).collect();
-                (host, (!ips.is_empty()).then_some(ips))
+/// Ultimo IP noto di ogni host di trunk, per quando il DNS non risponde.
+#[derive(Debug, Default)]
+pub struct HostCache {
+    known: std::sync::Mutex<std::collections::HashMap<String, BTreeSet<IpAddr>>>,
+}
+
+impl HostCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Come [`resolve_trunk_hosts`], con `lookup` al posto del DNS (`None`:
+    /// non risolto). Una risoluzione riuscita aggiorna la memoria; una
+    /// fallita usa l'ultimo IP noto, con un `warn`. Senza IP noto l'host
+    /// resta in `unresolved`.
+    pub async fn resolve_with<F, Fut>(&self, hosts: &[String], lookup: F) -> ResolvedHosts
+    where
+        F: Fn(String) -> Fut,
+        Fut: std::future::Future<Output = Option<Vec<IpAddr>>>,
+    {
+        let names: BTreeSet<&String> = hosts.iter().collect();
+        let lookups = names.into_iter().map(|host| {
+            let lookup = &lookup;
+            async move {
+                let literal = host.trim_start_matches('[').trim_end_matches(']');
+                if let Ok(ip) = literal.parse::<IpAddr>() {
+                    return (host, Some(vec![canonical_ip(ip)]), false);
+                }
+                let found = lookup(host.clone()).await.filter(|ips| !ips.is_empty());
+                (host, found, true)
             }
-            _ => (host, None),
-        }
-    });
-    let mut resolved = ResolvedHosts::default();
-    for (host, ips) in futures::future::join_all(lookups).await {
-        match ips {
-            Some(ips) => resolved.ips.extend(ips),
-            None => {
-                tracing::warn!(
-                    "host del trunk '{}' non risolto: resta fuori dall'ACL SIP",
-                    host.escape_debug()
-                );
-                resolved.unresolved.push(host.clone());
+        });
+        let mut resolved = ResolvedHosts::default();
+        for (host, ips, is_name) in futures::future::join_all(lookups).await {
+            if let Some(ips) = ips {
+                if is_name {
+                    self.remember(host, &ips);
+                }
+                resolved.ips.extend(ips);
+                continue;
             }
+            match self.recall(host) {
+                Some(ips) => {
+                    tracing::warn!(
+                        "host del trunk '{}' non risolto: uso l'ultimo IP noto",
+                        host.escape_debug()
+                    );
+                    resolved.ips.extend(ips);
+                }
+                None => {
+                    tracing::warn!(
+                        "host del trunk '{}' non risolto: resta fuori dall'ACL SIP",
+                        host.escape_debug()
+                    );
+                    resolved.unresolved.push(host.clone());
+                }
+            }
+        }
+        resolved
+    }
+
+    fn remember(&self, host: &str, ips: &[IpAddr]) {
+        if let Ok(mut known) = self.known.lock() {
+            known.insert(host.to_string(), ips.iter().copied().collect());
         }
     }
-    resolved
+
+    fn recall(&self, host: &str) -> Option<BTreeSet<IpAddr>> {
+        self.known.lock().ok()?.get(host).cloned()
+    }
+}
+
+async fn dns_lookup(host: String) -> Option<Vec<IpAddr>> {
+    let found = tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((host.as_str(), 0)))
+        .await
+        .ok()?
+        .ok()?;
+    Some(found.map(|addr| canonical_ip(addr.ip())).collect())
+}
+
+static LAST_KNOWN: std::sync::LazyLock<HostCache> = std::sync::LazyLock::new(HostCache::new);
+
+/// Risolve gli host: un IP letterale passa com'è; un nome si risolve con
+/// un timeout di 2 s ciascuno. Se la risoluzione fallisce vale l'ultimo IP
+/// noto di quel nome nel processo ([`HostCache`]); senza, l'host resta in
+/// `unresolved`, con un `warn`.
+pub async fn resolve_trunk_hosts(hosts: &[String]) -> ResolvedHosts {
+    LAST_KNOWN.resolve_with(hosts, dns_lookup).await
 }
 
 /// Legge impostazioni e blocchi attivi, risolve gli host dei trunk

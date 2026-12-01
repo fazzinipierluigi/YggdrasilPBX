@@ -68,7 +68,7 @@ mod vm;
 pub use apps::{RECORD_APP, refused_exits_for_number, refused_external_identities};
 pub use rec::{FEATURES_CONF, recordings_tenant_dir, render_features_conf};
 pub use sec::{
-    AclInput, AclStats, FIREWALL_ACL, MAX_ACL_BANS, ResolvedHosts, endpoint_acl_lines,
+    AclInput, AclStats, FIREWALL_ACL, HostCache, MAX_ACL_BANS, ResolvedHosts, endpoint_acl_lines,
     load_acl_input, render_firewall_acl, resolve_trunk_hosts, sip_ban_ips,
 };
 pub use services::{

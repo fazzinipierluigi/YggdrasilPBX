@@ -9,12 +9,15 @@ use mongodb::bson::{DateTime, doc, oid::ObjectId};
 use std::net::IpAddr;
 use yggdrasil_db::{MigrationSet, TenantSlug, provision_tenant};
 use yggdrasil_telephony::config_gen::{
-    AclInput, FIREWALL_ACL, MAX_ACL_BANS, endpoint_acl_lines, generate_config, render_firewall_acl,
-    resolve_trunk_hosts, sip_ban_ips,
+    AclInput, FIREWALL_ACL, HostCache, MAX_ACL_BANS, endpoint_acl_lines, generate_config,
+    render_firewall_acl, resolve_trunk_hosts, sip_ban_ips,
 };
 use yggdrasil_telephony::extension::{EXTENSIONS_COLLECTION, create_extension};
 use yggdrasil_telephony::security::{
     Access, Ban, BanRule, BanScope, Cidr, NetworkEntry, SecuritySettings, Zone, save_settings,
+};
+use yggdrasil_telephony::trunk::{
+    TrunkAuthMode, TrunkOptions, approve_trunk, create_trunk_with_options,
 };
 
 const EMPTY_SET: MigrationSet = MigrationSet {
@@ -119,7 +122,7 @@ fn entries_are_ordered_by_increasing_prefix() {
             entry("fd00::/8", Zone::Blocked),
             entry("10.1.0.0/16", Zone::Blocked),
         ],
-        &["10.1.2.3"],
+        &["203.0.113.9"],
         &[],
     ));
 
@@ -130,7 +133,7 @@ fn entries_are_ordered_by_increasing_prefix() {
             "deny = fd00::/8",
             "deny = 10.1.0.0/16",
             "deny = 10.1.2.0/24",
-            "deny = 10.1.2.3/32",
+            "deny = 203.0.113.9/32",
         ],
         "{text}"
     );
@@ -276,6 +279,112 @@ async fn unresolvable_trunk_host_is_left_out() {
     assert_eq!(resolved.unresolved, ["host-che-non-esiste.invalid"]);
 }
 
+#[test]
+fn nested_levels_write_only_the_needed_rules() {
+    let mut acl = input(
+        vec![
+            entry("192.168.0.0/16", Zone::Trusted),
+            entry("192.168.5.0/24", Zone::Blocked),
+        ],
+        // Dentro la fidata, dentro il blocco, fuori da tutto: nessuno
+        // aggiunge una riga.
+        &["192.168.7.7", "192.168.5.9", "203.0.113.1"],
+        &[],
+    );
+    acl.settings.access.sip = Access::TrustedOnly;
+
+    let (text, stats) = render_firewall_acl(&acl);
+
+    assert_eq!(
+        rules(&text),
+        [
+            "deny = 0.0.0.0/0",
+            "deny = ::/0",
+            "permit = 127.0.0.0/8",
+            "permit = 192.168.0.0/16",
+            "deny = 192.168.5.0/24",
+            "permit = ::1/128",
+        ],
+        "{text}"
+    );
+    assert_eq!((stats.bans_written, stats.bans_dropped), (0, 0));
+}
+
+#[test]
+fn bans_already_covered_by_a_network_deny_use_no_slot() {
+    let (text, stats) = render_firewall_acl(&input(
+        vec![
+            entry("10.0.0.0/8", Zone::Blocked),
+            entry("10.1.0.0/16", Zone::Trusted),
+            entry("10.1.2.0/24", Zone::Blocked),
+        ],
+        &["10.1.2.3", "10.1.9.9", "10.200.0.1", "203.0.113.1"],
+        &[],
+    ));
+
+    assert_eq!(
+        rules(&text),
+        [
+            "deny = 10.0.0.0/8",
+            "permit = 10.1.0.0/16",
+            "deny = 10.1.2.0/24",
+            "deny = 203.0.113.1/32",
+        ],
+        "{text}"
+    );
+    assert_eq!((stats.bans_written, stats.bans_dropped), (1, 0));
+}
+
+#[test]
+fn trusted_only_with_ipv6_only_trusted_networks() {
+    let mut acl = input(
+        vec![entry("fd00::/8", Zone::Trusted)],
+        &[],
+        &["2001:db8::5"],
+    );
+    acl.settings.access.sip = Access::TrustedOnly;
+
+    let (text, _) = render_firewall_acl(&acl);
+
+    assert_eq!(
+        rules(&text),
+        [
+            "deny = 0.0.0.0/0",
+            "deny = ::/0",
+            "permit = 127.0.0.0/8",
+            "permit = fd00::/8",
+            "permit = ::1/128",
+            "permit = 2001:db8::5/128",
+        ],
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn failed_resolution_keeps_the_last_known_ip_in_the_permits() {
+    let cache = HostCache::new();
+    let hosts = ["sip.provider.test".to_string()];
+    let provider = ip("198.51.100.5");
+
+    // Senza nessun IP noto, un fallimento lascia l'host fuori.
+    let none = cache.resolve_with(&hosts, |_| async { None }).await;
+    assert!(none.ips.is_empty());
+    assert_eq!(none.unresolved, ["sip.provider.test"]);
+
+    let ok = cache
+        .resolve_with(&hosts, |_| async move { Some(vec![provider]) })
+        .await;
+    assert_eq!(ok.ips.into_iter().collect::<Vec<_>>(), [provider]);
+
+    let failed = cache.resolve_with(&hosts, |_| async { None }).await;
+    assert!(failed.unresolved.is_empty());
+    let mut acl = input(Vec::new(), &[], &[]);
+    acl.settings.access.sip = Access::TrustedOnly;
+    acl.trunk_ips = failed.ips.into_iter().collect();
+    let (text, _) = render_firewall_acl(&acl);
+    assert!(text.contains("permit = 198.51.100.5/32\n"), "{text}");
+}
+
 // ----------------------------------------------------- con MongoDB ----
 
 async fn tenant(mongo: &common::TestMongo) -> mongodb::Database {
@@ -379,4 +488,36 @@ async fn generated_pjsip_carries_the_firewall_after_the_header() {
         .unwrap();
     assert!(text.find("[transport-tcp]").unwrap() < acl, "{text}");
     assert!(acl < text.find("[acme-100]").unwrap(), "{text}");
+}
+
+#[tokio::test]
+async fn trusted_only_sip_permits_the_approved_trunk_host_only() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    let options = TrunkOptions {
+        auth_mode: TrunkAuthMode::Ip,
+        caller_id: None,
+    };
+    for (name, host) in [("prov", "198.51.100.5"), ("nuovo", "198.51.100.77")] {
+        create_trunk_with_options(&db, name, name, host, 5060, "", "", &options)
+            .await
+            .unwrap();
+    }
+    // Solo il primo è approvato dalla piattaforma.
+    assert!(
+        approve_trunk(&db, "prov", "198.51.100.5", 5060)
+            .await
+            .unwrap()
+    );
+    let mut settings = SecuritySettings::default();
+    settings.access.sip = Access::TrustedOnly;
+    save_settings(&mongo.ctx.control(), &settings)
+        .await
+        .unwrap();
+
+    let text = pjsip(&mongo).await;
+
+    assert!(text.contains("deny = 0.0.0.0/0\n"), "{text}");
+    assert!(text.contains("permit = 198.51.100.5/32\n"), "{text}");
+    assert!(!text.contains("198.51.100.77/32"), "{text}");
 }
