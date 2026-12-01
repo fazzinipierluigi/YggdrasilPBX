@@ -315,3 +315,31 @@ Esiti della prova del Task 1: `docs/progress/tasks/2026-11-30-prova-registrazion
      accanto alla regola fino alla fine del tratto.
    - **Limite.** Le gambe esterne del follow-me non hanno la regola dell'interno: sono numeri
      esterni, non i suoi telefoni. Valgono le regole già scattate sulla chiamata.
+4. **Due avvii di `*1` nello stesso secondo nella stessa chiamata scrivono lo stesso file**
+   (limite, dalla revisione finale; si chiude nella Fase 11).
+   - **Perché.** Il prefisso del tasto è solo `${CHANNEL(linkedid)}` e `automixmon` nomina il
+     file `<prefisso>-<time(NULL)>-od.wav`. Due casi:
+     - un arresto e un nuovo avvio nello stesso secondo: `MixMonitor` riapre il file e il
+       tratto precedente si perde;
+     - chiamante (`X`) e chiamato (`x`), tutti e due autorizzati, avviano nello stesso secondo:
+       due `MixMonitor` scrivono lo stesso file.
+   - **Perché non ora.** La sovrascrittura avviene in `spool/monitor`, prima dello spostamento:
+     il suffisso di `move_into_tenant` non aiuta. `UNIQUEID` nel prefisso risolverebbe solo il
+     secondo caso e cambierebbe il parsing dei nomi.
+   - **Fase 11.** Una funzione `applicationmap` che avvia `MixMonitor` con un nome per avvio
+     (per esempio `${EPOCH}`, `${UNIQUEID}` e un contatore), da provare su Asterisk.
+5. **I file rimasti negli spool scadono dopo un giorno** (si aggiunge al §5, dalla revisione
+   finale).
+   - **Perché.** Un tratto del tasto o una sala che il collettore non raccoglie (riavvio di
+     `yggdrasil` durante la chiamata, spostamento fallito, tentativi esauriti) resta in
+     `spool/monitor` o `spool/recording` senza metadati: nessuna conservazione lo
+     raggiungerebbe mai.
+   - **Cosa cambia.** La pulizia oraria cancella i `.wav` dei due spool non modificati da 24 ore
+     (una registrazione in corso aggiorna la modifica; un giorno è la conservazione minima).
+     Non segue i symlink; ogni file cancellato è un `warn` senza nome né numeri. I nuovi
+     tentativi di raccolta delle sale restano come sono.
+6. **Audit dell'esportazione: il numero cercato non compare** (cambia il §8, «filtri»).
+   - **Perché.** Chi legge l'audit può non avere `PersonalData`, e nessun numero di telefono va
+     in log, nomi di file o audit.
+   - **Cosa cambia.** L'audit registra righe, date, direzione ed esito; del numero dice solo se
+     il filtro c'era (`numero=sì` o `numero=no`).

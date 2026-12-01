@@ -649,10 +649,25 @@ La prova ha corretto tre difetti, descritti nel JOURNAL del 2026-12-01:
 Limiti dichiarati:
 - lo stop della registrazione di una sala che si svuota dipende da una gara con Asterisk, che
   la chiude da sé; lo stop con il nome codificato è provato con ARI;
-- `RecordingFinished` contro la guardia di 10 s si distingue solo dal tempo di raccolta.
+- `RecordingFinished` contro la guardia di 10 s si distingue solo dal tempo di raccolta;
+- due avvii di `*1` nello stesso secondo nella stessa chiamata (un arresto e un nuovo avvio
+  rapidi, oppure chiamante e chiamato insieme) scrivono lo stesso file in `spool/monitor`: il
+  primo tratto si perde o due `MixMonitor` scrivono lo stesso file (scostamento 4 della spec).
 
-**Pronto per il merge in `develop`.** Prossimo: review finale whole-branch e merge locale in
-`develop`.
+Review finale whole-branch fatta il 2026-12-01, con un'ondata di correzioni: scrittore del
+registro che non aspetta i file in serie, pulizia degli spool dopo 24 ore, audit della TUI con
+l'id dell'utente, conferma della conservazione per i giorni mostrati, ricerca degli orfani
+dalle date più vecchie, numero cercato fuori dall'audit dell'esportazione.
+
+Backlog per la Fase 11 (dal pezzo 6):
+- nome per avvio dei tratti del tasto (`applicationmap` con `MixMonitor`, per esempio
+  `${EPOCH}`, `${UNIQUEID}` e un contatore), da provare su Asterisk: chiude il limite dei due
+  `*1` nello stesso secondo;
+- flake della prova end-to-end su alpine-3.22, in sezioni non toccate dal pezzo 6: la
+  registrazione SIP della 16j (REGISTER) e la sincronizzazione della coda «entro 40 s» della
+  16i. Da indagare e rendere stabili.
+
+**Pronto per il merge in `develop`.** Prossimo: merge locale in `develop`.
 
 Storico (pezzo 5):
 Fase 2, pezzo 5 (segreteria nativa e conferenze via ARI) unito in `develop` il 2026-11-30
