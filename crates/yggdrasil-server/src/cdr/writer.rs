@@ -7,7 +7,8 @@
 //! mai errori: un errore di scrittura è un `error!` senza numeri né nomi
 //! (solo slug e `linkedid`) e il record si perde. Un panico nell'elaborazione
 //! di un record perde solo quel record; uno scrittore terminato è segnalato
-//! con un `error!` e riavviato.
+//! con un `error!` e riavviato. Lo scrittore elabora più chiamate insieme:
+//! l'attesa dei file registrati di una non ferma le altre.
 //!
 //! Allo spegnimento il collettore chiude le chiamate aperte come
 //! interrotte e tutto lo svuotamento (invii compresi) sta entro
@@ -20,7 +21,7 @@ use std::time::Duration;
 
 use mongodb::bson::DateTime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, error};
 use yggdrasil_ari::{CallEvent, tenant_of};
 use yggdrasil_db::{MongoContext, TenantSlug, list_tenant_slugs};
@@ -40,6 +41,8 @@ use crate::recordings::{RecordingPaths, store_call_recordings};
 const WRITER_QUEUE: usize = 1024;
 /// Tempo massimo per svuotare la coda allo spegnimento.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Chiamate elaborate insieme al massimo dallo scrittore.
+const WRITER_CONCURRENCY: usize = 32;
 
 /// Esegue collettore e scrittore finché `shutdown` non si completa o il
 /// canale degli eventi si chiude; poi chiude le chiamate aperte e svuota la
@@ -139,17 +142,57 @@ where
     (calls_tx, tokio::spawn(write_calls(calls_rx, process)))
 }
 
-/// Task scrittore: un record alla volta, finché il canale non si chiude.
-/// Ogni record gira in un task a sé: un panico (per esempio in un parser di
-/// terzi su un CallerID ostile) perde quel record, non lo scrittore.
+/// Task scrittore: finché il canale non si chiude, elabora fino a
+/// [`WRITER_CONCURRENCY`] chiamate insieme, poi aspetta le ultime. Una
+/// chiamata con le registrazioni aspetta che i file smettano di crescere:
+/// in serie, allo spegnimento, avrebbe fatto scadere [`DRAIN_TIMEOUT`]
+/// prima di scrivere i record delle altre chiamate. Ogni record gira in un
+/// task a sé: un panico (per esempio in un parser di terzi su un CallerID
+/// ostile) perde quel record, non lo scrittore. Se lo scrittore viene
+/// interrotto, i task in corso si interrompono con lui.
 async fn write_calls<P, F>(mut calls: mpsc::Receiver<CompletedCall>, process: P)
 where
     P: Fn(CompletedCall) -> F,
     F: Future<Output = ()> + Send + 'static,
 {
-    while let Some(call) = calls.recv().await {
-        let linkedid = call.linkedid.clone();
-        if tokio::spawn(process(call)).await.is_err() {
+    let mut running: JoinSet<()> = JoinSet::new();
+    let mut linkedids: HashMap<tokio::task::Id, String> = HashMap::new();
+    loop {
+        if running.len() >= WRITER_CONCURRENCY {
+            if let Some(done) = running.join_next_with_id().await {
+                finished(done, &mut linkedids);
+            }
+            continue;
+        }
+        tokio::select! {
+            Some(done) = running.join_next_with_id(), if !running.is_empty() => {
+                finished(done, &mut linkedids);
+            }
+            received = calls.recv() => {
+                let Some(call) = received else { break };
+                let linkedid = call.linkedid.clone();
+                let task = running.spawn(process(call));
+                linkedids.insert(task.id(), linkedid);
+            }
+        }
+    }
+    while let Some(done) = running.join_next_with_id().await {
+        finished(done, &mut linkedids);
+    }
+}
+
+/// Fine di un task di [`write_calls`]: un panico è un `error!` con il solo
+/// `linkedid`.
+fn finished(
+    done: Result<(tokio::task::Id, ()), tokio::task::JoinError>,
+    linkedids: &mut HashMap<tokio::task::Id, String>,
+) {
+    match done {
+        Ok((id, ())) => {
+            linkedids.remove(&id);
+        }
+        Err(join_error) => {
+            let linkedid = linkedids.remove(&join_error.id()).unwrap_or_default();
             error!(
                 linkedid,
                 "registro chiamate: errore interno nella scrittura, record perso"
@@ -180,12 +223,14 @@ async fn store_call(
         return;
     };
     if let Some(paths) = recordings {
-        crate::recordings::expand_on_demand_steps(
+        let call_start_ms = record.started_at.timestamp_millis();
+        crate::recordings::expand_on_demand_steps_async(
             &mut record.steps,
-            record.started_at.timestamp_millis(),
+            call_start_ms,
             &paths.monitor,
             &raw_recordings,
-        );
+        )
+        .await;
     }
     let db = mongo.tenant(&slug);
     if insert_record(&db, &record).await.is_err() {
@@ -594,6 +639,31 @@ mod tests {
         let mut written = written.lock().unwrap().clone();
         written.sort();
         assert_eq!(written, ["1.a", "3.c"]);
+    }
+
+    /// I-1 (revisione finale di Fase 2): le chiamate che aspettano i loro
+    /// file registrati non si mettono in fila. Otto chiamate da 300 ms
+    /// l'una non sommano 2,4 s, neppure allo spegnimento.
+    #[tokio::test]
+    async fn slow_calls_do_not_wait_for_each_other() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let seen = written.clone();
+        let process = move |call: CompletedCall| {
+            let seen = seen.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                seen.lock().unwrap().push(call.linkedid);
+            }
+        };
+        let events = channel_of((0..8).map(|n| created(&format!("{n}.x"))).collect());
+        let started = std::time::Instant::now();
+        run_with(events, std::future::ready(()), process, DRAIN_TIMEOUT).await;
+        let elapsed = started.elapsed();
+        assert_eq!(written.lock().unwrap().len(), 8);
+        assert!(
+            elapsed < Duration::from_millis(8 * 300),
+            "le chiamate si sono aspettate: {elapsed:?}"
+        );
     }
 
     /// Fix I4/T5 (review finale): con lo scrittore bloccato (MongoDB che

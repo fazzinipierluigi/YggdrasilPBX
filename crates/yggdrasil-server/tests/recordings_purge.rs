@@ -12,7 +12,7 @@ use yggdrasil_server::cdr::collector::{CompletedCall, RawRecording};
 use yggdrasil_server::cdr::writer::to_record;
 use yggdrasil_server::recordings::{
     RecordingPaths, audio_file, check_present, expand_on_demand_steps, move_room_recording,
-    purge_tenant, settled_size, store_call_recordings, tenant_audio_file,
+    purge_spools, purge_tenant, settled_size, store_call_recordings, tenant_audio_file,
 };
 use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
@@ -366,6 +366,109 @@ async fn size_is_read_when_the_file_stops_growing() {
     assert_eq!(size, Some(fs::metadata(&path).unwrap().len()));
     assert_eq!(size, Some(44 + 16_000 + 8 * 1600));
     assert_eq!(settled_size(&dir.path().join("assente.wav")).await, None);
+}
+
+/// Modifica del file a `ago` fa.
+fn modified_ago(path: &Path, ago: std::time::Duration) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - ago)
+        .unwrap();
+}
+
+/// I-1 (revisione finale): un file chiuso (non modificato da più di un
+/// secondo) si misura subito, senza il passo di 300 ms.
+#[tokio::test]
+async fn closed_file_size_is_read_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chiuso.wav");
+    write(&path, &wav(1));
+    modified_ago(&path, std::time::Duration::from_secs(10));
+    let started = std::time::Instant::now();
+    assert_eq!(settled_size(&path).await, Some(44 + 16_000));
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(300),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// I-1 (revisione finale): i tratti di una chiamata aspettano i loro file in
+/// parallelo. Otto file appena scritti (ognuno aspetta almeno 300 ms) non
+/// sommano 8 × 300 ms.
+#[tokio::test]
+async fn segments_wait_for_their_files_in_parallel() {
+    let mongo = common::start().await;
+    register_acme(&mongo).await;
+    let db = tenant(&mongo, "acme").await;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    let raws: Vec<RawRecording> = (0..8)
+        .map(|n| {
+            let file = paths.root.join(format!("acme/2026/10/30/call-{n}-r.wav"));
+            write(&file, &wav(1));
+            RawRecording {
+                origin: "inbound_route".to_string(),
+                subject: "principale".to_string(),
+                file: Some(file.display().to_string()),
+                start_s: Some(1_793_347_200),
+                linkedid: None,
+                last: None,
+                end_s: 1_793_347_201,
+            }
+        })
+        .collect();
+    let record = record_of(&mongo.ctx, raws.clone()).await;
+    let started = std::time::Instant::now();
+    let stored = store_call_recordings(&db, "acme", &paths, &record, &raws).await;
+    let elapsed = started.elapsed();
+    assert_eq!(stored, 8);
+    assert!(
+        elapsed < std::time::Duration::from_millis(8 * 300),
+        "i tratti si sono aspettati in serie: {elapsed:?}"
+    );
+}
+
+/// I-2 (revisione finale): i file rimasti negli spool (tasto e sale) più
+/// vecchi di un giorno si cancellano; quelli recenti, forse ancora in
+/// registrazione, restano. Nessun symlink seguito.
+#[test]
+fn spool_leftovers_older_than_a_day_are_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    let day = std::time::Duration::from_secs(86_400);
+    let old_od = paths.monitor.join("1793347200.40-1793347205-od.wav");
+    let new_od = paths.monitor.join("1793347300.41-1793347305-od.wav");
+    let old_room = paths.room_spool.join("acme/2026/10/30/conf-800-1.wav");
+    let new_room = paths.room_spool.join("acme/2026/11/30/conf-800-2.wav");
+    for path in [&old_od, &new_od, &old_room, &new_room] {
+        write(path, &wav(1));
+    }
+    modified_ago(&old_od, day * 2);
+    modified_ago(&old_room, day + std::time::Duration::from_secs(60));
+    modified_ago(&new_od, std::time::Duration::from_secs(3600));
+    // Un file vecchio fuori dagli spool, raggiungibile con un symlink.
+    let outside = dir.path().join("fuori/vecchio.wav");
+    write(&outside, &wav(1));
+    modified_ago(&outside, day * 3);
+    symlink(
+        dir.path().join("fuori"),
+        paths.room_spool.join("collegamento"),
+    )
+    .unwrap();
+
+    let report = purge_spools(&paths, DateTime::now());
+    assert_eq!(report.spool, 2);
+    assert_eq!(report.deleted + report.missing + report.orphans, 0);
+    assert!(!old_od.exists());
+    assert!(!old_room.exists());
+    assert!(new_od.exists());
+    assert!(new_room.exists());
+    assert!(outside.exists());
+    // Un secondo giro non trova altro.
+    assert_eq!(purge_spools(&paths, DateTime::now()).spool, 0);
 }
 
 #[tokio::test]

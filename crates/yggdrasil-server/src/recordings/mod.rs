@@ -7,12 +7,14 @@
 //! `spool/recording`: il collettore li sposta con un `rename` (stesso
 //! filesystem, date in UTC dalla fine del tratto) senza mai sovrascrivere
 //! un file. `RecordingMeta::file` è il percorso finale, relativo alla
-//! radice. Nessun log con numeri o nomi.
+//! radice. La pulizia oraria ([`purge`]) guarda la radice e anche i due
+//! spool: un file che il collettore non ha raccolto vi resterebbe per
+//! sempre. Nessun log con numeri o nomi.
 
 pub mod purge;
 pub mod rest;
 
-pub use purge::{PurgeReport, check_present, purge_tenant, run_recording_purge};
+pub use purge::{PurgeReport, check_present, purge_spools, purge_tenant, run_recording_purge};
 
 use crate::cdr::collector::RawRecording;
 use mongodb::Database;
@@ -380,15 +382,33 @@ pub async fn store_room_recording(
 const SETTLE_STEP: std::time::Duration = std::time::Duration::from_millis(300);
 /// Attesa massima in [`settled_size`].
 const SETTLE_MAX: std::time::Duration = std::time::Duration::from_secs(5);
+/// Un file non modificato da almeno tanto è chiuso: [`settled_size`] non
+/// aspetta.
+const SETTLE_QUIET: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Dimensione del file quando smette di crescere: il record della chiamata
 /// può arrivare mentre `MixMonitor` scrive ancora gli ultimi blocchi e
-/// l'intestazione. Due letture uguali a [`SETTLE_STEP`] di distanza, al più
-/// [`SETTLE_MAX`]; `None` se il file non c'è.
+/// l'intestazione. Un file non modificato da [`SETTLE_QUIET`] è chiuso e si
+/// legge subito; altrimenti due letture uguali a [`SETTLE_STEP`] di
+/// distanza, al più [`SETTLE_MAX`] (poi un `warn` e l'ultima dimensione
+/// letta). `None` se il file non c'è.
 pub async fn settled_size(path: &Path) -> Option<u64> {
+    let first = tokio::fs::metadata(path).await.ok()?;
+    let mut last = first.len();
+    let quiet = first
+        .modified()
+        .ok()
+        .and_then(|modified| std::time::SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age >= SETTLE_QUIET);
+    if quiet {
+        return Some(last);
+    }
     let started = tokio::time::Instant::now();
-    let mut last = tokio::fs::metadata(path).await.ok()?.len();
-    while started.elapsed() < SETTLE_MAX {
+    loop {
+        if started.elapsed() >= SETTLE_MAX {
+            tracing::warn!("registrazioni: il file cresce ancora dopo l'attesa massima");
+            break;
+        }
         tokio::time::sleep(SETTLE_STEP).await;
         let now = tokio::fs::metadata(path).await.ok()?.len();
         if now == last {
@@ -488,6 +508,30 @@ pub fn expand_on_demand_steps(
     steps.sort_by_key(|step| step.offset_ms);
 }
 
+/// [`expand_on_demand_steps`] fuori dal runtime (`spawn_blocking`): legge
+/// la cartella del tasto con `std::fs`. Se il task non finisce i passi
+/// restano quelli di prima.
+pub async fn expand_on_demand_steps_async(
+    steps: &mut Vec<Step>,
+    call_start_ms: i64,
+    monitor: &Path,
+    raws: &[RawRecording],
+) {
+    if !raws.iter().any(|raw| raw.origin == "on_demand") {
+        return;
+    }
+    let mut expanded = steps.clone();
+    let (monitor, raws) = (monitor.to_path_buf(), raws.to_vec());
+    let task = tokio::task::spawn_blocking(move || {
+        expand_on_demand_steps(&mut expanded, call_start_ms, &monitor, &raws);
+        expanded
+    });
+    match task.await {
+        Ok(expanded) => *steps = expanded,
+        Err(_) => tracing::warn!("registrazioni: passi del tasto non letti"),
+    }
+}
+
 /// Tratto da salvare, con il file già al suo posto.
 struct Segment {
     raw_index: usize,
@@ -541,29 +585,15 @@ fn on_demand_files(monitor: &Path, raw: &RawRecording) -> Vec<(PathBuf, i64, i64
     found
 }
 
-/// Salva i metadati dei tratti registrati di una chiamata conclusa: le regole
-/// hanno il file già in `recordings/<tenant>`, quelli del tasto si spostano da
-/// `spool/monitor`. Un file che non si trova o un errore su un tratto non
-/// fermano gli altri. Restituisce quanti metadati ha salvato.
-pub async fn store_call_recordings(
-    db: &Database,
+/// Tratti di una chiamata con il file al suo posto: sposta quelli del tasto
+/// da `spool/monitor` e controlla quelli delle regole. Solo `std::fs`: gira
+/// in `spawn_blocking`.
+fn collect_segments(
     slug: &str,
+    linkedid: &str,
     paths: &RecordingPaths,
-    record: &CdrRecord,
     raws: &[RawRecording],
-) -> usize {
-    if raws.is_empty() {
-        return 0;
-    }
-    let queue_names: std::collections::HashMap<String, String> = list_queues(db)
-        .await
-        .map(|queues| {
-            queues
-                .into_iter()
-                .map(|q| (q.number, q.display_name))
-                .collect()
-        })
-        .unwrap_or_default();
+) -> Vec<Segment> {
     let mut segments: Vec<Segment> = Vec::new();
     for (raw_index, raw) in raws.iter().enumerate() {
         if raw.origin == "on_demand" {
@@ -578,7 +608,7 @@ pub async fn store_call_recordings(
                     }),
                     Err(_) => tracing::warn!(
                         tenant = slug,
-                        linkedid = record.id,
+                        linkedid,
                         "registrazioni: tratto del tasto non spostato"
                     ),
                 }
@@ -602,24 +632,81 @@ pub async fn store_call_recordings(
                 }),
                 _ => tracing::warn!(
                     tenant = slug,
-                    linkedid = record.id,
+                    linkedid,
                     "registrazioni: file della regola non trovato o fuori dal tenant"
                 ),
             }
         }
     }
+    segments
+}
+
+/// Dimensione a file fermo ([`settled_size`]) e durata di un tratto; `None`
+/// se il file non c'è.
+async fn measure(path: PathBuf, segment: &Segment) -> Option<(u64, u32)> {
+    let size = settled_size(&path).await?;
+    let fallback =
+        u32::try_from((segment.ended_ms - segment.started_ms).max(0) / 1000).unwrap_or(0);
+    let duration_s = tokio::task::spawn_blocking(move || wav_duration_s(&path))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(fallback);
+    Some((size, duration_s))
+}
+
+/// Salva i metadati dei tratti registrati di una chiamata conclusa: le regole
+/// hanno il file già in `recordings/<tenant>`, quelli del tasto si spostano da
+/// `spool/monitor`. Un file che non si trova o un errore su un tratto non
+/// fermano gli altri. I file si toccano fuori dal runtime e le attese dei
+/// tratti ([`settled_size`]) vanno in parallelo: una chiamata con molti
+/// tratti non aspetta la somma. Restituisce quanti metadati ha salvato.
+pub async fn store_call_recordings(
+    db: &Database,
+    slug: &str,
+    paths: &RecordingPaths,
+    record: &CdrRecord,
+    raws: &[RawRecording],
+) -> usize {
+    if raws.is_empty() {
+        return 0;
+    }
+    let queue_names: std::collections::HashMap<String, String> = list_queues(db)
+        .await
+        .map(|queues| {
+            queues
+                .into_iter()
+                .map(|q| (q.number, q.display_name))
+                .collect()
+        })
+        .unwrap_or_default();
+    let segments = {
+        let (slug, linkedid) = (slug.to_string(), record.id.clone());
+        let (paths, raws) = (paths.clone(), raws.to_vec());
+        tokio::task::spawn_blocking(move || collect_segments(&slug, &linkedid, &paths, &raws)).await
+    };
+    let Ok(segments) = segments else {
+        tracing::error!(
+            tenant = slug,
+            linkedid = record.id,
+            "registrazioni: tratti della chiamata non letti"
+        );
+        return 0;
+    };
+    let measured = futures::future::join_all(
+        segments
+            .iter()
+            .map(|segment| measure(paths.root.join(&segment.file), segment)),
+    )
+    .await;
     let mut stored = 0;
-    for segment in segments {
+    for (segment, measured) in segments.into_iter().zip(measured) {
         let Some(raw) = raws.get(segment.raw_index) else {
             continue;
         };
-        let path = paths.root.join(&segment.file);
-        let Some(size) = settled_size(&path).await else {
+        let Some((size, duration_s)) = measured else {
             continue;
         };
-        let duration_s = wav_duration_s(&path).unwrap_or_else(|| {
-            u32::try_from((segment.ended_ms - segment.started_ms).max(0) / 1000).unwrap_or(0)
-        });
         let origin = match raw.origin.as_str() {
             "inbound_route" => RecordingOrigin::InboundRoute {
                 id: raw.subject.clone(),

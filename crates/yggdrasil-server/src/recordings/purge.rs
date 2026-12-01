@@ -1,13 +1,21 @@
 //! Pulizia delle registrazioni scadute: ogni ora, per ogni tenant, cancella
 //! file e metadati la cui fine tratto è più vecchia della conservazione
-//! del tenant (`recording_retention_days`). Un file sparito non è un errore.
+//! del tenant (`recording_retention_days`) e i file orfani di
+//! `recordings/<tenant>`. Un file sparito non è un errore.
+//!
+//! Nello stesso giro cancella i file rimasti negli spool di Asterisk
+//! (`spool/monitor` per i tratti del tasto, `spool/recording` per le sale)
+//! non modificati da [`SPOOL_MAX_AGE`]: un file che il collettore non ha
+//! raccolto (riavvio durante la chiamata, spostamento fallito) non ha
+//! metadati e altrimenti non scadrebbe mai. Una registrazione in corso
+//! aggiorna la modifica del file.
 
-use super::tenant_audio_file;
+use super::{RecordingPaths, tenant_audio_file};
 use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use yggdrasil_db::{MongoContext, TenantSlug, list_tenant_slugs};
@@ -21,6 +29,9 @@ use yggdrasil_telephony::settings::get_settings;
 pub const PURGE_PERIOD: Duration = Duration::from_secs(3600);
 /// Attesa prima del primo giro dopo l'avvio.
 pub const PURGE_FIRST_DELAY: Duration = Duration::from_secs(60);
+/// Età oltre la quale un file rimasto negli spool si cancella: un giorno,
+/// la conservazione minima.
+pub const SPOOL_MAX_AGE: Duration = Duration::from_secs(86_400);
 
 /// Esito di un giro su un tenant.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -32,6 +43,9 @@ pub struct PurgeReport {
     /// File `.wav` senza metadati, più vecchi della conservazione,
     /// cancellati.
     pub orphans: u64,
+    /// File `.wav` rimasti negli spool più vecchi di [`SPOOL_MAX_AGE`],
+    /// cancellati (solo in [`purge_spools`]).
+    pub spool: u64,
 }
 
 /// Registrazioni scadute lette per volta.
@@ -126,28 +140,110 @@ pub async fn purge_tenant(
 
 /// Cancella i `.wav` di `root/<slug>` modificati prima di `limit_ms` che non
 /// hanno metadati (per un crash fra spostamento e salvataggio, o un
-/// salvataggio fallito). Non segue i symlink e non esce dal tenant.
+/// salvataggio fallito). Non segue i symlink e non esce dal tenant. La
+/// visita va dalle date più vecchie, le sole che possono avere orfani
+/// scaduti, e salta le cartelle di date più recenti della conservazione:
+/// oltre [`MAX_ORPHAN_SCAN`] voci il giro si ferma, ma le cartelle vecchie
+/// si svuotano (registrazioni scadute e orfani cancellati) e il giro dopo
+/// arriva più avanti.
 async fn purge_orphans(db: &Database, root: &Path, slug: &str, limit_ms: i64) -> u64 {
     let tenant_dir = root.join(slug);
-    let mut stack = vec![tenant_dir.clone()];
-    let mut visited = 0usize;
+    let candidates = {
+        let tenant_dir = tenant_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let skip = |dir: &Path| {
+                period_start_ms(&tenant_dir, dir).is_some_and(|start| start > limit_ms + 2 * DAY_MS)
+            };
+            old_wav_files(&tenant_dir, limit_ms, MAX_ORPHAN_SCAN, &skip)
+        })
+        .await
+        .unwrap_or_default()
+    };
     let mut removed = 0;
     let collection = db.collection::<mongodb::bson::Document>(RECORDINGS_COLLECTION);
-    while let Some(dir) = stack.pop() {
+    for path in candidates {
+        let Some(relative) = path
+            .strip_prefix(root)
+            .ok()
+            .and_then(|p| p.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        match collection.count_documents(doc! { "file": &relative }).await {
+            Ok(0) => {}
+            _ => continue,
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+            remove_empty_dirs(root, slug, &path);
+        }
+    }
+    removed
+}
+
+/// Un giorno in millisecondi.
+const DAY_MS: i64 = 86_400_000;
+
+/// Inizio (UTC, millisecondi) del periodo di una cartella delle
+/// registrazioni: `AAAA`, `AAAA/MM` o `AAAA/MM/GG` sotto `tenant_dir`.
+/// `None` per ogni altro nome.
+fn period_start_ms(tenant_dir: &Path, dir: &Path) -> Option<i64> {
+    let parts: Vec<&str> = dir
+        .strip_prefix(tenant_dir)
+        .ok()?
+        .iter()
+        .map(|part| part.to_str())
+        .collect::<Option<_>>()?;
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let number = |index: usize, default: i8| -> Option<i8> {
+        match parts.get(index) {
+            Some(text) => text.parse().ok(),
+            None => Some(default),
+        }
+    };
+    let year: i16 = parts.first()?.parse().ok()?;
+    let date = jiff::civil::Date::new(year, number(1, 1)?, number(2, 1)?).ok()?;
+    let start = date.to_zoned(jiff::tz::TimeZone::UTC).ok()?;
+    Some(start.timestamp().as_millisecond())
+}
+
+/// File `.wav` sotto `base` modificati prima di `limit_ms`, in ordine di
+/// nome: in ogni cartella le voci si leggono ordinate e si scende prima
+/// nella più piccola (per le registrazioni, la data più vecchia). Al più
+/// `max_scan` voci visitate; non segue i symlink e non entra nelle
+/// cartelle per cui `skip` dice `true`.
+fn old_wav_files(
+    base: &Path,
+    limit_ms: i64,
+    max_scan: usize,
+    skip: &dyn Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![base.to_path_buf()];
+    let mut visited = 0usize;
+    'scan: while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        for entry in entries.flatten() {
+        let mut entries: Vec<std::fs::DirEntry> = entries.flatten().collect();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        let mut subdirs = Vec::new();
+        for entry in entries {
             visited += 1;
-            if visited > MAX_ORPHAN_SCAN {
-                return removed;
+            if visited > max_scan {
+                break 'scan;
             }
             let path = entry.path();
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
             if kind.is_dir() {
-                stack.push(path);
+                if !skip(&path) {
+                    subdirs.push(path);
+                }
                 continue;
             }
             if !kind.is_file() || path.extension().and_then(|e| e.to_str()) != Some("wav") {
@@ -159,28 +255,34 @@ async fn purge_orphans(db: &Database, root: &Path, slug: &str, limit_ms: i64) ->
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .is_some_and(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX) < limit_ms);
-            let Some(relative) = path
-                .strip_prefix(root)
-                .ok()
-                .and_then(|p| p.to_str())
-                .map(str::to_string)
-            else {
-                continue;
-            };
-            if !old {
-                continue;
+            if old {
+                found.push(path);
             }
-            match collection.count_documents(doc! { "file": &relative }).await {
-                Ok(0) => {}
-                _ => continue,
-            }
+        }
+        // La più piccola esce per prima dallo stack.
+        stack.extend(subdirs.into_iter().rev());
+    }
+    found
+}
+
+/// Cancella i `.wav` di `spool/monitor` e `spool/recording` non modificati
+/// da [`SPOOL_MAX_AGE`] prima di `now`: tratti del tasto e sale che il
+/// collettore non ha raccolto, senza metadati. Non segue i symlink. Ogni
+/// file cancellato è un `warn` senza nome né numeri; il totale va in
+/// [`PurgeReport::spool`].
+pub fn purge_spools(paths: &RecordingPaths, now: DateTime) -> PurgeReport {
+    let max_age_ms = i64::try_from(SPOOL_MAX_AGE.as_millis()).unwrap_or(i64::MAX);
+    let limit_ms = now.timestamp_millis().saturating_sub(max_age_ms);
+    let mut report = PurgeReport::default();
+    for spool in [&paths.monitor, &paths.room_spool] {
+        for path in old_wav_files(spool, limit_ms, MAX_ORPHAN_SCAN, &|_| false) {
             if std::fs::remove_file(&path).is_ok() {
-                removed += 1;
-                remove_empty_dirs(root, slug, &path);
+                tracing::warn!("registrazioni: file non raccolto cancellato dallo spool");
+                report.spool += 1;
             }
         }
     }
-    removed
+    report
 }
 
 /// Toglie le cartelle del giorno, del mese e dell'anno rimaste vuote, mai
@@ -215,8 +317,9 @@ pub async fn check_present(
     Ok(present)
 }
 
-/// Un giro su tutti i tenant.
-async fn purge_all(mongo: &MongoContext, root: &Path) {
+/// Un giro su tutti i tenant, poi sugli spool.
+async fn purge_all(mongo: &MongoContext, paths: &RecordingPaths) {
+    let root = paths.root.as_path();
     let slugs = match list_tenant_slugs(mongo).await {
         Ok(slugs) => slugs,
         Err(_) => {
@@ -241,22 +344,31 @@ async fn purge_all(mongo: &MongoContext, root: &Path) {
             Err(_) => tracing::error!(tenant = text, "registrazioni: pulizia non riuscita"),
         }
     }
+    let spool_paths = paths.clone();
+    match tokio::task::spawn_blocking(move || purge_spools(&spool_paths, DateTime::now())).await {
+        Ok(report) if report.spool > 0 => tracing::info!(
+            spool = report.spool,
+            "registrazioni: file non raccolti cancellati dagli spool"
+        ),
+        Ok(_) => {}
+        Err(_) => tracing::error!("registrazioni: pulizia degli spool non riuscita"),
+    }
 }
 
 /// Lavoro periodico: il primo giro dopo [`PURGE_FIRST_DELAY`], poi ogni
 /// [`PURGE_PERIOD`], fino allo spegnimento. Non fallisce mai.
 pub async fn run_recording_purge(
     mongo: Arc<MongoContext>,
-    root: std::path::PathBuf,
+    paths: RecordingPaths,
     shutdown: impl Future<Output = ()>,
 ) {
-    run_recording_purge_with(mongo, root, PURGE_FIRST_DELAY, PURGE_PERIOD, shutdown).await;
+    run_recording_purge_with(mongo, paths, PURGE_FIRST_DELAY, PURGE_PERIOD, shutdown).await;
 }
 
 /// Come [`run_recording_purge`], con attesa e periodo a scelta.
 pub async fn run_recording_purge_with(
     mongo: Arc<MongoContext>,
-    root: std::path::PathBuf,
+    paths: RecordingPaths,
     first_delay: Duration,
     period: Duration,
     shutdown: impl Future<Output = ()>,
@@ -270,8 +382,112 @@ pub async fn run_recording_purge_with(
         }
         tokio::select! {
             () = &mut shutdown => return,
-            () = purge_all(&mongo, &root) => {}
+            () = purge_all(&mongo, &paths) => {}
         }
         next = tokio::time::Instant::now() + period;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::UNIX_EPOCH;
+
+    /// 2026-06-01T00:00:00Z.
+    const LIMIT_MS: i64 = 1_780_272_000_000;
+
+    fn file_at(path: &Path, modified_ms: i64) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+        let at = UNIX_EPOCH + Duration::from_millis(u64::try_from(modified_ms).unwrap());
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+
+    #[test]
+    fn period_start_reads_year_month_and_day() {
+        let tenant = Path::new("/r/acme");
+        assert_eq!(
+            period_start_ms(tenant, Path::new("/r/acme/2026/06/01")),
+            Some(LIMIT_MS)
+        );
+        assert_eq!(
+            period_start_ms(tenant, Path::new("/r/acme/2026/06")),
+            Some(LIMIT_MS)
+        );
+        assert!(period_start_ms(tenant, Path::new("/r/acme/2026")).unwrap() < LIMIT_MS);
+        assert_eq!(period_start_ms(tenant, Path::new("/r/acme/altro")), None);
+        assert_eq!(period_start_ms(tenant, Path::new("/r/acme")), None);
+        assert_eq!(
+            period_start_ms(tenant, Path::new("/r/acme/2026/13/01")),
+            None
+        );
+    }
+
+    /// M-c (revisione finale): oltre il limite di voci la ricerca degli
+    /// orfani parte dalle date più vecchie e salta quelle recenti; giro
+    /// dopo giro, con le cartelle vecchie che si svuotano, arriva a tutte.
+    #[test]
+    fn orphan_scan_advances_from_the_oldest_dates() {
+        let dir = tempfile::tempdir().unwrap();
+        let tenant = dir.path().join("acme");
+        let old_ms = LIMIT_MS - 90 * DAY_MS;
+        let recent_ms = LIMIT_MS + 150 * DAY_MS;
+        // Molte registrazioni recenti: prima della correzione potevano
+        // esaurire il limite a ogni giro.
+        for n in 0..30 {
+            file_at(
+                &tenant.join(format!("2026/11/30/new-{n:02}.wav")),
+                recent_ms,
+            );
+        }
+        // Una cartella di date future con un file vecchio: non si visita.
+        file_at(&tenant.join("2027/01/01/futuro.wav"), old_ms);
+        // File scaduti (con metadati, la pulizia li cancella) prima
+        // dell'orfano.
+        for n in 0..12 {
+            file_at(&tenant.join(format!("2025/03/01/old-{n:02}.wav")), old_ms);
+        }
+        let orphan = tenant.join("2026/01/05/orfano.wav");
+        file_at(&orphan, old_ms);
+        let skip = |path: &Path| {
+            period_start_ms(&tenant, path).is_some_and(|start| start > LIMIT_MS + 2 * DAY_MS)
+        };
+
+        let first = old_wav_files(&tenant, LIMIT_MS, 10, &skip);
+        assert_eq!(first.len(), 5, "{first:?}");
+        assert!(first.iter().all(|path| path.ends_with(
+            Path::new("2025/03/01").join(path.file_name().unwrap())
+        )));
+        assert!(first[0].ends_with("old-00.wav"));
+
+        let mut reached = false;
+        for _ in 0..10 {
+            let found = old_wav_files(&tenant, LIMIT_MS, 10, &skip);
+            assert!(!found.is_empty(), "nessun progresso");
+            assert!(
+                found
+                    .iter()
+                    .all(|path| !path.starts_with(tenant.join("2026/11")))
+            );
+            assert!(
+                found
+                    .iter()
+                    .all(|path| !path.starts_with(tenant.join("2027")))
+            );
+            if found.contains(&orphan) {
+                reached = true;
+                break;
+            }
+            // Il giro cancella ciò che trova.
+            for path in found {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        assert!(reached, "l'orfano non è mai stato raggiunto");
     }
 }
