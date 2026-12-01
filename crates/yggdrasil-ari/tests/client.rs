@@ -237,6 +237,36 @@ async fn reload_module_fails_with_unexpected_status_on_500() {
     );
 }
 
+/// `GET /ari/asterisk/modules/{module}`: 200 modulo caricato, 404 no, altri
+/// esiti errore.
+#[tokio::test]
+async fn module_loaded_maps_404_to_false() {
+    let (base_url, seen) = start_modules_server(StatusCode::OK).await;
+    let client = AriClient::new(base_url, "ari-user", "ari-pass");
+    assert!(client.module_loaded("res_security_log.so").await.unwrap());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["GET res_security_log.so".to_string()]
+    );
+
+    let (base_url, _seen) = start_modules_server(StatusCode::NOT_FOUND).await;
+    let client = AriClient::new(base_url, "ari-user", "ari-pass");
+    assert!(!client.module_loaded("res_security_log.so").await.unwrap());
+
+    let (base_url, _seen) = start_modules_server(StatusCode::UNAUTHORIZED).await;
+    let client = AriClient::new(base_url, "ari-user", "ari-pass");
+    let result = client.module_loaded("res_security_log.so").await;
+    assert!(matches!(result, Err(AriError::Unauthorized)), "{result:?}");
+
+    let (base_url, _seen) = start_modules_server(StatusCode::INTERNAL_SERVER_ERROR).await;
+    let client = AriClient::new(base_url, "ari-user", "ari-pass");
+    let result = client.module_loaded("res_security_log.so").await;
+    assert!(
+        matches!(result, Err(AriError::UnexpectedStatus(500))),
+        "{result:?}"
+    );
+}
+
 /// Il reload di `res_pjsip.so` è sincrono e può durare più dei 2 s di
 /// `ping` (molti endpoint, identify su hostname da risolvere): un reload
 /// che risponde dopo 3 s deve riuscire, non scadere.

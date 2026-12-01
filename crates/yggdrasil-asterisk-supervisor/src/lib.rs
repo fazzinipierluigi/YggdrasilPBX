@@ -28,7 +28,7 @@ pub use asterisk_config::{
     FEATURES_CONF, FEATURES_CONF_TEXT, TENANT_MOH_CONF, VOICEMAIL_CONF, generate_minimal_config,
     sounds_base_dir, voicemail_spool_dir,
 };
-pub use config::{BackoffConfig, SupervisorConfig, next_delay};
+pub use config::{BackoffConfig, SupervisorConfig, next_delay, security_log_path};
 pub use control::{AsteriskDesired, control_channel};
 pub use error::SupervisorError;
 pub use install::ensure_installed;

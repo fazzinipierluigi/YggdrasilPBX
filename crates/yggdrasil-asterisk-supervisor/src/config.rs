@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zipsign_api::VerifyingKey;
 
@@ -12,6 +12,12 @@ pub struct BackoffConfig {
 pub fn next_delay(current: Duration, config: &BackoffConfig) -> Duration {
     let next = current.mul_f64(config.multiplier);
     next.min(config.max_delay)
+}
+
+/// Log di sicurezza di Asterisk (`security.log`): nella stessa cartella del
+/// log di Asterisk.
+pub fn security_log_path(log_file: &Path) -> PathBuf {
+    log_file.with_file_name("security.log")
 }
 
 pub struct SupervisorConfig {
@@ -97,6 +103,14 @@ mod tests {
             "ari_username deve restare visibile sulla sua riga: {formatted}"
         );
         assert!(formatted.contains("8088"), "ari_port deve restare visibile");
+    }
+
+    #[test]
+    fn security_log_sits_next_to_the_asterisk_log() {
+        assert_eq!(
+            security_log_path(Path::new("/var/log/yggdrasil/asterisk.log")),
+            PathBuf::from("/var/log/yggdrasil/security.log")
+        );
     }
 
     #[test]

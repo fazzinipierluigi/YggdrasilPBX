@@ -278,6 +278,21 @@ fn logger_conf_points_at_the_configured_log_file() {
 }
 
 #[test]
+fn logger_conf_enables_the_security_channel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = test_config(tmp.path().join("etc"));
+    config.log_file = Some(std::path::PathBuf::from("/var/log/yggdrasil/asterisk.log"));
+
+    generate_minimal_config(&config).unwrap();
+
+    let logger = std::fs::read_to_string(config.config_dir.join("logger.conf")).unwrap();
+    assert!(
+        logger.contains("/var/log/yggdrasil/security.log => security\n"),
+        "{logger}"
+    );
+}
+
+#[test]
 fn no_logger_conf_without_a_log_file() {
     let tmp = tempfile::tempdir().unwrap();
     let config = test_config(tmp.path().join("etc"));

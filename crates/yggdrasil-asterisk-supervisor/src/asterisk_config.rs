@@ -1,4 +1,7 @@
-use crate::{config::SupervisorConfig, error::SupervisorError};
+use crate::{
+    config::{SupervisorConfig, security_log_path},
+    error::SupervisorError,
+};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -241,12 +244,14 @@ pub fn generate_minimal_config(config: &SupervisorConfig) -> Result<(), Supervis
             config.config_dir.join("logger.conf"),
             format!(
                 "; Generato da yggdrasil-asterisk-supervisor — il log di Asterisk va in\n\
-                 ; un file unico, che il supervisore tiene entro due da 10 MiB.\n\
+                 ; un file unico, che il supervisore tiene entro due da 10 MiB; gli eventi\n                 ; di sicurezza vanno in security.log, ruotato allo stesso modo.\n\
                  [general]\n\
                  \n\
                  [logfiles]\n\
-                 {} => notice,warning,error,verbose\n",
-                log_file.display()
+                 {} => notice,warning,error,verbose\n\
+                 {} => security\n",
+                log_file.display(),
+                security_log_path(log_file).display()
             ),
         )?;
     }

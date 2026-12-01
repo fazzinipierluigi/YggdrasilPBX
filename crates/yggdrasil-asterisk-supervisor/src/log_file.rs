@@ -37,6 +37,21 @@ pub(crate) async fn rotate_if_oversized(path: &Path, max_bytes: u64) -> std::io:
     Ok(true)
 }
 
+/// Crea `path` vuoto con modo 0600 se manca; se esiste non lo tocca.
+pub(crate) async fn create_private_if_missing(path: &Path) -> std::io::Result<()> {
+    match tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

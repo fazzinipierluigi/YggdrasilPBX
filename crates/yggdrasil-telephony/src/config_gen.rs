@@ -58,6 +58,8 @@
 mod apps;
 #[path = "config_gen_recording.rs"]
 mod rec;
+#[path = "config_gen_security.rs"]
+mod sec;
 #[path = "config_gen_services.rs"]
 mod services;
 #[path = "config_gen_voicemail.rs"]
@@ -65,6 +67,10 @@ mod vm;
 
 pub use apps::{RECORD_APP, refused_exits_for_number, refused_external_identities};
 pub use rec::{FEATURES_CONF, recordings_tenant_dir, render_features_conf};
+pub use sec::{
+    AclInput, AclStats, FIREWALL_ACL, MAX_ACL_BANS, ResolvedHosts, endpoint_acl_lines,
+    load_acl_input, render_firewall_acl, resolve_trunk_hosts, sip_ban_ips,
+};
 pub use services::{
     CONF_RECORDED_VAR, CONF_RECORDING_EXTEN, FILTER_CALLER_VAR, FILTER_EXIT_EXTEN,
     FILTER_INTERNAL_VAR, FILTER_PASS_EXTEN, FILTER_SCREEN_EXTEN, PAGE_LIMIT_MARGIN_S,
@@ -282,6 +288,7 @@ fn pjsip_extension(
             );
         }
     }
+    let acl = sec::extension_acl_lines(slug, extension);
     let mailboxes = if mailbox {
         format!(
             "mailboxes = {}@{}\n",
@@ -308,6 +315,7 @@ fn pjsip_extension(
          {set_var}\
          {recording_vars}\
          {mailboxes}\
+         {acl}\
          auth = {qualified}\n\
          aors = {qualified}\n\n\
          [{qualified}]\n\
@@ -3057,6 +3065,19 @@ pub async fn generate_config_at(
     }
 
     let mut pjsip = pjsip_header();
+    // ACL SIP globale: blocchi, reti bloccate e «solo fidate», con gli host
+    // dei trunk sempre ammessi (Fase 2, pezzo 7).
+    let (acl_input, _resolved) =
+        sec::load_acl_input(mongo, &sec::trunk_hosts(&tenants), now).await?;
+    let (acl, acl_stats) = sec::render_firewall_acl(&acl_input);
+    if acl_stats.bans_dropped > 0 {
+        tracing::warn!(
+            "ACL SIP: {} blocchi attivi oltre il limite di {}, restano solo nel database",
+            acl_stats.bans_dropped,
+            MAX_ACL_BANS
+        );
+    }
+    pjsip.push_str(&acl);
     let mut dialplan = String::new();
     // Fine dell'orizzonte: la mezzanotte dopo l'ultimo giorno espanso, la
     // prima fra i tenant (senza tenant, in UTC).

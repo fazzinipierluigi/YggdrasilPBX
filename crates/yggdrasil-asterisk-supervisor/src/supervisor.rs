@@ -1,10 +1,10 @@
 use crate::{
     config::SupervisorConfig,
-    config::next_delay,
+    config::{next_delay, security_log_path},
     control::AsteriskDesired,
     error::SupervisorError,
     install::ensure_installed,
-    log_file::{LOG_MAX_BYTES, rotate_if_oversized},
+    log_file::{LOG_MAX_BYTES, create_private_if_missing, rotate_if_oversized},
     status::{AsteriskState, AsteriskStatus, ReloadOutcome},
 };
 use std::path::{Path, PathBuf};
@@ -133,12 +133,28 @@ async fn wait_for_start(
     }
 }
 
-/// Se il log di Asterisk supera il limite lo ruota (copia e svuota sul
-/// posto: nessun riavvio né riapertura). Operazione locale e rapida.
+/// Se il log di Asterisk, o il suo `security.log`, supera il limite lo
+/// ruota (copia e svuota sul posto: nessun riavvio né riapertura).
+/// Operazione locale e rapida.
 async fn rotate_log(log_file: Option<&Path>) {
     let Some(path) = log_file else { return };
-    if let Err(error) = rotate_if_oversized(path, LOG_MAX_BYTES).await {
-        tracing::warn!("rotazione del log di Asterisk non riuscita: {error}");
+    for log in [path.to_path_buf(), security_log_path(path)] {
+        if let Err(error) = rotate_if_oversized(&log, LOG_MAX_BYTES).await {
+            tracing::warn!(
+                "rotazione del log {} di Asterisk non riuscita: {error}",
+                log.display()
+            );
+        }
+    }
+}
+
+/// Crea `security.log` vuoto con modo 0600 se manca: Asterisk lo creerebbe
+/// 0644 e, se esiste già, lo apre in append conservando il modo.
+async fn prepare_security_log(log_file: Option<&Path>) {
+    let Some(path) = log_file else { return };
+    let log = security_log_path(path);
+    if let Err(error) = create_private_if_missing(&log).await {
+        tracing::warn!("creazione di {} non riuscita: {error}", log.display());
     }
 }
 
@@ -270,6 +286,7 @@ async fn run_supervised(
         }
 
         rotate_log(config.log_file.as_deref()).await;
+        prepare_security_log(config.log_file.as_deref()).await;
         let mut child = spawn_asterisk(&binary, &config)?;
         publish(status, |current| current.state = AsteriskState::Starting);
         let ari = AriClient::new(
@@ -436,5 +453,51 @@ async fn run_supervised(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn security_log_is_rotated_like_asterisk_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("asterisk.log");
+        let security = tmp.path().join("security.log");
+        for path in [&log, &security] {
+            let file = tokio::fs::File::create(path).await.unwrap();
+            file.set_len(LOG_MAX_BYTES + 1).await.unwrap();
+        }
+
+        rotate_log(Some(&log)).await;
+
+        for path in [&log, &security] {
+            assert_eq!(tokio::fs::metadata(path).await.unwrap().len(), 0);
+        }
+        let previous = tokio::fs::metadata(tmp.path().join("security.log.1"))
+            .await
+            .unwrap();
+        assert_eq!(previous.len(), LOG_MAX_BYTES + 1);
+        assert!(tmp.path().join("asterisk.log.1").exists());
+    }
+
+    #[tokio::test]
+    async fn security_log_is_created_private_and_left_alone_when_present() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("asterisk.log");
+        let security = tmp.path().join("security.log");
+
+        prepare_security_log(Some(&log)).await;
+        let mode = std::fs::metadata(&security).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        std::fs::write(&security, "riga\n").unwrap();
+        std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o640)).unwrap();
+        prepare_security_log(Some(&log)).await;
+        assert_eq!(std::fs::read_to_string(&security).unwrap(), "riga\n");
+        let mode = std::fs::metadata(&security).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
     }
 }

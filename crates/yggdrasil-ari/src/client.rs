@@ -472,6 +472,25 @@ impl AriClient {
             other => Err(AriError::UnexpectedStatus(other.as_u16())),
         }
     }
+
+    /// Il modulo è caricato? (`GET /ari/asterisk/modules/{name}`): 200 sì,
+    /// 404 no.
+    pub async fn module_loaded(&self, name: &str) -> Result<bool, AriError> {
+        let url = format!("{}/asterisk/modules/{name}", self.base_url);
+        let response = self
+            .http
+            .get(&url)
+            .basic_auth(&self.username, Some(&self.password))
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await?;
+        match response.status() {
+            status if status.is_success() => Ok(true),
+            reqwest::StatusCode::NOT_FOUND => Ok(false),
+            reqwest::StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
+            other => Err(AriError::UnexpectedStatus(other.as_u16())),
+        }
+    }
 }
 
 #[cfg(test)]

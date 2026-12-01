@@ -1,0 +1,259 @@
+//! Generazione della sicurezza (Fase 2, pezzo 7): l'ACL SIP globale
+//! `[ygg-firewall]` e le «Reti ammesse» degli interni. Le righe sono quelle
+//! provate su Asterisk 22.11 nel Task 1
+//! (`docs/progress/tasks/2026-12-01-prova-sicurezza.md`):
+//!
+//! - `[ygg-firewall] type = acl` rifiuta con 403, prima dell'autenticazione,
+//!   REGISTER e INVITE; IPv4 e IPv6 convivono nella stessa sezione;
+//! - vince l'**ultima** regola che combacia: le voci si scrivono in ordine di
+//!   prefisso crescente, e a parità di prefisso il `permit` dopo il `deny`
+//!   (a parità vince la rete fidata, come in [`security::verdict`]);
+//! - una ACL che inizia con un `permit` fa negare tutto il resto: la sezione
+//!   inizia sempre con un `deny`, perché un `permit` si scrive solo se un
+//!   `deny` meno specifico lo copre;
+//! - le regole di un interno vanno dentro la sezione del suo endpoint.
+
+use super::TenantData;
+use crate::error::TelephonyError;
+use crate::extension::Extension;
+use crate::security::{
+    Access, Ban, Cidr, SecuritySettings, Verdict, Zone, active_bans, canonical_ip, load_settings,
+    verdict,
+};
+use jiff::Timestamp;
+use mongodb::bson::DateTime;
+use std::collections::BTreeSet;
+use std::net::IpAddr;
+use std::time::Duration;
+use yggdrasil_db::MongoContext;
+
+/// Nome della sezione ACL globale di `pjsip.conf`.
+pub const FIREWALL_ACL: &str = "ygg-firewall";
+/// Blocchi attivi al massimo nell'ACL SIP: i più recenti.
+pub const MAX_ACL_BANS: usize = 2000;
+/// Attesa massima per risolvere il nome di un host di trunk.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Che cosa serve per scrivere l'ACL.
+#[derive(Debug, Clone)]
+pub struct AclInput {
+    pub settings: SecuritySettings,
+    /// IP con un blocco attivo che vale per SIP, dal più recente
+    /// ([`sip_ban_ips`]).
+    pub sip_bans: Vec<IpAddr>,
+    /// IP degli host dei trunk: sempre ammessi, mai bloccati.
+    pub trunk_ips: Vec<IpAddr>,
+}
+
+/// Quanti blocchi sono entrati nell'ACL e quanti sono rimasti fuori per il
+/// limite [`MAX_ACL_BANS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AclStats {
+    pub bans_written: usize,
+    pub bans_dropped: usize,
+}
+
+/// Gli IP dei blocchi con ambito `sip` o `tutti`, nell'ordine dato, in forma
+/// canonica e senza doppioni. Un IP scritto male si salta.
+pub fn sip_ban_ips(bans: &[Ban]) -> Vec<IpAddr> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for ban in bans.iter().filter(|ban| ban.scope.covers_sip()) {
+        let Ok(parsed) = ban.ip.parse::<IpAddr>() else {
+            continue;
+        };
+        let ip = canonical_ip(parsed);
+        if seen.insert(ip) {
+            out.push(ip);
+        }
+    }
+    out
+}
+
+/// Sezione `[ygg-firewall]` e conteggi. Testo vuoto se non c'è niente da
+/// negare. `input.sip_bans` va dal più recente: oltre [`MAX_ACL_BANS`] gli
+/// ultimi restano fuori. Un blocco su un IP fidato (rete, trunk, loopback)
+/// non si scrive.
+pub fn render_firewall_acl(input: &AclInput) -> (String, AclStats) {
+    let settings = &input.settings;
+    let implicit: Vec<Cidr> = input.trunk_ips.iter().map(|ip| Cidr::host(*ip)).collect();
+
+    let mut denies: Vec<Cidr> = settings
+        .networks
+        .iter()
+        .filter(|entry| entry.zone == Zone::Blocked)
+        .map(|entry| entry.network)
+        .collect();
+    if settings.access.sip == Access::TrustedOnly {
+        denies.extend(fixed(["0.0.0.0/0", "::/0"]));
+    }
+
+    let mut written = 0;
+    let mut dropped = 0;
+    let mut seen = BTreeSet::new();
+    for ip in input.sip_bans.iter().map(|ip| canonical_ip(*ip)) {
+        if !seen.insert(ip) || verdict(ip, &settings.networks, &implicit, true) != Verdict::Blocked
+        {
+            continue;
+        }
+        if written < MAX_ACL_BANS {
+            denies.push(Cidr::host(ip));
+            written += 1;
+        } else {
+            dropped += 1;
+        }
+    }
+    let stats = AclStats {
+        bans_written: written,
+        bans_dropped: dropped,
+    };
+    if denies.is_empty() {
+        return (String::new(), stats);
+    }
+
+    // Eccezioni: fidate, host dei trunk e loopback, solo dove un `deny`
+    // meno specifico (o uguale) le copre.
+    let permits = settings
+        .networks
+        .iter()
+        .filter(|entry| entry.zone == Zone::Trusted)
+        .map(|entry| entry.network)
+        .chain(implicit)
+        .chain(fixed(["127.0.0.0/8", "::1/128"]))
+        .filter(|permit| {
+            denies
+                .iter()
+                .any(|deny| deny.prefix() <= permit.prefix() && deny.contains(permit.addr()))
+        })
+        .collect::<Vec<_>>();
+
+    let mut rules: Vec<(Cidr, bool)> = denies
+        .into_iter()
+        .map(|cidr| (cidr, false))
+        .chain(permits.into_iter().map(|cidr| (cidr, true)))
+        .collect();
+    rules.sort_by_key(|(cidr, permit)| (cidr.prefix(), *permit, cidr.addr()));
+    rules.dedup();
+
+    let mut text = format!("[{FIREWALL_ACL}]\ntype = acl\n");
+    for (cidr, permit) in rules {
+        let verb = if permit { "permit" } else { "deny" };
+        text.push_str(&format!("{verb} = {cidr}\n"));
+    }
+    text.push('\n');
+    (text, stats)
+}
+
+/// Reti costanti, scritte nel codice e quindi sempre valide.
+fn fixed(texts: [&str; 2]) -> Vec<Cidr> {
+    texts
+        .into_iter()
+        .filter_map(|text| Cidr::parse(text).ok())
+        .collect()
+}
+
+/// Righe `deny`/`permit` della sezione endpoint di un interno con «Reti
+/// ammesse»: nega tutto, ammette le reti. Vuota senza reti. Il `deny` IPv4
+/// è `0.0.0.0/0.0.0.0` (forma provata nel Task 1).
+pub fn endpoint_acl_lines(networks: &[Cidr]) -> String {
+    if networks.is_empty() {
+        return String::new();
+    }
+    let mut text = "deny = 0.0.0.0/0.0.0.0\ndeny = ::/0\n".to_string();
+    for network in networks {
+        text.push_str(&format!("permit = {network}\n"));
+    }
+    text
+}
+
+/// Le righe dell'ACL dell'endpoint di `extension`. Una rete scritta male
+/// (la validazione l'avrebbe rifiutata) si salta con un `warn`.
+pub(super) fn extension_acl_lines(slug: &str, extension: &Extension) -> String {
+    let mut networks = Vec::new();
+    for text in &extension.allowed_networks {
+        match Cidr::parse(text) {
+            Ok(network) => networks.push(network),
+            Err(_) => tracing::warn!(
+                "tenant {slug}: rete ammessa '{}' dell'interno {} non valida; ignorata",
+                text.escape_debug(),
+                extension.number
+            ),
+        }
+    }
+    endpoint_acl_lines(&networks)
+}
+
+/// Host dei trunk dei tenant (già esclusi quelli non approvati o con host
+/// non valido): quelli approvati per IP e quelli con registrazione.
+pub(super) fn trunk_hosts(tenants: &[TenantData]) -> Vec<String> {
+    let hosts: BTreeSet<&str> = tenants
+        .iter()
+        .flat_map(|tenant| &tenant.trunks)
+        .map(|trunk| trunk.host.as_str())
+        .collect();
+    hosts.into_iter().map(str::to_string).collect()
+}
+
+/// Host di trunk risolti.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResolvedHosts {
+    pub ips: BTreeSet<IpAddr>,
+    /// Nomi che non si sono risolti (errore o timeout): restano fuori.
+    pub unresolved: Vec<String>,
+}
+
+/// Risolve gli host: un IP letterale passa com'è; un nome si risolve con
+/// un timeout di 2 s ciascuno. Un nome che non si risolve ha un `warn` e
+/// resta fuori.
+pub async fn resolve_trunk_hosts(hosts: &[String]) -> ResolvedHosts {
+    let names: BTreeSet<&String> = hosts.iter().collect();
+    let lookups = names.into_iter().map(|host| async move {
+        let literal = host.trim_start_matches('[').trim_end_matches(']');
+        if let Ok(ip) = literal.parse::<IpAddr>() {
+            return (host, Some(vec![canonical_ip(ip)]));
+        }
+        let lookup =
+            tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((host.as_str(), 0)))
+                .await;
+        match lookup {
+            Ok(Ok(found)) => {
+                let ips: Vec<IpAddr> = found.map(|addr| canonical_ip(addr.ip())).collect();
+                (host, (!ips.is_empty()).then_some(ips))
+            }
+            _ => (host, None),
+        }
+    });
+    let mut resolved = ResolvedHosts::default();
+    for (host, ips) in futures::future::join_all(lookups).await {
+        match ips {
+            Some(ips) => resolved.ips.extend(ips),
+            None => {
+                tracing::warn!(
+                    "host del trunk '{}' non risolto: resta fuori dall'ACL SIP",
+                    host.escape_debug()
+                );
+                resolved.unresolved.push(host.clone());
+            }
+        }
+    }
+    resolved
+}
+
+/// Legge impostazioni e blocchi attivi, risolve gli host dei trunk
+/// (`hosts`, vedi [`trunk_hosts`]) e compone l'ingresso dell'ACL.
+pub async fn load_acl_input(
+    mongo: &MongoContext,
+    hosts: &[String],
+    now: Timestamp,
+) -> Result<(AclInput, ResolvedHosts), TelephonyError> {
+    let control = mongo.control();
+    let settings = load_settings(&control).await?;
+    let bans = active_bans(&control, DateTime::from_millis(now.as_millisecond())).await?;
+    let resolved = resolve_trunk_hosts(hosts).await;
+    let input = AclInput {
+        settings,
+        sip_bans: sip_ban_ips(&bans),
+        trunk_ips: resolved.ips.iter().copied().collect(),
+    };
+    Ok((input, resolved))
+}
