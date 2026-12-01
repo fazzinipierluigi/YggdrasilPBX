@@ -68,7 +68,9 @@ pub async fn run_acl_refresh(state: AppState, cancel: CancellationToken) {
     let refresher = state.security.acl_refresh.clone();
     refresher
         .run(cancel, MIN_GAP, || async {
-            if regenerate_and_reload(&state).await.is_ok() {
+            if let Err(error) = regenerate_and_reload(&state).await {
+                tracing::error!("rigenerazione dell'ACL SIP non riuscita: {error:?}");
+            } else {
                 let truncated = yggdrasil_telephony::config_gen::last_acl_bans_dropped() > 0;
                 state
                     .security

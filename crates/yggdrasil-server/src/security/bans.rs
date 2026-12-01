@@ -18,6 +18,11 @@ const MAX_SLEEP: Duration = Duration::from_secs(3600);
 /// Ritardo dopo un errore del DB.
 const RETRY: Duration = Duration::from_secs(30);
 
+/// Serializza controllo e inserimento di `apply_ban`: due segnalazioni
+/// contemporanee sullo stesso IP non creano due blocchi. I blocchi sono rari,
+/// un lucchetto unico basta.
+static BAN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Mette un blocco su `ip`. `None` se l'IP è fidato (reti fidate, loopback,
@@ -36,6 +41,7 @@ pub async fn apply_ban(
     now: DateTime,
 ) -> Result<Option<Ban>, ServiceError> {
     let ip = canonical_ip(ip);
+    let _guard = BAN_LOCK.lock().await;
     let control = state.mongo.control();
     let settings = load_settings(&control)
         .await
@@ -113,12 +119,13 @@ pub async fn lift_ban(state: &AppState, id: ObjectId) -> Result<Option<Ban>, Ser
 }
 
 async fn after_change(state: &AppState, scope: BanScope) -> Result<(), ServiceError> {
-    rebuild_snapshot(state).await?;
+    // Prima le sveglie: anche se la ricostruzione fallisce, l'ACL si
+    // rigenera e la scadenza vede il blocco.
     if scope.covers_sip() {
         state.security.acl_refresh.request();
     }
     state.security.ban_wake.notify_one();
-    Ok(())
+    rebuild_snapshot(state).await
 }
 
 async fn fetch_active(state: &AppState) -> Option<Vec<Ban>> {
@@ -161,11 +168,18 @@ pub async fn run_ban_expiry(state: AppState, cancel: CancellationToken) {
             .filter(|old| !fresh.iter().any(|ban| ban.id == old.id))
             .collect();
         if !gone.is_empty() {
-            if let Err(error) = rebuild_snapshot(&state).await {
-                tracing::warn!("istantanea del firewall non ricostruita: {error:?}");
-            }
             if gone.iter().any(|ban| ban.scope.covers_sip()) {
                 state.security.acl_refresh.request();
+            }
+            if let Err(error) = rebuild_snapshot(&state).await {
+                // `active` resta com'è: al giro dopo i blocchi scaduti sono
+                // ancora «usciti» e la ricostruzione si riprova.
+                tracing::warn!("istantanea del firewall non ricostruita: {error:?}");
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(RETRY) => {}
+                }
+                continue;
             }
         }
         active = fresh;

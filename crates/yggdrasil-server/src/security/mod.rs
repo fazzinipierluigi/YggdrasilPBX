@@ -20,7 +20,7 @@ pub use firewall::{http_firewall, service_of};
 pub use runner::{report_login_failure, spawn_security_tasks};
 pub use seclog::{SecEvent, SecEventKind, parse_security_line, run_security_log_reader};
 pub use snapshot::{FirewallSnapshot, rebuild_snapshot};
-pub use trunk_dns::run_trunk_dns;
+pub use trunk_dns::{prime_trunk_hosts, run_trunk_dns};
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, RwLock};
@@ -59,19 +59,43 @@ pub async fn write_runtime(state: &crate::AppState) -> Result<(), mongodb::error
 /// Ogni quanto si riscrive `security_runtime`: al massimo una volta al minuto.
 pub const RUNTIME_WRITE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Scrive `security_runtime` subito e poi ogni minuto, fino allo spegnimento.
-/// Un errore si scrive nel log e non ferma il servizio.
+/// Modulo di Asterisk che scrive `security.log`.
+pub const SECURITY_MODULE: &str = "res_security_log.so";
+/// Ritardo del controllo finché ARI non risponde.
+const MODULE_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Chiede ad Asterisk (ARI) se `res_security_log` è caricato e annota il
+/// risultato in `security_module_loaded`; `None` se non si sa (ARI assente o
+/// non raggiungibile). Restituisce se il valore è noto.
+pub async fn refresh_module_status(state: &crate::AppState) -> bool {
+    let loaded = match &state.ari {
+        Some(ari) => ari.module_loaded(SECURITY_MODULE).await.ok(),
+        None => None,
+    };
+    state
+        .security
+        .update_runtime(|runtime| runtime.security_module_loaded = loaded);
+    loaded.is_some()
+}
+
+/// Scrive `security_runtime` subito e poi ogni minuto, fino allo spegnimento,
+/// dopo aver riletto lo stato del modulo di sicurezza di Asterisk (ogni 5 s
+/// finché ARI non risponde). Un errore si scrive nel log e non ferma il
+/// servizio.
 pub async fn run_runtime_writer(state: crate::AppState) {
-    let mut ticker = tokio::time::interval(RUNTIME_WRITE_INTERVAL);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        let known = refresh_module_status(&state).await;
+        if let Err(error) = write_runtime(&state).await {
+            tracing::warn!("scrittura di security_runtime non riuscita: {error}");
+        }
+        let wait = if known || state.ari.is_none() {
+            RUNTIME_WRITE_INTERVAL
+        } else {
+            MODULE_RETRY
+        };
         tokio::select! {
             _ = state.shutdown.cancelled() => return,
-            _ = ticker.tick() => {
-                if let Err(error) = write_runtime(&state).await {
-                    tracing::warn!("scrittura di security_runtime non riuscita: {error}");
-                }
-            }
+            _ = tokio::time::sleep(wait) => {}
         }
     }
 }
@@ -149,6 +173,14 @@ impl SecurityShared {
             Err(poisoned) => poisoned
                 .into_inner()
                 .observe(obs, now, snap, &snap.settings),
+        }
+    }
+
+    /// Azzera i contatori di `ip` dopo un blocco messo.
+    pub fn clear_counters(&self, ip: IpAddr) {
+        match self.detector.lock() {
+            Ok(mut guard) => guard.clear_ip(ip),
+            Err(poisoned) => poisoned.into_inner().clear_ip(ip),
         }
     }
 

@@ -2,6 +2,7 @@
 //! contatori e decisioni del rilevatore, lettore in coda e rigenerazione
 //! distanziata dell'ACL.
 
+use futures::FutureExt;
 use std::io::Write;
 use std::net::IpAddr;
 use std::path::Path;
@@ -153,7 +154,8 @@ fn five_bad_passwords_ban_sip_for_one_hour() {
             scope: BanScope::Sip
         }
     );
-    // Il contatore dell'IP riparte da zero.
+    // Il contatore dell'IP riparte da zero quando il blocco è messo.
+    detector.clear_ip(ip("198.51.100.7"));
     let again = drive(
         &mut detector,
         sip(SecEventKind::BadPassword, "198.51.100.7", "100"),
@@ -482,6 +484,76 @@ fn events_keep_the_last_500() {
     assert_eq!(events[499].ip, IpAddr::from([198, 51, 0, 201]));
 }
 
+#[test]
+fn many_keys_are_capped_and_old_windows_are_swept() {
+    let settings = SecuritySettings::default();
+    let snap = FirewallSnapshot::default();
+    let mut detector = Detector::new();
+    let start = Instant::now();
+    for index in 0..120_000u32 {
+        let [a, b, c, d] = index.to_be_bytes();
+        let address = IpAddr::from([20 + a, b, c, d]);
+        drive(
+            &mut detector,
+            Observation::WebLogin(address),
+            start + Duration::from_millis(u64::from(index)),
+            &snap,
+            &settings,
+        );
+    }
+    assert!(
+        detector.tracked_keys() <= 50_001,
+        "{}",
+        detector.tracked_keys()
+    );
+
+    // Un'ora dopo tutte le finestre (10 min) sono scadute: la prima
+    // osservazione dopo l'intervallo di pulizia le toglie.
+    let later = start + Duration::from_secs(3600);
+    drive(
+        &mut detector,
+        Observation::WebLogin(ip("198.51.100.1")),
+        later,
+        &snap,
+        &settings,
+    );
+    assert_eq!(detector.tracked_keys(), 1);
+}
+
+#[test]
+fn repeated_unknown_account_keeps_a_bounded_window() {
+    let settings = SecuritySettings::default();
+    let snap = FirewallSnapshot::default();
+    let mut detector = Detector::new();
+    let now = Instant::now();
+    for _ in 0..10_000 {
+        drive(
+            &mut detector,
+            sip(SecEventKind::UnknownAccount, "198.51.100.18", "900"),
+            now,
+            &snap,
+            &settings,
+        );
+    }
+    // Un solo account distinto: nessun blocco, e ne bastano due altri.
+    let outcome = drive(
+        &mut detector,
+        sip(SecEventKind::UnknownAccount, "198.51.100.18", "901"),
+        now,
+        &snap,
+        &settings,
+    );
+    assert_eq!(outcome, Outcome::Counted);
+    let outcome = drive(
+        &mut detector,
+        sip(SecEventKind::UnknownAccount, "198.51.100.18", "902"),
+        now,
+        &snap,
+        &settings,
+    );
+    assert!(matches!(outcome, Outcome::Ban { .. }));
+}
+
 // ------------------------------------------------------------ lettore ----
 
 fn append(path: &Path, text: &str) {
@@ -604,6 +676,51 @@ async fn reader_survives_copy_and_truncate_rotation_without_losing_lines() {
 }
 
 #[tokio::test]
+async fn reader_detects_a_rewrite_longer_than_the_old_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("security.log");
+    append(&path, &line("a", "198.51.100.1"));
+    let mut reader = start_reader(&path);
+    reader.quiet().await;
+
+    // Una riga nuova, copia in `.1`, svuotamento e subito molte righe: il
+    // file nuovo supera l'offset vecchio prima del giro successivo.
+    append(&path, &line("b", "198.51.100.2"));
+    std::fs::copy(&path, dir.path().join("security.log.1")).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    for (account, address) in [
+        ("x", "198.51.100.11"),
+        ("y", "198.51.100.12"),
+        ("z", "198.51.100.13"),
+        ("w", "198.51.100.14"),
+    ] {
+        append(&path, &line(account, address));
+    }
+
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        seen.push(reader.next().await.ip);
+    }
+    assert_eq!(
+        seen,
+        [
+            ip("198.51.100.2"),
+            ip("198.51.100.11"),
+            ip("198.51.100.12"),
+            ip("198.51.100.13"),
+            ip("198.51.100.14")
+        ]
+    );
+    reader.quiet().await;
+    reader.cancel.cancel();
+}
+
+#[tokio::test]
 async fn reader_restarts_on_a_new_inode() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("security.log");
@@ -696,4 +813,60 @@ async fn ban_reloads_are_at_least_5s_apart() {
     assert!(stamps[1] - stamps[0] >= Duration::from_secs(5));
     cancel.cancel();
     task.await.unwrap();
+}
+
+// ------------------------------------------------- modulo di sicurezza ----
+
+#[tokio::test]
+async fn module_status_is_read_through_ari() {
+    use axum::{Router, http::StatusCode, routing::get};
+    let app = Router::new()
+        .route(
+            "/ari/asterisk/modules/res_security_log.so",
+            get(|| async { StatusCode::OK }),
+        )
+        .route(
+            "/ari/asterisk/modules/res_pjsip.so",
+            get(|| async { StatusCode::NOT_FOUND }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let state = |ari| yggdrasil_server::AppState {
+        mongo: Arc::new(
+            // Mai interrogato: il driver si collega alla prima operazione.
+            yggdrasil_db::MongoContext::connect("mongodb://127.0.0.1:1/")
+                .now_or_never()
+                .unwrap()
+                .unwrap(),
+        ),
+        key: axum_extra::extract::cookie::Key::generate(),
+        shutdown: CancellationToken::new(),
+        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari,
+        hotdesk: Default::default(),
+        services: Default::default(),
+        security: Default::default(),
+        asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+    };
+    let with_ari = state(Some(yggdrasil_ari::AriClient::new(
+        format!("http://127.0.0.1:{port}/ari"),
+        "u".to_string(),
+        "p".to_string(),
+    )));
+    assert!(yggdrasil_server::security::refresh_module_status(&with_ari).await);
+    assert_eq!(
+        with_ari.security.runtime().security_module_loaded,
+        Some(true)
+    );
+
+    // Senza ARI non si sa.
+    let without = state(None);
+    assert!(!yggdrasil_server::security::refresh_module_status(&without).await);
+    assert_eq!(without.security.runtime().security_module_loaded, None);
 }

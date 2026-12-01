@@ -27,11 +27,16 @@ pub async fn handle_observation(state: &AppState, obs: Observation) {
         Observation::Sip(SecEvent { ip, .. }) | Observation::WebLogin(ip) => canonical_ip(ip),
     };
     match bans::apply_ban(state, ip, rule, scope, None, None, DateTime::now()).await {
-        Ok(Some(ban)) => tracing::warn!(
-            "IP {ip} bloccato per {rule:?} (ambito {scope:?}, recidiva {})",
-            ban.recidive
-        ),
-        Ok(None) => {}
+        Ok(Some(ban)) => {
+            // Il contatore riparte da zero solo a blocco messo: se il DB
+            // fallisce, la prossima osservazione riprova.
+            state.security.clear_counters(ip);
+            tracing::warn!(
+                "IP {ip} bloccato per {rule:?} (ambito {scope:?}, recidiva {})",
+                ban.recidive
+            );
+        }
+        Ok(None) => state.security.clear_counters(ip),
         Err(error) => tracing::error!("blocco di {ip} non applicato: {error:?}"),
     }
 }

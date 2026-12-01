@@ -3,7 +3,7 @@
 //! (`bans::apply_ban`).
 
 use super::{FirewallSnapshot, SecEvent, SecEventKind};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 use yggdrasil_telephony::security::{
@@ -16,9 +16,11 @@ pub const MAX_EVENTS: usize = 500;
 const KNOWN_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// Moltiplicatore della soglia `sip_password` per un IP noto.
 const KNOWN_MULTIPLIER: u32 = 4;
-/// Oltre questo numero di chiavi, a ogni osservazione si ripuliscono le
-/// finestre scadute.
-const SWEEP_ABOVE: usize = 4096;
+/// Ogni quanto si tolgono le finestre scadute.
+const SWEEP_EVERY: Duration = Duration::from_secs(60);
+/// Tetto alle chiavi dei contatori (e degli IP noti): oltre, si scartano le
+/// più vecchie.
+const MAX_KEYS: usize = 50_000;
 
 /// Che cosa si osserva.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +64,12 @@ type Hit = (Instant, u64);
 pub struct Detector {
     windows: HashMap<(RuleId, IpAddr), VecDeque<Hit>>,
     known: HashMap<IpAddr, Instant>,
+    last_sweep: Option<Instant>,
     events: VecDeque<EventRow>,
+}
+
+fn rule_window(settings: &SecuritySettings, rule: RuleId) -> Duration {
+    Duration::from_secs(u64::from(settings.rule(rule).window_min) * 60)
 }
 
 fn ban_rule(rule: RuleId) -> (BanRule, BanScope) {
@@ -142,15 +149,13 @@ impl Detector {
         if !rule_settings.enabled {
             return Outcome::Counted;
         }
-        let window = Duration::from_secs(u64::from(rule_settings.window_min) * 60);
+        self.maintain(now, settings);
+        let window = rule_window(settings, rule);
         let mut threshold = rule_settings.threshold as usize;
         if rule == RuleId::SipPassword && self.is_known(ip, now) {
             threshold = threshold.saturating_mul(KNOWN_MULTIPLIER as usize);
         }
 
-        if self.windows.len() > SWEEP_ABOVE {
-            self.sweep(now, window);
-        }
         let hits = self.windows.entry((rule, ip)).or_default();
         while hits
             .front()
@@ -158,22 +163,33 @@ impl Detector {
         {
             hits.pop_front();
         }
+        if rule == RuleId::SipScan {
+            // Si contano gli account distinti: lo stesso account ripetuto
+            // aggiorna solo il suo istante.
+            hits.retain(|(_, seen)| *seen != hash);
+        }
         hits.push_back((now, hash));
-        let count = if rule == RuleId::SipScan {
-            hits.iter()
-                .map(|(_, hash)| *hash)
-                .collect::<HashSet<_>>()
-                .len()
-        } else {
-            hits.len()
-        };
-        if count < threshold {
+        // Per decidere bastano le ultime `threshold` voci: il resto non
+        // può cambiare l'esito e non va tenuto.
+        while hits.len() > threshold.max(1) {
+            hits.pop_front();
+        }
+        if hits.len() < threshold {
             return Outcome::Counted;
         }
-        // Dopo un blocco il contatore dell'IP riparte da zero.
-        self.windows.retain(|(_, key), _| *key != ip);
         let (rule, scope) = ban_rule(rule);
         Outcome::Ban { rule, scope }
+    }
+
+    /// Azzera i contatori di `ip`: dopo un blocco messo davvero.
+    pub fn clear_ip(&mut self, ip: IpAddr) {
+        let ip = canonical_ip(ip);
+        self.windows.retain(|(_, key), _| *key != ip);
+    }
+
+    /// Chiavi dei contatori in memoria.
+    pub fn tracked_keys(&self) -> usize {
+        self.windows.len() + self.known.len()
     }
 
     fn is_known(&self, ip: IpAddr, now: Instant) -> bool {
@@ -182,16 +198,41 @@ impl Detector {
             .is_some_and(|at| now.saturating_duration_since(*at) <= KNOWN_FOR)
     }
 
-    /// Toglie finestre vuote o scadute e IP noti da più di 24 ore.
-    fn sweep(&mut self, now: Instant, window: Duration) {
-        // La finestra più lunga ammessa è un giorno: oltre, tutto è scaduto.
-        let longest = window.max(Duration::from_secs(24 * 60 * 60));
-        self.windows.retain(|_, hits| {
-            hits.back()
-                .is_some_and(|(at, _)| now.saturating_duration_since(*at) <= longest)
-        });
-        self.known
-            .retain(|_, at| now.saturating_duration_since(*at) <= KNOWN_FOR);
+    /// Pulizia a intervallo e tetto alle chiavi.
+    fn maintain(&mut self, now: Instant, settings: &SecuritySettings) {
+        let due = self
+            .last_sweep
+            .is_none_or(|last| now.saturating_duration_since(last) >= SWEEP_EVERY);
+        if due {
+            self.last_sweep = Some(now);
+            self.windows.retain(|(rule, _), hits| {
+                let window = rule_window(settings, *rule);
+                hits.back()
+                    .is_some_and(|(at, _)| now.saturating_duration_since(*at) <= window)
+            });
+            self.known
+                .retain(|_, at| now.saturating_duration_since(*at) <= KNOWN_FOR);
+        }
+        if self.windows.len() > MAX_KEYS {
+            let mut by_age: Vec<_> = self
+                .windows
+                .iter()
+                .filter_map(|(key, hits)| hits.back().map(|(at, _)| (*at, *key)))
+                .collect();
+            by_age.sort_by_key(|(at, _)| *at);
+            let drop = by_age.len() / 10 + 1;
+            for (_, key) in by_age.into_iter().take(drop) {
+                self.windows.remove(&key);
+            }
+            tracing::warn!("rilevatore: troppe chiavi di conteggio, scartate le più vecchie");
+        }
+        if self.known.len() > MAX_KEYS {
+            let mut by_age: Vec<_> = self.known.iter().map(|(ip, at)| (*at, *ip)).collect();
+            by_age.sort_by_key(|(at, _)| *at);
+            for (_, ip) in by_age.into_iter().take(self.known.len() / 10 + 1) {
+                self.known.remove(&ip);
+            }
+        }
     }
 
     fn push_event(&mut self, row: EventRow) {

@@ -121,10 +121,25 @@ pub fn parse_security_line(line: &str) -> Option<SecEvent> {
 
 /// Posizione di lettura: inode del file e byte già consumati (sempre a fine
 /// riga).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Cursor {
     inode: u64,
     offset: u64,
+    /// Primi byte del file all'ultima lettura: se cambiano a parità di inode,
+    /// il file è stato svuotato e riscritto (anche oltre l'offset vecchio).
+    head: Vec<u8>,
+}
+
+/// Byte iniziali che identificano il contenuto di un file.
+const HEAD_LEN: usize = 256;
+
+/// Primi byte del file (al massimo [`HEAD_LEN`]).
+async fn read_head(path: &Path) -> Vec<u8> {
+    let mut buffer = Vec::new();
+    if let Ok(file) = tokio::fs::File::open(path).await {
+        let _ = file.take(HEAD_LEN as u64).read_to_end(&mut buffer).await;
+    }
+    buffer
 }
 
 /// Come [`run_security_log_reader`], con l'intervallo di lettura a scelta
@@ -143,6 +158,7 @@ pub async fn run_security_log_reader_every(
         Ok(meta) => Some(Cursor {
             inode: meta.ino(),
             offset: meta.len(),
+            head: read_head(&path).await,
         }),
         Err(_) => None,
     };
@@ -199,14 +215,20 @@ async fn poll(
             return Poll::Waiting;
         }
     };
-    let mut current = match *cursor {
+    let mut current = match cursor.clone() {
         Some(current) => current,
         // File comparso dopo la partenza: tutto il contenuto è nuovo.
         None => Cursor {
             inode: meta.ino(),
             offset: 0,
+            head: Vec::new(),
         },
     };
+    let head = read_head(path).await;
+    let rewritten = current.inode == meta.ino()
+        && !current.head.is_empty()
+        && !head.starts_with(&current.head)
+        && !current.head.starts_with(&head);
     if current.inode != meta.ino() {
         // Rotazione per rinomina: il vecchio file ora è `<path>.1`.
         if drain_old(rotated, Some(current.inode), current.offset, tx)
@@ -218,19 +240,25 @@ async fn poll(
         current = Cursor {
             inode: meta.ino(),
             offset: 0,
+            head: Vec::new(),
         };
-    } else if meta.len() < current.offset {
+    } else if meta.len() < current.offset || rewritten {
         // Rotazione per copia e svuotamento: il vecchio contenuto è in
         // `<path>.1`, un file nuovo; si legge il resto dall'offset salvato.
         if drain_old(rotated, None, current.offset, tx).await.is_none() {
             return Poll::Closed;
         }
         current.offset = 0;
+        current.head = Vec::new();
     }
     let Some(consumed) = read_new(path, current.offset, tx).await else {
         return Poll::Closed;
     };
     current.offset += consumed;
+    // Il contenuto iniziale può essere cresciuto: si tiene il più lungo.
+    if current.head.len() < HEAD_LEN {
+        current.head = read_head(path).await;
+    }
     *cursor = Some(current);
     Poll::Read
 }
@@ -249,7 +277,15 @@ async fn drain_old(
     if inode.is_some_and(|inode| inode != meta.ino()) || meta.len() <= offset {
         return Some(());
     }
-    read_new(rotated, offset, tx).await.map(|_| ())
+    // Il resto può superare un blocco di lettura: si legge fino in fondo.
+    let mut offset = offset;
+    loop {
+        let consumed = read_new(rotated, offset, tx).await?;
+        if consumed == 0 {
+            return Some(());
+        }
+        offset += consumed;
+    }
 }
 
 /// Legge da `offset` fino alla fine del file (al massimo [`READ_CHUNK`]) e

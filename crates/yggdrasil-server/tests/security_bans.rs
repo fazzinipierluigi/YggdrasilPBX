@@ -726,3 +726,49 @@ async fn tui_login_failures_are_not_counted() {
     stop.cancel();
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn ban_reloads_through_apply_ban_are_at_least_5s_apart() {
+    let fx = fixture().await;
+    let state = fx.state.clone();
+    let cancel = state.shutdown.clone();
+    let refresh = tokio::spawn(run_acl_refresh(state.clone(), cancel.clone()));
+    let sip_ban = |address: &'static str| {
+        let state = state.clone();
+        async move {
+            apply_ban(
+                &state,
+                ip(address),
+                BanRule::SipScan,
+                BanScope::Sip,
+                None,
+                None,
+                DateTime::now(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        }
+    };
+
+    // Il primo reload parte subito.
+    sip_ban("198.51.100.41").await;
+    wait_until("primo reload", || fx.pjsip().contains("198.51.100.41")).await;
+    let first = std::time::Instant::now();
+
+    // Due blocchi subito dopo: nessun reload prima di 5 s, poi uno solo
+    // per tutti e due.
+    sip_ban("198.51.100.42").await;
+    sip_ban("198.51.100.43").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !fx.pjsip().contains("198.51.100.42"),
+        "reload troppo presto"
+    );
+    wait_until("secondo reload", || fx.pjsip().contains("198.51.100.43")).await;
+    assert!(first.elapsed() >= Duration::from_secs(4));
+    assert!(fx.pjsip().contains("198.51.100.42"));
+
+    cancel.cancel();
+    refresh.await.unwrap();
+}

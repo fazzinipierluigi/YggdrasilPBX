@@ -271,6 +271,25 @@ impl HostCache {
         resolved
     }
 
+    /// Come [`HostCache::resolve_with`], ma senza interrogare il DNS: un IP
+    /// letterale passa com'è, un nome vale l'ultimo IP noto, senza IP noto
+    /// resta in `unresolved`. Non aspetta mai la rete: lo usa la generazione,
+    /// sotto il suo lucchetto.
+    pub fn resolve_known(&self, hosts: &[String]) -> ResolvedHosts {
+        let mut resolved = ResolvedHosts::default();
+        for host in hosts.iter().collect::<BTreeSet<_>>() {
+            let literal = host.trim_start_matches('[').trim_end_matches(']');
+            if let Ok(ip) = literal.parse::<IpAddr>() {
+                resolved.ips.insert(canonical_ip(ip));
+            } else if let Some(ips) = self.recall(host) {
+                resolved.ips.extend(ips);
+            } else {
+                resolved.unresolved.push(host.clone());
+            }
+        }
+        resolved
+    }
+
     fn remember(&self, host: &str, ips: &[IpAddr]) {
         if let Ok(mut known) = self.known.lock() {
             known.insert(host.to_string(), ips.iter().copied().collect());
@@ -300,8 +319,17 @@ pub async fn resolve_trunk_hosts(hosts: &[String]) -> ResolvedHosts {
     LAST_KNOWN.resolve_with(hosts, dns_lookup).await
 }
 
-/// Legge impostazioni e blocchi attivi, risolve gli host dei trunk
-/// (`hosts`, vedi [`trunk_hosts`]) e compone l'ingresso dell'ACL.
+/// Gli IP già noti degli host dei trunk (`hosts`, vedi [`trunk_hosts`]), senza
+/// interrogare il DNS: sono quelli che la risoluzione periodica del servizio
+/// ([`resolve_trunk_hosts`]) tiene aggiornati fuori dal lucchetto della
+/// generazione.
+pub fn known_trunk_hosts(hosts: &[String]) -> ResolvedHosts {
+    LAST_KNOWN.resolve_known(hosts)
+}
+
+/// Legge impostazioni e blocchi attivi, prende gli IP già noti degli host dei
+/// trunk (`hosts`, vedi [`trunk_hosts`]) e compone l'ingresso dell'ACL. Non
+/// fa DNS: gira sotto il lucchetto della generazione.
 pub async fn load_acl_input(
     mongo: &MongoContext,
     hosts: &[String],
@@ -310,7 +338,7 @@ pub async fn load_acl_input(
     let control = mongo.control();
     let settings = load_settings(&control).await?;
     let bans = active_bans(&control, DateTime::from_millis(now.as_millisecond())).await?;
-    let resolved = resolve_trunk_hosts(hosts).await;
+    let resolved = known_trunk_hosts(hosts);
     let input = AclInput {
         settings,
         sip_bans: sip_ban_ips(&bans),

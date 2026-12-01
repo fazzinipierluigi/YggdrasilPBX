@@ -580,6 +580,9 @@ async fn service_main() {
         );
         std::process::exit(1);
     }
+    // Gli IP degli host dei trunk si risolvono qui, fuori dal lucchetto della
+    // generazione, che usa solo quelli già noti.
+    yggdrasil_server::security::prime_trunk_hosts(&state).await;
     // Prima di rigenerare: se il servizio è rimasto fermo oltre l'orizzonte
     // degli orari, lo dice il log.
     yggdrasil_telephony::config_gen::warn_if_horizon_expired(

@@ -32,11 +32,6 @@ pub async fn refresh_trunk_ips(
     if !ips_changed && current.unresolved_trunks == unresolved {
         return Ok(false);
     }
-    state.security.update_runtime(|runtime| {
-        runtime.trunk_ips = ips.clone();
-        runtime.unresolved_trunks = unresolved;
-    });
-
     let mut lifted = 0;
     if !ips.is_empty() {
         let control = state.mongo.control();
@@ -59,11 +54,37 @@ pub async fn refresh_trunk_ips(
             }
         }
     }
-    rebuild_snapshot(state).await?;
+    // Lo stato osservato cambia solo dopo le query riuscite: se
+    // l'istantanea non si ricostruisce lo si rimette com'era, e il giro dopo
+    // ritrova la differenza e riprova.
+    state.security.update_runtime(|runtime| {
+        runtime.trunk_ips = ips.clone();
+        runtime.unresolved_trunks = unresolved.clone();
+    });
     if regenerate && (ips_changed || lifted > 0) {
         state.security.acl_refresh.request();
     }
+    if let Err(error) = rebuild_snapshot(state).await {
+        state.security.update_runtime(|runtime| {
+            runtime.trunk_ips = current.trunk_ips.clone();
+            runtime.unresolved_trunks = current.unresolved_trunks.clone();
+        });
+        return Err(error);
+    }
     Ok(true)
+}
+
+/// Risolve una volta gli host dei trunk e ne ricorda gli IP, prima della
+/// prima generazione: la generazione non fa DNS e usa questi. Un errore si
+/// scrive nel log; gli host restano allora fuori fino al primo giro di
+/// [`run_trunk_dns`].
+pub async fn prime_trunk_hosts(state: &AppState) {
+    match approved_trunk_hosts(&state.mongo).await {
+        Ok(hosts) => {
+            resolve_trunk_hosts(&hosts).await;
+        }
+        Err(error) => tracing::warn!("host dei trunk non leggibili all'avvio: {error}"),
+    }
 }
 
 /// Ogni 10 minuti (e subito alla partenza) risolve gli host dei trunk
