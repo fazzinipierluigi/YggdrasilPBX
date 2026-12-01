@@ -148,7 +148,7 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
                 db: state.mongo.tenant(&user.tenant),
                 slug: user.tenant,
             };
-            json(service::delete(&state, &tenant, &id, &user.username).await)
+            json(service::delete(&state, &tenant, &id, &user.user_id).await)
         }
         Op::RecordOptionsGet { target, key } => {
             let (state, tenant) = tenant_call(&t, object_permission(target, false)).await?;

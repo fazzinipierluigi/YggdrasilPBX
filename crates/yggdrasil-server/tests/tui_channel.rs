@@ -246,7 +246,13 @@ async fn add_tenant(state: &AppState, slug: &str, status: TenantStatus) {
 
 /// Utente di `tenant` (password `password123`) con un ruolo che ha solo le
 /// grant indicate.
-async fn add_user(state: &AppState, tenant: &str, username: &str, grants: Vec<(Module, Level)>) {
+/// Crea l'utente con un ruolo dei permessi dati e ne restituisce l'id.
+async fn add_user(
+    state: &AppState,
+    tenant: &str,
+    username: &str,
+    grants: Vec<(Module, Level)>,
+) -> String {
     let slug = TenantSlug::parse(tenant).unwrap();
     let db = state.mongo.tenant(&slug);
     let role = format!("ruolo-{username}");
@@ -269,6 +275,7 @@ async fn add_user(state: &AppState, tenant: &str, username: &str, grants: Vec<(M
     assign_roles(&state.mongo, &slug, &user.user_id, vec![role])
         .await
         .unwrap();
+    user.user_id
 }
 
 fn all_write() -> Vec<(Module, Level)> {
@@ -3098,7 +3105,7 @@ async fn dispatch_enforces_permissions_for_recordings() {
             (Module::Conferences, level),
         ]
     };
-    add_user(state, "acme", "gestore", all(Level::Scrittura)).await;
+    let gestore_id = add_user(state, "acme", "gestore", all(Level::Scrittura)).await;
     add_user(state, "acme", "lettore", all(Level::Lettura)).await;
     add_user(
         state,
@@ -3366,5 +3373,16 @@ async fn dispatch_enforces_permissions_for_recordings() {
     let overview = gestore.call(Op::RecordingsList).await.unwrap();
     assert_eq!(overview["recordings"].as_array().unwrap().len(), 1);
     assert_eq!(overview["recordings"][0]["id"], "r2");
+    // L'audit della TUI scrive l'id dell'utente, come REST e pannello.
+    let entries = yggdrasil_server::services::audit::list(&tenant.db)
+        .await
+        .unwrap();
+    let deleted: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.action == yggdrasil_server::services::audit::RECORDING_DELETE)
+        .collect();
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].user, gestore_id);
+    assert_eq!(deleted[0].subject, "r1");
     service.shutdown().await;
 }
