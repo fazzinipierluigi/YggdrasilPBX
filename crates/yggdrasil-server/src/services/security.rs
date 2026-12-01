@@ -136,13 +136,11 @@ fn check_lockout(
     }
 }
 
-async fn audit(
-    state: &AppState,
-    ctx: &PlatformCtx,
-    action: &str,
-    subject: &str,
-) -> Result<(), ServiceError> {
-    platform_audit::record(
+/// Scrive l'audit dopo che la modifica è già valida e applicata: se la
+/// scrittura fallisce resta un `warn` (azione e utente, mai valori segreti) e
+/// la modifica vale comunque.
+async fn audit(state: &AppState, ctx: &PlatformCtx, action: &str, subject: &str) {
+    if let Err(error) = platform_audit::record(
         &state.mongo.control(),
         &ctx.admin.0,
         action,
@@ -150,6 +148,27 @@ async fn audit(
         ctx.ip,
     )
     .await
+    {
+        tracing::warn!(
+            "audit di piattaforma non scritto ({action}, utente {}): {error:?}",
+            ctx.admin.0
+        );
+    }
+}
+
+/// Dopo il salvataggio: ricostruisce l'istantanea, con `sip_acl` rigenera
+/// l'ACL SIP (subito e con una richiesta distanziata) e sveglia la scadenza
+/// dei blocchi.
+async fn applied(state: &AppState, sip_acl: bool) -> Result<(), ServiceError> {
+    state.security.ban_wake.notify_one();
+    if sip_acl {
+        state.security.acl_refresh.request();
+    }
+    rebuild_snapshot(state).await?;
+    if sip_acl {
+        regenerate_and_reload(state).await?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- reti ----
@@ -203,9 +222,9 @@ pub async fn add_network(
     save_settings(&state.mongo.control(), &settings)
         .await
         .map_err(ServiceError::internal)?;
-    audit(state, ctx, platform_audit::NETWORK_ADD, &subject).await?;
-    rebuild_snapshot(state).await?;
-    regenerate_and_reload(state).await
+    applied(state, true).await?;
+    audit(state, ctx, platform_audit::NETWORK_ADD, &subject).await;
+    Ok(())
 }
 
 /// Toglie una rete dall'elenco. `NotFound` se non c'è; `LockOut` se è la rete
@@ -229,15 +248,15 @@ pub async fn remove_network(
     save_settings(&state.mongo.control(), &settings)
         .await
         .map_err(ServiceError::internal)?;
+    applied(state, true).await?;
     audit(
         state,
         ctx,
         platform_audit::NETWORK_REMOVE,
         &network.to_string(),
     )
-    .await?;
-    rebuild_snapshot(state).await?;
-    regenerate_and_reload(state).await
+    .await;
+    Ok(())
 }
 
 // -------------------------------------------------------------- accesso ----
@@ -274,12 +293,9 @@ pub async fn set_access(
     save_settings(&state.mongo.control(), &settings)
         .await
         .map_err(ServiceError::internal)?;
+    applied(state, sip_changed).await?;
     for name in changed {
-        audit(state, ctx, platform_audit::ACCESS_SET, name).await?;
-    }
-    rebuild_snapshot(state).await?;
-    if sip_changed {
-        regenerate_and_reload(state).await?;
+        audit(state, ctx, platform_audit::ACCESS_SET, name).await;
     }
     Ok(())
 }
@@ -323,6 +339,9 @@ pub async fn add_ban(
         });
     }
     let target = canonical_ip(target);
+    // Stesso lucchetto delle modifiche di reti e accesso: l'istantanea letta
+    // per il controllo non cambia fino al blocco.
+    let _guard = WRITE_LOCK.lock().await;
     if scope.covers_web() && ctx.ip.map(canonical_ip) == Some(target) {
         let snap = state.security.snapshot();
         // Con il blocco l'IP non potrebbe più usare il pannello (a meno che
@@ -355,7 +374,7 @@ pub async fn add_ban(
         field: "ip",
         message: BAN_TRUSTED_REFUSED.to_string(),
     })?;
-    audit(state, ctx, platform_audit::BAN_ADD, &ban.ip).await?;
+    audit(state, ctx, platform_audit::BAN_ADD, &ban.ip).await;
     Ok(ban)
 }
 
@@ -363,7 +382,8 @@ pub async fn add_ban(
 pub async fn remove_ban(state: &AppState, ctx: &PlatformCtx, id: &str) -> Result<(), ServiceError> {
     let id = ObjectId::parse_str(id).map_err(|_| ServiceError::NotFound)?;
     let ban = lift_ban(state, id).await?.ok_or(ServiceError::NotFound)?;
-    audit(state, ctx, platform_audit::BAN_REMOVE, &ban.ip).await
+    audit(state, ctx, platform_audit::BAN_REMOVE, &ban.ip).await;
+    Ok(())
 }
 
 // ----------------------------------------------------- eventi e regole ----
@@ -399,8 +419,9 @@ pub async fn set_settings(
     save_settings(&state.mongo.control(), &settings)
         .await
         .map_err(ServiceError::internal)?;
-    audit(state, ctx, platform_audit::SETTINGS_SET, "regole").await?;
-    rebuild_snapshot(state).await
+    applied(state, false).await?;
+    audit(state, ctx, platform_audit::SETTINGS_SET, "regole").await;
+    Ok(())
 }
 
 // ------------------------------------------------------------ controllo ----

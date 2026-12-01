@@ -858,3 +858,208 @@ fn test_config(logs: &std::path::Path) -> yggdrasil_server::Config {
         trusted_proxies: vec![Cidr::parse("127.0.0.1/32").unwrap()],
     }
 }
+
+// ------------------------------------------- giro di correzione 1 ----
+
+/// Una modifica senza `ClientAddr` è 403 (mai senza controllo anti-chiusura);
+/// le letture restano permesse; senza sessione resta 401.
+#[tokio::test]
+async fn changes_without_client_addr_are_forbidden() {
+    let fx = fixture().await;
+    let request = |method: Method, uri: &str, cookie: Option<&str>, body: Value| {
+        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap()
+    };
+    let cases = [
+        (
+            Method::POST,
+            "/platform/security/networks",
+            json!({"network": "203.0.113.0/24", "zone": "fidata"}),
+        ),
+        (
+            Method::PUT,
+            "/platform/security/access",
+            json!({"sip": "tutti", "web_tenant": "tutti", "web_piattaforma": "solo_fidate"}),
+        ),
+        (
+            Method::POST,
+            "/platform/security/bans",
+            json!({"ip": "203.0.113.9", "duration_s": 600}),
+        ),
+    ];
+    for (method, uri, body) in cases {
+        let response = fx
+            .router
+            .clone()
+            .oneshot(request(method.clone(), uri, Some(&fx.cookie), body.clone()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
+        let response = fx
+            .router
+            .clone()
+            .oneshot(request(method, uri, None, body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    let read = axum::http::Request::builder()
+        .uri("/platform/security/networks")
+        .header(header::COOKIE, &fx.cookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    assert_eq!(
+        fx.router.clone().oneshot(read).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert!(fx.state.security.snapshot().networks.is_empty());
+    assert!(audit(&fx).await.is_empty());
+}
+
+/// Con un blocco web attivo sul proprio IP ogni modifica che non lo rende di
+/// nuovo ammesso è rifiutata; una propria rete fidata lo supera.
+#[tokio::test]
+async fn active_ban_on_own_ip_triggers_the_lockout_check() {
+    let fx = fixture().await;
+    let now = mongodb::bson::DateTime::now();
+    let end = mongodb::bson::DateTime::from_millis(now.timestamp_millis() + 3_600_000);
+    yggdrasil_telephony::security::insert_ban(
+        &fx.state.mongo.control(),
+        &yggdrasil_telephony::security::Ban {
+            id: mongodb::bson::oid::ObjectId::new(),
+            ip: OWN_IP.to_string(),
+            rule: BanRule::WebLogin,
+            scope: BanScope::Web,
+            start: now,
+            end,
+            purge_at: end,
+            recidive: 0,
+            by: None,
+        },
+    )
+    .await
+    .unwrap();
+    yggdrasil_server::security::rebuild_snapshot(&fx.state)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &fx,
+        Method::POST,
+        "/platform/security/networks",
+        Some(json!({"network": "203.0.113.0/24", "zone": "fidata"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body, lockout_message(OWN_IP));
+    let (status, _) = send(
+        &fx,
+        Method::POST,
+        "/platform/security/networks",
+        Some(json!({"network": "198.51.100.0/24", "zone": "fidata"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+/// Reti e accesso SIP rigenerano `pjsip.conf` subito, con l'ACL aggiornata.
+#[tokio::test]
+async fn networks_and_sip_access_regenerate_the_acl() {
+    let fx = fixture().await;
+    let pjsip = || {
+        std::fs::read_to_string(fx.state.asterisk_config_dir.join("pjsip.conf")).unwrap_or_default()
+    };
+    assert!(!pjsip().contains("deny = 192.0.2.0/24"));
+    let (status, _) = send(
+        &fx,
+        Method::POST,
+        "/platform/security/networks",
+        Some(json!({"network": "192.0.2.0/24", "zone": "bloccata"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(pjsip().contains("deny = 192.0.2.0/24"), "{}", pjsip());
+
+    let (status, _) = send(
+        &fx,
+        Method::PUT,
+        "/platform/security/access",
+        Some(json!({"sip": "solo_fidate", "web_tenant": "tutti", "web_piattaforma": "tutti"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(pjsip().contains("deny = 0.0.0.0/0"), "{}", pjsip());
+
+    let (status, _) = send(
+        &fx,
+        Method::DELETE,
+        "/platform/security/networks/192.0.2.0%2F24",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!pjsip().contains("deny = 192.0.2.0/24"), "{}", pjsip());
+}
+
+/// Blocco inesistente (id valido) 404; lo storico tiene gli ultimi 30 giorni
+/// e lascia fuori i più vecchi.
+#[tokio::test]
+async fn unknown_ban_is_404_and_history_keeps_thirty_days() {
+    let fx = fixture().await;
+    let (status, _) = send(
+        &fx,
+        Method::DELETE,
+        &format!(
+            "/platform/security/bans/{}",
+            mongodb::bson::oid::ObjectId::new().to_hex()
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let day = 86_400_000;
+    let now = mongodb::bson::DateTime::now().timestamp_millis();
+    for (address, started_days_ago) in [("203.0.113.1", 10), ("203.0.113.2", 40)] {
+        let start = mongodb::bson::DateTime::from_millis(now - started_days_ago * day);
+        let end = mongodb::bson::DateTime::from_millis(start.timestamp_millis() + 3_600_000);
+        yggdrasil_telephony::security::insert_ban(
+            &fx.state.mongo.control(),
+            &yggdrasil_telephony::security::Ban {
+                id: mongodb::bson::oid::ObjectId::new(),
+                ip: address.to_string(),
+                rule: BanRule::WebLogin,
+                scope: BanScope::Web,
+                start,
+                end,
+                purge_at: end,
+                recidive: 0,
+                by: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let (_, body) = send(&fx, Method::GET, "/platform/security/bans", None).await;
+    assert!(json_of(&body).as_array().unwrap().is_empty());
+    let (_, body) = send(
+        &fx,
+        Method::GET,
+        "/platform/security/bans?history=true",
+        None,
+    )
+    .await;
+    let history = json_of(&body);
+    let ips: Vec<_> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["ip"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ips, ["203.0.113.1"]);
+}

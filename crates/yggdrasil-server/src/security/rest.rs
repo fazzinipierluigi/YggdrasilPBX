@@ -123,11 +123,26 @@ impl From<EventRow> for EventView {
 }
 
 /// Amministratore e IP della richiesta.
-fn ctx(admin: PlatformAdminId, client: Option<Extension<ClientAddr>>) -> PlatformCtx {
+fn ctx(admin: PlatformAdminId, client: Extension<ClientAddr>) -> PlatformCtx {
     PlatformCtx {
         admin,
-        ip: client.map(|Extension(ClientAddr(ip))| ip),
+        ip: Some(client.0.0),
     }
+}
+
+/// Le modifiche (tutto tranne `GET`) senza `ClientAddr` sono rifiutate con
+/// 403: senza l'IP il controllo anti-chiusura fuori non si può fare, e `None`
+/// vale solo per la TUI.
+async fn require_client_addr(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if request.method() != axum::http::Method::GET
+        && request.extensions().get::<ClientAddr>().is_none()
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
 }
 
 async fn list_networks(State(state): State<AppState>) -> Result<Response, ServiceError> {
@@ -137,7 +152,7 @@ async fn list_networks(State(state): State<AppState>) -> Result<Response, Servic
 async fn add_network(
     State(state): State<AppState>,
     Extension(admin): Extension<PlatformAdminId>,
-    client: Option<Extension<ClientAddr>>,
+    client: Extension<ClientAddr>,
     Json(input): Json<NewNetwork>,
 ) -> Result<Response, ServiceError> {
     let network = Cidr::parse(input.network.trim()).map_err(|error| ServiceError::Invalid {
@@ -156,7 +171,7 @@ async fn add_network(
 async fn remove_network(
     State(state): State<AppState>,
     Extension(admin): Extension<PlatformAdminId>,
-    client: Option<Extension<ClientAddr>>,
+    client: Extension<ClientAddr>,
     Path(network): Path<String>,
 ) -> Result<Response, ServiceError> {
     service::remove_network(&state, &ctx(admin, client), &network).await?;
@@ -170,7 +185,7 @@ async fn get_access(State(state): State<AppState>) -> Result<Response, ServiceEr
 async fn put_access(
     State(state): State<AppState>,
     Extension(admin): Extension<PlatformAdminId>,
-    client: Option<Extension<ClientAddr>>,
+    client: Extension<ClientAddr>,
     Json(access): Json<ServiceAccess>,
 ) -> Result<Response, ServiceError> {
     service::set_access(&state, &ctx(admin, client), access).await?;
@@ -192,7 +207,7 @@ async fn list_bans(
 async fn add_ban(
     State(state): State<AppState>,
     Extension(admin): Extension<PlatformAdminId>,
-    client: Option<Extension<ClientAddr>>,
+    client: Extension<ClientAddr>,
     Json(input): Json<NewBan>,
 ) -> Result<Response, ServiceError> {
     let ban = service::add_ban(
@@ -209,7 +224,7 @@ async fn add_ban(
 async fn remove_ban(
     State(state): State<AppState>,
     Extension(admin): Extension<PlatformAdminId>,
-    client: Option<Extension<ClientAddr>>,
+    client: Extension<ClientAddr>,
     Path(id): Path<String>,
 ) -> Result<Response, ServiceError> {
     service::remove_ban(&state, &ctx(admin, client), &id).await?;
@@ -231,7 +246,7 @@ async fn get_settings(State(state): State<AppState>) -> Result<Response, Service
 async fn put_settings(
     State(state): State<AppState>,
     Extension(admin): Extension<PlatformAdminId>,
-    client: Option<Extension<ClientAddr>>,
+    client: Extension<ClientAddr>,
     Json(rules): Json<RulesInput>,
 ) -> Result<Response, ServiceError> {
     service::set_settings(&state, &ctx(admin, client), rules).await?;
@@ -261,6 +276,7 @@ pub fn router(state: AppState) -> Router {
             get(get_settings).put(put_settings),
         )
         .route("/platform/security/check", get(run_check))
+        .layer(axum::middleware::from_fn(require_client_addr))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::platform_auth::authenticate_platform_admin,
