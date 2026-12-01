@@ -149,8 +149,10 @@ where
                     let line = csv_row(&record, &masking, &timezone);
                     Some((Ok(Bytes::from(line)), Some(records)))
                 }
-                Some(Err(error)) => {
-                    tracing::error!("esportazione del registro interrotta: {error}");
+                Some(Err(_)) => {
+                    // Solo un testo fisso: il messaggio di MongoDB può
+                    // contenere il valore di un campo, cioè un numero.
+                    tracing::error!("esportazione del registro interrotta: lettura non riuscita");
                     Some((
                         Err(std::io::Error::other("lettura del registro interrotta")),
                         None,
@@ -163,8 +165,9 @@ where
     header.chain(body)
 }
 
-/// Oggetto della voce di audit: righe e filtri. Il numero cercato è quello
-/// digitato dall'utente, nessun dato dei record.
+/// Oggetto della voce di audit: righe e filtri. Del numero cercato dice solo
+/// se c'era (`numero=sì`), mai il valore: nessun numero di telefono
+/// nell'audit.
 fn export_subject(filter: &CdrFilter, rows: u64) -> String {
     let date = |at: Option<mongodb::bson::DateTime>| {
         at.and_then(|at| at.try_to_rfc3339_string().ok())
@@ -172,7 +175,15 @@ fn export_subject(filter: &CdrFilter, rows: u64) -> String {
     };
     format!(
         "righe={rows};numero={};da={};a={};direzione={};esito={}",
-        filter.number.as_deref().map(str::trim).unwrap_or_default(),
+        if filter
+            .number
+            .as_deref()
+            .is_some_and(|number| !number.trim().is_empty())
+        {
+            "sì"
+        } else {
+            "no"
+        },
         date(filter.from),
         date(filter.to),
         filter.direction.map_or("", |value| value.as_storage_str()),

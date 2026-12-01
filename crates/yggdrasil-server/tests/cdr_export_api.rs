@@ -363,6 +363,25 @@ async fn export_is_audited_with_filters_and_rows() {
     let (status, _, _) = send(&app, request("/acme/cdr/export?from=ieri", &cookie)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(audit(&f).await.len(), 2);
+    // Il filtro per numero c'è nell'audit, il numero cercato no.
+    assert!(
+        entries[0].subject.contains("numero=no"),
+        "{}",
+        entries[0].subject
+    );
+    let (status, _, body) =
+        send(&app, request("/acme/cdr/export?number=3331234567", &cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entries = audit(&f).await;
+    assert_eq!(entries.len(), 3);
+    let searched: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.subject.contains("numero=sì"))
+        .collect();
+    assert_eq!(searched.len(), 1, "{entries:?}");
+    for entry in &entries {
+        assert!(!entry.subject.contains("333"), "{}", entry.subject);
+    }
 }
 
 #[tokio::test]
