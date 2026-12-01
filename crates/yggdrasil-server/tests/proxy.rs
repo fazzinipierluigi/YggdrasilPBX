@@ -13,9 +13,12 @@ use yggdrasil_server::{
 use yggdrasil_telephony::security::Cidr;
 
 async fn echo_client_info(
-    Extension(addr): Extension<ClientAddr>,
+    addr: Option<Extension<ClientAddr>>,
     Extension(scheme): Extension<ClientScheme>,
 ) -> impl IntoResponse {
+    let Some(Extension(addr)) = addr else {
+        return "unknown".to_string();
+    };
     let scheme_str = match scheme {
         ClientScheme::Http => "http",
         ClientScheme::Https => "https",
@@ -145,7 +148,7 @@ async fn xff_is_walked_right_to_left_skipping_trusted_proxies() {
 }
 
 #[tokio::test]
-async fn xff_garbage_falls_back_to_the_peer() {
+async fn xff_garbage_from_a_trusted_peer_leaves_the_client_unknown() {
     let base_url = start_server(cidrs(&["127.0.0.1/32"])).await;
 
     for header in [
@@ -154,10 +157,56 @@ async fn xff_garbage_falls_back_to_the_peer() {
         "unknown",
         "[2001:db8::1]:443",
         "not an ip, , unknown",
+        "203.0.113.7, unknown",
     ] {
         let body = body_for(&base_url, &[("X-Forwarded-For", header)]).await;
-        assert_eq!(body, "127.0.0.1:http", "header {header:?}");
+        assert_eq!(body, "unknown", "header {header:?}");
     }
+}
+
+#[tokio::test]
+async fn xff_with_non_ascii_bytes_is_not_dropped() {
+    let base_url = start_server(cidrs(&["127.0.0.1/32"])).await;
+    let get = |value: &'static [u8]| {
+        let base_url = base_url.clone();
+        async move {
+            reqwest::Client::new()
+                .get(&base_url)
+                .header(
+                    "X-Forwarded-For",
+                    reqwest::header::HeaderValue::from_bytes(value).unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap()
+        }
+    };
+
+    // Il client non diventa il loopback: o l'IP vero a destra, o sconosciuto.
+    assert_eq!(get(b"\xff\xfe, 203.0.113.7").await, "203.0.113.7:http");
+    assert_eq!(get(b"\xff").await, "unknown");
+    assert_eq!(get(b"203.0.113.7, \xff").await, "unknown");
+}
+
+#[tokio::test]
+async fn two_xff_lines_are_joined_and_the_last_one_wins() {
+    let base_url = start_server(cidrs(&["127.0.0.1/32"])).await;
+
+    let body = reqwest::Client::new()
+        .get(&base_url)
+        .header("X-Forwarded-For", "1.1.1.1")
+        .header("X-Forwarded-For", "203.0.113.7")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+
+    assert_eq!(body, "203.0.113.7:http");
 }
 
 #[tokio::test]

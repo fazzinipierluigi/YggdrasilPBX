@@ -250,6 +250,57 @@ async fn health_and_assets_stay_reachable_when_trusted_only() {
 }
 
 #[tokio::test]
+async fn an_unreadable_xff_from_a_trusted_proxy_is_refused() {
+    let base = start(lazy_state().await).await;
+
+    // Anche con lo snapshot di default (tutti ammessi): client sconosciuto,
+    // 403 e non il loopback del proxy.
+    for header in ["unknown", "[2001:db8::1]:443", "203.0.113.7, unknown"] {
+        let (status, body) = get_as(&base, "/acme/login", header).await;
+        assert_eq!(
+            (status, body.as_str()),
+            (403, NETWORK_FORBIDDEN),
+            "{header}"
+        );
+    }
+    let response = reqwest::Client::new()
+        .get(format!("{base}/acme/login"))
+        .header(
+            "X-Forwarded-For",
+            reqwest::header::HeaderValue::from_bytes(b"\xff").unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 403);
+
+    // Health e asset restano raggiungibili.
+    assert_eq!(get_as(&base, "/healthz", "unknown").await.0, 200);
+}
+
+#[tokio::test]
+async fn a_second_xff_line_cannot_hide_a_blocked_client() {
+    let state = lazy_state().await;
+    install(
+        &state,
+        &SecuritySettings::default(),
+        &[ban("198.51.100.9", BanScope::Web)],
+    );
+    let base = start(state).await;
+
+    // Il client scrive 203.0.113.7 e il proxy accoda l'IP vero in una
+    // seconda riga: vale la seconda.
+    let response = reqwest::Client::new()
+        .get(format!("{base}/acme/login"))
+        .header("X-Forwarded-For", "203.0.113.7")
+        .header("X-Forwarded-For", "198.51.100.9")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 403);
+}
+
+#[tokio::test]
 async fn snapshot_is_rebuilt_after_a_change() {
     let mongo = common::start().await;
     let state = state_on(&mongo.uri).await;

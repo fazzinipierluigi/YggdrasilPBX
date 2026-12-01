@@ -31,7 +31,11 @@ pub async fn client_addr_layer(
 ) -> Response {
     let (client_addr, client_scheme) = client_info(&request, peer.ip(), &trusted);
 
-    request.extensions_mut().insert(client_addr);
+    // Client sconosciuto (voce di `X-Forwarded-For` illeggibile da un proxy
+    // fidato): niente `ClientAddr`, il firewall rifiuta.
+    if let Some(client_addr) = client_addr {
+        request.extensions_mut().insert(client_addr);
+    }
     request.extensions_mut().insert(client_scheme);
 
     next.run(request).await
@@ -39,18 +43,24 @@ pub async fn client_addr_layer(
 
 /// Parte sincrona di [`client_addr_layer`]: non tiene riferimenti alla
 /// richiesta attraverso un `await`.
-fn client_info(request: &Request, peer: IpAddr, trusted: &[Cidr]) -> (ClientAddr, ClientScheme) {
-    let header = |name: &str| {
-        request
-            .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-    };
-    let client_addr = ClientAddr(client_ip(peer, header("x-forwarded-for"), trusted));
-    let client_scheme = if is_trusted_proxy(peer, trusted)
-        && header("x-forwarded-proto")
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("https"))
-    {
+fn client_info(
+    request: &Request,
+    peer: IpAddr,
+    trusted: &[Cidr],
+) -> (Option<ClientAddr>, ClientScheme) {
+    let lines: Vec<&[u8]> = request
+        .headers()
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|value| value.as_bytes())
+        .collect();
+    let client_addr = client_ip(peer, &lines, trusted).map(ClientAddr);
+    let https = request
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("https"));
+    let client_scheme = if https && is_trusted_proxy(peer, trusted) {
         ClientScheme::Https
     } else {
         ClientScheme::Http

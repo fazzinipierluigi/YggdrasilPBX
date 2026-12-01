@@ -10,27 +10,42 @@ pub fn is_trusted_proxy(ip: IpAddr, trusted: &[Cidr]) -> bool {
     trusted.iter().any(|network| network.contains(ip))
 }
 
-/// IP del client.
+/// IP del client, oppure `None` se non si può stabilire (il chiamante non
+/// imposta `ClientAddr` e il firewall rifiuta: chiude per default).
 ///
-/// Con un peer non fidato vale il peer: `X-Forwarded-For` lo può scrivere
-/// chiunque. Con un peer fidato si legge l'header da destra a sinistra
-/// saltando i proxy fidati: il primo IP non fidato è il client. Le voci che
-/// non sono un IP (spazi, voci vuote, `unknown`, `[2001:db8::1]:443`) si
-/// saltano; se non resta nessun IP non fidato vale il peer. Il risultato è
-/// sempre canonico ([`canonical_ip`]).
-pub fn client_ip(peer: IpAddr, xff: Option<&str>, trusted: &[Cidr]) -> IpAddr {
+/// `xff` sono le righe dell'header `X-Forwarded-For`, nell'ordine, come byte
+/// (un valore non ASCII non fa perdere l'header).
+///
+/// Con un peer non fidato vale il peer: l'header lo può scrivere chiunque.
+/// Con un peer fidato:
+/// - senza `X-Forwarded-For` il client è il peer;
+/// - altrimenti si uniscono le righe e si legge da destra a sinistra
+///   saltando i proxy fidati: il primo IP non fidato è il client;
+/// - se la voce da usare non è un IP leggibile (vuota, `unknown`,
+///   `[2001:db8::1]:443`, byte non validi) il client è sconosciuto: `None`;
+/// - se tutte le voci sono proxy fidati il client è il peer.
+///
+/// Il risultato è sempre canonico ([`canonical_ip`]).
+pub fn client_ip(peer: IpAddr, xff: &[&[u8]], trusted: &[Cidr]) -> Option<IpAddr> {
     let peer = canonical_ip(peer);
-    if !is_trusted_proxy(peer, trusted) {
-        return peer;
+    if !is_trusted_proxy(peer, trusted) || xff.is_empty() {
+        return Some(peer);
     }
-    let Some(xff) = xff else {
-        return peer;
-    };
-    xff.rsplit(',')
-        .filter_map(|entry| entry.trim().parse::<IpAddr>().ok())
-        .map(canonical_ip)
-        .find(|ip| !is_trusted_proxy(*ip, trusted))
-        .unwrap_or(peer)
+    let entries = xff
+        .iter()
+        .flat_map(|line| line.split(|byte| *byte == b','))
+        .collect::<Vec<_>>();
+    for entry in entries.into_iter().rev() {
+        let ip = canonical_ip(parse_entry(entry)?);
+        if !is_trusted_proxy(ip, trusted) {
+            return Some(ip);
+        }
+    }
+    Some(peer)
+}
+
+fn parse_entry(entry: &[u8]) -> Option<IpAddr> {
+    std::str::from_utf8(entry).ok()?.trim().parse().ok()
 }
 
 #[cfg(test)]
@@ -49,90 +64,109 @@ mod tests {
         ]
     }
 
+    fn resolve(peer: &str, lines: &[&str]) -> Option<IpAddr> {
+        let lines: Vec<&[u8]> = lines.iter().map(|l| l.as_bytes()).collect();
+        client_ip(ip(peer), &lines, &trusted())
+    }
+
     #[test]
     fn untrusted_peer_ignores_the_header() {
-        let got = client_ip(ip("198.51.100.9"), Some("203.0.113.7"), &trusted());
-        assert_eq!(got, ip("198.51.100.9"));
+        assert_eq!(
+            resolve("198.51.100.9", &["203.0.113.7"]),
+            Some(ip("198.51.100.9"))
+        );
+        assert_eq!(
+            resolve("198.51.100.9", &["unknown"]),
+            Some(ip("198.51.100.9"))
+        );
     }
 
     #[test]
     fn trusted_peer_without_header_is_the_peer() {
-        assert_eq!(
-            client_ip(ip("127.0.0.1"), None, &trusted()),
-            ip("127.0.0.1")
-        );
+        assert_eq!(resolve("127.0.0.1", &[]), Some(ip("127.0.0.1")));
     }
 
     #[test]
     fn header_is_walked_right_to_left_skipping_trusted_proxies() {
-        // Il client scrive 1.1.1.1 (falso); il proxy fidato 10.0.0.2 ha
-        // aggiunto il vero IP, 203.0.113.7, e poi il proprio.
-        let got = client_ip(
-            ip("127.0.0.1"),
-            Some("1.1.1.1, 203.0.113.7, 10.0.0.2"),
-            &trusted(),
+        assert_eq!(
+            resolve("127.0.0.1", &["1.1.1.1, 203.0.113.7, 10.0.0.2"]),
+            Some(ip("203.0.113.7"))
         );
-        assert_eq!(got, ip("203.0.113.7"));
     }
 
     #[test]
-    fn all_trusted_chain_falls_back_to_the_peer() {
-        let got = client_ip(ip("127.0.0.1"), Some("10.0.0.5, 10.0.0.2"), &trusted());
-        assert_eq!(got, ip("127.0.0.1"));
+    fn two_header_lines_are_joined_in_order() {
+        // Il proxy ha accodato una seconda riga: vale l'ultima, non la prima.
+        assert_eq!(
+            resolve("127.0.0.1", &["1.1.1.1", "203.0.113.7"]),
+            Some(ip("203.0.113.7"))
+        );
+        assert_eq!(
+            resolve("127.0.0.1", &["1.1.1.1, 203.0.113.7", "10.0.0.2"]),
+            Some(ip("203.0.113.7"))
+        );
     }
 
     #[test]
-    fn garbage_entries_are_skipped_and_never_panic() {
+    fn all_trusted_chain_is_the_peer() {
+        assert_eq!(
+            resolve("127.0.0.1", &["10.0.0.5, 10.0.0.2"]),
+            Some(ip("127.0.0.1"))
+        );
+    }
+
+    #[test]
+    fn an_unreadable_entry_makes_the_client_unknown() {
         for header in [
             "",
             " ",
-            ",,,",
+            ",,",
             "unknown",
             "[2001:db8::1]:443",
             "203.0.113.7:8080",
-            "not an ip, , unknown",
-            "\u{0}\u{1}",
+            "203.0.113.7, unknown",
+            "203.0.113.7,",
+            "unknown, 10.0.0.2",
         ] {
-            assert_eq!(
-                client_ip(ip("127.0.0.1"), Some(header), &trusted()),
-                ip("127.0.0.1"),
-                "header {header:?}"
-            );
+            assert_eq!(resolve("127.0.0.1", &[header]), None, "header {header:?}");
         }
     }
 
     #[test]
-    fn garbage_next_to_a_valid_entry_is_skipped() {
-        let got = client_ip(
-            ip("127.0.0.1"),
-            Some("203.0.113.7, unknown, , 10.0.0.2"),
-            &trusted(),
+    fn an_unreadable_entry_left_of_the_client_is_never_reached() {
+        assert_eq!(
+            resolve("127.0.0.1", &["unknown, 203.0.113.7"]),
+            Some(ip("203.0.113.7"))
         );
-        assert_eq!(got, ip("203.0.113.7"));
+    }
+
+    #[test]
+    fn non_ascii_bytes_are_not_ignored() {
+        let bad: &[u8] = b"\xff";
+        assert_eq!(client_ip(ip("127.0.0.1"), &[bad], &trusted()), None);
+        let line: &[u8] = b"\xff\xfe, 203.0.113.7";
+        assert_eq!(
+            client_ip(ip("127.0.0.1"), &[line], &trusted()),
+            Some(ip("203.0.113.7"))
+        );
+        let line: &[u8] = b"203.0.113.7, \xff";
+        assert_eq!(client_ip(ip("127.0.0.1"), &[line], &trusted()), None);
     }
 
     #[test]
     fn ipv6_client_is_returned_as_is() {
-        let got = client_ip(ip("::1"), Some("2001:db8::1"), &trusted());
-        assert_eq!(got, ip("2001:db8::1"));
+        assert_eq!(resolve("::1", &["2001:db8::1"]), Some(ip("2001:db8::1")));
     }
 
     #[test]
     fn mapped_v6_peer_is_canonicalized() {
-        // Socket dual-stack: il peer arriva come ::ffff:a.b.c.d.
         assert_eq!(
-            client_ip(ip("::ffff:198.51.100.9"), None, &trusted()),
-            ip("198.51.100.9")
+            resolve("::ffff:198.51.100.9", &[]),
+            Some(ip("198.51.100.9"))
         );
-        // Un peer fidato scritto così resta fidato, e la voce mappata
-        // dell'header diventa IPv4.
         assert_eq!(
-            client_ip(
-                ip("::ffff:127.0.0.1"),
-                Some("::ffff:203.0.113.7"),
-                &trusted()
-            ),
-            ip("203.0.113.7")
+            resolve("::ffff:127.0.0.1", &["::ffff:203.0.113.7"]),
+            Some(ip("203.0.113.7"))
         );
     }
 }

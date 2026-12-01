@@ -30,13 +30,20 @@ pub fn service_of(path: &str) -> Option<Service> {
     {
         return None;
     }
-    if path.starts_with("/platform")
-        || path.starts_with("/setup")
+    if is_segment(path, "/platform")
+        || is_segment(path, "/setup")
         || path.starts_with("/api/platform_")
     {
         return Some(Service::WebPlatform);
     }
     Some(Service::WebTenant)
+}
+
+/// `path` è `prefix` oppure sta sotto `prefix/` (segmenti interi: un tenant
+/// `platformx` non è la piattaforma).
+fn is_segment(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Rifiuta con 403 e un testo generico le richieste da un IP non ammesso al
@@ -103,6 +110,9 @@ mod tests {
             "/extensions",
             "/api/dashboard_counts",
             "/healthzx",
+            "/platformx/login",
+            "/setupfoo",
+            "/setupfoo/login",
             "/pkgx/a",
         ] {
             assert_eq!(service_of(path), Some(Service::WebTenant), "{path}");
