@@ -376,6 +376,29 @@ pub async fn store_room_recording(
     }
 }
 
+/// Intervallo fra due letture della dimensione in [`settled_size`].
+const SETTLE_STEP: std::time::Duration = std::time::Duration::from_millis(300);
+/// Attesa massima in [`settled_size`].
+const SETTLE_MAX: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Dimensione del file quando smette di crescere: il record della chiamata
+/// può arrivare mentre `MixMonitor` scrive ancora gli ultimi blocchi e
+/// l'intestazione. Due letture uguali a [`SETTLE_STEP`] di distanza, al più
+/// [`SETTLE_MAX`]; `None` se il file non c'è.
+pub async fn settled_size(path: &Path) -> Option<u64> {
+    let started = tokio::time::Instant::now();
+    let mut last = tokio::fs::metadata(path).await.ok()?.len();
+    while started.elapsed() < SETTLE_MAX {
+        tokio::time::sleep(SETTLE_STEP).await;
+        let now = tokio::fs::metadata(path).await.ok()?.len();
+        if now == last {
+            break;
+        }
+        last = now;
+    }
+    Some(last)
+}
+
 /// Durata in secondi di un WAV PCM dall'intestazione; con la dimensione dei
 /// dati non ancora scritta (file aperto) usa la dimensione del file.
 fn wav_duration_s(path: &Path) -> Option<u32> {
@@ -591,7 +614,7 @@ pub async fn store_call_recordings(
             continue;
         };
         let path = paths.root.join(&segment.file);
-        let Ok(size) = std::fs::metadata(&path).map(|m| m.len()) else {
+        let Some(size) = settled_size(&path).await else {
             continue;
         };
         let duration_s = wav_duration_s(&path).unwrap_or_else(|| {

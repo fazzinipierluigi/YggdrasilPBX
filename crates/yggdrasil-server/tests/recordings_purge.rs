@@ -12,7 +12,7 @@ use yggdrasil_server::cdr::collector::{CompletedCall, RawRecording};
 use yggdrasil_server::cdr::writer::to_record;
 use yggdrasil_server::recordings::{
     RecordingPaths, audio_file, check_present, expand_on_demand_steps, move_room_recording,
-    purge_tenant, store_call_recordings, tenant_audio_file,
+    purge_tenant, settled_size, store_call_recordings, tenant_audio_file,
 };
 use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
@@ -343,6 +343,29 @@ fn on_demand_step_without_segments_is_dropped() {
         }],
     );
     assert_eq!(steps, [rule]);
+}
+
+/// Il record di una chiamata può arrivare prima che `MixMonitor` abbia
+/// finito di scrivere il file (sezione 16l: metadati di 10,24 s per un file
+/// più lungo). La dimensione si legge quando il file smette di crescere.
+#[tokio::test]
+async fn size_is_read_when_the_file_stops_growing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crescente.wav");
+    write(&path, &wav(1));
+    let writer_path = path.clone();
+    let writer = std::thread::spawn(move || {
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let mut file = fs::File::options().append(true).open(&writer_path).unwrap();
+            std::io::Write::write_all(&mut file, &[0u8; 1600]).unwrap();
+        }
+    });
+    let size = settled_size(&path).await;
+    writer.join().unwrap();
+    assert_eq!(size, Some(fs::metadata(&path).unwrap().len()));
+    assert_eq!(size, Some(44 + 16_000 + 8 * 1600));
+    assert_eq!(settled_size(&dir.path().join("assente.wav")).await, None);
 }
 
 #[tokio::test]
