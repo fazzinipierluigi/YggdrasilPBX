@@ -298,6 +298,42 @@ Nuova sezione `16m` in `packaging/test/in-container-test.sh`, su debian-12 e alp
 9. **Formato di `RemoteAddress`.** È `IPV4/UDP/1.2.3.4/5060`, con un formato analogo per IPv6 e TCP. Il parser estrae l'IP. Il Task 1 registra esempi reali per i test.
 10. **Nomi degli eventi PJSIP.** Il Task 1 conferma quali eventi arrivano davvero con PJSIP su Asterisk 22. Probabilmente è `ChallengeResponseFailed` per la password errata, invece di `InvalidPassword`. Le regole si allineano a quello che la prova osserva.
 
+## Scostamenti decisi in esecuzione
+
+Esiti della prova del Task 1: `docs/progress/tasks/2026-12-01-prova-sicurezza.md`.
+
+1. **L'ACL globale non scrive eventi di sicurezza** (cambia il §10.8, ultimo punto).
+   - **Perché.** Con `[ygg-firewall] type = acl` Asterisk 22.11 risponde `403` a REGISTER e
+     INVITE senza sfida, e scrive solo due righe in `asterisk.log` (`SIP ACL: Rejecting …` e
+     `did not pass ACL test`). In `security.log` non arriva niente.
+   - **Cosa cambia.** Ogni `FailedACL` del log viene dalle «Reti ammesse» di un interno esistente,
+     con `ACLName="not_match_endpoint_acl"`, e conta per `sip_password`. Non serve distinguere
+     con la lista dei blocchi. Un IP bloccato non genera eventi, quindi non si riblocca da solo;
+     le sue richieste non compaiono nella pagina «Eventi».
+2. **Classificazione degli eventi PJSIP** (precisa il §3, tabella delle regole, e il §10.10).
+   - **Perché.** La password errata è `ChallengeResponseFailed`; `InvalidPassword` non arriva mai.
+     Per un account inesistente e per le «Reti ammesse» Asterisk sfida con un endpoint
+     artificiale e scrive anche `ChallengeResponseFailed` con `AccountID="<unknown>"`, dopo
+     `InvalidAccountID` o `FailedACL` della stessa richiesta. Un tentativo normale (richiesta,
+     sfida, richiesta con la password) produce due `InvalidAccountID` o due `FailedACL`.
+     `SessionID` è il Call-ID, scelto dal client.
+   - **Cosa cambia.**
+     - `sip_password` conta `ChallengeResponseFailed` solo con `AccountID` diverso da
+       `<unknown>`, più `FailedACL` (e `InvalidPassword`, se mai arrivasse);
+     - `sip_scan` conta `InvalidAccountID`;
+     - `ChallengeResponseFailed` con `<unknown>` si ignora;
+     - si conta ogni evento, senza raggruppare per `SessionID`. Le soglie restano in eventi.
+3. **Modo di `security.log`** (cambia il §10.7).
+   - **Perché.** Asterisk crea il file con `0666 & ~umask`, cioè 0644 sotto systemd. Se il file
+     esiste già, lo apre in append e ne conserva il modo, anche dopo `logger reload`.
+   - **Cosa cambia.** Il supervisore crea `security.log` vuoto con modo 0600 prima di avviare
+     Asterisk, se manca. La cartella dei log resta 0750 di `yggdrasil`.
+4. **«Reti ammesse»: le regole stanno nella sezione dell'endpoint** (precisa il §5).
+   - **Perché.** Una seconda sezione con lo stesso nome e tipo non ha effetto. Il rifiuto arriva
+     come `401`, anche con la password giusta, non come `403`.
+   - **Cosa cambia.** `config_gen` scrive `deny`/`permit` dentro la sezione endpoint
+     dell'interno. Nessun cambiamento per l'utente.
+
 ## Lasciato a chi costruisce
 
 - La struttura interna del lettore del log, cioè `notify` oppure un polling di 1 s, purché gestisca la rotazione.
