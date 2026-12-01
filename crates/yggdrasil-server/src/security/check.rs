@@ -161,6 +161,9 @@ pub struct CheckInput {
     pub uid: Option<u32>,
     pub acl_truncated: bool,
     pub unresolved_trunks: Vec<String>,
+    /// Controlli che non si sono potuti verificare (id, motivo senza segreti):
+    /// diventano avvisi «non verificabile».
+    pub unverifiable: Vec<(u8, String)>,
     /// Ora del controllo (per l'età della lettura di `security.log`).
     pub now: jiff::Timestamp,
 }
@@ -194,6 +197,9 @@ fn is_loopback(addr: IpAddr) -> bool {
 
 /// `true` se il valore di `bindaddr` è solo un indirizzo di loopback.
 fn bindaddr_is_loopback(value: &str) -> bool {
+    if value.trim().eq_ignore_ascii_case("localhost") {
+        return true;
+    }
     value
         .trim()
         .parse::<IpAddr>()
@@ -208,7 +214,7 @@ pub fn is_weak_password(number: &str, password: &str) -> bool {
 
 /// I controlli, nell'ordine della spec, più ACL troncata e trunk non risolti.
 pub fn run_checks(input: &CheckInput) -> Vec<CheckResult> {
-    vec![
+    let mut results = vec![
         check_web_exposure(input),
         check_ari(input),
         check_ami(input),
@@ -221,7 +227,17 @@ pub fn run_checks(input: &CheckInput) -> Vec<CheckResult> {
         check_privileges(input),
         check_acl_truncated(input),
         check_unresolved_trunks(input),
-    ]
+    ];
+    for (id, reason) in &input.unverifiable {
+        if let Some(slot) = results.iter_mut().find(|check| check.id == *id) {
+            *slot = result(
+                *id,
+                CheckLevel::Warning,
+                Some(format!("non verificabile: {reason}")),
+            );
+        }
+    }
+    results
 }
 
 fn check_web_exposure(input: &CheckInput) -> CheckResult {
@@ -567,17 +583,20 @@ fn trusted_proxies_custom(config: &Config) -> bool {
 }
 
 /// Interni con password debole, per tenant attivo.
-async fn weak_passwords(mongo: &MongoContext) -> Vec<(String, u32)> {
+/// Il secondo valore è `true` se una lettura è fallita.
+async fn weak_passwords(mongo: &MongoContext) -> (Vec<(String, u32)>, bool) {
     let tenants = match list_active_tenants(mongo).await {
         Ok(tenants) => tenants,
         Err(error) => {
             tracing::warn!("controllo password: elenco dei tenant non letto: {error}");
-            return Vec::new();
+            return (Vec::new(), true);
         }
     };
+    let mut failed = false;
     let mut out = Vec::new();
     for tenant in tenants {
         let Ok(slug) = TenantSlug::parse(&tenant.slug) else {
+            failed = true;
             continue;
         };
         match yggdrasil_telephony::extension::list_extensions(&mongo.tenant(&slug)).await {
@@ -589,6 +608,7 @@ async fn weak_passwords(mongo: &MongoContext) -> Vec<(String, u32)> {
                 out.push((tenant.slug, u32::try_from(count).unwrap_or(u32::MAX)));
             }
             Err(error) => {
+                failed = true;
                 tracing::warn!(
                     "controllo password: interni del tenant {} non letti: {error}",
                     tenant.slug
@@ -596,7 +616,7 @@ async fn weak_passwords(mongo: &MongoContext) -> Vec<(String, u32)> {
             }
         }
     }
-    out
+    (out, failed)
 }
 
 /// Parti dell'istantanea che non dipendono da dove gira il controllo.
@@ -605,16 +625,33 @@ async fn gather_common(
     mongo: &MongoContext,
     asterisk_config_dir: Option<&Path>,
 ) -> CheckInput {
+    // Una lettura fallita non vale mai «ok» né un valore predefinito: il
+    // controllo che ne dipende diventa un avviso «non verificabile». Il
+    // motivo è fisso, il dettaglio va solo nel log.
+    const READ_FAILED: &str = "lettura da MongoDB non riuscita";
+    let mut unverifiable: Vec<(u8, String)> = Vec::new();
     let settings = match load_settings(&mongo.control()).await {
         Ok(settings) => settings,
         Err(error) => {
             tracing::warn!("controllo sicurezza: impostazioni non lette: {error}");
+            unverifiable.push((6, READ_FAILED.to_string()));
+            unverifiable.push((8, READ_FAILED.to_string()));
             SecuritySettings::default()
         }
     };
-    let platform_initialized = yggdrasil_auth::bootstrap::is_platform_bootstrapped(mongo)
-        .await
-        .unwrap_or(false);
+    let platform_initialized =
+        match yggdrasil_auth::bootstrap::is_platform_bootstrapped(mongo).await {
+            Ok(initialized) => initialized,
+            Err(error) => {
+                tracing::warn!("controllo sicurezza: stato della piattaforma non letto: {error}");
+                unverifiable.push((9, READ_FAILED.to_string()));
+                true
+            }
+        };
+    let (weak, weak_failed) = weak_passwords(mongo).await;
+    if weak_failed {
+        unverifiable.push((7, READ_FAILED.to_string()));
+    }
 
     let read = |name: &str| {
         asterisk_config_dir.and_then(|dir| std::fs::read_to_string(dir.join(name)).ok())
@@ -651,12 +688,13 @@ async fn gather_common(
         runtime: None,
         runtime_age_s: None,
         settings,
-        weak_passwords: weak_passwords(mongo).await,
+        weak_passwords: weak,
         platform_initialized,
         no_new_privs: None,
         uid: None,
         acl_truncated: false,
         unresolved_trunks: Vec::new(),
+        unverifiable,
         now: jiff::Timestamp::now(),
     }
 }
@@ -825,7 +863,10 @@ pub fn mongodb_uri(env_value: Option<String>, config_path: &Path) -> String {
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| {
             text.lines().find_map(|line| {
-                let value = line.trim().strip_prefix("MONGODB_URI=")?;
+                let line = line.trim();
+                let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+                let value = line.strip_prefix("MONGODB_URI")?.trim_start();
+                let value = value.strip_prefix('=')?;
                 let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
                 (!value.is_empty()).then(|| value.to_string())
             })

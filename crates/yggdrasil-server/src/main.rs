@@ -574,8 +574,31 @@ async fn service_main() {
         std::process::exit(1);
     }
 
+    if let Err(error) = yggdrasil_asterisk_supervisor::generate_minimal_config(&asterisk_config) {
+        tracing::error!(
+            "errore nella generazione della configurazione bootstrap Asterisk: {error}"
+        );
+        std::process::exit(1);
+    }
+    // Prima di rigenerare: se il servizio è rimasto fermo oltre l'orizzonte
+    // degli orari, lo dice il log.
+    yggdrasil_telephony::config_gen::warn_if_horizon_expired(
+        &asterisk_config.config_dir,
+        jiff::Timestamp::now(),
+    );
+    if let Err(error) = yggdrasil_telephony::config_gen::generate_config(
+        &state.mongo,
+        &asterisk_config.config_dir,
+        &asterisk_config.data_dir,
+    )
+    .await
+    {
+        tracing::error!("errore nella generazione della configurazione telefonia: {error}");
+        std::process::exit(1);
+    }
     // Controllo dell'hardening: un `error!` per ogni errore, senza fermare
-    // l'avvio. Il rilevatore e Asterisk non sono ancora partiti, quindi si
+    // l'avvio. Gira dopo la generazione dei file di Asterisk, così vede quelli
+    // veri (http.conf, manager.conf, ari.conf, pjsip.conf). Il rilevatore e Asterisk non sono ancora partiti, quindi si
     // ignora lo stato osservato (i controlli che ne dipendono diventano avvisi).
     yggdrasil_server::security::check::set_config_path(config_path.clone());
     {
@@ -599,28 +622,6 @@ async fn service_main() {
         state.clone(),
     ));
 
-    if let Err(error) = yggdrasil_asterisk_supervisor::generate_minimal_config(&asterisk_config) {
-        tracing::error!(
-            "errore nella generazione della configurazione bootstrap Asterisk: {error}"
-        );
-        std::process::exit(1);
-    }
-    // Prima di rigenerare: se il servizio è rimasto fermo oltre l'orizzonte
-    // degli orari, lo dice il log.
-    yggdrasil_telephony::config_gen::warn_if_horizon_expired(
-        &asterisk_config.config_dir,
-        jiff::Timestamp::now(),
-    );
-    if let Err(error) = yggdrasil_telephony::config_gen::generate_config(
-        &state.mongo,
-        &asterisk_config.config_dir,
-        &asterisk_config.data_dir,
-    )
-    .await
-    {
-        tracing::error!("errore nella generazione della configurazione telefonia: {error}");
-        std::process::exit(1);
-    }
     // Ogni notte alle 03:00 la rigenerazione sposta l'orizzonte degli orari;
     // il task non blocca l'avvio e si ferma con `shutdown_token`.
     let nightly = tokio::spawn(yggdrasil_server::nightly::run(state.clone()));

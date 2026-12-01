@@ -54,6 +54,7 @@ fn healthy() -> CheckInput {
         uid: Some(998),
         acl_truncated: false,
         unresolved_trunks: Vec::new(),
+        unverifiable: Vec::new(),
         now: now(),
     }
 }
@@ -114,6 +115,8 @@ fn ari_bound_elsewhere_than_loopback_is_an_error() {
     input.http_conf_bindaddr = Some("10.0.0.5".to_string());
     assert_eq!(level(&run_checks(&input), 2), CheckLevel::Error);
     input.http_conf_bindaddr = Some("::1".to_string());
+    assert_eq!(level(&run_checks(&input), 2), CheckLevel::Ok);
+    input.http_conf_bindaddr = Some("localhost".to_string());
     assert_eq!(level(&run_checks(&input), 2), CheckLevel::Ok);
     input.http_conf_bindaddr = None;
     assert_eq!(level(&run_checks(&input), 2), CheckLevel::Warning);
@@ -341,6 +344,64 @@ fn cli_reads_mongodb_uri_from_the_env_file() {
         mongodb_uri(None, &empty.path().join("config.toml")),
         "mongodb://localhost:27017/"
     );
+}
+
+#[test]
+fn failed_reads_are_unverifiable_warnings_never_ok_or_errors() {
+    let mut input = healthy();
+    input.platform_initialized = true;
+    input.settings.sip_password.enabled = false;
+    input.settings.sip_scan.enabled = false;
+    input.settings.web_login.enabled = false;
+    for id in [6, 7, 8, 9] {
+        input
+            .unverifiable
+            .push((id, "lettura da MongoDB non riuscita".to_string()));
+    }
+    let results = run_checks(&input);
+    for id in [6, 7, 8, 9] {
+        let check = find(&results, id);
+        assert_eq!(check.level, CheckLevel::Warning, "controllo {id}");
+        assert!(
+            check
+                .remedy
+                .contains("non verificabile: lettura da MongoDB")
+        );
+    }
+    assert_eq!(exit_code(&results), 0);
+}
+
+#[test]
+fn report_has_no_passwords_or_extension_numbers() {
+    let mut input = healthy();
+    input.weak_passwords = vec![("acme".to_string(), 2)];
+    input.platform_initialized = false;
+    let report = render_report(&run_checks(&input));
+    // I conteggi sono per tenant: nessun numero d'interno né password.
+    assert!(report.contains("acme: 2"));
+    for secret in ["201", "secret", "1234"] {
+        assert!(!report.contains(secret), "{secret}");
+    }
+}
+
+#[test]
+fn mongodb_uri_accepts_export_and_spaces_around_equals() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    for line in [
+        "export MONGODB_URI=mongodb://a:1/",
+        "MONGODB_URI = mongodb://a:1/",
+        "export MONGODB_URI = 'mongodb://a:1/'",
+    ] {
+        std::fs::write(dir.path().join("yggdrasil.env"), format!("{line}\n")).unwrap();
+        assert_eq!(mongodb_uri(None, &config), "mongodb://a:1/", "{line}");
+    }
+    std::fs::write(
+        dir.path().join("yggdrasil.env"),
+        "MONGODB_URI_X=mongodb://b:1/\n",
+    )
+    .unwrap();
+    assert_eq!(mongodb_uri(None, &config), "mongodb://localhost:27017/");
 }
 
 /// Con MongoDB: senza documento `security_runtime` i controlli 5, 6 e 10 sono
