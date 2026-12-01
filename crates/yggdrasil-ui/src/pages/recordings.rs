@@ -23,8 +23,9 @@ use crate::pages::sounds::ListenButton;
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::recordings::{
     ANNOUNCE_BEEP_WARNING, ANNOUNCE_HINT, ANNOUNCE_NONE, EMPTY_DESCRIPTION, EMPTY_TITLE,
-    FILE_MISSING, ORIGINS, PAGE_DESCRIPTION, RETENTION_HINT, parse_retention_days,
-    retention_confirmation, retention_error, size_label,
+    FILE_MISSING, ORIGINS, PAGE_DESCRIPTION, RETENTION_HINT, RetentionStep, SIZE_LABEL,
+    after_retention_confirm, after_retention_preview, parse_retention_days, retention_confirmation,
+    retention_error, size_label,
 };
 use crate::server::{
     AccessLevel, DestinationChoices, DestinationOption, ManageError, RecordingDelete, RecordingRow,
@@ -284,7 +285,7 @@ fn RecordingsGrid(rows: Vec<RecordingRow>, tenant: String, can_write: bool) -> i
         GridColumn::new("duration", "Durata", 100)
             .hideable()
             .class("font-mono tabular-nums"),
-        GridColumn::new("size", "Peso", 90)
+        GridColumn::new("size", SIZE_LABEL, 90)
             .hideable()
             .class("tabular-nums"),
         GridColumn::new("commands", "Azioni", if can_write { 234 } else { 190 }),
@@ -530,12 +531,17 @@ pub fn RecordingSettingsCard(
     let choices = StoredValue::new(sound_choices(settings.sounds.clone()));
     let hydrated = use_hydrated();
     let days_error = RwSignal::new(None::<&'static str>);
-    let confirm = RwSignal::new(None::<u64>);
+    // Giorni dell'anteprima e registrazioni che cancellerebbero.
+    let confirm = RwSignal::new(None::<(u32, u64)>);
     let preview = {
         let tenant = tenant.clone();
         Action::new(move |days: &u32| {
             let (tenant, days) = (tenant.clone(), *days);
-            async move { recording_retention_preview(tenant, days).await }
+            async move {
+                recording_retention_preview(tenant, days)
+                    .await
+                    .map(|count| (days, count))
+            }
         })
     };
     let save = {
@@ -546,15 +552,31 @@ pub fn RecordingSettingsCard(
         })
     };
     // L'anteprima dice quante registrazioni cancellerebbe: nessuna, si salva;
-    // altrimenti si chiede conferma.
+    // altrimenti si chiede conferma. Sempre per i giorni dell'anteprima: se
+    // il campo è cambiato nel frattempo, si rifà l'anteprima.
     Effect::new(move |_| {
-        let Some(Ok(count)) = preview.value().get() else {
+        let Some(Ok((previewed, count))) = preview.value().get() else {
             return;
         };
-        if retention_confirmation(count).is_some() {
-            confirm.set(Some(count));
-        } else if let Some(value) = parse_retention_days(&days.get_untracked()) {
-            save.dispatch((value, sound.get_untracked()));
+        match after_retention_preview(previewed, count, &days.get_untracked()) {
+            RetentionStep::Save(value) => {
+                save.dispatch((value, sound.get_untracked()));
+            }
+            RetentionStep::Confirm(value, count) => confirm.set(Some((value, count))),
+            RetentionStep::Preview(value) => {
+                preview.dispatch(value);
+            }
+            RetentionStep::Nothing => {}
+        }
+    });
+    // Un cambio del campo chiude l'avviso: confermava un altro valore.
+    Effect::new(move |_| {
+        let current = parse_retention_days(&days.get());
+        if confirm
+            .get_untracked()
+            .is_some_and(|(confirmed, _)| current != Some(confirmed))
+        {
+            confirm.set(None);
         }
     });
     let submit = move |_| {
@@ -568,10 +590,20 @@ pub fn RecordingSettingsCard(
             preview.dispatch(value);
         }
     };
+    // Si salvano esattamente i giorni mostrati nell'avviso.
     let confirmed = Callback::new(move |()| {
+        let Some((value, _)) = confirm.get_untracked() else {
+            return;
+        };
         confirm.set(None);
-        if let Some(value) = parse_retention_days(&days.get_untracked()) {
-            save.dispatch((value, sound.get_untracked()));
+        match after_retention_confirm(value, &days.get_untracked()) {
+            RetentionStep::Save(value) => {
+                save.dispatch((value, sound.get_untracked()));
+            }
+            RetentionStep::Preview(value) => {
+                preview.dispatch(value);
+            }
+            RetentionStep::Confirm(..) | RetentionStep::Nothing => {}
         }
     });
     let cancelled = Callback::new(move |()| confirm.set(None));
@@ -614,7 +646,7 @@ pub fn RecordingSettingsCard(
                     {move || {
                         confirm
                             .get()
-                            .map(|count| {
+                            .map(|(_, count)| {
                                 view! { <RetentionConfirm count=count on_confirm=confirmed on_cancel=cancelled /> }
                             })
                     }}

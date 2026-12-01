@@ -17,7 +17,8 @@ use serde_json::Value;
 
 use yggdrasil_ui::call_apps::seconds_label;
 use yggdrasil_ui::recordings::{
-    ANNOUNCE_BEEP_BASE, ANNOUNCE_BEEP_TUI_HINT, ON_DEMAND_NOTE, ORIGINS, origin_text, size_label,
+    ANNOUNCE_BEEP_BASE, ANNOUNCE_BEEP_TUI_HINT, FILE_MISSING, ON_DEMAND_NOTE, ORIGINS, SIZE_LABEL,
+    origin_text, size_label,
 };
 use yggdrasil_ui::server::{AccessLevel, ManageError, Permissions};
 
@@ -75,7 +76,7 @@ fn row_line(row: &RecordingRow) -> Line<'static> {
         fit(&seconds_label(u64::from(row.duration_s)), 5),
         fit(&origin_label(&row.origin), 20),
         fit(or_dash(&row.caller), 15),
-        if row.missing { "mancante" } else { "" },
+        if row.missing { FILE_MISSING } else { "" },
     ))
 }
 
@@ -200,7 +201,7 @@ impl Kind for Recordings {
         let mut lines = vec![
             item("Data (UTC)", received_label(detail.started_ms)),
             item("Durata", seconds_label(u64::from(detail.duration_s))),
-            item("Dimensione", size_label(detail.size_bytes)),
+            item(SIZE_LABEL, size_label(detail.size_bytes)),
             item("Origine", origin_label(&detail.origin)),
             item("Chiamante", or_dash(&detail.caller)),
             item("Chiamato", or_dash(&detail.called)),
@@ -216,7 +217,9 @@ impl Kind for Recordings {
         if detail.missing {
             lines.push(Line::raw(""));
             lines.push(Line::styled(
-                "File mancante: il file non c'è più sul disco. Resta nell'elenco finché scade la conservazione.",
+                format!(
+                    "{FILE_MISSING}: il file non c'è più sul disco. Resta nell'elenco finché scade la conservazione."
+                ),
                 error_style(),
             ));
         }

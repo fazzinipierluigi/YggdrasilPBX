@@ -192,6 +192,10 @@ fn delete_recording_needs_write() {
     assert!(press(&mut reader, KeyCode::Char('d')).is_empty());
     assert!(reader.overlays.is_empty());
     assert!(!screen(&reader).to_lowercase().contains("elimina"));
+    // La dimensione ha il nome del pannello web.
+    let detail = screen(&reader);
+    assert!(detail.contains("Peso"), "{detail}");
+    assert!(!detail.contains("Dimensione"), "{detail}");
 
     // Con Scrittura chiede conferma e cancella per id.
     let mut app = tenant(Permissions::default(), AccessLevel::Scrittura);

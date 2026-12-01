@@ -75,6 +75,50 @@ pub fn retention_confirmation(count: u64) -> Option<String> {
     }
 }
 
+/// Passo successivo della scheda della conservazione, dopo l'anteprima o
+/// dopo «Conferma e salva».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionStep {
+    /// Salva questi giorni.
+    Save(u32),
+    /// Chiede conferma per questi giorni, con le registrazioni che si
+    /// cancellerebbero.
+    Confirm(u32, u64),
+    /// Il campo è cambiato: rifà l'anteprima con il nuovo valore.
+    Preview(u32),
+    /// Il campo non è più valido: nessuna azione.
+    Nothing,
+}
+
+/// Dopo l'anteprima di `previewed` giorni (`count` registrazioni da
+/// cancellare), con il campo che ora dice `current`: si salva o si chiede
+/// conferma solo per i giorni dell'anteprima; se il campo è cambiato
+/// nel frattempo si rifà l'anteprima.
+pub fn after_retention_preview(previewed: u32, count: u64, current: &str) -> RetentionStep {
+    match parse_retention_days(current) {
+        Some(days) if days == previewed => {
+            if retention_confirmation(count).is_some() {
+                RetentionStep::Confirm(days, count)
+            } else {
+                RetentionStep::Save(days)
+            }
+        }
+        Some(days) => RetentionStep::Preview(days),
+        None => RetentionStep::Nothing,
+    }
+}
+
+/// Alla conferma di `confirmed` giorni, con il campo che ora dice
+/// `current`: si salvano esattamente i giorni dell'avviso; con un campo
+/// cambiato si rifà l'anteprima, mai un salvataggio con un altro valore.
+pub fn after_retention_confirm(confirmed: u32, current: &str) -> RetentionStep {
+    match parse_retention_days(current) {
+        Some(days) if days == confirmed => RetentionStep::Save(confirmed),
+        Some(days) => RetentionStep::Preview(days),
+        None => RetentionStep::Nothing,
+    }
+}
+
 /// L'audio dell'avviso non è stato scelto: chi viene registrato sente un
 /// bip. Compare nella pagina Registrazioni e accanto a ogni regola con
 /// l'avviso acceso.
@@ -133,6 +177,9 @@ pub const PAGE_DESCRIPTION: &str = "Le registrazioni delle chiamate, dalla più 
 
 /// Il file non c'è più sul disco.
 pub const FILE_MISSING: &str = "File mancante";
+
+/// Intestazione della dimensione del file, uguale nel pannello e nella TUI.
+pub const SIZE_LABEL: &str = "Peso";
 
 /// Nel dettaglio di una chiamata registrata, se la registrazione non c'è più.
 pub const DELETED_NOTE: &str = "Registrazione cancellata o scaduta.";
@@ -202,6 +249,30 @@ mod tests {
             );
         }
         assert_eq!(retention_error("30"), None);
+    }
+
+    /// M-b (revisione finale): la conferma salva i giorni dell'anteprima;
+    /// un campo cambiato dopo l'anteprima ne chiede un'altra.
+    #[test]
+    fn retention_confirm_saves_only_the_previewed_days() {
+        assert_eq!(after_retention_preview(7, 0, "7"), RetentionStep::Save(7));
+        assert_eq!(
+            after_retention_preview(7, 50, " 7 "),
+            RetentionStep::Confirm(7, 50)
+        );
+        // L'anteprima di 7 arriva quando il campo dice già 1.
+        assert_eq!(
+            after_retention_preview(7, 50, "1"),
+            RetentionStep::Preview(1)
+        );
+        assert_eq!(
+            after_retention_preview(7, 50, "zero"),
+            RetentionStep::Nothing
+        );
+        // Avviso per 7 giorni, campo cambiato in 1 prima di confermare.
+        assert_eq!(after_retention_confirm(7, "7"), RetentionStep::Save(7));
+        assert_eq!(after_retention_confirm(7, "1"), RetentionStep::Preview(1));
+        assert_eq!(after_retention_confirm(7, ""), RetentionStep::Nothing);
     }
 
     #[test]
