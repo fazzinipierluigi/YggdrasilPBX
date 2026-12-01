@@ -101,6 +101,7 @@ fn old_documents_read_with_defaults() {
         vm_ring_s: 20,
         record_mode: ExtensionRecordMode::All,
         record_on_demand: true,
+        allowed_networks: Vec::new(),
         created_at: DateTime::from_millis(0),
     };
     let mut stored = to_document(&extension).unwrap();

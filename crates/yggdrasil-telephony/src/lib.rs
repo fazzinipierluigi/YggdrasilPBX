@@ -23,6 +23,7 @@ pub mod ring_group;
 pub mod route;
 pub mod schedule;
 pub mod secretary_filter;
+pub mod security;
 pub mod settings;
 pub mod sound;
 pub mod sound_convert;

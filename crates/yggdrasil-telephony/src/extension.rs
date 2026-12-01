@@ -163,6 +163,11 @@ pub struct Extension {
     /// Può avviare e fermare la registrazione con `*1` durante la chiamata.
     #[serde(default)]
     pub record_on_demand: bool,
+    /// Reti da cui l'interno può registrarsi (CIDR, al massimo
+    /// [`crate::security::MAX_ALLOWED_NETWORKS`]); vuoto: da qualsiasi
+    /// indirizzo. Assente nei documenti precedenti: vuoto.
+    #[serde(default)]
+    pub allowed_networks: Vec<String>,
     pub created_at: DateTime,
 }
 
@@ -321,6 +326,7 @@ pub async fn create_extension_with_caller_id(
         vm_ring_s: VOICEMAIL_RING_DEFAULT_S,
         record_mode: ExtensionRecordMode::None,
         record_on_demand: false,
+        allowed_networks: Vec::new(),
         created_at: DateTime::now(),
     };
     db.collection::<Extension>(EXTENSIONS_COLLECTION)

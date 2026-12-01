@@ -38,6 +38,7 @@ fn base_extension() -> Extension {
         vm_ring_s: 20,
         record_mode: Default::default(),
         record_on_demand: false,
+        allowed_networks: Vec::new(),
         // Fisso: l'ora corrente può contenere le cifre del PIN cercate dai test.
         created_at: DateTime::from_millis(0),
     }

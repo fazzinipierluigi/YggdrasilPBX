@@ -60,7 +60,11 @@ fn routes_and_trunk_auth_mode_up(db: &Database) -> BoxFuture<'_, Result<(), DbEr
     })
 }
 
-async fn drop_index_if_present(db: &Database, collection: &str, name: &str) -> Result<(), DbError> {
+pub(crate) async fn drop_index_if_present(
+    db: &Database,
+    collection: &str,
+    name: &str,
+) -> Result<(), DbError> {
     match db.collection::<Document>(collection).drop_index(name).await {
         Ok(()) => Ok(()),
         Err(error)

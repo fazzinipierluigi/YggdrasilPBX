@@ -234,6 +234,29 @@ pub fn validate_cid_prefix(value: &str) -> Result<(), TelephonyError> {
     }
 }
 
+/// Reti ammesse di un interno: al massimo
+/// [`crate::security::MAX_ALLOWED_NETWORKS`] CIDR validi. Restituisce le reti
+/// normalizzate, senza doppioni (la prima occorrenza resta al suo posto).
+pub fn validate_allowed_networks(
+    networks: &[String],
+) -> Result<Vec<crate::security::Cidr>, TelephonyError> {
+    if networks.len() > crate::security::MAX_ALLOWED_NETWORKS {
+        return Err(TelephonyError::InvalidValue(format!(
+            "reti ammesse: al massimo {}",
+            crate::security::MAX_ALLOWED_NETWORKS
+        )));
+    }
+    let mut parsed: Vec<crate::security::Cidr> = Vec::with_capacity(networks.len());
+    for text in networks {
+        let cidr = crate::security::Cidr::parse(text)
+            .map_err(|e| TelephonyError::InvalidValue(format!("reti ammesse: {e}")))?;
+        if !parsed.contains(&cidr) {
+            parsed.push(cidr);
+        }
+    }
+    Ok(parsed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
