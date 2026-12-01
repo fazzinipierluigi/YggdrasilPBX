@@ -1,7 +1,7 @@
 # STATE
 
 Aggiornato: 2026-12-01 (Fase 2, pezzo 6 — registrazioni ed esportazione del registro —
-completato sul branch `feat/phase2-recordings`, pronto per il merge; pezzo 5 unito in `develop`
+unito in `develop` il 2026-12-01; pezzo 5 unito in `develop`
 il 2026-11-30; la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
@@ -667,7 +667,7 @@ Backlog per la Fase 11 (dal pezzo 6):
   registrazione SIP della 16j (REGISTER) e la sincronizzazione della coda «entro 40 s» della
   16i. Da indagare e rendere stabili.
 
-**Pronto per il merge in `develop`.** Prossimo: merge locale in `develop`.
+**Unito in `develop` il 2026-12-01.** Prossimo: sicurezza (catalogo §9), poi backup (§11).
 
 Storico (pezzo 5):
 Fase 2, pezzo 5 (segreteria nativa e conferenze via ARI) unito in `develop` il 2026-11-30
