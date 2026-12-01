@@ -45,7 +45,8 @@ use crate::ui::status;
 use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
     classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes, paging, parking, queues,
-    ring_groups, route_rules, schedules, secretary_filter, settings, sounds, trunk_pricing, trunks,
+    ring_groups, route_rules, schedules, secretary_filter, security, settings, sounds,
+    trunk_pricing, trunks,
 };
 
 pub use crate::ui::poll::Poll;
@@ -145,6 +146,8 @@ pub enum Purpose {
     /// il numero che lega la risposta al suo avviso.
     Command(u32),
     PlatformTrunks,
+    /// Una scheda della sezione Sicurezza della piattaforma.
+    Security(crate::ui::security::SecurityTab),
     /// Invio del modulo aperto.
     Submit,
     /// Risposta di una sezione di gestione (con la sezione: una risposta
@@ -214,6 +217,12 @@ impl Notice {
 pub enum Submit {
     RejectTrunk(PlatformTrunkTarget),
     RevokeTrunk(PlatformTrunkTarget),
+    /// Rete aggiunta, accesso ai servizi, blocco manuale e impostazioni
+    /// del rilevamento (sezione Sicurezza).
+    SecurityNetwork,
+    SecurityAccess,
+    SecurityBan,
+    SecuritySettings,
     Extension(Save),
     Queue(Save),
     Trunk(Save),
@@ -262,6 +271,10 @@ impl Submit {
                 target: target.clone(),
                 reason: reason_value(form)?,
             }),
+            Self::SecurityNetwork => security::network_op(form),
+            Self::SecurityAccess => Ok(security::access_op(form)),
+            Self::SecurityBan => security::ban_op(form),
+            Self::SecuritySettings => security::settings_op(form),
             Self::Extension(save) => extensions::op(save, form),
             Self::Queue(save) => queues::op(save, form),
             Self::Trunk(save) => trunks::op(save, form),
@@ -294,6 +307,10 @@ impl Submit {
         match self {
             Self::RejectTrunk(target) => crate::ui::platform_trunks::outcome("rifiutato", target),
             Self::RevokeTrunk(target) => crate::ui::platform_trunks::outcome("revocato", target),
+            Self::SecurityNetwork => security::network_done(form),
+            Self::SecurityAccess => security::access_done(),
+            Self::SecurityBan => security::ban_done(form),
+            Self::SecuritySettings => security::settings_done(),
             Self::Extension(save) => extensions::done(save, form),
             Self::Queue(save) => queues::done(save, form),
             Self::Trunk(save) => trunks::done(save, form),
@@ -728,6 +745,7 @@ impl App {
             Purpose::DashboardCounts
             | Purpose::Calls
             | Purpose::PlatformTrunks
+            | Purpose::Security(..)
             | Purpose::Cdr(..)
             | Purpose::Settings
             | Purpose::Timezone
