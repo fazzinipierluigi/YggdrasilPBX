@@ -55,7 +55,8 @@ sha2 = "0.10.9"
 # `cargo info jiff` (stessa versione già nel Cargo.lock).
 # `tzdb-bundle-always`: copia del database dei fusi nel binario, usata solo
 # se manca quella del sistema (che resta prioritaria).
-jiff = { version = "0.2.37", features = ["tzdb-bundle-always"] }
+# `serde`: istanti `Timestamp` nel manifesto e nel riepilogo dei backup.
+jiff = { version = "0.2.37", features = ["tzdb-bundle-always", "serde"] }
 # TUI di amministrazione: `cargo info ratatui`, crossterm della stessa major
 # usata da ratatui (feature `crossterm_0_29`).
 ratatui = "0.30.2"
