@@ -330,6 +330,8 @@ diagnostica() {
             echo "-- $f"
             tail -n 100 "$f" 2>&1 || true
         done
+        echo "== /var/log/yggdrasil/asterisk.log e security.log (ultime 60 righe)"
+        tail -n 60 /var/log/yggdrasil/asterisk.log /var/log/yggdrasil/security.log 2>&1 || true
         echo "== ultime righe dei log di install.sh"
         tail -n 30 /root/install-*.log 2>&1 || true
     } | SECRET_1="$session_key" SECRET_2="$ari_password" SECRET_3="$ari_credentials" \
@@ -6012,7 +6014,7 @@ check "audit letto da MongoDB" mongo_rec audit
 echo "   audit: $(grep '^cdr\.export' "$rec_relay_file" | tail -n 2 | tr '\n' '|')"
 # Le date dei filtri sono gli istanti in RFC 3339 (inizio del giorno di «da»).
 check "audit: due esportazioni (mrossi e registro) con il numero di righe e i filtri" \
-    test "$(grep -cE "^cdr\.export righe=[1-9][0-9]*;numero=;da=${rec_today}T[^;]*;a=[^;]+;direzione=;esito= (mrossi|registro)$" "$rec_relay_file")" -ge 2
+    test "$(grep -cE "^cdr\.export righe=[1-9][0-9]*;numero=no;da=${rec_today}T[^;]*;a=[^;]+;direzione=;esito= (mrossi|registro)$" "$rec_relay_file")" -ge 2
 
 echo "-- 16. cancellazione per scadenza: anteprima, giro della pulizia dopo il riavvio, file orfano"
 check "una registrazione (coda 640, ${rec_queue_id:-nessuna}) finita 3 giorni fa" mongo_rec invecchia "$rec_queue_id"
@@ -6087,6 +6089,478 @@ check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since 
 check "nessun canale rimasto in Asterisk" wait_for 10 ari_channels_are_zero
 rm -rf "$ca_log" /root/rec-new.py /root/rec-csv.py /root/rec-seen.txt /root/sv-cut-ari.py /root/sv-cdr.py \
     "$rec_relay_file" "$rec_root/2020"
+
+echo "== 16m. sicurezza con SIPp: blocchi automatici e sblocco, reti fidate, scansione, reload con una chiamata in corso, login web, dietro proxy, reti ammesse, solo fidate, scadenza, controllo dell'hardening, rotazione di security.log"
+# Gli IP dei container: $SIPP_PHONE_IP (telefoni, l'IP da bloccare),
+# $SIPP_ALT_IP (secondo IP pulito: il suo trunk alt è stato cancellato in 16h)
+# e $SIPP_PROVIDER_IP (trunk prov, sempre fidato: zona implicita). Interni
+# nuovi: 170 (REGISTER dal container dei telefoni, porta 5077), 171 (dal
+# container alt, porta 5090, risponde alla chiamata del caso 5) e 172 (reti
+# ammesse: solo $SIPP_ALT_IP, porta 5091). Rotta in entrata «sicurezza»
+# (DID 0612000070 -> 171). Tutto passa dalla REST di piattaforma
+# /platform/security/... (sessione di piattaforma, da 127.0.0.1: loopback,
+# sempre fidato). Il trunk reg della 16c ha l'host $SIPP_PHONE_IP: lo si
+# cancella, altrimenti l'IP dei telefoni sarebbe un host di trunk, fidato e
+# mai bloccato. Il servizio viene riavviato per il caso 6 (configurazione
+# behind_proxy di breve durata) prima degli altri casi: il riavvio azzera
+# anche la memoria delle autenticazioni riuscite (moltiplicatore ×4 della
+# soglia di sip_password), così 5 password errate bastano.
+# Soglie predefinite (spec §3 e scostamenti): sip_password 5 eventi
+# (ChallengeResponseFailed con un account esistente, FailedACL delle reti
+# ammesse, due per tentativo), sip_scan 3 account inesistenti distinti
+# (InvalidAccountID), web_login 10 login falliti. Durata base 1 ora.
+#
+# Limiti della prova (scritti anche nel report del Task 10):
+# - l'ACL globale risponde 403 senza scrivere eventi: le richieste respinte
+#   non compaiono negli eventi;
+# - caso 11: le righe che Asterisk scrive fra la copia e lo svuotamento di
+#   security.log si perdono (pochi millisecondi, scritto in log_file.rs);
+#   il primo account della scansione può cadere prima o dopo la rotazione,
+#   dipende dal giro del supervisore (ogni 5 s).
+sec_log=/var/log/yggdrasil/security.log
+sec_acl=/etc/yggdrasil/asterisk/pjsip.conf
+sec_badpass=passwordsbagliata16m
+sec_spoof=203.0.113.9
+# sec_get <nome> <percorso>: GET della REST di piattaforma; stampa il codice.
+sec_get() {
+    api "sec-$1" GET "$2" "$platform_cookie"
+}
+# sec_send <nome> <metodo> <percorso> [JSON]: modifica con la sessione di
+# piattaforma; stampa il codice.
+sec_send() {
+    if [ $# -gt 3 ]; then
+        api_json "sec-$1" "$2" "$3" "$platform_cookie" "$4"
+    else
+        api "sec-$1" "$2" "$3" "$platform_cookie"
+    fi
+}
+# sec_ban_id <ip> <regola>: id del blocco attivo di <ip> con quella regola,
+# o nulla.
+sec_ban_id() {
+    sec_get bans /platform/security/bans >/dev/null
+    json_get /root/ui-sec-bans.body "next((b['id'] for b in d if b['ip'] == '$1' and b['rule'] == '$2'), '')"
+}
+sec_banned() {
+    [ -n "$(sec_ban_id "$1" "$2")" ]
+}
+# sec_ban_field <ip> <regola> <espressione Python su b>.
+sec_ban_field() {
+    sec_get bans /platform/security/bans >/dev/null
+    json_get /root/ui-sec-bans.body "next((($3) for b in d if b['ip'] == '$1' and b['rule'] == '$2'), '')"
+}
+# sec_not_banned <ip>: nessun blocco attivo per <ip>.
+sec_not_banned() {
+    [ "$(sec_get bans /platform/security/bans)" = "200" ] &&
+        [ "$(json_get /root/ui-sec-bans.body "len([b for b in d if b['ip'] == '$1'])")" = "0" ]
+}
+# sec_unban <ip> <regola>: toglie il blocco attivo via REST (204).
+sec_unban() {
+    local id
+    id=$(sec_ban_id "$1" "$2")
+    [ -n "$id" ] && [ "$(sec_send unban DELETE "/platform/security/bans/$id")" = "204" ]
+}
+# sec_events <ip> <esito> [regola]: quanti eventi in memoria per <ip> con
+# quell'esito (e quella regola).
+sec_events() {
+    sec_get events /platform/security/events >/dev/null
+    json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$1' and e['outcome'] == '$2' and ('${3:-}' == '' or e['rule'] == '${3:-}')])"
+}
+sec_events_at_least() {
+    local count
+    count=$(sec_events "$1" "$2" "${4:-}")
+    [ -n "$count" ] && [ "$count" -ge "$3" ]
+}
+# sec_add_network <rete> <zona>, sec_remove_network <rete>.
+sec_add_network() {
+    [ "$(sec_send rete POST /platform/security/networks "{\"network\":\"$1\",\"zone\":\"$2\",\"note\":\"prova 16m\"}")" = "201" ]
+}
+sec_remove_network() {
+    [ "$(sec_send rete-via DELETE "/platform/security/networks/${1//\//%2F}")" = "204" ]
+}
+sec_acl_has() {
+    grep -qxF -- "$1" "$sec_acl"
+}
+sec_acl_lacks() {
+    ! grep -qxF -- "$1" "$sec_acl"
+}
+# Registrazioni con SIPp (vedi packaging/test/sipp/register-*.xml):
+# sec_reg <tel|alt> <interno> <porta>: riuscita (200);
+# sec_refused <tel|alt> <utente> <password> <porta>: rifiutata dopo la sfida
+#   (401 o 403 alla REGISTER con le credenziali);
+# sec_scan <tel|alt> <account inesistente> <porta>: due InvalidAccountID;
+# sec_blocked <tel|alt> <interno> <porta>: 403 subito, senza sfida (ACL).
+sec_reg() {
+    local user="sec_user_$2" pass="sec_pass_$2"
+    sipp_relay "$1" run 30 -sf /sipp/register.xml -s "${!user}" -au "${!user}" -ap "${!pass}" \
+        -key contact_port "$3" -p "$3" -m 1 "$pbx"
+}
+sec_refused() {
+    sipp_relay "$1" run 30 -sf /sipp/register-badpass.xml -s "$2" -au "$2" -ap "$3" \
+        -key contact_port "$4" -p "$4" -m 1 "$pbx"
+}
+sec_scan() {
+    sipp_relay "$1" run 30 -sf /sipp/register-unknown.xml -s "$2" -au "$2" -ap qualunque \
+        -key contact_port "$3" -p "$3" -m 1 "$pbx"
+}
+sec_blocked() {
+    local user="sec_user_$2" pass="sec_pass_$2"
+    sipp_relay "$1" run 30 -sf /sipp/register-blocked.xml -s "${!user}" -au "${!user}" -ap "${!pass}" \
+        -key contact_port "$3" -p "$3" -m 1 "$pbx"
+}
+sec_endpoint_loaded() {
+    local user="sec_user_$1"
+    ca_endpoint_loaded "${!user}"
+}
+# sec_ext <interno>: crea l'interno; utente e password SIP in
+# sec_user_<interno> e sec_pass_<interno>.
+sec_ext() {
+    local status
+    status=$(api "sec-int-$1" POST "/$tenant_slug/extensions" "$acme_cookie" "number=$1&display_name=Sicurezza+$1")
+    [ "$status" = "201" ] || { echo "   POST interno $1 -> $status"; return 1; }
+    printf -v "sec_user_$1" '%s' "$(json_get "/root/ui-sec-int-$1.body" 'd["sip_username"]')"
+    printf -v "sec_pass_$1" '%s' "$(json_get "/root/ui-sec-int-$1.body" 'd["sip_password"]')"
+}
+
+echo "-- 0. dati: sessione di piattaforma, trunk reg tolto, interni, rotta; zone implicite e modo di security.log"
+sec_time=$(date +%s)
+ui_status=$(ui_request sec-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=root&password=password123' "$ui_base/platform/login")
+check "login di piattaforma -> 200 (stato $ui_status)" test "$ui_status" = "200"
+platform_cookie=$(header_values sec-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
+check "cookie della sessione di piattaforma" test -n "$platform_cookie"
+ui_status=$(api sec-x DELETE "/$tenant_slug/inbound-routes/registrato" "$acme_cookie")
+check "DELETE rotta registrato (trunk reg) (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(api sec-x DELETE "/$tenant_slug/trunks/reg" "$acme_cookie")
+check "DELETE trunk reg (host $SIPP_PHONE_IP) (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+for x in 170 171 172; do
+    check "interno $x creato" sec_ext "$x"
+done
+check "rotta DID 0612000070 -> 171" ca_did sicurezza 0612000070 extension 171
+check "reload riuscito dopo le modifiche, entro 30 s" wait_for 30 reload_ok_since "$sec_time"
+ui_status=$(sec_get reti /platform/security/networks)
+check "GET /platform/security/networks: nessuna rete, implicite loopback e $SIPP_PROVIDER_IP/32 (trunk prov), non $SIPP_PHONE_IP (stato $ui_status: $(head -c 300 /root/ui-sec-reti.body))" \
+    test "$ui_status $(json_get /root/ui-sec-reti.body "(len(d['entries']), '127.0.0.0/8' in [i['network'] for i in d['implicit']], '$SIPP_PROVIDER_IP/32' in [i['network'] for i in d['implicit']], '$SIPP_PHONE_IP/32' in [i['network'] for i in d['implicit']])")" \
+    = "200 (0, True, True, False)"
+ui_status=$(sec_get accesso /platform/security/access)
+check "GET /platform/security/access: tutti per i tre servizi (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-accesso.body '(d["sip"], d["web_tenant"], d["web_piattaforma"])')" \
+    = "200 ('tutti', 'tutti', 'tutti')"
+ui_status=$(sec_get impostazioni /platform/security/settings)
+check "GET /platform/security/settings: soglie 5/3/10, durata base 3600 s (stato $ui_status: $(head -c 300 /root/ui-sec-impostazioni.body))" \
+    test "$ui_status $(json_get /root/ui-sec-impostazioni.body '(d["sip_password"]["threshold"], d["sip_scan"]["threshold"], d["web_login"]["threshold"], d["ban_base_s"])')" \
+    = "200 (5, 3, 10, 3600)"
+cp /root/ui-sec-impostazioni.body /root/sec-impostazioni-iniziali.json
+check "security.log yggdrasil:yggdrasil 600" owner_mode_is "$sec_log" "yggdrasil:yggdrasil 600"
+check "logger.conf di Asterisk: security.log => security" \
+    grep -qxF "$sec_log => security" /etc/yggdrasil/asterisk/logger.conf
+check "modulo res_security_log.so in stato Running" module_is_running res_security_log.so
+check "pjsip.conf senza [ygg-firewall] (nessuna rete, nessun blocco)" not grep -qxF '[ygg-firewall]' "$sec_acl"
+
+echo "-- 6. login web sbagliato 10 volte: 403 anche con le credenziali giuste; X-Forwarded-For falsificato da un peer non fidato non sposta il blocco"
+# Il pannello ascolta solo su 127.0.0.1 (loopback: sempre fidato). Per
+# avere un client di rete: configurazione behind_proxy di breve durata su
+# 0.0.0.0 con trusted_proxies = loopback, e richieste dall'IP di questo
+# container ($PBX_IP), che non è un proxy fidato: il suo X-Forwarded-For
+# va ignorato. Da 127.0.0.1 (proxy fidato) l'X-Forwarded-For vale.
+cp -p "$config_file" /root/config.toml.16m
+python3 - "$config_file" <<'PYEOF'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+text = text.replace('mode = "direct_http"', 'mode = "behind_proxy"', 1)
+text = text.replace('bind_addr = "127.0.0.1"', 'bind_addr = "0.0.0.0"\ntrusted_proxies = ["127.0.0.1/32", "::1/128"]', 1)
+# Stesso file (stesso inode, proprietario e modo): solo il contenuto cambia.
+with open(path, "w") as f:
+    f.write(text)
+PYEOF
+check "config.toml in behind_proxy su 0.0.0.0, trusted_proxies loopback (root:yggdrasil 640)" \
+    test "$(grep -cxE 'mode = "behind_proxy"|bind_addr = "0.0.0.0"|trusted_proxies = \["127.0.0.1/32", "::1/128"\]' "$config_file") $(stat -c '%U:%G %a' "$config_file")" \
+    = "3 root:yggdrasil 640"
+old_main_pid=$(svc_pid)
+old_asterisk_pid=$(asterisk_pid)
+check "riavvio del servizio ($init_system) in behind_proxy" svc_restart
+check "nuovo processo principale e /healthz a 200 entro 60 s" wait_for 60 restarted_and_healthy "$old_main_pid"
+check "nuovo Asterisk in esecuzione entro 120 s" wait_for 120 new_asterisk_running "$old_asterisk_pid"
+check "ARI risponde 200 entro 60 s" wait_for 60 ari_info_is_200
+sec_pbx_base="http://$PBX_IP:8080"
+# sec_web <nome> <curl args…>: richiesta da $PBX_IP verso $PBX_IP:8080.
+sec_web() {
+    local name="$1"
+    shift
+    ui_request "$name" --interface "$PBX_IP" "$@"
+}
+sec_web_login() {
+    sec_web "$1" "${login_form[@]}" "${@:3}" --data "tenant=$tenant_slug&username=mrossi&password=$2" \
+        "$sec_pbx_base/api/tenant_login"
+}
+ui_status=$(sec_web_login sec-web-prima password123)
+check "da $PBX_IP il login giusto passa prima dei tentativi (303, stato $ui_status)" test "$ui_status" = "303"
+sec_web_statuses=""
+for i in $(seq 1 10); do
+    sec_web_statuses+="$(sec_web_login sec-web-errato "$sec_badpass" -H "X-Forwarded-For: $sec_spoof") "
+done
+check "10 login sbagliati da $PBX_IP con X-Forwarded-For: $sec_spoof: nessun 403 né 5xx (stati: $sec_web_statuses)" \
+    not grep -qE '(^| )(403|5[0-9][0-9]|000) ' <<<"$sec_web_statuses"
+check "blocco web_login di $PBX_IP entro 15 s" wait_for 15 sec_banned "$PBX_IP" web_login
+check "il blocco ha ambito web, dura 3600 s, recidiva 0, senza autore" \
+    test "$(sec_ban_field "$PBX_IP" web_login '(b["scope"], b["end"] - b["start"], b["recidive"], b["by"])')" = "('web', 3600, 0, None)"
+check "nessun blocco per l'IP falsificato $sec_spoof" sec_not_banned "$sec_spoof"
+ui_status=$(sec_web_login sec-web-giusto password123)
+check "da $PBX_IP con le credenziali giuste: 403 (stato $ui_status)" test "$ui_status" = "403"
+check "il 403 dice solo «Accesso non consentito da questa rete», senza cookie" \
+    test "$(cat /root/ui-sec-web-giusto.body) $(header_values sec-web-giusto set-cookie | wc -l)" = "Accesso non consentito da questa rete 0"
+ui_status=$(sec_web_login sec-web-falso password123 -H "X-Forwarded-For: $sec_spoof")
+check "da $PBX_IP con X-Forwarded-For: $sec_spoof (peer non fidato, header ignorato): 403 (stato $ui_status)" \
+    test "$ui_status" = "403"
+ui_status=$(sec_web sec-web-pagina "$sec_pbx_base/$tenant_slug/login")
+check "da $PBX_IP anche la pagina di login: 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(sec_web sec-web-salute "$sec_pbx_base/healthz")
+check "da $PBX_IP /healthz resta raggiungibile (200, stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ui_request sec-proxy-altro "${login_form[@]}" -H "X-Forwarded-For: $sec_spoof" \
+    --data "tenant=$tenant_slug&username=mrossi&password=password123" "$ui_base/api/tenant_login")
+check "dal proxy fidato (127.0.0.1) per il client $sec_spoof: login 303 (stato $ui_status)" test "$ui_status" = "303"
+ui_status=$(ui_request sec-proxy-bloccato "${login_form[@]}" -H "X-Forwarded-For: $PBX_IP" \
+    --data "tenant=$tenant_slug&username=mrossi&password=password123" "$ui_base/api/tenant_login")
+check "dal proxy fidato (127.0.0.1) per il client $PBX_IP: 403 (stato $ui_status)" test "$ui_status" = "403"
+check "eventi: 10 login falliti di $PBX_IP (9 contati, l'ultimo blocca), nessuno di $sec_spoof" \
+    test "$(sec_events "$PBX_IP" contato web_login) $(sec_events "$PBX_IP" blocco web_login) $(sec_events "$sec_spoof" contato)" = "9 1 0"
+check "sblocco di $PBX_IP via REST (204)" sec_unban "$PBX_IP" web_login
+ui_status=$(sec_web_login sec-web-dopo password123)
+check "da $PBX_IP dopo lo sblocco il login passa (303, stato $ui_status)" test "$ui_status" = "303"
+cat /root/config.toml.16m >"$config_file"
+check "config.toml di nuovo identico (direct_http su 127.0.0.1), root:yggdrasil 640" \
+    test "$(cmp -s "$config_file" /root/config.toml.16m && echo identico) $(stat -c '%U:%G %a' "$config_file")" = "identico root:yggdrasil 640"
+rm -f /root/config.toml.16m
+old_main_pid=$(svc_pid)
+old_asterisk_pid=$(asterisk_pid)
+check "riavvio del servizio ($init_system) in direct_http" svc_restart
+check "nuovo processo principale e /healthz a 200 entro 60 s" wait_for 60 restarted_and_healthy "$old_main_pid"
+check "nuovo Asterisk in esecuzione entro 120 s" wait_for 120 new_asterisk_running "$old_asterisk_pid"
+check "ARI risponde 200 entro 60 s" wait_for 60 ari_info_is_200
+check "il pannello non ascolta più su $PBX_IP" test "$(sec_web sec-web-chiuso "$sec_pbx_base/healthz")" = "000"
+for x in 170 171 172; do
+    check "endpoint di $x caricato" wait_for 30 sec_endpoint_loaded "$x"
+done
+
+echo "-- 1. password sbagliata 5 volte dal telefono: IP bloccato (sip_password), REGISTER giusta rifiutata con 403; un altro IP si registra"
+for i in 1 2 3 4 5; do
+    check "tentativo $i: REGISTER di 170 da $SIPP_PHONE_IP con la password sbagliata rifiutata dopo la sfida" \
+        sec_refused tel "$sec_user_170" "$sec_badpass" 5077
+done
+check "blocco sip_password di $SIPP_PHONE_IP in security_bans entro 15 s" wait_for 15 sec_banned "$SIPP_PHONE_IP" sip_password
+check "il blocco ha ambito sip, dura 3600 s, recidiva 0" \
+    test "$(sec_ban_field "$SIPP_PHONE_IP" sip_password '(b["scope"], b["end"] - b["start"], b["recidive"])')" = "('sip', 3600, 0)"
+check "eventi: 4 contati e 1 blocco per $SIPP_PHONE_IP (sip_password)" \
+    test "$(sec_events "$SIPP_PHONE_IP" contato sip_password) $(sec_events "$SIPP_PHONE_IP" blocco sip_password)" = "4 1"
+check "pjsip.conf: [ygg-firewall] con deny = $SIPP_PHONE_IP/32 entro 15 s" wait_for 15 sec_acl_has "deny = $SIPP_PHONE_IP/32"
+check "REGISTER di 170 (con la password giusta) da $SIPP_PHONE_IP: 403 senza sfida entro 30 s" \
+    wait_for 30 sec_blocked tel 170 5077
+check "171 si registra da $SIPP_ALT_IP (porta 5090)" sec_reg alt 171 5090
+check "un blocco SIP non tocca il web: GET /$tenant_slug/login da 127.0.0.1 -> 200" \
+    test "$(ui_request sec-web-sip "$ui_base/$tenant_slug/login")" = "200"
+
+echo "-- 2. sblocco via REST: la registrazione torna a funzionare"
+check "DELETE /platform/security/bans/{id} -> 204" sec_unban "$SIPP_PHONE_IP" sip_password
+check "nessun blocco attivo per $SIPP_PHONE_IP" sec_not_banned "$SIPP_PHONE_IP"
+check "lo storico dei 30 giorni tiene il blocco tolto" \
+    test "$(sec_get storico '/platform/security/bans?history=true') $(json_get /root/ui-sec-storico.body "len([b for b in d if b['ip'] == '$SIPP_PHONE_IP' and b['rule'] == 'sip_password'])")" = "200 1"
+check "170 si registra di nuovo da $SIPP_PHONE_IP entro 30 s" wait_for 30 sec_reg tel 170 5077
+check "pjsip.conf: nessun deny per $SIPP_PHONE_IP" sec_acl_lacks "deny = $SIPP_PHONE_IP/32"
+
+echo "-- 3. con $SIPP_PHONE_IP fra le reti fidate 10 password sbagliate non bloccano"
+check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+sec_ignored_before=$(sec_events "$SIPP_PHONE_IP" ignorato_fidato)
+for i in $(seq 1 10); do
+    check "tentativo $i: REGISTER di 170 da $SIPP_PHONE_IP con la password sbagliata rifiutata dopo la sfida" \
+        sec_refused tel "$sec_user_170" "$sec_badpass" 5077
+done
+check "eventi: 10 tentativi di $SIPP_PHONE_IP ignorati perché fidato, entro 10 s" \
+    wait_for 10 sec_events_at_least "$SIPP_PHONE_IP" ignorato_fidato "$((sec_ignored_before + 10))"
+check "nessun blocco per $SIPP_PHONE_IP" sec_not_banned "$SIPP_PHONE_IP"
+check "170 si registra da $SIPP_PHONE_IP" sec_reg tel 170 5077
+check "DELETE /platform/security/networks/$SIPP_PHONE_IP%2F32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
+
+echo "-- 4 e 5. scansione di 3 account inesistenti: blocco sip_scan; una chiamata in corso fra due IP non bloccati sopravvive al reload dell'ACL"
+check "UAS di 171 in ascolto su $SIPP_ALT_IP:5090" sipp_relay alt start uas-171 -sf /sipp/uas.xml -p 5090 -m 1
+check "il provider ($SIPP_PROVIDER_IP) chiama il DID 0612000070, 40 s, dalla porta 5064" \
+    sipp_relay prov start sec-lunga -sf /sipp/call-noauth.xml -s 0612000070 -d 40000 -p 5064 -m 1 "$pbx"
+check "la chiamata è in corso: 2 canali in Asterisk entro 15 s" wait_for 15 ari_channels_are 2
+sec_reloads_before=$(status_field 'd["asterisk"]["reloads"]')
+for account in sondaygg1 sondaygg2 sondaygg3; do
+    check "REGISTER di $account (inesistente) da $SIPP_PHONE_IP rifiutata" sec_scan tel "$account" 5077
+done
+check "blocco sip_scan di $SIPP_PHONE_IP entro 15 s" wait_for 15 sec_banned "$SIPP_PHONE_IP" sip_scan
+check "il blocco sip_scan ha ambito sip e recidiva 1 (secondo blocco SIP dell'IP in 24 ore): 7200 s" \
+    test "$(sec_ban_field "$SIPP_PHONE_IP" sip_scan '(b["scope"], b["recidive"], b["end"] - b["start"])')" = "('sip', 1, 7200)"
+check "pjsip.conf: deny = $SIPP_PHONE_IP/32 entro 15 s" wait_for 15 sec_acl_has "deny = $SIPP_PHONE_IP/32"
+check "reload dell'ACL fatto (reloads oltre $sec_reloads_before) entro 15 s" wait_for 15 reloads_above "$sec_reloads_before"
+check "REGISTER di 170 da $SIPP_PHONE_IP: 403 entro 30 s" wait_for 30 sec_blocked tel 170 5077
+check "dopo il reload la chiamata è ancora in corso: 2 canali" ari_channels_are 2
+check "la chiamata finisce normalmente (SIPp del provider: codice 0)" sipp_relay prov wait sec-lunga 60
+check "171 ha risposto e ha ricevuto il BYE (SIPp di 171: codice 0)" sipp_relay alt wait uas-171 30
+check "nessun canale rimasto" wait_for 10 ari_channels_are_zero
+check "sblocco di $SIPP_PHONE_IP via REST" sec_unban "$SIPP_PHONE_IP" sip_scan
+
+echo "-- 7. «Reti ammesse»: 172 si registra dalla rete ammessa ed è rifiutato da un'altra, anche con la password giusta"
+sec_time=$(date +%s)
+ui_status=$(api sec-ammesse PUT "/$tenant_slug/extensions/172/options" "$acme_cookie" "allowed_networks=$SIPP_ALT_IP/32")
+check "PUT /extensions/172/options allowed_networks=$SIPP_ALT_IP/32 -> 200 (stato $ui_status: $(head -c 200 /root/ui-sec-ammesse.body))" \
+    test "$ui_status" = "200"
+check "GET /extensions/172: allowed_networks [$SIPP_ALT_IP/32]" \
+    test "$(api sec-ammesse-get GET "/$tenant_slug/extensions/172" "$acme_cookie") $(json_get /root/ui-sec-ammesse-get.body 'd["allowed_networks"]')" \
+    = "200 ['$SIPP_ALT_IP/32']"
+check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$sec_time"
+check "pjsip.conf: la sezione dell'endpoint di 172 ha deny = 0.0.0.0/0.0.0.0, deny = ::/0 e permit = $SIPP_ALT_IP/32" \
+    python3 -c '
+import sys
+text, name, net = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3]
+section = text.split("[" + name + "]", 1)[1].split("\n[", 1)[0].splitlines()
+need = ["deny = 0.0.0.0/0.0.0.0", "deny = ::/0", "permit = " + net]
+sys.exit(0 if all(line in section for line in need) else 1)
+' "$sec_acl" "$sec_user_172" "$SIPP_ALT_IP/32"
+check "172 si registra da $SIPP_ALT_IP (porta 5091)" sec_reg alt 172 5091
+sec_acl_before=$(sec_events "$SIPP_PHONE_IP" contato sip_password)
+check "172 da $SIPP_PHONE_IP con la password giusta: rifiutato dopo la sfida (401)" \
+    sec_refused tel "$sec_user_172" "$sec_pass_172" 5077
+check "eventi: due FailedACL di $SIPP_PHONE_IP contati per sip_password, entro 10 s" \
+    wait_for 10 sec_events_at_least "$SIPP_PHONE_IP" contato "$((sec_acl_before + 2))" sip_password
+check "nessun blocco per $SIPP_PHONE_IP (soglia ×4: autenticazioni riuscite da quell'IP)" sec_not_banned "$SIPP_PHONE_IP"
+
+echo "-- 8. «solo fidate» per SIP: un IP non fidato è rifiutato, uno fidato passa; il trunk prov resta ammesso"
+ui_status=$(sec_send accesso PUT /platform/security/access '{"sip":"solo_fidate","web_tenant":"tutti","web_piattaforma":"tutti"}')
+check "PUT /platform/security/access sip=solo_fidate -> 200 (stato $ui_status: $(head -c 200 /root/ui-sec-accesso.body))" \
+    test "$ui_status" = "200"
+check "pjsip.conf: deny = 0.0.0.0/0 e permit = $SIPP_PROVIDER_IP/32 (trunk prov) entro 15 s" \
+    wait_for 15 sh -c 'grep -qxF "deny = 0.0.0.0/0" "$1" && grep -qxF "permit = $2/32" "$1"' sh "$sec_acl" "$SIPP_PROVIDER_IP"
+check "REGISTER di 170 da $SIPP_PHONE_IP (non fidato): 403 entro 30 s" wait_for 30 sec_blocked tel 170 5077
+check "REGISTER di 171 da $SIPP_ALT_IP (non fidato): 403" sec_blocked alt 171 5090
+check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+check "pjsip.conf: permit = $SIPP_PHONE_IP/32 entro 15 s" wait_for 15 sec_acl_has "permit = $SIPP_PHONE_IP/32"
+check "170 si registra da $SIPP_PHONE_IP (fidato) entro 30 s" wait_for 30 sec_reg tel 170 5077
+ui_status=$(sec_send accesso PUT /platform/security/access '{"sip":"tutti","web_tenant":"tutti","web_piattaforma":"tutti"}')
+check "PUT /platform/security/access sip=tutti -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "DELETE della rete fidata $SIPP_PHONE_IP/32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
+check "pjsip.conf senza deny = 0.0.0.0/0 entro 15 s" wait_for 15 sec_acl_lacks "deny = 0.0.0.0/0"
+check "171 si registra di nuovo da $SIPP_ALT_IP entro 30 s" wait_for 30 sec_reg alt 171 5090
+
+echo "-- 9. durata base di 1 minuto: il blocco scade e riapre l'accesso"
+python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["ban_base_s"] = 60
+print(json.dumps(d))
+' /root/sec-impostazioni-iniziali.json >/root/sec-impostazioni-60.json
+ui_status=$(sec_send impostazioni PUT /platform/security/settings "$(cat /root/sec-impostazioni-60.json)")
+check "PUT /platform/security/settings ban_base_s=60 -> 200 (stato $ui_status: $(head -c 200 /root/ui-sec-impostazioni.body))" \
+    test "$ui_status $(json_get /root/ui-sec-impostazioni.body 'd["ban_base_s"]')" = "200 60"
+for account in sondaygg4 sondaygg5 sondaygg6; do
+    check "REGISTER di $account (inesistente) da $SIPP_ALT_IP rifiutata" sec_scan alt "$account" 5090
+done
+check "blocco sip_scan di $SIPP_ALT_IP entro 15 s" wait_for 15 sec_banned "$SIPP_ALT_IP" sip_scan
+check "il blocco dura 60 s (primo blocco dell'IP, recidiva 0)" \
+    test "$(sec_ban_field "$SIPP_ALT_IP" sip_scan '(b["end"] - b["start"], b["recidive"])')" = "(60, 0)"
+check "REGISTER di 171 da $SIPP_ALT_IP: 403 entro 30 s" wait_for 30 sec_blocked alt 171 5090
+sec_expiry_start=$SECONDS
+check "il blocco scade da solo entro 120 s" wait_for 120 sec_not_banned "$SIPP_ALT_IP"
+echo "   blocco sparito dopo $((SECONDS - sec_expiry_start)) s"
+check "pjsip.conf senza deny per $SIPP_ALT_IP entro 15 s" wait_for 15 sec_acl_lacks "deny = $SIPP_ALT_IP/32"
+check "171 si registra di nuovo da $SIPP_ALT_IP entro 30 s" wait_for 30 sec_reg alt 171 5090
+ui_status=$(sec_send impostazioni PUT /platform/security/settings "$(cat /root/sec-impostazioni-iniziali.json)")
+check "impostazioni di nuovo quelle iniziali (durata base 3600 s, stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-impostazioni.body 'd["ban_base_s"]')" = "200 3600"
+
+echo "-- 11. rotazione di security.log oltre 10 MiB: nessun evento perso"
+# Righe senza SecurityEvent (il lettore le salta) fino a 10 MiB e 1 KiB: il
+# supervisore ruota al giro successivo (ogni 5 s). Il primo account della
+# scansione arriva subito dopo il riempimento, gli altri due dopo la
+# rotazione: il blocco sip_scan (3 account distinti) prova che il conteggio
+# attraversa la rotazione.
+rm -f "$sec_log.1"
+python3 - "$sec_log" <<'PYEOF'
+import os, sys
+path = sys.argv[1]
+line = b"[2026-12-02 00:00:00] SECURITY[1] res_security_log.c: riempimento della prova di rotazione\n"
+target = 10 * 1024 * 1024 + 1024
+size = os.path.getsize(path)
+with open(path, "ab") as f:
+    f.write(line * ((target - size) // len(line) + 1))
+PYEOF
+check "security.log oltre 10 MiB ($(stat -c %s "$sec_log") byte), sempre yggdrasil:yggdrasil 600" \
+    test "$(stat -c %s "$sec_log")" -gt 10485760 -a "$(stat -c '%U:%G %a' "$sec_log")" = "yggdrasil:yggdrasil 600"
+check "REGISTER di sondaygg7 (inesistente) da $SIPP_PHONE_IP rifiutata" sec_scan tel sondaygg7 5077
+sec_rotated() {
+    [ "$(stat -c %s "$sec_log.1" 2>/dev/null || echo 0)" -gt 10485760 ] && [ "$(stat -c %s "$sec_log")" -lt 1048576 ]
+}
+check "rotazione entro 20 s: security.log.1 oltre 10 MiB, security.log svuotato" wait_for 20 sec_rotated
+check "security.log.1 yggdrasil:yggdrasil 600" owner_mode_is "$sec_log.1" "yggdrasil:yggdrasil 600"
+echo "   sondaygg7 nel file ruotato: $(grep -c 'AccountID="sondaygg7"' "$sec_log.1" || true), nel file nuovo: $(grep -c 'AccountID="sondaygg7"' "$sec_log" || true)"
+check "nessun blocco di $SIPP_PHONE_IP prima degli altri due account" sec_not_banned "$SIPP_PHONE_IP"
+for account in sondaygg8 sondaygg9; do
+    check "REGISTER di $account (inesistente) da $SIPP_PHONE_IP rifiutata" sec_scan tel "$account" 5077
+done
+check "blocco sip_scan di $SIPP_PHONE_IP entro 15 s: il primo account, prima della rotazione, è stato contato" \
+    wait_for 15 sec_banned "$SIPP_PHONE_IP" sip_scan
+check "sblocco di $SIPP_PHONE_IP via REST" sec_unban "$SIPP_PHONE_IP" sip_scan
+
+echo "-- 10. yggdrasil check-security: codice 0, nessun errore, solo gli avvisi attesi"
+# Avvisi attesi sull'installazione di prova: nessuno (direct_http su
+# 127.0.0.1, ARI su 127.0.0.1, AMI spento, file 0600/0640, canale security
+# letto, rilevamento acceso, password generate, nessuna rete fidata,
+# piattaforma inizializzata, servizio non root con NoNewPrivs). Elenco degli
+# id ammessi come avviso, separati da spazi:
+sec_expected_warnings=""
+check "reti, accesso e blocchi di nuovo vuoti prima del controllo" \
+    test "$(sec_get reti /platform/security/networks) $(json_get /root/ui-sec-reti.body 'len(d["entries"])') $(sec_get bans /platform/security/bans) $(json_get /root/ui-sec-bans.body 'len(d)')" \
+    = "200 0 200 0"
+check_status=0
+"$tui_bin" check-security --config "$config_file" >/root/check-security.out 2>&1 || check_status=$?
+sed 's/^/   | /' /root/check-security.out
+check "yggdrasil check-security --config $config_file: codice 0 (codice $check_status)" test "$check_status" -eq 0
+check "check-security: 12 controlli, nessun errore" \
+    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "12 0"
+sec_unexpected=$(sed -n 's/^\[avviso\] \([0-9]*\)\..*/\1/p' /root/check-security.out | while read -r id; do
+    case " $sec_expected_warnings " in *" $id "*) ;; *) echo "$id" ;; esac
+done | tr '\n' ' ')
+check "check-security: solo gli avvisi attesi (${sec_expected_warnings:-nessuno}; inattesi: ${sec_unexpected:-nessuno})" \
+    test -z "$sec_unexpected"
+ui_status=$(sec_get controllo /platform/security/check)
+check "GET /platform/security/check: 12 esiti, nessun errore (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d), len([c for c in d if c["level"] == "errore"]))')" = "200 (12, 0)"
+
+echo "-- privacy: nessun AccountID di prova e nessuna password nel log del servizio, in security_bans e in platform_audit"
+check "security_bans e platform_audit letti da MongoDB" mongo_rec sicurezza
+sed 's/^/   | /' "$rec_relay_file"
+check "security_bans: i blocchi della prova ($SIPP_PHONE_IP, $SIPP_ALT_IP, $PBX_IP)" \
+    test "$(grep -cE "^ban .*\"ip\":\"($SIPP_PHONE_IP|$SIPP_ALT_IP|$PBX_IP)\"" "$rec_relay_file")" -ge 5
+for action in security.network.add security.network.remove security.access.set security.ban.remove security.settings.set; do
+    check "platform_audit: $action con l'IP del client (127.0.0.1)" \
+        grep -q "^audit .*\"action\":\"$action\".*\"ip\":\"127.0.0.1\"" "$rec_relay_file"
+done
+# Etichette e valori: le password non si stampano.
+sec_private_labels=("utente SIP di 170" "utente SIP di 172" "account inesistenti sondaygg*"
+    "password sbagliata" "password SIP di 170" "password SIP di 172" "parola AccountID")
+sec_private_values=("$sec_user_170" "$sec_user_172" sondaygg "$sec_badpass" "$sec_pass_170" "$sec_pass_172" AccountID)
+for i in "${!sec_private_values[@]}"; do
+    check "${sec_private_labels[$i]}: assente da security_bans e platform_audit" \
+        not grep -qF -- "${sec_private_values[$i]}" "$rec_relay_file"
+    check "${sec_private_labels[$i]}: assente dal log del servizio" absent_from_logs "${sec_private_values[$i]}"
+done
+
+echo "-- pulizia"
+cleanup_sec_time=$(date +%s)
+ui_status=$(api sec-x DELETE "/$tenant_slug/inbound-routes/sicurezza" "$acme_cookie")
+check "DELETE rotta sicurezza (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+for x in 170 171 172; do
+    ui_status=$(api sec-x DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
+    check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$cleanup_sec_time"
+check "pjsip.conf senza [ygg-firewall]" not grep -qxF '[ygg-firewall]' "$sec_acl"
+rm -f /root/sec-impostazioni-iniziali.json /root/sec-impostazioni-60.json /root/check-security.out "$sec_log.1"
+# Il servizio è stato riavviato nel caso 6: le sezioni successive
+# confrontano con questi PID.
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
 
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione

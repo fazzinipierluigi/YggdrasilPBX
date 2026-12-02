@@ -1,8 +1,8 @@
 # STATE
 
-Aggiornato: 2026-12-01 (Fase 2, pezzo 6 — registrazioni ed esportazione del registro —
-unito in `develop` il 2026-12-01; pezzo 5 unito in `develop`
-il 2026-11-30; la Fase 1 è chiusa dal 2026-10-30)
+Aggiornato: 2026-12-02 (Fase 2, pezzo 7 — sicurezza — completato sul branch
+`feat/phase2-security`, prova end-to-end verde; pezzo 6 unito in `develop` il 2026-12-01;
+la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
@@ -636,6 +636,34 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
+Fase 2, pezzo 7 (sicurezza: firewall applicativo con reti fidate e bloccate, accesso per
+servizio, rilevamento delle intrusioni dal `security.log` di Asterisk e dai login web, blocchi
+automatici e manuali nell'ACL SIP e nel firewall HTTP, «Reti ammesse» per interno, audit di
+piattaforma, `yggdrasil check-security`; REST, web e TUI; spec
+`docs/superpowers/specs/2026-12-01-phase2-security-design.md`, piano
+`docs/superpowers/plans/2026-12-01-phase2-security.md`) completato sul branch
+`feat/phase2-security` il 2026-12-02. Dieci task con review e la prova end-to-end (sezione
+16m), verde su debian-12 (2217 verifiche, 164 della 16m) e alpine-3.22 (2218 verifiche, 164 della 16m).
+
+La prova ha trovato un difetto, corretto con un test (JOURNAL del 2026-12-02): un trunk
+cancellato, rifiutato o revocato restava fidato fino al giro DNS dei 10 minuti.
+
+Scelte del piano e scostamenti (spec, «Scostamenti decisi in esecuzione»):
+- l'ACL globale (`[ygg-firewall] type = acl`) risponde 403 senza sfida e non scrive eventi;
+- password errata = `ChallengeResponseFailed`; «Reti ammesse» = 401 con `FailedACL`, due per
+  tentativo, contati per `sip_password`;
+- `security.log` creato 0600 dal supervisore e ruotato come `asterisk.log`;
+- `X-Forwarded-For` da un proxy fidato con una voce illeggibile: 403 (si chiude per default).
+
+Limiti dichiarati: le richieste respinte dall'ACL globale non compaiono fra gli eventi; le
+righe di `security.log` scritte fra copia e svuotamento si perdono; `behind_proxy` è provato
+con richieste da 127.0.0.1, non con un proxy vero; un telefono legittimo spostato fuori dalle
+reti ammesse si blocca dopo circa 3 tentativi.
+
+**Non è ancora unito in `develop`.** Prossimo: review finale whole-branch e merge locale in
+`develop`; poi backup (catalogo §11).
+
+Storico (pezzo 6):
 Fase 2, pezzo 6 (registrazioni ed esportazione del registro chiamate; spec
 `docs/superpowers/specs/2026-11-30-phase2-recordings-design.md`) completato sul branch
 `feat/phase2-recordings` il 2026-12-01. Dieci task con review e la prova end-to-end (sezione

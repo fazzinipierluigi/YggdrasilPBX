@@ -478,6 +478,39 @@ porta si cambiano a mano nella sezione `[server]` di `/etc/yggdrasil/config.toml
 scrivibile dal servizio), a wizard completato, poi si riavvia il servizio. Non esiste un reverse proxy
 preconfigurato.
 
+### Dietro un reverse proxy (`behind_proxy`)
+
+Con `mode = "behind_proxy"` il servizio parla HTTP con un proxy che termina il TLS. L'IP del
+client, usato dal firewall applicativo, dal rilevamento dei login falliti, dall'audit di
+piattaforma e dal controllo anti-chiusura, si ricava così:
+
+```toml
+[server]
+mode = "behind_proxy"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+# Proxy di cui ci si fida (CIDR). Se manca: ["127.0.0.1/32", "::1/128"].
+trusted_proxies = ["127.0.0.1/32", "::1/128"]
+```
+
+- `trusted_proxies` è ammessa solo in `behind_proxy`: negli altri modi il servizio non parte.
+  Un valore che non è una rete (`10.0.0.0/8`, `192.0.2.7/32`, `::1/128`) è un errore di
+  configurazione.
+- `X-Forwarded-For` si legge solo se il peer TCP è fra i `trusted_proxies`. Da un peer non
+  fidato l'header si ignora e il client è il peer: chi si collega direttamente non può
+  spostare un blocco scrivendo un IP qualunque (provato dalla sezione 16m del test di
+  installazione).
+- L'header si percorre da destra a sinistra, saltando i proxy fidati: il primo IP non fidato è
+  il client. Con più proxy in catena, tutti devono essere in `trusted_proxies`.
+- Il proxy deve scrivere **IP nudi**, senza porta né parentesi quadre: `203.0.113.7` e
+  `2001:db8::7`, non `203.0.113.7:51234` né `[2001:db8::7]:443`. Una voce che non si legge come
+  IP, se arriva da un proxy fidato, rende sconosciuto il client e la richiesta riceve **403**
+  (si chiude per default: un proxy che manda valori rotti non deve aprire l'accesso). nginx con
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` scrive IP nudi.
+- Un proxy su un'altra macchina va aggiunto a `trusted_proxies`; con `bind_addr` non locale e
+  `trusted_proxies` predefinito, `yggdrasil check-security` dà un avviso.
+
 ## TUI di amministrazione
 
 `yggdrasil tui` è l'interfaccia da terminale (SSH) dello stesso servizio: stesse pagine e stesse
@@ -1496,6 +1529,40 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     - `RecordingFinished` contro la guardia di 10 s si distingue solo dal tempo di raccolta
       (0 s nelle esecuzioni);
     - il trasferimento cieco lo chiude il telefono dopo il 202, come un UA reale.
+16m. sicurezza con SIPp (firewall applicativo, rilevamento delle intrusioni, controllo
+    dell'hardening). IP dei container: telefoni (`SIPP_PHONE_IP`, l'IP da bloccare), secondo
+    IP pulito (`SIPP_ALT_IP`) e provider (`SIPP_PROVIDER_IP`, host del trunk `prov`, zona
+    implicita fidata). Il trunk `reg` della 16c, che ha l'host dei telefoni, si cancella prima:
+    altrimenti quell'IP sarebbe fidato. Interni 170-172, rotta DID `0612000070` -> 171. Tre
+    scenari SIPp nuovi: `register-badpass.xml` (rifiutata dopo la sfida, 401 o 403),
+    `register-unknown.xml` (account inesistente) e `register-blocked.xml` (403 subito, ACL). La
+    REST `/platform/security/...` si usa da 127.0.0.1; un'operazione nuova del relay
+    (`rec-richiesta`, `sicurezza`) legge `security_bans` e `platform_audit`. Casi provati:
+    - 10 login web sbagliati da `$PBX_IP` con un `X-Forwarded-For` falsificato: blocco
+      `web_login` dell'IP vero, 403 «Accesso non consentito da questa rete» anche con le
+      credenziali giuste, `/healthz` raggiungibile; dal proxy fidato (127.0.0.1)
+      l'`X-Forwarded-For` vale. Per avere un client di rete il servizio gira per pochi minuti
+      in `behind_proxy` su 0.0.0.0 con `trusted_proxies` loopback, poi torna a `direct_http`
+      su 127.0.0.1 (due riavvii);
+    - 5 password errate: blocco `sip_password` (1 ora, ambito `sip`), REGISTER rifiutata con
+      403 senza sfida, un altro IP si registra; sblocco via REST e registrazione di nuovo
+      riuscita; lo storico tiene il blocco tolto;
+    - con l'IP fra le reti fidate 10 password errate non bloccano (eventi «ignorato_fidato»);
+    - 3 account inesistenti: blocco `sip_scan` (recidiva 1, 2 ore) mentre una chiamata fra il
+      provider e `SIPP_ALT_IP` è in corso: il reload dell'ACL non la fa cadere;
+    - «Reti ammesse»: l'interno si registra dalla rete ammessa ed è rifiutato (401) da
+      un'altra anche con la password giusta; i due `FailedACL` contano per `sip_password`;
+    - «solo fidate» per SIP: `deny = 0.0.0.0/0` con il `permit` del trunk; un IP non fidato
+      riceve 403, aggiunto alle fidate si registra;
+    - durata base di 1 minuto: il blocco scade da solo e la registrazione torna a funzionare;
+    - `security.log` gonfiato oltre 10 MiB: il supervisore lo ruota (`security.log.1`, 0600) e
+      il conteggio della scansione attraversa la rotazione (un account prima, due dopo);
+    - `yggdrasil check-security --config /etc/yggdrasil/config.toml` esce con 0, 12 controlli,
+      nessun errore e nessun avviso (l'elenco degli avvisi attesi nello script è vuoto); la REST
+      `/check` dà lo stesso;
+    - privacy: utenti SIP, account inesistenti, password errata e password SIP assenti dal log
+      del servizio, da `security_bans` e da `platform_audit`; l'audit ha le cinque azioni con
+      l'IP del client.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
@@ -1925,6 +1992,15 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
   dedicato e un'istanza dedicata. Il test di installazione usa MongoDB con autenticazione. Con
   un MongoDB senza autenticazione il rischio resta, ed è a carico di chi lo amministra.
 - Su OpenRC il servizio non ha l'isolamento della unit systemd (vedi "OpenRC").
+- Firewall applicativo e rilevamento delle intrusioni (Fase 2, pezzo 7): reti fidate e
+  bloccate e accesso per servizio si gestiscono dalla pagina di piattaforma «Sicurezza», dalla
+  TUI o dalla REST `/platform/security/...`. L'ACL SIP generata (`[ygg-firewall]` in
+  `pjsip.conf`) respinge con 403, senza sfida, gli IP bloccati; il pannello risponde 403
+  «Accesso non consentito da questa rete». Asterisk scrive gli eventi di sicurezza in
+  `/var/log/yggdrasil/security.log` (0600, ruotato come `asterisk.log`), che il servizio legge
+  in coda. `yggdrasil check-security --config /etc/yggdrasil/config.toml` stampa la
+  checklist dell'hardening ed esce con 1 se c'è un errore; sull'installazione di prova esce
+  con 0 e nessun avviso (sezione 16m). Dietro un proxy vedi «Dietro un reverse proxy».
 - `curl` ha `--connect-timeout 30` e `--max-time 600`.
 - I default di release di `install.sh` (URL, SHA-256, chiavi) sono vuoti nel repository: li
   compila `render-install.sh` quando si assembla una release (vedi "Rilascio"). Con lo script
@@ -1976,6 +2052,10 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
   reale del test di installazione; le righe scritte fra copia e svuotamento si perdono. Il
   test di installazione usa le modalità non interattive (`--raw`, `--logs`): l'interfaccia a
   schermo è provata solo con il backend di prova di `ratatui`.
+- Sicurezza: le richieste respinte dall'ACL SIP globale non scrivono eventi (Asterisk 22 non
+  ne produce), quindi non compaiono nella pagina «Eventi»; le righe di `security.log` scritte
+  fra la copia e lo svuotamento della rotazione si perdono; `behind_proxy` è provato nel test
+  di installazione con richieste da 127.0.0.1 e l'header scritto a mano, non con un proxy vero.
 - Nuova release di Asterisk dopo il setup: solo modificando `platform_config` a mano. Backlog.
 - Il self-update di ADR-0004 non esiste ancora: i permessi lo consentono (il servizio scrive
   in `/var/lib/yggdrasil`), ma oggi un binario nuovo lo installa solo `install.sh`.

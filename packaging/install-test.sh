@@ -543,7 +543,9 @@ print("tenant-beta-creato");
 #   privacy-admin. Stesso hash di password di mrossi;
 # - audit: le voci di audit_log di acme sulle registrazioni e
 #   sull'esportazione, una per riga: azione, oggetto, nome dell'utente;
-# - invecchia <id>: la registrazione di acme finisce 3 giorni fa.
+# - invecchia <id>: la registrazione di acme finisce 3 giorni fa;
+# - sicurezza (sezione 16m): i documenti di yggdrasil_control.security_bans
+#   e platform_audit, uno per riga, preceduti da "ban " o "audit ".
 # shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
 recordings_js='
 const conn = new Mongo(process.env.MONGODB_URI);
@@ -576,6 +578,10 @@ if (op === "utenti") {
     const r = acme.recordings.updateOne({_id: arg},
         {$set: {ended_at: ended, started_at: new Date(ended.getTime() - 60000)}});
     print("invecchiate=" + r.modifiedCount);
+} else if (op === "sicurezza") {
+    const control = conn.getDB("yggdrasil_control");
+    control.security_bans.find().sort({start: 1}).forEach(d => print("ban " + EJSON.stringify(d)));
+    control.platform_audit.find().sort({at: 1}).forEach(d => print("audit " + EJSON.stringify(d)));
 } else {
     print("operazione sconosciuta"); quit(1);
 }
@@ -716,12 +722,14 @@ if ! [[ "$pbx_ip" =~ ^[0-9.]+$ ]]; then
 fi
 
 status=0
-# Al più un'ora: la sezione 16j (servizi di chiamata, con attese reali di
-# timeout e durate massime) aggiunge circa 10 minuti (20 minuti in tutto su
-# debian-12 il 2026-11-25), troppo vicino ai 30 minuti di prima.
+# Al più un'ora e mezza: la sezione 16j (servizi di chiamata, con attese
+# reali di timeout e durate massime) aggiunge circa 10 minuti (20 minuti in
+# tutto su debian-12 il 2026-11-25), troppo vicino ai 30 minuti di prima; le
+# sezioni 16k, 16l e 16m (sicurezza: due riavvii e un blocco che scade dopo
+# un minuto) hanno avvicinato anche l'ora.
 MONGODB_URI="$mongodb_uri" MONGO_APP_PASSWORD="$mongo_app_password" \
     MONGO_APP_PASSWORD_ENCODED="$mongo_app_password_encoded" \
-    run timeout -k 10 3600 docker exec \
+    run timeout -k 10 5400 docker exec \
     -e MONGODB_URI -e MONGO_APP_PASSWORD -e MONGO_APP_PASSWORD_ENCODED \
     -e INIT_SYSTEM="$system_init" \
     -e PKG_FAMILY="$system_family" \

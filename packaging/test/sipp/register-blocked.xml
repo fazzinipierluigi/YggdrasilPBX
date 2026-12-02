@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!-- REGISTER respinta dall'ACL di Asterisk (sezione 16m): l'IP è bloccato
+     o non è fra le reti fidate con «solo fidate». Asterisk risponde 403
+     subito, senza sfida (-s utente SIP, -key contact_port N). Una sfida 401
+     fa fallire lo scenario. -->
+<scenario name="registrazione-respinta-dall-acl">
+  <send retrans="500">
+    <![CDATA[
+
+      REGISTER sip:[remote_ip]:[remote_port] SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:[service]@[remote_ip]>;tag=[pid]SIPpTag00[call_number]
+      To: <sip:[service]@[remote_ip]>
+      Call-ID: [call_id]
+      CSeq: 1 REGISTER
+      Contact: <sip:[service]@[local_ip]:[contact_port]>
+      Max-Forwards: 70
+      Expires: 3600
+      Content-Length: 0
+
+    ]]>
+  </send>
+  <recv response="403"/>
+</scenario>

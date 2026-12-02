@@ -2905,3 +2905,82 @@ Limiti:
   codice usa la stessa codifica, coperta dal test del client;
 - `RecordingFinished` contro la guardia si distingue solo dal tempo di raccolta;
 - `install-test.sh` dura più di 10 minuti e l'ho eseguito in background: non usa cargo.
+
+## 2026-12-01 — Fase 2, pezzo 6 unito in `develop`
+
+Merge locale di `feat/phase2-recordings` in `develop` dopo la review finale whole-branch e la
+sua ondata di correzioni (`84cfdbe`), poi `docs: pezzo 6 unito in develop` (`2d0cdab`). Il
+pezzo 7 (sicurezza) parte da qui, sul branch `feat/phase2-security`.
+
+## 2026-12-02 — Fase 2, pezzo 7: prova end-to-end della sicurezza (Task 10)
+
+Il pezzo 7 (firewall applicativo, rilevamento delle intrusioni, controllo dell'hardening; spec
+`docs/superpowers/specs/2026-12-01-phase2-security-design.md`) chiude con la sezione 16m del
+test di installazione: verde su debian-12 (2217 verifiche, 164 della 16m) e alpine-3.22
+(2218 verifiche, 164 della 16m).
+
+La 16m usa i tre container SIPp: `SIPP_PHONE_IP` è l'IP da bloccare, `SIPP_ALT_IP` il secondo
+IP pulito, `SIPP_PROVIDER_IP` l'host del trunk `prov` (zona implicita fidata). Tre scenari
+nuovi: `register-badpass.xml` (rifiutata dopo la sfida, 401 o 403), `register-unknown.xml`
+(account inesistente) e `register-blocked.xml` (403 subito, senza sfida: ACL). La REST
+`/platform/security/...` si usa da 127.0.0.1; il relay di MongoDB ha l'operazione
+`sicurezza`, che legge `security_bans` e `platform_audit`. Casi provati, tutti verdi:
+1. **Password errata.** 5 REGISTER con la password sbagliata: blocco `sip_password` di un'ora,
+   ambito `sip`; la REGISTER successiva riceve 403 senza sfida; un altro IP si registra.
+2. **Sblocco via REST.** La registrazione torna a funzionare; lo storico tiene il blocco.
+3. **Rete fidata.** 10 password errate non bloccano; gli eventi dicono «ignorato_fidato».
+4. **Scansione.** 3 account inesistenti: blocco `sip_scan`, con recidiva 1 (2 ore) perché è
+   il secondo blocco SIP dell'IP in 24 ore.
+5. **Reload con una chiamata in corso.** Il blocco del caso 4 arriva durante una chiamata fra
+   il provider e `SIPP_ALT_IP`: dopo il reload dell'ACL ci sono ancora due canali e la
+   chiamata finisce con il BYE.
+6. **Login web.** Il pannello ascolta solo su 127.0.0.1, sempre fidato: per qualche minuto il
+   servizio gira in `behind_proxy` su 0.0.0.0 con `trusted_proxies` loopback (due riavvii).
+   10 login sbagliati da `$PBX_IP` con un `X-Forwarded-For` falsificato: il blocco
+   `web_login` va all'IP vero, l'IP falsificato resta libero; poi 403 «Accesso non consentito
+   da questa rete» anche con le credenziali giuste, `/healthz` raggiungibile. Dal proxy
+   fidato l'`X-Forwarded-For` vale, in tutte e due le direzioni.
+7. **Reti ammesse.** L'interno si registra da `SIPP_ALT_IP/32` ed è rifiutato con 401 da
+   un'altra rete, anche con la password giusta; i due `FailedACL` contano per `sip_password`.
+8. **Solo fidate per SIP.** `deny = 0.0.0.0/0` più il `permit` del trunk; un IP non fidato
+   riceve 403, aggiunto alle fidate si registra.
+9. **Scadenza.** Con la durata base a 60 s il blocco sparisce da solo (54 s dopo il controllo
+   su debian, 58 su alpine) e la registrazione torna a funzionare.
+10. **`yggdrasil check-security`.** Codice 0, 12 controlli tutti `ok`: l'elenco degli avvisi
+    attesi nello script è vuoto. La REST `/check` dà lo stesso.
+11. **Rotazione.** `security.log` gonfiato oltre 10 MiB: il supervisore lo ruota
+    (`security.log.1`, 0600); un account della scansione prima della rotazione e due dopo
+    danno il blocco, quindi il conteggio la attraversa.
+In più: utenti SIP di prova, account inesistenti, password errata e password SIP assenti dal
+log del servizio, da `security_bans` e da `platform_audit`; l'audit ha le cinque azioni
+(`security.network.add` e `.remove`, `security.access.set`, `security.ban.remove`,
+`security.settings.set`) con l'IP del client.
+
+Correzione al codice di produzione trovata preparando la prova, con un test che falliva prima:
+- `fix: un trunk cancellato o revocato esce subito dalle zone implicite` (`d48f38b`).
+  `delete_trunk` e il rifiuto o la revoca dell'approvazione rigeneravano la configurazione
+  senza aggiornare gli IP dei trunk: l'host restava fidato (escluso dai blocchi, ammesso con
+  «solo fidate») fino al giro DNS dei 10 minuti o al riavvio. Nella 16m il trunk `reg` della
+  16c ha l'host dei telefoni e si cancella prima dei casi. Test
+  `a_revoked_or_deleted_trunk_leaves_the_implicit_zones`.
+
+Altre modifiche:
+- la verifica dell'audit dell'esportazione della 16l aspettava ancora `numero=` vuoto: la
+  review finale del pezzo 6 l'ha cambiato in `numero=no`/`numero=sì`. Corretta la sezione;
+  la prima esecuzione su debian si era fermata lì;
+- `install-test.sh` dà al test nel container un'ora e mezza invece di un'ora;
+- la diagnostica stampa anche la coda di `asterisk.log` e `security.log`;
+- `packaging/README.md` documenta `behind_proxy` e `trusted_proxies`.
+
+Limiti:
+- l'ACL globale risponde 403 senza scrivere eventi: le richieste respinte non compaiono fra
+  gli eventi (scostamento 1 della spec);
+- caso 11: le righe che Asterisk scrive fra la copia e lo svuotamento si perdono (pochi
+  millisecondi). Se il primo account cade prima o dopo la rotazione dipende dal giro del
+  supervisore: su debian e su alpine era nel file ruotato;
+- caso 6: dietro un proxy vero non è provato; il comportamento con un proxy fidato è provato
+  con richieste da 127.0.0.1 e l'header scritto a mano;
+- il rifiuto delle «Reti ammesse» costa due `FailedACL` per tentativo: un telefono legittimo
+  spostato di rete, senza autenticazioni riuscite recenti, si blocca dopo circa 3 tentativi.
+- `install-test.sh` dura più di 40 minuti per sistema e l'ho eseguito in background: non usa
+  cargo.
