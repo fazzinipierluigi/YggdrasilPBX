@@ -2982,5 +2982,54 @@ Limiti:
   con richieste da 127.0.0.1 e l'header scritto a mano;
 - il rifiuto delle «Reti ammesse» costa due `FailedACL` per tentativo: un telefono legittimo
   spostato di rete, senza autenticazioni riuscite recenti, si blocca dopo circa 3 tentativi.
+- i trunk di un tenant sospeso restano fidati nelle zone HTTP fino al giro DNS (al massimo
+  10 min); l'ACL generata li esclude subito.
 - `install-test.sh` dura più di 40 minuti per sistema e l'ho eseguito in background: non usa
   cargo.
+
+## 2026-12-02 — Fase 2, pezzo 7: correzioni della revisione finale
+
+La revisione finale del branch (`final-review.md`) ha chiesto due correzioni importanti e
+sette minori; più cinque minori della review del Task 10.
+
+**I1, iniezione nel log di sicurezza: confermata su Asterisk 22.11 e corretta.** Prova
+`packaging/test/sipp/spike-security/run.sh inject` (esito in
+`docs/progress/tasks/2026-12-01-prova-sicurezza.md`, caso 8):
+- pjsip decodifica i `%XX` dell'utente del From e `res_security_log` scrive l'`AccountID`
+  senza escape, tagliato a 36 caratteri. Un From
+  `%22%2CRemoteAddress%3D%22IPV4%2FUDP%2F10.1.2.5%2F5060%22` dà
+  `AccountID="",RemoteAddress="IPV4/UDP/10.1.2.5/5",…,RemoteAddress="IPV4/UDP/10.1.2.4/36503"`:
+  il parser prendeva la prima `RemoteAddress` e contava l'evento per la vittima. 36 caratteri
+  bastano per qualunque IPv4 (`",RemoteAddress="IPV4//198.51.100.9/`).
+- `%0A` diventa un ritorno a capo vero: con `%0ASecurityEvent%3D%22SuccessfulAuth%22` la riga
+  fisica successiva comincia con `SecurityEvent="SuccessfulAuth"` e il vecchio parser la
+  contava come autenticazione riuscita (soglia ×4).
+- Correzione: `logger.conf` con `security.log => [json]security` (Asterisk 22.11 lo
+  supporta: un oggetto JSON per riga, virgolette e ritorni a capo sotto escape); il parser
+  accetta solo il JSON, il tipo è il primo campo del messaggio e l'IP l'ultima
+  `RemoteAddress`. Gli eventi con virgolette, `=`, `,` o caratteri di controllo
+  nell'`AccountID` contano per il mittente vero. Fixture rifatte in JSON da Asterisk reale;
+  caso 12 nuovo nella 16m (tre account forgiati: blocco del mittente, niente per la vittima).
+
+**I2, proxy remoto dopo l'aggiornamento.** All'avvio il servizio scrive con `warn!` l'avviso
+del controllo 1 (dietro proxy su un indirizzo non locale con `trusted_proxies` predefinito),
+oltre agli errori. Nota d'aggiornamento in `packaging/README.md`: chi ha il proxy su un'altra
+macchina deve aggiungerlo a `trusted_proxies` prima di aggiornare, altrimenti ogni client
+appare come il proxy e 10 login sbagliati bloccano il pannello a tutti.
+
+Minori: il proxy fidato deve sovrascrivere o accodare `X-Forwarded-For` (README); durata base
+non oltre la massima; gli IP noti passano da pulizia e tetto; un evento di una regola spenta
+è «ignorato_spento»; dopo un errore di ricostruzione dell'istantanea la scadenza dei blocchi
+la riprova; il `warn` di una rete ammessa non valida non scrive il numero dell'interno; test
+del rifiuto di un trunk e dell'host condiviso; caso 6 della 16m con il ripristino di
+`config.toml` anche su fallimento, caso 11 che verifica il primo account nel file ruotato;
+esempi di `trusted_proxies` riformulati. La conservazione di `platform_audit` resta alla
+Fase 11.
+
+Prova end-to-end: verde su debian-12 (2227 verifiche, 174 della 16m) e alpine-3.22 (2228
+verifiche, 174 della 16m). Il caso 12 manda gli account forgiati da `SIPP_ALT_IP` contro
+`SIPP_PHONE_IP`: la finestra `sip_scan` di `SIPP_PHONE_IP` ha ancora gli account del caso 11
+(gli eventi letti dopo il blocco ricominciano il conteggio), e con quelli il blocco arrivava
+prima dell'ultimo account. Una prima esecuzione su alpine si è fermata nella 16l («il bip a
+140»: il bip c'era fra le riproduzioni, controllo arrivato troppo presto), sezione non
+toccata; rieseguita, verde.

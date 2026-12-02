@@ -6522,27 +6522,46 @@ check "sblocco di $SIPP_PHONE_IP via REST" sec_unban "$SIPP_PHONE_IP" sip_scan
 echo "-- 12. AccountID forgiato: l'evento conta per chi lo manda, mai per un altro IP"
 # pjsip decodifica i %XX dell'utente del From e res_security_log lo scrive
 # senza escape (prova del 2026-12-02, al massimo 36 caratteri). Da
-# $SIPP_PHONE_IP: due account che aggiungono RemoteAddress di $SIPP_ALT_IP
-# (con il formato semplice e la prima RemoteAddress, tre di questi
-# bloccavano la vittima) e uno con un ritorno a capo seguito da un
-# SuccessfulAuth (con il formato semplice, una riga fisica forgiata). Con il
-# formato [json] e l'ultima RemoteAddress i tre account contano per
-# $SIPP_PHONE_IP: blocco sip_scan per lui, niente per $SIPP_ALT_IP.
-sec_victim="IPV4%2F%2F$SIPP_ALT_IP%2F"
+# $SIPP_ALT_IP (finestra sip_scan pulita dal blocco del caso 9; quella di
+# $SIPP_PHONE_IP ha ancora gli account del caso 11): due account che
+# aggiungono RemoteAddress di $SIPP_PHONE_IP (con il formato semplice e la
+# prima RemoteAddress, tre di questi bloccavano la vittima) e uno con un
+# ritorno a capo seguito da un SuccessfulAuth (con il formato semplice, una
+# riga fisica forgiata). Con il formato [json] e l'ultima RemoteAddress i tre
+# account contano per $SIPP_ALT_IP: blocco sip_scan per lui, niente per
+# $SIPP_PHONE_IP.
+sec_victim="IPV4%2F%2F$SIPP_PHONE_IP%2F"
 sec_forged=("%22%2CRemoteAddress%3D%22$sec_victim" "%22%2CRemoteAddress%3D%22${sec_victim/IPV4/ipv4}"
     "%0ASecurityEvent%3D%22SuccessfulAuth%22")
-check "account forgiati entro i 36 caratteri che Asterisk scrive (vittima di ${#SIPP_ALT_IP} caratteri)" \
-    test "$((24 + ${#SIPP_ALT_IP}))" -le 36
-sec_alt_events_before=$(sec_get events /platform/security/events >/dev/null; json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$SIPP_ALT_IP'])")
+check "account forgiati entro i 36 caratteri che Asterisk scrive (vittima di ${#SIPP_PHONE_IP} caratteri)" \
+    test "$((24 + ${#SIPP_PHONE_IP}))" -le 36
+# sec_ip_events_since <ip> <secondi epoch>: eventi di <ip> da quell'istante
+# (la pagina tiene gli ultimi 500: un conteggio totale può anche scendere).
+sec_ip_events_since() {
+    sec_get events /platform/security/events >/dev/null
+    json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$1' and e['at'] >= $2])"
+}
+# Gli eventi hanno l'ora in cui il lettore (un giro al secondo) li vede: si
+# lascia passare quelli del caso 11 prima di fissare l'inizio.
+sleep 3
+sec_forged_start=$(date +%s)
+# Una REGISTER respinta subito (403 dall'ACL, se il blocco arriva prima
+# dell'ultimo account) fa fallire lo scenario: conta l'esito, non la singola.
 for i in "${!sec_forged[@]}"; do
-    check "REGISTER con l'account forgiato $((i + 1)) da $SIPP_PHONE_IP rifiutata" sec_scan tel "${sec_forged[$i]}" 5077
+    if sec_scan alt "${sec_forged[$i]}" 5090; then
+        echo "   account forgiato $((i + 1)): rifiutato dopo la sfida"
+    else
+        echo "   account forgiato $((i + 1)): respinto subito (blocco già attivo)"
+    fi
 done
-check "blocco sip_scan di $SIPP_PHONE_IP (il mittente vero) entro 15 s" wait_for 15 sec_banned "$SIPP_PHONE_IP" sip_scan
-check "nessun blocco per $SIPP_ALT_IP (la vittima)" sec_not_banned "$SIPP_ALT_IP"
-check "nessun evento nuovo per $SIPP_ALT_IP" \
-    test "$(sec_get events /platform/security/events >/dev/null; json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$SIPP_ALT_IP'])")" = "$sec_alt_events_before"
-check "pjsip.conf senza deny per $SIPP_ALT_IP" sec_acl_lacks "deny = $SIPP_ALT_IP/32"
-check "171 si registra da $SIPP_ALT_IP" sec_reg alt 171 5090
+check "blocco sip_scan di $SIPP_ALT_IP (il mittente vero) entro 15 s" wait_for 15 sec_banned "$SIPP_ALT_IP" sip_scan
+check "nessun blocco per $SIPP_PHONE_IP (la vittima)" sec_not_banned "$SIPP_PHONE_IP"
+check "eventi nuovi: almeno 3 per $SIPP_ALT_IP, nessuno per $SIPP_PHONE_IP" \
+    test "$(sec_ip_events_since "$SIPP_ALT_IP" "$sec_forged_start")" -ge 3 -a "$(sec_ip_events_since "$SIPP_PHONE_IP" "$sec_forged_start")" -eq 0
+# Il deny del caso 11 (sbloccato poco prima) esce con la rigenerazione
+# distanziata dell'ACL.
+check "pjsip.conf senza deny per $SIPP_PHONE_IP entro 15 s" wait_for 15 sec_acl_lacks "deny = $SIPP_PHONE_IP/32"
+check "170 si registra da $SIPP_PHONE_IP entro 30 s" wait_for 30 sec_reg tel 170 5077
 check "security.log: ogni riga con SecurityEvent è un oggetto JSON (nessuna riga fisica forgiata)" \
     python3 -c '
 import json, sys
@@ -6550,7 +6569,8 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     if "SecurityEvent" in line:
         json.loads(line)["logmsg"]["message"]
 ' "$sec_log"
-check "sblocco di $SIPP_PHONE_IP via REST" sec_unban "$SIPP_PHONE_IP" sip_scan
+check "sblocco di $SIPP_ALT_IP via REST" sec_unban "$SIPP_ALT_IP" sip_scan
+check "pjsip.conf senza deny per $SIPP_ALT_IP entro 15 s" wait_for 15 sec_acl_lacks "deny = $SIPP_ALT_IP/32"
 
 echo "-- 10. yggdrasil check-security: codice 0, nessun errore, solo gli avvisi attesi"
 # Avvisi attesi sull'installazione di prova: nessuno (direct_http su

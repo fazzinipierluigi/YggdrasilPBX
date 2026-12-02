@@ -655,10 +655,17 @@ Scelte del piano e scostamenti (spec, «Scostamenti decisi in esecuzione»):
 - `security.log` creato 0600 dal supervisore e ruotato come `asterisk.log`;
 - `X-Forwarded-For` da un proxy fidato con una voce illeggibile: 403 (si chiude per default).
 
+La revisione finale ha trovato un'iniezione nel log di sicurezza, confermata su Asterisk reale
+e corretta (JOURNAL del 2026-12-02, «correzioni della revisione finale»): `security.log` ora è
+nel formato `[json]` e l'IP è l'ultima `RemoteAddress`. Corretti anche l'avviso all'avvio per
+il proxy remoto senza `trusted_proxies` e sette rilievi minori.
+
 Limiti dichiarati: le richieste respinte dall'ACL globale non compaiono fra gli eventi; le
 righe di `security.log` scritte fra copia e svuotamento si perdono; `behind_proxy` è provato
 con richieste da 127.0.0.1, non con un proxy vero; un telefono legittimo spostato fuori dalle
-reti ammesse si blocca dopo circa 3 tentativi.
+reti ammesse si blocca dopo circa 3 tentativi; i trunk di un tenant sospeso restano fidati
+nelle zone HTTP fino al giro DNS (al massimo 10 min), mentre l'ACL generata li esclude subito;
+l'audit di piattaforma non ha ancora un limite di conservazione (Fase 11).
 
 **Non è ancora unito in `develop`.** Prossimo: review finale whole-branch e merge locale in
 `develop`; poi backup (catalogo §11).
