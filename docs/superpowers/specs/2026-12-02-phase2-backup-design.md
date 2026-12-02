@@ -116,7 +116,7 @@ registrazioni, binari.
 
 ### 4.3 Manifesto
 
-`manifest.json` nell'archivio, primo membro:
+`manifest.json` nell'archivio, **ultimo** membro (gli SHA-256 si conoscono solo alla fine):
 - formato (`1`), versione del programma che l'ha scritto, data UTC, tipo (`pianificato`,
   `manuale`, `prima_del_ripristino`);
 - per ogni DB: nome, slug del tenant, versioni di `_schema_migrations` per owner, numero di
@@ -125,6 +125,11 @@ registrazioni, binari.
 - se le segreterie sono incluse.
 
 Nessun segreto nel manifesto. Il manifesto è dentro la parte cifrata.
+
+Accanto a ogni backup, un riepilogo in chiaro `<nome>.yggbak.json` (0600) con tipo, data,
+versione, dimensione, slug dei tenant e «segreterie sì/no»: serve all'elenco del pannello
+senza decifrare il file. Un backup senza riepilogo (copiato a mano) si elenca decifrandolo
+**[scelta mia]**.
 
 ## 5. Formato e cifratura
 
