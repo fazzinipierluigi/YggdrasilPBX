@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use yggdrasil_server::Mode;
 use yggdrasil_server::security::RuntimeStatus;
 use yggdrasil_server::security::check::{
-    CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, exit_code, is_weak_password, mongodb_uri,
-    parse_proc_status, parse_runtime_doc, render_report, run_checks, startup_findings,
+    CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, exit_code, is_weak_password,
+    logger_security_is_json, mongodb_uri, parse_proc_status, parse_runtime_doc, render_report,
+    run_checks, startup_findings,
 };
 use yggdrasil_telephony::security::{
     Access, Cidr, NetworkEntry, RuleSettings, SecuritySettings, Zone,
@@ -40,6 +41,7 @@ fn healthy() -> CheckInput {
         trusted_proxies_custom: false,
         http_conf_bindaddr: Some("127.0.0.1".to_string()),
         manager_enabled: Some(false),
+        logger_security_json: Some(true),
         file_modes: vec![
             (PathBuf::from("/etc/yggdrasil/config.toml"), Some(0o640)),
             (PathBuf::from("/var/lib/asterisk/etc/ari.conf"), Some(0o600)),
@@ -208,6 +210,35 @@ fn security_channel_missing_or_stale_is_an_error_when_asterisk_runs() {
     input.asterisk_running = false;
     input.runtime.as_mut().unwrap().security_module_loaded = Some(false);
     assert_eq!(level(&run_checks(&input), 5), CheckLevel::Ok);
+}
+
+#[test]
+fn logger_without_json_security_channel_warns() {
+    let mut input = healthy();
+    input.logger_security_json = Some(false);
+    let results = run_checks(&input);
+    assert_eq!(level(&results, 5), CheckLevel::Warning);
+    assert!(find(&results, 5).remedy.contains("[json]"));
+    // Anche con Asterisk spento.
+    input.asterisk_running = false;
+    assert_eq!(level(&run_checks(&input), 5), CheckLevel::Warning);
+    // File non letto: niente da dire.
+    input.logger_security_json = None;
+    assert_eq!(level(&run_checks(&input), 5), CheckLevel::Ok);
+
+    // Il logger.conf generato passa, quello di prima no.
+    let generated = "[logfiles]\n/var/log/yggdrasil/asterisk.log => notice,warning,error,verbose\n\
+                     /var/log/yggdrasil/security.log => [json]security\n";
+    assert!(logger_security_is_json(generated));
+    assert!(!logger_security_is_json(
+        "/var/log/yggdrasil/security.log => security\n"
+    ));
+    assert!(!logger_security_is_json(
+        "; /var/log/yggdrasil/security.log => [json]security\n"
+    ));
+    assert!(!logger_security_is_json(
+        "/var/log/yggdrasil/asterisk.log => [json]notice\n"
+    ));
 }
 
 #[test]

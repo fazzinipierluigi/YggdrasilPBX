@@ -81,6 +81,9 @@ pub struct CheckInput {
     pub http_conf_bindaddr: Option<String>,
     /// `enabled` di `manager.conf`; `None` se il file o la riga mancano.
     pub manager_enabled: Option<bool>,
+    /// `logger.conf` scrive il canale `security` nel formato `[json]`, il
+    /// solo che il lettore accetta; `None` se il file non si legge.
+    pub logger_security_json: Option<bool>,
     /// Modo (`& 0o777`) dei file da controllare; `None` se il file manca.
     pub file_modes: Vec<(PathBuf, Option<u32>)>,
     pub asterisk_running: bool,
@@ -273,28 +276,54 @@ fn check_security_channel(input: &CheckInput) -> CheckResult {
     let Some(runtime) = &input.runtime else {
         return result(5, CheckLevel::Warning, Some(UNVERIFIABLE.to_string()));
     };
-    if !input.asterisk_running {
-        return result(5, CheckLevel::Ok, None);
+    if input.asterisk_running {
+        if runtime.security_module_loaded != Some(true) {
+            return result(
+                5,
+                CheckLevel::Error,
+                Some("Il canale di sicurezza di Asterisk non è attivo".to_string()),
+            );
+        }
+        let fresh = runtime.security_log_read_at.is_some_and(|at| {
+            input.now.as_second().saturating_sub(at.as_second()) <= SECURITY_LOG_MAX_AGE_S
+        });
+        if !fresh {
+            return result(
+                5,
+                CheckLevel::Error,
+                Some("security.log non letto negli ultimi 10 minuti".to_string()),
+            );
+        }
     }
-    if runtime.security_module_loaded != Some(true) {
+    // Il file si legge anche in un formato diverso (controllo qui sopra
+    // verde), ma il lettore scarta ogni riga che non è JSON.
+    if input.logger_security_json == Some(false) {
         return result(
             5,
-            CheckLevel::Error,
-            Some("Il canale di sicurezza di Asterisk non è attivo".to_string()),
+            CheckLevel::Warning,
+            Some(
+                "logger.conf non scrive security.log nel formato [json]: nessun evento SIP viene contato"
+                    .to_string(),
+            ),
         );
     }
-    let fresh = runtime.security_log_read_at.is_some_and(|at| {
-        input.now.as_second().saturating_sub(at.as_second()) <= SECURITY_LOG_MAX_AGE_S
-    });
-    if fresh {
-        result(5, CheckLevel::Ok, None)
-    } else {
-        result(
-            5,
-            CheckLevel::Error,
-            Some("security.log non letto negli ultimi 10 minuti".to_string()),
-        )
-    }
+    result(5, CheckLevel::Ok, None)
+}
+
+/// `logger.conf` ha una riga `… security.log => [json]…security…`: il canale
+/// `security` in `security.log` nel formato JSON.
+pub fn logger_security_is_json(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.split(';').next().unwrap_or("");
+        let Some((file, levels)) = line.split_once("=>") else {
+            return false;
+        };
+        let Some(levels) = levels.trim().strip_prefix("[json]") else {
+            return false;
+        };
+        file.trim().ends_with("security.log")
+            && levels.split(',').any(|level| level.trim() == "security")
+    })
 }
 
 fn check_detection(input: &CheckInput) -> CheckResult {
@@ -625,6 +654,7 @@ async fn gather_common(
     let manager_enabled = read("manager.conf")
         .and_then(|t| conf_value(&t, "general", "enabled"))
         .and_then(|v| conf_flag(&v));
+    let logger_security_json = read("logger.conf").map(|t| logger_security_is_json(&t));
 
     let mut files = vec![config_path()];
     if let Some(dir) = asterisk_config_dir {
@@ -648,6 +678,7 @@ async fn gather_common(
         trusted_proxies_custom: trusted_proxies_custom(config),
         http_conf_bindaddr,
         manager_enabled,
+        logger_security_json,
         file_modes,
         asterisk_running: false,
         runtime: None,
