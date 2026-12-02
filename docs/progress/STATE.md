@@ -1,7 +1,7 @@
 # STATE
 
-Aggiornato: 2026-12-02 (Fase 2, pezzo 7 — sicurezza — completato sul branch
-`feat/phase2-security`, prova end-to-end verde; pezzo 6 unito in `develop` il 2026-12-01;
+Aggiornato: 2026-12-02 (Fase 2, pezzo 7 — sicurezza — unito in `develop` il 2026-12-02,
+prova end-to-end verde; pezzo 6 unito in `develop` il 2026-12-01;
 la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
@@ -669,8 +669,10 @@ l'audit di piattaforma non ha ancora un limite di conservazione (Fase 11); il pa
 `security.log` si basa sulla prova su Asterisk 22.11: rifare `spike-security/run.sh inject` a
 ogni aggiornamento di Asterisk.
 
-**Non è ancora unito in `develop`.** Prossimo: review finale whole-branch e merge locale in
-`develop`; poi backup (catalogo §11).
+Dopo le correzioni della revisione finale la prova end-to-end è verde su debian-12 (2227
+verifiche, 174 della 16m) e alpine-3.22 (2228, 174).
+
+**Unito in `develop` il 2026-12-02.** Prossimo: backup e restore (catalogo §11).
 
 Storico (pezzo 6):
 Fase 2, pezzo 6 (registrazioni ed esportazione del registro chiamate; spec
