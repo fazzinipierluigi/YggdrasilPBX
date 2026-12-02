@@ -58,6 +58,9 @@ lettre = { workspace = true }
 notify = { workspace = true }
 futures = { workspace = true }
 age = { workspace = true }
+tar = { workspace = true }
+flate2 = { workspace = true }
+sha2 = { workspace = true }
 
 [dev-dependencies]
 yggdrasil-server = { path = ".", features = ["test-fixtures"] }
