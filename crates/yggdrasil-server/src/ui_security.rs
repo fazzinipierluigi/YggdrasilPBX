@@ -47,9 +47,22 @@ pub const BACKEND: SecurityBackend = SecurityBackend {
     check,
 };
 
-/// Amministratore e IP della richiesta. Senza `ClientAddr`: 403.
+/// Marca le `Parts` sintetiche del canale locale della TUI: da lì, e solo
+/// da lì, una modifica della sicurezza non ha un IP di richiesta
+/// (`ip: None`, nessun controllo anti-chiusura: la TUI è la via di
+/// recupero). Una richiesta HTTP non può portare questa estensione.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LocalChannelCall;
+
+/// Amministratore e IP della richiesta. Senza `ClientAddr`: 403, salvo che
+/// la chiamata arrivi dal canale locale della TUI.
 async fn platform_ctx() -> Result<PlatformCtx, ManageError> {
     let admin: PlatformAdminId = require_platform().await?;
+    let local = leptos::prelude::use_context::<axum::http::request::Parts>()
+        .is_some_and(|parts| parts.extensions.get::<LocalChannelCall>().is_some());
+    if local {
+        return Ok(PlatformCtx { admin, ip: None });
+    }
     let Some(ip) = server_fn_client_ip() else {
         tracing::warn!("modifica della sicurezza senza l'indirizzo del client: rifiutata");
         return Err(with_status(

@@ -54,6 +54,7 @@ fn synthetic_parts(
         .method(Method::POST)
         .uri(format!("/tui/{name}"))
         .header(header::COOKIE, cookie.clone())
+        .extension(crate::ui_security::LocalChannelCall)
         .body(())
         .map(|request| request.into_parts().0)
         .map_err(|error| {
@@ -105,7 +106,7 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             json((m.extension_regenerate_password)(t, number).await)
         }
         Op::ExtensionFormOptions => json((m.extension_form_options)(t).await),
-        Op::ExtensionSave { input } => json((m.extension_save)(t, input).await),
+        Op::ExtensionSave { input } => json((m.extension_save)(t, *input).await),
         Op::ExtensionSetPin { number, pin } => json((m.extension_set_pin)(t, number, pin.0).await),
         Op::ExtensionClearPin { number } => json((m.extension_clear_pin)(t, number).await),
         Op::DeskLogin { desk, user } => json((m.desk_login)(t, desk, user).await),

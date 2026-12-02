@@ -760,6 +760,7 @@ fn settings_form(settings: &DetectionSettings) -> FormOverlay {
     }
     fields.push(
         Field::text("ban_base_s", "Durata del primo blocco (s)")
+            .hint("Multiplo di 60: la web la dà in minuti.")
             .with_value(settings.ban_base_s.to_string()),
     );
     fields.push(
@@ -783,6 +784,16 @@ fn number<T: std::str::FromStr>(form: &Form, name: &'static str) -> Result<T, Ma
         .map_err(|_| ManageError::at(name, INVALID_VALUE))
 }
 
+/// Secondi di un campo di durata: multiplo di 60, come i minuti della web.
+fn whole_minutes(form: &Form, name: &'static str) -> Result<u64, ManageError> {
+    let seconds: u64 = number(form, name)?;
+    if seconds.is_multiple_of(60) {
+        Ok(seconds)
+    } else {
+        Err(ManageError::at(name, INVALID_VALUE))
+    }
+}
+
 pub fn settings_op(form: &Form) -> Result<Op, ManageError> {
     let rule = |index: usize| -> Result<RuleView, ManageError> {
         let [on, threshold, window] = RULE_FIELDS[index].1;
@@ -797,9 +808,9 @@ pub fn settings_op(form: &Form) -> Result<Op, ManageError> {
             sip_password: rule(0)?,
             sip_scan: rule(1)?,
             web_login: rule(2)?,
-            ban_base_s: number(form, "ban_base_s")?,
-            ban_max_s: number(form, "ban_max_s")?,
-            recidive_s: number(form, "recidive_s")?,
+            ban_base_s: whole_minutes(form, "ban_base_s")?,
+            ban_max_s: whole_minutes(form, "ban_max_s")?,
+            recidive_s: whole_minutes(form, "recidive_s")?,
         },
     })
 }
