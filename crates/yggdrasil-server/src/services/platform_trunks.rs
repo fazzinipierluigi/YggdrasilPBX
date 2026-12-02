@@ -273,5 +273,8 @@ async fn set_rejected(
     if !rejected {
         return Err(ServiceError::NotFound);
     }
+    // L'host del trunk rifiutato o revocato esce subito dalle zone
+    // implicite fidate.
+    crate::security::trunk_dns::resolve_before_generation(state).await;
     regenerate_and_reload(state).await
 }

@@ -89,7 +89,8 @@ pub async fn prime_trunk_hosts(state: &AppState) {
     }
 }
 
-/// Prima di una generazione dovuta a un trunk approvato o modificato: se un
+/// Prima di una generazione dovuta a un trunk approvato, modificato, rifiutato
+/// o cancellato (gli IP dei trunk usciti lasciano le zone implicite): se un
 /// host è un nome che non si conosce ancora, lo risolve subito (fuori da
 /// `GENERATE_LOCK`, che la generazione prende dopo), così la cache e lo stato
 /// osservato hanno già i suoi IP e un trunk nuovo con «solo fidate» non

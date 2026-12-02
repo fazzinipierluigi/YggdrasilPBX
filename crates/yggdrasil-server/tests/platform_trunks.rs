@@ -13,7 +13,7 @@ use yggdrasil_server::services::platform_trunks::{
     PlatformIpTrunk, approve, list_ip_trunks, reject, revoke,
 };
 use yggdrasil_server::services::trunks::{
-    NewTrunk, TrunkChanges, create_trunk, get_trunk, request_approval, update_trunk,
+    NewTrunk, TrunkChanges, create_trunk, delete_trunk, get_trunk, request_approval, update_trunk,
 };
 use yggdrasil_server::{AppState, TenantContext};
 use yggdrasil_telephony::trunk::{HostHolder, TrunkApproval, TrunkAuthMode};
@@ -611,4 +611,48 @@ async fn a_dns_trunk_is_resolved_before_generation() {
         state.security.runtime().unresolved_trunks,
         ["non-esiste.invalid"]
     );
+}
+
+/// `true` se `ip` è fra gli IP dei trunk nello stato osservato e fra le zone
+/// implicite fidate dell'istantanea.
+fn trusted_as_trunk(state: &AppState, ip: &str) -> bool {
+    let addr: std::net::IpAddr = ip.parse().unwrap();
+    let in_runtime = state.security.runtime().trunk_ips.contains(&addr);
+    let in_snapshot = state
+        .security
+        .snapshot()
+        .implicit_trusted_sip
+        .iter()
+        .any(|cidr| cidr.to_string() == format!("{ip}/32"));
+    assert_eq!(
+        in_runtime, in_snapshot,
+        "stato e istantanea discordi per {ip}"
+    );
+    in_runtime
+}
+
+/// Un trunk revocato o cancellato esce subito dalle zone implicite: il suo
+/// host non resta fidato (escluso dai blocchi, ammesso con «solo fidate»)
+/// fino al giro dei 10 minuti o al riavvio.
+#[tokio::test]
+async fn a_revoked_or_deleted_trunk_leaves_the_implicit_zones() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = state(&mongo, tmp.path()).await;
+    let acme = tenant(&state, "acme").await;
+
+    create_trunk(&state, &acme, ip_trunk("gw", "192.0.2.10"))
+        .await
+        .unwrap();
+    approve(&state, "acme", "gw").await.unwrap();
+    assert!(trusted_as_trunk(&state, "192.0.2.10"));
+    revoke(&state, "acme", "gw").await.unwrap();
+    assert!(!trusted_as_trunk(&state, "192.0.2.10"));
+
+    create_trunk(&state, &acme, registration_trunk("reg", "192.0.2.30"))
+        .await
+        .unwrap();
+    assert!(trusted_as_trunk(&state, "192.0.2.30"));
+    delete_trunk(&state, &acme, "reg").await.unwrap();
+    assert!(!trusted_as_trunk(&state, "192.0.2.30"));
 }

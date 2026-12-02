@@ -359,6 +359,8 @@ pub async fn delete_trunk(
     if !deleted {
         return Err(ServiceError::NotFound);
     }
+    // L'host del trunk cancellato esce subito dalle zone implicite fidate.
+    crate::security::trunk_dns::resolve_before_generation(state).await;
     regenerate_and_reload(state).await
 }
 
