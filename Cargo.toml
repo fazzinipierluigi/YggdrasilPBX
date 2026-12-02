@@ -125,6 +125,13 @@ lettre = { version = "0.11.24", default-features = false, features = ["builder",
 # Osservatore dello spool delle caselle (inotify): `cargo info notify@9.0.0`.
 # Senza `macos_fsevent`, inutile su Linux.
 notify = { version = "9.0.0", default-features = false }
+# Cifratura dei backup (formato age v1, destinatario X25519), Rust puro,
+# MIT OR Apache-2.0: `cargo info age@0.13.0`. Senza le feature predefinite e
+# senza `ssh`, `plugin`, `armor`, `async`, `cli-common`; `legacy` è quella che
+# abilita la cifratura X25519 (`age::x25519::Identity::generate` e
+# `age::Recipient` per `x25519::Recipient`): dalla 0.13 è separata e il crate
+# annuncia che non sarà più predefinita.
+age = { version = "0.13.0", default-features = false, features = ["legacy"] }
 
 # Profilo del WASM della UI (lib-profile-release di cargo-leptos): dimensione
 # minima, il WASM è incluso nel binario.

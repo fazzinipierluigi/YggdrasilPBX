@@ -57,6 +57,7 @@ libc = "0.2.189"
 lettre = { workspace = true }
 notify = { workspace = true }
 futures = { workspace = true }
+age = { workspace = true }
 
 [dev-dependencies]
 yggdrasil-server = { path = ".", features = ["test-fixtures"] }

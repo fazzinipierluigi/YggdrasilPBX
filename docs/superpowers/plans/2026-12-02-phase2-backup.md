@@ -85,8 +85,8 @@ Domande a cui rispondere, ognuna con l'evidenza (comando e output) nel documento
 3. **PIN di segreteria:** leggere `import_from_file` (`crates/yggdrasil-telephony/src/config_gen_voicemail.rs`) e il suo chiamante in `config_gen.rs`. Rispondere: senza hash in `voicemail_written_pins` e con un `voicemail.conf` presente, l'import sovrascrive i PIN di MongoDB? E senza file? Indicare il punto esatto in cui il Task 4 deve saltare l'import a caldo (nome della funzione e del parametro da aggiungere).
 4. **Sessioni e stato del tenant:** dove si legge `TenantStatus::Suspended` (`yggdrasil-db/src/tenant.rs`, `server/src/tenant.rs`) e cosa vede un utente del tenant (login, pannello, REST, TUI). Serve una funzione `set_tenant_status`? Esiste già un modo di cancellare tutte le sessioni di un tenant?
 
-- [ ] **Step 1: Rispondere alle quattro domande** nel documento.
-- [ ] **Step 2: Se una risposta contraddice la spec**, scriverlo in fondo al documento sotto «Vincoli per i task successivi», con la correzione proposta.
+- [x] **Step 1: Rispondere alle quattro domande** nel documento.
+- [x] **Step 2: Se una risposta contraddice la spec**, scriverlo in fondo al documento sotto «Vincoli per i task successivi», con la correzione proposta.
 - [ ] **Step 3: Commit** `test: prove preliminari del backup` (dipendenza `age`, test minimo, documento).
 
 ### Task 2: Archivio cifrato, manifesto e chiavi

@@ -759,6 +759,69 @@ async fn panel_reset_survives_a_generation_that_never_renames() {
     assert!(!text.contains("4711"), "{text}");
 }
 
+/// Prova preliminare del backup (Fase 2, pezzo 8, §7.4 della spec): dopo un
+/// ripristino il database ha il PIN del backup e il file quello di oggi,
+/// magari cambiato dal telefono e non ancora importato. Con gli hash del
+/// tenant ancora presenti l'import riporterebbe il PIN di oggi; svuotati
+/// gli hash, l'import (osservatore e generazione) non tocca nulla e la
+/// generazione scrive il PIN del backup. Senza file l'import non tocca nulla.
+#[tokio::test]
+async fn restore_without_written_hashes_keeps_the_database_pin() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo, "acme").await;
+    let generated = generate(&mongo).await;
+    let path = generated.config.path().join(VOICEMAIL_CONF);
+    let today = generated
+        .voicemail()
+        .replace("100 => 4711,", "100 => 5678,");
+    // PIN cambiato dal telefono dopo l'ultima generazione, non importato.
+    std::fs::write(&path, &today).unwrap();
+    // Il ripristino copia la casella del backup (PIN 2468).
+    set_box(&db, &active_box("100", "2468")).await.unwrap();
+
+    // Controprova: con gli hash ancora presenti l'import riporta 5678.
+    let imported = import_voicemail_pins(&mongo.ctx, generated.config.path())
+        .await
+        .unwrap();
+    assert_eq!(imported, 1);
+    set_box(&db, &active_box("100", "2468")).await.unwrap();
+    std::fs::write(&path, &today).unwrap();
+
+    // Hash del tenant svuotati: l'import non tocca nulla.
+    db.collection::<mongodb::bson::Document>("voicemail_written_pins")
+        .delete_many(doc! {})
+        .await
+        .unwrap();
+    assert!(written_pin_hashes(&db).await.unwrap().is_empty());
+    let imported = import_voicemail_pins(&mongo.ctx, generated.config.path())
+        .await
+        .unwrap();
+    assert_eq!(imported, 0);
+    let text = regenerate(&mongo, &generated).await;
+    assert!(text.contains("100 => 2468,"), "{text}");
+    assert_eq!(
+        get_box(&db, "100").await.unwrap().unwrap().pin.expose(),
+        "2468"
+    );
+    // La generazione registra di nuovo l'hash del PIN scritto.
+    assert_eq!(
+        written_pin_hashes(&db).await.unwrap().get("100"),
+        Some(&written_pin_hash("100", "2468"))
+    );
+
+    // Senza file l'import non tocca nulla.
+    std::fs::remove_file(&path).unwrap();
+    set_box(&db, &active_box("100", "1357")).await.unwrap();
+    let imported = import_voicemail_pins(&mongo.ctx, generated.config.path())
+        .await
+        .unwrap();
+    assert_eq!(imported, 0);
+    assert_eq!(
+        get_box(&db, "100").await.unwrap().unwrap().pin.expose(),
+        "1357"
+    );
+}
+
 /// Opzioni della casella con lo squillo predefinito.
 fn fallbacks(
     on_no_answer: bool,
