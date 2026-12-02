@@ -152,6 +152,63 @@ async fn recidive_doubles_within_memory_and_resets_after() {
     assert_eq!(sip.recidive, 0);
 }
 
+/// Un blocco manuale su un IP con un blocco attivo nello stesso ambito non
+/// crea una seconda riga: aggiorna fine e regola di quello attivo.
+#[tokio::test]
+async fn manual_ban_updates_the_active_ban_instead_of_duplicating() {
+    let fx = fixture().await;
+    let state = &fx.state;
+    let now = DateTime::now();
+    let auto = ban_web(state, "198.51.100.30", now).await;
+    assert_eq!(auto.rule, BanRule::WebLogin);
+
+    let manual = apply_ban(
+        state,
+        ip("198.51.100.30"),
+        BanRule::Manual,
+        BanScope::Web,
+        Some(7200),
+        Some("root".to_string()),
+        after(now, 10),
+    )
+    .await
+    .unwrap()
+    .expect("blocco aggiornato");
+    assert_eq!(manual.id, auto.id);
+    assert_eq!(manual.rule, BanRule::Manual);
+    assert_eq!(manual.by.as_deref(), Some("root"));
+    assert_eq!(millis(manual.end), millis(after(now, 10 + 7200)));
+
+    let active = active_bans(&state.mongo.control(), now).await.unwrap();
+    assert_eq!(active.len(), 1, "{active:?}");
+    assert_eq!(active[0].id, auto.id);
+    assert_eq!(active[0].rule, BanRule::Manual);
+    assert_eq!(millis(active[0].end), millis(manual.end));
+    assert!(
+        state
+            .security
+            .snapshot()
+            .web_bans
+            .contains(&ip("198.51.100.30"))
+    );
+
+    // Un altro ambito resta un blocco a parte.
+    apply_ban(
+        state,
+        ip("198.51.100.30"),
+        BanRule::Manual,
+        BanScope::Sip,
+        Some(3600),
+        Some("root".to_string()),
+        after(now, 20),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let active = active_bans(&state.mongo.control(), now).await.unwrap();
+    assert_eq!(active.len(), 2, "{active:?}");
+}
+
 #[tokio::test]
 async fn ban_duration_is_capped_at_max() {
     let fx = fixture().await;

@@ -9,7 +9,8 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use yggdrasil_telephony::security::{
     BAN_HISTORY_DAYS, Ban, BanRule, BanScope, Cidr, Verdict, active_bans, ban_duration,
-    canonical_ip, insert_ban, last_ban, lift_ban as lift_ban_in_db, load_settings, verdict,
+    canonical_ip, insert_ban, last_ban, lift_ban as lift_ban_in_db, load_settings,
+    update_active_ban, verdict,
 };
 
 /// Attesa massima fra due controlli della scadenza (rete di sicurezza se
@@ -99,6 +100,21 @@ pub async fn apply_ban(
         recidive,
         by,
     };
+    // Un blocco manuale su un IP già bloccato nello stesso ambito aggiorna
+    // quello attivo (fine, regola, autore) invece di crearne un secondo.
+    // Lo stesso lucchetto dei blocchi automatici: nessuna corsa fra i due.
+    let active = previous
+        .as_ref()
+        .filter(|previous| rule == BanRule::Manual && previous.end > now);
+    if let Some(active) = active {
+        let updated = update_active_ban(&control, active.id, now, &ban)
+            .await
+            .map_err(ServiceError::internal)?;
+        if let Some(updated) = updated {
+            after_change(state, scope).await?;
+            return Ok(Some(updated));
+        }
+    }
     insert_ban(&control, &ban)
         .await
         .map_err(ServiceError::internal)?;

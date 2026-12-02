@@ -575,6 +575,32 @@ pub async fn insert_ban(control: &Database, ban: &Ban) -> Result<(), TelephonyEr
     Ok(())
 }
 
+/// Aggiorna un blocco ancora attivo (`end` dopo `now`) con fine, scadenza di
+/// pulizia, regola e autore dati: il blocco manuale su un IP già bloccato
+/// nello stesso ambito. `None` se nel frattempo è finito o non c'è.
+pub async fn update_active_ban(
+    control: &Database,
+    id: ObjectId,
+    now: DateTime,
+    update: &Ban,
+) -> Result<Option<Ban>, TelephonyError> {
+    let rule = mongodb::bson::to_bson(&update.rule)
+        .map_err(|e| TelephonyError::InvalidValue(e.to_string()))?;
+    Ok(control
+        .collection::<Ban>(BANS_COLLECTION)
+        .find_one_and_update(
+            doc! { "_id": id, "end": { "$gt": now } },
+            doc! { "$set": {
+                "end": update.end,
+                "purge_at": update.purge_at,
+                "rule": rule,
+                "by": update.by.clone(),
+            } },
+        )
+        .return_document(ReturnDocument::After)
+        .await?)
+}
+
 /// Porta la fine del blocco a `now`. `None` se non c'è o è già finito.
 pub async fn lift_ban(
     control: &Database,
