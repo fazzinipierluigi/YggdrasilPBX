@@ -76,11 +76,16 @@ fn first_field<'a>(message: &'a str, key: &str) -> Option<&'a str> {
     field_values(message, key).next()
 }
 
-/// Ultimo valore del campo. `AccountID` (l'utente del From/To, decodificato
-/// da pjsip e scritto senza escape) può contenere `",RemoteAddress="…`: i
-/// campi veri che seguono li scrive Asterisk, e l'unico altro valore scelto
-/// dal client dopo di loro (`Response`, stringa fra virgolette nel SIP) non
-/// può contenere `="` senza la barra (prova del 2026-12-02).
+/// Ultimo valore del campo. Prima della `RemoteAddress` vera ci sono due
+/// valori scelti dal client e scritti senza escape (prova del 2026-12-02,
+/// `run.sh inject`): `AccountID` (l'utente del From/To, decodificato da pjsip,
+/// al massimo 36 caratteri) e `SessionID` (il Call-ID, così com'è, anche con
+/// `"`, `=` e `,`). Entrambi possono contenere `",RemoteAddress="…`, sempre
+/// prima di quella vera. Dopo, i valori del client sono `Challenge` (il
+/// nonce) e `Response` del digest: fra virgolette Asterisk li scrive con le
+/// barre, senza virgolette non li decodifica (`%22` resta `%22`), e un `"`
+/// nudo fa scartare la richiesta a pjsip. Quindi l'ultima `RemoteAddress` è
+/// quella scritta da Asterisk.
 fn last_field<'a>(message: &'a str, key: &str) -> Option<&'a str> {
     field_values(message, key).last()
 }

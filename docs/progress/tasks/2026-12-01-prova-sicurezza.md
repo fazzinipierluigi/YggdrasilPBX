@@ -275,6 +275,21 @@ ritorni a capo sotto escape (16 righe su 16 valide):
 {"hostname":"","timestamp":"2026-12-02 11:25:06.173","identifiers":{"lwp":92,"callid":""},"logmsg":{"location":{"filename":"res_security_log.c","function":"security_event_stasis_cb","line":114},"level":"SECURITY","message":"SecurityEvent=\"InvalidAccountID\",…,AccountID=\"x\ny\",SessionID=\"21u4wnb044zdkxzi\",LocalAddress=\"IPV4/UDP/10.1.2.10/5060\",RemoteAddress=\"IPV4/UDP/10.1.2.4/33761\"\n"}}
 ```
 
+Digest e Call-ID (giro I1-bis, stessa prova, formato `[json]`, account 100 che esiste):
+
+- `response=` e `nonce=` **senza virgolette** con `x%22%2CRemoteAddress%3D%22IPV4%2FUDP%2F10.1.2.5%2F5060`:
+  Asterisk **non** li decodifica, scrive `Response="x%22%2CRemoteAddress%3D…"` e
+  `Challenge="x%22%2CRemoteAddress%3D…"`, dopo la `RemoteAddress` vera e senza iniezione.
+- `response=` o `nonce=` senza virgolette con un `"` nudo: pjsip scarta la richiesta (nessuna
+  risposta alla seconda REGISTER, nessun evento).
+- **Call-ID** `a",RemoteAddress="IPV4/UDP/10.1.2.5/5060`: scritto così com'è in `SessionID`,
+  senza limite di 36 caratteri, **prima** della `RemoteAddress` vera:
+  `…,AccountID="100",SessionID="a",RemoteAddress="IPV4/UDP/10.1.2.5/5060",LocalAddress="IPV4/UDP/10.1.2.10/5060",RemoteAddress="IPV4/UDP/10.1.2.4/43484",Challenge="…",Response="…",ExpectedResponse=""`.
+  Un Call-ID percent-encoded resta com'è.
+
+Quindi tutto ciò che il client può scrivere con `"` sta prima della `RemoteAddress` vera, che
+resta l'ultima. Righe vere in `asterisk22-injection-digest.log`.
+
 Correzione: `logger.conf` generato con `[json]security`; il parser accetta solo righe JSON,
 legge il tipo dal primo campo del messaggio (scritto da Asterisk prima di `AccountID`) e l'IP
 dall'**ultima** `RemoteAddress` (dopo `AccountID` scrive solo Asterisk, salvo `Response` che non
@@ -288,7 +303,8 @@ della prova end-to-end ha il caso 12 con SIPp.
 - **Task 3 (generazione):** `[ygg-firewall]` `type = acl` con voci `deny`/`permit` in ordine di
   prefisso crescente; IPv4 e IPv6 nella stessa sezione (`::/0`, `/128`). Per «Reti ammesse»:
   `deny = 0.0.0.0/0.0.0.0`, `deny = ::/0` e un `permit` per rete **dentro la sezione endpoint**
-  dell'interno. `logger.conf`: `<cartella del log>/security.log => security`, percorso assoluto.
+  dell'interno. `logger.conf`: `<cartella del log>/security.log => [json]security`, percorso
+  assoluto (formato JSON dal 2026-12-02, caso 8).
   Il supervisore crea `security.log` 0600 se manca (scostamento 3).
 - **Task 5 (lettore e regole):** classificazione dello scostamento 2; IP dal terzo campo di
   `RemoteAddress`; la riga d'intestazione senza `SecurityEvent` si salta; `SuccessfulAuth` per il

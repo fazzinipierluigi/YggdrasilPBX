@@ -487,6 +487,20 @@ test_inject() {
     sleep 1
     docker exec "$ast" sh -c "tail -c +$((mark + 1)) $log" > "$out/inject-security-json.log"
     cat "$out/inject-security-json.log"
+    echo "-- digest e Call-ID scelti dal client verso l'account 100 (esiste), formato [json]"
+    mark=$(docker exec "$ast" sh -c "wc -c < $log")
+    local inj='x%22%2CRemoteAddress%3D%22IPV4%2FUDP%2F10.1.2.5%2F5060'
+    local var val
+    for var in "SPIKE_RESPONSE_RAW=$inj" "SPIKE_NONCE_RAW=$inj" \
+        'SPIKE_RESPONSE_RAW=x",RemoteAddress="IPV4/UDP/10.1.2.5/5060' \
+        'SPIKE_NONCE_RAW=x",RemoteAddress="IPV4/UDP/10.1.2.5/5060' \
+        'SPIKE_CALL_ID=a",RemoteAddress="IPV4/UDP/10.1.2.5/5060' "SPIKE_CALL_ID=$inj"; do
+        echo "variante: $var"
+        { docker exec -e "$var" ygg-spike-sec-c4 python3 -I /spike/spike.py $P4 register 100 x || true; } | tail -n 1
+    done
+    sleep 1
+    docker exec "$ast" sh -c "tail -c +$((mark + 1)) $log" > "$out/inject-digest-json.log"
+    messages < "$out/inject-digest-json.log"
     echo "-- righe JSON valide / righe fisiche"
     python3 -c '
 import json, sys

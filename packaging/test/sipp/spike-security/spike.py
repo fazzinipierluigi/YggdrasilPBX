@@ -3,8 +3,10 @@
 
 Riprende il telefono di spike.py del pezzo 6 (parse, hget, dialoghi), ridotto
 a quello che serve qui e con in più UDP e TCP, IPv4 e IPv6 e l'autenticazione
-digest (SPIKE_RESPONSE, se c'è, sostituisce la response calcolata: serve
-alla prova dell'iniezione nel log). Gira dentro i container dei telefoni, ognuno col suo IP sulla rete
+digest. Per la prova dell'iniezione nel log: SPIKE_RESPONSE sostituisce la
+response calcolata (fra virgolette), SPIKE_RESPONSE_RAW la scrive senza
+virgolette, SPIKE_NONCE_RAW scrive così il nonce, SPIKE_CALL_ID fissa il
+Call-ID. Gira dentro i container dei telefoni, ognuno col suo IP sulla rete
 della prova; run.sh lo lancia con docker exec.
 
   spike.py [--tcp] PBX register UTENTE PASSWORD [--noauth]
@@ -197,17 +199,18 @@ class Ua:
         realm, nonce = params.get("realm", ""), params.get("nonce", "")
         ha1 = hashlib.md5(f"{self.user}:{realm}:{self.password}".encode()).hexdigest()
         ha2 = hashlib.md5(f"{method}:{uri}".encode()).hexdigest()
-        value = (f'Digest username="{self.user}", realm="{realm}", nonce="{nonce}", '
+        # SPIKE_NONCE_RAW: nonce senza virgolette e scelto dal client.
+        shown_nonce = os.environ.get("SPIKE_NONCE_RAW")
+        shown_nonce = f'"{nonce}"' if shown_nonce is None else shown_nonce
+        value = (f'Digest username="{self.user}", realm="{realm}", nonce={shown_nonce}, '
                  f'uri="{uri}", algorithm=MD5')
         if "auth" in params.get("qop", ""):
             cnonce, nc = rand(8), "00000001"
             resp = hashlib.md5(f"{ha1}:{nonce}:{nc}:{cnonce}:auth:{ha2}".encode()).hexdigest()
-            resp = os.environ.get("SPIKE_RESPONSE", resp)
-            value += f', response="{resp}", qop=auth, nc={nc}, cnonce="{cnonce}"'
+            value += f', response={quoted_response(resp)}, qop=auth, nc={nc}, cnonce="{cnonce}"'
         else:
             resp = hashlib.md5(f"{ha1}:{nonce}:{ha2}".encode()).hexdigest()
-            resp = os.environ.get("SPIKE_RESPONSE", resp)
-            value += f', response="{resp}"'
+            value += f', response={quoted_response(resp)}'
         if "opaque" in params:
             value += f', opaque="{params["opaque"]}"'
         return value
@@ -236,7 +239,7 @@ class Ua:
         self.request("ACK", uri, call_id, to=to, cseq=cseq, branch=branch)
 
     def register(self, noauth=False):
-        call_id = rand(16)
+        call_id = os.environ.get("SPIKE_CALL_ID", rand(16))
         uri = f"sip:{self.t.host(self.pbx)}"
         _, cseq = self.request("REGISTER", uri, call_id, extra=["Expires: 300"])
         first, final, headers, _ = self.wait_final(call_id, cseq)
@@ -250,7 +253,7 @@ class Ua:
         return out
 
     def invite(self, exten, noauth=False):
-        call_id = rand(16)
+        call_id = os.environ.get("SPIKE_CALL_ID", rand(16))
         uri = f"sip:{exten}@{self.t.host(self.pbx)}"
         body = self.sdp()
         branch, cseq = self.request("INVITE", uri, call_id, body=body)
@@ -304,6 +307,14 @@ class Ua:
         _, cseq = self.request("BYE", target, call_id, to=to)
         _, final, _, _ = self.wait_final(call_id, cseq)
         return final
+
+
+def quoted_response(resp):
+    """La response del digest: fra virgolette, o quella di SPIKE_RESPONSE (fra
+    virgolette) o di SPIKE_RESPONSE_RAW (senza virgolette, così com'è)."""
+    if "SPIKE_RESPONSE_RAW" in os.environ:
+        return os.environ["SPIKE_RESPONSE_RAW"]
+    return '"' + os.environ.get("SPIKE_RESPONSE", resp) + '"'
 
 
 def show(code):

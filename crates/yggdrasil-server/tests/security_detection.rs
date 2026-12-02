@@ -22,6 +22,7 @@ use yggdrasil_telephony::security::{
 
 const FIXTURE: &str = include_str!("fixtures/security/asterisk22-security.log");
 const INJECTION: &str = include_str!("fixtures/security/asterisk22-injection.log");
+const INJECTION_DIGEST: &str = include_str!("fixtures/security/asterisk22-injection-digest.log");
 
 fn ip(text: &str) -> IpAddr {
     text.parse().unwrap()
@@ -167,6 +168,32 @@ fn a_forged_account_id_never_moves_the_event_to_another_ip() {
     assert_eq!(count(SecEventKind::SuccessfulAuth), 1);
     assert_eq!(count(SecEventKind::BadPassword), 1);
     assert!(events.iter().all(|e| e.ip == ip("10.1.2.4")), "{events:?}");
+}
+
+#[test]
+fn digest_and_call_id_injection_never_moves_the_event_to_another_ip() {
+    // Righe vere di Asterisk 22.11 (prova del 2026-12-02, `run.sh inject`)
+    // verso l'account 100, che esiste, da 10.1.2.4: `response=` e `nonce=`
+    // senza virgolette con `x%22%2CRemoteAddress%3D%22…10.1.2.5…` (Asterisk
+    // non li decodifica), `response=`/`nonce=` con un `"` nudo (pjsip scarta la
+    // richiesta: nessun evento) e un Call-ID `a",RemoteAddress="IPV4/UDP/
+    // 10.1.2.5/5060` (scritto così com'è in `SessionID`, prima della
+    // `RemoteAddress` vera). Ogni password sbagliata conta per 10.1.2.4.
+    let events: Vec<SecEvent> = INJECTION_DIGEST
+        .lines()
+        .filter_map(parse_security_line)
+        .collect();
+    assert_eq!(events.len(), 4, "{events:?}");
+    assert!(
+        events
+            .iter()
+            .all(|e| e.kind == SecEventKind::BadPassword && e.ip == ip("10.1.2.4")),
+        "{events:?}"
+    );
+    assert!(
+        INJECTION_DIGEST.contains(r#"SessionID=\"a\",RemoteAddress=\"IPV4/UDP/10.1.2.5/5060\""#),
+        "la fixture contiene il Call-ID iniettato"
+    );
 }
 
 #[test]
