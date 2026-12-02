@@ -333,6 +333,24 @@ Esiti della prova del Task 1: `docs/progress/tasks/2026-12-01-prova-sicurezza.md
      come `401`, anche con la password giusta, non come `403`.
    - **Cosa cambia.** `config_gen` scrive `deny`/`permit` dentro la sezione endpoint
      dell'interno. Nessun cambiamento per l'utente.
+5. **`security.log` in JSON e IP robusto ai valori del client** (revisione finale, I1 e
+   I1-bis; prova `run.sh inject`, caso 8 della prova).
+   - **Perché.** `AccountID` (utente del From/To, decodificato da pjsip, al massimo 36
+     caratteri) e `SessionID` (il Call-ID, così com'è) si scrivono senza escape: possono
+     contenere `",RemoteAddress="…` e, l'`AccountID`, ritorni a capo veri. Entrambi stanno prima
+     della `RemoteAddress` vera. Dopo, `Challenge` e `Response` del digest non si decodificano
+     e un `"` nudo fa scartare la richiesta.
+   - **Cosa cambia.**
+     - `logger.conf`: `security.log => [json]security`; il lettore accetta solo righe JSON;
+     - il tipo è il primo campo del messaggio, l'IP l'ultima `RemoteAddress`;
+     - con un campo ripetuto l'evento conta per l'ultima `RemoteAddress` solo se dopo di essa
+       ci sono esattamente i campi che Asterisk scrive per quel tipo (`InvalidAccountID`:
+       nessuno; `ChallengeResponseFailed`: `Challenge`, `Response`, `ExpectedResponse`;
+       `SuccessfulAuth`: `UsingPassword`; `FailedACL`: `ACLName`); altrimenti si scarta, con un
+       contatore e un `debug` senza l'account. Scartare sempre gli eventi con campi ripetuti
+       non va: un Call-ID forgiato non impedisce l'autenticazione, e i tentativi di password
+       non sarebbero contati;
+     - `check-security` (controllo 5) avvisa se `logger.conf` non ha `[json]security`.
 
 ## Lasciato a chi costruisce
 

@@ -197,6 +197,68 @@ fn digest_and_call_id_injection_never_moves_the_event_to_another_ip() {
 }
 
 #[test]
+fn repeated_fields_count_only_with_the_expected_tail() {
+    let message = |event: &str, session: &str, tail: &str| {
+        asterisk_json(&format!(
+            "SecurityEvent=\"{event}\",EventTV=\"2026-12-02T16:40:26.537+0000\",\
+             Severity=\"Error\",Service=\"PJSIP\",EventVersion=\"1\",AccountID=\"100\",\
+             SessionID=\"{session}\",LocalAddress=\"IPV4/UDP/10.1.2.10/5060\",\
+             RemoteAddress=\"IPV4/UDP/10.1.2.4/50299\"{tail}"
+        ))
+    };
+    let challenge = ",Challenge=\"1796229626/c94f15757e4285ef7598eb19e75e7319\",\
+                     Response=\"b5eb6addb03a07535c896ac64c87ec59\",ExpectedResponse=\"\"";
+    let forged_call_id = "a\",RemoteAddress=\"IPV4/UDP/10.1.2.5/5060";
+
+    // Call-ID forgiato su una password sbagliata e su un account
+    // inesistente: coda attesa, conta per il mittente vero.
+    for (event, tail, kind) in [
+        (
+            "ChallengeResponseFailed",
+            challenge,
+            SecEventKind::BadPassword,
+        ),
+        ("InvalidAccountID", "", SecEventKind::UnknownAccount),
+    ] {
+        let parsed = parse_security_line(&message(event, forged_call_id, tail))
+            .unwrap_or_else(|| panic!("{event} con il Call-ID forgiato conta"));
+        assert_eq!((parsed.kind, parsed.ip), (kind, ip("10.1.2.4")), "{event}");
+    }
+
+    // Campi ripetuti e un campo in più dopo l'ultima RemoteAddress:
+    // ambiguo, scartato e contato fra gli scarti.
+    let before = seclog::ambiguous_discarded();
+    for (event, tail) in [
+        ("InvalidAccountID", ",Extra=\"x\""),
+        (
+            "ChallengeResponseFailed",
+            ",Challenge=\"1/ab\",Response=\"x\"",
+        ),
+        (
+            "ChallengeResponseFailed",
+            &format!("{challenge},RemoteAddress=\"IPV4/UDP/10.1.2.5/5060\""),
+        ),
+    ] {
+        assert!(
+            parse_security_line(&message(event, forged_call_id, tail)).is_none(),
+            "{event} {tail}"
+        );
+    }
+    assert!(seclog::ambiguous_discarded() >= before + 3);
+
+    // Senza campi ripetuti nulla cambia, anche con un campo in più.
+    let parsed = parse_security_line(&message("InvalidAccountID", "abc", ",Extra=\"x\""))
+        .expect("riga senza campi ripetuti");
+    assert_eq!(parsed.ip, ip("10.1.2.4"));
+    let parsed = parse_security_line(&message("ChallengeResponseFailed", "abc", challenge))
+        .expect("riga normale");
+    assert_eq!(
+        (parsed.kind, parsed.ip),
+        (SecEventKind::BadPassword, ip("10.1.2.4"))
+    );
+}
+
+#[test]
 fn an_injected_field_or_line_counts_for_the_real_sender() {
     // `AccountID` scelto dal client con un `RemoteAddress` in più e con un
     // ritorno a capo seguito da un evento intero: nel JSON il ritorno a capo

@@ -10,6 +10,7 @@ use std::io::SeekFrom;
 use std::net::IpAddr;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::mpsc;
@@ -136,13 +137,103 @@ pub fn parse_security_line(line: &str) -> Option<SecEvent> {
     parse_security_message(parsed.logmsg.message.trim_end_matches('\n'))
 }
 
+/// Eventi scartati perché ambigui (vedi [`parse_security_message`]).
+static AMBIGUOUS_DISCARDED: AtomicU64 = AtomicU64::new(0);
+
+/// Quanti eventi ambigui sono stati scartati dall'avvio.
+pub fn ambiguous_discarded() -> u64 {
+    AMBIGUOUS_DISCARDED.load(Ordering::Relaxed)
+}
+
+/// Nomi dei campi `Nome="` del messaggio, in ordine. Un nome comincia
+/// all'inizio o dopo uno spazio o una virgola ed è fatto di lettere.
+fn field_names(message: &str) -> Vec<&str> {
+    let bytes = message.as_bytes();
+    let mut names = Vec::new();
+    let mut from = 0;
+    while let Some(found) = message[from..].find("=\"") {
+        let end = from + found;
+        let start = bytes[..end]
+            .iter()
+            .rposition(|byte| !byte.is_ascii_alphabetic())
+            .map_or(0, |position| position + 1);
+        let boundary = start == 0 || matches!(bytes[start - 1], b' ' | b',');
+        if start < end && boundary {
+            names.push(&message[start..end]);
+        }
+        from = end + 2;
+    }
+    names
+}
+
+/// Campi che Asterisk 22.11 scrive dopo `RemoteAddress`, per tipo di evento
+/// (fixture reali in `tests/fixtures/security/`). `None` per un tipo mai
+/// osservato.
+fn expected_tail(event: &str) -> Option<&'static [&'static str]> {
+    match event {
+        "InvalidAccountID" => Some(&[]),
+        "ChallengeResponseFailed" => Some(&["Challenge", "Response", "ExpectedResponse"]),
+        "SuccessfulAuth" => Some(&["UsingPassword"]),
+        "FailedACL" => Some(&["ACLName"]),
+        _ => None,
+    }
+}
+
+/// Dopo l'ultimo `RemoteAddress="…"` ci sono esattamente i campi `keys`, in
+/// ordine, ognuno `,Nome="valore"` con il valore senza virgolette.
+fn tail_is_exactly(message: &str, keys: &[&str]) -> bool {
+    let Some(start) = message.rfind("RemoteAddress=\"") else {
+        return false;
+    };
+    let after = &message[start + "RemoteAddress=\"".len()..];
+    let Some(end) = after.find('"') else {
+        return false;
+    };
+    let mut rest = &after[end + 1..];
+    for key in keys {
+        let Some(value) = rest
+            .strip_prefix(',')
+            .and_then(|r| r.strip_prefix(*key))
+            .and_then(|r| r.strip_prefix("=\""))
+        else {
+            return false;
+        };
+        let Some(close) = value.find('"') else {
+            return false;
+        };
+        rest = &value[close + 1..];
+    }
+    rest.is_empty()
+}
+
 /// Interpreta il testo di un evento (`SecurityEvent="…",…`). Il tipo è il
 /// primo campo, scritto da Asterisk; l'IP è l'ultimo `RemoteAddress`.
+///
+/// Un campo ripetuto vuol dire che un valore del client (`AccountID` o
+/// `SessionID`, vedi [`last_field`]) contiene `",Nome="`. L'evento conta
+/// comunque per l'ultima `RemoteAddress`, ma solo se dopo di essa ci sono
+/// esattamente i campi che Asterisk scrive per quel tipo: scartarlo e basta
+/// lascerebbe provare password senza essere contati (un Call-ID forgiato non
+/// impedisce l'autenticazione). Altrimenti è ambiguo e si scarta, con un
+/// contatore e un `debug` senza l'account.
 fn parse_security_message(message: &str) -> Option<SecEvent> {
     let event = message
         .strip_prefix("SecurityEvent=\"")
         .and_then(|rest| rest.split_once('"'))
         .map(|(event, _)| event)?;
+    let names = field_names(message);
+    let repeated = names
+        .iter()
+        .enumerate()
+        .any(|(i, name)| names[..i].contains(name));
+    if repeated && !expected_tail(event).is_some_and(|keys| tail_is_exactly(message, keys)) {
+        AMBIGUOUS_DISCARDED.fetch_add(1, Ordering::Relaxed);
+        tracing::debug!(
+            "security.log: evento {} con campi ripetuti e coda inattesa, scartato",
+            event.escape_debug()
+        );
+        return None;
+    }
     let account = first_field(message, "AccountID").unwrap_or("");
     let ip = remote_ip(last_field(message, "RemoteAddress")?)?;
     let kind = match event {
