@@ -19,12 +19,14 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 
 use yggdrasil_ui::pages::extensions::{
-    CALLER_ID_HINT, CAN_RECORD_DESCRIPTION, CAN_RECORD_LABEL, CLASS_HINT, DELETE_DESCRIPTION,
-    DEVICES_HINT, HOT_DESK_DESCRIPTION, MOBILE_HINT, NAME_HINT, NOBODY_MAY_ENTER, NUMBER_HINT,
-    PIN_HINT, PIN_INTRO, REGENERATE_DESCRIPTION, delete_warning, desk_device_value,
-    desk_login_options, mobile_mode_label, mobile_warning, registered_label, visible_extensions,
+    ALLOWED_NETWORKS_HINT, CALLER_ID_HINT, CAN_RECORD_DESCRIPTION, CAN_RECORD_LABEL, CLASS_HINT,
+    DELETE_DESCRIPTION, DEVICES_HINT, HOT_DESK_DESCRIPTION, MOBILE_HINT, NAME_HINT,
+    NOBODY_MAY_ENTER, NUMBER_HINT, PIN_HINT, PIN_INTRO, REGENERATE_DESCRIPTION, delete_warning,
+    desk_device_value, desk_login_options, mobile_mode_label, mobile_warning, registered_label,
+    visible_extensions,
 };
 use yggdrasil_ui::pages::manage::{REGISTRATION_UNAVAILABLE, Sort};
+use yggdrasil_ui::security::parse_networks_lines;
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, ExtensionChoices, ExtensionDetail, ExtensionDevices,
     ExtensionInput, ExtensionList, ExtensionRow, ExtensionSettingsInput, ExtensionUsage,
@@ -557,6 +559,9 @@ fn devices_fields(devices: &ExtensionDevices, classes: &[String]) -> Vec<Field> 
             "false"
         })
         .hint(CAN_RECORD_DESCRIPTION),
+        Field::text("allowed_networks", "Reti ammesse")
+            .with_value(devices.allowed_networks.join(", "))
+            .hint(ALLOWED_NETWORKS_HINT),
     ]
 }
 
@@ -628,7 +633,7 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
         },
         Save::Update(number) => recordings::with_options(
             Op::ExtensionSave {
-                input: settings_input(number, form),
+                input: Box::new(settings_input(number, form)?),
             },
             RecordTarget::Extension,
             number,
@@ -641,7 +646,7 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
 /// solo i valori fissi (un telefono, nessun cellulare); il cellulare squilla
 /// sempre insieme ai telefoni (il ritardo è un passo del follow-me). Il
 /// resto lo controlla il servizio.
-fn settings_input(number: &str, form: &Form) -> ExtensionSettingsInput {
+fn settings_input(number: &str, form: &Form) -> Result<ExtensionSettingsInput, ManageError> {
     let desk = form.value("hot_desk") == "true";
     // Per una postazione i valori fissi, come i campi nascosti della web.
     let device = |name: &str, typed: String| match desk_device_value(name) {
@@ -653,7 +658,11 @@ fn settings_input(number: &str, form: &Form) -> ExtensionSettingsInput {
         "mobile_number",
         form.value("mobile_number").trim().to_string(),
     );
-    ExtensionSettingsInput {
+    // Le reti ammesse: ogni valore controllato e normalizzato come nella
+    // web, una per riga; il testo (anche vuoto) sostituisce quelle salvate.
+    let networks = parse_networks_lines(form.value("allowed_networks"))
+        .map_err(|message| ManageError::at("allowed_networks", message))?;
+    Ok(ExtensionSettingsInput {
         number: number.to_string(),
         display_name: form.value("display_name").trim().to_string(),
         outbound_caller_id: form.value("outbound_caller_id").trim().to_string(),
@@ -664,7 +673,8 @@ fn settings_input(number: &str, form: &Form) -> ExtensionSettingsInput {
         mobile_delay: String::new(),
         hot_desk: desk.to_string(),
         can_record_sounds: form.value("can_record_sounds").to_string(),
-    }
+        allowed_networks: Some(networks.join("\n")),
+    })
 }
 
 /// Avviso dopo il salvataggio.

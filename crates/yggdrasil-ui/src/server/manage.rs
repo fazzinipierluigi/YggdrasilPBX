@@ -797,10 +797,6 @@ mod backend {
         pub extension_regenerate_password: fn(String, String) -> ManageFuture<SipCredentials>,
         pub extension_form_options: fn(String) -> ManageFuture<ExtensionChoices>,
         pub extension_save: fn(String, ExtensionSettingsInput) -> ManageFuture<()>,
-        /// Come `extension_save`, con le reti ammesse (una per riga): `None`
-        /// lascia le salvate, il testo vuoto le toglie.
-        pub extension_save_with_networks:
-            fn(String, ExtensionSettingsInput, Option<String>) -> ManageFuture<()>,
         /// Tenant, numero e PIN (mai nel log).
         pub extension_set_pin: fn(String, String, String) -> ManageFuture<()>,
         pub extension_clear_pin: fn(String, String) -> ManageFuture<()>,

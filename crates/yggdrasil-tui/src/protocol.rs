@@ -158,7 +158,7 @@ pub enum Op {
     /// Modulo completo dell'interno: dati, classe, dispositivi, cellulare
     /// e postazione condivisa.
     ExtensionSave {
-        input: ExtensionSettingsInput,
+        input: Box<ExtensionSettingsInput>,
     },
     /// `Pin` oscura il valore nel `Debug` (e quindi nel log).
     ExtensionSetPin {
@@ -1502,6 +1502,7 @@ mod tests {
             mobile_delay: s(),
             hot_desk: s(),
             can_record_sounds: s(),
+            allowed_networks: Some(s()),
         };
         let class = || ClassInput {
             name: s(),
@@ -1536,7 +1537,9 @@ mod tests {
             Op::ExtensionDelete { number: s() },
             Op::ExtensionRegeneratePassword { number: s() },
             Op::ExtensionFormOptions,
-            Op::ExtensionSave { input: settings() },
+            Op::ExtensionSave {
+                input: Box::new(settings()),
+            },
             Op::ExtensionSetPin {
                 number: s(),
                 pin: Pin("4321".into()),

@@ -31,7 +31,6 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     extension_regenerate_password: crate::ui_extensions::extension_regenerate_password,
     extension_form_options: crate::ui_extensions::extension_form_options,
     extension_save: crate::ui_extensions::extension_save,
-    extension_save_with_networks: crate::ui_extensions::extension_save_with_networks,
     extension_set_pin: crate::ui_extensions::extension_set_pin,
     extension_clear_pin: crate::ui_extensions::extension_clear_pin,
     desk_login: crate::ui_extensions::desk_login,

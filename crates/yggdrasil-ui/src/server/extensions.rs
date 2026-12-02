@@ -190,6 +190,10 @@ pub struct ExtensionSettingsInput {
     /// `true` o `false`; vuoto: il permesso `*77` resta com'è.
     #[serde(default)]
     pub can_record_sounds: String,
+    /// Reti ammesse (una per riga, o separate da virgole): `None` lascia
+    /// le salvate, il testo vuoto le toglie.
+    #[serde(default)]
+    pub allowed_networks: Option<String>,
 }
 
 /// Credenziali SIP di un interno appena creato o con la password appena
@@ -364,7 +368,7 @@ pub async fn extension_save(
     // Un campo vuoto di un modulo arriva come assente: `allowed_networks_set`
     // dice se il modulo mandava il campo (vuoto: toglie le reti).
     let allowed_networks = (allowed_networks_set == "true").then_some(allowed_networks);
-    (super::manage::manage_backend()?.extension_save_with_networks)(
+    (super::manage::manage_backend()?.extension_save)(
         tenant,
         ExtensionSettingsInput {
             number,
@@ -377,8 +381,8 @@ pub async fn extension_save(
             mobile_delay,
             hot_desk,
             can_record_sounds,
+            allowed_networks,
         },
-        allowed_networks,
     )
     .await
 }

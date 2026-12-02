@@ -1200,6 +1200,7 @@ fn settings(
         mobile_delay: String::new(),
         hot_desk: hot_desk.to_string(),
         can_record_sounds: String::new(),
+        allowed_networks: None,
     }
 }
 
@@ -1256,7 +1257,10 @@ async fn classes_devices_pin_and_desks_run_the_web_backend() {
     assert_eq!(choices["classes"], serde_json::json!(["italia"]));
     admin
         .call(Op::ExtensionSave {
-            input: settings("101", "italia", "2", false),
+            input: Box::new(ui::ExtensionSettingsInput {
+                allowed_networks: Some("10.0.0.0/8\n192.168.1.7".into()),
+                ..settings("101", "italia", "2", false)
+            }),
         })
         .await
         .unwrap();
@@ -1268,9 +1272,13 @@ async fn classes_devices_pin_and_desks_run_the_web_backend() {
         .unwrap();
     assert_eq!(detail["devices"]["class_of_service"], "italia");
     assert_eq!(detail["devices"]["max_devices"], 2);
+    assert_eq!(
+        detail["devices"]["allowed_networks"],
+        serde_json::json!(["10.0.0.0/8", "192.168.1.7/32"])
+    );
     let refused = admin
         .call(Op::ExtensionSave {
-            input: settings("101", "italia", "9", false),
+            input: Box::new(settings("101", "italia", "9", false)),
         })
         .await
         .unwrap_err();
@@ -1398,7 +1406,7 @@ async fn classes_devices_pin_and_desks_run_the_web_backend() {
     // Classe tolta all'interno: ora si elimina.
     admin
         .call(Op::ExtensionSave {
-            input: settings("101", "", "1", false),
+            input: Box::new(settings("101", "", "1", false)),
         })
         .await
         .unwrap();

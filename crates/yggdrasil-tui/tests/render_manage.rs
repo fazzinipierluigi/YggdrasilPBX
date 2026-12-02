@@ -2633,7 +2633,7 @@ mod classes_devices {
         assert_eq!(
             op,
             Op::ExtensionSave {
-                input: ExtensionSettingsInput {
+                input: Box::new(ExtensionSettingsInput {
                     number: "100".into(),
                     display_name: "Interno 100".into(),
                     outbound_caller_id: String::new(),
@@ -2644,7 +2644,8 @@ mod classes_devices {
                     mobile_delay: String::new(),
                     hot_desk: "false".into(),
                     can_record_sounds: "false".to_string(),
-                }
+                    allowed_networks: Some(String::new()),
+                })
             }
         );
         // L'errore del servizio accanto al suo campo.
@@ -2657,6 +2658,49 @@ mod classes_devices {
         submitted(&press(&mut app, KeyCode::Enter));
         app.on_reply(Purpose::Submit, Ok(Value::Null));
         assert!(screen(&app).contains("✓ Interno 100: modifiche salvate"));
+    }
+
+    #[test]
+    fn extension_form_edits_allowed_networks() {
+        let mut app = writer();
+        let devices = ExtensionDevices {
+            allowed_networks: vec!["192.168.1.0/24".into(), "10.0.0.0/8".into()],
+            ..phone_devices()
+        };
+        open_edit(&mut app, devices);
+        // Precompilato con le reti separate da virgola.
+        assert_eq!(
+            form_value(&app, "allowed_networks"),
+            "192.168.1.0/24, 10.0.0.0/8"
+        );
+        assert!(screen(&app).contains("Reti ammesse"), "{}", screen(&app));
+        // Una rete non valida: errore accanto al campo, nessuna operazione.
+        focus(&mut app, "Reti ammesse");
+        type_text(&mut app, ", non-una-rete");
+        assert!(press(&mut app, KeyCode::Enter).is_empty());
+        let out = screen(&app);
+        assert!(out.contains("Rete non valida"), "{out}");
+        for _ in 0.."non-una-rete".len() + 2 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        // Una rete in più: il salvataggio porta il testo normalizzato.
+        type_text(&mut app, ", 172.16.5.9");
+        let op = submitted(&press(&mut app, KeyCode::Enter));
+        let Op::ExtensionSave { input } = op else {
+            panic!("atteso ExtensionSave");
+        };
+        assert_eq!(
+            input.allowed_networks.as_deref(),
+            Some("192.168.1.0/24\n10.0.0.0/8\n172.16.5.9/32")
+        );
+        // Svuotato: il testo vuoto toglie le reti.
+        let mut app = writer();
+        open_edit(&mut app, phone_devices());
+        let op = submitted(&press(&mut app, KeyCode::Enter));
+        let Op::ExtensionSave { input } = op else {
+            panic!("atteso ExtensionSave");
+        };
+        assert_eq!(input.allowed_networks.as_deref(), Some(""));
     }
 
     /// Dopo un errore della prima risposta, la seconda (in ritardo) si
