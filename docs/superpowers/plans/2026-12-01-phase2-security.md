@@ -111,21 +111,21 @@
   - `docs/progress/tasks/2026-12-01-prova-sicurezza.md`.
 - Modify: la spec, sezione nuova «Scostamenti decisi in esecuzione», solo se la prova cambia il design.
 
-- [ ] **Step 1: ACL globale.** `[ygg-firewall] type = acl` con `deny` sull'IP di un telefono. Verificare che REGISTER e INVITE siano rifiutati prima dell'autenticazione, e registrare la risposta di Asterisk (403 o nessuna). Un secondo IP non toccato si registra.
-- [ ] **Step 2: Ordine delle regole.** Verificare con `deny=0.0.0.0/0`, `permit=10.0.0.0/8`, `deny=10.1.2.3/32` che vinca l'ultima regola che combacia, nell'ordine del prefisso crescente. Stessa cosa con IPv6 (`::/0`).
-- [ ] **Step 3: Reload senza cadute.** Una chiamata collegata fra due IP non bloccati. Durante la chiamata si aggiunge un `deny` per un terzo IP e si ricarica `res_pjsip.so` via ARI (`PUT /asterisk/modules/res_pjsip.so`). Atteso: la chiamata resta su e il terzo IP è rifiutato.
-- [ ] **Step 4: 2000 voci.** Generare 2000 `deny` di `/32` e misurare il reload: il criterio è meno di 1 s, senza chiamate cadute. Scrivere il tempo misurato.
-- [ ] **Step 5: ACL per endpoint.** Un endpoint con `deny = 0.0.0.0/0.0.0.0`, `deny = ::/0` e `permit` di una rete. Verificare che una richiesta da un'altra rete sia rifiutata e quale evento produca (`FailedACL`). Registrare se l'evento porta `ACLName`, e con che valore, per l'ACL globale e per quella dell'endpoint.
-- [ ] **Step 6: Log di sicurezza.** `logger.conf` con `security.log => security`. Registrare:
+- [x] **Step 1: ACL globale.** `[ygg-firewall] type = acl` con `deny` sull'IP di un telefono. Verificare che REGISTER e INVITE siano rifiutati prima dell'autenticazione, e registrare la risposta di Asterisk (403 o nessuna). Un secondo IP non toccato si registra.
+- [x] **Step 2: Ordine delle regole.** Verificare con `deny=0.0.0.0/0`, `permit=10.0.0.0/8`, `deny=10.1.2.3/32` che vinca l'ultima regola che combacia, nell'ordine del prefisso crescente. Stessa cosa con IPv6 (`::/0`).
+- [x] **Step 3: Reload senza cadute.** Una chiamata collegata fra due IP non bloccati. Durante la chiamata si aggiunge un `deny` per un terzo IP e si ricarica `res_pjsip.so` via ARI (`PUT /asterisk/modules/res_pjsip.so`). Atteso: la chiamata resta su e il terzo IP è rifiutato.
+- [x] **Step 4: 2000 voci.** Generare 2000 `deny` di `/32` e misurare il reload: il criterio è meno di 1 s, senza chiamate cadute. Scrivere il tempo misurato.
+- [x] **Step 5: ACL per endpoint.** Un endpoint con `deny = 0.0.0.0/0.0.0.0`, `deny = ::/0` e `permit` di una rete. Verificare che una richiesta da un'altra rete sia rifiutata e quale evento produca (`FailedACL`). Registrare se l'evento porta `ACLName`, e con che valore, per l'ACL globale e per quella dell'endpoint.
+- [x] **Step 6: Log di sicurezza.** `logger.conf` con `security.log => security`. Registrare:
   - le righe reali di password errata, account inesistente, ACL globale, ACL dell'endpoint e autenticazione riuscita;
   - i nomi degli eventi (`ChallengeResponseFailed` o `InvalidPassword`, `InvalidAccountID`, `FailedACL`, `SuccessfulAuth`);
   - il formato di `RemoteAddress` (IPv4 e IPv6, UDP e TCP);
   - il modo del file creato da Asterisk non root (atteso 0600);
   - che `res_security_log.so` sia caricato con `autoload = yes`, e come si legge via ARI (`GET /asterisk/modules/res_security_log.so`).
   Copiare le righe in `crates/yggdrasil-server/tests/fixtures/security/` (file `asterisk22-security.log`) per i test del Task 5.
-- [ ] **Step 7: Rotazione.** Con copia-e-svuota (come `log_file.rs`): Asterisk continua a scrivere nello stesso file senza riaprirlo, e il file svuotato riprende da offset 0.
-- [ ] **Step 8: Scrivere gli esiti nel documento.** Per ogni caso che fallisce, scegliere la riserva più vicina alla spec e annotarla. Fermarsi solo se manca anche la riserva.
-- [ ] **Step 9: Commit** `test: prova della sicurezza su Asterisk reale`
+- [x] **Step 7: Rotazione.** Con copia-e-svuota (come `log_file.rs`): Asterisk continua a scrivere nello stesso file senza riaprirlo, e il file svuotato riprende da offset 0.
+- [x] **Step 8: Scrivere gli esiti nel documento.** Per ogni caso che fallisce, scegliere la riserva più vicina alla spec e annotarla. Fermarsi solo se manca anche la riserva.
+- [x] **Step 9: Commit** `test: prova della sicurezza su Asterisk reale`
 
 ### Task 2: Dominio — reti, zone, impostazioni, blocchi
 
@@ -156,7 +156,7 @@
   - `SECURITY_MIGRATIONS: MigrationSet`, owner `yggdrasil-security`, versione 1, per il DB di controllo. Crea gli indici di `security_bans`: TTL su `purge_at` con `expireAfterSeconds: 0`, `(ip, scope, end)` ed `end`. Crea l'indice `at` di `platform_audit`. Il `down` li rimuove.
   - `MAX_ALLOWED_NETWORKS = 20`; `validate_allowed_networks(&[String]) -> Result<Vec<Cidr>, ExtensionError>`.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `cidr_parses_v4_v6_and_bare_ips`
   - `cidr_normalizes_to_the_network`
   - `cidr_rejects_bad_prefix_and_garbage`
@@ -174,10 +174,10 @@
   - `allowed_networks_over_20_are_rejected`
   - `bans_round_trip_and_active_filters_by_end` (Mongo)
   - `security_migrations_create_ttl_index` (Mongo)
-- [ ] **Step 2: Eseguire `cargo test -p yggdrasil-telephony --test security`, sotto `flock`: FAIL**
-- [ ] **Step 3: Implementare** in `security.rs`, solo con `std` per i CIDR (scelta del piano: nessuna dipendenza nuova).
-- [ ] **Step 4: Eseguire i test: PASS.** Poi `cargo test -p yggdrasil-telephony --test extension`.
-- [ ] **Step 5: Commit** `feat: dominio della sicurezza (reti, zone, blocchi)`
+- [x] **Step 2: Eseguire `cargo test -p yggdrasil-telephony --test security`, sotto `flock`: FAIL**
+- [x] **Step 3: Implementare** in `security.rs`, solo con `std` per i CIDR (scelta del piano: nessuna dipendenza nuova).
+- [x] **Step 4: Eseguire i test: PASS.** Poi `cargo test -p yggdrasil-telephony --test extension`.
+- [x] **Step 5: Commit** `feat: dominio della sicurezza (reti, zone, blocchi)`
 
 ### Task 3: Generazione — ACL SIP, reti ammesse, log di sicurezza
 
@@ -207,7 +207,7 @@ In parallelo con il Task 4.
   - `pub async fn load_acl_input(mongo, now) -> Result<(AclInput, ResolvedHosts), TelephonyError>`;
   - `pub fn trunk_hosts(tenants) -> Vec<String>`, con gli host dei trunk approvati per IP e di quelli con registrazione.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `empty_settings_write_no_deny`
   - `blocked_network_and_active_ban_become_deny`
   - `trusted_only_sip_denies_all_then_permits_trusted_loopback_and_trunks`
@@ -222,10 +222,10 @@ In parallelo con il Task 4.
   - `logger_conf_enables_the_security_channel` (supervisore)
   - `security_log_is_rotated_like_asterisk_log` (supervisore)
   - `module_loaded_maps_404_to_false` (ARI)
-- [ ] **Step 2: Eseguire i test: FAIL**
-- [ ] **Step 3: Implementare** secondo gli esiti del Task 1 (ordine delle regole, sintassi IPv6, nome dell'ACL).
-- [ ] **Step 4: Eseguire i test: PASS.** Poi, uno alla volta: `cargo test -p yggdrasil-telephony --test config_gen`, `cargo test -p yggdrasil-asterisk-supervisor`, `cargo test -p yggdrasil-ari`.
-- [ ] **Step 5: Commit** `feat: ACL SIP generata e canale di sicurezza di Asterisk`
+- [x] **Step 2: Eseguire i test: FAIL**
+- [x] **Step 3: Implementare** secondo gli esiti del Task 1 (ordine delle regole, sintassi IPv6, nome dell'ACL).
+- [x] **Step 4: Eseguire i test: PASS.** Poi, uno alla volta: `cargo test -p yggdrasil-telephony --test config_gen`, `cargo test -p yggdrasil-asterisk-supervisor`, `cargo test -p yggdrasil-ari`.
+- [x] **Step 5: Commit** `feat: ACL SIP generata e canale di sicurezza di Asterisk`
 
 ### Task 4: IP del client, istantanea e firewall HTTP
 
@@ -259,7 +259,7 @@ In parallelo con il Task 3.
   - `pub fn service_of(path: &str) -> Option<Service>`: `None` per `HEALTH_PATH`, `/pkg/`, `/fonts/`, `/app_components/`, `/brand/`, sempre raggiungibili; `WebPlatform` per `/platform…`, `/setup…` e `/api/platform_*`; `WebTenant` per il resto.
   - `pub async fn http_firewall(State<AppState>, Request, Next) -> Response`: risponde 403 con `yggdrasil_ui::security::NETWORK_FORBIDDEN`.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `direct_http_sets_client_addr_from_the_peer`
   - `direct_tls_sets_client_addr_from_the_peer`
   - `xff_from_untrusted_peer_is_ignored`
@@ -274,10 +274,10 @@ In parallelo con il Task 3.
   - `health_and_assets_stay_reachable_when_trusted_only`
   - `platform_server_fns_count_as_platform`
   - `snapshot_is_rebuilt_after_a_change` (Mongo)
-- [ ] **Step 2: Eseguire i test: FAIL**
-- [ ] **Step 3: Implementare**
-- [ ] **Step 4: Eseguire, uno alla volta, i file di test toccati: PASS.** Quelli con Mongo sotto `flock`.
-- [ ] **Step 5: Commit** `feat: IP del client affidabile e firewall HTTP`
+- [x] **Step 2: Eseguire i test: FAIL**
+- [x] **Step 3: Implementare**
+- [x] **Step 4: Eseguire, uno alla volta, i file di test toccati: PASS.** Quelli con Mongo sotto `flock`.
+- [x] **Step 5: Commit** `feat: IP del client affidabile e firewall HTTP`
 
 ### Task 5: Rilevamento delle intrusioni e blocchi
 
@@ -328,7 +328,7 @@ In parallelo con il Task 6.
   - `pub struct AclRefresher`, con `request()` che accorpa e rispetta almeno 5 s dall'ultimo reload dovuto a blocchi. Il reload usa `services::regenerate_and_reload`. Aggiorna `acl_truncated` con `AclStats`.
   - `pub async fn run_trunk_dns(state, cancel)`: ogni 10 min ripete `resolve_trunk_hosts`. Se gli IP cambiano: aggiorna `runtime.trunk_ips` e `unresolved_trunks`, rigenera, e toglie i blocchi automatici attivi sugli IP risolti.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `parses_the_real_asterisk_22_lines` (fixture del Task 1)
   - `remote_address_v4_v6_udp_tcp`
   - `account_id_never_leaves_the_parser`: nessun campo stringa con l'account in `SecEvent`
@@ -354,10 +354,10 @@ In parallelo con il Task 6.
   - `ban_reloads_are_at_least_5s_apart` (con `tokio::time::pause`)
   - `failed_logins_are_reported_with_the_client_ip` (Mongo; tenant, piattaforma, form e server function)
   - `tui_login_failures_are_not_counted` (Mongo)
-- [ ] **Step 2: Eseguire i test: FAIL**
-- [ ] **Step 3: Implementare.** I test puri girano senza Mongo; quelli con Mongo sotto `flock`.
-- [ ] **Step 4: Eseguire `cargo test -p yggdrasil-server --test security_detection`, poi `--test security_bans` e `--test login`: PASS**
-- [ ] **Step 5: Commit** `feat: rilevamento delle intrusioni e blocchi automatici`
+- [x] **Step 2: Eseguire i test: FAIL**
+- [x] **Step 3: Implementare.** I test puri girano senza Mongo; quelli con Mongo sotto `flock`.
+- [x] **Step 4: Eseguire `cargo test -p yggdrasil-server --test security_detection`, poi `--test security_bans` e `--test login`: PASS**
+- [x] **Step 5: Commit** `feat: rilevamento delle intrusioni e blocchi automatici`
 
 ### Task 6: Controllo dell'hardening e `yggdrasil check-security`
 
@@ -390,7 +390,7 @@ In parallelo con il Task 5.
   - `pub async fn gather_cli(config: &Config, mongo: &MongoContext) -> CheckInput`, per la CLI: usa `security_runtime`. Se il documento manca o è più vecchio di 5 min (scelta del piano), i controlli 5, 6 e 10 sono avvisi con «servizio non in esecuzione: non verificabile».
   - `pub fn render_report(&[CheckResult]) -> String`, una riga per controllo con l'esito e il rimedio. Codice d'uscita 0 senza errori, 1 con almeno un errore, 2 per una configurazione illeggibile o per MongoDB non raggiungibile.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `direct_http_on_public_address_is_an_error`
   - `direct_http_on_loopback_is_ok`
   - `behind_proxy_with_default_proxies_on_public_bind_warns`
@@ -407,10 +407,10 @@ In parallelo con il Task 5.
   - `exit_code_is_1_only_with_errors`
   - `cli_without_runtime_reports_unverifiable_as_warnings` (Mongo)
   - `cli_reads_mongodb_uri_from_the_env_file` (Mongo)
-- [ ] **Step 2: Eseguire i test: FAIL**
-- [ ] **Step 3: Implementare**
-- [ ] **Step 4: Eseguire `cargo test -p yggdrasil-server --test security_check`: PASS**
-- [ ] **Step 5: Commit** `feat: controllo dell'hardening e comando check-security`
+- [x] **Step 2: Eseguire i test: FAIL**
+- [x] **Step 3: Implementare**
+- [x] **Step 4: Eseguire `cargo test -p yggdrasil-server --test security_check`: PASS**
+- [x] **Step 5: Commit** `feat: controllo dell'hardening e comando check-security`
 
 ### Task 7: Servizi, REST e audit di piattaforma
 
@@ -449,7 +449,7 @@ In parallelo con il Task 5.
     - `GET` e `PUT /platform/security/settings`;
     - `GET /platform/security/check`.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `security_routes_need_a_platform_session`
   - `tenant_session_gets_401`
   - `add_and_remove_network_are_audited_with_ip`
@@ -470,10 +470,10 @@ In parallelo con il Task 5.
   - `check_endpoint_returns_the_list`
   - `extension_allowed_networks_round_trip_and_absent_keeps_value`
   - `extension_allowed_networks_regenerates_pjsip`
-- [ ] **Step 2: Eseguire i test: FAIL**
-- [ ] **Step 3: Implementare**
-- [ ] **Step 4: Eseguire `cargo test -p yggdrasil-server --test security_api`, poi `--test extensions`, sotto `flock`: PASS**
-- [ ] **Step 5: Commit** `feat: servizi e REST della sicurezza con audit di piattaforma`
+- [x] **Step 2: Eseguire i test: FAIL**
+- [x] **Step 3: Implementare**
+- [x] **Step 4: Eseguire `cargo test -p yggdrasil-server --test security_api`, poi `--test extensions`, sotto `flock`: PASS**
+- [x] **Step 5: Commit** `feat: servizi e REST della sicurezza con audit di piattaforma`
 
 ### Task 8: Pannello web
 
@@ -515,8 +515,8 @@ In parallelo con il Task 9, dopo lo Step 1. Lo Step 1 crea i file condivisi con 
 - Un test di `yggdrasil-server` (`ui_and_domain_agree_on_networks`) confronta `parse_network` con `Cidr::parse` su una tabella di 20 casi, come `FEATURES_CONF_TEXT` nel pezzo 6.
 - Pagina: quattro schede Reti, Blocchi, Eventi e Controllo, con i contenuti del §8 della spec. Le impostazioni del rilevamento stanno nella scheda Blocchi. Lo sblocco è un clic con conferma. Il pulsante «Ricontrolla» rilegge il controllo.
 
-- [ ] **Step 1: Scrivere `yggdrasil-ui/src/security.rs` e `server/security.rs` (tipi e firme delle server function) con i loro test puri, e committare** `feat: testi condivisi della sicurezza`. Da qui il Task 9 può partire.
-- [ ] **Step 2: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere `yggdrasil-ui/src/security.rs` e `server/security.rs` (tipi e firme delle server function) con i loro test puri, e committare** `feat: testi condivisi della sicurezza`. Da qui il Task 9 può partire.
+- [x] **Step 2: Scrivere i test falliti:**
   - `security_page_renders_for_platform_admin`
   - `security_page_is_forbidden_to_tenant_sessions`
   - `networks_tab_shows_implicit_zones_read_only`
@@ -528,11 +528,11 @@ In parallelo con il Task 9, dopo lo Step 1. Lo Step 1 crea i file condivisi con 
   - `check_tab_lists_levels_and_recheck_button`
   - `extension_options_show_allowed_networks_and_validate`
   - `ui_and_domain_agree_on_networks`
-- [ ] **Step 3: Eseguire i test: FAIL**
-- [ ] **Step 4: Implementare con i soli componenti rust-ui, a tutta larghezza.**
-- [ ] **Step 5: Eseguire `cargo test -p yggdrasil-ui`, poi `cargo test -p yggdrasil-server --test ui_security` e i due file estesi, uno alla volta: PASS**
-- [ ] **Step 6: Screenshot chiaro e scuro, a 1440 e a 390,** in `target/tmp/ui-shots-sec/`, con la demo locale, e guardarli.
-- [ ] **Step 7: Commit** `feat: pagina Sicurezza della piattaforma e reti ammesse degli interni`
+- [x] **Step 3: Eseguire i test: FAIL**
+- [x] **Step 4: Implementare con i soli componenti rust-ui, a tutta larghezza.**
+- [x] **Step 5: Eseguire `cargo test -p yggdrasil-ui`, poi `cargo test -p yggdrasil-server --test ui_security` e i due file estesi, uno alla volta: PASS**
+- [x] **Step 6: Screenshot chiaro e scuro, a 1440 e a 390,** in `target/tmp/ui-shots-sec/`, con la demo locale, e guardarli.
+- [x] **Step 7: Commit** `feat: pagina Sicurezza della piattaforma e reti ammesse degli interni`
 
 ### Task 9: TUI
 
@@ -550,7 +550,7 @@ In parallelo con il Task 8, dopo il suo Step 1.
 **Interfaces:**
 - Consumes: il Task 7 e i file dello Step 1 del Task 8.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `security_menu_only_for_platform`
   - `networks_list_and_add_remove`
   - `bans_list_and_unban`
@@ -559,10 +559,10 @@ In parallelo con il Task 8, dopo il suo Step 1.
   - `extension_form_edits_allowed_networks`
   - `dispatch_security_ops_need_platform_session`
   - `tui_can_restrict_access_without_lockout_check`
-- [ ] **Step 2: Eseguire i test: FAIL**
-- [ ] **Step 3: Implementare**
-- [ ] **Step 4: Eseguire `cargo test -p yggdrasil-tui`, poi `cargo test -p yggdrasil-server --test tui_channel` sotto `flock`: PASS**
-- [ ] **Step 5: Commit** `feat: sicurezza nella TUI`
+- [x] **Step 2: Eseguire i test: FAIL**
+- [x] **Step 3: Implementare**
+- [x] **Step 4: Eseguire `cargo test -p yggdrasil-tui`, poi `cargo test -p yggdrasil-server --test tui_channel` sotto `flock`: PASS**
+- [x] **Step 5: Commit** `feat: sicurezza nella TUI`
 
 ### Task 10: Prova end-to-end e documenti
 
@@ -575,10 +575,10 @@ In parallelo con il Task 8, dopo il suo Step 1.
   - `docs/progress/JOURNAL.md`;
   - `docs/progress/STATE.md`.
 
-- [ ] **Step 1: Scrivere la sezione 16m** con gli 11 casi del §9 della spec. Usare `SIPP_PHONE_IP` come IP da bloccare, `SIPP_ALT_IP` come secondo IP pulito e `SIPP_PROVIDER_IP` per la chiamata che sopravvive al reload. Il caso 6, dietro proxy, usa un `X-Forwarded-For` falsificato da un peer non fidato. Il caso 9 imposta la durata base a 1 minuto. Il caso 10 richiede l'exit 0 di `yggdrasil check-security --config /etc/yggdrasil/config.toml`, oppure solo gli avvisi attesi, elencati nello script. Il caso 11 forza la rotazione con un `security.log` gonfiato oltre 10 MiB. In più, `grep` del log del servizio, di `security_bans` e di `platform_audit`: nessun `AccountID` di prova e nessuna password.
-- [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
-- [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0 e sezione 16m verde.
-- [ ] **Step 4: Lo stesso su `alpine-3.22`.**
-- [ ] **Step 5: Eseguire i test per crate, uno alla volta, più clippy e fmt.** Atteso: 0 falliti e nessun container rimasto.
-- [ ] **Step 6: Aggiornare README, roadmap, JOURNAL e STATE** con esiti, limiti reali e le scelte del piano. Aggiungere anche la chiusura del pezzo 6, unito in `develop` il 2026-12-01.
-- [ ] **Step 7: Commit** `test: prova end-to-end della sicurezza`
+- [x] **Step 1: Scrivere la sezione 16m** con gli 11 casi del §9 della spec. Usare `SIPP_PHONE_IP` come IP da bloccare, `SIPP_ALT_IP` come secondo IP pulito e `SIPP_PROVIDER_IP` per la chiamata che sopravvive al reload. Il caso 6, dietro proxy, usa un `X-Forwarded-For` falsificato da un peer non fidato. Il caso 9 imposta la durata base a 1 minuto. Il caso 10 richiede l'exit 0 di `yggdrasil check-security --config /etc/yggdrasil/config.toml`, oppure solo gli avvisi attesi, elencati nello script. Il caso 11 forza la rotazione con un `security.log` gonfiato oltre 10 MiB. In più, `grep` del log del servizio, di `security_bans` e di `platform_audit`: nessun `AccountID` di prova e nessuna password.
+- [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
+- [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0 e sezione 16m verde.
+- [x] **Step 4: Lo stesso su `alpine-3.22`.**
+- [x] **Step 5: Eseguire i test per crate, uno alla volta, più clippy e fmt.** Atteso: 0 falliti e nessun container rimasto.
+- [x] **Step 6: Aggiornare README, roadmap, JOURNAL e STATE** con esiti, limiti reali e le scelte del piano. Aggiungere anche la chiusura del pezzo 6, unito in `develop` il 2026-12-01.
+- [x] **Step 7: Commit** `test: prova end-to-end della sicurezza`
