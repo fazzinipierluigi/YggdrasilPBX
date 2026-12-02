@@ -74,6 +74,54 @@ pub async fn default_tenant(ctx: &MongoContext) -> Result<Option<TenantDocument>
         .await?)
 }
 
+/// Il tenant registrato da più tempo, in qualunque stato: il tenant
+/// predefinito ([`default_tenant`]) se c'è, altrimenti il primo per
+/// `created_at` anche se sospeso. Serve al controllo di bootstrap, che non
+/// deve tornare alla procedura guidata con l'unico tenant sospeso (per
+/// esempio durante un ripristino interrotto).
+pub async fn first_registered_tenant(
+    ctx: &MongoContext,
+) -> Result<Option<TenantDocument>, DbError> {
+    if let Some(active) = default_tenant(ctx).await? {
+        return Ok(Some(active));
+    }
+    let coll = ctx.control().collection::<TenantDocument>("tenants");
+    Ok(coll
+        .find_one(doc! {})
+        .sort(doc! { "created_at": 1 })
+        .await?)
+}
+
+/// Cambia lo stato del tenant da `from` a `to` solo se è ancora `from`
+/// (confronto e scambio in un solo `update_one`): due ripristini o un
+/// provisioning concorrente non si pestano. `Ok(true)` se lo stato è
+/// cambiato (o era già `to` con `from == to`), `Ok(false)` se il tenant non
+/// esiste o ha un altro stato.
+pub async fn set_tenant_status(
+    ctx: &MongoContext,
+    slug: &TenantSlug,
+    from: TenantStatus,
+    to: TenantStatus,
+) -> Result<bool, DbError> {
+    let coll = ctx.control().collection::<TenantDocument>("tenants");
+    let result = coll
+        .update_one(
+            doc! { "_id": slug.as_str(), "status": status_value(from) },
+            doc! { "$set": { "status": status_value(to) } },
+        )
+        .await?;
+    Ok(result.matched_count == 1)
+}
+
+/// Valore serializzato di uno stato (`"active"`, …), come nel documento.
+fn status_value(status: TenantStatus) -> &'static str {
+    match status {
+        TenantStatus::Provisioning => "provisioning",
+        TenantStatus::Active => "active",
+        TenantStatus::Suspended => "suspended",
+    }
+}
+
 /// Serializza `provision_tenant` nel processo. Il provisioning è raro (wizard
 /// di primo avvio) e fa più passi non atomici su MongoDB: un lock unico è più
 /// semplice e più sicuro di un lock per slug.

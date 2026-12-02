@@ -47,7 +47,8 @@ leptos = { workspace = true, features = ["ssr"] }
 leptos_axum = { workspace = true }
 # Euid del servizio per il controllo delle credenziali del peer del canale
 # locale della TUI; stessa versione già nel Cargo.lock (`cargo tree -i rustix`).
-rustix = { version = "1.1.5", features = ["process"] }
+# `fs`: `flock` del lucchetto dei backup e `statvfs` per lo spazio libero.
+rustix = { version = "1.1.5", features = ["process", "fs"] }
 # `interpolate-folder-path`: percorso del sito relativo al crate;
 # `debug-embed`: anche le build di debug e i test usano gli asset incorporati;
 # `include-exclude`: esclusione dei file non serviti; `deterministic-timestamps`:

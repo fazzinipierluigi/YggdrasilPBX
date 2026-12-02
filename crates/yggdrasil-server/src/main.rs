@@ -632,6 +632,21 @@ async fn service_main() {
             }
         }
     }
+    // Cartella dei backup (0700) e chiavi, prima dei task che le usano. Un
+    // errore non ferma la telefonia: resta nel log e il pianificatore non
+    // parte.
+    let backup_ctx = match yggdrasil_server::backup::ops::BackupCtx::from_platform(
+        state.mongo.clone(),
+        PathBuf::from(yggdrasil_server::backup::ops::BACKUP_DIR),
+    )
+    .await
+    {
+        Ok(ctx) => Some(std::sync::Arc::new(ctx)),
+        Err(error) => {
+            tracing::error!("backup non disponibili: {error}");
+            None
+        }
+    };
     // Stato osservato per `yggdrasil check-security`: subito e ogni minuto.
     let runtime_writer = tokio::spawn(yggdrasil_server::security::run_runtime_writer(
         state.clone(),
@@ -640,6 +655,13 @@ async fn service_main() {
     // Ogni notte alle 03:00 la rigenerazione sposta l'orizzonte degli orari;
     // il task non blocca l'avvio e si ferma con `shutdown_token`.
     let nightly = tokio::spawn(yggdrasil_server::nightly::run(state.clone()));
+    // Backup pianificati, con lo stesso spegnimento.
+    let backup_scheduler = backup_ctx.map(|ctx| {
+        tokio::spawn(yggdrasil_server::backup::schedule::run_backup_scheduler(
+            ctx,
+            shutdown_token.clone(),
+        ))
+    });
     // I PIN delle caselle cambiati dal telefono tornano nel database.
     let voicemail_watch = tokio::spawn(yggdrasil_server::voicemail_watch::run(state.clone()));
     // Rilevamento delle intrusioni e blocchi. Il lettore di `security.log`
@@ -690,6 +712,11 @@ async fn service_main() {
     shutdown_token.cancel();
     if let Err(error) = nightly.await {
         tracing::error!("rigenerazione notturna terminata in modo anomalo: {error}");
+    }
+    if let Some(task) = backup_scheduler
+        && let Err(error) = task.await
+    {
+        tracing::error!("pianificatore dei backup terminato in modo anomalo: {error}");
     }
     if let Err(error) = voicemail_watch.await {
         tracing::error!("osservatore di voicemail.conf terminato in modo anomalo: {error}");

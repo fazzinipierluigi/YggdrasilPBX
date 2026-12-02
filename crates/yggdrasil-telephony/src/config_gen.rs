@@ -201,6 +201,15 @@ fn write_temp(
 /// scrittura contiene sempre i dati più recenti.
 static GENERATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Prende il lucchetto della generazione e lo tiene finché il guardiano
+/// resta vivo: nessuna generazione né import dei PIN gira nel frattempo. Lo
+/// usa il ripristino di un tenant mentre il tenant è sospeso, perché una
+/// generazione lo toglierebbe dalla configurazione di Asterisk. Chi lo tiene
+/// non deve chiamare [`generate_config`] (si bloccherebbe da solo).
+pub async fn lock_generation() -> tokio::sync::MutexGuard<'static, ()> {
+    GENERATE_LOCK.lock().await
+}
+
 /// Blocchi attivi rimasti fuori dall'ACL SIP nell'ultima generazione
 /// (oltre [`MAX_ACL_BANS`]).
 static LAST_ACL_BANS_DROPPED: std::sync::atomic::AtomicUsize =

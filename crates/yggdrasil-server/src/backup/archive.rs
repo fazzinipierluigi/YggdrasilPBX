@@ -47,6 +47,8 @@ pub enum ArchiveError {
     KeyFileTooOpen,
     #[error("errore di cifratura: {0}")]
     Encrypt(String),
+    #[error("manifesto troppo grande ({0} byte, massimo {MANIFEST_MAX})")]
+    ManifestTooLarge(u64),
     #[error("errore di lettura o scrittura: {0}")]
     Io(#[from] io::Error),
 }
@@ -411,6 +413,11 @@ impl ArchiveWriter {
         manifest.members = std::mem::take(&mut self.members);
         let json = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| ArchiveError::Encrypt(e.to_string()))?;
+        // Un manifesto oltre il limite di lettura renderebbe il backup
+        // illeggibile da `verify`: meglio fallire adesso.
+        if json.len() as u64 > MANIFEST_MAX {
+            return Err(ArchiveError::ManifestTooLarge(json.len() as u64));
+        }
         self.tar.append_data(
             &mut header(json.len() as u64),
             MANIFEST_MEMBER,
@@ -420,6 +427,7 @@ impl ArchiveWriter {
         let stream = gz.finish()?;
         let file = stream.finish()?;
         file.sync_all()?;
+        let size = file.metadata()?.len();
         drop(file);
         // `hard_link` fallisce se il nome esiste già: nessuna sovrascrittura.
         match std::fs::hard_link(&self.part, &self.path) {
@@ -429,11 +437,16 @@ impl ArchiveWriter {
             }
             Err(e) => return Err(e.into()),
         }
-        std::fs::remove_file(&self.part)?;
-        if let Some(dir) = self.path.parent() {
-            sync_dir(dir)?;
+        // Da qui l'archivio è pubblicato: gli errori successivi non lo
+        // invalidano, si registrano e basta.
+        if let Err(e) = std::fs::remove_file(&self.part) {
+            tracing::warn!(file = %self.part.display(), errore = %e, "file temporaneo del backup non cancellato");
         }
-        let size = std::fs::metadata(&self.path)?.len();
+        if let Some(dir) = self.path.parent()
+            && let Err(e) = sync_dir(dir)
+        {
+            tracing::warn!(cartella = %dir.display(), errore = %e, "sincronizzazione della cartella dei backup non riuscita");
+        }
 
         let summary = Summary {
             tipo: manifest.tipo,

@@ -17,7 +17,8 @@ const WRITE_BATCH_BYTES: usize = 8 * 1024 * 1024;
 const DUMP_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
 /// Destinazione del dump: riceve percorso del membro e blocco di byte.
-pub type DumpSink<'a> = dyn FnMut(&str, Vec<u8>) -> Result<(), BackupDbError> + 'a;
+/// `Send`, così il backup può girare in un task di tokio o in un handler.
+pub type DumpSink<'a> = dyn FnMut(&str, Vec<u8>) -> Result<(), BackupDbError> + Send + 'a;
 
 /// Errori del dump e della scrittura dei database.
 #[derive(Debug, thiserror::Error)]

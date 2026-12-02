@@ -2,13 +2,17 @@ use crate::error::AuthError;
 use crate::platform_admin::PLATFORM_ADMINS_COLLECTION;
 use crate::user::USERS_COLLECTION;
 use mongodb::bson::doc;
-use yggdrasil_db::{MongoContext, default_tenant, list_active_tenants};
+use yggdrasil_db::{MongoContext, first_registered_tenant, list_tenant_slugs};
 
+/// Vero se la piattaforma è già inizializzata: almeno un tenant registrato,
+/// in qualunque stato (un tenant sospeso da un ripristino interrotto non
+/// riporta il servizio alla procedura guidata), un amministratore di
+/// piattaforma, un utente nel primo tenant e la configurazione di Asterisk.
 pub async fn is_platform_bootstrapped(mongo: &MongoContext) -> Result<bool, AuthError> {
-    let active_tenants = list_active_tenants(mongo)
+    let tenants = list_tenant_slugs(mongo)
         .await
         .map_err(AuthError::Migration)?;
-    if active_tenants.is_empty() {
+    if tenants.is_empty() {
         return Ok(false);
     }
 
@@ -21,7 +25,10 @@ pub async fn is_platform_bootstrapped(mongo: &MongoContext) -> Result<bool, Auth
         return Ok(false);
     }
 
-    let Some(default) = default_tenant(mongo).await.map_err(AuthError::Migration)? else {
+    let Some(default) = first_registered_tenant(mongo)
+        .await
+        .map_err(AuthError::Migration)?
+    else {
         return Ok(false);
     };
     let default_slug =

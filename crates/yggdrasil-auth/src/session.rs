@@ -66,3 +66,14 @@ pub async fn delete_session(db: &Database, collection: &str, token: &str) -> Res
         .await?;
     Ok(())
 }
+
+/// Cancella tutte le sessioni web del tenant (collezione
+/// [`TENANT_SESSIONS_COLLECTION`] del suo database): dopo un ripristino utenti
+/// e ruoli possono essere cambiati. Restituisce quante ne ha cancellate.
+pub async fn delete_all_sessions(tenant_db: &Database) -> Result<u64, AuthError> {
+    let result = tenant_db
+        .collection::<Session>(TENANT_SESSIONS_COLLECTION)
+        .delete_many(doc! {})
+        .await?;
+    Ok(result.deleted_count)
+}
