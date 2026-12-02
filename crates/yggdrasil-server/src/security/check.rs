@@ -176,6 +176,22 @@ pub fn run_checks(input: &CheckInput) -> Vec<CheckResult> {
     results
 }
 
+/// Esiti da scrivere nel log del servizio all'avvio: tutti gli errori e
+/// l'avviso del controllo 1. Quell'avviso (dietro proxy su un indirizzo non
+/// locale con `trusted_proxies` predefinito) dopo un aggiornamento vuol dire
+/// che ogni client appare come l'IP del proxy: 10 login sbagliati di
+/// chiunque bloccano il pannello a tutti. Gli altri avvisi restano nel
+/// controllo a richiesta.
+pub fn startup_findings(results: &[CheckResult]) -> Vec<&CheckResult> {
+    results
+        .iter()
+        .filter(|check| {
+            check.level == CheckLevel::Error
+                || (check.id == 1 && check.level == CheckLevel::Warning)
+        })
+        .collect()
+}
+
 fn check_web_exposure(input: &CheckInput) -> CheckResult {
     let public = !is_loopback(input.bind_addr);
     match &input.mode {

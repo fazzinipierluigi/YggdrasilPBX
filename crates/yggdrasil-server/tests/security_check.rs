@@ -9,7 +9,7 @@ use yggdrasil_server::Mode;
 use yggdrasil_server::security::RuntimeStatus;
 use yggdrasil_server::security::check::{
     CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, exit_code, is_weak_password, mongodb_uri,
-    parse_proc_status, parse_runtime_doc, render_report, run_checks,
+    parse_proc_status, parse_runtime_doc, render_report, run_checks, startup_findings,
 };
 use yggdrasil_telephony::security::{
     Access, Cidr, NetworkEntry, RuleSettings, SecuritySettings, Zone,
@@ -105,6 +105,34 @@ fn behind_proxy_with_default_proxies_on_public_bind_warns() {
     assert_eq!(level(&run_checks(&input), 1), CheckLevel::Warning);
     input.trusted_proxies_custom = true;
     assert_eq!(level(&run_checks(&input), 1), CheckLevel::Ok);
+}
+
+#[test]
+fn startup_logs_errors_and_the_remote_proxy_warning_only() {
+    // Sano: niente nel log d'avvio.
+    let mut input = healthy();
+    assert!(startup_findings(&run_checks(&input)).is_empty());
+
+    // Proxy remoto con `trusted_proxies` predefinito: l'avviso del
+    // controllo 1 va nel log d'avvio anche se non è un errore.
+    input.bind_addr = ip("10.0.0.5");
+    let results = run_checks(&input);
+    let found: Vec<(u8, CheckLevel)> = startup_findings(&results)
+        .iter()
+        .map(|check| (check.id, check.level))
+        .collect();
+    assert_eq!(found, [(1, CheckLevel::Warning)]);
+
+    // Un altro avviso (ACL troncata) resta fuori; un errore entra.
+    input.trusted_proxies_custom = true;
+    input.acl_truncated = true;
+    input.manager_enabled = Some(true);
+    let results = run_checks(&input);
+    let found: Vec<(u8, CheckLevel)> = startup_findings(&results)
+        .iter()
+        .map(|check| (check.id, check.level))
+        .collect();
+    assert_eq!(found, [(3, CheckLevel::Error)]);
 }
 
 #[test]

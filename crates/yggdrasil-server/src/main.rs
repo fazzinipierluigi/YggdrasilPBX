@@ -600,26 +600,36 @@ async fn service_main() {
         tracing::error!("errore nella generazione della configurazione telefonia: {error}");
         std::process::exit(1);
     }
-    // Controllo dell'hardening: un `error!` per ogni errore, senza fermare
-    // l'avvio. Gira dopo la generazione dei file di Asterisk, così vede quelli
+    // Controllo dell'hardening: un `error!` per ogni errore e un `warn!` per
+    // il proxy remoto senza `trusted_proxies` (`startup_findings`), senza
+    // fermare l'avvio. Gira dopo la generazione dei file di Asterisk, così vede quelli
     // veri (http.conf, manager.conf, ari.conf, pjsip.conf). Il rilevatore e Asterisk non sono ancora partiti, quindi si
     // ignora lo stato osservato (i controlli che ne dipendono diventano avvisi).
     yggdrasil_server::security::check::set_config_path(config_path.clone());
     yggdrasil_server::security::check::set_config(config.clone());
     {
-        use yggdrasil_server::security::check::{CheckLevel, gather_in_process, run_checks};
+        use yggdrasil_server::security::check::{
+            CheckLevel, gather_in_process, run_checks, startup_findings,
+        };
         let mut input = gather_in_process(&state, &config).await;
         input.runtime = None;
-        for check in run_checks(&input)
-            .into_iter()
-            .filter(|check| check.level == CheckLevel::Error)
-        {
-            tracing::error!(
-                "controllo di sicurezza {}: {}: {}",
-                check.id,
-                check.title,
-                check.remedy
-            );
+        let results = run_checks(&input);
+        for check in startup_findings(&results) {
+            if check.level == CheckLevel::Error {
+                tracing::error!(
+                    "controllo di sicurezza {}: {}: {}",
+                    check.id,
+                    check.title,
+                    check.remedy
+                );
+            } else {
+                tracing::warn!(
+                    "controllo di sicurezza {}: {}: {}",
+                    check.id,
+                    check.title,
+                    check.remedy
+                );
+            }
         }
     }
     // Stato osservato per `yggdrasil check-security`: subito e ogni minuto.

@@ -495,8 +495,8 @@ trusted_proxies = ["127.0.0.1/32", "::1/128"]
 ```
 
 - `trusted_proxies` è ammessa solo in `behind_proxy`: negli altri modi il servizio non parte.
-  Un valore che non è una rete (`10.0.0.0/8`, `192.0.2.7/32`, `::1/128`) è un errore di
-  configurazione.
+  Ogni voce è una rete in notazione CIDR, per esempio `10.0.0.0/8`, `192.0.2.7/32` o
+  `::1/128`; una voce che non si legge come rete è un errore di configurazione.
 - `X-Forwarded-For` si legge solo se il peer TCP è fra i `trusted_proxies`. Da un peer non
   fidato l'header si ignora e il client è il peer: chi si collega direttamente non può
   spostare un blocco scrivendo un IP qualunque (provato dalla sezione 16m del test di
@@ -508,8 +508,20 @@ trusted_proxies = ["127.0.0.1/32", "::1/128"]
   IP, se arriva da un proxy fidato, rende sconosciuto il client e la richiesta riceve **403**
   (si chiude per default: un proxy che manda valori rotti non deve aprire l'accesso). nginx con
   `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` scrive IP nudi.
+- Il proxy fidato **deve** sovrascrivere `X-Forwarded-For` o accodarvi l'IP del client (nginx:
+  la riga qui sopra; HAProxy: `option forwardfor`). Un proxy che non scrive l'header fa vedere
+  ogni client come il proxy stesso (con il proxy sul loopback, sempre fidato: niente blocchi
+  dei login e «solo fidate» aggirato); uno che passa l'header del client così com'è lascia al
+  client la scelta del proprio IP. Il servizio non lo può riconoscere da solo.
 - Un proxy su un'altra macchina va aggiunto a `trusted_proxies`; con `bind_addr` non locale e
-  `trusted_proxies` predefinito, `yggdrasil check-security` dà un avviso.
+  `trusted_proxies` predefinito, `yggdrasil check-security` dà un avviso e il servizio lo scrive
+  nel suo log a ogni avvio (`WARN controllo di sicurezza 1`).
+- **Aggiornando da una versione senza `trusted_proxies`:** prima `behind_proxy` si fidava di
+  `X-Forwarded-For` da qualunque peer. Ora, se il proxy è su un'altra macchina e non è in
+  `trusted_proxies`, ogni client appare come l'IP del proxy: 10 login sbagliati di chiunque
+  in 10 minuti bloccano il pannello e la REST a tutti per un'ora (resta la TUI, che sblocca).
+  Prima di aggiornare aggiungi l'indirizzo del proxy a `trusted_proxies`, per esempio
+  `trusted_proxies = ["192.0.2.7/32"]`, e riavvia il servizio.
 
 ## TUI di amministrazione
 
