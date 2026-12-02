@@ -45,6 +45,8 @@ async fn all_docs(db: &Database, name: &str) -> Vec<Document> {
         .unwrap()
 }
 
+/// La copertura riguarda le collezioni create dalle migrazioni; quelle create
+/// a runtime dai servizi, se non classificate, finiscono nel backup con un avviso.
 #[tokio::test]
 async fn every_collection_is_classified_exactly_once() {
     let mongo = common::start().await;
@@ -149,6 +151,8 @@ async fn dump_and_write_round_trip_documents_and_indexes() {
     src.run_command(doc! { "createIndexes": "extensions", "indexes": [
         { "key": { "number": 1 }, "name": "number_unico", "unique": true },
         { "key": { "expires": 1 }, "name": "expires_ttl", "expireAfterSeconds": 86400 },
+        { "key": { "number": 1, "when": 1 }, "name": "parziale", "partialFilterExpression": { "number": { "$gt": "n00100" } } },
+        { "key": { "number": 1, "price": 1 }, "name": "collazione", "collation": { "locale": "it" } },
     ]})
     .await
     .unwrap();
@@ -157,7 +161,7 @@ async fn dump_and_write_round_trip_documents_and_indexes() {
     assert_eq!(entries.len(), 1);
     let entry = &entries[0];
     assert_eq!(entry.documents, 2500);
-    assert_eq!(entry.indexes.len(), 2);
+    assert_eq!(entry.indexes.len(), 4);
 
     let dst = mongo.ctx.tenant(&TenantSlug::parse("beta").unwrap());
     let bytes = &files["mongo/tenant_acme/extensions.bson"];
@@ -176,6 +180,10 @@ async fn dump_and_write_round_trip_documents_and_indexes() {
             d.get_document("key").unwrap().clone(),
             d.get_bool("unique").ok(),
             d.get_i32("expireAfterSeconds").ok(),
+            d.get_document("partialFilterExpression").ok().cloned(),
+            d.get_document("collation")
+                .ok()
+                .and_then(|c| c.get_str("locale").ok().map(str::to_string)),
         )
     };
     let (dst_entries, _) = dump_all(&dst, DbKind::Tenant).await;
@@ -318,4 +326,44 @@ async fn swap_collection_replaces_the_target() {
         vec![doc! { "_id": "nuovo" }]
     );
     assert!(all_docs(&temp, "users").await.is_empty());
+}
+
+#[tokio::test]
+async fn write_replaces_a_same_name_index_with_different_options() {
+    let mongo = common::start().await;
+    let src = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    src.collection::<Document>("users")
+        .insert_one(doc! { "_id": 1, "n": 1 })
+        .await
+        .unwrap();
+    src.run_command(doc! { "createIndexes": "users", "indexes": [
+        { "key": { "n": 1 }, "name": "n_idx", "unique": true },
+    ]})
+    .await
+    .unwrap();
+    let (entries, files) = dump_all(&src, DbKind::Tenant).await;
+
+    let dst = mongo.ctx.tenant(&TenantSlug::parse("beta").unwrap());
+    dst.collection::<Document>("users")
+        .insert_one(doc! { "_id": 9, "n": 9 })
+        .await
+        .unwrap();
+    dst.run_command(doc! { "createIndexes": "users", "indexes": [
+        { "key": { "n": -1 }, "name": "n_idx" },
+    ]})
+    .await
+    .unwrap();
+    let bytes = files["mongo/tenant_acme/users.bson"].clone();
+    write_collection(&dst, &entries[0], &mut Cursor::new(bytes))
+        .await
+        .unwrap();
+    let (after, _) = dump_all(&dst, DbKind::Tenant).await;
+    assert_eq!(after[0].indexes.len(), 1);
+    let idx = &after[0].indexes[0];
+    assert_eq!(idx.get_document("key").unwrap(), &doc! { "n": 1 });
+    assert_eq!(idx.get_bool("unique"), Ok(true));
+    assert_eq!(
+        all_docs(&dst, "users").await,
+        vec![doc! { "_id": 1, "n": 1 }]
+    );
 }

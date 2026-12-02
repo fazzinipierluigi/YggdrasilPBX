@@ -1,6 +1,5 @@
 //! Lettura e scrittura dei database MongoDB per il backup e il ripristino.
 
-use std::collections::HashSet;
 use std::io::Read;
 
 use futures::TryStreamExt;
@@ -86,9 +85,12 @@ pub fn unknown_migrations(entry_migrations: &[String], known: &[(&str, u32)]) ->
         .collect()
 }
 
-/// Nomi delle collezioni di un database, senza quelle di sistema.
+/// Nomi delle collezioni di un database, senza view né collezioni di sistema.
 async fn collection_names(db: &Database) -> Result<Vec<String>, BackupDbError> {
-    let mut names = db.list_collection_names().await?;
+    let mut names = db
+        .list_collection_names()
+        .filter(doc! { "type": "collection" })
+        .await?;
     names.retain(|n| !n.starts_with("system."));
     names.sort();
     Ok(names)
@@ -186,7 +188,7 @@ fn next_document(docs: &mut dyn Read) -> Result<Option<RawDocumentBuf>, BackupDb
         filled += n;
     }
     let len = i32::from_le_bytes(len_bytes);
-    if !(5..=48 * 1024 * 1024).contains(&len) {
+    if !(5..=17 * 1024 * 1024).contains(&len) {
         return Err(BackupDbError::Format(format!(
             "lunghezza di documento non valida: {len}"
         )));
@@ -199,8 +201,10 @@ fn next_document(docs: &mut dyn Read) -> Result<Option<RawDocumentBuf>, BackupDb
         .map_err(|e| BackupDbError::Format(e.to_string()))
 }
 
-/// Svuota la collezione e ci scrive i documenti del backup, poi crea gli indici
-/// del backup che mancano. Ritorna i documenti scritti; errore se diversi da
+/// Cancella la collezione (così gli indici finali sono esattamente quelli del
+/// backup, anche su un database esistente con indici omonimi di opzioni
+/// diverse), la ricrea e ci scrive i documenti del backup, poi crea gli indici.
+/// Ritorna i documenti scritti; errore se diversi da
 /// `entry.documents`. Gli indici si creano a inserimento finito, così un TTL
 /// non toglie documenti durante la scrittura.
 pub async fn write_collection(
@@ -208,11 +212,9 @@ pub async fn write_collection(
     entry: &CollectionEntry,
     docs: &mut dyn Read,
 ) -> Result<u64, BackupDbError> {
-    if !collection_names(db).await?.contains(&entry.name) {
-        db.create_collection(&entry.name).await?;
-    }
     let coll = db.collection::<RawDocumentBuf>(&entry.name);
-    coll.delete_many(doc! {}).await?;
+    coll.drop().await?;
+    db.create_collection(&entry.name).await?;
 
     let mut written = 0u64;
     let mut batch: Vec<RawDocumentBuf> = Vec::new();
@@ -238,28 +240,25 @@ pub async fn write_collection(
         });
     }
 
-    let existing: HashSet<String> = index_specs(db, &entry.name)
-        .await?
-        .iter()
-        .filter_map(|s| s.get_str("name").ok().map(str::to_string))
-        .collect();
-    let missing: Vec<Document> = entry
+    let specs: Vec<Document> = entry
         .indexes
         .iter()
-        .filter(|spec| {
-            spec.get_str("name")
-                .map(|n| !existing.contains(n))
-                .unwrap_or(false)
-        })
+        .filter(|spec| spec.get_str("name") != Ok("_id_"))
         .map(|spec| {
             let mut spec = spec.clone();
             spec.remove("v");
             spec
         })
         .collect();
-    if !missing.is_empty() {
-        db.run_command(doc! { "createIndexes": &entry.name, "indexes": missing })
-            .await?;
+    if !specs.is_empty() {
+        db.run_command(doc! { "createIndexes": &entry.name, "indexes": specs })
+            .await
+            .map_err(|e| {
+                BackupDbError::Format(format!(
+                    "creazione degli indici di {} fallita: {e}",
+                    entry.name
+                ))
+            })?;
     }
     Ok(written)
 }

@@ -1,4 +1,7 @@
 //! Catalogo delle collezioni dei database: quali entrano nel backup e quali no.
+//!
+//! Gli elenchi coprono le collezioni create dalle migrazioni; quelle create a
+//! runtime dai servizi, se non classificate, finiscono nel backup con un avviso.
 
 /// Tipo di database salvato.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
