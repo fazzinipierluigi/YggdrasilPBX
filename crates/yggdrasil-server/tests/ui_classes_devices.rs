@@ -761,6 +761,7 @@ async fn extension_page_saves_devices_and_warns_about_the_mobile() {
             "occupant": null,
             "occupant_name": null,
             "located_at": null,
+            "allowed_networks": [],
         })
     );
     // Review Focus 2: la classe non raggiunge il cellulare, la pagina avvisa.
