@@ -33,8 +33,9 @@ use crate::pages::manage::{
 };
 use crate::pages::{PageHeader, PlatformShell};
 use crate::security::{
-    ACCESS, CHECK_LEVELS, CONFIRM_TRUSTED_ONLY, MANUAL_BAN_MAX_S, MANUAL_BAN_MIN_S, OUTCOMES,
-    RULES, SCOPES, SERVICES, ZONES, duration_label, label_of,
+    ACCESS, BAN_BASE_LABEL, BAN_MAX_LABEL, CHECK_LEVELS, CONFIRM_TRUSTED_ONLY, MANUAL_BAN_MAX_S,
+    MANUAL_BAN_MIN_S, OUTCOMES, RECIDIVE_LABEL, RULES, SCOPES, SERVICES, THRESHOLD_LABEL,
+    WINDOW_LABEL, ZONES, duration_label, label_of,
 };
 use crate::server::{
     BanRow, BansView, CheckRow, DetectionSettings, EventView, ImplicitRow, ManageError, NetworkRow,
@@ -874,7 +875,7 @@ fn RuleFields(
             <div class="mt-auto grid gap-4 sm:grid-cols-2">
                 <TextField
                     name=threshold_name
-                    label="Soglia"
+                    label=THRESHOLD_LABEL
                     value=threshold.to_string()
                     required=true
                     input_type=InputType::Number
@@ -885,7 +886,7 @@ fn RuleFields(
                 />
                 <TextField
                     name=window_name
-                    label="Finestra (minuti)"
+                    label=WINDOW_LABEL
                     value=window.to_string()
                     required=true
                     input_type=InputType::Number
@@ -964,7 +965,7 @@ fn DetectionForm(settings: DetectionSettings) -> impl IntoView {
                         <div class="grid gap-4 md:grid-cols-3">
                             <TextField
                                 name="ban_base_min"
-                                label="Durata del primo blocco (minuti)"
+                                label=BAN_BASE_LABEL
                                 value=(settings.ban_base_s / 60).to_string()
                                 required=true
                                 input_type=InputType::Number
@@ -975,7 +976,7 @@ fn DetectionForm(settings: DetectionSettings) -> impl IntoView {
                             />
                             <TextField
                                 name="ban_max_min"
-                                label="Durata massima (minuti)"
+                                label=BAN_MAX_LABEL
                                 value=(settings.ban_max_s / 60).to_string()
                                 required=true
                                 input_type=InputType::Number
@@ -986,7 +987,7 @@ fn DetectionForm(settings: DetectionSettings) -> impl IntoView {
                             />
                             <TextField
                                 name="recidive_min"
-                                label="Memoria delle recidive (minuti)"
+                                label=RECIDIVE_LABEL
                                 value=(settings.recidive_s / 60).to_string()
                                 required=true
                                 input_type=InputType::Number

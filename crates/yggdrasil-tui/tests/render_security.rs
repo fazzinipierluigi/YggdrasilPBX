@@ -275,15 +275,27 @@ fn networks_list_and_add_remove() {
     app.on_reply(*purpose, Ok(Value::Null));
     assert!(screen(&app).contains("Rete 203.0.113.0/24 tolta"));
 
-    // Accesso ai servizi: avviso condiviso nel modulo, valori attuali.
+    // Accesso ai servizi: un servizio che passa a «solo fidate» chiede una
+    // conferma esplicita, con il testo della web; Esc annulla senza inviare.
     press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Right);
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
     let out = screen(&app);
+    assert!(out.contains("Limitare l'accesso"), "{out}");
     assert!(out.contains("Con «solo fidate»"), "{out}");
     assert!(CONFIRM_TRUSTED_ONLY.starts_with("Con «solo fidate»"));
+    assert!(press(&mut app, KeyCode::Esc).is_empty());
+    assert!(app.overlays.is_empty());
+    // Di nuovo, e questa volta si conferma: parte l'operazione.
+    press(&mut app, KeyCode::Char('a'));
     press(&mut app, KeyCode::Right);
-    let op = only_op(&press(&mut app, KeyCode::Enter));
+    press(&mut app, KeyCode::Enter);
+    let actions = press(&mut app, KeyCode::Char('s'));
+    let Some(Action::Call { op, .. }) = actions.first() else {
+        panic!("attesa una chiamata: {actions:?}");
+    };
     assert_eq!(
-        op,
+        *op,
         Op::PlatformSecurityAccessSet {
             access: AccessView {
                 sip: "solo_fidate".into(),

@@ -653,6 +653,44 @@ async fn detection_settings_are_saved_and_limited() {
     assert_eq!(networks["access"]["sip"], "tutti");
 }
 
+/// Un campo durata non toccato si risalva con il valore originale in
+/// secondi: 90 s (mostrati come 1 minuto) non diventano 60 s. Solo un campo
+/// modificato passa da minuti a secondi.
+#[tokio::test]
+async fn untouched_duration_keeps_its_seconds() {
+    let fx = fixture().await;
+    let control = fx.state.mongo.control();
+    let mut settings = yggdrasil_telephony::security::load_settings(&control)
+        .await
+        .unwrap();
+    settings.ban_base_s = 90;
+    yggdrasil_telephony::security::save_settings(&control, &settings)
+        .await
+        .unwrap();
+    let form = |threshold: &str, base: &str| {
+        format!(
+            "sip_password_enabled=true&sip_password_threshold={threshold}&sip_password_window=10\
+             &sip_scan_enabled=false&sip_scan_threshold=5&sip_scan_window=15\
+             &web_login_enabled=true&web_login_threshold=8&web_login_window=10\
+             &ban_base_min={base}&ban_max_min=2880&recidive_min=1440"
+        )
+    };
+    let base_s = |bans: serde_json::Value| bans["settings"]["ban_base_s"].as_u64().unwrap();
+    // Il modulo mostra 1 minuto; salvando un'altra soglia il campo resta 90 s.
+    let bans = call(&fx, "platform_security_bans", "").await.json();
+    assert_eq!(base_s(bans), 90);
+    let reply = call(&fx, "platform_security_settings_save", &form("12", "1")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let bans = call(&fx, "platform_security_bans", "").await.json();
+    assert_eq!(base_s(bans.clone()), 90);
+    assert_eq!(bans["settings"]["sip_password"]["threshold"], 12);
+    // Modificato: 2 minuti = 120 s.
+    let reply = call(&fx, "platform_security_settings_save", &form("12", "2")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let bans = call(&fx, "platform_security_bans", "").await.json();
+    assert_eq!(base_s(bans), 120);
+}
+
 // ---------------------------------------------------------- eventi, check ----
 
 #[tokio::test]

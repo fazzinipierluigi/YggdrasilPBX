@@ -267,7 +267,8 @@ pub use backend::{SecurityBackend, security_backend};
 #[cfg(feature = "ssr")]
 mod backend {
     use super::{
-        BanInput, BansView, CheckRow, EventView, NetworkInput, NetworksView, SettingsForm,
+        AccessView, BanInput, BansView, CheckRow, EventView, NetworkInput, NetworksView,
+        SettingsForm,
     };
     use crate::server::manage::{ManageError, ManageFuture};
 
@@ -281,6 +282,8 @@ mod backend {
         pub network_add: fn(NetworkInput) -> ManageFuture<()>,
         pub network_remove: fn(String) -> ManageFuture<()>,
         pub access_set: fn(String, String) -> ManageFuture<()>,
+        /// Accesso dei tre servizi in una sola scrittura (la TUI).
+        pub access_set_all: fn(AccessView) -> ManageFuture<()>,
         pub bans: fn() -> ManageFuture<BansView>,
         pub ban_add: fn(BanInput) -> ManageFuture<()>,
         pub ban_remove: fn(String) -> ManageFuture<()>,

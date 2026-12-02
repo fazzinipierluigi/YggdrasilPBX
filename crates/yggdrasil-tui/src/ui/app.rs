@@ -17,8 +17,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use yggdrasil_ui::server::{
-    CallsSnapshot, MAX_REASON_CHARS, PlatformTrunkTarget, REASON_TOO_LONG, SERVICE_UNAVAILABLE,
-    SESSION_MISSING, SipCredentials,
+    AccessView, CallsSnapshot, MAX_REASON_CHARS, PlatformTrunkTarget, REASON_TOO_LONG,
+    SERVICE_UNAVAILABLE, SESSION_MISSING, SipCredentials,
 };
 
 use crate::client::{ClientError, LoginFailure};
@@ -220,7 +220,8 @@ pub enum Submit {
     /// Rete aggiunta, accesso ai servizi, blocco manuale e impostazioni
     /// del rilevamento (sezione Sicurezza).
     SecurityNetwork,
-    SecurityAccess,
+    /// Con l'accesso com'era prima: chi passa a «solo fidate» si conferma.
+    SecurityAccess(AccessView),
     SecurityBan,
     SecuritySettings,
     Extension(Save),
@@ -272,7 +273,7 @@ impl Submit {
                 reason: reason_value(form)?,
             }),
             Self::SecurityNetwork => security::network_op(form),
-            Self::SecurityAccess => Ok(security::access_op(form)),
+            Self::SecurityAccess(_) => Ok(security::access_op(form)),
             Self::SecurityBan => security::ban_op(form),
             Self::SecuritySettings => security::settings_op(form),
             Self::Extension(save) => extensions::op(save, form),
@@ -302,13 +303,23 @@ impl Submit {
         }
     }
 
+    /// Conferma da chiedere prima di inviare `op`, se serve.
+    fn confirm(&self, op: &Op) -> Option<Confirm> {
+        match (self, op) {
+            (Self::SecurityAccess(before), Op::PlatformSecurityAccessSet { access }) => {
+                security::access_confirm(before, access, op)
+            }
+            _ => None,
+        }
+    }
+
     /// Avviso dopo l'invio riuscito.
     fn done(&self, form: &Form) -> String {
         match self {
             Self::RejectTrunk(target) => crate::ui::platform_trunks::outcome("rifiutato", target),
             Self::RevokeTrunk(target) => crate::ui::platform_trunks::outcome("revocato", target),
             Self::SecurityNetwork => security::network_done(form),
-            Self::SecurityAccess => security::access_done(),
+            Self::SecurityAccess(_) => security::access_done(),
             Self::SecurityBan => security::ban_done(form),
             Self::SecuritySettings => security::settings_done(),
             Self::Extension(save) => extensions::done(save, form),
@@ -1071,6 +1082,12 @@ impl App {
                     }
                     FormEvent::Submit => match overlay.submit.op(&overlay.form) {
                         Ok(op) => {
+                            if let Some(confirm) = overlay.submit.confirm(&op) {
+                                // Il modulo si chiude: la conferma invia da sé.
+                                self.overlays.pop();
+                                self.overlays.push(Overlay::Confirm(confirm));
+                                return Vec::new();
+                            }
                             overlay.form.clear_errors();
                             overlay.busy = true;
                             vec![Action::Call {

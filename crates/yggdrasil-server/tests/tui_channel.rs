@@ -3508,6 +3508,21 @@ async fn tui_can_restrict_access_without_lockout_check() {
     let networks = root.call(Op::PlatformSecurityNetworks).await.unwrap();
     assert_eq!(networks["access"]["web_piattaforma"], "solo_fidate");
 
+    // Un valore non valido: nessun servizio cambia (una sola scrittura).
+    let refused = root
+        .call(Op::PlatformSecurityAccessSet {
+            access: AccessView {
+                sip: "solo_fidate".into(),
+                web_tenant: "tutti".into(),
+                web_piattaforma: "sbagliato".into(),
+            },
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.field.as_deref(), Some("access"));
+    let networks = root.call(Op::PlatformSecurityNetworks).await.unwrap();
+    assert_eq!(networks["access"]["sip"], "tutti");
+
     // Un blocco manuale con ambito web: nessun 409.
     root.call(Op::PlatformSecurityBanAdd {
         ip: "192.0.2.1".into(),

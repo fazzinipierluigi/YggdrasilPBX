@@ -18,8 +18,9 @@ use serde_json::Value;
 
 use yggdrasil_ui::pages::dashboard::format_restart;
 use yggdrasil_ui::security::{
-    ACCESS, CHECK_LEVELS, CHECK_TEXTS, CONFIRM_TRUSTED_ONLY, OUTCOMES, RULES, SCOPES, SERVICES,
-    ZONES, duration_label, label_of, parse_ban_duration, parse_ip, parse_network,
+    ACCESS, BAN_BASE_LABEL, BAN_MAX_LABEL, CHECK_LEVELS, CHECK_TEXTS, CONFIRM_TRUSTED_ONLY,
+    OUTCOMES, RECIDIVE_LABEL, RULES, SCOPES, SERVICES, THRESHOLD_LABEL, WINDOW_LABEL, ZONES,
+    duration_label, label_of, parse_ban_duration, parse_ip, parse_network,
 };
 use yggdrasil_ui::server::{
     AccessView, BanRow, BansView, CheckRow, DetectionSettings, EventView, INVALID_VALUE,
@@ -641,10 +642,30 @@ fn access_form(access: &AccessView) -> FormOverlay {
         })
         .collect();
     form_overlay(
-        vec![CONFIRM_TRUSTED_ONLY.to_string()],
+        Vec::new(),
         Form::new("Accesso ai servizi", fields),
-        Submit::SecurityAccess,
+        Submit::SecurityAccess(access.clone()),
     )
+}
+
+/// Conferma esplicita, con il testo della web, se un servizio passa a
+/// «solo fidate».
+pub fn access_confirm(before: &AccessView, access: &AccessView, op: &Op) -> Option<Confirm> {
+    const ONLY: &str = "solo_fidate";
+    let newly = (access.sip == ONLY && before.sip != ONLY)
+        || (access.web_tenant == ONLY && before.web_tenant != ONLY)
+        || (access.web_piattaforma == ONLY && before.web_piattaforma != ONLY);
+    newly.then(|| {
+        Confirm::new(
+            "Limitare l'accesso alle sole reti fidate?",
+            vec![CONFIRM_TRUSTED_ONLY.to_string()],
+            "limita",
+            Then::Call {
+                op: Box::new(op.clone()),
+                done: access_done(),
+            },
+        )
+    })
 }
 
 pub fn access_op(form: &Form) -> Op {
@@ -749,27 +770,27 @@ fn settings_form(settings: &DetectionSettings) -> FormOverlay {
             .with_value(view.enabled.to_string()),
         );
         fields.push(
-            Field::text(threshold, &format!("{label}: soglia"))
-                .with_value(view.threshold.to_string())
-                .hint("Eventi (o account diversi, per la scansione) che fanno scattare il blocco."),
+            Field::text(
+                threshold,
+                &format!("{label}: {}", THRESHOLD_LABEL.to_lowercase()),
+            )
+            .with_value(view.threshold.to_string())
+            .hint("Eventi (o account diversi, per la scansione) che fanno scattare il blocco."),
         );
         fields.push(
-            Field::text(window, &format!("{label}: finestra (min)"))
+            Field::text(window, &format!("{label}: {}", WINDOW_LABEL.to_lowercase()))
                 .with_value(view.window_min.to_string()),
         );
     }
-    fields.push(
-        Field::text("ban_base_s", "Durata del primo blocco (s)")
-            .hint("Multiplo di 60: la web la dà in minuti.")
-            .with_value(settings.ban_base_s.to_string()),
-    );
-    fields.push(
-        Field::text("ban_max_s", "Durata massima (s)").with_value(settings.ban_max_s.to_string()),
-    );
-    fields.push(
-        Field::text("recidive_s", "Memoria delle recidive (s)")
-            .with_value(settings.recidive_s.to_string()),
-    );
+    // Le durate in minuti, come nella web; un campo non toccato il server
+    // lo risalva con il valore originale in secondi.
+    for (name, label, seconds) in [
+        ("ban_base_min", BAN_BASE_LABEL, settings.ban_base_s),
+        ("ban_max_min", BAN_MAX_LABEL, settings.ban_max_s),
+        ("recidive_min", RECIDIVE_LABEL, settings.recidive_s),
+    ] {
+        fields.push(Field::text(name, label).with_value((seconds / 60).to_string()));
+    }
     form_overlay(
         vec!["Soglie, finestre e durate del rilevamento delle intrusioni.".to_string()],
         Form::new("Impostazioni del rilevamento", fields),
@@ -784,14 +805,11 @@ fn number<T: std::str::FromStr>(form: &Form, name: &'static str) -> Result<T, Ma
         .map_err(|_| ManageError::at(name, INVALID_VALUE))
 }
 
-/// Secondi di un campo di durata: multiplo di 60, come i minuti della web.
-fn whole_minutes(form: &Form, name: &'static str) -> Result<u64, ManageError> {
-    let seconds: u64 = number(form, name)?;
-    if seconds.is_multiple_of(60) {
-        Ok(seconds)
-    } else {
-        Err(ManageError::at(name, INVALID_VALUE))
-    }
+/// Secondi di un campo in minuti.
+fn seconds_of(form: &Form, name: &'static str) -> Result<u64, ManageError> {
+    number::<u64>(form, name)?
+        .checked_mul(60)
+        .ok_or_else(|| ManageError::at(name, INVALID_VALUE))
 }
 
 pub fn settings_op(form: &Form) -> Result<Op, ManageError> {
@@ -808,9 +826,9 @@ pub fn settings_op(form: &Form) -> Result<Op, ManageError> {
             sip_password: rule(0)?,
             sip_scan: rule(1)?,
             web_login: rule(2)?,
-            ban_base_s: whole_minutes(form, "ban_base_s")?,
-            ban_max_s: whole_minutes(form, "ban_max_s")?,
-            recidive_s: whole_minutes(form, "recidive_s")?,
+            ban_base_s: seconds_of(form, "ban_base_min")?,
+            ban_max_s: seconds_of(form, "ban_max_min")?,
+            recidive_s: seconds_of(form, "recidive_min")?,
         },
     })
 }

@@ -83,26 +83,7 @@ pub(super) async fn run(op: Op) -> Result<Value, ManageError> {
         Op::PlatformSecurityNetworks => json((b.networks)().await?),
         Op::PlatformSecurityNetworkAdd { entry } => json((b.network_add)(entry).await?),
         Op::PlatformSecurityNetworkRemove { network } => json((b.network_remove)(network).await?),
-        Op::PlatformSecurityAccessSet { access } => {
-            // Il backend cambia un servizio alla volta: solo quelli che
-            // differiscono dall'accesso attuale.
-            let current = (b.networks)().await?.access;
-            let wanted = [
-                ("sip", current.sip, access.sip),
-                ("web_tenant", current.web_tenant, access.web_tenant),
-                (
-                    "web_piattaforma",
-                    current.web_piattaforma,
-                    access.web_piattaforma,
-                ),
-            ];
-            for (service, now, next) in wanted {
-                if now != next {
-                    (b.access_set)(service.to_string(), next).await?;
-                }
-            }
-            Ok(Value::Null)
-        }
+        Op::PlatformSecurityAccessSet { access } => json((b.access_set_all)(access).await?),
         Op::PlatformSecurityBans { history } => json(bans_view((b.bans)().await?, history)),
         Op::PlatformSecurityBanAdd {
             ip,

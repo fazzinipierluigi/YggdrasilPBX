@@ -39,6 +39,7 @@ pub const BACKEND: SecurityBackend = SecurityBackend {
     network_add,
     network_remove,
     access_set,
+    access_set_all,
     bans,
     ban_add,
     ban_remove,
@@ -77,18 +78,18 @@ async fn platform_ctx() -> Result<PlatformCtx, ManageError> {
 }
 
 /// Esito dello strato di servizio nei messaggi della sicurezza. I messaggi
-/// del dominio non escono: si sceglie il testo fisso dal campo e dalla
-/// forma del messaggio, mai dal valore inserito.
+/// del dominio non escono: si sceglie il testo fisso dal campo dell'errore,
+/// mai dal messaggio né dal valore inserito.
 fn fail_security(error: ServiceError) -> ManageError {
-    let ServiceError::Invalid { field, message } = &error else {
+    let ServiceError::Invalid { field, .. } = &error else {
         return fail(error, Entity::Settings);
     };
     let (field, text) = match *field {
-        "network" if message.starts_with("al massimo") => ("network", NETWORK_LIST_FULL),
-        "network" if message.starts_with("la nota") => ("note", NOTE_TOO_LONG),
-        "network" if message.starts_with("la rete") => ("network", DUPLICATE_NETWORK),
+        service::NETWORK_LIST_FULL_FIELD => ("network", NETWORK_LIST_FULL),
+        service::NOTE_FIELD => ("note", NOTE_TOO_LONG),
+        service::DUPLICATE_NETWORK_FIELD => ("network", DUPLICATE_NETWORK),
         "network" => ("network", INVALID_NETWORK),
-        "ip" if message == BAN_TRUSTED_REFUSED => ("ip", BAN_TRUSTED_REFUSED),
+        service::BAN_TRUSTED_FIELD => ("ip", BAN_TRUSTED_REFUSED),
         "ip" => ("ip", INVALID_IP),
         "duration_s" => ("duration_s", INVALID_BAN_DURATION),
         "settings" => ("settings", INVALID_SETTINGS),
@@ -283,6 +284,29 @@ fn access_set(service_name: String, access: String) -> ManageFuture<()> {
     })
 }
 
+/// Accesso dei tre servizi in un solo salvataggio: o cambia tutto o niente.
+fn access_set_all(view: AccessView) -> ManageFuture<()> {
+    Box::pin(async move {
+        let ctx = platform_ctx().await?;
+        let state = app_state()?;
+        let choice = |text: &str| match text {
+            "tutti" => Ok(Access::All),
+            "solo_fidate" => Ok(Access::TrustedOnly),
+            _ => Err(rejected_field("access", INVALID_CHOICE)),
+        };
+        let next = ServiceAccess {
+            sip: choice(&view.sip)?,
+            web_tenant: choice(&view.web_tenant)?,
+            web_platform: choice(&view.web_piattaforma)?,
+        };
+        service::set_access(&state, &ctx, next)
+            .await
+            .map_err(fail_security)?;
+        redirect_to(&done_path("reti", "accesso_cambiato"));
+        Ok(())
+    })
+}
+
 fn bans() -> ManageFuture<BansView> {
     Box::pin(async move {
         require_platform().await?;
@@ -354,12 +378,20 @@ fn rule_from(
     })
 }
 
-/// Minuti del campo in secondi.
-fn seconds_of(field: &'static str, text: &str) -> Result<u64, ManageError> {
-    text.trim()
+/// Minuti del campo in secondi. Un campo non toccato (i minuti mostrati,
+/// cioè il valore salvato diviso 60) si risalva con il valore originale:
+/// un valore salvato di 90 s non diventa 60 s a ogni salvataggio. Solo un
+/// campo modificato passa da minuti a secondi.
+fn seconds_of(field: &'static str, text: &str, saved_s: u64) -> Result<u64, ManageError> {
+    let minutes = text
+        .trim()
         .parse::<u64>()
-        .ok()
-        .and_then(|minutes| minutes.checked_mul(60))
+        .map_err(|_| rejected_field(field, INVALID_SETTINGS))?;
+    if minutes == saved_s / 60 {
+        return Ok(saved_s);
+    }
+    minutes
+        .checked_mul(60)
         .ok_or_else(|| rejected_field(field, INVALID_SETTINGS))
 }
 
@@ -367,6 +399,7 @@ fn settings_save(form: SettingsForm) -> ManageFuture<()> {
     Box::pin(async move {
         let ctx = platform_ctx().await?;
         let state = app_state()?;
+        let saved = service::settings(&state).await.map_err(fail_security)?;
         let rules = RulesInput {
             sip_password: rule_from(
                 &form.sip_password_enabled,
@@ -383,9 +416,9 @@ fn settings_save(form: SettingsForm) -> ManageFuture<()> {
                 ("web_login_threshold", &form.web_login_threshold),
                 ("web_login_window", &form.web_login_window),
             )?,
-            ban_base_s: seconds_of("ban_base_min", &form.ban_base_min)?,
-            ban_max_s: seconds_of("ban_max_min", &form.ban_max_min)?,
-            recidive_s: seconds_of("recidive_min", &form.recidive_min)?,
+            ban_base_s: seconds_of("ban_base_min", &form.ban_base_min, saved.ban_base_s)?,
+            ban_max_s: seconds_of("ban_max_min", &form.ban_max_min, saved.ban_max_s)?,
+            recidive_s: seconds_of("recidive_min", &form.recidive_min, saved.recidive_s)?,
         };
         service::set_settings(&state, &ctx, rules)
             .await

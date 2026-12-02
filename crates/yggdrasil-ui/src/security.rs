@@ -52,6 +52,14 @@ pub const NOTE_TOO_LONG: &str = "La nota ha al massimo 200 caratteri";
 pub const NETWORK_LIST_FULL: &str = "L'elenco può avere al massimo 1000 reti";
 /// Zona, servizio, accesso o ambito che non sono nell'elenco.
 pub const INVALID_CHOICE: &str = "Scelta non valida: sceglierne una dell'elenco";
+/// Etichette dei campi delle impostazioni del rilevamento, uguali nella web
+/// e nella TUI (le durate sono in minuti).
+pub const THRESHOLD_LABEL: &str = "Soglia";
+pub const WINDOW_LABEL: &str = "Finestra (minuti)";
+pub const BAN_BASE_LABEL: &str = "Durata del primo blocco (minuti)";
+pub const BAN_MAX_LABEL: &str = "Durata massima (minuti)";
+pub const RECIDIVE_LABEL: &str = "Memoria delle recidive (minuti)";
+
 /// Impostazioni del rilevamento fuori dai limiti.
 pub const INVALID_SETTINGS: &str = "Impostazioni non valide: soglie da 1 a 1000, finestre da 1 a 1440 minuti, durata base da 1 minuto a 7 giorni, durata massima e memoria delle recidive da 1 ora a 30 giorni";
 /// Il controllo non si può eseguire (configurazione non impostata).

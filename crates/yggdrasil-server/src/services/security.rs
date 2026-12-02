@@ -88,11 +88,26 @@ async fn current(state: &AppState) -> Result<SecuritySettings, ServiceError> {
 }
 
 fn invalid(field: &'static str, error: SecurityError) -> ServiceError {
+    // Il campo dice di che errore si tratta (le pagine scelgono il testo da
+    // qui, non dal messaggio del dominio).
+    let field = match &error {
+        SecurityError::TooManyNetworks => NETWORK_LIST_FULL_FIELD,
+        SecurityError::NoteTooLong => NOTE_FIELD,
+        SecurityError::DuplicateNetwork(_) => DUPLICATE_NETWORK_FIELD,
+        _ => field,
+    };
     ServiceError::Invalid {
         field,
         message: error.to_string(),
     }
 }
+
+/// Campi di `ServiceError::Invalid` che distinguono gli errori di una rete.
+pub const NETWORK_LIST_FULL_FIELD: &str = "network_list_full";
+pub const NOTE_FIELD: &str = "note";
+pub const DUPLICATE_NETWORK_FIELD: &str = "network_duplicate";
+/// Blocco manuale di un IP fidato.
+pub const BAN_TRUSTED_FIELD: &str = "ip_trusted";
 
 /// `true` se, con `new_settings`, `ip` non potrebbe più usare il pannello di
 /// piattaforma (il servizio con cui si salva). `snap` dà i blocchi web attivi.
@@ -362,7 +377,7 @@ pub async fn add_ban(
     )
     .await?
     .ok_or_else(|| ServiceError::Invalid {
-        field: "ip",
+        field: BAN_TRUSTED_FIELD,
         message: BAN_TRUSTED_REFUSED.to_string(),
     })?;
     audit(state, ctx, platform_audit::BAN_ADD, &ban.ip).await;
