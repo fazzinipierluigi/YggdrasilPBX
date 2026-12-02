@@ -3,7 +3,7 @@
 //! ogni membro. Chiavi: un'identità `age::pq` per riga in
 //! `chiavi.age-identity`; si cifra con la prima, si decifra con tutte.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -22,7 +22,7 @@ pub const KEYS_FILE: &str = "chiavi.age-identity";
 /// Nome del membro che contiene il manifesto.
 pub const MANIFEST_MEMBER: &str = "manifest.json";
 /// Limite di lettura del manifesto, contro file malevoli.
-const MANIFEST_MAX: u64 = 64 * 1024 * 1024;
+const MANIFEST_MAX: u64 = 8 * 1024 * 1024;
 
 /// Errori dell'archivio. I messaggi non contengono mai segreti.
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +39,12 @@ pub enum ArchiveError {
     InvalidKey,
     #[error("nome di membro non ammesso: {0}")]
     InvalidMember(String),
+    #[error("il file di origine è cambiato durante la copia: {0}")]
+    SourceChanged(String),
+    #[error("esiste già un backup con questo nome: {0}")]
+    AlreadyExists(String),
+    #[error("il file delle chiavi ha permessi troppo larghi (serve 0600)")]
+    KeyFileTooOpen,
     #[error("errore di cifratura: {0}")]
     Encrypt(String),
     #[error("errore di lettura o scrittura: {0}")]
@@ -54,6 +60,30 @@ fn read_error(e: io::Error, member: &str) -> ArchiveError {
         },
         _ => ArchiveError::Io(e),
     }
+}
+
+/// Vero se `path` è un percorso relativo e pulito: niente assoluti, componenti
+/// vuote, `.` o `..`.
+fn is_safe_member_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && path
+            .split('/')
+            .all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
+/// fsync della cartella: rende durevole la voce di un file creato o rinominato.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+/// Errore se il file ha permessi più larghi di 0600.
+fn check_key_mode(path: &Path) -> Result<(), ArchiveError> {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
+        return Err(ArchiveError::KeyFileTooOpen);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- nomi
@@ -137,6 +167,7 @@ impl KeyRing {
         loop {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
+                    check_key_mode(&path)?;
                     let identities = parse_keys(&text)?;
                     if identities.is_empty() {
                         return Err(ArchiveError::InvalidKey);
@@ -148,6 +179,7 @@ impl KeyRing {
                     let riga = format!("{}\n", nuova.to_string().expose_secret());
                     match create_private(&path, riga.as_bytes()) {
                         Ok(()) => {
+                            sync_dir(dir)?;
                             return Ok(KeyRing {
                                 identities: vec![nuova],
                             });
@@ -179,7 +211,10 @@ impl KeyRing {
         let nuova_riga = nuova.to_string();
         let path = dir.join(KEYS_FILE);
         let attuale = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
+            Ok(t) => {
+                check_key_mode(&path)?;
+                t
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.into()),
         };
@@ -199,6 +234,7 @@ impl KeyRing {
         let _ = std::fs::remove_file(&tmp);
         create_private(&tmp, contenuto.as_bytes())?;
         std::fs::rename(&tmp, &path)?;
+        sync_dir(dir)?;
         Ok(true)
     }
 }
@@ -246,6 +282,8 @@ pub struct ArchiveWriter {
     part: PathBuf,
     path: PathBuf,
     members: Vec<MemberEntry>,
+    /// Un membro è finito a metà: l'archivio non è più valido.
+    broken: bool,
 }
 
 /// Archivio completato.
@@ -272,6 +310,9 @@ impl ArchiveWriter {
         recipient: age::pq::Recipient,
     ) -> Result<Self, ArchiveError> {
         let path = dir.join(name);
+        if path.exists() {
+            return Err(ArchiveError::AlreadyExists(name.to_owned()));
+        }
         let part = dir.join(format!("{name}.part"));
         let _ = std::fs::remove_file(&part);
         let file = OpenOptions::new()
@@ -289,17 +330,19 @@ impl ArchiveWriter {
             part,
             path,
             members: Vec::new(),
+            broken: false,
         })
     }
 
     fn check_path(&self, path: &str) -> Result<(), ArchiveError> {
         if path == MANIFEST_MEMBER
-            || path.is_empty()
-            || path.starts_with('/')
-            || path.split('/').any(|c| c == "..")
+            || !is_safe_member_path(path)
             || self.members.iter().any(|m| m.path == path)
         {
             return Err(ArchiveError::InvalidMember(path.to_owned()));
+        }
+        if self.broken {
+            return Err(ArchiveError::SourceChanged(path.to_owned()));
         }
         Ok(())
     }
@@ -324,9 +367,30 @@ impl ArchiveWriter {
         self.check_path(path)?;
         let file = File::open(src)?;
         let len = file.metadata()?.len();
-        let mut reader = HashingReader::new(file);
-        self.tar.append_data(&mut header(len), path, &mut reader)?;
+        self.add_reader(path, len, file)
+    }
+
+    /// Aggiunge un membro di `len` byte letti da `reader`. Se il flusso
+    /// produce meno byte (file accorciato durante la copia) l'errore è
+    /// `SourceChanged` e lo scrittore non è più utilizzabile: va scartato. Se
+    /// ne produce di più, si copiano solo i primi `len`.
+    pub fn add_reader(
+        &mut self,
+        path: &str,
+        len: u64,
+        reader: impl Read,
+    ) -> Result<(), ArchiveError> {
+        self.check_path(path)?;
+        let mut reader = HashingReader::new(reader.take(len));
+        let res = self.tar.append_data(&mut header(len), path, &mut reader);
         let (size, sha256) = reader.digest();
+        if res.is_err() || size != len {
+            self.broken = true;
+            return match res {
+                Err(e) if size == len => Err(e.into()),
+                _ => Err(ArchiveError::SourceChanged(path.to_owned())),
+            };
+        }
         self.members.push(MemberEntry {
             path: path.to_owned(),
             size,
@@ -335,9 +399,15 @@ impl ArchiveWriter {
         Ok(())
     }
 
-    /// Scrive `manifest.json` (con i membri raccolti), chiude, rinomina in
-    /// `.yggbak` e scrive il riepilogo `<nome>.json` (0600).
+    /// Scrive `manifest.json` (con i membri raccolti e `formato` = `FORMAT`),
+    /// chiude, pubblica come `.yggbak` (mai sovrascrivendo) e scrive il
+    /// riepilogo `<nome>.json` (0600, atomico). Un errore del solo riepilogo
+    /// non invalida l'archivio già pubblicato: si registra e basta.
     pub fn finish(mut self, mut manifest: Manifest) -> Result<FinishedArchive, ArchiveError> {
+        if self.broken {
+            return Err(ArchiveError::SourceChanged(self.part.display().to_string()));
+        }
+        manifest.formato = FORMAT;
         manifest.members = std::mem::take(&mut self.members);
         let json = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| ArchiveError::Encrypt(e.to_string()))?;
@@ -351,7 +421,18 @@ impl ArchiveWriter {
         let file = stream.finish()?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&self.part, &self.path)?;
+        // `hard_link` fallisce se il nome esiste già: nessuna sovrascrittura.
+        match std::fs::hard_link(&self.part, &self.path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(ArchiveError::AlreadyExists(self.path.display().to_string()));
+            }
+            Err(e) => return Err(e.into()),
+        }
+        std::fs::remove_file(&self.part)?;
+        if let Some(dir) = self.path.parent() {
+            sync_dir(dir)?;
+        }
         let size = std::fs::metadata(&self.path)?.len();
 
         let summary = Summary {
@@ -366,17 +447,35 @@ impl ArchiveWriter {
                 .collect(),
             segreterie: manifest.segreterie,
         };
-        let summary_json = serde_json::to_vec_pretty(&summary)
-            .map_err(|e| ArchiveError::Encrypt(e.to_string()))?;
-        let summary_path = PathBuf::from(format!("{}.json", self.path.display()));
-        let _ = std::fs::remove_file(&summary_path);
-        create_private(&summary_path, &summary_json)?;
+        if let Err(e) = write_summary(&self.path, &summary) {
+            tracing::warn!(
+                file = %self.path.display(),
+                errore = %e,
+                "riepilogo del backup non scritto: l'elenco lo ricostruirà dall'archivio"
+            );
+        }
         Ok(FinishedArchive {
             path: self.path,
             size,
             manifest,
         })
     }
+}
+
+/// Scrive `<archivio>.json` in modo atomico (`.part` 0600 + rinomina).
+fn write_summary(archive: &Path, summary: &Summary) -> io::Result<()> {
+    let json = serde_json::to_vec_pretty(summary).map_err(io::Error::other)?;
+    let finale = PathBuf::from(format!("{}.json", archive.display()));
+    let tmp = PathBuf::from(format!("{}.json.part", archive.display()));
+    let _ = std::fs::remove_file(&tmp);
+    create_private(&tmp, &json)?;
+    std::fs::rename(&tmp, &finale).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    if let Some(dir) = finale.parent() {
+        sync_dir(dir)?;
+    }
+    Ok(())
 }
 
 // -------------------------------------------------------------- lettura
@@ -406,8 +505,22 @@ fn drain(archive: Reader) -> Result<(), ArchiveError> {
     Ok(())
 }
 
+/// Nome del membro se è un file regolare con percorso pulito.
+fn member_name<R: Read>(entry: &tar::Entry<'_, R>) -> Result<String, ArchiveError> {
+    let nome = entry
+        .path()
+        .map_err(|e| read_error(e, "archivio"))?
+        .to_string_lossy()
+        .into_owned();
+    if !entry.header().entry_type().is_file() || !is_safe_member_path(&nome) {
+        return Err(ArchiveError::Corrupt { member: nome });
+    }
+    Ok(nome)
+}
+
 /// Decifra in streaming, ricalcola gli SHA-256 di ogni membro e li confronta
-/// con il manifesto: membri mancanti, in più o diversi sono un errore.
+/// con il manifesto: membri mancanti, in più, duplicati o diversi sono un
+/// errore. Ammessi solo file regolari con percorso relativo pulito.
 pub fn verify(path: &Path, keys: &KeyRing) -> Result<Manifest, ArchiveError> {
     let mut archive = open(path, keys)?;
     let mut visti: HashMap<String, (u64, String)> = HashMap::new();
@@ -416,11 +529,7 @@ pub fn verify(path: &Path, keys: &KeyRing) -> Result<Manifest, ArchiveError> {
         let entries = archive.entries().map_err(|e| read_error(e, "archivio"))?;
         for entry in entries {
             let mut entry = entry.map_err(|e| read_error(e, "archivio"))?;
-            let nome = entry
-                .path()
-                .map_err(|e| read_error(e, "archivio"))?
-                .to_string_lossy()
-                .into_owned();
+            let nome = member_name(&entry)?;
             // Dopo il manifesto non può esserci altro.
             if manifest.is_some() || visti.contains_key(&nome) {
                 return Err(ArchiveError::Corrupt { member: nome });
@@ -451,22 +560,20 @@ pub fn verify(path: &Path, keys: &KeyRing) -> Result<Manifest, ArchiveError> {
     if manifest.formato != FORMAT {
         return Err(ArchiveError::UnknownFormat(manifest.formato));
     }
-    if manifest.members.len() != visti.len() {
-        // Mancante o in più: si indica il primo che non torna.
-        let elencati: Vec<&str> = manifest.members.iter().map(|m| m.path.as_str()).collect();
-        let strano = visti
-            .keys()
-            .find(|k| !elencati.contains(&k.as_str()))
-            .cloned()
-            .or_else(|| {
-                manifest
-                    .members
-                    .iter()
-                    .find(|m| !visti.contains_key(&m.path))
-                    .map(|m| m.path.clone())
-            })
-            .unwrap_or_else(|| MANIFEST_MEMBER.to_owned());
-        return Err(ArchiveError::Corrupt { member: strano });
+    // Il manifesto non può elencare lo stesso percorso due volte.
+    let mut elencati: HashSet<&str> = HashSet::new();
+    for m in &manifest.members {
+        if !elencati.insert(m.path.as_str()) {
+            return Err(ArchiveError::Corrupt {
+                member: m.path.clone(),
+            });
+        }
+    }
+    // Insiemi uguali: niente in più, niente di mancante.
+    if let Some(extra) = visti.keys().find(|k| !elencati.contains(k.as_str())) {
+        return Err(ArchiveError::Corrupt {
+            member: extra.clone(),
+        });
     }
     for m in &manifest.members {
         match visti.get(&m.path) {
@@ -481,26 +588,53 @@ pub fn verify(path: &Path, keys: &KeyRing) -> Result<Manifest, ArchiveError> {
     Ok(manifest)
 }
 
-/// Secondo passaggio: chiama `f` per ogni membro (anche `manifest.json`), in
-/// ordine, con il suo contenuto in streaming. Non verifica gli SHA-256: si
-/// chiama dopo `verify`.
+/// Secondo passaggio: chiama `f` per ogni membro (tranne `manifest.json`), in
+/// ordine, con il suo contenuto in streaming. `manifest` è quello restituito
+/// da `verify` sullo stesso file: per ogni membro si ricontrollano dimensione
+/// e SHA-256 mentre lo si legge e, se non coincidono (file cambiato fra le due
+/// aperture), si interrompe con `Corrupt` prima del membro successivo. `f`
+/// non deve considerare definitivo un membro finché la funzione non ritorna.
 pub fn for_each_member(
     path: &Path,
     keys: &KeyRing,
+    manifest: &Manifest,
     mut f: impl FnMut(&str, &mut dyn Read) -> Result<(), ArchiveError>,
 ) -> Result<(), ArchiveError> {
+    let attesi: HashMap<&str, &MemberEntry> = manifest
+        .members
+        .iter()
+        .map(|m| (m.path.as_str(), m))
+        .collect();
     let mut archive = open(path, keys)?;
+    let mut fatti: HashSet<String> = HashSet::new();
     {
         let entries = archive.entries().map_err(|e| read_error(e, "archivio"))?;
         for entry in entries {
             let mut entry = entry.map_err(|e| read_error(e, "archivio"))?;
-            let nome = entry
-                .path()
-                .map_err(|e| read_error(e, "archivio"))?
-                .to_string_lossy()
-                .into_owned();
-            f(&nome, &mut entry)?;
+            let nome = member_name(&entry)?;
+            if nome == MANIFEST_MEMBER {
+                continue;
+            }
+            let Some(atteso) = attesi.get(nome.as_str()) else {
+                return Err(ArchiveError::Corrupt { member: nome });
+            };
+            if !fatti.insert(nome.clone()) {
+                return Err(ArchiveError::Corrupt { member: nome });
+            }
+            let mut reader = HashingReader::new(&mut entry);
+            f(&nome, &mut reader)?;
+            // Il resto non letto da `f` conta comunque per l'impronta.
+            io::copy(&mut reader, &mut io::sink()).map_err(|e| read_error(e, &nome))?;
+            let (size, sha) = reader.digest();
+            if size != atteso.size || sha != atteso.sha256 {
+                return Err(ArchiveError::Corrupt { member: nome });
+            }
         }
+    }
+    if let Some(mancante) = attesi.keys().find(|k| !fatti.contains(**k)) {
+        return Err(ArchiveError::Corrupt {
+            member: (*mancante).to_owned(),
+        });
     }
     drain(archive)
 }

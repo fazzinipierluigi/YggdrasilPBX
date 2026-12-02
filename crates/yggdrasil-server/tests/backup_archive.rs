@@ -1,5 +1,6 @@
 //! Archivio cifrato dei backup, manifesto e chiavi (senza Mongo).
 
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -7,7 +8,9 @@ use age::secrecy::ExposeSecret;
 use yggdrasil_server::backup::archive::{
     ArchiveError, ArchiveWriter, KEYS_FILE, KeyRing, MANIFEST_MEMBER, for_each_member, verify,
 };
-use yggdrasil_server::backup::manifest::{BackupKind, CollectionEntry, DbEntry, FORMAT, Manifest};
+use yggdrasil_server::backup::manifest::{
+    BackupKind, CollectionEntry, DbEntry, FORMAT, Manifest, MemberEntry,
+};
 
 const NAME: &str = "yggdrasil-20261202-023000-manuale.yggbak";
 
@@ -70,7 +73,7 @@ fn round_trip_preserves_members_and_manifest() {
     assert_eq!(m.members[0].size, grande.len() as u64);
 
     let mut visti = Vec::new();
-    for_each_member(&path, &keys, |nome, r| {
+    for_each_member(&path, &keys, &m, |nome, r| {
         let mut buf = Vec::new();
         r.read_to_end(&mut buf)?;
         visti.push((nome.to_owned(), buf));
@@ -81,24 +84,44 @@ fn round_trip_preserves_members_and_manifest() {
     assert_eq!(visti[1].1, b"audio finto");
 }
 
+/// Nomi e contenuti dei membri letti direttamente dal tar, senza controlli.
+fn raw_members(path: &Path, keys: &KeyRing) -> Vec<(String, Vec<u8>)> {
+    let file = std::fs::File::open(path).expect("apertura");
+    let dec = age::Decryptor::new(file).expect("intestazione");
+    let ids: Vec<age::pq::Identity> = vec![
+        keys.primary_secret()
+            .expose_secret()
+            .parse()
+            .expect("identità"),
+    ];
+    let stream = dec
+        .decrypt(ids.iter().map(|i| i as &dyn age::Identity))
+        .expect("decifra");
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(stream));
+    let mut out = Vec::new();
+    for e in ar.entries().expect("entries") {
+        let mut e = e.expect("entry");
+        let nome = e.path().expect("path").to_string_lossy().into_owned();
+        let mut buf = Vec::new();
+        e.read_to_end(&mut buf).expect("lettura");
+        out.push((nome, buf));
+    }
+    out
+}
+
 #[test]
 fn manifest_is_the_last_member_and_lists_every_other_member() {
     let (dir, keys) = setup();
     scrivi(dir.path(), &keys);
-    let mut nomi = Vec::new();
-    let mut manifest_json = Vec::new();
-    for_each_member(&dir.path().join(NAME), &keys, |nome, r| {
-        nomi.push(nome.to_owned());
-        if nome == MANIFEST_MEMBER {
-            r.read_to_end(&mut manifest_json)?;
-        }
-        Ok(())
-    })
-    .expect("lettura");
-    assert_eq!(nomi.last().map(String::as_str), Some(MANIFEST_MEMBER));
-    let m: Manifest = serde_json::from_slice(&manifest_json).expect("manifesto");
+    let membri = raw_members(&dir.path().join(NAME), &keys);
+    assert_eq!(membri.last().map(|m| m.0.as_str()), Some(MANIFEST_MEMBER));
+    let m: Manifest = serde_json::from_slice(&membri[membri.len() - 1].1).expect("manifesto");
     let elencati: Vec<&str> = m.members.iter().map(|x| x.path.as_str()).collect();
-    assert_eq!(elencati, &nomi[..nomi.len() - 1]);
+    let nomi: Vec<&str> = membri[..membri.len() - 1]
+        .iter()
+        .map(|x| x.0.as_str())
+        .collect();
+    assert_eq!(elencati, nomi);
 }
 
 #[test]
@@ -246,4 +269,403 @@ fn reserved_and_unsafe_member_names_are_refused() {
     assert!(w.add_bytes("/etc/x", b"x").is_err());
     w.add_bytes("a", b"x").expect("ok");
     assert!(w.add_bytes("a", b"y").is_err());
+}
+
+// ---------------------------------------------------------------------
+// Archivi «bugiardi» costruiti a mano con tar + age, senza ArchiveWriter.
+
+fn sha(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn voce(path: &str, data: &[u8]) -> MemberEntry {
+    MemberEntry {
+        path: path.into(),
+        size: data.len() as u64,
+        sha256: sha(data),
+    }
+}
+
+/// Un elemento da scrivere nel tar finto.
+enum Finto<'a> {
+    File(&'a str, &'a [u8]),
+    /// Percorso scritto grezzo nell'header, anche se non valido.
+    Grezzo(&'a str, &'a [u8]),
+    Symlink(&'a str, &'a str),
+    Manifest(Vec<MemberEntry>),
+}
+
+fn forgia(dir: &Path, keys: &KeyRing, elementi: &[Finto]) -> std::path::PathBuf {
+    let path = dir.join("finto.yggbak");
+    let file = std::fs::File::create(&path).expect("file");
+    let rec = keys.recipient();
+    let enc = age::Encryptor::with_recipients(std::iter::once(&rec as &dyn age::Recipient))
+        .expect("cifratore");
+    let stream = enc.wrap_output(file).expect("stream");
+    let gz = flate2::write::GzEncoder::new(stream, flate2::Compression::default());
+    let mut tar = tar::Builder::new(gz);
+    for el in elementi {
+        match el {
+            Finto::File(p, d) => {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(d.len() as u64);
+                h.set_mode(0o600);
+                tar.append_data(&mut h, p, *d).expect("append");
+            }
+            Finto::Grezzo(p, d) => {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(d.len() as u64);
+                h.set_mode(0o600);
+                h.as_old_mut().name[..p.len()].copy_from_slice(p.as_bytes());
+                h.set_cksum();
+                tar.append(&h, *d).expect("append");
+            }
+            Finto::Symlink(p, bersaglio) => {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(tar::EntryType::Symlink);
+                h.set_size(0);
+                h.set_mode(0o777);
+                tar.append_link(&mut h, p, bersaglio).expect("link");
+            }
+            Finto::Manifest(membri) => {
+                let mut m = manifest();
+                m.members = membri.clone();
+                let json = serde_json::to_vec(&m).expect("json");
+                let mut h = tar::Header::new_gnu();
+                h.set_size(json.len() as u64);
+                h.set_mode(0o600);
+                tar.append_data(&mut h, MANIFEST_MEMBER, json.as_slice())
+                    .expect("append");
+            }
+        }
+    }
+    tar.into_inner()
+        .expect("tar")
+        .finish()
+        .expect("gz")
+        .finish()
+        .expect("age");
+    path
+}
+
+fn corrotto(r: Result<Manifest, ArchiveError>, member: &str) {
+    match r {
+        Err(ArchiveError::Corrupt { member: m }) => assert_eq!(m, member),
+        altro => panic!("atteso Corrupt({member}), trovato {altro:?}"),
+    }
+}
+
+#[test]
+fn forged_archive_that_is_honest_passes() {
+    let (dir, keys) = setup();
+    let p = forgia(
+        dir.path(),
+        &keys,
+        &[
+            Finto::File("a", b"AAA"),
+            Finto::File("b", b"BBB"),
+            Finto::Manifest(vec![voce("a", b"AAA"), voce("b", b"BBB")]),
+        ],
+    );
+    verify(&p, &keys).expect("onesto");
+}
+
+#[test]
+fn manifest_with_wrong_sha_is_rejected() {
+    let (dir, keys) = setup();
+    let mut sbagliata = voce("a", b"AAA");
+    sbagliata.sha256 = sha(b"altro");
+    let p = forgia(
+        dir.path(),
+        &keys,
+        &[Finto::File("a", b"AAA"), Finto::Manifest(vec![sbagliata])],
+    );
+    corrotto(verify(&p, &keys), "a");
+}
+
+#[test]
+fn manifest_with_wrong_size_is_rejected() {
+    let (dir, keys) = setup();
+    let mut sbagliata = voce("a", b"AAA");
+    sbagliata.size = 99;
+    let p = forgia(
+        dir.path(),
+        &keys,
+        &[Finto::File("a", b"AAA"), Finto::Manifest(vec![sbagliata])],
+    );
+    corrotto(verify(&p, &keys), "a");
+}
+
+#[test]
+fn member_listed_but_missing_is_rejected() {
+    let (dir, keys) = setup();
+    let p = forgia(
+        dir.path(),
+        &keys,
+        &[
+            Finto::File("a", b"AAA"),
+            Finto::Manifest(vec![voce("a", b"AAA"), voce("b", b"BBB")]),
+        ],
+    );
+    corrotto(verify(&p, &keys), "b");
+}
+
+#[test]
+fn member_present_but_not_listed_is_rejected() {
+    let (dir, keys) = setup();
+    let p = forgia(
+        dir.path(),
+        &keys,
+        &[
+            Finto::File("a", b"AAA"),
+            Finto::File("b", b"BBB"),
+            Finto::Manifest(vec![voce("a", b"AAA")]),
+        ],
+    );
+    corrotto(verify(&p, &keys), "b");
+}
+
+#[test]
+fn manifest_with_duplicate_entries_is_rejected() {
+    let (dir, keys) = setup();
+    // Stessa lunghezza dei membri reali {a, b}, ma `a` due volte.
+    let p = forgia(
+        dir.path(),
+        &keys,
+        &[
+            Finto::File("a", b"AAA"),
+            Finto::File("b", b"BBB"),
+            Finto::Manifest(vec![voce("a", b"AAA"), voce("a", b"AAA")]),
+        ],
+    );
+    assert!(matches!(
+        verify(&p, &keys),
+        Err(ArchiveError::Corrupt { .. })
+    ));
+}
+
+#[test]
+fn duplicate_member_in_the_tar_is_rejected() {
+    let (dir, keys) = setup();
+    let p = forgia(
+        dir.path(),
+        &keys,
+        &[
+            Finto::File("a", b"AAA"),
+            Finto::File("a", b"AAA"),
+            Finto::Manifest(vec![voce("a", b"AAA")]),
+        ],
+    );
+    corrotto(verify(&p, &keys), "a");
+}
+
+#[test]
+fn manifest_not_last_is_rejected() {
+    let (dir, keys) = setup();
+    let p = forgia(
+        dir.path(),
+        &keys,
+        &[
+            Finto::Manifest(vec![voce("a", b"AAA")]),
+            Finto::File("a", b"AAA"),
+        ],
+    );
+    corrotto(verify(&p, &keys), "a");
+}
+
+#[test]
+fn missing_manifest_is_rejected() {
+    let (dir, keys) = setup();
+    let p = forgia(dir.path(), &keys, &[Finto::File("a", b"AAA")]);
+    corrotto(verify(&p, &keys), MANIFEST_MEMBER);
+}
+
+#[test]
+fn unknown_format_is_rejected() {
+    let (dir, keys) = setup();
+    let p = dir.path().join("f.yggbak");
+    let mut m = manifest();
+    m.formato = 7;
+    // Si forgia un manifesto con formato diverso a mano.
+    let json = serde_json::to_vec(&m).expect("json");
+    let file = std::fs::File::create(&p).expect("file");
+    let rec = keys.recipient();
+    let enc = age::Encryptor::with_recipients(std::iter::once(&rec as &dyn age::Recipient))
+        .expect("cifratore");
+    let gz = flate2::write::GzEncoder::new(
+        enc.wrap_output(file).expect("stream"),
+        flate2::Compression::default(),
+    );
+    let mut tar = tar::Builder::new(gz);
+    let mut h = tar::Header::new_gnu();
+    h.set_size(json.len() as u64);
+    h.set_mode(0o600);
+    tar.append_data(&mut h, MANIFEST_MEMBER, json.as_slice())
+        .expect("append");
+    tar.into_inner()
+        .expect("t")
+        .finish()
+        .expect("g")
+        .finish()
+        .expect("a");
+    assert!(matches!(
+        verify(&p, &keys),
+        Err(ArchiveError::UnknownFormat(7))
+    ));
+}
+
+#[test]
+fn unsafe_names_and_non_regular_members_are_rejected() {
+    let (dir, keys) = setup();
+    for nome in ["../x", "/etc/x", "a//b", "./a"] {
+        let p = forgia(
+            dir.path(),
+            &keys,
+            &[
+                Finto::Grezzo(nome, b"AAA"),
+                Finto::Manifest(vec![voce(nome, b"AAA")]),
+            ],
+        );
+        assert!(
+            matches!(verify(&p, &keys), Err(ArchiveError::Corrupt { .. })),
+            "{nome}"
+        );
+    }
+    let p = forgia(
+        dir.path(),
+        &keys,
+        &[
+            Finto::Symlink("link", "/etc/passwd"),
+            Finto::Manifest(vec![]),
+        ],
+    );
+    corrotto(verify(&p, &keys), "link");
+}
+
+#[test]
+fn for_each_member_rechecks_size_and_sha_against_the_manifest() {
+    let (dir, keys) = setup();
+    scrivi(dir.path(), &keys);
+    let path = dir.path().join(NAME);
+    let m = verify(&path, &keys).expect("verify");
+
+    // Manifesto con un'impronta diversa: il file «è cambiato» fra le aperture.
+    let mut cambiato = m.clone();
+    cambiato.members[1].sha256 = sha(b"altro");
+    let e = for_each_member(&path, &keys, &cambiato, |_, _| Ok(())).expect_err("sha");
+    assert!(matches!(e, ArchiveError::Corrupt { .. }), "{e:?}");
+
+    // Un membro del manifesto assente dal file.
+    let mut piu = m.clone();
+    piu.members.push(voce("files/extra", b"x"));
+    assert!(for_each_member(&path, &keys, &piu, |_, _| Ok(())).is_err());
+
+    // Un membro del file non elencato.
+    let mut meno = m.clone();
+    meno.members.pop();
+    assert!(for_each_member(&path, &keys, &meno, |_, _| Ok(())).is_err());
+
+    // Un callback che non legge nulla non aggira il controllo.
+    for_each_member(&path, &keys, &m, |_, _| Ok(())).expect("ok senza leggere");
+}
+
+#[test]
+fn file_shrinking_during_the_copy_is_an_error() {
+    let (dir, keys) = setup();
+    let mut w = ArchiveWriter::create(dir.path(), NAME, keys.recipient()).expect("create");
+    // Dichiara 100 byte ma il reader ne dà 40: file accorciato durante la copia.
+    let e = w
+        .add_reader("a", 100, &[7u8; 40][..])
+        .expect_err("accorciato");
+    assert!(matches!(e, ArchiveError::SourceChanged(_)), "{e:?}");
+    // Lo scrittore non è più utilizzabile e non pubblica nulla.
+    assert!(w.add_bytes("b", b"x").is_err());
+    assert!(w.finish(manifest()).is_err());
+    assert!(!dir.path().join(NAME).exists());
+}
+
+#[test]
+fn file_growing_during_the_copy_keeps_the_archive_valid() {
+    let (dir, keys) = setup();
+    let mut w = ArchiveWriter::create(dir.path(), NAME, keys.recipient()).expect("create");
+    // Dichiara 10 byte, il reader ne darebbe 50: si copiano solo i primi 10.
+    w.add_reader("a", 10, &[9u8; 50][..]).expect("cresciuto");
+    w.add_bytes("b", b"dopo").expect("add");
+    w.finish(manifest()).expect("finish");
+    let m = verify(&dir.path().join(NAME), &keys).expect("verify");
+    assert_eq!(m.members[0].size, 10);
+    assert_eq!(m.members[1].path, "b");
+}
+
+#[test]
+fn finish_forces_the_format_and_refuses_to_overwrite() {
+    let (dir, keys) = setup();
+    let mut m = manifest();
+    m.formato = 99;
+    let mut w = ArchiveWriter::create(dir.path(), NAME, keys.recipient()).expect("create");
+    w.add_bytes("a", b"x").expect("add");
+    let fin = w.finish(m).expect("finish");
+    assert_eq!(fin.manifest.formato, FORMAT);
+    verify(&dir.path().join(NAME), &keys).expect("verify");
+
+    // Stesso nome: rifiutato subito e il file esistente resta intatto.
+    let prima = std::fs::read(dir.path().join(NAME)).expect("lettura");
+    assert!(matches!(
+        ArchiveWriter::create(dir.path(), NAME, keys.recipient()),
+        Err(ArchiveError::AlreadyExists(_))
+    ));
+    assert_eq!(
+        std::fs::read(dir.path().join(NAME)).expect("lettura"),
+        prima
+    );
+}
+
+#[test]
+fn finish_does_not_overwrite_a_file_created_in_the_meantime() {
+    let (dir, keys) = setup();
+    let mut w = ArchiveWriter::create(dir.path(), NAME, keys.recipient()).expect("create");
+    w.add_bytes("a", b"x").expect("add");
+    std::fs::write(dir.path().join(NAME), b"preesistente").expect("scrittura");
+    assert!(matches!(
+        w.finish(manifest()),
+        Err(ArchiveError::AlreadyExists(_))
+    ));
+    assert_eq!(
+        std::fs::read(dir.path().join(NAME)).expect("lettura"),
+        b"preesistente"
+    );
+}
+
+#[test]
+fn a_summary_failure_does_not_invalidate_the_published_archive() {
+    let (dir, keys) = setup();
+    // Una cartella al posto del riepilogo: la rinomina fallisce.
+    std::fs::create_dir(dir.path().join(format!("{NAME}.json"))).expect("dir");
+    let mut w = ArchiveWriter::create(dir.path(), NAME, keys.recipient()).expect("create");
+    w.add_bytes("a", b"x").expect("add");
+    w.finish(manifest()).expect("l'archivio resta valido");
+    verify(&dir.path().join(NAME), &keys).expect("verify");
+    assert!(!dir.path().join(format!("{NAME}.json.part")).exists());
+}
+
+#[test]
+fn keyring_file_with_wide_mode_is_refused() {
+    let (dir, _keys) = setup();
+    let path = dir.path().join(KEYS_FILE);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert!(matches!(
+        KeyRing::load_or_create(dir.path()),
+        Err(ArchiveError::KeyFileTooOpen)
+    ));
+    assert!(matches!(
+        KeyRing::add_front(
+            dir.path(),
+            age::pq::Identity::generate().to_string().expose_secret()
+        ),
+        Err(ArchiveError::KeyFileTooOpen)
+    ));
 }
