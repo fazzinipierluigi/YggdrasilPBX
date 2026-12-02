@@ -15,11 +15,16 @@ Prova: `packaging/test/sipp/spike-security/run.sh` (esiti in `out/`, ignorata da
 | 5 | ACL per endpoint (`deny`/`permit` nella sezione dell'endpoint) | **FUNZIONA CON AVVERTENZA**: risposta **401**, non 403, anche con la password giusta; evento `FailedACL` con `ACLName="not_match_endpoint_acl"`, due per tentativo |
 | 6 | Log di sicurezza `security.log => security` | **FUNZIONA CON AVVERTENZA**: eventi `SuccessfulAuth`, `ChallengeResponseFailed`, `InvalidAccountID`, `FailedACL` (solo dell'endpoint), mai `InvalidPassword`; l'**ACL globale non scrive nessun evento**; file creato **0644**, non 0600 |
 | 7 | Rotazione copia-e-svuota | **FUNZIONA**: file aperto in `O_APPEND`, stesso inode, riprende da offset 0 senza buchi |
+| 8 | Iniezione nel log (2026-12-02, revisione finale I1) | **INIEZIONE CONFERMATA** nel formato semplice: pjsip decodifica i `%XX` dell'utente del From e `res_security_log` li scrive senza escape (virgolette, `=`, `,`, ritorni a capo veri). **Corretta** con il formato `[json]` del canale e l'ultima `RemoteAddress` |
 
 Nessun caso è fallito senza riserva. Tre punti cambiano il design e sono scritti nella spec,
 sezione «Scostamenti decisi in esecuzione»: classificazione degli eventi (§10.8 e §10.10), modo
 del file (§10.7) e assenza di eventi per l'ACL globale.
 Verifiche: 68 PASS, 0 FAIL (ultima esecuzione completa di `run.sh`).
+
+Nota (2026-12-02): dopo la prova 8 il canale `security` si scrive nel formato `[json]`; le
+righe del formato semplice citate qui sotto restano come documentazione della prova del
+2026-12-01. La fixture `asterisk22-security.log` è stata rifatta in JSON con `run.sh seclog`.
 
 ## Ambiente
 
@@ -234,6 +239,50 @@ viene cancellato, Asterisk non lo ricrea finché non c'è un `logger reload`, e 
    password giusta. Le regole vanno scritte nella sezione dell'endpoint generata, non in una
    sezione aggiunta.
 
+## 8. Iniezione nel log di sicurezza (2026-12-02) — CONFERMATA, CORRETTA
+
+Prova `run.sh inject`: richieste da 10.1.2.4 (attaccante), la «vittima» 10.1.2.5 non manda
+niente. Utenti del From (e del To) percent-encoded, per REGISTER senza e con risposta alla
+sfida e per INVITE su TCP. Esiti con il formato semplice (`security.log => security`):
+
+- **`%22`, `%2C`, `%3D` si decodificano e si scrivono così come sono.** Utente
+  `%22%2CRemoteAddress%3D%22IPV4%2FUDP%2F10.1.2.5%2F5060%22`:
+
+  ```
+  [2026-12-02 11:22:35.006] SECURITY[98] res_security_log.c: SecurityEvent="InvalidAccountID",EventTV="2026-12-02T11:22:35.006+0000",Severity="Error",Service="PJSIP",EventVersion="1",AccountID="",RemoteAddress="IPV4/UDP/10.1.2.5/5",SessionID="ocf84ztjjud4m02c",LocalAddress="IPV4/UDP/10.1.2.10/5060",RemoteAddress="IPV4/UDP/10.1.2.4/36503"
+  ```
+
+  Il vecchio parser prendeva la **prima** `RemoteAddress`: l'evento finiva su 10.1.2.5.
+- **`AccountID` è tagliato a 36 caratteri** (utente di 72 caratteri → i primi 36). Bastano per
+  qualunque IPv4: `",RemoteAddress="IPV4//198.51.100.9/` è lungo 36 (trasporto e porta vuoti
+  passano il vecchio parser).
+- **`%0A` diventa un ritorno a capo vero**, `%0D` e `%09` restano byte di controllo, `%5C` una
+  barra. Utente `x%0Ay`: `AccountID="x` chiude la riga fisica, la successiva comincia con
+  `y",SessionID="…",LocalAddress="…",RemoteAddress="IPV4/UDP/10.1.2.4/59059"`. Con un utente
+  `%0ASecurityEvent%3D%22SuccessfulAuth%22` (31 caratteri) la riga fisica successiva comincia
+  con `SecurityEvent="SuccessfulAuth"` e finisce con la `RemoteAddress` dell'attaccante: il
+  vecchio parser la contava come autenticazione riuscita (soglia ×4 sul proprio IP).
+- **`Response` del digest** (dopo `RemoteAddress`, per un account che esiste): è una stringa fra
+  virgolette nel SIP e Asterisk la scrive con le barre:
+  `Response="x\",RemoteAddress=\"IPV4//10.1.2.5/"`; chiudere le virgolette prima fa solo
+  ignorare il resto (`Response="x"`). Non può produrre `RemoteAddress="`.
+
+Con `security.log => [json]security` (Asterisk 22.11 lo supporta per il canale `security`)
+ogni evento è un oggetto JSON su una riga, con il testo in `logmsg.message` e virgolette e
+ritorni a capo sotto escape (16 righe su 16 valide):
+
+```
+{"hostname":"","timestamp":"2026-12-02 11:25:06.173","identifiers":{"lwp":92,"callid":""},"logmsg":{"location":{"filename":"res_security_log.c","function":"security_event_stasis_cb","line":114},"level":"SECURITY","message":"SecurityEvent=\"InvalidAccountID\",…,AccountID=\"x\ny\",SessionID=\"21u4wnb044zdkxzi\",LocalAddress=\"IPV4/UDP/10.1.2.10/5060\",RemoteAddress=\"IPV4/UDP/10.1.2.4/33761\"\n"}}
+```
+
+Correzione: `logger.conf` generato con `[json]security`; il parser accetta solo righe JSON,
+legge il tipo dal primo campo del messaggio (scritto da Asterisk prima di `AccountID`) e l'IP
+dall'**ultima** `RemoteAddress` (dopo `AccountID` scrive solo Asterisk, salvo `Response` che non
+può contenere `="`). Gli eventi con virgolette, `=`, `,` o ritorni a capo nell'`AccountID`
+contano per l'IP vero del mittente. Righe vere in
+`crates/yggdrasil-server/tests/fixtures/security/asterisk22-injection.log`; la sezione 16m
+della prova end-to-end ha il caso 12 con SIPp.
+
 ## Vincoli per i Task successivi
 
 - **Task 3 (generazione):** `[ygg-firewall]` `type = acl` con voci `deny`/`permit` in ordine di
@@ -252,7 +301,7 @@ viene cancellato, Asterisk non lo ricrea finché non c'è un `logger reload`, e 
 
 ```sh
 packaging/test/sipp/spike-security/run.sh            # tutte le prove
-packaging/test/sipp/spike-security/run.sh big        # una sola: acl order reload big endpoint seclog rotation
+packaging/test/sipp/spike-security/run.sh big        # una sola: acl order reload big endpoint seclog rotation inject
 ```
 
 Serve il tarball di Asterisk in `asterisk-build/dist/`. Container e reti `ygg-spike-sec-*` si

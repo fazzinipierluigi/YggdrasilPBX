@@ -21,9 +21,40 @@ use yggdrasil_telephony::security::{
 };
 
 const FIXTURE: &str = include_str!("fixtures/security/asterisk22-security.log");
+const INJECTION: &str = include_str!("fixtures/security/asterisk22-injection.log");
 
 fn ip(text: &str) -> IpAddr {
     text.parse().unwrap()
+}
+
+/// Riga di `security.log` nel formato `[json]` di Asterisk 22.11, come la
+/// scrive il canale `security` (prova del 2026-12-02), senza il `\n` finale.
+/// Ogni riga ha un'ora diversa, come quelle vere: il lettore riconosce un
+/// file riscritto dai primi byte, che nel JSON contengono l'ora.
+fn asterisk_json(message: &str) -> String {
+    static CLOCK: AtomicUsize = AtomicUsize::new(0);
+    let n = CLOCK.fetch_add(1, Ordering::Relaxed);
+    let timestamp = format!(
+        "2026-12-01 07:{:02}:{:02}.{:03}",
+        (n / 60_000) % 60,
+        (n / 1000) % 60,
+        n % 1000
+    );
+    serde_json::json!({
+        "hostname": "",
+        "timestamp": timestamp,
+        "identifiers": {"lwp": 93, "callid": ""},
+        "logmsg": {
+            "location": {
+                "filename": "res_security_log.c",
+                "function": "security_event_stasis_cb",
+                "line": 114
+            },
+            "level": "SECURITY",
+            "message": format!("{message}\n")
+        }
+    })
+    .to_string()
 }
 
 fn event(kind: SecEventKind, address: &str, account: &str) -> SecEvent {
@@ -39,12 +70,12 @@ fn event(kind: SecEventKind, address: &str, account: &str) -> SecEvent {
         SecEventKind::FailedAclEndpoint => ",ACLName=\"not_match_endpoint_acl\"",
         _ => "",
     };
-    let line = format!(
-        "[2026-12-01 07:34:15.575] SECURITY[93] res_security_log.c: SecurityEvent=\"{name}\",\
+    let line = asterisk_json(&format!(
+        "SecurityEvent=\"{name}\",\
          EventTV=\"2026-12-01T07:34:15.575+0000\",Severity=\"Error\",Service=\"PJSIP\",\
          EventVersion=\"1\",AccountID=\"{account}\",SessionID=\"abc\",\
          LocalAddress=\"IPV4/UDP/10.1.2.10/5060\",RemoteAddress=\"IPV4/UDP/{address}/5060\"{acl}"
-    );
+    ));
     parse_security_line(&line).expect("riga di prova valida")
 }
 
@@ -69,13 +100,13 @@ fn parses_the_real_asterisk_22_lines() {
     let events: Vec<SecEvent> = FIXTURE.lines().filter_map(parse_security_line).collect();
     let count = |kind| events.iter().filter(|e| e.kind == kind).count();
 
-    // 27 righe: il banner, 10 sfide e 2 `ChallengeResponseFailed` con
-    // `AccountID="<unknown>"` non sono eventi che contano.
-    assert_eq!(events.len(), 14);
+    // 24 righe in formato `[json]`: 10 sfide e 2 `ChallengeResponseFailed`
+    // con `AccountID="<unknown>"` non sono eventi che contano.
+    assert_eq!(events.len(), 12);
     assert_eq!(count(SecEventKind::SuccessfulAuth), 4);
     assert_eq!(count(SecEventKind::BadPassword), 3);
     assert_eq!(count(SecEventKind::UnknownAccount), 3);
-    assert_eq!(count(SecEventKind::FailedAclEndpoint), 4);
+    assert_eq!(count(SecEventKind::FailedAclEndpoint), 2);
     assert_eq!(count(SecEventKind::FailedAclGlobal), 0);
     let first = events[0];
     assert_eq!(first.kind, SecEventKind::SuccessfulAuth);
@@ -85,10 +116,9 @@ fn parses_the_real_asterisk_22_lines() {
 #[test]
 fn remote_address_v4_v6_udp_tcp() {
     let line = |remote: &str| {
-        format!(
-            "[2026-12-01 07:34:15.575] SECURITY[93] res_security_log.c: \
-             SecurityEvent=\"InvalidAccountID\",AccountID=\"999\",RemoteAddress=\"{remote}\""
-        )
+        asterisk_json(&format!(
+            "SecurityEvent=\"InvalidAccountID\",AccountID=\"999\",RemoteAddress=\"{remote}\""
+        ))
     };
     for (remote, expected) in [
         ("IPV4/UDP/1.2.3.4/5060", "1.2.3.4"),
@@ -120,6 +150,76 @@ fn account_id_never_leaves_the_parser() {
     assert!(!shown.contains("segretissimo"), "{shown}");
     fn is_copy<T: Copy>() {}
     is_copy::<SecEvent>();
+}
+
+#[test]
+fn a_forged_account_id_never_moves_the_event_to_another_ip() {
+    // Righe vere di Asterisk 22.11 nel formato `[json]` (prova del
+    // 2026-12-02, `run.sh inject`): l'attaccante 10.1.2.4 manda From con
+    // `%22%2CRemoteAddress%3D%22IPV4%2FUDP%2F10.1.2.5%2F5060%22`, `x%0Ay` e
+    // `q%22w%3De%2Cr`; pjsip decodifica e `res_security_log` scrive senza
+    // escape (`AccountID="",RemoteAddress="IPV4/UDP/10.1.2.5/5",…`). Ogni
+    // evento conta per l'attaccante, mai per la vittima 10.1.2.5.
+    let events: Vec<SecEvent> = INJECTION.lines().filter_map(parse_security_line).collect();
+    let count = |kind| events.iter().filter(|e| e.kind == kind).count();
+    assert_eq!(events.len(), 8);
+    assert_eq!(count(SecEventKind::UnknownAccount), 6);
+    assert_eq!(count(SecEventKind::SuccessfulAuth), 1);
+    assert_eq!(count(SecEventKind::BadPassword), 1);
+    assert!(events.iter().all(|e| e.ip == ip("10.1.2.4")), "{events:?}");
+}
+
+#[test]
+fn an_injected_field_or_line_counts_for_the_real_sender() {
+    // `AccountID` scelto dal client con un `RemoteAddress` in più e con un
+    // ritorno a capo seguito da un evento intero: nel JSON il ritorno a capo
+    // resta dentro il messaggio, il tipo è il primo campo e l'IP l'ultimo.
+    let forged = asterisk_json(
+        "SecurityEvent=\"InvalidAccountID\",EventTV=\"2026-12-02T11:22:35.006+0000\",\
+         Severity=\"Error\",Service=\"PJSIP\",EventVersion=\"1\",\
+         AccountID=\"\",RemoteAddress=\"IPV4//198.51.100.9/\n\
+         SecurityEvent=\"SuccessfulAuth\",RemoteAddress=\"IPV4/UDP/198.51.100.9/5\",\
+         SessionID=\"ocf84ztjjud4m02c\",LocalAddress=\"IPV4/UDP/10.1.2.10/5060\",\
+         RemoteAddress=\"IPV4/UDP/203.0.113.4/36503\"",
+    );
+    assert_eq!(forged.lines().count(), 1);
+    let parsed = parse_security_line(&forged).expect("l'evento conta per il mittente");
+    assert_eq!(parsed.kind, SecEventKind::UnknownAccount);
+    assert_eq!(parsed.ip, ip("203.0.113.4"));
+
+    // `Response` del digest dopo `RemoteAddress`: nel SIP è una stringa fra
+    // virgolette e Asterisk la scrive con le barre (riga vera della prova).
+    let response = asterisk_json(
+        "SecurityEvent=\"ChallengeResponseFailed\",EventTV=\"2026-12-02T11:25:04.710+0000\",\
+         Severity=\"Error\",Service=\"PJSIP\",EventVersion=\"1\",AccountID=\"100\",\
+         SessionID=\"8vzrtn8sz00hcrgc\",LocalAddress=\"IPV4/UDP/10.1.2.10/5060\",\
+         RemoteAddress=\"IPV4/UDP/10.1.2.4/49860\",\
+         Challenge=\"1796210704/92512557deb11e4bd7a053f2bc4fc20e\",\
+         Response=\"x\\\",RemoteAddress=\\\"IPV4//10.1.2.5/\",ExpectedResponse=\"\"",
+    );
+    let parsed = parse_security_line(&response).expect("password sbagliata");
+    assert_eq!(parsed.kind, SecEventKind::BadPassword);
+    assert_eq!(parsed.ip, ip("10.1.2.4"));
+}
+
+#[test]
+fn plain_format_lines_are_not_events() {
+    // Formato semplice (prima della correzione): con `%0A` nel From una riga
+    // fisica può cominciare con testo scelto dal client. Il parser accetta
+    // solo il JSON, quindi nessuna di queste righe diventa un evento.
+    for line in [
+        "[2026-12-02 11:22:35.006] SECURITY[98] res_security_log.c: \
+         SecurityEvent=\"InvalidAccountID\",EventTV=\"2026-12-02T11:22:35.006+0000\",\
+         Severity=\"Error\",Service=\"PJSIP\",EventVersion=\"1\",AccountID=\"\",\
+         RemoteAddress=\"IPV4/UDP/10.1.2.5/5\",SessionID=\"ocf84ztjjud4m02c\",\
+         LocalAddress=\"IPV4/UDP/10.1.2.10/5060\",RemoteAddress=\"IPV4/UDP/10.1.2.4/36503\"",
+        "SecurityEvent=\"SuccessfulAuth\"\",SessionID=\"uzppcoyo4s1osn7c\",\
+         LocalAddress=\"IPV4/UDP/10.1.2.10/5060\",RemoteAddress=\"IPV4/UDP/10.1.2.4/59059\"",
+        "{\"logmsg\":{\"message\":42}}",
+        "",
+    ] {
+        assert!(parse_security_line(line).is_none(), "{line}");
+    }
 }
 
 // ---------------------------------------------------------- rilevatore ----
@@ -566,11 +666,11 @@ fn append(path: &Path, text: &str) {
 }
 
 fn line(account: &str, address: &str) -> String {
-    format!(
-        "[2026-12-01 07:34:16.154] SECURITY[93] res_security_log.c: \
-         SecurityEvent=\"InvalidAccountID\",AccountID=\"{account}\",\
-         RemoteAddress=\"IPV4/UDP/{address}/5060\"\n"
-    )
+    let message = format!(
+        "SecurityEvent=\"InvalidAccountID\",AccountID=\"{account}\",\
+         RemoteAddress=\"IPV4/UDP/{address}/5060\""
+    );
+    format!("{}\n", asterisk_json(&message))
 }
 
 const FAST: Duration = Duration::from_millis(20);

@@ -4,6 +4,7 @@
 //! hash in memoria e non si salva né si registra mai.
 
 use super::SecurityShared;
+use serde::Deserialize;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::SeekFrom;
 use std::net::IpAddr;
@@ -48,22 +49,40 @@ pub struct SecEvent {
     pub account_hash: u64,
 }
 
-/// Valore del campo `key="…"` della riga. Il campo deve iniziare dopo uno
-/// spazio o una virgola, così `AccountID` non combacia dentro un altro nome.
-fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+/// Posizioni dei valori `key="…"` del messaggio. Il campo deve iniziare
+/// all'inizio o dopo uno spazio o una virgola, così `AccountID` non combacia
+/// dentro un altro nome.
+fn field_values<'a>(message: &'a str, key: &str) -> impl Iterator<Item = &'a str> {
     let needle = format!("{key}=\"");
     let mut from = 0;
-    while let Some(found) = line[from..].find(&needle) {
-        let start = from + found;
-        let boundary = start == 0 || matches!(line.as_bytes()[start - 1], b' ' | b',');
-        let value_start = start + needle.len();
-        if boundary {
-            let rest = &line[value_start..];
-            return rest.find('"').map(|end| &rest[..end]);
+    std::iter::from_fn(move || {
+        while let Some(found) = message[from..].find(&needle) {
+            let start = from + found;
+            let boundary = start == 0 || matches!(message.as_bytes()[start - 1], b' ' | b',');
+            let value_start = start + needle.len();
+            from = value_start;
+            if boundary {
+                let rest = &message[value_start..];
+                return rest.find('"').map(|end| &rest[..end]);
+            }
         }
-        from = value_start;
-    }
-    None
+        None
+    })
+}
+
+/// Primo valore del campo: per i campi che Asterisk scrive prima di
+/// `AccountID`, l'unico che l'attaccante sceglie.
+fn first_field<'a>(message: &'a str, key: &str) -> Option<&'a str> {
+    field_values(message, key).next()
+}
+
+/// Ultimo valore del campo. `AccountID` (l'utente del From/To, decodificato
+/// da pjsip e scritto senza escape) può contenere `",RemoteAddress="…`: i
+/// campi veri che seguono li scrive Asterisk, e l'unico altro valore scelto
+/// dal client dopo di loro (`Response`, stringa fra virgolette nel SIP) non
+/// può contenere `="` senza la barra (prova del 2026-12-02).
+fn last_field<'a>(message: &'a str, key: &str) -> Option<&'a str> {
+    field_values(message, key).last()
 }
 
 /// IP di `RemoteAddress` (`IPV4/UDP/1.2.3.4/5060`, `IPV6/TCP/fd00::4/5060`),
@@ -87,13 +106,40 @@ fn hash_account(account: &str) -> u64 {
     hasher.finish()
 }
 
-/// Interpreta una riga di `security.log`. `None` per le righe che non sono
-/// eventi di interesse (sfide, righe di avvio, `ChallengeResponseFailed` con
-/// `AccountID="<unknown>"`, formati sconosciuti).
+/// Riga di `security.log` nel formato `[json]` di `logger.conf`: un oggetto
+/// JSON per riga, con il testo dell'evento in `logmsg.message`.
+#[derive(Deserialize)]
+struct JsonLine {
+    logmsg: JsonMessage,
+}
+
+#[derive(Deserialize)]
+struct JsonMessage {
+    message: String,
+}
+
+/// Interpreta una riga di `security.log`. Il canale `security` è scritto nel
+/// formato `[json]` (asterisk_config.rs): l'`AccountID` scelto dal client può
+/// contenere ritorni a capo veri (pjsip decodifica `%0A`), e solo l'escape del
+/// JSON garantisce che ogni riga fisica sia un evento scritto da Asterisk.
+/// Le righe che non sono JSON (anche quelle del formato semplice) si
+/// scartano. `None` anche per le righe che non sono eventi di interesse
+/// (sfide, `ChallengeResponseFailed` con `AccountID="<unknown>"`, formati
+/// sconosciuti).
 pub fn parse_security_line(line: &str) -> Option<SecEvent> {
-    let event = field(line, "SecurityEvent")?;
-    let account = field(line, "AccountID").unwrap_or("");
-    let ip = remote_ip(field(line, "RemoteAddress")?)?;
+    let parsed: JsonLine = serde_json::from_str(line).ok()?;
+    parse_security_message(parsed.logmsg.message.trim_end_matches('\n'))
+}
+
+/// Interpreta il testo di un evento (`SecurityEvent="…",…`). Il tipo è il
+/// primo campo, scritto da Asterisk; l'IP è l'ultimo `RemoteAddress`.
+fn parse_security_message(message: &str) -> Option<SecEvent> {
+    let event = message
+        .strip_prefix("SecurityEvent=\"")
+        .and_then(|rest| rest.split_once('"'))
+        .map(|(event, _)| event)?;
+    let account = first_field(message, "AccountID").unwrap_or("");
+    let ip = remote_ip(last_field(message, "RemoteAddress")?)?;
     let kind = match event {
         "SuccessfulAuth" => SecEventKind::SuccessfulAuth,
         "InvalidAccountID" => SecEventKind::UnknownAccount,
@@ -102,7 +148,7 @@ pub fn parse_security_line(line: &str) -> Option<SecEvent> {
         // `<unknown>`: l'evento vero è già stato scritto prima.
         "ChallengeResponseFailed" if account == UNKNOWN_ACCOUNT => return None,
         "ChallengeResponseFailed" | "InvalidPassword" => SecEventKind::BadPassword,
-        "FailedACL" => match field(line, "ACLName") {
+        "FailedACL" => match last_field(message, "ACLName") {
             // L'ACL globale non scrive eventi (prova del Task 1): se mai
             // arrivasse, ha un nome diverso da quello degli interni.
             Some(name) if name != ENDPOINT_ACL_NAME => SecEventKind::FailedAclGlobal,

@@ -6251,8 +6251,8 @@ check "GET /platform/security/settings: soglie 5/3/10, durata base 3600 s (stato
     = "200 (5, 3, 10, 3600)"
 cp /root/ui-sec-impostazioni.body /root/sec-impostazioni-iniziali.json
 check "security.log yggdrasil:yggdrasil 600" owner_mode_is "$sec_log" "yggdrasil:yggdrasil 600"
-check "logger.conf di Asterisk: security.log => security" \
-    grep -qxF "$sec_log => security" /etc/yggdrasil/asterisk/logger.conf
+check "logger.conf di Asterisk: security.log => [json]security" \
+    grep -qxF "$sec_log => [json]security" /etc/yggdrasil/asterisk/logger.conf
 check "modulo res_security_log.so in stato Running" module_is_running res_security_log.so
 check "pjsip.conf senza [ygg-firewall] (nessuna rete, nessun blocco)" not grep -qxF '[ygg-firewall]' "$sec_acl"
 
@@ -6493,13 +6493,48 @@ sec_rotated() {
 }
 check "rotazione entro 20 s: security.log.1 oltre 10 MiB, security.log svuotato" wait_for 20 sec_rotated
 check "security.log.1 yggdrasil:yggdrasil 600" owner_mode_is "$sec_log.1" "yggdrasil:yggdrasil 600"
-echo "   sondaygg7 nel file ruotato: $(grep -c 'AccountID="sondaygg7"' "$sec_log.1" || true), nel file nuovo: $(grep -c 'AccountID="sondaygg7"' "$sec_log" || true)"
+# Nel formato [json] le virgolette del messaggio sono sotto escape.
+echo "   sondaygg7 nel file ruotato: $(grep -cF 'AccountID=\"sondaygg7\"' "$sec_log.1" || true), nel file nuovo: $(grep -cF 'AccountID=\"sondaygg7\"' "$sec_log" || true)"
+check "il primo account (sondaygg7) è nel file ruotato" grep -qF 'AccountID=\"sondaygg7\"' "$sec_log.1"
 check "nessun blocco di $SIPP_PHONE_IP prima degli altri due account" sec_not_banned "$SIPP_PHONE_IP"
 for account in sondaygg8 sondaygg9; do
     check "REGISTER di $account (inesistente) da $SIPP_PHONE_IP rifiutata" sec_scan tel "$account" 5077
 done
 check "blocco sip_scan di $SIPP_PHONE_IP entro 15 s: il primo account, prima della rotazione, è stato contato" \
     wait_for 15 sec_banned "$SIPP_PHONE_IP" sip_scan
+check "sblocco di $SIPP_PHONE_IP via REST" sec_unban "$SIPP_PHONE_IP" sip_scan
+
+echo "-- 12. AccountID forgiato: l'evento conta per chi lo manda, mai per un altro IP"
+# pjsip decodifica i %XX dell'utente del From e res_security_log lo scrive
+# senza escape (prova del 2026-12-02, al massimo 36 caratteri). Da
+# $SIPP_PHONE_IP: due account che aggiungono RemoteAddress di $SIPP_ALT_IP
+# (con il formato semplice e la prima RemoteAddress, tre di questi
+# bloccavano la vittima) e uno con un ritorno a capo seguito da un
+# SuccessfulAuth (con il formato semplice, una riga fisica forgiata). Con il
+# formato [json] e l'ultima RemoteAddress i tre account contano per
+# $SIPP_PHONE_IP: blocco sip_scan per lui, niente per $SIPP_ALT_IP.
+sec_victim="IPV4%2F%2F$SIPP_ALT_IP%2F"
+sec_forged=("%22%2CRemoteAddress%3D%22$sec_victim" "%22%2CRemoteAddress%3D%22${sec_victim/IPV4/ipv4}"
+    "%0ASecurityEvent%3D%22SuccessfulAuth%22")
+check "account forgiati entro i 36 caratteri che Asterisk scrive (vittima di ${#SIPP_ALT_IP} caratteri)" \
+    test "$((24 + ${#SIPP_ALT_IP}))" -le 36
+sec_alt_events_before=$(sec_get events /platform/security/events >/dev/null; json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$SIPP_ALT_IP'])")
+for i in "${!sec_forged[@]}"; do
+    check "REGISTER con l'account forgiato $((i + 1)) da $SIPP_PHONE_IP rifiutata" sec_scan tel "${sec_forged[$i]}" 5077
+done
+check "blocco sip_scan di $SIPP_PHONE_IP (il mittente vero) entro 15 s" wait_for 15 sec_banned "$SIPP_PHONE_IP" sip_scan
+check "nessun blocco per $SIPP_ALT_IP (la vittima)" sec_not_banned "$SIPP_ALT_IP"
+check "nessun evento nuovo per $SIPP_ALT_IP" \
+    test "$(sec_get events /platform/security/events >/dev/null; json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$SIPP_ALT_IP'])")" = "$sec_alt_events_before"
+check "pjsip.conf senza deny per $SIPP_ALT_IP" sec_acl_lacks "deny = $SIPP_ALT_IP/32"
+check "171 si registra da $SIPP_ALT_IP" sec_reg alt 171 5090
+check "security.log: ogni riga con SecurityEvent è un oggetto JSON (nessuna riga fisica forgiata)" \
+    python3 -c '
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    if "SecurityEvent" in line:
+        json.loads(line)["logmsg"]["message"]
+' "$sec_log"
 check "sblocco di $SIPP_PHONE_IP via REST" sec_unban "$SIPP_PHONE_IP" sip_scan
 
 echo "-- 10. yggdrasil check-security: codice 0, nessun errore, solo gli avvisi attesi"

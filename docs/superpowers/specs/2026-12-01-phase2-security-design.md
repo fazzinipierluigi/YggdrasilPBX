@@ -148,7 +148,7 @@ Oggi Yggdrasil non ha niente di tutto questo:
   - Per `sip_password`, se dall'IP ci sono contatti registrati con successo, la soglia si moltiplica per 4, quindi è 20 con il predefinito. Così un telefono configurato male non blocca l'ufficio; un attaccante, invece, viene bloccato comunque.
   - Le reti fidate non si bloccano mai. Il tentativo si conta solo per la pagina «Eventi».
 - **Lettura degli eventi SIP.**
-  - Il `logger.conf` generato aggiunge `security.log => security`, nella stessa cartella di `asterisk.log`. Il supervisore lo ruota come `asterisk.log`.
+  - Il `logger.conf` generato aggiunge `security.log => [json]security`, nella stessa cartella di `asterisk.log`. Il supervisore lo ruota come `asterisk.log`. Il formato JSON serve perché l'`AccountID` scelto dal client può contenere virgolette e ritorni a capo veri (prova del 2026-12-02): l'IP è l'ultima `RemoteAddress` del messaggio.
   - Yggdrasil legge il file in coda e gestisce la rotazione (nuovo inode o file accorciato).
   - Ricava `SecurityEvent`, `RemoteAddress` (IP senza porta) e `AccountID`. `AccountID` serve solo per contare gli account distinti: non si salva mai.
   - Se `res_security_log` non è caricato, il controllo dell'hardening lo segnala come errore.

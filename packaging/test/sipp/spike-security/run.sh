@@ -16,7 +16,7 @@
 #   ygg-spike-sec-x    telefono  192.168.77.20  2001:db8:77::20
 #
 #   packaging/test/sipp/spike-security/run.sh [prova…]
-# Le prove sono acl order reload big endpoint seclog rotation (predefinito:
+# Le prove sono acl order reload big endpoint seclog rotation inject (predefinito:
 # tutte, in quest'ordine). Gli esiti vanno in
 # packaging/test/sipp/spike-security/out/ (ignorata da git). Ogni fatto
 # verificato stampa PASS o FAIL; il codice d'uscita è 1 se c'è un FAIL.
@@ -60,6 +60,18 @@ ari() { # ari METODO PERCORSO [opzioni curl]
     local method=$1 path=$2
     shift 2
     docker exec "$ast" curl -s -u spike:spike -X "$method" "$@" "http://127.0.0.1:8088/ari$path"
+}
+# messages : dalle righe [json] di security.log (stdin) al solo testo degli
+# eventi, una riga per evento; le righe non JSON passano com'erano.
+messages() {
+    python3 -c '
+import json, sys
+for line in sys.stdin:
+    try:
+        print(json.loads(line)["logmsg"]["message"].rstrip("\n").replace("\n", "\\n"))
+    except (ValueError, KeyError, TypeError):
+        print(line, end="")
+'
 }
 channels() { ari GET /channels | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))'; }
 
@@ -143,7 +155,7 @@ deny = 10.1.2.3/32' > /dev/null
     check "REGISTER da un IP non bloccato con la password" 200 "$(final c4 $P4 register 100 Prova-sicura-100)"
     check "INVITE da un IP non bloccato con la password" 200 "$(final c4 $P4 invite 100 Prova-sicura-100 600)"
     check "nessun evento di sicurezza per l'ACL globale" 0 \
-        "$(docker exec "$ast" grep -c 'RemoteAddress="IPV4/[A-Z]*/10.1.2.3/' /var/ast/log/security.log || true)"
+        "$(docker exec "$ast" grep -c '/10.1.2.3/' /var/ast/log/security.log || true)"
     docker exec "$ast" grep -E 'ACL' /var/ast/log/asterisk.log | tail -n 4
 }
 
@@ -299,7 +311,7 @@ deny = 10.1.2.3/32' > /dev/null
     check "300 da 2001:db8:77::20 (IPv6 non ammesso)" 401 "$(final x $OUT6 register 300 Prova-sicura-300)"
     check "100 da 10.1.2.4 (altro interno, senza regole)" 200 "$(final c4 $P4 register 100 Prova-sicura-100)"
     check "300 da 10.1.2.3 (ACL globale prima di quella dell'endpoint)" 403 "$(first c3 $P4 register 300 x)"
-    docker exec "$ast" sh -c "tail -n +$((mark + 1)) /var/ast/log/security.log" > "$out/endpoint-security.log"
+    docker exec "$ast" sh -c "tail -n +$((mark + 1)) /var/ast/log/security.log" | messages > "$out/endpoint-security.log"
     check "FailedACL dell'endpoint con ACLName" 1 \
         "$(grep -c 'FailedACL.*ACLName="not_match_endpoint_acl"' "$out/endpoint-security.log" | sed 's/^[1-9][0-9]*$/1/')"
     grep -o 'ACLName="[^"]*"' "$out/endpoint-security.log" | sort | uniq -c
@@ -346,7 +358,8 @@ deny = 10.1.2.3/32' > /dev/null
     echo "-- ACL dell'endpoint"
     final c4 $P4 register 300 Prova-sicura-300 > /dev/null
     sleep 1
-    docker exec "$ast" sh -c "tail -n +$((mark + 1)) $log" > "$out/security-sample.log"
+    docker exec "$ast" sh -c "tail -n +$((mark + 1)) $log" > "$out/security-sample.json"
+    messages < "$out/security-sample.json" > "$out/security-sample.log"
     grep -o 'SecurityEvent="[^"]*"' "$out/security-sample.log" | sort | uniq -c
     local ev
     for ev in SuccessfulAuth ChallengeResponseFailed InvalidAccountID FailedACL ChallengeSent; do
@@ -387,7 +400,7 @@ test_rotation() {
     local size_after
     size_after=$(docker exec "$ast" stat -c %s $log)
     echo "dimensione prima $size_before, dopo un evento $size_after"
-    check "il primo byte è l'inizio di una riga (nessun buco di NUL)" "[" "$(docker exec "$ast" head -c 1 $log)"
+    check "il primo byte è l'inizio di una riga (nessun buco di NUL)" "{" "$(docker exec "$ast" head -c 1 $log)"
     check "nessun NUL nel file" 0 "$(docker exec "$ast" sh -c "tr -cd '\\000' < $log | wc -c")"
     check "dimensione dopo un evento sotto 2 KiB" 1 "$([ "$size_after" -lt 2048 ] && echo 1 || echo 0)"
     docker exec "$ast" cat $log
@@ -409,8 +422,86 @@ test_rotation() {
     echo "esiste dopo logger reload: $(docker exec "$ast" sh -c "test -f $log && stat -c '%A %U' $log || echo no")"
 }
 
+# logformat FORMATO : riscrive la riga del canale security di logger.conf
+# con il formato dato ('' semplice, '[json]') e fa logger reload.
+logformat() {
+    docker exec "$ast" sh -c "sed -i 's#^\(/var/ast/log/security.log =>\) .*security\$#\1 $1security#' /etc/ast/logger.conf && grep security.log /etc/ast/logger.conf"
+    astcli "logger reload" > /dev/null
+}
+
+# Iniezione nel log (revisione finale, I1): utenti del From/To con %XX che,
+# se pjsip li decodifica e res_security_log non fa escape, aggiungerebbero
+# campi (RemoteAddress di un'altra macchina) o righe intere. Le richieste
+# partono da c4 (10.1.2.4); la «vittima» è c5 (10.1.2.5), che non manda
+# niente. Le righe nuove si salvano in out/inject-security.log e se ne
+# stampa anche il dump esadecimale, per vedere virgolette e ritorni a capo.
+test_inject() {
+    step "Step 8: iniezione nel log di sicurezza"
+    local log=/var/ast/log/security.log
+    setconf '' > /dev/null
+    echo "-- formato semplice del canale security (quello di prima della correzione)"
+    logformat ''
+    local mark
+    mark=$(docker exec "$ast" sh -c "wc -c < $log")
+    local victim='%22%2CRemoteAddress%3D%22IPV4%2FUDP%2F10.1.2.5%2F5060%22'
+    # Riga intera forgiata (i «:» vanno codificati, se no pjsip li prende
+    # per il separatore della password) e un utente lungo per misurare
+    # quanto dell'AccountID arriva nel log.
+    local line='x%0A%5B2026-12-01 00%3A00%3A00.000%5D SECURITY%5B1%5D res_security_log.c%3A SecurityEvent%3D%22SuccessfulAuth%22%2CAccountID%3D%22y%22%2CRemoteAddress%3D%22IPV4%2FUDP%2F10.1.2.5%2F5060%22'
+    line=${line// /%20}
+    local long=0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
+    local user
+    for user in "$victim" "$line" 'x%0Ay' 'a%0Db%09c%5Cd' 'q%22w%3De%2Cr' "$long"; do
+        echo "-- utente: $user"
+        { ua c4 $P4 register "$user" qualunque --noauth || true; } | tail -n 1
+        { ua c4 $P4 register "$user" qualunque || true; } | tail -n 1
+        { ua c4 --tcp $P4 invite "$user" qualunque 600 || true; } | tail -n 1
+    done
+    sleep 1
+    docker exec "$ast" sh -c "tail -c +$((mark + 1)) $log" > "$out/inject-security.log"
+    cat "$out/inject-security.log"
+    echo "-- dump esadecimale (righe con AccountID)"
+    grep -a 'InvalidAccountID' "$out/inject-security.log" | sed 's/^.*AccountID="//; s/",SessionID.*$//; s/,SessionID.*$//' | sort -u | od -c
+    echo "-- righe fisiche e righe che iniziano con «[»"
+    wc -l < "$out/inject-security.log"
+    grep -c '^\[' "$out/inject-security.log" || true
+    echo "-- occorrenze di 10.1.2.5"
+    grep -c '10\.1\.2\.5' "$out/inject-security.log" || true
+    echo "-- response del digest (stringa fra virgolette) per l'account 100, che esiste"
+    mark=$(docker exec "$ast" sh -c "wc -c < $log")
+    local resp
+    for resp in 'x\",RemoteAddress=\"IPV4//10.1.2.5/' 'x",RemoteAddress="IPV4//10.1.2.5/'; do
+        echo "response: $resp"
+        { docker exec -e SPIKE_RESPONSE="$resp" ygg-spike-sec-c4 python3 -I /spike/spike.py $P4 register 100 x || true; } | tail -n 1
+    done
+    sleep 1
+    docker exec "$ast" sh -c "tail -c +$((mark + 1)) $log" | grep -a 'ChallengeResponseFailed' | tee "$out/inject-response.log"
+    echo "-- formato [json] del canale security (quello generato da asterisk_config.rs)"
+    logformat '[json]'
+    mark=$(docker exec "$ast" sh -c "wc -c < $log")
+    for user in "$victim" 'x%0Ay' 'q%22w%3De%2Cr'; do
+        { ua c4 $P4 register "$user" qualunque || true; } | tail -n 1
+    done
+    final c4 $P4 register 100 Prova-sicura-100 > /dev/null
+    final c4 $P4 register 100 sbagliata > /dev/null
+    sleep 1
+    docker exec "$ast" sh -c "tail -c +$((mark + 1)) $log" > "$out/inject-security-json.log"
+    cat "$out/inject-security-json.log"
+    echo "-- righe JSON valide / righe fisiche"
+    python3 -c '
+import json, sys
+ok = bad = 0
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        json.loads(line); ok += 1
+    except ValueError:
+        bad += 1
+print(f"valide {ok}, non valide {bad}")
+' "$out/inject-security-json.log"
+}
+
 tests=("$@")
-[ ${#tests[@]} -gt 0 ] || tests=(acl order reload big endpoint seclog rotation)
+[ ${#tests[@]} -gt 0 ] || tests=(acl order reload big endpoint seclog rotation inject)
 for t in "${tests[@]}"; do
     "test_$t"
 done

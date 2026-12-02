@@ -287,7 +287,7 @@ fn logger_conf_enables_the_security_channel() {
 
     let logger = std::fs::read_to_string(config.config_dir.join("logger.conf")).unwrap();
     assert!(
-        logger.contains("/var/log/yggdrasil/security.log => security\n"),
+        logger.contains("/var/log/yggdrasil/security.log => [json]security\n"),
         "{logger}"
     );
 }

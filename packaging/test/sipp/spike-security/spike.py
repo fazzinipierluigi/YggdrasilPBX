@@ -3,7 +3,8 @@
 
 Riprende il telefono di spike.py del pezzo 6 (parse, hget, dialoghi), ridotto
 a quello che serve qui e con in più UDP e TCP, IPv4 e IPv6 e l'autenticazione
-digest. Gira dentro i container dei telefoni, ognuno col suo IP sulla rete
+digest (SPIKE_RESPONSE, se c'è, sostituisce la response calcolata: serve
+alla prova dell'iniezione nel log). Gira dentro i container dei telefoni, ognuno col suo IP sulla rete
 della prova; run.sh lo lancia con docker exec.
 
   spike.py [--tcp] PBX register UTENTE PASSWORD [--noauth]
@@ -19,6 +20,7 @@ chiamata. Entrambi stampano «CADUTA» se Asterisk chiude prima del tempo.
 Il codice d'uscita è 0 se l'esito è quello normale del comando.
 """
 import hashlib
+import os
 import random
 import re
 import socket
@@ -200,9 +202,11 @@ class Ua:
         if "auth" in params.get("qop", ""):
             cnonce, nc = rand(8), "00000001"
             resp = hashlib.md5(f"{ha1}:{nonce}:{nc}:{cnonce}:auth:{ha2}".encode()).hexdigest()
+            resp = os.environ.get("SPIKE_RESPONSE", resp)
             value += f', response="{resp}", qop=auth, nc={nc}, cnonce="{cnonce}"'
         else:
             resp = hashlib.md5(f"{ha1}:{nonce}:{ha2}".encode()).hexdigest()
+            resp = os.environ.get("SPIKE_RESPONSE", resp)
             value += f', response="{resp}"'
         if "opaque" in params:
             value += f', opaque="{params["opaque"]}"'
