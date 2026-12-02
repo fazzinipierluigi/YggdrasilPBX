@@ -149,6 +149,38 @@ pub struct BackupCtx {
     pub keys: KeyRing,
     /// Spazio libero da usare al posto di quello misurato (per le prove).
     pub free_space_override: Option<u64>,
+    /// Guasto da simulare una volta nello scambio (solo per le prove).
+    #[cfg(feature = "test-fixtures")]
+    pub fail_at: std::sync::Mutex<Option<FailPoint>>,
+}
+
+/// Punti dello scambio in cui le prove possono simulare un guasto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailPoint {
+    /// Prima di scambiare la collezione di questo indice (le precedenti sono
+    /// già scambiate, il tenant è sospeso).
+    CollectionSwap(usize),
+    /// Dopo lo scambio della cartella degli audio, prima delle segreterie.
+    FileSwap,
+}
+
+/// Errore se le prove hanno chiesto un guasto in `here` (una volta sola).
+#[cfg(feature = "test-fixtures")]
+fn injected(ctx: &BackupCtx, here: FailPoint) -> Result<(), String> {
+    let mut point = ctx
+        .fail_at
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *point == Some(here) {
+        *point = None;
+        return Err(format!("guasto simulato: {here:?}"));
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "test-fixtures"))]
+fn injected(_ctx: &BackupCtx, _here: FailPoint) -> Result<(), String> {
+    Ok(())
 }
 
 impl std::fmt::Debug for BackupCtx {
@@ -202,6 +234,8 @@ impl BackupCtx {
             config_dir,
             keys,
             free_space_override: None,
+            #[cfg(feature = "test-fixtures")]
+            fail_at: std::sync::Mutex::new(None),
         })
     }
 
@@ -388,7 +422,11 @@ async fn write_backup(
     let mut writer = ArchiveWriter::create(&ctx.dir, &name, ctx.keys.recipient())?;
     let part = ctx.dir.join(format!("{name}.part"));
 
-    let filled = fill(ctx, &mut writer, backup_settings.includi_segreterie).await;
+    // Il backup «prima del ripristino» contiene sempre le segreterie: il
+    // ritorno indietro deve poter rimettere i messaggi di adesso anche se le
+    // impostazioni le escludono e il backup ripristinato le contiene.
+    let voicemail = kind == BackupKind::PreRestore || backup_settings.includi_segreterie;
+    let filled = fill(ctx, &mut writer, voicemail).await;
     let databases = match filled {
         Ok(databases) => databases,
         Err(error) => {
@@ -402,7 +440,7 @@ async fn write_backup(
         versione: env!("CARGO_PKG_VERSION").to_string(),
         creato: started,
         tipo: kind,
-        segreterie: backup_settings.includi_segreterie,
+        segreterie: voicemail,
         databases,
         members: Vec::new(),
     };
@@ -914,9 +952,15 @@ fn swap_dir(target: &Path, staged: &Path) -> io::Result<()> {
 
 /// Passi 5-8 fino al rilascio del lucchetto della generazione (che tiene il
 /// chiamante): tenant sospeso (o creato sospeso), scambio delle collezioni e
-/// dei file, hash dei PIN svuotati, tenant di nuovo attivo. Errore: il
-/// tenant può essere rimasto sospeso e a metà.
-async fn swap(ctx: &BackupCtx, staged: &Staged, slug: &TenantSlug) -> Result<(), String> {
+/// dei file, hash dei PIN svuotati, tenant di nuovo nello stato `final_status`
+/// (quello che aveva prima del ripristino). Errore: il tenant può essere
+/// rimasto sospeso e a metà.
+async fn swap(
+    ctx: &BackupCtx,
+    staged: &Staged,
+    slug: &TenantSlug,
+    final_status: TenantStatus,
+) -> Result<(), String> {
     let mongo = &ctx.mongo;
     let suspended = set_tenant_status(mongo, slug, TenantStatus::Active, TenantStatus::Suspended)
         .await
@@ -957,7 +1001,8 @@ async fn swap(ctx: &BackupCtx, staged: &Staged, slug: &TenantSlug) -> Result<(),
     let client = mongo.control().client().clone();
     let temp_name = temp_db_name(ctx, slug);
     let target_name = mongo.tenant(slug).name().to_string();
-    for name in &staged.collections {
+    for (index, name) in staged.collections.iter().enumerate() {
+        injected(ctx, FailPoint::CollectionSwap(index))?;
         swap_collection(&client, &temp_name, &target_name, name)
             .await
             .map_err(|e| format!("scambio della collezione {name}: {e}"))?;
@@ -966,14 +1011,13 @@ async fn swap(ctx: &BackupCtx, staged: &Staged, slug: &TenantSlug) -> Result<(),
     let sounds = ctx.sounds_dir(slug.as_str());
     let voicemail = ctx.voicemail_dir(slug.as_str());
     let voicemail_staged = staged.voicemail;
-    blocking(|| -> io::Result<()> {
-        swap_dir(&sounds, &sibling(&sounds, STAGING_SUFFIX))?;
-        if voicemail_staged {
-            swap_dir(&voicemail, &sibling(&voicemail, STAGING_SUFFIX))?;
-        }
-        Ok(())
-    })
-    .map_err(|e| format!("scambio dei file: {e}"))?;
+    blocking(|| swap_dir(&sounds, &sibling(&sounds, STAGING_SUFFIX)))
+        .map_err(|e| format!("scambio degli audio: {e}"))?;
+    injected(ctx, FailPoint::FileSwap)?;
+    if voicemail_staged {
+        blocking(|| swap_dir(&voicemail, &sibling(&voicemail, STAGING_SUFFIX)))
+            .map_err(|e| format!("scambio delle segreterie: {e}"))?;
+    }
 
     // §7.4: senza hash l'import da `voicemail.conf` non tocca le caselle del
     // tenant, che restano quelle del backup.
@@ -984,7 +1028,7 @@ async fn swap(ctx: &BackupCtx, staged: &Staged, slug: &TenantSlug) -> Result<(),
         .await
         .map_err(|e| e.to_string())?;
 
-    if !set_tenant_status(mongo, slug, TenantStatus::Suspended, TenantStatus::Active)
+    if !set_tenant_status(mongo, slug, TenantStatus::Suspended, final_status)
         .await
         .map_err(|e| e.to_string())?
     {
@@ -1040,7 +1084,7 @@ enum ApplyError {
 
 /// Passi 4-9 con un file già verificato. `held`: il lucchetto della
 /// generazione, se il chiamante lo tiene già (ritorno indietro con il
-/// tenant ancora sospeso).
+/// tenant ancora sospeso). `final_status`: lo stato da rimettere alla fine.
 async fn apply(
     ctx: &BackupCtx,
     regen: &dyn Regenerate,
@@ -1048,6 +1092,7 @@ async fn apply(
     manifest: &Manifest,
     slug: &TenantSlug,
     held: Option<GenerationGuard>,
+    final_status: TenantStatus,
 ) -> Result<(), ApplyError> {
     let staged = match stage(ctx, path, manifest, slug).await {
         Ok(staged) => staged,
@@ -1061,7 +1106,7 @@ async fn apply(
         Some(guard) => guard,
         None => yggdrasil_telephony::config_gen::lock_generation().await,
     };
-    if let Err(cause) = swap(ctx, &staged, slug).await {
+    if let Err(cause) = swap(ctx, &staged, slug, final_status).await {
         return Err(ApplyError::Touched(cause, Some(generation)));
     }
     drop(generation);
@@ -1110,10 +1155,18 @@ pub async fn restore_tenant(
     // di sicurezza e di qualsiasi modifica.
     let manifest = blocking(|| verify(&path, &ctx.keys))?;
     check_restorable(&manifest, &slug)?;
-    let existed = yggdrasil_db::get_tenant(&ctx.mongo, &slug)
+    // Stato di partenza: il ripristino (e il ritorno indietro) lo rimette
+    // alla fine; un tenant sospeso dall'amministratore resta sospeso. Un
+    // tenant assente si crea attivo.
+    let initial = yggdrasil_db::get_tenant(&ctx.mongo, &slug)
         .await
         .map_err(|e| RestoreError::Failed(e.to_string()))?
-        .is_some();
+        .map(|tenant| tenant.status);
+    let existed = initial.is_some();
+    let final_status = match initial {
+        Some(TenantStatus::Suspended) => TenantStatus::Suspended,
+        _ => TenantStatus::Active,
+    };
 
     // Passo 2: backup di sicurezza dell'intero sistema.
     let safety = run_backup_locked(ctx, BackupKind::PreRestore, &lock)
@@ -1124,7 +1177,7 @@ pub async fn restore_tenant(
         })?
         .name;
 
-    let result = apply(ctx, regen, &path, &manifest, &slug, None).await;
+    let result = apply(ctx, regen, &path, &manifest, &slug, None, final_status).await;
     let outcome = match result {
         Ok(()) => {
             tracing::info!(tenant = slug.as_str(), file = name, "tenant ripristinato");
@@ -1139,12 +1192,27 @@ pub async fn restore_tenant(
                 file = name,
                 "ripristino fallito, ritorno al backup di sicurezza: {cause}"
             );
-            Err(roll_back(ctx, regen, &slug, existed, held, cause, safety).await)
+            let rollback = RollBack {
+                existed,
+                final_status,
+                held,
+            };
+            Err(roll_back(ctx, regen, &slug, rollback, cause, safety).await)
         }
     };
     cleanup(ctx, &slug).await;
     drop(lock);
     outcome
+}
+
+/// Cosa serve al ritorno indietro oltre al backup di sicurezza.
+struct RollBack {
+    /// Il tenant esisteva prima del ripristino.
+    existed: bool,
+    /// Stato del tenant prima del ripristino.
+    final_status: TenantStatus,
+    /// Lucchetto della generazione, se lo scambio si è fermato a metà.
+    held: Option<GenerationGuard>,
 }
 
 /// Riporta il tenant com'era: dal backup di sicurezza con la stessa
@@ -1154,15 +1222,19 @@ async fn roll_back(
     ctx: &BackupCtx,
     regen: &dyn Regenerate,
     slug: &TenantSlug,
-    existed: bool,
-    held: Option<GenerationGuard>,
+    rollback: RollBack,
     cause: String,
     safety_backup: String,
 ) -> RestoreError {
+    let RollBack {
+        existed,
+        final_status,
+        held,
+    } = rollback;
     let result = if existed {
         let path = ctx.dir.join(&safety_backup);
         match blocking(|| verify(&path, &ctx.keys)) {
-            Ok(manifest) => apply(ctx, regen, &path, &manifest, slug, held)
+            Ok(manifest) => apply(ctx, regen, &path, &manifest, slug, held, final_status)
                 .await
                 .map_err(|e| match e {
                     ApplyError::Untouched(e) | ApplyError::Touched(e, _) => e,

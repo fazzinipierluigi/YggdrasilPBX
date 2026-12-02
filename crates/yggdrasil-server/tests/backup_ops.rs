@@ -18,8 +18,8 @@ use yggdrasil_server::backup::archive::{KeyRing, verify};
 use yggdrasil_server::backup::catalog::TENANT_INCLUDED;
 use yggdrasil_server::backup::manifest::BackupKind;
 use yggdrasil_server::backup::ops::{
-    BackupCtx, BackupError, BackupLock, RegenFuture, Regenerate, RestoreError, delete_backup,
-    list_backups, restore_tenant, run_backup,
+    BackupCtx, BackupError, BackupLock, FailPoint, RegenFuture, Regenerate, RestoreError,
+    delete_backup, list_backups, restore_tenant, run_backup,
 };
 use yggdrasil_server::backup::settings::{self, BackupSettings};
 use yggdrasil_telephony::extension::create_extension;
@@ -1018,5 +1018,262 @@ async fn platform_stays_bootstrapped_with_the_only_tenant_suspended() {
         yggdrasil_auth::bootstrap::is_platform_bootstrapped(mongo)
             .await
             .unwrap()
+    );
+}
+
+// ------------------------------------------------- guasti durante lo scambio
+
+/// Generazioni finte che prendono il lucchetto e contano le volte in cui
+/// trovano `slug` sospeso; si fermano con il flag restituito.
+fn spawn_poller(
+    mongo: &Arc<MongoContext>,
+    slug: &'static str,
+) -> (Arc<AtomicBool>, tokio::task::JoinHandle<(u32, u32)>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let mongo = mongo.clone();
+    let flag = stop.clone();
+    let task = tokio::spawn(async move {
+        let mut rounds = 0u32;
+        let mut suspended_seen = 0u32;
+        while !flag.load(Ordering::SeqCst) {
+            let guard = yggdrasil_telephony::config_gen::lock_generation().await;
+            if status(&mongo, slug).await == Some(TenantStatus::Suspended) {
+                suspended_seen += 1;
+            }
+            drop(guard);
+            rounds += 1;
+            tokio::task::yield_now().await;
+        }
+        (rounds, suspended_seen)
+    });
+    (stop, task)
+}
+
+fn fail_at(env: &Env, point: FailPoint) {
+    *env.ctx.fail_at.lock().unwrap() = Some(point);
+}
+
+#[tokio::test]
+async fn restore_tenant_rollback_keeps_todays_voicemail_when_settings_exclude_it() {
+    let env = env().await;
+    let done = run_backup(&env.ctx, BackupKind::Manual).await.unwrap();
+    assert!(
+        verify(&env.ctx.dir.join(&done.name), &env.ctx.keys)
+            .unwrap()
+            .segreterie
+    );
+    settings::save_settings(
+        &env.mongo.control(),
+        &BackupSettings {
+            includi_segreterie: false,
+            ..BackupSettings::default()
+        },
+    )
+    .await
+    .unwrap();
+    // Un messaggio arrivato dopo il backup.
+    let inbox = voicemail_dir(&env.data_dir, "acme")
+        .join("100")
+        .join("INBOX");
+    std::fs::write(inbox.join("msg0001.txt"), "[message]\norigtime=2\n").unwrap();
+    std::fs::write(inbox.join("msg0001.wav"), "voce di oggi").unwrap();
+    let voicemail_before = files_under(&voicemail_dir(&env.data_dir, "acme"));
+
+    let regen = FakeRegen::new(&env.mongo, 1);
+    let err = restore_tenant(&env.ctx, &regen, &done.name, "acme")
+        .await
+        .unwrap_err();
+    let RestoreError::RolledBack { safety_backup, .. } = &err else {
+        panic!("atteso RolledBack, trovato {err:?}");
+    };
+    // Il backup di sicurezza ha le segreterie nonostante le impostazioni.
+    assert!(
+        verify(&env.ctx.dir.join(safety_backup), &env.ctx.keys)
+            .unwrap()
+            .segreterie
+    );
+    assert_eq!(
+        files_under(&voicemail_dir(&env.data_dir, "acme")),
+        voicemail_before
+    );
+    assert_eq!(status(&env.mongo, "acme").await, Some(TenantStatus::Active));
+}
+
+#[tokio::test]
+async fn restore_tenant_failure_inside_collection_swap_rolls_back() {
+    let env = env().await;
+    let done = run_backup(&env.ctx, BackupKind::Manual).await.unwrap();
+    rename_extension(&env.mongo, "acme", "100", "Dopo il backup").await;
+    rename_extension(&env.mongo, "acme", "101", "Anche questo").await;
+    std::fs::write(env.data_dir.join("sounds/acme/dopo.wav"), "dopo").unwrap();
+    let before = snapshot(&env.mongo, "acme").await;
+    let sounds_before = files_under(&env.data_dir.join("sounds/acme"));
+    let voicemail_before = files_under(&voicemail_dir(&env.data_dir, "acme"));
+
+    // Alcune collezioni già scambiate, il tenant sospeso.
+    fail_at(&env, FailPoint::CollectionSwap(5));
+    let (stop, poller) = spawn_poller(&env.mongo, "acme");
+    let regen = FakeRegen::new(&env.mongo, 0);
+    let err = restore_tenant(&env.ctx, &regen, &done.name, "acme")
+        .await
+        .unwrap_err();
+    stop.store(true, Ordering::SeqCst);
+    let (rounds, suspended_seen) = poller.await.unwrap();
+    let RestoreError::RolledBack { cause, .. } = &err else {
+        panic!("atteso RolledBack, trovato {err:?}");
+    };
+    assert!(cause.contains("guasto simulato"), "{cause}");
+    assert_eq!(snapshot(&env.mongo, "acme").await, before);
+    assert_eq!(
+        files_under(&env.data_dir.join("sounds/acme")),
+        sounds_before
+    );
+    assert_eq!(
+        files_under(&voicemail_dir(&env.data_dir, "acme")),
+        voicemail_before
+    );
+    assert_eq!(status(&env.mongo, "acme").await, Some(TenantStatus::Active));
+    // Solo la rigenerazione del ritorno indietro, mai con il tenant sospeso.
+    assert_eq!(regen.calls.load(Ordering::SeqCst), 1);
+    assert!(!regen.saw_suspended.load(Ordering::SeqCst));
+    assert!(rounds > 0);
+    assert_eq!(suspended_seen, 0);
+    let dbs = env
+        .mongo
+        .control()
+        .client()
+        .list_database_names()
+        .await
+        .unwrap();
+    assert!(!dbs.iter().any(|d| d.contains("__ripristino")), "{dbs:?}");
+}
+
+#[tokio::test]
+async fn restore_tenant_failure_inside_file_swap_rolls_back() {
+    let env = env().await;
+    let done = run_backup(&env.ctx, BackupKind::Manual).await.unwrap();
+    rename_extension(&env.mongo, "acme", "100", "Dopo il backup").await;
+    std::fs::remove_file(env.data_dir.join("sounds/acme/benvenuto.wav")).unwrap();
+    std::fs::write(env.data_dir.join("sounds/acme/dopo.wav"), "dopo").unwrap();
+    let inbox = voicemail_dir(&env.data_dir, "acme")
+        .join("100")
+        .join("INBOX");
+    std::fs::write(inbox.join("msg0001.wav"), "voce di oggi").unwrap();
+    let before = snapshot(&env.mongo, "acme").await;
+    let sounds_before = files_under(&env.data_dir.join("sounds/acme"));
+    let voicemail_before = files_under(&voicemail_dir(&env.data_dir, "acme"));
+
+    // Audio già scambiati, segreterie no.
+    fail_at(&env, FailPoint::FileSwap);
+    let (stop, poller) = spawn_poller(&env.mongo, "acme");
+    let regen = FakeRegen::new(&env.mongo, 0);
+    let err = restore_tenant(&env.ctx, &regen, &done.name, "acme")
+        .await
+        .unwrap_err();
+    stop.store(true, Ordering::SeqCst);
+    let (_, suspended_seen) = poller.await.unwrap();
+    assert!(matches!(err, RestoreError::RolledBack { .. }), "{err:?}");
+    assert_eq!(snapshot(&env.mongo, "acme").await, before);
+    assert_eq!(
+        files_under(&env.data_dir.join("sounds/acme")),
+        sounds_before
+    );
+    assert_eq!(
+        files_under(&voicemail_dir(&env.data_dir, "acme")),
+        voicemail_before
+    );
+    assert_eq!(status(&env.mongo, "acme").await, Some(TenantStatus::Active));
+    assert_eq!(suspended_seen, 0);
+    assert!(!regen.saw_suspended.load(Ordering::SeqCst));
+    assert_eq!(names_in(&env.data_dir.join("sounds")), ["acme", "beta"]);
+}
+
+#[tokio::test]
+async fn restore_tenant_failure_while_creating_a_missing_tenant_removes_it() {
+    let env = env().await;
+    let done = run_backup(&env.ctx, BackupKind::Manual).await.unwrap();
+    env.mongo
+        .control()
+        .collection::<Document>("tenants")
+        .delete_one(doc! { "_id": "beta" })
+        .await
+        .unwrap();
+    let db = tenant_db(&env.mongo, "beta");
+    for name in db.list_collection_names().await.unwrap() {
+        db.collection::<Document>(&name).drop().await.unwrap();
+    }
+
+    fail_at(&env, FailPoint::CollectionSwap(3));
+    let regen = FakeRegen::new(&env.mongo, 0);
+    let err = restore_tenant(&env.ctx, &regen, &done.name, "beta")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RestoreError::RolledBack { .. }), "{err:?}");
+    assert_eq!(status(&env.mongo, "beta").await, None);
+    assert!(db.list_collection_names().await.unwrap().is_empty());
+    assert_eq!(regen.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn restore_keeps_a_suspended_tenant_suspended() {
+    let env = env().await;
+    let done = run_backup(&env.ctx, BackupKind::Manual).await.unwrap();
+    let slug = TenantSlug::parse("acme").unwrap();
+    assert!(
+        yggdrasil_db::set_tenant_status(
+            &env.mongo,
+            &slug,
+            TenantStatus::Active,
+            TenantStatus::Suspended
+        )
+        .await
+        .unwrap()
+    );
+    rename_extension(&env.mongo, "acme", "100", "Dopo il backup").await;
+
+    // Riuscito: dati del backup, ancora sospeso.
+    let regen = FakeRegen::new(&env.mongo, 0);
+    restore_tenant(&env.ctx, &regen, &done.name, "acme")
+        .await
+        .unwrap();
+    assert_eq!(
+        extension_name(&env.mongo, "acme", "100").await.as_deref(),
+        Some("Mario Rossi")
+    );
+    assert_eq!(
+        status(&env.mongo, "acme").await,
+        Some(TenantStatus::Suspended)
+    );
+
+    // Rigenerazione fallita: ritorno indietro, ancora sospeso.
+    rename_extension(&env.mongo, "acme", "100", "Di nuovo dopo").await;
+    let regen = FakeRegen::new(&env.mongo, 1);
+    let err = restore_tenant(&env.ctx, &regen, &done.name, "acme")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RestoreError::RolledBack { .. }), "{err:?}");
+    assert_eq!(
+        extension_name(&env.mongo, "acme", "100").await.as_deref(),
+        Some("Di nuovo dopo")
+    );
+    assert_eq!(
+        status(&env.mongo, "acme").await,
+        Some(TenantStatus::Suspended)
+    );
+
+    // Guasto a metà scambio: idem.
+    fail_at(&env, FailPoint::CollectionSwap(4));
+    let regen = FakeRegen::new(&env.mongo, 0);
+    let err = restore_tenant(&env.ctx, &regen, &done.name, "acme")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RestoreError::RolledBack { .. }), "{err:?}");
+    assert_eq!(
+        extension_name(&env.mongo, "acme", "100").await.as_deref(),
+        Some("Di nuovo dopo")
+    );
+    assert_eq!(
+        status(&env.mongo, "acme").await,
+        Some(TenantStatus::Suspended)
     );
 }
