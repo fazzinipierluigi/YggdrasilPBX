@@ -143,14 +143,14 @@ Nome del file: `yggdrasil-AAAAMMGG-HHMMSS-<tipo>.yggbak` (ora UTC). Cartella:
 
 ### 5.2 Cifratura **[scelta mia]**
 Formato [age](https://age-encryption.org/v1) con il crate `age` (Rust puro, MIT/Apache),
-destinatario X25519. Motivo: i backup contengono password SIP e dei trunk in chiaro (lo
+destinatario ibrido post-quantistico `age::pq` (ML-KEM-768 + X25519, identità `AGE-SECRET-KEY-PQ-1…`): dalla 0.13 i tipi X25519 classici sono deprecati (prova del Task 1). Motivo: i backup contengono password SIP e dei trunk in chiaro (lo
 schema attuale le conserva così) e un file scaricato esce dalla macchina.
 
 - **Chiave del backup.** Al primo avvio dopo l'aggiornamento il servizio genera un'identità
   age e la salva in `/var/lib/yggdrasil/backups/chiavi.age-identity` (0600). Il file può
   contenere più identità, una per riga: si cifra sempre con la **prima**, si decifra provandole
   tutte. La parte pubblica serve a cifrare, la privata a ripristinare.
-- **Chiave di recupero.** L'identità privata (`AGE-SECRET-KEY-1…`) va salvata fuori dalla
+- **Chiave di recupero.** L'identità privata (`AGE-SECRET-KEY-PQ-1…`) va salvata fuori dalla
   macchina: senza di lei un backup copiato altrove non si apre. Si legge con
   `yggdrasil backup chiave` (riga di comando, come utente con accesso al file) e dal pannello
   di piattaforma con una conferma esplicita; ogni lettura dal pannello scrive l'audit
@@ -236,18 +236,21 @@ presente nel backup.
 3. Decifratura e verifica completa del file prima di toccare qualsiasi cosa.
 4. Le collezioni del backup, con i loro indici, si scrivono in un DB temporaneo
    `tenant_SLUG__ripristino`: errori di lettura, di indice o di inserimento emergono prima di
-   cancellare **[scelta mia]**. Non si usa `renameCollection` fra DB: richiede privilegi sul
-   DB `admin` che l'utente MongoDB del servizio (`readWriteAnyDatabase`) non ha.
-5. Il tenant passa a `Suspended` (stato già esistente e già controllato in lettura): login,
-   pannello e REST del tenant rispondono «ripristino in corso» invece di servire dati a metà.
-   Le chiamate continuano con la configurazione di Asterisk in vigore.
-6. Per ogni collezione inclusa: si svuota quella vera, si ricreano gli indici del backup che
-   mancano, si copiano i documenti dal DB temporaneo. Le collezioni escluse (§4.1) restano
-   come sono.
+   toccare il tenant **[scelta mia]**.
+5. Si prende il lucchetto della generazione della configurazione (`GENERATE_LOCK`), così
+   nessuna rigenerazione gira mentre il tenant è sospeso (una rigenerazione lo toglierebbe
+   dalla configurazione di Asterisk), e il tenant passa a `Suspended` (compare-and-set): REST
+   403, login «credenziali non valide», pannello aperto rimandato al login, per i pochi secondi
+   dello scambio **[scelta mia: niente messaggio dedicato]**. Le chiamate continuano con la
+   configurazione di Asterisk in vigore.
+6. Per ogni collezione inclusa: `renameCollection` dal DB temporaneo con `dropTarget`
+   (permesso al ruolo `readWriteAnyDatabase`, prova del Task 1): ogni collezione si scambia
+   in un colpo solo, indici compresi. Il DB temporaneo sparisce quando è vuoto; non si usa mai
+   `dropDatabase`, che quel ruolo non ha. Le collezioni escluse (§4.1) restano come sono.
 7. I file del tenant (audio, e segreterie se nel backup) si estraggono in una cartella
    temporanea accanto alla destinazione e si scambiano con rinomina.
-8. Migrazioni del tenant, PIN delle segreterie come nel §7.4, rigenerazione della
-   configurazione e reload di Asterisk; il tenant torna `Active`.
+8. Hash dei PIN del tenant svuotati (§7.4), tenant di nuovo `Active`, rilascio del lucchetto
+   della generazione; poi migrazioni del tenant, rigenerazione e reload di Asterisk.
 9. Le sessioni web del tenant si invalidano (utenti e ruoli possono essere cambiati).
 10. Si cancella il DB temporaneo. Audit `backup.restore.tenant` con slug e nome del file.
 
@@ -261,7 +264,7 @@ chiamate in corso del tenant possono cadere al reload; il pannello lo dice nella
 `yggdrasil restore FILE [--chiave FILE_IDENTITÀ] [--config PERCORSO]`, con il servizio
 fermo (il comando controlla il socket della TUI e rifiuta se il servizio risponde).
 
-1. Decifratura (identità da `--chiave` o da `/var/lib/yggdrasil/backups/chiave.age-identity`)
+1. Decifratura (identità da `--chiave` o da `/var/lib/yggdrasil/backups/chiavi.age-identity`)
    e verifica completa.
 2. Riepilogo (data, versione, tenant, dimensioni) e conferma interattiva; `--si` per gli
    script.
@@ -285,10 +288,9 @@ La rigenerazione chiama per prima `import_from_file` (`config_gen.rs`), che conf
 `voicemail.conf` su disco con gli hash di `voicemail_written_pins` e importa come «cambiati dal
 telefono» i PIN diversi. Dopo un ripristino questo riporterebbe i PIN di oggi sopra quelli del
 backup. Per questo `voicemail_written_pins` non è nel backup e il ripristino, prima della
-prima rigenerazione, svuota gli hash del tenant e salta l'import da file per quel giro (a
-caldo) oppure cancella il `voicemail.conf` generato (a freddo, il servizio è fermo) **[scelta
-mia]**. Il costruttore verifica sul codice che, senza hash e senza file, l'import non tocchi
-nulla. La prova 16n cambia un PIN dopo il backup e controlla che torni quello del backup.
+prima rigenerazione, svuota gli hash del tenant ripristinato (a caldo e a freddo): la prova
+del Task 1 mostra che senza hash l'import non tocca nessun PIN, con o senza file, e gli altri
+tenant conservano i PIN cambiati dal telefono **[scelta mia]**. La prova 16n cambia un PIN dopo il backup e controlla che torni quello del backup.
 
 ## 8. Interfacce
 
