@@ -1,0 +1,90 @@
+//! Catalogo delle collezioni dei database: quali entrano nel backup e quali no.
+
+/// Tipo di database salvato.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbKind {
+    /// Il database di controllo (`yggdrasil_control`).
+    Control,
+    /// Il database di un tenant.
+    Tenant,
+}
+
+/// Esito della classificazione di una collezione.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Classification {
+    Included,
+    Excluded,
+    /// Collezione non nota al catalogo: si salva comunque, con un avviso.
+    Unknown,
+}
+
+/// Collezioni del database di controllo che si salvano.
+pub const CONTROL_INCLUDED: &[&str] = &[
+    "tenants",
+    "platform_admins",
+    "platform_config",
+    "_schema_migrations",
+];
+
+/// Collezioni del database di controllo che non si salvano (sessioni, audit e
+/// blocchi: si ricreano da soli).
+pub const CONTROL_EXCLUDED: &[&str] = &["platform_sessions", "platform_audit", "security_bans"];
+
+/// Collezioni di un database di tenant che si salvano.
+pub const TENANT_INCLUDED: &[&str] = &[
+    "extensions",
+    "users",
+    "roles",
+    "permissions",
+    "role_assignments",
+    "queues",
+    "queue_agents",
+    "ring_groups",
+    "ivrs",
+    "inbound_routes",
+    "outbound_routes",
+    "trunks",
+    "schedules",
+    "classes_of_service",
+    "sounds",
+    "tenant_settings",
+    "voicemail_boxes",
+    "conference_rooms",
+    "parking_lots",
+    "page_groups",
+    "secretary_filters",
+    "_schema_migrations",
+];
+
+/// Collezioni di un database di tenant che non si salvano (dati di esercizio:
+/// sessioni, audit, CDR, registrazioni, stati transitori).
+pub const TENANT_EXCLUDED: &[&str] = &[
+    "sessions",
+    "audit_log",
+    "cdr",
+    "recordings",
+    "parked_calls",
+    "conference_sessions",
+    "breakglass_grants",
+    "voicemail_notifications",
+    "voicemail_written_pins",
+];
+
+/// Documenti di `platform_config` (per `_id`) che non si salvano mai: lo stato
+/// di esecuzione della sicurezza si ricostruisce da sé.
+pub const PLATFORM_CONFIG_NEVER: &[&str] = &["security_runtime"];
+
+/// Classifica una collezione per il tipo di database.
+pub fn classify(kind: DbKind, name: &str) -> Classification {
+    let (included, excluded) = match kind {
+        DbKind::Control => (CONTROL_INCLUDED, CONTROL_EXCLUDED),
+        DbKind::Tenant => (TENANT_INCLUDED, TENANT_EXCLUDED),
+    };
+    if included.contains(&name) {
+        Classification::Included
+    } else if excluded.contains(&name) {
+        Classification::Excluded
+    } else {
+        Classification::Unknown
+    }
+}
