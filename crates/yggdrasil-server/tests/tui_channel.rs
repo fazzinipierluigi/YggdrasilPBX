@@ -3387,3 +3387,152 @@ async fn dispatch_enforces_permissions_for_recordings() {
     assert_eq!(deleted[0].subject, "r1");
     service.shutdown().await;
 }
+
+// --- Sicurezza di piattaforma (Fase 2, pezzo 7, Task 9) ---------------------
+
+fn security_ops() -> Vec<Op> {
+    use yggdrasil_ui::server::{AccessView, DetectionSettings, NetworkInput, RuleView};
+    let rule = RuleView {
+        enabled: true,
+        threshold: 5,
+        window_min: 10,
+    };
+    vec![
+        Op::PlatformSecurityNetworks,
+        Op::PlatformSecurityNetworkAdd {
+            entry: NetworkInput {
+                network: "10.0.0.0/8".into(),
+                zone: "fidata".into(),
+                note: String::new(),
+            },
+        },
+        Op::PlatformSecurityNetworkRemove {
+            network: "10.0.0.0/8".into(),
+        },
+        Op::PlatformSecurityAccessSet {
+            access: AccessView {
+                sip: "tutti".into(),
+                web_tenant: "tutti".into(),
+                web_piattaforma: "tutti".into(),
+            },
+        },
+        Op::PlatformSecurityBans { history: true },
+        Op::PlatformSecurityBanAdd {
+            ip: "192.0.2.1".into(),
+            duration_s: 3600,
+            scope: "sip".into(),
+        },
+        Op::PlatformSecurityBanRemove { id: "x".into() },
+        Op::PlatformSecurityEvents,
+        Op::PlatformSecuritySettingsSet {
+            input: DetectionSettings {
+                sip_password: rule,
+                sip_scan: rule,
+                web_login: rule,
+                ban_base_s: 3600,
+                ban_max_s: 86_400,
+                recidive_s: 604_800,
+            },
+        },
+        Op::PlatformSecurityCheck,
+    ]
+}
+
+#[tokio::test]
+async fn dispatch_security_ops_need_platform_session() {
+    let (_mongo, service) = seeded().await;
+    let (mut admin, _) = Client::connect(&service.socket).await;
+    let login = admin.login(Some("acme"), "admin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    // Un tenant, anche con tutti i permessi, non tocca la sicurezza.
+    for op in security_ops() {
+        assert!(op.is_platform());
+        assert_eq!(admin.call(op.clone()).await, denied(), "{op:?}");
+    }
+
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    let networks = root.call(Op::PlatformSecurityNetworks).await.unwrap();
+    assert_eq!(networks["access"]["sip"], "tutti");
+    assert!(networks["implicit"].as_array().is_some());
+    let bans = root
+        .call(Op::PlatformSecurityBans { history: true })
+        .await
+        .unwrap();
+    assert_eq!(bans["active"], serde_json::json!([]));
+    assert_eq!(bans["settings"]["ban_base_s"], 3600);
+    assert_eq!(
+        root.call(Op::PlatformSecurityEvents).await.unwrap(),
+        serde_json::json!([])
+    );
+    // Una rete che non c'è: «non trovato», senza toccare nulla.
+    let error = root
+        .call(Op::PlatformSecurityNetworkRemove {
+            network: "198.51.100.0/24".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, ui::NOT_FOUND);
+    service.shutdown().await;
+}
+
+/// Dalla TUI l'IP è `None`: restringere l'accesso del pannello di
+/// piattaforma o bloccare a mano passa senza controllo anti-chiusura (la
+/// REST lo rifiuterebbe con 409). L'audit parte senza IP.
+#[tokio::test]
+async fn tui_can_restrict_access_without_lockout_check() {
+    use yggdrasil_ui::server::AccessView;
+    let (_mongo, service) = seeded().await;
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+
+    root.call(Op::PlatformSecurityAccessSet {
+        access: AccessView {
+            sip: "tutti".into(),
+            web_tenant: "tutti".into(),
+            web_piattaforma: "solo_fidate".into(),
+        },
+    })
+    .await
+    .unwrap();
+    let networks = root.call(Op::PlatformSecurityNetworks).await.unwrap();
+    assert_eq!(networks["access"]["web_piattaforma"], "solo_fidate");
+
+    // Un blocco manuale con ambito web: nessun 409.
+    root.call(Op::PlatformSecurityBanAdd {
+        ip: "192.0.2.1".into(),
+        duration_s: 3600,
+        scope: "web".into(),
+    })
+    .await
+    .unwrap();
+    let bans = root
+        .call(Op::PlatformSecurityBans { history: false })
+        .await
+        .unwrap();
+    let active = bans["active"].as_array().unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0]["rule"], "manuale");
+    let id = active[0]["id"].as_str().unwrap().to_string();
+    root.call(Op::PlatformSecurityBanRemove { id })
+        .await
+        .unwrap();
+
+    let audit = yggdrasil_server::services::platform_audit::list(&service.state.mongo.control())
+        .await
+        .unwrap();
+    let access = audit
+        .iter()
+        .find(|entry| entry.action == "security.access.set")
+        .expect("voce di audit dell'accesso");
+    assert_eq!(access.ip, None);
+    assert!(audit.iter().any(|entry| entry.action == "security.ban.add"));
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.action == "security.ban.remove")
+    );
+    service.shutdown().await;
+}

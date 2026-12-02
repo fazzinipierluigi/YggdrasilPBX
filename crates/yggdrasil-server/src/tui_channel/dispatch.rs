@@ -184,6 +184,16 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::PlatformTrunkRevoke { target, reason } => {
             json((m.platform_trunk_revoke)(target, reason).await)
         }
+        op @ (Op::PlatformSecurityNetworks
+        | Op::PlatformSecurityNetworkAdd { .. }
+        | Op::PlatformSecurityNetworkRemove { .. }
+        | Op::PlatformSecurityAccessSet { .. }
+        | Op::PlatformSecurityBans { .. }
+        | Op::PlatformSecurityBanAdd { .. }
+        | Op::PlatformSecurityBanRemove { .. }
+        | Op::PlatformSecurityEvents
+        | Op::PlatformSecuritySettingsSet { .. }
+        | Op::PlatformSecurityCheck) => super::security::run(op).await,
         Op::CdrSearch { query } => json((m.cdr_search)(t, query).await),
         Op::CdrSetView { view } => json((m.cdr_set_view)(t, view).await),
         Op::TenantSettingsGet => json((m.tenant_settings_get)(t).await),

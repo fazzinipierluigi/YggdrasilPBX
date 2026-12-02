@@ -25,6 +25,7 @@ use crate::ui::logs::LogView;
 use crate::ui::manage::ManageView;
 use crate::ui::platform_trunks::TrunksView;
 use crate::ui::poll::Poll;
+use crate::ui::security::SecurityView;
 use crate::ui::settings::SettingsView;
 use crate::ui::status::{self, StatusView};
 
@@ -48,6 +49,7 @@ pub enum Section {
     Classes,
     Calls,
     PlatformTrunks,
+    Security,
     LogAsterisk,
     LogYggdrasil,
     Cdr,
@@ -75,6 +77,7 @@ impl Section {
             Self::Classes => "Classi",
             Self::Calls => "Chiamate",
             Self::PlatformTrunks => "Trunk IP",
+            Self::Security => "Sicurezza",
             Self::LogAsterisk => "Log Asterisk",
             Self::LogYggdrasil => "Log Yggdrasil",
             Self::Cdr => "CDR",
@@ -120,6 +123,7 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             Section::Status,
             Section::Calls,
             Section::PlatformTrunks,
+            Section::Security,
             Section::LogAsterisk,
             Section::LogYggdrasil,
         ],
@@ -211,6 +215,7 @@ pub enum Content {
     Calls(CallsView),
     Log(LogKind, LogView),
     PlatformTrunks(TrunksView),
+    Security(SecurityView),
     /// Interni, code, audio, IVR, ring group, trunk, rotte, orari e classi
     /// del tenant.
     Manage(Box<ManageView>),
@@ -229,6 +234,7 @@ impl Content {
             Section::Status => (Self::Status(StatusView::new()), Vec::new()),
             Section::Calls => (Self::Calls(CallsView::new()), Vec::new()),
             Section::PlatformTrunks => (Self::PlatformTrunks(TrunksView::new()), Vec::new()),
+            Section::Security => (Self::Security(SecurityView::new()), Vec::new()),
             Section::LogAsterisk => (
                 Self::Log(LogKind::Asterisk, LogView::default()),
                 vec![Action::Subscribe(LogKind::Asterisk)],
@@ -271,6 +277,7 @@ impl Content {
             Self::Status(view) => view.tick(ctx),
             Self::Calls(view) => view.tick(ctx),
             Self::PlatformTrunks(view) => view.tick(ctx),
+            Self::Security(view) => view.tick(ctx),
             Self::Manage(view) => view.tick(ctx),
             Self::Cdr(view) => view.tick(),
             Self::Settings(view) => view.tick(),
@@ -283,6 +290,7 @@ impl Content {
             Self::Status(view) => view.refresh(),
             Self::Calls(view) => view.refresh(),
             Self::PlatformTrunks(view) => view.refresh(),
+            Self::Security(view) => view.refresh(),
             Self::Manage(view) => view.refresh(),
             Self::Cdr(view) => view.refresh(),
             Self::Settings(view) => view.refresh(),
@@ -315,6 +323,7 @@ impl Content {
             Self::Status(view) => view.handle_key(key, ctx),
             Self::Calls(view) => view.handle_key(key),
             Self::PlatformTrunks(view) => view.handle_key(key),
+            Self::Security(view) => view.handle_key(key),
             Self::Manage(view) => view.handle_key(key, ctx),
             Self::Log(_, view) => {
                 view.handle_key(key);
@@ -336,6 +345,7 @@ impl Content {
             (Self::Status(view), Purpose::DashboardCounts) => view.on_counts(result, ctx),
             (Self::Calls(view), Purpose::Calls) => view.on_reply(result, ctx.now),
             (Self::PlatformTrunks(view), Purpose::PlatformTrunks) => view.on_reply(result),
+            (Self::Security(view), Purpose::Security(tab)) => view.on_reply(tab, result),
             (Self::Cdr(view), Purpose::Cdr(fetch)) => return view.on_reply(fetch, result),
             (Self::Settings(view), Purpose::Settings) => view.on_reply(result),
             (Self::Settings(view), Purpose::Timezone) => view.on_timezone(result),
@@ -354,6 +364,7 @@ impl Content {
             Self::Status(_) => status::keys(ctx),
             Self::Calls(view) => view.keys(),
             Self::PlatformTrunks(view) => view.keys(),
+            Self::Security(view) => view.keys(),
             Self::Manage(view) => view.keys(ctx),
             Self::Log(_, view) => view.keys(),
             Self::Cdr(view) => view.keys(),
@@ -367,6 +378,7 @@ impl Content {
             Self::Status(view) => view.render(frame, area, ctx),
             Self::Calls(view) => view.render(frame, area, ctx),
             Self::PlatformTrunks(view) => view.render(frame, area),
+            Self::Security(view) => view.render(frame, area),
             Self::Manage(view) => view.render(frame, area, ctx),
             Self::Log(_, view) => view.render(frame, area),
             Self::Cdr(view) => view.render(

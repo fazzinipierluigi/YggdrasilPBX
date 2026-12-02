@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use yggdrasil_ui::server::{
-    CdrQuery, ClassInput, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
-    OutboundRouteInput, PathViewChoice, Pin, PlatformTrunkTarget, QueueInput, ScheduleInput,
-    TenantSettingsForm, TrunkInput,
+    AccessView, CdrQuery, ClassInput, DetectionSettings, ExtensionInput, ExtensionSettingsInput,
+    InboundRouteInput, NetworkInput, OutboundRouteInput, PathViewChoice, Pin, PlatformTrunkTarget,
+    QueueInput, ScheduleInput, TenantSettingsForm, TrunkInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 
@@ -340,6 +340,36 @@ pub enum Op {
         target: PlatformTrunkTarget,
         reason: String,
     },
+    /// Reti, zone implicite e accesso ai servizi (sicurezza di piattaforma).
+    PlatformSecurityNetworks,
+    PlatformSecurityNetworkAdd {
+        entry: NetworkInput,
+    },
+    /// La rete in forma normalizzata (CIDR).
+    PlatformSecurityNetworkRemove {
+        network: String,
+    },
+    PlatformSecurityAccessSet {
+        access: AccessView,
+    },
+    /// Blocchi attivi; con `history` anche lo storico dei 30 giorni.
+    PlatformSecurityBans {
+        history: bool,
+    },
+    PlatformSecurityBanAdd {
+        ip: String,
+        duration_s: u64,
+        /// `sip`, `web` o `tutti`.
+        scope: String,
+    },
+    PlatformSecurityBanRemove {
+        id: String,
+    },
+    PlatformSecurityEvents,
+    PlatformSecuritySettingsSet {
+        input: DetectionSettings,
+    },
+    PlatformSecurityCheck,
     CdrSearch {
         query: CdrQuery,
     },
@@ -839,6 +869,16 @@ impl Op {
             Self::PlatformTrunkApprove { .. } => "platform_trunk_approve",
             Self::PlatformTrunkReject { .. } => "platform_trunk_reject",
             Self::PlatformTrunkRevoke { .. } => "platform_trunk_revoke",
+            Self::PlatformSecurityNetworks => "platform_security_networks",
+            Self::PlatformSecurityNetworkAdd { .. } => "platform_security_network_add",
+            Self::PlatformSecurityNetworkRemove { .. } => "platform_security_network_remove",
+            Self::PlatformSecurityAccessSet { .. } => "platform_security_access_set",
+            Self::PlatformSecurityBans { .. } => "platform_security_bans",
+            Self::PlatformSecurityBanAdd { .. } => "platform_security_ban_add",
+            Self::PlatformSecurityBanRemove { .. } => "platform_security_ban_remove",
+            Self::PlatformSecurityEvents => "platform_security_events",
+            Self::PlatformSecuritySettingsSet { .. } => "platform_security_settings_set",
+            Self::PlatformSecurityCheck => "platform_security_check",
             Self::CdrSearch { .. } => "cdr_search",
             Self::CdrSetView { .. } => "cdr_set_view",
             Self::TenantSettingsGet => "tenant_settings_get",
@@ -919,7 +959,17 @@ impl Op {
             | Self::PlatformIpTrunks
             | Self::PlatformTrunkApprove { .. }
             | Self::PlatformTrunkReject { .. }
-            | Self::PlatformTrunkRevoke { .. } => true,
+            | Self::PlatformTrunkRevoke { .. }
+            | Self::PlatformSecurityNetworks
+            | Self::PlatformSecurityNetworkAdd { .. }
+            | Self::PlatformSecurityNetworkRemove { .. }
+            | Self::PlatformSecurityAccessSet { .. }
+            | Self::PlatformSecurityBans { .. }
+            | Self::PlatformSecurityBanAdd { .. }
+            | Self::PlatformSecurityBanRemove { .. }
+            | Self::PlatformSecurityEvents
+            | Self::PlatformSecuritySettingsSet { .. }
+            | Self::PlatformSecurityCheck => true,
             Self::TenantSystemStatus
             | Self::ExtensionsList
             | Self::ExtensionGet { .. }
@@ -1176,6 +1226,7 @@ impl fmt::Debug for ServerMsg {
 mod tests {
     use super::*;
     use tokio::io::BufReader;
+    use yggdrasil_ui::server::RuleView;
 
     fn ext() -> ExtensionInput {
         ExtensionInput {
@@ -1585,6 +1636,53 @@ mod tests {
                 target: target(),
                 reason: s(),
             },
+            Op::PlatformSecurityNetworks,
+            Op::PlatformSecurityNetworkAdd {
+                entry: NetworkInput {
+                    network: s(),
+                    zone: s(),
+                    note: s(),
+                },
+            },
+            Op::PlatformSecurityNetworkRemove { network: s() },
+            Op::PlatformSecurityAccessSet {
+                access: AccessView {
+                    sip: s(),
+                    web_tenant: s(),
+                    web_piattaforma: s(),
+                },
+            },
+            Op::PlatformSecurityBans { history: true },
+            Op::PlatformSecurityBanAdd {
+                ip: s(),
+                duration_s: 3600,
+                scope: s(),
+            },
+            Op::PlatformSecurityBanRemove { id: s() },
+            Op::PlatformSecurityEvents,
+            Op::PlatformSecuritySettingsSet {
+                input: DetectionSettings {
+                    sip_password: RuleView {
+                        enabled: true,
+                        threshold: 5,
+                        window_min: 10,
+                    },
+                    sip_scan: RuleView {
+                        enabled: true,
+                        threshold: 10,
+                        window_min: 10,
+                    },
+                    web_login: RuleView {
+                        enabled: false,
+                        threshold: 8,
+                        window_min: 10,
+                    },
+                    ban_base_s: 3600,
+                    ban_max_s: 86_400,
+                    recidive_s: 604_800,
+                },
+            },
+            Op::PlatformSecurityCheck,
             Op::CdrSearch {
                 query: CdrQuery::default(),
             },
@@ -1745,7 +1843,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 140);
+        assert_eq!(ops.len(), 150);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
