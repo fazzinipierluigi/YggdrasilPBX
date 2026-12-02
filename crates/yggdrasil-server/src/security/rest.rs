@@ -100,7 +100,7 @@ struct EventView {
     outcome: &'static str,
 }
 
-fn outcome_name(outcome: Outcome) -> &'static str {
+pub(crate) fn outcome_name(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::Counted => "contato",
         Outcome::IgnoredTrusted => "ignorato_fidato",

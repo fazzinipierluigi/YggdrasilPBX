@@ -32,8 +32,8 @@ use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
     AudioLines, BellRing, CalendarClock, ChartNoAxesGantt, ChevronsUpDown, History,
     LayoutDashboard, ListOrdered, Megaphone, Mic, Moon, Network, PanelLeft, Phone, PhoneCall,
-    PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldCheck, SquareParking, Sun,
-    Table as TableIcon, Users, Voicemail, Workflow,
+    PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert, ShieldCheck,
+    SquareParking, Sun, Table as TableIcon, Users, Voicemail, Workflow,
 };
 use leptos::prelude::*;
 
@@ -122,6 +122,8 @@ pub enum NavIcon {
     Classes,
     Settings,
     IpTrunks,
+    /// Sicurezza della piattaforma (reti, blocchi, eventi, controllo).
+    Security,
 }
 
 impl NavIcon {
@@ -144,7 +146,7 @@ impl NavIcon {
             | Self::Schedules
             | Self::Classes => "Telefonia",
             Self::Settings => "Sistema",
-            Self::IpTrunks => "Piattaforma",
+            Self::IpTrunks | Self::Security => "Piattaforma",
         }
     }
 
@@ -171,6 +173,7 @@ impl NavIcon {
             Self::Classes => view! { <ShieldCheck /> }.into_any(),
             Self::Settings => view! { <Settings /> }.into_any(),
             Self::IpTrunks => view! { <Server /> }.into_any(),
+            Self::Security => view! { <ShieldAlert /> }.into_any(),
         }
     }
 }
@@ -389,6 +392,11 @@ pub fn platform_nav() -> Vec<NavGroup> {
                 "/platform/admin/calls".to_string(),
                 "Chiamate attive",
                 NavIcon::ActiveCalls,
+            ),
+            NavItem::new(
+                "/platform/admin/security".to_string(),
+                "Sicurezza",
+                NavIcon::Security,
             ),
         ],
     }]

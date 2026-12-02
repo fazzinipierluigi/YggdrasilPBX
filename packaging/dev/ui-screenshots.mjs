@@ -77,6 +77,13 @@ const tenantPages = [
   // cellulare, interno con PIN, postazione condivisa, classe di servizio.
   ['interno-101', `/${tenant}/admin/extensions/101`],
   ['interno-102', `/${tenant}/admin/extensions/102`],
+  // «Reti ammesse» compilate nel campo (senza salvare).
+  ['interno-101-reti', `/${tenant}/admin/extensions/101`, `(() => {
+    const area = document.getElementById('field-allowed_networks');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(area, '192.168.1.0/24\\n10.20.0.0/16');
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+    area.scrollIntoView({ block: 'center' });
+  })()`],
   ['postazione-104', `/${tenant}/admin/extensions/104`],
   ['classe-italia', `/${tenant}/admin/classes/italia`],
   // Instradamento (Fase 2, pezzo 2), dati del seed: rotte con regole e
@@ -114,10 +121,55 @@ const tenantPages = [
   ['conferenza-nuova', `/${tenant}/admin/conferences/new`],
   ['conferenza-850', `/${tenant}/admin/conferences/850`],
 ];
+// Dati d'esempio della sicurezza (Fase 2, pezzo 7), ripetibili: reti, un
+// blocco manuale e qualche accesso fallito (eventi). Si chiamano dalla pagina
+// della piattaforma già autenticata; un duplicato è ignorato.
+const securitySeed = `(async () => {
+  const post = (fn, body) => fetch('/api/' + fn, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body,
+  });
+  // La rete Docker della demo: l'accesso dell'host è fidato, così gli accessi
+  // falliti dell'esempio non bloccano gli screenshot.
+  await post('platform_security_network_add', 'network=172.16.0.0%2F12&zone=fidata&note=Rete+Docker+della+demo');
+  await post('platform_security_network_add', 'network=192.168.1.0%2F24&zone=fidata&note=Ufficio+di+Milano');
+  await post('platform_security_network_add', 'network=10.20.0.0%2F16&zone=fidata&note=VPN+dei+tecnici');
+  await post('platform_security_network_add', 'network=198.51.100.0%2F24&zone=bloccata&note=Scansioni+ripetute');
+  await post('platform_security_ban_add', 'ip=203.0.113.77&duration_s=86400&scope=sip');
+  for (let i = 0; i < 2; i++) {
+    await post('tenant_login', 'tenant=demo&username=nessuno&password=sbagliata');
+  }
+})()`;
+// Apre la scheda `label` della pagina Sicurezza.
+const securityTab = (label) => `(async () => {
+  const tab = [...document.querySelectorAll('[data-name="TabsTrigger"]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)});
+  tab.click();
+  await new Promise((ok) => setTimeout(ok, 400));
+})()`;
 const platformPages = [
   ['piattaforma-dashboard', '/platform/'],
   ['piattaforma-trunk-ip', '/platform/admin/trunks'],
   ['piattaforma-chiamate', '/platform/admin/calls'],
+  // Sicurezza: ogni scheda, il dialogo di «solo fidate» e lo sblocco.
+  ['sicurezza-seed', '/platform/admin/security', securitySeed],
+  ['sicurezza-reti', '/platform/admin/security'],
+  ['sicurezza-reti-conferma', '/platform/admin/security', `(async () => {
+    const open = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Solo fidate'));
+    open.click();
+    await new Promise((ok) => setTimeout(ok, 500));
+  })()`],
+  ['sicurezza-blocchi', '/platform/admin/security?scheda=blocchi', securityTab('Blocchi')],
+  ['sicurezza-sblocco', '/platform/admin/security?scheda=blocchi', `(async () => {
+    const tab = [...document.querySelectorAll('[data-name="TabsTrigger"]')].find((b) => b.textContent.trim() === 'Blocchi');
+    tab.click();
+    await new Promise((ok) => setTimeout(ok, 400));
+    const open = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Sblocca');
+    open.click();
+    await new Promise((ok) => setTimeout(ok, 500));
+  })()`],
+  ['sicurezza-eventi', '/platform/admin/security?scheda=eventi', securityTab('Eventi')],
+  ['sicurezza-controllo', '/platform/admin/security?scheda=controllo', securityTab('Controllo')],
 ];
 
 // Solo le pagine indicate, se c'è un filtro (i login restano).
@@ -126,6 +178,7 @@ const wanted = ([name]) => only.length === 0 || only.includes(name);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const failures = [];
+let seeded = false;
 
 function freePort() {
   return new Promise((ok, ko) => {
@@ -296,6 +349,10 @@ for (const theme of themes) {
     ]) {
       if (!(await login(loginPath, user))) continue;
       for (const [name, path, before] of pages.filter(wanted)) {
+        if (name === 'sicurezza-seed') {
+          if (seeded) continue;
+          seeded = true;
+        }
         await go(path);
         if (before) {
           await evaluate(before);

@@ -183,3 +183,37 @@ fn setup_wizard_declares_setup_mode() {
         }
     }
 }
+
+/// La pagina «Sicurezza» e le sue server function sono solo della
+/// piattaforma, e il firewall le conta fra i servizi di piattaforma («solo
+/// fidate» di `web_piattaforma` le limita).
+#[test]
+fn security_page_and_server_fns_are_platform_only() {
+    let page = UI_PAGES
+        .iter()
+        .find(|page| page.path == "/platform/admin/security")
+        .expect("pagina Sicurezza dichiarata");
+    assert!(matches!(page.access, UiAccess::PlatformSession));
+    let functions: Vec<_> = UI_SERVER_FNS
+        .iter()
+        .filter(|function| function.path.starts_with("/api/platform_security_"))
+        .collect();
+    assert_eq!(functions.len(), 10, "{functions:?}");
+    for function in functions {
+        assert!(
+            matches!(function.access, UiAccess::PlatformSession),
+            "{}",
+            function.path
+        );
+        assert_eq!(
+            yggdrasil_server::security::firewall::service_of(function.path),
+            Some(yggdrasil_telephony::security::Service::WebPlatform),
+            "{}",
+            function.path
+        );
+    }
+    assert_eq!(
+        yggdrasil_server::security::firewall::service_of("/platform/admin/security"),
+        Some(yggdrasil_telephony::security::Service::WebPlatform)
+    );
+}

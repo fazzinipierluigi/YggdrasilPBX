@@ -129,6 +129,10 @@ pub struct ExtensionDevices {
     pub occupant_name: Option<String>,
     /// Solo per gli altri interni: la postazione in cui l'interno è entrato.
     pub located_at: Option<String>,
+    /// Reti da cui l'interno può registrarsi (CIDR normalizzati); vuoto: da
+    /// qualsiasi indirizzo.
+    #[serde(default)]
+    pub allowed_networks: Vec<String>,
 }
 
 impl Default for ExtensionDevices {
@@ -146,6 +150,7 @@ impl Default for ExtensionDevices {
             occupant: None,
             occupant_name: None,
             located_at: None,
+            allowed_networks: Vec::new(),
         }
     }
 }
@@ -334,7 +339,10 @@ pub async fn extension_form_options(tenant: String) -> Result<ExtensionChoices, 
 }
 
 /// Salva tutto il modulo della pagina dell'interno: nome, CallerID, classe
-/// di servizio, dispositivi, cellulare e postazione condivisa. Accesso
+/// di servizio, dispositivi, cellulare, postazione condivisa e reti
+/// ammesse (`allowed_networks`, una per riga, solo con
+/// `allowed_networks_set=true`: senza lascia il valore salvato, vuota svuota
+/// la lista). Accesso
 /// dichiarato: `Extensions: Scrittura`.
 #[allow(clippy::too_many_arguments)]
 #[server(prefix = "/api", endpoint = "extension_save")]
@@ -350,8 +358,13 @@ pub async fn extension_save(
     mobile_delay: String,
     hot_desk: String,
     #[server(default)] can_record_sounds: String,
+    #[server(default)] allowed_networks: String,
+    #[server(default)] allowed_networks_set: String,
 ) -> Result<(), ManageError> {
-    (super::manage::manage_backend()?.extension_save)(
+    // Un campo vuoto di un modulo arriva come assente: `allowed_networks_set`
+    // dice se il modulo mandava il campo (vuoto: toglie le reti).
+    let allowed_networks = (allowed_networks_set == "true").then_some(allowed_networks);
+    (super::manage::manage_backend()?.extension_save_with_networks)(
         tenant,
         ExtensionSettingsInput {
             number,
@@ -365,6 +378,7 @@ pub async fn extension_save(
             hot_desk,
             can_record_sounds,
         },
+        allowed_networks,
     )
     .await
 }

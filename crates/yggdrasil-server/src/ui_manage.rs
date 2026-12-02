@@ -31,6 +31,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     extension_regenerate_password: crate::ui_extensions::extension_regenerate_password,
     extension_form_options: crate::ui_extensions::extension_form_options,
     extension_save: crate::ui_extensions::extension_save,
+    extension_save_with_networks: crate::ui_extensions::extension_save_with_networks,
     extension_set_pin: crate::ui_extensions::extension_set_pin,
     extension_clear_pin: crate::ui_extensions::extension_clear_pin,
     desk_login: crate::ui_extensions::desk_login,
@@ -48,6 +49,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     queue_create: crate::ui_queues::queue_create,
     queue_update: crate::ui_queues::queue_update,
     queue_delete: crate::ui_queues::queue_delete,
+    security: crate::ui_security::BACKEND,
     call_apps: crate::ui_call_apps::BACKEND,
     call_services: crate::ui_call_services::BACKEND,
     voicemail: crate::ui_voicemail::BACKEND,
@@ -189,9 +191,11 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         }
         ServiceError::Modified => ManageError::general(ui::MODIFIED),
         // Sicurezza di piattaforma: il testo dice all'amministratore cosa fare.
-        ServiceError::LockOut { ip } => {
-            ManageError::general(&crate::services::security::lockout_message(&ip))
-        }
+        ServiceError::LockOut { ip } => ManageError::with_params(
+            None,
+            yggdrasil_ui::security::LOCKOUT_TEMPLATE,
+            &[ip.as_str()],
+        ),
         // Solo le postazioni (AstDB) restituiscono `Unavailable`.
         ServiceError::Unavailable { .. } => ManageError::general(ui::ASTERISK_DOWN),
         // Solo il caricamento degli audio, che il pannello limita prima di

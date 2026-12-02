@@ -35,12 +35,44 @@ pub const MAX_ALLOWED_NETWORKS: usize = 20;
 pub const MANUAL_BAN_MIN_S: u64 = 60;
 pub const MANUAL_BAN_MAX_S: u64 = 2_592_000;
 
+/// Modello dell'errore anti-chiusura fuori (`{}`: l'IP della richiesta).
+pub const LOCKOUT_TEMPLATE: &str =
+    "questa modifica bloccherebbe il tuo accesso da {}; aggiungi prima la tua rete alle fidate";
+
 /// Testo dell'errore anti-chiusura fuori, per l'IP della richiesta.
 pub fn lockout_message(ip: &str) -> String {
-    format!(
-        "questa modifica bloccherebbe il tuo accesso da {ip}; aggiungi prima la tua rete alle fidate"
-    )
+    LOCKOUT_TEMPLATE.replace("{}", ip)
 }
+
+/// Rete già nell'elenco.
+pub const DUPLICATE_NETWORK: &str = "Questa rete è già nell'elenco";
+/// Nota di una rete più lunga di 200 caratteri.
+pub const NOTE_TOO_LONG: &str = "La nota ha al massimo 200 caratteri";
+/// Elenco delle reti pieno.
+pub const NETWORK_LIST_FULL: &str = "L'elenco può avere al massimo 1000 reti";
+/// Zona, servizio, accesso o ambito che non sono nell'elenco.
+pub const INVALID_CHOICE: &str = "Scelta non valida: sceglierne una dell'elenco";
+/// Impostazioni del rilevamento fuori dai limiti.
+pub const INVALID_SETTINGS: &str = "Impostazioni non valide: soglie da 1 a 1000, finestre da 1 a 1440 minuti, durata base da 1 minuto a 7 giorni, durata massima e memoria delle recidive da 1 ora a 30 giorni";
+/// Il controllo non si può eseguire (configurazione non impostata).
+pub const CHECK_UNAVAILABLE: &str = "Il controllo non è disponibile: riprova tra poco";
+
+/// Tutti i messaggi della sicurezza che la UI può mostrare (elenco chiuso:
+/// confluiscono in `MANAGE_MESSAGES`).
+pub const MESSAGES: [&str; 12] = [
+    BAN_TRUSTED_REFUSED,
+    INVALID_NETWORK,
+    TOO_MANY_NETWORKS,
+    INVALID_IP,
+    INVALID_BAN_DURATION,
+    LOCKOUT_TEMPLATE,
+    DUPLICATE_NETWORK,
+    NOTE_TOO_LONG,
+    NETWORK_LIST_FULL,
+    INVALID_CHOICE,
+    INVALID_SETTINGS,
+    CHECK_UNAVAILABLE,
+];
 
 /// Zone di una rete: valore e etichetta.
 pub const ZONES: [(&str, &str); 2] = [("fidata", "Fidata"), ("bloccata", "Bloccata")];

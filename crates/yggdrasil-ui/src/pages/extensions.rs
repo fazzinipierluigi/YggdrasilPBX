@@ -14,8 +14,9 @@ use crate::components::ui::card::{
     Card, CardContent, CardDescription, CardHeader, CardSize, CardTitle,
 };
 use crate::components::ui::dialog::use_dialog_trigger_id;
-use crate::components::ui::field::FieldError;
+use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
 use crate::components::ui::input::InputType;
+use crate::components::ui::textarea::Textarea;
 use crate::pages::follow_me::{FollowMeCard, FollowMeData};
 use crate::pages::manage::{
     CheckField, CopyField, CredentialsPanel, DeleteCard, DetailItem, EditPageHeader, EmptyState,
@@ -58,6 +59,7 @@ const EDIT_FIELDS: &[&str] = &[
     "mobile_mode",
     "mobile_delay",
     "hot_desk",
+    "allowed_networks",
 ];
 
 pub const NUMBER_HINT: &str = "Il numero breve da comporre per chiamarlo, per esempio 100: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
@@ -929,7 +931,8 @@ fn ExtensionEditCard(
                     />
                 </div>
             </SectionCard>
-            <DevicesCard devices=devices classes=classes current=current error=error />
+            <DevicesCard devices=devices.clone() classes=classes current=current error=error />
+            <AllowedNetworksCard networks=devices.allowed_networks.clone() error=error />
             </div>
             <NoScriptNotice />
         </ActionForm>
@@ -1348,6 +1351,56 @@ fn DevicesCard(
     .into_any()
 }
 
+/// «Reti ammesse» dell'interno: una rete per riga, nello stesso modulo.
+/// Vuoto: l'interno si registra da qualsiasi indirizzo.
+#[component]
+fn AllowedNetworksCard(networks: Vec<String>, error: Signal<Option<ManageError>>) -> impl IntoView {
+    let saved = if networks.is_empty() {
+        "nessuna (qualsiasi indirizzo)".to_string()
+    } else {
+        networks.join(", ")
+    };
+    let value = RwSignal::new(networks.join("\n"));
+    // Il testo si riempie nel browser (un `textarea` non ha il valore nel
+    // codice del server): fino all'idratazione il campo non ha nome e non
+    // viaggia con il modulo, così un salvataggio senza JavaScript lascia le
+    // reti salvate invece di svuotarle.
+    let hydrated = use_hydrated();
+    view! {
+        <div data-name="AllowedNetworksCard">
+            <SectionCard
+                title="Reti ammesse"
+                description="Da quali reti questo interno può registrarsi e chiamare. Si salvano con «Salva», insieme ai dati."
+            >
+                <Field class="gap-2">
+                    <FieldLabel html_for="field-allowed_networks">
+                        "Reti ammesse "
+                        <span class="font-normal text-muted-foreground">"(facoltativo)"</span>
+                    </FieldLabel>
+                    <Textarea
+                        id="field-allowed_networks"
+                        rows=3u32
+                        placeholder="192.168.1.0/24"
+                        bind_value=value
+                        attr:name=move || hydrated.get().then_some("allowed_networks")
+                    />
+                    <input type="hidden" value="true" name=move || hydrated.get().then_some("allowed_networks_set") />
+                    <FieldDescription class="text-xs">{ALLOWED_NETWORKS_HINT}</FieldDescription>
+                    <p data-name="AllowedNetworksSaved" class="text-xs text-muted-foreground">
+                        "Salvate: "
+                        <span class="font-mono">{saved}</span>
+                    </p>
+                    {select_error(error, "allowed_networks")}
+                </Field>
+            </SectionCard>
+        </div>
+    }
+    .into_any()
+}
+
+/// Sotto il campo delle reti ammesse.
+pub const ALLOWED_NETWORKS_HINT: &str = "Una rete per riga, come indirizzo IP o CIDR (per esempio 192.168.1.0/24), al massimo 20. Lasciato vuoto, l'interno si registra da qualsiasi indirizzo; con una lista, i telefoni fuori dalle reti ricevono un rifiuto anche con la password giusta.";
+
 /// Dispositivi e reperibilità in sola lettura (senza `Scrittura`).
 #[component]
 fn DevicesReadCard(devices: ExtensionDevices, current: Signal<ExtensionDevices>) -> impl IntoView {
@@ -1364,6 +1417,11 @@ fn DevicesReadCard(devices: ExtensionDevices, current: Signal<ExtensionDevices>)
     } else {
         format!("{} telefoni", devices.max_devices)
     };
+    let allowed = if devices.allowed_networks.is_empty() {
+        "Qualsiasi indirizzo".to_string()
+    } else {
+        devices.allowed_networks.join(", ")
+    };
     view! {
         <SectionCard title="Dispositivi e reperibilità">
             <div class="flex flex-col gap-3">
@@ -1376,6 +1434,7 @@ fn DevicesReadCard(devices: ExtensionDevices, current: Signal<ExtensionDevices>)
                     <DetailItem label="Cellulare">{mobile}</DetailItem>
                     <DetailItem label="Postazione condivisa">{if devices.hot_desk { "Sì" } else { "No" }}</DetailItem>
                     <DetailItem label=CAN_RECORD_LABEL>{if devices.can_record_sounds { "Sì" } else { "No" }}</DetailItem>
+                    <DetailItem label="Reti ammesse">{allowed}</DetailItem>
                 </dl>
             </div>
         </SectionCard>

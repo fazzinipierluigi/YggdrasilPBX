@@ -84,6 +84,7 @@ pub mod ui_recordings;
 pub mod ui_routes;
 pub mod ui_rules;
 pub mod ui_schedules;
+pub mod ui_security;
 pub mod ui_status;
 pub mod ui_trunks;
 pub mod ui_voicemail;

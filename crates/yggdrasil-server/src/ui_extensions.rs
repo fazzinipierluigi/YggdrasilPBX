@@ -329,6 +329,7 @@ async fn devices(tenant: &TenantContext, number: &str) -> Result<ExtensionDevice
         occupant: info.occupant,
         occupant_name,
         located_at,
+        allowed_networks: info.allowed_networks,
     })
 }
 
@@ -358,7 +359,10 @@ pub fn extension_form_options(tenant: String) -> ManageFuture<ExtensionChoices> 
 
 /// Opzioni dell'interno dai campi del modulo; un numero che non è un numero
 /// o una modalità sconosciuta sono errori del loro campo (400).
-fn options_from_form(input: &ExtensionSettingsInput) -> Result<ExtensionOptions, ManageError> {
+fn options_from_form(
+    input: &ExtensionSettingsInput,
+    allowed_networks: Option<&str>,
+) -> Result<ExtensionOptions, ManageError> {
     let max_devices = input
         .max_devices
         .trim()
@@ -400,12 +404,26 @@ fn options_from_form(input: &ExtensionSettingsInput) -> Result<ExtensionOptions,
         // restano quelle salvate.
         record_mode: None,
         record_on_demand: None,
-        // Il pannello degli interni non manda ancora le reti ammesse.
-        allowed_networks: None,
+        // `None` lascia le reti salvate; il testo vuoto le toglie.
+        allowed_networks: match allowed_networks {
+            None => None,
+            Some(text) => Some(
+                yggdrasil_ui::security::parse_networks_lines(text)
+                    .map_err(|message| rejected_field("allowed_networks", message))?,
+            ),
+        },
     })
 }
 
 pub fn extension_save(tenant: String, input: ExtensionSettingsInput) -> ManageFuture<()> {
+    extension_save_with_networks(tenant, input, None)
+}
+
+pub fn extension_save_with_networks(
+    tenant: String,
+    input: ExtensionSettingsInput,
+    allowed_networks: Option<String>,
+) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
         // Prima i controlli che non toccano il database: un CallerID non
@@ -416,7 +434,7 @@ pub fn extension_save(tenant: String, input: ExtensionSettingsInput) -> ManageFu
         {
             return Err(rejected_field("outbound_caller_id", INVALID_CALLER_ID));
         }
-        let options = options_from_form(&input)?;
+        let options = options_from_form(&input, allowed_networks.as_deref())?;
         // Due scritture e una sola rigenerazione alla fine. Il CallerID è
         // già controllato: fra le due resta solo un errore di MongoDB.
         service::apply_options(&state, &context, &input.number, options)

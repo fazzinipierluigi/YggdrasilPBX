@@ -30,6 +30,7 @@ pub mod route_rules;
 pub mod schedule_rules;
 pub mod schedules;
 pub mod secretary_filter;
+pub mod security;
 pub mod settings;
 pub mod setup;
 pub mod sounds;

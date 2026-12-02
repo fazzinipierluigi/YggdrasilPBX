@@ -193,13 +193,59 @@ pub async fn platform_security_ban_remove(id: String) -> Result<(), ManageError>
     (security_backend()?.ban_remove)(id).await
 }
 
-/// Salva le impostazioni del rilevamento. Accesso dichiarato: sessione di
-/// piattaforma.
+/// Impostazioni del rilevamento come i campi del modulo: `*_enabled` è
+/// `true` o `false` (campo nascosto dello `Switch`), soglie e finestre sono
+/// numeri in testo, durate in minuti. Il server le controlla con i limiti
+/// del dominio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsForm {
+    pub sip_password_enabled: String,
+    pub sip_password_threshold: String,
+    pub sip_password_window: String,
+    pub sip_scan_enabled: String,
+    pub sip_scan_threshold: String,
+    pub sip_scan_window: String,
+    pub web_login_enabled: String,
+    pub web_login_threshold: String,
+    pub web_login_window: String,
+    pub ban_base_min: String,
+    pub ban_max_min: String,
+    pub recidive_min: String,
+}
+
+/// Salva le impostazioni del rilevamento (soglie e finestre in numero,
+/// durate in minuti). Accesso dichiarato: sessione di piattaforma.
+#[allow(clippy::too_many_arguments)]
 #[server(prefix = "/api", endpoint = "platform_security_settings_save")]
 pub async fn platform_security_settings_save(
-    settings: DetectionSettings,
+    sip_password_enabled: String,
+    sip_password_threshold: String,
+    sip_password_window: String,
+    sip_scan_enabled: String,
+    sip_scan_threshold: String,
+    sip_scan_window: String,
+    web_login_enabled: String,
+    web_login_threshold: String,
+    web_login_window: String,
+    ban_base_min: String,
+    ban_max_min: String,
+    recidive_min: String,
 ) -> Result<(), ManageError> {
-    (security_backend()?.settings_save)(settings).await
+    (security_backend()?.settings_save)(SettingsForm {
+        sip_password_enabled,
+        sip_password_threshold,
+        sip_password_window,
+        sip_scan_enabled,
+        sip_scan_threshold,
+        sip_scan_window,
+        web_login_enabled,
+        web_login_threshold,
+        web_login_window,
+        ban_base_min,
+        ban_max_min,
+        recidive_min,
+    })
+    .await
 }
 
 /// Gli ultimi eventi in memoria. Accesso dichiarato: sessione di piattaforma.
@@ -221,13 +267,12 @@ pub use backend::{SecurityBackend, security_backend};
 #[cfg(feature = "ssr")]
 mod backend {
     use super::{
-        BanInput, BansView, CheckRow, DetectionSettings, EventView, NetworkInput, NetworksView,
+        BanInput, BansView, CheckRow, EventView, NetworkInput, NetworksView, SettingsForm,
     };
-    use crate::server::SERVICE_UNAVAILABLE;
     use crate::server::manage::{ManageError, ManageFuture};
 
     /// Implementazione lato server delle server function della sicurezza,
-    /// fornita da `yggdrasil-server` (campo `security` di `ManageBackend`).
+    /// fornita da `yggdrasil-server` nel campo `security` di `ManageBackend`.
     /// Ognuna richiede la sessione di piattaforma e, per le modifiche,
     /// l'indirizzo del client.
     #[derive(Debug, Clone, Copy)]
@@ -239,16 +284,14 @@ mod backend {
         pub bans: fn() -> ManageFuture<BansView>,
         pub ban_add: fn(BanInput) -> ManageFuture<()>,
         pub ban_remove: fn(String) -> ManageFuture<()>,
-        pub settings_save: fn(DetectionSettings) -> ManageFuture<()>,
+        pub settings_save: fn(SettingsForm) -> ManageFuture<()>,
         pub events: fn() -> ManageFuture<Vec<EventView>>,
         pub check: fn() -> ManageFuture<Vec<CheckRow>>,
     }
 
-    /// Backend dal contesto; se manca, un errore generico.
+    /// Backend di `ManageBackend`; se questo manca dal contesto, un errore
+    /// generico.
     pub fn security_backend() -> Result<SecurityBackend, ManageError> {
-        leptos::prelude::use_context::<SecurityBackend>().ok_or_else(|| {
-            leptos::logging::error!("SecurityBackend assente dal contesto della server function");
-            ManageError::general(SERVICE_UNAVAILABLE)
-        })
+        Ok(crate::server::manage::manage_backend()?.security)
     }
 }

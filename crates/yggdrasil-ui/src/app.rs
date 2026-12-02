@@ -22,6 +22,7 @@ use crate::pages::queues::{QueueDetailPage, QueueNewPage, QueuesPage};
 use crate::pages::recordings::RecordingsPage;
 use crate::pages::ring_groups::{RingGroupDetailPage, RingGroupNewPage, RingGroupsPage};
 use crate::pages::schedules::{ScheduleDetailPage, ScheduleNewPage, SchedulesPage};
+use crate::pages::security::SecurityPage;
 use crate::pages::settings::TenantSettingsPage;
 use crate::pages::setup::SetupPage;
 use crate::pages::sounds::{SoundDetailPage, SoundNewPage, SoundsPage};
@@ -92,6 +93,7 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/platform/") view=PlatformDashboard />
                 <Route path=path!("/platform/admin/trunks") view=PlatformTrunksPage ssr=SsrMode::Async />
                 <Route path=path!("/platform/admin/calls") view=PlatformCallsPage ssr=SsrMode::Async />
+                <Route path=path!("/platform/admin/security") view=SecurityPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/login") view=TenantLoginPage />
                 <Route path=path!("/:tenant/") view=TenantDashboard />
                 <Route path=path!("/:tenant/admin/extensions") view=ExtensionsPage ssr=SsrMode::Async />

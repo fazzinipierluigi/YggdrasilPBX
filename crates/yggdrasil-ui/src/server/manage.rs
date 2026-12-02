@@ -222,14 +222,14 @@ const MAX_PARAMETERS: usize = 64;
 const MAX_PARAMETER_LEN: usize = 128;
 
 /// Parametro ammesso in un messaggio: identificatore, numero o slug (lettere
-/// ASCII, cifre, `_ - . + /`), non vuoto. Mai spazi: un testo libero non può
+/// ASCII, cifre, `_ - . + / :`), non vuoto. Mai spazi: un testo libero non può
 /// passare per un parametro.
 pub fn is_safe_parameter(param: &str) -> bool {
     !param.is_empty()
         && param.len() <= MAX_PARAMETER_LEN
         && param
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-.+/".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || "_-.+/:".contains(c))
 }
 
 /// `message` è uno dei messaggi d'errore che la UI mostra: uno di
@@ -506,6 +506,19 @@ pub const MISSING_ANNOUNCE_SOUND: &str =
     "L'audio scelto non esiste più nella libreria: sceglierne un altro o lasciare vuoto";
 
 pub const MANAGE_MESSAGES: &[&str] = &[
+    // Sicurezza di piattaforma (Fase 2, pezzo 7): testi condivisi con la TUI.
+    crate::security::BAN_TRUSTED_REFUSED,
+    crate::security::INVALID_NETWORK,
+    crate::security::TOO_MANY_NETWORKS,
+    crate::security::INVALID_IP,
+    crate::security::INVALID_BAN_DURATION,
+    crate::security::LOCKOUT_TEMPLATE,
+    crate::security::DUPLICATE_NETWORK,
+    crate::security::NOTE_TOO_LONG,
+    crate::security::NETWORK_LIST_FULL,
+    crate::security::INVALID_CHOICE,
+    crate::security::INVALID_SETTINGS,
+    crate::security::CHECK_UNAVAILABLE,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -631,6 +644,16 @@ pub const MANAGE_MESSAGES: &[&str] = &[
 /// Campi dei moduli di gestione (gli stessi nomi dei form REST e di
 /// `ServiceError` di `yggdrasil-server`).
 pub const MANAGE_FIELDS: &[&str] = &[
+    "network",
+    "zone",
+    "note",
+    "ip",
+    "duration_s",
+    "scope",
+    "service",
+    "access",
+    "settings",
+    "allowed_networks",
     "number",
     "display_name",
     "outbound_caller_id",
@@ -745,6 +768,7 @@ mod backend {
     };
     use crate::server::rules::{InboundRulesView, OutboundRulesView};
     use crate::server::schedules::{PreviewDay, ScheduleDetail, ScheduleInput, ScheduleRow};
+    use crate::server::security::SecurityBackend;
     use crate::server::trunks::{TrunkDetail, TrunkInput, TrunkList, TrunkPricingView, TrunkUsage};
     use std::future::Future;
     use std::pin::Pin;
@@ -762,6 +786,8 @@ mod backend {
     /// Le operazioni si aggiungono con le pagine che le usano.
     #[derive(Debug, Clone, Copy)]
     pub struct ManageBackend {
+        /// Sicurezza di piattaforma (Fase 2, pezzo 7).
+        pub security: SecurityBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
         pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,
@@ -771,6 +797,10 @@ mod backend {
         pub extension_regenerate_password: fn(String, String) -> ManageFuture<SipCredentials>,
         pub extension_form_options: fn(String) -> ManageFuture<ExtensionChoices>,
         pub extension_save: fn(String, ExtensionSettingsInput) -> ManageFuture<()>,
+        /// Come `extension_save`, con le reti ammesse (una per riga): `None`
+        /// lascia le salvate, il testo vuoto le toglie.
+        pub extension_save_with_networks:
+            fn(String, ExtensionSettingsInput, Option<String>) -> ManageFuture<()>,
         /// Tenant, numero e PIN (mai nel log).
         pub extension_set_pin: fn(String, String, String) -> ManageFuture<()>,
         pub extension_clear_pin: fn(String, String) -> ManageFuture<()>,

@@ -409,6 +409,11 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::PlatformSession,
         operation: "ui.platform_active_calls",
     },
+    UiPage {
+        path: "/platform/admin/security",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform_security",
+    },
 ];
 
 /// Server function della UI (`yggdrasil_ui::server`). Login: pubblico. Logout:
@@ -1184,6 +1189,66 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         access: UiAccess::PlatformSession,
         operation: "ui.platform.trunk_revoke",
         probe_body: "tenant=acme&name=sonda&host=203.0.113.1&port=5060&reason=",
+    },
+    UiServerFn {
+        path: "/api/platform_security_networks",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.security_networks",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/platform_security_network_add",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.security_network_add",
+        probe_body: "network=203.0.113.0%2F24&zone=fidata&note=",
+    },
+    UiServerFn {
+        path: "/api/platform_security_network_remove",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.security_network_remove",
+        probe_body: "network=203.0.113.0%2F24",
+    },
+    UiServerFn {
+        path: "/api/platform_security_access_set",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.security_access_set",
+        probe_body: "service=sip&access=tutti",
+    },
+    UiServerFn {
+        path: "/api/platform_security_bans",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.security_bans",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/platform_security_ban_add",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.security_ban_add",
+        probe_body: "ip=203.0.113.9&duration_s=3600&scope=tutti",
+    },
+    UiServerFn {
+        path: "/api/platform_security_ban_remove",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.security_ban_remove",
+        probe_body: "id=000000000000000000000000",
+    },
+    UiServerFn {
+        path: "/api/platform_security_settings_save",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.security_settings_save",
+        probe_body: "sip_password_enabled=true&sip_password_threshold=10&sip_password_window=10&sip_scan_enabled=true&sip_scan_threshold=10&sip_scan_window=10&web_login_enabled=true&web_login_threshold=10&web_login_window=10&ban_base_min=15&ban_max_min=1440&recidive_min=1440",
+    },
+    UiServerFn {
+        path: "/api/platform_security_events",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.security_events",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/platform_security_check",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.security_check",
+        probe_body: "",
     },
     // Registro chiamate: ricerca e vista con `Cdr: Lettura` (numeri completi
     // solo con anche `PersonalData: Lettura`, controllato dalla funzione);
