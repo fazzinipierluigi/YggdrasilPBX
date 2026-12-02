@@ -104,6 +104,7 @@ pub(crate) fn outcome_name(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::Counted => "contato",
         Outcome::IgnoredTrusted => "ignorato_fidato",
+        Outcome::IgnoredDisabled => "ignorato_spento",
         Outcome::IgnoredGlobalAcl => "ignorato_acl",
         Outcome::Remembered => "ricordato",
         Outcome::Ban { .. } => "blocco",

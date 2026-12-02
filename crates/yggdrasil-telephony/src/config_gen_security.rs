@@ -175,16 +175,16 @@ pub fn endpoint_acl_lines(networks: &[Cidr]) -> String {
 }
 
 /// Le righe dell'ACL dell'endpoint di `extension`. Una rete scritta male
-/// (la validazione l'avrebbe rifiutata) si salta con un `warn`.
+/// (la validazione l'avrebbe rifiutata) si salta con un `warn`, che dice solo
+/// il tenant: il numero dell'interno è anche l'account SIP e non va nei log.
 pub(super) fn extension_acl_lines(slug: &str, extension: &Extension) -> String {
     let mut networks = Vec::new();
     for text in &extension.allowed_networks {
         match Cidr::parse(text) {
             Ok(network) => networks.push(network),
             Err(_) => tracing::warn!(
-                "tenant {slug}: rete ammessa '{}' dell'interno {} non valida; ignorata",
-                text.escape_debug(),
-                extension.number
+                "tenant {slug}: rete ammessa '{}' di un interno non valida; ignorata",
+                text.escape_debug()
             ),
         }
     }

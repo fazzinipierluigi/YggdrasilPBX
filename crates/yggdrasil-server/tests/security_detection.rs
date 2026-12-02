@@ -520,8 +520,17 @@ fn disabled_rule_never_bans() {
             &snap,
             &settings,
         );
-        assert_eq!(outcome, Outcome::Counted);
+        assert_eq!(outcome, Outcome::IgnoredDisabled);
     }
+    // La pagina «Eventi» non li dice «contati».
+    let events = detector.recent_events();
+    assert_eq!(events.len(), 50);
+    assert!(
+        events
+            .iter()
+            .all(|row| row.outcome == Outcome::IgnoredDisabled),
+        "{events:?}"
+    );
 }
 
 #[test]
@@ -613,6 +622,53 @@ fn many_keys_are_capped_and_old_windows_are_swept() {
     drive(
         &mut detector,
         Observation::WebLogin(ip("198.51.100.1")),
+        later,
+        &snap,
+        &settings,
+    );
+    assert_eq!(detector.tracked_keys(), 1);
+}
+
+#[test]
+fn known_ips_are_capped_and_swept_with_only_successful_auths() {
+    // Solo autenticazioni riuscite: la memoria degli IP noti passa comunque
+    // da tetto e pulizia.
+    let settings = SecuritySettings::default();
+    let snap = FirewallSnapshot::default();
+    let mut detector = Detector::new();
+    let start = Instant::now();
+    for index in 0..60_000u32 {
+        let [_, b, c, d] = index.to_be_bytes();
+        let address = IpAddr::from([30, b, c, d]);
+        let outcome = drive(
+            &mut detector,
+            Observation::Sip(SecEvent {
+                kind: SecEventKind::SuccessfulAuth,
+                ip: address,
+                account_hash: 0,
+            }),
+            start + Duration::from_millis(u64::from(index)),
+            &snap,
+            &settings,
+        );
+        assert_eq!(outcome, Outcome::Remembered);
+    }
+    assert!(
+        detector.tracked_keys() <= 50_000,
+        "{}",
+        detector.tracked_keys()
+    );
+
+    // Dopo 24 ore gli IP noti scadono: la prima autenticazione dopo
+    // l'intervallo di pulizia li toglie.
+    let later = start + Duration::from_secs(25 * 3600);
+    drive(
+        &mut detector,
+        Observation::Sip(SecEvent {
+            kind: SecEventKind::SuccessfulAuth,
+            ip: ip("198.51.100.1"),
+            account_hash: 0,
+        }),
         later,
         &snap,
         &settings,

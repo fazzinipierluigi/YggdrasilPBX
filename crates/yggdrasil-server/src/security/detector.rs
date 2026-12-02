@@ -33,10 +33,12 @@ pub enum Observation {
 /// Decisione su un'osservazione.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Contata, soglia non raggiunta (o regola spenta).
+    /// Contata, soglia non raggiunta.
     Counted,
     /// IP fidato: visibile fra gli eventi, mai contato né bloccato.
     IgnoredTrusted,
+    /// Regola spenta: visibile fra gli eventi, non contata.
+    IgnoredDisabled,
     /// `FailedACL` dell'ACL globale: non conta.
     IgnoredGlobalAcl,
     /// `SuccessfulAuth`: l'IP è ricordato per 24 ore (soglia ×4).
@@ -110,6 +112,9 @@ impl Detector {
         let outcome = match (obs, rule) {
             (Observation::Sip(event), _) if event.kind == SecEventKind::SuccessfulAuth => {
                 self.known.insert(ip, now);
+                // Anche la memoria degli IP noti passa da pulizia e tetto,
+                // pure se arrivano solo autenticazioni riuscite.
+                self.maintain(now, settings);
                 Outcome::Remembered
             }
             (Observation::Sip(event), _) if event.kind == SecEventKind::FailedAclGlobal => {
@@ -147,7 +152,7 @@ impl Detector {
         }
         let rule_settings = settings.rule(rule);
         if !rule_settings.enabled {
-            return Outcome::Counted;
+            return Outcome::IgnoredDisabled;
         }
         self.maintain(now, settings);
         let window = rule_window(settings, rule);

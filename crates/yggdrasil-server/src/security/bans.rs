@@ -5,6 +5,7 @@ use crate::services::ServiceError;
 use crate::tenant::AppState;
 use mongodb::bson::{DateTime, oid::ObjectId};
 use std::net::IpAddr;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use yggdrasil_telephony::security::{
@@ -141,7 +142,14 @@ async fn after_change(state: &AppState, scope: BanScope) -> Result<(), ServiceEr
         state.security.acl_refresh.request();
     }
     state.security.ban_wake.notify_one();
-    rebuild_snapshot(state).await
+    let rebuilt = rebuild_snapshot(state).await;
+    if rebuilt.is_err() {
+        // Il blocco è nel DB ma non nel firewall HTTP: la scadenza ritenta
+        // la ricostruzione finché non riesce.
+        state.security.snapshot_dirty.store(true, Ordering::SeqCst);
+        state.security.ban_wake.notify_one();
+    }
+    rebuilt
 }
 
 async fn fetch_active(state: &AppState) -> Option<Vec<Ban>> {
@@ -161,12 +169,18 @@ pub async fn run_ban_expiry(state: AppState, cancel: CancellationToken) {
     let mut active = fetch_active(&state).await.unwrap_or_default();
     loop {
         let now = DateTime::now().timestamp_millis();
-        let wait = match active.iter().map(|ban| ban.end.timestamp_millis()).min() {
-            // Un po' dopo la fine, perché la query usa `end > now`.
-            Some(end) => Duration::from_millis(u64::try_from(end - now).unwrap_or(0) + 50),
-            None => MAX_SLEEP,
-        }
-        .min(MAX_SLEEP);
+        // Istantanea da ricostruire dopo un errore: si riprova subito (il
+        // ritardo `RETRY` c'è già stato).
+        let wait = if state.security.snapshot_dirty.load(Ordering::SeqCst) {
+            Duration::ZERO
+        } else {
+            match active.iter().map(|ban| ban.end.timestamp_millis()).min() {
+                // Un po' dopo la fine, perché la query usa `end > now`.
+                Some(end) => Duration::from_millis(u64::try_from(end - now).unwrap_or(0) + 50),
+                None => MAX_SLEEP,
+            }
+            .min(MAX_SLEEP)
+        };
         tokio::select! {
             () = cancel.cancelled() => return,
             () = state.security.ban_wake.notified() => {}
@@ -183,13 +197,18 @@ pub async fn run_ban_expiry(state: AppState, cancel: CancellationToken) {
             .iter()
             .filter(|old| !fresh.iter().any(|ban| ban.id == old.id))
             .collect();
-        if !gone.is_empty() {
+        let dirty = state.security.snapshot_dirty.swap(false, Ordering::SeqCst);
+        if !gone.is_empty() || dirty {
             if gone.iter().any(|ban| ban.scope.covers_sip()) {
                 state.security.acl_refresh.request();
             }
             if let Err(error) = rebuild_snapshot(&state).await {
                 // `active` resta com'è: al giro dopo i blocchi scaduti sono
-                // ancora «usciti» e la ricostruzione si riprova.
+                // ancora «usciti» e la ricostruzione si riprova; lo stesso
+                // per un blocco nuovo rimasto fuori dall'istantanea.
+                if dirty {
+                    state.security.snapshot_dirty.store(true, Ordering::SeqCst);
+                }
                 tracing::warn!("istantanea del firewall non ricostruita: {error:?}");
                 tokio::select! {
                     () = cancel.cancelled() => return,

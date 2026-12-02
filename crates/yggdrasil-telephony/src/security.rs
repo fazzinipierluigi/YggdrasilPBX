@@ -290,6 +290,8 @@ pub enum SecurityError {
     BanMax,
     #[error("memoria delle recidive fuori limite (da 1 ora a 30 giorni)")]
     Recidive,
+    #[error("la durata base del blocco supera la durata massima")]
+    BanBaseAboveMax,
 }
 
 impl From<SecurityError> for TelephonyError {
@@ -372,6 +374,11 @@ impl SecuritySettings {
         }
         if !RECIDIVE_S_RANGE.contains(&self.recidive_s) {
             return Err(SecurityError::Recidive);
+        }
+        // Con la base sopra il massimo ogni blocco durerebbe il massimo,
+        // senza che nessuno lo veda.
+        if self.ban_base_s > self.ban_max_s {
+            return Err(SecurityError::BanBaseAboveMax);
         }
         Ok(())
     }

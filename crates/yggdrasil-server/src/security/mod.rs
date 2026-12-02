@@ -112,6 +112,9 @@ pub struct SecurityShared {
     pub acl_refresh: AclRefresher,
     /// Sveglia la scadenza dei blocchi a ogni blocco nuovo o tolto.
     pub ban_wake: Arc<tokio::sync::Notify>,
+    /// Un blocco è cambiato nel DB ma l'istantanea non si è ricostruita: la
+    /// scadenza dei blocchi la riprova.
+    pub snapshot_dirty: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SecurityShared {
@@ -123,6 +126,7 @@ impl SecurityShared {
             detector: Arc::new(Mutex::new(Detector::new())),
             acl_refresh: AclRefresher::new(),
             ban_wake: Arc::new(tokio::sync::Notify::new()),
+            snapshot_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 

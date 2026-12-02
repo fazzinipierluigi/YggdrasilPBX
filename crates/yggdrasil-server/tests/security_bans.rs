@@ -471,6 +471,62 @@ fn ban_ip(ban: &Ban) -> IpAddr {
     ban.ip.parse().unwrap()
 }
 
+#[tokio::test]
+async fn a_ban_left_out_of_the_snapshot_is_applied_by_the_expiry_task() {
+    // Blocco nel DB ma istantanea non ricostruita (come dopo un errore di
+    // `rebuild_snapshot` in `apply_ban`): con il flag «sporco» la scadenza
+    // la ricostruisce, e il blocco web si applica senza aspettare un'uscita.
+    let fx = fixture().await;
+    let state = fx.state.clone();
+    let cancel = state.shutdown.clone();
+    let now = DateTime::now();
+    insert_ban(
+        &state.mongo.control(),
+        &Ban {
+            id: mongodb::bson::oid::ObjectId::new(),
+            ip: "198.51.100.34".to_string(),
+            rule: BanRule::Manual,
+            scope: BanScope::Web,
+            start: now,
+            end: after(now, 3600),
+            purge_at: after(now, 3600 + 86_400),
+            recidive: 0,
+            by: Some("admin".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        !state
+            .security
+            .snapshot()
+            .web_bans
+            .contains(&ip("198.51.100.34"))
+    );
+    state
+        .security
+        .snapshot_dirty
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let expiry = tokio::spawn(run_ban_expiry(state.clone(), cancel.clone()));
+    state.security.ban_wake.notify_one();
+    wait_until("blocco web nell'istantanea", || {
+        state
+            .security
+            .snapshot()
+            .web_bans
+            .contains(&ip("198.51.100.34"))
+    })
+    .await;
+    assert!(
+        !state
+            .security
+            .snapshot_dirty
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
+    cancel.cancel();
+    expiry.await.unwrap();
+}
+
 async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     for _ in 0..150 {
         if condition() {

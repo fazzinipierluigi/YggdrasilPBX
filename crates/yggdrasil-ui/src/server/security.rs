@@ -95,7 +95,8 @@ pub struct EventView {
     pub source: String,
     pub rule: Option<String>,
     pub ip: String,
-    /// `contato`, `ignorato_fidato`, `ignorato_acl`, `ricordato` o `blocco`.
+    /// `contato`, `ignorato_fidato`, `ignorato_spento`, `ignorato_acl`,
+    /// `ricordato` o `blocco`.
     pub outcome: String,
 }
 

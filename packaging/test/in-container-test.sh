@@ -374,8 +374,14 @@ tee_pid=$!
 
 http_pid=""
 https_pid=""
+# Ripristino da fare anche se un controllo fallisce (exit 1): una funzione
+# registrata in restore_on_exit gira in cleanup (sezione 16m, caso 6).
+restore_on_exit=""
 cleanup() {
     local pid
+    if [ -n "$restore_on_exit" ]; then
+        "$restore_on_exit" || true
+    fi
     for pid in $http_pid $https_pid; do
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -6263,6 +6269,14 @@ echo "-- 6. login web sbagliato 10 volte: 403 anche con le credenziali giuste; X
 # container ($PBX_IP), che non è un proxy fidato: il suo X-Forwarded-For
 # va ignorato. Da 127.0.0.1 (proxy fidato) l'X-Forwarded-For vale.
 cp -p "$config_file" /root/config.toml.16m
+# Se un controllo fallisce prima del ripristino, il file torna com'era
+# (stesso inode, proprietario e modo) prima della diagnostica.
+restore_16m_config() {
+    if [ -f /root/config.toml.16m ]; then
+        cat /root/config.toml.16m >"$config_file" && rm -f /root/config.toml.16m
+    fi
+}
+restore_on_exit=restore_16m_config
 python3 - "$config_file" <<'PYEOF'
 import sys
 path = sys.argv[1]
@@ -6331,6 +6345,7 @@ cat /root/config.toml.16m >"$config_file"
 check "config.toml di nuovo identico (direct_http su 127.0.0.1), root:yggdrasil 640" \
     test "$(cmp -s "$config_file" /root/config.toml.16m && echo identico) $(stat -c '%U:%G %a' "$config_file")" = "identico root:yggdrasil 640"
 rm -f /root/config.toml.16m
+restore_on_exit=""
 old_main_pid=$(svc_pid)
 old_asterisk_pid=$(asterisk_pid)
 check "riavvio del servizio ($init_system) in direct_http" svc_restart

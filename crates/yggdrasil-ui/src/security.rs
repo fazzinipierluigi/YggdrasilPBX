@@ -61,7 +61,7 @@ pub const BAN_MAX_LABEL: &str = "Durata massima (minuti)";
 pub const RECIDIVE_LABEL: &str = "Memoria delle recidive (minuti)";
 
 /// Impostazioni del rilevamento fuori dai limiti.
-pub const INVALID_SETTINGS: &str = "Impostazioni non valide: soglie da 1 a 1000, finestre da 1 a 1440 minuti, durata base da 1 minuto a 7 giorni, durata massima e memoria delle recidive da 1 ora a 30 giorni";
+pub const INVALID_SETTINGS: &str = "Impostazioni non valide: soglie da 1 a 1000, finestre da 1 a 1440 minuti, durata base da 1 minuto a 7 giorni e non oltre la durata massima, durata massima e memoria delle recidive da 1 ora a 30 giorni";
 /// Il controllo non si può eseguire (configurazione non impostata).
 pub const CHECK_UNAVAILABLE: &str = "Il controllo non è disponibile: riprova tra poco";
 
@@ -104,9 +104,10 @@ pub const RULES: [(&str, &str); 4] = [
 ];
 
 /// Esiti di un evento: valore e etichetta.
-pub const OUTCOMES: [(&str, &str); 5] = [
+pub const OUTCOMES: [(&str, &str); 6] = [
     ("contato", "Contato"),
     ("ignorato_fidato", "Ignorato: rete fidata"),
+    ("ignorato_spento", "Ignorato: regola spenta"),
     ("ignorato_acl", "Ignorato: già escluso dall'ACL"),
     ("ricordato", "Ricordato"),
     ("blocco", "Blocco"),

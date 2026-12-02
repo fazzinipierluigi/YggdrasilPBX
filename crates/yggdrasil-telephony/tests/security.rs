@@ -9,9 +9,9 @@ use yggdrasil_db::apply_pending;
 use yggdrasil_telephony::extension::Extension;
 use yggdrasil_telephony::security::{
     Access, Ban, BanRule, BanScope, Cidr, NetworkEntry, RuleSettings, SECURITY_MIGRATIONS,
-    SecuritySettings, Service, ServiceAccess, Verdict, Zone, active_bans, admitted, ban_duration,
-    ban_history, canonical_ip, insert_ban, last_ban, lift_ban, load_settings, save_settings,
-    validate_allowed_networks, verdict,
+    SecurityError, SecuritySettings, Service, ServiceAccess, Verdict, Zone, active_bans, admitted,
+    ban_duration, ban_history, canonical_ip, insert_ban, last_ban, lift_ban, load_settings,
+    save_settings, validate_allowed_networks, verdict,
 };
 
 fn ip(text: &str) -> IpAddr {
@@ -324,6 +324,19 @@ fn settings_limits_are_enforced() {
     assert!(ok(&|s| s.recidive_s = 3600));
     assert!(!ok(&|s| s.recidive_s = 3599));
     assert!(!ok(&|s| s.recidive_s = 2_592_001));
+    // La durata base non supera la massima (uguale sì).
+    assert!(ok(&|s| {
+        s.ban_base_s = 7200;
+        s.ban_max_s = 7200;
+    }));
+    let mut s = SecuritySettings {
+        ban_base_s: 604_800,
+        ban_max_s: 3600,
+        ..Default::default()
+    };
+    assert!(matches!(s.validate(), Err(SecurityError::BanBaseAboveMax)));
+    s.ban_max_s = 604_800;
+    assert!(s.validate().is_ok());
     // Una regola spenta con valori fuori limite non passa comunque.
     assert!(!ok(&|s| {
         s.sip_scan.enabled = false;

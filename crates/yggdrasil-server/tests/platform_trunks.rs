@@ -656,3 +656,35 @@ async fn a_revoked_or_deleted_trunk_leaves_the_implicit_zones() {
     delete_trunk(&state, &acme, "reg").await.unwrap();
     assert!(!trusted_as_trunk(&state, "192.0.2.30"));
 }
+
+/// Il rifiuto di un trunk approvato lo toglie dalle zone implicite come la
+/// revoca; un host condiviso da due trunk con registrazione resta fidato
+/// finché ne resta uno.
+#[tokio::test]
+async fn a_rejected_trunk_leaves_and_a_shared_host_stays_in_the_implicit_zones() {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = state(&mongo, tmp.path()).await;
+    let acme = tenant(&state, "acme").await;
+
+    create_trunk(&state, &acme, ip_trunk("gw", "192.0.2.50"))
+        .await
+        .unwrap();
+    approve(&state, "acme", "gw").await.unwrap();
+    assert!(trusted_as_trunk(&state, "192.0.2.50"));
+    reject(&state, "acme", "gw", Some("provider cambiato".to_string()))
+        .await
+        .unwrap();
+    assert!(!trusted_as_trunk(&state, "192.0.2.50"));
+
+    for name in ["reg1", "reg2"] {
+        create_trunk(&state, &acme, registration_trunk(name, "192.0.2.40"))
+            .await
+            .unwrap();
+    }
+    assert!(trusted_as_trunk(&state, "192.0.2.40"));
+    delete_trunk(&state, &acme, "reg1").await.unwrap();
+    assert!(trusted_as_trunk(&state, "192.0.2.40"));
+    delete_trunk(&state, &acme, "reg2").await.unwrap();
+    assert!(!trusted_as_trunk(&state, "192.0.2.40"));
+}
