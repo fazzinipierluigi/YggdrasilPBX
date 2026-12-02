@@ -342,14 +342,13 @@ Esiti della prova del Task 1: `docs/progress/tasks/2026-12-01-prova-sicurezza.md
      e un `"` nudo fa scartare la richiesta.
    - **Cosa cambia.**
      - `logger.conf`: `security.log => [json]security`; il lettore accetta solo righe JSON;
-     - il tipo è il primo campo del messaggio, l'IP l'ultima `RemoteAddress`;
-     - con un campo ripetuto l'evento conta per l'ultima `RemoteAddress` solo se dopo di essa
-       ci sono esattamente i campi che Asterisk scrive per quel tipo (`InvalidAccountID`:
-       nessuno; `ChallengeResponseFailed`: `Challenge`, `Response`, `ExpectedResponse`;
-       `SuccessfulAuth`: `UsingPassword`; `FailedACL`: `ACLName`); altrimenti si scarta, con un
-       contatore e un `debug` senza l'account. Scartare sempre gli eventi con campi ripetuti
-       non va: un Call-ID forgiato non impedisce l'autenticazione, e i tentativi di password
-       non sarebbero contati;
+     - il tipo è il primo campo del messaggio, l'IP sempre l'ultima `RemoteAddress`; l'evento
+       conta sempre, anche con campi ripetuti, senza scarti: scartare gli eventi ambigui
+       lascerebbe provare password senza essere contati (un Call-ID forgiato non impedisce
+       l'autenticazione), e la coda dopo la `RemoteAddress` non si può separare in modo
+       affidabile (`Response="x\",Challenge=\"y"`);
+     - la regola si basa sulla prova su Asterisk 22.11 (`run.sh inject`): va rifatta a ogni
+       aggiornamento di Asterisk;
      - `check-security` (controllo 5) avvisa se `logger.conf` non ha `[json]security`.
 
 ## Lasciato a chi costruisce

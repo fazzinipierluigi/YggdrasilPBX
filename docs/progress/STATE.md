@@ -665,7 +665,9 @@ righe di `security.log` scritte fra copia e svuotamento si perdono; `behind_prox
 con richieste da 127.0.0.1, non con un proxy vero; un telefono legittimo spostato fuori dalle
 reti ammesse si blocca dopo circa 3 tentativi; i trunk di un tenant sospeso restano fidati
 nelle zone HTTP fino al giro DNS (al massimo 10 min), mentre l'ACL generata li esclude subito;
-l'audit di piattaforma non ha ancora un limite di conservazione (Fase 11).
+l'audit di piattaforma non ha ancora un limite di conservazione (Fase 11); il parser di
+`security.log` si basa sulla prova su Asterisk 22.11: rifare `spike-security/run.sh inject` a
+ogni aggiornamento di Asterisk.
 
 **Non è ancora unito in `develop`.** Prossimo: review finale whole-branch e merge locale in
 `develop`; poi backup (catalogo §11).
