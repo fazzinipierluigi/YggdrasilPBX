@@ -219,7 +219,7 @@ Domande a cui rispondere, ognuna con l'evidenza (comando e output) nel documento
 **Interfaces:**
 - Consumes: Task 4.
 - Produces:
-  - Servizio unico per REST, web e TUI in `services/backup.rs`: `status`, `save_settings`, `run_now`, `delete`, `restore_tenant`, `mark_key_saved`, `reveal_key` (solo web e TUI locale, mai REST), ognuno con `PlatformCtx` e audit.
+  - Servizio unico per REST, web e TUI in `services/backup.rs`: `status`, `save_settings`, `run_now`, `delete`, `restore_tenant`, `mark_key_saved`, `reveal_key` (solo web, mai REST né TUI), ognuno con `PlatformCtx` e audit.
   - Rotte (autenticazione di piattaforma, come `security/rest.rs`): `GET /platform/backup`, `PUT /platform/backup/impostazioni`, `POST /platform/backup/esegui` (202 con il nome; il backup gira in un task), `GET /platform/backup/file/{nome}` (download in streaming, `Content-Disposition: attachment`), `DELETE /platform/backup/file/{nome}`, `POST /platform/backup/file/{nome}/ripristina` con `{"tenant": "slug"}`. Nome non valido → 400; inesistente → 404; lucchetto preso → 409; migrazioni sconosciute → 422 con i nomi.
   - `check-security`: controllo nuovo «backup» secondo la riga dei Valori; il numero dei controlli passa da 12 a 13.
 
