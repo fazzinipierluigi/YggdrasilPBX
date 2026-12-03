@@ -232,6 +232,7 @@ async fn state(
         hotdesk: HotDesk::new(astdb).with_orphan_min_age(std::time::Duration::ZERO),
         services: Default::default(),
         security: Default::default(),
+        backup: Default::default(),
         asterisk_config_dir: config_dir.to_path_buf(),
         asterisk_data_dir: config_dir.to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

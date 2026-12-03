@@ -154,6 +154,7 @@ fn app_state(env: &Env) -> AppState {
         hotdesk: yggdrasil_server::services::astdb::HotDesk::new(None),
         services: Default::default(),
         security: Default::default(),
+        backup: Default::default(),
         asterisk_config_dir: env.config_dir.clone(),
         asterisk_data_dir: env.data_dir.clone(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

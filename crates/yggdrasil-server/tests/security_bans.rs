@@ -64,6 +64,7 @@ fn state_for(
         hotdesk: Default::default(),
         services: Default::default(),
         security,
+        backup: Default::default(),
         asterisk_config_dir: config.to_path_buf(),
         asterisk_data_dir: config.to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

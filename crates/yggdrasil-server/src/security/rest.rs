@@ -134,7 +134,7 @@ fn ctx(admin: PlatformAdminId, client: Extension<ClientAddr>) -> PlatformCtx {
 /// Le modifiche (tutto tranne `GET`) senza `ClientAddr` sono rifiutate con
 /// 403: senza l'IP il controllo anti-chiusura fuori non si può fare, e `None`
 /// vale solo per la TUI.
-async fn require_client_addr(
+pub(crate) async fn require_client_addr(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {

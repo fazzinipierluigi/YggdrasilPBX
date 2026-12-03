@@ -64,6 +64,13 @@ pub enum ServiceError {
     /// Solo dalla sicurezza di piattaforma: il salvataggio renderebbe l'IP
     /// della richiesta non ammesso al servizio usato per salvare (409).
     LockOut { ip: String },
+    /// Solo dai backup: un backup o un ripristino è già in corso (409, con
+    /// il messaggio).
+    Busy { message: String },
+    /// Solo dai backup: operazione non riuscita, con un messaggio per
+    /// l'amministratore senza segreti (per esempio quale backup usare a mano
+    /// dopo un ripristino fallito) (500).
+    Failed { message: String },
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -82,10 +89,13 @@ impl ServiceError {
             | ServiceError::HostUnavailable { .. }
             | ServiceError::HostHeld { .. }
             | ServiceError::LockOut { .. }
+            | ServiceError::Busy { .. }
             | ServiceError::Modified => StatusCode::CONFLICT,
             ServiceError::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
             ServiceError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
-            ServiceError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            ServiceError::Failed { .. } | ServiceError::Internal => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
         }
     }
 
@@ -138,6 +148,8 @@ impl IntoResponse for ServiceError {
             | ServiceError::TooLarge { message, .. }
             | ServiceError::TooMany { message }
             | ServiceError::FileMissing { message }
+            | ServiceError::Busy { message }
+            | ServiceError::Failed { message }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
             ServiceError::LockOut { ip } => {
                 (status, super::security::lockout_message(&ip)).into_response()

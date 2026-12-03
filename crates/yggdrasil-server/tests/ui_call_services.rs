@@ -125,6 +125,7 @@ async fn fixture() -> Fixture {
         hotdesk: HotDesk::new(Some(backend)),
         services: Default::default(),
         security: Default::default(),
+        backup: Default::default(),
         asterisk_config_dir: dir.path().to_path_buf(),
         asterisk_data_dir: dir.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

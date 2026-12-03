@@ -249,6 +249,77 @@ impl BackupCtx {
     }
 }
 
+/// Contesto dei backup condiviso dal servizio (REST, pannello, TUI e
+/// pianificatore), costruito al primo uso: al primo avvio la configurazione
+/// di Asterisk in `platform_config` non c'è ancora, e dopo il setup i backup
+/// funzionano senza riavviare. Un tentativo fallito non resta in memoria: il
+/// successivo riprova.
+#[derive(Clone)]
+pub struct BackupShared {
+    inner: Arc<SharedInner>,
+}
+
+struct SharedInner {
+    dir: PathBuf,
+    ctx: tokio::sync::OnceCell<Arc<BackupCtx>>,
+}
+
+impl BackupShared {
+    /// Contesto da costruire al primo uso nella cartella `dir`.
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            inner: Arc::new(SharedInner {
+                dir,
+                ctx: tokio::sync::OnceCell::new(),
+            }),
+        }
+    }
+
+    /// Contesto già pronto (per le prove).
+    pub fn with_ctx(ctx: BackupCtx) -> Self {
+        Self {
+            inner: Arc::new(SharedInner {
+                dir: ctx.dir.clone(),
+                ctx: tokio::sync::OnceCell::new_with(Some(Arc::new(ctx))),
+            }),
+        }
+    }
+
+    /// Cartella dei backup.
+    pub fn dir(&self) -> &Path {
+        &self.inner.dir
+    }
+
+    /// Il contesto, costruito ora se manca ([`BackupCtx::from_platform`]).
+    pub async fn ctx(&self, mongo: &Arc<MongoContext>) -> Result<Arc<BackupCtx>, BackupError> {
+        self.inner
+            .ctx
+            .get_or_try_init(|| async {
+                BackupCtx::from_platform(mongo.clone(), self.inner.dir.clone())
+                    .await
+                    .map(Arc::new)
+            })
+            .await
+            .cloned()
+    }
+}
+
+/// Nella cartella dell'installazione.
+impl Default for BackupShared {
+    fn default() -> Self {
+        Self::new(PathBuf::from(BACKUP_DIR))
+    }
+}
+
+impl std::fmt::Debug for BackupShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackupShared")
+            .field("dir", &self.inner.dir)
+            .field("ready", &self.inner.ctx.initialized())
+            .finish()
+    }
+}
+
 /// Esegue `f`, che fa I/O bloccante (cifratura, file), senza fermare gli
 /// altri task: sul runtime multi-thread passa il thread a `block_in_place`.
 fn blocking<T>(f: impl FnOnce() -> T) -> T {
@@ -311,9 +382,44 @@ pub struct FinishedBackup {
 /// pianificati ed esito in `platform_config`.
 pub async fn run_backup(ctx: &BackupCtx, kind: BackupKind) -> Result<FinishedBackup, BackupError> {
     let lock = BackupLock::try_acquire(&ctx.dir)?;
-    let result = run_backup_locked(ctx, kind, &lock).await;
+    let result = run_backup_locked(ctx, kind, &lock, None).await;
     drop(lock);
     result
+}
+
+/// Backup prenotato: il lucchetto è preso e il nome scelto, così chi lo
+/// avvia in un task può rispondere subito con il nome (o con «già in
+/// corso»). Il lucchetto si rilascia alla fine di [`ReservedBackup::run`] o
+/// se il valore esce di scena senza partire.
+#[derive(Debug)]
+pub struct ReservedBackup {
+    lock: BackupLock,
+    kind: BackupKind,
+    name: String,
+}
+
+impl ReservedBackup {
+    /// Nome del file che il backup scriverà.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Esegue il backup prenotato (come [`run_backup`]).
+    pub async fn run(self, ctx: &BackupCtx) -> Result<FinishedBackup, BackupError> {
+        let result = run_backup_locked(ctx, self.kind, &self.lock, Some(self.name)).await;
+        drop(self.lock);
+        result
+    }
+}
+
+/// Prende il lucchetto e sceglie il nome di un backup, senza scriverlo.
+pub async fn reserve_backup(
+    ctx: &BackupCtx,
+    kind: BackupKind,
+) -> Result<ReservedBackup, BackupError> {
+    let lock = BackupLock::try_acquire(&ctx.dir)?;
+    let name = unique_name(ctx, kind).await;
+    Ok(ReservedBackup { lock, kind, name })
 }
 
 /// Backup con il lucchetto già preso dal chiamante; registra l'esito.
@@ -321,10 +427,11 @@ async fn run_backup_locked(
     ctx: &BackupCtx,
     kind: BackupKind,
     _lock: &BackupLock,
+    name: Option<String>,
 ) -> Result<FinishedBackup, BackupError> {
     let started = jiff::Timestamp::now();
     let clock = Instant::now();
-    let result = write_backup(ctx, kind, started).await;
+    let result = write_backup(ctx, kind, started, name).await;
     let outcome = Outcome {
         at: started,
         riuscito: result.is_ok(),
@@ -412,13 +519,17 @@ async fn write_backup(
     ctx: &BackupCtx,
     kind: BackupKind,
     started: jiff::Timestamp,
+    name: Option<String>,
 ) -> Result<FinishedBackup, BackupError> {
     blocking(|| remove_leftovers(&ctx.dir))?;
     check_space(ctx)?;
     let (backup_settings, _) = settings::load(&ctx.mongo.control())
         .await
         .map_err(|e| BackupError::Settings(e.to_string()))?;
-    let name = unique_name(ctx, kind).await;
+    let name = match name {
+        Some(name) => name,
+        None => unique_name(ctx, kind).await,
+    };
     let mut writer = ArchiveWriter::create(&ctx.dir, &name, ctx.keys.recipient())?;
     let part = ctx.dir.join(format!("{name}.part"));
 
@@ -1169,7 +1280,7 @@ pub async fn restore_tenant(
     };
 
     // Passo 2: backup di sicurezza dell'intero sistema.
-    let safety = run_backup_locked(ctx, BackupKind::PreRestore, &lock)
+    let safety = run_backup_locked(ctx, BackupKind::PreRestore, &lock, None)
         .await
         .map_err(|e| match e {
             BackupError::NoSpace { need, free } => RestoreError::NoSpace { need, free },

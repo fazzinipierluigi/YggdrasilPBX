@@ -13,6 +13,7 @@
 
 pub mod astdb;
 pub mod audit;
+pub mod backup;
 pub mod cdr;
 pub mod classes;
 pub mod conferences;

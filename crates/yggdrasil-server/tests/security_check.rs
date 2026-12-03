@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use yggdrasil_server::Mode;
 use yggdrasil_server::security::RuntimeStatus;
 use yggdrasil_server::security::check::{
-    CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, exit_code, is_weak_password,
-    logger_security_is_json, mongodb_uri, parse_proc_status, parse_runtime_doc, render_report,
-    run_checks, startup_findings,
+    BackupCheckInput, CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, exit_code,
+    is_weak_password, logger_security_is_json, mongodb_uri, parse_proc_status, parse_runtime_doc,
+    render_report, run_checks, startup_findings,
 };
 use yggdrasil_telephony::security::{
     Access, Cidr, NetworkEntry, RuleSettings, SecuritySettings, Zone,
@@ -57,8 +57,24 @@ fn healthy() -> CheckInput {
         acl_truncated: false,
         unresolved_trunks: Vec::new(),
         unverifiable: Vec::new(),
+        backup: healthy_backup(),
         now: now(),
     }
+}
+
+/// Backup pianificati riusciti un'ora fa, chiave salvata, cartella 0700.
+fn healthy_backup() -> BackupCheckInput {
+    BackupCheckInput {
+        scheduled: true,
+        last_success: Some(hours_ago(1)),
+        last_failed: false,
+        key_saved: true,
+        dir_mode: Some(0o700),
+    }
+}
+
+fn hours_ago(hours: i64) -> jiff::Timestamp {
+    jiff::Timestamp::from_second(now().as_second() - hours * 3600).unwrap()
 }
 
 fn level(results: &[CheckResult], id: u8) -> CheckLevel {
@@ -70,10 +86,10 @@ fn find(results: &[CheckResult], id: u8) -> &CheckResult {
 }
 
 #[test]
-fn healthy_input_has_twelve_ok_results_in_spec_order() {
+fn healthy_input_has_thirteen_ok_results_in_spec_order() {
     let results = run_checks(&healthy());
     let ids: Vec<u8> = results.iter().map(|r| r.id).collect();
-    assert_eq!(ids, (1..=12).collect::<Vec<u8>>());
+    assert_eq!(ids, (1..=13).collect::<Vec<u8>>());
     assert!(results.iter().all(|r| r.level == CheckLevel::Ok));
     for (result, (id, title, _)) in results.iter().zip(CHECK_TEXTS) {
         assert_eq!((result.id, result.title.as_str()), (id, title));
@@ -353,7 +369,7 @@ fn exit_code_is_1_only_with_errors() {
     let results = run_checks(&error);
     assert_eq!(exit_code(&results), 1);
     let report = render_report(&results);
-    assert_eq!(report.lines().count(), 12);
+    assert_eq!(report.lines().count(), 13);
     assert!(report.contains("[errore] 9."));
     assert!(report.contains("[ok] 1."));
 }
@@ -463,6 +479,63 @@ fn mongodb_uri_accepts_export_and_spaces_around_equals() {
     assert_eq!(mongodb_uri(None, &config), "mongodb://localhost:27017/");
 }
 
+#[test]
+fn backup_check_errors_after_48h() {
+    let mut input = healthy();
+    input.backup.last_success = Some(hours_ago(47));
+    assert_eq!(level(&run_checks(&input), 13), CheckLevel::Ok);
+    input.backup.last_success = Some(hours_ago(49));
+    let results = run_checks(&input);
+    assert_eq!(level(&results, 13), CheckLevel::Error);
+    assert!(find(&results, 13).remedy.contains("48"), "{results:?}");
+    assert_eq!(exit_code(&results), 1);
+    // L'ultimo tentativo è fallito, ma uno riuscito c'è da meno di 48 ore.
+    input.backup.last_success = Some(hours_ago(30));
+    input.backup.last_failed = true;
+    assert_eq!(level(&run_checks(&input), 13), CheckLevel::Ok);
+    // Mai riuscito, con un tentativo fallito: errore.
+    input.backup.last_success = None;
+    assert_eq!(level(&run_checks(&input), 13), CheckLevel::Error);
+    // Mai tentato (installazione nuova): solo un avviso.
+    input.backup.last_failed = false;
+    assert_eq!(level(&run_checks(&input), 13), CheckLevel::Warning);
+    // Senza backup pianificati non conta l'età.
+    input.backup.scheduled = false;
+    input.backup.last_success = Some(hours_ago(24 * 30));
+    assert_eq!(level(&run_checks(&input), 13), CheckLevel::Ok);
+}
+
+#[test]
+fn backup_check_warns_when_key_not_saved() {
+    let mut input = healthy();
+    input.backup.key_saved = false;
+    let results = run_checks(&input);
+    assert_eq!(level(&results, 13), CheckLevel::Warning);
+    assert!(
+        find(&results, 13).remedy.contains("chiave di recupero"),
+        "{results:?}"
+    );
+    assert_eq!(exit_code(&results), 0);
+    // Con un backup vecchio l'errore prevale e l'avviso resta nel testo.
+    input.backup.last_success = Some(hours_ago(72));
+    let results = run_checks(&input);
+    assert_eq!(level(&results, 13), CheckLevel::Error);
+    assert!(find(&results, 13).remedy.contains("chiave di recupero"));
+}
+
+#[test]
+fn backup_check_warns_on_dir_mode() {
+    let mut input = healthy();
+    for mode in [Some(0o750), Some(0o755), Some(0o777), None] {
+        input.backup.dir_mode = mode;
+        let results = run_checks(&input);
+        assert_eq!(level(&results, 13), CheckLevel::Warning, "{mode:?}");
+        assert!(find(&results, 13).remedy.contains("0700"), "{results:?}");
+    }
+    input.backup.dir_mode = Some(0o700);
+    assert_eq!(level(&run_checks(&input), 13), CheckLevel::Ok);
+}
+
 /// Con MongoDB: senza documento `security_runtime` i controlli 5, 6 e 10 sono
 /// avvisi «non verificabile».
 #[tokio::test]
@@ -494,4 +567,6 @@ async fn cli_without_runtime_reports_unverifiable_as_warnings() {
     }
     // Piattaforma mai inizializzata su un database vuoto.
     assert_eq!(level(&results, 9), CheckLevel::Error);
+    // Backup mai tentati, chiave non salvata: avviso, non errore.
+    assert_eq!(level(&results, 13), CheckLevel::Warning);
 }
