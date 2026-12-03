@@ -1,8 +1,10 @@
 //! Backup e ripristino: archivio cifrato, manifesto e chiavi, impostazioni,
-//! operazioni (backup, elenco, ripristino di un tenant) e pianificatore.
+//! operazioni (backup, elenco, ripristino di un tenant), pianificatore e
+//! riga di comando (`yggdrasil backup` e `yggdrasil restore`).
 
 pub mod archive;
 pub mod catalog;
+pub mod cli;
 pub mod manifest;
 pub mod mongo;
 pub mod ops;

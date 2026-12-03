@@ -196,6 +196,22 @@ impl KeyRing {
         }
     }
 
+    /// Identità lette da un testo nella forma del file delle chiavi (una per
+    /// riga; righe vuote e commenti ignorati), per esempio una chiave di
+    /// recupero passata a `yggdrasil restore --chiave`.
+    pub fn from_text(text: &str) -> Result<KeyRing, ArchiveError> {
+        let identities = parse_keys(text)?;
+        if identities.is_empty() {
+            return Err(ArchiveError::InvalidKey);
+        }
+        Ok(KeyRing { identities })
+    }
+
+    /// Le identità private, nell'ordine del file.
+    pub fn secrets(&self) -> Vec<SecretString> {
+        self.identities.iter().map(|i| i.to_string()).collect()
+    }
+
     /// Destinatario della prima identità: con questo si cifra.
     pub fn recipient(&self) -> age::pq::Recipient {
         self.identities[0].to_public()

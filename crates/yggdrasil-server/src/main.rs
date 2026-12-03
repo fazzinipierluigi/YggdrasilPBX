@@ -286,6 +286,13 @@ fn redact_mongo_uri(uri: &str) -> String {
     )
 }
 
+/// Log dei comandi `backup` e `restore` su stderr: stdout resta per i
+/// risultati (`backup chiave` stampa solo l'identità).
+fn init_cli_logging() {
+    let (layer, _handle) = yggdrasil_server::logging::build_bootstrap_layer();
+    tracing_subscriber::registry().with(layer).init();
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -294,6 +301,14 @@ async fn main() -> ExitCode {
     }
     if args.first().map(String::as_str) == Some("check-security") {
         return check_security_main(&args[1..]).await;
+    }
+    if args.first().map(String::as_str) == Some("backup") {
+        init_cli_logging();
+        return ExitCode::from(yggdrasil_server::backup::cli::backup_main(&args[1..]).await);
+    }
+    if args.first().map(String::as_str) == Some("restore") {
+        init_cli_logging();
+        return ExitCode::from(yggdrasil_server::backup::cli::restore_main(&args[1..]).await);
     }
     service_main().await;
     ExitCode::SUCCESS

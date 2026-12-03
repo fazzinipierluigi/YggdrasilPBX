@@ -25,6 +25,9 @@ pub const BAN_ADD: &str = "security.ban.add";
 pub const BAN_REMOVE: &str = "security.ban.remove";
 /// Regole e durate cambiate; il soggetto è `regole`, senza valori.
 pub const SETTINGS_SET: &str = "security.settings.set";
+/// Ripristino completo da riga di comando (utente `cli`); il soggetto è il
+/// nome del file di backup.
+pub const BACKUP_RESTORE_FULL: &str = "backup.restore.full";
 
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

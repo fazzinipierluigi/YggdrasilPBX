@@ -239,6 +239,27 @@ impl BackupCtx {
         })
     }
 
+    /// Come [`BackupCtx::from_platform`] ma senza `platform_config`
+    /// `asterisk` (macchina nuova, solo per il ripristino completo): percorsi
+    /// vuoti, il ripristino legge quelli giusti dopo aver scritto i database.
+    pub fn without_platform(
+        mongo: Arc<MongoContext>,
+        dir: PathBuf,
+    ) -> Result<BackupCtx, BackupError> {
+        prepare_dir(&dir)?;
+        let keys = KeyRing::load_or_create(&dir)?;
+        Ok(BackupCtx {
+            mongo,
+            dir,
+            data_dir: PathBuf::new(),
+            config_dir: PathBuf::new(),
+            keys,
+            free_space_override: None,
+            #[cfg(feature = "test-fixtures")]
+            fail_at: std::sync::Mutex::new(None),
+        })
+    }
+
     fn sounds_dir(&self, slug: &str) -> PathBuf {
         yggdrasil_asterisk_supervisor::sounds_base_dir(&self.data_dir).join(slug)
     }
@@ -251,7 +272,7 @@ impl BackupCtx {
 
 /// Esegue `f`, che fa I/O bloccante (cifratura, file), senza fermare gli
 /// altri task: sul runtime multi-thread passa il thread a `block_in_place`.
-fn blocking<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn blocking<T>(f: impl FnOnce() -> T) -> T {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(f)
@@ -815,7 +836,7 @@ fn sibling(target: &Path, suffix: &str) -> PathBuf {
     target.with_file_name(format!(".{name}{suffix}"))
 }
 
-fn remove_dir_if_exists(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_dir_if_exists(path: &Path) -> io::Result<()> {
     match std::fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -824,7 +845,7 @@ fn remove_dir_if_exists(path: &Path) -> io::Result<()> {
 }
 
 /// Scrive un membro in un file nuovo sotto `root`.
-fn extract_to(root: &Path, rel: &str, reader: &mut dyn Read) -> io::Result<()> {
+pub(crate) fn extract_to(root: &Path, rel: &str, reader: &mut dyn Read) -> io::Result<()> {
     let dest = root.join(rel);
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
