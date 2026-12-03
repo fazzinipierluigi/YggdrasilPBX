@@ -650,12 +650,6 @@ async fn service_main() {
             }
         }
     }
-    // Cartella dei backup (0700) e chiavi, prima dei task che le usano. Un
-    // errore non ferma la telefonia: resta nel log, e il contesto si
-    // ricostruisce al primo uso (REST, pannello, pianificatore).
-    if let Err(error) = state.backup.ctx(&state.mongo).await {
-        tracing::warn!("backup non ancora disponibili: {error}");
-    }
     // Stato osservato per `yggdrasil check-security`: subito e ogni minuto.
     let runtime_writer = tokio::spawn(yggdrasil_server::security::run_runtime_writer(
         state.clone(),

@@ -542,7 +542,7 @@ pub fn render_report(results: &[CheckResult]) -> String {
     let mut out = String::new();
     for check in results {
         let level = check.level.label();
-        if check.level == CheckLevel::Ok {
+        if check.level == CheckLevel::Ok && check.remedy.is_empty() {
             out.push_str(&format!("[{level}] {}. {}\n", check.id, check.title));
         } else {
             out.push_str(&format!(

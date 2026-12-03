@@ -717,6 +717,13 @@ async fn apply(
 
     // Passo 4: file nelle loro cartelle.
     let data_dir = effective_data_dir(ctx).await;
+    // Senza cartella dei dati i percorsi sarebbero relativi alla cartella da
+    // cui si lancia il comando: meglio fermarsi che scrivere lì.
+    if data_dir.as_os_str().is_empty() {
+        return Err(FullRestoreError::Partial(
+            "cartella dei dati di Asterisk non impostata (platform_config asterisk)".to_string(),
+        ));
+    }
     blocking(|| place_files(manifest, staging, &data_dir))
         .map_err(|e| FullRestoreError::Partial(format!("estrazione dei file: {e}")))?;
 

@@ -521,6 +521,9 @@ fn backup_check_is_ok_with_a_note_when_internal_backups_are_disabled() {
     assert_eq!(level(&results, 13), CheckLevel::Ok);
     let report = render_report(&results);
     assert_eq!(find(&results, 13).remedy, "Backup interni disattivati");
+    // La nota compare anche nel rapporto della CLI (spec §8.6).
+    assert!(report.contains("[ok] 13."), "{report}");
+    assert!(report.contains("Backup interni disattivati"), "{report}");
     assert!(!report.contains("chiave di recupero"), "{report}");
     assert!(!report.contains("modo"), "{report}");
     // Spenti ma con un backup nella cartella: avvisi come prima.

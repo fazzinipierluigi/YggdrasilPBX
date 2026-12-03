@@ -15,15 +15,15 @@
 //! dopo la conferma: non è mai nell'HTML della pagina.
 
 use crate::backup::{
-    CANCEL, COLUMN_DATE, COLUMN_KIND, COLUMN_NAME, COLUMN_SIZE, COLUMN_TENANTS, CONFIRM_RUN,
-    CONFIRM_SHOW_KEY, DELETE, DISABLED_NOTICE, DOWNLOAD, DURATION_LABEL, ERROR_LABEL, KEEP_HINT,
-    KEEP_LABEL, KEEP_MAX, KEEP_MIN, KEY_MARKED_SAVED, KEY_NOT_SAVED, KEY_SAVED_BUTTON,
-    KEY_SHOWN_HINT, LAST_OUTCOME_LABEL, NEXT_LABEL, NO_BACKUPS, NO_NEXT, NO_OUTCOME,
-    OUTCOME_FAILED, OUTCOME_OK, PAGE_DESCRIPTION, PAGE_TITLE, RESTORE_SLUG_LABEL, RESTORE_TENANT,
-    RESTORE_TENANT_LABEL, RUN_NOW, SAVE_SETTINGS, SCHEDULED_LABEL, SETTINGS_SAVED, SHOW_KEY,
-    TAB_SCHEDULE, TAB_STATUS, TABLE_TITLE, TIME_LABEL, VOICEMAIL_LABEL, confirm_delete,
-    confirm_restore, duration_label, is_backup_name, kind_label, restore_confirmed, restored,
-    run_started, safety_backup, size_label, tenants_label,
+    ACTIONS, CANCEL, COLUMN_DATE, COLUMN_KIND, COLUMN_NAME, COLUMN_SIZE, COLUMN_TENANTS,
+    CONFIRM_RUN, CONFIRM_SHOW_KEY, DELETE, DISABLED_NOTICE, DOWNLOAD, DURATION_LABEL, ERROR_LABEL,
+    KEEP_HINT, KEEP_LABEL, KEEP_MAX, KEEP_MIN, KEY_MARKED_SAVED, KEY_NOT_SAVED, KEY_SAVED_BUTTON,
+    KEY_SHOWN_HINT, LAST_OUTCOME_LABEL, LOADING, NEXT_LABEL, NO_BACKUPS, NO_NEXT, NO_OUTCOME,
+    OUTCOME_FAILED, OUTCOME_OK, PAGE_DESCRIPTION, PAGE_TITLE, RECOVERY_KEY_LABEL,
+    RESTORE_SLUG_LABEL, RESTORE_TENANT, RESTORE_TENANT_LABEL, RUN_NOW, SAVE_SETTINGS, SAVING,
+    SCHEDULED_LABEL, SETTINGS_SAVED, SHOW_KEY, TAB_SCHEDULE, TAB_STATUS, TABLE_TITLE, TIME_LABEL,
+    VOICEMAIL_LABEL, confirm_delete, confirm_restore, duration_label, is_backup_name, kind_label,
+    restore_confirmed, restored, run_started, safety_backup, size_label, tenants_label,
 };
 use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
 use crate::components::ui::alert_dialog::{
@@ -275,7 +275,7 @@ fn DialogTriggerButton(
         .into_any(),
         None => view! {
             <AlertDialogTrigger variant=trigger_variant size=ButtonSize::Sm>
-                {move || if pending.is_some_and(|pending| pending.get()) { "In corso…" } else { trigger }}
+                {move || if pending.is_some_and(|pending| pending.get()) { LOADING } else { trigger }}
             </AlertDialogTrigger>
         }
         .into_any(),
@@ -505,7 +505,7 @@ fn RevealKey() -> impl IntoView {
                         <AlertTitle>{SHOW_KEY}</AlertTitle>
                         <AlertDescription>{KEY_SHOWN_HINT}</AlertDescription>
                     </Alert>
-                    <CopyField label="Chiave di recupero" id="recovery-key" value=key.chiave />
+                    <CopyField label=RECOVERY_KEY_LABEL id="recovery-key" value=key.chiave />
                 </div>
             }
         })
@@ -582,7 +582,7 @@ fn ScheduleTab(settings: BackupSettingsView) -> impl IntoView {
                         </div>
                         <div>
                             <Button attr:r#type="submit" attr:disabled=move || pending.get()>
-                                {move || if pending.get() { "Salvataggio…" } else { SAVE_SETTINGS }}
+                                {move || if pending.get() { SAVING } else { SAVE_SETTINGS }}
                             </Button>
                         </div>
                     </div>
@@ -634,7 +634,7 @@ fn BackupTable(rows: Vec<BackupFileRow>) -> impl IntoView {
                             <TableHead class="text-right">{COLUMN_SIZE}</TableHead>
                             <TableHead>{COLUMN_TENANTS}</TableHead>
                             <TableHead class="text-right">
-                                <span class="sr-only">"Azioni"</span>
+                                <span class="sr-only">{ACTIONS}</span>
                             </TableHead>
                         </TableRow>
                     </TableHeader>

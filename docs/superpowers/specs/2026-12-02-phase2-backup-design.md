@@ -149,7 +149,7 @@ Formato [age](https://age-encryption.org/v1) con il crate `age` (Rust puro, MIT/
 destinatario ibrido post-quantistico `age::pq` (ML-KEM-768 + X25519, identità `AGE-SECRET-KEY-PQ-1…`): dalla 0.13 i tipi X25519 classici sono deprecati (prova del Task 1). Motivo: i backup contengono password SIP e dei trunk in chiaro (lo
 schema attuale le conserva così) e un file scaricato esce dalla macchina.
 
-- **Chiave del backup.** Al primo avvio dopo l'aggiornamento il servizio genera un'identità
+- **Chiave del backup.** Al primo uso (primo backup, «Mostra chiave» o `yggdrasil backup chiave`), non all'avvio, il servizio genera un'identità
   age e la salva in `/var/lib/yggdrasil/backups/chiavi.age-identity` (0600). Il file può
   contenere più identità, una per riga: si cifra sempre con la **prima**, si decifra provandole
   tutte. La parte pubblica serve a cifrare, la privata a ripristinare.
@@ -163,7 +163,7 @@ schema attuale le conserva così) e un file scaricato esce dalla macchina.
 - Niente rotazione della chiave in questo pezzo (Fase 11).
 
 ### 5.3 Proprietario, cartella e lucchetto
-- La cartella `/var/lib/yggdrasil/backups` la crea il servizio all'avvio (0700) se manca.
+- La cartella `/var/lib/yggdrasil/backups` la crea il servizio al primo uso (0700), non all'avvio, se manca.
   `install.sh` non la crea: sotto `/var/lib/yggdrasil` root non crea né modifica nulla
   (invariante di `install.sh`).
 - Tutti i file (backup, chiavi) sono dell'utente `yggdrasil`. I comandi `yggdrasil backup`,
@@ -357,7 +357,7 @@ backup non ha modo 0700.
 
 ## 9. Packaging e prove
 
-- La cartella `/var/lib/yggdrasil/backups` la crea il servizio (§5.3); è già dentro
+- La cartella `/var/lib/yggdrasil/backups` la crea il servizio al primo uso (§5.3); è già dentro
   `ReadWritePaths`. Le unit systemd e OpenRC e `install.sh` non cambiano.
 - `docs/mongodb.md` e il README del packaging: sezione backup (cosa c'è, cosa no, chiave di
   recupero, `yggdrasil.env` e `config.toml` da salvare a parte, ripristino su macchina nuova).

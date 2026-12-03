@@ -37,12 +37,36 @@ pub const DURATION_LABEL: &str = "Durata";
 pub const ERROR_LABEL: &str = "Errore";
 
 /// Al posto dell'avviso sulla chiave quando i backup interni sono disattivati.
-pub const DISABLED_NOTICE: &str = "Backup interni disattivati. Se usi un sistema di backup esterno puoi lasciarli spenti; per attivarli apri la scheda Pianificazione.";
+pub const DISABLED_NOTICE: &str = "Backup interni disattivati. Se usi un sistema di backup esterno puoi lasciarli spenti; per attivarli abilita il backup pianificato nelle impostazioni dei backup.";
 /// Avviso finché nessun amministratore ha confermato di aver salvato la
 /// chiave di recupero.
-pub const KEY_NOT_SAVED: &str = "Chiave di recupero non salvata: senza questa chiave i backup non si leggono su un'altra macchina. Mostrala, conservala fuori da questa macchina e conferma con «Ho salvato la chiave».";
+pub const KEY_NOT_SAVED: &str = "Chiave di recupero non salvata: senza questa chiave i backup non si leggono su un'altra macchina. Leggila, conservala fuori da questa macchina e conferma di averla salvata dal pannello web.";
 /// Nella TUI la chiave non si mostra: come leggerla.
 pub const KEY_NOT_SAVED_TUI_HINT: &str = "La chiave si legge dal pannello web («Mostra chiave di recupero») o con il comando «yggdrasil backup chiave».";
+
+// --- Etichette brevi e stati (pannello e TUI) -----------------------------
+
+pub const YES: &str = "Sì";
+pub const NO: &str = "No";
+pub const SCHEDULED_SHORT: &str = "Pianificato";
+pub const KEPT: &str = "conservati";
+pub const VOICEMAIL_SHORT: &str = "segreterie";
+pub const VERSION: &str = "versione";
+/// Stato di un pulsante mentre l'operazione gira.
+pub const LOADING: &str = "In corso…";
+pub const SAVING: &str = "Salvataggio…";
+/// Lettura dello stato nella TUI.
+pub const READING: &str = "Lettura in corso…";
+/// Intestazione (solo per gli screen reader) della colonna dei pulsanti.
+pub const ACTIONS: &str = "Azioni";
+pub const RECOVERY_KEY_LABEL: &str = "Chiave di recupero";
+/// Suggerimenti dei tasti della TUI.
+pub const KEY_HINT_CHOOSE: &str = "scegli";
+pub const KEY_HINT_RUN: &str = "esegui ora";
+pub const KEY_HINT_SETTINGS: &str = "impostazioni";
+pub const KEY_HINT_RESTORE: &str = "ripristina un tenant";
+pub const KEY_HINT_DELETE: &str = "cancella";
+pub const KEY_HINT_REFRESH: &str = "aggiorna";
 
 // --- Pulsanti ----------------------------------------------------------------
 
@@ -111,8 +135,8 @@ pub fn kind_label(kind: Option<&str>) -> String {
 /// Segreterie incluse: «Sì», «No» o «—» se non si sa.
 pub fn voicemail_label(included: Option<bool>) -> &'static str {
     match included {
-        Some(true) => "Sì",
-        Some(false) => "No",
+        Some(true) => YES,
+        Some(false) => NO,
         None => "—",
     }
 }

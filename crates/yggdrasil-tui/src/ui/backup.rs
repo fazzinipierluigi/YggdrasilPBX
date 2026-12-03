@@ -17,13 +17,15 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 
 use yggdrasil_ui::backup::{
-    CONFIRM_RUN, DISABLED_NOTICE, DURATION_LABEL, ERROR_LABEL, KEEP_HINT, KEEP_LABEL,
-    KEY_NOT_SAVED, KEY_NOT_SAVED_TUI_HINT, LAST_OUTCOME_LABEL, NEXT_LABEL, NO_BACKUPS, NO_NEXT,
-    NO_OUTCOME, OUTCOME_FAILED, OUTCOME_OK, RESTORE_NO_TENANTS, RESTORE_SLUG_LABEL,
-    RESTORE_TENANT_LABEL, RUN_NOW, SCHEDULED_LABEL, SETTINGS_SAVED, SLUG_MISMATCH, TAB_SCHEDULE,
-    TABLE_TITLE, TIME_LABEL, VOICEMAIL_LABEL, confirm_delete, confirm_restore, duration_label,
-    kind_label, parse_keep, parse_time, restore_confirmed, restored, run_started, safety_backup,
-    size_label, tenants_label, voicemail_label,
+    CONFIRM_RUN, DISABLED_NOTICE, DURATION_LABEL, ERROR_LABEL, KEEP_HINT, KEEP_LABEL, KEPT,
+    KEY_HINT_CHOOSE, KEY_HINT_DELETE, KEY_HINT_REFRESH, KEY_HINT_RESTORE, KEY_HINT_RUN,
+    KEY_HINT_SETTINGS, KEY_NOT_SAVED, KEY_NOT_SAVED_TUI_HINT, LAST_OUTCOME_LABEL, NEXT_LABEL, NO,
+    NO_BACKUPS, NO_NEXT, NO_OUTCOME, OUTCOME_FAILED, OUTCOME_OK, READING, RESTORE_NO_TENANTS,
+    RESTORE_SLUG_LABEL, RESTORE_TENANT_LABEL, RUN_NOW, SCHEDULED_LABEL, SCHEDULED_SHORT,
+    SETTINGS_SAVED, SLUG_MISMATCH, TAB_SCHEDULE, TABLE_TITLE, TIME_LABEL, VERSION, VOICEMAIL_LABEL,
+    VOICEMAIL_SHORT, YES, confirm_delete, confirm_restore, duration_label, kind_label, parse_keep,
+    parse_time, restore_confirmed, restored, run_started, safety_backup, size_label, tenants_label,
+    voicemail_label,
 };
 use yggdrasil_ui::pages::dashboard::format_restart;
 use yggdrasil_ui::server::{
@@ -156,15 +158,15 @@ impl BackupView {
     }
 
     pub fn keys(&self) -> Vec<KeyHint> {
-        let mut keys = vec![("↑↓", "scegli"), ("e", "esegui ora")];
+        let mut keys = vec![("↑↓", KEY_HINT_CHOOSE), ("e", KEY_HINT_RUN)];
         if self.status.is_some() {
-            keys.push(("i", "impostazioni"));
+            keys.push(("i", KEY_HINT_SETTINGS));
         }
         if self.selected_file().is_some() {
-            keys.push(("r", "ripristina un tenant"));
-            keys.push(("x", "cancella"));
+            keys.push(("r", KEY_HINT_RESTORE));
+            keys.push(("x", KEY_HINT_DELETE));
         }
-        keys.push(("u", "aggiorna"));
+        keys.push(("u", KEY_HINT_REFRESH));
         keys
     }
 
@@ -177,7 +179,7 @@ impl BackupView {
         match &self.status {
             Some(status) => status_lines(status, self.selected, &mut lines, &mut selected_line),
             None if self.error.is_none() => {
-                lines.push(Line::styled("Lettura in corso…", muted_style()));
+                lines.push(Line::styled(READING, muted_style()));
             }
             None => {}
         }
@@ -267,12 +269,12 @@ fn status_lines(
     let settings = &status.impostazioni;
     lines.push(Line::styled(TAB_SCHEDULE, bold()));
     let scheduled = if settings.pianificato {
-        format!("Sì, alle {}", settings.ora)
+        format!("{YES}, alle {}", settings.ora)
     } else {
-        "No".to_string()
+        NO.to_string()
     };
     lines.push(Line::raw(format!(
-        "  Pianificato: {scheduled} · conservati {} · segreterie {}",
+        "  {SCHEDULED_SHORT}: {scheduled} · {KEPT} {} · {VOICEMAIL_SHORT} {}",
         settings.conserva,
         voicemail_label(Some(settings.includi_segreterie))
     )));
@@ -304,10 +306,10 @@ fn status_lines(
         let version = file
             .versione
             .as_deref()
-            .map_or(String::new(), |version| format!(" · versione {version}"));
+            .map_or(String::new(), |version| format!(" · {VERSION} {version}"));
         lines.push(Line::styled(
             format!(
-                "    {} · segreterie {}{version} · {}",
+                "    {} · {VOICEMAIL_SHORT} {}{version} · {}",
                 tenants_label(&file.tenants),
                 voicemail_label(file.segreterie),
                 file.nome
@@ -346,7 +348,7 @@ fn delete_confirm(file: &BackupFileRow) -> Confirm {
 }
 
 fn yes_no() -> Vec<(String, String)> {
-    vec![("true".into(), "Sì".into()), ("false".into(), "No".into())]
+    vec![("true".into(), YES.into()), ("false".into(), NO.into())]
 }
 
 fn settings_form(settings: &BackupSettingsView) -> FormOverlay {
