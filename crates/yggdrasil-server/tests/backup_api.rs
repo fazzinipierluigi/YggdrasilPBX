@@ -963,7 +963,19 @@ async fn non_platform_user_gets_401_or_403() {
 
 #[tokio::test]
 async fn disabled_status_builds_no_context_folder_or_key() {
-    let fx = fixture().await;
+    // Come in produzione dopo il setup: configurazione di Asterisk presente,
+    // contesto dei backup non ancora costruito.
+    let fx = fixture_with(false).await;
+    fx.state
+        .mongo
+        .control()
+        .collection::<Document>("platform_config")
+        .insert_one(asterisk_document(
+            &fx.state.asterisk_data_dir,
+            &fx.state.asterisk_config_dir,
+        ))
+        .await
+        .unwrap();
     assert!(!fx.dir.exists());
     let reply = send(&fx, Method::GET, "/platform/backup", None).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
@@ -1006,8 +1018,19 @@ async fn disabled_flag_is_true_only_without_schedule_and_backups() {
 
 #[tokio::test]
 async fn context_is_built_on_first_use_after_setup() {
-    // Primo avvio: la configurazione di Asterisk non c'è ancora.
+    // Primo avvio: la configurazione di Asterisk non c'è ancora. Con i
+    // backup interni spenti (predefinito) lo stato non costruisce il
+    // contesto: si accendono, così lo stato ne ha bisogno.
     let fx = fixture_with(false).await;
+    yggdrasil_server::backup::settings::save_settings(
+        &fx.state.mongo.control(),
+        &yggdrasil_server::backup::settings::BackupSettings {
+            pianificato: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let reply = send(&fx, Method::GET, "/platform/backup", None).await;
     assert_eq!(
         reply.status,
