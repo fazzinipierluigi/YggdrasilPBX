@@ -16,14 +16,14 @@
 
 use crate::backup::{
     CANCEL, COLUMN_DATE, COLUMN_KIND, COLUMN_NAME, COLUMN_SIZE, COLUMN_TENANTS, CONFIRM_RUN,
-    CONFIRM_SHOW_KEY, DELETE, DOWNLOAD, DURATION_LABEL, ERROR_LABEL, KEEP_HINT, KEEP_LABEL,
-    KEEP_MAX, KEEP_MIN, KEY_MARKED_SAVED, KEY_NOT_SAVED, KEY_SAVED_BUTTON, KEY_SHOWN_HINT,
-    LAST_OUTCOME_LABEL, NEXT_LABEL, NO_BACKUPS, NO_NEXT, NO_OUTCOME, OUTCOME_FAILED, OUTCOME_OK,
-    PAGE_DESCRIPTION, PAGE_TITLE, RESTORE_SLUG_LABEL, RESTORE_TENANT, RESTORE_TENANT_LABEL,
-    RUN_NOW, SAVE_SETTINGS, SCHEDULED_LABEL, SETTINGS_SAVED, SHOW_KEY, TAB_SCHEDULE, TAB_STATUS,
-    TABLE_TITLE, TIME_LABEL, VOICEMAIL_LABEL, confirm_delete, confirm_restore, duration_label,
-    is_backup_name, kind_label, restore_confirmed, restored, run_started, safety_backup,
-    size_label, tenants_label,
+    CONFIRM_SHOW_KEY, DELETE, DISABLED_NOTICE, DOWNLOAD, DURATION_LABEL, ERROR_LABEL, KEEP_HINT,
+    KEEP_LABEL, KEEP_MAX, KEEP_MIN, KEY_MARKED_SAVED, KEY_NOT_SAVED, KEY_SAVED_BUTTON,
+    KEY_SHOWN_HINT, LAST_OUTCOME_LABEL, NEXT_LABEL, NO_BACKUPS, NO_NEXT, NO_OUTCOME,
+    OUTCOME_FAILED, OUTCOME_OK, PAGE_DESCRIPTION, PAGE_TITLE, RESTORE_SLUG_LABEL, RESTORE_TENANT,
+    RESTORE_TENANT_LABEL, RUN_NOW, SAVE_SETTINGS, SCHEDULED_LABEL, SETTINGS_SAVED, SHOW_KEY,
+    TAB_SCHEDULE, TAB_STATUS, TABLE_TITLE, TIME_LABEL, VOICEMAIL_LABEL, confirm_delete,
+    confirm_restore, duration_label, is_backup_name, kind_label, restore_confirmed, restored,
+    run_started, safety_backup, size_label, tenants_label,
 };
 use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
 use crate::components::ui::alert_dialog::{
@@ -191,6 +191,7 @@ pub fn BackupView(tab: &'static str, status: BackupStatusView) -> impl IntoView 
         ultimo_esito,
         prossimo_unix,
         file,
+        disabled,
     } = status;
     view! {
         {move || error.get().map(|error| view! { <ErrorAlert error=error tenant=LOGIN /> })}
@@ -202,7 +203,7 @@ pub fn BackupView(tab: &'static str, status: BackupStatusView) -> impl IntoView 
                     .collect_view()}
             </TabsList>
             <TabsContent value="stato" class="w-full">
-                <StatusTab outcome=ultimo_esito next=prossimo_unix key_saved=chiave_salvata />
+                <StatusTab outcome=ultimo_esito next=prossimo_unix key_saved=chiave_salvata disabled=disabled />
             </TabsContent>
             <TabsContent value="pianificazione" class="w-full">
                 <ScheduleTab settings=impostazioni />
@@ -318,6 +319,9 @@ fn StatusTab(
     outcome: Option<BackupOutcomeView>,
     next: Option<i64>,
     key_saved: bool,
+    /// Backup interni disattivati: al posto dell'avviso sulla chiave,
+    /// `DISABLED_NOTICE` (§8.3 della spec).
+    disabled: bool,
 ) -> impl IntoView {
     let last = match outcome {
         None => view! { <span class="text-muted-foreground">{NO_OUTCOME}</span> }.into_any(),
@@ -326,7 +330,11 @@ fn StatusTab(
     let next = next.map_or_else(|| NO_NEXT.to_string(), format_restart);
     view! {
         <div class="flex flex-col gap-4" data-name="BackupStatus">
-            {(!key_saved).then(|| view! { <KeyWarning /> })}
+            {if disabled {
+                Some(view! { <DisabledNotice /> }.into_any())
+            } else {
+                (!key_saved).then(|| view! { <KeyWarning /> }.into_any())
+            }}
             <SectionCard title=LAST_OUTCOME_LABEL>
                 <div class="flex flex-col gap-4">
                     {last}
@@ -387,6 +395,18 @@ fn OutcomeSummary(outcome: BackupOutcomeView) -> impl IntoView {
                     }
                 })}
         </div>
+    }
+    .into_any()
+}
+
+/// Avviso dei backup interni disattivati (pianificati spenti e nessun
+/// backup): si può usare un sistema esterno.
+#[component]
+fn DisabledNotice() -> impl IntoView {
+    view! {
+        <Alert attr:role="status" attr:data-name="BackupsDisabled">
+            <AlertDescription>{DISABLED_NOTICE}</AlertDescription>
+        </Alert>
     }
     .into_any()
 }

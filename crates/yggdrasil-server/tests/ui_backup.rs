@@ -33,7 +33,8 @@ use yggdrasil_server::services::platform_audit::{self, PlatformAuditEntry};
 use yggdrasil_server::{AppState, ClientAddr, ui};
 use yggdrasil_telephony::extension::create_extension;
 use yggdrasil_ui::backup::{
-    BUSY, INVALID_KEEP, INVALID_TIME, KEY_NOT_SAVED, SLUG_MISMATCH, TENANT_NOT_IN_BACKUP,
+    BUSY, DISABLED_NOTICE, INVALID_KEEP, INVALID_TIME, KEY_NOT_SAVED, SLUG_MISMATCH,
+    TENANT_NOT_IN_BACKUP,
 };
 
 const OWN_IP: &str = "198.51.100.7";
@@ -604,6 +605,9 @@ async fn the_key_comes_out_only_after_the_confirmation() {
 #[tokio::test]
 async fn key_saved_removes_the_warning() {
     let fx = fixture().await;
+    // Con un backup nella cartella i backup interni non sono «disattivati»:
+    // compare l'avviso sulla chiave.
+    backup_now(&fx).await;
     assert!(
         get(&fx, PAGE, &fx.platform)
             .await
@@ -643,4 +647,28 @@ async fn delete_removes_the_file() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
     assert!(!fx.dir.join(&name).exists());
     assert_eq!(actions(&audit(&fx).await), ["backup.delete"]);
+}
+
+#[tokio::test]
+async fn disabled_backups_show_their_notice_instead_of_the_key_warning() {
+    let fx = fixture().await;
+    // Predefinito: pianificati spenti; nessun backup nella cartella.
+    let html = get(&fx, PAGE, &fx.platform).await.text();
+    assert!(html.contains(DISABLED_NOTICE), "{html}");
+    assert!(!html.contains(KEY_NOT_SAVED), "{html}");
+    let status = call(&fx, "platform_backup_status", "").await.json();
+    assert_eq!(status["disabled"], true);
+    assert_eq!(status["impostazioni"]["pianificato"], false);
+
+    // Con i pianificati accesi l'avviso sulla chiave torna.
+    let reply = call(
+        &fx,
+        "platform_backup_settings_save",
+        "pianificato=true&ora=02%3A30&conserva=7&includi_segreterie=true",
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let html = get(&fx, PAGE, &fx.platform).await.text();
+    assert!(!html.contains(DISABLED_NOTICE), "{html}");
+    assert!(html.contains(KEY_NOT_SAVED), "{html}");
 }
