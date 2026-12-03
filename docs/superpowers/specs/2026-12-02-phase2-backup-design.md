@@ -33,6 +33,9 @@ Gli aggiornamenti del sistema (seconda riga del §11) sono della Fase 9 (ADR-000
    recovery su una macchina nuova.
 5. File cifrati: un backup scaricato non espone password SIP, password dei trunk e PIN.
 6. `yggdrasil check-security` avvisa se i backup pianificati non riescono.
+7. **I backup interni sono opzionali e disattivati di default** (richiesta dell'utente): chi
+   usa un sistema di backup esterno non li attiva e non riceve avvisi, chiavi o cartelle che
+   non ha chiesto.
 
 **Non obiettivi**
 - Copia verso destinazioni remote (SFTP, S3, condivisioni): il file si scarica o si copia a
@@ -188,11 +191,21 @@ Documento `platform_config`, `_id: "backup"`:
 
 | Campo | Predefinito | Limiti |
 |---|---|---|
-| `pianificato` | attivo **[scelta mia]** | |
+| `pianificato` | **disattivo** (richiesta dell'utente: i backup interni sono opzionali) | |
 | `ora` | `02:30` ora locale del server **[scelta mia: prima del giro notturno delle 03:00]** | `HH:MM` |
 | `conserva` | 7 backup pianificati | 1-90 |
 | `includi_segreterie` | sì | |
 | `chiave_salvata` | no | |
+
+**Backup interni disattivati.** Finché `pianificato` è spento e nella cartella non c'è nessun
+backup, il servizio non crea la cartella né la chiave, il pianificatore non costruisce il
+contesto (rilegge solo le impostazioni a ogni giro), la pagina e la TUI mostrano «Backup
+interni disattivati» con il rimando alla scheda «Pianificazione» e nessun avviso sulla chiave,
+e `check-security` dà `ok` con la nota «backup interni disattivati». Un «Esegui ora» manuale
+resta possibile anche da disattivati: è una scelta esplicita e da quel momento cartella e
+chiave esistono **[scelta mia]**. Il ripristino da riga di comando non dipende da questa
+impostazione. Il backup di sicurezza prima di un ripristino di tenant si fa sempre, anche da
+disattivati (confermato dall'utente).
 
 Solo i backup pianificati ruotano. I manuali e quelli «prima del ripristino» restano finché un
 amministratore non li cancella **[scelta mia]**.
@@ -279,9 +292,10 @@ fermo (il comando controlla il socket della TUI e rifiuta se il servizio rispond
 6. Neutralizza i PIN di segreteria come nel §7.4.
 
 All'avvio successivo il servizio applica le migrazioni e rigenera la configurazione di
-Asterisk come sempre. `platform_config` `_id: "asterisk"` torna quello del backup (percorsi e
-utente ARI): la documentazione dice che la macchina nuova va installata con `install.sh`
-standard.
+Asterisk come sempre. Per `platform_config` `_id: "asterisk"` vale la tabella del §4.1: torna
+quello del backup (percorsi e utente ARI) solo se la destinazione non ne ha uno; se ce l'ha
+resta il suo, così i percorsi della macchina nuova non si sovrascrivono. La documentazione
+dice che la macchina nuova va installata con `install.sh` standard.
 
 ### 7.4 PIN delle segreterie
 La rigenerazione chiama per prima `import_from_file` (`config_gen.rs`), che confronta il
@@ -313,7 +327,8 @@ Nomi dei file validati con un'espressione esatta (niente `..`, niente `/`).
 
 ### 8.3 Pannello di piattaforma
 Pagina «Backup», componenti rust-ui a tutta larghezza come la pagina Sicurezza:
-- scheda «Stato»: ultimo esito, prossimo backup, avviso «chiave di recupero non salvata»,
+- scheda «Stato»: ultimo esito, prossimo backup, avviso «chiave di recupero non salvata»
+  (solo se i backup sono in uso), oppure «Backup interni disattivati» (§6.1),
   pulsanti «Esegui ora» e «Mostra chiave di recupero»;
 - scheda «Pianificazione»: i campi del §6.1;
 - tabella «Backup»: data, tipo, dimensione, tenant, azioni Scarica / Ripristina un tenant /
@@ -334,7 +349,9 @@ TUI è sulla macchina, c'è `yggdrasil backup chiave`]**.
 anche se lo storico dell'audit non è nel backup.
 
 ### 8.6 `check-security`
-Un controllo nuovo: «backup» — errore se `pianificato` è attivo e l'ultimo backup riuscito è
+Un controllo nuovo: «backup» — `ok` con la nota «backup interni disattivati» se `pianificato` è
+spento e non c'è nessun backup nella cartella (niente avvisi su chiave e cartella); altrimenti
+errore se `pianificato` è attivo e l'ultimo backup riuscito è
 più vecchio di 48 h; avviso se la chiave di recupero non risulta salvata o se la cartella dei
 backup non ha modo 0700.
 

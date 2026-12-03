@@ -259,12 +259,34 @@ OpenRC è provato il riavvio illimitato, non il caso di MongoDB irraggiungibile.
 
 ## Backup
 
-A carico di chi amministra MongoDB: `install.sh` e `yggdrasil` non fanno backup. Vanno
-salvati `yggdrasil_control` e ogni `tenant_SLUG` (in pratica: l'intera istanza, dedicata a
-Yggdrasil). Metodi: https://www.mongodb.com/docs/manual/core/backups/
+Yggdrasil ha dei backup interni (Fase 2, pezzo 8), ma sono **opzionali e spenti di default**:
+chi ha già un sistema di backup suo, o un DBA, non ne ha bisogno. Vedi «Backup e ripristino»
+in `packaging/README.md`.
 
-Anche `/etc/yggdrasil/yggdrasil.env` va salvato, in un luogo protetto: contiene l'URI con la
-password e la chiave di sessione.
+**Con i backup interni spenti** il backup è a carico di chi amministra MongoDB: `install.sh` e
+`yggdrasil` non lo fanno. Vanno salvati `yggdrasil_control` e ogni `tenant_SLUG` (in pratica:
+l'intera istanza, dedicata a Yggdrasil). Metodi: https://www.mongodb.com/docs/manual/core/backups/
+Oltre a MongoDB vanno salvati i file che MongoDB non contiene: gli audio caricati
+(`/var/lib/yggdrasil/asterisk/sounds/`) e i messaggi delle segreterie
+(`/var/lib/yggdrasil/asterisk/asterisk-var/spool/voicemail/`).
+
+**Con i backup interni accesi** (pagina «Backup» del pannello di piattaforma, scheda
+«Pianificazione») il servizio scrive ogni giorno un file cifrato in
+`/var/lib/yggdrasil/backups` con le collezioni di `yggdrasil_control` e dei tenant (indici
+compresi), gli audio e, a scelta, le segreterie; escluse sessioni, audit, registro chiamate,
+registrazioni e stato delle chiamate. Sono cifrati con una chiave di recupero che va salvata
+fuori dalla macchina (`yggdrasil backup chiave`): senza, non si aprono altrove. Il servizio
+legge e scrive MongoDB con l'utente dell'applicazione, senza `mongodump`; il ripristino di un
+tenant scambia le sue collezioni con `renameCollection` (basta il ruolo `readWriteAnyDatabase`
+che questo documento già prescrive; `dropDatabase` non serve). Su un
+MongoDB senza replica set le collezioni non sono lette nello stesso istante: una modifica fatta
+durante il backup può comparire in una collezione e non in un'altra. Un MongoDB gestito che
+negasse `renameCollection` fra database farebbe fallire il ripristino di un tenant prima di
+toccarlo.
+
+In ogni caso `/etc/yggdrasil/yggdrasil.env` e `/etc/yggdrasil/config.toml` vanno salvati a
+parte, in un luogo protetto: non stanno nei backup interni, e `yggdrasil.env` contiene l'URI
+con la password e la chiave di sessione.
 
 ## SELinux
 

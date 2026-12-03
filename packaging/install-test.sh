@@ -337,6 +337,20 @@ mkdir "$work/artifacts"
 mkdir -m 0700 "$work/relay"
 cp "$artifacts/$tarball_name" "$artifacts/$tool_name" "$asterisk_tarball" \
     "$here/install.sh" "$here/test/in-container-test.sh" "$work/artifacts/"
+# Facoltativo, per la prova 16n (caso 8: backup con una migrazione inventata,
+# decifrato e ricifrato nel test): age e age-keygen 1.3 o più recenti, che
+# aprono le identità post-quantistiche dei backup. Si prendono da
+# YGGDRASIL_AGE_DIR, o dal PATH dell'host; il test li cerca in /relay/age.
+age_src=""
+if [ -n "${YGGDRASIL_AGE_DIR:-}" ]; then
+    age_src="$YGGDRASIL_AGE_DIR"
+elif command -v age >/dev/null 2>&1 && command -v age-keygen >/dev/null 2>&1; then
+    age_src=$(dirname "$(command -v age)")
+fi
+if [ -n "$age_src" ] && [ -x "$age_src/age" ] && [ -x "$age_src/age-keygen" ]; then
+    mkdir -m 0755 "$work/relay/age"
+    cp "$age_src/age" "$age_src/age-keygen" "$work/relay/age/"
+fi
 # MP3 di prova per il caricamento degli audio (sezione 16i).
 cp "$repo/crates/yggdrasil-telephony/tests/fixtures/sounds/tone-44k-stereo-1s.mp3" \
     "$work/artifacts/audio-prova.mp3"
@@ -544,6 +558,8 @@ print("tenant-beta-creato");
 # - audit: le voci di audit_log di acme sulle registrazioni e
 #   sull'esportazione, una per riga: azione, oggetto, nome dell'utente;
 # - invecchia <id>: la registrazione di acme finisce 3 giorni fa;
+# - impronta, indici, elimina (sezione 16n, backup): impronta e indici di un
+#   database e cancellazione di tutte le sue collezioni;
 # - sicurezza (sezione 16m): i documenti di yggdrasil_control.security_bans
 #   e platform_audit, uno per riga, preceduti da "ban " o "audit ".
 # shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
@@ -582,6 +598,36 @@ if (op === "utenti") {
     const control = conn.getDB("yggdrasil_control");
     control.security_bans.find().sort({start: 1}).forEach(d => print("ban " + EJSON.stringify(d)));
     control.platform_audit.find().sort({at: 1}).forEach(d => print("audit " + EJSON.stringify(d)));
+} else if (op === "impronta") {
+    // Backup (sezione 16n). Argomento: "db" oppure "db:coll1,coll2". Una riga
+    // per collezione con numero di documenti e SHA-256 dei documenti in
+    // ordine di _id; le sessioni sono escluse (scadono da sole).
+    const [dbName, only] = arg.split(":");
+    const d = conn.getDB(dbName);
+    const wanted = only ? only.split(",") : null;
+    const names = d.getCollectionNames()
+        .filter(n => !n.startsWith("system.") && !/session/.test(n) && (!wanted || wanted.includes(n))).sort();
+    print("collezioni=" + names.length);
+    for (const n of names) {
+        const h = require("crypto").createHash("sha256");
+        d.getCollection(n).find().sort({_id: 1}).forEach(x => h.update(EJSON.stringify(x)));
+        print(n + " " + d.getCollection(n).countDocuments({}) + " " + h.digest("hex"));
+    }
+} else if (op === "indici") {
+    // Backup (16n): gli indici di ogni collezione del database <arg>.
+    const d = conn.getDB(arg);
+    print("indici-di=" + arg);
+    d.getCollectionNames().filter(n => !n.startsWith("system.")).sort().forEach(n =>
+        d.getCollection(n).getIndexes().map(i => n + " " + i.name + " " + EJSON.stringify(i.key) +
+            " unique=" + (i.unique === true) + " ttl=" + (i.expireAfterSeconds !== undefined)).sort()
+            .forEach(l => print(l)));
+} else if (op === "elimina") {
+    // Backup (16n): cancella tutte le collezioni del database <arg>, indici
+    // compresi (il ruolo dell applicazione non ha dropDatabase, ma può
+    // cancellare le collezioni; il DB vuoto sparisce da sé).
+    const d = conn.getDB(arg);
+    d.getCollectionNames().filter(n => !n.startsWith("system.")).forEach(n => d.getCollection(n).drop());
+    print("eliminato");
 } else {
     print("operazione sconosciuta"); quit(1);
 }
