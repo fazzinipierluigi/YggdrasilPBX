@@ -346,11 +346,14 @@ async fn full_restore_on_empty_db_recreates_excluded_indexes() {
     let env = env().await;
     let acme = tenant_db(&env.mongo, "acme");
     add_excluded_indexes(&acme).await;
+    // Una collezione esclusa con il solo indice `_id_`.
+    acme.create_collection("audit_log").await.unwrap();
     let excluded = [
         "parked_calls",
         "recordings",
         "voicemail_notifications",
         "cdr",
+        "audit_log",
     ];
     let mut before = Vec::new();
     for name in excluded {

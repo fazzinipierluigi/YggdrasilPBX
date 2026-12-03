@@ -305,6 +305,20 @@ fn restorable_specs(entry: &CollectionEntry) -> Vec<Document> {
 /// (stesso nome con definizione diversa, dati già presenti che violano un
 /// indice unico) dà solo un avviso nel log.
 pub async fn ensure_indexes(db: &Database, entry: &CollectionEntry) -> Result<(), BackupDbError> {
+    // La collezione si crea vuota se manca, anche quando ha solo `_id_`
+    // (che `createIndexes` non crea): il database torna com'era.
+    let exists = !db
+        .list_collection_names()
+        .filter(doc! { "name": &entry.name })
+        .await?
+        .is_empty();
+    if !exists && let Err(error) = db.create_collection(&entry.name).await {
+        tracing::warn!(
+            database = db.name(),
+            collection = %entry.name,
+            "collezione esclusa non creata: {error}"
+        );
+    }
     for spec in restorable_specs(entry) {
         let index = spec.get_str("name").unwrap_or("?").to_string();
         if let Err(error) = db
