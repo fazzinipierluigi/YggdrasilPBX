@@ -34,6 +34,10 @@ pub const MIN_PASSWORD_CHARS: usize = 12;
 
 const DEFAULT_CONFIG_PATH: &str = "/etc/yggdrasil/config.toml";
 
+/// Con i backup pianificati, l'ultimo backup riuscito non deve essere più
+/// vecchio di 48 ore (§8.6 della spec del backup).
+pub const BACKUP_MAX_AGE_S: i64 = 48 * 3600;
+
 const UNVERIFIABLE: &str = "servizio non in esecuzione: non verificabile";
 
 /// Titolo e rimedio dei controlli: (id, titolo, rimedio). Il testo sta nel
@@ -103,8 +107,27 @@ pub struct CheckInput {
     /// Controlli che non si sono potuti verificare (id, motivo senza segreti):
     /// diventano avvisi «non verificabile».
     pub unverifiable: Vec<(u8, String)>,
+    /// Stato dei backup (controllo 13).
+    pub backup: BackupCheckInput,
     /// Ora del controllo (per l'età della lettura di `security.log`).
     pub now: jiff::Timestamp,
+}
+
+/// Quello che serve al controllo dei backup.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackupCheckInput {
+    /// Backup pianificati attivi.
+    pub scheduled: bool,
+    /// Ultimo backup riuscito, di qualunque tipo: dall'esito registrato o
+    /// dai nomi dei file nella cartella.
+    pub last_success: Option<jiff::Timestamp>,
+    /// L'ultimo esito registrato è un fallimento.
+    pub last_failed: bool,
+    /// Un amministratore ha confermato di aver salvato la chiave di recupero.
+    pub key_saved: bool,
+    /// Modo (`& 0o777`) della cartella dei backup; `None` se manca o non si
+    /// legge.
+    pub dir_mode: Option<u32>,
 }
 
 fn text(id: u8) -> (&'static str, &'static str) {
@@ -166,6 +189,7 @@ pub fn run_checks(input: &CheckInput) -> Vec<CheckResult> {
         check_privileges(input),
         check_acl_truncated(input),
         check_unresolved_trunks(input),
+        check_backup(input),
     ];
     for (id, reason) in &input.unverifiable {
         if let Some(slot) = results.iter_mut().find(|check| check.id == *id) {
@@ -457,6 +481,52 @@ fn check_unresolved_trunks(input: &CheckInput) -> CheckResult {
     }
 }
 
+/// Errore se i backup sono pianificati e l'ultimo riuscito ha più di 48 ore
+/// (o non ce n'è uno e l'ultimo tentativo è fallito); avviso se non ce n'è
+/// ancora uno, se la chiave di recupero non risulta salvata o se la
+/// cartella non ha modo 0700.
+fn check_backup(input: &CheckInput) -> CheckResult {
+    let backup = &input.backup;
+    let mut error = None;
+    let mut warnings = Vec::new();
+    if backup.scheduled {
+        match backup.last_success {
+            Some(at) if input.now.as_second().saturating_sub(at.as_second()) > BACKUP_MAX_AGE_S => {
+                error = Some(format!(
+                    "L'ultimo backup riuscito ha più di 48 ore ({})",
+                    at.strftime("%Y-%m-%d %H:%M UTC")
+                ));
+            }
+            Some(_) => {}
+            None if backup.last_failed => {
+                error = Some("Nessun backup riuscito: l'ultimo è fallito".to_string());
+            }
+            None => warnings.push("Nessun backup ancora eseguito".to_string()),
+        }
+    }
+    if !backup.key_saved {
+        warnings.push("La chiave di recupero non risulta salvata".to_string());
+    }
+    match backup.dir_mode {
+        Some(0o700) => {}
+        Some(mode) => warnings.push(format!("La cartella dei backup ha modo {mode:04o}")),
+        None => warnings.push("La cartella dei backup manca o non si legge".to_string()),
+    }
+    let details: Vec<String> = error.iter().cloned().chain(warnings).collect();
+    let level = if error.is_some() {
+        CheckLevel::Error
+    } else if !details.is_empty() {
+        CheckLevel::Warning
+    } else {
+        CheckLevel::Ok
+    };
+    result(
+        13,
+        level,
+        Some(details.join("; ")).filter(|d| !d.is_empty()),
+    )
+}
+
 /// Una riga per controllo: esito, titolo e, se non è `ok`, il rimedio.
 pub fn render_report(results: &[CheckResult]) -> String {
     let mut out = String::new();
@@ -618,6 +688,7 @@ async fn gather_common(
     config: &Config,
     mongo: &MongoContext,
     asterisk_config_dir: Option<&Path>,
+    backup_dir: &Path,
 ) -> CheckInput {
     // Una lettura fallita non vale mai «ok» né un valore predefinito: il
     // controllo che ne dipende diventa un avviso «non verificabile». Il
@@ -642,6 +713,13 @@ async fn gather_common(
                 true
             }
         };
+    let backup = match gather_backup(mongo, backup_dir).await {
+        Ok(backup) => backup,
+        Err(()) => {
+            unverifiable.push((13, READ_FAILED.to_string()));
+            BackupCheckInput::default()
+        }
+    };
     let (weak, weak_failed) = weak_passwords(mongo).await;
     if weak_failed {
         unverifiable.push((7, READ_FAILED.to_string()));
@@ -691,13 +769,46 @@ async fn gather_common(
         acl_truncated: false,
         unresolved_trunks: Vec::new(),
         unverifiable,
+        backup,
         now: jiff::Timestamp::now(),
     }
 }
 
+/// Impostazioni ed esito da `platform_config`, file e modo dalla cartella.
+async fn gather_backup(mongo: &MongoContext, dir: &Path) -> Result<BackupCheckInput, ()> {
+    let (settings, state) = crate::backup::settings::load(&mongo.control())
+        .await
+        .map_err(|error| {
+            tracing::warn!("controllo sicurezza: impostazioni dei backup non lette: {error}");
+        })?;
+    let outcome = state.ultimo_esito.as_ref();
+    let from_outcome = outcome.filter(|o| o.riuscito).map(|o| o.at);
+    let from_files = std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| crate::backup::archive::is_valid_name(name))
+        .filter_map(|name| crate::backup::schedule::timestamp_of(&name))
+        .max();
+    Ok(BackupCheckInput {
+        scheduled: settings.pianificato,
+        last_success: from_outcome.max(from_files),
+        last_failed: outcome.is_some_and(|o| !o.riuscito),
+        key_saved: state.chiave_salvata,
+        dir_mode: file_mode(dir),
+    })
+}
+
 /// Istantanea per la pagina e la TUI: usa lo stato in memoria.
 pub async fn gather_in_process(state: &AppState, config: &Config) -> CheckInput {
-    let mut input = gather_common(config, &state.mongo, Some(&state.asterisk_config_dir)).await;
+    let mut input = gather_common(
+        config,
+        &state.mongo,
+        Some(&state.asterisk_config_dir),
+        state.backup.dir(),
+    )
+    .await;
     let runtime = state.security.runtime();
     let (no_new_privs, uid) = process_info();
     input.asterisk_running = state.asterisk_status.borrow().state == AsteriskState::Running;
@@ -827,7 +938,13 @@ pub async fn gather_cli(config: &Config, mongo: &MongoContext) -> CheckInput {
         .await
         .ok()
         .map(|supervisor| supervisor.config_dir);
-    let mut input = gather_common(config, mongo, asterisk_config_dir.as_deref()).await;
+    let mut input = gather_common(
+        config,
+        mongo,
+        asterisk_config_dir.as_deref(),
+        Path::new(crate::backup::ops::BACKUP_DIR),
+    )
+    .await;
     let stored = mongo
         .control()
         .collection::<Document>(PLATFORM_CONFIG_COLLECTION)

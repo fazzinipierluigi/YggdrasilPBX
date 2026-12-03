@@ -256,6 +256,7 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::cdr::rest::router(state.clone()))
         .merge(yggdrasil_server::recordings::rest::router(state.clone()))
         .merge(yggdrasil_server::security::rest::router(state.clone()))
+        .merge(yggdrasil_server::backup::rest::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state.clone()))
         // Il firewall sta dentro lo strato di `ClientAddr` (aggiunto da
         // `run`, quindi più esterno): vede l'IP del client e rifiuta prima
@@ -452,6 +453,7 @@ async fn service_main() {
             security: yggdrasil_server::security::SecurityShared::new(
                 config.trusted_proxies.clone(),
             ),
+            backup: Default::default(),
             // Placeholder legittimo: in setup mode nessuna rotta di dominio
             // Extensions/Trunks/Queues è raggiungibile, il valore non verrà
             // mai letto.
@@ -578,6 +580,7 @@ async fn service_main() {
         ))),
         services: Default::default(),
         security: yggdrasil_server::security::SecurityShared::new(config.trusted_proxies.clone()),
+        backup: Default::default(),
         asterisk_config_dir: asterisk_config.config_dir.clone(),
         asterisk_data_dir: asterisk_config.data_dir.clone(),
         asterisk_control: asterisk_control_tx,
@@ -648,20 +651,11 @@ async fn service_main() {
         }
     }
     // Cartella dei backup (0700) e chiavi, prima dei task che le usano. Un
-    // errore non ferma la telefonia: resta nel log e il pianificatore non
-    // parte.
-    let backup_ctx = match yggdrasil_server::backup::ops::BackupCtx::from_platform(
-        state.mongo.clone(),
-        PathBuf::from(yggdrasil_server::backup::ops::BACKUP_DIR),
-    )
-    .await
-    {
-        Ok(ctx) => Some(std::sync::Arc::new(ctx)),
-        Err(error) => {
-            tracing::error!("backup non disponibili: {error}");
-            None
-        }
-    };
+    // errore non ferma la telefonia: resta nel log, e il contesto si
+    // ricostruisce al primo uso (REST, pannello, pianificatore).
+    if let Err(error) = state.backup.ctx(&state.mongo).await {
+        tracing::warn!("backup non ancora disponibili: {error}");
+    }
     // Stato osservato per `yggdrasil check-security`: subito e ogni minuto.
     let runtime_writer = tokio::spawn(yggdrasil_server::security::run_runtime_writer(
         state.clone(),
@@ -671,12 +665,11 @@ async fn service_main() {
     // il task non blocca l'avvio e si ferma con `shutdown_token`.
     let nightly = tokio::spawn(yggdrasil_server::nightly::run(state.clone()));
     // Backup pianificati, con lo stesso spegnimento.
-    let backup_scheduler = backup_ctx.map(|ctx| {
-        tokio::spawn(yggdrasil_server::backup::schedule::run_backup_scheduler(
-            ctx,
-            shutdown_token.clone(),
-        ))
-    });
+    let backup_scheduler = tokio::spawn(yggdrasil_server::backup::schedule::run_backup_scheduler(
+        state.backup.clone(),
+        state.mongo.clone(),
+        shutdown_token.clone(),
+    ));
     // I PIN delle caselle cambiati dal telefono tornano nel database.
     let voicemail_watch = tokio::spawn(yggdrasil_server::voicemail_watch::run(state.clone()));
     // Rilevamento delle intrusioni e blocchi. Il lettore di `security.log`
@@ -728,9 +721,7 @@ async fn service_main() {
     if let Err(error) = nightly.await {
         tracing::error!("rigenerazione notturna terminata in modo anomalo: {error}");
     }
-    if let Some(task) = backup_scheduler
-        && let Err(error) = task.await
-    {
+    if let Err(error) = backup_scheduler.await {
         tracing::error!("pianificatore dei backup terminato in modo anomalo: {error}");
     }
     if let Err(error) = voicemail_watch.await {
@@ -776,6 +767,7 @@ mod tests {
             hotdesk: Default::default(),
             services: Default::default(),
             security: Default::default(),
+            backup: Default::default(),
             asterisk_config_dir: std::env::temp_dir(),
             asterisk_data_dir: std::env::temp_dir(),
             asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

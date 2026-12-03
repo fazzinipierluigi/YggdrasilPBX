@@ -101,6 +101,9 @@ pub struct AppState {
     /// Sicurezza di rete: istantanea del firewall HTTP, stato osservato a
     /// runtime e proxy fidati. Il firewall con `Default` ammette tutti.
     pub security: crate::security::SecurityShared,
+    /// Backup: cartella e contesto (chiavi, percorsi di Asterisk) costruito
+    /// al primo uso. Il predefinito usa la cartella dell'installazione.
+    pub backup: crate::backup::ops::BackupShared,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

@@ -34,6 +34,7 @@ async fn the_guard_rejects_an_undeclared_server_fn() {
         hotdesk: Default::default(),
         services: Default::default(),
         security: Default::default(),
+        backup: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

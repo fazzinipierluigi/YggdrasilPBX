@@ -36,6 +36,7 @@ async fn pages_render_whatever_the_working_directory_contains() {
         hotdesk: Default::default(),
         services: Default::default(),
         security: Default::default(),
+        backup: Default::default(),
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,

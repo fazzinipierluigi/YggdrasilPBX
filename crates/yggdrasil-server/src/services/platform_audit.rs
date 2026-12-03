@@ -1,5 +1,5 @@
 //! Registro di audit della piattaforma: chi ha fatto un'azione manuale sulla
-//! sicurezza, da quale IP e su quale oggetto. Stessa forma di `audit_log` dei
+//! sicurezza o sui backup, da quale IP e su quale oggetto. Stessa forma di `audit_log` dei
 //! tenant (`{at, user, action, subject}`) più l'IP del client, nel database
 //! di controllo. Il soggetto è la rete, l'IP o il nome del servizio, mai una
 //! password né un AccountID SIP; i blocchi automatici non vanno qui, stanno
@@ -28,6 +28,21 @@ pub const SETTINGS_SET: &str = "security.settings.set";
 /// Ripristino completo da riga di comando (utente `cli`); il soggetto è il
 /// nome del file di backup.
 pub const BACKUP_RESTORE_FULL: &str = "backup.restore.full";
+/// Backup avviato a mano o dal pianificatore (utente `pianificatore`, senza
+/// IP); il soggetto è il nome del file.
+pub const BACKUP_RUN: &str = "backup.run";
+/// Impostazioni dei backup cambiate (soggetto `impostazioni`) o chiave di
+/// recupero segnata come salvata o no (soggetto `chiave_salvata`).
+pub const BACKUP_SETTINGS: &str = "backup.settings";
+/// Backup scaricato; il soggetto è il nome del file.
+pub const BACKUP_DOWNLOAD: &str = "backup.download";
+/// Backup cancellato; il soggetto è il nome del file.
+pub const BACKUP_DELETE: &str = "backup.delete";
+/// Tenant ripristinato a caldo; il soggetto è `<slug> da <nome del file>`.
+pub const BACKUP_RESTORE_TENANT: &str = "backup.restore.tenant";
+/// Chiave di recupero mostrata nel pannello; il soggetto è `chiave di
+/// recupero`, mai la chiave.
+pub const BACKUP_KEY_VIEW: &str = "backup.key.view";
 
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

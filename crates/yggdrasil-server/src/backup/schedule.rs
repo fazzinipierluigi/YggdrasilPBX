@@ -13,15 +13,20 @@ use std::sync::Arc;
 use jiff::civil::{Date, Time};
 use jiff::{SignedDuration, Timestamp, ToSpan, Zoned};
 use tokio_util::sync::CancellationToken;
+use yggdrasil_db::MongoContext;
 
 use super::archive::is_valid_name;
 use super::manifest::BackupKind;
-use super::ops::{BackupCtx, BackupError, run_backup};
+use super::ops::{BackupCtx, BackupError, BackupShared, run_backup};
 use super::settings::{self, Outcome};
 
 /// Attesa massima fra due controlli: le impostazioni si rileggono almeno
 /// ogni ora, e un orologio spostato ritarda il backup al più di tanto.
 const CHECK_EVERY: SignedDuration = SignedDuration::from_hours(1);
+/// Attesa fra due tentativi di costruire il contesto dei backup.
+const RETRY_CONTEXT: SignedDuration = SignedDuration::from_secs(60);
+/// Utente dell'audit dei backup pianificati.
+pub const SCHEDULER_USER: &str = "pianificatore";
 
 /// Il primo istante dopo `now` in cui l'orologio locale (fuso di `now`)
 /// segna `ora`, con la disambiguazione `compatible`.
@@ -116,7 +121,20 @@ async fn tick(ctx: &BackupCtx, checked: &mut Zoned) -> SignedDuration {
         tracing::info!("backup pianificato");
         match run_backup(ctx, BackupKind::Scheduled).await {
             Ok(done) => {
-                tracing::info!(file = %done.name, dimensione = done.size, "backup pianificato riuscito")
+                tracing::info!(file = %done.name, dimensione = done.size, "backup pianificato riuscito");
+                // Audit come per il backup manuale, con il pianificatore
+                // come utente e senza IP.
+                if let Err(error) = crate::services::platform_audit::record(
+                    &ctx.mongo.control(),
+                    SCHEDULER_USER,
+                    crate::services::platform_audit::BACKUP_RUN,
+                    &done.name,
+                    None,
+                )
+                .await
+                {
+                    tracing::warn!("audit del backup pianificato non scritto: {error:?}");
+                }
             }
             Err(BackupError::Busy) => {
                 tracing::warn!("backup pianificato saltato: backup o ripristino già in corso")
@@ -134,11 +152,34 @@ async fn tick(ctx: &BackupCtx, checked: &mut Zoned) -> SignedDuration {
 }
 
 /// Esegue i backup pianificati finché `shutdown` non viene cancellato. Un
-/// errore resta nel log (e nell'esito) e non ferma il task.
-pub async fn run_backup_scheduler(ctx: Arc<BackupCtx>, shutdown: CancellationToken) {
+/// errore resta nel log (e nell'esito) e non ferma il task. Se il contesto
+/// non si costruisce (primo avvio, prima del setup) si riprova a ogni giro,
+/// ogni [`RETRY_CONTEXT`]: dopo il setup i backup partono senza riavvio.
+pub async fn run_backup_scheduler(
+    backup: BackupShared,
+    mongo: Arc<MongoContext>,
+    shutdown: CancellationToken,
+) {
     let mut checked = Zoned::now();
+    let mut reported = false;
     loop {
-        let wait = tick(&ctx, &mut checked).await;
+        let wait = match backup.ctx(&mongo).await {
+            Ok(ctx) => {
+                if reported {
+                    tracing::info!("backup disponibili");
+                    reported = false;
+                }
+                tick(&ctx, &mut checked).await
+            }
+            Err(error) => {
+                // Una volta sola nel log, non a ogni tentativo.
+                if !reported {
+                    tracing::warn!("backup non ancora disponibili, si riprova: {error}");
+                    reported = true;
+                }
+                RETRY_CONTEXT
+            }
+        };
         let wait =
             std::time::Duration::try_from(wait).unwrap_or(std::time::Duration::from_secs(60));
         tokio::select! {

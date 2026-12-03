@@ -205,13 +205,14 @@ fn next_document(docs: &mut dyn Read) -> Result<Option<RawDocumentBuf>, BackupDb
 /// Cancella la collezione (così gli indici finali sono esattamente quelli del
 /// backup, anche su un database esistente con indici omonimi di opzioni
 /// diverse), la ricrea e ci scrive i documenti del backup, poi crea gli indici.
+/// `docs` è `Send`: il ripristino gira in un task di Tokio.
 /// Ritorna i documenti scritti; errore se diversi da
 /// `entry.documents`. Gli indici si creano a inserimento finito, così un TTL
 /// non toglie documenti durante la scrittura.
 pub async fn write_collection(
     db: &Database,
     entry: &CollectionEntry,
-    docs: &mut dyn Read,
+    docs: &mut (dyn Read + Send),
 ) -> Result<u64, BackupDbError> {
     let coll = db.collection::<RawDocumentBuf>(&entry.name);
     coll.drop().await?;
