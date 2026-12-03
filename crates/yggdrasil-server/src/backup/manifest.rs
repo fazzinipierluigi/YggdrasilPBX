@@ -39,12 +39,17 @@ pub struct DbEntry {
     pub collections: Vec<CollectionEntry>,
 }
 
-/// Una collezione salvata, con i suoi indici.
+/// Una collezione salvata, con i suoi indici (o solo i suoi indici).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CollectionEntry {
     pub name: String,
     pub documents: u64,
     pub indexes: Vec<Document>,
+    /// Collezione esclusa dal backup: dell'archivio c'è solo la definizione
+    /// degli indici, senza documenti né membro. I backup vecchi non hanno il
+    /// campo.
+    #[serde(default)]
+    pub only_indexes: bool,
 }
 
 /// Un membro dell'archivio con la sua impronta.
@@ -64,4 +69,20 @@ pub struct Summary {
     pub dimensione: u64,
     pub tenants: Vec<String>,
     pub segreterie: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collection_without_only_indexes_is_still_readable() {
+        let old = r#"{"name":"extensions","documents":3,"indexes":[]}"#;
+        let entry: CollectionEntry = serde_json::from_str(old).expect("manifesto vecchio");
+        assert!(!entry.only_indexes);
+        assert_eq!(entry.documents, 3);
+        let new = r#"{"name":"cdr","documents":0,"indexes":[],"only_indexes":true}"#;
+        let entry: CollectionEntry = serde_json::from_str(new).expect("manifesto nuovo");
+        assert!(entry.only_indexes);
+    }
 }

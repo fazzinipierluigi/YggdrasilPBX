@@ -29,6 +29,7 @@ fn manifest() -> Manifest {
                 name: "extensions".into(),
                 documents: 2,
                 indexes: vec![],
+                only_indexes: false,
             }],
         }],
         members: vec![],

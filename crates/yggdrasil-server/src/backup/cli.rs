@@ -19,7 +19,8 @@ use yggdrasil_db::{MongoContext, TenantSlug};
 use super::archive::{ArchiveError, KeyRing, for_each_member, verify};
 use super::manifest::{BackupKind, DbEntry, Manifest, Summary};
 use super::mongo::{
-    drop_temp_database, known_migrations, swap_collection, unknown_migrations, write_collection,
+    drop_temp_database, ensure_indexes, known_migrations, swap_collection, unknown_migrations,
+    write_collection,
 };
 use super::ops::{
     BACKUP_DIR, BackupCtx, BackupError, BackupLock, LockError, blocking, extract_to,
@@ -451,7 +452,7 @@ async fn stage_databases(
             .await
             .map_err(|e| e.to_string())?;
         let temp = client.database(&temp_name);
-        for collection in &entry.collections {
+        for collection in entry.collections.iter().filter(|c| !c.only_indexes) {
             let bytes = collections
                 .remove(&(entry.name.clone(), collection.name.clone()))
                 .ok_or_else(|| {
@@ -684,7 +685,7 @@ async fn apply(
     // Passo 3: scambio delle collezioni, database per database.
     for entry in &manifest.databases {
         let temp = temp_name(entry);
-        for collection in &entry.collections {
+        for collection in entry.collections.iter().filter(|c| !c.only_indexes) {
             swap_collection(&client, &temp, &entry.name, &collection.name)
                 .await
                 .map_err(|e| {
@@ -696,6 +697,19 @@ async fn apply(
         }
     }
     drop_temp_databases(&client, manifest).await;
+
+    // Collezioni escluse dal backup: solo gli indici, senza toccare i dati.
+    for entry in &manifest.databases {
+        let db = client.database(&entry.name);
+        for collection in entry.collections.iter().filter(|c| c.only_indexes) {
+            ensure_indexes(&db, collection).await.map_err(|e| {
+                FullRestoreError::Partial(format!(
+                    "indici di {}.{}: {e}",
+                    entry.name, collection.name
+                ))
+            })?;
+        }
+    }
 
     let file_name = args
         .file

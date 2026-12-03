@@ -19,10 +19,10 @@ use super::archive::{
     ArchiveError, ArchiveWriter, KeyRing, file_name, for_each_member, is_valid_name, verify,
 };
 use super::catalog::DbKind;
-use super::manifest::{BackupKind, DbEntry, FORMAT, Manifest, Summary};
+use super::manifest::{BackupKind, CollectionEntry, DbEntry, FORMAT, Manifest, Summary};
 use super::mongo::{
-    BackupDbError, drop_temp_database, dump_database, known_migrations, migrations_of,
-    swap_collection, unknown_migrations, write_collection,
+    BackupDbError, drop_temp_database, dump_database, ensure_indexes, known_migrations,
+    migrations_of, swap_collection, unknown_migrations, write_collection,
 };
 use super::settings::{self, Outcome};
 
@@ -745,6 +745,7 @@ fn check_written(path: &Path, keys: &KeyRing, written: &Manifest) -> Result<(), 
         .flat_map(|db| {
             db.collections
                 .iter()
+                .filter(|c| !c.only_indexes)
                 .map(move |c| (format!("mongo/{}/{}.bson", db.name, c.name), c.documents))
         })
         .collect();
@@ -927,6 +928,8 @@ pub struct RestoreReport {
 struct Staged {
     /// Collezioni del tenant nel backup.
     collections: Vec<String>,
+    /// Collezioni escluse dal backup, di cui si ricreano solo gli indici.
+    index_only: Vec<CollectionEntry>,
     /// Documento del tenant in `tenants` del backup, per crearlo se manca.
     tenant_doc: Option<TenantDocument>,
     /// Le segreterie sono nel backup (e quindi si scambiano).
@@ -1027,7 +1030,7 @@ async fn stage(
     })?;
 
     let temp = client.database(&temp_name);
-    for collection in &entry.collections {
+    for collection in entry.collections.iter().filter(|c| !c.only_indexes) {
         let bytes = collections
             .remove(&collection.name)
             .ok_or_else(|| format!("collezione {} assente dall'archivio", collection.name))?;
@@ -1036,7 +1039,18 @@ async fn stage(
             .map_err(|e| e.to_string())?;
     }
     Ok(Staged {
-        collections: entry.collections.iter().map(|c| c.name.clone()).collect(),
+        collections: entry
+            .collections
+            .iter()
+            .filter(|c| !c.only_indexes)
+            .map(|c| c.name.clone())
+            .collect(),
+        index_only: entry
+            .collections
+            .iter()
+            .filter(|c| c.only_indexes)
+            .cloned()
+            .collect(),
         tenant_doc: tenant_document(&tenants_bytes, slug.as_str()),
         voicemail: manifest.segreterie,
     })
@@ -1138,6 +1152,12 @@ async fn swap(
         swap_collection(&client, &temp_name, &target_name, name)
             .await
             .map_err(|e| format!("scambio della collezione {name}: {e}"))?;
+    }
+    let target_db = mongo.tenant(slug);
+    for collection in &staged.index_only {
+        ensure_indexes(&target_db, collection)
+            .await
+            .map_err(|e| format!("indici di {}: {e}", collection.name))?;
     }
 
     let sounds = ctx.sounds_dir(slug.as_str());

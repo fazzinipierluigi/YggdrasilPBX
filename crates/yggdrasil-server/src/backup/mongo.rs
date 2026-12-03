@@ -97,6 +97,23 @@ async fn collection_names(db: &Database) -> Result<Vec<String>, BackupDbError> {
     Ok(names)
 }
 
+/// Interi come li rilegge il manifesto JSON: i non negativi a 32 bit se ci
+/// stanno, i negativi a 64 bit (per esempio la chiave `-1` di un indice). Il
+/// confronto del manifesto riletto deve coincidere con quello scritto.
+fn narrow_integers(spec: Document) -> Document {
+    spec.into_iter()
+        .map(|(key, value)| {
+            let value = match value {
+                Bson::Int64(n) if n >= 0 => i32::try_from(n).map_or(Bson::Int64(n), Bson::Int32),
+                Bson::Int32(n) if n < 0 => Bson::Int64(i64::from(n)),
+                Bson::Document(inner) => Bson::Document(narrow_integers(inner)),
+                other => other,
+            };
+            (key, value)
+        })
+        .collect()
+}
+
 /// Indici della collezione tranne `_id_`, come documenti di specifica.
 async fn index_specs(db: &Database, name: &str) -> Result<Vec<Document>, BackupDbError> {
     let reply = db
@@ -111,13 +128,14 @@ async fn index_specs(db: &Database, name: &str) -> Result<Vec<Document>, BackupD
         if let Bson::Document(spec) = item
             && spec.get_str("name") != Ok("_id_")
         {
-            specs.push(spec.clone());
+            specs.push(narrow_integers(spec.clone()));
         }
     }
     Ok(specs)
 }
 
-/// Legge le collezioni incluse (e le sconosciute, con un avviso) in ordine di
+/// Delle collezioni escluse registra solo gli indici (`only_indexes`, nessun
+/// membro). Legge le collezioni incluse (e le sconosciute, con un avviso) in ordine di
 /// `_id` e le passa a `sink` come `mongo/<db>/<collezione>.bson`: documenti BSON
 /// concatenati. Il sink può essere chiamato più volte per lo stesso percorso,
 /// sempre in ordine, e deve concatenare i blocchi; una collezione vuota lo
@@ -130,7 +148,17 @@ pub async fn dump_database(
     let mut entries = Vec::new();
     for name in collection_names(db).await? {
         match classify(kind, &name) {
-            Classification::Excluded => continue,
+            Classification::Excluded => {
+                // Dati fuori dal backup, ma gli indici (unici compresi) sì: su
+                // una macchina nuova nessuna migrazione li ricreerebbe.
+                entries.push(CollectionEntry {
+                    name: name.clone(),
+                    documents: 0,
+                    indexes: index_specs(db, &name).await?,
+                    only_indexes: true,
+                });
+                continue;
+            }
             Classification::Unknown => {
                 tracing::warn!(
                     database = db.name(),
@@ -169,6 +197,7 @@ pub async fn dump_database(
             name: name.clone(),
             documents,
             indexes: index_specs(db, &name).await?,
+            only_indexes: false,
         });
     }
     Ok(entries)
@@ -242,16 +271,7 @@ pub async fn write_collection(
         });
     }
 
-    let specs: Vec<Document> = entry
-        .indexes
-        .iter()
-        .filter(|spec| spec.get_str("name") != Ok("_id_"))
-        .map(|spec| {
-            let mut spec = spec.clone();
-            spec.remove("v");
-            spec
-        })
-        .collect();
+    let specs = restorable_specs(entry);
     if !specs.is_empty() {
         db.run_command(doc! { "createIndexes": &entry.name, "indexes": specs })
             .await
@@ -263,6 +283,43 @@ pub async fn write_collection(
             })?;
     }
     Ok(written)
+}
+
+/// Specifiche degli indici da creare, senza `_id_` e senza la versione.
+fn restorable_specs(entry: &CollectionEntry) -> Vec<Document> {
+    entry
+        .indexes
+        .iter()
+        .filter(|spec| spec.get_str("name") != Ok("_id_"))
+        .map(|spec| {
+            let mut spec = spec.clone();
+            spec.remove("v");
+            spec
+        })
+        .collect()
+}
+
+/// Crea gli indici di una collezione esclusa dal backup (`only_indexes`)
+/// sulla collezione di destinazione, senza cancellarla né toccarne i
+/// documenti. `createIndexes` è idempotente; un indice che non si può creare
+/// (stesso nome con definizione diversa, dati già presenti che violano un
+/// indice unico) dà solo un avviso nel log.
+pub async fn ensure_indexes(db: &Database, entry: &CollectionEntry) -> Result<(), BackupDbError> {
+    for spec in restorable_specs(entry) {
+        let index = spec.get_str("name").unwrap_or("?").to_string();
+        if let Err(error) = db
+            .run_command(doc! { "createIndexes": &entry.name, "indexes": [spec] })
+            .await
+        {
+            tracing::warn!(
+                database = db.name(),
+                collection = %entry.name,
+                index = %index,
+                "indice non creato: {error}"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Sposta la collezione dal database temporaneo a quello vero, sostituendo

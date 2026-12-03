@@ -89,6 +89,10 @@ si include (nel dubbio si salva) e si scrive un avviso nel log.
 | controllo | `platform_sessions`, `platform_audit`, `security_bans` | sessioni, storico, blocchi temporanei |
 | tenant | `sessions`, `audit_log`, `cdr`, `recordings`, `parked_calls`, `conference_sessions`, `breakglass_grants`, `voicemail_notifications`, `voicemail_written_pins` | sessioni, storico, stato di chiamate in corso, coda delle notifiche; per `voicemail_written_pins` vedi §7.4 |
 
+**Delle collezioni escluse si salvano solo gli indici** (unici e TTL compresi), mai i
+documenti: il manifesto ha una voce con `only_indexes: true` e `documents: 0`, senza membro
+nell'archivio; i ripristini li ricreano con `createIndexes` senza toccare i dati.
+
 Tutte le altre collezioni note sono incluse, compresa `queue_agents` (chi fa parte di una coda
 è configurazione) e `_schema_migrations` (dice a che versione è ogni DB).
 
@@ -123,7 +127,9 @@ registrazioni, binari.
 - formato (`1`), versione del programma che l'ha scritto, data UTC, tipo (`pianificato`,
   `manuale`, `prima_del_ripristino`);
 - per ogni DB: nome, slug del tenant, versioni di `_schema_migrations` per owner, numero di
-  documenti e definizioni degli indici per collezione;
+  documenti e definizioni degli indici per collezione (per le collezioni escluse, dal
+  catalogo §4.1, solo gli indici: `only_indexes: true`, `documents: 0`, nessun membro; il
+  campo manca nei backup vecchi e vale `false`);
 - per ogni membro dell'archivio: percorso, dimensione, SHA-256;
 - se le segreterie sono incluse.
 
@@ -259,7 +265,9 @@ presente nel backup.
 6. Per ogni collezione inclusa: `renameCollection` dal DB temporaneo con `dropTarget`
    (permesso al ruolo `readWriteAnyDatabase`, prova del Task 1): ogni collezione si scambia
    in un colpo solo, indici compresi. Il DB temporaneo sparisce quando è vuoto; non si usa mai
-   `dropDatabase`, che quel ruolo non ha. Le collezioni escluse (§4.1) restano come sono.
+   `dropDatabase`, che quel ruolo non ha. Le collezioni escluse (§4.1) restano come sono, dati
+   compresi; dopo lo scambio se ne creano gli indici mancanti con `createIndexes`
+   (idempotente, mai cancellando la collezione).
 7. I file del tenant (audio, e segreterie se nel backup) si estraggono in una cartella
    temporanea accanto alla destinazione e si scambiano con rinomina.
 8. Hash dei PIN del tenant svuotati (§7.4), tenant di nuovo `Active`, rilascio del lucchetto
@@ -284,7 +292,10 @@ fermo (il comando controlla il socket della TUI e rifiuta se il servizio rispond
 3. Per ogni DB del backup: svuota le collezioni incluse e scrive i documenti. I DB dei tenant
    che non sono nel backup restano ma il loro tenant non è più registrato in `tenants`: il
    comando li elenca in un avviso e non li cancella **[scelta mia: nessuna cancellazione
-   irreversibile automatica]**.
+   irreversibile automatica]**. Delle collezioni escluse (§4.1) si salvano solo gli indici:
+   dopo gli scambi il comando li ricrea con `createIndexes` (idempotente), senza cancellare
+   la collezione né toccarne i documenti; un indice con lo stesso nome ma definizione diversa
+   dà un avviso nel log, non un errore.
 4. Estrae i file nelle loro cartelle (proprietario `yggdrasil`).
 5. Se l'identità usata non è già nel file delle chiavi, la aggiunge **in cima**: i backup
    successivi si cifrano con la stessa chiave di recupero che l'amministratore ha già salvato,

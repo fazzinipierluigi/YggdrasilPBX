@@ -195,6 +195,36 @@ async fn index_names(db: &mongodb::Database, name: &str) -> Vec<String> {
     names
 }
 
+/// Crea (se mancano) indici unici su collezioni escluse dal backup.
+async fn add_excluded_indexes(db: &mongodb::Database) {
+    for (name, keys) in [
+        ("parked_calls", doc! { "prova": 1 }),
+        ("recordings", doc! { "prova": 1 }),
+        ("voicemail_notifications", doc! { "prova": 1 }),
+    ] {
+        db.run_command(doc! { "createIndexes": name, "indexes": [
+            { "key": keys, "name": format!("{}_uq", name), "unique": true }
+        ] })
+        .await
+        .unwrap();
+    }
+}
+
+async fn is_unique(db: &mongodb::Database, coll: &str, index: &str) -> bool {
+    let specs: Vec<mongodb::IndexModel> = db
+        .collection::<Document>(coll)
+        .list_indexes()
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    specs.iter().any(|m| {
+        m.options.as_ref().and_then(|o| o.name.as_deref()) == Some(index)
+            && m.options.as_ref().and_then(|o| o.unique) == Some(true)
+    })
+}
+
 async fn snapshot(
     mongo: &MongoContext,
     slug: &str,
@@ -309,6 +339,47 @@ async fn full_restore_rebuilds_dbs_indexes_and_files() {
         .filter(|n| n.starts_with(".ripristino"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[tokio::test]
+async fn full_restore_on_empty_db_recreates_excluded_indexes() {
+    let env = env().await;
+    let acme = tenant_db(&env.mongo, "acme");
+    add_excluded_indexes(&acme).await;
+    let excluded = [
+        "parked_calls",
+        "recordings",
+        "voicemail_notifications",
+        "cdr",
+    ];
+    let mut before = Vec::new();
+    for name in excluded {
+        before.push(index_names(&acme, name).await);
+    }
+    let file = backup_file(&env).await;
+
+    // Macchina nuova: nessuna collezione.
+    for name in acme.list_collection_names().await.unwrap() {
+        acme.collection::<Document>(&name).drop().await.unwrap();
+    }
+    let mut asked = 0;
+    full_restore(&env.ctx, &args(&env, &file, None), &mut yes(&mut asked))
+        .await
+        .unwrap();
+    for (name, names) in excluded.iter().zip(before) {
+        assert_eq!(index_names(&acme, name).await, names, "{name}");
+        assert!(docs(&acme, name).await.is_empty(), "{name}");
+    }
+    assert!(is_unique(&acme, "parked_calls", "parked_calls_uq").await);
+    assert!(is_unique(&acme, "recordings", "recordings_uq").await);
+    assert!(
+        is_unique(
+            &acme,
+            "voicemail_notifications",
+            "voicemail_notifications_uq"
+        )
+        .await
+    );
 }
 
 #[tokio::test]

@@ -239,6 +239,36 @@ async fn index_names(db: &mongodb::Database, name: &str) -> Vec<String> {
     names
 }
 
+/// Crea (se mancano) indici unici su collezioni escluse dal backup.
+async fn add_excluded_indexes(db: &mongodb::Database) {
+    for (name, keys) in [
+        ("parked_calls", doc! { "prova": 1 }),
+        ("recordings", doc! { "prova": 1 }),
+        ("voicemail_notifications", doc! { "prova": 1 }),
+    ] {
+        db.run_command(doc! { "createIndexes": name, "indexes": [
+            { "key": keys, "name": format!("{}_uq", name), "unique": true }
+        ] })
+        .await
+        .unwrap();
+    }
+}
+
+async fn is_unique(db: &mongodb::Database, coll: &str, index: &str) -> bool {
+    let specs: Vec<mongodb::IndexModel> = db
+        .collection::<Document>(coll)
+        .list_indexes()
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    specs.iter().any(|m| {
+        m.options.as_ref().and_then(|o| o.name.as_deref()) == Some(index)
+            && m.options.as_ref().and_then(|o| o.unique) == Some(true)
+    })
+}
+
 /// Documenti e indici di tutte le collezioni incluse del tenant.
 async fn snapshot(
     mongo: &MongoContext,
@@ -574,6 +604,40 @@ async fn listing_handles_missing_summary_truncated_file_and_bad_names() {
 }
 
 // --------------------------------------------------------------- ripristino
+
+#[tokio::test]
+async fn restore_tenant_recreates_excluded_indexes_and_keeps_their_data() {
+    let env = env().await;
+    let db = tenant_db(&env.mongo, "acme");
+    add_excluded_indexes(&db).await;
+    let done = run_backup(&env.ctx, BackupKind::Manual).await.unwrap();
+    // Dopo il backup: documenti nelle escluse e un indice perso.
+    db.collection::<Document>("recordings")
+        .insert_one(doc! { "_id": "r1", "file": "a.wav" })
+        .await
+        .unwrap();
+    db.collection::<Document>("cdr")
+        .insert_one(doc! { "_id": "c1" })
+        .await
+        .unwrap();
+    db.collection::<Document>("recordings")
+        .drop_index("recordings_uq")
+        .await
+        .unwrap();
+    db.collection::<Document>("parked_calls")
+        .drop_index("parked_calls_uq")
+        .await
+        .unwrap();
+    let regen = FakeRegen::new(&env.mongo, 0);
+    restore_tenant(&env.ctx, &regen, &done.name, "acme")
+        .await
+        .unwrap();
+    assert_eq!(docs(&db, "recordings").await.len(), 1);
+    assert_eq!(docs(&db, "cdr").await.len(), 1);
+    assert!(is_unique(&db, "recordings", "recordings_uq").await);
+    assert!(is_unique(&db, "parked_calls", "parked_calls_uq").await);
+    assert!(is_unique(&db, "voicemail_notifications", "voicemail_notifications_uq").await);
+}
 
 #[tokio::test]
 async fn restore_tenant_brings_back_config_files_and_indexes() {
