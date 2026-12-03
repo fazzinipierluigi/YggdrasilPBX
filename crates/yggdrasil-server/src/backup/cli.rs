@@ -165,10 +165,21 @@ pub fn check_owner_as(dir: &Path, euid: u32, command: &str, alpine: bool) -> Res
         Ok(meta) if meta.uid() == euid => Ok(()),
         Ok(_) => Err(refuse()),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(refuse()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(format!(
-            "la cartella dei backup {} non esiste: la crea il servizio al primo avvio",
-            dir.display()
-        )),
+        // Backup interni spenti di default: su una macchina nuova la cartella
+        // manca. La crea (0700) solo chi possiede la cartella padre.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let parent_owned = dir
+                .parent()
+                .and_then(|parent| std::fs::metadata(parent).ok())
+                .is_some_and(|meta| meta.uid() == euid);
+            if !parent_owned {
+                return Err(refuse());
+            }
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(dir)
+                .map_err(|e| format!("cartella dei backup {} non creata: {e}", dir.display()))
+        }
         Err(e) => Err(format!(
             "cartella dei backup {} non leggibile: {e}",
             dir.display()

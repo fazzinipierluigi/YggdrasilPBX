@@ -21,8 +21,9 @@ use super::ops::{BackupCtx, BackupError, BackupShared, run_backup};
 use super::settings::{self, Outcome};
 
 /// Attesa massima fra due controlli: le impostazioni si rileggono almeno
-/// ogni ora, e un orologio spostato ritarda il backup al più di tanto.
-const CHECK_EVERY: SignedDuration = SignedDuration::from_hours(1);
+/// ogni minuto (attivare i backup o cambiare l'ora vale subito), e un
+/// orologio spostato ritarda il backup al più di tanto.
+const CHECK_EVERY: SignedDuration = SignedDuration::from_secs(60);
 /// Attesa fra due tentativi di costruire il contesto dei backup.
 const RETRY_CONTEXT: SignedDuration = SignedDuration::from_secs(60);
 /// Utente dell'audit dei backup pianificati.
