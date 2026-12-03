@@ -44,8 +44,8 @@ use crate::ui::sounds::SoundSave;
 use crate::ui::status;
 use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
-    classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes, paging, parking, queues,
-    ring_groups, route_rules, schedules, secretary_filter, security, settings, sounds,
+    backup, classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes, paging, parking,
+    queues, ring_groups, route_rules, schedules, secretary_filter, security, settings, sounds,
     trunk_pricing, trunks,
 };
 
@@ -148,6 +148,8 @@ pub enum Purpose {
     PlatformTrunks,
     /// Una scheda della sezione Sicurezza della piattaforma.
     Security(crate::ui::security::SecurityTab),
+    /// Stato dei backup o «Esegui ora».
+    Backup(crate::ui::backup::BackupCall),
     /// Invio del modulo aperto.
     Submit,
     /// Risposta di una sezione di gestione (con la sezione: una risposta
@@ -224,6 +226,10 @@ pub enum Submit {
     SecurityAccess(AccessView),
     SecurityBan,
     SecuritySettings,
+    /// Impostazioni dei backup.
+    BackupSettings,
+    /// Ripristino di un tenant dal backup (il nome del file).
+    BackupRestore(String),
     Extension(Save),
     Queue(Save),
     Trunk(Save),
@@ -276,6 +282,8 @@ impl Submit {
             Self::SecurityAccess(_) => Ok(security::access_op(form)),
             Self::SecurityBan => security::ban_op(form),
             Self::SecuritySettings => security::settings_op(form),
+            Self::BackupSettings => backup::settings_op(form),
+            Self::BackupRestore(name) => backup::restore_op(name, form),
             Self::Extension(save) => extensions::op(save, form),
             Self::Queue(save) => queues::op(save, form),
             Self::Trunk(save) => trunks::op(save, form),
@@ -313,8 +321,8 @@ impl Submit {
         }
     }
 
-    /// Avviso dopo l'invio riuscito.
-    fn done(&self, form: &Form) -> String {
+    /// Avviso dopo l'invio riuscito (`reply`: la risposta del servizio).
+    fn done(&self, form: &Form, reply: &Value) -> String {
         match self {
             Self::RejectTrunk(target) => crate::ui::platform_trunks::outcome("rifiutato", target),
             Self::RevokeTrunk(target) => crate::ui::platform_trunks::outcome("revocato", target),
@@ -322,6 +330,8 @@ impl Submit {
             Self::SecurityAccess(_) => security::access_done(),
             Self::SecurityBan => security::ban_done(form),
             Self::SecuritySettings => security::settings_done(),
+            Self::BackupSettings => backup::settings_done(),
+            Self::BackupRestore(_) => backup::restore_done(form, reply),
             Self::Extension(save) => extensions::done(save, form),
             Self::Queue(save) => queues::done(save, form),
             Self::Trunk(save) => trunks::done(save, form),
@@ -361,6 +371,7 @@ impl Submit {
             Self::Schedule(save) => schedules::preview(save, form),
             Self::RouteRule(save) => route_rules::preview(save, form),
             Self::Ivr(save) => ivrs::preview(save, form),
+            Self::BackupRestore(_) => backup::restore_preview(form),
             _ => Vec::new(),
         }
     }
@@ -757,6 +768,7 @@ impl App {
             | Purpose::Calls
             | Purpose::PlatformTrunks
             | Purpose::Security(..)
+            | Purpose::Backup(..)
             | Purpose::Cdr(..)
             | Purpose::Settings
             | Purpose::Timezone
@@ -812,7 +824,7 @@ impl App {
                 };
                 match result {
                     Ok(value) => {
-                        let done = overlay.submit.done(&overlay.form);
+                        let done = overlay.submit.done(&overlay.form, &value);
                         let credentials = overlay.submit.returns_credentials();
                         self.overlays.remove(index);
                         main.refresh();
@@ -1049,6 +1061,7 @@ impl App {
                     self.overlays.pop();
                     match then {
                         Then::Call { op, done } => vec![self.command(*op, done)],
+                        Then::Reply { purpose, op } => vec![Action::Call { purpose, op: *op }],
                         Then::Credentials(op) => vec![Action::Call {
                             purpose: Purpose::Credentials,
                             op: *op,

@@ -195,6 +195,11 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::PlatformSecurityEvents
         | Op::PlatformSecuritySettingsSet { .. }
         | Op::PlatformSecurityCheck) => super::security::run(op).await,
+        op @ (Op::PlatformBackupStatus
+        | Op::PlatformBackupSettingsSet { .. }
+        | Op::PlatformBackupRun
+        | Op::PlatformBackupDelete { .. }
+        | Op::PlatformBackupRestore { .. }) => super::backup::run(op).await,
         Op::CdrSearch { query } => json((m.cdr_search)(t, query).await),
         Op::CdrSetView { view } => json((m.cdr_set_view)(t, view).await),
         Op::TenantSettingsGet => json((m.tenant_settings_get)(t).await),

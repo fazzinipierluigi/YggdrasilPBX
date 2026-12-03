@@ -18,6 +18,12 @@ pub enum Then {
         op: Box<Op>,
         done: String,
     },
+    /// Chiamata la cui risposta va alla sezione aperta (`purpose`), che
+    /// sceglie l'avviso dalla risposta (il nome del backup avviato).
+    Reply {
+        purpose: crate::ui::app::Purpose,
+        op: Box<Op>,
+    },
     /// Chiamata che risponde con credenziali SIP da mostrare una volta
     /// (rigenerazione della password).
     Credentials(Box<Op>),

@@ -192,14 +192,24 @@ async fn start_in(
     mongo: yggdrasil_db::MongoContext,
     mode: ServiceMode,
 ) -> Service {
+    let config_dir = dir.path().join("asterisk-etc");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let (state, control) = state_with(mongo, config_dir);
+    start_with_state(dir, state, control, mode).await
+}
+
+/// Canale su uno stato già pronto (per esempio con il contesto dei backup).
+async fn start_with_state(
+    dir: tempfile::TempDir,
+    state: AppState,
+    control: tokio::sync::watch::Receiver<AsteriskDesired>,
+    mode: ServiceMode,
+) -> Service {
     let socket = dir.path().join("tui.sock");
     let logs = LogPaths {
         yggdrasil: dir.path().join("yggdrasil.log"),
         asterisk: dir.path().join("asterisk.log"),
     };
-    let config_dir = dir.path().join("asterisk-etc");
-    std::fs::create_dir_all(&config_dir).unwrap();
-    let (state, control) = state_with(mongo, config_dir);
     let stop = tokio_util::sync::CancellationToken::new();
     let token = stop.clone();
     let handle = tokio::spawn(serve_local_channel(
@@ -3557,6 +3567,246 @@ async fn tui_can_restrict_access_without_lockout_check() {
         audit
             .iter()
             .any(|entry| entry.action == "security.ban.remove")
+    );
+    service.shutdown().await;
+}
+
+// --- Backup di piattaforma (Fase 2, pezzo 8, Task 8) ------------------------
+
+/// Documento della configurazione di Asterisk (come dopo il setup): il
+/// contesto dei backup ne legge le cartelle.
+fn asterisk_document(data_dir: &Path, config_dir: &Path) -> mongodb::bson::Document {
+    let key_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0u8; 32]);
+    mongodb::bson::doc! {
+        "_id": "asterisk",
+        "data_dir": data_dir.to_str().unwrap(),
+        "config_dir": config_dir.to_str().unwrap(),
+        "download_url": "https://example.invalid/asterisk.tar.gz",
+        "public_keys": [key_b64],
+        "version": "22.0.1",
+        "ari_port": 8088i32,
+        "ari_username": "yggdrasil",
+        "ari_password": "changeme",
+        "health_check_interval_secs": 5i64,
+        "max_consecutive_health_check_failures": 3i32,
+        "restart_backoff": {
+            "initial_delay_secs": 1i64,
+            "max_delay_secs": 30i64,
+            "multiplier": 2.0,
+        },
+    }
+}
+
+/// Servizio con il contesto dei backup pronto, i tenant `acme` e `beta`
+/// (con un utente di tutti i permessi in `acme`) e l'amministratore `root`.
+async fn seeded_with_backup() -> (common::TestMongo, Service, PathBuf) {
+    use yggdrasil_server::backup::ops::{BackupCtx, BackupShared};
+    let mongo = common::start().await;
+    let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("asterisk-etc");
+    let data_dir = dir.path().join("asterisk-data");
+    let backups = dir.path().join("backups");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    ctx.control()
+        .collection::<mongodb::bson::Document>("platform_config")
+        .insert_one(asterisk_document(&data_dir, &config_dir))
+        .await
+        .unwrap();
+    let (mut state, control) = state_with(ctx, config_dir);
+    state.asterisk_data_dir = data_dir;
+    state.backup = BackupShared::with_ctx(
+        BackupCtx::from_platform(state.mongo.clone(), backups.clone())
+            .await
+            .unwrap(),
+    );
+    let service = start_with_state(dir, state, control, ServiceMode::Normal).await;
+    let state = &service.state;
+    add_tenant(state, "acme", TenantStatus::Active).await;
+    add_tenant(state, "beta", TenantStatus::Active).await;
+    add_user(state, "acme", "admin", all_write()).await;
+    yggdrasil_auth::platform_admin::create_platform_admin(
+        &state.mongo.control(),
+        "Root",
+        "root",
+        None,
+        "password123",
+    )
+    .await
+    .unwrap();
+    (mongo, service, backups)
+}
+
+fn backup_ops(name: &str) -> Vec<Op> {
+    vec![
+        Op::PlatformBackupStatus,
+        Op::PlatformBackupSettingsSet {
+            input: ui::BackupSettingsView::default(),
+        },
+        Op::PlatformBackupRun,
+        Op::PlatformBackupDelete {
+            name: name.to_string(),
+        },
+        Op::PlatformBackupRestore {
+            name: name.to_string(),
+            tenant: "acme".to_string(),
+        },
+    ]
+}
+
+/// Aspetta che il backup `name` sia scritto e il lucchetto libero.
+async fn wait_for_backup(dir: &Path, name: &str) {
+    use yggdrasil_server::backup::ops::BackupLock;
+    for _ in 0..600 {
+        if dir.join(name).is_file() && BackupLock::try_acquire(dir).is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("il backup {name} non è comparso");
+}
+
+/// Esegui, impostazioni, cancella e ripristina passano dal servizio dei
+/// backup (`services::backup`, lo stesso della REST): audit di piattaforma
+/// senza IP, errori con i testi condivisi di `yggdrasil_ui::backup`.
+#[tokio::test]
+async fn backup_ops_run_the_shared_service() {
+    use yggdrasil_ui::backup as texts;
+    let (_mongo, service, backups) = seeded_with_backup().await;
+    let some_name = "yggdrasil-20200101-000000-manuale.yggbak";
+
+    // Un tenant, anche con tutti i permessi, non tocca i backup.
+    let (mut admin, _) = Client::connect(&service.socket).await;
+    let login = admin.login(Some("acme"), "admin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    for op in backup_ops(some_name) {
+        assert!(op.is_platform());
+        assert_eq!(admin.call(op.clone()).await, denied(), "{op:?}");
+    }
+
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    let status = root.call(Op::PlatformBackupStatus).await.unwrap();
+    let status: ui::BackupStatusView = serde_json::from_value(status).unwrap();
+    assert_eq!(status.impostazioni, ui::BackupSettingsView::default());
+    assert!(!status.chiave_salvata);
+    assert!(status.file.is_empty());
+
+    // Impostazioni: il campo sbagliato con il testo condiviso.
+    let error = root
+        .call(Op::PlatformBackupSettingsSet {
+            input: ui::BackupSettingsView {
+                conserva: 0,
+                ..ui::BackupSettingsView::default()
+            },
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error, ManageError::at("conserva", texts::INVALID_KEEP));
+    root.call(Op::PlatformBackupSettingsSet {
+        input: ui::BackupSettingsView {
+            conserva: 14,
+            ..ui::BackupSettingsView::default()
+        },
+    })
+    .await
+    .unwrap();
+
+    // Esegui ora: il nome subito, il file poco dopo.
+    let name = root.call(Op::PlatformBackupRun).await.unwrap();
+    let name = name.as_str().unwrap().to_string();
+    assert!(texts::is_backup_name(&name), "{name}");
+    assert!(name.ends_with("-manuale.yggbak"), "{name}");
+    wait_for_backup(&backups, &name).await;
+    let status: ui::BackupStatusView =
+        serde_json::from_value(root.call(Op::PlatformBackupStatus).await.unwrap()).unwrap();
+    assert_eq!(status.impostazioni.conserva, 14);
+    let row = status
+        .file
+        .iter()
+        .find(|row| row.nome == name)
+        .expect("backup nell'elenco");
+    assert_eq!(row.tenants, ["acme", "beta"]);
+
+    // Con il lucchetto preso: «già in corso».
+    {
+        let _lock = yggdrasil_server::backup::ops::BackupLock::try_acquire(&backups).unwrap();
+        let error = root.call(Op::PlatformBackupRun).await.unwrap_err();
+        assert_eq!(error, ManageError::general(texts::BUSY));
+    }
+
+    // Ripristino: tenant assente dal backup, poi quello giusto.
+    let error = root
+        .call(Op::PlatformBackupRestore {
+            name: name.clone(),
+            tenant: "zeta".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        ManageError::at("tenant", texts::TENANT_NOT_IN_BACKUP)
+    );
+    let done = root
+        .call(Op::PlatformBackupRestore {
+            name: name.clone(),
+            tenant: "acme".into(),
+        })
+        .await
+        .unwrap();
+    let done: ui::RestoreDoneView = serde_json::from_value(done).unwrap();
+    assert_eq!(done.tenant, "acme");
+    assert_eq!(done.nome, name);
+    assert!(
+        done.backup_di_sicurezza
+            .ends_with("-prima_del_ripristino.yggbak"),
+        "{done:?}"
+    );
+
+    // Cancella: nome non valido, file assente, file vero.
+    let error = root
+        .call(Op::PlatformBackupDelete {
+            name: "../segreto".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, texts::UNREADABLE_BACKUP);
+    let error = root
+        .call(Op::PlatformBackupDelete {
+            name: some_name.into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, ui::NOT_FOUND);
+    root.call(Op::PlatformBackupDelete { name: name.clone() })
+        .await
+        .unwrap();
+    assert!(!backups.join(&name).exists());
+
+    let audit = yggdrasil_server::services::platform_audit::list(&service.state.mongo.control())
+        .await
+        .unwrap();
+    for action in [
+        "backup.settings",
+        "backup.run",
+        "backup.restore.tenant",
+        "backup.delete",
+    ] {
+        let entry = audit
+            .iter()
+            .find(|entry| entry.action == action)
+            .unwrap_or_else(|| panic!("manca l'audit {action}"));
+        assert_eq!(entry.ip, None, "{action}");
+    }
+    // Dalla TUI la chiave non esce mai né si scarica nulla.
+    assert!(
+        !audit
+            .iter()
+            .any(|entry| entry.action == "backup.key.view" || entry.action == "backup.download")
     );
     service.shutdown().await;
 }

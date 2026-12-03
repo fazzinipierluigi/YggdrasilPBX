@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use yggdrasil_ui::server::{
-    AccessView, CdrQuery, ClassInput, DetectionSettings, ExtensionInput, ExtensionSettingsInput,
-    InboundRouteInput, NetworkInput, OutboundRouteInput, PathViewChoice, Pin, PlatformTrunkTarget,
-    QueueInput, ScheduleInput, TenantSettingsForm, TrunkInput,
+    AccessView, BackupSettingsView, CdrQuery, ClassInput, DetectionSettings, ExtensionInput,
+    ExtensionSettingsInput, InboundRouteInput, NetworkInput, OutboundRouteInput, PathViewChoice,
+    Pin, PlatformTrunkTarget, QueueInput, ScheduleInput, TenantSettingsForm, TrunkInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 
@@ -370,6 +370,24 @@ pub enum Op {
         input: DetectionSettings,
     },
     PlatformSecurityCheck,
+    /// Stato dei backup: impostazioni, ultimo esito, prossimo backup ed
+    /// elenco dei file. Nella TUI niente download e niente chiave di
+    /// recupero (§8.4 della spec del backup).
+    PlatformBackupStatus,
+    PlatformBackupSettingsSet {
+        input: BackupSettingsView,
+    },
+    /// Backup manuale in background: risponde con il nome del file.
+    PlatformBackupRun,
+    PlatformBackupDelete {
+        name: String,
+    },
+    /// Ripristino a caldo di `tenant` dal backup `name` (lo slug è già
+    /// confermato nella TUI).
+    PlatformBackupRestore {
+        name: String,
+        tenant: String,
+    },
     CdrSearch {
         query: CdrQuery,
     },
@@ -783,10 +801,19 @@ pub struct ConferenceLive {
 /// può durare ben più delle chiamate normali.
 pub const UPLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
+/// Attesa della risposta di un ripristino di un tenant: prima c'è il backup
+/// di sicurezza dell'intero sistema. Se scade, il ripristino arriva
+/// comunque alla fine sul servizio (con l'audit).
+pub const RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 impl Op {
     /// Attesa della risposta oltre quella normale (`None`: quella normale).
     pub fn long_timeout(&self) -> Option<std::time::Duration> {
-        matches!(self, Self::SoundUploadPath { .. }).then_some(UPLOAD_TIMEOUT)
+        match self {
+            Self::SoundUploadPath { .. } => Some(UPLOAD_TIMEOUT),
+            Self::PlatformBackupRestore { .. } => Some(RESTORE_TIMEOUT),
+            _ => None,
+        }
     }
 
     /// Nome dell'operazione nel protocollo (il campo `op`, per esempio
@@ -879,6 +906,11 @@ impl Op {
             Self::PlatformSecurityEvents => "platform_security_events",
             Self::PlatformSecuritySettingsSet { .. } => "platform_security_settings_set",
             Self::PlatformSecurityCheck => "platform_security_check",
+            Self::PlatformBackupStatus => "platform_backup_status",
+            Self::PlatformBackupSettingsSet { .. } => "platform_backup_settings_set",
+            Self::PlatformBackupRun => "platform_backup_run",
+            Self::PlatformBackupDelete { .. } => "platform_backup_delete",
+            Self::PlatformBackupRestore { .. } => "platform_backup_restore",
             Self::CdrSearch { .. } => "cdr_search",
             Self::CdrSetView { .. } => "cdr_set_view",
             Self::TenantSettingsGet => "tenant_settings_get",
@@ -969,7 +1001,12 @@ impl Op {
             | Self::PlatformSecurityBanRemove { .. }
             | Self::PlatformSecurityEvents
             | Self::PlatformSecuritySettingsSet { .. }
-            | Self::PlatformSecurityCheck => true,
+            | Self::PlatformSecurityCheck
+            | Self::PlatformBackupStatus
+            | Self::PlatformBackupSettingsSet { .. }
+            | Self::PlatformBackupRun
+            | Self::PlatformBackupDelete { .. }
+            | Self::PlatformBackupRestore { .. } => true,
             Self::TenantSystemStatus
             | Self::ExtensionsList
             | Self::ExtensionGet { .. }
@@ -1445,7 +1482,7 @@ mod tests {
         for op in all_ops() {
             assert_eq!(
                 op.long_timeout().is_some(),
-                op.name() == "sound_upload_path",
+                matches!(op.name(), "sound_upload_path" | "platform_backup_restore"),
                 "{}",
                 op.name()
             );
@@ -1686,6 +1723,16 @@ mod tests {
                 },
             },
             Op::PlatformSecurityCheck,
+            Op::PlatformBackupStatus,
+            Op::PlatformBackupSettingsSet {
+                input: BackupSettingsView::default(),
+            },
+            Op::PlatformBackupRun,
+            Op::PlatformBackupDelete { name: s() },
+            Op::PlatformBackupRestore {
+                name: s(),
+                tenant: s(),
+            },
             Op::CdrSearch {
                 query: CdrQuery::default(),
             },
@@ -1846,7 +1893,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 150);
+        assert_eq!(ops.len(), 155);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -1863,6 +1910,25 @@ mod tests {
             let name = op.name();
             let expected = name.starts_with("platform_") || name.starts_with("asterisk_");
             assert_eq!(op.is_platform(), expected, "{name}");
+        }
+    }
+
+    /// Backup nella TUI: niente download e niente chiave di recupero
+    /// (§8.4 della spec); il ripristino aspetta più del normale.
+    #[test]
+    fn backup_ops_never_download_nor_read_the_key() {
+        let backup: Vec<Op> = all_ops()
+            .into_iter()
+            .filter(|op| op.name().starts_with("platform_backup"))
+            .collect();
+        assert_eq!(backup.len(), 5);
+        for op in &backup {
+            let name = op.name();
+            for word in ["download", "scarica", "key", "chiave", "reveal"] {
+                assert!(!name.contains(word), "{name}");
+            }
+            let wanted = matches!(op, Op::PlatformBackupRestore { .. }).then_some(RESTORE_TIMEOUT);
+            assert_eq!(op.long_timeout(), wanted, "{name}");
         }
     }
 
