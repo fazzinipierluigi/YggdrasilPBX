@@ -11,3 +11,4 @@ pub mod ops;
 pub mod rest;
 pub mod schedule;
 pub mod settings;
+pub mod view;
