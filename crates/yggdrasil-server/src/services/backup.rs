@@ -332,9 +332,15 @@ pub async fn delete(state: &AppState, ctx: &PlatformCtx, name: &str) -> Result<(
 }
 
 /// Ripristino a caldo di un tenant (§7.2 della spec) e audit
-/// `backup.restore.tenant`. Gira in un task: se la richiesta si chiude a
-/// metà il ripristino arriva comunque alla fine (o torna indietro), mai
-/// interrotto nel mezzo dello scambio.
+/// `backup.restore.tenant`. Gira in un task, audit compreso: se la richiesta
+/// si chiude a metà il ripristino arriva comunque alla fine (o torna
+/// indietro) e l'audit si scrive lo stesso.
+///
+/// L'audit registra ogni esito che arriva al ripristino vero e proprio
+/// (dopo le verifiche di nome, tenant, migrazioni e il backup di
+/// sicurezza): soggetto `<slug> da <nome>` se riuscito, con `: <esito>` in
+/// fondo se no (vedi [`restore_outcome`]). Se l'audit non si scrive resta
+/// un `warn` nel log e il chiamante riceve l'esito vero del ripristino.
 pub async fn restore_tenant(
     state: &AppState,
     ctx: &PlatformCtx,
@@ -344,25 +350,62 @@ pub async fn restore_tenant(
     check_name(name)?;
     let backup = backup_ctx(state).await?;
     let task_state = state.clone();
+    let task_ctx = ctx.clone();
     let (task_name, task_slug) = (name.to_string(), slug.to_string());
     let report = tokio::spawn(async move {
-        ops::restore_tenant(&backup, &task_state, &task_name, &task_slug).await
+        let result = ops::restore_tenant(&backup, &task_state, &task_name, &task_slug).await;
+        if let Some(outcome) = restore_outcome(&result) {
+            let subject = match outcome {
+                "" => format!("{task_slug} da {task_name}"),
+                outcome => format!("{task_slug} da {task_name}: {outcome}"),
+            };
+            if let Err(error) = audit(
+                &task_state,
+                &task_ctx,
+                platform_audit::BACKUP_RESTORE_TENANT,
+                &subject,
+            )
+            .await
+            {
+                tracing::warn!("audit del ripristino del tenant non scritto: {error:?}");
+            }
+        }
+        result
     })
     .await
     .map_err(ServiceError::internal)?
     .map_err(from_restore_error)?;
-    audit(
-        state,
-        ctx,
-        platform_audit::BACKUP_RESTORE_TENANT,
-        &format!("{slug} da {name}"),
-    )
-    .await?;
     Ok(RestoreDone {
         tenant: slug.to_string(),
         nome: name.to_string(),
         backup_di_sicurezza: report.safety_backup,
     })
+}
+
+/// Esito del ripristino per l'audit: `Some("")` se riuscito, `Some(esito)`
+/// se è fallito dopo il backup di sicurezza (dati toccati o tenant
+/// sospeso), `None` se si è fermato prima (nome, tenant, migrazioni,
+/// lucchetto, spazio, backup di sicurezza: nulla di cambiato).
+pub fn restore_outcome(result: &Result<ops::RestoreReport, RestoreError>) -> Option<&'static str> {
+    match result {
+        Ok(_) => Some(""),
+        Err(RestoreError::Failed(_)) => Some("non riuscito, nulla toccato"),
+        Err(RestoreError::RolledBack { .. }) => Some("non riuscito, tornato com'era"),
+        Err(RestoreError::StuckSuspended { .. }) => {
+            Some("non riuscito, tenant sospeso da ripristinare a mano")
+        }
+        Err(
+            RestoreError::Busy
+            | RestoreError::NotFound
+            | RestoreError::InvalidName
+            | RestoreError::InvalidSlug
+            | RestoreError::TenantNotInBackup
+            | RestoreError::UnknownMigrations(_)
+            | RestoreError::NoSpace { .. }
+            | RestoreError::Archive(_)
+            | RestoreError::SafetyBackup(_),
+        ) => None,
+    }
 }
 
 /// Segna se la chiave di recupero risulta salvata fuori dalla macchina

@@ -18,7 +18,7 @@ use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_db::{MongoContext, TenantSlug, provision_tenant};
 use yggdrasil_server::backup::manifest::BackupKind;
-use yggdrasil_server::backup::ops::{BackupCtx, BackupLock, BackupShared, run_backup};
+use yggdrasil_server::backup::ops::{BackupCtx, BackupLock, BackupShared, FailPoint, run_backup};
 use yggdrasil_server::platform_auth::{PLATFORM_SESSION_COOKIE_NAME, PlatformAdminId};
 use yggdrasil_server::services::backup as service;
 use yggdrasil_server::services::platform_audit::{self, PlatformAuditEntry};
@@ -720,6 +720,96 @@ async fn restore_with_unknown_migrations_is_422_with_the_names() {
     );
     assert!(reply.text().contains("telephony:9999"), "{}", reply.text());
     assert!(audit(&fx).await.is_empty());
+}
+
+#[tokio::test]
+async fn failed_restore_after_start_is_audited_with_the_outcome() {
+    let fx = fixture().await;
+    let name = backup_now(&fx).await;
+    // Guasto a metà dello scambio delle collezioni: si torna indietro.
+    let ctx = fx.state.backup.ctx(&fx.state.mongo).await.unwrap();
+    *ctx.fail_at.lock().unwrap() = Some(FailPoint::CollectionSwap(1));
+    let reply = send(
+        &fx,
+        Method::POST,
+        &format!("/platform/backup/file/{name}/ripristina"),
+        Some(json!({"tenant": "acme"})),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        reply.text()
+    );
+    assert!(reply.text().contains("tornato com'era"), "{}", reply.text());
+    let entries = audit(&fx).await;
+    let subject = format!("acme da {name}: non riuscito, tornato com'era");
+    assert_eq!(
+        actions(&entries),
+        [("backup.restore.tenant", subject.as_str())]
+    );
+    assert_eq!(entries[0].user, fx.admin_id);
+    assert_eq!(entries[0].ip.as_deref(), Some(OWN_IP));
+}
+
+#[tokio::test]
+async fn restore_audit_is_written_even_if_the_client_goes_away() {
+    let fx = fixture().await;
+    let name = backup_now(&fx).await;
+    let request = axum::http::Request::builder()
+        .method(Method::POST)
+        .uri(format!("/platform/backup/file/{name}/ripristina"))
+        .header("x-test-ip", OWN_IP)
+        .header(header::COOKIE, &fx.cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            json!({"tenant": "acme"}).to_string(),
+        ))
+        .unwrap();
+    let client = tokio::spawn(fx.router.clone().oneshot(request));
+    // Il ripristino è partito: il backup di sicurezza si sta scrivendo.
+    let started = async {
+        loop {
+            let writing = std::fs::read_dir(&fx.dir).unwrap().any(|entry| {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                name.contains("prima_del_ripristino")
+            });
+            if writing {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), started)
+        .await
+        .expect("il ripristino non è partito");
+    // Il client se ne va: la richiesta (e il gestore) viene scartata.
+    client.abort();
+    assert!(client.await.unwrap_err().is_cancelled());
+    let subject = format!("acme da {name}");
+    let mut found = false;
+    for _ in 0..600 {
+        let entries = audit(&fx).await;
+        if actions(&entries) == [("backup.restore.tenant", subject.as_str())] {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        found,
+        "audit del ripristino assente: {:?}",
+        audit(&fx).await
+    );
+    // Il ripristino è arrivato alla fine: lucchetto libero, dati del backup.
+    assert!(BackupLock::try_acquire(&fx.dir).is_ok());
+    assert_eq!(
+        extension_name(&fx.state.mongo, "acme", "100")
+            .await
+            .as_deref(),
+        Some("Mario Rossi")
+    );
 }
 
 // ------------------------------------------------------------------ chiave
