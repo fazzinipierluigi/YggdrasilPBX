@@ -6586,16 +6586,16 @@ check_status=0
 "$tui_bin" check-security --config "$config_file" >/root/check-security.out 2>&1 || check_status=$?
 sed 's/^/   | /' /root/check-security.out
 check "yggdrasil check-security --config $config_file: codice 0 (codice $check_status)" test "$check_status" -eq 0
-check "check-security: 12 controlli, nessun errore" \
-    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "12 0"
+check "check-security: 13 controlli, nessun errore" \
+    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "13 0"
 sec_unexpected=$(sed -n 's/^\[avviso\] \([0-9]*\)\..*/\1/p' /root/check-security.out | while read -r id; do
     case " $sec_expected_warnings " in *" $id "*) ;; *) echo "$id" ;; esac
 done | tr '\n' ' ')
 check "check-security: solo gli avvisi attesi (${sec_expected_warnings:-nessuno}; inattesi: ${sec_unexpected:-nessuno})" \
     test -z "$sec_unexpected"
 ui_status=$(sec_get controllo /platform/security/check)
-check "GET /platform/security/check: 12 esiti, nessun errore (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d), len([c for c in d if c["level"] == "errore"]))')" = "200 (12, 0)"
+check "GET /platform/security/check: 13 esiti, nessun errore (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d), len([c for c in d if c["level"] == "errore"]))')" = "200 (13, 0)"
 
 echo "-- privacy: nessun AccountID di prova e nessuna password nel log del servizio, in security_bans e in platform_audit"
 check "security_bans e platform_audit letti da MongoDB" mongo_rec sicurezza
@@ -6629,6 +6629,547 @@ check "pjsip.conf senza [ygg-firewall]" not grep -qxF '[ygg-firewall]' "$sec_acl
 rm -f /root/sec-impostazioni-iniziali.json /root/sec-impostazioni-60.json /root/check-security.out "$sec_log.1"
 # Il servizio è stato riavviato nel caso 6: le sezioni successive
 # confrontano con questi PID.
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+
+echo "== 16n. backup e ripristino: disattivati di default, backup manuale e pianificato, ripristino di un tenant a caldo, ripristino completo a freddo, file manomesso, migrazione sconosciuta, check-security"
+# Spec §9 (Fase 2, pezzo 8). Il servizio gira per tutta la sezione, salvo la
+# finestra del caso 6 (ripristino completo a freddo). Interni nuovi: 180
+# (telefono SIPp sulla porta 5095, PIN della segreteria) e 181 (destinazione
+# di una rotta). Rotta in entrata «bk16n» (DID 0612000090 -> 180) e audio
+# «provabackup» (WAV). Tutto passa dalla REST di piattaforma
+# /platform/backup/... (sessione di piattaforma da 127.0.0.1) e da quella del
+# tenant acme. Da MongoDB si leggono solo impronte e indici e si cancella il
+# DB del tenant (mongo_rec impronta, indici, elimina: vedi recordings_js in
+# install-test.sh).
+#
+# Casi (numerazione del §9; i casi 7 e 8 girano dentro la finestra del 6, a
+# servizio fermo e con il DB del tenant già cancellato, così «senza toccare
+# nulla» si verifica davvero; il ripristino vero del caso 6 viene dopo):
+#   0. backup interni disattivati di default: nessuna cartella, nessuna chiave,
+#      check-security ok con la nota;
+#   1. backup manuale da REST, modi dei file, nessuna password nel file;
+#   2. modifiche (interno, rotta, audio, PIN) e ripristino del tenant da REST;
+#   3. il secondo tenant non cambia;
+#   4. backup «prima del ripristino» presente;
+#   5. backup pianificato (attivato, ora a un minuto avanti, al più 3 minuti);
+#   6. ripristino completo a freddo come utente yggdrasil, da root rifiutato;
+#   7. file manomesso: rifiutato senza toccare nulla;
+#   8. migrazione inventata nel manifesto: rifiutata con il nome;
+#   9. check-security: nessun errore, avviso sulla chiave non salvata.
+#
+# Limiti della prova: il caso 8 ha bisogno di age e age-keygen 1.3 o più
+# recenti (identità post-quantistiche): install-test.sh li copia in /relay/age
+# (YGGDRASIL_AGE_DIR o PATH dell'host). Il caso 5 dipende dal fuso del
+# container (l'ora locale del servizio è quella di `date`).
+bk_dir=/var/lib/yggdrasil/backups
+bk_keys=$bk_dir/chiavi.age-identity
+bk_port=5095
+bk_did=0612000090
+bk_sound=provabackup
+bk_sound_file="/var/lib/yggdrasil/asterisk/sounds/$tenant_slug/$bk_sound.wav"
+bk_tmp=/root/bk16n
+rm -rf "$bk_tmp"
+mkdir -p "$bk_tmp"
+
+# bk_get: GET /platform/backup; il corpo in /root/ui-bk-stato.body.
+bk_get() {
+    api bk-stato GET /platform/backup "$platform_cookie"
+}
+# bk_state <espressione Python su d>: valore dallo stato dei backup.
+bk_state() {
+    [ "$(bk_get)" = "200" ] || return 0
+    json_get /root/ui-bk-stato.body "$1"
+}
+# bk_state_is <espressione> <valore atteso>.
+bk_state_is() {
+    [ "$(bk_state "$1")" = "$2" ]
+}
+# bk_send <nome> <metodo> <percorso> [JSON]: modifica con la sessione di
+# piattaforma; stampa il codice.
+bk_send() {
+    if [ $# -gt 3 ]; then
+        api_json "bk-$1" "$2" "$3" "$platform_cookie" "$4"
+    else
+        api "bk-$1" "$2" "$3" "$platform_cookie"
+    fi
+}
+# bk_cli <nome> <comando…>: il comando come utente di servizio (runuser; su
+# Alpine su -s /bin/sh), stdin vuoto, stdout in /root/bk-<nome>.out e stderr
+# in /root/bk-<nome>.err; stampa il codice d'uscita.
+bk_cli() {
+    local name="$1" status=0
+    shift
+    if [ "$pkg_family" = apk ]; then
+        timeout 300 su -s /bin/sh yggdrasil -c "$(printf '%q ' "$@")" \
+            </dev/null >"/root/bk-$name.out" 2>"/root/bk-$name.err" || status=$?
+    else
+        timeout 300 runuser -u yggdrasil -- "$@" \
+            </dev/null >"/root/bk-$name.out" 2>"/root/bk-$name.err" || status=$?
+    fi
+    echo "$status"
+}
+# bk_root <nome> <comando…>: lo stesso comando da root.
+bk_root() {
+    local name="$1" status=0
+    shift
+    timeout 300 "$@" </dev/null >"/root/bk-$name.out" 2>"/root/bk-$name.err" || status=$?
+    echo "$status"
+}
+# bk_show <nome>: stdout e stderr del comando, indentati (il comando che
+# stampa la chiave non passa da qui).
+bk_show() {
+    sed 's/^/   | /' "/root/bk-$1.out" "/root/bk-$1.err"
+}
+# bk_mongo <operazione> <argomento> <file>: risposta di mongo_rec in <file>.
+bk_mongo() {
+    mongo_rec "$1" "$2" && cp "$rec_relay_file" "$3"
+}
+# bk_snapshot <nome>: impronta e indici dei database di prova, in
+# /root/bk16n/<nome>-{acme,beta,control,indici}.txt.
+bk_snapshot() {
+    bk_mongo impronta tenant_acme "$bk_tmp/$1-acme.txt" &&
+        bk_mongo impronta tenant_beta "$bk_tmp/$1-beta.txt" &&
+        bk_mongo impronta yggdrasil_control:tenants "$bk_tmp/$1-control.txt" &&
+        bk_mongo indici tenant_acme "$bk_tmp/$1-indici.txt"
+}
+# bk_snapshot_ok <nome>: le quattro fotografie sono risposte vere.
+bk_snapshot_ok() {
+    grep -q '^collezioni=' "$bk_tmp/$1-acme.txt" "$bk_tmp/$1-beta.txt" "$bk_tmp/$1-control.txt" &&
+        grep -q '^indici-di=' "$bk_tmp/$1-indici.txt"
+}
+# bk_same <a> <b> <parte>: due fotografie uguali.
+bk_same() {
+    [ -s "$bk_tmp/$1-$3.txt" ] && cmp -s "$bk_tmp/$1-$3.txt" "$bk_tmp/$2-$3.txt"
+}
+# bk_same_all <a> <b>: tenant_acme, tenant_beta e tenants uguali.
+bk_same_all() {
+    bk_same "$1" "$2" acme && bk_same "$1" "$2" beta && bk_same "$1" "$2" control
+}
+# bk_acme_present: tenant_acme ha delle collezioni.
+bk_acme_present() {
+    bk_mongo impronta tenant_acme "$bk_tmp/presente.txt" && ! grep -qx 'collezioni=0' "$bk_tmp/presente.txt"
+}
+bk_acme_absent() {
+    bk_mongo impronta tenant_acme "$bk_tmp/assente.txt" && grep -qx 'collezioni=0' "$bk_tmp/assente.txt"
+}
+# bk_login_admin / bk_login_platform / bk_login_beta: nuova sessione (il
+# ripristino completo invalida le sessioni web).
+bk_login_admin() {
+    ui_request bk-login-admin "${login_form[@]}" -H "Origin: $ui_base" -H 'Sec-Fetch-Site: same-origin' \
+        --data "tenant=$tenant_slug&username=mrossi&password=password123" "$ui_base/api/tenant_login" >/dev/null
+    acme_cookie=$(session_cookie bk-login-admin)
+    admin_cookie="$acme_cookie"
+    [ -n "$acme_cookie" ]
+}
+bk_login_platform() {
+    ui_request bk-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+        --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+    platform_cookie=$(header_values bk-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
+    [ -n "$platform_cookie" ]
+}
+bk_login_beta() {
+    ui_request bk-login-beta -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+        --data 'username=mrossi&password=password123' "$ui_base/beta/login" >/dev/null
+    beta_cookie=$(session_cookie bk-login-beta)
+    [ -n "$beta_cookie" ]
+}
+bk_login_all() {
+    bk_login_platform && bk_login_admin && bk_login_beta
+}
+# bk_admin_ok: l'amministratore di acme entra e legge l'interno 180 (il tenant
+# non è più sospeso).
+bk_admin_ok() {
+    bk_login_admin && [ "$(api bk-ext GET "/$tenant_slug/extensions/180" "$acme_cookie")" = "200" ]
+}
+# bk_ext_field <campo>: campo dell'interno 180.
+bk_ext_field() {
+    api bk-ext GET "/$tenant_slug/extensions/180" "$acme_cookie" >/dev/null
+    json_get /root/ui-bk-ext.body "d[\"$1\"]"
+}
+# bk_register <utente> <password>: REGISTER di 180 dal container dei telefoni.
+bk_register() {
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$1" -au "$1" -ap "$2" \
+        -key contact_port "$bk_port" -p "$bk_port" -m 1 "$pbx"
+}
+bk_route_destination() {
+    api bk-rotta GET "/$tenant_slug/inbound-routes/bk16n" "$acme_cookie" >/dev/null
+    json_get /root/ui-bk-rotta.body 'd["destination"]["number"]'
+}
+# bk_names <tipo>: i nomi dei file dello stato dei backup di quel tipo.
+bk_names() {
+    bk_state "' '.join(f['nome'] for f in d['file'] if f['tipo'] == '$1')"
+}
+bk_has_kind() {
+    [ -n "$(bk_names "$1")" ]
+}
+# bk_stopped: servizio e Asterisk spenti.
+bk_stopped() {
+    [ -z "$(svc_pid)" ] && [ -z "$(asterisk_pid)" ]
+}
+# bk_up: il servizio riparte e torna sano, con Asterisk e ARI.
+bk_up() {
+    svc_start &&
+        wait_for 60 health_is_200 &&
+        wait_for 120 new_asterisk_running "" &&
+        wait_for 60 ari_info_is_200
+}
+# bk_check_security <nome>: check-security da root; stampa il codice; l'uscita
+# in /root/bk-<nome>.out.
+bk_check_security() {
+    local status=0
+    "$tui_bin" check-security --config "$config_file" >"/root/bk-$1.out" 2>&1 || status=$?
+    echo "$status"
+}
+# bk_check13 <file>: la riga del controllo 13 (backup), o nulla.
+bk_check13() {
+    grep -E '^\[(ok|avviso|errore)\] 13\. ' "$1" | head -n 1 || true
+}
+# bk_age_dir: la cartella con age e age-keygen (PATH o /relay/age).
+bk_age_dir() {
+    local d
+    for d in "$(dirname "$(command -v age 2>/dev/null || echo /nonesiste/age)")" /relay/age; do
+        if [ -x "$d/age" ] && [ -x "$d/age-keygen" ]; then
+            echo "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+cat >"$bk_tmp/migrazione.py" <<'PYEOF'
+# Costruisce il backup del caso 8: copia il tar.gz in chiaro cambiando solo il
+# manifesto (aggiunge una migrazione che il binario non conosce al primo DB).
+import io, json, sys, tarfile
+
+src, dst, name = sys.argv[1:4]
+with tarfile.open(src, "r:gz") as tin, tarfile.open(dst, "w:gz", format=tarfile.GNU_FORMAT) as tout:
+    for member in tin:
+        data = tin.extractfile(member).read() if member.isfile() else None
+        if member.name == "manifest.json":
+            manifest = json.loads(data)
+            manifest["databases"][0]["migrations"].append(name)
+            data = json.dumps(manifest).encode()
+            member.size = len(data)
+        tout.addfile(member, io.BytesIO(data) if data is not None else None)
+PYEOF
+cat >"$bk_tmp/manomissione.py" <<'PYEOF'
+# Cambia un byte a metà del file.
+import sys
+
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+data[len(data) // 2] ^= 0xFF
+open(path, "wb").write(bytes(data))
+PYEOF
+
+echo "-- 0. backup interni disattivati di default: nessuna cartella, nessuna chiave, check-security ok con la nota"
+check "nessuna cartella dei backup creata dal servizio ($bk_dir)" test ! -e "$bk_dir"
+ui_status=$(bk_get)
+check "GET /platform/backup -> 200 (stato $ui_status: $(head -c 300 /root/ui-bk-stato.body))" test "$ui_status" = "200"
+check "impostazioni predefinite: pianificato spento, 02:30, 7 backup, segreterie incluse" \
+    test "$(json_get /root/ui-bk-stato.body '(d["impostazioni"]["pianificato"], d["impostazioni"]["ora"], d["impostazioni"]["conserva"], d["impostazioni"]["includi_segreterie"])')" \
+    = "(False, '02:30', 7, True)"
+check "nessun backup, nessun esito, chiave non salvata" \
+    test "$(json_get /root/ui-bk-stato.body '(len(d["file"]), d["ultimo_esito"], d["chiave_salvata"])')" = "(0, None, False)"
+check "leggere lo stato non crea né la cartella né la chiave" test ! -e "$bk_dir" -a ! -e "$bk_keys"
+check "nessun file di chiavi altrove sotto /var/lib/yggdrasil" \
+    test -z "$(find /var/lib/yggdrasil -name 'chiavi.age-identity' 2>/dev/null | head -n 1)"
+bk_status=$(bk_check_security check-iniziale)
+sed 's/^/   | /' /root/bk-check-iniziale.out
+check "check-security: codice 0 (codice $bk_status)" test "$bk_status" = "0"
+check "check-security: il controllo 13 (backup) è ok ($(bk_check13 /root/bk-check-iniziale.out))" \
+    test "$(bk_check13 /root/bk-check-iniziale.out | cut -c1-4)" = "[ok]"
+ui_status=$(sec_get controllo /platform/security/check)
+check "GET /platform/security/check: backup ok con la nota «backup interni disattivati» (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body "[(c['level'], 'backup interni disattivati' in (c['title'] + ' ' + c['remedy']).lower()) for c in d if c['id'] == 13]")" \
+    = "200 [('ok', True)]"
+check "anche dopo il controllo nessuna cartella né chiave" test ! -e "$bk_dir" -a ! -e "$bk_keys"
+
+echo "-- dati: interni 180 e 181, rotta, audio, PIN della segreteria, telefono SIPp"
+bk_time=$(date +%s)
+ui_status=$(api bk-int-180 POST "/$tenant_slug/extensions" "$acme_cookie" 'number=180&display_name=Prova+backup+180')
+check "POST interno 180 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+bk_user=$(json_get /root/ui-bk-int-180.body 'd["sip_username"]')
+bk_pass=$(json_get /root/ui-bk-int-180.body 'd["sip_password"]')
+check "utente e password SIP di 180 letti" test -n "$bk_user" -a -n "$bk_pass"
+ui_status=$(api bk-int-181 POST "/$tenant_slug/extensions" "$acme_cookie" 'number=181&display_name=Prova+backup+181')
+check "POST interno 181 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "rotta bk16n: DID $bk_did -> interno 180" ca_did bk16n "$bk_did" extension 180
+python3 - "$bk_tmp/provabackup.wav" <<'PYEOF'
+import math, struct, sys, wave
+with wave.open(sys.argv[1], "wb") as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+    w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i * 0.3))) for i in range(16000)))
+PYEOF
+ui_status=$(ca_upload "$bk_sound" "$bk_tmp/provabackup.wav")
+check "POST /sounds $bk_sound -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "file dell'audio nella cartella del tenant" test -s "$bk_sound_file"
+bk_sound_sha=$(sha256sum "$bk_sound_file" | cut -d' ' -f1)
+ui_status=$(api_json bk-pin PUT "/$tenant_slug/extensions/180/voicemail" "$acme_cookie" '{"enabled":true,"pin":{"set":"482915"}}')
+check "PUT segreteria di 180 con il PIN 482915 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo le modifiche, entro 30 s" wait_for 30 reload_ok_since "$bk_time"
+check "voicemail.conf: casella 180 con il PIN 482915" wait_for 15 vk_conf_pin_is 180 482915
+check "endpoint di 180 caricato entro 30 s" wait_for 30 ca_endpoint_loaded "$bk_user"
+check "180 si registra dalla porta $bk_port" bk_register "$bk_user" "$bk_pass"
+bk_snapshot prima || true
+check "fotografie di tenant_acme, tenant_beta, tenants e degli indici lette" bk_snapshot_ok prima
+check "tenant_acme ha almeno un indice unico (oltre a _id)" \
+    test "$(grep -c 'unique=true' "$bk_tmp/prima-indici.txt" || true)" -ge 1
+
+echo "-- 1. backup manuale da REST: file 0600, cartella 0700, nessuna password nel file"
+ui_status=$(bk_send esegui POST /platform/backup/esegui)
+check "POST /platform/backup/esegui -> 202 (stato $ui_status: $(head -c 200 /root/ui-bk-esegui.body))" test "$ui_status" = "202"
+bk_b1=$(json_get /root/ui-bk-esegui.body 'd["nome"]')
+check "il nome ha la forma yggdrasil-AAAAMMGG-HHMMSS-manuale.yggbak ($bk_b1)" \
+    grep -qE '^yggdrasil-[0-9]{8}-[0-9]{6}-manuale\.yggbak$' <<<"$bk_b1"
+check "il backup finisce entro 60 s: esito riuscito e file leggibile nell'elenco" \
+    wait_for 60 bk_state_is "((d['ultimo_esito'] or {}).get('riuscito'), [f['leggibile'] for f in d['file'] if f['nome'] == '$bk_b1'])" "(True, [True])"
+check "cartella $bk_dir yggdrasil:yggdrasil 700" owner_mode_is "$bk_dir" "yggdrasil:yggdrasil 700"
+check "file $bk_b1 yggdrasil:yggdrasil 600" owner_mode_is "$bk_dir/$bk_b1" "yggdrasil:yggdrasil 600"
+check "file delle chiavi yggdrasil:yggdrasil 600" owner_mode_is "$bk_keys" "yggdrasil:yggdrasil 600"
+check "l'elenco dice: tipo manuale, tenant acme e beta, segreterie sì" \
+    test "$(bk_state "[(f['tipo'], sorted(f['tenants']), f['segreterie']) for f in d['file'] if f['nome'] == '$bk_b1']")" \
+    = "[('manuale', ['acme', 'beta'], True)]"
+check "nessuna password SIP di 180 leggibile nel file di backup" not grep -qaF -- "$bk_pass" "$bk_dir/$bk_b1"
+check "nessun utente SIP di 180 leggibile nel file di backup" not grep -qaF -- "$bk_user" "$bk_dir/$bk_b1"
+check "nessun PIN (482915) leggibile nel file di backup" not grep -qaF -- 482915 "$bk_dir/$bk_b1"
+bk_identity=$(head -n 1 "$bk_keys")
+check "l'identità del file delle chiavi è una chiave post-quantistica" \
+    grep -q '^AGE-SECRET-KEY-PQ-1' <<<"$bk_identity"
+check "il file di backup non contiene la riga dell'identità" not grep -qaF -- "$bk_identity" "$bk_dir/$bk_b1"
+# CLI: backup manuale con il servizio acceso, copiato in una cartella a parte.
+mkdir -p "$bk_tmp/uscita"
+chown yggdrasil:yggdrasil "$bk_tmp/uscita"
+chmod 0755 "$bk_tmp" "$bk_tmp/uscita"
+bk_status=$(bk_cli backup-uscita "$tui_bin" backup --config "$config_file" --uscita "$bk_tmp/uscita")
+bk_show backup-uscita
+check "yggdrasil backup --uscita (come yggdrasil): codice 0 (codice $bk_status)" test "$bk_status" = "0"
+check "la copia in uscita è un file .yggbak 0600 di yggdrasil" \
+    test "$(find "$bk_tmp/uscita" -name 'yggdrasil-*-manuale.yggbak' -printf '%u:%g %m\n' | head -n 1)" = "yggdrasil:yggdrasil 600"
+check "l'uscita del comando riporta il nome del file e la dimensione" \
+    grep -qE 'yggdrasil-[0-9]{8}-[0-9]{6}-manuale\.yggbak \([0-9]+ byte\)' /root/bk-backup-uscita.out
+bk_status=$(bk_root backup-root "$tui_bin" backup --config "$config_file")
+check "yggdrasil backup da root: rifiutato con codice 1 e il messaggio indica l'utente yggdrasil (codice $bk_status)" \
+    test "$bk_status $(grep -c 'utente yggdrasil' /root/bk-backup-root.err || true)" = "1 1"
+bk_status=$(bk_root backup-uso "$tui_bin" backup --non-esiste)
+check "yggdrasil backup con un argomento sconosciuto: codice 64 (codice $bk_status)" test "$bk_status" = "64"
+bk_status=$(bk_root restore-uso "$tui_bin" restore)
+check "yggdrasil restore senza file: codice 64 (codice $bk_status)" test "$bk_status" = "64"
+bk_status=$(bk_cli chiave "$tui_bin" backup chiave --config "$config_file")
+check "yggdrasil backup chiave (come yggdrasil): codice 0 e l'identità di $bk_keys su stdout (codice $bk_status)" \
+    test "$bk_status $(grep -cxF -- "$bk_identity" /root/bk-chiave.out || true)" = "0 1"
+rm -f /root/bk-chiave.out
+bk_status=$(bk_root chiave-root "$tui_bin" backup chiave --config "$config_file")
+check "yggdrasil backup chiave da root: rifiutato con codice 1, senza stampare la chiave (codice $bk_status)" \
+    test "$bk_status $(grep -c 'AGE-SECRET-KEY' /root/bk-chiave-root.out || true)" = "1 0"
+
+echo "-- 2. modifica di un interno, di una rotta, di un audio e del PIN; ripristino del tenant da REST"
+bk_time=$(date +%s)
+ui_status=$(api bk-rotta-mod PUT "/$tenant_slug/inbound-routes/bk16n" "$acme_cookie" \
+    "trunk=prov&did=$bk_did&destination_kind=extension&destination_number=181")
+check "PUT rotta bk16n -> interno 181 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api bk-int-180-del DELETE "/$tenant_slug/extensions/180" "$acme_cookie")
+check "DELETE interno 180 (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(api bk-int-180-nuovo POST "/$tenant_slug/extensions" "$acme_cookie" 'number=180&display_name=Cambiato+180')
+check "POST interno 180 di nuovo, con un altro nome e un'altra password SIP (stato $ui_status)" test "$ui_status" = "201"
+bk_new_pass=$(json_get /root/ui-bk-int-180-nuovo.body 'd["sip_password"]')
+check "la password SIP di 180 è cambiata" test -n "$bk_new_pass" -a "$bk_new_pass" != "$bk_pass"
+ui_status=$(api bk-suono-del DELETE "/$tenant_slug/sounds/$bk_sound" "$acme_cookie")
+check "DELETE audio $bk_sound (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+check "il file dell'audio non c'è più" test ! -e "$bk_sound_file"
+ui_status=$(api_json bk-pin-nuovo PUT "/$tenant_slug/extensions/180/voicemail" "$acme_cookie" '{"enabled":true,"pin":{"set":"760318"}}')
+check "PUT segreteria di 180 con il PIN 760318 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo le modifiche, entro 30 s" wait_for 30 reload_ok_since "$bk_time"
+check "voicemail.conf: casella 180 con il PIN 760318" wait_for 15 vk_conf_pin_is 180 760318
+check "prima del ripristino: nome dell'interno 180 «Cambiato 180», rotta verso 181" \
+    test "$(bk_ext_field display_name) $(bk_route_destination)" = "Cambiato 180 181"
+# Caso 3, prima parte: la fotografia di beta subito prima del ripristino.
+bk_snapshot pre-ripristino || true
+check "fotografie prima del ripristino lette" bk_snapshot_ok pre-ripristino
+bk_time=$(date +%s)
+ui_status=$(bk_send ripristina POST "/platform/backup/file/$bk_b1/ripristina" '{"tenant":"acme"}')
+check "POST /platform/backup/file/$bk_b1/ripristina {\"tenant\":\"acme\"} -> 200 (stato $ui_status: $(head -c 300 /root/ui-bk-ripristina.body))" \
+    test "$ui_status" = "200"
+bk_safety=$(json_get /root/ui-bk-ripristina.body 'd["backup_di_sicurezza"]')
+check "la risposta nomina il tenant, il backup ripristinato e quello di sicurezza ($bk_safety)" \
+    test "$(json_get /root/ui-bk-ripristina.body '(d["tenant"], d["nome"])') $(grep -c 'prima_del_ripristino' <<<"$bk_safety")" = "('acme', '$bk_b1') 1"
+check "il tenant torna attivo e l'amministratore entra entro 60 s" wait_for 60 bk_admin_ok
+check "reload riuscito dopo il ripristino, entro 60 s" wait_for 60 reload_ok_since "$bk_time"
+check "interno 180 tornato com'era: nome «Prova backup 180»" test "$(bk_ext_field display_name)" = "Prova backup 180"
+check "la rotta bk16n torna verso 180" test "$(bk_route_destination)" = "180"
+check "il file dell'audio $bk_sound è tornato, identico (SHA-256)" \
+    test "$(sha256sum "$bk_sound_file" 2>/dev/null | cut -d' ' -f1)" = "$bk_sound_sha"
+check "il PIN della segreteria di 180 è tornato 482915 (voicemail.conf), entro 30 s" wait_for 30 vk_conf_pin_is 180 482915
+check "endpoint di 180 caricato di nuovo entro 60 s" wait_for 60 ca_endpoint_loaded "$bk_user"
+check "180 si registra con la password SIP del backup entro 60 s" wait_for 60 bk_register "$bk_user" "$bk_pass"
+ui_status=$(api bk-int-dup POST "/$tenant_slug/extensions" "$acme_cookie" 'number=180&display_name=Doppione')
+check "un secondo interno 180 è rifiutato: l'indice unico c'è ancora (stato $ui_status)" test "$ui_status" -ge 400
+bk_snapshot dopo || true
+check "fotografie dopo il ripristino lette" bk_snapshot_ok dopo
+check "gli indici di tenant_acme (unici compresi) sono quelli di prima" bk_same prima dopo indici
+
+echo "-- 3. un secondo tenant non cambia"
+check "tenant_beta: stessa impronta prima e dopo il ripristino di acme" bk_same pre-ripristino dopo beta
+check "beta: l'interno 100 è ancora leggibile con la sua sessione" \
+    test "$(api bk-beta-ext GET /beta/extensions/100 "$beta_cookie")" = "200"
+
+echo "-- 4. backup «prima del ripristino» presente"
+check "nell'elenco c'è il file di sicurezza $bk_safety, di tipo prima_del_ripristino e leggibile" \
+    test "$(bk_state "[(f['tipo'], f['leggibile']) for f in d['file'] if f['nome'] == '$bk_safety']")" \
+    = "[('prima_del_ripristino', True)]"
+check "$bk_safety yggdrasil:yggdrasil 600" owner_mode_is "$bk_dir/$bk_safety" "yggdrasil:yggdrasil 600"
+check "il file originale $bk_b1 è ancora lì" test -f "$bk_dir/$bk_b1"
+
+echo "-- 5. backup pianificato: attivato, ora a un minuto avanti, il file compare entro 3 minuti"
+bk_ora=$(python3 -c 'import datetime; print((datetime.datetime.now() + datetime.timedelta(minutes=1)).strftime("%H:%M"))')
+ui_status=$(bk_send impostazioni PUT /platform/backup/impostazioni \
+    "{\"pianificato\":true,\"ora\":\"$bk_ora\",\"conserva\":7,\"includi_segreterie\":true}")
+check "PUT /platform/backup/impostazioni: pianificato, ora $bk_ora -> 200 (stato $ui_status: $(head -c 200 /root/ui-bk-impostazioni.body))" \
+    test "$ui_status" = "200"
+check "le impostazioni lette: pianificato acceso alle $bk_ora" \
+    test "$(bk_state '(d["impostazioni"]["pianificato"], d["impostazioni"]["ora"])')" = "(True, '$bk_ora')"
+check "il file pianificato compare entro 180 s (ora $bk_ora)" wait_for 180 bk_has_kind pianificato
+bk_b5=$(bk_names pianificato | cut -d' ' -f1)
+check "$bk_b5 yggdrasil:yggdrasil 600 e leggibile" \
+    test "$(stat -c '%U:%G %a' "$bk_dir/$bk_b5" 2>/dev/null) $(bk_state "[f['leggibile'] for f in d['file'] if f['nome'] == '$bk_b5']")" \
+    = "yggdrasil:yggdrasil 600 [True]"
+check "l'ultimo esito è riuscito e nomina il file pianificato" \
+    wait_for 30 bk_state_is "(d['ultimo_esito']['riuscito'], d['ultimo_esito']['file'])" "(True, '$bk_b5')"
+ui_status=$(bk_send impostazioni-off PUT /platform/backup/impostazioni \
+    '{"pianificato":false,"ora":"02:30","conserva":7,"includi_segreterie":true}')
+check "pianificato spento di nuovo -> 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 6. ripristino completo a freddo: servizio fermo, DB del tenant svuotato (collezioni e indici cancellati), yggdrasil restore --si come yggdrasil"
+bk_status=$(bk_cli restore-acceso "$tui_bin" restore "$bk_dir/$bk_b1" --si --config "$config_file")
+bk_show restore-acceso
+check "con il servizio acceso il ripristino è rifiutato: codice 1 e «il servizio è acceso» (codice $bk_status)" \
+    test "$bk_status $(grep -c 'il servizio è acceso' /root/bk-restore-acceso.err || true)" = "1 1"
+check "tenant_acme è ancora lì dopo il rifiuto" bk_acme_present
+check "il servizio ($init_system) si ferma" svc_stop
+check "servizio e Asterisk fermi entro 60 s" wait_for 60 bk_stopped
+check "tenant_acme cancellato da MongoDB" bk_mongo elimina tenant_acme "$bk_tmp/elimina.txt"
+check "il DB è sparito: nessuna collezione, nessun indice" bk_acme_absent
+bk_snapshot vuoto || true
+check "fotografie del DB vuoto lette" bk_snapshot_ok vuoto
+bk_status=$(bk_root restore-root "$tui_bin" restore "$bk_dir/$bk_b1" --si --config "$config_file")
+check "da root il ripristino è rifiutato con codice 1 e indica l'utente yggdrasil (codice $bk_status)" \
+    test "$bk_status $(grep -c 'utente yggdrasil' /root/bk-restore-root.err || true)" = "1 1"
+check "il rifiuto di root non ha toccato nulla: tenant_acme ancora senza collezioni" bk_acme_absent
+
+echo "-- 7. file manomesso (un byte cambiato): il ripristino rifiuta senza toccare nulla"
+cp "$bk_dir/$bk_b1" "$bk_tmp/manomesso.yggbak"
+python3 "$bk_tmp/manomissione.py" "$bk_tmp/manomesso.yggbak"
+chmod 0644 "$bk_tmp/manomesso.yggbak"
+check "il file manomesso è diverso dall'originale" not cmp -s "$bk_dir/$bk_b1" "$bk_tmp/manomesso.yggbak"
+bk_status=$(bk_cli restore-manomesso "$tui_bin" restore "$bk_tmp/manomesso.yggbak" --si --config "$config_file")
+bk_show restore-manomesso
+check "yggdrasil restore del file manomesso: codice 1 (codice $bk_status)" test "$bk_status" = "1"
+check "il messaggio d'errore c'è e non dice «riuscito»" \
+    test -s /root/bk-restore-manomesso.err -a "$(grep -c 'Ripristino completo riuscito' /root/bk-restore-manomesso.out || true)" = "0"
+bk_snapshot dopo-manomesso || true
+check "nulla toccato: tenant_acme ancora vuoto, tenant_beta e tenants uguali" \
+    bk_same_all vuoto dopo-manomesso
+
+echo "-- 8. backup con una migrazione inventata nel manifesto: rifiutato con il nome della migrazione"
+bk_age=$(bk_age_dir || true)
+check "age e age-keygen 1.3+ disponibili nel container (PATH o /relay/age; vedi YGGDRASIL_AGE_DIR in install-test.sh): ${bk_age:-mancano}" \
+    test -n "$bk_age"
+bk_migr=prova16n:99
+grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$bk_tmp/identita.txt"
+chmod 0600 "$bk_tmp/identita.txt"
+bk_recipient=$("$bk_age/age-keygen" -y "$bk_tmp/identita.txt" || true)
+check "il destinatario della chiave di recupero è un age1pq…" grep -q '^age1pq' <<<"$bk_recipient"
+check "decifratura del backup con l'identità della macchina" \
+    "$bk_age/age" -d -i "$bk_tmp/identita.txt" -o "$bk_tmp/chiaro.tar.gz" "$bk_dir/$bk_b1"
+check "manifesto cambiato (aggiunta $bk_migr al primo DB)" \
+    python3 "$bk_tmp/migrazione.py" "$bk_tmp/chiaro.tar.gz" "$bk_tmp/migrazione.tar.gz" "$bk_migr"
+check "ricifratura con la stessa identità" \
+    "$bk_age/age" -r "$bk_recipient" -o "$bk_tmp/migrazione.yggbak" "$bk_tmp/migrazione.tar.gz"
+chmod 0644 "$bk_tmp/migrazione.yggbak"
+rm -f "$bk_tmp/chiaro.tar.gz" "$bk_tmp/migrazione.tar.gz" "$bk_tmp/identita.txt"
+bk_status=$(bk_cli restore-migrazione "$tui_bin" restore "$bk_tmp/migrazione.yggbak" --si --config "$config_file")
+bk_show restore-migrazione
+check "yggdrasil restore: codice 1 (codice $bk_status)" test "$bk_status" = "1"
+check "il messaggio nomina la migrazione $bk_migr e dice che il backup è di una versione più nuova" \
+    test "$(grep -c "migrazioni sconosciute.*$bk_migr" /root/bk-restore-migrazione.err || true) $(grep -c 'versione più nuova' /root/bk-restore-migrazione.err || true)" = "1 1"
+bk_snapshot dopo-migrazione || true
+check "nulla toccato: tenant_acme ancora vuoto, tenant_beta e tenants uguali" \
+    bk_same_all vuoto dopo-migrazione
+rm -f "$bk_tmp/manomesso.yggbak" "$bk_tmp/migrazione.yggbak"
+
+echo "-- 6 (seguito). il ripristino vero, come yggdrasil; poi il servizio riparte"
+bk_status=$(bk_cli restore-completo "$tui_bin" restore "$bk_dir/$bk_b1" --si --config "$config_file")
+bk_show restore-completo
+check "yggdrasil restore --si (come yggdrasil): codice 0 (codice $bk_status)" test "$bk_status" = "0"
+check "l'uscita dice «Ripristino completo riuscito.» e che Asterisk si rigenera all'avvio" \
+    test "$(grep -c 'Ripristino completo riuscito' /root/bk-restore-completo.out || true) $(grep -c 'rigenera la configurazione di Asterisk' /root/bk-restore-completo.out || true)" = "1 1"
+check "l'uscita non contiene l'identità della chiave né la password SIP" \
+    not grep -qF -e "$bk_identity" -e "$bk_pass" /root/bk-restore-completo.out /root/bk-restore-completo.err
+check "il servizio ($init_system) riparte: sano, con Asterisk e ARI" bk_up
+check "sessioni nuove: piattaforma, amministratore di acme, amministratore di beta" bk_login_all
+check "l'amministratore di acme legge l'interno 180 entro 60 s" wait_for 60 bk_admin_ok
+check "interno 180 a posto: nome «Prova backup 180»" test "$(bk_ext_field display_name)" = "Prova backup 180"
+check "la rotta bk16n verso 180" test "$(bk_route_destination)" = "180"
+check "il file dell'audio $bk_sound è tornato, identico" \
+    test "$(sha256sum "$bk_sound_file" 2>/dev/null | cut -d' ' -f1)" = "$bk_sound_sha"
+bk_snapshot completo || true
+check "fotografie dopo il ripristino completo lette" bk_snapshot_ok completo
+check "gli indici di tenant_acme (unici compresi) sono tornati quelli di prima" bk_same prima completo indici
+check "tenant_beta com'era (impronta uguale a prima)" bk_same pre-ripristino completo beta
+ui_status=$(api bk-int-dup2 POST "/$tenant_slug/extensions" "$acme_cookie" 'number=180&display_name=Doppione')
+check "un secondo interno 180 è rifiutato (stato $ui_status)" test "$ui_status" -ge 400
+check "endpoint di 180 caricato entro 90 s" wait_for 90 ca_endpoint_loaded "$bk_user"
+check "180 si registra con la password SIP del backup entro 60 s" wait_for 60 bk_register "$bk_user" "$bk_pass"
+check "il PIN della segreteria di 180 è 482915 (voicemail.conf), entro 30 s" wait_for 30 vk_conf_pin_is 180 482915
+check "la chiave di recupero è la stessa (file delle chiavi intatto, 0600)" \
+    test "$(head -n 1 "$bk_keys")" = "$bk_identity" -a "$(stat -c '%U:%G %a' "$bk_keys")" = "yggdrasil:yggdrasil 600"
+check "i backup della cartella sono ancora tutti lì" test -f "$bk_dir/$bk_b1" -a -f "$bk_dir/$bk_safety" -a -f "$bk_dir/$bk_b5"
+# Le sezioni successive confrontano con questi PID.
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+
+echo "-- 9. check-security: nessun errore dopo il backup; avviso sulla chiave non salvata"
+bk_status=$(bk_check_security check-finale)
+sed 's/^/   | /' /root/bk-check-finale.out
+check "check-security: codice 0, nessun errore (codice $bk_status)" \
+    test "$bk_status $(grep -c '^\[errore\]' /root/bk-check-finale.out || true)" = "0 0"
+check "il controllo 13 (backup) è un avviso e dice che la chiave non risulta salvata ($(bk_check13 /root/bk-check-finale.out))" \
+    test "$(bk_check13 /root/bk-check-finale.out | cut -c1-8) $(bk_check13 /root/bk-check-finale.out | grep -ci 'chiave di recupero non risulta salvata' || true)" = "[avviso] 1"
+ui_status=$(sec_get controllo /platform/security/check)
+check "GET /platform/security/check: il 13 è un avviso sulla chiave, nessun errore (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body "[(c['level'], 'chiave di recupero non risulta salvata' in c['remedy'].lower()) for c in d if c['id'] == 13] + [len([c for c in d if c['level'] == 'errore'])]")" \
+    = "200 [('avviso', True), 0]"
+
+echo "-- privacy: nessuna identità age, password SIP o PIN nei log del servizio e nell'audit di piattaforma"
+check "platform_audit letto da MongoDB" mongo_rec sicurezza
+for action in backup.run backup.settings backup.restore.tenant backup.restore.full; do
+    check "platform_audit: $action" grep -q "^audit .*\"action\":\"$action\"" "$rec_relay_file"
+done
+bk_private_labels=("identità age" "password SIP di 180" "password SIP cambiata" "PIN 482915" "PIN 760318")
+bk_private_values=("$bk_identity" "$bk_pass" "$bk_new_pass" 482915 760318)
+for i in "${!bk_private_values[@]}"; do
+    check "${bk_private_labels[$i]}: assente dall'audit di piattaforma" not grep -qF -- "${bk_private_values[$i]}" "$rec_relay_file"
+    check "${bk_private_labels[$i]}: assente dal log del servizio" absent_from_logs "${bk_private_values[$i]}"
+done
+check "l'identità age non compare in /var/log/yggdrasil né nell'uscita dei comandi" \
+    not grep -rqF -- "$bk_identity" /var/log/yggdrasil /root/bk-*.out /root/bk-*.err
+
+echo "-- pulizia"
+rm -rf "$bk_tmp"
+rm -f /root/bk-*.out /root/bk-*.err
+# La rotta, l'audio e gli interni di prova (i backup restano: la sezione 21
+# controlla i loro permessi).
+bk_time=$(date +%s)
+ui_status=$(api bk-x DELETE "/$tenant_slug/inbound-routes/bk16n" "$acme_cookie")
+check "DELETE rotta bk16n (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(api bk-x DELETE "/$tenant_slug/sounds/$bk_sound" "$acme_cookie")
+check "DELETE audio $bk_sound (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+for x in 180 181; do
+    ui_status=$(api bk-x DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
+    check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$bk_time"
 main_pid=$(svc_pid)
 pid_before=$(asterisk_pid)
 
@@ -7091,6 +7632,22 @@ check "dopo la prova current -> versions/$YGGDRASIL_VERSION e tutto è di yggdra
 echo "== 21. permessi e segreti"
 env_mode=$(stat -c %a "$env_file")
 check "yggdrasil.env non leggibile da 'other' (modo $env_mode)" test "${env_mode: -1}" = "0"
+# Backup (16n): cartella, chiavi e file hanno solo i permessi dell'utente di
+# servizio, e l'identità age non è nei log.
+bk_dir_21=/var/lib/yggdrasil/backups
+check "la cartella dei backup esiste (la 16n ha fatto dei backup)" test -d "$bk_dir_21"
+check "cartella dei backup yggdrasil:yggdrasil 700" owner_mode_is "$bk_dir_21" "yggdrasil:yggdrasil 700"
+check "file delle chiavi dei backup yggdrasil:yggdrasil 600" owner_mode_is "$bk_dir_21/chiavi.age-identity" "yggdrasil:yggdrasil 600"
+check "almeno tre backup in cartella (manuale, prima del ripristino, pianificato)" \
+    test "$(find "$bk_dir_21" -maxdepth 1 -type f -name 'yggdrasil-*.yggbak' | wc -l)" -ge 3
+check "nessun file dei backup (archivi, riepiloghi, chiavi) leggibile da gruppo o altri" \
+    test -z "$(find "$bk_dir_21" -maxdepth 1 -type f \( -name 'yggdrasil-*' -o -name 'chiavi.age-identity' \) -perm /077)"
+check "tutto in $bk_dir_21 è dell'utente di servizio" test -z "$(find "$bk_dir_21" ! -user yggdrasil | head -n 1)"
+bk_identity_21=$(head -n 1 "$bk_dir_21/chiavi.age-identity")
+check "l'identità dei backup è una chiave post-quantistica" grep -q '^AGE-SECRET-KEY-PQ-1' <<<"$bk_identity_21"
+check "l'identità dei backup non compare nel log del servizio né in quelli dell'init" absent_from_logs "$bk_identity_21"
+check "l'identità dei backup non compare negli archivi" \
+    not grep -rqaF -- "$bk_identity_21" "$bk_dir_21" --include='yggdrasil-*'
 svc_logs >/root/log-del-servizio.txt 2>&1
 snapshot_cmdlines /root/argomenti-dei-processi-fine.txt
 sleep 1

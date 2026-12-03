@@ -856,6 +856,150 @@ L'unica eccezione è la registrazione di un audio dal telefono (`*77`).
 - **Giri chiusi**: rifiutati in scrittura se fatti solo di passaggi automatici; il «torna al
   menu» con un tasto è ammesso. Limite di 20 salti per chiamata nel dialplan.
 
+## Backup e ripristino (Fase 2, pezzo 8)
+
+Spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`, piano
+`docs/superpowers/plans/2026-12-02-phase2-backup.md`.
+
+### Backup interni: opzionali e spenti di default
+
+Yggdrasil sa fare i propri backup, ma non li fa se nessuno li chiede: l'impostazione
+`pianificato` è spenta in una installazione nuova. Finché è spenta e nella cartella non c'è
+nessun backup, il servizio non crea né la cartella né la chiave, la pagina «Backup» e la TUI
+mostrano «Backup interni disattivati» e `yggdrasil check-security` dà `ok` per il controllo
+13 (backup). Un «Esegui ora» manuale è sempre possibile: da quel momento cartella e chiave
+esistono.
+
+**Se hai già un sistema di backup esterno** (snapshot, `mongodump`, il backup del tuo
+fornitore) puoi lasciare i backup interni spenti. Copia:
+
+- il database MongoDB: `yggdrasil_control` e ogni `tenant_SLUG` (in pratica l'intera istanza,
+  che deve essere dedicata a Yggdrasil; vedi `docs/mongodb.md`);
+- i file che MongoDB non ha: gli audio caricati (`sounds/<slug>/`) e i messaggi delle
+  segreterie (`asterisk-var/spool/voicemail/tenant-<slug>/`), entrambi sotto
+  `/var/lib/yggdrasil/asterisk`;
+- `/etc/yggdrasil/yggdrasil.env` (URI di MongoDB con la password e chiave di sessione) e
+  `/etc/yggdrasil/config.toml`, in un luogo protetto: non stanno nei backup interni.
+
+**Se li attivi** (pagina di piattaforma «Backup», scheda «Pianificazione», o REST
+`PUT /platform/backup/impostazioni`) il servizio scrive ogni giorno alla `ora` impostata
+(predefinita 02:30, ora locale del server) un backup in `/var/lib/yggdrasil/backups`
+(cartella 0700, file 0600, dell'utente `yggdrasil`) e tiene gli ultimi `conserva` (7)
+pianificati; i manuali e quelli «prima del ripristino» restano finché qualcuno non li cancella.
+I file si chiamano `yggdrasil-AAAAMMGG-HHMMSS-<tipo>.yggbak` (ora UTC), con accanto un
+riepilogo in chiaro `.yggbak.json` senza segreti.
+
+### Cosa c'è e cosa no
+
+Dentro il backup:
+
+- le collezioni di `yggdrasil_control` (tenant, amministratori di piattaforma, trunk, reti e
+  impostazioni di sicurezza, impostazioni dei backup) e di ogni tenant (utenti e ruoli,
+  interni, rotte, code, IVR, ring group, audio, caselle vocali con i PIN, impostazioni), con
+  le definizioni degli indici;
+- gli audio caricati e, se l'impostazione «includi le segreterie» è attiva (predefinito sì),
+  i messaggi delle segreterie.
+
+Fuori dal backup:
+
+- `yggdrasil.env` e `config.toml`: si salvano a parte;
+- le registrazioni delle chiamate (file e metadati), il registro chiamate (CDR), l'audit, le
+  sessioni, i blocchi temporanei di sicurezza e lo stato delle chiamate in corso;
+- i binari, Asterisk, la sua configurazione generata (si rigenera da MongoDB) e la musica
+  d'attesa.
+
+Limiti: su un MongoDB senza replica set le collezioni non si leggono nello stesso istante,
+quindi una modifica fatta durante il backup può comparire in una collezione e non in
+un'altra; una collezione nuova che nessuno ha ancora classificato finisce nel backup con un
+avviso nel log.
+
+### La chiave di recupero
+
+I backup sono cifrati con [age](https://age-encryption.org) (destinatario ibrido
+post-quantistico: per aprirli con lo strumento esterno serve `age` 1.3 o più recente). La
+chiave sta in `/var/lib/yggdrasil/backups/chiavi.age-identity` (0600): senza una copia della
+chiave fuori dalla macchina, un backup copiato altrove non si apre, e se la macchina è persa
+non si apre nemmeno quello. Si legge con
+
+```sh
+runuser -u yggdrasil -- /var/lib/yggdrasil/current/yggdrasil backup chiave
+```
+
+(su Alpine `su -s /bin/sh yggdrasil -c '/var/lib/yggdrasil/current/yggdrasil backup chiave'`)
+o dalla pagina «Backup» con una conferma esplicita; ogni lettura dalla pagina scrive
+`backup.key.view` nell'audit di piattaforma. La REST non la espone. Finché nessuno conferma di
+averla salvata (pulsante «Ho salvato la chiave») la pagina avvisa e `check-security` dà un
+avviso. Non c'è rotazione della chiave (backlog della Fase 11).
+
+### Riga di comando
+
+I tre comandi girano come proprietario della cartella dei backup, l'utente `yggdrasil`, e da
+root rifiutano con il comando giusto da usare. Uscita 0 se riesce, 1 per un errore, 64 per
+argomenti sbagliati.
+
+- `yggdrasil backup [--config PERCORSO] [--uscita CARTELLA]`: backup manuale, a servizio
+  acceso o spento; con `--uscita` copia il file anche in un'altra cartella.
+- `yggdrasil backup chiave [--config PERCORSO]`: stampa la chiave di recupero.
+- `yggdrasil restore FILE [--chiave FILE_IDENTITÀ] [--config PERCORSO] [--si]`: ripristino
+  completo a freddo (vedi sotto). Rifiuta se il servizio risponde sul socket della TUI.
+
+Il ripristino di un solo tenant, a caldo, si fa dalla pagina «Backup», dalla TUI o dalla REST
+`POST /platform/backup/file/{nome}/ripristina` con `{"tenant": "slug"}`: prima fa un backup
+«prima del ripristino», poi scambia le collezioni del tenant; per pochi secondi il tenant
+risponde 403 e le sue chiamate in corso possono cadere al reload di Asterisk. Gli altri tenant
+non cambiano.
+
+### Ripristino su una macchina nuova, passo per passo
+
+Servono: il file `.yggbak`, la chiave di recupero e, se li avevi modificati, il vecchio
+`config.toml` (e `yggdrasil.env`) da consultare.
+
+1. Installa Yggdrasil sulla macchina nuova con l'`install.sh` standard (vedi "Installazione"),
+   con un MongoDB vuoto e il suo URI. Non fare il wizard di primo avvio.
+2. Ferma il servizio (`systemctl stop yggdrasil` oppure `rc-service yggdrasil stop`): il
+   ripristino completo gira solo a servizio fermo.
+3. `yggdrasil.env` della macchina nuova (l'URI del suo MongoDB, la sua chiave di sessione) è
+   quello scritto da `install.sh`: tienilo, non copiare quello vecchio. Se il
+   `config.toml` della vecchia macchina aveva modifiche (modo `behind_proxy`, `bind_addr`,
+   `trusted_proxies`), riportale a mano nel file nuovo.
+4. Crea la cartella dei backup, che il servizio non ha ancora creato (root non scrive sotto
+   `/var/lib/yggdrasil`), e metti il file e la chiave in una cartella leggibile da `yggdrasil`:
+
+   ```sh
+   runuser -u yggdrasil -- install -d -m 0700 /var/lib/yggdrasil/backups
+   install -d -o root -g yggdrasil -m 0750 /srv/yggdrasil-ripristino
+   install -o root -g yggdrasil -m 0640 yggdrasil-20261202-023000-pianificato.yggbak \
+       chiave-di-recupero.txt /srv/yggdrasil-ripristino/
+   ```
+
+5. Esegui il ripristino come utente `yggdrasil`:
+
+   ```sh
+   runuser -u yggdrasil -- /var/lib/yggdrasil/current/yggdrasil restore \
+       /srv/yggdrasil-ripristino/yggdrasil-20261202-023000-pianificato.yggbak \
+       --chiave /srv/yggdrasil-ripristino/chiave-di-recupero.txt
+   ```
+
+   (su Alpine `su -s /bin/sh yggdrasil -c '…'`). Il comando decifra e verifica tutto il file
+   prima di toccare qualcosa, mostra data, versione, tenant e dimensioni e chiede di scrivere
+   «sì» (con `--si` non chiede, per gli script). Se il backup è di una versione più nuova del
+   programma installato rifiuta e nomina la migrazione sconosciuta: installa una versione più
+   recente. Non cancella mai database: quelli di tenant che non sono nel backup restano e il
+   comando li elenca in un avviso.
+6. La chiave usata viene aggiunta in cima a `chiavi.age-identity`, così i backup successivi si
+   cifrano con la stessa chiave che hai già salvato.
+7. Avvia il servizio. All'avvio applica le migrazioni mancanti e rigenera la configurazione di
+   Asterisk. Accedi con un amministratore del backup: i tenant, gli interni, le rotte, i
+   trunk, gli audio e le segreterie ci sono; le sessioni web sono state invalidate e le
+   registrazioni e il registro chiamate ripartono vuoti. I PIN delle segreterie tornano quelli
+   del backup.
+8. Verifica con `yggdrasil check-security --config /etc/yggdrasil/config.toml` e cancella
+   `/srv/yggdrasil-ripristino` (contiene la chiave di recupero).
+
+Il documento `asterisk` di `platform_config` (versione e percorsi di Asterisk, utente ARI)
+torna quello del backup solo se la macchina nuova non ne ha uno; se ce l'ha resta il suo. Per
+questo la macchina nuova va installata con `install.sh` standard.
+
 ## La unit (systemd)
 
 `After=network-online.target` (con `Wants=`); fino al pezzo 3 c'era anche `mongod.service`,
@@ -1569,12 +1713,47 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     - durata base di 1 minuto: il blocco scade da solo e la registrazione torna a funzionare;
     - `security.log` gonfiato oltre 10 MiB: il supervisore lo ruota (`security.log.1`, 0600) e
       il conteggio della scansione attraversa la rotazione (un account prima, due dopo);
-    - `yggdrasil check-security --config /etc/yggdrasil/config.toml` esce con 0, 12 controlli,
+    - `yggdrasil check-security --config /etc/yggdrasil/config.toml` esce con 0, 13 controlli,
       nessun errore e nessun avviso (l'elenco degli avvisi attesi nello script è vuoto); la REST
       `/check` dà lo stesso;
     - privacy: utenti SIP, account inesistenti, password errata e password SIP assenti dal log
       del servizio, da `security_bans` e da `platform_audit`; l'audit ha le cinque azioni con
       l'IP del client.
+16n. backup e ripristino (Fase 2, pezzo 8). Interni 180 (telefono SIPp, porta 5095, PIN della
+    segreteria) e 181, rotta DID `0612000090` -> 180 e audio `provabackup`. Tre operazioni
+    nuove del relay (`rec-richiesta`: `impronta`, `indici`, `elimina`) leggono l'impronta e
+    gli indici di un database e ne cancellano le collezioni. I comandi da riga di comando
+    girano con `runuser -u yggdrasil --` (su Alpine `su -s /bin/sh yggdrasil -c`). Casi
+    provati:
+    - backup interni disattivati di default: nessuna cartella e nessuna chiave dopo l'avvio e
+      dopo aver letto lo stato, `check-security` dà `ok` per il controllo 13 con la nota
+      «Backup interni disattivati»;
+    - backup manuale da REST (202): cartella 0700, file e chiavi 0600, nessuna password SIP,
+      nessun PIN e nessuna identità age leggibili nel file; `yggdrasil backup --uscita`,
+      `backup chiave` e i rifiuti da root (uscita 1) e per argomenti sbagliati (64);
+    - modifica di un interno (altra password SIP), di una rotta, di un audio e del PIN di una
+      segreteria; ripristino del tenant da REST: tutto torna com'era, il telefono si registra
+      con la password del backup, il PIN torna quello del backup, gli indici sono uguali e un
+      secondo interno con lo stesso numero è rifiutato;
+    - il secondo tenant ha la stessa impronta prima e dopo; il backup «prima del ripristino»
+      c'è ed è leggibile;
+    - backup pianificato: attivato con l'ora a un minuto avanti, il file compare entro 3
+      minuti;
+    - ripristino completo a freddo: con il servizio acceso rifiutato; poi servizio fermo e
+      collezioni del tenant cancellate (indici compresi), da root rifiutato, come `yggdrasil`
+      riesce; riparte il servizio e interni, indici, registrazione SIP e PIN sono a posto;
+    - file con un byte cambiato: rifiutato senza toccare nulla (il DB resta vuoto);
+    - backup con una migrazione inventata nel manifesto (decifrato con `age`, cambiato in
+      Python e ricifrato con l'identità della macchina, tutto nello script del test): rifiutato
+      con il nome della migrazione; richiede `age` e `age-keygen` 1.3 o più recenti in
+      `/relay/age` (`install-test.sh` li copia da `YGGDRASIL_AGE_DIR` o dal PATH dell'host);
+    - `check-security`: nessun errore e un avviso per la chiave di recupero non salvata;
+    - privacy: identità age, password SIP e PIN assenti dal log del servizio e da
+      `platform_audit`, che ha le azioni `backup.run`, `backup.settings`,
+      `backup.restore.tenant` e `backup.restore.full`. La sezione 21 controlla i permessi di
+      cartella, chiavi e file dei backup.
+    Limiti: l'ora del caso pianificato è quella del fuso del container; il caso 8 non gira
+    senza `age`.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
@@ -2013,6 +2192,10 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
   in coda. `yggdrasil check-security --config /etc/yggdrasil/config.toml` stampa la
   checklist dell'hardening ed esce con 1 se c'è un errore; sull'installazione di prova esce
   con 0 e nessun avviso (sezione 16m). Dietro un proxy vedi «Dietro un reverse proxy».
+- Backup interni (Fase 2, pezzo 8), opzionali e spenti di default: cartella
+  `/var/lib/yggdrasil/backups` 0700, file 0600, tutto dell'utente `yggdrasil`, cifrati con age;
+  l'identità di recupero non compare nei log, nell'audit né nei file (sezione 16n e 21 del
+  test). Vedi "Backup e ripristino".
 - `curl` ha `--connect-timeout 30` e `--max-time 600`.
 - I default di release di `install.sh` (URL, SHA-256, chiavi) sono vuoti nel repository: li
   compila `render-install.sh` quando si assembla una release (vedi "Rilascio"). Con lo script
