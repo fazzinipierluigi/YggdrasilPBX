@@ -519,6 +519,21 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::security::INVALID_CHOICE,
     crate::security::INVALID_SETTINGS,
     crate::security::CHECK_UNAVAILABLE,
+    // Backup (Fase 2, pezzo 8): testi condivisi con la TUI.
+    crate::backup::INVALID_TIME,
+    crate::backup::INVALID_KEEP,
+    crate::backup::BUSY,
+    crate::backup::TENANT_NOT_IN_BACKUP,
+    crate::backup::NEWER_VERSION,
+    crate::backup::UNREADABLE_BACKUP,
+    crate::backup::SLUG_MISMATCH,
+    crate::backup::UNAVAILABLE,
+    crate::backup::NO_SPACE,
+    crate::backup::SAFETY_BACKUP_FAILED,
+    crate::backup::RESTORE_NOTHING_TOUCHED,
+    crate::backup::RESTORE_ROLLED_BACK,
+    crate::backup::RESTORE_STUCK,
+    crate::backup::FAILED,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -644,6 +659,11 @@ pub const MANAGE_MESSAGES: &[&str] = &[
 /// Campi dei moduli di gestione (gli stessi nomi dei form REST e di
 /// `ServiceError` di `yggdrasil-server`).
 pub const MANAGE_FIELDS: &[&str] = &[
+    // Backup: i campi di `ServiceError` del servizio dei backup.
+    "ora",
+    "conserva",
+    "tenant",
+    "nome",
     "network",
     "zone",
     "note",

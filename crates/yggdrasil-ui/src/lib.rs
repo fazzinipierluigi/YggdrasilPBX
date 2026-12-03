@@ -6,6 +6,8 @@
 #![recursion_limit = "256"]
 
 pub mod app;
+/// Testi, etichette e validazioni dei backup, condivisi con la TUI.
+pub mod backup;
 /// Testi e validazioni di audio, IVR, ring group, code e follow-me,
 /// condivisi con la TUI.
 pub mod call_apps;
