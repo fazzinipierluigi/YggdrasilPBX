@@ -36,6 +36,8 @@ pub const OUTCOME_FAILED: &str = "Non riuscito";
 pub const DURATION_LABEL: &str = "Durata";
 pub const ERROR_LABEL: &str = "Errore";
 
+/// Al posto dell'avviso sulla chiave quando i backup interni sono disattivati.
+pub const DISABLED_NOTICE: &str = "Backup interni disattivati. Se usi un sistema di backup esterno puoi lasciarli spenti; per attivarli apri la scheda Pianificazione.";
 /// Avviso finché nessun amministratore ha confermato di aver salvato la
 /// chiave di recupero.
 pub const KEY_NOT_SAVED: &str = "Chiave di recupero non salvata: senza questa chiave i backup non si leggono su un'altra macchina. Mostrala, conservala fuori da questa macchina e conferma con «Ho salvato la chiave».";

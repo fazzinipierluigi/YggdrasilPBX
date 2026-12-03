@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 /// Impostazioni dei backup (§6.1 della spec).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupSettingsView {
-    /// Backup pianificato ogni giorno.
+    /// Backup pianificato ogni giorno (spento di default).
     pub pianificato: bool,
     /// Ora locale del server, `HH:MM`.
     pub ora: String,
@@ -29,7 +29,7 @@ pub struct BackupSettingsView {
 impl Default for BackupSettingsView {
     fn default() -> Self {
         Self {
-            pianificato: true,
+            pianificato: false,
             ora: crate::backup::DEFAULT_TIME.to_string(),
             conserva: crate::backup::DEFAULT_KEEP,
             includi_segreterie: true,
@@ -93,6 +93,10 @@ pub struct BackupStatusView {
     pub prossimo_unix: Option<i64>,
     /// I file della cartella, dal più recente.
     pub file: Vec<BackupFileRow>,
+    /// Backup interni disattivati (pianificati spenti e nessun backup): al
+    /// posto dell'avviso sulla chiave va `crate::backup::DISABLED_NOTICE`.
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 /// Esito di un ripristino di un tenant riuscito.
@@ -224,7 +228,7 @@ mod tests {
     #[test]
     fn default_settings_are_the_spec_ones() {
         let settings = BackupSettingsView::default();
-        assert!(settings.pianificato);
+        assert!(!settings.pianificato);
         assert_eq!(settings.ora, "02:30");
         assert_eq!(settings.conserva, 7);
         assert!(settings.includi_segreterie);
@@ -236,7 +240,7 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({
-                "pianificato": true,
+                "pianificato": false,
                 "ora": "02:30",
                 "conserva": 7,
                 "includi_segreterie": true,

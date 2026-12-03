@@ -74,6 +74,7 @@ pub fn status_view(status: &BackupStatus) -> BackupStatusView {
         ultimo_esito: status.ultimo_esito.as_ref().map(outcome_view),
         prossimo_unix: status.prossimo.map(|at| at.as_second()),
         file: status.file.iter().map(file_row).collect(),
+        disabled: status.disabled,
     }
 }
 
@@ -132,6 +133,7 @@ mod tests {
                     leggibile: false,
                 },
             ],
+            disabled: false,
         };
         let view = status_view(&status);
         assert_eq!(
@@ -159,6 +161,26 @@ mod tests {
         assert!(view.file[0].leggibile);
         assert_eq!(view.file[1].tipo, None);
         assert!(!view.file[1].leggibile);
+    }
+
+    #[test]
+    fn status_view_propagates_disabled() {
+        let status = BackupStatus {
+            impostazioni: BackupSettings::default(),
+            chiave_salvata: false,
+            ultimo_esito: None,
+            prossimo: None,
+            file: Vec::new(),
+            disabled: true,
+        };
+        assert!(status_view(&status).disabled);
+        assert!(
+            !status_view(&BackupStatus {
+                disabled: false,
+                ..status
+            })
+            .disabled
+        );
     }
 
     #[test]

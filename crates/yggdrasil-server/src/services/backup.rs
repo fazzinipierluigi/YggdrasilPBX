@@ -24,7 +24,7 @@ use crate::backup::ops::{
     self, BackupCtx, BackupError, BackupLock, LockError, RestoreError, delete_backup, list_backups,
     reserve_backup,
 };
-use crate::backup::schedule::{last_scheduled_success, next_due};
+use crate::backup::schedule::{dir_has_backups, last_scheduled_success, next_due};
 use crate::backup::settings::{self, BackupSettings, Outcome, SettingsStoreError};
 use crate::tenant::AppState;
 
@@ -46,6 +46,9 @@ pub struct BackupStatus {
     pub prossimo: Option<jiff::Timestamp>,
     /// I file della cartella, dal più recente.
     pub file: Vec<BackupFile>,
+    /// Backup interni disattivati: pianificati spenti e nessun backup nella
+    /// cartella.
+    pub disabled: bool,
 }
 
 /// Un backup della cartella.
@@ -217,10 +220,22 @@ fn file_view(dir: &Path, listing: ops::Listing) -> BackupFile {
 /// Impostazioni, ultimo esito, prossimo backup pianificato ed elenco dei
 /// file.
 pub async fn status(state: &AppState) -> Result<BackupStatus, ServiceError> {
-    let ctx = backup_ctx(state).await?;
     let (impostazioni, stored) = settings::load(&state.mongo.control())
         .await
         .map_err(ServiceError::internal)?;
+    // Disattivati: lo stato si calcola senza costruire il contesto, quindi
+    // senza creare cartella né chiave.
+    if !impostazioni.pianificato && !dir_has_backups(state.backup.dir()) {
+        return Ok(BackupStatus {
+            impostazioni,
+            chiave_salvata: stored.chiave_salvata,
+            ultimo_esito: stored.ultimo_esito,
+            prossimo: None,
+            file: Vec::new(),
+            disabled: true,
+        });
+    }
+    let ctx = backup_ctx(state).await?;
     let prossimo = impostazioni
         .time()
         .filter(|_| impostazioni.pianificato)
@@ -240,6 +255,7 @@ pub async fn status(state: &AppState) -> Result<BackupStatus, ServiceError> {
         ultimo_esito: stored.ultimo_esito,
         prossimo,
         file,
+        disabled: false,
     })
 }
 

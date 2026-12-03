@@ -15,7 +15,8 @@ use yggdrasil_tui::{
     ClientError, Identity, InitSystem, LogPaths, ManageError, Op, Permissions, ServiceMode,
 };
 use yggdrasil_ui::backup::{
-    BUSY, CONFIRM_RUN, INVALID_KEEP, KEY_NOT_SAVED, RESTORE_NO_TENANTS, SLUG_MISMATCH,
+    BUSY, CONFIRM_RUN, DISABLED_NOTICE, INVALID_KEEP, KEY_NOT_SAVED, RESTORE_NO_TENANTS,
+    SLUG_MISMATCH,
 };
 use yggdrasil_ui::server::{
     AccessLevel, BackupFileRow, BackupOutcomeView, BackupSettingsView, BackupStatusView,
@@ -149,6 +150,7 @@ fn status(key_saved: bool) -> BackupStatusView {
                 leggibile: false,
             },
         ],
+        disabled: false,
     }
 }
 
@@ -168,6 +170,21 @@ fn opened(key_saved: bool) -> App {
         Ok(json(&status(key_saved))),
     );
     app
+}
+
+#[test]
+fn disabled_status_shows_notice_instead_of_key_warning() {
+    let mut app = platform();
+    open(&mut app, "Backup");
+    let mut view = status(false);
+    view.disabled = true;
+    view.file.clear();
+    app.on_reply(Purpose::Backup(BackupCall::Status), Ok(json(&view)));
+    let out = screen(&app);
+    let (notice, _) = DISABLED_NOTICE.split_at(30);
+    assert!(out.contains(notice), "{out}");
+    let (warning, _) = KEY_NOT_SAVED.split_at(30);
+    assert!(!out.contains(warning), "{out}");
 }
 
 #[test]

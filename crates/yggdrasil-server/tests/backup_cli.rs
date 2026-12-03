@@ -583,6 +583,12 @@ fn commands_refuse_a_different_user() {
         error.contains("su -s /bin/sh yggdrasil -c '/usr/bin/yggdrasil backup'"),
         "{error}"
     );
+    // Cartella mancante: la crea (0700) solo il proprietario del padre.
     let missing = tmp.path().join("manca");
-    assert!(check_owner_as(&missing, owner, command, false).is_err());
+    let error = check_owner_as(&missing, owner + 1, command, false).unwrap_err();
+    assert!(error.contains("runuser -u yggdrasil --"), "{error}");
+    assert!(!missing.exists());
+    assert_eq!(check_owner_as(&missing, owner, command, false), Ok(()));
+    let mode = std::fs::metadata(&missing).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
 }
