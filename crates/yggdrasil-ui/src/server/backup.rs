@@ -9,6 +9,8 @@
 //! gli istanti viaggiano in secondi Unix. Testi e validazioni sono in
 //! `crate::backup`.
 
+use super::manage::ManageError;
+use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Impostazioni dei backup (§6.1 della spec).
@@ -115,6 +117,103 @@ impl std::fmt::Debug for RecoveryKeyView {
         f.debug_struct("RecoveryKeyView")
             .field("chiave", &"[nascosta]")
             .finish()
+    }
+}
+
+/// Valore del campo `conferma` di «Mostra chiave di recupero»: senza, la
+/// chiave non esce.
+pub const REVEAL_CONFIRMATION: &str = "mostra";
+
+/// Stato, impostazioni ed elenco dei file. Accesso dichiarato: sessione di
+/// piattaforma.
+#[server(prefix = "/api", endpoint = "platform_backup_status")]
+pub async fn platform_backup_status() -> Result<BackupStatusView, ManageError> {
+    (backup_backend()?.status)().await
+}
+
+/// Salva le impostazioni (campi del modulo), validate come la REST.
+/// Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_backup_settings_save")]
+pub async fn platform_backup_settings_save(
+    pianificato: String,
+    ora: String,
+    conserva: String,
+    includi_segreterie: String,
+) -> Result<(), ManageError> {
+    (backup_backend()?.settings_save)(BackupSettingsForm {
+        pianificato,
+        ora,
+        conserva,
+        includi_segreterie,
+    })
+    .await
+}
+
+/// Avvia un backup manuale e restituisce il nome del file. Accesso
+/// dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_backup_run")]
+pub async fn platform_backup_run() -> Result<String, ManageError> {
+    (backup_backend()?.run)().await
+}
+
+/// Cancella un backup. Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_backup_delete")]
+pub async fn platform_backup_delete(nome: String) -> Result<(), ManageError> {
+    (backup_backend()?.delete)(nome).await
+}
+
+/// Ripristina il tenant `tenant` dal backup `nome`; `conferma` è lo slug
+/// digitato, che deve essere uguale. Accesso dichiarato: sessione di
+/// piattaforma.
+#[server(prefix = "/api", endpoint = "platform_backup_restore")]
+pub async fn platform_backup_restore(
+    nome: String,
+    tenant: String,
+    conferma: String,
+) -> Result<RestoreDoneView, ManageError> {
+    (backup_backend()?.restore)(nome, tenant, conferma).await
+}
+
+/// Segna la chiave di recupero come salvata (`salvata`: `true` o `false`).
+/// Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_backup_key_saved")]
+pub async fn platform_backup_key_saved(salvata: String) -> Result<(), ManageError> {
+    (backup_backend()?.key_saved)(salvata).await
+}
+
+/// La chiave di recupero, solo con `conferma` uguale a
+/// [`REVEAL_CONFIRMATION`] (il dialogo di conferma del pannello). Mai nella
+/// TUI. Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_backup_reveal_key")]
+pub async fn platform_backup_reveal_key(conferma: String) -> Result<RecoveryKeyView, ManageError> {
+    (backup_backend()?.reveal_key)(conferma).await
+}
+
+#[cfg(feature = "ssr")]
+pub use backend::{BackupBackend, backup_backend};
+
+#[cfg(feature = "ssr")]
+mod backend {
+    use super::{BackupSettingsForm, BackupStatusView, RecoveryKeyView, RestoreDoneView};
+    use crate::server::manage::{ManageError, ManageFuture};
+
+    /// Implementazione lato server delle server function dei backup, fornita
+    /// da `yggdrasil-server` nel campo `backup` di `ManageBackend`.
+    #[derive(Debug, Clone, Copy)]
+    pub struct BackupBackend {
+        pub status: fn() -> ManageFuture<BackupStatusView>,
+        pub settings_save: fn(BackupSettingsForm) -> ManageFuture<()>,
+        pub run: fn() -> ManageFuture<String>,
+        pub delete: fn(String) -> ManageFuture<()>,
+        /// Nome, tenant e slug digitato.
+        pub restore: fn(String, String, String) -> ManageFuture<RestoreDoneView>,
+        pub key_saved: fn(String) -> ManageFuture<()>,
+        pub reveal_key: fn(String) -> ManageFuture<RecoveryKeyView>,
+    }
+
+    /// Backend di `ManageBackend`; se manca dal contesto, un errore generico.
+    pub fn backup_backend() -> Result<BackupBackend, ManageError> {
+        Ok(crate::server::manage::manage_backend()?.backup)
     }
 }
 

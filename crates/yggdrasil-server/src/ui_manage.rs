@@ -49,6 +49,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     queue_update: crate::ui_queues::queue_update,
     queue_delete: crate::ui_queues::queue_delete,
     security: crate::ui_security::BACKEND,
+    backup: crate::ui_backup::BACKEND,
     call_apps: crate::ui_call_apps::BACKEND,
     call_services: crate::ui_call_services::BACKEND,
     voicemail: crate::ui_voicemail::BACKEND,
@@ -197,14 +198,19 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         ),
         // Solo le postazioni (AstDB) restituiscono `Unavailable`.
         ServiceError::Unavailable { .. } => ManageError::general(ui::ASTERISK_DOWN),
+        // Solo dei backup: il lucchetto preso e le operazioni non riuscite,
+        // con i testi condivisi (`yggdrasil_ui::backup`), mai quello del
+        // dominio; il nome del backup di sicurezza è l'unico parametro.
+        ServiceError::Busy { .. } => ManageError::general(yggdrasil_ui::backup::BUSY),
+        ServiceError::Failed { message } => match yggdrasil_ui::backup::failure_message(&message) {
+            (template, Some(file)) => ManageError::with_params(None, template, &[&file]),
+            (template, None) => ManageError::general(template),
+        },
         // Solo il caricamento degli audio, che il pannello limita prima di
-        // inviare (Task 9). `TooMany` è solo dell'esportazione REST. `Busy` e
-        // `Failed` sono solo dei backup, che hanno la loro pagina.
+        // inviare (Task 9). `TooMany` è solo dell'esportazione REST.
         ServiceError::TooLarge { .. }
         | ServiceError::TooMany { .. }
         | ServiceError::FileMissing { .. }
-        | ServiceError::Busy { .. }
-        | ServiceError::Failed { .. }
         | ServiceError::Internal => ManageError::general(ui::SERVICE_UNAVAILABLE),
     };
     (status, error)

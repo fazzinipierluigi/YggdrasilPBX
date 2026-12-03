@@ -239,9 +239,12 @@ pub const RESTORE_STUCK: &str = "Ripristino non riuscito e ritorno indietro non 
 /// Ogni altro `ServiceError::Failed`.
 pub const FAILED: &str = "Operazione sui backup non riuscita: i dettagli sono nel log del servizio";
 
+/// Manca la conferma del dialogo (chiave di recupero).
+pub const CONFIRM_REQUIRED: &str = "Conferma l'operazione nel dialogo";
+
 /// Tutti i messaggi d'errore dei backup che la UI può mostrare (elenco
 /// chiuso: confluiscono in `MANAGE_MESSAGES`).
-pub const MESSAGES: [&str; 14] = [
+pub const MESSAGES: [&str; 15] = [
     INVALID_TIME,
     INVALID_KEEP,
     BUSY,
@@ -256,10 +259,11 @@ pub const MESSAGES: [&str; 14] = [
     RESTORE_ROLLED_BACK,
     RESTORE_STUCK,
     FAILED,
+    CONFIRM_REQUIRED,
 ];
 
 /// Campi dei moduli dei backup (gli stessi di `ServiceError` del servizio).
-pub const FIELDS: [&str; 4] = ["ora", "conserva", "tenant", "nome"];
+pub const FIELDS: [&str; 5] = ["ora", "conserva", "tenant", "nome", "conferma"];
 
 /// Testo di un `ServiceError::Invalid` o `Malformed` del servizio dei
 /// backup, dal campo.

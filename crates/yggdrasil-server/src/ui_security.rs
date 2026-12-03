@@ -57,7 +57,7 @@ pub(crate) struct LocalChannelCall;
 
 /// Amministratore e IP della richiesta. Senza `ClientAddr`: 403, salvo che
 /// la chiamata arrivi dal canale locale della TUI.
-async fn platform_ctx() -> Result<PlatformCtx, ManageError> {
+pub(crate) async fn platform_ctx() -> Result<PlatformCtx, ManageError> {
     let admin: PlatformAdminId = require_platform().await?;
     let local = leptos::prelude::use_context::<axum::http::request::Parts>()
         .is_some_and(|parts| parts.extensions.get::<LocalChannelCall>().is_some());
@@ -65,7 +65,7 @@ async fn platform_ctx() -> Result<PlatformCtx, ManageError> {
         return Ok(PlatformCtx { admin, ip: None });
     }
     let Some(ip) = server_fn_client_ip() else {
-        tracing::warn!("modifica della sicurezza senza l'indirizzo del client: rifiutata");
+        tracing::warn!("modifica di piattaforma senza l'indirizzo del client: rifiutata");
         return Err(with_status(
             StatusCode::FORBIDDEN,
             ManageError::general(ui::ACCESS_DENIED),

@@ -30,7 +30,7 @@ use crate::server::{
 };
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
-    AudioLines, BellRing, CalendarClock, ChartNoAxesGantt, ChevronsUpDown, History,
+    AudioLines, BellRing, CalendarClock, ChartNoAxesGantt, ChevronsUpDown, DatabaseBackup, History,
     LayoutDashboard, ListOrdered, Megaphone, Mic, Moon, Network, PanelLeft, Phone, PhoneCall,
     PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert, ShieldCheck,
     SquareParking, Sun, Table as TableIcon, Users, Voicemail, Workflow,
@@ -124,6 +124,8 @@ pub enum NavIcon {
     IpTrunks,
     /// Sicurezza della piattaforma (reti, blocchi, eventi, controllo).
     Security,
+    /// Backup della piattaforma.
+    Backup,
 }
 
 impl NavIcon {
@@ -146,7 +148,7 @@ impl NavIcon {
             | Self::Schedules
             | Self::Classes => "Telefonia",
             Self::Settings => "Sistema",
-            Self::IpTrunks | Self::Security => "Piattaforma",
+            Self::IpTrunks | Self::Security | Self::Backup => "Piattaforma",
         }
     }
 
@@ -174,6 +176,7 @@ impl NavIcon {
             Self::Settings => view! { <Settings /> }.into_any(),
             Self::IpTrunks => view! { <Server /> }.into_any(),
             Self::Security => view! { <ShieldAlert /> }.into_any(),
+            Self::Backup => view! { <DatabaseBackup /> }.into_any(),
         }
     }
 }
@@ -397,6 +400,11 @@ pub fn platform_nav() -> Vec<NavGroup> {
                 "/platform/admin/security".to_string(),
                 "Sicurezza",
                 NavIcon::Security,
+            ),
+            NavItem::new(
+                "/platform/admin/backup".to_string(),
+                "Backup",
+                NavIcon::Backup,
             ),
         ],
     }]

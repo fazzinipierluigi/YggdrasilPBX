@@ -414,6 +414,11 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::PlatformSession,
         operation: "ui.platform_security",
     },
+    UiPage {
+        path: "/platform/admin/backup",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform_backup",
+    },
 ];
 
 /// Server function della UI (`yggdrasil_ui::server`). Login: pubblico. Logout:
@@ -1249,6 +1254,50 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         access: UiAccess::PlatformSession,
         operation: "ui.platform.security_check",
         probe_body: "",
+    },
+    // Backup della piattaforma (Fase 2, pezzo 8): la chiave di recupero solo
+    // con la conferma del dialogo.
+    UiServerFn {
+        path: "/api/platform_backup_status",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.backup_status",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/platform_backup_settings_save",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.backup_settings_save",
+        probe_body: "pianificato=true&ora=02%3A30&conserva=7&includi_segreterie=true",
+    },
+    UiServerFn {
+        path: "/api/platform_backup_run",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.backup_run",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/platform_backup_delete",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.backup_delete",
+        probe_body: "nome=yggdrasil-20200101-000000-manuale.yggbak",
+    },
+    UiServerFn {
+        path: "/api/platform_backup_restore",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.backup_restore",
+        probe_body: "nome=yggdrasil-20200101-000000-manuale.yggbak&tenant=acme&conferma=acme",
+    },
+    UiServerFn {
+        path: "/api/platform_backup_key_saved",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.backup_key_saved",
+        probe_body: "salvata=false",
+    },
+    UiServerFn {
+        path: "/api/platform_backup_reveal_key",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.backup_reveal_key",
+        probe_body: "conferma=",
     },
     // Registro chiamate: ricerca e vista con `Cdr: Lettura` (numeri completi
     // solo con anche `PersonalData: Lettura`, controllato dalla funzione);

@@ -170,6 +170,29 @@ const platformPages = [
   })()`],
   ['sicurezza-eventi', '/platform/admin/security?scheda=eventi', securityTab('Eventi')],
   ['sicurezza-controllo', '/platform/admin/security?scheda=controllo', securityTab('Controllo')],
+  // Backup (Fase 2, pezzo 8): un backup manuale la prima volta, poi le due
+  // schede con la tabella, il dialogo del ripristino (tenant e slug) e la
+  // conferma di «Mostra chiave di recupero» (la chiave non si mostra).
+  ['backup-seed', '/platform/admin/backup', `(async () => {
+    await fetch('/api/platform_backup_run', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: '',
+    });
+    await new Promise((ok) => setTimeout(ok, 8000));
+  })()`],
+  ['backup-stato', '/platform/admin/backup'],
+  ['backup-pianificazione', '/platform/admin/backup?scheda=pianificazione', securityTab('Pianificazione')],
+  ['backup-ripristino', '/platform/admin/backup', `(async () => {
+    const open = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Ripristina un tenant');
+    open.click();
+    await new Promise((ok) => setTimeout(ok, 500));
+  })()`],
+  ['backup-chiave', '/platform/admin/backup', `(async () => {
+    const open = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Mostra chiave di recupero');
+    open.click();
+    await new Promise((ok) => setTimeout(ok, 500));
+  })()`],
 ];
 
 // Solo le pagine indicate, se c'è un filtro (i login restano).
@@ -179,6 +202,7 @@ const wanted = ([name]) => only.length === 0 || only.includes(name);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const failures = [];
 let seeded = false;
+let backupSeeded = false;
 
 function freePort() {
   return new Promise((ok, ko) => {
@@ -239,16 +263,33 @@ let nextId = 0;
 const pending = new Map();
 ws.onmessage = (e) => {
   const m = JSON.parse(e.data);
+  // Un dialogo JavaScript (alert, confirm, beforeunload) bloccherebbe ogni
+  // navigazione successiva: si segnala e si chiude.
+  if (m.method === 'Page.javascriptDialogOpening') {
+    console.error(`dialogo ${m.params.type} chiuso: ${m.params.message}`);
+    ws.send(JSON.stringify({ id: ++nextId, method: 'Page.handleJavaScriptDialog', params: { accept: true } }));
+    return;
+  }
   if (m.id && pending.has(m.id)) {
     const { ok, ko } = pending.get(m.id);
     pending.delete(m.id);
     if (m.error) ko(new Error(`${m.error.message}`)); else ok(m.result);
   }
 };
+// Ogni comando CDP ha un tetto di 30 s: un renderer bloccato (per esempio
+// una valutazione durante una navigazione) fa fallire lo script con il nome
+// del comando invece di restare appeso per sempre.
 const cmd = (method, params = {}) =>
   new Promise((ok, ko) => {
     const id = ++nextId;
-    pending.set(id, { ok, ko });
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      ko(new Error(`${method}: nessuna risposta in 30 s`));
+    }, 30000);
+    pending.set(id, {
+      ok: (v) => { clearTimeout(timer); ok(v); },
+      ko: (e) => { clearTimeout(timer); ko(e); },
+    });
     ws.send(JSON.stringify({ id, method, params }));
   });
 const evaluate = async (expression) => {
@@ -352,6 +393,10 @@ for (const theme of themes) {
         if (name === 'sicurezza-seed') {
           if (seeded) continue;
           seeded = true;
+        }
+        if (name === 'backup-seed') {
+          if (backupSeeded) continue;
+          backupSeeded = true;
         }
         await go(path);
         if (before) {

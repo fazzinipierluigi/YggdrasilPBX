@@ -1,6 +1,7 @@
 //! Componente radice e documento HTML completo servito dall'SSR.
 
 use crate::layout::HeadCommon;
+use crate::pages::backup::BackupPage;
 use crate::pages::calls::{PlatformCallsPage, TenantCallsPage};
 use crate::pages::cdr::TenantCdrPage;
 use crate::pages::classes::{ClassDetailPage, ClassNewPage, ClassesPage};
@@ -94,6 +95,7 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/platform/admin/trunks") view=PlatformTrunksPage ssr=SsrMode::Async />
                 <Route path=path!("/platform/admin/calls") view=PlatformCallsPage ssr=SsrMode::Async />
                 <Route path=path!("/platform/admin/security") view=SecurityPage ssr=SsrMode::Async />
+                <Route path=path!("/platform/admin/backup") view=BackupPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/login") view=TenantLoginPage />
                 <Route path=path!("/:tenant/") view=TenantDashboard />
                 <Route path=path!("/:tenant/admin/extensions") view=ExtensionsPage ssr=SsrMode::Async />

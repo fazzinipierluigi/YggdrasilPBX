@@ -534,6 +534,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::backup::RESTORE_ROLLED_BACK,
     crate::backup::RESTORE_STUCK,
     crate::backup::FAILED,
+    crate::backup::CONFIRM_REQUIRED,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -664,6 +665,7 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "conserva",
     "tenant",
     "nome",
+    "conferma",
     "network",
     "zone",
     "note",
@@ -808,6 +810,8 @@ mod backend {
     pub struct ManageBackend {
         /// Sicurezza di piattaforma (Fase 2, pezzo 7).
         pub security: SecurityBackend,
+        /// Backup della piattaforma (Fase 2, pezzo 8).
+        pub backup: crate::server::backup::BackupBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
         pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,

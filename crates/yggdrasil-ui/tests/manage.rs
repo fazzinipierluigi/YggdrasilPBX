@@ -393,6 +393,7 @@ async fn platform_shell_has_the_platform_entries() {
         ("/platform/admin/trunks", "Trunk IP"),
         ("/platform/admin/calls", "Chiamate attive"),
         ("/platform/admin/security", "Sicurezza"),
+        ("/platform/admin/backup", "Backup"),
     ]);
     for url in [
         "/platform/",
@@ -410,7 +411,13 @@ async fn platform_shell_has_the_platform_entries() {
     assert_eq!(nav[0].label, "Piattaforma");
     assert_eq!(
         labels(&nav),
-        vec!["Dashboard", "Trunk IP", "Chiamate attive", "Sicurezza"]
+        vec![
+            "Dashboard",
+            "Trunk IP",
+            "Chiamate attive",
+            "Sicurezza",
+            "Backup"
+        ]
     );
 }
 
