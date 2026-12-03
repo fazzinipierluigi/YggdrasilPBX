@@ -410,6 +410,23 @@ fn fake_backup(dir: &Path, name: &str) {
 }
 
 #[tokio::test]
+async fn scheduler_with_backups_disabled_creates_no_folder_or_key() {
+    let env = env().await;
+    // Impostazioni di default: pianificato spento.
+    let dir = env._tmp.path().join("pianificatore-spento");
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let task = tokio::spawn(yggdrasil_server::backup::schedule::run_backup_scheduler(
+        yggdrasil_server::backup::ops::BackupShared::new(dir.clone()),
+        env.mongo.clone(),
+        shutdown.clone(),
+    ));
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    shutdown.cancel();
+    task.await.unwrap();
+    assert!(!dir.exists(), "la cartella non va creata da spenti");
+}
+
+#[tokio::test]
 async fn scheduled_backups_rotate_and_manual_ones_stay() {
     let env = env().await;
     settings::save_settings(

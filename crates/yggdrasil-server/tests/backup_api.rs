@@ -340,6 +340,16 @@ fn all_routes(name: &str) -> Vec<(Method, String, Option<Value>)> {
 #[tokio::test]
 async fn status_lists_backups_and_settings() {
     let fx = fixture().await;
+    // Di default i backup interni sono spenti: qui si accendono.
+    yggdrasil_server::backup::settings::save_settings(
+        &fx.state.mongo.control(),
+        &yggdrasil_server::backup::settings::BackupSettings {
+            pianificato: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let name = backup_now(&fx).await;
     let reply = send(&fx, Method::GET, "/platform/backup", None).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
@@ -947,6 +957,49 @@ async fn non_platform_user_gets_401_or_403() {
     }
     assert!(fx.dir.join(&name).is_file());
     assert!(audit(&fx).await.is_empty());
+}
+
+// ------------------------------------------- backup interni disattivati
+
+#[tokio::test]
+async fn disabled_status_builds_no_context_folder_or_key() {
+    let fx = fixture().await;
+    assert!(!fx.dir.exists());
+    let reply = send(&fx, Method::GET, "/platform/backup", None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let body = reply.json();
+    assert_eq!(body["impostazioni"]["pianificato"], json!(false), "{body}");
+    assert_eq!(body["file"], json!([]), "{body}");
+    assert!(body["prossimo"].is_null(), "{body}");
+    // Leggere lo stato da spenti non crea cartella né chiave.
+    assert!(!fx.dir.exists());
+    // «Esegui ora» resta disponibile e costruisce il contesto.
+    let name = backup_now(&fx).await;
+    assert!(fx.dir.join("chiavi.age-identity").is_file());
+    wait_for_file(&fx.dir, &name).await;
+    // Ora c'è un backup: non più disattivati, anche con la pianificazione spenta.
+    let status = service::status(&fx.state).await.unwrap();
+    assert!(!status.disabled);
+    assert_eq!(status.file.len(), 1);
+}
+
+#[tokio::test]
+async fn disabled_flag_is_true_only_without_schedule_and_backups() {
+    let fx = fixture().await;
+    let status = service::status(&fx.state).await.unwrap();
+    assert!(status.disabled);
+    yggdrasil_server::backup::settings::save_settings(
+        &fx.state.mongo.control(),
+        &yggdrasil_server::backup::settings::BackupSettings {
+            pianificato: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let status = service::status(&fx.state).await.unwrap();
+    assert!(!status.disabled);
+    assert!(status.prossimo.is_some());
 }
 
 // ------------------------------------------------- contesto al primo uso

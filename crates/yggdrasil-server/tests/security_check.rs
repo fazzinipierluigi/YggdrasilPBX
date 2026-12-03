@@ -66,6 +66,7 @@ fn healthy() -> CheckInput {
 fn healthy_backup() -> BackupCheckInput {
     BackupCheckInput {
         scheduled: true,
+        has_backups: true,
         last_success: Some(hours_ago(1)),
         last_failed: false,
         key_saved: true,
@@ -506,6 +507,30 @@ fn backup_check_errors_after_48h() {
 }
 
 #[test]
+fn backup_check_is_ok_with_a_note_when_internal_backups_are_disabled() {
+    let mut input = healthy();
+    input.backup = BackupCheckInput {
+        scheduled: false,
+        has_backups: false,
+        last_success: None,
+        last_failed: false,
+        key_saved: false,
+        dir_mode: None,
+    };
+    let results = run_checks(&input);
+    assert_eq!(level(&results, 13), CheckLevel::Ok);
+    let report = render_report(&results);
+    assert_eq!(find(&results, 13).remedy, "Backup interni disattivati");
+    assert!(!report.contains("chiave di recupero"), "{report}");
+    assert!(!report.contains("modo"), "{report}");
+    // Spenti ma con un backup nella cartella: avvisi come prima.
+    input.backup.has_backups = true;
+    let results = run_checks(&input);
+    assert_eq!(level(&results, 13), CheckLevel::Warning);
+    assert!(find(&results, 13).remedy.contains("chiave di recupero"));
+}
+
+#[test]
 fn backup_check_warns_when_key_not_saved() {
     let mut input = healthy();
     input.backup.key_saved = false;
@@ -567,6 +592,7 @@ async fn cli_without_runtime_reports_unverifiable_as_warnings() {
     }
     // Piattaforma mai inizializzata su un database vuoto.
     assert_eq!(level(&results, 9), CheckLevel::Error);
-    // Backup mai tentati, chiave non salvata: avviso, non errore.
-    assert_eq!(level(&results, 13), CheckLevel::Warning);
+    // Backup interni disattivati (default, nessun file): ok con la nota.
+    assert_eq!(level(&results, 13), CheckLevel::Ok);
+    assert_eq!(find(&results, 13).remedy, "Backup interni disattivati");
 }

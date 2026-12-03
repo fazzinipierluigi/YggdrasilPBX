@@ -89,6 +89,17 @@ pub fn last_scheduled_success(dir: &Path, outcome: Option<&Outcome>) -> Option<T
     from_outcome.max(from_files)
 }
 
+/// C'è almeno un backup valido nella cartella? Cartella assente o illeggibile:
+/// no. Non crea nulla.
+pub fn dir_has_backups(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .any(|name| is_valid_name(&name))
+}
+
 /// Istante UTC scritto nel nome di un backup valido.
 pub fn timestamp_of(name: &str) -> Option<Timestamp> {
     let stamp = name.strip_prefix("yggdrasil-")?.get(..15)?;
@@ -163,6 +174,27 @@ pub async fn run_backup_scheduler(
     let mut checked = Zoned::now();
     let mut reported = false;
     loop {
+        // Impostazioni prima del contesto: da spenti non si crea né la
+        // cartella né la chiave (i backup interni sono opzionali).
+        match settings::load(&mongo.control()).await {
+            Ok((settings, _)) if !settings.pianificato => {
+                checked = Zoned::now();
+                tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    () = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+                }
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!("impostazioni dei backup non lette: {error}");
+                tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    () = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+                }
+                continue;
+            }
+        }
         let wait = match backup.ctx(&mongo).await {
             Ok(ctx) => {
                 if reported {
@@ -199,6 +231,21 @@ mod tests {
 
     fn ora(text: &str) -> Time {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn dir_has_backups_ignores_missing_dir_and_foreign_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!dir_has_backups(&tmp.path().join("assente")));
+        assert!(!dir_has_backups(tmp.path()));
+        std::fs::write(tmp.path().join("note.txt"), b"x").unwrap();
+        assert!(!dir_has_backups(tmp.path()));
+        std::fs::write(
+            tmp.path().join("yggdrasil-20251202-023000-manuale.yggbak"),
+            b"x",
+        )
+        .unwrap();
+        assert!(dir_has_backups(tmp.path()));
     }
 
     #[test]

@@ -118,6 +118,8 @@ pub struct CheckInput {
 pub struct BackupCheckInput {
     /// Backup pianificati attivi.
     pub scheduled: bool,
+    /// C'è almeno un backup valido nella cartella.
+    pub has_backups: bool,
     /// Ultimo backup riuscito, di qualunque tipo: dall'esito registrato o
     /// dai nomi dei file nella cartella.
     pub last_success: Option<jiff::Timestamp>,
@@ -487,6 +489,14 @@ fn check_unresolved_trunks(input: &CheckInput) -> CheckResult {
 /// cartella non ha modo 0700.
 fn check_backup(input: &CheckInput) -> CheckResult {
     let backup = &input.backup;
+    // Backup interni opzionali: spenti e senza file non c'è nulla da
+    // avvisare (né chiave né cartella).
+    if !backup.scheduled && !backup.has_backups {
+        // Il dettaglio resta nel risultato anche da `ok` (nota, non rimedio).
+        let mut done = result(13, CheckLevel::Ok, None);
+        done.remedy = "Backup interni disattivati".to_string();
+        return done;
+    }
     let mut error = None;
     let mut warnings = Vec::new();
     if backup.scheduled {
@@ -793,6 +803,7 @@ async fn gather_backup(mongo: &MongoContext, dir: &Path) -> Result<BackupCheckIn
         .max();
     Ok(BackupCheckInput {
         scheduled: settings.pianificato,
+        has_backups: crate::backup::schedule::dir_has_backups(dir),
         last_success: from_outcome.max(from_files),
         last_failed: outcome.is_some_and(|o| !o.riuscito),
         key_saved: state.chiave_salvata,

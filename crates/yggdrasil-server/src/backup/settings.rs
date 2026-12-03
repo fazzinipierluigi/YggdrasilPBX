@@ -17,7 +17,8 @@ pub const KEEP_MAX: u32 = 90;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BackupSettings {
-    /// Backup pianificato ogni giorno.
+    /// Backup pianificato ogni giorno (spento di default: i backup interni
+    /// sono opzionali).
     pub pianificato: bool,
     /// Ora locale del server, `HH:MM`.
     pub ora: String,
@@ -30,7 +31,7 @@ pub struct BackupSettings {
 impl Default for BackupSettings {
     fn default() -> Self {
         Self {
-            pianificato: true,
+            pianificato: false,
             ora: "02:30".to_string(),
             conserva: 7,
             includi_segreterie: true,
@@ -181,7 +182,7 @@ mod tests {
     #[test]
     fn settings_default_and_limits() {
         let default = BackupSettings::default();
-        assert!(default.pianificato);
+        assert!(!default.pianificato);
         assert_eq!(default.ora, "02:30");
         assert_eq!(default.conserva, 7);
         assert!(default.includi_segreterie);

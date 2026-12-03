@@ -17,13 +17,13 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 
 use yggdrasil_ui::backup::{
-    CONFIRM_RUN, DURATION_LABEL, ERROR_LABEL, KEEP_HINT, KEEP_LABEL, KEY_NOT_SAVED,
-    KEY_NOT_SAVED_TUI_HINT, LAST_OUTCOME_LABEL, NEXT_LABEL, NO_BACKUPS, NO_NEXT, NO_OUTCOME,
-    OUTCOME_FAILED, OUTCOME_OK, RESTORE_NO_TENANTS, RESTORE_SLUG_LABEL, RESTORE_TENANT_LABEL,
-    RUN_NOW, SCHEDULED_LABEL, SETTINGS_SAVED, SLUG_MISMATCH, TAB_SCHEDULE, TABLE_TITLE, TIME_LABEL,
-    VOICEMAIL_LABEL, confirm_delete, confirm_restore, duration_label, kind_label, parse_keep,
-    parse_time, restore_confirmed, restored, run_started, safety_backup, size_label, tenants_label,
-    voicemail_label,
+    CONFIRM_RUN, DISABLED_NOTICE, DURATION_LABEL, ERROR_LABEL, KEEP_HINT, KEEP_LABEL,
+    KEY_NOT_SAVED, KEY_NOT_SAVED_TUI_HINT, LAST_OUTCOME_LABEL, NEXT_LABEL, NO_BACKUPS, NO_NEXT,
+    NO_OUTCOME, OUTCOME_FAILED, OUTCOME_OK, RESTORE_NO_TENANTS, RESTORE_SLUG_LABEL,
+    RESTORE_TENANT_LABEL, RUN_NOW, SCHEDULED_LABEL, SETTINGS_SAVED, SLUG_MISMATCH, TAB_SCHEDULE,
+    TABLE_TITLE, TIME_LABEL, VOICEMAIL_LABEL, confirm_delete, confirm_restore, duration_label,
+    kind_label, parse_keep, parse_time, restore_confirmed, restored, run_started, safety_backup,
+    size_label, tenants_label, voicemail_label,
 };
 use yggdrasil_ui::pages::dashboard::format_restart;
 use yggdrasil_ui::server::{
@@ -258,7 +258,9 @@ fn status_lines(
         Span::styled(format!("{NEXT_LABEL}: "), bold()),
         Span::raw(next),
     ]));
-    if !status.chiave_salvata {
+    if status.disabled {
+        lines.push(Line::styled(DISABLED_NOTICE, muted_style()));
+    } else if !status.chiave_salvata {
         lines.push(Line::styled(KEY_NOT_SAVED, warning_style()));
         lines.push(Line::styled(KEY_NOT_SAVED_TUI_HINT, muted_style()));
     }
