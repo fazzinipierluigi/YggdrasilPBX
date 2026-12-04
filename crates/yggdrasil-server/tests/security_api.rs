@@ -434,6 +434,47 @@ async fn trusted_only_platform_without_own_network_is_refused_with_the_message()
     assert_eq!(last.subject, "web_piattaforma");
 }
 
+/// Un `PUT /access` senza `provisioning` (script scritti prima della Fase 3)
+/// tiene il valore salvato e non riapre il servizio a «tutti».
+#[tokio::test]
+async fn access_put_without_provisioning_keeps_the_saved_value() {
+    let fx = fixture().await;
+    let all = json!({
+        "sip": "tutti",
+        "web_tenant": "tutti",
+        "web_piattaforma": "tutti",
+        "provisioning": "solo_fidate",
+    });
+    let (status, body) = send(&fx, Method::PUT, "/platform/security/access", Some(all)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["provisioning"], "solo_fidate");
+
+    let old_script = json!({"sip": "solo_fidate", "web_tenant": "tutti", "web_piattaforma": "tutti"});
+    let (status, body) = send(
+        &fx,
+        Method::PUT,
+        "/platform/security/access",
+        Some(old_script),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["sip"], "solo_fidate");
+    assert_eq!(json_of(&body)["provisioning"], "solo_fidate");
+    let (_, current) = send(&fx, Method::GET, "/platform/security/access", None).await;
+    assert_eq!(json_of(&current)["provisioning"], "solo_fidate");
+
+    // Esplicito, si cambia come gli altri.
+    let reopen = json!({
+        "sip": "tutti",
+        "web_tenant": "tutti",
+        "web_piattaforma": "tutti",
+        "provisioning": "tutti",
+    });
+    let (status, body) = send(&fx, Method::PUT, "/platform/security/access", Some(reopen)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["provisioning"], "tutti");
+}
+
 #[tokio::test]
 async fn adding_a_blocked_network_with_own_ip_is_refused() {
     let fx = fixture().await;

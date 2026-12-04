@@ -6,8 +6,9 @@
 //! - `GET /networks` → `{entries: [{network, zone, note}], implicit: [{network, reason}]}`;
 //!   `POST /networks` `{network, zone: "fidata"|"bloccata", note?}` → 201;
 //!   `DELETE /networks/{network}` (il `/` del CIDR come `%2F`) → 204;
-//! - `GET` e `PUT /access` `{sip, web_tenant, web_piattaforma}` con
-//!   `"tutti"` o `"solo_fidate"`;
+//! - `GET` e `PUT /access` `{sip, web_tenant, web_piattaforma, provisioning}`
+//!   con `"tutti"` o `"solo_fidate"` (`provisioning` assente nel `PUT`: resta
+//!   il valore salvato);
 //! - `GET /bans?history=true` → `[{id, ip, rule, scope, start, end, recidive,
 //!   by}]` (`start` e `end` in secondi Unix); `POST /bans` `{ip, duration_s,
 //!   scope?: "sip"|"web"|"tutti"}` → 201 (predefinito `tutti`);
@@ -34,7 +35,7 @@ use axum::routing::{delete, get};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use yggdrasil_telephony::security::{
-    Ban, BanRule, BanScope, Cidr, NetworkEntry, RuleSettings, ServiceAccess, Zone,
+    Access, Ban, BanRule, BanScope, Cidr, NetworkEntry, RuleSettings, ServiceAccess, Zone,
 };
 
 #[derive(Debug, Deserialize)]
@@ -186,12 +187,37 @@ async fn get_access(State(state): State<AppState>) -> Result<Response, ServiceEr
     Ok(Json(service::access(&state).await?).into_response())
 }
 
+/// Corpo di `PUT /access`. `provisioning` può mancare (script scritti prima
+/// della Fase 3) e allora resta il valore salvato invece di tornare a
+/// «tutti»: un servizio ristretto non si riapre in silenzio.
+#[derive(Debug, Deserialize)]
+struct AccessBody {
+    #[serde(default)]
+    sip: Access,
+    #[serde(default)]
+    web_tenant: Access,
+    #[serde(default, rename = "web_piattaforma")]
+    web_platform: Access,
+    #[serde(default)]
+    provisioning: Option<Access>,
+}
+
 async fn put_access(
     State(state): State<AppState>,
     Extension(admin): Extension<PlatformAdminId>,
     client: Extension<ClientAddr>,
-    Json(access): Json<ServiceAccess>,
+    Json(body): Json<AccessBody>,
 ) -> Result<Response, ServiceError> {
+    let provisioning = match body.provisioning {
+        Some(access) => access,
+        None => service::access(&state).await?.provisioning,
+    };
+    let access = ServiceAccess {
+        sip: body.sip,
+        web_tenant: body.web_tenant,
+        web_platform: body.web_platform,
+        provisioning,
+    };
     service::set_access(&state, &ctx(admin, client), access).await?;
     Ok(Json(service::access(&state).await?).into_response())
 }
