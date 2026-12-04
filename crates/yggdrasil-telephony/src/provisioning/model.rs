@@ -142,21 +142,49 @@ pub struct SettingsInput {
     pub networks: Vec<String>,
 }
 
+/// Impostazione del tenant non valida: il campo (`resync_min`, `networks`,
+/// `sip_host`, come nell'input) e il messaggio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidSetting {
+    pub field: &'static str,
+    pub message: String,
+}
+
 impl SettingsInput {
     pub fn validate(&self) -> Result<(), TelephonyError> {
+        self.check().map_err(|error| invalid(error.message))
+    }
+
+    /// Come [`SettingsInput::validate`], con il campo responsabile.
+    pub fn check(&self) -> Result<(), InvalidSetting> {
+        let at = |field, message: String| InvalidSetting { field, message };
         if !(15..=1440).contains(&self.resync_min) {
-            return Err(invalid("la risincronizzazione va da 15 a 1440 minuti"));
+            return Err(at(
+                "resync_min",
+                "la risincronizzazione va da 15 a 1440 minuti".to_string(),
+            ));
         }
         if self.networks.len() > 20 {
-            return Err(invalid("al massimo 20 reti"));
+            return Err(at("networks", "al massimo 20 reti".to_string()));
         }
         for net in &self.networks {
             Cidr::parse(net).map_err(|_| {
-                invalid(format!("rete non valida: {}", super::clean_user_agent(net)))
+                at(
+                    "networks",
+                    format!("rete non valida: {}", super::clean_user_agent(net)),
+                )
             })?;
         }
         if let Some(host) = &self.sip_host {
-            validate_sip_host(host)?;
+            validate_sip_host(host).map_err(|error| {
+                at(
+                    "sip_host",
+                    match error {
+                        TelephonyError::InvalidValue(message) => message,
+                        other => other.to_string(),
+                    },
+                )
+            })?;
         }
         Ok(())
     }
@@ -398,6 +426,23 @@ mod tests {
         assert!(s.validate().is_err());
         s.sip_host = Some("pbx.example.it".into());
         assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn settings_check_names_the_field() {
+        let field = |s: SettingsInput| s.check().unwrap_err().field;
+        let mut s = settings_input();
+        s.resync_min = 5;
+        assert_eq!(field(s), "resync_min");
+        let mut s = settings_input();
+        s.networks = vec!["pippo".into()];
+        assert_eq!(field(s), "networks");
+        let mut s = settings_input();
+        s.networks = (0..21).map(|i| format!("10.0.{i}.0/24")).collect();
+        assert_eq!(field(s), "networks");
+        let mut s = settings_input();
+        s.sip_host = Some("x:1".into());
+        assert_eq!(field(s), "sip_host");
     }
 
     #[test]

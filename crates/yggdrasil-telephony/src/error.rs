@@ -32,6 +32,12 @@ pub enum TelephonyError {
     #[error("operazione in conflitto: {0}")]
     Conflict(String),
 
+    /// L'interno ha già tutti i telefoni dell'inventario che può avere
+    /// (`max_devices`): porta il messaggio di
+    /// [`crate::provisioning::full_message`].
+    #[error("{0}")]
+    ExtensionFull(String),
+
     /// L'elemento (audio, IVR, ring group, classe di servizio) è usato da
     /// altri: la cancellazione lascerebbe riferimenti a un elemento
     /// inesistente. Porta chi lo usa, come [`crate::references::Ref`] in

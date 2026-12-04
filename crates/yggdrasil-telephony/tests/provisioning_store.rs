@@ -160,7 +160,7 @@ async fn extension_full_is_conflict_with_the_message() {
         .await
         .unwrap_err();
     match error {
-        TelephonyError::Conflict(text) => assert_eq!(
+        TelephonyError::ExtensionFull(text) => assert_eq!(
             text,
             "L'interno 101 ha già 1 telefono su 1: aumenta “Telefoni registrabili” nella pagina dell'interno"
         ),
@@ -185,7 +185,10 @@ async fn extension_full_is_conflict_with_the_message() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(error, TelephonyError::Conflict(_)), "{error:?}");
+    assert!(
+        matches!(error, TelephonyError::ExtensionFull(_)),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]

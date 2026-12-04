@@ -14,7 +14,7 @@ pub use catalog::{
 };
 pub use mac::Mac;
 pub use model::{
-    Account, Effective, GeneratedFile, LastFetch, Phone, PhoneInput, PhoneProfile,
+    Account, Effective, GeneratedFile, InvalidSetting, LastFetch, Phone, PhoneInput, PhoneProfile,
     PlatformProvisioning, ProvLanguage, ProvisioningSettings, RefusedFetch, SettingsInput,
     effective, provisioning_url,
 };

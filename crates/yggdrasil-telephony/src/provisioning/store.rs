@@ -69,7 +69,7 @@ pub struct UnknownPhone {
     pub count: u32,
 }
 
-/// `NotFound` se l'interno non esiste; `Conflict` con [`full_message`] se ha
+/// `NotFound` se l'interno non esiste; `ExtensionFull` con [`full_message`] se ha
 /// già `max_devices` telefoni (`except` escluso dal conteggio).
 ///
 /// Gara accettata (Ruling del piano): il conteggio e la scrittura non sono
@@ -94,7 +94,7 @@ async fn ensure_room(
         .count_documents(filter)
         .await?;
     if count >= u64::from(extension.max_devices) {
-        return Err(TelephonyError::Conflict(full_message(
+        return Err(TelephonyError::ExtensionFull(full_message(
             number,
             usize::try_from(count).unwrap_or(usize::MAX),
             extension.max_devices,
@@ -110,8 +110,8 @@ fn catalog_model(input: &PhoneInput) -> String {
 }
 
 /// Aggiunge un telefono all'inventario e toglie il suo MAC dai telefoni
-/// sconosciuti. `NotFound` se l'interno non esiste, `Conflict` se l'interno
-/// è pieno o se il MAC è già nell'inventario.
+/// sconosciuti. `NotFound` se l'interno non esiste, `ExtensionFull` se
+/// l'interno è pieno, `Conflict` se il MAC è già nell'inventario.
 pub async fn create_phone(db: &Database, input: &PhoneInput) -> Result<Phone, TelephonyError> {
     let mac = input.validate()?;
     if let Some(number) = &input.extension {
@@ -147,7 +147,7 @@ pub async fn create_phone(db: &Database, input: &PhoneInput) -> Result<Phone, Te
 
 /// Cambia produttore, modello, interno, trasporto ed etichetta. Il MAC
 /// dell'input deve essere `mac` (`InvalidValue` altrimenti); `NotFound` se
-/// il telefono o l'interno non esistono; `Conflict` se l'interno è pieno.
+/// il telefono o l'interno non esistono; `ExtensionFull` se l'interno è pieno.
 pub async fn update_phone(
     db: &Database,
     mac: &Mac,

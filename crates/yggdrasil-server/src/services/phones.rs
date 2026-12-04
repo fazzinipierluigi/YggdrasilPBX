@@ -13,7 +13,8 @@
 //! Dopo ogni operazione che cambia i token o la piattaforma l'indice del
 //! provisioning si aggiorna subito ([`refresh_tenant`], `set_platform`):
 //! un token nuovo fuori dall'indice darebbe 404 ai telefoni e conterebbe
-//! come scansione.
+//! come scansione. L'aggiornamento viene dopo il salvataggio e l'audit; se
+//! non riesce resta un `warn` e il giro dei 60 s ricostruisce l'indice.
 
 use super::{ServiceError, audit, non_empty, platform_audit};
 use crate::provisioning::refresh_tenant;
@@ -224,12 +225,14 @@ fn write_error(error: TelephonyError) -> ServiceError {
             field: "extension",
             message,
         },
+        // L'interno ha già tutti i telefoni che può avere.
+        TelephonyError::ExtensionFull(message) => ServiceError::Conflict {
+            field: "extension",
+            message,
+        },
+        // Il MAC è già nell'inventario.
         TelephonyError::Conflict(message) => ServiceError::Conflict {
-            field: if message.starts_with("L'interno") {
-                "extension"
-            } else {
-                "mac"
-            },
+            field: "mac",
             message,
         },
         TelephonyError::InvalidValue(message) => ServiceError::Invalid {
@@ -237,6 +240,19 @@ fn write_error(error: TelephonyError) -> ServiceError {
             message,
         },
         other => internal(other),
+    }
+}
+
+/// Aggiorna subito l'indice dei token del tenant dopo una modifica già
+/// salvata. Un errore non annulla la modifica e non arriva al chiamante: resta
+/// un `warn` e il giro di [`crate::provisioning::index::REFRESH_EVERY`]
+/// ricostruisce comunque l'indice.
+async fn refresh_index(state: &AppState, tenant: &TenantContext) {
+    if let Err(error) = refresh_tenant(state, tenant.slug.as_str()).await {
+        tracing::warn!(
+            "indice del provisioning del tenant {} non aggiornato: {error:?}",
+            tenant.slug.as_str()
+        );
     }
 }
 
@@ -291,7 +307,7 @@ async fn tenant_settings(
         return Ok(settings);
     }
     let settings = prov::load_settings(&tenant.db).await.map_err(internal)?;
-    refresh_tenant(state, tenant.slug.as_str()).await?;
+    refresh_index(state, tenant).await;
     Ok(settings)
 }
 
@@ -544,25 +560,17 @@ pub async fn save_settings(
             .collect(),
         ..input
     };
-    if let Err(error) = input.validate() {
-        let message = match error {
-            TelephonyError::InvalidValue(message) => message,
-            other => other.to_string(),
-        };
-        let field = if message.contains("risincronizzazione") {
-            "resync_min"
-        } else if message.contains("ret") {
-            "networks"
-        } else {
-            "sip_host"
-        };
-        return Err(ServiceError::Invalid { field, message });
-    }
+    input.check().map_err(|error| ServiceError::Invalid {
+        field: error.field,
+        message: error.message,
+    })?;
     let saved = prov::save_settings(&tenant.db, &input)
         .await
         .map_err(internal)?;
-    refresh_tenant(state, tenant.slug.as_str()).await?;
+    // Prima l'audit, poi l'indice: la modifica è già salvata, e un indice
+    // non aggiornato non deve lasciarla senza traccia né farla sembrare fallita.
     record(tenant, user, audit::PROVISIONING_SETTINGS, SETTINGS_SUBJECT).await;
+    refresh_index(state, tenant).await;
     Ok(view(state, &saved, true))
 }
 
@@ -579,13 +587,14 @@ pub async fn rotate(
         Err(TelephonyError::Modified) => return Err(ServiceError::Modified),
         Err(error) => return Err(internal(error)),
     };
-    refresh_tenant(state, tenant.slug.as_str()).await?;
     let subject = if immediate {
         ROTATE_IMMEDIATE_SUBJECT
     } else {
         ROTATE_GRACE_SUBJECT
     };
+    // Prima l'audit, poi l'indice (vedi `save_settings`).
     record(tenant, user, audit::PROVISIONING_TOKEN_ROTATE, subject).await;
+    refresh_index(state, tenant).await;
     Ok(view(state, &rotated, true))
 }
 
