@@ -17,19 +17,31 @@ pub enum ClientScheme {
     Https,
 }
 
+/// Configurazione di [`client_addr_layer`] per un listener.
+///
+/// `trusted_proxies` sono i proxy di cui ci si fida (vuota fuori da
+/// `behind_proxy`). `tls_listener` vale `true` sul listener HTTPS di
+/// `direct_tls`: la connessione è cifrata dal server stesso, quindi lo
+/// schema è `Https` senza guardare gli header.
+#[derive(Debug, Clone, Default)]
+pub struct ClientInfoConfig {
+    pub trusted_proxies: Vec<Cidr>,
+    pub tls_listener: bool,
+}
+
 /// Imposta `ClientAddr` e `ClientScheme` su ogni richiesta, in tutti i modi.
 ///
-/// `trusted` sono i proxy di cui ci si fida (vuota fuori da `behind_proxy`):
-/// solo se il peer TCP ne fa parte si leggono `X-Forwarded-For` (vedi
-/// [`client_ip`]) e `X-Forwarded-Proto`. Negli altri casi `ClientAddr` è il
-/// peer e `ClientScheme` è `Http`, comunque gli header siano scritti.
+/// Solo se il peer TCP è in `trusted_proxies` si leggono `X-Forwarded-For`
+/// (vedi [`client_ip`]) e `X-Forwarded-Proto`. Negli altri casi `ClientAddr`
+/// è il peer e `ClientScheme` è `Http`, comunque gli header siano scritti,
+/// tranne sul listener TLS (`tls_listener`), dove è sempre `Https`.
 pub async fn client_addr_layer(
-    State(trusted): State<Arc<Vec<Cidr>>>,
+    State(config): State<Arc<ClientInfoConfig>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let (client_addr, client_scheme) = client_info(&request, peer.ip(), &trusted);
+    let (client_addr, client_scheme) = client_info(&request, peer.ip(), &config);
 
     // Client sconosciuto (voce di `X-Forwarded-For` illeggibile da un proxy
     // fidato): niente `ClientAddr`, il firewall rifiuta.
@@ -46,8 +58,9 @@ pub async fn client_addr_layer(
 fn client_info(
     request: &Request,
     peer: IpAddr,
-    trusted: &[Cidr],
+    config: &ClientInfoConfig,
 ) -> (Option<ClientAddr>, ClientScheme) {
+    let trusted = config.trusted_proxies.as_slice();
     let lines: Vec<&[u8]> = request
         .headers()
         .get_all("x-forwarded-for")
@@ -60,7 +73,7 @@ fn client_info(
         .get("x-forwarded-proto")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("https"));
-    let client_scheme = if https && is_trusted_proxy(peer, trusted) {
+    let client_scheme = if config.tls_listener || (https && is_trusted_proxy(peer, trusted)) {
         ClientScheme::Https
     } else {
         ClientScheme::Http

@@ -11,7 +11,7 @@ use tokio::net::TcpListener;
 use yggdrasil_server::security::{
     FirewallSnapshot, NETWORK_FORBIDDEN, http_firewall, rebuild_snapshot,
 };
-use yggdrasil_server::{AppState, client_addr_layer};
+use yggdrasil_server::{AppState, ClientInfoConfig, client_addr_layer};
 use yggdrasil_telephony::security::{
     Access, Ban, BanRule, BanScope, Cidr, NetworkEntry, SecuritySettings, Zone, insert_ban,
     save_settings,
@@ -87,7 +87,10 @@ async fn start(state: AppState) -> String {
         .route("/brand/logo.svg", get(ok))
         .layer(middleware::from_fn_with_state(state, http_firewall))
         .layer(middleware::from_fn_with_state(
-            Arc::new(vec![Cidr::parse("127.0.0.1/32").unwrap()]),
+            Arc::new(ClientInfoConfig {
+                trusted_proxies: vec![Cidr::parse("127.0.0.1/32").unwrap()],
+                tls_listener: false,
+            }),
             client_addr_layer,
         ));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

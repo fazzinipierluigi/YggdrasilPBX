@@ -3,9 +3,10 @@
 //!
 //! Carica `config.toml` ([`load_config`]), valida cert/key TLS quando
 //! richiesti ([`load_tls_config`]), e avvia i listener giusti per la
-//! modalità configurata ([`run`]): `direct_http` (un solo listener in
-//! chiaro), `direct_tls` (HTTPS con l'app reale + HTTP che risponde solo con
-//! un redirect 301, [`redirect_router`]), `behind_proxy` (un solo listener
+//! modalità configurata ([`run`], [`run_with_plain`]): `direct_http` (un solo
+//! listener in chiaro), `direct_tls` (HTTPS con l'app reale, schema `Https`;
+//! HTTP con le rotte di `plain_app` e un redirect 301 per il resto),
+//! `behind_proxy` (un solo listener
 //! in chiaro che si fida di `X-Forwarded-For`/`X-Forwarded-Proto` solo dai
 //! proxy di `trusted_proxies`). Lo strato [`client_addr_layer`] imposta
 //! `ClientAddr` in tutti e tre i modi, con fallback sul peer address reale.
@@ -99,9 +100,9 @@ pub use config::{
 };
 pub use health::{HEALTH_PATH, health_router};
 pub use lifecycle::run_with_asterisk;
-pub use proxy::{ClientAddr, ClientScheme, client_addr_layer};
+pub use proxy::{ClientAddr, ClientInfoConfig, ClientScheme, client_addr_layer};
 pub use redirect::redirect_router;
-pub use serve::run;
+pub use serve::{run, run_with_plain};
 pub use shutdown::shutdown_signal;
 pub use tenant::{
     AppState, TenantContext, TenantResolutionError, mount_with_tenant_prefix, resolve_tenant,

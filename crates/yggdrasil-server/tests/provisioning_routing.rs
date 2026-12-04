@@ -4,8 +4,9 @@
 //! `/_prov/{token}/{file}` vince sulle rotte con prefisso del tenant e sulle
 //! pagine `/{tenant}/admin/{page}`, `HEAD` su una rotta `get` risponde senza
 //! corpo, `POST` risponde 405. Fissano anche lo stato di oggi dello schema
-//! in `direct_tls` (domanda 7): il Task 6 capovolgerà
-//! `tls_listener_scheme_today_is_http`.
+//! in `direct_tls` (domanda 7), capovolti dal Task 6: il listener TLS marca
+//! le richieste `Https` e il listener HTTP serve `/_prov/` invece del solo
+//! redirect.
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -16,7 +17,10 @@ use axum::routing::get;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tower::ServiceExt;
-use yggdrasil_server::{AppState, ClientScheme, client_addr_layer, mount_with_tenant_prefix};
+use yggdrasil_server::{
+    AppState, ClientAddr, ClientInfoConfig, ClientScheme, Config, LoggingConfig, Mode,
+    client_addr_layer, mount_with_tenant_prefix, run_with_plain,
+};
 
 const PROV_PATH: &str = "/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/805ec0aa1601.cfg";
 
@@ -109,11 +113,11 @@ async fn post_is_405() {
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
-/// Domanda 7. `serve::run` in `direct_tls` monta `client_addr_layer` con la
-/// lista dei proxy fidati vuota anche sul listener HTTPS: lo schema esce
-/// `Http`, anche con `X-Forwarded-Proto: https`. Il Task 6 capovolge il test.
+/// Domanda 7. In `direct_tls` il listener HTTPS monta `client_addr_layer`
+/// con `tls_listener: true`: lo schema è `Https` anche senza
+/// `X-Forwarded-Proto` e con la lista dei proxy fidati vuota.
 #[tokio::test]
-async fn tls_listener_scheme_today_is_http() {
+async fn tls_listener_scheme_is_https() {
     let router = Router::new()
         .route(
             "/_prov/{token}/{file}",
@@ -125,12 +129,14 @@ async fn tls_listener_scheme_today_is_http() {
             }),
         )
         .layer(middleware::from_fn_with_state(
-            Arc::new(Vec::new()),
+            Arc::new(ClientInfoConfig {
+                trusted_proxies: Vec::new(),
+                tls_listener: true,
+            }),
             client_addr_layer,
         ));
     let mut request = Request::builder()
         .uri(PROV_PATH)
-        .header("x-forwarded-proto", "https")
         .body(Body::empty())
         .unwrap();
     request.extensions_mut().insert(ConnectInfo(
@@ -138,26 +144,84 @@ async fn tls_listener_scheme_today_is_http() {
     ));
     let response = router.oneshot(request).await.unwrap();
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(&body[..], b"http");
+    assert_eq!(&body[..], b"https");
 }
 
-/// Domanda 7, seconda metà: il listener HTTP di `direct_tls` serve solo
-/// `redirect_router()`, quindi anche `/_prov/...` riceve un 301 verso HTTPS
-/// e non passa da `client_addr_layer`.
+/// Domanda 7, seconda metà: il listener HTTP di `direct_tls` serve le rotte
+/// di `plain_app` passando da `client_addr_layer` (`ClientAddr` e schema
+/// `Http`), invece di rispondere 301 anche a `/_prov/...`.
 #[tokio::test]
-async fn http_listener_today_only_redirects() {
-    let request = Request::builder()
-        .uri(PROV_PATH)
+async fn http_listener_serves_prov_routes() {
+    let free_port = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let http_port = free_port();
+    let https_port = free_port();
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cert_path = dir.path().join("cert.pem");
+    let key_path = dir.path().join("key.pem");
+    std::fs::write(&cert_path, cert.pem()).unwrap();
+    std::fs::write(&key_path, signing_key.serialize_pem()).unwrap();
+    let config = Config {
+        mode: Mode::DirectTls {
+            https_port,
+            cert_path,
+            key_path,
+        },
+        bind_addr: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        http_port,
+        domain: None,
+        logging: LoggingConfig {
+            path: std::path::PathBuf::from("/tmp/test.log"),
+            level: tracing::level_filters::LevelFilter::INFO,
+        },
+        asterisk_release: None,
+        tui_socket: std::path::PathBuf::from("/nonexistent/tui.sock"),
+        trusted_proxies: Vec::new(),
+    };
+    let plain_app =
+        Router::new().route(
+            "/_prov/{token}/{file}",
+            get(
+                |Extension(addr): Extension<ClientAddr>,
+                 Extension(scheme): Extension<ClientScheme>| async move {
+                    format!("{}:{scheme:?}", addr.0)
+                },
+            ),
+        );
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let handle = tokio::spawn(run_with_plain(
+        config,
+        Router::new(),
+        plain_app,
+        async move {
+            let _ = shutdown_rx.await;
+        },
+    ));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    let response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(format!("http://127.0.0.1:{http_port}{PROV_PATH}"))
         .header(header::HOST, "pbx.example")
-        .body(Body::empty())
-        .unwrap();
-    let response = yggdrasil_server::redirect_router()
-        .oneshot(request)
+        .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY);
-    assert_eq!(
-        response.headers().get(header::LOCATION).unwrap(),
-        &format!("https://pbx.example{PROV_PATH}")
-    );
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "127.0.0.1:Http");
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
 }

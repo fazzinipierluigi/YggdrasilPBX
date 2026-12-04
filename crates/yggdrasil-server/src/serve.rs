@@ -1,6 +1,6 @@
 use crate::config::{Config, Mode, ServerConfigError};
-use crate::proxy::client_addr_layer;
-use crate::redirect::redirect_router;
+use crate::proxy::{ClientInfoConfig, client_addr_layer};
+use crate::redirect::redirect_to_https;
 use crate::tls::load_tls_config;
 use axum::Router;
 use axum::middleware;
@@ -10,10 +10,28 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+use yggdrasil_telephony::security::Cidr;
 
+/// Come [`run_with_plain`] senza rotte sul listener HTTP di `direct_tls`.
 pub async fn run(
     config: Config,
     app: Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), ServerConfigError> {
+    run_with_plain(config, app, Router::new(), shutdown).await
+}
+
+/// Avvia i listener della modalità configurata.
+///
+/// `plain_app` vale solo in `direct_tls`: sono le rotte servite anche sul
+/// listener HTTP (per esempio `/_prov/`), con `ClientAddr` e schema `Http`;
+/// il resto riceve il 301 verso HTTPS. In `direct_http` e `behind_proxy` c'è
+/// un solo listener e `app` contiene già tutte le rotte, quindi `plain_app`
+/// non si usa.
+pub async fn run_with_plain(
+    config: Config,
+    app: Router,
+    plain_app: Router,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServerConfigError> {
     let cancel = CancellationToken::new();
@@ -25,14 +43,14 @@ pub async fn run(
 
     // Gli header `X-Forwarded-*` valgono solo dietro un proxy fidato; negli
     // altri modi l'elenco è vuoto e `ClientAddr` è sempre il peer TCP.
-    let trusted = Arc::new(match config.mode {
+    let trusted_proxies = match config.mode {
         Mode::BehindProxy => config.trusted_proxies.clone(),
         Mode::DirectHttp | Mode::DirectTls { .. } => Vec::new(),
-    });
-    let app = app.layer(middleware::from_fn_with_state(trusted, client_addr_layer));
+    };
 
     match config.mode {
         Mode::DirectHttp | Mode::BehindProxy => {
+            let app = with_client_info(app, trusted_proxies, false);
             run_plain(config.bind_addr, config.http_port, app, cancel).await
         }
         Mode::DirectTls {
@@ -40,6 +58,11 @@ pub async fn run(
             cert_path,
             key_path,
         } => {
+            // Il listener HTTPS cifra da sé: schema `Https`. Il listener HTTP
+            // serve `plain_app` con schema `Http` e reindirizza il resto.
+            let app = with_client_info(app, Vec::new(), true);
+            let plain_app =
+                with_client_info(plain_app.fallback(redirect_to_https), Vec::new(), false);
             run_direct_tls(
                 config.bind_addr,
                 config.http_port,
@@ -47,11 +70,20 @@ pub async fn run(
                 &cert_path,
                 &key_path,
                 app,
+                plain_app,
                 cancel,
             )
             .await
         }
     }
+}
+
+fn with_client_info(app: Router, trusted_proxies: Vec<Cidr>, tls_listener: bool) -> Router {
+    let config = Arc::new(ClientInfoConfig {
+        trusted_proxies,
+        tls_listener,
+    });
+    app.layer(middleware::from_fn_with_state(config, client_addr_layer))
 }
 
 async fn run_plain(
@@ -74,6 +106,9 @@ async fn run_plain(
     .map_err(|source| ServerConfigError::Bind { addr, source })
 }
 
+// Indirizzi, porte, certificato e i due router dei due listener: una struct
+// solo per raggrupparli non aggiunge chiarezza.
+#[allow(clippy::too_many_arguments)]
 async fn run_direct_tls(
     bind_addr: IpAddr,
     http_port: u16,
@@ -81,6 +116,7 @@ async fn run_direct_tls(
     cert_path: &Path,
     key_path: &Path,
     app: Router,
+    plain_app: Router,
     cancel: CancellationToken,
 ) -> Result<(), ServerConfigError> {
     let tls_config = load_tls_config(cert_path, key_path).await?;
@@ -115,13 +151,16 @@ async fn run_direct_tls(
                     addr: http_addr,
                     source,
                 })?;
-        axum::serve(listener, redirect_router().into_make_service())
-            .with_graceful_shutdown(async move { cancel.cancelled().await })
-            .await
-            .map_err(|source| ServerConfigError::Bind {
-                addr: http_addr,
-                source,
-            })
+        axum::serve(
+            listener,
+            plain_app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move { cancel.cancelled().await })
+        .await
+        .map_err(|source| ServerConfigError::Bind {
+            addr: http_addr,
+            source,
+        })
     };
 
     let (https_result, http_result) = tokio::try_join!(https_fut, http_fut)?;

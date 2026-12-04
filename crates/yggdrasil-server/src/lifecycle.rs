@@ -32,7 +32,7 @@
 //! `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`.
 
 use crate::config::Config;
-use crate::run;
+use crate::run_with_plain;
 use axum::Router;
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
@@ -47,6 +47,7 @@ const ARI_APP: &str = "yggdrasil";
 pub async fn run_with_asterisk(
     http_config: Config,
     app: Router,
+    plain_app: Router,
     asterisk_config: SupervisorConfig,
     asterisk_binary_override: Option<PathBuf>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
@@ -68,11 +69,9 @@ pub async fn run_with_asterisk(
 
     let http_cancel = cancel.clone();
     let http_fut = async move {
-        run(
-            http_config,
-            app,
-            async move { http_cancel.cancelled().await },
-        )
+        run_with_plain(http_config, app, plain_app, async move {
+            http_cancel.cancelled().await
+        })
         .await
         .map_err(|error| format!("errore server HTTP: {error}"))
     };
