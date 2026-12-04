@@ -125,9 +125,17 @@ async fn unknown_collection_is_included_with_a_warning() {
         Classification::Unknown
     );
     let (entries, files) = dump_all(&db, DbKind::Tenant).await;
-    let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+    let names: Vec<_> = entries
+        .iter()
+        .filter(|e| !e.only_indexes)
+        .map(|e| e.name.as_str())
+        .collect();
     assert_eq!(names, ["misteriosa"]);
     assert!(files.contains_key("mongo/tenant_acme/misteriosa.bson"));
+    // L'esclusa resta senza documenti: nel manifesto ci sono solo i suoi indici.
+    let cdr = entries.iter().find(|e| e.name == "cdr").unwrap();
+    assert!(cdr.only_indexes && cdr.documents == 0);
+    assert!(!files.contains_key("mongo/tenant_acme/cdr.bson"));
 }
 
 #[tokio::test]
