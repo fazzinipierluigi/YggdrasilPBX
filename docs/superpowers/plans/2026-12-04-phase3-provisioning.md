@@ -265,7 +265,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `security_api.rs`: `settings_round_trip_includes_prov_scan`, `events_have_detail`.
 - [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --lib security`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test security`. Atteso: FAIL.
 - [x] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** i due comandi dello Step 2, poi (dopo il merge del Task 3, sotto lucchetto) `… -p yggdrasil-acl` e `… -p yggdrasil-server --test security_api`, `… --test security_detection`. Atteso: PASS.
+- [x] **Step 4: Eseguire** i due comandi dello Step 2, poi (dopo il merge del Task 3, sotto lucchetto) `… -p yggdrasil-acl` e `… -p yggdrasil-server --test security_api`, `… --test security_detection`. Atteso: PASS.
 - [x] **Step 5: Commit** `feat: servizio provisioning, regola prov_scan e modulo Phones`.
 
 ### Task 6: Listener — schema HTTPS in `direct_tls`, `/_prov/` sul listener HTTP, rotte pubbliche dichiarate
@@ -320,7 +320,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
     11. Profilo: interno assente o non assegnato → senza account; host SIP del tenant, poi di piattaforma; porta 5060; URL con il token **attuale**; fuso da `TenantSettings.timezone`. 200 con `generate`; poi `record_fetch` e, con `Written { previous_ip: Some(old) }` diverso, `tracing::info!` con MAC, IP vecchio e nuovo.
   - Log: solo `masked_path`; mai il token, mai il corpo.
 
-- [ ] **Step 1: Scrivere i test falliti** (`provisioning_http.rs`, Mongo, con l'app di `main.rs` riprodotta come negli altri test e `ClientAddr`/`ClientScheme` inseriti a mano):
+- [x] **Step 1: Scrivere i test falliti** (`provisioning_http.rs`, Mongo, con l'app di `main.rs` riprodotta come negli altri test e `ClientAddr`/`ClientScheme` inseriti a mano):
   - `provisioning_off_is_404_without_events`;
   - `yealink_file_over_https_is_200_with_headers` (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, nessun `Set-Cookie`; contiene `acme-190`, la password e l'URL col token);
   - `head_returns_headers_without_body`; `post_is_405`;
@@ -341,10 +341,10 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `last_fetch_is_written_at_most_once_a_minute`;
   - unitari in `guard.rs`: `bucket_refills_at_60_per_minute`, `limiter_keeps_at_most_10000_ips`, `unknown_macs_threshold_is_more_than_50_distinct`; in `index.rs`: `lookup_is_by_hash_and_respects_valid_until`.
   - `public_routes.rs`: l'insieme diventa `{"GET /healthz", "GET|HEAD /_prov/{token}/{file}"}`.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp RUST_TEST_THREADS=4 flock target/tmp/testcontainers.lock timeout -s KILL 900 cargo test -p yggdrasil-server --test provisioning_http`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.** Il limitatore e il contatore stanno sotto un `std::sync::Mutex` tenuto senza `await`. Lo stato del tenant si legge per richiesta (vedi i Ruling). `AppState.provisioning` con `Default`.
-- [ ] **Step 4: Eseguire** lo Step 2, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --lib provisioning`, `… --test public_routes`, e sotto lucchetto `… --test security_firewall`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: rotta pubblica del provisioning con indice dei token e limiti`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp RUST_TEST_THREADS=4 flock target/tmp/testcontainers.lock timeout -s KILL 900 cargo test -p yggdrasil-server --test provisioning_http`. Atteso: FAIL.
+- [x] **Step 3: Implementare.** Il limitatore e il contatore stanno sotto un `std::sync::Mutex` tenuto senza `await`. Lo stato del tenant si legge per richiesta (vedi i Ruling). `AppState.provisioning` con `Default`.
+- [x] **Step 4: Eseguire** lo Step 2, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --lib provisioning`, `… --test public_routes`, e sotto lucchetto `… --test security_firewall`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: rotta pubblica del provisioning con indice dei token e limiti`.
 
 ### Task 8: Servizio, REST, audit e controllo 14
 
