@@ -63,7 +63,6 @@ pub async fn report_prov_scan(state: &AppState, ip: IpAddr, note: ProvScanNote) 
 }
 
 /// Lancia [`report_prov_scan`] senza attendere.
-#[allow(dead_code)] // lo usa la rotta pubblica del Task 7
 pub(crate) fn spawn_prov_scan(state: &AppState, ip: IpAddr, note: ProvScanNote) {
     let state = state.clone();
     tokio::spawn(async move { report_prov_scan(&state, ip, note).await });

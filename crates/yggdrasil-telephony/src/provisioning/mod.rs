@@ -4,8 +4,8 @@
 mod catalog;
 mod mac;
 mod model;
-pub mod store;
 pub mod snom;
+pub mod store;
 pub mod yealink;
 
 pub use catalog::{

@@ -35,6 +35,7 @@ async fn non_setup_route_is_redirected_to_setup() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     let router = test_router(state);
 
@@ -72,6 +73,7 @@ async fn setup_lookalike_prefix_is_redirected_not_passed_through() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     let router = test_router(state);
 
@@ -109,6 +111,7 @@ async fn setup_route_itself_is_not_redirected() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     let router = test_router(state);
 
@@ -139,6 +142,7 @@ async fn healthz_is_served_in_setup_mode_without_redirect() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     let router = test_router(state);
 
@@ -169,6 +173,7 @@ async fn healthz_lookalike_is_still_redirected_in_setup_mode() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     let router = test_router(state);
 

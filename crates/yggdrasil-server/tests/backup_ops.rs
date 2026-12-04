@@ -158,6 +158,7 @@ fn app_state(env: &Env) -> AppState {
         asterisk_config_dir: env.config_dir.clone(),
         asterisk_data_dir: env.data_dir.clone(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     }
 }
 

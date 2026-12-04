@@ -106,6 +106,7 @@ async fn request_without_cookie_is_rejected() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     insert_active_tenant(&state, "acme").await;
     let router = test_router(state);
@@ -144,6 +145,7 @@ async fn request_with_valid_session_cookie_is_authorized() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     insert_active_tenant(&state, "acme").await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
@@ -192,6 +194,7 @@ async fn request_with_tampered_cookie_is_rejected() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     insert_active_tenant(&state, "acme").await;
     let router = test_router(state);
@@ -230,6 +233,7 @@ async fn request_with_expired_session_is_rejected() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     insert_active_tenant(&state, "acme").await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
@@ -276,6 +280,7 @@ async fn request_with_active_global_breakglass_grant_reports_elevated() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     insert_active_tenant(&state, "acme").await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
@@ -339,6 +344,7 @@ async fn request_without_any_breakglass_grant_reports_not_elevated() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     insert_active_tenant(&state, "acme").await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
@@ -386,6 +392,7 @@ async fn tenant_scoped_breakglass_grant_does_not_elevate_in_a_different_tenant()
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     insert_active_tenant(&state, "acme").await;
     insert_active_tenant(&state, "other").await;
@@ -450,6 +457,7 @@ async fn expired_breakglass_grant_does_not_elevate() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     insert_active_tenant(&state, "acme").await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());

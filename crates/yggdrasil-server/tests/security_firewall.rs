@@ -39,6 +39,7 @@ async fn state_on(uri: &str) -> AppState {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     }
 }
 
@@ -341,4 +342,38 @@ async fn snapshot_is_rebuilt_after_a_change() {
         .unwrap();
     rebuild_snapshot(&state).await.unwrap();
     assert_eq!(get_as(&base, "/acme/login", "198.51.100.10").await.0, 200);
+}
+
+/// Il listener HTTP di `direct_tls` serve `provisioning::plain_app`, che
+/// monta il firewall: un IP bloccato riceve il 403 generico anche lì,
+/// prima della rotta del provisioning. Lo strato di `ClientAddr` è quello
+/// di `run_with_plain` sul listener HTTP (nessun proxy fidato, schema
+/// `Http`); il peer è scritto a mano, come lo scrive `ConnectInfo`.
+#[tokio::test]
+async fn a_blocked_ip_is_refused_on_the_http_listener_too() {
+    use axum::body::{Body, to_bytes};
+    use axum::extract::ConnectInfo;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    let state = lazy_state().await;
+    install(
+        &state,
+        &SecuritySettings::default(),
+        &[ban("198.51.100.1", BanScope::Web)],
+    );
+    let app = yggdrasil_server::provisioning::plain_app(state).layer(
+        middleware::from_fn_with_state(Arc::new(ClientInfoConfig::default()), client_addr_layer),
+    );
+    let mut request = Request::builder()
+        .uri("/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/805ec0aa1601.cfg")
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(ConnectInfo(
+        "198.51.100.1:40000".parse::<SocketAddr>().unwrap(),
+    ));
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&body[..], NETWORK_FORBIDDEN.as_bytes());
 }

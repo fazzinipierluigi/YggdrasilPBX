@@ -98,6 +98,7 @@ async fn list_with_elenco_permission_returns_200() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Elenco).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -131,6 +132,7 @@ async fn list_without_sufficient_permission_returns_403() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Nessuno).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -165,6 +167,7 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -218,6 +221,7 @@ async fn create_with_duplicate_number_returns_409() {
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -273,6 +277,7 @@ async fn get_unknown_number_returns_404() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Lettura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -307,6 +312,7 @@ async fn update_with_scrittura_permission_replaces_members() {
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -374,6 +380,7 @@ async fn delete_with_scrittura_permission_removes_queue() {
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -423,6 +430,7 @@ async fn create_with_number_of_existing_extension_returns_409_without_config_reg
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
@@ -475,6 +483,7 @@ async fn create_with_reserved_number_new_returns_400_and_does_not_touch_config()
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Queues, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;

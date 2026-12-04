@@ -81,6 +81,7 @@ async fn fixture() -> Fixture {
         asterisk_config_dir: config_dir,
         asterisk_data_dir: dir.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     let tenant = add_tenant(&state, "acme").await;
     let spool = yggdrasil_asterisk_supervisor::voicemail_spool_dir(dir.path());

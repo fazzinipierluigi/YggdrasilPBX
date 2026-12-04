@@ -11,6 +11,7 @@ fn public_routes_are_exactly_the_declared_ones() {
     // Riferimento al modulo che dichiara `/healthz`: il linker tiene il suo
     // oggetto e con lui la voce dell'inventario.
     let _ = yggdrasil_server::health_router();
+    let _ = yggdrasil_server::provisioning::PROV_ROUTE;
 
     let routes: BTreeSet<&str> = inventory::iter::<PublicRoute>()
         .map(|public| {
@@ -22,5 +23,8 @@ fn public_routes_are_exactly_the_declared_ones() {
             public.route
         })
         .collect();
-    assert_eq!(routes, BTreeSet::from(["GET /healthz"]));
+    assert_eq!(
+        routes,
+        BTreeSet::from(["GET /healthz", "GET|HEAD /_prov/{token}/{file}"])
+    );
 }

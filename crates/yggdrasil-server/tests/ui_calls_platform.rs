@@ -86,6 +86,7 @@ async fn fixture() -> Fixture {
         asterisk_config_dir: config.0.clone(),
         asterisk_data_dir: config.0.clone(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     for slug in ["acme", "beta", "acme-sud"] {
         add_tenant(&state, slug).await;
