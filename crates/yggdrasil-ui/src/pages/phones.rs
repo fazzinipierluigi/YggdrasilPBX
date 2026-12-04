@@ -738,6 +738,25 @@ impl PhoneValues {
     }
 }
 
+/// Modello da mostrare quando il select del produttore passa da `shown` a
+/// `chosen`: il modello iniziale se si torna al produttore iniziale, il
+/// primo del catalogo altrimenti. `None` se il produttore non è cambiato (un
+/// errore del server ridisegna il select): resta la scelta dell'utente.
+fn model_on_vendor_change(
+    shown: &str,
+    chosen: &str,
+    initial_vendor: &str,
+    initial_model: &str,
+) -> Option<String> {
+    if shown == chosen {
+        return None;
+    }
+    if chosen == initial_vendor {
+        return Some(initial_model.to_string());
+    }
+    Some(models_of(chosen).next().unwrap_or_default().to_string())
+}
+
 /// Campi del modulo del telefono. In modifica il MAC è di sola lettura.
 #[component]
 fn PhoneFields(
@@ -772,34 +791,47 @@ fn PhoneFields(
         }
         .into_any()
     };
+    // Ogni scelta vive in un segnale (`bind`): quando un errore del server
+    // ridisegna un select, riparte dalla scelta dell'utente e non dal valore
+    // iniziale, così un secondo invio non salva dati che l'utente non ha
+    // scelto.
     let vendor = RwSignal::new(values.vendor.clone());
+    let model_choice = RwSignal::new(values.model.clone());
+    let extension_choice = RwSignal::new(values.extension.clone());
+    let transport_choice = RwSignal::new(values.transport.clone());
     let initial_model = values.model.clone();
     let initial_vendor = values.vendor.clone();
     let vendors: Vec<(String, String)> = VENDORS
         .iter()
         .map(|(value, label)| (value.to_string(), label.to_string()))
         .collect();
-    // Il select del modello segue il produttore scelto.
+    // Il select del modello segue il produttore scelto: al cambio di
+    // produttore riparte dal modello iniziale (stesso produttore) o dal primo
+    // della lista; a un errore tiene la scelta.
+    let shown_vendor = StoredValue::new(values.vendor.clone());
     let model = move || {
         let chosen = vendor.get();
+        let error = error.get();
         let options: Vec<(String, String)> = models_of(&chosen)
             .map(|model| (model.to_string(), model.to_string()))
             .collect();
-        let selected = if chosen == initial_vendor {
-            initial_model.clone()
-        } else {
-            options
-                .first()
-                .map(|(value, _)| value.clone())
-                .unwrap_or_default()
-        };
+        if let Some(reset) = model_on_vendor_change(
+            &shown_vendor.get_value(),
+            &chosen,
+            &initial_vendor,
+            &initial_model,
+        ) {
+            shown_vendor.set_value(chosen.clone());
+            model_choice.set(reset);
+        }
         view! {
             <SelectField
                 name="model"
                 label=MODEL_LABEL
                 options=options
-                selected=selected
-                error=field_error(error.get(), "model")
+                selected=model_choice.get_untracked()
+                bind=model_choice
+                error=field_error(error, "model")
             />
         }
     };
@@ -814,8 +846,6 @@ fn PhoneFields(
         .iter()
         .map(|(value, label)| (value.to_string(), label.to_string()))
         .collect();
-    let extension = values.extension.clone();
-    let transport = values.transport.clone();
     view! {
         {mac}
         <SelectField
@@ -834,7 +864,8 @@ fn PhoneFields(
                         name="extension"
                         label=EXTENSION_LABEL
                         options=extensions.clone()
-                        selected=extension.clone()
+                        selected=extension_choice.get_untracked()
+                        bind=extension_choice
                         hint="Solo gli interni con posti liberi in «Telefoni registrabili»."
                         error=field_error(error.get(), "extension")
                     />
@@ -847,7 +878,8 @@ fn PhoneFields(
                     name="transport"
                     label=TRANSPORT_LABEL
                     options=transports.clone()
-                    selected=transport.clone()
+                    selected=transport_choice.get_untracked()
+                    bind=transport_choice
                     error=field_error(error.get(), "transport")
                 />
             }
@@ -1388,4 +1420,31 @@ pub fn ExtensionPhonesCard(number: String, tenant: String) -> impl IntoView {
         </SectionCard>
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_on_vendor_change;
+
+    #[test]
+    fn model_choice_survives_a_redraw_without_vendor_change() {
+        // Un errore del server ridisegna il select: la scelta resta.
+        assert_eq!(model_on_vendor_change("snom", "snom", "yealink", "T54W"), None);
+        assert_eq!(
+            model_on_vendor_change("yealink", "yealink", "yealink", "T54W"),
+            None
+        );
+    }
+
+    #[test]
+    fn model_follows_a_vendor_change() {
+        assert_eq!(
+            model_on_vendor_change("yealink", "snom", "yealink", "T54W").as_deref(),
+            crate::phones::models_of("snom").next()
+        );
+        assert_eq!(
+            model_on_vendor_change("snom", "yealink", "yealink", "T54W").as_deref(),
+            Some("T54W")
+        );
+    }
 }
