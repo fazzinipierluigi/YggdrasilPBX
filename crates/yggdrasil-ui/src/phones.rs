@@ -58,6 +58,22 @@ pub const UNKNOWN_DELETED: &str = "Telefono sconosciuto tolto dall'elenco";
 pub const SETTINGS_SAVED: &str = "Impostazioni del provisioning salvate";
 pub const URL_ROTATED: &str = "Nuovo URL del provisioning creato";
 pub const PLATFORM_SAVED: &str = "Provisioning della piattaforma salvato";
+/// Dati in arrivo dal server.
+pub const READING: &str = "Lettura in corso…";
+/// Tasto che conferma l'HTTP in chiaro.
+pub const ALLOW_PLAIN_HTTP: &str = "consenti";
+
+/// Domanda della conferma di eliminazione di un telefono (MAC già
+/// formattato).
+pub fn delete_phone_question(mac: &str) -> String {
+    format!("Eliminare il telefono {mac}?")
+}
+
+/// Domanda della conferma che toglie uno sconosciuto dall'elenco (MAC già
+/// formattato).
+pub fn remove_unknown_question(mac: &str) -> String {
+    format!("Togliere {mac} dall'elenco?")
+}
 
 // --------------------------------------------------------- etichette ----
 

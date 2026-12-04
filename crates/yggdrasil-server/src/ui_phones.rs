@@ -191,8 +191,9 @@ fn detail_view(detail: PhoneDetail, preview: String) -> PhoneDetailView {
 
 // ------------------------------------------------------------ errori ----
 
-/// Esito del servizio dei telefoni nei messaggi condivisi.
-fn phones_fail(error: ServiceError) -> ManageError {
+/// Esito del servizio dei telefoni nei messaggi condivisi (anche per il
+/// canale della TUI).
+pub(crate) fn phones_fail(error: ServiceError) -> ManageError {
     match &error {
         ServiceError::Invalid { field, .. } | ServiceError::Malformed { field, .. } => {
             // Il messaggio del dominio può contenere il valore: solo il campo
@@ -215,8 +216,9 @@ fn phones_fail(error: ServiceError) -> ManageError {
     }
 }
 
-/// Campi del modulo del telefono convalidati con i testi condivisi.
-fn phone_input(form: PhoneForm) -> Result<PhoneInput, ManageError> {
+/// Campi del modulo del telefono convalidati con i testi condivisi (anche
+/// per il canale della TUI).
+pub(crate) fn phone_input(form: PhoneForm) -> Result<PhoneInput, ManageError> {
     let mac = parse_mac(&form.mac).map_err(|message| rejected_field("mac", message))?;
     let vendor = match form.vendor.as_str() {
         "yealink" => Vendor::Yealink,
@@ -241,6 +243,48 @@ fn phone_input(form: PhoneForm) -> Result<PhoneInput, ManageError> {
         extension: (!extension.is_empty()).then(|| extension.to_string()),
         transport,
         label: (!label.is_empty()).then(|| label.to_string()),
+    })
+}
+
+/// Impostazioni del provisioning del tenant convalidate con i testi
+/// condivisi (anche per il canale della TUI).
+pub(crate) fn settings_input(form: ProvisioningForm) -> Result<SettingsInput, ManageError> {
+    let resync_min = validate_resync(&form.resync_min)
+        .map_err(|message| rejected_field("resync_min", message))?;
+    let language = match form.language.as_str() {
+        "it" => ProvLanguage::It,
+        "en" => ProvLanguage::En,
+        _ => return Err(rejected_field("language", INVALID_LANGUAGE)),
+    };
+    let networks =
+        parse_networks(&form.networks).map_err(|message| rejected_field("networks", message))?;
+    let sip_host = form.sip_host.trim();
+    Ok(SettingsInput {
+        sip_host: (!sip_host.is_empty()).then(|| sip_host.to_string()),
+        resync_min,
+        language,
+        networks,
+    })
+}
+
+/// Provisioning di piattaforma dal modulo (anche per il canale della TUI).
+pub(crate) fn platform_input(
+    form: PlatformProvisioningForm,
+) -> Result<PlatformProvisioning, ManageError> {
+    let allow_plain_http = match form.allow_plain_http.as_str() {
+        "true" => true,
+        "" | "false" => false,
+        _ => {
+            return Err(rejected_field(
+                "allow_plain_http",
+                yggdrasil_ui::server::INVALID_VALUE,
+            ));
+        }
+    };
+    Ok(PlatformProvisioning {
+        public_url: Some(form.public_url),
+        sip_host: Some(form.sip_host),
+        allow_plain_http,
     })
 }
 
@@ -424,22 +468,7 @@ fn settings(tenant: String) -> ManageFuture<ProvisioningSettingsView> {
 fn settings_save(tenant: String, form: ProvisioningForm) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
-        let resync_min = validate_resync(&form.resync_min)
-            .map_err(|message| rejected_field("resync_min", message))?;
-        let language = match form.language.as_str() {
-            "it" => ProvLanguage::It,
-            "en" => ProvLanguage::En,
-            _ => return Err(rejected_field("language", INVALID_LANGUAGE)),
-        };
-        let networks = parse_networks(&form.networks)
-            .map_err(|message| rejected_field("networks", message))?;
-        let sip_host = form.sip_host.trim();
-        let input = SettingsInput {
-            sip_host: (!sip_host.is_empty()).then(|| sip_host.to_string()),
-            resync_min,
-            language,
-            networks,
-        };
+        let input = settings_input(form)?;
         service::save_settings(&state, &context, &user, input)
             .await
             .map_err(phones_fail)?;
@@ -496,21 +525,7 @@ fn platform_save(form: PlatformProvisioningForm) -> ManageFuture<()> {
     Box::pin(async move {
         let ctx = crate::ui_security::platform_ctx().await?;
         let state = app_state()?;
-        let allow_plain_http = match form.allow_plain_http.as_str() {
-            "true" => true,
-            "" | "false" => false,
-            _ => {
-                return Err(rejected_field(
-                    "allow_plain_http",
-                    yggdrasil_ui::server::INVALID_VALUE,
-                ));
-            }
-        };
-        let input = PlatformProvisioning {
-            public_url: Some(form.public_url),
-            sip_host: Some(form.sip_host),
-            allow_plain_http,
-        };
+        let input = platform_input(form)?;
         service::save_platform(&state, &ctx, input)
             .await
             .map_err(phones_fail)?;

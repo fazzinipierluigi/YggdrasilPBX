@@ -11,7 +11,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use yggdrasil_ui::server::{
     AccessView, BackupSettingsView, CdrQuery, ClassInput, DetectionSettings, ExtensionInput,
     ExtensionSettingsInput, InboundRouteInput, NetworkInput, OutboundRouteInput, PathViewChoice,
-    Pin, PlatformTrunkTarget, QueueInput, ScheduleInput, TenantSettingsForm, TrunkInput,
+    PhoneForm, Pin, PlatformProvisioningForm, PlatformTrunkTarget, ProvisioningForm, QueueInput,
+    ScheduleInput, TenantSettingsForm, TrunkInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 
@@ -604,6 +605,44 @@ pub enum Op {
         key: String,
         options: RecordOptions,
     },
+    /// Telefoni del tenant (Fase 3, pezzo 1): elenco `[{mac, model,
+    /// extension, last_fetch_at, …}]`, che è anche la forma di `--raw`.
+    PhonesList,
+    /// Dettaglio con l'anteprima mascherata (`preview`): mai la password
+    /// SIP né il token.
+    PhoneGet {
+        mac: String,
+    },
+    PhoneCreate {
+        input: PhoneForm,
+    },
+    /// Il MAC è quello dell'operazione, non quello del modulo.
+    PhoneUpdate {
+        mac: String,
+        input: PhoneForm,
+    },
+    PhoneDelete {
+        mac: String,
+    },
+    /// Impostazioni del provisioning del tenant; il token nell'URL solo con
+    /// `Phones: Scrittura`.
+    ProvisioningGet,
+    ProvisioningSet {
+        input: ProvisioningForm,
+    },
+    /// Token nuovo; con `immediate` il vecchio smette subito.
+    ProvisioningRotate {
+        immediate: bool,
+    },
+    ProvisioningUnknownList,
+    ProvisioningUnknownDelete {
+        mac: String,
+    },
+    /// Provisioning di piattaforma: URL pubblico, host SIP, HTTP in chiaro.
+    PlatformProvisioningGet,
+    PlatformProvisioningSet {
+        input: PlatformProvisioningForm,
+    },
 }
 
 /// Oggetto che si può registrare.
@@ -976,6 +1015,18 @@ impl Op {
             Self::RecordOptionsGet { .. } => "record_options_get",
             Self::RecordOptionsSet { .. } => "record_options_set",
             Self::RecordedSave { .. } => "recorded_save",
+            Self::PhonesList => "phones_list",
+            Self::PhoneGet { .. } => "phone_get",
+            Self::PhoneCreate { .. } => "phone_create",
+            Self::PhoneUpdate { .. } => "phone_update",
+            Self::PhoneDelete { .. } => "phone_delete",
+            Self::ProvisioningGet => "provisioning_get",
+            Self::ProvisioningSet { .. } => "provisioning_set",
+            Self::ProvisioningRotate { .. } => "provisioning_rotate",
+            Self::ProvisioningUnknownList => "provisioning_unknown_list",
+            Self::ProvisioningUnknownDelete { .. } => "provisioning_unknown_delete",
+            Self::PlatformProvisioningGet => "platform_provisioning_get",
+            Self::PlatformProvisioningSet { .. } => "platform_provisioning_set",
         }
     }
 
@@ -1006,7 +1057,9 @@ impl Op {
             | Self::PlatformBackupSettingsSet { .. }
             | Self::PlatformBackupRun
             | Self::PlatformBackupDelete { .. }
-            | Self::PlatformBackupRestore { .. } => true,
+            | Self::PlatformBackupRestore { .. }
+            | Self::PlatformProvisioningGet
+            | Self::PlatformProvisioningSet { .. } => true,
             Self::TenantSystemStatus
             | Self::ExtensionsList
             | Self::ExtensionGet { .. }
@@ -1137,7 +1190,17 @@ impl Op {
             | Self::RecordingDelete { .. }
             | Self::RecordOptionsGet { .. }
             | Self::RecordOptionsSet { .. }
-            | Self::RecordedSave { .. } => false,
+            | Self::RecordedSave { .. }
+            | Self::PhonesList
+            | Self::PhoneGet { .. }
+            | Self::PhoneCreate { .. }
+            | Self::PhoneUpdate { .. }
+            | Self::PhoneDelete { .. }
+            | Self::ProvisioningGet
+            | Self::ProvisioningSet { .. }
+            | Self::ProvisioningRotate { .. }
+            | Self::ProvisioningUnknownList
+            | Self::ProvisioningUnknownDelete { .. } => false,
         }
     }
 }
@@ -1690,7 +1753,7 @@ mod tests {
                     sip: s(),
                     web_tenant: s(),
                     web_piattaforma: s(),
-                    provisioning: s(),
+                    provisioning: "tutti".into(),
                 },
             },
             Op::PlatformSecurityBans { history: true },
@@ -1889,13 +1952,34 @@ mod tests {
                 key: s(),
                 options: RecordOptions::default(),
             },
+            Op::PhonesList,
+            Op::PhoneGet { mac: s() },
+            Op::PhoneCreate {
+                input: PhoneForm::default(),
+            },
+            Op::PhoneUpdate {
+                mac: s(),
+                input: PhoneForm::default(),
+            },
+            Op::PhoneDelete { mac: s() },
+            Op::ProvisioningGet,
+            Op::ProvisioningSet {
+                input: ProvisioningForm::default(),
+            },
+            Op::ProvisioningRotate { immediate: true },
+            Op::ProvisioningUnknownList,
+            Op::ProvisioningUnknownDelete { mac: s() },
+            Op::PlatformProvisioningGet,
+            Op::PlatformProvisioningSet {
+                input: PlatformProvisioningForm::default(),
+            },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 155);
+        assert_eq!(ops.len(), 167);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();

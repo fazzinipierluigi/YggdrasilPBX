@@ -506,8 +506,12 @@ fn events_lines(
             ),
             row_style(is_selected),
         ));
+        let detail = row
+            .detail
+            .as_deref()
+            .map_or(String::new(), |detail| format!(" · {detail}"));
         lines.push(Line::styled(
-            format!("    {rule} · {}", label_of(&OUTCOMES, &row.outcome)),
+            format!("    {rule} · {}{detail}", label_of(&OUTCOMES, &row.outcome)),
             muted_style(),
         ));
     }
@@ -633,6 +637,7 @@ fn access_form(access: &AccessView) -> FormOverlay {
     let current = |service: &str| match service {
         "sip" => access.sip.clone(),
         "web_tenant" => access.web_tenant.clone(),
+        "provisioning" => access.provisioning.clone(),
         _ => access.web_piattaforma.clone(),
     };
     let fields = SERVICES
@@ -654,7 +659,8 @@ pub fn access_confirm(before: &AccessView, access: &AccessView, op: &Op) -> Opti
     const ONLY: &str = "solo_fidate";
     let newly = (access.sip == ONLY && before.sip != ONLY)
         || (access.web_tenant == ONLY && before.web_tenant != ONLY)
-        || (access.web_piattaforma == ONLY && before.web_piattaforma != ONLY);
+        || (access.web_piattaforma == ONLY && before.web_piattaforma != ONLY)
+        || (access.provisioning == ONLY && before.provisioning != ONLY);
     newly.then(|| {
         Confirm::new(
             "Limitare l'accesso alle sole reti fidate?",
@@ -674,7 +680,7 @@ pub fn access_op(form: &Form) -> Op {
             sip: form.value("sip").to_string(),
             web_tenant: form.value("web_tenant").to_string(),
             web_piattaforma: form.value("web_piattaforma").to_string(),
-            provisioning: String::new(),
+            provisioning: form.value("provisioning").to_string(),
         },
     }
 }
@@ -730,7 +736,7 @@ fn unban_confirm(ban: &BanRow) -> Confirm {
 }
 
 /// Nomi dei campi di una regola: attiva, soglia, finestra.
-const RULE_FIELDS: [(&str, [&str; 3]); 3] = [
+const RULE_FIELDS: [(&str, [&str; 3]); 4] = [
     (
         "sip_password",
         [
@@ -747,12 +753,17 @@ const RULE_FIELDS: [(&str, [&str; 3]); 3] = [
         "web_login",
         ["web_login_on", "web_login_threshold", "web_login_window"],
     ),
+    (
+        "prov_scan",
+        ["prov_scan_on", "prov_scan_threshold", "prov_scan_window"],
+    ),
 ];
 
 fn rule_view<'a>(settings: &'a DetectionSettings, rule: &str) -> &'a RuleView {
     match rule {
         "sip_password" => &settings.sip_password,
         "sip_scan" => &settings.sip_scan,
+        "prov_scan" => &settings.prov_scan,
         _ => &settings.web_login,
     }
 }
@@ -827,8 +838,7 @@ pub fn settings_op(form: &Form) -> Result<Op, ManageError> {
             sip_password: rule(0)?,
             sip_scan: rule(1)?,
             web_login: rule(2)?,
-            // La TUI non la mostra ancora: il server tiene il valore salvato.
-            prov_scan: RuleView::default(),
+            prov_scan: rule(3)?,
             ban_base_s: seconds_of(form, "ban_base_min")?,
             ban_max_s: seconds_of(form, "ban_max_min")?,
             recidive_s: seconds_of(form, "recidive_min")?,

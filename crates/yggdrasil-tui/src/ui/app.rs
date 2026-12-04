@@ -45,8 +45,8 @@ use crate::ui::status;
 use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
     backup, classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes, paging, parking,
-    queues, ring_groups, route_rules, schedules, secretary_filter, security, settings, sounds,
-    trunk_pricing, trunks,
+    phones, provisioning, queues, ring_groups, route_rules, schedules, secretary_filter, security,
+    settings, sounds, trunk_pricing, trunks,
 };
 
 pub use crate::ui::poll::Poll;
@@ -165,6 +165,13 @@ pub enum Purpose {
     Timezone,
     /// Lettura della lingua dei messaggi di sistema.
     Language,
+    /// Una chiamata della sezione Telefoni.
+    Phones(crate::ui::phones::PhonesCall),
+    /// Lettura del provisioning di piattaforma.
+    Provisioning,
+    /// Rilettura dell'HTTP in chiaro prima di salvare il modulo aperto del
+    /// provisioning: se sul server era spento si chiede la conferma.
+    PlainHttpCheck,
 }
 
 /// Esito della connessione, senza il client (lo tiene il ciclo).
@@ -262,6 +269,15 @@ pub enum Submit {
     FollowMe(FollowMeSave),
     /// Lingua dei messaggi di sistema.
     Language,
+    /// Telefono nuovo o modificato.
+    Phone(crate::ui::phones::PhoneSave),
+    /// Impostazioni del provisioning del tenant.
+    ProvisioningSettings,
+    /// Nuovo URL del provisioning, con lo slug del tenant da scrivere.
+    ProvisioningRotate(String),
+    /// Provisioning di piattaforma: chi attiva l'HTTP in chiaro, spento sul
+    /// server, si conferma.
+    PlatformProvisioning,
 }
 
 impl Submit {
@@ -308,6 +324,10 @@ impl Submit {
             Self::QueueApp(save) => queues::app_op(save, form),
             Self::FollowMe(save) => follow_me::op(save, form),
             Self::Language => Ok(settings::language_op(form)),
+            Self::Phone(save) => phones::phone_op(save, form),
+            Self::ProvisioningSettings => phones::settings_op(form),
+            Self::ProvisioningRotate(slug) => phones::rotate_op(slug, form),
+            Self::PlatformProvisioning => Ok(provisioning::op(form)),
         }
     }
 
@@ -354,6 +374,10 @@ impl Submit {
             Self::QueueApp(save) => queues::app_done(save),
             Self::FollowMe(save) => follow_me::done(save),
             Self::Language => settings::language_done(),
+            Self::Phone(_) => phones::phone_done(),
+            Self::ProvisioningSettings => phones::settings_done(),
+            Self::ProvisioningRotate(_) => phones::rotate_done(),
+            Self::PlatformProvisioning => provisioning::done(),
         }
     }
 
@@ -773,6 +797,8 @@ impl App {
             | Purpose::Settings
             | Purpose::Timezone
             | Purpose::Language
+            | Purpose::Phones(..)
+            | Purpose::Provisioning
             | Purpose::Manage(..) => {
                 let ctx = Ctx {
                     identity: &main.identity,
@@ -808,6 +834,38 @@ impl App {
                         Effects::notice(Notice::ok(done.unwrap_or_default()))
                     }
                     Err(error) => Effects::notice(Notice::error(error.message)),
+                }
+            }
+            Purpose::PlainHttpCheck => {
+                let Some(index) = self
+                    .overlays
+                    .iter()
+                    .rposition(|o| matches!(o, Overlay::Form(_)))
+                else {
+                    return Vec::new();
+                };
+                let Some(Overlay::Form(overlay)) = self.overlays.get_mut(index) else {
+                    return Vec::new();
+                };
+                let op = overlay.submit.op(&overlay.form);
+                match (provisioning::plain_http_on(result), op) {
+                    // Già attivo sul server: si salva come sempre.
+                    (Ok(true), Ok(op)) => {
+                        return vec![Action::Call {
+                            purpose: Purpose::Submit,
+                            op,
+                        }];
+                    }
+                    // Spento: il modulo si chiude, la conferma invia da sé.
+                    (Ok(false), Ok(op)) => {
+                        self.overlays.remove(index);
+                        Effects::overlay(Overlay::Confirm(provisioning::confirm(&op)))
+                    }
+                    (Err(error), _) | (_, Err(error)) => {
+                        overlay.busy = false;
+                        overlay.form.apply_error(&error);
+                        Effects::default()
+                    }
                 }
             }
             Purpose::Submit => {
@@ -1095,6 +1153,15 @@ impl App {
                     }
                     FormEvent::Submit => match overlay.submit.op(&overlay.form) {
                         Ok(op) => {
+                            if let Some(check) = provisioning::plain_http_check(&op) {
+                                // La risposta decide fra conferma e invio.
+                                overlay.form.clear_errors();
+                                overlay.busy = true;
+                                return vec![Action::Call {
+                                    purpose: Purpose::PlainHttpCheck,
+                                    op: check,
+                                }];
+                            }
                             if let Some(confirm) = overlay.submit.confirm(&op) {
                                 // Il modulo si chiude: la conferma invia da sé.
                                 self.overlays.pop();

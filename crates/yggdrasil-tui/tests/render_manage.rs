@@ -318,6 +318,8 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
         vec![
             "Stato",
             "Interni",
+            // Telefoni dopo Interni, come in `tenant_nav`.
+            "Telefoni",
             "Code",
             "Audio",
             "IVR",

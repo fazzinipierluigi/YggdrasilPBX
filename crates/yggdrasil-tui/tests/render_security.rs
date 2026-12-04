@@ -303,8 +303,7 @@ fn networks_list_and_add_remove() {
                 sip: "solo_fidate".into(),
                 web_tenant: "tutti".into(),
                 web_piattaforma: "solo_fidate".into(),
-                // La TUI non lo mostra: vuoto, resta com'è.
-                provisioning: String::new(),
+                provisioning: "tutti".into(),
             },
         }
     );

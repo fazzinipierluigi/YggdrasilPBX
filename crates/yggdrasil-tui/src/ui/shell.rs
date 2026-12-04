@@ -24,8 +24,10 @@ use crate::ui::cdr::CdrView;
 use crate::ui::layout::{KeyHint, muted_style, wrapped};
 use crate::ui::logs::LogView;
 use crate::ui::manage::ManageView;
+use crate::ui::phones::PhonesView;
 use crate::ui::platform_trunks::TrunksView;
 use crate::ui::poll::Poll;
+use crate::ui::provisioning::ProvisioningView;
 use crate::ui::security::SecurityView;
 use crate::ui::settings::SettingsView;
 use crate::ui::status::{self, StatusView};
@@ -35,6 +37,7 @@ use crate::ui::status::{self, StatusView};
 pub enum Section {
     Status,
     Extensions,
+    Phones,
     Queues,
     Sounds,
     Ivrs,
@@ -51,6 +54,7 @@ pub enum Section {
     Calls,
     PlatformTrunks,
     Security,
+    Provisioning,
     Backup,
     LogAsterisk,
     LogYggdrasil,
@@ -64,6 +68,7 @@ impl Section {
         match self {
             Self::Status => "Stato",
             Self::Extensions => "Interni",
+            Self::Phones => yggdrasil_ui::phones::PAGE_TITLE,
             Self::Queues => "Code",
             Self::Sounds => "Audio",
             Self::Ivrs => "IVR",
@@ -80,6 +85,7 @@ impl Section {
             Self::Calls => "Chiamate",
             Self::PlatformTrunks => "Trunk IP",
             Self::Security => "Sicurezza",
+            Self::Provisioning => yggdrasil_ui::phones::PLATFORM_TITLE,
             Self::Backup => yggdrasil_ui::backup::PAGE_TITLE,
             Self::LogAsterisk => "Log Asterisk",
             Self::LogYggdrasil => "Log Yggdrasil",
@@ -106,6 +112,7 @@ impl Section {
 const TENANT_SECTIONS: &[(&str, Section)] = &[
     ("", Section::Status),
     ("admin/extensions", Section::Extensions),
+    ("admin/phones", Section::Phones),
     ("admin/queues", Section::Queues),
     ("admin/sounds", Section::Sounds),
     ("admin/ivrs", Section::Ivrs),
@@ -127,6 +134,7 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             Section::Calls,
             Section::PlatformTrunks,
             Section::Security,
+            Section::Provisioning,
             Section::Backup,
             Section::LogAsterisk,
             Section::LogYggdrasil,
@@ -164,6 +172,7 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
                     matches!(
                         section,
                         Section::Extensions
+                            | Section::Phones
                             | Section::Queues
                             | Section::Sounds
                             | Section::Ivrs
@@ -220,6 +229,8 @@ pub enum Content {
     Log(LogKind, LogView),
     PlatformTrunks(TrunksView),
     Security(SecurityView),
+    Provisioning(ProvisioningView),
+    Phones(Box<PhonesView>),
     Backup(BackupView),
     /// Interni, code, audio, IVR, ring group, trunk, rotte, orari e classi
     /// del tenant.
@@ -240,6 +251,8 @@ impl Content {
             Section::Calls => (Self::Calls(CallsView::new()), Vec::new()),
             Section::PlatformTrunks => (Self::PlatformTrunks(TrunksView::new()), Vec::new()),
             Section::Security => (Self::Security(SecurityView::new()), Vec::new()),
+            Section::Provisioning => (Self::Provisioning(ProvisioningView::new()), Vec::new()),
+            Section::Phones => (Self::Phones(Box::default()), Vec::new()),
             Section::Backup => (Self::Backup(BackupView::new()), Vec::new()),
             Section::LogAsterisk => (
                 Self::Log(LogKind::Asterisk, LogView::default()),
@@ -284,6 +297,8 @@ impl Content {
             Self::Calls(view) => view.tick(ctx),
             Self::PlatformTrunks(view) => view.tick(ctx),
             Self::Security(view) => view.tick(ctx),
+            Self::Provisioning(view) => view.tick(),
+            Self::Phones(view) => view.tick(ctx),
             Self::Backup(view) => view.tick(ctx),
             Self::Manage(view) => view.tick(ctx),
             Self::Cdr(view) => view.tick(),
@@ -298,6 +313,8 @@ impl Content {
             Self::Calls(view) => view.refresh(),
             Self::PlatformTrunks(view) => view.refresh(),
             Self::Security(view) => view.refresh(),
+            Self::Provisioning(view) => view.refresh(),
+            Self::Phones(view) => view.refresh(),
             Self::Backup(view) => view.refresh(),
             Self::Manage(view) => view.refresh(),
             Self::Cdr(view) => view.refresh(),
@@ -321,6 +338,7 @@ impl Content {
     pub fn handles_esc(&self) -> bool {
         match self {
             Self::Manage(view) => view.handles_esc(),
+            Self::Phones(view) => view.handles_esc(),
             Self::Cdr(view) => view.handles_esc(),
             _ => false,
         }
@@ -332,6 +350,8 @@ impl Content {
             Self::Calls(view) => view.handle_key(key),
             Self::PlatformTrunks(view) => view.handle_key(key),
             Self::Security(view) => view.handle_key(key),
+            Self::Provisioning(view) => view.handle_key(key),
+            Self::Phones(view) => view.handle_key(key, ctx),
             Self::Backup(view) => view.handle_key(key),
             Self::Manage(view) => view.handle_key(key, ctx),
             Self::Log(_, view) => {
@@ -355,6 +375,8 @@ impl Content {
             (Self::Calls(view), Purpose::Calls) => view.on_reply(result, ctx.now),
             (Self::PlatformTrunks(view), Purpose::PlatformTrunks) => view.on_reply(result),
             (Self::Security(view), Purpose::Security(tab)) => view.on_reply(tab, result),
+            (Self::Provisioning(view), Purpose::Provisioning) => view.on_reply(result),
+            (Self::Phones(view), Purpose::Phones(call)) => view.on_reply(call, result),
             (Self::Backup(view), Purpose::Backup(call)) => return view.on_reply(call, result),
             (Self::Cdr(view), Purpose::Cdr(fetch)) => return view.on_reply(fetch, result),
             (Self::Settings(view), Purpose::Settings) => view.on_reply(result),
@@ -375,6 +397,8 @@ impl Content {
             Self::Calls(view) => view.keys(),
             Self::PlatformTrunks(view) => view.keys(),
             Self::Security(view) => view.keys(),
+            Self::Provisioning(view) => view.keys(),
+            Self::Phones(view) => view.keys(),
             Self::Backup(view) => view.keys(),
             Self::Manage(view) => view.keys(ctx),
             Self::Log(_, view) => view.keys(),
@@ -390,6 +414,8 @@ impl Content {
             Self::Calls(view) => view.render(frame, area, ctx),
             Self::PlatformTrunks(view) => view.render(frame, area),
             Self::Security(view) => view.render(frame, area),
+            Self::Provisioning(view) => view.render(frame, area),
+            Self::Phones(view) => view.render(frame, area),
             Self::Backup(view) => view.render(frame, area),
             Self::Manage(view) => view.render(frame, area, ctx),
             Self::Log(_, view) => view.render(frame, area),

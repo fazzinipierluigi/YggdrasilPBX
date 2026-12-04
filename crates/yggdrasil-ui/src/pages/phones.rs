@@ -1312,7 +1312,7 @@ fn PhoneDeleteCard(mac: String, tenant: String) -> impl IntoView {
         <DeleteCard
             title="Elimina telefono"
             description="Il telefono non scaricherà più la configurazione. Se è ancora collegato e chiede il file, comparirà fra gli sconosciuti."
-            question=format!("Eliminare il telefono {shown}?")
+            question=crate::phones::delete_phone_question(&shown)
             blockers=Vec::new()
             link_routes=false
             tenant=tenant

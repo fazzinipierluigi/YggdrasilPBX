@@ -411,6 +411,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
 - [x] **Step 4: Implementare** con Data Grid, Tabs, Dialog, Select e Code Block di rust-ui (§12 della spec), MAC formattato `80:5e:c0:aa:16:01`, toast Sonner per gli esiti.
 - [x] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 delle tre schede, della pagina del telefono e della pagina di piattaforma, guardati; correggere quello che si taglia o esce dalla scheda.
 - [x] **Step 6: Commit** `feat: pannello dei telefoni e del provisioning`.
+- [x] Step 7: Merge di task10-prov (TUI): una sola definizione dei concetti comuni, minor della review del Task 10, test e commit del merge.
 
 ### Task 10: TUI
 
