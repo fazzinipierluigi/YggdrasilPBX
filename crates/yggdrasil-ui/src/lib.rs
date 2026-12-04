@@ -18,6 +18,9 @@ pub mod call_apps;
 pub mod components;
 pub mod layout;
 pub mod pages;
+/// Testi, etichette e validazioni dei telefoni e del provisioning,
+/// condivisi con la TUI e con il server.
+pub mod phones;
 /// Testi e validazioni delle registrazioni, condivisi con la TUI.
 pub mod recordings;
 #[cfg(feature = "ssr")]

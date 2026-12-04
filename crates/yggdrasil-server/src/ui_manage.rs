@@ -173,8 +173,10 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
             }
         }
         ServiceError::HostUnavailable { .. } => ManageError::at("host", ui::HOST_UNAVAILABLE),
-        // Solo dei telefoni: i testi li sceglie la pagina dei telefoni.
-        ServiceError::Conflict { field, .. } => ManageError::at(field, ui::INVALID_VALUE),
+        // Solo dei telefoni: interno pieno o MAC già nell'inventario.
+        ServiceError::Conflict { field, .. } => {
+            ManageError::at(field, yggdrasil_ui::phones::conflict_message(field))
+        }
         // I trunk che occupano l'host (anche di altri tenant) solo verso la
         // piattaforma.
         ServiceError::HostHeld { by } if entity == Entity::PlatformTrunk => {

@@ -535,6 +535,20 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::backup::RESTORE_STUCK,
     crate::backup::FAILED,
     crate::backup::CONFIRM_REQUIRED,
+    // Telefoni e provisioning (Fase 3, pezzo 1): testi condivisi con la TUI.
+    crate::phones::INVALID_MAC,
+    crate::phones::INVALID_VENDOR,
+    crate::phones::INVALID_MODEL,
+    crate::phones::INVALID_TRANSPORT,
+    crate::phones::INVALID_LABEL,
+    crate::phones::INVALID_RESYNC,
+    crate::phones::INVALID_LANGUAGE,
+    crate::phones::INVALID_NETWORKS,
+    crate::phones::INVALID_SIP_HOST,
+    crate::phones::INVALID_PUBLIC_URL,
+    crate::phones::MISSING_EXTENSION,
+    crate::phones::EXTENSION_FULL,
+    crate::phones::MAC_TAKEN,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -762,6 +776,17 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "origin",
     "extension",
     "mode",
+    // Telefoni e provisioning (Fase 3, pezzo 1).
+    "mac",
+    "vendor",
+    "model",
+    "transport",
+    "label",
+    "resync_min",
+    "networks",
+    "sip_host",
+    "public_url",
+    "allow_plain_http",
 ];
 
 // --- Backend --------------------------------------------------------------
