@@ -3082,3 +3082,75 @@ backlog). Screenshot della pagina Backup in chiaro e scuro a 1440 e 390.
 richiesta appesa (preesistente); nessun test per il ramo `data_dir` vuoto; `ensure_indexes` dà
 solo un avviso anche se i dati esistenti violano un indice unico; niente copia remota né
 rotazione della chiave (Fase 9 o 11).
+
+## 2026-12-04 — Fase 3, pezzo 1: telefoni e provisioning HTTPS (Task 11, prova end-to-end)
+
+Branch `feat/phase3-provisioning`, spec `docs/superpowers/specs/2026-12-04-phase3-provisioning-design.md`,
+piano `docs/superpowers/plans/2026-12-04-phase3-provisioning.md` (Task 1-11).
+
+**Cosa c'è.** Inventario dei telefoni per tenant (`phones`: MAC normalizzato, Yealink o Snom,
+modello del catalogo di 17, interno facoltativo, trasporto, etichetta, ultimo scaricamento e
+ultimo rifiuto), impostazioni del provisioning per tenant (`provisioning`: token, grazia,
+host SIP, risincronizzazione, lingua, reti) e di piattaforma (`public_url`, `sip_host`,
+`allow_plain_http`), telefoni sconosciuti con TTL di 7 giorni. Generatori puri Yealink
+(`.cfg`) e Snom (XML), con anteprima mascherata. Rotta pubblica `/_prov/{token}/{file}`
+(unica senza sessione con `/healthz`, inventario `PublicRoute`), indice dei token per hash,
+limitatore di frequenza e contatore dei MAC sconosciuti; servizio `provisioning` nel firewall,
+regola `prov_scan`, controllo 14 di `check-security`; REST, pannello (pagina «Telefoni» con le
+schede Telefoni, Sconosciuti e Impostazioni; pagina di piattaforma «Provisioning») e TUI;
+audit `phone.*` e `provisioning.*`.
+
+**Prova end-to-end (16o).** Configurazione `direct_tls` di breve durata con un certificato
+della CA della sezione 4; tre sottocomandi nuovi di `packaging/test/sipp/run.sh` (`prov-ca`,
+`prov-get` e `prov-burst` per le raffiche) e tre operazioni del relay di MongoDB
+(`telefoni-ruoli`, `stato-tenant`, `prov-registri`). I 19 casi della spec §16 sono verdi; 190
+si registra e chiama 191 con le credenziali lette dai file scaricati (Yealink e Snom). La
+prova ha trovato un difetto, corretto con un test (`ui_classes_devices`,
+`lowering_max_devices_below_the_assigned_phones_is_a_conflict`): abbassare i «Telefoni
+registrabili» sotto i telefoni assegnati dava 500, perché `set_extension_options` restituiva
+un `Conflict` generico che il servizio degli interni non traduceva; ora è `ExtensionFull` e
+diventa 409 con il testo del limite. Correzioni del test: la 16m conta 14 controlli di
+`check-security` (era 13); dopo la rotazione immediata il file comune si chiede con il token
+nuovo.
+
+Scostamenti della 16o dalla spec: il caso 1 accende, legge l'URL e rispegne (a provisioning
+spento la REST non mostra il token); il caso 14 usa un nome di file non riconosciuto, perché il
+limitatore conta solo le risposte negative (decisione del Task 7) e un file comune servito non
+consuma; il caso 19 sospende beta invece di acme, per non toccare le sessioni usate dagli altri
+casi.
+
+Esito: debian-12 verde, 2572 verifiche (194 della 16o); alpine-3.22 verde, 2573 verifiche
+(194 della 16o); il primo giro su alpine si è fermato nella 16l («log: l'avviso a 140»,
+conferenza con registrazione), un difetto intermittente estraneo al pezzo: il secondo giro è verde.
+
+**Ruling del piano** (dettaglio nel piano):
+1. in `direct_tls` il listener HTTPS marca le richieste `ClientScheme::Https` e quello HTTP
+   serve `/_prov/` (per il 403), il resto va in 301;
+2. lo schema HTTP si controlla prima del token: un token arrivato in chiaro non si elabora;
+3. lo stato del tenant si legge a ogni richiesta con un token noto; l'indice dei token si
+   ricostruisce all'avvio, a ogni rotazione o salvataggio e ogni 60 s;
+4. il token di un tenant sospeso dà 404 senza evento `prov_scan`;
+5. il token precedente vale solo finché `previous_until` non è passato, anche nell'indice;
+6. il contatore dei MAC sconosciuti usa la finestra della regola `prov_scan`;
+7. lo scaricamento rifiutato per le reti del tenant si salva sul telefono (`last_refused`);
+8. l'anteprima si genera da un profilo con password e token già mascherati;
+9. «nessuna rotta nuda» è l'inventario `PublicRoute` in `yggdrasil-acl`, con un test sull'insieme
+   esatto;
+10. `prov-get` usa `python3` e la CA arriva come base64 (`prov-ca`);
+11. `tenant-admin` riceve `Phones: Scrittura` con la migrazione del seed versione 7;
+12. `--raw` della TUI dà la risposta JSON di `phones_list`;
+13. i fusi senza codice del produttore usano lo scarto da UTC (Yealink) o `GMT` (Snom);
+14. il valore Yealink si taglia a 99 caratteri;
+15. il limite per interno usa lo stesso testo anche abbassando `max_devices`;
+16. `insta` e `quick-xml` solo come dipendenze di sviluppo di `yggdrasil-telephony`.
+In più, decisi durante l'esecuzione: nomi Yealink comuni `y` + 12 cifre e chiavi
+`static.auto_provision.*`, Snom TCP con `user_outbound` (prova sulle fonti del Task 1); il
+limitatore 60/min conta solo le risposte negative; il MAC nei log resta (non è un segreto);
+la gara su `max_devices` è dichiarata, non resa atomica.
+
+**Limiti.** Nessun telefono fisico: la prova usa SIPp e `python3`; se l'utente ha un Yealink o
+uno Snom, una prova a mano va nel report del mattino (scaricamento, registrazione,
+comportamento davanti a 404/403/429 e a un certificato non pubblico). I rilievi rimandati
+all'ondata di correzioni finale (select resettati in `PhoneFields` dopo un errore, `Debug`
+derivato su `ProvisioningSettingsView` e `ProvisioningView` con l'URL e il token, i minori del
+registro SDD) restano aperti.

@@ -442,18 +442,18 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `run.sh prov-get <nome> <url> [user-agent]`: con `python3` e `ssl.create_default_context(cafile="/work/ca.pem")` (per `http://` senza TLS), niente reindirizzamenti seguiti; stampa `status <codice>`, una riga `header <nome>: <valore>` per intestazione, poi `body` e il corpo; codice d'uscita 0 se la richiesta è avvenuta.
   - `recordings_js`: operazioni `telefoni-ruoli` (in acme il ruolo `solo-telefoni-lettura` con `Phones: Lettura` e l'utente `tecnico`; l'utente `senza-telefoni` senza `Phones`), `stato-tenant` con argomento `<slug>:<active|suspended>`, `prov-registri` (tutte le voci di `audit_log` di acme e di `platform_audit`, una per riga).
 
-- [ ] **Step 1: Scrivere la sezione 16o** con la preparazione e i 19 casi del §16 della spec:
+- [x] **Step 1: Scrivere la sezione 16o** con la preparazione e i 19 casi del §16 della spec:
   - configurazione `direct_tls` di breve durata su `0.0.0.0` (`https_port = 8443`, `http_port = 8080`), certificato firmato dalla CA della sezione 4 con `IP:$PBX_IP` fra i nomi alternativi, ripristino con `restore_on_exit` come `restore_16m_config`;
   - interni `190`, `191` (acme) e `290` (beta); telefoni Yealink T54W `80:5E:C0:AA:16:01` → 190 e Snom D785 `00:04:13:AA:16:02` → 191; un telefono di beta per il caso 5;
   - caso 3: SIPp registra 190 con utente e password estratti dal file scaricato (scenario `register.xml`) e chiama 191;
   - caso 7: dal container alt, 10 richieste con un token inventato → blocco `prov_scan` con ambito `web` in `security_bans`; il token giusto riceve 403; lo sblocco REST rimette 200;
   - caso 19: sospensione e riattivazione con `stato-tenant` (attendere al massimo 5 s: lo stato si legge per richiesta).
-- [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
-- [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0 e 16o verde.
-- [ ] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0 e 16o verde.
-- [ ] **Step 5: Eseguire i test per crate, uno alla volta, più clippy e fmt.** Atteso: 0 falliti e nessun container rimasto.
-- [ ] **Step 6: Aggiornare README, roadmap, JOURNAL e STATE** con esiti, limiti reali (nessun telefono fisico: prova a mano nel report del mattino) e i Ruling di questo piano.
-- [ ] **Step 7: Commit** `test: prova end-to-end del provisioning dei telefoni`.
+- [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
+- [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0 e 16o verde.
+- [x] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0 e 16o verde.
+- [x] **Step 5: Eseguire i test per crate, uno alla volta, più clippy e fmt.** Atteso: 0 falliti e nessun container rimasto.
+- [x] **Step 6: Aggiornare README, roadmap, JOURNAL e STATE** con esiti, limiti reali (nessun telefono fisico: prova a mano nel report del mattino) e i Ruling di questo piano.
+- [x] **Step 7: Commit** `test: prova end-to-end del provisioning dei telefoni`.
 
 ---
 

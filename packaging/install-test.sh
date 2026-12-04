@@ -562,6 +562,14 @@ print("tenant-beta-creato");
 #   database e cancellazione di tutte le sue collezioni;
 # - sicurezza (sezione 16m): i documenti di yggdrasil_control.security_bans
 #   e platform_audit, uno per riga, preceduti da "ban " o "audit ".
+# - telefoni-ruoli (sezione 16o): in "acme" il ruolo "solo-telefoni-lettura"
+#   (Phones: Lettura) con l'utente "tecnico", e il ruolo "senza-telefoni" (le
+#   grant di tenant-admin tranne Phones) con l'utente "senza-telefoni". Stesso
+#   hash di password di mrossi;
+# - stato-tenant <slug>:<active|suspended> (16o): cambia lo stato del tenant
+#   in yggdrasil_control.tenants;
+# - prov-registri (16o): le voci di audit_log di acme e di platform_audit,
+#   una per riga, precedute da "acme " o "piattaforma ".
 # shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
 recordings_js='
 const conn = new Mongo(process.env.MONGODB_URI);
@@ -598,6 +606,33 @@ if (op === "utenti") {
     const control = conn.getDB("yggdrasil_control");
     control.security_bans.find().sort({start: 1}).forEach(d => print("ban " + EJSON.stringify(d)));
     control.platform_audit.find().sort({at: 1}).forEach(d => print("audit " + EJSON.stringify(d)));
+} else if (op === "telefoni-ruoli") {
+    const admin = acme.users.findOne({username: "mrossi"});
+    const role = acme.roles.findOne({_id: "tenant-admin"});
+    if (!admin || !role || !role.grants.some(g => g.module === "Phones")) {
+        print("mrossi o tenant-admin (con Phones) mancanti"); quit(1);
+    }
+    acme.roles.insertOne({_id: "solo-telefoni-lettura", name: "Solo telefoni in lettura", priority: role.priority,
+        grants: [{module: "Phones", level: "Lettura"}], is_system: false});
+    acme.roles.insertOne({_id: "senza-telefoni", name: "Senza telefoni", priority: role.priority,
+        grants: role.grants.filter(g => g.module !== "Phones"), is_system: false});
+    for (const [username, slug] of [["tecnico", "solo-telefoni-lettura"], ["senza-telefoni", "senza-telefoni"]]) {
+        const id = require("crypto").randomUUID();
+        acme.users.insertOne({_id: id, display_name: username, username: username, email: null,
+            password_hash: admin.password_hash, created_at: new Date()});
+        acme.role_assignments.insertOne({_id: id, role_slugs: [slug]});
+    }
+    print("ruoli-telefoni-creati senza-telefoni-phones=" +
+        acme.roles.findOne({_id: "senza-telefoni"}).grants.filter(g => g.module === "Phones").length);
+} else if (op === "stato-tenant") {
+    const [slug, status] = arg.split(":");
+    if (!["active", "suspended"].includes(status)) { print("stato non valido"); quit(1); }
+    const r = conn.getDB("yggdrasil_control").tenants.updateOne({_id: slug}, {$set: {status: status}});
+    print("tenant " + slug + " " + status + " trovati=" + r.matchedCount);
+} else if (op === "prov-registri") {
+    acme.audit_log.find().sort({at: 1, _id: 1}).forEach(d => print("acme " + EJSON.stringify(d)));
+    conn.getDB("yggdrasil_control").platform_audit.find().sort({at: 1})
+        .forEach(d => print("piattaforma " + EJSON.stringify(d)));
 } else if (op === "impronta") {
     // Backup (sezione 16n). Argomento: "db" oppure "db:coll1,coll2". Una riga
     // per collezione con numero di documenti e SHA-256 dei documenti in

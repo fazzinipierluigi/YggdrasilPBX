@@ -1000,6 +1000,136 @@ Il documento `asterisk` di `platform_config` (versione e percorsi di Asterisk, u
 torna quello del backup solo se la macchina nuova non ne ha uno; se ce l'ha resta il suo. Per
 questo la macchina nuova va installata con `install.sh` standard.
 
+## Provisioning dei telefoni (Fase 3, pezzo 1)
+
+Spec `docs/superpowers/specs/2026-12-04-phase3-provisioning-design.md`, piano
+`docs/superpowers/plans/2026-12-04-phase3-provisioning.md`.
+
+I telefoni Yealink e Snom del catalogo (Yealink T31P, T31G, T33G, T43U, T44U, T46U, T48U, T53,
+T53W, T54W, T57W; Snom D713, D717, D735, D785, D862, D865) scaricano la loro configurazione
+(account SIP, server, risincronizzazione, fuso, lingua) da un URL del tenant:
+
+```
+https://pbx.azienda.it/_prov/<token>/
+```
+
+Il telefono va prima aggiunto all'elenco (pagina «Telefoni» del tenant, TUI o REST
+`/{slug}/phones`) con MAC, modello e, se serve, l'interno. Quelli che chiedono la
+configurazione senza esserci compaiono per 7 giorni nella scheda «Sconosciuti», da cui si
+aggiungono con MAC e modello già compilati. Un telefono senza interno riceve un file senza
+account: serve ad «adottarlo» prima di assegnarlo.
+
+### Accenderlo
+
+Il provisioning è **spento** finché la piattaforma non imposta l'URL pubblico e l'host SIP
+(pagina di piattaforma «Provisioning», TUI o REST `PUT /platform/provisioning`):
+
+- `public_url`: `https://host[:porta]` senza percorso, quello che i telefoni raggiungono e che
+  compare nei file e nelle pagine;
+- `sip_host`: nome DNS o IP che i telefoni usano come registrar (porta 5060); un tenant può
+  avere il suo nelle impostazioni del provisioning.
+
+Da spento ogni richiesta riceve 404 e le pagine del tenant dicono «Il provisioning non è
+ancora configurato dalla piattaforma».
+
+### Collegare i telefoni: opzione 66 del DHCP
+
+L'URL del tenant è nella scheda «Impostazioni» della pagina «Telefoni» (solo chi ha
+`Phones: Scrittura` lo vede intero; con `Lettura` il token è mascherato). Due strade:
+
+- **opzione 66 del DHCP** (`tftp-server-name`) con l'URL completo, barra finale compresa: ogni
+  telefono della rete lo trova da solo all'accensione. Con ISC dhcpd
+  `option tftp-server-name "https://pbx.azienda.it/_prov/<token>/";`, con dnsmasq
+  `dhcp-option=66,"https://pbx.azienda.it/_prov/<token>/"`;
+- l'URL scritto a mano nella pagina di auto provisioning del telefono.
+
+Il file punta di nuovo all'URL del tenant, con la risincronizzazione impostata (60 minuti di
+default, da 15 a 1440): le modifiche (interno, password SIP rigenerata, host) arrivano al
+telefono da sole.
+
+**Token.** «Crea un URL nuovo…» (rotazione) crea un token nuovo; il vecchio resta valido 7 giorni e i
+file serviti in quel periodo contengono già l'URL nuovo, così i telefoni migrano alla prima
+risincronizzazione. Con «Disattiva subito il vecchio URL» il vecchio smette subito di
+funzionare: è il caso di un token trapelato, e i telefoni vanno ripuntati con il DHCP o a mano.
+Un tenant può limitare il suo provisioning ad alcune reti (`networks`, al massimo 20 CIDR):
+una richiesta da fuori riceve 404, non conta come attacco e compare sulla pagina del telefono
+come scaricamento rifiutato.
+
+### HTTPS, HTTP in chiaro e certificato
+
+Il file contiene la password SIP: si serve solo in HTTPS, cioè in `direct_tls` sulla porta
+HTTPS oppure in `behind_proxy` con `X-Forwarded-Proto: https` da un proxy fidato. In
+`direct_tls` il listener HTTP serve `/_prov/` solo per rispondere 403 «Provisioning solo in
+HTTPS», senza reindirizzare (il token è già passato in chiaro: un reindirizzamento insegnerebbe
+al telefono a riprovare). In `direct_http`, la configurazione di `install.sh`, il provisioning
+in HTTPS non è possibile: `check-security` lo segnala appena un tenant ha telefoni.
+
+L'eccezione `allow_plain_http` della piattaforma serve l'HTTP in chiaro **solo** agli IP delle
+reti fidate della pagina «Sicurezza», per le LAN con telefoni vecchi che non validano i
+certificati. Le password SIP viaggiano allora leggibili sulla rete: `check-security` dà un
+avviso, e un errore se una rete fidata è più larga di `/8` (IPv4) o `/32` (IPv6).
+
+I firmware recenti di Yealink e Snom rifiutano un certificato autofirmato, salvo disattivare il
+controllo sul telefono: usa per il pannello un certificato di una CA pubblica (il provisioning
+usa lo stesso). Questo pezzo non carica CA proprie sui telefoni.
+
+### Firewall, blocchi e limiti
+
+- Servizio `provisioning` nella pagina «Sicurezza», scheda dell'accesso per servizio:
+  `tutti` di default. Con «solo fidate» i telefoni dei lavoratori remoti non scaricano più,
+  mentre il pannello del tenant resta com'è (servizi separati). I blocchi con ambito `web` o
+  `tutti` valgono anche per `/_prov/`.
+- Regola `prov_scan` (scheda «Blocchi»; attiva, soglia 10 eventi in 10 minuti, ambito `web`):
+  sono eventi un token inventato o scaduto, un token di forma non valida e, oltre 50 MAC
+  sconosciuti distinti dallo stesso IP nella finestra, ogni MAC sconosciuto in più. Trenta
+  telefoni nuovi dietro il NAT dell'ufficio non bloccano nessuno. Le reti fidate non si
+  bloccano mai.
+- Limite di frequenza: 60 risposte negative (404, 403) al minuto per IP, poi 429 con
+  `Retry-After`, senza blocco. I file serviti a un token e a un MAC validi non sono limitati,
+  così un ufficio che riaccende tutti i telefoni dopo un guasto della corrente non resta senza
+  configurazione; gli IP fidati sono esenti.
+- Token sconosciuto, tenant sospeso, provisioning spento, MAC sconosciuto e nome non
+  riconosciuto rispondono tutti 404 con il corpo vuoto. Ogni risposta ha
+  `Cache-Control: no-store` e `X-Content-Type-Options: nosniff`, nessun cookie.
+
+### Log e reverse proxy
+
+Il servizio non scrive mai il percorso completo: nei suoi log compare `/_prov/***/<file>`, e le
+password SIP non compaiono in nessun log, evento o audit. Un reverse proxy davanti
+(`behind_proxy`) scrive invece di solito l'URL intero, token compreso, nel suo log di accesso.
+Escludi `/_prov/` dal log, per esempio:
+
+- nginx:
+
+  ```nginx
+  location /_prov/ {
+      access_log off;
+      proxy_pass http://127.0.0.1:8080;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto $scheme;
+  }
+  ```
+
+- Caddy: `log_skip /_prov/*` nel blocco del sito (Caddy 2.8 o più recente; prima
+  `skip_log /_prov/*`);
+- Apache httpd: `SetEnvIf Request_URI "^/_prov/" no_log` e
+  `CustomLog logs/access_log combined env=!no_log`;
+- HAProxy: `http-request set-log-level silent if { path_beg /_prov/ }`.
+
+Gli scaricamenti non vanno nell'audit, troppo frequenti: l'ultimo (data, IP, file,
+User-Agent, schema) è sulla pagina del telefono. Un telefono che scarica da un IP diverso
+dall'ultimo scrive una riga `info` nel log del servizio (MAC, IP vecchio e nuovo). Nell'audit
+del tenant: `phone.create`, `phone.update`, `phone.delete`, `provisioning.settings`,
+`provisioning.token.rotate` (soggetto `grazia 7 giorni` o `immediata`, mai il token),
+`provisioning.unknown.delete`; in quello di piattaforma `provisioning.settings.set` con i nomi
+dei campi cambiati.
+
+### Backup
+
+`phones` e `provisioning` (impostazioni e token in chiaro, come le password SIP) sono nel
+backup cifrato; i telefoni sconosciuti no. Le impostazioni di piattaforma del provisioning si
+ripristinano come quelle di sicurezza.
+
 ## La unit (systemd)
 
 `After=network-online.target` (con `Wants=`); fino al pezzo 3 c'era anche `mongod.service`,
@@ -1713,9 +1843,9 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     - durata base di 1 minuto: il blocco scade da solo e la registrazione torna a funzionare;
     - `security.log` gonfiato oltre 10 MiB: il supervisore lo ruota (`security.log.1`, 0600) e
       il conteggio della scansione attraversa la rotazione (un account prima, due dopo);
-    - `yggdrasil check-security --config /etc/yggdrasil/config.toml` esce con 0, 13 controlli,
-      nessun errore e nessun avviso (l'elenco degli avvisi attesi nello script è vuoto); la REST
-      `/check` dà lo stesso;
+    - `yggdrasil check-security --config /etc/yggdrasil/config.toml` esce con 0, 14 controlli
+      (il 14, provisioning, è `ok` a provisioning spento), nessun errore e nessun avviso
+      (l'elenco degli avvisi attesi nello script è vuoto); la REST `/check` dà lo stesso;
     - privacy: utenti SIP, account inesistenti, password errata e password SIP assenti dal log
       del servizio, da `security_bans` e da `platform_audit`; l'audit ha le cinque azioni con
       l'IP del client.
@@ -1754,6 +1884,46 @@ differenze dell'init isolate nelle funzioni `svc_*`):
       cartella, chiavi e file dei backup.
     Limiti: l'ora del caso pianificato è quella del fuso del container; il caso 8 non gira
     senza `age`.
+16o. provisioning dei telefoni (Fase 3, pezzo 1). Per pochi minuti il servizio gira in
+    `direct_tls` su 0.0.0.0 (HTTPS 8443, HTTP 8080) con un certificato firmato dalla CA della
+    sezione 4 (IP del container fra i nomi alternativi); i container SIPp ricevono la CA con
+    `run.sh prov-ca` e la verificano senza `-k`; alla fine `config.toml` torna identico e il
+    servizio riparte in `direct_http`. Interni 190 e 191 (acme) e 290 (beta), telefoni Yealink
+    T54W `80:5E:C0:AA:16:01` -> 190, Snom D785 `00:04:13:AA:16:02` -> 191 e Yealink T31P di
+    beta. Le richieste partono dai container dei telefoni e alt con `run.sh prov-get` (una
+    richiesta con `python3`, senza seguire i reindirizzamenti) e `prov-burst` (N richieste di
+    fila). Tre operazioni nuove del relay (`telefoni-ruoli`, `stato-tenant`, `prov-registri`).
+    Casi provati:
+    - provisioning spento: 404; acceso dalla piattaforma: il file Yealink in HTTPS è 200 con
+      `Cache-Control: no-store`, l'account di 190 e l'URL del token; lo scaricamento è annotato
+      sul telefono;
+    - 190 si registra con utente e password **letti dal file scaricato** e chiama 191, che si è
+      registrato con le credenziali del file Snom (XML ben formato); il file comune
+      `snomD785.htm` non ha password;
+    - isolamento: token di un tenant con il MAC dell'altro e nome Snom per un MAC Yealink: 404;
+    - telefono sconosciuto: 404, compare fra gli sconosciuti con User-Agent e suggerimenti,
+      adottato riceve un file senza account;
+    - `prov_scan`: 10 token inventati bloccano l'IP con ambito `web`, il token giusto riceve 403,
+      lo sblocco REST rimette 200; 30 MAC sconosciuti dallo stesso IP non bloccano;
+    - HTTP in chiaro: 403 «Provisioning solo in HTTPS» senza `Location`; permesso ma da un IP
+      non fidato 403; con l'IP fra le reti fidate 200 e l'avviso 14 di `check-security`;
+    - servizio `provisioning` «solo fidate»: `/_prov/` 403, il login del tenant dallo stesso IP
+      200; reti del tenant: 404 senza evento e scaricamento rifiutato sulla pagina del telefono;
+    - rotazione con grazia (il vecchio token serve un file con l'URL nuovo) e immediata (vecchi
+      token 404); password rigenerata nel file successivo;
+    - limite di frequenza: 61 richieste negative, almeno un 429 con `Retry-After`, nessun
+      blocco, un file comune subito dopo è 200;
+    - limite per interno e riferimenti: 409 con il testo del limite (anche abbassando i
+      «Telefoni registrabili»), 409 alla cancellazione dell'interno con il telefono, telefono
+      cancellato e file 404;
+    - pannello: pagina «Telefoni» 200 con il tema, 403 senza `Phones`; pagina del telefono e
+      anteprima senza password né token; URL mascherato con `Phones: Lettura`; TUI `--raw`
+      con `phones_list`;
+    - segreti: password (vecchia e nuova) e token assenti da `yggdrasil.log`, dai log dell'init,
+      da `asterisk.log`, da `audit_log` e da `platform_audit`, che hanno le azioni attese;
+    - tenant sospeso: 404, riattivato: 200.
+    Limiti: nessun telefono fisico (SIPp e `python3`); il caso 14 usa un nome non riconosciuto,
+    perché un file comune servito non conta per il limitatore.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
@@ -2196,6 +2366,12 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
   `/var/lib/yggdrasil/backups` 0700, file 0600, tutto dell'utente `yggdrasil`, cifrati con age;
   l'identità di recupero non compare nei log, nell'audit né nei file (sezione 16n e 21 del
   test). Vedi "Backup e ripristino".
+- Provisioning dei telefoni (Fase 3, pezzo 1): `/_prov/<token>/<file>` è l'unica rotta senza
+  sessione oltre a `/healthz`; i file con la password SIP si servono solo in HTTPS (l'HTTP in
+  chiaro solo alle reti fidate, se la piattaforma lo permette), con il servizio `provisioning`
+  del firewall, la regola `prov_scan` e un limite di frequenza; token e password non compaiono
+  nei log del servizio né nell'audit (sezione 16o del test). Un reverse proxy davanti va
+  istruito a non scrivere `/_prov/` nel suo log. Vedi "Provisioning dei telefoni".
 - `curl` ha `--connect-timeout 30` e `--max-time 600`.
 - I default di release di `install.sh` (URL, SHA-256, chiavi) sono vuoti nel repository: li
   compila `render-install.sh` quando si assembla una release (vedi "Rilascio"). Con lo script
@@ -2289,6 +2465,13 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
   processo superstite. Un processo dell'utente di servizio può comunque rallentare o
   bloccare `install.sh` (per esempio fermando il comando con un segnale): è un disservizio,
   non una scrittura di root.
+- Provisioning dei telefoni: provato con SIPp e richieste `python3` (sezione 16o), non con un
+  Yealink o uno Snom veri: i nomi delle chiavi vengono dalla documentazione dei produttori, e
+  il comportamento di un firmware davanti a 404, 403 e 429 o a un certificato di una CA locale
+  non è provato. Il token si conserva in chiaro in MongoDB (serve a mostrare l'URL) ed è nel
+  backup cifrato; dopo un ripristino che cambia il token l'indice in memoria si aggiorna entro
+  60 s. Nessun template per tenant, nessuna CA propria caricata sui telefoni, catalogo di 17
+  modelli (pezzi successivi della Fase 3).
 - HTTPS nel test: provato con una CA locale aggiunta allo store di sistema e un server
   `python3` su `localhost`; non contro un server pubblico con una catena reale.
 - `install.sh` con i default compilati esiste solo in una release: nessuna è stata ancora

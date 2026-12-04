@@ -1,10 +1,19 @@
 # STATE
 
-Aggiornato: 2026-12-04 (Fase 2, pezzo 8 — backup e ripristino — completato sul branch
-`feat/phase2-backup`, prova end-to-end verde su debian-12 e alpine-3.22, unito in `develop` il 2026-12-04; pezzo 7 unito in `develop` il 2026-12-02;
-la Fase 1 è chiusa dal 2026-10-30)
+Aggiornato: 2026-12-04 (Fase 3, pezzo 1 — telefoni e provisioning HTTPS — completato sul branch
+`feat/phase3-provisioning`, prova end-to-end verde su debian-12 e alpine-3.22, merge in `develop`
+non ancora eseguito; la Fase 2 è chiusa dal 2026-12-04, la Fase 1 dal 2026-10-30)
 
 ## Fase corrente
+Fase 3 — Provisioning e rubriche, in pezzi (scomposizione in
+`docs/superpowers/specs/2026-12-04-phase3-decomposition.md`). Pezzo 1 (telefoni e provisioning
+HTTPS: inventario per tenant, generatori Yealink e Snom, rotta pubblica `/_prov/` solo in HTTPS,
+token con rotazione, telefoni sconosciuti, servizio `provisioning`, regola `prov_scan`, limite
+di frequenza, controllo 14 di `check-security`; REST, web e TUI; spec
+`docs/superpowers/specs/2026-12-04-phase3-provisioning-design.md`) completato sul branch
+`feat/phase3-provisioning` (dettaglio nel JOURNAL del 2026-12-04, «Fase 3, pezzo 1»).
+
+Fase 2 (chiusa):
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
 `docs/superpowers/specs/2026-11-01-phase2-extensions-design.md`). Pezzo 1 (interni avanzati:
 classi di servizio, più telefoni e cellulare, postazioni condivise; REST, web e TUI) completato
@@ -636,6 +645,21 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
+Fase 3, pezzo 1 (telefoni e provisioning HTTPS; spec
+`docs/superpowers/specs/2026-12-04-phase3-provisioning-design.md`, piano
+`docs/superpowers/plans/2026-12-04-phase3-provisioning.md`) completato sul branch
+`feat/phase3-provisioning` il 2026-12-04: undici task e la prova end-to-end (sezione 16o), verde
+su debian-12 (2572 verifiche, 194 della 16o) e alpine-3.22 (2573 verifiche, 194
+della 16o). La prova ha trovato un difetto, corretto con un test: abbassare i «Telefoni
+registrabili» sotto i telefoni assegnati dava 500 invece di 409 (JOURNAL del 2026-12-04).
+Prossimo: l'ondata di correzioni finale prima del merge in `develop` (i due rilievi Important
+del Task 9 rimandati: select resettati in `PhoneFields` dopo un errore, `Debug` derivato su
+`ProvisioningSettingsView` e `ProvisioningView` con URL e token; i minori del registro SDD), poi
+la revisione finale e il merge. Limite dichiarato: nessun telefono fisico provato; se l'utente
+ha un Yealink o uno Snom, una prova a mano va nel report del mattino. Poi il pezzo 2 (catalogo
+dei modelli e tasti programmabili, sezione 16p).
+
+Pezzo 8 della Fase 2, per riferimento:
 Fase 2, pezzo 8 (backup e ripristino: archivio cifrato con `age` post-quantistico, backup
 manuale, pianificato e «prima del ripristino», ripristino di un tenant a caldo e completo a
 freddo da riga di comando, chiave di recupero, controllo 13 di `check-security`; REST, web e

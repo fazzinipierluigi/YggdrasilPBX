@@ -6586,16 +6586,16 @@ check_status=0
 "$tui_bin" check-security --config "$config_file" >/root/check-security.out 2>&1 || check_status=$?
 sed 's/^/   | /' /root/check-security.out
 check "yggdrasil check-security --config $config_file: codice 0 (codice $check_status)" test "$check_status" -eq 0
-check "check-security: 13 controlli, nessun errore" \
-    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "13 0"
+check "check-security: 14 controlli, nessun errore" \
+    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "14 0"
 sec_unexpected=$(sed -n 's/^\[avviso\] \([0-9]*\)\..*/\1/p' /root/check-security.out | while read -r id; do
     case " $sec_expected_warnings " in *" $id "*) ;; *) echo "$id" ;; esac
 done | tr '\n' ' ')
 check "check-security: solo gli avvisi attesi (${sec_expected_warnings:-nessuno}; inattesi: ${sec_unexpected:-nessuno})" \
     test -z "$sec_unexpected"
 ui_status=$(sec_get controllo /platform/security/check)
-check "GET /platform/security/check: 13 esiti, nessun errore (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d), len([c for c in d if c["level"] == "errore"]))')" = "200 (13, 0)"
+check "GET /platform/security/check: 14 esiti, nessun errore (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d), len([c for c in d if c["level"] == "errore"]))')" = "200 (14, 0)"
 
 echo "-- privacy: nessun AccountID di prova e nessuna password nel log del servizio, in security_bans e in platform_audit"
 check "security_bans e platform_audit letti da MongoDB" mongo_rec sicurezza
@@ -7183,6 +7183,563 @@ for x in 180 181; do
     check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
 done
 check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$bk_time"
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+
+echo "== 16o. provisioning dei telefoni in HTTPS: file Yealink e Snom, registrazione con le credenziali scaricate, isolamento, sconosciuti, prov_scan, HTTP in chiaro, servizio provisioning, reti del tenant, rotazione, limite di frequenza, riferimenti, pannello, TUI, segreti, tenant sospeso"
+# Configurazione direct_tls di breve durata su 0.0.0.0 (HTTPS 8443, HTTP
+# 8080) con un certificato firmato dalla CA della sezione 4 (IP $PBX_IP e
+# 127.0.0.1 fra i nomi alternativi); la CA va ai container SIPp con
+# «run.sh prov-ca», che verificano il certificato senza -k. Il ripristino
+# rimette config.toml com'era e riavvia in direct_http. Interni nuovi 190 e
+# 191 (acme) e 290 (beta); telefoni Yealink T54W 80:5E:C0:AA:16:01 -> 190,
+# Snom D785 00:04:13:AA:16:02 -> 191, Yealink T31P 80:5E:C0:AA:16:03 -> 290
+# (beta). Le richieste a /_prov/ partono dal container dei telefoni
+# ($SIPP_PHONE_IP) o da quello alt ($SIPP_ALT_IP), entrambi non fidati.
+# Le password SIP e i token non compaiono mai nelle descrizioni dei
+# controlli: il log del test non li deve contenere.
+#
+# Scostamenti dalla spec (§16), scritti anche nel report del Task 11:
+# - caso 1: l'URL con il token si legge dalla REST solo a provisioning
+#   acceso, quindi la piattaforma lo accende, si legge l'URL, lo spegne
+#   (404) e lo riaccende;
+# - caso 14: il limitatore conta solo le risposte negative (decisione del
+#   Task 7), quindi le 61 richieste usano il token giusto con un nome di
+#   file non riconosciuto (404 senza evento) invece di un file comune; un
+#   file comune resta 200 subito dopo;
+# - caso 19: si sospende beta, non acme (stessa prova, nessun effetto sulle
+#   sessioni di acme usate dagli altri casi).
+pv_dir=/etc/yggdrasil/prova-16o
+pv_https="https://$PBX_IP:8443"
+pv_plain="http://$PBX_IP:8080"
+pv_ua_yealink="Yealink SIP-T54W 96.86.0.100 80:5e:c0:aa:16:01"
+pv_ua_snom="Mozilla/4.0 (compatible; snomD785-SIP 10.1.159.12)"
+pv_fake_token=inventatoinventatoinventato16o99
+# pv_get <tel|alt> <nome> <url> [user-agent]: la risposta di run.sh prov-get
+# in /root/prov-<nome>.txt (status, intestazioni, body).
+pv_get() {
+    local out
+    out=$(sipp_relay "$1" prov-get "$2" "$3" "${4:-}") || return 1
+    sed -n 's/^   | //p' <<<"$out" >"/root/prov-$2.txt"
+}
+pv_status() {
+    sed -n 's/^status //p' "/root/prov-$1.txt" | head -n 1
+}
+# pv_header <nome> <intestazione in minuscolo>: i valori, uno per riga.
+pv_header() {
+    sed -n '/^body$/q; s/^header '"$2"': //p' "/root/prov-$1.txt"
+}
+# pv_body <nome>: il corpo, dopo la riga «body».
+pv_body() {
+    sed '1,/^body$/d' "/root/prov-$1.txt"
+}
+# pv_fetch <tel|alt> <nome> <url> [user-agent]: stampa lo stato HTTP.
+pv_fetch() {
+    pv_get "$@" && pv_status "$2"
+}
+# pv_burst <tel|alt> <nome> <volte> <url>: gli stati, uno per riga, in
+# /root/prov-<nome>.stati e i Retry-After in /root/prov-<nome>.retry.
+pv_burst() {
+    local out
+    out=$(sipp_relay "$1" prov-burst "$2" "$3" "$4") || return 1
+    sed -n 's/^   | [0-9]* \([0-9]*\) .*/\1/p' <<<"$out" >"/root/prov-$2.stati"
+    sed -n 's/^   | [0-9]* [0-9]* \(.*\)/\1/p' <<<"$out" >"/root/prov-$2.retry"
+    [ "$(wc -l <"/root/prov-$2.stati")" -eq "$3" ]
+}
+# pv_platform <JSON>: PUT /platform/provisioning; stampa il codice.
+pv_platform() {
+    api_json prov-piattaforma PUT /platform/provisioning "$platform_cookie" "$1"
+}
+# pv_url <nome> <slug> <cookie>: l'URL di provisioning del tenant (con il
+# token) da GET /<slug>/provisioning, o nulla.
+pv_url() {
+    [ "$(api "$1" GET "/$2/provisioning" "$3")" = "200" ] || return 0
+    json_get "/root/ui-$1.body" 'd["url"] or ""'
+}
+# pv_token_of <url>: il token dell'URL di provisioning.
+pv_token_of() {
+    sed -n 's#^.*/_prov/\([^/]*\)/$#\1#p' <<<"$1"
+}
+# pv_events <ip>: quanti eventi prov_scan di <ip> sono in memoria.
+pv_events() {
+    sec_get events /platform/security/events >/dev/null
+    json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$1' and e['rule'] == 'prov_scan'])"
+}
+# pv_phone <nome> <metodo> <percorso> <JSON>: REST dei telefoni di acme.
+pv_phone() {
+    api_json "$1" "$2" "$3" "$acme_cookie" "$4"
+}
+pv_restart() {
+    old_main_pid=$(svc_pid)
+    old_asterisk_pid=$(asterisk_pid)
+    check "riavvio del servizio ($init_system) in $1" svc_restart
+    check "nuovo processo principale e /healthz a 200 entro 60 s" wait_for 60 restarted_and_healthy "$old_main_pid"
+    check "nuovo Asterisk in esecuzione entro 120 s" wait_for 120 new_asterisk_running "$old_asterisk_pid"
+    check "ARI risponde 200 entro 60 s" wait_for 60 ari_info_is_200
+}
+
+echo "-- 0. preparazione: utenti e ruoli, interni 190, 191 e 290, certificato, CA ai container SIPp, direct_tls"
+check "ruoli solo-telefoni-lettura e senza-telefoni, utenti tecnico e senza-telefoni (MongoDB)" mongo_rec telefoni-ruoli
+check "il ruolo senza-telefoni non ha grant di Phones ($(cat "$rec_relay_file"))" \
+    grep -qx 'ruoli-telefoni-creati senza-telefoni-phones=0' "$rec_relay_file"
+pv_time=$(date +%s)
+for x in 190 191; do
+    ui_status=$(api "pv-int-$x" POST "/$tenant_slug/extensions" "$acme_cookie" "number=$x&display_name=Telefono+$x")
+    check "POST /$tenant_slug/extensions $x -> 201 (stato $ui_status)" test "$ui_status" = "201"
+done
+pv_user_190=$(json_get /root/ui-pv-int-190.body 'd["sip_username"]')
+pv_pass_190=$(json_get /root/ui-pv-int-190.body 'd["sip_password"]')
+pv_user_191=$(json_get /root/ui-pv-int-191.body 'd["sip_username"]')
+pv_pass_191=$(json_get /root/ui-pv-int-191.body 'd["sip_password"]')
+check "utenti SIP $tenant_slug-190 e $tenant_slug-191, password presenti" \
+    test "$pv_user_190 $pv_user_191" = "$tenant_slug-190 $tenant_slug-191" -a -n "$pv_pass_190" -a -n "$pv_pass_191"
+ui_status=$(api pv-int-290 POST /beta/extensions "$beta_cookie" "number=290&display_name=Telefono+290")
+check "POST /beta/extensions 290 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "reload riuscito dopo gli interni nuovi, entro 30 s" wait_for 30 reload_ok_since "$pv_time"
+pv_phone_json() {
+    printf '{"mac":"%s","vendor":"%s","model":"%s","extension":"%s"}' "$@"
+}
+ui_status=$(pv_phone pv-tel-1601 POST "/$tenant_slug/phones" "$(pv_phone_json 80:5E:C0:AA:16:01 yealink T54W 190)")
+check "POST /$tenant_slug/phones Yealink T54W 80:5E:C0:AA:16:01 -> 190: 201 (stato $ui_status: $(head -c 200 /root/ui-pv-tel-1601.body))" \
+    test "$ui_status" = "201"
+check "il MAC è normalizzato (80:5e:c0:aa:16:01) e il telefono non ha mai scaricato" \
+    test "$(json_get /root/ui-pv-tel-1601.body '(d["phone"]["mac"], d["phone"]["extension"], "mai_scaricato" in d["warnings"])')" \
+    = "('80:5e:c0:aa:16:01', '190', True)"
+ui_status=$(pv_phone pv-tel-1602 POST "/$tenant_slug/phones" "$(pv_phone_json 00:04:13:AA:16:02 snom D785 191)")
+check "POST /$tenant_slug/phones Snom D785 00:04:13:AA:16:02 -> 191: 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(api_json pv-tel-1603 POST /beta/phones "$beta_cookie" "$(pv_phone_json 80:5E:C0:AA:16:03 yealink T31P 290)")
+check "POST /beta/phones Yealink T31P 80:5E:C0:AA:16:03 -> 290: 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(pv_phone pv-tel-doppio POST "/$tenant_slug/phones" "$(pv_phone_json 80-5e-c0-aa-16-01 yealink T54W "")")
+check "lo stesso MAC scritto in un'altra forma: 409 (stato $ui_status)" test "$ui_status" = "409"
+
+cat >"$tls_dir/prov16o.ext" <<CNF
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = IP:$PBX_IP, IP:127.0.0.1, DNS:localhost
+CNF
+check "richiesta di certificato per $PBX_IP" openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -subj "/CN=$PBX_IP" -keyout "$tls_dir/prov16o.key" -out "$tls_dir/prov16o.csr"
+check "certificato per $PBX_IP e 127.0.0.1 firmato dalla CA locale" openssl x509 -req -in "$tls_dir/prov16o.csr" \
+    -CA "$tls_dir/ca.crt" -CAkey "$tls_dir/ca.key" -CAcreateserial -days 2 \
+    -extfile "$tls_dir/prov16o.ext" -out "$tls_dir/prov16o.crt"
+install -d -o root -g yggdrasil -m 0750 "$pv_dir"
+install -o root -g yggdrasil -m 0640 "$tls_dir/prov16o.crt" "$pv_dir/cert.pem"
+install -o root -g yggdrasil -m 0640 "$tls_dir/prov16o.key" "$pv_dir/key.pem"
+check "certificato e chiave in $pv_dir, root:yggdrasil 640" \
+    test "$(stat -c '%U:%G %a' "$pv_dir/cert.pem" "$pv_dir/key.pem" | sort -u)" = "root:yggdrasil 640"
+pv_ca_b64=$(base64 <"$tls_dir/ca.crt" | tr -d '\n')
+check "la CA arriva al container dei telefoni (/work/ca.pem)" sipp_relay tel prov-ca "$pv_ca_b64"
+check "la CA arriva al container alt (/work/ca.pem)" sipp_relay alt prov-ca "$pv_ca_b64"
+
+cp -p "$config_file" /root/config.toml.16o
+restore_16o_config() {
+    if [ -f /root/config.toml.16o ]; then
+        cat /root/config.toml.16o >"$config_file" && rm -f /root/config.toml.16o
+    fi
+}
+restore_on_exit=restore_16o_config
+python3 - "$config_file" "$pv_dir" <<'PYEOF'
+import sys
+path, cert_dir = sys.argv[1], sys.argv[2]
+text = open(path).read()
+text = text.replace('mode = "direct_http"', 'mode = "direct_tls"', 1)
+text = text.replace('bind_addr = "127.0.0.1"', 'bind_addr = "0.0.0.0"', 1)
+text = text.replace('http_port = 8080', 'http_port = 8080\nhttps_port = 8443\ncert_path = "%s/cert.pem"\nkey_path = "%s/key.pem"' % (cert_dir, cert_dir), 1)
+# Stesso file (stesso inode, proprietario e modo): solo il contenuto cambia.
+with open(path, "w") as f:
+    f.write(text)
+PYEOF
+check "config.toml in direct_tls su 0.0.0.0, HTTPS 8443 con il certificato di prova (root:yggdrasil 640)" \
+    test "$(grep -cxE 'mode = "direct_tls"|bind_addr = "0.0.0.0"|https_port = 8443|cert_path = "'"$pv_dir"'/cert.pem"|key_path = "'"$pv_dir"'/key.pem"' "$config_file") $(stat -c '%U:%G %a' "$config_file")" \
+    = "5 root:yggdrasil 640"
+# Pannello e /healthz passano all'HTTPS (la CA è nello store di sistema dalla
+# sezione 4): il listener HTTP serve solo /_prov/ e reindirizza il resto.
+pv_ui_base_saved="$ui_base"
+pv_health_saved="$health_url"
+ui_base=https://127.0.0.1:8443
+health_url=$ui_base/healthz
+pv_restart direct_tls
+ui_status=$(ui_request pv-http-salute http://127.0.0.1:8080/healthz)
+check "in direct_tls l'HTTP reindirizza /healthz all'HTTPS (301, stato $ui_status)" test "$ui_status" = "301"
+check "endpoint di 190 e 191 caricati" wait_for 30 ca_endpoint_loaded "$pv_user_190"
+check "endpoint di 191 caricato" wait_for 30 ca_endpoint_loaded "$pv_user_191"
+ui_status=$(api pv-piattaforma-iniziale GET /platform/provisioning "$platform_cookie")
+check "GET /platform/provisioning: nessun URL pubblico né host SIP, HTTP in chiaro spento (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pv-piattaforma-iniziale.body '(d["public_url"], d["sip_host"], d["allow_plain_http"])')" \
+    = "200 (None, None, False)"
+ui_status=$(api pv-impostazioni-spente GET "/$tenant_slug/provisioning" "$acme_cookie")
+check "GET /$tenant_slug/provisioning a provisioning spento: enabled False, nessun URL (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pv-impostazioni-spente.body '(d["enabled"], d["url"])')" = "200 (False, None)"
+
+echo "-- 1. provisioning spento: il token giusto con il MAC giusto riceve 404"
+pv_platform_on="{\"public_url\":\"$pv_https\",\"sip_host\":\"$PBX_IP\",\"allow_plain_http\":false}"
+ui_status=$(pv_platform "$pv_platform_on")
+check "PUT /platform/provisioning public_url $pv_https, sip_host $PBX_IP -> 200 (stato $ui_status: $(head -c 200 /root/ui-prov-piattaforma.body))" \
+    test "$ui_status" = "200"
+pv_url_1=$(pv_url pv-url-acme "$tenant_slug" "$acme_cookie")
+pv_tok_1=$(pv_token_of "$pv_url_1")
+check "l'URL di acme è $pv_https/_prov/<token>/ con un token di 32 caratteri" \
+    test "${pv_url_1%/_prov/*}|${#pv_tok_1}" = "$pv_https|32"
+pv_url_beta=$(pv_url pv-url-beta beta "$beta_cookie")
+pv_tok_beta=$(pv_token_of "$pv_url_beta")
+check "l'URL di beta ha un token diverso da quello di acme" test "${#pv_tok_beta}" = "32" -a "$pv_tok_beta" != "$pv_tok_1"
+ui_status=$(pv_platform '{"public_url":null,"sip_host":null,"allow_plain_http":false}')
+check "PUT /platform/provisioning senza URL né host SIP (spento) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "a provisioning spento il file di 190 riceve 404" \
+    test "$(pv_fetch tel spento "${pv_url_1}805ec0aa1601.cfg" "$pv_ua_yealink")" = "404"
+check "il 404 ha il corpo vuoto" test -z "$(pv_body spento)"
+check "nessun evento prov_scan per $SIPP_PHONE_IP" test "$(pv_events "$SIPP_PHONE_IP")" = "0"
+ui_status=$(pv_platform "$pv_platform_on")
+check "la piattaforma riaccende il provisioning -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api pv-impostazioni-accese GET "/$tenant_slug/provisioning" "$acme_cookie")
+check "GET /$tenant_slug/provisioning: enabled True, URL in chiaro per l'amministratore (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pv-impostazioni-accese.body '(d["enabled"], d["url_masked"])')" = "200 (True, False)"
+
+echo "-- 2. Yealink in HTTPS dal container dei telefoni: 200, no-store, account e URL del token"
+check "GET del file di 190 in HTTPS -> 200" \
+    test "$(pv_fetch tel y190 "${pv_url_1}805ec0aa1601.cfg" "$pv_ua_yealink")" = "200"
+check "intestazioni: Cache-Control no-store, X-Content-Type-Options nosniff, nessun Set-Cookie" \
+    test "$(pv_header y190 cache-control)|$(pv_header y190 x-content-type-options)|$(pv_header y190 set-cookie | wc -l)" = "no-store|nosniff|0"
+pv_body y190 >/root/prov-y190.cfg
+check "il file contiene $tenant_slug-190 come utente SIP" grep -qxF "account.1.user_name = $tenant_slug-190" /root/prov-y190.cfg
+check "il file contiene la password di 190 data alla creazione" grep -qxF "account.1.password = $pv_pass_190" /root/prov-y190.cfg
+check "il file punta a $PBX_IP:5060 per la registrazione" \
+    test "$(sed -n 's/^account\.1\.sip_server\.1\.address = //p' /root/prov-y190.cfg):$(sed -n 's/^account\.1\.sip_server\.1\.port = //p' /root/prov-y190.cfg)" = "$PBX_IP:5060"
+check "static.auto_provision.server.url è l'URL del token" \
+    grep -qxF "static.auto_provision.server.url = $pv_url_1" /root/prov-y190.cfg
+ui_status=$(api pv-dettaglio-1601 GET "/$tenant_slug/phones/805ec0aa1601" "$acme_cookie")
+check "il telefono annota lo scaricamento: IP $SIPP_PHONE_IP, file, User-Agent, https (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pv-dettaglio-1601.body '(d["last_fetch"]["ip"], d["last_fetch"]["file"], d["last_fetch"]["user_agent"], d["last_fetch"]["scheme"])')" \
+    = "200 ('$SIPP_PHONE_IP', '805ec0aa1601.cfg', '$pv_ua_yealink', 'https')"
+
+echo "-- 3. il file funziona: 190 si registra con le credenziali scaricate e chiama 191"
+pv_file_user_190=$(sed -n 's/^account\.1\.auth_name = //p' /root/prov-y190.cfg)
+pv_file_pass_190=$(sed -n 's/^account\.1\.password = //p' /root/prov-y190.cfg)
+check "190 (credenziali dal file Yealink) si registra da $SIPP_PHONE_IP: 200 OK" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$pv_file_user_190" -au "$pv_file_user_190" -ap "$pv_file_pass_190" \
+    -key contact_port 5093 -p 5093 -m 1 "$pbx"
+
+echo "-- 4. Snom: XML ben formato con user_pass; il file comune snomD785.htm senza password"
+check "GET del file Snom di 191 -> 200" \
+    test "$(pv_fetch tel s191 "${pv_url_1}000413aa1602.xml" "$pv_ua_snom")" = "200"
+pv_body s191 >/root/prov-s191.xml
+cat >/root/prov-snom.py <<'PYEOF'
+# Stampa «utente password» dal file Snom (fallisce se l'XML non è ben formato).
+import sys
+import xml.etree.ElementTree as ET
+
+root = ET.parse(sys.argv[1]).getroot()
+settings = root.find("phone-settings")
+print(settings.find("user_name").text, settings.find("user_pass").text)
+PYEOF
+pv_snom_creds=$(python3 /root/prov-snom.py /root/prov-s191.xml 2>/dev/null || true)
+check "il file Snom è XML ben formato (xml.etree) e user_name è $tenant_slug-191" \
+    test "${pv_snom_creds%% *}" = "$tenant_slug-191"
+check "user_pass del file Snom è la password di 191" test "${pv_snom_creds#* }" = "$pv_pass_191"
+check "Content-Type del file Snom: XML ($(pv_header s191 content-type))" grep -qi xml <<<"$(pv_header s191 content-type)"
+check "191 (credenziali dal file Snom) si registra da $SIPP_PHONE_IP (porta 5094)" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$tenant_slug-191" -au "$tenant_slug-191" -ap "${pv_snom_creds#* }" \
+    -key contact_port 5094 -p 5094 -m 1 "$pbx"
+check "UAS di 191 in ascolto su $SIPP_PHONE_IP:5094" sipp_relay tel start pv-uas-191 -sf /sipp/uas.xml -p 5094 -m 1
+check "190 chiama 191 con le credenziali del file (SIPp di 190: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 191 -key caller "$pv_file_user_190" \
+    -au "$pv_file_user_190" -ap "$pv_file_pass_190" -d 2000 -m 1 "$pbx"
+check "191 squilla, risponde e riceve il BYE (SIPp di 191: codice 0)" sipp_relay tel wait pv-uas-191 30
+check "nessun canale rimasto" wait_for 10 ari_channels_are_zero
+check "GET del file comune snomD785.htm -> 200" \
+    test "$(pv_fetch tel scomune "${pv_url_1}snomD785.htm" "$pv_ua_snom")" = "200"
+pv_body scomune >/root/prov-scomune.htm
+check "il file comune non contiene user_pass né le password di 190 e 191" \
+    test "$(grep -c 'user_pass' /root/prov-scomune.htm || true) $(grep -cF -- "$pv_pass_190" /root/prov-scomune.htm || true) $(grep -cF -- "$pv_pass_191" /root/prov-scomune.htm || true)" = "0 0 0"
+
+echo "-- 5. isolamento fra tenant e fra produttori"
+check "token di acme con il MAC di un telefono di beta: 404" \
+    test "$(pv_fetch tel iso-1 "${pv_url_1}805ec0aa1603.cfg" "$pv_ua_yealink")" = "404"
+check "token di beta con il MAC di un telefono di acme: 404" \
+    test "$(pv_fetch tel iso-2 "${pv_url_beta}805ec0aa1601.cfg" "$pv_ua_yealink")" = "404"
+check "nome di file Snom per il MAC Yealink: 404" \
+    test "$(pv_fetch tel iso-3 "${pv_url_1}805ec0aa1601.xml" "$pv_ua_snom")" = "404"
+check "token di beta con il MAC del suo telefono: 200 e utente beta-290" \
+    test "$(pv_fetch tel iso-4 "${pv_url_beta}805ec0aa1603.cfg" "$pv_ua_yealink") $(pv_body iso-4 | grep -c '^account.1.user_name = beta-290$')" = "200 1"
+check "il file di beta non contiene niente di acme" not grep -qF "$tenant_slug-" <<<"$(pv_body iso-4)"
+
+echo "-- 6. telefono sconosciuto: 404, compare fra gli sconosciuti, adottato riceve un file senza account"
+pv_ua_unknown="Yealink SIP-T54W 96.86.0.100 80:5e:c0:aa:16:09"
+check "token giusto con un MAC non registrato: 404" \
+    test "$(pv_fetch tel sconosciuto "${pv_url_1}805ec0aa1609.cfg" "$pv_ua_unknown")" = "404"
+ui_status=$(api pv-sconosciuti GET "/$tenant_slug/provisioning/unknown" "$acme_cookie")
+check "GET /$tenant_slug/provisioning/unknown: 80:5e:c0:aa:16:09 con IP, User-Agent e suggerimenti yealink T54W (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pv-sconosciuti.body "[(u['ip'], u['user_agent'], u['vendor_hint'], u['model_hint']) for u in d if u['mac'] == '80:5e:c0:aa:16:09']")" \
+    = "200 [('$SIPP_PHONE_IP', '$pv_ua_unknown', 'yealink', 'T54W')]"
+check "nessun evento prov_scan per un solo MAC sconosciuto" test "$(pv_events "$SIPP_PHONE_IP")" = "0"
+ui_status=$(pv_phone pv-adotta POST "/$tenant_slug/phones" '{"mac":"80:5e:c0:aa:16:09","vendor":"yealink","model":"T54W"}')
+check "il telefono creato dalla voce degli sconosciuti (senza interno) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "il telefono adottato riceve 200" \
+    test "$(pv_fetch tel adottato "${pv_url_1}805ec0aa1609.cfg" "$pv_ua_unknown")" = "200"
+check "il file del telefono adottato non ha nessun account, ma l'URL di provisioning" \
+    test "$(pv_body adottato | grep -c '^account\.' || true) $(pv_body adottato | grep -cxF "static.auto_provision.server.url = $pv_url_1" || true)" = "0 1"
+
+echo "-- 7. prov_scan: 10 token inventati da $SIPP_ALT_IP bloccano l'IP (ambito web); il token giusto riceve 403; lo sblocco rimette 200"
+check "il file comune Yealink da $SIPP_ALT_IP prima dei tentativi: 200" \
+    test "$(pv_fetch alt alt-prima "${pv_url_1}y000000000096.cfg" "$pv_ua_yealink")" = "200"
+check "10 richieste da $SIPP_ALT_IP con un token inventato" \
+    pv_burst alt alt-inventato 10 "$pv_https/_prov/$pv_fake_token/y000000000096.cfg"
+check "le 10 richieste ricevono 404 ($(sort /root/prov-alt-inventato.stati | uniq -c | tr -s ' \n' ' '))" \
+    test "$(sort -u /root/prov-alt-inventato.stati)" = "404"
+check "blocco prov_scan di $SIPP_ALT_IP in security_bans entro 15 s" wait_for 15 sec_banned "$SIPP_ALT_IP" prov_scan
+check "il blocco ha ambito web" test "$(sec_ban_field "$SIPP_ALT_IP" prov_scan 'b["scope"]')" = "web"
+check "eventi prov_scan di $SIPP_ALT_IP: almeno 10, senza il token inventato" \
+    test "$(pv_events "$SIPP_ALT_IP")" -ge 10 -a "$(grep -cF -- "$pv_fake_token" /root/ui-sec-events.body || true)" = "0"
+pv_alt_blocked() {
+    [ "$(pv_fetch alt alt-bloccato "${pv_url_1}y000000000096.cfg" "$pv_ua_yealink")" = "403" ]
+}
+check "il token giusto da $SIPP_ALT_IP riceve 403 entro 15 s" wait_for 15 pv_alt_blocked
+check "sblocco di $SIPP_ALT_IP dalla REST di piattaforma (204)" sec_unban "$SIPP_ALT_IP" prov_scan
+pv_alt_ok() {
+    [ "$(pv_fetch alt alt-sbloccato "${pv_url_1}y000000000096.cfg" "$pv_ua_yealink")" = "200" ]
+}
+check "dopo lo sblocco il token giusto da $SIPP_ALT_IP riceve 200 entro 15 s" wait_for 15 pv_alt_ok
+
+echo "-- 8. trenta MAC sconosciuti dallo stesso IP non fidato non bloccano"
+check "30 MAC sconosciuti da $SIPP_ALT_IP con il token giusto" \
+    pv_burst alt alt-trenta 30 "${pv_url_1}805ec0bb00{i}.cfg"
+check "le 30 richieste ricevono 404, nessun 429 ($(sort /root/prov-alt-trenta.stati | uniq -c | tr -s ' \n' ' '))" \
+    test "$(sort -u /root/prov-alt-trenta.stati)" = "404"
+sleep 3
+check "nessun blocco per $SIPP_ALT_IP" sec_not_banned "$SIPP_ALT_IP"
+api pv-sconosciuti-30 GET "/$tenant_slug/provisioning/unknown" "$acme_cookie" >/dev/null
+check "i 30 MAC compaiono fra gli sconosciuti di acme" \
+    test "$(json_get /root/ui-pv-sconosciuti-30.body "len([u for u in d if u['mac'].startswith('80:5e:c0:bb:00:') and u['ip'] == '$SIPP_ALT_IP'])")" = "30"
+
+echo "-- 9. HTTP in chiaro: 403 senza reindirizzamento; permesso solo alle reti fidate; avviso di check-security"
+pv_plain_url="$pv_plain/_prov/$pv_tok_1/805ec0aa1601.cfg"
+check "HTTP con allow_plain_http spento: 403" test "$(pv_fetch tel chiaro-1 "$pv_plain_url" "$pv_ua_yealink")" = "403"
+check "il 403 dice «Provisioning solo in HTTPS», senza Location" \
+    test "$(pv_body chiaro-1)|$(pv_header chiaro-1 location | wc -l)" = "Provisioning solo in HTTPS|0"
+pv_platform_plain="{\"public_url\":\"$pv_https\",\"sip_host\":\"$PBX_IP\",\"allow_plain_http\":true}"
+ui_status=$(pv_platform "$pv_platform_plain")
+check "PUT /platform/provisioning allow_plain_http true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "HTTP permesso ma da un IP non fidato ($SIPP_PHONE_IP): 403" \
+    test "$(pv_fetch tel chiaro-2 "$pv_plain_url" "$pv_ua_yealink")" = "403"
+check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+pv_plain_ok() {
+    [ "$(pv_fetch tel chiaro-3 "$pv_plain_url" "$pv_ua_yealink")" = "200" ]
+}
+check "con $SIPP_PHONE_IP fra le reti fidate l'HTTP riceve 200 entro 15 s" wait_for 15 pv_plain_ok
+check "il file in chiaro contiene l'account di 190" grep -qxF "account.1.user_name = $tenant_slug-190" <(pv_body chiaro-3)
+pv_check_status=0
+"$tui_bin" check-security --config "$config_file" >/root/prov-check-security.out 2>&1 || pv_check_status=$?
+sed 's/^/   | /' /root/prov-check-security.out
+check "check-security: il controllo 14 è un avviso sull'HTTP in chiaro ($(grep -E '^\[(ok|avviso|errore)\] 14\. ' /root/prov-check-security.out || true))" \
+    test "$(grep -cE '^\[avviso\] 14\. .*HTTP in chiaro permesso' /root/prov-check-security.out || true)" = "1"
+check "DELETE della rete fidata $SIPP_PHONE_IP/32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
+ui_status=$(pv_platform "$pv_platform_on")
+check "allow_plain_http di nuovo spento -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "HTTP di nuovo 403" test "$(pv_fetch tel chiaro-4 "$pv_plain_url" "$pv_ua_yealink")" = "403"
+pv_check_status=0
+"$tui_bin" check-security --config "$config_file" >/root/prov-check-security.out 2>&1 || pv_check_status=$?
+check "check-security: il controllo 14 torna ok ($(grep -E '^\[(ok|avviso|errore)\] 14\. ' /root/prov-check-security.out || true))" \
+    test "$(grep -cE '^\[ok\] 14\. ' /root/prov-check-security.out || true)" = "1"
+
+echo "-- 10. servizio provisioning «solo fidate»: /_prov/ rifiutato da un IP non fidato, il pannello del tenant no"
+ui_status=$(sec_send accesso PUT /platform/security/access '{"sip":"tutti","web_tenant":"tutti","web_piattaforma":"tutti","provisioning":"solo_fidate"}')
+check "PUT /platform/security/access provisioning=solo_fidate -> 200 (stato $ui_status)" test "$ui_status" = "200"
+pv_alt_refused() {
+    [ "$(pv_fetch alt solo-fidate "${pv_url_1}y000000000096.cfg" "$pv_ua_yealink")" = "403" ]
+}
+check "da $SIPP_ALT_IP /_prov/ riceve 403 entro 15 s" wait_for 15 pv_alt_refused
+check "da $SIPP_ALT_IP la pagina di login del tenant risponde 200 (servizi separati)" \
+    test "$(pv_fetch alt solo-fidate-login "$pv_https/$tenant_slug/login")" = "200"
+ui_status=$(sec_send accesso PUT /platform/security/access '{"sip":"tutti","web_tenant":"tutti","web_piattaforma":"tutti","provisioning":"tutti"}')
+check "PUT /platform/security/access provisioning=tutti -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "da $SIPP_ALT_IP /_prov/ di nuovo 200 entro 15 s" wait_for 15 pv_alt_ok
+
+echo "-- 11. reti del tenant: con le sole reti di $SIPP_ALT_IP il container dei telefoni riceve 404, senza evento"
+pv_events_before=$(pv_events "$SIPP_PHONE_IP")
+ui_status=$(api_json pv-reti PUT "/$tenant_slug/provisioning" "$acme_cookie" \
+    "{\"sip_host\":null,\"resync_min\":60,\"language\":\"it\",\"networks\":[\"$SIPP_ALT_IP/32\"]}")
+check "PUT /$tenant_slug/provisioning networks [$SIPP_ALT_IP/32] -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "dal container dei telefoni il file di 190: 404" \
+    test "$(pv_fetch tel reti-fuori "${pv_url_1}805ec0aa1601.cfg" "$pv_ua_yealink")" = "404"
+check "da $SIPP_ALT_IP (nelle reti) il file comune: 200" \
+    test "$(pv_fetch alt reti-dentro "${pv_url_1}y000000000096.cfg" "$pv_ua_yealink")" = "200"
+check "nessun evento prov_scan in più per $SIPP_PHONE_IP" test "$(pv_events "$SIPP_PHONE_IP")" = "$pv_events_before"
+api pv-rifiuto GET "/$tenant_slug/phones/805ec0aa1601" "$acme_cookie" >/dev/null
+check "il telefono 80:5e:c0:aa:16:01 registra lo scaricamento rifiutato da $SIPP_PHONE_IP" \
+    test "$(json_get /root/ui-pv-rifiuto.body 'd["last_refused"]["ip"]')" = "$SIPP_PHONE_IP"
+ui_status=$(api_json pv-reti PUT "/$tenant_slug/provisioning" "$acme_cookie" \
+    '{"sip_host":null,"resync_min":60,"language":"it","networks":[]}')
+check "reti del tenant di nuovo vuote -> 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 12. rotazione con grazia, poi immediata"
+ui_status=$(api pv-ruota POST "/$tenant_slug/provisioning/token" "$acme_cookie")
+pv_url_2=$(json_get /root/ui-pv-ruota.body 'd["url"]')
+pv_tok_2=$(pv_token_of "$pv_url_2")
+check "POST /$tenant_slug/provisioning/token -> 200 con un token nuovo e la fine della grazia (stato $ui_status)" \
+    test "$ui_status ${#pv_tok_2} $([ "$pv_tok_2" != "$pv_tok_1" ] && echo nuovo) $(json_get /root/ui-pv-ruota.body 'd["previous_until"] is not None')" \
+    = "200 32 nuovo True"
+check "il vecchio token serve ancora il file di 190" \
+    test "$(pv_fetch tel grazia "${pv_url_1}805ec0aa1601.cfg" "$pv_ua_yealink")" = "200"
+check "il file servito col vecchio token contiene già l'URL nuovo" \
+    test "$(pv_body grazia | grep -cxF "static.auto_provision.server.url = $pv_url_2" || true) $(pv_body grazia | grep -cF -- "$pv_tok_1" || true)" = "1 0"
+ui_status=$(api_json pv-ruota-subito POST "/$tenant_slug/provisioning/token" "$acme_cookie" '{"immediate":true}')
+pv_url_3=$(json_get /root/ui-pv-ruota-subito.body 'd["url"]')
+pv_tok_3=$(pv_token_of "$pv_url_3")
+check "rotazione immediata -> 200 con un terzo token, senza grazia (stato $ui_status)" \
+    test "$ui_status ${#pv_tok_3} $([ "$pv_tok_3" != "$pv_tok_2" ] && [ "$pv_tok_3" != "$pv_tok_1" ] && echo nuovo) $(json_get /root/ui-pv-ruota-subito.body 'd["previous_until"]')" \
+    = "200 32 nuovo None"
+check "il secondo token, appena sostituito, riceve 404" \
+    test "$(pv_fetch tel immediata-vecchio "${pv_url_2}805ec0aa1601.cfg" "$pv_ua_yealink")" = "404"
+check "il primo token riceve 404" \
+    test "$(pv_fetch tel immediata-primo "${pv_url_1}805ec0aa1601.cfg" "$pv_ua_yealink")" = "404"
+check "il token nuovo riceve 200" \
+    test "$(pv_fetch tel immediata-nuovo "${pv_url_3}805ec0aa1601.cfg" "$pv_ua_yealink")" = "200"
+pv_url="$pv_url_3"
+
+echo "-- 13. password rigenerata: il file ha quella nuova e non più la vecchia"
+ui_status=$(fn_call pv-rigenera "$acme_cookie" "$ui_base" extension_regenerate_password "tenant=$tenant_slug&number=190")
+pv_new_pass_190=$(json_get /root/ui-pv-rigenera.body 'd["sip_password"]')
+check "rigenerazione della password SIP di 190 -> 200 con una password diversa (stato $ui_status)" \
+    test "$ui_status" = "200" -a -n "$pv_new_pass_190" -a "$pv_new_pass_190" != "$pv_pass_190"
+check "il file di 190 dopo la rigenerazione: 200" \
+    test "$(pv_fetch tel rigenerata "${pv_url}805ec0aa1601.cfg" "$pv_ua_yealink")" = "200"
+check "il file contiene la password nuova e non la vecchia" \
+    test "$(pv_body rigenerata | grep -cxF "account.1.password = $pv_new_pass_190" || true) $(pv_body rigenerata | grep -cF -- "$pv_pass_190" || true)" = "1 0"
+
+echo "-- 14. limite di frequenza: 61 richieste negative da $SIPP_ALT_IP, almeno un 429, nessun blocco"
+check "61 richieste da $SIPP_ALT_IP con il token giusto e un nome non riconosciuto" \
+    pv_burst alt alt-limite 61 "${pv_url}prova16o-{i}.txt"
+check "almeno un 429 ($(sort /root/prov-alt-limite.stati | uniq -c | tr -s ' \n' ' '))" \
+    grep -qx 429 /root/prov-alt-limite.stati
+check "solo 404 e 429" test -z "$(grep -vxE '404|429' /root/prov-alt-limite.stati)"
+check "il 429 ha Retry-After in secondi interi, almeno 1 ($(grep -v '^-$' /root/prov-alt-limite.retry | sort -u | tr '\n' ' '))" \
+    test -z "$(paste -d ' ' /root/prov-alt-limite.stati /root/prov-alt-limite.retry | awk '$1 == 429 && !($2 ~ /^[1-9][0-9]*$/)')"
+sleep 3
+check "nessun blocco per $SIPP_ALT_IP" sec_not_banned "$SIPP_ALT_IP"
+check "un file comune da $SIPP_ALT_IP resta 200 (il limitatore conta solo le risposte negative)" \
+    test "$(pv_fetch alt alt-dopo-limite "${pv_url}y000000000096.cfg" "$pv_ua_yealink")" = "200"
+
+echo "-- 15. riferimenti, limite per interno e cancellazione"
+ui_status=$(pv_phone pv-assegna PUT "/$tenant_slug/phones/805ec0aa1609" '{"vendor":"yealink","model":"T54W","extension":"190"}')
+check "un secondo telefono su 190 (Telefoni registrabili 1): 409 (stato $ui_status)" test "$ui_status" = "409"
+check "il 409 dice «L'interno 190 ha già 1 telefono su 1»" grep -qF "L'interno 190 ha già 1 telefono su 1" /root/ui-pv-assegna.body
+ui_status=$(api pv-opzioni-2 PUT "/$tenant_slug/extensions/190/options" "$acme_cookie" 'max_devices=2')
+check "PUT /$tenant_slug/extensions/190/options max_devices=2 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(pv_phone pv-assegna PUT "/$tenant_slug/phones/805ec0aa1609" '{"vendor":"yealink","model":"T54W","extension":"190"}')
+check "ora il secondo telefono va su 190 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api pv-opzioni-1 PUT "/$tenant_slug/extensions/190/options" "$acme_cookie" 'max_devices=1')
+check "abbassare max_devices di 190 a 1 con 2 telefoni: 409 (stato $ui_status)" test "$ui_status" = "409"
+check "il 409 dice «L'interno 190 ha già 2 telefoni su 1»" grep -qF "L'interno 190 ha già 2 telefoni su 1" /root/ui-pv-opzioni-1.body
+ui_status=$(api pv-del-190 DELETE "/$tenant_slug/extensions/190" "$acme_cookie")
+check "cancellare l'interno 190 con i telefoni assegnati: 409 (stato $ui_status)" test "$ui_status" = "409"
+check "il 409 nomina il telefono 80:5e:c0:aa:16:01" grep -qF 'phone 80:5e:c0:aa:16:01' /root/ui-pv-del-190.body
+
+echo "-- 16. pannello e permessi: pagina dei telefoni, 403 senza Phones, nessun segreto nella pagina e nell'anteprima, URL mascherato in lettura"
+ui_status=$(ui_request pv-pagina -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones")
+check "GET /$tenant_slug/admin/phones (amministratore) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la pagina ha il titolo Telefoni e il foglio di stile del tema" body_has pv-pagina '>Telefoni</h1>' '/pkg/yggdrasil.css'
+pv_no_phones_cookie=$(rec_login pv-login-senza "$tenant_slug" senza-telefoni || true)
+check "login di senza-telefoni" test -n "$pv_no_phones_cookie"
+ui_status=$(ui_request pv-pagina-negata -H "Cookie: $pv_no_phones_cookie" "$ui_base/$tenant_slug/admin/phones")
+check "GET /$tenant_slug/admin/phones (senza Phones) -> 403 «Accesso negato» (stato $ui_status)" \
+    test "$ui_status $(body_has pv-pagina-negata 'Accesso negato' && echo negato)" = "403 negato"
+ui_status=$(api pv-elenco-negato GET "/$tenant_slug/phones" "$pv_no_phones_cookie")
+check "GET /$tenant_slug/phones (senza Phones) -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(ui_request pv-pagina-telefono -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones/805ec0aa1601")
+check "GET /$tenant_slug/admin/phones/805ec0aa1601 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la pagina del telefono mostra il MAC" body_has pv-pagina-telefono '80:5e:c0:aa:16:01'
+ui_status=$(api pv-anteprima GET "/$tenant_slug/phones/805ec0aa1601/preview" "$acme_cookie")
+check "GET /$tenant_slug/phones/805ec0aa1601/preview -> 200 con password e token mascherati (stato $ui_status)" \
+    test "$ui_status $(grep -cxF 'account.1.password = ********' /root/ui-pv-anteprima.body || true) $(grep -cF '/_prov/<token>/' /root/ui-pv-anteprima.body || true)" = "200 1 1"
+for i in 1 2 3; do
+    pv_tok_var="pv_tok_$i"
+    check "il token $i non compare nella pagina del telefono né nell'anteprima" \
+        test "$(grep -cF -- "${!pv_tok_var}" /root/ui-pv-pagina-telefono.body /root/ui-pv-anteprima.body | awk -F: '{s += $2} END {print s}')" = "0"
+done
+check "le password di 190 (vecchia e nuova) non compaiono nella pagina del telefono né nell'anteprima" \
+    test "$(cat /root/ui-pv-pagina-telefono.body /root/ui-pv-anteprima.body | grep -cF -e "$pv_pass_190" -e "$pv_new_pass_190" || true)" = "0"
+pv_reader_cookie=$(rec_login pv-login-tecnico "$tenant_slug" tecnico || true)
+check "login di tecnico (Phones: Lettura)" test -n "$pv_reader_cookie"
+ui_status=$(api pv-lettura GET "/$tenant_slug/provisioning" "$pv_reader_cookie")
+check "GET /$tenant_slug/provisioning con Phones: Lettura: URL mascherato (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pv-lettura.body '(d["url_masked"], d["url"].endswith("/_prov/********/"))')" = "200 (True, True)"
+check "la risposta in lettura non contiene il token" not grep -qF -- "$pv_tok_3" /root/ui-pv-lettura.body
+ui_status=$(api pv-lettura-ruota POST "/$tenant_slug/provisioning/token" "$pv_reader_cookie")
+check "con Phones: Lettura la rotazione è negata (403, stato $ui_status)" test "$ui_status" = "403"
+
+echo "-- 17. TUI: yggdrasil tui --raw elenca i telefoni di acme con MAC e interno"
+tui_input pv-tui "$ca_tenant_login" '{"Call":{"id":1,"op":{"op":"phones_list"}}}'
+check "tui --raw con phones_list: codice 0" test "$(tui_raw pv-tui "$tui_bin" tui --raw)" = "0"
+check "l'elenco ha 80:5e:c0:aa:16:01 e 80:5e:c0:aa:16:09 su 190, 00:04:13:aa:16:02 su 191" \
+    test "$(tui_reply pv-tui 1 'sorted((p["mac"], p["extension"]) for p in r["Ok"] if p["extension"] in ("190", "191"))')" \
+    = "[('00:04:13:aa:16:02', '191'), ('80:5e:c0:aa:16:01', '190'), ('80:5e:c0:aa:16:09', '190')]"
+
+echo "-- 15 (fine). cancellazione del telefono: 204, poi il file riceve 404"
+ui_status=$(api pv-del-1601 DELETE "/$tenant_slug/phones/805ec0aa1601" "$acme_cookie")
+check "DELETE /$tenant_slug/phones/805ec0aa1601 -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "il file di 80:5e:c0:aa:16:01 riceve 404" \
+    test "$(pv_fetch tel cancellato "${pv_url}805ec0aa1601.cfg" "$pv_ua_yealink")" = "404"
+
+echo "-- 19. tenant sospeso: il token di beta riceve 404, dopo la riattivazione 200"
+check "beta sospeso in MongoDB" mongo_rec stato-tenant beta:suspended
+check "esito: tenant beta suspended trovati=1" grep -qx 'tenant beta suspended trovati=1' "$rec_relay_file"
+pv_beta_is() {
+    [ "$(pv_fetch tel beta-stato "${pv_url_beta}805ec0aa1603.cfg" "$pv_ua_yealink")" = "$1" ]
+}
+check "il telefono di beta riceve 404 entro 5 s" wait_for 5 pv_beta_is 404
+check "beta riattivato in MongoDB" mongo_rec stato-tenant beta:active
+check "il telefono di beta riceve di nuovo 200 entro 5 s" wait_for 5 pv_beta_is 200
+
+echo "-- 18. segreti: password e token assenti dai log e dagli audit; le azioni ci sono"
+check "audit_log di acme e platform_audit letti da MongoDB" mongo_rec prov-registri
+for action in phone.create phone.update phone.delete provisioning.settings provisioning.token.rotate; do
+    check "audit_log di acme: $action" grep -q "^acme .*\"action\":\"$action\"" "$rec_relay_file"
+done
+check "audit_log di acme: rotazione con grazia e immediata, senza token" \
+    test "$(grep -c '^acme .*"action":"provisioning.token.rotate"' "$rec_relay_file") $(grep -c '^acme .*"action":"provisioning.token.rotate".*"subject":"grazia 7 giorni"' "$rec_relay_file") $(grep -c '^acme .*"action":"provisioning.token.rotate".*"subject":"immediata"' "$rec_relay_file")" = "2 1 1"
+check "platform_audit: provisioning.settings.set" grep -q '^piattaforma .*"action":"provisioning.settings.set"' "$rec_relay_file"
+pv_private_labels=("password di 190" "password nuova di 190" "password di 191" "token 1 di acme" "token 2 di acme"
+    "token 3 di acme" "token di beta")
+pv_private_values=("$pv_pass_190" "$pv_new_pass_190" "$pv_pass_191" "$pv_tok_1" "$pv_tok_2" "$pv_tok_3" "$pv_tok_beta")
+for i in "${!pv_private_values[@]}"; do
+    check "${pv_private_labels[$i]}: assente da audit_log e platform_audit" \
+        not grep -qF -- "${pv_private_values[$i]}" "$rec_relay_file"
+    check "${pv_private_labels[$i]}: assente dal log del servizio" absent_from_logs "${pv_private_values[$i]}"
+    check "${pv_private_labels[$i]}: assente da asterisk.log" \
+        not grep -qF -- "${pv_private_values[$i]}" /var/log/yggdrasil/asterisk.log
+done
+
+echo "-- pulizia: telefoni, interni, provisioning di piattaforma, config.toml di nuovo direct_http su 127.0.0.1"
+for mac in 805ec0aa1609 000413aa1602; do
+    ui_status=$(api pv-x DELETE "/$tenant_slug/phones/$mac" "$acme_cookie")
+    check "DELETE /$tenant_slug/phones/$mac (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(api pv-x DELETE /beta/phones/805ec0aa1603 "$beta_cookie")
+check "DELETE /beta/phones/805ec0aa1603 (stato $ui_status)" test "$ui_status" = "204"
+pv_time=$(date +%s)
+for x in 190 191; do
+    ui_status=$(api pv-x DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
+    check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+ui_status=$(api pv-x DELETE /beta/extensions/290 "$beta_cookie")
+check "DELETE interno 290 di beta (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$pv_time"
+ui_status=$(pv_platform '{"public_url":null,"sip_host":null,"allow_plain_http":false}')
+check "provisioning di piattaforma di nuovo spento (stato $ui_status)" test "$ui_status" = "200"
+cat /root/config.toml.16o >"$config_file"
+check "config.toml di nuovo identico (direct_http su 127.0.0.1), root:yggdrasil 640" \
+    test "$(cmp -s "$config_file" /root/config.toml.16o && echo identico) $(stat -c '%U:%G %a' "$config_file")" = "identico root:yggdrasil 640"
+rm -f /root/config.toml.16o
+restore_on_exit=""
+ui_base="$pv_ui_base_saved"
+health_url="$pv_health_saved"
+pv_restart direct_http
+check "l'HTTPS non ascolta più su $PBX_IP:8443" test "$(http_status "$pv_https/healthz")" = "000"
+rm -rf "$pv_dir"
+rm -f "$tls_dir"/prov16o.* /root/prov-*
+# Il servizio è stato riavviato: le sezioni successive confrontano con
+# questi PID.
 main_pid=$(svc_pid)
 pid_before=$(asterisk_pid)
 

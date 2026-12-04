@@ -26,6 +26,22 @@
 #       contengono <testo> (per esempio "INVITE sip:"); fallisce (codice 1)
 #       se il file dei messaggi manca: uno 0 deve venire da un sipp che ha
 #       davvero tracciato i messaggi, non da un file assente.
+#   run.sh prov-ca <PEM in base64 su una riga>
+#       scrive la CA del test in /work/ca.pem (questi container non montano
+#       /relay): prov-get e prov-burst la usano per verificare il
+#       certificato del pannello.
+#   run.sh prov-get <nome> <url> [user-agent]
+#       una richiesta GET con python3 (HTTPS verificato con /work/ca.pem,
+#       oppure http://), senza seguire i reindirizzamenti; stampa
+#       «status <codice>», una riga «header <nome>: <valore>» per
+#       intestazione (nome in minuscolo), poi «body» e il corpo (salvato
+#       anche in /work/<nome>.body). Codice 0 se la richiesta è avvenuta,
+#       qualunque sia lo stato HTTP.
+#   run.sh prov-burst <nome> <volte> <url> [user-agent]
+#       <volte> richieste GET di fila, ognuna su una connessione nuova; nel
+#       percorso «{i}» diventa il numero della richiesta su due cifre (01,
+#       02, …). Stampa una riga «<n> <stato> <Retry-After o ->» per
+#       richiesta. Codice 0 se tutte sono avvenute.
 # Ogni sipp scrive i messaggi in /work/<nome>.msg e gli errori in
 # /work/<nome>.err; su un esito diverso da 0 run e wait ne stampano la coda.
 set -eu
@@ -169,8 +185,62 @@ count)
     # grep -c stampa 0 ed esce con 1 se non trova nulla.
     grep -c -F -e "$2" -- "$work/$name.msg" || true
     ;;
+prov-ca)
+    printf '%s' "$1" | base64 -d >"$work/ca.pem"
+    grep -q 'BEGIN CERTIFICATE' "$work/ca.pem"
+    echo "CA scritta in $work/ca.pem"
+    ;;
+prov-get | prov-burst)
+    name=$1
+    valid_name "$name"
+    if [ "$command" = prov-get ]; then
+        times=0
+    else
+        times=$2
+        shift
+        case "$times" in
+        '' | *[!0-9]*) echo "numero di richieste non valido: $times" >&2; exit 2 ;;
+        esac
+    fi
+    python3 -I - "$work/ca.pem" "$work/$name.body" "$times" "$2" "${3:-}" <<'PYEOF'
+import http.client, ssl, sys, urllib.parse
+
+ca, body_file, times, url, agent = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5]
+
+
+def get(target):
+    parts = urllib.parse.urlsplit(target)
+    if parts.scheme == "https":
+        context = ssl.create_default_context(cafile=ca)
+        conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443, timeout=10, context=context)
+    else:
+        conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=10)
+    path = parts.path + ("?" + parts.query if parts.query else "")
+    headers = {"User-Agent": agent} if agent else {}
+    conn.request("GET", path, headers=headers)
+    response = conn.getresponse()
+    data = response.read()
+    conn.close()
+    return response, data
+
+
+if times == 0:
+    response, data = get(url)
+    with open(body_file, "wb") as f:
+        f.write(data)
+    print("status %d" % response.status)
+    for key, value in response.getheaders():
+        print("header %s: %s" % (key.lower(), value))
+    print("body")
+    sys.stdout.write(data.decode("utf-8", "replace"))
+else:
+    for i in range(1, times + 1):
+        response, _ = get(url.replace("{i}", "%02d" % i))
+        print("%d %d %s" % (i, response.status, response.getheader("Retry-After") or "-"))
+PYEOF
+    ;;
 *)
-    echo "uso: run.sh run|start|pystart|wait|stop|ctl|count …" >&2
+    echo "uso: run.sh run|start|pystart|wait|stop|ctl|count|prov-ca|prov-get|prov-burst …" >&2
     exit 2
     ;;
 esac
