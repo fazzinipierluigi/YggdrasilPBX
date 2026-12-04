@@ -162,6 +162,7 @@ async fn fixture_with(asterisk: bool) -> Fixture {
         asterisk_config_dir: config_dir,
         asterisk_data_dir: data_dir,
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     let admin = yggdrasil_auth::platform_admin::create_platform_admin(
         &control,

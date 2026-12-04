@@ -52,6 +52,7 @@ async fn the_dashboard_page_is_complete_on_a_multi_thread_runtime() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     state
         .mongo

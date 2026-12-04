@@ -77,6 +77,7 @@ async fn fixture() -> Fixture {
         asterisk_config_dir: dir.path().to_path_buf(),
         asterisk_data_dir: dir.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     let control = state.mongo.control();
     let admin = yggdrasil_auth::platform_admin::create_platform_admin(

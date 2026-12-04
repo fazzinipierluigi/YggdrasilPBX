@@ -104,6 +104,11 @@ pub struct AppState {
     /// Backup: cartella e contesto (chiavi, percorsi di Asterisk) costruito
     /// al primo uso. Il predefinito usa la cartella dell'installazione.
     pub backup: crate::backup::ops::BackupShared,
+    /// Provisioning dei telefoni: indice dei token, impostazioni di
+    /// piattaforma in memoria, limitatore e contatore dei MAC sconosciuti
+    /// della rotta `/_prov/`. Il predefinito ha l'indice vuoto e il
+    /// provisioning spento.
+    pub provisioning: crate::provisioning::ProvisioningShared,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

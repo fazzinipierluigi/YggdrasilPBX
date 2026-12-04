@@ -61,6 +61,7 @@ async fn fixture() -> Fixture {
         asterisk_config_dir: config.path().to_path_buf(),
         asterisk_data_dir: config.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
     // Il client è `x-test-ip`, come lo metterebbe lo strato di `ClientAddr`.
     let router = ui::router(state.clone()).layer(axum::middleware::from_fn(

@@ -79,6 +79,7 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
 
     state
@@ -205,6 +206,7 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
     };
 
     state

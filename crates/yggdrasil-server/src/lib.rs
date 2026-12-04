@@ -51,6 +51,7 @@ pub mod nightly;
 pub mod paging;
 pub mod parking;
 pub mod platform_auth;
+pub mod provisioning;
 mod proxy;
 pub mod queues;
 pub mod recordings;

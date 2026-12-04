@@ -257,6 +257,8 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::recordings::rest::router(state.clone()))
         .merge(yggdrasil_server::security::rest::router(state.clone()))
         .merge(yggdrasil_server::backup::rest::router(state.clone()))
+        // Rotta pubblica dei telefoni: anche lei sotto il firewall.
+        .merge(yggdrasil_server::provisioning::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state.clone()))
         // Il firewall sta dentro lo strato di `ClientAddr` (aggiunto da
         // `run`, quindi più esterno): vede l'IP del client e rifiuta prima
@@ -460,6 +462,7 @@ async fn service_main() {
             asterisk_config_dir: std::path::PathBuf::new(),
             asterisk_data_dir: std::path::PathBuf::new(),
             asterisk_control: asterisk_control_tx.clone(),
+            provisioning: Default::default(),
         };
 
         // Canale locale della TUI: in setup mode dice `Setup` e rifiuta il
@@ -584,12 +587,19 @@ async fn service_main() {
         asterisk_config_dir: asterisk_config.config_dir.clone(),
         asterisk_data_dir: asterisk_config.data_dir.clone(),
         asterisk_control: asterisk_control_tx,
+        provisioning: Default::default(),
     };
 
     // Istantanea iniziale del firewall HTTP, prima di servire: se non si
     // legge, meglio non partire che servire senza blocchi.
     if let Err(error) = yggdrasil_server::security::rebuild_snapshot(&state).await {
         tracing::error!("impossibile costruire l'istantanea del firewall all'avvio: {error:?}");
+        std::process::exit(1);
+    }
+    // Indice dei token del provisioning e impostazioni di piattaforma, dopo
+    // le migrazioni: senza, nessun telefono riceverebbe il suo file.
+    if let Err(error) = yggdrasil_server::provisioning::rebuild_index(&state).await {
+        tracing::error!("impossibile costruire l'indice del provisioning all'avvio: {error:?}");
         std::process::exit(1);
     }
 
@@ -664,6 +674,11 @@ async fn service_main() {
         state.mongo.clone(),
         shutdown_token.clone(),
     ));
+    // L'indice dei token si ricostruisce ogni minuto (ripristini, altri
+    // processi), fino allo spegnimento.
+    let provisioning_index = tokio::spawn(yggdrasil_server::provisioning::run_index_refresh(
+        state.clone(),
+    ));
     // I PIN delle caselle cambiati dal telefono tornano nel database.
     let voicemail_watch = tokio::spawn(yggdrasil_server::voicemail_watch::run(state.clone()));
     // Rilevamento delle intrusioni e blocchi. Il lettore di `security.log`
@@ -692,11 +707,13 @@ async fn service_main() {
     let cdr_mongo = state.mongo.clone();
     let hotdesk = state.hotdesk.clone();
     let services = state.services.clone();
+    // Rotte del listener HTTP in `direct_tls`: il provisioning, con lo stesso
+    // firewall del listener HTTPS.
+    let plain_app = yggdrasil_server::provisioning::plain_app(state.clone());
     let served = run_with_asterisk(
         config,
         placeholder_app(state),
-        // Rotte del listener HTTP in `direct_tls`: nessuna per ora.
-        axum::Router::new(),
+        plain_app,
         asterisk_config,
         None,
         shutdown,
@@ -719,6 +736,11 @@ async fn service_main() {
     }
     if let Err(error) = backup_scheduler.await {
         tracing::error!("pianificatore dei backup terminato in modo anomalo: {error}");
+    }
+    if let Err(error) = provisioning_index.await {
+        tracing::error!(
+            "aggiornamento dell'indice del provisioning terminato in modo anomalo: {error}"
+        );
     }
     if let Err(error) = voicemail_watch.await {
         tracing::error!("osservatore di voicemail.conf terminato in modo anomalo: {error}");
@@ -767,6 +789,7 @@ mod tests {
             asterisk_config_dir: std::env::temp_dir(),
             asterisk_data_dir: std::env::temp_dir(),
             asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+            provisioning: Default::default(),
         }
     }
 
