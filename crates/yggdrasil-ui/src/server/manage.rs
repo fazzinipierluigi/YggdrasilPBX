@@ -60,6 +60,8 @@ pub struct Permissions {
     /// Registrazioni delle chiamate: elenco, ascolto, cancellazione e
     /// conservazione.
     pub call_recordings: AccessLevel,
+    /// Telefoni e provisioning (Fase 3, pezzo 1).
+    pub phones: AccessLevel,
 }
 
 impl Permissions {
@@ -81,6 +83,7 @@ impl Permissions {
             voicemail: level,
             conferences: level,
             call_recordings: level,
+            phones: level,
         }
     }
 }

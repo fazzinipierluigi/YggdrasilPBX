@@ -324,8 +324,9 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Ring group",
             "Parcheggio",
             "Paging",
-            // Segreteria e conferenze vengono da `Permissions`, come le
+            // Telefoni, segreteria e conferenze vengono da `Permissions`, come le
             // altre voci.
+            "Telefoni",
             "Segreteria",
             "Conferenze",
             "Trunk",

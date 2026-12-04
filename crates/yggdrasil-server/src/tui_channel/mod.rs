@@ -19,6 +19,7 @@
 mod backup;
 mod dispatch;
 mod listener;
+mod phones;
 mod recordings;
 mod security;
 mod session;

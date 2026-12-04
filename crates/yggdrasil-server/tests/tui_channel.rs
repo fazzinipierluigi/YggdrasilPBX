@@ -3434,6 +3434,7 @@ fn security_ops() -> Vec<Op> {
                 sip: "tutti".into(),
                 web_tenant: "tutti".into(),
                 web_piattaforma: "tutti".into(),
+                provisioning: "tutti".into(),
             },
         },
         Op::PlatformSecurityBans { history: true },
@@ -3514,6 +3515,7 @@ async fn tui_can_restrict_access_without_lockout_check() {
             sip: "tutti".into(),
             web_tenant: "tutti".into(),
             web_piattaforma: "solo_fidate".into(),
+            provisioning: "tutti".into(),
         },
     })
     .await
@@ -3528,6 +3530,7 @@ async fn tui_can_restrict_access_without_lockout_check() {
                 sip: "solo_fidate".into(),
                 web_tenant: "tutti".into(),
                 web_piattaforma: "sbagliato".into(),
+                provisioning: "tutti".into(),
             },
         })
         .await
@@ -3810,5 +3813,383 @@ async fn backup_ops_run_the_shared_service() {
             .iter()
             .any(|entry| entry.action == "backup.key.view" || entry.action == "backup.download")
     );
+    service.shutdown().await;
+}
+
+// --- Telefoni e provisioning (Fase 3, pezzo 1, Task 10) --------------------
+
+fn phone_form(mac: &str, model: &str, extension: &str) -> ui::PhoneForm {
+    ui::PhoneForm {
+        mac: mac.into(),
+        vendor: "yealink".into(),
+        model: model.into(),
+        extension: extension.into(),
+        transport: String::new(),
+        label: String::new(),
+    }
+}
+
+fn tenant_phone_ops() -> Vec<(Op, Level)> {
+    let form = || phone_form("80:5e:c0:aa:16:01", "T54W", "101");
+    let settings = || ui::ProvisioningForm {
+        sip_host: String::new(),
+        resync_min: "60".into(),
+        language: "it".into(),
+        networks: String::new(),
+    };
+    let mac = || "80:5e:c0:aa:16:01".to_string();
+    vec![
+        (Op::PhonesList, Level::Elenco),
+        (Op::PhoneGet { mac: mac() }, Level::Lettura),
+        (Op::PhoneCreate { input: form() }, Level::Scrittura),
+        (
+            Op::PhoneUpdate {
+                mac: mac(),
+                input: form(),
+            },
+            Level::Scrittura,
+        ),
+        (Op::PhoneDelete { mac: mac() }, Level::Scrittura),
+        (Op::ProvisioningGet, Level::Lettura),
+        (Op::ProvisioningSet { input: settings() }, Level::Scrittura),
+        (
+            Op::ProvisioningRotate { immediate: false },
+            Level::Scrittura,
+        ),
+        (Op::ProvisioningUnknownList, Level::Lettura),
+        (
+            Op::ProvisioningUnknownDelete { mac: mac() },
+            Level::Scrittura,
+        ),
+    ]
+}
+
+/// Ogni operazione passa dal servizio dei telefoni con il permesso della
+/// rotta REST, gli stessi testi d'errore della web e senza mai mostrare la
+/// password SIP né il token a chi non ha `Phones: Scrittura`.
+#[tokio::test]
+async fn phones_ops_run_the_shared_service_with_its_permissions_and_messages() {
+    use yggdrasil_server::services::{audit, platform_audit};
+    use yggdrasil_ui::phones::{
+        EXTENSION_FULL, INVALID_MAC, INVALID_PUBLIC_URL, MAC_TAKEN, MISSING_EXTENSION,
+    };
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_extension(state, "acme", "101").await;
+    add_extension(state, "beta", "101").await;
+    let writer_id = add_user(
+        state,
+        "acme",
+        "gestore",
+        vec![(Module::Phones, Level::Scrittura)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "lettore",
+        vec![(Module::Phones, Level::Lettura)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "elenco",
+        vec![(Module::Phones, Level::Elenco)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "senza",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    add_user(
+        state,
+        "beta",
+        "gestore",
+        vec![(Module::Phones, Level::Scrittura)],
+    )
+    .await;
+    let connect = |tenant: Option<&'static str>, user: &'static str| {
+        let socket = service.socket.clone();
+        async move {
+            let (mut client, _) = Client::connect(&socket).await;
+            let reply = client.login(tenant, user, "password123").await;
+            assert!(matches!(reply, ServerMsg::LoginOk { .. }), "{reply:?}");
+            client
+        }
+    };
+    let mut gestore = connect(Some("acme"), "gestore").await;
+    let mut lettore = connect(Some("acme"), "lettore").await;
+    let mut elenco = connect(Some("acme"), "elenco").await;
+    let mut senza = connect(Some("acme"), "senza").await;
+    let mut beta = connect(Some("beta"), "gestore").await;
+    let mut root = connect(None, "root").await;
+
+    // Permessi: ogni livello vede solo le sue operazioni, la piattaforma
+    // nessuna del tenant e il tenant nessuna di piattaforma.
+    for (op, level) in tenant_phone_ops() {
+        assert!(!op.is_platform());
+        assert_eq!(root.call(op.clone()).await, denied(), "{op:?}");
+        assert_eq!(senza.call(op.clone()).await, denied(), "{op:?}");
+        if level > Level::Elenco {
+            assert_eq!(elenco.call(op.clone()).await, denied(), "{op:?}");
+        }
+        if level > Level::Lettura {
+            assert_eq!(lettore.call(op.clone()).await, denied(), "{op:?}");
+        }
+    }
+    for op in [
+        Op::PlatformProvisioningGet,
+        Op::PlatformProvisioningSet {
+            input: Default::default(),
+        },
+    ] {
+        assert!(op.is_platform());
+        assert_eq!(gestore.call(op.clone()).await, denied(), "{op:?}");
+    }
+
+    // La piattaforma configura il provisioning con i testi della web.
+    let bad = root
+        .call(Op::PlatformProvisioningSet {
+            input: ui::PlatformProvisioningForm {
+                public_url: "ftp://pbx".into(),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(bad, ManageError::at("public_url", INVALID_PUBLIC_URL));
+    root.call(Op::PlatformProvisioningSet {
+        input: ui::PlatformProvisioningForm {
+            public_url: "https://pbx.example.org".into(),
+            sip_host: "sip.example.org".into(),
+            allow_plain_http: "false".into(),
+        },
+    })
+    .await
+    .unwrap();
+    let platform = root.call(Op::PlatformProvisioningGet).await.unwrap();
+    assert_eq!(platform["public_url"], "https://pbx.example.org");
+    assert_eq!(platform["allow_plain_http"], false);
+    let platform_log = platform_audit::list(&state.mongo.control()).await.unwrap();
+    assert_eq!(platform_log.len(), 1);
+    assert_eq!(platform_log[0].ip, None, "dalla TUI non c'è IP");
+
+    // Creazione con gli stessi controlli e testi della web.
+    let created = gestore
+        .call(Op::PhoneCreate {
+            input: phone_form("805EC0AA1601", "T54W", "101"),
+        })
+        .await
+        .unwrap();
+    assert_eq!(created["phone"]["mac"], "80:5e:c0:aa:16:01");
+    assert_eq!(created["phone"]["extension"], "101");
+    let error = |field: &str, message: &str| Err(ManageError::at(field, message));
+    assert_eq!(
+        gestore
+            .call(Op::PhoneCreate {
+                input: phone_form("non-un-mac", "T54W", ""),
+            })
+            .await,
+        error("mac", INVALID_MAC)
+    );
+    assert_eq!(
+        gestore
+            .call(Op::PhoneCreate {
+                input: phone_form("80:5e:c0:aa:16:01", "T54W", ""),
+            })
+            .await,
+        error("mac", MAC_TAKEN)
+    );
+    assert_eq!(
+        gestore
+            .call(Op::PhoneCreate {
+                input: phone_form("80:5e:c0:aa:16:02", "T54W", "999"),
+            })
+            .await,
+        error("extension", MISSING_EXTENSION)
+    );
+    assert_eq!(
+        gestore
+            .call(Op::PhoneCreate {
+                input: phone_form("80:5e:c0:aa:16:02", "T54W", "101"),
+            })
+            .await,
+        error("extension", EXTENSION_FULL)
+    );
+
+    // `--raw`: la risposta di `PhonesList` ha MAC, modello, interno e data
+    // dell'ultimo scaricamento.
+    for client in [&mut gestore, &mut lettore, &mut elenco] {
+        let list = client.call(Op::PhonesList).await.unwrap();
+        let [row] = list.as_array().unwrap().as_slice() else {
+            panic!("attesa una riga: {list}");
+        };
+        assert_eq!(row["mac"], "80:5e:c0:aa:16:01");
+        assert_eq!(row["model"], "T54W");
+        assert_eq!(row["extension"], "101");
+        assert!(row["last_fetch_at"].is_null());
+    }
+    // Un altro tenant non vede né legge il telefono.
+    assert_eq!(
+        beta.call(Op::PhonesList).await.unwrap(),
+        serde_json::json!([])
+    );
+    assert_eq!(
+        beta.call(Op::PhoneGet {
+            mac: "80:5e:c0:aa:16:01".into()
+        })
+        .await,
+        Err(ManageError::general(ui::NOT_FOUND))
+    );
+
+    // Il token e la password non escono senza `Scrittura`.
+    let own = gestore.call(Op::ProvisioningGet).await.unwrap();
+    assert_eq!(own["url_masked"], false);
+    let url = own["url"].as_str().unwrap().to_string();
+    let token = url
+        .split("/_prov/")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches('/')
+        .to_string();
+    assert!(!token.is_empty() && token != "********", "{url}");
+    let slug = TenantSlug::parse("acme").unwrap();
+    let password =
+        yggdrasil_telephony::extension::find_extension(&state.mongo.tenant(&slug), "101")
+            .await
+            .unwrap()
+            .unwrap()
+            .sip_password;
+    let masked = lettore.call(Op::ProvisioningGet).await.unwrap();
+    assert_eq!(masked["url_masked"], true);
+    assert!(masked["url"].as_str().unwrap().contains("********"));
+    let detail = lettore
+        .call(Op::PhoneGet {
+            mac: "80:5e:c0:aa:16:01".into(),
+        })
+        .await
+        .unwrap();
+    let preview = detail["preview"].as_str().unwrap();
+    assert!(
+        preview.contains("********") && preview.contains("<token>"),
+        "{preview}"
+    );
+    assert_eq!(detail["warnings"], serde_json::json!(["mai_scaricato"]));
+    let unknown = lettore.call(Op::ProvisioningUnknownList).await.unwrap();
+    for (name, value) in [
+        ("lettore ProvisioningGet", &masked),
+        ("lettore PhoneGet", &detail),
+        ("lettore unknown", &unknown),
+        (
+            "elenco PhonesList",
+            &elenco.call(Op::PhonesList).await.unwrap(),
+        ),
+        (
+            "gestore PhoneGet",
+            &gestore
+                .call(Op::PhoneGet {
+                    mac: "80:5e:c0:aa:16:01".into(),
+                })
+                .await
+                .unwrap(),
+        ),
+        ("gestore created", &created),
+    ] {
+        let text = value.to_string();
+        assert!(!text.contains(&token), "{name}: il token è uscito");
+        assert!(!text.contains(&password), "{name}: la password è uscita");
+    }
+
+    // Modifica, rotazione, sconosciuti e cancellazione, con l'audit di chi li fa.
+    let mut form = phone_form("", "T46U", "101");
+    form.label = "Reception".into();
+    let updated = gestore
+        .call(Op::PhoneUpdate {
+            mac: "805ec0aa1601".into(),
+            input: form,
+        })
+        .await
+        .unwrap();
+    assert_eq!(updated["phone"]["model"], "T46U");
+    assert_eq!(updated["phone"]["label"], "Reception");
+    let rotated = gestore
+        .call(Op::ProvisioningRotate { immediate: false })
+        .await
+        .unwrap();
+    assert_ne!(rotated["url"], own["url"]);
+    assert!(rotated["previous_until"].is_string());
+    let saved = gestore
+        .call(Op::ProvisioningSet {
+            input: ui::ProvisioningForm {
+                sip_host: String::new(),
+                resync_min: "5".into(),
+                language: "it".into(),
+                networks: String::new(),
+            },
+        })
+        .await;
+    assert_eq!(
+        saved,
+        Err(ManageError::at(
+            "resync_min",
+            yggdrasil_ui::phones::INVALID_RESYNC
+        ))
+    );
+    let saved = gestore
+        .call(Op::ProvisioningSet {
+            input: ui::ProvisioningForm {
+                sip_host: "sip.acme.example".into(),
+                resync_min: "30".into(),
+                language: "en".into(),
+                networks: "192.168.1.0/24, 10.0.0.0/8".into(),
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved["resync_min"], 30);
+    assert_eq!(saved["language"], "en");
+    assert_eq!(
+        saved["networks"],
+        serde_json::json!(["192.168.1.0/24", "10.0.0.0/8"])
+    );
+    assert_eq!(
+        gestore
+            .call(Op::ProvisioningUnknownDelete {
+                mac: "80:5e:c0:aa:16:99".into()
+            })
+            .await,
+        Err(ManageError::general(ui::NOT_FOUND))
+    );
+    gestore
+        .call(Op::PhoneDelete {
+            mac: "80:5e:c0:aa:16:01".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        gestore
+            .call(Op::PhoneGet {
+                mac: "80:5e:c0:aa:16:01".into()
+            })
+            .await,
+        Err(ManageError::general(ui::NOT_FOUND))
+    );
+    let entries = audit::list(&state.mongo.tenant(&slug)).await.unwrap();
+    let actions: Vec<&str> = entries.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            audit::PHONE_CREATE,
+            audit::PHONE_UPDATE,
+            audit::PROVISIONING_TOKEN_ROTATE,
+            audit::PROVISIONING_SETTINGS,
+            audit::PHONE_DELETE,
+        ]
+    );
+    assert!(entries.iter().all(|entry| entry.user == writer_id));
     service.shutdown().await;
 }

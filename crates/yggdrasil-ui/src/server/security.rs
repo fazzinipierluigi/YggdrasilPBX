@@ -28,12 +28,15 @@ pub struct ImplicitRow {
     pub reason: String,
 }
 
-/// Chi può usare i tre servizi: `tutti` o `solo_fidate`.
+/// Chi può usare i quattro servizi: `tutti` o `solo_fidate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessView {
     pub sip: String,
     pub web_tenant: String,
     pub web_piattaforma: String,
+    /// Provisioning dei telefoni; assente (client vecchio): resta com'è.
+    #[serde(default)]
+    pub provisioning: String,
 }
 
 /// La scheda «Reti»: voci, zone implicite e accesso.

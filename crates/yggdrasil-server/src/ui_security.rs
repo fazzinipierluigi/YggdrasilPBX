@@ -214,6 +214,7 @@ fn networks() -> ManageFuture<NetworksView> {
                 sip: access_name(access.sip).to_string(),
                 web_tenant: access_name(access.web_tenant).to_string(),
                 web_piattaforma: access_name(access.web_platform).to_string(),
+                provisioning: access_name(access.provisioning).to_string(),
             },
         })
     })
@@ -304,11 +305,15 @@ fn access_set_all(view: AccessView) -> ManageFuture<()> {
             sip: choice(&view.sip)?,
             web_tenant: choice(&view.web_tenant)?,
             web_platform: choice(&view.web_piattaforma)?,
-            // La pagina non lo mostra ancora: resta com'è.
-            provisioning: service::access(&state)
-                .await
-                .map_err(fail_security)?
-                .provisioning,
+            // Vuoto (chi non lo mostra): resta com'è.
+            provisioning: if view.provisioning.is_empty() {
+                service::access(&state)
+                    .await
+                    .map_err(fail_security)?
+                    .provisioning
+            } else {
+                choice(&view.provisioning)?
+            },
         };
         service::set_access(&state, &ctx, next)
             .await

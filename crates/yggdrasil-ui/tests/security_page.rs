@@ -46,6 +46,7 @@ fn networks(sip: &str) -> NetworksView {
             sip: sip.into(),
             web_tenant: "tutti".into(),
             web_piattaforma: "tutti".into(),
+            provisioning: "tutti".into(),
         },
     }
 }

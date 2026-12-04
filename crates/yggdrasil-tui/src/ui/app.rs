@@ -45,8 +45,8 @@ use crate::ui::status;
 use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
     backup, classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes, paging, parking,
-    queues, ring_groups, route_rules, schedules, secretary_filter, security, settings, sounds,
-    trunk_pricing, trunks,
+    phones, provisioning, queues, ring_groups, route_rules, schedules, secretary_filter, security,
+    settings, sounds, trunk_pricing, trunks,
 };
 
 pub use crate::ui::poll::Poll;
@@ -165,6 +165,10 @@ pub enum Purpose {
     Timezone,
     /// Lettura della lingua dei messaggi di sistema.
     Language,
+    /// Una chiamata della sezione Telefoni.
+    Phones(crate::ui::phones::PhonesCall),
+    /// Lettura del provisioning di piattaforma.
+    Provisioning,
 }
 
 /// Esito della connessione, senza il client (lo tiene il ciclo).
@@ -262,6 +266,15 @@ pub enum Submit {
     FollowMe(FollowMeSave),
     /// Lingua dei messaggi di sistema.
     Language,
+    /// Telefono nuovo o modificato.
+    Phone(crate::ui::phones::PhoneSave),
+    /// Impostazioni del provisioning del tenant.
+    ProvisioningSettings,
+    /// Nuovo URL del provisioning, con lo slug del tenant da scrivere.
+    ProvisioningRotate(String),
+    /// Provisioning di piattaforma, con l'HTTP in chiaro com'era prima: chi
+    /// lo attiva si conferma.
+    PlatformProvisioning(bool),
 }
 
 impl Submit {
@@ -308,6 +321,10 @@ impl Submit {
             Self::QueueApp(save) => queues::app_op(save, form),
             Self::FollowMe(save) => follow_me::op(save, form),
             Self::Language => Ok(settings::language_op(form)),
+            Self::Phone(save) => phones::phone_op(save, form),
+            Self::ProvisioningSettings => phones::settings_op(form),
+            Self::ProvisioningRotate(slug) => phones::rotate_op(slug, form),
+            Self::PlatformProvisioning(_) => Ok(provisioning::op(form)),
         }
     }
 
@@ -317,6 +334,7 @@ impl Submit {
             (Self::SecurityAccess(before), Op::PlatformSecurityAccessSet { access }) => {
                 security::access_confirm(before, access, op)
             }
+            (Self::PlatformProvisioning(was), op) => provisioning::confirm(*was, op),
             _ => None,
         }
     }
@@ -354,6 +372,10 @@ impl Submit {
             Self::QueueApp(save) => queues::app_done(save),
             Self::FollowMe(save) => follow_me::done(save),
             Self::Language => settings::language_done(),
+            Self::Phone(_) => phones::phone_done(),
+            Self::ProvisioningSettings => phones::settings_done(),
+            Self::ProvisioningRotate(_) => phones::rotate_done(),
+            Self::PlatformProvisioning(_) => provisioning::done(),
         }
     }
 
@@ -773,6 +795,8 @@ impl App {
             | Purpose::Settings
             | Purpose::Timezone
             | Purpose::Language
+            | Purpose::Phones(..)
+            | Purpose::Provisioning
             | Purpose::Manage(..) => {
                 let ctx = Ctx {
                     identity: &main.identity,

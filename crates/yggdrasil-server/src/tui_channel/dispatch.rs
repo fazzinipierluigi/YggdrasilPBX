@@ -287,6 +287,19 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::ConferenceLive { .. }
         | Op::ConferenceParticipant { .. }
         | Op::ConferenceRoomAction { .. }) => super::voice::run(op, t).await,
+        op @ (Op::PhonesList
+        | Op::PhoneGet { .. }
+        | Op::PhoneCreate { .. }
+        | Op::PhoneUpdate { .. }
+        | Op::PhoneDelete { .. }
+        | Op::ProvisioningGet
+        | Op::ProvisioningSet { .. }
+        | Op::ProvisioningRotate { .. }
+        | Op::ProvisioningUnknownList
+        | Op::ProvisioningUnknownDelete { .. }) => super::phones::run(op, t).await,
+        op @ (Op::PlatformProvisioningGet | Op::PlatformProvisioningSet { .. }) => {
+            super::phones::run(op, t).await
+        }
         op @ (Op::RecordingsList
         | Op::RecordingGet { .. }
         | Op::RecordingDelete { .. }
