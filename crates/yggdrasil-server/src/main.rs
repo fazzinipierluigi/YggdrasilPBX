@@ -695,6 +695,8 @@ async fn service_main() {
     let served = run_with_asterisk(
         config,
         placeholder_app(state),
+        // Rotte del listener HTTP in `direct_tls`: nessuna per ora.
+        axum::Router::new(),
         asterisk_config,
         None,
         shutdown,

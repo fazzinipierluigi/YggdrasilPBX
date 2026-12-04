@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tracing::level_filters::LevelFilter;
 use yggdrasil_server::{
-    ClientAddr, ClientScheme, Config, LoggingConfig, Mode, client_addr_layer, run,
+    ClientAddr, ClientInfoConfig, ClientScheme, Config, LoggingConfig, Mode, client_addr_layer, run,
 };
 use yggdrasil_telephony::security::Cidr;
 
@@ -38,7 +38,10 @@ fn cidrs(values: &[&str]) -> Vec<Cidr> {
 /// dei test è sempre 127.0.0.1.
 async fn start_server(trusted: Vec<Cidr>) -> String {
     let app = echo_app().layer(middleware::from_fn_with_state(
-        Arc::new(trusted),
+        Arc::new(ClientInfoConfig {
+            trusted_proxies: trusted,
+            tls_listener: false,
+        }),
         client_addr_layer,
     ));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -214,7 +217,10 @@ async fn mapped_v6_peer_is_canonicalized() {
     use tower::ServiceExt;
     // Un listener dual-stack mostra i peer IPv4 come ::ffff:a.b.c.d.
     let app = echo_app().layer(middleware::from_fn_with_state(
-        Arc::new(cidrs(&["127.0.0.1/32"])),
+        Arc::new(ClientInfoConfig {
+            trusted_proxies: cidrs(&["127.0.0.1/32"]),
+            tls_listener: false,
+        }),
         client_addr_layer,
     ));
     for (peer, forwarded, expected) in [
@@ -334,8 +340,57 @@ async fn direct_tls_sets_client_addr_from_the_peer() {
         .text()
         .await
         .unwrap();
-    assert_eq!(body, "127.0.0.1:http");
+    // Il listener TLS sa da sé che la connessione è cifrata.
+    assert_eq!(body, "127.0.0.1:https");
 
     let _ = shutdown_tx.send(());
     handle.await.unwrap().unwrap();
+}
+
+/// Corpo di `echo_app` per una richiesta passata dallo strato con la
+/// configurazione data, dal peer e con gli header dati.
+async fn layered_body(config: ClientInfoConfig, peer: &str, headers: &[(&str, &str)]) -> String {
+    use tower::ServiceExt;
+    let app = echo_app().layer(middleware::from_fn_with_state(
+        Arc::new(config),
+        client_addr_layer,
+    ));
+    let mut request = axum::http::Request::builder().uri("/");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let mut request = request.body(axum::body::Body::empty()).unwrap();
+    request.extensions_mut().insert(axum::extract::ConnectInfo(
+        peer.parse::<SocketAddr>().unwrap(),
+    ));
+    let response = app.oneshot(request).await.unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn tls_listener_marks_https_even_without_forwarded_proto() {
+    let config = ClientInfoConfig {
+        trusted_proxies: Vec::new(),
+        tls_listener: true,
+    };
+    let body = layered_body(config, "203.0.113.7:5060", &[]).await;
+    assert_eq!(body, "203.0.113.7:https");
+}
+
+#[tokio::test]
+async fn plain_listener_ignores_forwarded_proto_from_untrusted_peer() {
+    let config = ClientInfoConfig {
+        trusted_proxies: Vec::new(),
+        tls_listener: false,
+    };
+    let body = layered_body(
+        config,
+        "203.0.113.7:5060",
+        &[("X-Forwarded-Proto", "https")],
+    )
+    .await;
+    assert_eq!(body, "203.0.113.7:http");
 }

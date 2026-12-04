@@ -1,11 +1,13 @@
-use axum::{Router, routing::get};
+use axum::{Router, extract::Extension, routing::get};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::time::Duration;
 use tracing::level_filters::LevelFilter;
-use yggdrasil_server::{Config, LoggingConfig, Mode, run};
+use yggdrasil_server::{
+    ClientAddr, ClientScheme, Config, LoggingConfig, Mode, run, run_with_plain,
+};
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -208,6 +210,94 @@ async fn behind_proxy_serves_the_app_router_without_redirect() {
     tokio::time::timeout(Duration::from_secs(5), handle)
         .await
         .expect("run() did not shut down in time")
+        .unwrap()
+        .unwrap();
+}
+
+/// Rotta del listener HTTP: risponde con il client e lo schema visti dallo
+/// strato `client_addr_layer`.
+async fn plain_echo(
+    addr: Option<Extension<ClientAddr>>,
+    scheme: Option<Extension<ClientScheme>>,
+) -> String {
+    let addr = addr.map_or("none".to_string(), |Extension(addr)| addr.0.to_string());
+    let scheme = match scheme {
+        Some(Extension(ClientScheme::Http)) => "http",
+        Some(Extension(ClientScheme::Https)) => "https",
+        None => "none",
+    };
+    format!("plain:{addr}:{scheme}")
+}
+
+#[tokio::test]
+async fn direct_tls_plain_listener_serves_plain_app_routes_and_redirects_the_rest() {
+    let http_port = free_port();
+    let https_port = free_port();
+    let (cert_path, key_path) = write_self_signed_cert_and_key();
+    let config = Config {
+        mode: Mode::DirectTls {
+            https_port,
+            cert_path: cert_path.to_path_buf(),
+            key_path: key_path.to_path_buf(),
+        },
+        bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        http_port,
+        domain: None,
+        logging: LoggingConfig {
+            path: PathBuf::from("/tmp/test.log"),
+            level: LevelFilter::INFO,
+        },
+        asterisk_release: None,
+        tui_socket: PathBuf::from("/nonexistent/tui.sock"),
+        trusted_proxies: Vec::new(),
+    };
+    let plain_app = Router::new().route("/_prov/{token}/{file}", get(plain_echo));
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+
+    let handle = tokio::spawn(run_with_plain(config, test_app(), plain_app, async move {
+        let _ = shutdown_rx.await;
+    }));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let http_client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let response = http_client
+        .get(format!("http://127.0.0.1:{http_port}/_prov/a/b"))
+        // Senza effetto: il peer non è un proxy fidato.
+        .header("X-Forwarded-Proto", "https")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "plain:127.0.0.1:http");
+
+    let response = http_client
+        .get(format!("http://127.0.0.1:{http_port}/acme/login"))
+        .header("Host", "localhost")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(
+        response.headers().get("location").unwrap(),
+        "https://localhost/acme/login"
+    );
+
+    // Le rotte dell'app principale restano solo sul listener HTTPS.
+    let response = http_client
+        .get(format!("http://127.0.0.1:{http_port}/ping"))
+        .header("Host", "localhost")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::MOVED_PERMANENTLY);
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("run_with_plain() did not shut down in time")
         .unwrap()
         .unwrap();
 }

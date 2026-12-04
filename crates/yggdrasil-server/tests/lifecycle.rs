@@ -89,6 +89,7 @@ async fn asterisk_startup_failure_also_stops_the_http_server() {
         run_with_asterisk(
             test_http_config(http_port),
             app,
+            Router::new(),
             asterisk_config,
             Some(nonexistent_binary),
             async move {
@@ -145,6 +146,7 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
     let handle = tokio::spawn(run_with_asterisk(
         test_http_config(http_port),
         app,
+        Router::new(),
         asterisk_config,
         Some(fake_asterisk),
         async move {

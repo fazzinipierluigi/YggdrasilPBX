@@ -16,6 +16,18 @@ pub struct PermissionDeclaration {
 
 inventory::collect!(PermissionDeclaration);
 
+/// Rotta servita senza sessione né permesso del tenant, dichiarata con il
+/// motivo accanto al codice che la monta (`"<METODO> <percorso>"`, per
+/// esempio `"GET /healthz"`). Il test `public_routes` del server fissa
+/// l'insieme esatto: una rotta pubblica nuova va dichiarata qui.
+#[derive(Debug, Clone, Copy)]
+pub struct PublicRoute {
+    pub route: &'static str,
+    pub reason: &'static str,
+}
+
+inventory::collect!(PublicRoute);
+
 #[derive(Debug, Serialize, Deserialize)]
 struct PermissionRecord {
     #[serde(rename = "_id")]
